@@ -1,0 +1,11 @@
+[package]
+name = "ec_fdtd_3d"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytemuck = { workspace = true }
+cgmath = { workspace = true }
+futures = { workspace = true }
+ndarray = { workspace = true }
+wgpu = { workspace = true, features = ["naga-ir"] }

@@ -1,0 +1,152 @@
+use std::marker::PhantomData;
+use ndarray::{Array, Dim, Dimension, Ix};
+use futures::channel::oneshot;
+
+pub struct NdGpuArray<T, const N: usize> {
+    pub device: wgpu::Device,
+    pub data: wgpu::Buffer,
+    pub shape: [usize; N],
+    _phantom_type: PhantomData<T>,
+}
+
+impl<T: Sized, const N: usize> NdGpuArray<T, N> {
+    pub fn new(device: wgpu::Device, shape: [usize; N], label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
+        let total_elems = shape.iter().fold(1, |acc, &dim| acc*dim);
+        let size_bytes = std::mem::size_of::<T>()*total_elems;
+        let default_usage_flags = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let usage = usage.unwrap_or(default_usage_flags);
+        let mapped_at_creation = mapped_at_creation.unwrap_or(false);
+        let data = device.create_buffer(&wgpu::BufferDescriptor {
+            label,
+            size: size_bytes as wgpu::BufferAddress,
+            usage,
+            mapped_at_creation,
+        });
+        Self {
+            device,
+            data,
+            shape,
+            _phantom_type: PhantomData,
+        }
+    }
+}
+
+impl<T: bytemuck::Pod, const N: usize> NdGpuArray<T, N>
+where
+    Dim<[Ix; N]>: Dimension
+{
+    pub async fn mapped_read(&self, queue: wgpu::Queue, dest: &mut Array<T, Dim<[Ix; N]>>, readback: wgpu::Buffer) {
+        let required_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
+        assert!(readback.usage().contains(required_usage_flags), "Readback buffer must have flags {:?} but got {:?}", required_usage_flags, readback.usage());
+        assert!(readback.size() as usize >= self.data.size() as usize, "Readback buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", readback.size(), self.data.size());
+        let dest_size_bytes = dest.len() * std::mem::size_of::<T>();
+        assert!(dest_size_bytes >= self.data.size() as usize, "Destination buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", dest_size_bytes, self.data.size());
+        assert!(dest.shape() == self.shape, "Destination cpu buffer had shape={:?} but source gpu buffer had shape={:?}", dest.shape(), self.shape);
+
+        let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy_buffer_to_buffer for async mapped_read"),
+        });
+        command_encoder.copy_buffer_to_buffer(&self.data, 0, &readback, 0, self.data.size());
+        queue.submit([command_encoder.finish()]);
+
+        let (tx, rx) = oneshot::channel();
+        let bounds = ..;
+        readback.slice(bounds).map_async(wgpu::MapMode::Read, move |res| {
+            tx.send(res).expect("Failed to send map_async result to oneshot channel");
+        });
+
+        // Native only: drive the callback if outside browser to resolve it
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        }).unwrap();
+
+        let read_result = rx.await.expect("Failed to receive map_async result from oneshot channel");
+        read_result.expect("Failed map_async from readback buffer");
+
+        let mapped_view = readback.get_mapped_range(bounds).expect("Failed to get mapped range");
+        let src_view: &[T] = bytemuck::cast_slice(&mapped_view);
+        let dest_view = dest.as_slice_mut().expect("Failed to get mutable slice of ndarray");
+        dest_view.copy_from_slice(src_view);
+        drop(mapped_view);
+        readback.unmap();
+    }
+}
+
+pub struct GpuBuffer<T: Sized> {
+    pub device: wgpu::Device,
+    pub data: wgpu::Buffer,
+    _phantom_type: PhantomData<T>,
+}
+
+impl<T: Sized> GpuBuffer<T> {
+    pub fn new(device: wgpu::Device, label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
+        let size_bytes = std::mem::size_of::<T>();
+        let default_usage_flags = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
+        let usage = usage.unwrap_or(default_usage_flags);
+        let mapped_at_creation = mapped_at_creation.unwrap_or(false);
+        let data = device.create_buffer(&wgpu::BufferDescriptor {
+            label,
+            size: size_bytes as wgpu::BufferAddress,
+            usage,
+            mapped_at_creation,
+        });
+        Self {
+            device,
+            data,
+            _phantom_type: PhantomData,
+        }
+    }
+}
+
+impl<T: bytemuck::Pod> GpuBuffer<T> {
+    pub async fn mapped_read(&self, queue: wgpu::Queue, dest: &mut T, readback: wgpu::Buffer) {
+        let required_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
+        assert!(readback.usage().contains(required_usage_flags), "Readback buffer must have flags {:?} but got {:?}", required_usage_flags, readback.usage());
+        assert!(readback.size() as usize >= self.data.size() as usize, "Readback buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", readback.size(), self.data.size());
+        let dest_size_bytes = std::mem::size_of::<T>();
+        assert!(dest_size_bytes >= self.data.size() as usize, "Destination buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", dest_size_bytes, self.data.size());
+
+        let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("copy_buffer_to_buffer for async mapped_read"),
+        });
+        command_encoder.copy_buffer_to_buffer(&self.data, 0, &readback, 0, self.data.size());
+        queue.submit([command_encoder.finish()]);
+
+        let (tx, rx) = oneshot::channel();
+        let bounds = ..;
+        readback.slice(bounds).map_async(wgpu::MapMode::Read, move |res| {
+            tx.send(res).expect("Failed to send map_async result to oneshot channel");
+        });
+
+        // Native only: drive the callback if outside browser to resolve it
+        #[cfg(not(target_arch = "wasm32"))]
+        self.device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        }).unwrap();
+
+        let read_result = rx.await.expect("Failed to receive map_async result from oneshot channel");
+        read_result.expect("Failed map_async from readback buffer");
+
+        let mapped_view = readback.get_mapped_range(bounds).expect("Failed to get mapped range");
+        *dest = bytemuck::pod_read_unaligned(&mapped_view);
+        drop(mapped_view);
+        readback.unmap();
+    }
+}
+
+pub struct GpuBufferBinding<T: bytemuck::Pod> {
+    pub cpu: T,
+    pub gpu: GpuBuffer<T>,
+}
+
+impl<T: bytemuck::Pod> GpuBufferBinding<T> {
+    pub fn new(device: wgpu::Device, label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
+        Self {
+            cpu: T::zeroed(),
+            gpu: GpuBuffer::new(device, label, usage, mapped_at_creation),
+        }
+    }
+}

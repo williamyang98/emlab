@@ -1,0 +1,8 @@
+[package]
+name = "electrostatic_3d"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+bytemuck = { workspace = true }
+wgpu = { workspace = true }
