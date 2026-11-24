@@ -47,19 +47,19 @@ impl KernelBakeAlphaBeta {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
-                layout_uniform(0, wgpu::ShaderStages::COMPUTE),
-                layout_storage(1, wgpu::ShaderStages::COMPUTE, true ),
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, true ),
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, true ),
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, true ),
-                layout_storage(5, wgpu::ShaderStages::COMPUTE, true ),
-                layout_storage(6, wgpu::ShaderStages::COMPUTE, true ),
-                layout_storage(7, wgpu::ShaderStages::COMPUTE, false ),
-                layout_storage(8, wgpu::ShaderStages::COMPUTE, false ),
-                layout_storage(9, wgpu::ShaderStages::COMPUTE, false ),
-                layout_storage(10, wgpu::ShaderStages::COMPUTE, false ),
-                layout_storage(11, wgpu::ShaderStages::COMPUTE, false ),
-                layout_storage(12, wgpu::ShaderStages::COMPUTE, false ),
+                layout_uniform(0, wgpu::ShaderStages::COMPUTE), // params
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, true ), // Rx
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, true ), // Ry
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, true ), // Rz
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, true ), // Cz
+                layout_storage(5, wgpu::ShaderStages::COMPUTE, true ), // Cy
+                layout_storage(6, wgpu::ShaderStages::COMPUTE, true ), // Cz
+                layout_storage(7, wgpu::ShaderStages::COMPUTE, false ), // alpha_x
+                layout_storage(8, wgpu::ShaderStages::COMPUTE, false ), // alpha_y
+                layout_storage(9, wgpu::ShaderStages::COMPUTE, false ), // alpha_z
+                layout_storage(10, wgpu::ShaderStages::COMPUTE, false ), // beta_x
+                layout_storage(11, wgpu::ShaderStages::COMPUTE, false ), // beta_y
+                layout_storage(12, wgpu::ShaderStages::COMPUTE, false ), // beta_z
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -106,6 +106,21 @@ impl KernelBakeAlphaBeta {
             y: ((params.cpu.size_y + 1) as f32 / self.workgroup_size.y as f32).ceil() as u32,
             z: ((params.cpu.size_z + 1) as f32 / self.workgroup_size.z as f32).ceil() as u32,
         };
+        let nx = params.cpu.size_x as usize;
+        let ny = params.cpu.size_y as usize;
+        let nz = params.cpu.size_z as usize;
+        assert!(resistance.x.shape == [nz+1,ny+1,nx]);
+        assert!(resistance.y.shape == [nz+1,ny,nx+1]);
+        assert!(resistance.z.shape == [nz,ny+1,nx+1]);
+        assert!(capacitance.x.shape == [nz+1,ny+1,nx]);
+        assert!(capacitance.y.shape == [nz+1,ny,nx+1]);
+        assert!(capacitance.z.shape == [nz,ny+1,nx+1]);
+        assert!(alpha.x.shape == [nz+1,ny+1,nx]);
+        assert!(alpha.y.shape == [nz+1,ny,nx+1]);
+        assert!(alpha.z.shape == [nz,ny+1,nx+1]);
+        assert!(beta.x.shape == [nz+1,ny+1,nx]);
+        assert!(beta.y.shape == [nz+1,ny,nx+1]);
+        assert!(beta.z.shape == [nz,ny+1,nx+1]);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),

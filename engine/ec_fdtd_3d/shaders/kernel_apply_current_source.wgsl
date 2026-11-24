@@ -1,8 +1,8 @@
 // @bindings(wgpu) kernel_apply_current_source
 struct Params {
-    data_size_x: u32,
-    data_size_y: u32,
-    data_size_z: u32,
+    data_size_x: u32, // x
+    data_size_y: u32, // y
+    data_size_z: u32, // z
     source_offset_x: u32, // 16 bytes
     source_offset_y: u32,
     source_offset_z: u32,
@@ -15,8 +15,8 @@ struct Params {
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage,read_write> V: array<f32>; // shape=[data_size_z, data_size_y, data_size_x]
-@group(0) @binding(2) var<storage,read> beta: array<f32>; // shape=[data_size_z, data_size_y, data_size_x]
+@group(0) @binding(1) var<storage,read_write> V: array<f32>; // shape=[z,y,x]
+@group(0) @binding(2) var<storage,read> beta: array<f32>; // shape=[z,y,x]
 
 override workgroup_size_x = 16;
 override workgroup_size_y = 16;
