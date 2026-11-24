@@ -1,3 +1,4 @@
+// @bindings(wgpu) kernel_bake_alpha_beta
 struct Params {
     size_x: u32,
     size_y: u32,

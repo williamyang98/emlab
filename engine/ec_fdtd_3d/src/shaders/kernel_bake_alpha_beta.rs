@@ -1,4 +1,4 @@
-// @bindings(wgpu) kernel_apply_current_source
+// @bindings(wgpu) kernel_bake_alpha_beta
 use std::borrow::Cow;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
@@ -10,25 +10,21 @@ use gpu_common::{
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct Params {
-    pub data_size_x: u32,
-    pub data_size_y: u32,
-    pub data_size_z: u32,
-    pub source_offset_x: u32,
-    pub source_offset_y: u32,
-    pub source_offset_z: u32,
-    pub source_size_x: u32,
-    pub source_size_y: u32,
-    pub source_size_z: u32,
-    pub i_source: f32,
+    pub size_x: u32,
+    pub size_y: u32,
+    pub size_z: u32,
+    pub dt: f32,
+    pub max_resistance: f32,
     pub _pad_0: u32,
     pub _pad_1: u32,
+    pub _pad_2: u32,
 }
 
 const _: () = {
-    assert!(std::mem::size_of::<Params>() == 48);
+    assert!(std::mem::size_of::<Params>() == 32);
 };
 
-pub struct KernelApplyCurrentSource {
+pub struct KernelBakeAlphaBeta {
     pub device: wgpu::Device,
     pub label: String,
     pub workgroup_size: Vector3<usize>,
@@ -40,10 +36,10 @@ pub struct KernelApplyCurrentSource {
 }
 
 
-impl KernelApplyCurrentSource {
+impl KernelBakeAlphaBeta {
     pub fn new(device: wgpu::Device, workgroup_size: Vector3<usize>) -> Self {
-        let label = "kernel_apply_current_source";
-        let shader_source = Cow::from(include_str!("../shaders/kernel_apply_current_source.wgsl")); 
+        let label = "kernel_bake_alpha_beta";
+        let shader_source = Cow::from(include_str!("../../shaders/kernel_bake_alpha_beta.wgsl")); 
         let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some(&format!("{label}:shader_module")),
             source: wgpu::ShaderSource::Wgsl(shader_source.clone()),
@@ -52,8 +48,18 @@ impl KernelApplyCurrentSource {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),
-                layout_storage(1, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, true ),
                 layout_storage(2, wgpu::ShaderStages::COMPUTE, true ),
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, true ),
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, true ),
+                layout_storage(5, wgpu::ShaderStages::COMPUTE, true ),
+                layout_storage(6, wgpu::ShaderStages::COMPUTE, true ),
+                layout_storage(7, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(8, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(9, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(10, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(11, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(12, wgpu::ShaderStages::COMPUTE, false ),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -91,13 +97,14 @@ impl KernelApplyCurrentSource {
 
     pub fn create_pass(&self,
         command_encoder: &mut wgpu::CommandEncoder,
-        voltage: &NdGpuArray<f32, 3>, beta: &NdGpuArray<f32, 3>,
+        resistance: &Vector3<NdGpuArray<f32, 3>>, capacitance: &Vector3<NdGpuArray<f32, 3>>,
+        alpha: &Vector3<NdGpuArray<f32, 3>>, beta: &Vector3<NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
         let dispatch_size: Vector3<u32> = Vector3 {
-            x: (params.cpu.source_size_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
-            y: (params.cpu.source_size_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
-            z: (params.cpu.source_size_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
+            x: ((params.cpu.size_x + 1) as f32 / self.workgroup_size.x as f32).ceil() as u32,
+            y: ((params.cpu.size_y + 1) as f32 / self.workgroup_size.y as f32).ceil() as u32,
+            z: ((params.cpu.size_z + 1) as f32 / self.workgroup_size.z as f32).ceil() as u32,
         };
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -105,8 +112,18 @@ impl KernelApplyCurrentSource {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &voltage.data),
-                bind_gpu_buffer(2, &beta.data),
+                bind_gpu_buffer(1, &resistance.x.data),
+                bind_gpu_buffer(2, &resistance.y.data),
+                bind_gpu_buffer(3, &resistance.z.data),
+                bind_gpu_buffer(4, &capacitance.x.data),
+                bind_gpu_buffer(5, &capacitance.y.data),
+                bind_gpu_buffer(6, &capacitance.z.data),
+                bind_gpu_buffer(7, &alpha.x.data),
+                bind_gpu_buffer(8, &alpha.y.data),
+                bind_gpu_buffer(9, &alpha.z.data),
+                bind_gpu_buffer(10, &beta.x.data),
+                bind_gpu_buffer(11, &beta.y.data),
+                bind_gpu_buffer(12, &beta.z.data),
             ],
         });
 
