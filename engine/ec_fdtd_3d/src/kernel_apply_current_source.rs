@@ -1,8 +1,11 @@
 // @bindings(wgpu) kernel_apply_current_source
-use std::{borrow::Cow, num::NonZeroU64};
+use std::borrow::Cow;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
-use crate::ndgpuarray::{NdGpuArray, GpuBufferBinding};
+use gpu_common::{
+    bindings::{layout_storage, layout_uniform, bind_gpu_buffer},
+    ndgpuarray::{NdGpuArray, GpuBufferBinding},
+};
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -36,43 +39,6 @@ pub struct KernelApplyCurrentSource {
     pub compute_pipeline: wgpu::ComputePipeline,
 }
 
-fn uniform_entry(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Uniform,
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-pub fn storage_entry(binding: u32, visibility: wgpu::ShaderStages, read_only: bool) -> wgpu::BindGroupLayoutEntry {
-    wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Buffer {
-            ty: wgpu::BufferBindingType::Storage { read_only },
-            has_dynamic_offset: false,
-            min_binding_size: None,
-        },
-        count: None,
-    }
-}
-
-pub fn bind_gpu_buffer(binding: u32, buffer: &'_ wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
-    let size_bytes = NonZeroU64::try_from(buffer.size()).expect("Binded gpu buffer must be greater than 0 bytes in size");
-    wgpu::BindGroupEntry {
-        binding,
-        resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
-            buffer,
-            offset: 0,
-            size: Some(size_bytes),
-        }),
-    }
-}
 
 impl KernelApplyCurrentSource {
     pub fn new(device: wgpu::Device, workgroup_size: Vector3<usize>) -> Self {
@@ -85,9 +51,9 @@ impl KernelApplyCurrentSource {
         let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
-                uniform_entry(0, wgpu::ShaderStages::COMPUTE),
-                storage_entry(1, wgpu::ShaderStages::COMPUTE, false ),
-                storage_entry(2, wgpu::ShaderStages::COMPUTE, true ),
+                layout_uniform(0, wgpu::ShaderStages::COMPUTE),
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, false ),
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, true ),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {

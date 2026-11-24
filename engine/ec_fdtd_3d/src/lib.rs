@@ -8,4 +8,3 @@ pub mod kernel_apply_current_source;
 pub mod utility;
 pub mod grid;
 pub mod runner;
-pub mod ndgpuarray;

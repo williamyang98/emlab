@@ -1,6 +1,6 @@
 use ndarray::{Array1, Array3};
 use cgmath::Vector3;
-use crate::ndgpuarray::NdGpuArray;
+use gpu_common::ndgpuarray::NdGpuArray;
 
 pub struct CpuGrid {
     pub size: Vector3<usize>,

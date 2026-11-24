@@ -177,6 +177,7 @@ dependencies = [
  "bytemuck",
  "cgmath",
  "futures",
+ "gpu_common",
  "ndarray",
  "wgpu",
 ]
@@ -333,6 +334,16 @@ dependencies = [
  "presser",
  "thiserror",
  "windows",
+]
+
+[[package]]
+name = "gpu_common"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "futures",
+ "ndarray",
+ "wgpu",
 ]
 
 [[package]]

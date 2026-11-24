@@ -9,3 +9,4 @@ cgmath = { workspace = true }
 futures = { workspace = true }
 ndarray = { workspace = true }
 wgpu = { workspace = true, features = ["naga-ir"] }
+gpu_common = { path = "../gpu_common" }
