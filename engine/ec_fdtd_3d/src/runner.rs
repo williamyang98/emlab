@@ -222,7 +222,7 @@ impl Engine {
         setup.grid.voltage.z.write(queue);
         setup.grid.current.x.write(queue);
         setup.grid.current.y.write(queue);
-        setup.grid.voltage.z.write(queue);
+        setup.grid.current.z.write(queue);
     }
 
     pub fn step_fdtd(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
