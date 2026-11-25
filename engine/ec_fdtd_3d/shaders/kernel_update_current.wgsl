@@ -1,3 +1,4 @@
+// @bindings(wgpu) kernel_update_current
 struct Params {
     size_x: u32,
     size_y: u32,

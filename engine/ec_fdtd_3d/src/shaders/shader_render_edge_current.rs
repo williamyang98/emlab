@@ -1,0 +1,220 @@
+// @bindings(wgpu) shader_render_edge_current
+use std::{borrow::Cow, cell::OnceCell};
+use std::collections::HashMap;
+use std::rc::Rc;
+use bytemuck::{Pod, Zeroable};
+use cgmath::Vector3;
+use gpu_common::{
+    bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
+    camera_2d::Camera2D,
+    mesh::SquareMesh,
+    ndgpuarray::{GpuBufferBinding, NdGpuArray},
+    primitives::{RGBA, Axis3D},
+};
+
+#[repr(C)]
+#[derive(Copy, Clone, Debug, Pod, Zeroable)]
+pub struct Params {
+    pub scale: f32,
+    pub size_x: u32,
+    pub size_y: u32,
+    pub size_z: u32,
+    pub clear_colour: RGBA<f32>,
+    pub mask_colour: RGBA<f32>,
+    pub z_slice: u32,
+    pub value_min: f32,
+    pub value_max: f32,
+    pub _pad_0: u32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<Params>() == 64);
+};
+
+pub struct ShaderRenderEdgeCurrent {
+    pub device: wgpu::Device,
+    pub label: String,
+    pub shader_source: Cow<'static, str>,
+    pub shader_module: wgpu::ShaderModule,
+    pub bind_group_layout: wgpu::BindGroupLayout,
+    pub pipeline_layout: wgpu::PipelineLayout,
+    pub render_pipelines: HashMap<Axis3D, Rc<wgpu::RenderPipeline>>,
+    pub target_format: wgpu::TextureFormat,
+    pub mesh: OnceCell<SquareMesh>,
+}
+
+impl ShaderRenderEdgeCurrent {
+    pub fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let label = "shader_render_edge_current";
+        let shader_source = Cow::from(include_str!("../../shaders/shader_render_edge_current.wgsl"));
+        let shader_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(&format!("{label}:shader_module")),
+            source: wgpu::ShaderSource::Wgsl(shader_source.clone()),
+        });
+        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(&format!("{label}:bind_group_layout")),
+            entries: &[
+                layout_uniform(0, wgpu::ShaderStages::VERTEX), // params
+                layout_uniform(1, wgpu::ShaderStages::VERTEX), // camera
+                layout_storage(2, wgpu::ShaderStages::VERTEX, true ), // x
+                layout_storage(3, wgpu::ShaderStages::VERTEX, true ), // y
+                layout_storage(4, wgpu::ShaderStages::VERTEX, true ), // Ix
+                layout_storage(5, wgpu::ShaderStages::VERTEX, true ), // Iy
+                layout_storage(6, wgpu::ShaderStages::VERTEX, true ), // Iz
+            ],
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(&format!("{label}:pipeline_layout")),
+            bind_group_layouts: &[Some(&bind_group_layout)],
+            immediate_size: 0,
+        });
+
+        Self {
+            device,
+            label: label.to_owned(),
+            shader_source,
+            shader_module,
+            bind_group_layout,
+            pipeline_layout,
+            render_pipelines: HashMap::new(),
+            target_format,
+            mesh: OnceCell::new(),
+        }
+    }
+
+    fn get_render_pipeline(&mut self, axis_mode: Axis3D) -> Rc<wgpu::RenderPipeline> {
+        let key = axis_mode;
+        if let Some(render_pipeline) = self.render_pipelines.get(&key) {
+            return render_pipeline.clone();
+        }
+        let constants = &[
+            ("axis_mode", axis_mode as i32 as f64)
+        ];
+        let render_pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(&format!("{}:render_pipeline:{:?}", self.label, key)),
+            layout: Some(&self.pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &self.shader_module,
+                entry_point: Some("vertex_main"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    zero_initialize_workgroup_memory: false,
+                },
+                buffers: &[Some(SquareMesh::get_vertex_buffer_layout().clone())],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &self.shader_module,
+                entry_point: Some("fragment_main"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    zero_initialize_workgroup_memory: false,
+                },
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: self.target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        let render_pipeline = Rc::new(render_pipeline);
+        let _old_pipeline = self.render_pipelines.insert(key, render_pipeline.clone());
+        render_pipeline
+    }
+
+    pub fn create_pass(
+        &mut self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        texture_view: &wgpu::TextureView,
+        clear_colour: wgpu::Color,
+        mask_colour: wgpu::Color,
+        axis_mode: Axis3D,
+        params: &mut GpuBufferBinding<Params>,
+        camera: &Camera2D,
+        grid_lines: &Vector3<NdGpuArray<f32, 1>>,
+        current: &Vector3<NdGpuArray<f32, 3>>,
+        z_slice: usize,
+        scale: f32,
+    ) {
+        params.cpu.scale = scale;
+        params.cpu.size_x = grid_lines.x.shape[0] as u32 - 1;
+        params.cpu.size_y = grid_lines.y.shape[0] as u32 - 1;
+        params.cpu.size_z = grid_lines.z.shape[0] as u32 - 1;
+        params.cpu.z_slice = z_slice as u32;
+        params.cpu.clear_colour.r = clear_colour.r as f32;
+        params.cpu.clear_colour.g = clear_colour.g as f32;
+        params.cpu.clear_colour.b = clear_colour.b as f32;
+        params.cpu.clear_colour.a = clear_colour.a as f32;
+        params.cpu.mask_colour.r = mask_colour.r as f32;
+        params.cpu.mask_colour.g = mask_colour.g as f32;
+        params.cpu.mask_colour.b = mask_colour.b as f32;
+        params.cpu.mask_colour.a = mask_colour.a as f32;
+        const MAX_RANGE: f32 = 1e8;
+        params.cpu.value_min = -MAX_RANGE;
+        params.cpu.value_max = MAX_RANGE;
+        params.write(queue);
+
+        let nx = params.cpu.size_x as usize;
+        let ny = params.cpu.size_y as usize;
+        let nz = params.cpu.size_z as usize;
+        assert!(grid_lines.x.shape == [nx+1]);
+        assert!(grid_lines.y.shape == [ny+1]);
+        assert!(current.x.shape == [nz,ny,nx+1]);
+        assert!(current.y.shape == [nz,ny+1,nx]);
+        assert!(current.z.shape == [nz+1,ny,nx]);
+
+        let render_pipeline = self.get_render_pipeline(axis_mode);
+
+        let edge_current_shape = match axis_mode {
+            Axis3D::X => Vector3 { x: nx, y: ny+1, z: nz+1 },
+            Axis3D::Y => Vector3 { x: nx+1, y: ny, z: nz+1 },
+            Axis3D::Z => Vector3 { x: nx+1, y: ny+1, z: nz },
+        };
+        let instance_count = edge_current_shape.x * edge_current_shape.y; // slice along z
+        let mesh = self.mesh.get_or_init(|| {
+            SquareMesh::new(self.device.clone(), queue)
+        });
+
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:bind_group", self.label)),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &camera.gpu.data),
+                bind_gpu_buffer(2, &grid_lines.x.data),
+                bind_gpu_buffer(3, &grid_lines.y.data),
+                bind_gpu_buffer(4, &current.x.data),
+                bind_gpu_buffer(5, &current.y.data),
+                bind_gpu_buffer(6, &current.z.data),
+            ],
+        });
+
+        let mut render_pass = command_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(&format!("{}:render_pass", self.label)),
+            color_attachments: &[
+                Some(wgpu::RenderPassColorAttachment {
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_colour),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                    resolve_target: None,
+                    view: texture_view,
+                }),
+            ],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        render_pass.set_pipeline(&render_pipeline);
+        render_pass.set_bind_group(0, &bind_group, &[]);
+        render_pass.set_vertex_buffer(0, mesh.vertices.data.slice(..));
+        render_pass.draw_indexed(0..mesh.get_total_indices() as u32, 0, 0..instance_count as u32);
+    }
+}

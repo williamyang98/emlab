@@ -1,3 +1,4 @@
+// @bindings(wgpu) shader_render_component
 struct Params {
     scale: f32,
     grid_size_x: u32,

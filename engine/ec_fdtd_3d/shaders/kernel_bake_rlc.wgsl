@@ -1,3 +1,4 @@
+// @bindings(wgpu) kernel_bake_rlc
 struct Params {
     size_x: u32,
     size_y: u32,

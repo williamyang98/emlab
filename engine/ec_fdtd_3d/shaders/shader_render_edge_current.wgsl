@@ -1,3 +1,4 @@
+// @bindings(wgpu) shader_render_edge_current
 struct Params {
     scale: f32,
     size_x: u32,

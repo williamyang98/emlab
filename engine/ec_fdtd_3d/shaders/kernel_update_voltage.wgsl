@@ -1,3 +1,4 @@
+// @bindings(wgpu) kernel_update_voltage
 struct Params {
     size_x: u32,
     size_y: u32,
@@ -14,9 +15,9 @@ struct Params {
 @group(0) @binding(7) var<storage,read> alpha_x: array<f32>; // [z+1,y+1,x]
 @group(0) @binding(8) var<storage,read> alpha_y: array<f32>; // [z+1,y,x+1]
 @group(0) @binding(9) var<storage,read> alpha_z: array<f32>; // [z,y+1,x+1]
-@group(0) @binding(10) var<storage,read> beta_x: array<f32>; // [z,y,x+1]
-@group(0) @binding(11) var<storage,read> beta_y: array<f32>; // [z,y+1,x]
-@group(0) @binding(12) var<storage,read> beta_z: array<f32>; // [z+1,y,x]
+@group(0) @binding(10) var<storage,read> beta_x: array<f32>; // [z+1,y+1,x]
+@group(0) @binding(11) var<storage,read> beta_y: array<f32>; // [z+1,y,x+1]
+@group(0) @binding(12) var<storage,read> beta_z: array<f32>; // [z,y+1,x+1]
 
 override workgroup_size_x = 16;
 override workgroup_size_y = 16;

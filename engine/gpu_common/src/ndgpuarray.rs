@@ -2,6 +2,7 @@ use std::marker::PhantomData;
 use ndarray::{Array, Dim, Dimension, Ix};
 use futures::channel::oneshot;
 
+#[derive(Clone, Debug)]
 pub struct NdGpuArray<T, const N: usize> {
     pub device: wgpu::Device,
     pub data: wgpu::Buffer,
@@ -35,6 +36,13 @@ impl<T: bytemuck::Pod, const N: usize> NdGpuArray<T, N>
 where
     Dim<[Ix; N]>: Dimension
 {
+    pub fn write(&self, queue: &wgpu::Queue, src: &Array<T, Dim<[Ix; N]>>) {
+        assert!(src.shape() == self.shape, "Source cpu buffer had shape={:?} but source gpu buffer had shape={:?}", src.shape(), self.shape);
+        let src_view: &[T] = src.as_slice().expect("Expected contiguous array");
+        let bytes_view: &[u8] = bytemuck::cast_slice(src_view);
+        queue.write_buffer(&self.data, 0, bytes_view);
+    }
+
     pub async fn mapped_read(&self, queue: wgpu::Queue, dest: &mut Array<T, Dim<[Ix; N]>>, readback: wgpu::Buffer) {
         let required_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
         assert!(readback.usage().contains(required_usage_flags), "Readback buffer must have flags {:?} but got {:?}", required_usage_flags, readback.usage());
@@ -74,6 +82,7 @@ where
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct GpuBuffer<T: Sized> {
     pub device: wgpu::Device,
     pub data: wgpu::Buffer,
@@ -101,6 +110,11 @@ impl<T: Sized> GpuBuffer<T> {
 }
 
 impl<T: bytemuck::Pod> GpuBuffer<T> {
+    pub fn write(&self, queue: &wgpu::Queue, src: &T) {
+        let bytes_view: &[u8] = bytemuck::bytes_of(src);
+        queue.write_buffer(&self.data, 0, bytes_view);
+    }
+
     pub async fn mapped_read(&self, queue: wgpu::Queue, dest: &mut T, readback: wgpu::Buffer) {
         let required_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
         assert!(readback.usage().contains(required_usage_flags), "Readback buffer must have flags {:?} but got {:?}", required_usage_flags, readback.usage());
@@ -137,6 +151,7 @@ impl<T: bytemuck::Pod> GpuBuffer<T> {
     }
 }
 
+#[derive(Clone, Debug)]
 pub struct GpuBufferBinding<T: bytemuck::Pod> {
     pub cpu: T,
     pub gpu: GpuBuffer<T>,
@@ -148,5 +163,9 @@ impl<T: bytemuck::Pod> GpuBufferBinding<T> {
             cpu: T::zeroed(),
             gpu: GpuBuffer::new(device, label, usage, mapped_at_creation),
         }
+    }
+
+    pub fn write(&self, queue: &wgpu::Queue) {
+        self.gpu.write(queue, &self.cpu);
     }
 }
