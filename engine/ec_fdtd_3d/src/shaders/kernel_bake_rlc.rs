@@ -100,10 +100,13 @@ impl KernelBakeRlc {
 
     pub fn create_pass(&self,
         command_encoder: &mut wgpu::CommandEncoder,
-        grid_spacing: &Vector3<NdGpuArray<f32, 1>>,
-        epsilon_r: &NdGpuArray<f32, 3>, sigma_k: &NdGpuArray<f32, 3>, mu_r: &NdGpuArray<f32, 3>,
-        resistance: &Vector3<NdGpuArray<f32, 3>>, capacitance: &Vector3<NdGpuArray<f32, 3>>,
-        inductance: &Vector3<NdGpuArray<f32, 3>>,
+        grid_spacing: &Vector3<&NdGpuArray<f32, 1>>,
+        epsilon_r: &NdGpuArray<f32, 3>,
+        sigma_k: &NdGpuArray<f32, 3>,
+        mu_r: &NdGpuArray<f32, 3>,
+        resistance: &Vector3<&NdGpuArray<f32, 3>>,
+        capacitance: &Vector3<&NdGpuArray<f32, 3>>,
+        inductance: &Vector3<&NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
         let dispatch_size: Vector3<u32> = Vector3 {

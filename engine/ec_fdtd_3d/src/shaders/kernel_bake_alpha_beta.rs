@@ -97,8 +97,8 @@ impl KernelBakeAlphaBeta {
 
     pub fn create_pass(&self,
         command_encoder: &mut wgpu::CommandEncoder,
-        resistance: &Vector3<NdGpuArray<f32, 3>>, capacitance: &Vector3<NdGpuArray<f32, 3>>,
-        alpha: &Vector3<NdGpuArray<f32, 3>>, beta: &Vector3<NdGpuArray<f32, 3>>,
+        resistance: &Vector3<&NdGpuArray<f32, 3>>, capacitance: &Vector3<&NdGpuArray<f32, 3>>,
+        alpha: &Vector3<&NdGpuArray<f32, 3>>, beta: &Vector3<&NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
         let dispatch_size: Vector3<u32> = Vector3 {

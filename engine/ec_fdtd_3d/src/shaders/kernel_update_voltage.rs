@@ -93,8 +93,8 @@ impl KernelUpdateVoltage {
 
     pub fn create_pass(&self,
         command_encoder: &mut wgpu::CommandEncoder,
-        voltage: &Vector3<NdGpuArray<f32, 3>>, current: &Vector3<NdGpuArray<f32, 3>>,
-        alpha: &Vector3<NdGpuArray<f32, 3>>, beta: &Vector3<NdGpuArray<f32, 3>>,
+        voltage: &Vector3<&NdGpuArray<f32, 3>>, current: &Vector3<&NdGpuArray<f32, 3>>,
+        alpha: &Vector3<&NdGpuArray<f32, 3>>, beta: &Vector3<&NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
         let dispatch_size: Vector3<u32> = Vector3 {

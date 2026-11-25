@@ -166,7 +166,7 @@ impl ShaderRenderComponent {
         colour_mode: ColourMode,
         params: &mut GpuBufferBinding<Params>,
         camera: &Camera2D,
-        grid_lines: &Vector3<NdGpuArray<f32, 1>>,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
         data: &NdGpuArray<f32, 3>,
         z_slice: usize,
         scale: f32,

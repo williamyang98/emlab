@@ -1,5 +1,6 @@
 use std::marker::PhantomData;
-use ndarray::{Array, Dim, Dimension, Ix};
+use cgmath::Vector3;
+use ndarray::{Array, Dim, Dimension, Ix, ShapeBuilder};
 use futures::channel::oneshot;
 
 #[derive(Clone, Debug)]
@@ -43,7 +44,7 @@ where
         queue.write_buffer(&self.data, 0, bytes_view);
     }
 
-    pub async fn mapped_read(&self, queue: wgpu::Queue, dest: &mut Array<T, Dim<[Ix; N]>>, readback: wgpu::Buffer) {
+    pub async fn mapped_read(&self, queue: &wgpu::Queue, dest: &mut Array<T, Dim<[Ix; N]>>, readback: &wgpu::Buffer) {
         let required_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
         assert!(readback.usage().contains(required_usage_flags), "Readback buffer must have flags {:?} but got {:?}", required_usage_flags, readback.usage());
         assert!(readback.size() as usize >= self.data.size() as usize, "Readback buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", readback.size(), self.data.size());
@@ -115,7 +116,7 @@ impl<T: bytemuck::Pod> GpuBuffer<T> {
         queue.write_buffer(&self.data, 0, bytes_view);
     }
 
-    pub async fn mapped_read(&self, queue: wgpu::Queue, dest: &mut T, readback: wgpu::Buffer) {
+    pub async fn mapped_read(&self, queue: &wgpu::Queue, dest: &mut T, readback: &wgpu::Buffer) {
         let required_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ;
         assert!(readback.usage().contains(required_usage_flags), "Readback buffer must have flags {:?} but got {:?}", required_usage_flags, readback.usage());
         assert!(readback.size() as usize >= self.data.size() as usize, "Readback buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", readback.size(), self.data.size());
@@ -152,7 +153,7 @@ impl<T: bytemuck::Pod> GpuBuffer<T> {
 }
 
 #[derive(Clone, Debug)]
-pub struct GpuBufferBinding<T: bytemuck::Pod> {
+pub struct GpuBufferBinding<T> {
     pub cpu: T,
     pub gpu: GpuBuffer<T>,
 }
@@ -167,5 +168,68 @@ impl<T: bytemuck::Pod> GpuBufferBinding<T> {
 
     pub fn write(&self, queue: &wgpu::Queue) {
         self.gpu.write(queue, &self.cpu);
+    }
+
+    pub async fn mapped_read(&mut self, queue: &wgpu::Queue, readback: &wgpu::Buffer) {
+        self.gpu.mapped_read(queue, &mut self.cpu, readback).await
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct NdGpuArrayBinding<T: bytemuck::Pod,  const N: usize>
+where
+    Dim<[Ix; N]>: Dimension
+{
+    pub cpu: Array<T, Dim<[Ix; N]>>,
+    pub gpu: NdGpuArray<T, N>,
+}
+
+impl<T: bytemuck::Pod + Default, const N: usize> NdGpuArrayBinding<T, N>
+where
+    Dim<[Ix; N]>: Dimension,
+{
+    pub fn new(device: wgpu::Device, shape: [usize; N], label: Option<&str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self
+    where
+        [usize; N]: ShapeBuilder<Dim = Dim<[Ix; N]>>,
+    {
+        Self {
+            cpu: Array::default(shape),
+            gpu: NdGpuArray::new(device, shape, label, usage, mapped_at_creation),
+        }
+    }
+
+    pub fn write(&self, queue: &wgpu::Queue) {
+        self.gpu.write(queue, &self.cpu);
+    }
+
+    pub async fn mapped_read(&mut self, queue: &wgpu::Queue, readback: &wgpu::Buffer) {
+        self.gpu.mapped_read(queue, &mut self.cpu, readback).await
+    }
+}
+
+pub trait GpuVector3Ref<T, const N: usize> {
+    fn as_vec_ref(&self) -> Vector3<&NdGpuArray<T, N>>;
+}
+
+impl<T, const N: usize> GpuVector3Ref<T, N> for Vector3<NdGpuArray<T, N>> {
+    fn as_vec_ref(&self) -> Vector3<&NdGpuArray<T, N>> {
+        Vector3 {
+            x: &self.x,
+            y: &self.y,
+            z: &self.z,
+        }
+    }
+}
+
+impl<T: bytemuck::Pod, const N: usize> GpuVector3Ref<T, N> for Vector3<NdGpuArrayBinding<T, N>>
+where
+    Dim<[Ix; N]>: Dimension
+{
+    fn as_vec_ref(&self) -> Vector3<&NdGpuArray<T, N>> {
+        Vector3 {
+            x: &self.x.gpu,
+            y: &self.y.gpu,
+            z: &self.z.gpu,
+        }
     }
 }
