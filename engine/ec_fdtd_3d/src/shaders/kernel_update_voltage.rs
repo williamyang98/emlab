@@ -105,18 +105,18 @@ impl KernelUpdateVoltage {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
-        assert!(voltage.x.shape == [nz+1,ny+1,nx]);
-        assert!(voltage.y.shape == [nz+1,ny,nx+1]);
-        assert!(voltage.z.shape == [nz,ny+1,nx+1]);
-        assert!(current.x.shape == [nz,ny,nx+1]);
-        assert!(current.y.shape == [nz,ny+1,nx]);
-        assert!(current.z.shape == [nz+1,ny,nx]);
-        assert!(alpha.x.shape == [nz+1,ny+1,nx]);
-        assert!(alpha.y.shape == [nz+1,ny,nx+1]);
-        assert!(alpha.z.shape == [nz,ny+1,nx+1]);
-        assert!(beta.x.shape == [nz+1,ny+1,nx]);
-        assert!(beta.y.shape == [nz+1,ny,nx+1]);
-        assert!(beta.z.shape == [nz,ny+1,nx+1]);
+        assert_eq!(voltage.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(voltage.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(voltage.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(current.x.shape, [nz,ny,nx+1]);
+        assert_eq!(current.y.shape, [nz,ny+1,nx]);
+        assert_eq!(current.z.shape, [nz+1,ny,nx]);
+        assert_eq!(alpha.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(alpha.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(alpha.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(beta.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(beta.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(beta.z.shape, [nz,ny+1,nx+1]);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),

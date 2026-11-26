@@ -192,12 +192,12 @@ impl ShaderRenderComponent {
         let nx = params.cpu.grid_size_x as usize;
         let ny = params.cpu.grid_size_y as usize;
         let nz = params.cpu.grid_size_z as usize;
-        assert!(grid_lines.x.shape == [nx+1]);
-        assert!(grid_lines.y.shape == [ny+1]);
+        assert_eq!(grid_lines.x.shape, [nx+1]);
+        assert_eq!(grid_lines.y.shape, [ny+1]);
 
         let render_pipeline = self.get_render_pipeline(component_mode, colour_mode);
         let data_shape = get_data_shape(Vector3 { x: nx, y: ny, z: nz }, component_mode);
-        assert!(data.shape == [data_shape.z, data_shape.y, data_shape.x]);
+        assert_eq!(data.shape, [data_shape.z, data_shape.y, data_shape.x]);
 
         let instance_count = data_shape.x*data_shape.y; // slice along z
         let mesh = self.mesh.get_or_init(|| {

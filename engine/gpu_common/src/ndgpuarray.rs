@@ -38,7 +38,7 @@ where
     Dim<[Ix; N]>: Dimension
 {
     pub fn write(&self, queue: &wgpu::Queue, src: &Array<T, Dim<[Ix; N]>>) {
-        assert!(src.shape() == self.shape, "Source cpu buffer had shape={:?} but source gpu buffer had shape={:?}", src.shape(), self.shape);
+        assert_eq!(src.shape(), self.shape, "Source cpu buffer had shape={:?} but source gpu buffer had shape={:?}", src.shape(), self.shape);
         let src_view: &[T] = src.as_slice().expect("Expected contiguous array");
         let bytes_view: &[u8] = bytemuck::cast_slice(src_view);
         queue.write_buffer(&self.data, 0, bytes_view);
@@ -50,7 +50,7 @@ where
         assert!(readback.size() as usize >= self.data.size() as usize, "Readback buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", readback.size(), self.data.size());
         let dest_size_bytes = dest.len() * std::mem::size_of::<T>();
         assert!(dest_size_bytes >= self.data.size() as usize, "Destination buffer of size {} bytes must be larger or equal to mapped gpu buffer of size {}", dest_size_bytes, self.data.size());
-        assert!(dest.shape() == self.shape, "Destination cpu buffer had shape={:?} but source gpu buffer had shape={:?}", dest.shape(), self.shape);
+        assert_eq!(dest.shape(), self.shape, "Destination cpu buffer had shape={:?} but source gpu buffer had shape={:?}", dest.shape(), self.shape);
 
         let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("copy_buffer_to_buffer for async mapped_read"),

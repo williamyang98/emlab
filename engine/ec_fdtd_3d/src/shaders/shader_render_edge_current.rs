@@ -162,11 +162,11 @@ impl ShaderRenderEdgeCurrent {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
-        assert!(grid_lines.x.shape == [nx+1]);
-        assert!(grid_lines.y.shape == [ny+1]);
-        assert!(current.x.shape == [nz,ny,nx+1]);
-        assert!(current.y.shape == [nz,ny+1,nx]);
-        assert!(current.z.shape == [nz+1,ny,nx]);
+        assert_eq!(grid_lines.x.shape, [nx+1]);
+        assert_eq!(grid_lines.y.shape, [ny+1]);
+        assert_eq!(current.x.shape, [nz,ny,nx+1]);
+        assert_eq!(current.y.shape, [nz,ny+1,nx]);
+        assert_eq!(current.z.shape, [nz+1,ny,nx]);
 
         let render_pipeline = self.get_render_pipeline(axis_mode);
 

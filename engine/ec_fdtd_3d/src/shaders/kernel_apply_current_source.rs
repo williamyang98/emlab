@@ -102,8 +102,8 @@ impl KernelApplyCurrentSource {
         let nx = params.cpu.data_size_x as usize;
         let ny = params.cpu.data_size_x as usize;
         let nz = params.cpu.data_size_x as usize;
-        assert!(voltage.shape == [nz,ny,nx]);
-        assert!(beta.shape == [nz,ny,nx]);
+        assert_eq!(voltage.shape, [nz,ny,nx]);
+        assert_eq!(beta.shape, [nz,ny,nx]);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),

@@ -109,18 +109,18 @@ impl KernelBakeAlphaBeta {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
-        assert!(resistance.x.shape == [nz+1,ny+1,nx]);
-        assert!(resistance.y.shape == [nz+1,ny,nx+1]);
-        assert!(resistance.z.shape == [nz,ny+1,nx+1]);
-        assert!(capacitance.x.shape == [nz+1,ny+1,nx]);
-        assert!(capacitance.y.shape == [nz+1,ny,nx+1]);
-        assert!(capacitance.z.shape == [nz,ny+1,nx+1]);
-        assert!(alpha.x.shape == [nz+1,ny+1,nx]);
-        assert!(alpha.y.shape == [nz+1,ny,nx+1]);
-        assert!(alpha.z.shape == [nz,ny+1,nx+1]);
-        assert!(beta.x.shape == [nz+1,ny+1,nx]);
-        assert!(beta.y.shape == [nz+1,ny,nx+1]);
-        assert!(beta.z.shape == [nz,ny+1,nx+1]);
+        assert_eq!(resistance.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(resistance.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(resistance.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(capacitance.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(capacitance.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(capacitance.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(alpha.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(alpha.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(alpha.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(beta.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(beta.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(beta.z.shape, [nz,ny+1,nx+1]);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),

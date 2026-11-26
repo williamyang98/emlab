@@ -117,21 +117,21 @@ impl KernelBakeRlc {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
-        assert!(grid_spacing.x.shape == [nx]);
-        assert!(grid_spacing.y.shape == [ny]);
-        assert!(grid_spacing.z.shape == [nz]);
-        assert!(epsilon_r.shape == [nz,ny,nx]);
-        assert!(sigma_k.shape == [nz,ny,nx]);
-        assert!(mu_r.shape == [nz,ny,nx]);
-        assert!(resistance.x.shape == [nz+1,ny+1,nx]);
-        assert!(resistance.y.shape == [nz+1,ny,nx+1]);
-        assert!(resistance.z.shape == [nz,ny+1,nx+1]);
-        assert!(capacitance.x.shape == [nz+1,ny+1,nx]);
-        assert!(capacitance.y.shape == [nz+1,ny,nx+1]);
-        assert!(capacitance.z.shape == [nz,ny+1,nx+1]);
-        assert!(inductance.x.shape == [nz,ny,nx+1]);
-        assert!(inductance.y.shape == [nz,ny+1,nx]);
-        assert!(inductance.z.shape == [nz+1,ny,nx]);
+        assert_eq!(grid_spacing.x.shape, [nx]);
+        assert_eq!(grid_spacing.y.shape, [ny]);
+        assert_eq!(grid_spacing.z.shape, [nz]);
+        assert_eq!(epsilon_r.shape, [nz,ny,nx]);
+        assert_eq!(sigma_k.shape, [nz,ny,nx]);
+        assert_eq!(mu_r.shape, [nz,ny,nx]);
+        assert_eq!(resistance.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(resistance.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(resistance.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(capacitance.x.shape, [nz+1,ny+1,nx]);
+        assert_eq!(capacitance.y.shape, [nz+1,ny,nx+1]);
+        assert_eq!(capacitance.z.shape, [nz,ny+1,nx+1]);
+        assert_eq!(inductance.x.shape, [nz,ny,nx+1]);
+        assert_eq!(inductance.y.shape, [nz,ny+1,nx]);
+        assert_eq!(inductance.z.shape, [nz+1,ny,nx]);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),

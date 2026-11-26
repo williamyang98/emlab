@@ -102,12 +102,12 @@ impl KernelBakePhi {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
-        assert!(inductance.x.shape == [nz,ny,nx+1]);
-        assert!(inductance.y.shape == [nz,ny+1,nx]);
-        assert!(inductance.z.shape == [nz+1,ny,nx]);
-        assert!(phi.x.shape == [nz,ny,nx+1]);
-        assert!(phi.y.shape == [nz,ny+1,nx]);
-        assert!(phi.z.shape == [nz+1,ny,nx]);
+        assert_eq!(inductance.x.shape, [nz,ny,nx+1]);
+        assert_eq!(inductance.y.shape, [nz,ny+1,nx]);
+        assert_eq!(inductance.z.shape, [nz+1,ny,nx]);
+        assert_eq!(phi.x.shape, [nz,ny,nx+1]);
+        assert_eq!(phi.y.shape, [nz,ny+1,nx]);
+        assert_eq!(phi.z.shape, [nz+1,ny,nx]);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
