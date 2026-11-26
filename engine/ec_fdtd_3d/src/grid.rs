@@ -131,8 +131,8 @@ impl Grid {
         const COURANT_NUMBER_MAX: f32 = 0.98; // slightly less than 1 to guarantee stability
         const SPEED_OF_LIGHT: f32 = 299792458.0;
         let k_max: f32 = 1.0/dx_min + 1.0/dy_min + 1.0/dz_min;
-        let dt_max = COURANT_NUMBER_MAX/(SPEED_OF_LIGHT*k_max);
-        dt_max
+        
+        COURANT_NUMBER_MAX/(SPEED_OF_LIGHT*k_max)
     }
 
     pub fn init_unit_empty(&mut self) {

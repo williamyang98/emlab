@@ -13,7 +13,7 @@ pub struct NdGpuArray<T, const N: usize> {
 
 impl<T: Sized, const N: usize> NdGpuArray<T, N> {
     pub fn new(device: wgpu::Device, shape: [usize; N], label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
-        let total_elems = shape.iter().fold(1, |acc, &dim| acc*dim);
+        let total_elems = shape.iter().product::<usize>();
         let size_bytes = std::mem::size_of::<T>()*total_elems;
         let default_usage_flags = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let usage = usage.unwrap_or(default_usage_flags);
@@ -56,7 +56,7 @@ where
         let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("copy_buffer_to_buffer for async mapped_read"),
         });
-        command_encoder.copy_buffer_to_buffer(&self.data, 0, &readback, 0, self.data.size());
+        command_encoder.copy_buffer_to_buffer(&self.data, 0, readback, 0, self.data.size());
         queue.submit([command_encoder.finish()]);
 
         let (tx, rx) = oneshot::channel();
@@ -128,7 +128,7 @@ impl<T: bytemuck::Pod> GpuBuffer<T> {
         let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("copy_buffer_to_buffer for async mapped_read"),
         });
-        command_encoder.copy_buffer_to_buffer(&self.data, 0, &readback, 0, self.data.size());
+        command_encoder.copy_buffer_to_buffer(&self.data, 0, readback, 0, self.data.size());
         queue.submit([command_encoder.finish()]);
 
         let (tx, rx) = oneshot::channel();

@@ -10,12 +10,8 @@ members = [
 bytemuck = { version = "1.25.2", features = ["derive"] }
 cgmath = { version = "0.18.0" }
 futures = { version = "0.3.34" }
-glam = { version = "0.34.3", features = ["bytemuck"] }
-naga = { version = "30.0.2", features = ["wgsl-in", "wgsl-out"] }
-naga_oil = { version = "0.23.0" }
 ndarray = { version = "0.17.2" }
 pollster = { version = "1.0.3" }
 static_cell = { version = "2.1.1" }
 wgpu = { version = "30.0.2", features = ["naga-ir"] }
 wgsl_bindgen = { version = "0.23.3" }
-miette = { version = "7.6.0" }

@@ -55,7 +55,7 @@ async fn gpu_current_source_write_populates_uniform_params_for_each_axis() {
 
 #[pollster::test]
 async fn setup_new_initializes_grid_arrays_for_requested_size() {
-    let (device, queue) = get_test_harness().await;
+    let (device, _queue) = get_test_harness().await;
     let size = Vector3::new(2, 3, 4);
     let setup = Setup::new(device, size);
 
