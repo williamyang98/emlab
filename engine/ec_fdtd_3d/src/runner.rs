@@ -32,6 +32,9 @@ impl Default for CurrentSource {
     }
 }
 
+pub const MAX_INDUCTANCE: f32 = 1e10;
+pub const MAX_RESISTANCE: f32 = 1e10;
+
 #[derive(Clone)]
 pub struct GpuCurrentSource {
     pub cpu: CurrentSource,
@@ -126,8 +129,13 @@ impl Engine {
         let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bake_materials:command_encoder"),
         });
-        const MAX_INDUCTANCE: f32 = 1e10;
-        const MAX_RESISTANCE: f32 = 1e10;
+        // grid spacing and grid lines
+        setup.grid.grid_lines.x.write(queue);
+        setup.grid.grid_lines.y.write(queue);
+        setup.grid.grid_lines.z.write(queue);
+        setup.grid.grid_spacing.x.write(queue);
+        setup.grid.grid_spacing.y.write(queue);
+        setup.grid.grid_spacing.z.write(queue);
         // epsilon_r, sigma_k, mu_r -> resistance, inductance, capacitance
         setup.grid.epsilon_r.write(queue);
         setup.grid.sigma_k.write(queue);
@@ -153,6 +161,7 @@ impl Engine {
         self.params_bake_alpha_beta.cpu.size_x = setup.size.x as u32;
         self.params_bake_alpha_beta.cpu.size_y = setup.size.y as u32;
         self.params_bake_alpha_beta.cpu.size_z = setup.size.z as u32;
+        self.params_bake_alpha_beta.cpu.dt = setup.grid.dt;
         self.params_bake_alpha_beta.cpu.max_resistance = MAX_RESISTANCE;
         self.params_bake_alpha_beta.write(queue);
         self.kernel_bake_alpha_beta.create_pass(
@@ -167,6 +176,7 @@ impl Engine {
         self.params_bake_phi.cpu.size_x = setup.size.x as u32;
         self.params_bake_phi.cpu.size_y = setup.size.y as u32;
         self.params_bake_phi.cpu.size_z = setup.size.z as u32;
+        self.params_bake_phi.cpu.dt = setup.grid.dt;
         self.params_bake_phi.cpu.max_inductance = MAX_INDUCTANCE;
         self.params_bake_phi.write(queue);
         self.kernel_bake_phi.create_pass(

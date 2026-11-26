@@ -1,7 +1,13 @@
-use cgmath::Vector3;
-use ec_fdtd_3d::runner::{CurrentSource, Engine, GpuCurrentSource, Setup};
+use cgmath::{AbsDiffEq, Vector3};
+use ndarray::s;
+use ec_fdtd_3d::runner::{
+    CurrentSource, Engine, GpuCurrentSource, Setup,
+    MAX_RESISTANCE,
+};
 use gpu_common::{
-    ndgpuarray::{GpuVector3Ref, NdGpuArray}, primitives::Axis3D, tests::{fill_array3, get_test_harness, read_array},
+    ndgpuarray::{GpuVector3Ref, NdGpuArray},
+    primitives::Axis3D,
+    tests::{fill_array3, get_test_harness, read_array},
 };
 
 #[pollster::test]
@@ -117,17 +123,91 @@ async fn copy_voltage_current_to_gpu_uploads_every_component() {
     );
 }
 
+
+#[pollster::test]
+async fn bake_materials_unit_empty_grid() {
+    let (device, queue) = get_test_harness().await;
+    let size = Vector3 { x: 5, y: 5, z: 5 };
+    let mut setup = Setup::new(device.clone(), size);
+    setup.grid.init_unit_empty();
+
+    let mut engine = Engine::new(device.clone());
+    engine.bake_materials_to_gpu(&queue, &mut setup);
+    let epsilon_r = read_array(&device, &queue, &setup.grid.epsilon_r.gpu).await;
+    let mu_r = read_array(&device, &queue, &setup.grid.mu_r.gpu).await;
+    let sigma_k = read_array(&device, &queue, &setup.grid.sigma_k.gpu).await;
+    assert_eq!(setup.grid.epsilon_r.cpu, epsilon_r);
+    assert_eq!(setup.grid.mu_r.cpu, mu_r);
+    assert_eq!(setup.grid.sigma_k.cpu, sigma_k);
+    assert!(setup.grid.epsilon_r.cpu.iter().all(|value| value.is_finite()));
+    assert!(setup.grid.mu_r.cpu.iter().all(|value| value.is_finite()));
+    assert!(setup.grid.sigma_k.cpu.iter().all(|value| value.is_finite()));
+    // initial baked values are zeroed
+    assert!(setup.grid.bake_resistance.x.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_resistance.y.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_resistance.z.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_inductance.x.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_inductance.y.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_inductance.z.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_capacitance.x.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_capacitance.y.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_capacitance.z.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_alpha.x.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_alpha.y.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_alpha.z.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_beta.x.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_beta.y.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_beta.z.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_phi.x.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_phi.y.cpu.iter().all(|value| value == &0.0));
+    assert!(setup.grid.bake_phi.z.cpu.iter().all(|value| value == &0.0));
+    // bake materials
+    engine.copy_bake_materials_to_cpu(&queue, &mut setup).await;
+    // guarantee resistances, capacitances and inductances are finite
+    const MAX_REL_ERROR: f32 = 0.01;
+    const LENGTH: f32 = 1.0;
+    const AREA: f32 = LENGTH*LENGTH;
+    const EPSILON_0: f32 = 8.85e-12;
+    const MU_0: f32 = 1.26e-6;
+    const ESTIMATED_RESISTANCE: f32 = MAX_RESISTANCE; // Equation 3.3
+    const ESTIMATED_CAPACITANCE: f32 = EPSILON_0*AREA/LENGTH; // Equation 3.1
+    const ESTIMATED_INDUCTANCE: f32 = 0.5*MU_0*AREA/LENGTH; // Equation 3.2
+    assert!(setup.grid.bake_resistance.x.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
+    assert!(setup.grid.bake_resistance.y.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
+    assert!(setup.grid.bake_resistance.z.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
+    assert!(setup.grid.bake_inductance.x.cpu.slice(s![..,..,1..-1]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_INDUCTANCE, MAX_REL_ERROR*ESTIMATED_INDUCTANCE)));
+    assert!(setup.grid.bake_inductance.y.cpu.slice(s![..,1..-1,..]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_INDUCTANCE, MAX_REL_ERROR*ESTIMATED_INDUCTANCE)));
+    assert!(setup.grid.bake_inductance.z.cpu.slice(s![1..-1,..,..]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_INDUCTANCE, MAX_REL_ERROR*ESTIMATED_INDUCTANCE)));
+    assert!(setup.grid.bake_capacitance.x.cpu.slice(s![1..-1,1..-1,..]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_CAPACITANCE, MAX_REL_ERROR*ESTIMATED_CAPACITANCE)));
+    assert!(setup.grid.bake_capacitance.y.cpu.slice(s![1..-1,..,1..-1]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_CAPACITANCE, MAX_REL_ERROR*ESTIMATED_CAPACITANCE)));
+    assert!(setup.grid.bake_capacitance.z.cpu.slice(s![..,1..-1,1..-1]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_CAPACITANCE, MAX_REL_ERROR*ESTIMATED_CAPACITANCE)));
+    // guarantee optimised baked values alpha, beta and phi are finite
+    let estimated_alpha: f32 = 1.0/(1.0 + setup.grid.dt/(ESTIMATED_RESISTANCE*ESTIMATED_CAPACITANCE)); // Equation 3.6
+    let estimated_beta: f32 = setup.grid.dt/ESTIMATED_CAPACITANCE; // Equation 3.7
+    let estimated_phi: f32 = setup.grid.dt/ESTIMATED_INDUCTANCE; // Equation 3.12
+    assert!(setup.grid.bake_alpha.x.cpu.slice(s![1..-1,1..-1,..]).iter().all(|value| value.abs_diff_eq(&estimated_alpha, MAX_REL_ERROR*estimated_alpha)));
+    assert!(setup.grid.bake_alpha.y.cpu.slice(s![1..-1,..,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_alpha, MAX_REL_ERROR*estimated_alpha)));
+    assert!(setup.grid.bake_alpha.z.cpu.slice(s![..,1..-1,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_alpha, MAX_REL_ERROR*estimated_alpha)));
+    assert!(setup.grid.bake_beta.x.cpu.slice(s![1..-1,1..-1,..]).iter().all(|value| value.abs_diff_eq(&estimated_beta, MAX_REL_ERROR*estimated_beta)));
+    assert!(setup.grid.bake_beta.y.cpu.slice(s![1..-1,..,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_beta, MAX_REL_ERROR*estimated_beta)));
+    assert!(setup.grid.bake_beta.z.cpu.slice(s![..,1..-1,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_beta, MAX_REL_ERROR*estimated_beta)));
+    assert!(setup.grid.bake_phi.x.cpu.slice(s![..,..,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_phi, MAX_REL_ERROR*estimated_phi)));
+    assert!(setup.grid.bake_phi.y.cpu.slice(s![..,1..-1,..]).iter().all(|value| value.abs_diff_eq(&estimated_phi, MAX_REL_ERROR*estimated_phi)));
+    assert!(setup.grid.bake_phi.z.cpu.slice(s![1..-1,..,..]).iter().all(|value| value.abs_diff_eq(&estimated_phi, MAX_REL_ERROR*estimated_phi)));
+}
+
 #[pollster::test]
 async fn step_fdtd_is_finite() {
     let (device, queue) = get_test_harness().await;
-    let size = Vector3::new(2, 2, 2);
+    let size = Vector3::new(3, 3, 3);
     let mut setup = Setup::new(device.clone(), size);
-    let mut engine = Engine::new(device.clone());
+    setup.grid.init_unit_empty();
 
+    let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut setup);
+    engine.copy_bake_materials_to_cpu(&queue, &mut setup).await;
     engine.step_fdtd(&queue, &mut setup);
     engine.copy_voltage_current_to_cpu(&queue, &mut setup).await;
-
     let voltage = Vector3 {
         x: read_array(&device, &queue, &setup.grid.voltage.x.gpu).await,
         y: read_array(&device, &queue, &setup.grid.voltage.y.gpu).await,
@@ -138,7 +218,6 @@ async fn step_fdtd_is_finite() {
         y: read_array(&device, &queue, &setup.grid.current.y.gpu).await,
         z: read_array(&device, &queue, &setup.grid.current.z.gpu).await,
     };
-
     assert_eq!(setup.grid.voltage.x.cpu, voltage.x);
     assert_eq!(setup.grid.voltage.y.cpu, voltage.y);
     assert_eq!(setup.grid.voltage.z.cpu, voltage.z);

@@ -133,7 +133,27 @@ impl Grid {
         let k_max: f32 = 1.0/dx_min + 1.0/dy_min + 1.0/dz_min;
         let dt_max = COURANT_NUMBER_MAX/(SPEED_OF_LIGHT*k_max);
         dt_max
-  }
+    }
+
+    pub fn init_unit_empty(&mut self) {
+        let grid_spacing = 1.0;
+        self.grid_spacing.x.cpu.fill(grid_spacing);
+        self.grid_spacing.y.cpu.fill(grid_spacing);
+        self.grid_spacing.z.cpu.fill(grid_spacing);
+        for (i, v) in self.grid_lines.x.cpu.indexed_iter_mut() {
+            *v = i as f32 * grid_spacing;
+        }
+        for (i, v) in self.grid_lines.y.cpu.indexed_iter_mut() {
+            *v = i as f32 * grid_spacing;
+        }
+        for (i, v) in self.grid_lines.z.cpu.indexed_iter_mut() {
+            *v = i as f32 * grid_spacing;
+        }
+        self.epsilon_r.cpu.fill(1.0);
+        self.mu_r.cpu.fill(1.0);
+        self.sigma_k.cpu.fill(0.0);
+        self.dt = self.calculate_minimum_timestep();
+    }
 }
 
 fn get_vec3_max_size_bytes<T: bytemuck::Pod, const N: usize>(buffers: &Vector3<NdGpuArrayBinding<T, N>>) -> u64
