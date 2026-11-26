@@ -191,38 +191,34 @@ impl Engine {
     pub async fn copy_bake_materials_to_cpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
         // copy baked gpu buffers to cpu
         let readback_buffer = &setup.grid.readback_buffer;
-        let _result = join_all([
-            setup.grid.bake_resistance.x.mapped_read(queue, readback_buffer),
-            setup.grid.bake_resistance.y.mapped_read(queue, readback_buffer),
-            setup.grid.bake_resistance.z.mapped_read(queue, readback_buffer),
-            setup.grid.bake_capacitance.x.mapped_read(queue, readback_buffer),
-            setup.grid.bake_capacitance.y.mapped_read(queue, readback_buffer),
-            setup.grid.bake_capacitance.z.mapped_read(queue, readback_buffer),
-            setup.grid.bake_inductance.x.mapped_read(queue, readback_buffer),
-            setup.grid.bake_inductance.y.mapped_read(queue, readback_buffer),
-            setup.grid.bake_inductance.z.mapped_read(queue, readback_buffer),
-            setup.grid.bake_alpha.x.mapped_read(queue, readback_buffer),
-            setup.grid.bake_alpha.y.mapped_read(queue, readback_buffer),
-            setup.grid.bake_alpha.z.mapped_read(queue, readback_buffer),
-            setup.grid.bake_beta.x.mapped_read(queue, readback_buffer),
-            setup.grid.bake_beta.y.mapped_read(queue, readback_buffer),
-            setup.grid.bake_beta.z.mapped_read(queue, readback_buffer),
-            setup.grid.bake_phi.x.mapped_read(queue, readback_buffer),
-            setup.grid.bake_phi.y.mapped_read(queue, readback_buffer),
-            setup.grid.bake_phi.z.mapped_read(queue, readback_buffer),
-        ]).await;
+        setup.grid.bake_resistance.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_resistance.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_resistance.z.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_capacitance.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_capacitance.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_capacitance.z.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_inductance.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_inductance.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_inductance.z.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_alpha.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_alpha.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_alpha.z.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_beta.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_beta.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_beta.z.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_phi.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_phi.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.bake_phi.z.mapped_read(queue, readback_buffer).await;
     }
 
     pub async fn copy_voltage_current_to_cpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
         let readback_buffer = &setup.grid.readback_buffer;
-        let _result = join_all([
-            setup.grid.voltage.x.mapped_read(queue, readback_buffer),
-            setup.grid.voltage.y.mapped_read(queue, readback_buffer),
-            setup.grid.voltage.z.mapped_read(queue, readback_buffer),
-            setup.grid.current.x.mapped_read(queue, readback_buffer),
-            setup.grid.current.y.mapped_read(queue, readback_buffer),
-            setup.grid.current.z.mapped_read(queue, readback_buffer),
-        ]).await;
+        setup.grid.voltage.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.voltage.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.voltage.z.mapped_read(queue, readback_buffer).await;
+        setup.grid.current.x.mapped_read(queue, readback_buffer).await;
+        setup.grid.current.y.mapped_read(queue, readback_buffer).await;
+        setup.grid.current.z.mapped_read(queue, readback_buffer).await;
     }
 
     pub fn copy_voltage_current_to_gpu(&mut self, queue: &wgpu::Queue, setup: &Setup) {
