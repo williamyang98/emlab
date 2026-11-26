@@ -9,3 +9,7 @@ cgmath = { workspace = true }
 futures = { workspace = true }
 ndarray = { workspace = true }
 wgpu = { workspace = true }
+pollster = { workspace = true, optional = true }
+
+[features]
+tests = ["dep:pollster"]

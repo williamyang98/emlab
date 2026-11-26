@@ -3,7 +3,6 @@ use futures::future::join_all;
 use gpu_common::{
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray}, primitives::Axis3D,
 };
-use ndarray::Array3;
 use crate::grid::Grid;
 use crate::shaders::{
     kernel_apply_current_source::{KernelApplyCurrentSource, Params as ParamsCurrentSource},
@@ -16,8 +15,8 @@ use crate::shaders::{
 
 #[derive(Clone, Copy, Debug)]
 pub struct CurrentSource {
-    pub offset: Vector3<f32>,
-    pub size: Vector3<f32>,
+    pub offset: Vector3<u32>,
+    pub size: Vector3<u32>,
     pub direction: Axis3D,
     pub value: f32,
 }
@@ -25,8 +24,8 @@ pub struct CurrentSource {
 impl Default for CurrentSource {
     fn default() -> Self {
         Self {
-            offset: Vector3 { x: 0.0, y: 0.0, z: 0.0 },
-            size: Vector3 { x: 0.0, y: 0.0, z: 0.0 },
+            offset: Vector3 { x: 0, y: 0, z: 0 },
+            size: Vector3 { x: 0, y: 0, z: 0 },
             direction: Axis3D::X,
             value: 0.0,
         }
@@ -58,12 +57,12 @@ impl GpuCurrentSource {
         self.binding.cpu.data_size_x = nx as u32;
         self.binding.cpu.data_size_y = ny as u32;
         self.binding.cpu.data_size_z = nz as u32;
-        self.binding.cpu.source_size_x = self.cpu.size.x as u32;
-        self.binding.cpu.source_size_y = self.cpu.size.y as u32;
-        self.binding.cpu.source_size_z = self.cpu.size.z as u32;
-        self.binding.cpu.source_offset_x = self.cpu.offset.x as u32;
-        self.binding.cpu.source_offset_y = self.cpu.offset.y as u32;
-        self.binding.cpu.source_offset_z = self.cpu.offset.z as u32;
+        self.binding.cpu.source_size_x = self.cpu.size.x;
+        self.binding.cpu.source_size_y = self.cpu.size.y;
+        self.binding.cpu.source_size_z = self.cpu.size.z;
+        self.binding.cpu.source_offset_x = self.cpu.offset.x;
+        self.binding.cpu.source_offset_y = self.cpu.offset.y;
+        self.binding.cpu.source_offset_z = self.cpu.offset.z;
         self.binding.cpu.i_source = self.cpu.value;
         self.binding.write(queue);
     }
