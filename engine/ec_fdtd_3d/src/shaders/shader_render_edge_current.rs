@@ -10,7 +10,7 @@ use gpu_common::{
     camera_2d::Camera2D,
     mesh::SquareMesh,
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
-    primitives::{RGBA, Axis3D},
+    primitives::{RGBA, Topology3D},
 };
 
 #[repr(C)]
@@ -39,7 +39,7 @@ pub struct ShaderRenderEdgeCurrent {
     pub shader_module: wgpu::ShaderModule,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub pipeline_layout: wgpu::PipelineLayout,
-    pub render_pipelines: HashMap<Axis3D, Arc<wgpu::RenderPipeline>>,
+    pub render_pipelines: HashMap<Topology3D, Arc<wgpu::RenderPipeline>>,
     pub target_format: wgpu::TextureFormat,
     pub mesh: OnceCell<SquareMesh>,
 }
@@ -83,13 +83,14 @@ impl ShaderRenderEdgeCurrent {
         }
     }
 
-    fn get_render_pipeline(&mut self, axis_mode: Axis3D) -> Arc<wgpu::RenderPipeline> {
-        let key = axis_mode;
+    fn get_render_pipeline(&mut self, topology: Topology3D) -> Arc<wgpu::RenderPipeline> {
+        assert!(topology.is_edge(), "edge-current shader only supports edge topology");
+        let key = topology;
         if let Some(render_pipeline) = self.render_pipelines.get(&key) {
             return render_pipeline.clone();
         }
         let constants = &[
-            ("axis_mode", axis_mode as i32 as f64)
+            ("topology", topology as i32 as f64)
         ];
         let render_pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some(&format!("{}:render_pipeline:{:?}", self.label, key)),
@@ -134,7 +135,7 @@ impl ShaderRenderEdgeCurrent {
         texture_view: &wgpu::TextureView,
         clear_colour: wgpu::Color,
         mask_colour: wgpu::Color,
-        axis_mode: Axis3D,
+        topology: Topology3D,
         params: &mut GpuBufferBinding<Params>,
         camera: &mut Camera2D,
         grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
@@ -169,13 +170,15 @@ impl ShaderRenderEdgeCurrent {
         assert_eq!(current.x.shape, [nz,ny,nx+1]);
         assert_eq!(current.y.shape, [nz,ny+1,nx]);
         assert_eq!(current.z.shape, [nz+1,ny,nx]);
+        assert!(topology.is_edge(), "edge-current shader only supports edge topology");
 
-        let render_pipeline = self.get_render_pipeline(axis_mode);
+        let render_pipeline = self.get_render_pipeline(topology);
 
-        let edge_current_shape = match axis_mode {
-            Axis3D::X => Vector3 { x: nx, y: ny+1, z: nz+1 },
-            Axis3D::Y => Vector3 { x: nx+1, y: ny, z: nz+1 },
-            Axis3D::Z => Vector3 { x: nx+1, y: ny+1, z: nz },
+        let edge_current_shape = match topology {
+            Topology3D::EdgeX => Vector3 { x: nx, y: ny+1, z: nz+1 },
+            Topology3D::EdgeY => Vector3 { x: nx+1, y: ny, z: nz+1 },
+            Topology3D::EdgeZ => Vector3 { x: nx+1, y: ny+1, z: nz },
+            _ => unreachable!("edge-current topology has already been validated"),
         };
         let instance_count = edge_current_shape.x * edge_current_shape.y; // slice along z
         let mesh = self.mesh.get_or_init(|| {

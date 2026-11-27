@@ -12,12 +12,95 @@ pub struct RGBA<T> {
 
 unsafe impl<T: Pod> Pod for RGBA<T> {}
 
+/// Four-component shader vector with named fields.
+///
+/// This mirrors `vec4<f32>` in WGSL and `Vector4<f32>` in cgmath while
+/// staying directly usable in `#[repr(C)]` uniform buffers.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Zeroable, Debug)]
+pub struct Vec4f {
+    pub x: f32,
+    pub y: f32,
+    pub z: f32,
+    pub w: f32,
+}
+
+unsafe impl Pod for Vec4f {}
+
 #[repr(i32)]
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Axis3D {
     X = 0,
     Y = 1,
     Z = 2,
+}
+
+/// Shader-facing description of where a scalar field lives on the Yee grid.
+///
+/// The numeric values mirror the `TOPOLOGY_*` constants in the WGSL shaders.
+#[repr(i32)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Topology3D {
+    EdgeX = 0,
+    EdgeY = 1,
+    EdgeZ = 2,
+    FaceX = 3,
+    FaceY = 4,
+    FaceZ = 5,
+    Cell = 6,
+}
+
+impl Axis3D {
+    pub fn edge_topology(self) -> Topology3D {
+        match self {
+            Self::X => Topology3D::EdgeX,
+            Self::Y => Topology3D::EdgeY,
+            Self::Z => Topology3D::EdgeZ,
+        }
+    }
+
+    pub fn face_topology(self) -> Topology3D {
+        match self {
+            Self::X => Topology3D::FaceX,
+            Self::Y => Topology3D::FaceY,
+            Self::Z => Topology3D::FaceZ,
+        }
+    }
+}
+
+impl Topology3D {
+    pub const ALL: [Self; 7] = [
+        Self::EdgeX,
+        Self::EdgeY,
+        Self::EdgeZ,
+        Self::FaceX,
+        Self::FaceY,
+        Self::FaceZ,
+        Self::Cell,
+    ];
+
+    pub const EDGE: [Self; 3] = [Self::EdgeX, Self::EdgeY, Self::EdgeZ];
+
+    pub fn axis(self) -> Option<Axis3D> {
+        match self {
+            Self::EdgeX | Self::FaceX => Some(Axis3D::X),
+            Self::EdgeY | Self::FaceY => Some(Axis3D::Y),
+            Self::EdgeZ | Self::FaceZ => Some(Axis3D::Z),
+            Self::Cell => None,
+        }
+    }
+
+    pub fn is_edge(self) -> bool {
+        matches!(self, Self::EdgeX | Self::EdgeY | Self::EdgeZ)
+    }
+
+    pub fn is_face(self) -> bool {
+        matches!(self, Self::FaceX | Self::FaceY | Self::FaceZ)
+    }
+
+    pub fn is_cell(self) -> bool {
+        matches!(self, Self::Cell)
+    }
 }
 
 pub trait HasAxis3D {

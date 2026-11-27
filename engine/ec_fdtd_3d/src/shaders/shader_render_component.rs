@@ -10,20 +10,11 @@ use gpu_common::{
     camera_2d::Camera2D,
     mesh::SquareMesh,
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
-    primitives::RGBA,
+    primitives::{RGBA, Topology3D},
 };
 
-#[repr(i32)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ComponentMode {
-    EdgeX = 0,
-    EdgeY = 1,
-    EdgeZ = 2,
-    FaceX = 3,
-    FaceY = 4,
-    FaceZ= 5,
-    Cell = 6,
-}
+/// Backwards-compatible name for the shared topology enum.
+pub type ComponentMode = Topology3D;
 
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -54,7 +45,7 @@ const _: () = {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct PipelineKey {
-    pub component_mode: ComponentMode,
+    pub topology: Topology3D,
     pub colour_mode: ColourMode,
 }
 
@@ -107,16 +98,16 @@ impl ShaderRenderComponent {
         }
     }
 
-    fn get_render_pipeline(&mut self, component_mode: ComponentMode, colour_mode: ColourMode) -> Arc<wgpu::RenderPipeline> {
+    fn get_render_pipeline(&mut self, topology: Topology3D, colour_mode: ColourMode) -> Arc<wgpu::RenderPipeline> {
         let key = PipelineKey {
-            component_mode,
+            topology,
             colour_mode,
         };
         if let Some(render_pipeline) = self.render_pipelines.get(&key) {
             return render_pipeline.clone();
         };
         let constants = &[
-            ("component_mode", component_mode as i32 as f64),
+            ("topology", topology as i32 as f64),
             ("colour_mode", colour_mode as i32 as f64),
         ];
         let render_pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
@@ -162,7 +153,7 @@ impl ShaderRenderComponent {
         texture_view: &wgpu::TextureView,
         clear_colour: wgpu::Color,
         mask_colour: wgpu::Color,
-        component_mode: ComponentMode,
+        topology: Topology3D,
         colour_mode: ColourMode,
         params: &mut GpuBufferBinding<Params>,
         camera: &mut Camera2D,
@@ -196,8 +187,8 @@ impl ShaderRenderComponent {
         assert_eq!(grid_lines.x.shape, [nx+1]);
         assert_eq!(grid_lines.y.shape, [ny+1]);
 
-        let render_pipeline = self.get_render_pipeline(component_mode, colour_mode);
-        let data_shape = get_data_shape(Vector3 { x: nx, y: ny, z: nz }, component_mode);
+        let render_pipeline = self.get_render_pipeline(topology, colour_mode);
+        let data_shape = get_data_shape(Vector3 { x: nx, y: ny, z: nz }, topology);
         assert_eq!(data.shape, [data_shape.z, data_shape.y, data_shape.x]);
 
         let instance_count = data_shape.x*data_shape.y; // slice along z
@@ -243,17 +234,17 @@ impl ShaderRenderComponent {
     }
 }
 
-fn get_data_shape(size: Vector3<usize>, component_mode: ComponentMode) -> Vector3<usize> {
+fn get_data_shape(size: Vector3<usize>, topology: Topology3D) -> Vector3<usize> {
     let nx = size.x;
     let ny = size.y;
     let nz = size.z;
-    match component_mode {
-        ComponentMode::EdgeX => Vector3 { x: nx, y: ny+1, z: nz+1 },
-        ComponentMode::EdgeY => Vector3 { x: nx+1, y: ny, z: nz+1 },
-        ComponentMode::EdgeZ => Vector3 { x: nx+1, y: ny+1, z: nz },
-        ComponentMode::FaceX => Vector3 { x: nx+1, y: ny, z: nz },
-        ComponentMode::FaceY => Vector3 { x: nx, y: ny+1, z: nz },
-        ComponentMode::FaceZ => Vector3 { x: nx, y: ny, z: nz+1 },
-        ComponentMode::Cell => Vector3 { x: nx, y: ny, z: nz },
+    match topology {
+        Topology3D::EdgeX => Vector3 { x: nx, y: ny+1, z: nz+1 },
+        Topology3D::EdgeY => Vector3 { x: nx+1, y: ny, z: nz+1 },
+        Topology3D::EdgeZ => Vector3 { x: nx+1, y: ny+1, z: nz },
+        Topology3D::FaceX => Vector3 { x: nx+1, y: ny, z: nz },
+        Topology3D::FaceY => Vector3 { x: nx, y: ny+1, z: nz },
+        Topology3D::FaceZ => Vector3 { x: nx, y: ny, z: nz+1 },
+        Topology3D::Cell => Vector3 { x: nx, y: ny, z: nz },
     }
 }

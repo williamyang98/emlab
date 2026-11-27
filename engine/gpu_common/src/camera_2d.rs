@@ -1,7 +1,22 @@
-use crate::ndgpuarray::GpuBuffer;
+use bytemuck::{Pod, Zeroable};
 use cgmath::Vector2;
 
-pub type Matrix3x3f = [[f32; 4]; 3];
+use crate::{ndgpuarray::GpuBuffer, primitives::Vec4f};
+
+/// A 3x3 affine transform padded to three `vec4<f32>` columns.
+///
+/// The fourth component of each column is padding so the Rust layout matches
+/// WGSL's `mat3x3<f32>` layout.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
+pub struct PaddedMatrix3x3 {
+    pub col_x: Vec4f,
+    pub col_y: Vec4f,
+    pub col_z: Vec4f,
+}
+
+/// Backwards-compatible name for the padded shader matrix.
+pub type Matrix3x3f = PaddedMatrix3x3;
 
 #[derive(Clone)]
 pub struct Camera2D {
@@ -31,11 +46,11 @@ impl Camera2D {
         // x' = H/W * z*(x + x0) = H/W*z*x + H/W*z*x0
         // y' = z*(y+y0) = z*y + z*y0
         // [x', y', 1.0] = A * [x, y, 1.0]
-        self.data[0][0] = self.zoom/self.aspect_ratio;
-        self.data[0][2] = self.zoom/self.aspect_ratio*self.offset.x;
-        self.data[1][1] = self.zoom;
-        self.data[1][2] = self.zoom*self.offset.y;
-        self.data[2][2] = 1.0;
+        self.data.col_x.x = self.zoom / self.aspect_ratio;
+        self.data.col_x.z = self.zoom / self.aspect_ratio * self.offset.x;
+        self.data.col_y.y = self.zoom;
+        self.data.col_y.z = self.zoom * self.offset.y;
+        self.data.col_z.z = 1.0;
         self.gpu.write(queue, &self.data);
     }
 }

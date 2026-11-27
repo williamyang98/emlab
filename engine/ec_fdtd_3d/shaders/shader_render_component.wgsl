@@ -18,14 +18,14 @@ struct Params {
 @group(0) @binding(3) var<storage, read> y: array<f32>; // [y+1]
 @group(0) @binding(4) var<storage, read> data: array<f32>; // get_data_size()
 
-const COMPONENT_MODE_EDGE_X: i32 = 0;
-const COMPONENT_MODE_EDGE_Y: i32 = 1;
-const COMPONENT_MODE_EDGE_Z: i32 = 2;
-const COMPONENT_MODE_FACE_X: i32 = 3;
-const COMPONENT_MODE_FACE_Y: i32 = 4;
-const COMPONENT_MODE_FACE_Z: i32 = 5;
-const COMPONENT_MODE_CELL: i32 = 6;
-override component_mode = COMPONENT_MODE_EDGE_X;
+const TOPOLOGY_EDGE_X: i32 = 0;
+const TOPOLOGY_EDGE_Y: i32 = 1;
+const TOPOLOGY_EDGE_Z: i32 = 2;
+const TOPOLOGY_FACE_X: i32 = 3;
+const TOPOLOGY_FACE_Y: i32 = 4;
+const TOPOLOGY_FACE_Z: i32 = 5;
+const TOPOLOGY_CELL: i32 = 6;
+override topology = TOPOLOGY_EDGE_X;
 
 const COLOUR_MODE_POSITIVE_NEGATIVE: i32 = 0;
 const COLOUR_MODE_INVERSE_POSITIVE: i32 = 1;
@@ -55,19 +55,19 @@ fn get_data_size() -> vec3<i32> {
     let Ny = i32(params.grid_size_y);
     let Nx = i32(params.grid_size_x);
     let Nz = i32(params.grid_size_z);
-    if (component_mode == COMPONENT_MODE_EDGE_X) {
+    if (topology == TOPOLOGY_EDGE_X) {
         return vec3<i32>(Nx,Ny+1,Nz+1);
-    } else if (component_mode == COMPONENT_MODE_EDGE_Y) {
+    } else if (topology == TOPOLOGY_EDGE_Y) {
         return vec3<i32>(Nx+1,Ny,Nz+1);
-    } else if (component_mode == COMPONENT_MODE_EDGE_Z) {
+    } else if (topology == TOPOLOGY_EDGE_Z) {
         return vec3<i32>(Nx+1,Ny+1,Nz);
-    } else if (component_mode == COMPONENT_MODE_FACE_X) {
+    } else if (topology == TOPOLOGY_FACE_X) {
         return vec3<i32>(Nx+1,Ny,Nz);
-    } else if (component_mode == COMPONENT_MODE_FACE_Y) {
+    } else if (topology == TOPOLOGY_FACE_Y) {
         return vec3<i32>(Nx,Ny+1,Nz);
-    } else if (component_mode == COMPONENT_MODE_FACE_Z) {
+    } else if (topology == TOPOLOGY_FACE_Z) {
         return vec3<i32>(Nx,Ny,Nz+1);
-    } else if (component_mode == COMPONENT_MODE_CELL) {
+    } else if (topology == TOPOLOGY_CELL) {
         return vec3<i32>(Nx,Ny,Nz);
     } else {
         return vec3<i32>(0, 0, 0);
@@ -95,21 +95,21 @@ fn vertex_main(
     var x_offset: f32 = 0.0;
     var y_offset: f32 = 0.0;
 
-    if (component_mode == COMPONENT_MODE_EDGE_X) {
+    if (topology == TOPOLOGY_EDGE_X) {
         dx = get_dx(i);
         let dy0 = get_dy(j-1);
         let dy1 = get_dy(j);
         dy = (dy0+dy1)/2.0;
         x_offset = x[i];
         y_offset = y[j]-dy0/2.0;
-    } else if (component_mode == COMPONENT_MODE_EDGE_Y) {
+    } else if (topology == TOPOLOGY_EDGE_Y) {
         let dx0 = get_dx(i-1);
         let dx1 = get_dx(i);
         dy = get_dy(j);
         dx = (dx0+dx1)/2.0;
         x_offset = x[i]-dx0/2.0;
         y_offset = y[j];
-    } else if (component_mode == COMPONENT_MODE_EDGE_Z) {
+    } else if (topology == TOPOLOGY_EDGE_Z) {
         let dx0 = get_dx(i-1);
         let dx1 = get_dx(i);
         let dy0 = get_dy(j-1);
@@ -118,26 +118,26 @@ fn vertex_main(
         dy = (dy0+dy1)/2.0;
         x_offset = x[i]-dx0/2.0;
         y_offset = y[j]-dy0/2.0;
-    } else if (component_mode == COMPONENT_MODE_FACE_X) {
+    } else if (topology == TOPOLOGY_FACE_X) {
         let dx0 = get_dx(i-1);
         let dx1 = get_dx(i);
         dy = get_dy(j);
         dx = (dx0+dx1)/2.0;
         x_offset = x[i]-dx0/2.0;
         y_offset = y[j];
-    } else if (component_mode == COMPONENT_MODE_FACE_Y) {
+    } else if (topology == TOPOLOGY_FACE_Y) {
         dx = get_dx(i);
         let dy0 = get_dy(j-1);
         let dy1 = get_dy(j);
         dy = (dy0+dy1)/2.0;
         x_offset = x[i];
         y_offset = y[j]-dy0/2.0;
-    } else if (component_mode == COMPONENT_MODE_FACE_Z) {
+    } else if (topology == TOPOLOGY_FACE_Z) {
         dx = get_dx(i);
         dy = get_dy(j);
         x_offset = x[i];
         y_offset = y[j];
-    } else if (component_mode == COMPONENT_MODE_CELL) {
+    } else if (topology == TOPOLOGY_CELL) {
         dx = get_dx(i);
         dy = get_dy(j);
         x_offset = x[i];

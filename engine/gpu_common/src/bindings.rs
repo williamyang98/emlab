@@ -26,6 +26,23 @@ pub fn layout_storage(binding: u32, visibility: wgpu::ShaderStages, read_only: b
     }
 }
 
+pub fn layout_storage_texture_3d_write(
+    binding: u32,
+    visibility: wgpu::ShaderStages,
+    format: wgpu::TextureFormat,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility,
+        ty: wgpu::BindingType::StorageTexture {
+            access: wgpu::StorageTextureAccess::WriteOnly,
+            format,
+            view_dimension: wgpu::TextureViewDimension::D3,
+        },
+        count: None,
+    }
+}
+
 pub fn bind_gpu_buffer(binding: u32, buffer: &'_ wgpu::Buffer) -> wgpu::BindGroupEntry<'_> {
     let size_bytes = NonZeroU64::try_from(buffer.size()).expect("Binded gpu buffer must be greater than 0 bytes in size");
     wgpu::BindGroupEntry {

@@ -20,10 +20,10 @@ struct Params {
 @group(0) @binding(5) var<storage,read> Iy: array<f32>; // [z,y+1,x]
 @group(0) @binding(6) var<storage,read> Iz: array<f32>; // [z+1,y,x]
 
-const AXIS_MODE_X: i32 = 0;
-const AXIS_MODE_Y: i32 = 1;
-const AXIS_MODE_Z: i32 = 2;
-override axis_mode = AXIS_MODE_X;
+const TOPOLOGY_EDGE_X: i32 = 0;
+const TOPOLOGY_EDGE_Y: i32 = 1;
+const TOPOLOGY_EDGE_Z: i32 = 2;
+override topology = TOPOLOGY_EDGE_X;
 
 struct VertexOut {
     @builtin(position) vertex_position : vec4f,
@@ -78,11 +78,11 @@ fn get_edge_current_shape() -> vec3<i32> {
     let Ny = i32(params.size_y);
     let Nx = i32(params.size_x);
     let Nz = i32(params.size_z);
-    if (axis_mode == AXIS_MODE_X) {
+    if (topology == TOPOLOGY_EDGE_X) {
         return vec3<i32>(Nx,Ny+1,Nz+1);
-    } else if (axis_mode == AXIS_MODE_Y) {
+    } else if (topology == TOPOLOGY_EDGE_Y) {
         return vec3<i32>(Nx+1,Ny,Nz+1);
-    } else if (axis_mode == AXIS_MODE_Z) {
+    } else if (topology == TOPOLOGY_EDGE_Z) {
         return vec3<i32>(Nx+1,Ny+1,Nz);
     } else {
         return vec3<i32>(0, 0, 0);
@@ -112,21 +112,21 @@ fn vertex_main(
     var x_offset: f32 = 0.0;
     var y_offset: f32 = 0.0;
 
-    if (axis_mode == AXIS_MODE_X) {
+    if (topology == TOPOLOGY_EDGE_X) {
         dx = get_dx(i);
         let dy0 = get_dy(j-1);
         let dy1 = get_dy(j);
         dy = (dy0+dy1)/2.0;
         x_offset = x[i];
         y_offset = y[j]-dy0/2.0;
-    } else if (axis_mode == AXIS_MODE_Y) {
+    } else if (topology == TOPOLOGY_EDGE_Y) {
         let dx0 = get_dx(i-1);
         let dx1 = get_dx(i);
         dy = get_dy(j);
         dx = (dx0+dx1)/2.0;
         x_offset = x[i]-dx0/2.0;
         y_offset = y[j];
-    } else if (axis_mode == AXIS_MODE_Z) {
+    } else if (topology == TOPOLOGY_EDGE_Z) {
         let dx0 = get_dx(i-1);
         let dx1 = get_dx(i);
         let dy0 = get_dy(j-1);
@@ -158,15 +158,15 @@ fn vertex_main(
     let Iz_i1j1k = get_Iz(i,j,k);
     let Iz_i1j0k = get_Iz(i,j-1,k);
     var I_edge: f32 = 0.0;
-    if (axis_mode == AXIS_MODE_X) {
+    if (topology == TOPOLOGY_EDGE_X) {
         // Equation 3.8
         let cIx_i1jk = Iz_i1j0k + Iy_i1jk1 - Iz_i1j1k - Iy_i1jk0;
         I_edge = cIx_i1jk;
-    } else if (axis_mode == AXIS_MODE_Y) {
+    } else if (topology == TOPOLOGY_EDGE_Y) {
         // Equation 3.9
         let cIy_ij1k = Ix_ij1k0 + Iz_i1j1k - Ix_ij1k1 - Iz_i0j1k;
         I_edge = cIy_ij1k;
-    } else if (axis_mode == AXIS_MODE_Z) {
+    } else if (topology == TOPOLOGY_EDGE_Z) {
         // Equation 3.10
         let cIz_ijk1 = Iy_i0jk1 + Ix_ij1k1 - Iy_i1jk1 - Ix_ij0k1;
         I_edge = cIz_ijk1;
