@@ -1,13 +1,19 @@
 use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex}};
-use cgmath::Vector3;
-use visualiser::window::{EguiApp, UserEvent, WinitApplication};
-use ec_fdtd_3d::runner::{Setup, Engine};
+use cgmath::{Vector2, Vector3};
 use futures::{SinkExt, channel::mpsc};
+use ec_fdtd_3d::runner::{Engine, GpuCurrentSource, Setup};
+use gpu_common::primitives::Axis3D;
+use visualiser::{
+    ec_fdtd_3d_viewer::{GridComponents, GridViewer},
+    window::{EguiApp, UserEvent, WinitApplication},
+};
 
 #[derive(Clone, Copy, Debug)]
 enum ExecutorCommand {
     Start,
     Stop,
+    Reset,
+    Step,
     Terminate,
 }
 
@@ -51,13 +57,14 @@ impl Executor {
     }
 
     async fn init(&mut self) {
+        let _wgpu_lock = self.wgpu_lock.lock().unwrap();
         let mut setup = self.setup.lock().unwrap();
-        setup.grid.init_unit_empty();
         self.engine.bake_materials_to_gpu(&self.queue, &mut setup);
         self.engine.copy_bake_materials_to_cpu(&self.queue, &mut setup).await;
     }
 
     fn step(&mut self, total_steps: usize) {
+        let _wgpu_lock = self.wgpu_lock.lock().unwrap();
         let mut setup = self.setup.lock().unwrap();
         for _ in 0..total_steps {
             self.engine.step_fdtd(&self.queue, &mut setup);
@@ -71,13 +78,18 @@ impl Executor {
         }).unwrap();
     }
 
-    pub async fn run(&mut self) {
-        const TOTAL_STEPS: usize = 128;
-        let wgpu_lock = self.wgpu_lock.clone();
-        let lock = wgpu_lock.lock().unwrap();
-        self.init().await;
-        drop(lock);
+    fn reset(&mut self) {
+        let _wgpu_lock = self.wgpu_lock.lock().unwrap();
+        let mut setup = self.setup.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap();
+        self.engine.copy_voltage_current_to_gpu(&self.queue, &mut setup);
+        stats.current_step = 0;
+        setup.sources[0].cpu.value = 1.0;
+    }
 
+    pub async fn run(&mut self) {
+        const RUNNING_STEP_STRIDE: usize = 32;
+        self.init().await;
         loop {
             let command = if !self.stats.lock().unwrap().is_running {
                 let command = self.rx_commands.recv().await;
@@ -98,9 +110,10 @@ impl Executor {
                 }
             };
 
-            match command {
+            let total_steps = match command {
                 Some(ExecutorCommand::Start) => {
                     self.stats.lock().unwrap().is_running = true;
+                    RUNNING_STEP_STRIDE
                 },
                 Some(ExecutorCommand::Stop) => {
                     self.stats.lock().unwrap().is_running = false;
@@ -109,13 +122,27 @@ impl Executor {
                 Some(ExecutorCommand::Terminate) => {
                     break;
                 }, 
-                None => (), // continue doing whatever we are doing
+                Some(ExecutorCommand::Reset) => {
+                    self.reset();
+                    continue;
+                },
+                Some(ExecutorCommand::Step) => {
+                    1
+                }, 
+                None => RUNNING_STEP_STRIDE, // continue doing whatever we are doing
             };
 
-            let lock = wgpu_lock.lock().unwrap();
-            self.step(TOTAL_STEPS);
-            drop(lock);
-            self.stats.lock().unwrap().current_step += 1;
+            self.step(total_steps);
+
+            let mut stats = self.stats.lock().unwrap();
+            stats.current_step += 1;
+            if stats.current_step > 128 {
+                let mut setup = self.setup.lock().unwrap();
+                let source = &mut setup.sources[0];
+                source.cpu.value = 0.0;
+            }
+            drop(stats);
+
             let _result = self.tx_commands.send_event(UserEvent::ForceRefresh);
         }
     }
@@ -130,6 +157,7 @@ struct UiApp {
     wgpu_lock: Arc<Mutex<()>>,
     device: wgpu::Device,
     queue: wgpu::Queue,
+    grid_viewer: GridViewer,
 }
 
 impl UiApp {
@@ -141,6 +169,13 @@ impl UiApp {
         device: wgpu::Device,
         queue: wgpu::Queue,
     ) -> Self {
+        let mut grid_viewer = GridViewer::new(
+            device.clone(),
+            queue.clone(),
+            Vector2 { x: 512, y: 256 },
+        );
+        let components: GridComponents = (&setup.lock().unwrap().grid).into();
+        grid_viewer.components = Some(components);
         Self {
             name: "Arthur".to_owned(),
             age: 42,
@@ -150,11 +185,16 @@ impl UiApp {
             wgpu_lock,
             device,
             queue,
+            grid_viewer,
         }
     }
 }
 
 impl EguiApp for UiApp {
+    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        self.grid_viewer.on_egui_init(renderer);
+    }
+
     fn on_ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
             ui.heading("My egui Application");
@@ -171,20 +211,29 @@ impl EguiApp for UiApp {
             let stats = self.stats.lock().unwrap();
             ui.label(format!("Current step: {}", stats.current_step));
             ui.label(format!("Hello '{}', age {}", self.name, self.age));
-            if !stats.is_running {
-                if ui.button("Start").clicked() {
-                    let _result = self.tx_commands.start_send(ExecutorCommand::Start);
+            ui.horizontal(|ui| {
+                if !stats.is_running {
+                    if ui.button("Start").clicked() {
+                        let _result = self.tx_commands.start_send(ExecutorCommand::Start);
+                    }
+                } else {
+                    if ui.button("Stop").clicked() {
+                        let _result = self.tx_commands.start_send(ExecutorCommand::Stop);
+                    }
                 }
-            } else {
-                if ui.button("Stop").clicked() {
-                    let _result = self.tx_commands.start_send(ExecutorCommand::Stop);
+                if ui.button("Step").clicked() {
+                    let _result = self.tx_commands.start_send(ExecutorCommand::Step);
                 }
-            }
+                if ui.button("Reset").clicked() {
+                    let _result = self.tx_commands.start_send(ExecutorCommand::Reset);
+                }
+            });
+            self.grid_viewer.render(ui);
         });
     }
 
-    fn on_command_encoder(&mut self, encoder: &wgpu::CommandEncoder, renderer: &egui_wgpu::Renderer) {
-        // custom shaders here
+    fn on_command_encoder(&mut self, command_encoder: &mut wgpu::CommandEncoder, renderer: &mut egui_wgpu::Renderer) {
+        self.grid_viewer.on_command_encoder(command_encoder, renderer);
     }
 
     fn get_wgpu_lock(&self) -> Arc<Mutex<()>> {
@@ -244,7 +293,16 @@ fn main() -> anyhow::Result<()> {
     let queue = wgpu_init.queue;
 
     let size = Vector3 { x: 256, y: 256, z: 32 };
-    let setup = Setup::new(device.clone(), size);
+    let mut setup = Setup::new(device.clone(), size);
+    setup.grid.init_unit_empty();
+
+    let mut current_source = GpuCurrentSource::new(device.clone(), Some("current_source_0"));
+    current_source.cpu.direction = Axis3D::Z;
+    current_source.cpu.size = Vector3 { x: 1, y: 1, z: 16 };
+    current_source.cpu.offset = Vector3 { x: 128, y: 128, z: 8 };
+    current_source.cpu.value = 1.0;
+    setup.sources.push(current_source);
+
     let setup = Arc::new(Mutex::new(setup));
     let wgpu_lock = Arc::new(Mutex::new(()));
 

@@ -3,10 +3,12 @@ use std::rc::Rc;
 use std::cell::RefCell;
 
 pub trait EguiApp {
+    // egui initialisation
+    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer);
     // regular egui ui
     fn on_ui(&mut self, ui: &mut egui::Ui);
     // custom shaders in components that need a command encoder
-    fn on_command_encoder(&mut self, encoder: &wgpu::CommandEncoder, renderer: &egui_wgpu::Renderer);
+    fn on_command_encoder(&mut self, encoder: &mut wgpu::CommandEncoder, renderer: &mut egui_wgpu::Renderer);
     // prevent the egui app from doing surface.configure() when the compute thread is using the queue
     fn get_wgpu_lock(&self) -> Arc<Mutex<()>>;
 }
@@ -39,6 +41,7 @@ impl WgpuWindow {
         queue: wgpu::Queue,
         ui: Rc<RefCell<dyn EguiApp>>,
     ) -> anyhow::Result<Self> {
+        let wgpu_lock = ui.borrow_mut().get_wgpu_lock();
         let window = Arc::new(window);
         let initial_window_size = window.inner_size();
 
@@ -48,9 +51,12 @@ impl WgpuWindow {
             .ok_or(anyhow::Error::msg("Failed to get default config for wgpu surface"))?;
         surface_config.format = wgpu::TextureFormat::Bgra8Unorm;
         surface_config.present_mode = wgpu::PresentMode::AutoVsync;
-        surface.configure(&device, &surface_config);
 
-        let egui_renderer = egui_wgpu::Renderer::new(
+        let lock = wgpu_lock.lock().unwrap();
+        surface.configure(&device, &surface_config);
+        drop(lock);
+
+        let mut egui_renderer = egui_wgpu::Renderer::new(
             &device,
             surface_config.format,
             egui_wgpu::RendererOptions::default(),
@@ -65,7 +71,7 @@ impl WgpuWindow {
             window.theme(),
             None,
         );
-        let wgpu_lock = ui.borrow_mut().get_wgpu_lock();
+        ui.borrow_mut().on_init(&mut egui_renderer);
 
         Ok(Self {
             window,
@@ -183,13 +189,19 @@ impl WgpuWindow {
         let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("main_window_command_encoder"),
         });
+        // our own pre render-pass wgpu passes
         self.ui.borrow_mut().on_command_encoder(&mut encoder, renderer);
+        // update and free textures
         for (texture_id, image_deltas) in full_output.textures_delta.set.iter_mut() {
             while let Some(image_delta) = image_deltas.pop() {
                 renderer.update_texture(&self.device, &self.queue, *texture_id, &image_delta);
             }
         }
+        for texture_id in full_output.textures_delta.free.iter() {
+            renderer.free_texture(&texture_id);
+        }
         full_output.textures_delta.clear();
+        // start egui render pass
         let _command_buffers = renderer.update_buffers(&self.device, &self.queue, &mut encoder, paint_jobs.as_slice(), &screen_descriptor);
         let render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("egui_render_pass"),

@@ -3129,6 +3129,7 @@ dependencies = [
  "env_logger",
  "futures",
  "futures-timer",
+ "gpu_common",
  "log",
  "ndarray",
  "pollster",

@@ -20,4 +20,6 @@ ndarray = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 wgpu = { workspace = true }
 winit = { workspace = true }
+# our own local dependencies
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
