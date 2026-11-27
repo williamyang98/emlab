@@ -1,5 +1,4 @@
 use cgmath::Vector3;
-use futures::future::join_all;
 use gpu_common::{
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray}, primitives::Axis3D,
 };
