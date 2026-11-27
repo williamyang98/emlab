@@ -15,7 +15,8 @@ pub struct Camera2D {
 
 impl Camera2D {
     pub fn new(device: wgpu::Device) -> Self {
-        let gpu = GpuBuffer::new(device.clone(), Some("camera_2d"), None, None);
+        let usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM;
+        let gpu = GpuBuffer::new(device.clone(), Some("camera_2d"), Some(usage_flags), None);
         Self {
             device,
             gpu,
