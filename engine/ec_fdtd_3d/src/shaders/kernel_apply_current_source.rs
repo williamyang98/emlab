@@ -94,16 +94,17 @@ impl KernelApplyCurrentSource {
         voltage: &NdGpuArray<f32, 3>, beta: &NdGpuArray<f32, 3>,
         params: &GpuBufferBinding<Params>,
     ) {
+        let [nz, ny, nx] = voltage.shape;
         let dispatch_size: Vector3<u32> = Vector3 {
             x: (params.cpu.source_size_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
             y: (params.cpu.source_size_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
             z: (params.cpu.source_size_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
         };
-        let nx = params.cpu.data_size_x as usize;
-        let ny = params.cpu.data_size_x as usize;
-        let nz = params.cpu.data_size_x as usize;
         assert_eq!(voltage.shape, [nz,ny,nx]);
         assert_eq!(beta.shape, [nz,ny,nx]);
+        assert_eq!(params.cpu.data_size_x as usize, nx);
+        assert_eq!(params.cpu.data_size_y as usize, ny);
+        assert_eq!(params.cpu.data_size_z as usize, nz);
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),

@@ -1,6 +1,6 @@
 use cgmath::Vector3;
 use gpu_common::{
-    ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray}, primitives::Axis3D,
+    ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray}, primitives::{Axis3D, HasAxis3D},
 };
 use crate::grid::Grid;
 use crate::shaders::{
@@ -49,16 +49,10 @@ impl GpuCurrentSource {
         }
     }
 
-    pub fn write(&mut self, queue: &wgpu::Queue, current: &Vector3<&NdGpuArray<f32, 3>>) {
-        let shape = match self.cpu.direction {
-            Axis3D::X => current.x.shape,
-            Axis3D::Y => current.y.shape,
-            Axis3D::Z => current.z.shape,
-        };
-        let [nz, ny, nx]: [usize; 3] = shape;
-        self.binding.cpu.data_size_x = nx as u32;
-        self.binding.cpu.data_size_y = ny as u32;
-        self.binding.cpu.data_size_z = nz as u32;
+    pub fn write(&mut self, queue: &wgpu::Queue, data_size: Vector3<usize>) {
+        self.binding.cpu.data_size_x = data_size.x as u32;
+        self.binding.cpu.data_size_y = data_size.y as u32;
+        self.binding.cpu.data_size_z = data_size.z as u32;
         self.binding.cpu.source_size_x = self.cpu.size.x;
         self.binding.cpu.source_size_y = self.cpu.size.y;
         self.binding.cpu.source_size_z = self.cpu.size.z;
@@ -243,9 +237,21 @@ impl Engine {
             label: Some("step_fdtd:comamnd_encoder"),
         });
         for source in setup.sources.iter_mut() {
-            // TODO: Apply source value here
-            source.cpu.value = 0.0;
-            source.write(queue, &setup.grid.current.as_vec_ref());
+            let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
+            let beta = setup.grid.bake_beta.get_axis(source.cpu.direction);
+            let [nz, ny, nx] = voltage.gpu.shape;
+            let data_size = Vector3 {
+                x: nx,
+                y: ny,
+                z: nz,
+            };
+            source.write(queue, data_size);
+            self.kernel_apply_current_source.create_pass(
+                &mut command_encoder,
+                &voltage.gpu,
+                &beta.gpu,
+                &source.binding,
+            );
         }
         self.kernel_update_voltage.create_pass(
             &mut command_encoder,

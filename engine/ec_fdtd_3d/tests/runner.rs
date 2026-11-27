@@ -5,20 +5,18 @@ use ec_fdtd_3d::runner::{
     MAX_RESISTANCE,
 };
 use gpu_common::{
-    ndgpuarray::{GpuVector3Ref, NdGpuArray},
-    primitives::Axis3D,
-    tests::{fill_array3, get_test_harness, read_array},
+    ndgpuarray::{GpuVector3Ref, NdGpuArray}, primitives::{Axis3D, HasAxis3D}, tests::{fill_array3, get_test_harness, read_array},
 };
 
 #[pollster::test]
 async fn gpu_current_source_write_populates_uniform_params_for_each_axis() {
     let (device, queue) = get_test_harness().await;
-    let current = Vector3 {
-        x: NdGpuArray::new(device.clone(), [2, 3, 4], Some("current_x"), None, None),
-        y: NdGpuArray::new(device.clone(), [5, 2, 3], Some("current_y"), None, None),
-        z: NdGpuArray::new(device.clone(), [6, 4, 2], Some("current_z"), None, None),
+    let voltage = Vector3 {
+        x: NdGpuArray::<f32, 3>::new(device.clone(), [2, 3, 4], Some("voltage.x"), None, None),
+        y: NdGpuArray::<f32, 3>::new(device.clone(), [5, 2, 3], Some("voltage.y"), None, None),
+        z: NdGpuArray::<f32, 3>::new(device.clone(), [6, 4, 2], Some("voltage.z"), None, None),
     };
-    let current_ref = current.as_vec_ref();
+    let voltage_ref = voltage.as_vec_ref();
     let cases = [
         (Axis3D::X, [2, 3, 4]),
         (Axis3D::Y, [5, 2, 3]),
@@ -37,7 +35,13 @@ async fn gpu_current_source_write_populates_uniform_params_for_each_axis() {
             direction,
             value: current_value,
         };
-        source.write(&queue, &current_ref);
+        let shape = voltage_ref.get_axis(direction).shape;
+        let shape = Vector3 {
+            x: shape[2],
+            y: shape[1],
+            z: shape[0],
+        };
+        source.write(&queue, shape);
 
         let params = &source.binding.cpu;
         assert_eq!(params.data_size_x, nx as u32, "direction: {direction:?}");
