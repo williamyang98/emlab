@@ -1,6 +1,6 @@
 use cgmath::{Vector2, Vector3};
 use ec_fdtd_3d::{grid::Grid, shaders::{
-    shader_render_component::{ColourMode, ComponentMode, Params as ParamsComponents, ShaderRenderComponent},
+    shader_render_component::{ColourMode, Params as ParamsComponents, ShaderRenderComponent},
     shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
 }};
 use egui::Vec2;
@@ -8,8 +8,15 @@ use egui_extras::Size;
 use gpu_common::{
     camera_2d::Camera2D,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray},
-    primitives::{Axis3D, HasAxis3D},
+    primitives::{Axis3D, HasAxis3D, Topology3D},
 };
+
+#[derive(Clone)]
+pub struct CellComponents {
+    pub epsilon_r: NdGpuArray<f32, 3>,
+    pub sigma_k: NdGpuArray<f32, 3>,
+    pub mu_r: NdGpuArray<f32, 3>,
+}
 
 #[derive(Clone)]
 pub struct GridComponents {
@@ -17,6 +24,7 @@ pub struct GridComponents {
     pub grid_lines: Vector3<NdGpuArray<f32, 1>>,
     pub voltage: Vector3<NdGpuArray<f32, 3>>,
     pub current: Vector3<NdGpuArray<f32, 3>>,
+    pub cell: CellComponents,
 }
 
 impl<'a> From<&'a Grid> for GridComponents {
@@ -26,15 +34,75 @@ impl<'a> From<&'a Grid> for GridComponents {
             grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
             voltage: grid.voltage.as_vec_ref().map(|x| x.clone()),
             current: grid.current.as_vec_ref().map(|x| x.clone()),
+            cell: CellComponents {
+                epsilon_r: grid.epsilon_r.gpu.clone(),
+                sigma_k: grid.sigma_k.gpu.clone(),
+                mu_r: grid.mu_r.gpu.clone(),
+            },
         } 
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ViewMode {
-    Voltage, 
+/// User-facing field quantity. The viewers convert this to a shader-facing
+/// [`Topology3D`] plus the shader/buffer that knows how to obtain the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Quantity {
+    Voltage,
     FaceCurrent,
     EdgeCurrent,
+    EpsilonR,
+    SigmaK,
+    MuR,
+}
+
+impl Quantity {
+    pub const ALL: [Self; 6] = [
+        Self::Voltage,
+        Self::FaceCurrent,
+        Self::EdgeCurrent,
+        Self::EpsilonR,
+        Self::SigmaK,
+        Self::MuR,
+    ];
+
+    pub fn topology(self, axis: Axis3D) -> Topology3D {
+        match self {
+            Self::Voltage | Self::EdgeCurrent => axis.edge_topology(),
+            Self::FaceCurrent => axis.face_topology(),
+            Self::EpsilonR | Self::SigmaK | Self::MuR => Topology3D::Cell,
+        }
+    }
+
+    pub fn uses_axis(self) -> bool {
+        !matches!(self, Self::EpsilonR | Self::SigmaK | Self::MuR)
+    }
+
+    pub fn is_direct(self) -> bool {
+        !matches!(self, Self::EdgeCurrent)
+    }
+
+    pub fn cell_array<'a>(self, components: &'a GridComponents) -> Option<&'a NdGpuArray<f32, 3>> {
+        match self {
+            Self::EpsilonR => Some(&components.cell.epsilon_r),
+            Self::SigmaK => Some(&components.cell.sigma_k),
+            Self::MuR => Some(&components.cell.mu_r),
+            _ => None,
+        }
+    }
+
+    /// Buffer for quantities that can be read directly by a topology shader.
+    pub fn direct_data<'a>(
+        self,
+        components: &'a GridComponents,
+        axis: Axis3D,
+    ) -> Option<&'a NdGpuArray<f32, 3>> {
+        match self {
+            Self::Voltage => Some(components.voltage.get_axis(axis)),
+            Self::FaceCurrent => Some(components.current.get_axis(axis)),
+            Self::EpsilonR | Self::SigmaK | Self::MuR => self.cell_array(components),
+            Self::EdgeCurrent => None,
+        }
+    }
 }
 
 pub struct GridViewer {
@@ -55,7 +123,7 @@ pub struct GridViewer {
     scale_db: f32,
     clear_colour: wgpu::Color,
     mask_colour: wgpu::Color,
-    view_mode: ViewMode,
+    quantity: Quantity,
     axis_mode: Axis3D,
     components: Option<GridComponents>,
 }
@@ -103,7 +171,7 @@ impl GridViewer {
             scale_db: 0.0,
             clear_colour: wgpu::Color::BLACK,
             mask_colour: wgpu::Color::WHITE,
-            view_mode: ViewMode::Voltage,
+            quantity: Quantity::Voltage,
             axis_mode: Axis3D::X,
             components: None,
         }
@@ -146,32 +214,26 @@ impl GridViewer {
         egui::Grid::new(format!("{}:dropdowns", self.label))
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Component mode");
-                egui::ComboBox::from_id_salt(format!("{}:component_mode:combo_box", self.label))
-                    .selected_text(format!("{:?}", self.view_mode))
+                ui.label("Quantity");
+                egui::ComboBox::from_id_salt(format!("{}:quantity:combo_box", self.label))
+                    .selected_text(format!("{:?}", self.quantity))
                     .show_ui(ui, |ui| {
-                        for mode in [
-                            ViewMode::Voltage,
-                            ViewMode::EdgeCurrent,
-                            ViewMode::FaceCurrent,
-                        ] {
-                            ui.selectable_value(&mut self.view_mode, mode,  format!("{:?}", mode));
+                        for quantity in Quantity::ALL {
+                            ui.selectable_value(&mut self.quantity, quantity, format!("{:?}", quantity));
                         }
                     });
                 ui.end_row();
 
                 ui.label("Axis");
-                egui::ComboBox::from_id_salt(format!("{}:axis:combo_box", self.label))
-                    .selected_text(format!("{:?}", self.axis_mode))
-                    .show_ui(ui, |ui| {
-                        for mode in [
-                            Axis3D::X,
-                            Axis3D::Y,
-                            Axis3D::Z,
-                        ] {
-                            ui.selectable_value(&mut self.axis_mode, mode,  format!("{:?}", mode));
-                        }
-                    });
+                ui.add_enabled_ui(self.quantity.uses_axis(), |ui| {
+                    egui::ComboBox::from_id_salt(format!("{}:axis:combo_box", self.label))
+                        .selected_text(format!("{:?}", self.axis_mode))
+                        .show_ui(ui, |ui| {
+                            for axis in [Axis3D::X, Axis3D::Y, Axis3D::Z] {
+                                ui.selectable_value(&mut self.axis_mode, axis, format!("{:?}", axis));
+                            }
+                        });
+                });
                 ui.end_row();
 
                 const MAX_SCALE_DB: f32 = 100.0;
@@ -256,21 +318,20 @@ impl GridViewer {
             None => return,
         };
         let scale = (10.0 as f32).powf(self.scale_db/20.0);
-        match self.view_mode {
-            ViewMode::Voltage => {
-                let data = components.voltage.get_axis(self.axis_mode);
-                let component_mode = match self.axis_mode {
-                    Axis3D::X => ComponentMode::EdgeX,
-                    Axis3D::Y => ComponentMode::EdgeY,
-                    Axis3D::Z => ComponentMode::EdgeZ,
-                };
+        let topology = self.quantity.topology(self.axis_mode);
+        match self.quantity {
+            Quantity::Voltage | Quantity::FaceCurrent => {
+                let data = self
+                    .quantity
+                    .direct_data(components, self.axis_mode)
+                    .expect("voltage and face current have direct data");
                 self.shader_render_component.create_pass(
                     command_encoder,
                     &self.queue,
                     &self.render_texture_view,
                     self.clear_colour,
                     self.mask_colour,
-                    component_mode,
+                    topology,
                     ColourMode::PositiveNegative,
                     &mut self.params_components,
                     &mut self.camera_2d,
@@ -280,41 +341,39 @@ impl GridViewer {
                     scale,
                 );
             },
-            ViewMode::FaceCurrent => {
-                let data = components.current.get_axis(self.axis_mode);
-                let component_mode = match self.axis_mode {
-                    Axis3D::X => ComponentMode::FaceX,
-                    Axis3D::Y => ComponentMode::FaceY,
-                    Axis3D::Z => ComponentMode::FaceZ,
-                };
-                self.shader_render_component.create_pass(
-                    command_encoder,
-                    &self.queue,
-                    &self.render_texture_view,
-                    self.clear_colour,
-                    self.mask_colour,
-                    component_mode,
-                    ColourMode::PositiveNegative,
-                    &mut self.params_components,
-                    &mut self.camera_2d,
-                    &components.grid_lines.as_vec_ref(),
-                    data,
-                    self.z_slice,
-                    scale,
-                );
-            },
-            ViewMode::EdgeCurrent => {
+            Quantity::EdgeCurrent => {
                 self.shader_render_edge_current.create_pass(
                     command_encoder,
                     &self.queue,
                     &self.render_texture_view,
                     self.clear_colour,
                     self.mask_colour,
-                    self.axis_mode,
+                    topology,
                     &mut self.params_edge_current,
                     &mut self.camera_2d,
                     &components.grid_lines.as_vec_ref(),
                     &components.current.as_vec_ref(),
+                    self.z_slice,
+                    scale,
+                );
+            },
+            Quantity::EpsilonR | Quantity::SigmaK | Quantity::MuR => {
+                let data = self
+                    .quantity
+                    .cell_array(components)
+                    .expect("cell quantities have a cell-centred buffer");
+                self.shader_render_component.create_pass(
+                    command_encoder,
+                    &self.queue,
+                    &self.render_texture_view,
+                    self.clear_colour,
+                    self.mask_colour,
+                    topology,
+                    ColourMode::PositiveNegative,
+                    &mut self.params_components,
+                    &mut self.camera_2d,
+                    &components.grid_lines.as_vec_ref(),
+                    data,
                     self.z_slice,
                     scale,
                 );
@@ -327,5 +386,33 @@ impl GridViewer {
             wgpu::FilterMode::Linear,
             self.render_texture_egui_id.expect("egui texture should have been assigned on init"),
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantity_maps_to_shader_topology() {
+        let topology = |quantity: Quantity, axis: Axis3D| quantity.topology(axis);
+
+        assert_eq!(topology(Quantity::Voltage, Axis3D::X), Topology3D::EdgeX);
+        assert_eq!(topology(Quantity::Voltage, Axis3D::Y), Topology3D::EdgeY);
+        assert_eq!(topology(Quantity::Voltage, Axis3D::Z), Topology3D::EdgeZ);
+        assert_eq!(topology(Quantity::FaceCurrent, Axis3D::X), Topology3D::FaceX);
+        assert_eq!(topology(Quantity::FaceCurrent, Axis3D::Y), Topology3D::FaceY);
+        assert_eq!(topology(Quantity::FaceCurrent, Axis3D::Z), Topology3D::FaceZ);
+        assert_eq!(topology(Quantity::EdgeCurrent, Axis3D::X), Topology3D::EdgeX);
+        assert_eq!(topology(Quantity::EdgeCurrent, Axis3D::Y), Topology3D::EdgeY);
+        assert_eq!(topology(Quantity::EdgeCurrent, Axis3D::Z), Topology3D::EdgeZ);
+        assert_eq!(topology(Quantity::EpsilonR, Axis3D::Z), Topology3D::Cell);
+        assert_eq!(topology(Quantity::SigmaK, Axis3D::X), Topology3D::Cell);
+        assert_eq!(topology(Quantity::MuR, Axis3D::Y), Topology3D::Cell);
+
+        assert!(Quantity::Voltage.uses_axis());
+        assert!(!Quantity::MuR.uses_axis());
+        assert!(Quantity::EdgeCurrent.is_direct() == false);
+        assert!(Quantity::EpsilonR.is_direct());
     }
 }

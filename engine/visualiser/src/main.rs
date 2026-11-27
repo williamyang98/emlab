@@ -4,7 +4,8 @@ use futures::{SinkExt, channel::mpsc};
 use ec_fdtd_3d::runner::{Engine, GpuCurrentSource, Setup};
 use gpu_common::primitives::Axis3D;
 use visualiser::{
-    ec_fdtd_3d_viewer::{GridComponents, GridViewer},
+    ec_fdtd_3d_viewer::GridViewer,
+    volume_viewer::VolumeViewer,
     window::{EguiApp, UserEvent, WinitApplication},
 };
 
@@ -148,14 +149,19 @@ impl Executor {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ViewerKind {
+    Volume3D,
+    Slice2D,
+}
+
 struct UiApp {
-    setup: Arc<Mutex<Setup>>,
     stats: Arc<Mutex<Statistics>>,
     tx_commands: mpsc::Sender<ExecutorCommand>,
     wgpu_lock: Arc<Mutex<()>>,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     grid_viewer: GridViewer,
+    volume_viewer: VolumeViewer,
+    viewer_kind: ViewerKind,
 }
 
 impl UiApp {
@@ -173,14 +179,19 @@ impl UiApp {
             Vector2 { x: 256, y: 256 },
         );
         grid_viewer.set_view_to_grid(&setup.lock().unwrap().grid);
+        let mut volume_viewer = VolumeViewer::new(
+            device.clone(),
+            queue.clone(),
+            Vector2 { x: 512, y: 512 },
+        );
+        volume_viewer.set_view_to_grid(&setup.lock().unwrap().grid);
         Self {
-            setup,
             stats,
             tx_commands,
             wgpu_lock,
-            device,
-            queue,
             grid_viewer,
+            volume_viewer,
+            viewer_kind: ViewerKind::Volume3D,
         }
     }
 }
@@ -188,6 +199,7 @@ impl UiApp {
 impl EguiApp for UiApp {
     fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
         self.grid_viewer.on_egui_init(renderer);
+        self.volume_viewer.on_egui_init(renderer);
     }
 
     fn on_ui(&mut self, ui: &mut egui::Ui) {
@@ -213,12 +225,22 @@ impl EguiApp for UiApp {
                     let _result = self.tx_commands.start_send(ExecutorCommand::Reset);
                 }
             });
-            self.grid_viewer.render(ui);
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut self.viewer_kind, ViewerKind::Volume3D, "3D volume");
+                ui.selectable_value(&mut self.viewer_kind, ViewerKind::Slice2D, "2D slice");
+            });
+            match self.viewer_kind {
+                ViewerKind::Volume3D => self.volume_viewer.render(ui),
+                ViewerKind::Slice2D => self.grid_viewer.render(ui),
+            }
         });
     }
 
     fn on_command_encoder(&mut self, command_encoder: &mut wgpu::CommandEncoder, renderer: &mut egui_wgpu::Renderer) {
-        self.grid_viewer.on_command_encoder(command_encoder, renderer);
+        match self.viewer_kind {
+            ViewerKind::Volume3D => self.volume_viewer.on_command_encoder(command_encoder, renderer),
+            ViewerKind::Slice2D => self.grid_viewer.on_command_encoder(command_encoder, renderer),
+        }
     }
 
     fn get_wgpu_lock(&self) -> Arc<Mutex<()>> {
