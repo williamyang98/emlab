@@ -1,7 +1,7 @@
 // @bindings(wgpu) shader_render_component
 use std::borrow::Cow;
 use std::cell::OnceCell;
-use std::rc::Rc;
+use std::sync::Arc;
 use std::collections::HashMap;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
@@ -66,7 +66,7 @@ pub struct ShaderRenderComponent {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub pipeline_layout: wgpu::PipelineLayout,
     pub target_format: wgpu::TextureFormat,
-    pub render_pipelines: HashMap<PipelineKey, Rc<wgpu::RenderPipeline>>,
+    pub render_pipelines: HashMap<PipelineKey, Arc<wgpu::RenderPipeline>>,
     pub mesh: OnceCell<SquareMesh>,
 }
 
@@ -107,7 +107,7 @@ impl ShaderRenderComponent {
         }
     }
 
-    fn get_render_pipeline(&mut self, component_mode: ComponentMode, colour_mode: ColourMode) -> Rc<wgpu::RenderPipeline> {
+    fn get_render_pipeline(&mut self, component_mode: ComponentMode, colour_mode: ColourMode) -> Arc<wgpu::RenderPipeline> {
         let key = PipelineKey {
             component_mode,
             colour_mode,
@@ -150,7 +150,7 @@ impl ShaderRenderComponent {
             multiview_mask: None,
             cache: None,
         });
-        let render_pipeline = Rc::new(render_pipeline);
+        let render_pipeline = Arc::new(render_pipeline);
         let _old_pipeline = self.render_pipelines.insert(key, render_pipeline.clone());
         render_pipeline
     }
@@ -165,7 +165,7 @@ impl ShaderRenderComponent {
         component_mode: ComponentMode,
         colour_mode: ColourMode,
         params: &mut GpuBufferBinding<Params>,
-        camera: &Camera2D,
+        camera: &mut Camera2D,
         grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
         data: &NdGpuArray<f32, 3>,
         z_slice: usize,
@@ -188,6 +188,7 @@ impl ShaderRenderComponent {
         params.cpu.value_min = -MAX_RANGE;
         params.cpu.value_max = MAX_RANGE;
         params.write(queue);
+        camera.write(queue);
 
         let nx = params.cpu.grid_size_x as usize;
         let ny = params.cpu.grid_size_y as usize;
@@ -237,6 +238,7 @@ impl ShaderRenderComponent {
         render_pass.set_pipeline(&render_pipeline);
         render_pass.set_bind_group(0, &bind_group, &[]);
         render_pass.set_vertex_buffer(0, mesh.vertices.data.slice(..));
+        render_pass.set_index_buffer(mesh.indices.data.slice(..), mesh.index_format);
         render_pass.draw_indexed(0..mesh.get_total_indices() as u32, 0, 0..instance_count as u32);
     }
 }
