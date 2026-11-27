@@ -3,6 +3,8 @@ use ec_fdtd_3d::{grid::Grid, shaders::{
     shader_render_component::{ColourMode, ComponentMode, Params as ParamsComponents, ShaderRenderComponent},
     shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
 }};
+use egui::Vec2;
+use egui_extras::Size;
 use gpu_common::{
     camera_2d::Camera2D,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray},
@@ -55,7 +57,7 @@ pub struct GridViewer {
     mask_colour: wgpu::Color,
     view_mode: ViewMode,
     axis_mode: Axis3D,
-    pub components: Option<GridComponents>,
+    components: Option<GridComponents>,
 }
 
 impl GridViewer {
@@ -107,20 +109,44 @@ impl GridViewer {
         }
     }
 
+    pub fn set_view_to_grid(&mut self, grid: &Grid) {
+        self.components = Some(grid.into());
+        let max_size = [grid.size.x, grid.size.y].iter().copied().max().unwrap() as f32;
+        self.camera_2d.zoom = 2.0/max_size;
+        self.camera_2d.offset.x = (grid.size.x as f32) * -0.5;
+        self.camera_2d.offset.y = (grid.size.y as f32) * -0.5;
+    }
+
     pub fn on_egui_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
         let render_texture_egui_id = renderer.register_native_texture(&self.device, &self.render_texture_view, wgpu::FilterMode::Nearest);
         self.render_texture_egui_id = Some(render_texture_egui_id);
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui) {
+        let left_width: f32 = 150.0;
+        egui_extras::StripBuilder::new(ui)
+            .size(Size::exact(left_width))
+            .size(Size::remainder())
+            .horizontal(|mut strip| {
+                strip.cell(|ui| {
+                    self.render_controls(ui);
+                });
+                strip.cell(|ui| {
+                    self.render_viewer(ui);
+                });
+            });
+    }
+
+    fn render_controls(&mut self, ui: &mut egui::Ui) {
         let max_z_slice = match self.components.as_ref() {
             Some(components) => components.grid_size.z-1,
             None => 0,
         };
+
         egui::Grid::new(format!("{}:dropdowns", self.label))
             .num_columns(2)
             .show(ui, |ui| {
-                ui.label("Component mode: ");
+                ui.label("Component mode");
                 egui::ComboBox::from_id_salt(format!("{}:component_mode:combo_box", self.label))
                     .selected_text(format!("{:?}", self.view_mode))
                     .show_ui(ui, |ui| {
@@ -132,7 +158,9 @@ impl GridViewer {
                             ui.selectable_value(&mut self.view_mode, mode,  format!("{:?}", mode));
                         }
                     });
-                ui.label("Axis: ");
+                ui.end_row();
+
+                ui.label("Axis");
                 egui::ComboBox::from_id_salt(format!("{}:axis:combo_box", self.label))
                     .selected_text(format!("{:?}", self.axis_mode))
                     .show_ui(ui, |ui| {
@@ -144,9 +172,38 @@ impl GridViewer {
                             ui.selectable_value(&mut self.axis_mode, mode,  format!("{:?}", mode));
                         }
                     });
+                ui.end_row();
+
+                const MAX_SCALE_DB: f32 = 100.0;
+                ui.label("Scale (dB)");
+                ui.add(egui::Slider::new(&mut self.scale_db, -MAX_SCALE_DB..=MAX_SCALE_DB));
+                ui.end_row();
+ 
+                ui.label("Z slice");
+                ui.add(egui::Slider::new(&mut self.z_slice, 0..=max_z_slice));
+                ui.end_row();
+
+                ui.label("Camera zoom");
+                ui.add(egui::Slider::new(&mut self.camera_2d.zoom, 0.0..=100.0));
+                ui.end_row();
+
+                let max_offset = self.components
+                    .as_ref()
+                    .map(|c| c.grid_size)
+                    .unwrap_or(Vector3::new(0, 0, 0))
+                    .map(|c| c as f32);
+
+                ui.label("Camera offset x");
+                ui.add(egui::Slider::new(&mut self.camera_2d.offset.x, -max_offset.x..=max_offset.x));
+                ui.end_row();
+
+                ui.label("Camera offset y");
+                ui.add(egui::Slider::new(&mut self.camera_2d.offset.y, -max_offset.y..=max_offset.y));
+                ui.end_row();
             });
-        ui.add(egui::Slider::new(&mut self.scale_db, -20.0..=20.0).text("scale_db"));
-        ui.add(egui::Slider::new(&mut self.z_slice, 0..=max_z_slice).text("z_slice"));
+    }
+
+    fn render_viewer(&mut self, ui: &mut egui::Ui) {
         egui::Frame::new()
             .fill(egui::Color32::WHITE)
             .stroke(egui::Stroke::new(1.0, egui::Color32::BLACK))
@@ -158,14 +215,17 @@ impl GridViewer {
                     height = ui.available_height();
                     width = height * ratio;
                 }
-                let response = ui.image(egui::ImageSource::Texture(egui::load::SizedTexture {
-                    id: self.render_texture_egui_id.expect("egui texture should have been assigned on init"),
-                    size: egui::Vec2 { x: width, y: height },
-                }));
+                let inner_response = ui.allocate_ui(Vec2::new(width, height), |ui| {
+                    ui.image(egui::ImageSource::Texture(egui::load::SizedTexture {
+                        id: self.render_texture_egui_id.expect("egui texture should have been assigned on init"),
+                        size: egui::Vec2 { x: width, y: height },
+                    }))
+                });
+                let response = inner_response.inner;
                 let response = response.interact(egui::Sense::click_and_drag());
 
                 self.camera_2d.aspect_ratio = ratio;
-                const MIN_ZOOM: f32 = 1e-5;
+                const MIN_ZOOM: f32 = 1e-3;
                 if response.hovered() {
                     let scroll = ui.input(|i| i.smooth_scroll_delta);
                     let zoom = ui.input(|i| i.zoom_delta());

@@ -149,8 +149,6 @@ impl Executor {
 }
 
 struct UiApp {
-    name: String,
-    age: u32,
     setup: Arc<Mutex<Setup>>,
     stats: Arc<Mutex<Statistics>>,
     tx_commands: mpsc::Sender<ExecutorCommand>,
@@ -172,13 +170,10 @@ impl UiApp {
         let mut grid_viewer = GridViewer::new(
             device.clone(),
             queue.clone(),
-            Vector2 { x: 512, y: 256 },
+            Vector2 { x: 256, y: 256 },
         );
-        let components: GridComponents = (&setup.lock().unwrap().grid).into();
-        grid_viewer.components = Some(components);
+        grid_viewer.set_view_to_grid(&setup.lock().unwrap().grid);
         Self {
-            name: "Arthur".to_owned(),
-            age: 42,
             setup,
             stats,
             tx_commands,
@@ -197,20 +192,10 @@ impl EguiApp for UiApp {
 
     fn on_ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            ui.heading("My egui Application");
-            ui.horizontal(|ui| {
-                let name_label = ui.label("Your name: ");
-                ui.text_edit_singleline(&mut self.name)
-                    .labelled_by(name_label.id);
-            });
-            ui.add(egui::Slider::new(&mut self.age, 0..=120).text("age"));
-            if ui.button("Increment").clicked() {
-                self.age += 1;
-            }
+            ui.heading("Equivalent Circuit FDTD 3D Viewer");
 
             let stats = self.stats.lock().unwrap();
             ui.label(format!("Current step: {}", stats.current_step));
-            ui.label(format!("Hello '{}', age {}", self.name, self.age));
             ui.horizontal(|ui| {
                 if !stats.is_running {
                     if ui.button("Start").clicked() {
