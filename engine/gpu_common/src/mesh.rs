@@ -48,7 +48,7 @@ impl SquareMesh {
     }
 
     pub fn get_total_indices(&self) -> usize {
-        self.indices.shape[0]
+        self.indices.shape.iter().product()
     }
 
     pub fn get_vertex_buffer_layout() -> &'static wgpu::VertexBufferLayout<'static> {
