@@ -106,10 +106,9 @@ LAWS: dict[str, tuple[sp.Expr, sp.Expr, Offsets, int, int]] = {
     "faraday x":        (cont.faraday_law.x,        disc.y_faraday_law.x,        (0, H, H, 0),  2, 2),
     "faraday y":        (cont.faraday_law.y,        disc.y_faraday_law.y,        (H, 0, H, 0),  2, 2),
     "faraday z":        (cont.faraday_law.z,        disc.y_faraday_law.z,        (H, H, 0, 0),  2, 2),
-    # sigma*E and J are sampled at the E time step rather than half a step earlier -> first order in time
-    "ampere-maxwell x": (cont.ampere_maxwell_law.x, disc.y_ampere_maxwell_law.x, (H, 0, 0, -H), 2, 1),
-    "ampere-maxwell y": (cont.ampere_maxwell_law.y, disc.y_ampere_maxwell_law.y, (0, H, 0, -H), 2, 1),
-    "ampere-maxwell z": (cont.ampere_maxwell_law.z, disc.y_ampere_maxwell_law.z, (0, 0, H, -H), 2, 1),
+    "ampere-maxwell x": (cont.ampere_maxwell_law.x, disc.y_ampere_maxwell_law.x, (H, 0, 0, -H), 2, 2),
+    "ampere-maxwell y": (cont.ampere_maxwell_law.y, disc.y_ampere_maxwell_law.y, (0, H, 0, -H), 2, 2),
+    "ampere-maxwell z": (cont.ampere_maxwell_law.z, disc.y_ampere_maxwell_law.z, (0, 0, H, -H), 2, 2),
     "gauss":            (cont.gauss_law,            disc.y_gauss_law,            (0, 0, 0, 0),  2, 2),
     "gauss magnetic":   (cont.gauss_magnetic_law,   disc.y_gauss_magnetic_law,   (H, H, H, 0),  2, 2),
 }

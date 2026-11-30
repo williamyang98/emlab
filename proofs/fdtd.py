@@ -26,9 +26,14 @@ y_curl_E: Vector3[sp.Expr] = get_discrete_curl(y_E)
 y_curl_H: Vector3[sp.Expr] = get_discrete_curl(y_H)
 
 # ∇xH = ε*dE/dt + σE + J
-y_ampere_maxwell_law: Vector3[sp.Expr] = Vector3.from_axes(
-    lambda a:  y_curl_H[a].subs(n, n-HALF) - y_epsilon*get_discrete_differential_along_axis(y_E[a], "t") - y_sigma*y_E[a] - y_J[a]
-)
+y_ampere_maxwell_law: Vector3[sp.Expr] = Vector3.from_axes(lambda a: (
+    y_curl_H[a].subs(n, n-HALF)
+    - y_epsilon*get_discrete_differential_along_axis(y_E[a], "t")
+    # ε*dE/dt = ∇xH - σE - J
+    # To get 2nd order accuracy in a finite difference scheme the terms on the RHS have to be at the same time step n-1/2
+    - y_sigma*((y_E[a]+y_E[a].subs(n, n-1))/2) # Estimate E[n-1/2] through averaging (E[n]+E[n-1])/2 for equal time steps
+    - y_J[a].subs(n, n-HALF) # Define the current density to be sampled at half steps
+))
 y_ampere_maxwell_law = stagger_indices_along_edges(y_ampere_maxwell_law)
 # ∇xE = -μ*dH/dt
 y_faraday_law: Vector3[sp.Expr] = Vector3.from_axes(
