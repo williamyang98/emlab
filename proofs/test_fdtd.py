@@ -12,8 +12,8 @@ Each check refines
 and verifies that the error shrinks monotonically at the expected rate.
 The temporal refinement is checked separately, so a spatial error can't hide a temporal one.
 
-Run from the parent of this package with:  python -m <package>.test
-(or with pytest:  pytest <package>/test.py)
+Run from the parent of this package with:  python -m <package>.test_fdtd
+(or with pytest:  pytest <package>/test_fdtd.py)
 """
 
 from __future__ import annotations
@@ -65,18 +65,37 @@ FIELDS_3D: dict[str, FieldFn] = {
     "\\sigma": lambda x, y, z: 1 + sp.sin(x + y)*sp.cos(z)/2,
 }
 
+def _field_name_and_args(e: sp.Expr) -> tuple[str, tuple[sp.Expr, ...]] | None:
+    """
+    Name and coordinate arguments of a field/material reference, or None if e is not one.
+    Continuous fields are undefined functions E_x(x,y,z,t); discrete ones are indexed E_x[i,j,k,n].
+    """
+    if isinstance(e, AppliedUndef):
+        name: str = e.func.__name__
+        args: tuple[sp.Expr, ...] = tuple(e.args)
+    elif isinstance(e, sp.Indexed):
+        name = str(e.base.label)
+        args = tuple(e.indices)
+    else:
+        return None
+    if name in FIELDS_4D or name in FIELDS_3D:
+        return name, args
+    return None
+
 def _make_replacer(
     coord_scale: Callable[..., Sequence[sp.Expr]],
 ) -> tuple[Callable[[sp.Expr], bool], Callable[[sp.Expr], sp.Expr]]:
     """
-    Replace the undefined functions (E_x(...), epsilon(...), ...) by the concrete ones.
-    coord_scale maps a function's arguments to physical coordinates.
+    Replace the field references (E_x(...), E_x[...], epsilon(...), ...) by the concrete ones.
+    coord_scale maps a reference's arguments (or indices) to physical coordinates.
     """
     def is_target(e: sp.Expr) -> bool:
-        return isinstance(e, AppliedUndef) and (e.func.__name__ in FIELDS_4D or e.func.__name__ in FIELDS_3D)
+        return _field_name_and_args(e) is not None
     def replacement(e: sp.Expr) -> sp.Expr:
-        name: str = e.func.__name__
-        args = coord_scale(*e.args)
+        found = _field_name_and_args(e)
+        assert found is not None
+        name, raw_args = found
+        args = coord_scale(*raw_args)
         return (FIELDS_4D[name] if name in FIELDS_4D else FIELDS_3D[name])(*args)
     return is_target, replacement
 
@@ -93,8 +112,9 @@ def concretise_discrete(expr: sp.Expr) -> sp.Expr:
     is_target, replacement = _make_replacer(scale)
     expr = expr.replace(is_target, replacement)
     # grid spacings dx[i], dy[j], dz[k], dt[n] (possibly with shifted index) -> uniform constants
-    spacing = { grid.dx.base: hx, grid.dy.base: hy, grid.dz.base: hz, grid.dt.base: ht }
+    spacing = { grid.dx.base: hx, grid.dy.base: hy, grid.dz.base: hz }
     expr = expr.replace(lambda e: isinstance(e, sp.Indexed) and e.base in spacing, lambda e: spacing[e.base])
+    expr = expr.subs(grid.dt, ht) # dt is a plain symbol, not indexed
     return expr
 
 # ---------------------------------------------------------------------------------------
@@ -103,14 +123,14 @@ def concretise_discrete(expr: sp.Expr) -> sp.Expr:
 H = grid.HALF
 LAWS: dict[str, tuple[sp.Expr, sp.Expr, Offsets, int, int]] = {
     # name: (continuous, discrete, index offsets of the stencil centre, expected order in space, expected order in time)
-    "faraday x":        (cont.faraday_law.x,        disc.y_faraday_law.x,        (0, H, H, 0),  2, 2),
-    "faraday y":        (cont.faraday_law.y,        disc.y_faraday_law.y,        (H, 0, H, 0),  2, 2),
-    "faraday z":        (cont.faraday_law.z,        disc.y_faraday_law.z,        (H, H, 0, 0),  2, 2),
-    "ampere-maxwell x": (cont.ampere_maxwell_law.x, disc.y_ampere_maxwell_law.x, (H, 0, 0, -H), 2, 2),
-    "ampere-maxwell y": (cont.ampere_maxwell_law.y, disc.y_ampere_maxwell_law.y, (0, H, 0, -H), 2, 2),
-    "ampere-maxwell z": (cont.ampere_maxwell_law.z, disc.y_ampere_maxwell_law.z, (0, 0, H, -H), 2, 2),
-    "gauss":            (cont.gauss_law,            disc.y_gauss_law,            (0, 0, 0, 0),  2, 2),
-    "gauss magnetic":   (cont.gauss_magnetic_law,   disc.y_gauss_magnetic_law,   (H, H, H, 0),  2, 2),
+    "faraday x":        (cont.faraday_law.x,        disc.faraday_law.x,        (0, H, H, 0),  2, 2),
+    "faraday y":        (cont.faraday_law.y,        disc.faraday_law.y,        (H, 0, H, 0),  2, 2),
+    "faraday z":        (cont.faraday_law.z,        disc.faraday_law.z,        (H, H, 0, 0),  2, 2),
+    "ampere-maxwell x": (cont.ampere_maxwell_law.x, disc.ampere_maxwell_law.x, (H, 0, 0, -H), 2, 2),
+    "ampere-maxwell y": (cont.ampere_maxwell_law.y, disc.ampere_maxwell_law.y, (0, H, 0, -H), 2, 2),
+    "ampere-maxwell z": (cont.ampere_maxwell_law.z, disc.ampere_maxwell_law.z, (0, 0, H, -H), 2, 2),
+    "gauss":            (cont.gauss_law,            disc.gauss_law,            (0, 0, 0, 0),  2, 2),
+    "gauss magnetic":   (cont.gauss_magnetic_law,   disc.gauss_magnetic_law,   (H, H, H, 0),  2, 2),
 }
 
 def error_function(continuous: sp.Expr, discrete: sp.Expr, offsets: Offsets) -> ErrorFn:
