@@ -1,0 +1,51 @@
+from collections.abc import Callable
+from typing import NamedTuple
+import argparse
+import sys
+
+type TestFn = Callable[[], int]
+class Test(NamedTuple):
+    name: str
+    hook: TestFn
+TESTS: list[Test] = []
+
+def register_test(name: str) -> Callable[[TestFn], TestFn]:
+    def decorator(func: TestFn) -> TestFn:
+        test = Test(name, func)
+        TESTS.append(test)
+        return func
+    return decorator
+
+@register_test("fdtd")
+def test_fdtd() -> int:
+    from .test_fdtd import test
+    return test()
+
+def main() -> int:
+    DEFAULT_TESTS = [test.name for test in TESTS]
+    parser = argparse.ArgumentParser(
+        description="Run all proof tests",
+        formatter_class=argparse.ArgumentDefaultsHelpFormatter,
+    )
+    parser.add_argument("-n", "--name", nargs="+", default=DEFAULT_TESTS, choices=DEFAULT_TESTS)
+    args = parser.parse_args()
+
+    def print_header(name: str) -> None:
+        header = f"=== RUNNING TEST: {name} ==="
+        print("="*len(header))
+        print(header)
+        print("="*len(header))
+
+    total_errors = 0
+    tests = set(args.name)
+    for (name, hook) in TESTS:
+        if not name in tests:
+            continue
+        print_header(name)
+        total_errors += hook()
+        print("\n")
+
+    return 0 if total_errors == 0 else 1
+
+if __name__ == "__main__":
+    sys.exit(main())

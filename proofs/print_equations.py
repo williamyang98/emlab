@@ -229,7 +229,7 @@ def main() -> None:
         not args.hide_formatted,
     )
 
-    def run(fp: TextIO):
+    def run(fp: TextIO) -> None:
         writer = LatexWriter(fp)
         writer.write_init()
         with writer.get_document_block():
