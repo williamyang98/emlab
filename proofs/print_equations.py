@@ -4,58 +4,74 @@ Import, simplify and print the equations derived
 from __future__ import annotations
 import argparse
 import sympy as sp
-from typing import Callable
+from typing import Callable, TextIO
 from types import TracebackType
-from .primitives import Vector3, AXES
 from dataclasses import dataclass
+from pathlib import Path
+import sys
+from .primitives import Vector3, AXES
 
-class LatexDocumentBlock:
+class LatexBase:
+    def __init__(self, fp: TextIO) -> None:
+        self.fp = fp
+
+    def writeln(self, text: str) -> None:
+        print(text, file=self.fp, flush=True)
+
+class LatexDocumentBlock(LatexBase):
+    def __init__(self, fp: TextIO) -> None:
+        super().__init__(fp)
+
     def __enter__(self) -> None:
-        print("\\begin{document}")
+        self.writeln("\\begin{document}")
 
     def __exit__(self, type_: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None) -> None:
-        print("\\end{document}")
+        self.writeln("\\end{document}")
 
-class LatexAlignBlock:
+class LatexAlignBlock(LatexBase):
+    def __init__(self, fp: TextIO) -> None:
+        super().__init__(fp)
+
     def __enter__(self) -> None:
-        print("\\begin{align}")
+        self.writeln("\\begin{align}")
 
     def __exit__(self, type_: type[BaseException] | None, value: BaseException | None, traceback: TracebackType | None) -> None:
-        print("\\end{align}")
+        self.writeln("\\end{align}")
 
-class LatexWriter:
-    def __init__(self) -> None:
+class LatexWriter(LatexBase):
+    def __init__(self, fp: TextIO) -> None:
+        super().__init__(fp)
         self.section_id = 0 
         self.subsection_id = 0
         self.equation_id = 0
 
     def write_init(self) -> None:
-        print("\\pdfminorversion=4")
-        print("\\documentclass[]{article}")
-        print("\\usepackage[landscape, margin=1in]{geometry}")
-        print("\\usepackage{amssymb,latexsym,amsmath,breqn}")
+        self.writeln("\\pdfminorversion=4")
+        self.writeln("\\documentclass[]{article}")
+        self.writeln("\\usepackage[landscape, margin=1in]{geometry}")
+        self.writeln("\\usepackage{amssymb,latexsym,amsmath,breqn}")
 
     def write_section_header(self, text: str, section_id: int) -> None:
         self.section_id = section_id
-        print("\\setcounter{{section}}{{{}}}".format(self.section_id-1))
-        print("\\section{{{}}}".format(text))
+        self.writeln("\\setcounter{{section}}{{{}}}".format(self.section_id-1))
+        self.writeln("\\section{{{}}}".format(text))
     
     def write_subsection_header(self, text: str) -> None:
         self.subsection_id += 1
         self.equation_id = 0
-        print("\\subsection{{{}}}".format(text))
+        self.writeln("\\subsection{{{}}}".format(text))
     
     def write_equation(self, text: str) -> None:
         self.equation_id += 1
-        print(f"\\begin{{dmath}}[number={{{self.section_id}.{self.subsection_id}.{self.equation_id}}}]")
-        print(f"{text}")
-        print("\\end{dmath}")
+        self.writeln(f"\\begin{{dmath}}[number={{{self.section_id}.{self.subsection_id}.{self.equation_id}}}]")
+        self.writeln(f"{text}")
+        self.writeln("\\end{dmath}")
 
     def get_document_block(self) -> LatexDocumentBlock:
-        return LatexDocumentBlock()
+        return LatexDocumentBlock(self.fp)
 
     def get_align_block(self) -> LatexAlignBlock:
-        return LatexAlignBlock()
+        return LatexAlignBlock(self.fp)
 
 @dataclass(slots=True)
 class Config:
@@ -194,10 +210,12 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
     
 
 def main() -> None:
+    parent_folder = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(
         description="Print derived equations",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
+    parser.add_argument("--output", type=str, default=parent_folder / "equations.tex", help="Filepath for generated latex file. Provide - to output to stdout instead.")
     DEFAULT_NAMESPACES = [namespace.name for namespace, hook in HOOKS]
     parser.add_argument("-n", "--namespace", nargs="+", type=str, default=DEFAULT_NAMESPACES, choices=DEFAULT_NAMESPACES)
     parser.add_argument("--hide-formatted", action="store_true")
@@ -211,14 +229,21 @@ def main() -> None:
         not args.hide_formatted,
     )
 
-    writer = LatexWriter()
-    writer.write_init()
-    with writer.get_document_block():
-        namespaces = set(args.namespace)
-        for namespace, hook in HOOKS:
-            if not namespace.name in namespaces:
-                continue
-            hook(writer, namespace, config)
+    def run(fp: TextIO):
+        writer = LatexWriter(fp)
+        writer.write_init()
+        with writer.get_document_block():
+            namespaces = set(args.namespace)
+            for namespace, hook in HOOKS:
+                if not namespace.name in namespaces:
+                    continue
+                hook(writer, namespace, config)
+
+    if args.output == "-":
+        run(sys.stdout)
+    else:
+        with open(args.output, "w+") as fp:
+            run(fp)
 
 if __name__ == "__main__":
     main()
