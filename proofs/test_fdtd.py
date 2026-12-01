@@ -19,19 +19,30 @@ Run from the parent of this package with:  python -m <package>.test_fdtd
 from __future__ import annotations
 import sys
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 import mpmath as mp
 import sympy as sp
 from sympy.core.function import AppliedUndef
+from dataclasses import dataclass
 
-# mpmath and sympy are untyped (ignore_missing_imports), so their types resolve to Any
-type Real = Any                                  # mp.mpf
-type Index = Any                                 # grid index offset: int or sp.Rational
-type Offsets = tuple[Index, Index, Index, Index] # (di, dj, dk, dn)
-type Active = tuple[bool, bool, bool, bool]      # which of (dx, dy, dz, dt) are refined
+type Real = Any # mp.mpf
+type Index = Any # grid index offset: int or sp.Rational
+
+class Offsets(NamedTuple):
+    di: Index
+    dj: Index
+    dk: Index
+    dn: Index
+
+# which of these components is being refined
+class Active(NamedTuple):
+    dx: bool
+    dy: bool
+    dz: bool
+    dt: bool
+
 type ErrorFn = Callable[..., Real]               # (hx, hy, hz, ht) -> |discrete - continuous|
 type FieldFn = Callable[..., sp.Expr]            # concrete field / material of x,y,z(,t)
-type CaseBuilder = Callable[[int, int], tuple[Active, int]]  # (space order, time order) -> (active, expected order)
 
 from . import maxwell as cont
 from . import fdtd as disc
@@ -39,14 +50,11 @@ from . import yee_grid as grid
 
 mp.mp.dps = 90
 
-# physical point at which every law is compared
-POINT = { cont.x: sp.Rational(3, 10), cont.y: sp.Rational(-1, 5), cont.z: sp.Rational(1, 2), cont.t: sp.Rational(2, 5) }
-
+# substitute into discrete indexed symbol
 hx, hy, hz, ht = sp.symbols("h_x h_y h_z h_t", positive=True)
 
-# ---------------------------------------------------------------------------------------
 # concrete smooth fields / materials, with non-trivial cross derivatives
-# ---------------------------------------------------------------------------------------
+# we use these periodic fields to test whether it is accurate up to the nth degree
 FIELDS_4D: dict[str, FieldFn] = {
     "E_x": lambda x, y, z, t: sp.sin(x + 2*y)*sp.cos(z - t) + x*y*t,
     "E_y": lambda x, y, z, t: sp.cos(2*x - z)*sp.sin(y + t) + y*z**2 - x*t,
@@ -59,88 +67,97 @@ FIELDS_4D: dict[str, FieldFn] = {
     "J_z": lambda x, y, z, t: sp.sin(x - y + t) + z*t**2,
     "\\rho": lambda x, y, z, t: sp.cos(x + y*z)*sp.sin(t) + x*y,
 }
+
 FIELDS_3D: dict[str, FieldFn] = {
     "\\varepsilon": lambda x, y, z: 2 + sp.sin(x)*sp.cos(y + z),
     "\\mu": lambda x, y, z: 3 + sp.cos(x - y)*sp.sin(z),
     "\\sigma": lambda x, y, z: 1 + sp.sin(x + y)*sp.cos(z)/2,
 }
 
-def _field_name_and_args(e: sp.Expr) -> tuple[str, tuple[sp.Expr, ...]] | None:
-    """
-    Name and coordinate arguments of a field/material reference, or None if e is not one.
-    Continuous fields are undefined functions E_x(x,y,z,t); discrete ones are indexed E_x[i,j,k,n].
-    """
-    if isinstance(e, AppliedUndef):
-        name: str = e.func.__name__
-        args: tuple[sp.Expr, ...] = tuple(e.args)
-    elif isinstance(e, sp.Indexed):
-        name = str(e.base.label)
-        args = tuple(e.indices)
-    else:
-        return None
-    if name in FIELDS_4D or name in FIELDS_3D:
-        return name, args
+def get_concrete_field_by_name(name: str) -> FieldFn | None:
+    if name in FIELDS_4D:
+        return FIELDS_4D[name]
+    if name in FIELDS_3D:
+        return FIELDS_3D[name]
     return None
 
-def _make_replacer(
-    coord_scale: Callable[..., Sequence[sp.Expr]],
-) -> tuple[Callable[[sp.Expr], bool], Callable[[sp.Expr], sp.Expr]]:
-    """
-    Replace the field references (E_x(...), E_x[...], epsilon(...), ...) by the concrete ones.
-    coord_scale maps a reference's arguments (or indices) to physical coordinates.
-    """
-    def is_target(e: sp.Expr) -> bool:
-        return _field_name_and_args(e) is not None
-    def replacement(e: sp.Expr) -> sp.Expr:
-        found = _field_name_and_args(e)
-        assert found is not None
-        name, raw_args = found
-        args = coord_scale(*raw_args)
-        return (FIELDS_4D[name] if name in FIELDS_4D else FIELDS_3D[name])(*args)
-    return is_target, replacement
+# Return field name and its spatial and/or time arguments or None if nothing was found
+# Continuous fields are undefined functions E_x(x,y,z,t) -> (E_x, (x,y,z,t))
+# Discrete ones are indexed E_x[i,j,k,n] -> (E_x, (i,j,k,n))
+def get_concrete_field_by_expression(expr: sp.Expr) -> tuple[FieldFn, str, tuple[sp.Expr, ...]] | None:
+    if isinstance(expr, AppliedUndef):
+        name: str = expr.func.__name__
+        args: tuple[sp.Expr, ...] = tuple(expr.args)
+    elif isinstance(expr, sp.Indexed):
+        name = str(expr.base.label)
+        args = tuple(expr.indices)
+    else:
+        return None
+    field = get_concrete_field_by_name(name)
+    if field == None:
+        return None
+    return (field, name, args)
+
+# Returns a (query, value) tuple for sp.Expr.replace(query, value)
+# Query checks if a sub-expression has a name and space/time arguments
+# Value takes the sympy expression with non-defined arguments and returns the concrete expression
+# map_args determines how field arguments are substituted into the concrete field, useful for remapping discrete index arguments to real positional arguments (i*dx = x)
+type ReplaceQuery = Callable[[sp.Expr], bool]
+type ReplaceValue = Callable[[sp.Expr], sp.Expr]
+def make_replacer(map_args: Callable[..., Sequence[sp.Expr]]) -> tuple[ReplaceQuery, ReplaceValue]:
+    def query(expr: sp.Expr) -> bool:
+        return get_concrete_field_by_expression(expr) is not None
+    def value(expr: sp.Expr) -> sp.Expr:
+        result = get_concrete_field_by_expression(expr)
+        assert result is not None
+        field, name, raw_args = result
+        args = map_args(*raw_args)
+        return field(*args)
+    return query, value
 
 def concretise_continuous(expr: sp.Expr) -> sp.Expr:
-    is_target, replacement = _make_replacer(lambda *a: a)
-    result: sp.Expr = expr.replace(is_target, replacement).doit()
+    # keep original continuous arguments
+    map_args = lambda *a: a
+    is_field, replace_field = make_replacer(map_args)
+    result: sp.Expr = expr.replace(is_field, replace_field).doit()
     return result
 
 def concretise_discrete(expr: sp.Expr) -> sp.Expr:
-    # grid index (a,b,c,d) sits at physical coordinate (a*dx, b*dy, c*dz, d*dt)
-    def scale(*args: sp.Expr) -> tuple[sp.Expr, ...]:
-        steps = (hx, hy, hz, ht)[:len(args)]
-        return tuple(a*h for a, h in zip(args, steps))
-    is_target, replacement = _make_replacer(scale)
-    expr = expr.replace(is_target, replacement)
-    # grid spacings dx[i], dy[j], dz[k], dt[n] (possibly with shifted index) -> uniform constants
+    # substitute indexed field expressions containing arguments i,j,k,n to be i*hx,j*hy,k*hz,n*ht
+    def scale_args(*args: sp.Expr) -> tuple[sp.Expr, ...]:
+        total_dims = len(args)
+        spacings = (hx, hy, hz, ht)[:total_dims]
+        return tuple(a*h for a, h in zip(args, spacings))
+    is_field, replace_field = make_replacer(scale_args)
+    expr = expr.replace(is_field, replace_field)
+    # now replace dx,dy,dz,dt with hx,hy,hz,ht
     spacing = { grid.dx.base: hx, grid.dy.base: hy, grid.dz.base: hz }
-    expr = expr.replace(lambda e: isinstance(e, sp.Indexed) and e.base in spacing, lambda e: spacing[e.base])
+    def is_spacing(expr: sp.Expr) -> bool:
+        if not isinstance(expr, sp.Indexed):
+            return False
+        return expr.base in spacing
+    def replace_spacing(expr: sp.Indexed) -> sp.Expr:
+        return spacing[expr.base]
+    expr = expr.replace(is_spacing, replace_spacing)
     expr = expr.subs(grid.dt, ht) # dt is a plain symbol, not indexed
     return expr
 
-# ---------------------------------------------------------------------------------------
-# where each law is centred on the Yee grid, as index offsets (di, dj, dk, dn)
-# ---------------------------------------------------------------------------------------
-H = grid.HALF
-LAWS: dict[str, tuple[sp.Expr, sp.Expr, Offsets, int, int]] = {
-    # name: (continuous, discrete, index offsets of the stencil centre, expected order in space, expected order in time)
-    "faraday x":        (cont.faraday_law.x,        disc.faraday_law.x,        (0, H, H, 0),  2, 2),
-    "faraday y":        (cont.faraday_law.y,        disc.faraday_law.y,        (H, 0, H, 0),  2, 2),
-    "faraday z":        (cont.faraday_law.z,        disc.faraday_law.z,        (H, H, 0, 0),  2, 2),
-    "ampere-maxwell x": (cont.ampere_maxwell_law.x, disc.ampere_maxwell_law.x, (H, 0, 0, -H), 2, 2),
-    "ampere-maxwell y": (cont.ampere_maxwell_law.y, disc.ampere_maxwell_law.y, (0, H, 0, -H), 2, 2),
-    "ampere-maxwell z": (cont.ampere_maxwell_law.z, disc.ampere_maxwell_law.z, (0, 0, H, -H), 2, 2),
-    "gauss":            (cont.gauss_law,            disc.gauss_law,            (0, 0, 0, 0),  2, 2),
-    "gauss magnetic":   (cont.gauss_magnetic_law,   disc.gauss_magnetic_law,   (H, H, H, 0),  2, 2),
+# physical point in x,y,z,t at which every law is compared
+POINT = {
+    cont.x: sp.Rational(3, 10),
+    cont.y: sp.Rational(-1, 5),
+    cont.z: sp.Rational(1, 2),
+    cont.t: sp.Rational(2, 5),
 }
 
+# Returns f(hx, hy, hz, ht) -> |discrete residual - continuous residual| as an mpf
 def error_function(continuous: sp.Expr, discrete: sp.Expr, offsets: Offsets) -> ErrorFn:
-    """Returns f(hx, hy, hz, ht) -> |discrete residual - continuous residual| as an mpf."""
     reference = concretise_continuous(continuous).subs(POINT)
     reference = sp.N(reference, 50)
 
-    di, dj, dk, dn = offsets
     expr = concretise_discrete(discrete)
     # choose the (possibly fractional) base indices so the stencil centre lands on POINT
+    di, dj, dk, dn = offsets # account for yee grid staggering
     expr = expr.subs({
         grid.i: POINT[cont.x]/hx - di,
         grid.j: POINT[cont.y]/hy - dj,
@@ -155,9 +172,26 @@ def error_function(continuous: sp.Expr, discrete: sp.Expr, offsets: Offsets) -> 
         return abs(fn(*(mp.mpf(v) for v in h)) - reference_value)
     return error
 
-# ---------------------------------------------------------------------------------------
-# convergence study
-# ---------------------------------------------------------------------------------------
+# check if everything convergences on staggered grid for each law
+class Law(NamedTuple):
+    continuous: sp.Expr
+    discrete: sp.Expr
+    offsets: Offsets
+    order_spatial: int # expected error order in space
+    order_temporal: int # expected error order in time 
+
+H = grid.HALF
+LAWS: dict[str, Law] = {
+    "faraday x":        Law(cont.faraday_law.x,        disc.faraday_law.x,        Offsets(0, H, H, 0),  2, 2),
+    "faraday y":        Law(cont.faraday_law.y,        disc.faraday_law.y,        Offsets(H, 0, H, 0),  2, 2),
+    "faraday z":        Law(cont.faraday_law.z,        disc.faraday_law.z,        Offsets(H, H, 0, 0),  2, 2),
+    "ampere-maxwell x": Law(cont.ampere_maxwell_law.x, disc.ampere_maxwell_law.x, Offsets(H, 0, 0, -H), 2, 2),
+    "ampere-maxwell y": Law(cont.ampere_maxwell_law.y, disc.ampere_maxwell_law.y, Offsets(0, H, 0, -H), 2, 2),
+    "ampere-maxwell z": Law(cont.ampere_maxwell_law.z, disc.ampere_maxwell_law.z, Offsets(0, 0, H, -H), 2, 2),
+    "gauss":            Law(cont.gauss_law,            disc.gauss_law,            Offsets(0, 0, 0, 0),  2, 2),
+    "gauss magnetic":   Law(cont.gauss_magnetic_law,   disc.gauss_magnetic_law,   Offsets(H, H, H, 0),  2, 2),
+}
+
 TINY: Real = mp.mpf("1e-30")           # value of the parameters that are not being refined
 NOISE_FLOOR: Real = mp.mpf("1e-20")    # errors below this are round-off (90 digit arithmetic, 1e-30 spacings)
 SCALES: list[Real] = [mp.mpf(2)**-m for m in range(3, 9)]   # 1/8 ... 1/256
@@ -187,16 +221,19 @@ def check_convergence(label: str, err: ErrorFn, expected_order: int, active: Act
     assert abs(orders[-1] - expected_order) < 0.1, f"expected order {expected_order}, observed {mp.nstr(orders[-1], 4)}\n{summary}"
     return summary
 
+# (space order, time order) -> (active, expected order)
+type CaseBuilder = Callable[[int, int], tuple[Active, int]]  
 CASES: dict[str, CaseBuilder] = {
-    "all (dx,dy,dz,dt)": lambda so, to: ((True, True, True, True), min(so, to)),
-    "dx only":           lambda so, to: ((True, False, False, False), so),
-    "dy only":           lambda so, to: ((False, True, False, False), so),
-    "dz only":           lambda so, to: ((False, False, True, False), so),
-    "dt only":           lambda so, to: ((False, False, False, True), to),
+    "all (dx,dy,dz,dt)": lambda space_order, time_order: (Active(True, True, True, True), min(space_order, time_order)),
+    "dx only":           lambda space_order, time_order: (Active(True, False, False, False), space_order),
+    "dy only":           lambda space_order, time_order: (Active(False, True, False, False), space_order),
+    "dz only":           lambda space_order, time_order: (Active(False, False, True, False), space_order),
+    "dt only":           lambda space_order, time_order: (Active(False, False, False, True), space_order),
 }
 
 def run_law(name: str) -> list[str]:
-    continuous, discrete, offsets, space_order, time_order = LAWS[name]
+    law: Law = LAWS[name]
+    continuous, discrete, offsets, space_order, time_order = law
     err = error_function(continuous, discrete, offsets)
     lines: list[str] = []
     for case, build in CASES.items():
@@ -204,9 +241,6 @@ def run_law(name: str) -> list[str]:
         lines.append(check_convergence(f"{name} / {case}", err, order, active))
     return lines
 
-# ---------------------------------------------------------------------------------------
-# tests (pytest compatible)
-# ---------------------------------------------------------------------------------------
 def test_faraday_x() -> None:        run_law("faraday x")
 def test_faraday_y() -> None:        run_law("faraday y")
 def test_faraday_z() -> None:        run_law("faraday z")
@@ -222,15 +256,21 @@ def test_discrete_laws_are_not_trivial() -> None:
         value = concretise_continuous(continuous).subs(POINT)
         assert abs(sp.N(value, 20)) > 1e-3, f"{name} residual is ~0 for the test fields"
 
-if __name__ == "__main__":
-    failures = 0
+def test() -> int:
+    total_failures = 0
     test_discrete_laws_are_not_trivial()
     for law in LAWS:
         try:
             for line in run_law(law):
                 print("PASS", line)
         except AssertionError as e:
-            failures += 1
+            total_failures += 1
             print("FAIL", law, "\n", e)
-    print(f"\n{len(LAWS) - failures}/{len(LAWS)} laws converge")
-    sys.exit(1 if failures else 0)
+
+    total_correct = len(LAWS) - total_failures
+    print(f"\n{total_correct}/{len(LAWS)} laws converge")
+    return total_failures
+
+if __name__ == "__main__":
+    total_failures = test()
+    sys.exit(1 if total_failures > 0 else 0)

@@ -10,7 +10,7 @@ from .yee_grid import (
     stagger_indices_along_edges, stagger_indices_along_faces,
 )
 
-def create_discretise_spacetime(name: str, has_time=True) -> sp.Indexed:
+def create_discretise_spacetime(name: str, has_time: bool = True) -> sp.Indexed:
     if has_time:
         return sp.IndexedBase(name)[i,j,k,n]
     else:
