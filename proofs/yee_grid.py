@@ -5,6 +5,7 @@ Time is also staggered between electric field and magnetic field updates
 from __future__ import annotations
 import sympy as sp 
 from .primitives import Vector3, Axis, AXES, get_perpendicular_axes
+from .extras import expand_and_cancel
 from typing import Literal, Tuple
 from dataclasses import dataclass
 
@@ -20,10 +21,10 @@ j: sp.Idx = sp.Idx("j") # y spatial index
 k: sp.Idx = sp.Idx("k") # z spatial index
 n: sp.Idx = sp.Idx("n") # time step index
 
-dx: sp.Indexed = sp.IndexedBase("\\Delta x", shape=(size.x,))[i]
-dy: sp.Indexed = sp.IndexedBase("\\Delta y", shape=(size.y,))[j]
-dz: sp.Indexed = sp.IndexedBase("\\Delta z", shape=(size.z,))[k]
-dt: sp.Symbol = sp.Symbol("\\Delta t") # fixed timestep for second order central difference symmetry
+dx: sp.Indexed = sp.IndexedBase("\\Delta x", shape=(size.x,), positive=True)[i]
+dy: sp.Indexed = sp.IndexedBase("\\Delta y", shape=(size.y,), positive=True)[j]
+dz: sp.Indexed = sp.IndexedBase("\\Delta z", shape=(size.z,), positive=True)[k]
+dt: sp.Symbol = sp.Symbol("\\Delta t", positive=True) # fixed timestep for second order central difference symmetry
 
 dS: Vector3[sp.Indexed] = Vector3(dx, dy, dz) # S = spacing
 dA: Vector3[sp.Indexed] = Vector3 ( # A = area of each grid cell along the plane normal to the axis
@@ -60,12 +61,6 @@ def get_perpendicular_curl_axes(axis: Axis) -> Tuple[Axis, Axis]:
     elif axis == "z": return ("x", "y")
     raise Exception(f"Invalid axis provided: {axis}")
 
-def expand_and_cancel(expr: sp.Expr) -> sp.Expr:
-    expr = sp.expand(expr)
-    terms = sp.Add.make_args(expr)
-    expr = sp.Add(*[sp.cancel(term) for term in terms])
-    return expr
-
 def get_discrete_curl_around_axis(field: Vector3[sp.Expr], axis: Axis) -> sp.Expr:
     # assumes field is located at origin
     # uses the finite volume edge form from Stoke's theorem for a cell's face
@@ -83,15 +78,38 @@ def get_discrete_curl_around_axis(field: Vector3[sp.Expr], axis: Axis) -> sp.Exp
     area = distance_0*distance_1
 
     # clockwise sum in same direction as normal using right hand thumb rule
-    edge_integral = field_0.subs(index_1, index_1-HALF)*distance_0 \
-        + field_1.subs(index_0, index_0+HALF)*distance_1 \
-        - field_0.subs(index_1, index_1+HALF)*distance_0 \
+    edge_integral = (
+          field_0.subs(index_1, index_1-HALF)*distance_0
+        + field_1.subs(index_0, index_0+HALF)*distance_1
+        - field_0.subs(index_1, index_1+HALF)*distance_0
         - field_1.subs(index_0, index_0-HALF)*distance_1
+    )
     curl = edge_integral/area
     return expand_and_cancel(curl)
 
+def get_loop_sum_around_axis(field: Vector3[sp.Expr], axis: Axis) -> sp.Expr:
+    axis_0, axis_1 = get_perpendicular_curl_axes(axis)
+
+    field_0 = field[axis_0]
+    field_1 = field[axis_1]
+
+    index_0 = ijk[axis_0]
+    index_1 = ijk[axis_1]
+
+    # clockwise sum in same direction as normal using right hand thumb rule
+    loop_sum = (
+          field_0.subs(index_1, index_1-HALF)
+        + field_1.subs(index_0, index_0+HALF)
+        - field_0.subs(index_1, index_1+HALF)
+        - field_1.subs(index_0, index_0-HALF)
+    )
+    return loop_sum
+
 def get_discrete_curl(field: Vector3[sp.Expr]) -> Vector3[sp.Expr]:
     return Vector3.from_axes(lambda axis: get_discrete_curl_around_axis(field, axis))
+
+def get_discrete_loop_sum(field: Vector3[sp.Expr]) -> Vector3[sp.Expr]:
+    return Vector3.from_axes(lambda axis: get_loop_sum_around_axis(field, axis))
 
 def stagger_indices_along_edges(field: Vector3[sp.Expr]) -> Vector3[sp.Expr]:
     return Vector3(

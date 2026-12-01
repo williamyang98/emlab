@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 import sys
 from .primitives import Vector3, AXES
+from .extras import expand_and_cancel
 
 class LatexBase:
     def __init__(self, fp: TextIO) -> None:
@@ -53,6 +54,8 @@ class LatexWriter(LatexBase):
 
     def write_section_header(self, text: str, section_id: int) -> None:
         self.section_id = section_id
+        self.subsection_id = 0
+        self.equation_id = 0
         self.writeln("\\setcounter{{section}}{{{}}}".format(self.section_id-1))
         self.writeln("\\section{{{}}}".format(text))
     
@@ -82,40 +85,35 @@ class Config:
 @dataclass(frozen=True)
 class Namespace:
     name: str
+    title: str
     section_id: int
 
 type Hook = Callable[[LatexWriter, Namespace, Config], None]
 HOOKS: list[tuple[Namespace, Hook]] = []
-def register_namespace(name: str, section_id: int) -> Callable[[Hook], Hook]:
-    namespace = Namespace(name, section_id)
+def register_namespace(name: str, title: str, section_id: int) -> Callable[[Hook], Hook]:
+    namespace = Namespace(name, title, section_id)
     def decorator(func: Hook) -> Hook:
         HOOKS.append((namespace, func))
         return func
     return decorator
 
-def expand_and_cancel(expr: sp.Expr) -> sp.Expr:
-    expr = sp.expand(expr)
-    terms = sp.Add.make_args(expr)
-    expr = sp.Add(*[sp.cancel(term) for term in terms])
-    return expr
+def solve(expr: sp.Expr, target: sp.Expr) -> sp.Expr:
+    solutions = sp.solve(expr, target)
+    assert len(solutions) == 1, f"Expected a single solution but got {len(solutions)} solutions"
+    solution = solutions[0]
+    return solution
 
-@register_namespace("fdtd", 2)
+@register_namespace("fdtd", "Finite Difference Time Domain (FDTD)", 1)
 def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
     from .fdtd import (
         E, H, J, rho, epsilon, mu, sigma,
-        ampere_maxwell_law, ampere_maxwell_law, faraday_law, gauss_law,
+        ampere_maxwell_law, faraday_law,
     )
     from .yee_grid import (
         i, j, k, n, dt, HALF,
         stagger_indices_along_edges, stagger_indices_along_faces,
         get_discrete_curl,
     )
-
-    def solve(expr: sp.Expr, target: sp.Expr) -> sp.Expr:
-        solutions = sp.solve(expr, target)
-        assert len(solutions) == 1, f"Expected a single solution but got {len(solutions)} solutions"
-        solution = solutions[0]
-        return solution
 
     # staggered
     s_E: Vector3[sp.Expr] = stagger_indices_along_edges(E)
@@ -130,7 +128,7 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
     H_raw: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: solve(faraday_law[axis], s_H[axis]))
     H_raw = H_raw.map(lambda _,value: expand_and_cancel(value))
 
-    writer.write_section_header(namespace.name, namespace.section_id)
+    writer.write_section_header(namespace.title, namespace.section_id)
     writer.write_subsection_header("Full expressions")
     if config.print_full:
         for axis in AXES:
@@ -151,12 +149,11 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
         (2*dt) / (2*epsilon + sigma*dt)
     )))
     A2: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"A2_{axis}")[i, j, k])
-    A2 = stagger_indices_along_faces(A2).map(lambda _,value: value.subs(n, n+HALF))
+    A2 = stagger_indices_along_faces(A2)
     A2_expr: Vector3[sp.Expr] = stagger_indices_along_faces(Vector3.from_axes(lambda _: (
         dt / mu
     )))
-    A2_expr = A2_expr.map(lambda _,value: value.subs(n, n+HALF))
-    # step 2.2: useful non time-invariant symbols to extract for readability purposes
+    # step 2.2: useful time-variant symbols to extract for readability purposes
     cH: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"(\\nabla \\times H)_{axis}")[i, j, k, n])
     cH = stagger_indices_along_edges(cH).map(lambda _,value: value.subs(n, n-HALF))
     cH_expr: Vector3[sp.Expr] = stagger_indices_along_edges(get_discrete_curl(H))
@@ -176,18 +173,18 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
         symbols[cH[axis]] = cH_expr[axis]
     for axis in AXES:
         symbols[cE[axis]] = cE_expr[axis]
-    # step 2.4: build simplified expressions
+    writer.write_subsection_header("Extracted symbols")
+    if config.print_formatted:
+        for symbol, expr in symbols.items():
+            writer.write_equation("{0} = {1}".format(sp.latex(symbol), sp.latex(expr)))
+
+    # step 3: build simplified expressions
     E_simp = Vector3.from_axes(lambda axis: (
         A0[axis]*s_E[axis].subs(n, n-1)  + A1[axis]*(cH[axis] - s_J[axis])
     ))
     H_simp = Vector3.from_axes(lambda axis: (
         s_H[axis].subs(n, n-1) - A2[axis]*cE[axis]
     ))
-
-    writer.write_subsection_header("Extracted symbols")
-    if config.print_formatted:
-        for symbol, expr in symbols.items():
-            writer.write_equation("{0} = {1}".format(sp.latex(symbol), sp.latex(expr)))
 
     writer.write_subsection_header("Formatted expressions")
     if config.print_formatted:
@@ -196,7 +193,7 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
         for axis in AXES:
             writer.write_equation("{0} = {1}".format(sp.latex(s_H[axis]), sp.latex(H_simp[axis])))
 
-    # step 3: compute errors
+    # step 4: compute errors
     writer.write_subsection_header("Errors")
     if config.print_error:
         E_subs = E_simp.map(lambda _,value: value.subs(symbols))
@@ -207,6 +204,105 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
             writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_E[axis]), sp.latex(E_error[axis])))
         for axis in AXES:
             writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_H[axis]), sp.latex(H_error[axis])))
+
+@register_namespace("ec_fdtd", "Equivalent Circuit FDTD", 2)
+def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from .ec_fdtd import (
+        V, I, Is, C, L, R,
+        ampere_maxwell_law, faraday_law
+    )
+    from .yee_grid import (
+        i, j, k, n, dt, HALF,
+        stagger_indices_along_edges, stagger_indices_along_faces,
+        get_discrete_curl, get_discrete_loop_sum,
+    )
+
+    # staggered
+    s_V: Vector3[sp.Expr] = stagger_indices_along_edges(V)
+    s_I: Vector3[sp.Expr] = stagger_indices_along_faces(I).map(lambda _,value: value.subs(n, n+HALF))
+    s_Is: Vector3[sp.Expr] = stagger_indices_along_edges(Is).map(lambda _,value: value.subs(n, n-HALF))
+
+    # step 1: raw solve
+    V_raw: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: solve(ampere_maxwell_law[axis], s_V[axis]))
+    V_raw = V_raw.map(lambda _,value: expand_and_cancel(value))
+    I_raw: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: solve(faraday_law[axis], s_I[axis]))
+    I_raw = I_raw.map(lambda _,value: expand_and_cancel(value))
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+    writer.write_subsection_header("Full expressions")
+    if config.print_full:
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_V[axis]), sp.latex(V_raw[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_I[axis]), sp.latex(I_raw[axis])))
+
+    # # step 2: manually simplify expression by extracting variables
+    # # stap 2.1: extract time invariant expressions to pre-compute in a bake step
+    A0: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"A0_{axis}")[i, j, k])
+    A0 = stagger_indices_along_edges(A0)
+    A0_expr: Vector3[sp.Expr] = stagger_indices_along_edges(Vector3.from_axes(lambda axis: (
+        (2*dt*R[axis]) / (dt + 2*R[axis]*C[axis])
+    )))
+    A1: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"A1_{axis}")[i, j, k])
+    A1 = stagger_indices_along_edges(A1)
+    A1_expr: Vector3[sp.Expr] = stagger_indices_along_edges(Vector3.from_axes(lambda axis: (
+        (-dt + 2*R[axis]*C[axis]) / (dt + 2*R[axis]*C[axis])
+    )))
+    A2: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"A2_{axis}")[i, j, k])
+    A2 = stagger_indices_along_faces(A2)
+    A2_expr: Vector3[sp.Expr] = stagger_indices_along_faces(Vector3.from_axes(lambda axis: (
+        dt / L[axis]
+    )))
+    # # step 2.2: useful time-variant symbols to extract for readability purposes
+    sum_I: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"\\sum I_{axis}")[i, j, k, n])
+    sum_I = stagger_indices_along_edges(sum_I).map(lambda _,value: value.subs(n, n-HALF))
+    sum_I_expr: Vector3[sp.Expr] = stagger_indices_along_edges(get_discrete_loop_sum(I))
+    sum_I_expr = sum_I_expr.map(lambda _,value: value.subs(n, n-HALF))
+    sum_V: Vector3[sp.Indexed] = Vector3.from_axes(lambda axis: sp.IndexedBase(f"\\sum V_{axis}")[i, j, k, n])
+    sum_V = stagger_indices_along_faces(sum_V)
+    sum_V_expr: Vector3[sp.Expr] = stagger_indices_along_faces(get_discrete_loop_sum(V))
+    # step 2.3: build symbol library
+    symbols = {}
+    for axis in AXES:
+        symbols[A0[axis]] = A0_expr[axis]
+    for axis in AXES:
+        symbols[A1[axis]] = A1_expr[axis]
+    for axis in AXES:
+        symbols[A2[axis]] = A2_expr[axis]
+    for axis in AXES:
+        symbols[sum_I[axis]] = sum_I_expr[axis]
+    for axis in AXES:
+        symbols[sum_V[axis]] = sum_V_expr[axis]
+    writer.write_subsection_header("Extracted symbols")
+    if config.print_formatted:
+        for symbol, expr in symbols.items():
+            writer.write_equation("{0} = {1}".format(sp.latex(symbol), sp.latex(expr)))
+
+    # step 3: build simplified expressions
+    V_simp = Vector3.from_axes(lambda axis: (
+        A1[axis]*s_V[axis].subs(n, n-1) + A0[axis]*(s_Is[axis] - sum_I[axis] )
+    ))
+    I_simp = Vector3.from_axes(lambda axis: (
+        s_I[axis].subs(n, n-1) + A2[axis]*sum_V[axis]
+    ))
+    writer.write_subsection_header("Formatted expressions")
+    if config.print_formatted:
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_V[axis]), sp.latex(V_simp[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_I[axis]), sp.latex(I_simp[axis])))
+
+    # step 3: compute errors
+    writer.write_subsection_header("Errors")
+    if config.print_error:
+        V_subs = V_simp.map(lambda _,value: value.subs(symbols))
+        V_error = (V_raw-V_subs).map(lambda _,value: sp.simplify(value))
+        I_subs = I_simp.map(lambda _,value: value.subs(symbols))
+        I_error = (I_raw-I_subs).map(lambda _,value: sp.simplify(value))
+        for axis in AXES:
+            writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_V[axis]), sp.latex(V_error[axis])))
+        for axis in AXES:
+            writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_I[axis]), sp.latex(I_error[axis])))
     
 
 def main() -> None:
@@ -215,16 +311,16 @@ def main() -> None:
         description="Print derived equations",
         formatter_class=argparse.ArgumentDefaultsHelpFormatter,
     )
-    parser.add_argument("--output", type=str, default=parent_folder / "equations.tex", help="Filepath for generated latex file. Provide - to output to stdout instead.")
+    parser.add_argument("-o", "--output", type=str, default=parent_folder / "equations.tex", help="Filepath for generated latex file. Provide - to output to stdout instead.")
     DEFAULT_NAMESPACES = [namespace.name for namespace, hook in HOOKS]
     parser.add_argument("-n", "--namespace", nargs="+", type=str, default=DEFAULT_NAMESPACES, choices=DEFAULT_NAMESPACES)
     parser.add_argument("--hide-formatted", action="store_true")
-    parser.add_argument("--show-full", action="store_true")
+    parser.add_argument("--hide-full", action="store_true")
     parser.add_argument("--hide-error", action="store_true")
     args = parser.parse_args()
 
     config = Config(
-        args.show_full,
+        not args.hide_full,
         not args.hide_error,
         not args.hide_formatted,
     )

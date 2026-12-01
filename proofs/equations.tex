@@ -3,91 +3,214 @@
 \usepackage[landscape, margin=1in]{geometry}
 \usepackage{amssymb,latexsym,amsmath,breqn}
 \begin{document}
-\setcounter{section}{1}
-\section{fdtd}
+\setcounter{section}{0}
+\section{Finite Difference Time Domain (FDTD)}
 \subsection{Full expressions}
+\begin{dmath}[number={1.1.1}]
+{E_{x}}_{i + \frac{1}{2},j,k,n} = - \frac{2 \Delta t {H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta z}_{k} {\sigma}_{i + \frac{1}{2},j,k} + 2 {\Delta z}_{k} {\varepsilon}_{i + \frac{1}{2},j,k}} + \frac{2 \Delta t {H_{y}}_{i + \frac{1}{2},j,k - \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta z}_{k} {\sigma}_{i + \frac{1}{2},j,k} + 2 {\Delta z}_{k} {\varepsilon}_{i + \frac{1}{2},j,k}} + \frac{2 \Delta t {H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}}{\Delta t {\Delta y}_{j} {\sigma}_{i + \frac{1}{2},j,k} + 2 {\Delta y}_{j} {\varepsilon}_{i + \frac{1}{2},j,k}} - \frac{2 \Delta t {H_{z}}_{i + \frac{1}{2},j - \frac{1}{2},k,n - \frac{1}{2}}}{\Delta t {\Delta y}_{j} {\sigma}_{i + \frac{1}{2},j,k} + 2 {\Delta y}_{j} {\varepsilon}_{i + \frac{1}{2},j,k}} - \frac{\Delta t {E_{x}}_{i + \frac{1}{2},j,k,n - 1} {\sigma}_{i + \frac{1}{2},j,k}}{\Delta t {\sigma}_{i + \frac{1}{2},j,k} + 2 {\varepsilon}_{i + \frac{1}{2},j,k}} - \frac{2 \Delta t {J_{x}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}}{\Delta t {\sigma}_{i + \frac{1}{2},j,k} + 2 {\varepsilon}_{i + \frac{1}{2},j,k}} + \frac{2 {E_{x}}_{i + \frac{1}{2},j,k,n - 1} {\varepsilon}_{i + \frac{1}{2},j,k}}{\Delta t {\sigma}_{i + \frac{1}{2},j,k} + 2 {\varepsilon}_{i + \frac{1}{2},j,k}}
+\end{dmath}
+\begin{dmath}[number={1.1.2}]
+{E_{y}}_{i,j + \frac{1}{2},k,n} = \frac{2 \Delta t {H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta z}_{k} {\sigma}_{i,j + \frac{1}{2},k} + 2 {\Delta z}_{k} {\varepsilon}_{i,j + \frac{1}{2},k}} - \frac{2 \Delta t {H_{x}}_{i,j + \frac{1}{2},k - \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta z}_{k} {\sigma}_{i,j + \frac{1}{2},k} + 2 {\Delta z}_{k} {\varepsilon}_{i,j + \frac{1}{2},k}} - \frac{2 \Delta t {H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}}{\Delta t {\Delta x}_{i} {\sigma}_{i,j + \frac{1}{2},k} + 2 {\Delta x}_{i} {\varepsilon}_{i,j + \frac{1}{2},k}} + \frac{2 \Delta t {H_{z}}_{i - \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}}{\Delta t {\Delta x}_{i} {\sigma}_{i,j + \frac{1}{2},k} + 2 {\Delta x}_{i} {\varepsilon}_{i,j + \frac{1}{2},k}} - \frac{\Delta t {E_{y}}_{i,j + \frac{1}{2},k,n - 1} {\sigma}_{i,j + \frac{1}{2},k}}{\Delta t {\sigma}_{i,j + \frac{1}{2},k} + 2 {\varepsilon}_{i,j + \frac{1}{2},k}} - \frac{2 \Delta t {J_{y}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}}{\Delta t {\sigma}_{i,j + \frac{1}{2},k} + 2 {\varepsilon}_{i,j + \frac{1}{2},k}} + \frac{2 {E_{y}}_{i,j + \frac{1}{2},k,n - 1} {\varepsilon}_{i,j + \frac{1}{2},k}}{\Delta t {\sigma}_{i,j + \frac{1}{2},k} + 2 {\varepsilon}_{i,j + \frac{1}{2},k}}
+\end{dmath}
+\begin{dmath}[number={1.1.3}]
+{E_{z}}_{i,j,k + \frac{1}{2},n} = - \frac{2 \Delta t {H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta y}_{j} {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\Delta y}_{j} {\varepsilon}_{i,j,k + \frac{1}{2}}} + \frac{2 \Delta t {H_{x}}_{i,j - \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta y}_{j} {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\Delta y}_{j} {\varepsilon}_{i,j,k + \frac{1}{2}}} + \frac{2 \Delta t {H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta x}_{i} {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\Delta x}_{i} {\varepsilon}_{i,j,k + \frac{1}{2}}} - \frac{2 \Delta t {H_{y}}_{i - \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\Delta x}_{i} {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\Delta x}_{i} {\varepsilon}_{i,j,k + \frac{1}{2}}} - \frac{\Delta t {E_{z}}_{i,j,k + \frac{1}{2},n - 1} {\sigma}_{i,j,k + \frac{1}{2}}}{\Delta t {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\varepsilon}_{i,j,k + \frac{1}{2}}} - \frac{2 \Delta t {J_{z}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\varepsilon}_{i,j,k + \frac{1}{2}}} + \frac{2 {E_{z}}_{i,j,k + \frac{1}{2},n - 1} {\varepsilon}_{i,j,k + \frac{1}{2}}}{\Delta t {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\varepsilon}_{i,j,k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={1.1.4}]
+{H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = \frac{\Delta t {E_{y}}_{i,j + \frac{1}{2},k + 1,n}}{{\Delta z}_{k + \frac{1}{2}} {\mu}_{i,j + \frac{1}{2},k + \frac{1}{2}}} - \frac{\Delta t {E_{y}}_{i,j + \frac{1}{2},k,n}}{{\Delta z}_{k + \frac{1}{2}} {\mu}_{i,j + \frac{1}{2},k + \frac{1}{2}}} - \frac{\Delta t {E_{z}}_{i,j + 1,k + \frac{1}{2},n}}{{\Delta y}_{j + \frac{1}{2}} {\mu}_{i,j + \frac{1}{2},k + \frac{1}{2}}} + \frac{\Delta t {E_{z}}_{i,j,k + \frac{1}{2},n}}{{\Delta y}_{j + \frac{1}{2}} {\mu}_{i,j + \frac{1}{2},k + \frac{1}{2}}} + {H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={1.1.5}]
+{H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = - \frac{\Delta t {E_{x}}_{i + \frac{1}{2},j,k + 1,n}}{{\Delta z}_{k + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j,k + \frac{1}{2}}} + \frac{\Delta t {E_{x}}_{i + \frac{1}{2},j,k,n}}{{\Delta z}_{k + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j,k + \frac{1}{2}}} + \frac{\Delta t {E_{z}}_{i + 1,j,k + \frac{1}{2},n}}{{\Delta x}_{i + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j,k + \frac{1}{2}}} - \frac{\Delta t {E_{z}}_{i,j,k + \frac{1}{2},n}}{{\Delta x}_{i + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j,k + \frac{1}{2}}} + {H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={1.1.6}]
+{H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = \frac{\Delta t {E_{x}}_{i + \frac{1}{2},j + 1,k,n}}{{\Delta y}_{j + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j + \frac{1}{2},k}} - \frac{\Delta t {E_{x}}_{i + \frac{1}{2},j,k,n}}{{\Delta y}_{j + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j + \frac{1}{2},k}} - \frac{\Delta t {E_{y}}_{i + 1,j + \frac{1}{2},k,n}}{{\Delta x}_{i + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j + \frac{1}{2},k}} + \frac{\Delta t {E_{y}}_{i,j + \frac{1}{2},k,n}}{{\Delta x}_{i + \frac{1}{2}} {\mu}_{i + \frac{1}{2},j + \frac{1}{2},k}} + {H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
 \subsection{Extracted symbols}
-\begin{dmath}[number={2.2.1}]
+\begin{dmath}[number={1.2.1}]
 {A_{0 x}}_{i + \frac{1}{2},j,k} = \frac{- \Delta t {\sigma}_{i + \frac{1}{2},j,k} + 2 {\varepsilon}_{i + \frac{1}{2},j,k}}{\Delta t {\sigma}_{i + \frac{1}{2},j,k} + 2 {\varepsilon}_{i + \frac{1}{2},j,k}}
 \end{dmath}
-\begin{dmath}[number={2.2.2}]
+\begin{dmath}[number={1.2.2}]
 {A_{0 y}}_{i,j + \frac{1}{2},k} = \frac{- \Delta t {\sigma}_{i,j + \frac{1}{2},k} + 2 {\varepsilon}_{i,j + \frac{1}{2},k}}{\Delta t {\sigma}_{i,j + \frac{1}{2},k} + 2 {\varepsilon}_{i,j + \frac{1}{2},k}}
 \end{dmath}
-\begin{dmath}[number={2.2.3}]
+\begin{dmath}[number={1.2.3}]
 {A_{0 z}}_{i,j,k + \frac{1}{2}} = \frac{- \Delta t {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\varepsilon}_{i,j,k + \frac{1}{2}}}{\Delta t {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\varepsilon}_{i,j,k + \frac{1}{2}}}
 \end{dmath}
-\begin{dmath}[number={2.2.4}]
+\begin{dmath}[number={1.2.4}]
 {A_{1 x}}_{i + \frac{1}{2},j,k} = \frac{2 \Delta t}{\Delta t {\sigma}_{i + \frac{1}{2},j,k} + 2 {\varepsilon}_{i + \frac{1}{2},j,k}}
 \end{dmath}
-\begin{dmath}[number={2.2.5}]
+\begin{dmath}[number={1.2.5}]
 {A_{1 y}}_{i,j + \frac{1}{2},k} = \frac{2 \Delta t}{\Delta t {\sigma}_{i,j + \frac{1}{2},k} + 2 {\varepsilon}_{i,j + \frac{1}{2},k}}
 \end{dmath}
-\begin{dmath}[number={2.2.6}]
+\begin{dmath}[number={1.2.6}]
 {A_{1 z}}_{i,j,k + \frac{1}{2}} = \frac{2 \Delta t}{\Delta t {\sigma}_{i,j,k + \frac{1}{2}} + 2 {\varepsilon}_{i,j,k + \frac{1}{2}}}
 \end{dmath}
-\begin{dmath}[number={2.2.7}]
+\begin{dmath}[number={1.2.7}]
 {A_{2 x}}_{i,j + \frac{1}{2},k + \frac{1}{2}} = \frac{\Delta t}{{\mu}_{i,j + \frac{1}{2},k + \frac{1}{2}}}
 \end{dmath}
-\begin{dmath}[number={2.2.8}]
+\begin{dmath}[number={1.2.8}]
 {A_{2 y}}_{i + \frac{1}{2},j,k + \frac{1}{2}} = \frac{\Delta t}{{\mu}_{i + \frac{1}{2},j,k + \frac{1}{2}}}
 \end{dmath}
-\begin{dmath}[number={2.2.9}]
+\begin{dmath}[number={1.2.9}]
 {A_{2 z}}_{i + \frac{1}{2},j + \frac{1}{2},k} = \frac{\Delta t}{{\mu}_{i + \frac{1}{2},j + \frac{1}{2},k}}
 \end{dmath}
-\begin{dmath}[number={2.2.10}]
+\begin{dmath}[number={1.2.10}]
 {(\nabla \times H)_{x}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = - \frac{{H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta z}_{k}} + \frac{{H_{y}}_{i + \frac{1}{2},j,k - \frac{1}{2},n - \frac{1}{2}}}{{\Delta z}_{k}} + \frac{{H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}}{{\Delta y}_{j}} - \frac{{H_{z}}_{i + \frac{1}{2},j - \frac{1}{2},k,n - \frac{1}{2}}}{{\Delta y}_{j}}
 \end{dmath}
-\begin{dmath}[number={2.2.11}]
+\begin{dmath}[number={1.2.11}]
 {(\nabla \times H)_{y}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = \frac{{H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta z}_{k}} - \frac{{H_{x}}_{i,j + \frac{1}{2},k - \frac{1}{2},n - \frac{1}{2}}}{{\Delta z}_{k}} - \frac{{H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}}{{\Delta x}_{i}} + \frac{{H_{z}}_{i - \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}}{{\Delta x}_{i}}
 \end{dmath}
-\begin{dmath}[number={2.2.12}]
+\begin{dmath}[number={1.2.12}]
 {(\nabla \times H)_{z}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = - \frac{{H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta y}_{j}} + \frac{{H_{x}}_{i,j - \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta y}_{j}} + \frac{{H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta x}_{i}} - \frac{{H_{y}}_{i - \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta x}_{i}}
 \end{dmath}
-\begin{dmath}[number={2.2.13}]
+\begin{dmath}[number={1.2.13}]
 {(\nabla \times E)_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = - \frac{{E_{y}}_{i,j + \frac{1}{2},k + 1,n}}{{\Delta z}_{k + \frac{1}{2}}} + \frac{{E_{y}}_{i,j + \frac{1}{2},k,n}}{{\Delta z}_{k + \frac{1}{2}}} + \frac{{E_{z}}_{i,j + 1,k + \frac{1}{2},n}}{{\Delta y}_{j + \frac{1}{2}}} - \frac{{E_{z}}_{i,j,k + \frac{1}{2},n}}{{\Delta y}_{j + \frac{1}{2}}}
 \end{dmath}
-\begin{dmath}[number={2.2.14}]
+\begin{dmath}[number={1.2.14}]
 {(\nabla \times E)_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = \frac{{E_{x}}_{i + \frac{1}{2},j,k + 1,n}}{{\Delta z}_{k + \frac{1}{2}}} - \frac{{E_{x}}_{i + \frac{1}{2},j,k,n}}{{\Delta z}_{k + \frac{1}{2}}} - \frac{{E_{z}}_{i + 1,j,k + \frac{1}{2},n}}{{\Delta x}_{i + \frac{1}{2}}} + \frac{{E_{z}}_{i,j,k + \frac{1}{2},n}}{{\Delta x}_{i + \frac{1}{2}}}
 \end{dmath}
-\begin{dmath}[number={2.2.15}]
+\begin{dmath}[number={1.2.15}]
 {(\nabla \times E)_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = - \frac{{E_{x}}_{i + \frac{1}{2},j + 1,k,n}}{{\Delta y}_{j + \frac{1}{2}}} + \frac{{E_{x}}_{i + \frac{1}{2},j,k,n}}{{\Delta y}_{j + \frac{1}{2}}} + \frac{{E_{y}}_{i + 1,j + \frac{1}{2},k,n}}{{\Delta x}_{i + \frac{1}{2}}} - \frac{{E_{y}}_{i,j + \frac{1}{2},k,n}}{{\Delta x}_{i + \frac{1}{2}}}
 \end{dmath}
 \subsection{Formatted expressions}
-\begin{dmath}[number={2.3.1}]
+\begin{dmath}[number={1.3.1}]
 {E_{x}}_{i + \frac{1}{2},j,k,n} = \left({(\nabla \times H)_{x}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} - {J_{x}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}\right) {A_{1 x}}_{i + \frac{1}{2},j,k} + {A_{0 x}}_{i + \frac{1}{2},j,k} {E_{x}}_{i + \frac{1}{2},j,k,n - 1}
 \end{dmath}
-\begin{dmath}[number={2.3.2}]
+\begin{dmath}[number={1.3.2}]
 {E_{y}}_{i,j + \frac{1}{2},k,n} = \left({(\nabla \times H)_{y}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} - {J_{y}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}\right) {A_{1 y}}_{i,j + \frac{1}{2},k} + {A_{0 y}}_{i,j + \frac{1}{2},k} {E_{y}}_{i,j + \frac{1}{2},k,n - 1}
 \end{dmath}
-\begin{dmath}[number={2.3.3}]
+\begin{dmath}[number={1.3.3}]
 {E_{z}}_{i,j,k + \frac{1}{2},n} = \left({(\nabla \times H)_{z}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} - {J_{z}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}\right) {A_{1 z}}_{i,j,k + \frac{1}{2}} + {A_{0 z}}_{i,j,k + \frac{1}{2}} {E_{z}}_{i,j,k + \frac{1}{2},n - 1}
 \end{dmath}
-\begin{dmath}[number={2.3.4}]
+\begin{dmath}[number={1.3.4}]
 {H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = - {(\nabla \times E)_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} {A_{2 x}}_{i,j + \frac{1}{2},k + \frac{1}{2}} + {H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}
 \end{dmath}
-\begin{dmath}[number={2.3.5}]
+\begin{dmath}[number={1.3.5}]
 {H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = - {(\nabla \times E)_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} {A_{2 y}}_{i + \frac{1}{2},j,k + \frac{1}{2}} + {H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
 \end{dmath}
-\begin{dmath}[number={2.3.6}]
+\begin{dmath}[number={1.3.6}]
 {H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = - {(\nabla \times E)_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} {A_{2 z}}_{i + \frac{1}{2},j + \frac{1}{2},k} + {H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
 \end{dmath}
 \subsection{Errors}
-\begin{dmath}[number={2.4.1}]
+\begin{dmath}[number={1.4.1}]
 \Delta {E_{x}}_{i + \frac{1}{2},j,k,n} = 0
 \end{dmath}
-\begin{dmath}[number={2.4.2}]
+\begin{dmath}[number={1.4.2}]
 \Delta {E_{y}}_{i,j + \frac{1}{2},k,n} = 0
 \end{dmath}
-\begin{dmath}[number={2.4.3}]
+\begin{dmath}[number={1.4.3}]
 \Delta {E_{z}}_{i,j,k + \frac{1}{2},n} = 0
 \end{dmath}
-\begin{dmath}[number={2.4.4}]
+\begin{dmath}[number={1.4.4}]
 \Delta {H_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = 0
 \end{dmath}
-\begin{dmath}[number={2.4.5}]
+\begin{dmath}[number={1.4.5}]
 \Delta {H_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = 0
 \end{dmath}
-\begin{dmath}[number={2.4.6}]
+\begin{dmath}[number={1.4.6}]
 \Delta {H_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = 0
+\end{dmath}
+\setcounter{section}{1}
+\section{Equivalent Circuit FDTD}
+\subsection{Full expressions}
+\begin{dmath}[number={2.1.1}]
+{V_{x}}_{i + \frac{1}{2},j,k,n} = \frac{2 \Delta t {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} {R_{x}}_{i + \frac{1}{2},j,k}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}} - \frac{2 \Delta t {I_{y}}_{i + \frac{1}{2},j,k - \frac{1}{2},n - \frac{1}{2}} {R_{x}}_{i + \frac{1}{2},j,k}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}} - \frac{2 \Delta t {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} {R_{x}}_{i + \frac{1}{2},j,k}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}} + \frac{2 \Delta t {I_{z}}_{i + \frac{1}{2},j - \frac{1}{2},k,n - \frac{1}{2}} {R_{x}}_{i + \frac{1}{2},j,k}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}} + \frac{2 \Delta t {R_{x}}_{i + \frac{1}{2},j,k} {\bar{I}_x}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}} - \frac{\Delta t {V_{x}}_{i + \frac{1}{2},j,k,n - 1}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}} + \frac{2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k} {V_{x}}_{i + \frac{1}{2},j,k,n - 1}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}}
+\end{dmath}
+\begin{dmath}[number={2.1.2}]
+{V_{y}}_{i,j + \frac{1}{2},k,n} = - \frac{2 \Delta t {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} {R_{y}}_{i,j + \frac{1}{2},k}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}} + \frac{2 \Delta t {I_{x}}_{i,j + \frac{1}{2},k - \frac{1}{2},n - \frac{1}{2}} {R_{y}}_{i,j + \frac{1}{2},k}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}} + \frac{2 \Delta t {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} {R_{y}}_{i,j + \frac{1}{2},k}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}} - \frac{2 \Delta t {I_{z}}_{i - \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} {R_{y}}_{i,j + \frac{1}{2},k}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}} + \frac{2 \Delta t {R_{y}}_{i,j + \frac{1}{2},k} {\bar{I}_y}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}} - \frac{\Delta t {V_{y}}_{i,j + \frac{1}{2},k,n - 1}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}} + \frac{2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k} {V_{y}}_{i,j + \frac{1}{2},k,n - 1}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}}
+\end{dmath}
+\begin{dmath}[number={2.1.3}]
+{V_{z}}_{i,j,k + \frac{1}{2},n} = \frac{2 \Delta t {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}} - \frac{2 \Delta t {I_{x}}_{i,j - \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}} - \frac{2 \Delta t {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}} + \frac{2 \Delta t {I_{y}}_{i - \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}} + \frac{2 \Delta t {R_{z}}_{i,j,k + \frac{1}{2}} {\bar{I}_z}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}} - \frac{\Delta t {V_{z}}_{i,j,k + \frac{1}{2},n - 1}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}} + \frac{2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}} {V_{z}}_{i,j,k + \frac{1}{2},n - 1}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={2.1.4}]
+{I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = - \frac{\Delta t {V_{y}}_{i,j + \frac{1}{2},k + 1,n}}{{L_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2}}} + \frac{\Delta t {V_{y}}_{i,j + \frac{1}{2},k,n}}{{L_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2}}} + \frac{\Delta t {V_{z}}_{i,j + 1,k + \frac{1}{2},n}}{{L_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2}}} - \frac{\Delta t {V_{z}}_{i,j,k + \frac{1}{2},n}}{{L_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2}}} + {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.1.5}]
+{I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = \frac{\Delta t {V_{x}}_{i + \frac{1}{2},j,k + 1,n}}{{L_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2}}} - \frac{\Delta t {V_{x}}_{i + \frac{1}{2},j,k,n}}{{L_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2}}} - \frac{\Delta t {V_{z}}_{i + 1,j,k + \frac{1}{2},n}}{{L_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2}}} + \frac{\Delta t {V_{z}}_{i,j,k + \frac{1}{2},n}}{{L_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2}}} + {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.1.6}]
+{I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = - \frac{\Delta t {V_{x}}_{i + \frac{1}{2},j + 1,k,n}}{{L_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k}} + \frac{\Delta t {V_{x}}_{i + \frac{1}{2},j,k,n}}{{L_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k}} + \frac{\Delta t {V_{y}}_{i + 1,j + \frac{1}{2},k,n}}{{L_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k}} - \frac{\Delta t {V_{y}}_{i,j + \frac{1}{2},k,n}}{{L_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k}} + {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\subsection{Extracted symbols}
+\begin{dmath}[number={2.2.1}]
+{A_{0 x}}_{i + \frac{1}{2},j,k} = \frac{2 \Delta t {R_{x}}_{i + \frac{1}{2},j,k}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}}
+\end{dmath}
+\begin{dmath}[number={2.2.2}]
+{A_{0 y}}_{i,j + \frac{1}{2},k} = \frac{2 \Delta t {R_{y}}_{i,j + \frac{1}{2},k}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}}
+\end{dmath}
+\begin{dmath}[number={2.2.3}]
+{A_{0 z}}_{i,j,k + \frac{1}{2}} = \frac{2 \Delta t {R_{z}}_{i,j,k + \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={2.2.4}]
+{A_{1 x}}_{i + \frac{1}{2},j,k} = \frac{- \Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}}{\Delta t + 2 {C_{x}}_{i + \frac{1}{2},j,k} {R_{x}}_{i + \frac{1}{2},j,k}}
+\end{dmath}
+\begin{dmath}[number={2.2.5}]
+{A_{1 y}}_{i,j + \frac{1}{2},k} = \frac{- \Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}}{\Delta t + 2 {C_{y}}_{i,j + \frac{1}{2},k} {R_{y}}_{i,j + \frac{1}{2},k}}
+\end{dmath}
+\begin{dmath}[number={2.2.6}]
+{A_{1 z}}_{i,j,k + \frac{1}{2}} = \frac{- \Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}{\Delta t + 2 {C_{z}}_{i,j,k + \frac{1}{2}} {R_{z}}_{i,j,k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={2.2.7}]
+{A_{2 x}}_{i,j + \frac{1}{2},k + \frac{1}{2}} = \frac{\Delta t}{{L_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={2.2.8}]
+{A_{2 y}}_{i + \frac{1}{2},j,k + \frac{1}{2}} = \frac{\Delta t}{{L_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={2.2.9}]
+{A_{2 z}}_{i + \frac{1}{2},j + \frac{1}{2},k} = \frac{\Delta t}{{L_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k}}
+\end{dmath}
+\begin{dmath}[number={2.2.10}]
+{\sum I_{x}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = - {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} + {I_{y}}_{i + \frac{1}{2},j,k - \frac{1}{2},n - \frac{1}{2}} + {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} - {I_{z}}_{i + \frac{1}{2},j - \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.2.11}]
+{\sum I_{y}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} - {I_{x}}_{i,j + \frac{1}{2},k - \frac{1}{2},n - \frac{1}{2}} - {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} + {I_{z}}_{i - \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.2.12}]
+{\sum I_{z}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = - {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} + {I_{x}}_{i,j - \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} + {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} - {I_{y}}_{i - \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.2.13}]
+{\sum V_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = - {V_{y}}_{i,j + \frac{1}{2},k + 1,n} + {V_{y}}_{i,j + \frac{1}{2},k,n} + {V_{z}}_{i,j + 1,k + \frac{1}{2},n} - {V_{z}}_{i,j,k + \frac{1}{2},n}
+\end{dmath}
+\begin{dmath}[number={2.2.14}]
+{\sum V_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = {V_{x}}_{i + \frac{1}{2},j,k + 1,n} - {V_{x}}_{i + \frac{1}{2},j,k,n} - {V_{z}}_{i + 1,j,k + \frac{1}{2},n} + {V_{z}}_{i,j,k + \frac{1}{2},n}
+\end{dmath}
+\begin{dmath}[number={2.2.15}]
+{\sum V_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = - {V_{x}}_{i + \frac{1}{2},j + 1,k,n} + {V_{x}}_{i + \frac{1}{2},j,k,n} + {V_{y}}_{i + 1,j + \frac{1}{2},k,n} - {V_{y}}_{i,j + \frac{1}{2},k,n}
+\end{dmath}
+\subsection{Formatted expressions}
+\begin{dmath}[number={2.3.1}]
+{V_{x}}_{i + \frac{1}{2},j,k,n} = \left({\bar{I}_x}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} - {\sum I_{x}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}\right) {A_{0 x}}_{i + \frac{1}{2},j,k} + {A_{1 x}}_{i + \frac{1}{2},j,k} {V_{x}}_{i + \frac{1}{2},j,k,n - 1}
+\end{dmath}
+\begin{dmath}[number={2.3.2}]
+{V_{y}}_{i,j + \frac{1}{2},k,n} = \left({\bar{I}_y}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} - {\sum I_{y}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}\right) {A_{0 y}}_{i,j + \frac{1}{2},k} + {A_{1 y}}_{i,j + \frac{1}{2},k} {V_{y}}_{i,j + \frac{1}{2},k,n - 1}
+\end{dmath}
+\begin{dmath}[number={2.3.3}]
+{V_{z}}_{i,j,k + \frac{1}{2},n} = \left({\bar{I}_z}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} - {\sum I_{z}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}\right) {A_{0 z}}_{i,j,k + \frac{1}{2}} + {A_{1 z}}_{i,j,k + \frac{1}{2}} {V_{z}}_{i,j,k + \frac{1}{2},n - 1}
+\end{dmath}
+\begin{dmath}[number={2.3.4}]
+{I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = {A_{2 x}}_{i,j + \frac{1}{2},k + \frac{1}{2}} {\sum V_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} + {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.3.5}]
+{I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = {A_{2 y}}_{i + \frac{1}{2},j,k + \frac{1}{2}} {\sum V_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} + {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={2.3.6}]
+{I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = {A_{2 z}}_{i + \frac{1}{2},j + \frac{1}{2},k} {\sum V_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} + {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\subsection{Errors}
+\begin{dmath}[number={2.4.1}]
+\Delta {V_{x}}_{i + \frac{1}{2},j,k,n} = 0
+\end{dmath}
+\begin{dmath}[number={2.4.2}]
+\Delta {V_{y}}_{i,j + \frac{1}{2},k,n} = 0
+\end{dmath}
+\begin{dmath}[number={2.4.3}]
+\Delta {V_{z}}_{i,j,k + \frac{1}{2},n} = 0
+\end{dmath}
+\begin{dmath}[number={2.4.4}]
+\Delta {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={2.4.5}]
+\Delta {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={2.4.6}]
+\Delta {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = 0
 \end{dmath}
 \end{document}
