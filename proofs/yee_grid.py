@@ -23,7 +23,7 @@ n: sp.Idx = sp.Idx("n") # time step index
 dx: sp.Indexed = sp.IndexedBase("\\Delta x", shape=(size.x,))[i]
 dy: sp.Indexed = sp.IndexedBase("\\Delta y", shape=(size.y,))[j]
 dz: sp.Indexed = sp.IndexedBase("\\Delta z", shape=(size.z,))[k]
-dt: sp.Indexed = sp.IndexedBase("\\Delta t")[n]
+dt: sp.Symbol = sp.Symbol("\\Delta t") # fixed timestep for second order central difference symmetry
 
 dS: Vector3[sp.Indexed] = Vector3(dx, dy, dz) # S = spacing
 dA: Vector3[sp.Indexed] = Vector3 ( # A = area of each grid cell along the plane normal to the axis
@@ -60,6 +60,12 @@ def get_perpendicular_curl_axes(axis: Axis) -> Tuple[Axis, Axis]:
     elif axis == "z": return ("x", "y")
     raise Exception(f"Invalid axis provided: {axis}")
 
+def expand_and_cancel(expr: sp.Expr) -> sp.Expr:
+    expr = sp.expand(expr)
+    terms = sp.Add.make_args(expr)
+    expr = sp.Add(*[sp.cancel(term) for term in terms])
+    return expr
+
 def get_discrete_curl_around_axis(field: Vector3[sp.Expr], axis: Axis) -> sp.Expr:
     # assumes field is located at origin
     # uses the finite volume edge form from Stoke's theorem for a cell's face
@@ -82,7 +88,7 @@ def get_discrete_curl_around_axis(field: Vector3[sp.Expr], axis: Axis) -> sp.Exp
         - field_0.subs(index_1, index_1+HALF)*distance_0 \
         - field_1.subs(index_0, index_0-HALF)*distance_1
     curl = edge_integral/area
-    return sp.simplify(curl)
+    return expand_and_cancel(curl)
 
 def get_discrete_curl(field: Vector3[sp.Expr]) -> Vector3[sp.Expr]:
     return Vector3.from_axes(lambda axis: get_discrete_curl_around_axis(field, axis))
