@@ -263,7 +263,7 @@ def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> 
     mu_subs = stagger_indices_along_faces(mu_subs)
     sigma_subs = stagger_indices_along_edges(sigma_subs)
     writer.write_section_header(namespace.title, namespace.section_id)
-    writer.write_subsection_header("Equivalent circuit subsitutions")
+    writer.write_subsection_header("Equivalent circuit substitutions")
     if config.print_full:
         for axis in AXES:
             writer.write_equation("{0} = {1}".format(sp.latex(s_E[axis]), sp.latex(E_subs[axis])))
@@ -275,6 +275,8 @@ def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> 
             writer.write_equation("{0} = {1}".format(sp.latex(s_mu[axis]), sp.latex(mu_subs[axis])))
         for axis in AXES:
             writer.write_equation("{0} = {1}".format(sp.latex(s_sigma[axis]), sp.latex(sigma_subs[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_J[axis]), sp.latex(J_subs[axis])))
 
     # staggered
     s_V: Vector3[sp.Expr] = stagger_indices_along_edges(V)
