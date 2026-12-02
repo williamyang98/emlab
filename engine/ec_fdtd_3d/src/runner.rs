@@ -238,7 +238,7 @@ impl Engine {
         });
         for source in setup.sources.iter_mut() {
             let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
-            let beta = setup.grid.bake_beta.get_axis(source.cpu.direction);
+            let alpha = setup.grid.bake_alpha.get_axis(source.cpu.direction);
             let [nz, ny, nx] = voltage.gpu.shape;
             let data_size = Vector3 {
                 x: nx,
@@ -249,7 +249,7 @@ impl Engine {
             self.kernel_apply_current_source.create_pass(
                 &mut command_encoder,
                 &voltage.gpu,
-                &beta.gpu,
+                &alpha.gpu,
                 &source.binding,
             );
         }

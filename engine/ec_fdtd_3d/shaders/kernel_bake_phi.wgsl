@@ -46,15 +46,16 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     // ijk = i,j,k
     // i0jk = i-0.5,j,k
     // i1jk = i+0.5,j,k
+    let dt = params.dt;
 
     // Face components: phi
-    // phi = dt/L (Equation 3.12)
+    // phi = dt/L
     if (j < Ny && k < Nz) {
         let index_Ix_ij1k1 = get_clamped_index(i,j,k,Nx+1,Ny,Nz);
         let L = Lx[index_Ix_ij1k1];
         var phi = 0.0;
         if (L < params.max_L) {
-            phi = params.dt/L;
+            phi = dt/L; // @equation(3.3.7)
         }
         phi_x[index_Ix_ij1k1] = phi;
     }
@@ -64,7 +65,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let L = Ly[index_Iy_i1jk1];
         var phi = 0.0;
         if (L < params.max_L) {
-            phi = params.dt/L;
+            phi = dt/L; // @equation(3.3.8)
         }
         phi_y[index_Iy_i1jk1] = phi;
     }
@@ -74,7 +75,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let L = Lz[index_Iz_i1j1k];
         var phi = 0.0;
         if (L < params.max_L) {
-            phi = params.dt/L;
+            phi = dt/L; // @equation(3.3.9)
         }
         phi_z[index_Iz_i1j1k] = phi;
     }

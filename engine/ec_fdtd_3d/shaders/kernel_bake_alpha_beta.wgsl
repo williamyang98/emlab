@@ -52,19 +52,23 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     // ijk = i,j,k
     // i0jk = i-0.5,j,k
     // i1jk = i+0.5,j,k
+    let dt = params.dt;
 
-    // alpha = 1/(1+dt/RC) (Equation 3.6)
-    // beta = dt/C (Equation 3.7)
+    // alpha = 2*dt*R/(dt + 2*R*C) = 2*dt/(dt/R + 2*C) = dt/C
+    // beta = (-dt + 2*R*C)/(dt + 2*R*C) = (-dt/R + 2*C)/(dt/R + 2*C) = 1.0
     if (i < Nx) {
         let index_Vx_i1jk = get_clamped_index(i,j,k,Nx,Ny+1,Nz+1);
         let C = Cx[index_Vx_i1jk];
         let R = Rx[index_Vx_i1jk];
-        var alpha = 1.0;
+        var alpha = 0.0;
+        var beta = 0.0;
         if (R < params.max_R) {
-            let tau = R*C;
-            alpha = tau/(tau + params.dt);
+            alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.1)
+            beta = (-dt+2.0*C)/(dt+2.0*C); // @equation(3.3.4)
+        } else { // limit R->inf
+            alpha = dt/C;
+            beta = 1.0;
         }
-        let beta = params.dt/C;
         // bake
         alpha_x[index_Vx_i1jk] = alpha;
         beta_x[index_Vx_i1jk] = beta;
@@ -74,12 +78,15 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let index_Vy_ij1k = get_clamped_index(i,j,k,Nx+1,Ny,Nz+1);
         let C = Cy[index_Vy_ij1k];
         let R = Ry[index_Vy_ij1k];
-        var alpha = 1.0;
+        var alpha = 0.0;
+        var beta = 0.0;
         if (R < params.max_R) {
-            let tau = R*C;
-            alpha = tau/(tau + params.dt);
+            alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.2)
+            beta = (-dt+2.0*C)/(dt+2.0*C); // @equation(3.3.5)
+        } else { // limit R->inf
+            alpha = dt/C;
+            beta = 1.0;
         }
-        let beta = params.dt/C;
         // bake
         alpha_y[index_Vy_ij1k] = alpha;
         beta_y[index_Vy_ij1k] = beta;
@@ -89,12 +96,15 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let index_Vz_ijk1 = get_clamped_index(i,j,k,Nx+1,Ny+1,Nz);
         let C = Cz[index_Vz_ijk1];
         let R = Rz[index_Vz_ijk1];
-        var alpha = 1.0;
+        var alpha = 0.0;
+        var beta = 0.0;
         if (R < params.max_R) {
-            let tau = R*C;
-            alpha = tau/(tau + params.dt);
+            alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.3)
+            beta = (-dt+2.0*C)/(dt+2.0*C); // @equation(3.3.6)
+        } else { // limit R->inf
+            alpha = dt/C;
+            beta = 1.0;
         }
-        let beta = params.dt/C;
         // bake
         alpha_z[index_Vz_ijk1] = alpha;
         beta_z[index_Vz_ijk1] = beta;

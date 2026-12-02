@@ -91,7 +91,7 @@ impl KernelApplyCurrentSource {
 
     pub fn create_pass(&self,
         command_encoder: &mut wgpu::CommandEncoder,
-        voltage: &NdGpuArray<f32, 3>, beta: &NdGpuArray<f32, 3>,
+        voltage: &NdGpuArray<f32, 3>, alpha: &NdGpuArray<f32, 3>,
         params: &GpuBufferBinding<Params>,
     ) {
         let [nz, ny, nx] = voltage.shape;
@@ -101,7 +101,7 @@ impl KernelApplyCurrentSource {
             z: (params.cpu.source_size_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
         };
         assert_eq!(voltage.shape, [nz,ny,nx]);
-        assert_eq!(beta.shape, [nz,ny,nx]);
+        assert_eq!(alpha.shape, [nz,ny,nx]);
         assert_eq!(params.cpu.data_size_x as usize, nx);
         assert_eq!(params.cpu.data_size_y as usize, ny);
         assert_eq!(params.cpu.data_size_z as usize, nz);
@@ -112,7 +112,7 @@ impl KernelApplyCurrentSource {
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
                 bind_gpu_buffer(1, &voltage.data),
-                bind_gpu_buffer(2, &beta.data),
+                bind_gpu_buffer(2, &alpha.data),
             ],
         });
 

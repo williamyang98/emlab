@@ -103,8 +103,8 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     // i1jk = i+0.5,j,k
 
     // Edge components R,C
-    // R = L/(sigma*A) (Equation 3.3)
-    // C = epsilon*A/d (Equation 3.1)
+    // R = L/(sigma*A)
+    // C = epsilon*A/d
     // R_parallel = 1/sum(1/R) = 1/sum(sigma*A/L) = 1/[1/L*sum(sigma*A)] = L/sum(sigma*A)
     // C_parallel = sum(C) = sum(epsilon*A)/d
     if (i < Nx) {
@@ -119,12 +119,14 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let A_jk0 = dy_j*dz_k0*0.25;
         let A_j0k0 = dy_j0*dz_k0*0.25;
         // capacitance
+        // @equation(3.1.7)
         let epsilon_r_jk = get_epsilon_r(i,j,k);
         let epsilon_r_j0k = get_epsilon_r(i,j-1,k);
         let epsilon_r_jk0 = get_epsilon_r(i,j,k-1);
         let epsilon_r_j0k0 = get_epsilon_r(i,j-1,k-1);
         let C = (epsilon_r_jk*A_jk + epsilon_r_j0k*A_j0k + epsilon_r_jk0*A_jk0 + epsilon_r_j0k0*A_j0k0)*epsilon_0/dx_i;
         // resistance
+        // @equation(3.1.13)
         let sigma_k_jk = get_sigma_k(i,j,k);
         let sigma_k_j0k = get_sigma_k(i,j-1,k);
         let sigma_k_jk0 = get_sigma_k(i,j,k-1);
@@ -149,12 +151,14 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let A_ik0 = dx_i*dz_k0*0.25;
         let A_i0k0 = dx_i0*dz_k0*0.25;
         // capacitance
+        // @equation(3.1.8)
         let epsilon_r_ik = get_epsilon_r(i,j,k);
         let epsilon_r_i0k = get_epsilon_r(i-1,j,k);
         let epsilon_r_ik0 = get_epsilon_r(i,j,k-1);
         let epsilon_r_i0k0 = get_epsilon_r(i-1,j,k-1);
         let C = (epsilon_r_ik*A_ik + epsilon_r_i0k*A_i0k + epsilon_r_ik0*A_ik0 + epsilon_r_i0k0*A_i0k0)*epsilon_0/dy_j;
         // resistance
+        // @equation(3.1.14)
         let sigma_k_ik = get_sigma_k(i,j,k);
         let sigma_k_i0k = get_sigma_k(i-1,j,k);
         let sigma_k_ik0 = get_sigma_k(i,j,k-1);
@@ -179,12 +183,14 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         let A_ij0 = dx_i*dy_j0*0.25;
         let A_i0j0 = dx_i0*dy_j0*0.25;
         // capacitance
+        // @equation(3.1.9)
         let epsilon_r_ij = get_epsilon_r(i,j,k);
         let epsilon_r_i0j = get_epsilon_r(i-1,j,k);
         let epsilon_r_ij0 = get_epsilon_r(i,j-1,k);
         let epsilon_r_i0j0 = get_epsilon_r(i-1,j-1,k);
         let C = (epsilon_r_ij*A_ij + epsilon_r_i0j*A_i0j + epsilon_r_ij0*A_ij0 + epsilon_r_i0j0*A_i0j0)*epsilon_0/dz_k;
         // resistance
+        // @equation(3.1.15)
         let sigma_k_ij = get_sigma_k(i,j,k);
         let sigma_k_i0j = get_sigma_k(i-1,j,k);
         let sigma_k_ij0 = get_sigma_k(i,j-1,k);
@@ -208,6 +214,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         // area
         let A_jk = dy_j*dz_k;
         // inductance
+        // @equation(3.1.10)
         let mu_r_i = get_mu_r(i,j,k);
         let mu_r_i0 = get_mu_r(i-1,j,k);
         let L = min(A_jk/(dx_i/mu_r_i + dx_i0/mu_r_i0)*mu_0, params.max_L);
@@ -224,6 +231,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         // area
         let A_ik = dx_i*dz_k;
         // inductance
+        // @equation(3.1.11)
         let mu_r_j = get_mu_r(i,j,k);
         let mu_r_j0 = get_mu_r(i,j-1,k);
         let L = min(A_ik/(dy_j/mu_r_j + dy_j0/mu_r_j0)*mu_0, params.max_L);
@@ -240,6 +248,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         // area
         let A_ij = dx_i*dy_j;
         // inductance
+        // @equation(3.1.12)
         let mu_r_k = get_mu_r(i,j,k);
         let mu_r_k0 = get_mu_r(i,j,k-1);
         let L = min(A_ij/(dz_k/mu_r_k + dz_k0/mu_r_k0)*mu_0, params.max_L);

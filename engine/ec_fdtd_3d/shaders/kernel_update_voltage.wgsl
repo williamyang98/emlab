@@ -91,22 +91,20 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
 
     if (i < Nx) {
         // Equation 3.8
-        let cIx_i1jk = -Iz_i1j0k - Iy_i1jk1 + Iz_i1j1k + Iy_i1jk0;
+        let cIx_i1jk = -Iy_i1jk1+Iy_i1jk0+Iz_i1j1k-Iz_i1j0k; // @equation(3.3.10)
         let index_Vx_i1jk = get_clamped_index(i,j,k,Nx,Ny+1,Nz+1);
-        Vx[index_Vx_i1jk] = alpha_x[index_Vx_i1jk]*(Vx[index_Vx_i1jk] + beta_x[index_Vx_i1jk]*cIx_i1jk);
+        Vx[index_Vx_i1jk] = -alpha_x[index_Vx_i1jk]*cIx_i1jk + beta_x[index_Vx_i1jk]*Vx[index_Vx_i1jk]; // @equation(3.4.1)
     }
 
     if (j < Ny) {
-        // Equation 3.9
-        let cIy_ij1k = -Ix_ij1k0 - Iz_i1j1k + Ix_ij1k1 + Iz_i0j1k;
+        let cIy_ij1k = Ix_ij1k1-Ix_ij1k0-Iz_i1j1k+Iz_i0j1k; // @equation(3.3.11)
         let index_Vy_ij1k = get_clamped_index(i,j,k,Nx+1,Ny,Nz+1);
-        Vy[index_Vy_ij1k] = alpha_y[index_Vy_ij1k]*(Vy[index_Vy_ij1k] + beta_y[index_Vy_ij1k]*cIy_ij1k);
+        Vy[index_Vy_ij1k] = -alpha_y[index_Vy_ij1k]*cIy_ij1k + beta_y[index_Vy_ij1k]*Vy[index_Vy_ij1k]; // @equation(3.4.2)
     }
 
     if (k < Nz) {
-        // Equation 3.10
-        let cIz_ijk1 = -Iy_i0jk1 - Ix_ij1k1 + Iy_i1jk1 + Ix_ij0k1;
+        let cIz_ijk1 = -Ix_ij1k1+Ix_ij0k1+Iy_i1jk1-Iy_i0jk1; // @equation(3.3.12)
         let index_Vz_ijk1 = get_clamped_index(i,j,k,Nx+1,Ny+1,Nz);
-        Vz[index_Vz_ijk1] = alpha_z[index_Vz_ijk1]*(Vz[index_Vz_ijk1] + beta_z[index_Vz_ijk1]*cIz_ijk1);
+        Vz[index_Vz_ijk1] = -alpha_z[index_Vz_ijk1]*cIz_ijk1 + beta_z[index_Vz_ijk1]*Vz[index_Vz_ijk1] ; // @equation(3.4.3)
     }
 }

@@ -173,9 +173,9 @@ async fn bake_materials_unit_empty_grid() {
     const AREA: f32 = LENGTH*LENGTH;
     const EPSILON_0: f32 = 8.85e-12;
     const MU_0: f32 = 1.26e-6;
-    const ESTIMATED_RESISTANCE: f32 = MAX_RESISTANCE; // Equation 3.3
-    const ESTIMATED_CAPACITANCE: f32 = EPSILON_0*AREA/LENGTH; // Equation 3.1
-    const ESTIMATED_INDUCTANCE: f32 = 0.5*MU_0*AREA/LENGTH; // Equation 3.2
+    const ESTIMATED_RESISTANCE: f32 = MAX_RESISTANCE; // @equation(3.1.13)
+    const ESTIMATED_CAPACITANCE: f32 = EPSILON_0*AREA/LENGTH; // @equation(3.1.7)
+    const ESTIMATED_INDUCTANCE: f32 = 0.5*MU_0*AREA/LENGTH; // @equation(3.1.10)
     assert!(setup.grid.bake_resistance.x.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
     assert!(setup.grid.bake_resistance.y.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
     assert!(setup.grid.bake_resistance.z.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
@@ -186,9 +186,10 @@ async fn bake_materials_unit_empty_grid() {
     assert!(setup.grid.bake_capacitance.y.cpu.slice(s![1..-1,..,1..-1]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_CAPACITANCE, MAX_REL_ERROR*ESTIMATED_CAPACITANCE)));
     assert!(setup.grid.bake_capacitance.z.cpu.slice(s![..,1..-1,1..-1]).iter().all(|value| value.abs_diff_eq(&ESTIMATED_CAPACITANCE, MAX_REL_ERROR*ESTIMATED_CAPACITANCE)));
     // guarantee optimised baked values alpha, beta and phi are finite
-    let estimated_alpha: f32 = 1.0/(1.0 + setup.grid.dt/(ESTIMATED_RESISTANCE*ESTIMATED_CAPACITANCE)); // Equation 3.6
-    let estimated_beta: f32 = setup.grid.dt/ESTIMATED_CAPACITANCE; // Equation 3.7
-    let estimated_phi: f32 = setup.grid.dt/ESTIMATED_INDUCTANCE; // Equation 3.12
+    let dt: f32 = setup.grid.dt;
+    let estimated_alpha: f32 = (2.0*dt*ESTIMATED_RESISTANCE)/(dt + 2.0*ESTIMATED_CAPACITANCE*ESTIMATED_RESISTANCE); // @equation(3.3.1)
+    let estimated_beta: f32 = (-dt + 2.0*ESTIMATED_CAPACITANCE*ESTIMATED_RESISTANCE)/(dt + 2.0*ESTIMATED_CAPACITANCE*ESTIMATED_RESISTANCE); // @equation(3.3.4)
+    let estimated_phi: f32 = dt/ESTIMATED_INDUCTANCE; // @equation(3.3.7)
     assert!(setup.grid.bake_alpha.x.cpu.slice(s![1..-1,1..-1,..]).iter().all(|value| value.abs_diff_eq(&estimated_alpha, MAX_REL_ERROR*estimated_alpha)));
     assert!(setup.grid.bake_alpha.y.cpu.slice(s![1..-1,..,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_alpha, MAX_REL_ERROR*estimated_alpha)));
     assert!(setup.grid.bake_alpha.z.cpu.slice(s![..,1..-1,1..-1]).iter().all(|value| value.abs_diff_eq(&estimated_alpha, MAX_REL_ERROR*estimated_alpha)));
