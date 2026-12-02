@@ -207,8 +207,13 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
 
 @register_namespace("ec_fdtd", "Equivalent Circuit FDTD", 2)
 def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from .fdtd import (
+        E, H, J, rho, epsilon, mu, sigma,
+        ampere_maxwell_law, faraday_law,
+    )
     from .ec_fdtd import (
         V, I, Is, C, L, R,
+        E_subs, H_subs, J_subs, epsilon_subs, mu_subs, sigma_subs,
         ampere_maxwell_law, faraday_law
     )
     from .yee_grid import (
@@ -216,6 +221,33 @@ def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> 
         stagger_indices_along_edges, stagger_indices_along_faces,
         get_discrete_curl, get_discrete_loop_sum,
     )
+
+    # step 0: print the substitution we used for the equivalent circuit
+    s_E: Vector3[sp.Expr] = stagger_indices_along_edges(E)
+    s_H: Vector3[sp.Expr] = stagger_indices_along_faces(H)
+    s_J: Vector3[sp.Expr] = stagger_indices_along_edges(J)
+    s_epsilon: Vector3[sp.Expr] = stagger_indices_along_edges(Vector3.from_axes(lambda _: epsilon))
+    s_mu: Vector3[sp.Expr] = stagger_indices_along_faces(Vector3.from_axes(lambda _: mu))
+    s_sigma: Vector3[sp.Expr] = stagger_indices_along_edges(Vector3.from_axes(lambda _: sigma))
+    E_subs = stagger_indices_along_edges(E_subs)
+    H_subs = stagger_indices_along_faces(H_subs)
+    J_subs = stagger_indices_along_edges(J_subs)
+    epsilon_subs = stagger_indices_along_edges(epsilon_subs)
+    mu_subs = stagger_indices_along_faces(mu_subs)
+    sigma_subs = stagger_indices_along_edges(sigma_subs)
+    writer.write_section_header(namespace.title, namespace.section_id)
+    writer.write_subsection_header("Equivalent circuit subsitutions")
+    if config.print_full:
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_E[axis]), sp.latex(E_subs[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_H[axis]), sp.latex(H_subs[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_epsilon[axis]), sp.latex(epsilon_subs[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_mu[axis]), sp.latex(mu_subs[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(s_sigma[axis]), sp.latex(sigma_subs[axis])))
 
     # staggered
     s_V: Vector3[sp.Expr] = stagger_indices_along_edges(V)
@@ -228,7 +260,6 @@ def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> 
     I_raw: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: solve(faraday_law[axis], s_I[axis]))
     I_raw = I_raw.map(lambda _,value: expand_and_cancel(value))
 
-    writer.write_section_header(namespace.title, namespace.section_id)
     writer.write_subsection_header("Full expressions")
     if config.print_full:
         for axis in AXES:
