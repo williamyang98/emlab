@@ -99,3 +99,15 @@ class Vector3[T](Mapping[Axis, T]):
             callback("y"),
             callback("z"),
         )
+    
+    @staticmethod
+    def from_matrix(matrix: sp.Matrix) -> Vector3[T]:
+        assert sp.shape(matrix) == (3,1)
+        return Vector3(matrix[0], matrix[1], matrix[2])
+    
+    def into_matrix(self) -> sp.Matrix:
+        return sp.Matrix([
+            [self.x],
+            [self.y],
+            [self.z],
+        ])
