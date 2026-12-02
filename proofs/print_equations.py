@@ -103,7 +103,34 @@ def solve(expr: sp.Expr, target: sp.Expr) -> sp.Expr:
     solution = solutions[0]
     return solution
 
-@register_namespace("fdtd", "Finite Difference Time Domain (FDTD)", 1)
+@register_namespace("maxwell", "Maxwell's Equations", 1)
+def print_maxwell(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from .maxwell import (
+        curl_E, curl_H, div_E, div_H,
+        ampere_maxwell_law, faraday_law, gauss_law, gauss_magnetic_law,
+    )
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+    writer.write_subsection_header("Equations")
+
+    y_curl_H = Vector3.from_axes(lambda axis: solve(ampere_maxwell_law[axis], curl_H[axis]))
+    y_curl_E = Vector3.from_axes(lambda axis: solve(faraday_law[axis], curl_E[axis]))
+    y_div_E = solve(gauss_law, div_E)
+    y_div_H = solve(gauss_magnetic_law, div_H)
+    x_curl_H = Vector3.from_axes(lambda axis: sp.Symbol(f"(\\nabla \\times H)_{{{axis}}}"))
+    x_curl_E = Vector3.from_axes(lambda axis: sp.Symbol(f"(\\nabla \\times E)_{{{axis}}}"))
+    x_div_E = sp.Symbol("\\nabla \\cdot E")
+    x_div_H = sp.Symbol("\\nabla \\cdot H")
+    if config.print_full:
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(x_curl_H[axis]), sp.latex(y_curl_H[axis])))
+        for axis in AXES:
+            writer.write_equation("{0} = {1}".format(sp.latex(x_curl_E[axis]), sp.latex(y_curl_E[axis])))
+        writer.write_equation("{0} = {1}".format(sp.latex(x_div_E), sp.latex(y_div_E)))
+        writer.write_equation("{0} = {1}".format(sp.latex(x_div_H), sp.latex(y_div_H)))
+
+
+@register_namespace("fdtd", "Finite Difference Time Domain (FDTD)", 2)
 def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
     from .fdtd import (
         E, H, J, rho, epsilon, mu, sigma,
@@ -205,7 +232,7 @@ def print_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
         for axis in AXES:
             writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_H[axis]), sp.latex(H_error[axis])))
 
-@register_namespace("ec_fdtd", "Equivalent Circuit FDTD", 2)
+@register_namespace("ec_fdtd", "Equivalent Circuit FDTD", 3)
 def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
     from .fdtd import (
         E, H, J, rho, epsilon, mu, sigma,
