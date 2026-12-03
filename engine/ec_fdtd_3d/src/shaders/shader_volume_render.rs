@@ -1,8 +1,9 @@
 // @bindings(wgpu) shader_volume_render
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use bytemuck::{Pod, Zeroable};
-use cgmath::{Vector2, Vector3};
+use cgmath::Vector3;
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_uniform},
     ndgpuarray::GpuBufferBinding,
@@ -14,8 +15,8 @@ use gpu_common::{
 pub struct Projection {
     pub tan_half_fov: f32,
     pub aspect_ratio: f32,
-    pub inverse_width: f32,
-    pub inverse_height: f32,
+    pub _pad_0: f32,
+    pub _pad_1: f32,
 }
 
 #[repr(C)]
@@ -63,7 +64,6 @@ pub struct RenderSettings {
     pub camera_up: Vector3<f32>,
     pub field_of_view: f32,
     pub aspect_ratio: f32,
-    pub render_size: Vector2<u32>,
     pub grid_size: Vector3<usize>,
     pub max_steps: usize,
     pub density: f32,
@@ -73,6 +73,28 @@ pub struct RenderSettings {
     pub background: RGBA<f32>,
 }
 
+/// Pre-bound draw state for recording a 3D volume ray-march (and optional wireframe bounds)
+/// inside any active `wgpu::RenderPass`, including egui's own render pass via `egui_wgpu::Callback`.
+pub struct PreparedVolumeDraw {
+    pub volume_pipeline: Arc<wgpu::RenderPipeline>,
+    pub box_pipeline: Arc<wgpu::RenderPipeline>,
+    pub bind_group: wgpu::BindGroup,
+    pub show_bounds: bool,
+}
+
+impl PreparedVolumeDraw {
+    pub fn draw(&self, render_pass: &mut wgpu::RenderPass<'_>) {
+        render_pass.set_pipeline(&self.volume_pipeline);
+        render_pass.set_bind_group(0, &self.bind_group, &[]);
+        render_pass.draw(0..3, 0..1);
+        if self.show_bounds {
+            render_pass.set_pipeline(&self.box_pipeline);
+            render_pass.set_bind_group(0, &self.bind_group, &[]);
+            render_pass.draw(0..24, 0..1);
+        }
+    }
+}
+
 pub struct ShaderVolumeRender {
     pub device: wgpu::Device,
     pub label: String,
@@ -80,8 +102,8 @@ pub struct ShaderVolumeRender {
     pub shader_module: wgpu::ShaderModule,
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub pipeline_layout: wgpu::PipelineLayout,
-    pub volume_pipeline: wgpu::RenderPipeline,
-    pub box_pipeline: wgpu::RenderPipeline,
+    pub volume_pipeline: Arc<wgpu::RenderPipeline>,
+    pub box_pipeline: Arc<wgpu::RenderPipeline>,
     pub sampler: wgpu::Sampler,
     pub target_format: wgpu::TextureFormat,
 }
@@ -122,59 +144,9 @@ impl ShaderVolumeRender {
             immediate_size: 0,
         });
 
-        let volume_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&format!("{label}:volume_pipeline")),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader_module,
-                entry_point: Some("volume_vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_module,
-                entry_point: Some("volume_fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
-        let box_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&format!("{label}:box_pipeline")),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader_module,
-                entry_point: Some("box_vertex"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::LineList,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &shader_module,
-                entry_point: Some("box_fragment"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let (volume_pipeline, box_pipeline) =
+            create_pipelines(&device, &pipeline_layout, &shader_module, label, target_format);
+
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some(&format!("{label}:sampler")),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -200,16 +172,31 @@ impl ShaderVolumeRender {
         }
     }
 
-    /// Ray marches `volume_view` into `texture_view`.
-    pub fn create_pass(
+    /// Updates the colour attachment target format, rebuilding pipelines if it changed.
+    pub fn set_target_format(&mut self, target_format: wgpu::TextureFormat) {
+        if self.target_format != target_format {
+            self.target_format = target_format;
+            let (volume_pipeline, box_pipeline) = create_pipelines(
+                &self.device,
+                &self.pipeline_layout,
+                &self.shader_module,
+                &self.label,
+                target_format,
+            );
+            self.volume_pipeline = volume_pipeline;
+            self.box_pipeline = box_pipeline;
+        }
+    }
+
+    /// Uploads uniforms and builds a [`PreparedVolumeDraw`] that can be drawn inside any active
+    /// `wgpu::RenderPass` (including egui's own render pass).
+    pub fn prepare_draw(
         &self,
-        command_encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
-        texture_view: &wgpu::TextureView,
         volume_view: &wgpu::TextureView,
         params: &mut GpuBufferBinding<Params>,
         settings: RenderSettings,
-    ) {
+    ) -> PreparedVolumeDraw {
         let grid_size = settings.grid_size;
         params.cpu.camera_position = Vec4f {
             x: settings.camera_position.x,
@@ -238,10 +225,15 @@ impl ShaderVolumeRender {
         params.cpu.projection = Projection {
             tan_half_fov: (settings.field_of_view * 0.5).tan(),
             aspect_ratio: settings.aspect_ratio,
-            inverse_width: 1.0 / settings.render_size.x as f32,
-            inverse_height: 1.0 / settings.render_size.y as f32,
+            _pad_0: 0.0,
+            _pad_1: 0.0,
         };
-        params.cpu.bounds_min = Vec4f { x: 0.0, y: 0.0, z: 0.0, w: 0.0 };
+        params.cpu.bounds_min = Vec4f {
+            x: 0.0,
+            y: 0.0,
+            z: 0.0,
+            w: 0.0,
+        };
         params.cpu.bounds_max = Vec4f {
             x: grid_size.x as f32,
             y: grid_size.y as f32,
@@ -291,6 +283,25 @@ impl ShaderVolumeRender {
             ],
         });
 
+        PreparedVolumeDraw {
+            volume_pipeline: self.volume_pipeline.clone(),
+            box_pipeline: self.box_pipeline.clone(),
+            bind_group,
+            show_bounds: settings.show_bounds,
+        }
+    }
+
+    /// Ray marches `volume_view` into an offscreen `texture_view`.
+    pub fn create_pass(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        texture_view: &wgpu::TextureView,
+        volume_view: &wgpu::TextureView,
+        params: &mut GpuBufferBinding<Params>,
+        settings: RenderSettings,
+    ) {
+        let prepared = self.prepare_draw(queue, volume_view, params, settings);
         let background = wgpu::Color {
             r: settings.background.r as f64,
             g: settings.background.g as f64,
@@ -313,13 +324,69 @@ impl ShaderVolumeRender {
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        pass.set_pipeline(&self.volume_pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.draw(0..3, 0..1);
-        if settings.show_bounds {
-            pass.set_pipeline(&self.box_pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..24, 0..1);
-        }
+        prepared.draw(&mut pass);
     }
+}
+
+fn create_pipelines(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader_module: &wgpu::ShaderModule,
+    label: &str,
+    target_format: wgpu::TextureFormat,
+) -> (Arc<wgpu::RenderPipeline>, Arc<wgpu::RenderPipeline>) {
+    let volume_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(&format!("{label}:volume_pipeline")),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader_module,
+            entry_point: Some("volume_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader_module,
+            entry_point: Some("volume_fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let box_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(&format!("{label}:box_pipeline")),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader_module,
+            entry_point: Some("box_vertex"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::LineList,
+            ..Default::default()
+        },
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: shader_module,
+            entry_point: Some("box_fragment"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: target_format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (Arc::new(volume_pipeline), Arc::new(box_pipeline))
 }

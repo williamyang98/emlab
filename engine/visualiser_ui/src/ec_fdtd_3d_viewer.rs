@@ -1,8 +1,16 @@
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use cgmath::{Vector2, Vector3};
-use ec_fdtd_3d::{grid::Grid, shaders::{
-    shader_render_component::{ColourMode, Params as ParamsComponents, ShaderRenderComponent},
-    shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
-}};
+use ec_fdtd_3d::{
+    grid::Grid,
+    shaders::{
+        shader_render_component::{
+            ColourMode, Params as ParamsComponents, PreparedDraw, ShaderRenderComponent,
+        },
+        shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
+    },
+};
 use egui::Vec2;
 use egui_extras::Size;
 use gpu_common::{
@@ -10,6 +18,8 @@ use gpu_common::{
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray},
     primitives::{Axis3D, HasAxis3D, Topology3D},
 };
+
+static NEXT_GRID_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 pub struct CellComponents {
@@ -46,7 +56,7 @@ impl<'a> From<&'a Grid> for GridComponents {
             )
         };
         Self {
-            grid_size: grid.size.clone(),
+            grid_size: grid.size,
             physical_min,
             physical_extent,
             grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
@@ -123,20 +133,180 @@ impl Quantity {
     }
 }
 
-pub struct GridViewer {
-    label: String,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    _render_texture: wgpu::Texture,
-    render_texture_view: wgpu::TextureView,
-    render_texture_size: Vector2<u32>,
-    _render_texture_format: wgpu::TextureFormat,
-    render_texture_egui_id: Option<egui::TextureId>,
+struct GridSliceResourceEntry {
     shader_render_component: ShaderRenderComponent,
     shader_render_edge_current: ShaderRenderEdgeCurrent,
     params_components: GpuBufferBinding<ParamsComponents>,
     params_edge_current: GpuBufferBinding<ParamsEdgeCurrent>,
     camera_2d: Camera2D,
+    components: Option<GridComponents>,
+    prepared: Option<PreparedDraw>,
+}
+
+impl GridSliceResourceEntry {
+    fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let shader_render_component = ShaderRenderComponent::new(device.clone(), target_format);
+        let shader_render_edge_current =
+            ShaderRenderEdgeCurrent::new(device.clone(), target_format);
+        let uniform_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM;
+        let params_components = GpuBufferBinding::new(
+            device.clone(),
+            Some("params_components:uniform"),
+            Some(uniform_usage_flags),
+            None,
+        );
+        let params_edge_current = GpuBufferBinding::new(
+            device.clone(),
+            Some("params_edge_current:uniform"),
+            Some(uniform_usage_flags),
+            None,
+        );
+        let camera_2d = Camera2D::new(device);
+        Self {
+            shader_render_component,
+            shader_render_edge_current,
+            params_components,
+            params_edge_current,
+            camera_2d,
+            components: None,
+            prepared: None,
+        }
+    }
+}
+
+#[derive(Default)]
+struct GridSliceResources {
+    entries: HashMap<u64, GridSliceResourceEntry>,
+}
+
+/// Plain `Send + Sync` paint payload passed to `egui_wgpu::Callback`.
+///
+/// All `wgpu` handles live inside `egui_wgpu::Renderer::callback_resources` so this callback
+/// stays `Send + Sync` on both native and `wasm32`.
+#[derive(Clone, Copy)]
+struct GridSlicePaintCallback {
+    viewer_id: u64,
+    quantity: Quantity,
+    axis_mode: Axis3D,
+    z_slice: usize,
+    scale: f32,
+    clear_colour: wgpu::Color,
+    mask_colour: wgpu::Color,
+    camera_zoom: f32,
+    camera_offset: [f32; 2],
+    camera_aspect_ratio: f32,
+}
+
+impl egui_wgpu::CallbackTrait for GridSlicePaintCallback {
+    fn prepare(
+        &self,
+        _device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        _screen_descriptor: &egui_wgpu::ScreenDescriptor,
+        _egui_encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut egui_wgpu::CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(resources) = callback_resources.get_mut::<GridSliceResources>() else {
+            return Vec::new();
+        };
+        let Some(entry) = resources.entries.get_mut(&self.viewer_id) else {
+            return Vec::new();
+        };
+        let Some(components) = entry.components.as_ref() else {
+            entry.prepared = None;
+            return Vec::new();
+        };
+
+        entry.camera_2d.zoom = self.camera_zoom;
+        entry.camera_2d.offset = Vector2::new(self.camera_offset[0], self.camera_offset[1]);
+        entry.camera_2d.aspect_ratio = self.camera_aspect_ratio;
+
+        let topology = self.quantity.topology(self.axis_mode);
+        let prepared = match self.quantity {
+            Quantity::Voltage | Quantity::FaceCurrent => {
+                let data = self
+                    .quantity
+                    .direct_data(components, self.axis_mode)
+                    .expect("voltage and face current have direct data");
+                entry.shader_render_component.prepare_draw(
+                    queue,
+                    self.clear_colour,
+                    self.mask_colour,
+                    topology,
+                    ColourMode::PositiveNegative,
+                    &mut entry.params_components,
+                    &mut entry.camera_2d,
+                    &components.grid_lines.as_vec_ref(),
+                    data,
+                    self.z_slice,
+                    self.scale,
+                )
+            }
+            Quantity::EdgeCurrent => entry.shader_render_edge_current.prepare_draw(
+                queue,
+                self.clear_colour,
+                self.mask_colour,
+                topology,
+                &mut entry.params_edge_current,
+                &mut entry.camera_2d,
+                &components.grid_lines.as_vec_ref(),
+                &components.current.as_vec_ref(),
+                self.z_slice,
+                self.scale,
+            ),
+            Quantity::EpsilonR | Quantity::SigmaK | Quantity::MuR => {
+                let data = self
+                    .quantity
+                    .cell_array(components)
+                    .expect("cell quantities have a cell-centred buffer");
+                entry.shader_render_component.prepare_draw(
+                    queue,
+                    self.clear_colour,
+                    self.mask_colour,
+                    topology,
+                    ColourMode::PositiveNegative,
+                    &mut entry.params_components,
+                    &mut entry.camera_2d,
+                    &components.grid_lines.as_vec_ref(),
+                    data,
+                    self.z_slice,
+                    self.scale,
+                )
+            }
+        };
+
+        entry.prepared = Some(prepared);
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &egui_wgpu::CallbackResources,
+    ) {
+        let Some(resources) = callback_resources.get::<GridSliceResources>() else {
+            return;
+        };
+        let Some(entry) = resources.entries.get(&self.viewer_id) else {
+            return;
+        };
+        if let Some(prepared) = &entry.prepared {
+            prepared.draw(render_pass);
+        }
+    }
+}
+
+/// 2D Z-slice FDTD viewer that draws directly into egui's own native render pass via
+/// `egui_wgpu::Callback` at full viewport resolution (no intermediate fixed-size render texture).
+pub struct GridViewer {
+    viewer_id: u64,
+    label: String,
+    device: wgpu::Device,
+    target_format: wgpu::TextureFormat,
+    camera_zoom: f32,
+    camera_offset: Vector2<f32>,
+    camera_aspect_ratio: f32,
     z_slice: usize,
     scale_db: f32,
     clear_colour: wgpu::Color,
@@ -144,47 +314,19 @@ pub struct GridViewer {
     quantity: Quantity,
     axis_mode: Axis3D,
     components: Option<GridComponents>,
+    components_dirty: bool,
 }
 
 impl GridViewer {
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, size: Vector2<u32>) -> Self {
-        let label = "grid_viewer".to_owned();
-        let render_texture_format = wgpu::TextureFormat::Rgba8Unorm;
-        let render_texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some(&format!("{}:texture", label)),
-            size: wgpu::Extent3d { width: size.x, height: size.y, depth_or_array_layers: 1 },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: render_texture_format,
-            usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let render_texture_view = render_texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some(&format!("{}:texture_view", label)),
-            ..Default::default()
-        });
-
-        let shader_render_component = ShaderRenderComponent::new(device.clone(), render_texture_format);
-        let shader_render_edge_current = ShaderRenderEdgeCurrent::new(device.clone(), render_texture_format);
-        let uniform_usage_flags = wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::UNIFORM;
-        let params_components = GpuBufferBinding::new(device.clone(), Some("params_components:uniform"), Some(uniform_usage_flags), None);
-        let params_edge_current = GpuBufferBinding::new(device.clone(), Some("params_edge_current:uniform"), Some(uniform_usage_flags), None);
-        let camera_2d = Camera2D::new(device.clone());
+    pub fn new(device: wgpu::Device) -> Self {
         Self {
-            label,
+            viewer_id: NEXT_GRID_VIEWER_ID.fetch_add(1, Ordering::Relaxed),
+            label: "grid_viewer".to_owned(),
             device,
-            queue,
-            render_texture_size: size,
-            _render_texture_format: render_texture_format,
-            _render_texture: render_texture,
-            render_texture_view,
-            render_texture_egui_id: None,
-            shader_render_component,
-            shader_render_edge_current,
-            params_components,
-            params_edge_current,
-            camera_2d,
+            target_format: wgpu::TextureFormat::Bgra8Unorm,
+            camera_zoom: 1.0,
+            camera_offset: Vector2::new(0.0, 0.0),
+            camera_aspect_ratio: 1.0,
             z_slice: 0,
             scale_db: 0.0,
             clear_colour: wgpu::Color::BLACK,
@@ -192,21 +334,43 @@ impl GridViewer {
             quantity: Quantity::Voltage,
             axis_mode: Axis3D::X,
             components: None,
+            components_dirty: true,
         }
     }
 
     pub fn set_view_to_grid(&mut self, grid: &Grid) {
         let components: GridComponents = grid.into();
-        let max_extent = components.physical_extent.x.max(components.physical_extent.y).max(1e-9);
-        self.camera_2d.zoom = 2.0 / max_extent;
-        self.camera_2d.offset.x = -(components.physical_min.x + 0.5 * components.physical_extent.x);
-        self.camera_2d.offset.y = -(components.physical_min.y + 0.5 * components.physical_extent.y);
+        self.fit_camera_to_components(&components);
         self.z_slice = self.z_slice.min(grid.size.z.saturating_sub(1));
         self.components = Some(components);
+        self.components_dirty = true;
+    }
+
+    fn fit_camera_to_components(&mut self, components: &GridComponents) {
+        let max_extent = components
+            .physical_extent
+            .x
+            .max(components.physical_extent.y)
+            .max(1e-9);
+        self.camera_zoom = 2.0 / max_extent;
+        self.camera_offset.x = -(components.physical_min.x + 0.5 * components.physical_extent.x);
+        self.camera_offset.y = -(components.physical_min.y + 0.5 * components.physical_extent.y);
+    }
+
+    pub fn set_quantity(&mut self, quantity: Quantity) {
+        self.quantity = quantity;
+    }
+
+    pub fn set_axis_mode(&mut self, axis_mode: Axis3D) {
+        self.axis_mode = axis_mode;
     }
 
     pub fn set_z_slice(&mut self, z_slice: usize) {
-        let max_z = self.components.as_ref().map(|c| c.grid_size.z.saturating_sub(1)).unwrap_or(0);
+        let max_z = self
+            .components
+            .as_ref()
+            .map(|c| c.grid_size.z.saturating_sub(1))
+            .unwrap_or(0);
         self.z_slice = z_slice.min(max_z);
     }
 
@@ -215,16 +379,63 @@ impl GridViewer {
     }
 
     pub fn camera_zoom(&self) -> f32 {
-        self.camera_2d.zoom
+        self.camera_zoom
     }
 
-    pub fn on_egui_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
-        let render_texture_egui_id = renderer.register_native_texture(&self.device, &self.render_texture_view, wgpu::FilterMode::Nearest);
-        self.render_texture_egui_id = Some(render_texture_egui_id);
+    pub fn camera_aspect_ratio(&self) -> f32 {
+        self.camera_aspect_ratio
+    }
+
+    pub fn on_egui_init(
+        &mut self,
+        renderer: &mut egui_wgpu::Renderer,
+        target_format: wgpu::TextureFormat,
+    ) {
+        self.target_format = target_format;
+        let resources = renderer
+            .callback_resources
+            .entry::<GridSliceResources>()
+            .or_insert_with(GridSliceResources::default);
+        let entry = resources
+            .entries
+            .entry(self.viewer_id)
+            .or_insert_with(|| GridSliceResourceEntry::new(self.device.clone(), target_format));
+        entry.shader_render_component.set_target_format(target_format);
+        entry
+            .shader_render_edge_current
+            .set_target_format(target_format);
+        entry.components = self.components.clone();
+        entry.prepared = None;
+        self.components_dirty = false;
+    }
+
+    /// Synchronizes any updated grid buffers into `renderer.callback_resources` before
+    /// `renderer.update_buffers(...)` invokes the paint callback.
+    pub fn on_command_encoder(
+        &mut self,
+        _command_encoder: &mut wgpu::CommandEncoder,
+        renderer: &mut egui_wgpu::Renderer,
+    ) {
+        if !self.components_dirty {
+            return;
+        }
+        let resources = renderer
+            .callback_resources
+            .entry::<GridSliceResources>()
+            .or_insert_with(GridSliceResources::default);
+        let entry = resources
+            .entries
+            .entry(self.viewer_id)
+            .or_insert_with(|| {
+                GridSliceResourceEntry::new(self.device.clone(), self.target_format)
+            });
+        entry.components = self.components.clone();
+        entry.prepared = None;
+        self.components_dirty = false;
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui) {
-        let left_width: f32 = 150.0;
+        let left_width: f32 = 170.0;
         egui_extras::StripBuilder::new(ui)
             .size(Size::exact(left_width))
             .size(Size::remainder())
@@ -239,10 +450,11 @@ impl GridViewer {
     }
 
     fn render_controls(&mut self, ui: &mut egui::Ui) {
-        let max_z_slice = match self.components.as_ref() {
-            Some(components) => components.grid_size.z-1,
-            None => 0,
-        };
+        let max_z_slice = self
+            .components
+            .as_ref()
+            .map(|c| c.grid_size.z.saturating_sub(1))
+            .unwrap_or(0);
 
         egui::Grid::new(format!("{}:dropdowns", self.label))
             .num_columns(2)
@@ -252,7 +464,11 @@ impl GridViewer {
                     .selected_text(format!("{:?}", self.quantity))
                     .show_ui(ui, |ui| {
                         for quantity in Quantity::ALL {
-                            ui.selectable_value(&mut self.quantity, quantity, format!("{:?}", quantity));
+                            ui.selectable_value(
+                                &mut self.quantity,
+                                quantity,
+                                format!("{:?}", quantity),
+                            );
                         }
                     });
                 ui.end_row();
@@ -263,7 +479,11 @@ impl GridViewer {
                         .selected_text(format!("{:?}", self.axis_mode))
                         .show_ui(ui, |ui| {
                             for axis in [Axis3D::X, Axis3D::Y, Axis3D::Z] {
-                                ui.selectable_value(&mut self.axis_mode, axis, format!("{:?}", axis));
+                                ui.selectable_value(
+                                    &mut self.axis_mode,
+                                    axis,
+                                    format!("{:?}", axis),
+                                );
                             }
                         });
                 });
@@ -271,14 +491,18 @@ impl GridViewer {
 
                 const MAX_SCALE_DB: f32 = 100.0;
                 ui.label("Scale (dB)");
-                ui.add(egui::Slider::new(&mut self.scale_db, -MAX_SCALE_DB..=MAX_SCALE_DB));
+                ui.add(egui::Slider::new(
+                    &mut self.scale_db,
+                    -MAX_SCALE_DB..=MAX_SCALE_DB,
+                ));
                 ui.end_row();
- 
+
                 ui.label("Z slice");
                 ui.add(egui::Slider::new(&mut self.z_slice, 0..=max_z_slice));
                 ui.end_row();
 
-                let (max_extent, max_offset) = self.components
+                let (max_extent, max_offset) = self
+                    .components
                     .as_ref()
                     .map(|c| {
                         let extent = c.physical_extent;
@@ -289,139 +513,108 @@ impl GridViewer {
                 let min_zoom = 0.2 / max_extent;
                 let max_zoom = 40.0 / max_extent;
                 ui.label("Camera zoom");
-                ui.add(egui::Slider::new(&mut self.camera_2d.zoom, min_zoom..=max_zoom).logarithmic(true));
+                ui.add(
+                    egui::Slider::new(&mut self.camera_zoom, min_zoom..=max_zoom)
+                        .logarithmic(true),
+                );
                 ui.end_row();
 
                 ui.label("Camera offset x");
-                ui.add(egui::Slider::new(&mut self.camera_2d.offset.x, -max_offset.x..=max_offset.x));
+                ui.add(egui::Slider::new(
+                    &mut self.camera_offset.x,
+                    -max_offset.x..=max_offset.x,
+                ));
                 ui.end_row();
 
                 ui.label("Camera offset y");
-                ui.add(egui::Slider::new(&mut self.camera_2d.offset.y, -max_offset.y..=max_offset.y));
+                ui.add(egui::Slider::new(
+                    &mut self.camera_offset.y,
+                    -max_offset.y..=max_offset.y,
+                ));
                 ui.end_row();
             });
+
+        ui.separator();
+        ui.label("Drag: pan  ·  Scroll: zoom");
+        if ui.button("Reset view").clicked()
+            && let Some(components) = self.components.clone()
+        {
+            self.fit_camera_to_components(&components);
+            ui.ctx().request_repaint();
+        }
     }
 
     fn render_viewer(&mut self, ui: &mut egui::Ui) {
-        egui::Frame::new()
-            .fill(egui::Color32::WHITE)
-            .stroke(egui::Stroke::new(1.0, egui::Color32::BLACK))
-            .show(ui, |ui| {
-                let ratio = self.render_texture_size.x as f32 / self.render_texture_size.y as f32;
-                let mut width = ui.available_width();
-                let mut height = width / ratio;
-                if height > ui.available_height() {
-                    height = ui.available_height();
-                    width = height * ratio;
-                }
-                let inner_response = ui.allocate_ui(Vec2::new(width, height), |ui| {
-                    ui.image(egui::ImageSource::Texture(egui::load::SizedTexture {
-                        id: self.render_texture_egui_id.expect("egui texture should have been assigned on init"),
-                        size: egui::Vec2 { x: width, y: height },
-                    }))
-                });
-                let response = inner_response.inner;
-                let response = response.interact(egui::Sense::click_and_drag());
+        let available = ui.available_size();
+        let desired = Vec2::new(available.x.max(1.0), available.y.max(1.0));
+        let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
 
-                self.camera_2d.aspect_ratio = ratio;
-                const MIN_ZOOM: f32 = 1e-3;
-                if response.hovered() {
-                    let scroll = ui.input(|i| i.smooth_scroll_delta);
-                    let zoom = ui.input(|i| i.zoom_delta());
-                    if scroll.y != 0.0 { // wheel/trackpad scroll
-                        let scale = 1.0 + scroll.y as f32 * 1e-2;
-                        self.camera_2d.zoom = (self.camera_2d.zoom*scale).max(MIN_ZOOM);
-                    }
-                    if zoom != 1.0 { // pinch-zoom or ctrl+scroll
-                        let scale = zoom;
-                        self.camera_2d.zoom = (self.camera_2d.zoom*scale).max(MIN_ZOOM);
-                    }
-                }
-                if response.dragged() {
-                    let delta = response.drag_delta();
-                    let delta = Vector2 {
-                        x: delta.x as f32 / height as f32,
-                        y: -delta.y as f32 / height as f32,
-                    };
-                    let scale = 2.0/self.camera_2d.zoom.max(MIN_ZOOM);
-                    self.camera_2d.offset += scale*delta;
-                }
-            });
-    }
+        let width = rect.width().max(1.0);
+        let height = rect.height().max(1.0);
+        self.camera_aspect_ratio = width / height;
 
-    pub fn on_command_encoder(&mut self, command_encoder: &mut wgpu::CommandEncoder, renderer: &mut egui_wgpu::Renderer) {
-        let components = match self.components.as_ref() {
-            Some(components) => components,
-            None => return,
-        };
-        let scale = (10.0 as f32).powf(self.scale_db/20.0);
-        let topology = self.quantity.topology(self.axis_mode);
-        match self.quantity {
-            Quantity::Voltage | Quantity::FaceCurrent => {
-                let data = self
-                    .quantity
-                    .direct_data(components, self.axis_mode)
-                    .expect("voltage and face current have direct data");
-                self.shader_render_component.create_pass(
-                    command_encoder,
-                    &self.queue,
-                    &self.render_texture_view,
-                    self.clear_colour,
-                    self.mask_colour,
-                    topology,
-                    ColourMode::PositiveNegative,
-                    &mut self.params_components,
-                    &mut self.camera_2d,
-                    &components.grid_lines.as_vec_ref(),
-                    data,
-                    self.z_slice,
-                    scale,
-                );
-            },
-            Quantity::EdgeCurrent => {
-                self.shader_render_edge_current.create_pass(
-                    command_encoder,
-                    &self.queue,
-                    &self.render_texture_view,
-                    self.clear_colour,
-                    self.mask_colour,
-                    topology,
-                    &mut self.params_edge_current,
-                    &mut self.camera_2d,
-                    &components.grid_lines.as_vec_ref(),
-                    &components.current.as_vec_ref(),
-                    self.z_slice,
-                    scale,
-                );
-            },
-            Quantity::EpsilonR | Quantity::SigmaK | Quantity::MuR => {
-                let data = self
-                    .quantity
-                    .cell_array(components)
-                    .expect("cell quantities have a cell-centred buffer");
-                self.shader_render_component.create_pass(
-                    command_encoder,
-                    &self.queue,
-                    &self.render_texture_view,
-                    self.clear_colour,
-                    self.mask_colour,
-                    topology,
-                    ColourMode::PositiveNegative,
-                    &mut self.params_components,
-                    &mut self.camera_2d,
-                    &components.grid_lines.as_vec_ref(),
-                    data,
-                    self.z_slice,
-                    scale,
-                );
-            },
+        let max_extent = self
+            .components
+            .as_ref()
+            .map(|c| c.physical_extent.x.max(c.physical_extent.y).max(1e-9))
+            .unwrap_or(1.0);
+        let min_zoom = (0.05 / max_extent).min(1e-3);
+
+        if response.hovered() {
+            let scroll = ui.input(|i| i.smooth_scroll_delta);
+            let zoom = ui.input(|i| i.zoom_delta());
+            if scroll.y != 0.0 {
+                let scale = 1.0 + scroll.y * 1e-2;
+                self.camera_zoom = (self.camera_zoom * scale).max(min_zoom);
+                ui.ctx().request_repaint();
+            }
+            if zoom != 1.0 {
+                self.camera_zoom = (self.camera_zoom * zoom).max(min_zoom);
+                ui.ctx().request_repaint();
+            }
+        }
+        if response.dragged() {
+            let delta = response.drag_delta();
+            let delta = Vector2 {
+                x: delta.x / height,
+                y: -delta.y / height,
+            };
+            let scale = 2.0 / self.camera_zoom.max(min_zoom);
+            self.camera_offset += scale * delta;
+            ui.ctx().request_repaint();
         }
 
-        renderer.update_egui_texture_from_wgpu_texture(
-            &self.device,
-            &self.render_texture_view,
-            wgpu::FilterMode::Linear,
-            self.render_texture_egui_id.expect("egui texture should have been assigned on init"),
+        let clear_color32 = egui::Color32::from_rgba_unmultiplied(
+            (self.clear_colour.r * 255.0).clamp(0.0, 255.0) as u8,
+            (self.clear_colour.g * 255.0).clamp(0.0, 255.0) as u8,
+            (self.clear_colour.b * 255.0).clamp(0.0, 255.0) as u8,
+            255,
+        );
+        ui.painter().rect_filled(rect, 0.0, clear_color32);
+
+        if self.components.is_some() {
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                rect,
+                GridSlicePaintCallback {
+                    viewer_id: self.viewer_id,
+                    quantity: self.quantity,
+                    axis_mode: self.axis_mode,
+                    z_slice: self.z_slice,
+                    scale: 10.0_f32.powf(self.scale_db / 20.0),
+                    clear_colour: self.clear_colour,
+                    mask_colour: self.mask_colour,
+                    camera_zoom: self.camera_zoom,
+                    camera_offset: [self.camera_offset.x, self.camera_offset.y],
+                    camera_aspect_ratio: self.camera_aspect_ratio,
+                },
+            ));
+        }
+
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            egui::Stroke::new(1.0, egui::Color32::from_gray(80)),
+            egui::StrokeKind::Inside,
         );
     }
 }
@@ -449,7 +642,7 @@ mod tests {
 
         assert!(Quantity::Voltage.uses_axis());
         assert!(!Quantity::MuR.uses_axis());
-        assert!(Quantity::EdgeCurrent.is_direct() == false);
+        assert!(!Quantity::EdgeCurrent.is_direct());
         assert!(Quantity::EpsilonR.is_direct());
     }
 }

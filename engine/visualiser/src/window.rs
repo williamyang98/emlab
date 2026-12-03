@@ -3,8 +3,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 pub trait EguiApp {
-    /// Called once when `egui_wgpu::Renderer` is created.
-    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer);
+    /// Called once when `egui_wgpu::Renderer` is created with its colour target format.
+    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer, target_format: wgpu::TextureFormat);
     /// Regular egui UI pass. Call `ui.ctx().request_repaint()` for continuous animation.
     fn on_ui(&mut self, ui: &mut egui::Ui);
     /// Custom pre-egui wgpu passes recorded into the frame's command encoder.
@@ -76,7 +76,8 @@ impl<'a> WgpuWindow<'a> {
             window.theme(),
             None,
         );
-        ui.borrow_mut().on_init(&mut egui_renderer);
+        ui.borrow_mut()
+            .on_init(&mut egui_renderer, surface_config.format);
 
         Ok(Self {
             window,
@@ -217,7 +218,7 @@ impl<'a> WgpuWindow<'a> {
         }
         full_output.textures_delta.clear();
         // start egui render pass
-        let _command_buffers = renderer.update_buffers(
+        let command_buffers = renderer.update_buffers(
             &self.device,
             &self.queue,
             &mut encoder,
@@ -244,7 +245,11 @@ impl<'a> WgpuWindow<'a> {
         renderer.render(&mut render_pass, paint_jobs.as_slice(), &screen_descriptor);
         // @NOTE: because of .forget_lifetime(), drop the render pass before finishing the encoder
         drop(render_pass);
-        self.queue.submit(Some(encoder.finish()));
+        self.queue.submit(
+            command_buffers
+                .into_iter()
+                .chain(std::iter::once(encoder.finish())),
+        );
 
         // step 4: present surface texture
         self.queue.present(surface_texture);

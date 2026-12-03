@@ -1,8 +1,7 @@
 // @bindings(wgpu) shader_render_edge_current
 use std::borrow::Cow;
-use std::cell::OnceCell;
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use gpu_common::{
@@ -12,6 +11,8 @@ use gpu_common::{
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
     primitives::{RGBA, Topology3D},
 };
+
+use crate::shaders::shader_render_component::PreparedDraw;
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
@@ -41,7 +42,7 @@ pub struct ShaderRenderEdgeCurrent {
     pub pipeline_layout: wgpu::PipelineLayout,
     pub render_pipelines: HashMap<Topology3D, Arc<wgpu::RenderPipeline>>,
     pub target_format: wgpu::TextureFormat,
-    pub mesh: OnceCell<SquareMesh>,
+    pub mesh: OnceLock<SquareMesh>,
 }
 
 impl ShaderRenderEdgeCurrent {
@@ -56,12 +57,12 @@ impl ShaderRenderEdgeCurrent {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT), // params
-                layout_uniform(1, wgpu::ShaderStages::VERTEX), // camera
-                layout_storage(2, wgpu::ShaderStages::VERTEX, true ), // x
-                layout_storage(3, wgpu::ShaderStages::VERTEX, true ), // y
-                layout_storage(4, wgpu::ShaderStages::VERTEX, true ), // Ix
-                layout_storage(5, wgpu::ShaderStages::VERTEX, true ), // Iy
-                layout_storage(6, wgpu::ShaderStages::VERTEX, true ), // Iz
+                layout_uniform(1, wgpu::ShaderStages::VERTEX),                                // camera
+                layout_storage(2, wgpu::ShaderStages::VERTEX, true),                          // x
+                layout_storage(3, wgpu::ShaderStages::VERTEX, true),                          // y
+                layout_storage(4, wgpu::ShaderStages::VERTEX, true),                          // Ix
+                layout_storage(5, wgpu::ShaderStages::VERTEX, true),                          // Iy
+                layout_storage(6, wgpu::ShaderStages::VERTEX, true),                          // Iz
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -79,60 +80,72 @@ impl ShaderRenderEdgeCurrent {
             pipeline_layout,
             render_pipelines: HashMap::new(),
             target_format,
-            mesh: OnceCell::new(),
+            mesh: OnceLock::new(),
+        }
+    }
+
+    /// Updates the colour attachment target format, invalidating cached pipelines if it changed.
+    pub fn set_target_format(&mut self, target_format: wgpu::TextureFormat) {
+        if self.target_format != target_format {
+            self.target_format = target_format;
+            self.render_pipelines.clear();
         }
     }
 
     fn get_render_pipeline(&mut self, topology: Topology3D) -> Arc<wgpu::RenderPipeline> {
-        assert!(topology.is_edge(), "edge-current shader only supports edge topology");
+        assert!(
+            topology.is_edge(),
+            "edge-current shader only supports edge topology"
+        );
         let key = topology;
         if let Some(render_pipeline) = self.render_pipelines.get(&key) {
             return render_pipeline.clone();
         }
-        let constants = &[
-            ("topology", topology as i32 as f64)
-        ];
-        let render_pipeline = self.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&format!("{}:render_pipeline:{:?}", self.label, key)),
-            layout: Some(&self.pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &self.shader_module,
-                entry_point: Some("vertex_main"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    zero_initialize_workgroup_memory: false,
+        let constants = &[("topology", topology as i32 as f64)];
+        let render_pipeline = self
+            .device
+            .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(&format!("{}:render_pipeline:{:?}", self.label, key)),
+                layout: Some(&self.pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader_module,
+                    entry_point: Some("vertex_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        zero_initialize_workgroup_memory: false,
+                    },
+                    buffers: &[Some(SquareMesh::get_vertex_buffer_layout().clone())],
                 },
-                buffers: &[Some(SquareMesh::get_vertex_buffer_layout().clone())],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &self.shader_module,
-                entry_point: Some("fragment_main"),
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants,
-                    zero_initialize_workgroup_memory: false,
-                },
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: self.target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader_module,
+                    entry_point: Some("fragment_main"),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants,
+                        zero_initialize_workgroup_memory: false,
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.target_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            });
         let render_pipeline = Arc::new(render_pipeline);
         let _old_pipeline = self.render_pipelines.insert(key, render_pipeline.clone());
         render_pipeline
     }
 
-    pub fn create_pass(
+    /// Uploads uniforms and builds a [`PreparedDraw`] that can be drawn inside any active
+    /// `wgpu::RenderPass` (such as egui's own render pass).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_draw(
         &mut self,
-        command_encoder: &mut wgpu::CommandEncoder,
         queue: &wgpu::Queue,
-        texture_view: &wgpu::TextureView,
         clear_colour: wgpu::Color,
         mask_colour: wgpu::Color,
         topology: Topology3D,
@@ -142,7 +155,7 @@ impl ShaderRenderEdgeCurrent {
         current: &Vector3<&NdGpuArray<f32, 3>>,
         z_slice: usize,
         scale: f32,
-    ) {
+    ) -> PreparedDraw {
         params.cpu.scale = scale;
         params.cpu.size_x = grid_lines.x.shape[0] as u32 - 1;
         params.cpu.size_y = grid_lines.y.shape[0] as u32 - 1;
@@ -165,25 +178,28 @@ impl ShaderRenderEdgeCurrent {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
-        assert_eq!(grid_lines.x.shape, [nx+1]);
-        assert_eq!(grid_lines.y.shape, [ny+1]);
-        assert_eq!(current.x.shape, [nz,ny,nx+1]);
-        assert_eq!(current.y.shape, [nz,ny+1,nx]);
-        assert_eq!(current.z.shape, [nz+1,ny,nx]);
-        assert!(topology.is_edge(), "edge-current shader only supports edge topology");
+        assert_eq!(grid_lines.x.shape, [nx + 1]);
+        assert_eq!(grid_lines.y.shape, [ny + 1]);
+        assert_eq!(current.x.shape, [nz, ny, nx + 1]);
+        assert_eq!(current.y.shape, [nz, ny + 1, nx]);
+        assert_eq!(current.z.shape, [nz + 1, ny, nx]);
+        assert!(
+            topology.is_edge(),
+            "edge-current shader only supports edge topology"
+        );
 
-        let render_pipeline = self.get_render_pipeline(topology);
+        let pipeline = self.get_render_pipeline(topology);
 
         let edge_current_shape = match topology {
-            Topology3D::EdgeX => Vector3 { x: nx, y: ny+1, z: nz+1 },
-            Topology3D::EdgeY => Vector3 { x: nx+1, y: ny, z: nz+1 },
-            Topology3D::EdgeZ => Vector3 { x: nx+1, y: ny+1, z: nz },
+            Topology3D::EdgeX => Vector3 { x: nx, y: ny + 1, z: nz + 1 },
+            Topology3D::EdgeY => Vector3 { x: nx + 1, y: ny, z: nz + 1 },
+            Topology3D::EdgeZ => Vector3 { x: nx + 1, y: ny + 1, z: nz },
             _ => unreachable!("edge-current topology has already been validated"),
         };
-        let instance_count = edge_current_shape.x * edge_current_shape.y; // slice along z
-        let mesh = self.mesh.get_or_init(|| {
-            SquareMesh::new(self.device.clone(), queue)
-        });
+        let instance_count = (edge_current_shape.x * edge_current_shape.y) as u32;
+        let mesh = self
+            .mesh
+            .get_or_init(|| SquareMesh::new(self.device.clone(), queue));
 
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
@@ -199,28 +215,62 @@ impl ShaderRenderEdgeCurrent {
             ],
         });
 
+        PreparedDraw {
+            pipeline,
+            bind_group,
+            vertex_buffer: mesh.vertices.data.clone(),
+            index_buffer: mesh.indices.data.clone(),
+            index_format: mesh.index_format,
+            index_count: mesh.get_total_indices() as u32,
+            instance_count,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_pass(
+        &mut self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        queue: &wgpu::Queue,
+        texture_view: &wgpu::TextureView,
+        clear_colour: wgpu::Color,
+        mask_colour: wgpu::Color,
+        topology: Topology3D,
+        params: &mut GpuBufferBinding<Params>,
+        camera: &mut Camera2D,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
+        current: &Vector3<&NdGpuArray<f32, 3>>,
+        z_slice: usize,
+        scale: f32,
+    ) {
+        let prepared = self.prepare_draw(
+            queue,
+            clear_colour,
+            mask_colour,
+            topology,
+            params,
+            camera,
+            grid_lines,
+            current,
+            z_slice,
+            scale,
+        );
+
         let mut render_pass = command_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some(&format!("{}:render_pass", self.label)),
-            color_attachments: &[
-                Some(wgpu::RenderPassColorAttachment {
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(clear_colour),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                    resolve_target: None,
-                    view: texture_view,
-                }),
-            ],
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(clear_colour),
+                    store: wgpu::StoreOp::Store,
+                },
+                depth_slice: None,
+                resolve_target: None,
+                view: texture_view,
+            })],
             depth_stencil_attachment: None,
             timestamp_writes: None,
             occlusion_query_set: None,
             multiview_mask: None,
         });
-        render_pass.set_pipeline(&render_pipeline);
-        render_pass.set_bind_group(0, &bind_group, &[]);
-        render_pass.set_vertex_buffer(0, mesh.vertices.data.slice(..));
-        render_pass.set_index_buffer(mesh.indices.data.slice(..), mesh.index_format);
-        render_pass.draw_indexed(0..mesh.get_total_indices() as u32, 0, 0..instance_count as u32);
+        prepared.draw(&mut render_pass);
     }
 }

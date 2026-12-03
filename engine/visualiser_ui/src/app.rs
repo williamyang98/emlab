@@ -1,5 +1,3 @@
-use cgmath::Vector2;
-
 use crate::{
     controller::SimulationController,
     driver::{PresetDriver, SimulationDriver},
@@ -55,11 +53,9 @@ impl VisualiserUi<PresetDriver> {
 }
 
 impl<D: SimulationDriver> VisualiserUi<D> {
-    pub fn with_driver(device: wgpu::Device, queue: wgpu::Queue, driver: D) -> Self {
-        let mut grid_viewer =
-            GridViewer::new(device.clone(), queue.clone(), Vector2 { x: 256, y: 256 });
-        let mut volume_viewer =
-            VolumeViewer::new(device, queue, Vector2 { x: 512, y: 512 });
+    pub fn with_driver(device: wgpu::Device, _queue: wgpu::Queue, driver: D) -> Self {
+        let mut grid_viewer = GridViewer::new(device.clone());
+        let mut volume_viewer = VolumeViewer::new(device);
 
         let grid = &driver.setup().grid;
         grid_viewer.set_view_to_grid(grid);
@@ -135,9 +131,13 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.volume_viewer.set_view_to_grid(grid);
     }
 
-    pub fn on_egui_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
-        self.grid_viewer.on_egui_init(renderer);
-        self.volume_viewer.on_egui_init(renderer);
+    pub fn on_egui_init(
+        &mut self,
+        renderer: &mut egui_wgpu::Renderer,
+        target_format: wgpu::TextureFormat,
+    ) {
+        self.grid_viewer.on_egui_init(renderer, target_format);
+        self.volume_viewer.on_egui_init(renderer, target_format);
     }
 
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {

@@ -89,7 +89,7 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
         );
         let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
         ui_app.set_steps_per_frame(3);
-        ui_app.on_egui_init(&mut renderer);
+        ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
         let status = ui_app.driver().status();
         assert_eq!(status.current_step, 4);
@@ -199,7 +199,7 @@ async fn setup_inspector_and_preset_driver_render_both_viewer_modes() {
     {
         let inspector = SetupInspector::new("Raw Baked Setup", &raw_setup);
         let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), inspector);
-        ui_app.on_egui_init(&mut renderer);
+        ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
         assert!(!ui_app.driver().status().can_step);
 
         ui_app.set_viewer_kind(ViewerKind::Volume3D);
@@ -214,7 +214,7 @@ async fn setup_inspector_and_preset_driver_render_both_viewer_modes() {
     let excitation = ExcitationConfig::for_setup(SetupKind::Dipole);
     let mut ui_app = VisualiserUi::new(device.clone(), queue.clone(), preset, excitation)
         .expect("preset visualiser ui");
-    ui_app.on_egui_init(&mut renderer);
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
     ui_app.driver_mut().step(4);
     assert_eq!(ui_app.controller().stats().current_step, 4);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);

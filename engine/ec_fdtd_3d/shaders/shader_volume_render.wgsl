@@ -16,8 +16,8 @@ struct RGBA {
 struct Projection {
     tan_half_fov: f32,
     aspect_ratio: f32,
-    inverse_width: f32,
-    inverse_height: f32,
+    _pad_0: f32,
+    _pad_1: f32,
 }
 
 struct GridAndSteps {
@@ -67,6 +67,8 @@ fn grid_xyz(grid_size: GridAndSteps) -> vec3<u32> {
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
+    // Normalized coordinates in [-1, 1] x [-1, 1] across the active viewport.
+    @location(0) viewport_coords: vec2<f32>,
 }
 
 struct BoxOut {
@@ -118,20 +120,20 @@ fn volume_vertex(@builtin(vertex_index) index: u32) -> VertexOut {
     );
     var output: VertexOut;
     output.position = vec4<f32>(corners[index], 0.0, 1.0);
+    output.viewport_coords = corners[index];
     return output;
 }
 
 @fragment
-fn volume_fragment(@builtin(position) fragment: vec4<f32>) -> @location(0) vec4<f32> {
-    let uv = fragment.xy * vec2<f32>(params.projection.inverse_width, params.projection.inverse_height);
-    let ndc = vec2<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
+    let viewport_coords = input.viewport_coords;
     let tan_half_fov = params.projection.tan_half_fov;
     let aspect = params.projection.aspect_ratio;
     let origin = xyz(params.camera_position);
     let direction = normalize(
         xyz(params.camera_forward) +
-        xyz(params.camera_right) * (ndc.x * aspect * tan_half_fov) +
-        xyz(params.camera_up) * (ndc.y * tan_half_fov)
+        xyz(params.camera_right) * (viewport_coords.x * aspect * tan_half_fov) +
+        xyz(params.camera_up) * (viewport_coords.y * tan_half_fov)
     );
 
     let clip_lower = clamp(xyz(params.clip_min), vec3<f32>(0.0), vec3<f32>(1.0));

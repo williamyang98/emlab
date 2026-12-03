@@ -1,4 +1,4 @@
-use cgmath::{Vector2, Vector3};
+use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
     setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
@@ -79,9 +79,9 @@ async fn setup_editor_switches_presets_and_builds_all_variants() {
 
 #[pollster::test]
 async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
-    let (device, queue) = get_test_harness().await;
+    let (device, _queue) = get_test_harness().await;
 
-    let mut viewer = GridViewer::new(device.clone(), queue, Vector2::new(64, 64));
+    let mut viewer = GridViewer::new(device.clone());
 
     let dipole_setup = SetupPreset::Dipole(DipoleConfig {
         size: Vector3::new(32, 32, 24),

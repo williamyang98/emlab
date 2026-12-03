@@ -35,8 +35,8 @@ impl Default for LaunchOptions {
 struct DesktopApp<D: SimulationDriver>(VisualiserUi<D>);
 
 impl<D: SimulationDriver> EguiApp for DesktopApp<D> {
-    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
-        self.0.on_egui_init(renderer);
+    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer, target_format: wgpu::TextureFormat) {
+        self.0.on_egui_init(renderer, target_format);
     }
 
     fn on_ui(&mut self, ui: &mut egui::Ui) {
