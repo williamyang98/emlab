@@ -218,24 +218,30 @@ impl Grid {
         COURANT_NUMBER_MAX/(SPEED_OF_LIGHT*k_max)
     }
 
-    pub fn init_unit_empty(&mut self) {
-        let grid_spacing = 1.0;
-        self.grid_spacing.x.cpu.fill(grid_spacing);
-        self.grid_spacing.y.cpu.fill(grid_spacing);
-        self.grid_spacing.z.cpu.fill(grid_spacing);
+    pub fn init_uniform_empty(&mut self, spacing: Vector3<f32>) {
+        assert!(spacing.x > 0.0 && spacing.x.is_finite(), "spacing.x must be finite and positive");
+        assert!(spacing.y > 0.0 && spacing.y.is_finite(), "spacing.y must be finite and positive");
+        assert!(spacing.z > 0.0 && spacing.z.is_finite(), "spacing.z must be finite and positive");
+        self.grid_spacing.x.cpu.fill(spacing.x);
+        self.grid_spacing.y.cpu.fill(spacing.y);
+        self.grid_spacing.z.cpu.fill(spacing.z);
         for (i, v) in self.grid_lines.x.cpu.indexed_iter_mut() {
-            *v = i as f32 * grid_spacing;
+            *v = i as f32 * spacing.x;
         }
         for (i, v) in self.grid_lines.y.cpu.indexed_iter_mut() {
-            *v = i as f32 * grid_spacing;
+            *v = i as f32 * spacing.y;
         }
         for (i, v) in self.grid_lines.z.cpu.indexed_iter_mut() {
-            *v = i as f32 * grid_spacing;
+            *v = i as f32 * spacing.z;
         }
         self.epsilon_r.cpu.fill(1.0);
         self.mu_r.cpu.fill(1.0);
         self.sigma_k.cpu.fill(0.0);
         self.dt = self.calculate_minimum_timestep();
+    }
+
+    pub fn init_unit_empty(&mut self) {
+        self.init_uniform_empty(Vector3::new(1.0, 1.0, 1.0));
     }
 }
 

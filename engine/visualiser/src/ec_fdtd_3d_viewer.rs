@@ -21,6 +21,8 @@ pub struct CellComponents {
 #[derive(Clone)]
 pub struct GridComponents {
     pub grid_size: Vector3<usize>,
+    pub physical_min: Vector2<f32>,
+    pub physical_extent: Vector2<f32>,
     pub grid_lines: Vector3<NdGpuArray<f32, 1>>,
     pub voltage: Vector3<NdGpuArray<f32, 3>>,
     pub current: Vector3<NdGpuArray<f32, 3>>,
@@ -29,8 +31,24 @@ pub struct GridComponents {
 
 impl<'a> From<&'a Grid> for GridComponents {
     fn from(grid: &'a Grid) -> Self {
+        let x_min = grid.grid_lines.x.cpu[0];
+        let x_max = grid.grid_lines.x.cpu[grid.size.x];
+        let y_min = grid.grid_lines.y.cpu[0];
+        let y_max = grid.grid_lines.y.cpu[grid.size.y];
+        let width = (x_max - x_min).abs();
+        let height = (y_max - y_min).abs();
+        let (physical_min, physical_extent) = if width > 0.0 && height > 0.0 {
+            (Vector2::new(x_min, y_min), Vector2::new(width, height))
+        } else {
+            (
+                Vector2::new(0.0, 0.0),
+                Vector2::new(grid.size.x.max(1) as f32, grid.size.y.max(1) as f32),
+            )
+        };
         Self {
             grid_size: grid.size.clone(),
+            physical_min,
+            physical_extent,
             grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
             voltage: grid.voltage.as_vec_ref().map(|x| x.clone()),
             current: grid.current.as_vec_ref().map(|x| x.clone()),
@@ -39,7 +57,7 @@ impl<'a> From<&'a Grid> for GridComponents {
                 sigma_k: grid.sigma_k.gpu.clone(),
                 mu_r: grid.mu_r.gpu.clone(),
             },
-        } 
+        }
     }
 }
 
@@ -178,11 +196,26 @@ impl GridViewer {
     }
 
     pub fn set_view_to_grid(&mut self, grid: &Grid) {
-        self.components = Some(grid.into());
-        let max_size = [grid.size.x, grid.size.y].iter().copied().max().unwrap() as f32;
-        self.camera_2d.zoom = 2.0/max_size;
-        self.camera_2d.offset.x = (grid.size.x as f32) * -0.5;
-        self.camera_2d.offset.y = (grid.size.y as f32) * -0.5;
+        let components: GridComponents = grid.into();
+        let max_extent = components.physical_extent.x.max(components.physical_extent.y).max(1e-9);
+        self.camera_2d.zoom = 2.0 / max_extent;
+        self.camera_2d.offset.x = -(components.physical_min.x + 0.5 * components.physical_extent.x);
+        self.camera_2d.offset.y = -(components.physical_min.y + 0.5 * components.physical_extent.y);
+        self.z_slice = self.z_slice.min(grid.size.z.saturating_sub(1));
+        self.components = Some(components);
+    }
+
+    pub fn set_z_slice(&mut self, z_slice: usize) {
+        let max_z = self.components.as_ref().map(|c| c.grid_size.z.saturating_sub(1)).unwrap_or(0);
+        self.z_slice = z_slice.min(max_z);
+    }
+
+    pub fn z_slice(&self) -> usize {
+        self.z_slice
+    }
+
+    pub fn camera_zoom(&self) -> f32 {
+        self.camera_2d.zoom
     }
 
     pub fn on_egui_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
@@ -245,15 +278,19 @@ impl GridViewer {
                 ui.add(egui::Slider::new(&mut self.z_slice, 0..=max_z_slice));
                 ui.end_row();
 
-                ui.label("Camera zoom");
-                ui.add(egui::Slider::new(&mut self.camera_2d.zoom, 0.0..=100.0));
-                ui.end_row();
-
-                let max_offset = self.components
+                let (max_extent, max_offset) = self.components
                     .as_ref()
-                    .map(|c| c.grid_size)
-                    .unwrap_or(Vector3::new(0, 0, 0))
-                    .map(|c| c as f32);
+                    .map(|c| {
+                        let extent = c.physical_extent;
+                        (extent.x.max(extent.y).max(1e-9), extent)
+                    })
+                    .unwrap_or((1.0, Vector2::new(1.0, 1.0)));
+
+                let min_zoom = 0.2 / max_extent;
+                let max_zoom = 40.0 / max_extent;
+                ui.label("Camera zoom");
+                ui.add(egui::Slider::new(&mut self.camera_2d.zoom, min_zoom..=max_zoom).logarithmic(true));
+                ui.end_row();
 
                 ui.label("Camera offset x");
                 ui.add(egui::Slider::new(&mut self.camera_2d.offset.x, -max_offset.x..=max_offset.x));
