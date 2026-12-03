@@ -3,35 +3,16 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
     setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
 };
-use visualiser::{
+use gpu_common::tests::{get_test_harness, read_array};
+use visualiser_ui::{
+    controller::SimulationController,
     ec_fdtd_3d_viewer::GridViewer,
     setup_config::{ExcitationConfig, SetupEditor, SetupKind, SetupPreset},
 };
 
-async fn test_device(label: &'static str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL | wgpu::Backends::DX12,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = instance
-        .request_adapter(&wgpu::RequestAdapterOptions::default())
-        .await
-        .ok()?;
-    adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some(label),
-            required_limits: adapter.limits(),
-            ..Default::default()
-        })
-        .await
-        .ok()
-}
-
 #[pollster::test]
 async fn setup_editor_switches_presets_and_builds_all_variants() {
-    let Some((device, _queue)) = test_device("setup_editor_builds_all").await else {
-        return;
-    };
+    let (device, _queue) = get_test_harness().await;
 
     let mut dipole = DipoleConfig::default();
     dipole.size = Vector3::new(32, 32, 20);
@@ -82,7 +63,9 @@ async fn setup_editor_switches_presets_and_builds_all_variants() {
         // Toggling CPML off preserves draft thicknesses while producing a disabled PML setup.
         editor.pml_enabled = false;
         let disabled_preset = editor.current_preset();
-        let disabled_setup = disabled_preset.build(device.clone()).expect("disabled PML preset should build");
+        let disabled_setup = disabled_preset
+            .build(device.clone())
+            .expect("disabled PML preset should build");
         assert!(!disabled_setup.grid.pml.is_enabled());
     }
 
@@ -96,9 +79,7 @@ async fn setup_editor_switches_presets_and_builds_all_variants() {
 
 #[pollster::test]
 async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
-    let Some((device, queue)) = test_device("grid_viewer_physical_extent").await else {
-        return;
-    };
+    let (device, queue) = get_test_harness().await;
 
     let mut viewer = GridViewer::new(device.clone(), queue, Vector2::new(64, 64));
 
@@ -141,4 +122,73 @@ async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
         "expected zoom {expected_pcb_zoom}, got {}",
         viewer.camera_zoom()
     );
+}
+
+#[pollster::test]
+async fn simulation_controller_steps_resets_and_switches_setups() {
+    let (device, queue) = get_test_harness().await;
+
+    let dipole_preset = SetupPreset::Dipole(DipoleConfig {
+        size: Vector3::new(24, 24, 20),
+        pml: PmlConfig::uniform(4),
+        source_length: 4,
+        ..DipoleConfig::default()
+    });
+    let dipole_exc = ExcitationConfig::for_setup(SetupKind::Dipole);
+
+    let mut controller = SimulationController::new(
+        device.clone(),
+        queue.clone(),
+        &dipole_preset,
+        dipole_exc,
+    )
+    .expect("initial dipole controller");
+
+    assert_eq!(controller.stats().current_step, 0);
+    assert_eq!(controller.setup().sources.len(), 1);
+
+    controller.step(12);
+    assert_eq!(controller.stats().current_step, 12);
+
+    let vx_after_step = read_array(&device, &queue, &controller.setup().grid.voltage.x.gpu).await;
+    let peak = vx_after_step
+        .iter()
+        .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+    assert!(peak.is_finite() && peak > 0.0, "expected nonzero finite V_x after stepping, got {peak}");
+
+    controller.reset();
+    assert_eq!(controller.stats().current_step, 0);
+    let vx_after_reset = read_array(&device, &queue, &controller.setup().grid.voltage.x.gpu).await;
+    let reset_peak = vx_after_reset
+        .iter()
+        .fold(0.0f32, |acc, &v| acc.max(v.abs()));
+    assert_eq!(reset_peak, 0.0, "reset should zero GPU field buffers");
+
+    // Switch to a differential pair setup and step again.
+    let diff_preset = SetupPreset::DifferentialPair(DifferentialPairConfig {
+        size: Vector3::new(32, 28, 18),
+        pml: PmlConfig::uniform(4),
+        bottom_air_cells: 1,
+        metal_thickness: 1,
+        substrate_thickness: 3,
+        trace_width: 2,
+        trace_gap: 2,
+        port_margin_x: 2,
+        ..DifferentialPairConfig::default()
+    });
+    let diff_exc = ExcitationConfig::for_setup(SetupKind::DifferentialPair);
+
+    controller
+        .load_setup(&diff_preset, diff_exc)
+        .expect("differential pair load");
+    assert_eq!(controller.stats().active_setup_kind, SetupKind::DifferentialPair);
+    assert_eq!(controller.stats().current_step, 0);
+    assert_eq!(controller.setup().sources.len(), 2);
+
+    controller.step(8);
+    assert_eq!(controller.stats().current_step, 8);
+    let vz_diff = read_array(&device, &queue, &controller.setup().grid.voltage.z.gpu).await;
+    assert!(vz_diff.iter().all(|v| v.is_finite()));
+    let diff_peak = vz_diff.iter().fold(0.0f32, |acc, &v| acc.max(v.abs()));
+    assert!(diff_peak > 0.0, "expected nonzero finite V_z after differential stepping");
 }

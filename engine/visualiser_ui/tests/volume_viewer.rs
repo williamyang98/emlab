@@ -1,43 +1,14 @@
 use cgmath::{Vector2, Vector3};
 use ec_fdtd_3d::grid::Grid;
-use gpu_common::primitives::{Axis3D, RGBA};
+use gpu_common::{
+    primitives::{Axis3D, RGBA},
+    tests::get_test_harness,
+};
 use ndarray::Array3;
-use visualiser::{ec_fdtd_3d_viewer::Quantity, volume_viewer::VolumeViewer};
+use visualiser_ui::{ec_fdtd_3d_viewer::Quantity, volume_viewer::VolumeViewer};
 
 fn test_size() -> Vector2<u32> {
     Vector2::new(64, 64)
-}
-
-async fn test_device(label: &'static str) -> Option<(wgpu::Device, wgpu::Queue)> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN | wgpu::Backends::GL | wgpu::Backends::DX12,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapter = match instance
-        .request_adapter(&wgpu::RequestAdapterOptions::default())
-        .await
-    {
-        Ok(adapter) => adapter,
-        Err(error) => {
-            eprintln!("Skipping {label} test: no wgpu adapter available: {error}");
-            return None;
-        }
-    };
-    let (device, queue) = match adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some(label),
-            required_limits: adapter.limits(),
-            ..Default::default()
-        })
-        .await
-    {
-        Ok(device) => device,
-        Err(error) => {
-            eprintln!("Skipping {label} test: device request failed: {error}");
-            return None;
-        }
-    };
-    Some((device, queue))
 }
 
 fn test_grid(device: &wgpu::Device) -> Grid {
@@ -128,9 +99,7 @@ async fn assert_non_background(
 
 #[pollster::test]
 async fn dda_samples_nonzero_volume() {
-    let Some((device, queue)) = test_device("dda_test_device").await else {
-        return;
-    };
+    let (device, queue) = get_test_harness().await;
 
     let mut renderer = egui_wgpu::Renderer::new(
         &device,
@@ -166,9 +135,7 @@ async fn dda_samples_nonzero_volume() {
 
 #[pollster::test]
 async fn cell_topology_samples_nonzero_volume() {
-    let Some((device, queue)) = test_device("cell_topology_test_device").await else {
-        return;
-    };
+    let (device, queue) = get_test_harness().await;
 
     let mut renderer = egui_wgpu::Renderer::new(
         &device,
@@ -205,9 +172,7 @@ async fn cell_topology_samples_nonzero_volume() {
 
 #[pollster::test]
 async fn edge_current_topology_samples_reconstructed_field() {
-    let Some((device, queue)) = test_device("edge_current_topology_test_device").await else {
-        return;
-    };
+    let (device, queue) = get_test_harness().await;
 
     let mut renderer = egui_wgpu::Renderer::new(
         &device,

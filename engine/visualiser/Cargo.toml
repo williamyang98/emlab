@@ -5,21 +5,14 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-bytemuck = { workspace = true, features = ["derive"] }
-cgmath = { workspace = true }
-#eframe = { workspace = true, features = ["wgpu"] }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
-egui_extras = { workspace = true }
 egui-winit = { workspace = true }
 egui-wgpu = { workspace = true, features = ["winit"] }
 env_logger = { workspace = true }
-futures = { workspace = true }
-futures-timer = { workspace = true }
 log = { workspace = true }
-ndarray = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 wgpu = { workspace = true }
 winit = { workspace = true }
 # our own local dependencies
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
-gpu_common = { path = "../gpu_common" }
+visualiser_ui = { path = "../visualiser_ui" }

@@ -5,6 +5,7 @@ members = [
     "engine/electrostatic_3d",
     "engine/gpu_common",
     "engine/visualiser",
+    "engine/visualiser_ui",
 ]
 
 [workspace.dependencies]

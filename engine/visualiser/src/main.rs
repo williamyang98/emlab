@@ -1,16 +1,31 @@
-use std::{
-    cell::RefCell,
-    rc::Rc,
-    sync::{Arc, Mutex},
-};
+use std::{cell::RefCell, rc::Rc};
+
 use ec_fdtd_3d::setups::DipoleConfig;
-use futures::channel::mpsc;
-use visualiser::{
-    app::VisualiserApp,
-    executor::{Executor, ExecutorCommand, SimulationStats},
+use visualiser::window::{EguiApp, WinitApplication};
+use visualiser_ui::{
+    app::VisualiserUi,
     setup_config::{ExcitationConfig, SetupKind, SetupPreset},
-    window::{UserEvent, WinitApplication},
 };
+
+struct DesktopApp(VisualiserUi);
+
+impl EguiApp for DesktopApp {
+    fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        self.0.on_egui_init(renderer);
+    }
+
+    fn on_ui(&mut self, ui: &mut egui::Ui) {
+        self.0.render_ui(ui);
+    }
+
+    fn on_command_encoder(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        renderer: &mut egui_wgpu::Renderer,
+    ) {
+        self.0.on_command_encoder(encoder, renderer);
+    }
+}
 
 struct WgpuInit {
     pub instance: wgpu::Instance,
@@ -55,62 +70,30 @@ async fn init_wgpu() -> WgpuInit {
 fn main() -> anyhow::Result<()> {
     env_logger::init();
 
-    let wgpu_init = pollster::block_on(init_wgpu());
     let WgpuInit {
         instance,
         adapter,
         device,
         queue,
-    } = wgpu_init;
+    } = pollster::block_on(init_wgpu());
 
     let initial_preset = SetupPreset::Dipole(DipoleConfig::default());
     let initial_excitation = ExcitationConfig::for_setup(SetupKind::Dipole);
-    let initial_setup = initial_preset
-        .build(device.clone())
-        .expect("default dipole preset must be valid");
 
-    let setup = Arc::new(Mutex::new(initial_setup));
-    let stats = Arc::new(Mutex::new(SimulationStats::from_preset(&initial_preset)));
-    let wgpu_lock = Arc::new(Mutex::new(()));
-
-    let winit_event_loop = winit::event_loop::EventLoop::<UserEvent>::with_user_event().build()?;
-    let (mut tx_executor_commands, rx_executor_commands) = mpsc::channel::<ExecutorCommand>(16);
-
-    let mut executor = Executor::new(
-        setup.clone(),
-        stats.clone(),
-        initial_excitation,
-        rx_executor_commands,
-        winit_event_loop.create_proxy(),
+    let ui_app = VisualiserUi::new(
         device.clone(),
         queue.clone(),
-        wgpu_lock.clone(),
-    );
-
-    let ui_app = VisualiserApp::new(
-        setup,
-        stats,
         initial_preset,
         initial_excitation,
-        tx_executor_commands.clone(),
-        wgpu_lock,
-        device.clone(),
-        queue.clone(),
-    );
-    let ui_app = Rc::new(RefCell::new(ui_app));
+    )
+    .map_err(anyhow::Error::msg)?;
+    let desktop_app = Rc::new(RefCell::new(DesktopApp(ui_app)));
 
-    let mut winit_app = WinitApplication::new(instance, device, adapter, queue, ui_app);
+    let winit_event_loop = winit::event_loop::EventLoop::new()?;
     winit_event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
 
-    let executor_thread = std::thread::spawn(move || {
-        pollster::block_on(executor.run());
-    });
+    let mut winit_app = WinitApplication::new(instance, device, adapter, queue, desktop_app);
     let _result = winit_event_loop.run_app(&mut winit_app);
-
-    let _ = tx_executor_commands.try_send(ExecutorCommand::Terminate);
-    executor_thread
-        .join()
-        .expect("Executor failed to join gracefully");
 
     Ok(())
 }
