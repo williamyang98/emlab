@@ -1,8 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 
-pub const EPSILON_0: f32 = 8.85e-12;
-pub const MU_0: f32 = 1.26e-6;
+pub const EPSILON_0: f32 = 8.854_187_8e-12;
+pub const MU_0: f32 = 1.256_637_1e-6;
 
 /// Per-sample 1D CPML coefficients packed to match WGSL `CpmlCoefficients` (16 bytes).
 ///

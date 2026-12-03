@@ -53,7 +53,7 @@ fn run_headless_ui_frame<D: SimulationDriver>(
 #[pollster::test]
 async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
     let (device, queue) = get_test_harness().await;
-    let setup = create_dipole(device.clone(), &compact_dipole_cfg());
+    let setup = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
     sim.add_probe(ProbeSpec::domain_max_abs(
         "vz_max",
@@ -136,7 +136,7 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
 #[pollster::test]
 async fn custom_driver_constant_sources_and_read_only_modes() {
     let (device, queue) = get_test_harness().await;
-    let setup = create_dipole(device.clone(), &compact_dipole_cfg());
+    let setup = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
     sim.add_probe(ProbeSpec::domain_max_abs(
         "vz_max",
@@ -184,7 +184,7 @@ async fn setup_inspector_and_preset_driver_render_both_viewer_modes() {
     let cfg = compact_dipole_cfg();
 
     // SetupInspector on a raw baked Setup
-    let mut raw_setup = create_dipole(device.clone(), &cfg);
+    let mut raw_setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut raw_setup);
     engine.step_fdtd(&queue, &mut raw_setup);

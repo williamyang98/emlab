@@ -6,6 +6,8 @@ from typing import Literal, TypeAlias
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .materials import MaterialEditor
+
 Axis: TypeAlias = Literal["x", "y", "z"]
 FieldName: TypeAlias = Literal["vx", "vy", "vz", "ix", "iy", "iz"]
 ReductionName: TypeAlias = Literal["sum", "mean", "max_abs", "sum_squares"]
@@ -133,6 +135,8 @@ class Simulation:
         sigma_k: float | None = None,
         mu_r: float | None = None,
     ) -> None: ...
+
+    def edit_materials(self, bake: bool = True) -> MaterialEditor: ...
 
     def set_grid_spacing(
         self,

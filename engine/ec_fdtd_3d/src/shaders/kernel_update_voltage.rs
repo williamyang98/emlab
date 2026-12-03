@@ -95,9 +95,8 @@ impl KernelUpdateVoltage {
         }
     }
 
-    pub fn create_pass(
+    pub fn create_bind_groups(
         &self,
-        command_encoder: &mut wgpu::CommandEncoder,
         voltage: &Vector3<&NdGpuArray<f32, 3>>,
         current: &Vector3<&NdGpuArray<f32, 3>>,
         alpha: &Vector3<&NdGpuArray<f32, 3>>,
@@ -105,7 +104,7 @@ impl KernelUpdateVoltage {
         psi_v: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
         cpml_e: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
         params: &GpuBufferBinding<Params>,
-    ) {
+    ) -> Vector3<wgpu::BindGroup> {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;
@@ -128,16 +127,10 @@ impl KernelUpdateVoltage {
         assert_eq!(cpml_e.y.shape, [ny + 1]);
         assert_eq!(cpml_e.z.shape, [nz + 1]);
 
-        for axis in Axis3D::ALL {
+        let make = |axis: Axis3D| {
             let (next, prev) = axis.curl_axes();
             let v = voltage.get_axis(axis);
-            let [dim_z, dim_y, dim_x] = v.shape;
-            let dispatch_size = Vector3 {
-                x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
-                y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
-                z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
-            };
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(&format!("{}:{axis:?}:bind_group", self.label)),
                 layout: &self.bind_group_layout,
                 entries: &[
@@ -151,14 +144,65 @@ impl KernelUpdateVoltage {
                     bind_gpu_buffer(7, &cpml_e.get_axis(next).data),
                     bind_gpu_buffer(8, &cpml_e.get_axis(prev).data),
                 ],
-            });
+            })
+        };
+
+        Vector3 {
+            x: make(Axis3D::X),
+            y: make(Axis3D::Y),
+            z: make(Axis3D::Z),
+        }
+    }
+
+    pub fn create_pass_with_bind_groups(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        size: Vector3<usize>,
+        bind_groups: &Vector3<wgpu::BindGroup>,
+    ) {
+        let nx = size.x;
+        let ny = size.y;
+        let nz = size.z;
+
+        for axis in Axis3D::ALL {
+            let [dim_z, dim_y, dim_x] = match axis {
+                Axis3D::X => [nz + 1, ny + 1, nx],
+                Axis3D::Y => [nz + 1, ny, nx + 1],
+                Axis3D::Z => [nz, ny + 1, nx + 1],
+            };
+            let dispatch_size = Vector3 {
+                x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
+                y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
+                z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
+            };
             let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(&format!("{}:{axis:?}:compute_pass", self.label)),
                 timestamp_writes: None,
             });
             compute_pass.set_pipeline(self.pipelines.get_axis(axis));
-            compute_pass.set_bind_group(0, &bind_group, &[]);
+            compute_pass.set_bind_group(0, bind_groups.get_axis(axis), &[]);
             compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
         }
+    }
+
+    pub fn create_pass(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        voltage: &Vector3<&NdGpuArray<f32, 3>>,
+        current: &Vector3<&NdGpuArray<f32, 3>>,
+        alpha: &Vector3<&NdGpuArray<f32, 3>>,
+        beta: &Vector3<&NdGpuArray<f32, 3>>,
+        psi_v: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
+        cpml_e: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
+        params: &GpuBufferBinding<Params>,
+    ) {
+        let bind_groups =
+            self.create_bind_groups(voltage, current, alpha, beta, psi_v, cpml_e, params);
+        let size = Vector3::new(
+            params.cpu.size_x as usize,
+            params.cpu.size_y as usize,
+            params.cpu.size_z as usize,
+        );
+        self.create_pass_with_bind_groups(command_encoder, size, &bind_groups);
     }
 }

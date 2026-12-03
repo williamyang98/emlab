@@ -176,8 +176,8 @@ async fn bake_materials_unit_empty_grid() {
     const MAX_REL_ERROR: f32 = 0.01;
     const LENGTH: f32 = 1.0;
     const AREA: f32 = LENGTH*LENGTH;
-    const EPSILON_0: f32 = 8.85e-12;
-    const MU_0: f32 = 1.26e-6;
+    const EPSILON_0: f32 = ec_fdtd_3d::cpml::EPSILON_0;
+    const MU_0: f32 = ec_fdtd_3d::cpml::MU_0;
     const ESTIMATED_RESISTANCE: f32 = MAX_RESISTANCE; // @equation(3.1.13)
     const ESTIMATED_CAPACITANCE: f32 = EPSILON_0*AREA/LENGTH; // @equation(3.1.7)
     const ESTIMATED_INDUCTANCE: f32 = MU_0*AREA/LENGTH; // @equation(3.1.10)
@@ -501,4 +501,70 @@ async fn engine_runs_within_webgpu_8_storage_buffer_limit() {
     assert!(setup.grid.current.x.cpu.iter().all(|v| v.is_finite()));
     let peak = setup.grid.voltage.z.cpu.iter().copied().fold(0.0f32, |a, b| a.max(b.abs()));
     assert!(peak > 0.0, "expected non-zero field after stepping under baseline limits");
+}
+
+#[pollster::test]
+async fn grid_set_spacing_validates_and_rebuilds_lines_and_dt() {
+    let (device, _queue) = get_test_harness().await;
+    let mut setup = Setup::new(device, Vector3::new(4, 3, 2));
+
+    let dx = ndarray::array![0.1f32, 0.2, 0.2, 0.5];
+    let dy = ndarray::array![0.25f32, 0.25, 0.5];
+    let dz = ndarray::array![0.5f32, 0.5];
+    setup
+        .grid
+        .set_spacing(dx.clone(), dy.clone(), dz.clone())
+        .expect("valid non-uniform spacing");
+
+    assert_eq!(setup.grid.grid_spacing.x.cpu, dx);
+    assert_eq!(setup.grid.grid_lines.x.cpu, ndarray::array![0.0, 0.1, 0.3, 0.5, 1.0]);
+    assert_eq!(setup.grid.grid_lines.y.cpu, ndarray::array![0.0, 0.25, 0.5, 1.0]);
+    assert_eq!(setup.grid.grid_lines.z.cpu, ndarray::array![0.0, 0.5, 1.0]);
+    assert!((setup.grid.dt - setup.grid.calculate_minimum_timestep()).abs() < 1e-12);
+
+    // Wrong length rejected
+    assert!(
+        setup
+            .grid
+            .set_spacing(ndarray::array![1.0, 1.0], dy.clone(), dz.clone())
+            .is_err()
+    );
+    // Non-positive or NaN spacing rejected
+    assert!(
+        setup
+            .grid
+            .set_spacing(ndarray::array![0.1, 0.0, 0.2, 0.5], dy.clone(), dz.clone())
+            .is_err()
+    );
+    assert!(
+        setup
+            .grid
+            .set_spacing(ndarray::array![0.1, f32::NAN, 0.2, 0.5], dy, dz)
+            .is_err()
+    );
+}
+
+#[pollster::test]
+async fn grid_readback_buffer_is_lazily_allocated() {
+    let (device, queue) = get_test_harness().await;
+    let mut setup = Setup::new(device.clone(), Vector3::new(8, 8, 8));
+    setup.grid.init_unit_empty();
+    assert!(
+        !setup.grid.has_readback_buffer(),
+        "Grid::new should not eagerly allocate full-grid readback buffer"
+    );
+
+    let mut engine = Engine::new(device);
+    engine.bake_materials_to_gpu(&queue, &mut setup);
+    engine.step_fdtd(&queue, &mut setup);
+    assert!(
+        !setup.grid.has_readback_buffer(),
+        "GPU bake and step must not allocate full-grid readback buffer"
+    );
+
+    engine.copy_voltage_current_to_cpu(&queue, &mut setup).await;
+    assert!(
+        setup.grid.has_readback_buffer(),
+        "Full-grid readback should lazily allocate readback buffer"
+    );
 }

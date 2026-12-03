@@ -30,8 +30,8 @@ override workgroup_size_x = 16;
 override workgroup_size_y = 16;
 override workgroup_size_z = 16;
 
-const epsilon_0: f32 = 8.85e-12;
-const mu_0: f32 = 1.26e-6;
+const epsilon_0: f32 = 8.8541878e-12;
+const mu_0: f32 = 1.2566371e-6;
 const max_mu_r: f32 = 1.0e14; // simulate boundary
 
 fn get_clamped_index(_i: i32, _j: i32, _k: i32, Mx: i32, My: i32, Mz: i32) -> i32 {

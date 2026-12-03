@@ -1,5 +1,6 @@
+use std::sync::{Arc, OnceLock};
 use cgmath::Vector3;
-use ndarray::{Dim, Dimension, Ix};
+use ndarray::{Array1, Dim, Dimension, Ix};
 use gpu_common::ndgpuarray::NdGpuArrayBinding;
 use crate::cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis};
 
@@ -26,7 +27,8 @@ pub struct Grid {
     pub bake_alpha: Vector3<NdGpuArrayBinding<f32, 3>>,
     pub bake_beta: Vector3<NdGpuArrayBinding<f32, 3>>,
     pub bake_phi: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub readback_buffer: wgpu::Buffer,
+    max_readback_bytes: u64,
+    readback_buffer: Arc<OnceLock<wgpu::Buffer>>,
 }
 
 impl Grid {
@@ -97,7 +99,7 @@ impl Grid {
         let bake_beta = create_edge_arrays("bake_beta".to_owned());
         let bake_phi = create_face_arrays("bake_phi".to_owned());
 
-        let max_size_bytes = [
+        let max_readback_bytes = [
             get_vec3_max_size_bytes(&grid_spacing),
             get_vec3_max_size_bytes(&grid_lines),
             get_vec3_max_size_bytes(&cpml_e),
@@ -116,13 +118,6 @@ impl Grid {
             get_vec3_max_size_bytes(&bake_beta),
             get_vec3_max_size_bytes(&bake_phi),
         ].iter().max().copied().unwrap();
-
-        let readback_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("readback_buffer"),
-            size: max_size_bytes,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
 
         Self {
             size,
@@ -146,11 +141,85 @@ impl Grid {
             bake_alpha,
             bake_beta,
             bake_phi,
-            readback_buffer,
+            max_readback_bytes,
+            readback_buffer: Arc::new(OnceLock::new()),
+        }
+    }
+
+    /// Lazily allocates and returns the shared `MAP_READ` staging buffer used for full-grid GPU
+    /// readbacks. Headless probe-only runs never allocate this buffer.
+    pub fn readback_buffer(&self) -> &wgpu::Buffer {
+        self.readback_buffer.get_or_init(|| {
+            self.device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("readback_buffer"),
+                size: self.max_readback_bytes,
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            })
+        })
+    }
+
+    /// Returns `true` if the lazy full-grid `MAP_READ` staging buffer has been allocated.
+    pub fn has_readback_buffer(&self) -> bool {
+        self.readback_buffer.get().is_some()
+    }
+
+    /// Sets potentially non-uniform 1D cell spacings `dx`, `dy`, `dz` (lengths `size.x`, `size.y`,
+    /// `size.z`), recomputes cumulative `grid_lines`, and updates the CFL timestep `dt`.
+    pub fn set_spacing(
+        &mut self,
+        dx: Array1<f32>,
+        dy: Array1<f32>,
+        dz: Array1<f32>,
+    ) -> Result<(), String> {
+        if dx.len() != self.size.x || dy.len() != self.size.y || dz.len() != self.size.z {
+            return Err(format!(
+                "Grid spacing lengths ({}, {}, {}) must match grid size ({}, {}, {})",
+                dx.len(),
+                dy.len(),
+                dz.len(),
+                self.size.x,
+                self.size.y,
+                self.size.z
+            ));
+        }
+        if dx
+            .iter()
+            .chain(dy.iter())
+            .chain(dz.iter())
+            .any(|&v| !v.is_finite() || v <= 0.0)
+        {
+            return Err("All grid spacing entries must be finite and positive".to_owned());
+        }
+
+        self.grid_spacing.x.cpu = dx;
+        self.grid_spacing.y.cpu = dy;
+        self.grid_spacing.z.cpu = dz;
+
+        Self::rebuild_grid_lines(&self.grid_spacing.x.cpu, &mut self.grid_lines.x.cpu);
+        Self::rebuild_grid_lines(&self.grid_spacing.y.cpu, &mut self.grid_lines.y.cpu);
+        Self::rebuild_grid_lines(&self.grid_spacing.z.cpu, &mut self.grid_lines.z.cpu);
+
+        self.dt = self.calculate_minimum_timestep();
+        Ok(())
+    }
+
+    fn rebuild_grid_lines(spacing: &Array1<f32>, lines: &mut Array1<f32>) {
+        let mut acc = 0.0f32;
+        lines[0] = 0.0;
+        for (i, &ds) in spacing.iter().enumerate() {
+            acc += ds;
+            lines[i + 1] = acc;
         }
     }
 
     pub fn bake_cpml(&mut self) {
+        assert!(
+            self.dt.is_finite() && self.dt > 0.0,
+            "Grid::dt must be finite and positive before baking CPML/materials (got {}); \
+             call init_uniform_empty(), init_unit_empty(), or set_spacing() first",
+            self.dt
+        );
         bake_cpml_axis(
             self.grid_lines.x.cpu.as_slice().expect("grid_lines.x must be contiguous"),
             self.pml.thickness.x,

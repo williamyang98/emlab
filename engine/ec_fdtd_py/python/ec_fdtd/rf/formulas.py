@@ -17,9 +17,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-# Solver constants in kernel_bake_rlc.wgsl use epsilon_0 = 8.85e-12, mu_0 = 1.26e-6
-# (eta_0_solver = 377.3193 ohm vs SI 376.7303 ohm, a 0.16% difference).
-# Use exact SI constants by default for standard analytical formulas.
+# Exact SI electromagnetic constants (matching kernel_bake_rlc.wgsl and cpml.rs in f32).
 EPSILON_0_SI: float = 8.8541878128e-12
 MU_0_SI: float = 4.0 * math.pi * 1.0e-7
 C0_SI: float = 1.0 / math.sqrt(EPSILON_0_SI * MU_0_SI)

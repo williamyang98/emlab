@@ -6,6 +6,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import rf
+from .materials import MaterialEditor
 from ._ec_fdtd import (
     AIR_EPSILON_R,
     COPPER_SIGMA,
@@ -58,6 +59,7 @@ __all__ = [
     "COPPER_SIGMA",
     "FR4_EPSILON_R",
     "VACUUM_MU_R",
+    "MaterialEditor",
     "Simulation",
     "WgpuContext",
     "gaussian_pulse",

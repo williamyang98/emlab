@@ -2,7 +2,7 @@ use ndarray::{Array2, Array3};
 
 use crate::{
     probes::{FieldComponent, ProbeRecorder, ProbeSpec, read_field_from_gpu},
-    runner::{Engine, GpuWaveformTable, Setup},
+    runner::{Engine, GpuWaveformTable, Setup, StepBindGroups},
 };
 
 fn count_stride_hits(start_step: usize, steps: usize, stride: usize) -> usize {
@@ -33,6 +33,7 @@ pub struct Simulation {
     current_step: usize,
     field_uniforms_dirty: bool,
     source_uniforms_dirty: bool,
+    cached_bind_groups: Option<StepBindGroups>,
     pending_encoder: Option<wgpu::CommandEncoder>,
     pending_has_encoded_sources: bool,
     chunk_waveforms: Option<GpuWaveformTable>,
@@ -53,6 +54,7 @@ impl Simulation {
             current_step: 0,
             field_uniforms_dirty: true,
             source_uniforms_dirty: true,
+            cached_bind_groups: None,
             pending_encoder: None,
             pending_has_encoded_sources: false,
             chunk_waveforms: None,
@@ -80,13 +82,15 @@ impl Simulation {
 
     /// Returns mutable access to the underlying [`Setup`] after flushing any pending commands.
     ///
-    /// Marks field and source uniforms dirty so edits to `pml`, `sources`, or materials are
-    /// synchronized before subsequent steps. If raw material arrays are modified, call
-    /// [`Simulation::bake_materials`] afterwards.
+    /// Marks field and source uniforms dirty and invalidates cached bind groups so edits to `pml`,
+    /// `sources`, or materials are synchronized before subsequent steps. If raw material arrays are
+    /// modified, call [`Simulation::bake_materials`] afterwards.
     pub fn setup_mut(&mut self) -> &mut Setup {
         self.flush();
         self.field_uniforms_dirty = true;
         self.source_uniforms_dirty = true;
+        self.cached_bind_groups = None;
+        self.probes.invalidate_bind_groups();
         &mut self.setup
     }
 
@@ -96,6 +100,7 @@ impl Simulation {
 
     pub fn engine_mut(&mut self) -> &mut Engine {
         self.flush();
+        self.cached_bind_groups = None;
         &mut self.engine
     }
 
@@ -114,6 +119,7 @@ impl Simulation {
             .bake_materials_to_gpu(&self.queue, &mut self.setup);
         self.field_uniforms_dirty = true;
         self.source_uniforms_dirty = true;
+        self.cached_bind_groups = None;
     }
 
     /// Zeroes all voltage, current, and CPML auxiliary fields on CPU and GPU, clears recorded
@@ -187,33 +193,39 @@ impl Simulation {
     /// Encodes external current source injection into the pending command encoder.
     pub fn apply_sources(&mut self) {
         self.ensure_uniforms();
+        self.ensure_step_bind_groups();
         if self.pending_encoder.is_none() {
             self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
         }
         let encoder = self.pending_encoder.as_mut().unwrap();
-        self.engine.encode_apply_sources(encoder, &self.setup);
+        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+        self.engine.encode_apply_sources_cached(encoder, bind_groups);
         self.pending_has_encoded_sources = true;
     }
 
     /// Encodes the Yee voltage (E-field + CPML `psi_v`) update into the pending command encoder.
     pub fn step_voltage(&mut self) {
         self.ensure_uniforms();
+        self.ensure_step_bind_groups();
         if self.pending_encoder.is_none() {
             self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
         }
         let encoder = self.pending_encoder.as_mut().unwrap();
-        self.engine.encode_update_voltage(encoder, &self.setup);
+        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+        self.engine.encode_update_voltage_cached(encoder, bind_groups);
     }
 
     /// Encodes the Yee current (H-field + CPML `psi_i`) update into the pending command encoder
     /// and advances `current_step` by 1.
     pub fn step_current(&mut self) {
         self.ensure_uniforms();
+        self.ensure_step_bind_groups();
         if self.pending_encoder.is_none() {
             self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
         }
         let encoder = self.pending_encoder.as_mut().unwrap();
-        self.engine.encode_update_current(encoder, &self.setup);
+        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+        self.engine.encode_update_current_cached(encoder, bind_groups);
         self.current_step += 1;
     }
 
@@ -294,6 +306,7 @@ impl Simulation {
             .prepare_step_uniforms(&self.queue, &mut self.setup);
         self.field_uniforms_dirty = false;
         self.source_uniforms_dirty = false;
+        self.ensure_step_bind_groups();
 
         if let Some(stride) = stride
             && !self.probes.is_empty()
@@ -309,7 +322,10 @@ impl Simulation {
             let chunk = remaining.min(batch_size);
             let mut encoder = self.new_encoder("simulation:run_steps_batch");
             for _ in 0..chunk {
-                self.engine.encode_step_fdtd(&mut encoder, &self.setup);
+                self.engine.encode_step_fdtd_cached(
+                    &mut encoder,
+                    self.cached_bind_groups.as_ref().unwrap(),
+                );
                 self.current_step += 1;
                 if let Some(stride) = stride
                     && !self.probes.is_empty()
@@ -352,6 +368,7 @@ impl Simulation {
             .prepare_step_uniforms(&self.queue, &mut self.setup);
         self.field_uniforms_dirty = false;
         self.source_uniforms_dirty = false;
+        self.ensure_step_bind_groups();
 
         let table = GpuWaveformTable::from_array(&self.device, &self.queue, waveforms);
 
@@ -371,7 +388,10 @@ impl Simulation {
             for local in 0..chunk {
                 let wf_step = step_offset + local;
                 table.encode_copy_step_to_sources(&mut encoder, &self.setup, wf_step);
-                self.engine.encode_step_fdtd(&mut encoder, &self.setup);
+                self.engine.encode_step_fdtd_cached(
+                    &mut encoder,
+                    self.cached_bind_groups.as_ref().unwrap(),
+                );
                 self.current_step += 1;
                 if let Some(stride) = stride
                     && !self.probes.is_empty()
@@ -415,6 +435,7 @@ impl Simulation {
             .prepare_step_uniforms(&self.queue, &mut self.setup);
         self.field_uniforms_dirty = false;
         self.source_uniforms_dirty = false;
+        self.ensure_step_bind_groups();
 
         if let Some(stride) = stride
             && !self.probes.is_empty()
@@ -464,7 +485,10 @@ impl Simulation {
                 {
                     table.encode_copy_step_to_sources(&mut encoder, &self.setup, local);
                 }
-                self.engine.encode_step_fdtd(&mut encoder, &self.setup);
+                self.engine.encode_step_fdtd_cached(
+                    &mut encoder,
+                    self.cached_bind_groups.as_ref().unwrap(),
+                );
                 self.current_step += 1;
                 if let Some(stride) = stride
                     && !self.probes.is_empty()
@@ -513,6 +537,12 @@ impl Simulation {
             self.engine
                 .prepare_source_uniforms(&self.queue, &mut self.setup);
             self.source_uniforms_dirty = false;
+        }
+    }
+
+    fn ensure_step_bind_groups(&mut self) {
+        if self.cached_bind_groups.is_none() {
+            self.cached_bind_groups = Some(self.engine.create_step_bind_groups(&self.setup));
         }
     }
 

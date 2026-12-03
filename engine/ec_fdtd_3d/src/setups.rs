@@ -178,47 +178,97 @@ impl DifferentialPairConfig {
     }
 }
 
+fn validate_common(
+    size: Vector3<usize>,
+    spacing: Vector3<f32>,
+    pml: &PmlConfig,
+) -> Result<(), String> {
+    if size.x < 4 || size.y < 4 || size.z < 4 {
+        return Err("Grid dimensions (Nx, Ny, Nz) must each be at least 4.".to_owned());
+    }
+    if !spacing.x.is_finite()
+        || spacing.x <= 0.0
+        || !spacing.y.is_finite()
+        || spacing.y <= 0.0
+        || !spacing.z.is_finite()
+        || spacing.z <= 0.0
+    {
+        return Err("Cell spacing (dx, dy, dz) must be finite and > 0.".to_owned());
+    }
+    if pml.thickness.x.neg + pml.thickness.x.pos >= size.x {
+        return Err("X CPML thickness must leave at least 1 interior cell.".to_owned());
+    }
+    if pml.thickness.y.neg + pml.thickness.y.pos >= size.y {
+        return Err("Y CPML thickness must leave at least 1 interior cell.".to_owned());
+    }
+    if pml.thickness.z.neg + pml.thickness.z.pos >= size.z {
+        return Err("Z CPML thickness must leave at least 1 interior cell.".to_owned());
+    }
+    if pml.kappa_max < 1.0 || !pml.kappa_max.is_finite() {
+        return Err("CPML kappa_max must be >= 1.0.".to_owned());
+    }
+    if pml.epsilon_r_eff <= 0.0 || !pml.epsilon_r_eff.is_finite() {
+        return Err("CPML epsilon_r_eff must be > 0.".to_owned());
+    }
+    Ok(())
+}
+
+impl DipoleConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_common(self.size, self.cell_spacing, &self.pml)?;
+        if !self.source_amplitude.is_finite() {
+            return Err("Dipole source amplitude must be finite.".to_owned());
+        }
+        if self.source_length == 0 {
+            return Err("Dipole source length must be >= 1.".to_owned());
+        }
+        let axis_len = match self.source_direction {
+            Axis3D::X => self.size.x,
+            Axis3D::Y => self.size.y,
+            Axis3D::Z => self.size.z,
+        };
+        if self.source_length > axis_len {
+            return Err(format!(
+                "Dipole source length ({}) exceeds {:?} grid size ({axis_len}).",
+                self.source_length, self.source_direction
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Builds a free-space grid with a centered dipole current source.
-pub fn create_dipole(device: wgpu::Device, config: &DipoleConfig) -> Setup {
-    assert!(config.source_length > 0, "source_length must be > 0");
+pub fn create_dipole(device: wgpu::Device, config: &DipoleConfig) -> Result<Setup, String> {
+    config.validate()?;
     let mut setup = Setup::new(device.clone(), config.size);
     setup.grid.init_uniform_empty(config.cell_spacing);
     setup.grid.pml = config.pml.clone();
 
     let (src_size, src_offset) = match config.source_direction {
-        Axis3D::X => {
-            assert!(config.source_length <= config.size.x, "source_length exceeds size.x");
-            (
-                Vector3::new(config.source_length as u32, 1, 1),
-                Vector3::new(
-                    ((config.size.x - config.source_length) / 2) as u32,
-                    (config.size.y / 2) as u32,
-                    (config.size.z / 2) as u32,
-                ),
-            )
-        }
-        Axis3D::Y => {
-            assert!(config.source_length <= config.size.y, "source_length exceeds size.y");
-            (
-                Vector3::new(1, config.source_length as u32, 1),
-                Vector3::new(
-                    (config.size.x / 2) as u32,
-                    ((config.size.y - config.source_length) / 2) as u32,
-                    (config.size.z / 2) as u32,
-                ),
-            )
-        }
-        Axis3D::Z => {
-            assert!(config.source_length <= config.size.z, "source_length exceeds size.z");
-            (
-                Vector3::new(1, 1, config.source_length as u32),
-                Vector3::new(
-                    (config.size.x / 2) as u32,
-                    (config.size.y / 2) as u32,
-                    ((config.size.z - config.source_length) / 2) as u32,
-                ),
-            )
-        }
+        Axis3D::X => (
+            Vector3::new(config.source_length as u32, 1, 1),
+            Vector3::new(
+                ((config.size.x - config.source_length) / 2) as u32,
+                (config.size.y / 2) as u32,
+                (config.size.z / 2) as u32,
+            ),
+        ),
+        Axis3D::Y => (
+            Vector3::new(1, config.source_length as u32, 1),
+            Vector3::new(
+                (config.size.x / 2) as u32,
+                ((config.size.y - config.source_length) / 2) as u32,
+                (config.size.z / 2) as u32,
+            ),
+        ),
+        Axis3D::Z => (
+            Vector3::new(1, 1, config.source_length as u32),
+            Vector3::new(
+                (config.size.x / 2) as u32,
+                (config.size.y / 2) as u32,
+                ((config.size.z - config.source_length) / 2) as u32,
+            ),
+        ),
     };
 
     let mut source = GpuCurrentSource::new(device, Some("dipole_source"));
@@ -229,44 +279,72 @@ pub fn create_dipole(device: wgpu::Device, config: &DipoleConfig) -> Setup {
         value: config.source_amplitude,
     };
     setup.sources.push(source);
-    setup
+    Ok(setup)
+}
+
+impl SingleEndedPairConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_common(self.size, self.cell_spacing, &self.pml)?;
+        if self.metal_thickness == 0 || self.substrate_thickness == 0 || self.trace_width == 0 {
+            return Err(
+                "Metal thickness, substrate thickness, and trace width must be >= 1.".to_owned(),
+            );
+        }
+        if self.substrate_epsilon_r < 1.0 || !self.substrate_epsilon_r.is_finite() {
+            return Err("Substrate epsilon_r must be >= 1.0.".to_owned());
+        }
+        if self.conductor_sigma <= 0.0 || !self.conductor_sigma.is_finite() {
+            return Err("Conductor sigma must be > 0.".to_owned());
+        }
+        if !self.source_amplitude.is_finite() {
+            return Err("Source amplitude must be finite.".to_owned());
+        }
+        if self.trace_width > self.size.y {
+            return Err(format!(
+                "Trace width ({}) exceeds Ny ({}).",
+                self.trace_width, self.size.y
+            ));
+        }
+        let trace_z = self.trace_z_range();
+        let z_interior_end = self.size.z.saturating_sub(self.pml.thickness.z.pos);
+        if trace_z.end > z_interior_end {
+            return Err(format!(
+                "Vertical stack ends at z={} but +z PML starts at z={z_interior_end}.",
+                trace_z.end
+            ));
+        }
+        let trace_y = self.trace_y_range();
+        let y_interior_end = self.size.y.saturating_sub(self.pml.thickness.y.pos);
+        if trace_y.start < self.pml.thickness.y.neg || trace_y.end > y_interior_end {
+            return Err(format!(
+                "Trace Y range ({}..{}) overlaps Y CPML ({}..{y_interior_end}).",
+                trace_y.start, trace_y.end, self.pml.thickness.y.neg
+            ));
+        }
+        let x_interior_end = self.size.x.saturating_sub(self.pml.thickness.x.pos);
+        if self.port_x() >= x_interior_end {
+            return Err(format!(
+                "Launch port x={} must be < +x PML start ({x_interior_end}).",
+                self.port_x()
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Builds a single-ended microstrip transmission line: a conductive signal trace over a dielectric
 /// substrate and full-width ground return plane, excited by a vertical port across the substrate.
-pub fn create_single_ended_pair(device: wgpu::Device, config: &SingleEndedPairConfig) -> Setup {
-    assert!(config.metal_thickness > 0, "metal_thickness must be > 0");
-    assert!(config.substrate_thickness > 0, "substrate_thickness must be > 0");
-    assert!(config.trace_width > 0, "trace_width must be > 0");
-    assert!(config.substrate_epsilon_r >= 1.0, "substrate_epsilon_r must be >= 1.0");
-    assert!(config.conductor_sigma > 0.0, "conductor_sigma must be > 0.0");
+pub fn create_single_ended_pair(
+    device: wgpu::Device,
+    config: &SingleEndedPairConfig,
+) -> Result<Setup, String> {
+    config.validate()?;
 
     let gnd_z = config.ground_z_range();
     let sub_z = config.substrate_z_range();
     let trace_z = config.trace_z_range();
     let trace_y = config.trace_y_range();
     let port_x = config.port_x();
-
-    assert!(
-        trace_z.end <= config.size.z.saturating_sub(config.pml.thickness.z.pos),
-        "microstrip stack ({}..{}) must fit inside z interior (..{})",
-        gnd_z.start,
-        trace_z.end,
-        config.size.z.saturating_sub(config.pml.thickness.z.pos),
-    );
-    assert!(
-        trace_y.start >= config.pml.thickness.y.neg
-            && trace_y.end <= config.size.y.saturating_sub(config.pml.thickness.y.pos),
-        "signal trace y range ({}..{}) must fit inside y interior ({}..{})",
-        trace_y.start,
-        trace_y.end,
-        config.pml.thickness.y.neg,
-        config.size.y.saturating_sub(config.pml.thickness.y.pos),
-    );
-    assert!(
-        port_x < config.size.x.saturating_sub(config.pml.thickness.x.pos),
-        "port_x ({port_x}) must lie inside x interior",
-    );
 
     let mut setup = Setup::new(device.clone(), config.size);
     setup.grid.init_uniform_empty(config.cell_spacing);
@@ -287,21 +365,68 @@ pub fn create_single_ended_pair(device: wgpu::Device, config: &SingleEndedPairCo
         value: config.source_amplitude,
     };
     setup.sources.push(source);
-    setup
+    Ok(setup)
+}
+
+impl DifferentialPairConfig {
+    pub fn validate(&self) -> Result<(), String> {
+        validate_common(self.size, self.cell_spacing, &self.pml)?;
+        if self.metal_thickness == 0 || self.substrate_thickness == 0 || self.trace_width == 0 {
+            return Err(
+                "Metal thickness, substrate thickness, and trace width must be >= 1.".to_owned(),
+            );
+        }
+        if self.trace_gap == 0 {
+            return Err("Trace gap must be >= 1 cell so traces stay separated.".to_owned());
+        }
+        if self.substrate_epsilon_r < 1.0 || !self.substrate_epsilon_r.is_finite() {
+            return Err("Substrate epsilon_r must be >= 1.0.".to_owned());
+        }
+        if self.conductor_sigma <= 0.0 || !self.conductor_sigma.is_finite() {
+            return Err("Conductor sigma must be > 0.".to_owned());
+        }
+        if !self.source_amplitude.is_finite() {
+            return Err("Source amplitude must be finite.".to_owned());
+        }
+        let pair_span = 2 * self.trace_width + self.trace_gap;
+        if pair_span > self.size.y {
+            return Err(format!("Pair span ({pair_span}) exceeds Ny ({}).", self.size.y));
+        }
+        let trace_z = self.trace_z_range();
+        let z_interior_end = self.size.z.saturating_sub(self.pml.thickness.z.pos);
+        if trace_z.end > z_interior_end {
+            return Err(format!(
+                "Vertical stack ends at z={} but +z PML starts at z={z_interior_end}.",
+                trace_z.end
+            ));
+        }
+        let neg_y = self.neg_trace_y_range();
+        let pos_y = self.pos_trace_y_range();
+        let y_interior_end = self.size.y.saturating_sub(self.pml.thickness.y.pos);
+        if neg_y.start < self.pml.thickness.y.neg || pos_y.end > y_interior_end {
+            return Err(format!(
+                "Differential pair Y span ({}..{}) overlaps Y CPML ({}..{y_interior_end}).",
+                neg_y.start, pos_y.end, self.pml.thickness.y.neg
+            ));
+        }
+        let x_interior_end = self.size.x.saturating_sub(self.pml.thickness.x.pos);
+        if self.port_x() >= x_interior_end {
+            return Err(format!(
+                "Launch port x={} must be < +x PML start ({x_interior_end}).",
+                self.port_x()
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Builds a coupled differential microstrip pair: two parallel signal traces over a shared
 /// dielectric substrate and ground plane, driven by equal-and-opposite vertical launch ports.
-pub fn create_differential_pair(device: wgpu::Device, config: &DifferentialPairConfig) -> Setup {
-    assert!(config.metal_thickness > 0, "metal_thickness must be > 0");
-    assert!(config.substrate_thickness > 0, "substrate_thickness must be > 0");
-    assert!(config.trace_width > 0, "trace_width must be > 0");
-    assert!(config.trace_gap > 0, "trace_gap must be > 0 so traces remain separated");
-    assert!(config.substrate_epsilon_r >= 1.0, "substrate_epsilon_r must be >= 1.0");
-    assert!(config.conductor_sigma > 0.0, "conductor_sigma must be > 0.0");
-
-    let pair_span = 2 * config.trace_width + config.trace_gap;
-    assert!(pair_span <= config.size.y, "differential pair span ({pair_span}) exceeds size.y");
+pub fn create_differential_pair(
+    device: wgpu::Device,
+    config: &DifferentialPairConfig,
+) -> Result<Setup, String> {
+    config.validate()?;
 
     let gnd_z = config.ground_z_range();
     let sub_z = config.substrate_z_range();
@@ -309,27 +434,6 @@ pub fn create_differential_pair(device: wgpu::Device, config: &DifferentialPairC
     let neg_y = config.neg_trace_y_range();
     let pos_y = config.pos_trace_y_range();
     let port_x = config.port_x();
-
-    assert!(
-        trace_z.end <= config.size.z.saturating_sub(config.pml.thickness.z.pos),
-        "microstrip stack ({}..{}) must fit inside z interior (..{})",
-        gnd_z.start,
-        trace_z.end,
-        config.size.z.saturating_sub(config.pml.thickness.z.pos),
-    );
-    assert!(
-        neg_y.start >= config.pml.thickness.y.neg
-            && pos_y.end <= config.size.y.saturating_sub(config.pml.thickness.y.pos),
-        "differential pair y span ({}..{}) must fit inside y interior ({}..{})",
-        neg_y.start,
-        pos_y.end,
-        config.pml.thickness.y.neg,
-        config.size.y.saturating_sub(config.pml.thickness.y.pos),
-    );
-    assert!(
-        port_x < config.size.x.saturating_sub(config.pml.thickness.x.pos),
-        "port_x ({port_x}) must lie inside x interior",
-    );
 
     let mut setup = Setup::new(device.clone(), config.size);
     setup.grid.init_uniform_empty(config.cell_spacing);
@@ -358,5 +462,5 @@ pub fn create_differential_pair(device: wgpu::Device, config: &DifferentialPairC
 
     setup.sources.push(source_pos);
     setup.sources.push(source_neg);
-    setup
+    Ok(setup)
 }

@@ -207,7 +207,7 @@ impl PySimulation {
             cfg.source_amplitude = amp;
         }
         let ctx = resolve_context(context)?;
-        let setup = create_dipole(ctx.device.clone(), &cfg);
+        let setup = create_dipole(ctx.device.clone(), &cfg).map_err(PyValueError::new_err)?;
         Ok(Self::from_setup(ctx, setup, bake))
     }
 
@@ -280,7 +280,8 @@ impl PySimulation {
             cfg.source_amplitude = v;
         }
         let ctx = resolve_context(context)?;
-        let setup = create_single_ended_pair(ctx.device.clone(), &cfg);
+        let setup =
+            create_single_ended_pair(ctx.device.clone(), &cfg).map_err(PyValueError::new_err)?;
         Ok(Self::from_setup(ctx, setup, bake))
     }
 
@@ -358,7 +359,8 @@ impl PySimulation {
             cfg.source_amplitude = v;
         }
         let ctx = resolve_context(context)?;
-        let setup = create_differential_pair(ctx.device.clone(), &cfg);
+        let setup =
+            create_differential_pair(ctx.device.clone(), &cfg).map_err(PyValueError::new_err)?;
         Ok(Self::from_setup(ctx, setup, bake))
     }
 
@@ -501,6 +503,15 @@ impl PySimulation {
         Ok(())
     }
 
+    /// Returns a context manager for ergonomic in-place NumPy editing of `epsilon_r`, `sigma_k`,
+    /// and `mu_r` with automatic commit (and optional GPU re-baking) on clean exit.
+    #[pyo3(signature = (bake = true))]
+    fn edit_materials(slf: Py<Self>, py: Python<'_>, bake: bool) -> PyResult<Py<PyAny>> {
+        let cls = py.import("ec_fdtd.materials")?.getattr("MaterialEditor")?;
+        let editor = cls.call1((slf, bake))?;
+        Ok(editor.unbind())
+    }
+
     /// Sets potentially non-uniform 1D cell spacings `dx`, `dy`, `dz` (lengths `nx`, `ny`, `nz`),
     /// updates `grid_lines`, and recalculates the CFL timestep `dt`. Call `bake_materials()` after.
     fn set_grid_spacing(
@@ -509,52 +520,14 @@ impl PySimulation {
         dy: &Bound<'_, PyAny>,
         dz: &Bound<'_, PyAny>,
     ) -> PyResult<()> {
-        let grid_size = self.sim()?.setup().size;
         let dx_arr = extract_array1_f32(dx)?;
         let dy_arr = extract_array1_f32(dy)?;
         let dz_arr = extract_array1_f32(dz)?;
-        if dx_arr.len() != grid_size.x || dy_arr.len() != grid_size.y || dz_arr.len() != grid_size.z
-        {
-            return Err(PyValueError::new_err(format!(
-                "Grid spacing lengths ({}, {}, {}) must match grid size ({}, {}, {})",
-                dx_arr.len(),
-                dy_arr.len(),
-                dz_arr.len(),
-                grid_size.x,
-                grid_size.y,
-                grid_size.z
-            )));
-        }
-        if dx_arr.iter().chain(dy_arr.iter()).chain(dz_arr.iter()).any(|&v| !v.is_finite() || v <= 0.0) {
-            return Err(PyValueError::new_err(
-                "All grid spacing entries must be finite and positive",
-            ));
-        }
-        let grid = &mut self.sim_mut()?.setup_mut().grid;
-        grid.grid_spacing.x.cpu = dx_arr;
-        grid.grid_spacing.y.cpu = dy_arr;
-        grid.grid_spacing.z.cpu = dz_arr;
-
-        let mut acc = 0.0f32;
-        grid.grid_lines.x.cpu[0] = 0.0;
-        for i in 0..grid_size.x {
-            acc += grid.grid_spacing.x.cpu[i];
-            grid.grid_lines.x.cpu[i + 1] = acc;
-        }
-        acc = 0.0;
-        grid.grid_lines.y.cpu[0] = 0.0;
-        for j in 0..grid_size.y {
-            acc += grid.grid_spacing.y.cpu[j];
-            grid.grid_lines.y.cpu[j + 1] = acc;
-        }
-        acc = 0.0;
-        grid.grid_lines.z.cpu[0] = 0.0;
-        for k in 0..grid_size.z {
-            acc += grid.grid_spacing.z.cpu[k];
-            grid.grid_lines.z.cpu[k + 1] = acc;
-        }
-        grid.dt = grid.calculate_minimum_timestep();
-        Ok(())
+        self.sim_mut()?
+            .setup_mut()
+            .grid
+            .set_spacing(dx_arr, dy_arr, dz_arr)
+            .map_err(PyValueError::new_err)
     }
 
     fn get_grid_lines<'py>(

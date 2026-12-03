@@ -202,3 +202,48 @@ def test_validation_errors_raise_value_error() -> None:
 
     with pytest.raises(ValueError):
         sim.run_with_waveforms(np.ones((3, 5), dtype=np.float32))
+
+    # Invalid preset configs must raise ValueError rather than panicking in Rust.
+    with pytest.raises(ValueError):
+        ec_fdtd.Simulation.dipole(size=(20, 20, 16), pml=4, source_length=0)
+
+    with pytest.raises(ValueError):
+        ec_fdtd.Simulation.single_ended_pair(
+            size=(32, 24, 16), pml=4, substrate_thickness=100
+        )
+
+    with pytest.raises(ValueError):
+        ec_fdtd.Simulation.differential_pair(
+            size=(32, 24, 16), pml=4, trace_gap=0
+        )
+
+
+def test_edit_materials_context_manager() -> None:
+    sim = ec_fdtd.Simulation.empty(size=(16, 16, 12), cell_spacing=(1.0, 1.0, 1.0), pml=3)
+
+    # In-place NumPy slice mutation and fill_box commit and bake cleanly on exit.
+    with sim.edit_materials(bake=True) as m:
+        m.epsilon_r[2:5, :, :] = 4.4
+        m.fill_box((0, 6, 5), (16, 4, 1), sigma_k=ec_fdtd.COPPER_SIGMA)
+
+    assert np.allclose(sim.epsilon_r[2:5, :, :], 4.4)
+    assert np.allclose(sim.epsilon_r[0:2, :, :], 1.0)
+    assert np.allclose(sim.sigma_k[5:6, 6:10, :], ec_fdtd.COPPER_SIGMA)
+    assert float(sim.sigma_k[5, 0, 0]) == 0.0
+
+    # Exception inside the context manager must not commit partial edits.
+    with pytest.raises(RuntimeError, match="abort edit"):
+        with sim.edit_materials(bake=False) as m:
+            m.epsilon_r[:, :, :] = 9.9
+            raise RuntimeError("abort edit")
+
+    assert np.allclose(sim.epsilon_r[2:5, :, :], 4.4)
+    assert np.allclose(sim.epsilon_r[0:2, :, :], 1.0)
+
+    # Simulation runs cleanly with the baked materials.
+    sim.add_current_source((8, 8, 3), (1, 1, 2), direction="z", value=1.0)
+    sim.add_domain_max_abs_probe("vz_max", "vz")
+    sim.run_steps(6, batch_size=6, record_stride=1)
+    samples = sim.read_probes()
+    assert samples.shape == (6, 1)
+    assert float(samples[-1, 0]) > 0.0 and np.all(np.isfinite(samples))

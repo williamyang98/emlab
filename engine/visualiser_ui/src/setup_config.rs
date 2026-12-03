@@ -185,152 +185,19 @@ impl SetupPreset {
 
     pub fn validate(&self) -> Result<(), String> {
         match self {
-            Self::Dipole(c) => validate_dipole(c),
-            Self::SingleEndedPair(c) => validate_single_ended(c),
-            Self::DifferentialPair(c) => validate_differential(c),
+            Self::Dipole(c) => c.validate(),
+            Self::SingleEndedPair(c) => c.validate(),
+            Self::DifferentialPair(c) => c.validate(),
         }
     }
 
     pub fn build(&self, device: wgpu::Device) -> Result<Setup, String> {
-        self.validate()?;
-        Ok(match self {
+        match self {
             Self::Dipole(c) => create_dipole(device, c),
             Self::SingleEndedPair(c) => create_single_ended_pair(device, c),
             Self::DifferentialPair(c) => create_differential_pair(device, c),
-        })
+        }
     }
-}
-
-fn validate_common(size: Vector3<usize>, spacing: Vector3<f32>, pml: &PmlConfig) -> Result<(), String> {
-    if size.x < 4 || size.y < 4 || size.z < 4 {
-        return Err("Grid dimensions (Nx, Ny, Nz) must each be at least 4.".to_owned());
-    }
-    if !spacing.x.is_finite() || spacing.x <= 0.0
-        || !spacing.y.is_finite() || spacing.y <= 0.0
-        || !spacing.z.is_finite() || spacing.z <= 0.0
-    {
-        return Err("Cell spacing (dx, dy, dz) must be finite and > 0.".to_owned());
-    }
-    if pml.thickness.x.neg + pml.thickness.x.pos >= size.x {
-        return Err("X CPML thickness must leave at least 1 interior cell.".to_owned());
-    }
-    if pml.thickness.y.neg + pml.thickness.y.pos >= size.y {
-        return Err("Y CPML thickness must leave at least 1 interior cell.".to_owned());
-    }
-    if pml.thickness.z.neg + pml.thickness.z.pos >= size.z {
-        return Err("Z CPML thickness must leave at least 1 interior cell.".to_owned());
-    }
-    if pml.kappa_max < 1.0 || !pml.kappa_max.is_finite() {
-        return Err("CPML kappa_max must be >= 1.0.".to_owned());
-    }
-    if pml.epsilon_r_eff <= 0.0 || !pml.epsilon_r_eff.is_finite() {
-        return Err("CPML epsilon_r_eff must be > 0.".to_owned());
-    }
-    Ok(())
-}
-
-fn validate_dipole(c: &DipoleConfig) -> Result<(), String> {
-    validate_common(c.size, c.cell_spacing, &c.pml)?;
-    if c.source_length == 0 {
-        return Err("Dipole source length must be >= 1.".to_owned());
-    }
-    let axis_len = match c.source_direction {
-        Axis3D::X => c.size.x,
-        Axis3D::Y => c.size.y,
-        Axis3D::Z => c.size.z,
-    };
-    if c.source_length > axis_len {
-        return Err(format!(
-            "Dipole source length ({}) exceeds {:?} grid size ({axis_len}).",
-            c.source_length, c.source_direction
-        ));
-    }
-    Ok(())
-}
-
-fn validate_single_ended(c: &SingleEndedPairConfig) -> Result<(), String> {
-    validate_common(c.size, c.cell_spacing, &c.pml)?;
-    if c.metal_thickness == 0 || c.substrate_thickness == 0 || c.trace_width == 0 {
-        return Err("Metal thickness, substrate thickness, and trace width must be >= 1.".to_owned());
-    }
-    if c.substrate_epsilon_r < 1.0 || !c.substrate_epsilon_r.is_finite() {
-        return Err("Substrate epsilon_r must be >= 1.0.".to_owned());
-    }
-    if c.conductor_sigma <= 0.0 || !c.conductor_sigma.is_finite() {
-        return Err("Conductor sigma must be > 0.".to_owned());
-    }
-    if c.trace_width > c.size.y {
-        return Err("Trace width exceeds Ny.".to_owned());
-    }
-    let trace_z = c.trace_z_range();
-    let z_interior_end = c.size.z.saturating_sub(c.pml.thickness.z.pos);
-    if trace_z.end > z_interior_end {
-        return Err(format!(
-            "Vertical stack ends at z={} but +z PML starts at z={z_interior_end}.",
-            trace_z.end
-        ));
-    }
-    let trace_y = c.trace_y_range();
-    let y_interior_end = c.size.y.saturating_sub(c.pml.thickness.y.pos);
-    if trace_y.start < c.pml.thickness.y.neg || trace_y.end > y_interior_end {
-        return Err(format!(
-            "Trace Y range ({}..{}) overlaps Y CPML ({}..{y_interior_end}).",
-            trace_y.start, trace_y.end, c.pml.thickness.y.neg
-        ));
-    }
-    let x_interior_end = c.size.x.saturating_sub(c.pml.thickness.x.pos);
-    if c.port_x() >= x_interior_end {
-        return Err(format!(
-            "Launch port x={} must be < +x PML start ({x_interior_end}).",
-            c.port_x()
-        ));
-    }
-    Ok(())
-}
-
-fn validate_differential(c: &DifferentialPairConfig) -> Result<(), String> {
-    validate_common(c.size, c.cell_spacing, &c.pml)?;
-    if c.metal_thickness == 0 || c.substrate_thickness == 0 || c.trace_width == 0 {
-        return Err("Metal thickness, substrate thickness, and trace width must be >= 1.".to_owned());
-    }
-    if c.trace_gap == 0 {
-        return Err("Trace gap must be >= 1 cell so traces stay separated.".to_owned());
-    }
-    if c.substrate_epsilon_r < 1.0 || !c.substrate_epsilon_r.is_finite() {
-        return Err("Substrate epsilon_r must be >= 1.0.".to_owned());
-    }
-    if c.conductor_sigma <= 0.0 || !c.conductor_sigma.is_finite() {
-        return Err("Conductor sigma must be > 0.".to_owned());
-    }
-    let pair_span = 2 * c.trace_width + c.trace_gap;
-    if pair_span > c.size.y {
-        return Err(format!("Pair span ({pair_span}) exceeds Ny ({}).", c.size.y));
-    }
-    let trace_z = c.trace_z_range();
-    let z_interior_end = c.size.z.saturating_sub(c.pml.thickness.z.pos);
-    if trace_z.end > z_interior_end {
-        return Err(format!(
-            "Vertical stack ends at z={} but +z PML starts at z={z_interior_end}.",
-            trace_z.end
-        ));
-    }
-    let neg_y = c.neg_trace_y_range();
-    let pos_y = c.pos_trace_y_range();
-    let y_interior_end = c.size.y.saturating_sub(c.pml.thickness.y.pos);
-    if neg_y.start < c.pml.thickness.y.neg || pos_y.end > y_interior_end {
-        return Err(format!(
-            "Differential pair Y span ({}..{}) overlaps Y CPML ({}..{y_interior_end}).",
-            neg_y.start, pos_y.end, c.pml.thickness.y.neg
-        ));
-    }
-    let x_interior_end = c.size.x.saturating_sub(c.pml.thickness.x.pos);
-    if c.port_x() >= x_interior_end {
-        return Err(format!(
-            "Launch port x={} must be < +x PML start ({x_interior_end}).",
-            c.port_x()
-        ));
-    }
-    Ok(())
 }
 
 /// Editable draft state for all setup presets and their excitation waveforms.

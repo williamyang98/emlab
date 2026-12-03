@@ -187,6 +187,7 @@ impl ProbeSpec {
 struct ComponentProbeGroup {
     params: GpuBufferBinding<ComponentParams>,
     descriptors: Option<wgpu::Buffer>,
+    bind_group: Option<wgpu::BindGroup>,
 }
 
 /// GPU-side recorder that samples registered [`ProbeSpec`]s directly into a dense GPU buffer
@@ -201,6 +202,7 @@ pub struct ProbeRecorder {
     cursor: GpuBufferBinding<SampleCursor>,
     groups: [ComponentProbeGroup; 6],
     descriptors_dirty: bool,
+    bind_groups_dirty: bool,
     output: Option<wgpu::Buffer>,
     index_staging: Option<wgpu::Buffer>,
     capacity: usize,
@@ -225,6 +227,7 @@ impl ProbeRecorder {
                 None,
             ),
             descriptors: None,
+            bind_group: None,
         };
         let groups = [
             make_group("vx"),
@@ -242,6 +245,7 @@ impl ProbeRecorder {
             cursor,
             groups,
             descriptors_dirty: true,
+            bind_groups_dirty: true,
             output: None,
             index_staging: None,
             capacity: 0,
@@ -260,6 +264,7 @@ impl ProbeRecorder {
         let id = self.specs.len();
         self.specs.push(spec);
         self.descriptors_dirty = true;
+        self.bind_groups_dirty = true;
         // Row stride (`total_probes`) changed, so reallocate output on next prepare().
         self.output = None;
         self.capacity = 0;
@@ -291,7 +296,19 @@ impl ProbeRecorder {
     }
 
     pub fn needs_prepare(&self, required_samples: usize) -> bool {
-        !self.specs.is_empty() && (self.descriptors_dirty || self.needs_grow(required_samples))
+        !self.specs.is_empty()
+            && (self.descriptors_dirty
+                || self.bind_groups_dirty
+                || self.needs_grow(required_samples))
+    }
+
+    /// Invalidates cached per-component probe bind groups so the next [`ProbeRecorder::prepare`]
+    /// rebuilds them against the current grid buffers.
+    pub fn invalidate_bind_groups(&mut self) {
+        self.bind_groups_dirty = true;
+        for group in &mut self.groups {
+            group.bind_group = None;
+        }
     }
 
     /// Resets the recorded sample counter to 0 while keeping all probe definitions and GPU capacity.
@@ -305,12 +322,14 @@ impl ProbeRecorder {
         for group in &mut self.groups {
             group.params.cpu.probe_count = 0;
             group.descriptors = None;
+            group.bind_group = None;
         }
         self.output = None;
         self.index_staging = None;
         self.capacity = 0;
         self.recorded_samples = 0;
         self.descriptors_dirty = true;
+        self.bind_groups_dirty = true;
     }
 
     /// Ensures the GPU recording buffer can hold at least `min_capacity` samples.
@@ -369,10 +388,11 @@ impl ProbeRecorder {
         self.output = Some(new_output);
         self.index_staging = Some(index_staging);
         self.capacity = new_capacity;
+        self.bind_groups_dirty = true;
     }
 
-    /// Uploads probe descriptors / component metadata (if dirty) and reserves capacity for at
-    /// least `min_capacity` samples.
+    /// Uploads probe descriptors / component metadata (if dirty), reserves capacity for at
+    /// least `min_capacity` samples, and builds cached probe bind groups.
     pub fn prepare(&mut self, queue: &wgpu::Queue, grid: &Grid, min_capacity: usize) {
         if self.specs.is_empty() {
             return;
@@ -411,6 +431,7 @@ impl ProbeRecorder {
 
                 if descs.is_empty() {
                     group.descriptors = None;
+                    group.bind_group = None;
                 } else {
                     let bytes: &[u8] = bytemuck::cast_slice(descs);
                     let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -432,6 +453,30 @@ impl ProbeRecorder {
             };
             self.cursor.write(queue);
             self.descriptors_dirty = false;
+            self.bind_groups_dirty = true;
+        }
+
+        if self.bind_groups_dirty {
+            let output_buffer = self
+                .output
+                .as_ref()
+                .expect("ProbeRecorder output buffer must be allocated");
+            for component in FieldComponent::ALL {
+                let group = &mut self.groups[component.index()];
+                if let Some(descs_buffer) = &group.descriptors {
+                    let field = &component.array(grid).gpu;
+                    group.bind_group = Some(self.kernel.create_bind_group(
+                        &group.params,
+                        &self.cursor,
+                        field,
+                        descs_buffer,
+                        output_buffer,
+                    ));
+                } else {
+                    group.bind_group = None;
+                }
+            }
+            self.bind_groups_dirty = false;
         }
     }
 
@@ -441,14 +486,14 @@ impl ProbeRecorder {
     pub fn encode_sample_at(
         &mut self,
         command_encoder: &mut wgpu::CommandEncoder,
-        grid: &Grid,
+        _grid: &Grid,
         sample_index: usize,
     ) {
         if self.specs.is_empty() {
             return;
         }
         assert!(
-            !self.descriptors_dirty,
+            !self.descriptors_dirty && !self.bind_groups_dirty,
             "ProbeRecorder::prepare() must be called before encode_sample_at()"
         );
         assert!(
@@ -457,10 +502,6 @@ impl ProbeRecorder {
             self.capacity
         );
 
-        let output_buffer = self
-            .output
-            .as_ref()
-            .expect("ProbeRecorder output buffer must be allocated");
         let index_staging = self
             .index_staging
             .as_ref()
@@ -477,17 +518,13 @@ impl ProbeRecorder {
 
         for component in FieldComponent::ALL {
             let group = &self.groups[component.index()];
-            let Some(descs_buffer) = &group.descriptors else {
+            let Some(bind_group) = &group.bind_group else {
                 continue;
             };
-            let field = &component.array(grid).gpu;
-            self.kernel.create_pass(
+            self.kernel.create_pass_with_bind_group(
                 command_encoder,
-                &group.params,
-                &self.cursor,
-                field,
-                descs_buffer,
-                output_buffer,
+                group.params.cpu.probe_count,
+                bind_group,
             );
         }
 
@@ -570,7 +607,7 @@ impl ProbeRecorder {
 }
 
 /// Reads one full 3D field component from GPU into a freshly allocated `Array3<f32>`
-/// (`shape = [nz, ny, nx]`) using `grid.readback_buffer`.
+/// (`shape = [nz, ny, nx]`) using `grid.readback_buffer()`.
 pub async fn read_field_from_gpu(
     queue: &wgpu::Queue,
     grid: &Grid,
@@ -578,6 +615,8 @@ pub async fn read_field_from_gpu(
 ) -> Array3<f32> {
     let field = &component.array(grid).gpu;
     let mut out = Array3::<f32>::zeros(field.shape);
-    field.mapped_read(queue, &mut out, &grid.readback_buffer).await;
+    field
+        .mapped_read(queue, &mut out, grid.readback_buffer())
+        .await;
     out
 }

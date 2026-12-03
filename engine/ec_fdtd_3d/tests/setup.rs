@@ -31,7 +31,7 @@ async fn dipole_setup_initializes_grid_and_source() {
         source_direction: Axis3D::Z,
         source_amplitude: 2.5,
     };
-    let setup = create_dipole(device, &cfg);
+    let setup = create_dipole(device, &cfg).expect("valid dipole setup");
 
     assert_eq!(setup.size, cfg.size);
     assert!(setup.grid.dt > 0.0 && setup.grid.dt.is_finite());
@@ -67,7 +67,7 @@ async fn single_ended_pair_setup_initializes_materials_and_port() {
         conductor_sigma: COPPER_SIGMA,
         source_amplitude: 1.0,
     };
-    let setup = create_single_ended_pair(device, &cfg);
+    let setup = create_single_ended_pair(device, &cfg).expect("valid single-ended setup");
 
     let gnd_z = cfg.ground_z_range();
     let sub_z = cfg.substrate_z_range();
@@ -126,7 +126,7 @@ async fn differential_pair_setup_initializes_symmetric_traces_and_opposite_ports
         conductor_sigma: COPPER_SIGMA,
         source_amplitude: 1.5,
     };
-    let setup = create_differential_pair(device, &cfg);
+    let setup = create_differential_pair(device, &cfg).expect("valid differential setup");
 
     let gnd_z = cfg.ground_z_range();
     let sub_z = cfg.substrate_z_range();
@@ -179,7 +179,7 @@ async fn dipole_setup_bakes_and_steps_cleanly() {
         source_direction: Axis3D::Z,
         source_amplitude: 1.0,
     };
-    let mut setup = create_dipole(device.clone(), &cfg);
+    let mut setup = create_dipole(device.clone(), &cfg).expect("valid dipole setup");
     let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut setup);
 
@@ -217,7 +217,7 @@ async fn single_ended_pair_guides_wave_along_trace() {
         conductor_sigma: COPPER_SIGMA,
         source_amplitude: 1.0,
     };
-    let mut setup = create_single_ended_pair(device.clone(), &cfg);
+    let mut setup = create_single_ended_pair(device.clone(), &cfg).expect("valid single-ended setup");
     let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut setup);
 
@@ -272,7 +272,7 @@ async fn differential_pair_propagates_antisymmetric_differential_mode() {
         conductor_sigma: COPPER_SIGMA,
         source_amplitude: 1.0,
     };
-    let mut setup = create_differential_pair(device.clone(), &cfg);
+    let mut setup = create_differential_pair(device.clone(), &cfg).expect("valid differential setup");
     let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut setup);
 
@@ -323,4 +323,21 @@ async fn differential_pair_propagates_antisymmetric_differential_mode() {
         rel_mid_plane < 1e-4,
         "expected virtual ground on symmetry midplane: rel_mid={rel_mid_plane}"
     );
+}
+
+#[pollster::test]
+async fn setup_builders_return_err_for_invalid_configs() {
+    let (device, _queue) = get_test_harness().await;
+
+    let mut bad_dipole = DipoleConfig::default();
+    bad_dipole.source_length = 0;
+    assert!(create_dipole(device.clone(), &bad_dipole).is_err());
+
+    let mut bad_se = SingleEndedPairConfig::default();
+    bad_se.substrate_thickness = 100;
+    assert!(create_single_ended_pair(device.clone(), &bad_se).is_err());
+
+    let mut bad_diff = DifferentialPairConfig::default();
+    bad_diff.trace_gap = 0;
+    assert!(create_differential_pair(device, &bad_diff).is_err());
 }

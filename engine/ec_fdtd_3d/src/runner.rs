@@ -190,6 +190,17 @@ pub struct Setup {
     pub sources: Vec<GpuCurrentSource>,
 }
 
+/// Pre-built GPU bind groups for all per-step FDTD compute kernels (sources, voltage, current).
+///
+/// Caching these across time steps avoids recreating ~7+ `wgpu::BindGroup` objects on every step.
+/// Rebuild whenever `setup.sources` changes or grid GPU buffers are reallocated.
+pub struct StepBindGroups {
+    pub size: Vector3<usize>,
+    pub sources: Vec<(Vector3<u32>, wgpu::BindGroup)>,
+    pub voltage: Vector3<wgpu::BindGroup>,
+    pub current: Vector3<wgpu::BindGroup>,
+}
+
 impl Setup {
     pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
         Self {
@@ -345,35 +356,35 @@ impl Engine {
 
     pub async fn copy_bake_materials_to_cpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
         // copy baked gpu buffers to cpu
-        let readback_buffer = &setup.grid.readback_buffer;
-        setup.grid.bake_resistance.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_resistance.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_resistance.z.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_capacitance.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_capacitance.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_capacitance.z.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_inductance.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_inductance.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_inductance.z.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_alpha.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_alpha.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_alpha.z.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_beta.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_beta.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_beta.z.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_phi.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_phi.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.bake_phi.z.mapped_read(queue, readback_buffer).await;
+        let readback_buffer = setup.grid.readback_buffer().clone();
+        setup.grid.bake_resistance.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_resistance.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_resistance.z.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_capacitance.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_capacitance.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_capacitance.z.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_inductance.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_inductance.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_inductance.z.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_alpha.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_alpha.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_alpha.z.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_beta.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_beta.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_beta.z.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_phi.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_phi.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.bake_phi.z.mapped_read(queue, &readback_buffer).await;
     }
 
     pub async fn copy_voltage_current_to_cpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
-        let readback_buffer = &setup.grid.readback_buffer;
-        setup.grid.voltage.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.voltage.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.voltage.z.mapped_read(queue, readback_buffer).await;
-        setup.grid.current.x.mapped_read(queue, readback_buffer).await;
-        setup.grid.current.y.mapped_read(queue, readback_buffer).await;
-        setup.grid.current.z.mapped_read(queue, readback_buffer).await;
+        let readback_buffer = setup.grid.readback_buffer().clone();
+        setup.grid.voltage.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.voltage.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.voltage.z.mapped_read(queue, &readback_buffer).await;
+        setup.grid.current.x.mapped_read(queue, &readback_buffer).await;
+        setup.grid.current.y.mapped_read(queue, &readback_buffer).await;
+        setup.grid.current.z.mapped_read(queue, &readback_buffer).await;
     }
 
     pub fn copy_voltage_current_to_gpu(&mut self, queue: &wgpu::Queue, setup: &Setup) {
@@ -423,6 +434,100 @@ impl Engine {
     pub fn prepare_step_uniforms(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
         self.prepare_field_uniforms(queue, setup);
         self.prepare_source_uniforms(queue, setup);
+    }
+
+    /// Builds reusable GPU bind groups for all per-step kernels (sources, voltage, current).
+    ///
+    /// Call `prepare_step_uniforms` at least once beforehand so uniform buffer metadata matches
+    /// the grid and source shapes.
+    pub fn create_step_bind_groups(&self, setup: &Setup) -> StepBindGroups {
+        let sources = setup
+            .sources
+            .iter()
+            .map(|source| {
+                let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
+                let alpha = setup.grid.bake_alpha.get_axis(source.cpu.direction);
+                let bind_group = self.kernel_apply_current_source.create_bind_group(
+                    &voltage.gpu,
+                    &alpha.gpu,
+                    &source.binding,
+                );
+                (source.cpu.size, bind_group)
+            })
+            .collect();
+        let voltage = self.kernel_update_voltage.create_bind_groups(
+            &setup.grid.voltage.as_vec_ref(),
+            &setup.grid.current.as_vec_ref(),
+            &setup.grid.bake_alpha.as_vec_ref(),
+            &setup.grid.bake_beta.as_vec_ref(),
+            &setup.grid.psi_v.as_vec_ref(),
+            &setup.grid.cpml_e.as_vec_ref(),
+            &self.params_update_voltage,
+        );
+        let current = self.kernel_update_current.create_bind_groups(
+            &setup.grid.current.as_vec_ref(),
+            &setup.grid.voltage.as_vec_ref(),
+            &setup.grid.bake_phi.as_vec_ref(),
+            &setup.grid.psi_i.as_vec_ref(),
+            &setup.grid.cpml_m.as_vec_ref(),
+            &self.params_update_current,
+        );
+        StepBindGroups {
+            size: setup.size,
+            sources,
+            voltage,
+            current,
+        }
+    }
+
+    /// Encodes external current source injection passes using pre-built [`StepBindGroups`].
+    pub fn encode_apply_sources_cached(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        bind_groups: &StepBindGroups,
+    ) {
+        for (source_size, bind_group) in &bind_groups.sources {
+            self.kernel_apply_current_source
+                .create_pass_with_bind_group(command_encoder, *source_size, bind_group);
+        }
+    }
+
+    /// Encodes the three-axis Yee voltage update passes using pre-built [`StepBindGroups`].
+    pub fn encode_update_voltage_cached(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        bind_groups: &StepBindGroups,
+    ) {
+        self.kernel_update_voltage.create_pass_with_bind_groups(
+            command_encoder,
+            bind_groups.size,
+            &bind_groups.voltage,
+        );
+    }
+
+    /// Encodes the three-axis Yee current update passes using pre-built [`StepBindGroups`].
+    pub fn encode_update_current_cached(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        bind_groups: &StepBindGroups,
+    ) {
+        self.kernel_update_current.create_pass_with_bind_groups(
+            command_encoder,
+            bind_groups.size,
+            &bind_groups.current,
+        );
+    }
+
+    /// Encodes one complete FDTD step (sources -> voltage -> current) using pre-built
+    /// [`StepBindGroups`].
+    pub fn encode_step_fdtd_cached(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        bind_groups: &StepBindGroups,
+    ) {
+        self.encode_apply_sources_cached(command_encoder, bind_groups);
+        self.encode_update_voltage_cached(command_encoder, bind_groups);
+        self.encode_update_current_cached(command_encoder, bind_groups);
     }
 
     /// Encodes external current source injection passes into `command_encoder` without submitting.

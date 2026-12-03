@@ -83,7 +83,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     }
 
     // Reference: step-by-step Engine::step_fdtd (1 submit per step)
-    let mut ref_setup = create_dipole(device.clone(), &cfg);
+    let mut ref_setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut ref_engine = Engine::new(device.clone());
     ref_engine.bake_materials_to_gpu(&queue, &mut ref_setup);
     for t in 0..total_steps {
@@ -92,7 +92,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     }
 
     // Batched waveform table (batch_size = 16 -> 3 submits: 16 + 16 + 3)
-    let wf_setup = create_dipole(device.clone(), &cfg);
+    let wf_setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut wf_sim = Simulation::new_baked(device.clone(), queue.clone(), wf_setup);
     wf_sim
         .run_with_waveforms(&waveforms, 16, None)
@@ -100,7 +100,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     assert_eq!(wf_sim.current_step(), total_steps);
 
     // Streaming generator (non-divisible batch_size = 11 -> 4 submits: 11 + 11 + 11 + 2)
-    let gen_setup = create_dipole(device.clone(), &cfg);
+    let gen_setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut gen_sim = Simulation::new_baked(device.clone(), queue.clone(), gen_setup);
     gen_sim.run_with_generator(total_steps, 11, None, |step, src_idx| {
         waveforms[[src_idx, step]]
@@ -137,7 +137,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 async fn probes_match_cpu_reductions_across_all_modes_and_components() {
     let (device, queue) = get_test_harness().await;
     let cfg = compact_differential_config();
-    let setup = create_differential_pair(device.clone(), &cfg);
+    let setup = create_differential_pair(device.clone(), &cfg).unwrap();
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
     let grid = &sim.setup().grid;
@@ -269,12 +269,12 @@ async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
     let mut sim_grow = Simulation::new_baked(
         device.clone(),
         queue.clone(),
-        create_dipole(device.clone(), &cfg),
+        create_dipole(device.clone(), &cfg).unwrap(),
     );
     let mut sim_reserved = Simulation::new_baked(
         device.clone(),
         queue.clone(),
-        create_dipole(device.clone(), &cfg),
+        create_dipole(device.clone(), &cfg).unwrap(),
     );
 
     let probe = ProbeSpec::domain_max_abs(
@@ -326,7 +326,7 @@ async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
 async fn custom_substep_loop_supports_midstep_probing_and_material_rebake() {
     let (device, queue) = get_test_harness().await;
     let cfg = compact_dipole_config();
-    let setup = create_dipole(device.clone(), &cfg);
+    let setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
     // Default dipole source is oriented along Z, so apply_sources + step_voltage excites V_z
@@ -389,7 +389,7 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
     assert_eq!(device.limits().max_storage_buffers_per_shader_stage, 8);
 
     let cfg = compact_dipole_config();
-    let setup = create_dipole(device.clone(), &cfg);
+    let setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
     // Register one probe on every single FieldComponent (all 6).
@@ -420,7 +420,7 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
 async fn probe_and_waveform_validation_returns_errors() {
     let (device, queue) = get_test_harness().await;
     let cfg = compact_dipole_config();
-    let setup = create_dipole(device.clone(), &cfg);
+    let setup = create_dipole(device.clone(), &cfg).unwrap();
     let mut sim = Simulation::new_baked(device, queue, setup);
 
     // Zero size rejected

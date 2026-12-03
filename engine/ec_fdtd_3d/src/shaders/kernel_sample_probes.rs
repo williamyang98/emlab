@@ -100,6 +100,50 @@ impl KernelSampleProbes {
         }
     }
 
+    pub fn create_bind_group(
+        &self,
+        params: &GpuBufferBinding<ComponentParams>,
+        cursor: &GpuBufferBinding<SampleCursor>,
+        field: &NdGpuArray<f32, 3>,
+        probes_buffer: &wgpu::Buffer,
+        output_buffer: &wgpu::Buffer,
+    ) -> wgpu::BindGroup {
+        let [nz, ny, nx] = field.shape;
+        assert_eq!(params.cpu.data_size_x as usize, nx);
+        assert_eq!(params.cpu.data_size_y as usize, ny);
+        assert_eq!(params.cpu.data_size_z as usize, nz);
+
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:bind_group", self.label)),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &cursor.gpu.data),
+                bind_gpu_buffer(2, &field.data),
+                bind_gpu_buffer(3, probes_buffer),
+                bind_gpu_buffer(4, output_buffer),
+            ],
+        })
+    }
+
+    pub fn create_pass_with_bind_group(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        probe_count: u32,
+        bind_group: &wgpu::BindGroup,
+    ) {
+        if probe_count == 0 {
+            return;
+        }
+        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(&format!("{}:compute_pass", self.label)),
+            timestamp_writes: None,
+        });
+        compute_pass.set_pipeline(&self.compute_pipeline);
+        compute_pass.set_bind_group(0, bind_group, &[]);
+        compute_pass.dispatch_workgroups(probe_count, 1, 1);
+    }
+
     pub fn create_pass(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
@@ -113,29 +157,8 @@ impl KernelSampleProbes {
         if probe_count == 0 {
             return;
         }
-        let [nz, ny, nx] = field.shape;
-        assert_eq!(params.cpu.data_size_x as usize, nx);
-        assert_eq!(params.cpu.data_size_y as usize, ny);
-        assert_eq!(params.cpu.data_size_z as usize, nz);
-
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some(&format!("{}:bind_group", self.label)),
-            layout: &self.bind_group_layout,
-            entries: &[
-                bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &cursor.gpu.data),
-                bind_gpu_buffer(2, &field.data),
-                bind_gpu_buffer(3, probes_buffer),
-                bind_gpu_buffer(4, output_buffer),
-            ],
-        });
-
-        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:compute_pass", self.label)),
-            timestamp_writes: None,
-        });
-        compute_pass.set_pipeline(&self.compute_pipeline);
-        compute_pass.set_bind_group(0, &bind_group, &[]);
-        compute_pass.dispatch_workgroups(probe_count, 1, 1);
+        let bind_group =
+            self.create_bind_group(params, cursor, field, probes_buffer, output_buffer);
+        self.create_pass_with_bind_group(command_encoder, probe_count, &bind_group);
     }
 }

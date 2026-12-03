@@ -93,24 +93,20 @@ impl KernelApplyCurrentSource {
         }
     }
 
-    pub fn create_pass(&self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        voltage: &NdGpuArray<f32, 3>, alpha: &NdGpuArray<f32, 3>,
+    pub fn create_bind_group(
+        &self,
+        voltage: &NdGpuArray<f32, 3>,
+        alpha: &NdGpuArray<f32, 3>,
         params: &GpuBufferBinding<Params>,
-    ) {
+    ) -> wgpu::BindGroup {
         let [nz, ny, nx] = voltage.shape;
-        let dispatch_size: Vector3<u32> = Vector3 {
-            x: (params.cpu.source_size_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
-            y: (params.cpu.source_size_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
-            z: (params.cpu.source_size_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
-        };
-        assert_eq!(voltage.shape, [nz,ny,nx]);
-        assert_eq!(alpha.shape, [nz,ny,nx]);
+        assert_eq!(voltage.shape, [nz, ny, nx]);
+        assert_eq!(alpha.shape, [nz, ny, nx]);
         assert_eq!(params.cpu.data_size_x as usize, nx);
         assert_eq!(params.cpu.data_size_y as usize, ny);
         assert_eq!(params.cpu.data_size_z as usize, nz);
 
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
             layout: &self.bind_group_layout,
             entries: &[
@@ -118,14 +114,45 @@ impl KernelApplyCurrentSource {
                 bind_gpu_buffer(1, &voltage.data),
                 bind_gpu_buffer(2, &alpha.data),
             ],
-        });
+        })
+    }
 
+    pub fn create_pass_with_bind_group(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        source_size: Vector3<u32>,
+        bind_group: &wgpu::BindGroup,
+    ) {
+        if source_size.x == 0 || source_size.y == 0 || source_size.z == 0 {
+            return;
+        }
+        let dispatch_size: Vector3<u32> = Vector3 {
+            x: (source_size.x as f32 / self.workgroup_size.x as f32).ceil() as u32,
+            y: (source_size.y as f32 / self.workgroup_size.y as f32).ceil() as u32,
+            z: (source_size.z as f32 / self.workgroup_size.z as f32).ceil() as u32,
+        };
         let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:compute_pass", self.label)), 
+            label: Some(&format!("{}:compute_pass", self.label)),
             timestamp_writes: None,
         });
         compute_pass.set_pipeline(&self.compute_pipeline);
-        compute_pass.set_bind_group(0, &bind_group, &[]);
+        compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
+    }
+
+    pub fn create_pass(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        voltage: &NdGpuArray<f32, 3>,
+        alpha: &NdGpuArray<f32, 3>,
+        params: &GpuBufferBinding<Params>,
+    ) {
+        let bind_group = self.create_bind_group(voltage, alpha, params);
+        let source_size = Vector3::new(
+            params.cpu.source_size_x,
+            params.cpu.source_size_y,
+            params.cpu.source_size_z,
+        );
+        self.create_pass_with_bind_group(command_encoder, source_size, &bind_group);
     }
 }
