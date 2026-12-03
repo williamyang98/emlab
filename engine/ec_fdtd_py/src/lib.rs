@@ -4,14 +4,10 @@ mod parse;
 use std::sync::OnceLock;
 
 use ec_fdtd_3d::{
+    grid::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R},
     lumped::{LumpedElement, PecSheet},
-    probes::ProbeSpec,
+    probes::{MicrostripPortSpec, PortProbe, ProbeSpec},
     runner::{CurrentSource, GpuCurrentSource, Setup},
-    setups::{
-        AIR_EPSILON_R, COPPER_SIGMA, DifferentialPairConfig, DipoleConfig, FR4_EPSILON_R,
-        SingleEndedPairConfig, VACUUM_MU_R, create_differential_pair, create_dipole,
-        create_single_ended_pair,
-    },
     simulation::{DecayStopConfig, DecayStopResult, Simulation},
 };
 use gpu_common::{WgpuContext, primitives::HasAxis3D};
@@ -26,9 +22,9 @@ use visualiser::LaunchOptions;
 use crate::{
     driver::PyCallbackDriver,
     parse::{
-        extract_array1_f32, extract_array2_f32, extract_array3_f32, parse_axis,
-        parse_field_component, parse_pml_config, parse_reduction, parse_vec3_f32, parse_vec3_u32,
-        parse_vec3_usize, parse_viewer_kind,
+        extract_array1_f32, extract_array2_f32, extract_array3_f32, extract_matrix_f32,
+        parse_axis, parse_field_component, parse_pml_config, parse_reduction, parse_vec3_f32,
+        parse_vec3_u32, parse_vec3_usize, parse_viewer_kind,
     },
 };
 
@@ -125,6 +121,95 @@ impl PyDecayStopResult {
     }
 }
 
+/// Handle to five GPU probe channels forming one spatially co-located `(V, I)` planar port plane.
+#[pyclass(name = "PortProbe")]
+#[derive(Clone, Debug)]
+pub struct PyPortProbe {
+    inner: PortProbe,
+}
+
+#[pymethods]
+impl PyPortProbe {
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn x_index(&self) -> usize {
+        self.inner.x_index
+    }
+
+    #[getter]
+    fn v_probe_id(&self) -> usize {
+        self.inner.v_probe_id
+    }
+
+    #[getter]
+    fn iy_top_id(&self) -> usize {
+        self.inner.iy_top_id
+    }
+
+    #[getter]
+    fn iy_bot_id(&self) -> usize {
+        self.inner.iy_bot_id
+    }
+
+    #[getter]
+    fn iz_right_id(&self) -> usize {
+        self.inner.iz_right_id
+    }
+
+    #[getter]
+    fn iz_left_id(&self) -> usize {
+        self.inner.iz_left_id
+    }
+
+    #[getter]
+    fn spatial_average_x(&self) -> bool {
+        self.inner.spatial_average_x
+    }
+
+    /// Extracts `(V(t), I(t))` in Volts and Amperes from a 2D `(num_samples, num_probes)` matrix.
+    fn extract_vi<'py>(
+        &self,
+        py: Python<'py>,
+        probe_matrix: &Bound<'_, PyAny>,
+    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+        let raw = extract_matrix_f32(probe_matrix)?;
+        let max_id = [
+            self.inner.v_probe_id,
+            self.inner.iy_top_id,
+            self.inner.iy_bot_id,
+            self.inner.iz_right_id,
+            self.inner.iz_left_id,
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(0);
+        if max_id >= raw.ncols() {
+            return Err(PyValueError::new_err(format!(
+                "PortProbe '{}' requires at least {} probe columns, got {}",
+                self.inner.label,
+                max_id + 1,
+                raw.ncols()
+            )));
+        }
+        let (v_t, i_t) = self.inner.extract_vi(&raw);
+        Ok((v_t.into_pyarray(py), i_t.into_pyarray(py)))
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PortProbe(label={:?}, x_index={}, v_probe_id={}, spatial_average_x={})",
+            self.inner.label,
+            self.inner.x_index,
+            self.inner.v_probe_id,
+            self.inner.spatial_average_x
+        )
+    }
+}
+
 /// WebGPU-accelerated 3D Equivalent-Circuit FDTD simulation with NumPy interop, GPU probe
 /// recording, customisable update loops, and zero-copy live visualiser inspection.
 #[pyclass(unsendable, name = "Simulation")]
@@ -173,9 +258,9 @@ impl PySimulation {
 impl PySimulation {
     /// Creates an empty free-space uniform grid of size `(nx, ny, nz)`.
     ///
-    /// Defaults to `bake=False` so you can assign NumPy material arrays (`epsilon_r`, `sigma_k`,
-    /// `mu_r`) and add sources before calling `bake_materials()`.
-    #[classmethod]
+    /// Defaults to `bake=False` so you can edit material arrays (`edit_materials()`, `epsilon_r`,
+    /// `sigma_k`, `mu_r`), add PEC sheets / lumped elements / sources, and call `bake_materials()`.
+    #[new]
     #[pyo3(signature = (
         size,
         cell_spacing = (1.0, 1.0, 1.0),
@@ -184,8 +269,7 @@ impl PySimulation {
         bake = false,
         context = None
     ))]
-    fn empty(
-        _cls: &Bound<'_, pyo3::types::PyType>,
+    fn new(
         size: (usize, usize, usize),
         cell_spacing: (f32, f32, f32),
         pml: Option<&Bound<'_, PyAny>>,
@@ -210,205 +294,26 @@ impl PySimulation {
         Ok(Self::from_setup(ctx, setup, bake))
     }
 
-    /// Creates a centered free-space dipole setup using [`ec_fdtd_3d::setups::DipoleConfig`].
+    /// Alias for `Simulation(size, cell_spacing=..., pml=..., dt=..., bake=..., context=...)`.
     #[classmethod]
     #[pyo3(signature = (
-        size = None,
-        cell_spacing = None,
+        size,
+        cell_spacing = (1.0, 1.0, 1.0),
         pml = None,
-        source_length = None,
-        source_direction = None,
-        source_amplitude = None,
-        bake = true,
+        dt = None,
+        bake = false,
         context = None
     ))]
-    #[allow(clippy::too_many_arguments)]
-    fn dipole(
+    fn empty(
         _cls: &Bound<'_, pyo3::types::PyType>,
-        size: Option<(usize, usize, usize)>,
-        cell_spacing: Option<(f32, f32, f32)>,
+        size: (usize, usize, usize),
+        cell_spacing: (f32, f32, f32),
         pml: Option<&Bound<'_, PyAny>>,
-        source_length: Option<usize>,
-        source_direction: Option<&str>,
-        source_amplitude: Option<f32>,
+        dt: Option<f32>,
         bake: bool,
         context: Option<&PyWgpuContext>,
     ) -> PyResult<Self> {
-        let mut cfg = DipoleConfig::default();
-        if let Some(s) = size {
-            cfg.size = parse_vec3_usize(s, "size")?;
-        }
-        if let Some(sp) = cell_spacing {
-            cfg.cell_spacing = parse_vec3_f32(sp, "cell_spacing")?;
-        }
-        if pml.is_some() {
-            cfg.pml = parse_pml_config(pml)?;
-        }
-        if let Some(len) = source_length {
-            cfg.source_length = len;
-        }
-        if let Some(dir) = source_direction {
-            cfg.source_direction = parse_axis(dir)?;
-        }
-        if let Some(amp) = source_amplitude {
-            cfg.source_amplitude = amp;
-        }
-        let ctx = resolve_context(context)?;
-        let setup = create_dipole(ctx.device.clone(), &cfg).map_err(PyValueError::new_err)?;
-        Ok(Self::from_setup(ctx, setup, bake))
-    }
-
-    /// Creates a single-ended microstrip transmission line over FR-4 substrate and ground plane.
-    #[classmethod]
-    #[pyo3(signature = (
-        size = None,
-        cell_spacing = None,
-        pml = None,
-        bottom_air_cells = None,
-        metal_thickness = None,
-        substrate_thickness = None,
-        trace_width = None,
-        port_margin_x = None,
-        substrate_epsilon_r = None,
-        conductor_sigma = None,
-        source_amplitude = None,
-        bake = true,
-        context = None
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn single_ended_pair(
-        _cls: &Bound<'_, pyo3::types::PyType>,
-        size: Option<(usize, usize, usize)>,
-        cell_spacing: Option<(f32, f32, f32)>,
-        pml: Option<&Bound<'_, PyAny>>,
-        bottom_air_cells: Option<usize>,
-        metal_thickness: Option<usize>,
-        substrate_thickness: Option<usize>,
-        trace_width: Option<usize>,
-        port_margin_x: Option<usize>,
-        substrate_epsilon_r: Option<f32>,
-        conductor_sigma: Option<f32>,
-        source_amplitude: Option<f32>,
-        bake: bool,
-        context: Option<&PyWgpuContext>,
-    ) -> PyResult<Self> {
-        let mut cfg = SingleEndedPairConfig::default();
-        if let Some(s) = size {
-            cfg.size = parse_vec3_usize(s, "size")?;
-        }
-        if let Some(sp) = cell_spacing {
-            cfg.cell_spacing = parse_vec3_f32(sp, "cell_spacing")?;
-        }
-        if pml.is_some() {
-            cfg.pml = parse_pml_config(pml)?;
-        }
-        if let Some(v) = bottom_air_cells {
-            cfg.bottom_air_cells = v;
-        }
-        if let Some(v) = metal_thickness {
-            cfg.metal_thickness = v;
-        }
-        if let Some(v) = substrate_thickness {
-            cfg.substrate_thickness = v;
-        }
-        if let Some(v) = trace_width {
-            cfg.trace_width = v;
-        }
-        if let Some(v) = port_margin_x {
-            cfg.port_margin_x = v;
-        }
-        if let Some(v) = substrate_epsilon_r {
-            cfg.substrate_epsilon_r = v;
-        }
-        if let Some(v) = conductor_sigma {
-            cfg.conductor_sigma = v;
-        }
-        if let Some(v) = source_amplitude {
-            cfg.source_amplitude = v;
-        }
-        let ctx = resolve_context(context)?;
-        let setup =
-            create_single_ended_pair(ctx.device.clone(), &cfg).map_err(PyValueError::new_err)?;
-        Ok(Self::from_setup(ctx, setup, bake))
-    }
-
-    /// Creates a coupled differential microstrip pair over FR-4 substrate and ground plane.
-    #[classmethod]
-    #[pyo3(signature = (
-        size = None,
-        cell_spacing = None,
-        pml = None,
-        bottom_air_cells = None,
-        metal_thickness = None,
-        substrate_thickness = None,
-        trace_width = None,
-        trace_gap = None,
-        port_margin_x = None,
-        substrate_epsilon_r = None,
-        conductor_sigma = None,
-        source_amplitude = None,
-        bake = true,
-        context = None
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn differential_pair(
-        _cls: &Bound<'_, pyo3::types::PyType>,
-        size: Option<(usize, usize, usize)>,
-        cell_spacing: Option<(f32, f32, f32)>,
-        pml: Option<&Bound<'_, PyAny>>,
-        bottom_air_cells: Option<usize>,
-        metal_thickness: Option<usize>,
-        substrate_thickness: Option<usize>,
-        trace_width: Option<usize>,
-        trace_gap: Option<usize>,
-        port_margin_x: Option<usize>,
-        substrate_epsilon_r: Option<f32>,
-        conductor_sigma: Option<f32>,
-        source_amplitude: Option<f32>,
-        bake: bool,
-        context: Option<&PyWgpuContext>,
-    ) -> PyResult<Self> {
-        let mut cfg = DifferentialPairConfig::default();
-        if let Some(s) = size {
-            cfg.size = parse_vec3_usize(s, "size")?;
-        }
-        if let Some(sp) = cell_spacing {
-            cfg.cell_spacing = parse_vec3_f32(sp, "cell_spacing")?;
-        }
-        if pml.is_some() {
-            cfg.pml = parse_pml_config(pml)?;
-        }
-        if let Some(v) = bottom_air_cells {
-            cfg.bottom_air_cells = v;
-        }
-        if let Some(v) = metal_thickness {
-            cfg.metal_thickness = v;
-        }
-        if let Some(v) = substrate_thickness {
-            cfg.substrate_thickness = v;
-        }
-        if let Some(v) = trace_width {
-            cfg.trace_width = v;
-        }
-        if let Some(v) = trace_gap {
-            cfg.trace_gap = v;
-        }
-        if let Some(v) = port_margin_x {
-            cfg.port_margin_x = v;
-        }
-        if let Some(v) = substrate_epsilon_r {
-            cfg.substrate_epsilon_r = v;
-        }
-        if let Some(v) = conductor_sigma {
-            cfg.conductor_sigma = v;
-        }
-        if let Some(v) = source_amplitude {
-            cfg.source_amplitude = v;
-        }
-        let ctx = resolve_context(context)?;
-        let setup =
-            create_differential_pair(ctx.device.clone(), &cfg).map_err(PyValueError::new_err)?;
-        Ok(Self::from_setup(ctx, setup, bake))
+        Self::new(size, cell_spacing, pml, dt, bake, context)
     }
 
     // --- Properties ---
@@ -898,6 +803,46 @@ impl PySimulation {
             .map_err(PyValueError::new_err)
     }
 
+    /// Registers a spatially co-located `(V, I)` planar transmission-line port probe at `x = x_index`.
+    #[pyo3(signature = (
+        label,
+        x_index,
+        trace_y_range,
+        sub_z_range,
+        trace_z_end,
+        loop_margin_y = 2,
+        loop_margin_z = 2,
+        spatial_average_x = true
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_microstrip_port(
+        &mut self,
+        label: &str,
+        x_index: usize,
+        trace_y_range: (usize, usize),
+        sub_z_range: (usize, usize),
+        trace_z_end: usize,
+        loop_margin_y: usize,
+        loop_margin_z: usize,
+        spatial_average_x: bool,
+    ) -> PyResult<PyPortProbe> {
+        let spec = MicrostripPortSpec {
+            label: label.to_owned(),
+            x_index,
+            trace_y_range: trace_y_range.0..trace_y_range.1,
+            sub_z_range: sub_z_range.0..sub_z_range.1,
+            trace_z_end,
+            loop_margin_y,
+            loop_margin_z,
+            spatial_average_x,
+        };
+        let port = self
+            .sim_mut()?
+            .add_microstrip_port(&spec)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyPortProbe { inner: port })
+    }
+
     fn probe_labels(&self) -> PyResult<Vec<String>> {
         Ok(self
             .sim()?
@@ -1166,6 +1111,7 @@ impl PySimulation {
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWgpuContext>()?;
     m.add_class::<PyDecayStopResult>()?;
+    m.add_class::<PyPortProbe>()?;
     m.add_class::<PySimulation>()?;
     m.add("AIR_EPSILON_R", AIR_EPSILON_R)?;
     m.add("FR4_EPSILON_R", FR4_EPSILON_R)?;

@@ -1,0 +1,656 @@
+//! Analytical RF transmission-line formulas, pure-Rust radix-2 FFT, and 2-port S-parameter
+//! extraction shared by Rust integration tests and the interactive visualiser (native & WASM).
+
+use std::f64::consts::{E, PI};
+use std::ops::{Add, Div, Mul, Neg, Sub};
+
+/// Exact SI electromagnetic constants matching `kernel_bake_rlc.wgsl` and `cpml.rs` in `f32`.
+pub const EPSILON_0_SI: f64 = 8.854_187_812_8e-12;
+pub const MU_0_SI: f64 = 4.0 * PI * 1.0e-7;
+pub const C0_SI: f64 = 299_792_458.0;
+pub const ETA_0_SI: f64 = 376.730_313_668;
+
+/// Lightweight complex number type (`f64`) keeping `ec_fdtd_scenarios` dependency-free and WASM-safe.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Complex64 {
+    pub re: f64,
+    pub im: f64,
+}
+
+impl Complex64 {
+    pub const ZERO: Self = Self { re: 0.0, im: 0.0 };
+    pub const ONE: Self = Self { re: 1.0, im: 0.0 };
+    pub const I: Self = Self { re: 0.0, im: 1.0 };
+
+    pub const fn new(re: f64, im: f64) -> Self {
+        Self { re, im }
+    }
+
+    pub fn from_polar(r: f64, theta: f64) -> Self {
+        Self {
+            re: r * theta.cos(),
+            im: r * theta.sin(),
+        }
+    }
+
+    pub fn exp_j(theta: f64) -> Self {
+        Self {
+            re: theta.cos(),
+            im: theta.sin(),
+        }
+    }
+
+    pub fn norm_sqr(self) -> f64 {
+        self.re * self.re + self.im * self.im
+    }
+
+    pub fn norm(self) -> f64 {
+        self.re.hypot(self.im)
+    }
+
+    pub fn arg(self) -> f64 {
+        self.im.atan2(self.re)
+    }
+
+    pub fn conj(self) -> Self {
+        Self {
+            re: self.re,
+            im: -self.im,
+        }
+    }
+
+    pub fn scale(self, s: f64) -> Self {
+        Self {
+            re: self.re * s,
+            im: self.im * s,
+        }
+    }
+}
+
+impl Add for Complex64 {
+    type Output = Self;
+    fn add(self, rhs: Self) -> Self {
+        Self::new(self.re + rhs.re, self.im + rhs.im)
+    }
+}
+
+impl Sub for Complex64 {
+    type Output = Self;
+    fn sub(self, rhs: Self) -> Self {
+        Self::new(self.re - rhs.re, self.im - rhs.im)
+    }
+}
+
+impl Neg for Complex64 {
+    type Output = Self;
+    fn neg(self) -> Self {
+        Self::new(-self.re, -self.im)
+    }
+}
+
+impl Mul for Complex64 {
+    type Output = Self;
+    fn mul(self, rhs: Self) -> Self {
+        Self::new(
+            self.re * rhs.re - self.im * rhs.im,
+            self.re * rhs.im + self.im * rhs.re,
+        )
+    }
+}
+
+impl Div for Complex64 {
+    type Output = Self;
+    fn div(self, rhs: Self) -> Self {
+        let denom = rhs.norm_sqr();
+        Self::new(
+            (self.re * rhs.re + self.im * rhs.im) / denom,
+            (self.im * rhs.re - self.re * rhs.im) / denom,
+        )
+    }
+}
+
+/// In-place iterative radix-2 Cooley-Tukey forward FFT (`len` must be a power of 2).
+pub fn fft_radix2_inplace(buf: &mut [Complex64]) {
+    let n = buf.len();
+    assert!(n.is_power_of_two(), "FFT length must be a power of two (got {n})");
+    if n <= 1 {
+        return;
+    }
+
+    // Bit-reversal permutation.
+    let mut j = 0usize;
+    for i in 1..n {
+        let mut bit = n >> 1;
+        while j & bit != 0 {
+            j ^= bit;
+            bit >>= 1;
+        }
+        j ^= bit;
+        if i < j {
+            buf.swap(i, j);
+        }
+    }
+
+    let mut len = 2usize;
+    while len <= n {
+        let half = len / 2;
+        let angle = -2.0 * PI / (len as f64);
+        let wlen = Complex64::exp_j(angle);
+        for chunk_start in (0..n).step_by(len) {
+            let mut w = Complex64::ONE;
+            for k in 0..half {
+                let u = buf[chunk_start + k];
+                let v = buf[chunk_start + k + half] * w;
+                buf[chunk_start + k] = u + v;
+                buf[chunk_start + k + half] = u - v;
+                w = w * wlen;
+            }
+        }
+        len <<= 1;
+    }
+}
+
+/// Single-sided real-input FFT matching `numpy.fft.rfft(x, n=nfft)` (`nfft` rounded up to a power
+/// of two >= `x.len()`).
+pub fn rfft_real(x: &[f64], min_nfft: usize) -> (usize, Vec<Complex64>) {
+    let nfft = min_nfft.max(x.len()).max(2).next_power_of_two();
+    let mut buf = vec![Complex64::ZERO; nfft];
+    for (dst, &val) in buf.iter_mut().zip(x.iter()) {
+        dst.re = val;
+    }
+    fft_radix2_inplace(&mut buf);
+    buf.truncate(nfft / 2 + 1);
+    (nfft, buf)
+}
+
+/// Positive frequency axis for `rfft_real` (`0 ..= 1/(2*dt)`).
+pub fn rfftfreq(nfft: usize, dt: f64) -> Vec<f64> {
+    let bins = nfft / 2 + 1;
+    let df = 1.0 / ((nfft as f64) * dt);
+    (0..bins).map(|k| (k as f64) * df).collect()
+}
+
+/// Unwraps a 1D phase sequence in radians (matching `numpy.unwrap`).
+pub fn unwrap_phase(angles: &[f64]) -> Vec<f64> {
+    if angles.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(angles.len());
+    out.push(angles[0]);
+    let mut offset = 0.0f64;
+    for i in 1..angles.len() {
+        let mut diff = angles[i] - angles[i - 1];
+        while diff > PI {
+            diff -= 2.0 * PI;
+            offset -= 2.0 * PI;
+        }
+        while diff < -PI {
+            diff += 2.0 * PI;
+            offset += 2.0 * PI;
+        }
+        out.push(angles[i] + offset);
+    }
+    out
+}
+
+/// Computes the median of a finite `f64` slice (returns `f64::NAN` if empty).
+pub fn median(values: &[f64]) -> f64 {
+    let mut sorted: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
+    if sorted.is_empty() {
+        return f64::NAN;
+    }
+    sorted.sort_by(|a, b| a.total_cmp(b));
+    let mid = sorted.len() / 2;
+    if sorted.len().is_multiple_of(2) {
+        0.5 * (sorted[mid - 1] + sorted[mid])
+    } else {
+        sorted[mid]
+    }
+}
+
+/// Analytical quasi-static microstrip transmission-line parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MicrostripAnalytics {
+    pub z0_ohms: f64,
+    pub eps_eff: f64,
+    pub phase_velocity_m_s: f64,
+    pub effective_width_m: f64,
+    pub width_over_height: f64,
+}
+
+fn hammerstad_z0_air(u: f64) -> f64 {
+    let f_u = 6.0 + (2.0 * PI - 6.0) * (-(30.666 / u).powf(0.7528)).exp();
+    (ETA_0_SI / (2.0 * PI)) * (f_u / u + (1.0 + (2.0 / u).powi(2)).sqrt()).ln()
+}
+
+fn hammerstad_eps_eff(u: f64, epsilon_r: f64) -> f64 {
+    let u4 = u.powi(4);
+    let a = 1.0
+        + (1.0 / 49.0) * ((u4 + (u / 52.0).powi(2)) / (u4 + 0.432)).ln()
+        + (1.0 / 18.7) * (1.0 + (u / 18.1).powi(3)).ln();
+    let b = 0.564 * ((epsilon_r - 0.9) / (epsilon_r + 3.0)).powf(0.053);
+    0.5 * (epsilon_r + 1.0) + 0.5 * (epsilon_r - 1.0) * (1.0 + 10.0 / u).powf(-a * b)
+}
+
+/// Hammerstad & Jensen (1980) microstrip impedance & effective permittivity model, including
+/// finite strip-thickness correction (Eq. 6–9) when `thickness_m > 0.0`.
+pub fn microstrip_hammerstad_jensen(
+    width_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> Result<MicrostripAnalytics, String> {
+    if width_m <= 0.0 || height_m <= 0.0 {
+        return Err("width_m and height_m must be positive".to_owned());
+    }
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    if thickness_m < 0.0 {
+        return Err("thickness_m must be >= 0.0".to_owned());
+    }
+
+    let u = width_m / height_m;
+    let (u_1, u_r) = if thickness_m > 0.0 {
+        let t_h = thickness_m / height_m;
+        let coth_term = 1.0 / (6.517 * u).sqrt().tanh();
+        let delta_u1 = (t_h / PI) * (1.0 + (4.0 * E) / (t_h * coth_term * coth_term)).ln();
+        let delta_ur = 0.5 * delta_u1 * (1.0 + 1.0 / (epsilon_r - 1.0).sqrt().cosh());
+        (u + delta_u1, u + delta_ur)
+    } else {
+        (u, u)
+    };
+
+    let mut eps_eff = hammerstad_eps_eff(u_r, epsilon_r);
+    if thickness_m > 0.0 {
+        let ratio = hammerstad_z0_air(u_1) / hammerstad_z0_air(u_r);
+        eps_eff *= ratio * ratio;
+    }
+    let z0_ohms = hammerstad_z0_air(u_r) / eps_eff.sqrt();
+    let phase_velocity_m_s = C0_SI / eps_eff.sqrt();
+
+    Ok(MicrostripAnalytics {
+        z0_ohms,
+        eps_eff,
+        phase_velocity_m_s,
+        effective_width_m: u_r * height_m,
+        width_over_height: u,
+    })
+}
+
+/// Wheeler (1977) closed-form microstrip model.
+pub fn microstrip_wheeler(
+    width_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> Result<MicrostripAnalytics, String> {
+    if width_m <= 0.0 || height_m <= 0.0 {
+        return Err("width_m and height_m must be positive".to_owned());
+    }
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    if thickness_m < 0.0 {
+        return Err("thickness_m must be >= 0.0".to_owned());
+    }
+
+    let w_eff = if thickness_m > 0.0 {
+        let t = thickness_m;
+        if width_m / height_m > 0.5 / PI {
+            width_m + (t / PI) * (1.0 + (2.0 * height_m / t).ln())
+        } else {
+            width_m + (t / PI) * (1.0 + (4.0 * PI * width_m / t).ln())
+        }
+    } else {
+        width_m
+    };
+
+    let u = w_eff / height_m;
+    let c1 = (14.0 + 8.0 / epsilon_r) / 11.0 * (4.0 / u);
+    let term_a = (4.0 / u)
+        * (c1 + (c1 * c1 + ((1.0 + 1.0 / epsilon_r) / 2.0) * PI * PI).sqrt());
+    let z0_ohms =
+        (ETA_0_SI / (2.0 * PI * (2.0 * (epsilon_r + 1.0)).sqrt())) * (1.0 + term_a).ln();
+
+    let term_air = (4.0 / u) * (2.0 * (4.0 / u) + ((2.0 * (4.0 / u)).powi(2) + PI * PI).sqrt());
+    let z0_air = (ETA_0_SI / (4.0 * PI)) * (1.0 + term_air).ln();
+    let eps_eff = (z0_air / z0_ohms).powi(2);
+
+    Ok(MicrostripAnalytics {
+        z0_ohms,
+        eps_eff,
+        phase_velocity_m_s: C0_SI / eps_eff.sqrt(),
+        effective_width_m: w_eff,
+        width_over_height: width_m / height_m,
+    })
+}
+
+/// Exact TEM characteristic impedance `Z0 = (h / W) * eta_0 * sqrt(mu_r / eps_r)`.
+pub fn parallel_plate_impedance(
+    width_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    mu_r: f64,
+) -> Result<f64, String> {
+    if width_m <= 0.0 || height_m <= 0.0 {
+        return Err("width_m and height_m must be positive".to_owned());
+    }
+    Ok((height_m / width_m) * ETA_0_SI * (mu_r / epsilon_r).sqrt())
+}
+
+/// Analytical lossless 2-port `(S11(f), S21(f))` of a transmission-line section `z_section`
+/// embedded between reference feeds `z_port` (ABCD matrix closed form).
+pub fn cascaded_line_sparams(
+    freqs_hz: &[f64],
+    z_port: f64,
+    z_section: f64,
+    eps_eff_section: f64,
+    length_m: f64,
+    feed_length_m: f64,
+    eps_eff_feed: Option<f64>,
+) -> (Vec<Complex64>, Vec<Complex64>) {
+    let ratio = z_section / z_port;
+    let inv_ratio = z_port / z_section;
+    let eps_f = eps_eff_feed.unwrap_or(eps_eff_section);
+
+    let mut s11 = Vec::with_capacity(freqs_hz.len());
+    let mut s21 = Vec::with_capacity(freqs_hz.len());
+
+    for &f in freqs_hz {
+        let beta_sec = 2.0 * PI * f * eps_eff_section.sqrt() / C0_SI;
+        let theta = beta_sec * length_m;
+        let cos_t = theta.cos();
+        let sin_t = theta.sin();
+
+        let denom = Complex64::new(2.0 * cos_t, (ratio + inv_ratio) * sin_t);
+        let mut s11_val = Complex64::new(0.0, (ratio - inv_ratio) * sin_t) / denom;
+        let mut s21_val = Complex64::new(2.0, 0.0) / denom;
+
+        if feed_length_m > 0.0 {
+            let beta_feed = 2.0 * PI * f * eps_f.sqrt() / C0_SI;
+            let phase = Complex64::exp_j(-beta_feed * feed_length_m);
+            s11_val = s11_val * phase;
+            s21_val = s21_val * phase;
+        }
+        s11.push(s11_val);
+        s21.push(s21_val);
+    }
+    (s11, s21)
+}
+
+/// Smooth DC-coupled Gaussian pulse whose spectrum drops by `attenuation_db` (default 20 dB) at
+/// `f_max_hz`.
+pub fn recommended_gaussian_pulse(
+    dt: f64,
+    f_max_hz: f64,
+    num_steps: usize,
+    amplitude: f64,
+    attenuation_db_at_fmax: f64,
+    delay_sigmas: f64,
+) -> Vec<f32> {
+    let ln_factor = (attenuation_db_at_fmax / 20.0) * 10.0f64.ln();
+    let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * f_max_hz);
+    let t0 = delay_sigmas * sigma_t;
+
+    (0..num_steps)
+        .map(|n| {
+            let t = (n as f64) * dt;
+            let arg = (t - t0) / sigma_t;
+            (amplitude * (-0.5 * arg * arg).exp()) as f32
+        })
+        .collect()
+}
+
+/// Evaluates one sample of `recommended_gaussian_pulse` at step `n` (streaming generator form).
+pub fn sample_gaussian_pulse(
+    step: usize,
+    dt: f64,
+    f_max_hz: f64,
+    amplitude: f64,
+    attenuation_db_at_fmax: f64,
+    delay_sigmas: f64,
+) -> f32 {
+    let ln_factor = (attenuation_db_at_fmax / 20.0) * 10.0f64.ln();
+    let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * f_max_hz);
+    let t0 = delay_sigmas * sigma_t;
+    let t = (step as f64) * dt;
+    let arg = (t - t0) / sigma_t;
+    (amplitude * (-0.5 * arg * arg).exp()) as f32
+}
+
+/// Zero-DC-mean differentiated Gaussian pulse (normalized to peak 1.0) avoiding CFS-CPML
+/// ultra-low-frequency crawl during long decay-stop runs.
+pub fn bipolar_gaussian_pulse(dt: f64, f_max_hz: f64, num_steps: usize) -> Vec<f32> {
+    let gauss = recommended_gaussian_pulse(dt, f_max_hz, num_steps, 1.0, 20.0, 5.0);
+    if num_steps < 2 {
+        return vec![0.0; num_steps];
+    }
+    let mut diff = vec![0.0f64; num_steps];
+    diff[0] = (gauss[1] - gauss[0]) as f64;
+    for i in 1..(num_steps - 1) {
+        diff[i] = 0.5 * ((gauss[i + 1] - gauss[i - 1]) as f64);
+    }
+    diff[num_steps - 1] = (gauss[num_steps - 1] - gauss[num_steps - 2]) as f64;
+
+    let mean = diff.iter().sum::<f64>() / (num_steps as f64);
+    let mut peak = 0.0f64;
+    for v in &mut diff {
+        *v -= mean;
+        peak = peak.max(v.abs());
+    }
+    let inv_peak = if peak > 0.0 { 1.0 / peak } else { 1.0 };
+    diff.into_iter().map(|v| (v * inv_peak) as f32).collect()
+}
+
+/// Extracted frequency-domain transmission-line parameters and 2-port S-parameters.
+#[derive(Clone, Debug)]
+pub struct TwoPortNetworkResult {
+    pub freqs_hz: Vec<f64>,
+    pub z0_port1: Vec<Complex64>,
+    pub z0_port2: Vec<Complex64>,
+    pub eps_eff: Vec<f64>,
+    pub s11: Vec<Complex64>,
+    pub s21: Vec<Complex64>,
+    pub v1_f: Vec<Complex64>,
+    pub i1_f: Vec<Complex64>,
+    pub v2_f: Vec<Complex64>,
+    pub i2_f: Vec<Complex64>,
+    pub z_ref_ohms: f64,
+}
+
+/// Computes single-sided FFT spectra `(freqs_hz, V(f), I_aligned(f))` with Yee half-step phase
+/// alignment `exp(-j * pi * f * dt)`.
+pub fn compute_port_spectrum(
+    v_t: &[f64],
+    i_t: &[f64],
+    dt: f64,
+    record_stride: usize,
+    min_nfft: usize,
+) -> (Vec<f64>, Vec<Complex64>, Vec<Complex64>) {
+    assert_eq!(v_t.len(), i_t.len());
+    let sample_dt = dt * (record_stride.max(1) as f64);
+    let (nfft, v_f) = rfft_real(v_t, min_nfft);
+    let (_, mut i_f) = rfft_real(i_t, nfft);
+    let freqs = rfftfreq(nfft, sample_dt);
+
+    for (k, &f) in freqs.iter().enumerate() {
+        i_f[k] = i_f[k] * Complex64::exp_j(-PI * f * dt);
+    }
+    (freqs, v_f, i_f)
+}
+
+fn safe_div(num: Complex64, den: Complex64) -> Complex64 {
+    if den.norm() > 1e-30 {
+        num / den
+    } else {
+        num / Complex64::new(1e-30, 0.0)
+    }
+}
+
+/// Extracts `Z0(f)`, `eps_eff(f)`, `S11(f)`, and `S21(f)` from two spatially co-located `(V, I)`
+/// port traces.
+pub fn extract_two_port_network(
+    v1_t: &[f64],
+    i1_t: &[f64],
+    v2_t: &[f64],
+    i2_t: &[f64],
+    dt: f64,
+    port_separation_m: f64,
+    z_ref_ohms: Option<f64>,
+    record_stride: usize,
+    min_nfft: usize,
+) -> TwoPortNetworkResult {
+    let (freqs, v1_f, i1_f) = compute_port_spectrum(v1_t, i1_t, dt, record_stride, min_nfft);
+    let (_, v2_f, i2_f) = compute_port_spectrum(v2_t, i2_t, dt, record_stride, min_nfft);
+
+    let bins = freqs.len();
+    let mut z0_port1 = Vec::with_capacity(bins);
+    let mut z0_port2 = Vec::with_capacity(bins);
+    for k in 0..bins {
+        z0_port1.push(safe_div(v1_f[k], i1_f[k]));
+        z0_port2.push(safe_div(v2_f[k], i2_f[k]));
+    }
+
+    let z_ref = match z_ref_ohms {
+        Some(z) => z,
+        None => {
+            let max_v = v1_f.iter().map(|c| c.norm()).fold(0.0f64, f64::max);
+            let strong_z: Vec<f64> = (0..bins)
+                .filter(|&k| freqs[k] > 0.0 && v1_f[k].norm() >= 0.25 * max_v)
+                .map(|k| z0_port1[k].re)
+                .collect();
+            let med = median(&strong_z);
+            if med.is_finite() && med > 0.0 {
+                med
+            } else {
+                50.0
+            }
+        }
+    };
+
+    let inv_2sqrtz = 1.0 / (2.0 * z_ref.sqrt());
+    let mut s11 = Vec::with_capacity(bins);
+    let mut s21 = Vec::with_capacity(bins);
+    let mut raw_angles = Vec::with_capacity(bins);
+
+    for k in 0..bins {
+        let a1 = (v1_f[k] + i1_f[k].scale(z_ref)).scale(inv_2sqrtz);
+        let b1 = (v1_f[k] - i1_f[k].scale(z_ref)).scale(inv_2sqrtz);
+        let b2 = (v2_f[k] + i2_f[k].scale(z_ref)).scale(inv_2sqrtz);
+        s11.push(safe_div(b1, a1));
+        s21.push(safe_div(b2, a1));
+        raw_angles.push(safe_div(v2_f[k], v1_f[k]).arg());
+    }
+
+    // Unwrap phase outward from the peak spectral bin and anchor the 2*pi branch via
+    // linear phase intercept across the energetic passband so zero-DC (bipolar / bandpass)
+    // pulses are immune to DC-bin phase noise.
+    let mut unwrapped = vec![0.0f64; bins];
+    if bins > 1 {
+        let mut k_peak = 1usize;
+        let mut peak_mag = 0.0f64;
+        for (k, c) in v1_f.iter().enumerate().skip(1) {
+            let m = c.norm();
+            if m > peak_mag {
+                peak_mag = m;
+                k_peak = k;
+            }
+        }
+        if peak_mag > 1e-30 {
+            unwrapped[k_peak] = raw_angles[k_peak];
+            for k in (k_peak + 1)..bins {
+                let mut diff = raw_angles[k] - raw_angles[k - 1];
+                while diff > PI {
+                    diff -= 2.0 * PI;
+                }
+                while diff < -PI {
+                    diff += 2.0 * PI;
+                }
+                unwrapped[k] = unwrapped[k - 1] + diff;
+            }
+            for k in (0..k_peak).rev() {
+                let mut diff = raw_angles[k] - raw_angles[k + 1];
+                while diff > PI {
+                    diff -= 2.0 * PI;
+                }
+                while diff < -PI {
+                    diff += 2.0 * PI;
+                }
+                unwrapped[k] = unwrapped[k + 1] + diff;
+            }
+            let thresh = 0.25 * peak_mag;
+            let strong: Vec<usize> = (1..bins)
+                .filter(|&k| v1_f[k].norm() >= thresh)
+                .collect();
+            if strong.len() >= 2 {
+                let n_s = strong.len() as f64;
+                let f_mean = strong.iter().map(|&k| freqs[k]).sum::<f64>() / n_s;
+                let p_mean = strong.iter().map(|&k| unwrapped[k]).sum::<f64>() / n_s;
+                let mut num = 0.0;
+                let mut den = 0.0;
+                for &k in &strong {
+                    let df = freqs[k] - f_mean;
+                    num += df * (unwrapped[k] - p_mean);
+                    den += df * df;
+                }
+                if den > 0.0 {
+                    let slope = num / den;
+                    let intercept = p_mean - slope * f_mean;
+                    let shift = (intercept / (2.0 * PI)).round() * (2.0 * PI);
+                    for p in &mut unwrapped {
+                        *p -= shift;
+                    }
+                }
+            }
+        } else {
+            unwrapped = unwrap_phase(&raw_angles);
+            let phi0 = unwrapped.first().copied().unwrap_or(0.0);
+            for p in &mut unwrapped {
+                *p -= phi0;
+            }
+        }
+    }
+    let sep = port_separation_m.max(1e-18);
+    let mut eps_eff = Vec::with_capacity(bins);
+    for k in 0..bins {
+        let f = freqs[k];
+        if f > 0.0 {
+            let beta = -unwrapped[k] / sep;
+            let val = (C0_SI * beta / (2.0 * PI * f)).powi(2);
+            eps_eff.push(val);
+        } else {
+            eps_eff.push(0.0);
+        }
+    }
+
+    TwoPortNetworkResult {
+        freqs_hz: freqs,
+        z0_port1,
+        z0_port2,
+        eps_eff,
+        s11,
+        s21,
+        v1_f,
+        i1_f,
+        v2_f,
+        i2_f,
+        z_ref_ohms: z_ref,
+    }
+}
+
+/// Thru-deembedded incident-subtraction `(S11, S21)` using a uniform feed reference run.
+pub fn extract_thru_deembedded_sparams(
+    dut: &TwoPortNetworkResult,
+    thru: &TwoPortNetworkResult,
+) -> (Vec<Complex64>, Vec<Complex64>) {
+    assert_eq!(dut.freqs_hz.len(), thru.freqs_hz.len());
+    let mut s11 = Vec::with_capacity(dut.freqs_hz.len());
+    let mut s21 = Vec::with_capacity(dut.freqs_hz.len());
+    for k in 0..dut.freqs_hz.len() {
+        let inc = thru.v1_f[k];
+        s11.push(safe_div(dut.v1_f[k] - inc, inc));
+        s21.push(safe_div(dut.v2_f[k], inc));
+    }
+    (s11, s21)
+}

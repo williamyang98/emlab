@@ -597,6 +597,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec_fdtd_scenarios"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "gpu_common",
+ "ndarray",
+ "pollster",
+ "wgpu",
+]
+
+[[package]]
 name = "ecolor"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -685,6 +697,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "egui_plot"
+version = "0.38.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3c34f8fe086d7e69ce558dcc85f7c7be593092525d01cb30caa560044bc2bbaa"
+dependencies = [
+ "ahash",
+ "egui",
+ "emath",
+ "nohash-hasher",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -693,10 +717,6 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "electrostatic_3d"
 version = "0.1.0"
-dependencies = [
- "bytemuck",
- "wgpu",
-]
 
 [[package]]
 name = "emath"
@@ -3216,6 +3236,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "ec_fdtd_3d",
+ "ec_fdtd_scenarios",
  "egui",
  "egui-wgpu",
  "egui-winit",
@@ -3235,9 +3256,11 @@ dependencies = [
  "bytemuck",
  "cgmath",
  "ec_fdtd_3d",
+ "ec_fdtd_scenarios",
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "egui_plot",
  "futures",
  "gpu_common",
  "log",

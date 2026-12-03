@@ -2,7 +2,10 @@ use ndarray::{Array2, Array3, s};
 
 use crate::{
     lumped::{LumpedElement, PecSheet},
-    probes::{FieldComponent, ProbeRecorder, ProbeSpec, read_field_from_gpu},
+    probes::{
+        FieldComponent, MicrostripPortSpec, PendingProbeReadback, PortProbe, ProbeRecorder,
+        ProbeSpec, read_field_from_gpu,
+    },
     runner::{Engine, GpuWaveformTable, Setup, StepBindGroups},
 };
 
@@ -188,6 +191,11 @@ impl Simulation {
 
     pub fn add_probe(&mut self, spec: ProbeSpec) -> Result<usize, String> {
         self.probes.add_probe(&self.setup.grid, spec)
+    }
+
+    /// Registers a spatially co-located `(V, I)` planar transmission-line port reference plane.
+    pub fn add_microstrip_port(&mut self, spec: &MicrostripPortSpec) -> Result<PortProbe, String> {
+        PortProbe::register(&mut self.probes, &self.setup.grid, spec)
     }
 
     /// Adds a zero-thickness 2D PEC sheet. Call [`Simulation::bake_materials`] afterwards to apply
@@ -587,6 +595,13 @@ impl Simulation {
     pub async fn read_probes(&mut self) -> Array2<f32> {
         self.flush();
         self.probes.read_all(&self.queue).await
+    }
+
+    /// Flushes pending GPU work and initiates a non-blocking GPU probe readback suitable for
+    /// real-time UI loops on both native and `wasm32`.
+    pub fn begin_read_probes(&mut self) -> Option<PendingProbeReadback> {
+        self.flush();
+        self.probes.begin_read_all(&self.queue)
     }
 
     /// Samples whole-domain electric (`sum(Vx^2 + Vy^2 + Vz^2)`) and magnetic

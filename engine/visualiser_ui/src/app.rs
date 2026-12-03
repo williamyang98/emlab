@@ -1,8 +1,9 @@
+use ec_fdtd_scenarios::ScenarioId;
+
 use crate::{
-    controller::SimulationController,
-    driver::{PresetDriver, SimulationDriver},
+    driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
-    setup_config::{ExcitationConfig, SetupPreset},
+    scenario_ui::ScenarioDriver,
     volume_viewer::VolumeViewer,
 };
 
@@ -14,41 +15,29 @@ pub enum ViewerKind {
 
 /// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
 ///
-/// Generic over any [`SimulationDriver`] (defaulting to [`PresetDriver`] for the interactive
-/// built-in setup editor). Contains no windowing (`winit`), threading (`std::thread`), or async
-/// runtime dependencies, so the same struct works in a native desktop host, a Python debugging
-/// session (`sim.inspect()` / `sim.run_visualiser()`), an `eframe` app, or a `wasm32` canvas.
-pub struct VisualiserUi<D: SimulationDriver = PresetDriver> {
+/// Generic over any [`SimulationDriver`] (defaulting to [`ScenarioDriver`] for the interactive
+/// built-in validation suite). Contains no windowing (`winit`), threading (`std::thread`), or
+/// async runtime dependencies, so the same struct works in a native desktop host, a Python
+/// debugging session (`sim.inspect()` / `sim.run_visualiser()`), an `eframe` app, or a `wasm32`
+/// canvas.
+pub struct VisualiserUi<D: SimulationDriver = ScenarioDriver> {
     driver: D,
     grid_viewer: GridViewer,
     volume_viewer: VolumeViewer,
     viewer_kind: ViewerKind,
     show_side_panel: bool,
+    show_bottom_panel: bool,
     steps_per_frame: usize,
 }
 
-impl VisualiserUi<PresetDriver> {
+impl VisualiserUi<ScenarioDriver> {
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
-        initial_preset: SetupPreset,
-        initial_excitation: ExcitationConfig,
+        initial_scenario: ScenarioId,
     ) -> Result<Self, String> {
-        let driver = PresetDriver::new(
-            device.clone(),
-            queue.clone(),
-            initial_preset,
-            initial_excitation,
-        )?;
+        let driver = ScenarioDriver::new(device.clone(), queue.clone(), initial_scenario)?;
         Ok(Self::with_driver(device, queue, driver))
-    }
-
-    pub fn controller(&self) -> &SimulationController {
-        self.driver.controller()
-    }
-
-    pub fn controller_mut(&mut self) -> &mut SimulationController {
-        self.driver.controller_mut()
     }
 }
 
@@ -63,6 +52,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         volume_viewer.set_view_to_grid(grid);
 
         let show_side_panel = driver.has_side_panel();
+        let show_bottom_panel = driver.has_bottom_panel();
 
         Self {
             driver,
@@ -70,6 +60,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             volume_viewer,
             viewer_kind: ViewerKind::Volume3D,
             show_side_panel,
+            show_bottom_panel,
             steps_per_frame: 16,
         }
     }
@@ -104,6 +95,10 @@ impl<D: SimulationDriver> VisualiserUi<D> {
 
     pub fn set_show_side_panel(&mut self, show: bool) {
         self.show_side_panel = show;
+    }
+
+    pub fn set_show_bottom_panel(&mut self, show: bool) {
+        self.show_bottom_panel = show;
     }
 
     pub fn grid_viewer(&self) -> &GridViewer {
@@ -147,19 +142,36 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 ui.ctx().request_repaint();
             }
         }
+        if self.driver.poll_async() {
+            ui.ctx().request_repaint();
+        }
 
         self.render_menu_bar(ui);
+        if self.driver.take_grid_rebind() {
+            self.rebind_viewers();
+            ui.ctx().request_repaint();
+        }
 
         if self.driver.has_side_panel() && self.show_side_panel {
             egui::Panel::right("visualiser:side_panel")
                 .resizable(true)
-                .default_size(300.0)
-                .min_size(240.0)
+                .default_size(340.0)
+                .min_size(260.0)
                 .show(ui, |ui| {
-                    if self.driver.render_side_panel(ui) {
+                    if self.driver.render_side_panel(ui) || self.driver.take_grid_rebind() {
                         self.rebind_viewers();
                         ui.ctx().request_repaint();
                     }
+                });
+        }
+
+        if self.driver.has_bottom_panel() && self.show_bottom_panel {
+            egui::Panel::bottom("visualiser:bottom_panel")
+                .resizable(true)
+                .default_size(240.0)
+                .min_size(140.0)
+                .show(ui, |ui| {
+                    self.driver.render_bottom_panel(ui);
                 });
         }
 
@@ -213,6 +225,9 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                     ui.separator();
                     ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
                 }
+                if self.driver.has_bottom_panel() {
+                    ui.toggle_value(&mut self.show_bottom_panel, self.driver.bottom_panel_title());
+                }
             });
 
             if let Some(err) = &status.last_error {
@@ -262,6 +277,10 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                     {
                         self.viewer_kind = ViewerKind::Slice2D;
                         ui.close();
+                    }
+                    if self.driver.has_bottom_panel() {
+                        ui.separator();
+                        ui.checkbox(&mut self.show_bottom_panel, "Show Plots Panel");
                     }
                 });
             });

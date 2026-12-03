@@ -1,3 +1,5 @@
+"""Python/NumPy binding contract tests for `ec_fdtd`."""
+
 from __future__ import annotations
 
 import numpy as np
@@ -6,8 +8,23 @@ import pytest
 import ec_fdtd
 
 
-def test_custom_materials_nonuniform_grid_and_batched_waveforms() -> None:
-    sim = ec_fdtd.Simulation.empty(
+def _make_dipole(
+    size: tuple[int, int, int] = (24, 24, 18),
+    pml: int = 4,
+    source_length: int = 4,
+    context: ec_fdtd.WgpuContext | None = None,
+) -> ec_fdtd.Simulation:
+    """Construct a compact free-space dipole directly via the Python API."""
+    nx, ny, nz = size
+    sim = ec_fdtd.Simulation(size=size, cell_spacing=(1.0, 1.0, 1.0), pml=pml, context=context)
+    z0 = (nz - source_length) // 2
+    sim.add_current_source(offset=(nx // 2, ny // 2, z0), size=(1, 1, source_length), direction="z")
+    sim.bake_materials()
+    return sim
+
+
+def test_direct_constructor_materials_nonuniform_grid_and_batched_waveforms() -> None:
+    sim = ec_fdtd.Simulation(
         size=(24, 20, 16),
         cell_spacing=(0.5e-3, 0.5e-3, 0.5e-3),
         pml=4,
@@ -15,6 +32,11 @@ def test_custom_materials_nonuniform_grid_and_batched_waveforms() -> None:
     )
     assert sim.size == (24, 20, 16)
     assert sim.pml_enabled
+
+    # Simulation.empty remains available as a thin alias
+    alias = ec_fdtd.Simulation.empty(size=(12, 12, 12), pml=2)
+    assert alias.size == (12, 12, 12)
+    assert alias.pml_enabled
 
     # Edit materials directly via NumPy arrays (shape = (nz, ny, nx))
     eps = sim.epsilon_r
@@ -81,31 +103,21 @@ def test_batched_waveforms_match_custom_python_substep_loop() -> None:
     steps = 20
     waveform = ec_fdtd.modulated_gaussian(num_steps=steps, period_steps=10.0, t0=6.0, spread=3.0)
 
-    sim_batched = ec_fdtd.Simulation.dipole(
-        size=(24, 24, 18),
-        pml=4,
-        source_length=4,
-        bake=True,
-    )
+    sim_batched = _make_dipole()
     sim_batched.add_domain_max_abs_probe("vz_max", "vz")
     sim_batched.add_point_probe("vz_center", "vz", (12, 12, 9))
     sim_batched.run_with_waveforms(waveform, batch_size=8, record_stride=1)
     batched_probes = sim_batched.read_probes()
     batched_vz = sim_batched.read_field("vz")
 
-    # Custom Python loop driving individual sub-steps
-    sim_custom = ec_fdtd.Simulation.dipole(
-        size=(24, 24, 18),
-        pml=4,
-        source_length=4,
-        bake=True,
-    )
+    # Custom Python loop driving individual sub-steps in canonical EC-FDTD order
+    sim_custom = _make_dipole()
     sim_custom.add_domain_max_abs_probe("vz_max", "vz")
     sim_custom.add_point_probe("vz_center", "vz", (12, 12, 9))
     for n in range(steps):
         sim_custom.set_source_value(0, float(waveform[n]))
-        sim_custom.apply_sources()
         sim_custom.step_voltage()
+        sim_custom.apply_sources()
         sim_custom.step_current()
         sim_custom.record_probes()
     custom_probes = sim_custom.read_probes()
@@ -116,14 +128,14 @@ def test_batched_waveforms_match_custom_python_substep_loop() -> None:
 
 
 def test_midstep_hook_and_direct_field_write() -> None:
-    sim = ec_fdtd.Simulation.dipole(size=(20, 20, 16), pml=4, source_length=4, bake=True)
+    sim = _make_dipole(size=(20, 20, 16), pml=4, source_length=4)
     sim.add_domain_max_abs_probe("vz_max", "vz")
     sim.add_domain_max_abs_probe("iy_max", "iy")
 
-    # Probe between voltage update and current update
+    # Probe between voltage+source update and current update
     sim.set_source_value(0, 1.0)
-    sim.apply_sources()
     sim.step_voltage()
+    sim.apply_sources()
     assert sim.current_step == 0
     assert sim.record_probes() == 0
 
@@ -145,51 +157,52 @@ def test_midstep_hook_and_direct_field_write() -> None:
     assert float(read_back[8, 10, 10]) == pytest.approx(3.25)
 
 
-def test_microstrip_presets_and_strict_webgpu_limits() -> None:
+def test_port_probe_multi_source_and_strict_webgpu_limits() -> None:
     strict_ctx = ec_fdtd.WgpuContext(strict_webgpu_limits=True)
     assert strict_ctx.max_storage_buffers_per_shader_stage == 8
 
-    se = ec_fdtd.Simulation.single_ended_pair(
-        size=(32, 24, 16),
-        pml=4,
-        bottom_air_cells=1,
-        metal_thickness=1,
-        substrate_thickness=3,
-        trace_width=2,
-        port_margin_x=2,
-        context=strict_ctx,
-    )
-    assert se.num_sources == 1
-    se.add_domain_max_abs_probe("vz_max", "vz")
-    se.run_steps(10, batch_size=5, record_stride=2)
-    se_probes = se.read_probes()
-    assert se_probes.shape == (5, 1)
-    assert float(se_probes[-1, 0]) > 0.0
-
-    diff = ec_fdtd.Simulation.differential_pair(
-        size=(32, 28, 16),
+    sim = ec_fdtd.Simulation(
+        size=(32, 24, 18),
+        cell_spacing=(0.2e-3, 0.2e-3, 0.2e-3),
         pml=(4, 4, 4),
-        bottom_air_cells=1,
-        metal_thickness=1,
-        substrate_thickness=3,
-        trace_width=2,
-        trace_gap=2,
-        port_margin_x=2,
         context=strict_ctx,
     )
-    assert diff.num_sources == 2
-    pulse = ec_fdtd.gaussian_pulse(12, t0=4.0, spread=2.0)
+    with sim.edit_materials(bake=False) as m:
+        m.epsilon_r[6:9, :, :] = ec_fdtd.FR4_EPSILON_R
+    sim.add_pec_sheet("z", 6, (0, 32), (0, 24))
+    sim.add_pec_sheet("z", 9, (0, 32), (10, 14))
+    sim.add_current_source((6, 10, 6), (1, 5, 3), direction="z", value=1.0)
+    sim.add_current_source((25, 10, 6), (1, 5, 3), direction="z", value=-1.0)
+    assert sim.num_sources == 2
+
+    port = sim.add_microstrip_port(
+        label="p1",
+        x_index=14,
+        trace_y_range=(10, 14),
+        sub_z_range=(6, 9),
+        trace_z_end=9,
+    )
+    assert isinstance(port, ec_fdtd.PortProbe)
+    assert port.label == "p1"
+    assert port.x_index == 14
+    assert sim.num_probes == 5
+
+    sim.bake_materials()
+    pulse = ec_fdtd.gaussian_pulse(20, t0=6.0, spread=2.0)
     waveforms = np.vstack([pulse, -pulse])
-    diff.add_domain_energy_probe("vz_energy", "vz")
-    diff.run_with_waveforms(waveforms, batch_size=6, record_stride=1)
-    diff_probes = diff.read_probes()
-    assert diff_probes.shape == (12, 1)
-    assert np.all(np.isfinite(diff_probes))
-    assert float(diff_probes[-1, 0]) > 0.0
+    sim.run_with_waveforms(waveforms, batch_size=10, record_stride=1)
+
+    raw = sim.read_probes()
+    assert raw.shape == (20, 5)
+    v_t, i_t = port.extract_vi(raw)
+    assert v_t.shape == (20,) and v_t.dtype == np.float64
+    assert i_t.shape == (20,) and i_t.dtype == np.float64
+    assert np.all(np.isfinite(v_t)) and np.all(np.isfinite(i_t))
+    assert float(np.max(np.abs(v_t))) > 0.0
 
 
 def test_validation_errors_raise_value_error() -> None:
-    sim = ec_fdtd.Simulation.dipole(size=(20, 20, 16), pml=4, source_length=4, bake=True)
+    sim = _make_dipole(size=(20, 20, 16), pml=4, source_length=4)
 
     with pytest.raises(ValueError):
         sim.add_point_probe("bad_field", "ex", (5, 5, 5))  # type: ignore[arg-type]
@@ -203,23 +216,15 @@ def test_validation_errors_raise_value_error() -> None:
     with pytest.raises(ValueError):
         sim.run_with_waveforms(np.ones((3, 5), dtype=np.float32))
 
-    # Invalid preset configs must raise ValueError rather than panicking in Rust.
     with pytest.raises(ValueError):
-        ec_fdtd.Simulation.dipole(size=(20, 20, 16), pml=4, source_length=0)
+        ec_fdtd.Simulation(size=(0, 10, 10))
 
     with pytest.raises(ValueError):
-        ec_fdtd.Simulation.single_ended_pair(
-            size=(32, 24, 16), pml=4, substrate_thickness=100
-        )
-
-    with pytest.raises(ValueError):
-        ec_fdtd.Simulation.differential_pair(
-            size=(32, 24, 16), pml=4, trace_gap=0
-        )
+        sim.add_microstrip_port("bad", x_index=999, trace_y_range=(4, 8), sub_z_range=(4, 6), trace_z_end=6)
 
 
 def test_edit_materials_context_manager() -> None:
-    sim = ec_fdtd.Simulation.empty(size=(16, 16, 12), cell_spacing=(1.0, 1.0, 1.0), pml=3)
+    sim = ec_fdtd.Simulation(size=(16, 16, 12), cell_spacing=(1.0, 1.0, 1.0), pml=3)
 
     # In-place NumPy slice mutation and fill_box commit and bake cleanly on exit.
     with sim.edit_materials(bake=True) as m:
@@ -250,7 +255,7 @@ def test_edit_materials_context_manager() -> None:
 
 
 def test_pec_sheets_lumped_elements_and_decay_stop() -> None:
-    sim = ec_fdtd.Simulation.empty(size=(28, 28, 28), cell_spacing=(1.0, 1.0, 1.0), pml=8)
+    sim = ec_fdtd.Simulation(size=(28, 28, 28), cell_spacing=(1.0, 1.0, 1.0), pml=8)
     sim.add_pec_sheet("z", 10, (12, 16), (12, 16))
     sim.add_lumped_resistor((16, 14, 14), (1, 1, 1), direction="z", r_ohms=500.0)
     sim.add_lumped_capacitor((16, 14, 14), (1, 1, 1), direction="z", c_farads=1e-12)

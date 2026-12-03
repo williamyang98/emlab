@@ -1,40 +1,60 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
+    grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{FieldComponent, ProbeReduction, ProbeSpec},
-    runner::Engine,
-    setups::{
-        DifferentialPairConfig, DipoleConfig, create_differential_pair, create_dipole,
-    },
+    runner::{CurrentSource, Engine, GpuCurrentSource, Setup},
     simulation::Simulation,
 };
 use gpu_common::{
     primitives::Axis3D,
     tests::{get_test_harness, get_test_harness_with_limits, read_array},
 };
-use ndarray::{Array2, Array3};
+use ndarray::{Array2, Array3, s};
 
-fn compact_dipole_config() -> DipoleConfig {
-    DipoleConfig {
-        size: Vector3::new(24, 24, 20),
-        pml: PmlConfig::uniform(4),
-        source_length: 4,
-        ..DipoleConfig::default()
-    }
+fn build_compact_dipole(device: wgpu::Device) -> Setup {
+    let size = Vector3::new(24, 24, 20);
+    let mut setup = Setup::new(device.clone(), size);
+    setup.grid.init_uniform_empty(Vector3::new(1.0, 1.0, 1.0));
+    setup.grid.pml = PmlConfig::uniform(4);
+    let mut src = GpuCurrentSource::new(device, Some("dipole"));
+    src.cpu = CurrentSource {
+        offset: Vector3::new(12, 12, 8),
+        size: Vector3::new(1, 1, 4),
+        direction: Axis3D::Z,
+        value: 1.0,
+    };
+    setup.sources.push(src);
+    setup
 }
 
-fn compact_differential_config() -> DifferentialPairConfig {
-    DifferentialPairConfig {
-        size: Vector3::new(28, 24, 16),
-        pml: PmlConfig::uniform(4),
-        bottom_air_cells: 1,
-        metal_thickness: 1,
-        substrate_thickness: 3,
-        trace_width: 2,
-        trace_gap: 2,
-        port_margin_x: 2,
-        ..DifferentialPairConfig::default()
-    }
+fn build_compact_differential(device: wgpu::Device) -> Setup {
+    let size = Vector3::new(28, 24, 16);
+    let mut setup = Setup::new(device.clone(), size);
+    setup.grid.init_uniform_empty(Vector3::new(0.2e-3, 0.2e-3, 0.2e-3));
+    setup.grid.pml = PmlConfig::uniform(4);
+    setup.grid.sigma_k.cpu.slice_mut(s![5..6, .., ..]).fill(COPPER_SIGMA);
+    setup.grid.epsilon_r.cpu.slice_mut(s![6..9, .., ..]).fill(FR4_EPSILON_R);
+    setup.grid.sigma_k.cpu.slice_mut(s![9..10, 9..11, ..]).fill(COPPER_SIGMA);
+    setup.grid.sigma_k.cpu.slice_mut(s![9..10, 13..15, ..]).fill(COPPER_SIGMA);
+
+    let mut pos = GpuCurrentSource::new(device.clone(), Some("pos"));
+    pos.cpu = CurrentSource {
+        offset: Vector3::new(6, 13, 6),
+        size: Vector3::new(1, 3, 3),
+        direction: Axis3D::Z,
+        value: 1.0,
+    };
+    let mut neg = GpuCurrentSource::new(device, Some("neg"));
+    neg.cpu = CurrentSource {
+        offset: Vector3::new(6, 9, 6),
+        size: Vector3::new(1, 3, 3),
+        direction: Axis3D::Z,
+        value: -1.0,
+    };
+    setup.sources.push(pos);
+    setup.sources.push(neg);
+    setup
 }
 
 fn eval_probe_cpu(field: &Array3<f32>, spec: &ProbeSpec) -> f32 {
@@ -72,7 +92,6 @@ fn eval_probe_cpu(field: &Array3<f32>, spec: &ProbeSpec) -> f32 {
 #[pollster::test]
 async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     let (device, queue) = get_test_harness().await;
-    let cfg = compact_dipole_config();
     let total_steps = 35usize;
 
     let mut waveforms = Array2::<f32>::zeros((1, total_steps));
@@ -83,7 +102,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     }
 
     // Reference: step-by-step Engine::step_fdtd (1 submit per step)
-    let mut ref_setup = create_dipole(device.clone(), &cfg).unwrap();
+    let mut ref_setup = build_compact_dipole(device.clone());
     let mut ref_engine = Engine::new(device.clone());
     ref_engine.bake_materials_to_gpu(&queue, &mut ref_setup);
     for t in 0..total_steps {
@@ -92,7 +111,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     }
 
     // Batched waveform table (batch_size = 16 -> 3 submits: 16 + 16 + 3)
-    let wf_setup = create_dipole(device.clone(), &cfg).unwrap();
+    let wf_setup = build_compact_dipole(device.clone());
     let mut wf_sim = Simulation::new_baked(device.clone(), queue.clone(), wf_setup);
     wf_sim
         .run_with_waveforms(&waveforms, 16, None)
@@ -100,7 +119,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
     assert_eq!(wf_sim.current_step(), total_steps);
 
     // Streaming generator (non-divisible batch_size = 11 -> 4 submits: 11 + 11 + 11 + 2)
-    let gen_setup = create_dipole(device.clone(), &cfg).unwrap();
+    let gen_setup = build_compact_dipole(device.clone());
     let mut gen_sim = Simulation::new_baked(device.clone(), queue.clone(), gen_setup);
     gen_sim.run_with_generator(total_steps, 11, None, |step, src_idx| {
         waveforms[[src_idx, step]]
@@ -136,15 +155,14 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 #[pollster::test]
 async fn probes_match_cpu_reductions_across_all_modes_and_components() {
     let (device, queue) = get_test_harness().await;
-    let cfg = compact_differential_config();
-    let setup = create_differential_pair(device.clone(), &cfg).unwrap();
+    let setup = build_compact_differential(device.clone());
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
     let grid = &sim.setup().grid;
-    let z_sub_start = (cfg.pml.thickness.z.neg + cfg.bottom_air_cells + cfg.metal_thickness) as u32;
-    let z_sub_len = cfg.substrate_thickness as u32;
-    let x_probe = (cfg.pml.thickness.x.neg + cfg.port_margin_x + 3) as u32;
-    let y_mid = (cfg.size.y / 2) as u32;
+    let z_sub_start = 6u32;
+    let z_sub_len = 3u32;
+    let x_probe = 9u32;
+    let y_mid = 12u32;
 
     let specs = vec![
         ProbeSpec::point(
@@ -264,17 +282,16 @@ async fn probes_match_cpu_reductions_across_all_modes_and_components() {
 #[pollster::test]
 async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
     let (device, queue) = get_test_harness().await;
-    let cfg = compact_dipole_config();
 
     let mut sim_grow = Simulation::new_baked(
         device.clone(),
         queue.clone(),
-        create_dipole(device.clone(), &cfg).unwrap(),
+        build_compact_dipole(device.clone()),
     );
     let mut sim_reserved = Simulation::new_baked(
         device.clone(),
         queue.clone(),
-        create_dipole(device.clone(), &cfg).unwrap(),
+        build_compact_dipole(device.clone()),
     );
 
     let probe = ProbeSpec::domain_max_abs(
@@ -325,8 +342,7 @@ async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
 #[pollster::test]
 async fn custom_substep_loop_supports_midstep_probing_and_material_rebake() {
     let (device, queue) = get_test_harness().await;
-    let cfg = compact_dipole_config();
-    let setup = create_dipole(device.clone(), &cfg).unwrap();
+    let setup = build_compact_dipole(device.clone());
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
     // Default dipole source is oriented along Z, so apply_sources + step_voltage excites V_z
@@ -388,8 +404,7 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
     let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
     assert_eq!(device.limits().max_storage_buffers_per_shader_stage, 8);
 
-    let cfg = compact_dipole_config();
-    let setup = create_dipole(device.clone(), &cfg).unwrap();
+    let setup = build_compact_dipole(device.clone());
     let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
     // Register one probe on every single FieldComponent (all 6).
@@ -419,8 +434,7 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
 #[pollster::test]
 async fn probe_and_waveform_validation_returns_errors() {
     let (device, queue) = get_test_harness().await;
-    let cfg = compact_dipole_config();
-    let setup = create_dipole(device.clone(), &cfg).unwrap();
+    let setup = build_compact_dipole(device.clone());
     let mut sim = Simulation::new_baked(device, queue, setup);
 
     // Zero size rejected

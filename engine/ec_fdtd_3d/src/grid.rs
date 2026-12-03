@@ -4,6 +4,12 @@ use ndarray::{Array1, Dim, Dimension, Ix};
 use gpu_common::ndgpuarray::NdGpuArrayBinding;
 use crate::cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis};
 
+/// Standard reference electromagnetic material constants.
+pub const AIR_EPSILON_R: f32 = 1.0;
+pub const FR4_EPSILON_R: f32 = 4.4;
+pub const VACUUM_MU_R: f32 = 1.0;
+pub const COPPER_SIGMA: f32 = 5.8e7;
+
 #[derive(Clone)]
 pub struct Grid {
     pub size: Vector3<usize>,

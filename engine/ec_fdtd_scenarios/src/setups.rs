@@ -1,16 +1,16 @@
+//! Reusable preliminary test setup builders (`DipoleConfig`, `SingleEndedPairConfig`,
+//! `DifferentialPairConfig`) moved out of the core `ec_fdtd_3d` solver crate.
+
 use std::ops::Range;
 use cgmath::Vector3;
 use ndarray::s;
 use gpu_common::primitives::Axis3D;
-use crate::{
+use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     runner::{CurrentSource, GpuCurrentSource, Setup},
 };
 
-pub const AIR_EPSILON_R: f32 = 1.0;
-pub const FR4_EPSILON_R: f32 = 4.4;
-pub const VACUUM_MU_R: f32 = 1.0;
-pub const COPPER_SIGMA: f32 = 5.8e7;
+pub use ec_fdtd_3d::grid::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R};
 
 /// Parameters for a centered free-space dipole current source in a CPML-bounded box.
 #[derive(Clone, Debug, PartialEq)]
@@ -332,8 +332,7 @@ impl SingleEndedPairConfig {
     }
 }
 
-/// Builds a single-ended microstrip transmission line: a conductive signal trace over a dielectric
-/// substrate and full-width ground return plane, excited by a vertical port across the substrate.
+/// Builds a single-ended microstrip transmission line over dielectric substrate and ground plane.
 pub fn create_single_ended_pair(
     device: wgpu::Device,
     config: &SingleEndedPairConfig,
@@ -350,13 +349,10 @@ pub fn create_single_ended_pair(
     setup.grid.init_uniform_empty(config.cell_spacing);
     setup.grid.pml = config.pml.clone();
 
-    // Ground plane and substrate span the full XY cross-section so they terminate cleanly in CPML.
     setup.grid.sigma_k.cpu.slice_mut(s![gnd_z.clone(), .., ..]).fill(config.conductor_sigma);
     setup.grid.epsilon_r.cpu.slice_mut(s![sub_z.clone(), .., ..]).fill(config.substrate_epsilon_r);
-    // Signal trace runs along X into both -x and +x CPMLs for matched termination.
     setup.grid.sigma_k.cpu.slice_mut(s![trace_z.clone(), trace_y.clone(), ..]).fill(config.conductor_sigma);
 
-    // Vertical launch port between ground plane and signal trace spanning all trace Vz edges.
     let mut source = GpuCurrentSource::new(device, Some("single_ended_port"));
     source.cpu = CurrentSource {
         offset: Vector3::new(port_x as u32, trace_y.start as u32, sub_z.start as u32),
@@ -420,8 +416,7 @@ impl DifferentialPairConfig {
     }
 }
 
-/// Builds a coupled differential microstrip pair: two parallel signal traces over a shared
-/// dielectric substrate and ground plane, driven by equal-and-opposite vertical launch ports.
+/// Builds a coupled differential microstrip pair over dielectric substrate and ground plane.
 pub fn create_differential_pair(
     device: wgpu::Device,
     config: &DifferentialPairConfig,

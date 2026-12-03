@@ -4,7 +4,6 @@ use ec_fdtd_3d::{
     lumped::{LumpedElement, PecSheet},
     probes::{FieldComponent, ProbeSpec},
     runner::{CurrentSource, Engine, GpuCurrentSource, Setup},
-    setups::{DipoleConfig, create_dipole},
     simulation::{DecayStopConfig, Simulation},
 };
 use gpu_common::{
@@ -326,15 +325,17 @@ async fn decay_stop_and_lumped_elements_fit_webgpu_8_storage_buffer_limit() {
     let mut pml = PmlConfig::uniform(8);
     // Lower CFS alpha_factor so low-frequency modes of this compact 28^3 box are absorbed cleanly.
     pml.alpha_factor = 0.005;
-    let cfg = DipoleConfig {
-        size: Vector3::new(28, 28, 28),
-        cell_spacing: Vector3::new(1.0, 1.0, 1.0),
-        pml,
-        source_length: 1,
-        source_direction: Axis3D::Z,
-        source_amplitude: 1.0,
+    let mut setup = Setup::new(device.clone(), Vector3::new(28, 28, 28));
+    setup.grid.init_unit_empty();
+    setup.grid.pml = pml;
+    let mut src = GpuCurrentSource::new(device.clone(), Some("dipole"));
+    src.cpu = CurrentSource {
+        offset: Vector3::new(14, 14, 14),
+        size: Vector3::new(1, 1, 1),
+        direction: Axis3D::Z,
+        value: 1.0,
     };
-    let mut setup = create_dipole(device.clone(), &cfg).unwrap();
+    setup.sources.push(src);
     // Include a finite PEC scatterer sheet + damped parallel RLC element to exercise all new
     // kernels under the WebGPU 8-storage-buffer limit.
     setup

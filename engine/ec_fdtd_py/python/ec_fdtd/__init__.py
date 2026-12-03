@@ -13,6 +13,7 @@ from ._ec_fdtd import (
     FR4_EPSILON_R,
     VACUUM_MU_R,
     DecayStopResult,
+    PortProbe,
     Simulation,
     WgpuContext,
 )
@@ -62,6 +63,7 @@ __all__ = [
     "VACUUM_MU_R",
     "DecayStopResult",
     "MaterialEditor",
+    "PortProbe",
     "Simulation",
     "WgpuContext",
     "gaussian_pulse",

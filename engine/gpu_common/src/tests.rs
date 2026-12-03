@@ -21,8 +21,12 @@ static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
     adapter
 });
 
+static TEST_DEVICE_QUEUE: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(|| {
+    pollster::block_on(get_test_harness_with_limits(TEST_ADAPTER.limits()))
+});
+
 pub async fn get_test_harness() -> (wgpu::Device, wgpu::Queue) {
-    get_test_harness_with_limits(TEST_ADAPTER.limits()).await
+    TEST_DEVICE_QUEUE.clone()
 }
 
 pub async fn get_test_harness_with_limits(limits: wgpu::Limits) -> (wgpu::Device, wgpu::Queue) {

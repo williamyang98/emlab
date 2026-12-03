@@ -137,11 +137,38 @@ def extract_two_port_network(
     s11 = b1 / safe_a1
     s21 = b2 / safe_a1
 
-    # Effective permittivity from unwrapped transmission phase of V2 / V1
+    # Effective permittivity from unwrapped transmission phase of V2 / V1.
+    # Unwrap outward from the peak spectral bin and anchor the 2*pi branch via a
+    # linear phase intercept over the energetic band so zero-DC (bipolar / bandpass)
+    # pulses are immune to k=0 numerical phase noise.
     ratio_v = v2_f / np.where(np.abs(v1_f) > eps_guard, v1_f, eps_guard)
-    unwrapped_phase = np.unwrap(np.angle(ratio_v))
-    # Ensure DC phase starts near 0 (unwrap removes 2*pi jumps relative to index 0)
-    unwrapped_phase = unwrapped_phase - unwrapped_phase[0]
+    raw_angle = np.angle(ratio_v)
+    v_mag_all = np.abs(v1_f)
+    if freqs.size > 1 and float(np.max(v_mag_all[1:])) > eps_guard:
+        k_peak = 1 + int(np.argmax(v_mag_all[1:]))
+        unwrapped_phase = np.empty_like(raw_angle)
+        unwrapped_phase[k_peak:] = np.unwrap(raw_angle[k_peak:])
+        if k_peak > 0:
+            back = np.unwrap(raw_angle[k_peak::-1])[::-1]
+            unwrapped_phase[: k_peak + 1] = back + (unwrapped_phase[k_peak] - back[-1])
+        strong_phase = (freqs > 0.0) & (v_mag_all >= 0.25 * float(v_mag_all[k_peak]))
+        if int(np.count_nonzero(strong_phase)) >= 2:
+            f_s = freqs[strong_phase]
+            p_s = unwrapped_phase[strong_phase]
+            f_mean = float(np.mean(f_s))
+            p_mean = float(np.mean(p_s))
+            df = f_s - f_mean
+            denom = float(np.dot(df, df))
+            if denom > 0.0:
+                slope = float(np.dot(df, p_s - p_mean)) / denom
+                intercept = p_mean - slope * f_mean
+                branch_shift = round(intercept / (2.0 * math.pi)) * (2.0 * math.pi)
+                unwrapped_phase = unwrapped_phase - branch_shift
+        else:
+            unwrapped_phase = unwrapped_phase - round(float(unwrapped_phase[0]) / (2.0 * math.pi)) * (2.0 * math.pi)
+    else:
+        unwrapped_phase = np.unwrap(raw_angle)
+        unwrapped_phase = unwrapped_phase - unwrapped_phase[0]
     beta = -unwrapped_phase / max(port_separation_m, 1e-18)
     safe_freq = np.where(freqs > 0.0, freqs, 1.0)
     eps_eff = np.where(

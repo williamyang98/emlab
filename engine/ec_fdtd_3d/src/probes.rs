@@ -1,3 +1,6 @@
+use std::ops::Range;
+use std::sync::{Arc, Mutex};
+
 use cgmath::Vector3;
 use futures::channel::oneshot;
 use gpu_common::{
@@ -603,6 +606,281 @@ impl ProbeRecorder {
         drop(mapped);
         readback.unmap();
         result
+    }
+
+    /// Starts a non-blocking GPU-to-CPU snapshot of all currently recorded probe samples.
+    ///
+    /// Poll the returned [`PendingProbeReadback`] with [`PendingProbeReadback::try_take`] on
+    /// subsequent frames without blocking the UI thread (native and `wasm32` safe).
+    pub fn begin_read_all(&self, queue: &wgpu::Queue) -> Option<PendingProbeReadback> {
+        let num_probes = self.specs.len();
+        let num_samples = self.recorded_samples;
+        if num_probes == 0 || num_samples == 0 {
+            return None;
+        }
+        let output_buffer = self.output.as_ref()?;
+        let byte_len = ((num_samples * num_probes) * std::mem::size_of::<f32>()) as u64;
+
+        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe_recorder:async_readback"),
+            size: byte_len,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("probe_recorder:begin_read_all"),
+            });
+        encoder.copy_buffer_to_buffer(output_buffer, 0, &buffer, 0, byte_len);
+        queue.submit([encoder.finish()]);
+
+        let ready = Arc::new(Mutex::new(None));
+        let ready_cb = Arc::clone(&ready);
+        buffer
+            .slice(0..byte_len)
+            .map_async(wgpu::MapMode::Read, move |res| {
+                if let Ok(mut guard) = ready_cb.lock() {
+                    *guard = Some(res);
+                }
+            });
+
+        Some(PendingProbeReadback {
+            buffer,
+            byte_len,
+            num_samples,
+            num_probes,
+            ready,
+        })
+    }
+}
+
+/// Non-blocking in-flight GPU probe readback started by [`ProbeRecorder::begin_read_all`].
+pub struct PendingProbeReadback {
+    buffer: wgpu::Buffer,
+    byte_len: u64,
+    num_samples: usize,
+    num_probes: usize,
+    ready: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+}
+
+impl PendingProbeReadback {
+    /// Polls the GPU non-blockingly and returns the probe sample table once mapping completes.
+    pub fn try_take(&self, device: &wgpu::Device) -> Option<Array2<f32>> {
+        let _ = device.poll(wgpu::PollType::Poll);
+        let status = self.ready.lock().ok()?.take()?;
+        status.ok()?;
+        let mapped = self.buffer.get_mapped_range(0..self.byte_len).ok()?;
+        let values: &[f32] = bytemuck::cast_slice(&mapped);
+        let result = Array2::from_shape_vec((self.num_samples, self.num_probes), values.to_vec())
+            .expect("Probe output shape must match buffer size");
+        drop(mapped);
+        self.buffer.unmap();
+        Some(result)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_and_take(self, device: &wgpu::Device) -> Array2<f32> {
+        device
+            .poll(wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: None,
+            })
+            .unwrap();
+        self.try_take(device)
+            .expect("PendingProbeReadback must be ready after blocking device poll")
+    }
+}
+
+/// Geometry descriptor for registering a spatially co-located `(V, I)` planar transmission-line
+/// port reference plane perpendicular to the X axis.
+///
+/// Follows the EC-FDTD sign & Yee staggering convention:
+/// - `V_port = +sum(Vz)` from `sub_z_range.start` to `sub_z_range.end` at `x = x_index`.
+/// - `I_port = -(sum(Iy_top) - sum(Iy_bot) - sum(Iz_right) + sum(Iz_left))` around the trace,
+///   optionally averaged over `x_index - 1` and `x_index` (`spatial_average_x = true`) so `I_port`
+///   is co-located at the exact plane `x = x_index` of `V_port`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MicrostripPortSpec {
+    pub label: String,
+    pub x_index: usize,
+    pub trace_y_range: Range<usize>,
+    pub sub_z_range: Range<usize>,
+    /// Upper Z cell boundary of the signal trace (`sub_z_range.end` for a zero-thickness PEC sheet,
+    /// or `sub_z_range.end + metal_thickness` for volumetric copper).
+    pub trace_z_end: usize,
+    pub loop_margin_y: usize,
+    pub loop_margin_z: usize,
+    pub spatial_average_x: bool,
+}
+
+impl MicrostripPortSpec {
+    pub fn new(
+        label: impl Into<String>,
+        x_index: usize,
+        trace_y_range: Range<usize>,
+        sub_z_range: Range<usize>,
+        trace_z_end: usize,
+    ) -> Self {
+        Self {
+            label: label.into(),
+            x_index,
+            trace_y_range,
+            sub_z_range,
+            trace_z_end,
+            loop_margin_y: 2,
+            loop_margin_z: 2,
+            spatial_average_x: true,
+        }
+    }
+}
+
+/// Handle to the five GPU probe channels forming one spatially co-located `(V, I)` port plane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortProbe {
+    pub label: String,
+    pub x_index: usize,
+    pub v_probe_id: usize,
+    pub iy_top_id: usize,
+    pub iy_bot_id: usize,
+    pub iz_right_id: usize,
+    pub iz_left_id: usize,
+    pub spatial_average_x: bool,
+}
+
+impl PortProbe {
+    /// Registers the 5 GPU probes (`V`, `Iy_top`, `Iy_bot`, `Iz_right`, `Iz_left`) on `recorder`.
+    pub fn register(
+        recorder: &mut ProbeRecorder,
+        grid: &Grid,
+        spec: &MicrostripPortSpec,
+    ) -> Result<Self, String> {
+        let nx = grid.size.x;
+        let ny = grid.size.y;
+        let nz = grid.size.z;
+        if spec.spatial_average_x && spec.x_index < 1 {
+            return Err("x_index must be >= 1 when spatial_average_x is true".to_owned());
+        }
+        if spec.x_index >= nx {
+            return Err(format!("x_index ({}) must be < nx ({nx})", spec.x_index));
+        }
+        if spec.trace_y_range.is_empty() || spec.trace_y_range.end > ny {
+            return Err(format!(
+                "Invalid trace_y_range ({}..{}) for ny={ny}",
+                spec.trace_y_range.start, spec.trace_y_range.end
+            ));
+        }
+        if spec.sub_z_range.is_empty() || spec.sub_z_range.end > nz {
+            return Err(format!(
+                "Invalid sub_z_range ({}..{}) for nz={nz}",
+                spec.sub_z_range.start, spec.sub_z_range.end
+            ));
+        }
+
+        let y_center = (spec.trace_y_range.start + spec.trace_y_range.end) / 2;
+        let sub_height = spec.sub_z_range.len();
+
+        let j0 = spec.trace_y_range.start.saturating_sub(spec.loop_margin_y).max(1);
+        let j1 = (spec.trace_y_range.end + spec.loop_margin_y).min(ny.saturating_sub(1));
+        let k0 = spec.sub_z_range.end;
+        let k1 = (spec.trace_z_end + spec.loop_margin_z).min(nz.saturating_sub(1));
+        if k0 < 1 || k1 <= k0 {
+            return Err(format!(
+                "Invalid vertical Ampere loop bounds k0={k0}, k1={k1} for nz={nz}"
+            ));
+        }
+        if j1 < j0 {
+            return Err(format!(
+                "Invalid horizontal Ampere loop bounds j0={j0}, j1={j1} for ny={ny}"
+            ));
+        }
+
+        let ix_start = if spec.spatial_average_x {
+            spec.x_index - 1
+        } else {
+            spec.x_index
+        };
+        let ix_len = if spec.spatial_average_x { 2 } else { 1 };
+        let y_span = (j1 - j0 + 1) as u32;
+        let z_span = (k1 - k0 + 1) as u32;
+
+        let v_probe = ProbeSpec::line_voltage(
+            format!("{}:V", spec.label),
+            Axis3D::Z,
+            Vector3::new(spec.x_index as u32, y_center as u32, spec.sub_z_range.start as u32),
+            sub_height as u32,
+        );
+        let iy_top = ProbeSpec::box_probe(
+            format!("{}:Iy_top", spec.label),
+            FieldComponent::Current(Axis3D::Y),
+            Vector3::new(ix_start as u32, j0 as u32, k1 as u32),
+            Vector3::new(ix_len, y_span, 1),
+            ProbeReduction::Sum,
+        );
+        let iy_bot = ProbeSpec::box_probe(
+            format!("{}:Iy_bot", spec.label),
+            FieldComponent::Current(Axis3D::Y),
+            Vector3::new(ix_start as u32, j0 as u32, (k0 - 1) as u32),
+            Vector3::new(ix_len, y_span, 1),
+            ProbeReduction::Sum,
+        );
+        let iz_right = ProbeSpec::box_probe(
+            format!("{}:Iz_right", spec.label),
+            FieldComponent::Current(Axis3D::Z),
+            Vector3::new(ix_start as u32, j1 as u32, k0 as u32),
+            Vector3::new(ix_len, 1, z_span),
+            ProbeReduction::Sum,
+        );
+        let iz_left = ProbeSpec::box_probe(
+            format!("{}:Iz_left", spec.label),
+            FieldComponent::Current(Axis3D::Z),
+            Vector3::new(ix_start as u32, (j0 - 1) as u32, k0 as u32),
+            Vector3::new(ix_len, 1, z_span),
+            ProbeReduction::Sum,
+        );
+
+        // Validate all 5 before mutating recorder so partial registration cannot occur on error.
+        for s in [&v_probe, &iy_top, &iy_bot, &iz_right, &iz_left] {
+            s.validate(grid)?;
+        }
+
+        let v_probe_id = recorder.add_probe(grid, v_probe)?;
+        let iy_top_id = recorder.add_probe(grid, iy_top)?;
+        let iy_bot_id = recorder.add_probe(grid, iy_bot)?;
+        let iz_right_id = recorder.add_probe(grid, iz_right)?;
+        let iz_left_id = recorder.add_probe(grid, iz_left)?;
+
+        Ok(Self {
+            label: spec.label.clone(),
+            x_index: spec.x_index,
+            v_probe_id,
+            iy_top_id,
+            iy_bot_id,
+            iz_right_id,
+            iz_left_id,
+            spatial_average_x: spec.spatial_average_x,
+        })
+    }
+
+    /// Extracts `(V(t), I(t))` time series (in Volts and Amperes) from a raw `[samples, probes]`
+    /// GPU probe matrix using the exact EC-FDTD Ampere-loop sign convention.
+    pub fn extract_vi(&self, raw_probes: &Array2<f32>) -> (Vec<f64>, Vec<f64>) {
+        let n = raw_probes.nrows();
+        let scale = if self.spatial_average_x { 0.5 } else { 1.0 };
+        let mut v_t = Vec::with_capacity(n);
+        let mut i_t = Vec::with_capacity(n);
+        for row in 0..n {
+            let v = raw_probes[[row, self.v_probe_id]] as f64;
+            let iy_top = raw_probes[[row, self.iy_top_id]] as f64;
+            let iy_bot = raw_probes[[row, self.iy_bot_id]] as f64;
+            let iz_right = raw_probes[[row, self.iz_right_id]] as f64;
+            let iz_left = raw_probes[[row, self.iz_left_id]] as f64;
+            let i_loop = -(iy_top - iy_bot - iz_right + iz_left) * scale;
+            v_t.push(v);
+            i_t.push(i_loop);
+        }
+        (v_t, i_t)
     }
 }
 

@@ -169,6 +169,18 @@ pub fn extract_array2_f32(obj: &Bound<'_, PyAny>, num_sources: usize) -> PyResul
     ))
 }
 
+pub fn extract_matrix_f32(obj: &Bound<'_, PyAny>) -> PyResult<Array2<f32>> {
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f32>>() {
+        return Ok(arr.as_array().to_owned());
+    }
+    if let Ok(arr) = obj.extract::<PyReadonlyArray2<'_, f64>>() {
+        return Ok(arr.as_array().mapv(|x| x as f32));
+    }
+    Err(PyValueError::new_err(
+        "Expected a 2D float32/float64 NumPy array of shape (num_samples, num_probes)",
+    ))
+}
+
 pub fn extract_array3_f32(obj: &Bound<'_, PyAny>, expected_shape: [usize; 3]) -> PyResult<Array3<f32>> {
     let arr = if let Ok(a) = obj.extract::<PyReadonlyArray3<'_, f32>>() {
         a.as_array().to_owned()

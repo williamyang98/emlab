@@ -9,11 +9,12 @@ This document explains how every part of the workspace is structured, built, run
 | Path | Language | Role |
 | --- | --- | --- |
 | `engine/gpu_common` | Rust | Shared `wgpu` helpers (`NdGpuArray`, `GpuBufferBinding`, `WgpuContext`, `Camera2D`, test harness) |
-| `engine/ec_fdtd_3d` | Rust + WGSL | Core headless 3D Equivalent-Circuit FDTD solver, CFS-CPML, setups, GPU probes, and `Simulation` facade |
+| `engine/ec_fdtd_3d` | Rust + WGSL | Core headless 3D Equivalent-Circuit FDTD solver, CFS-CPML, 2D PEC sheets, lumped RLC elements, GPU probes (`PortProbe`, `PendingProbeReadback`), and `Simulation` facade |
+| `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (16 built-in cases), analytical RF formulas, `ScenarioReport` (`MetricCheck`, `PlotData`, `InfoRow`), and full Rust E2E RF integration tests |
 | `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
-| `engine/visualiser_ui` | Rust | Platform-agnostic `egui` + `egui-wgpu` UI, 2D slice & 3D volume viewers, setup editor, and `SimulationDriver` trait (no `winit` or `std::thread`) |
-| `engine/visualiser` | Rust | Native desktop `winit` window host + reusable launch/inspection APIs (`launch_driver`, `inspect_simulation`, `run_simulation_visualiser`) |
-| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing headless batched execution, custom sub-step loops, probes, and zero-copy live visualiser inspection |
+| `engine/visualiser_ui` | Rust | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` UI, 2D slice & 3D volume viewers, `ScenarioDriver`, and `SimulationDriver` trait (no `winit`, `std::thread`, or blocking polls) |
+| `engine/visualiser` | Rust | Native desktop `winit` window host launching the `ScenarioDriver` workbench + reusable launch/inspection APIs (`launch_driver`, `inspect_simulation`, `run_simulation_visualiser`) |
+| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `Simulation(...)`, `edit_materials()`, `PortProbe`, PEC sheets, lumped RLC, `run_until_decayed()`, `ec_fdtd.rf`, and zero-copy live visualiser inspection |
 | `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, and LaTeX equation generator (`proofs/equations.tex`) |
 
 ---
@@ -51,32 +52,43 @@ python -m pip install -r requirements.txt
 
 ---
 
-## 3. Rust Workspace (Core Solver & Desktop Visualiser)
+## 3. Rust Workspace (Core Solver, Validation Suite & Desktop Visualiser)
 
-Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `electrostatic_3d`, `visualiser_ui`, `visualiser`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
+Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `visualiser`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
 
-### Build & Run the Desktop Visualiser
+### Build & Run the Desktop Visualiser Workbench
 ```bash
 # Debug build
 cargo run -p visualiser
 
-# Release build (recommended for interactive 3D/2D performance)
+# Release build (recommended for interactive 3D/2D performance and live RF plots)
 cargo run --release -p visualiser
 ```
+
+The desktop visualiser opens directly into the `ScenarioDriver` workbench where you can switch between all 16 validation scenarios (core setups, microstrip $Z_0$, stepped-impedance S-parameters, 2D PEC sheets, lumped loads, and RC/LC circuits), edit parameters, inspect 3D/2D fields, and view live `egui_plot` curves and PASS/FAIL metrics.
 
 ### Run Rust Tests
 ```bash
 # Run all unit and GPU integration tests across the default Rust crates
 cargo test
 
-# Run a specific crate or integration test target
+# Run specific core solver test targets
 cargo test -p ec_fdtd_3d --test runner
-cargo test -p ec_fdtd_3d --test setup
 cargo test -p ec_fdtd_3d --test simulation
+cargo test -p ec_fdtd_3d --test lumped
+
+# Run full E2E RF validation suites in ec_fdtd_scenarios
+cargo test -p ec_fdtd_scenarios --test rf_formulas
+cargo test -p ec_fdtd_scenarios --test setups
+cargo test -p ec_fdtd_scenarios --test microstrip_impedance
+cargo test -p ec_fdtd_scenarios --test microstrip_sparams
+cargo test -p ec_fdtd_scenarios --test lumped_and_pec
+
+# Run headless visualiser_ui viewer, driver, and scenario workbench tests
 cargo test -p visualiser_ui --test drivers
+cargo test -p visualiser_ui --test scenarios
 cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
-cargo test -p visualiser_ui --test setup_presets
 ```
 
 ---
@@ -100,6 +112,8 @@ python -m maturin develop --release --manifest-path engine/ec_fdtd_py/Cargo.toml
 *(Note: `maturin` automatically picks up `features = ["extension-module"]` and `python-source = "python"` from `engine/ec_fdtd_py/pyproject.toml`.)*
 
 ### Run Python Binding Tests & Type Checks
+The full parametric RF physics validation suite lives in Rust (`engine/ec_fdtd_scenarios/tests/`). The Python test suite focuses on PyO3/NumPy binding contracts (`test_ec_fdtd.py`), pure-NumPy `ec_fdtd.rf` utilities (`test_rf_utils.py`), and concise Python-authored E2E smoke tests (`test_python_e2e_smoke.py`).
+
 ```bash
 # Run pytest suite (requires maturin develop first)
 python -m pytest -v engine/ec_fdtd_py/tests
@@ -141,7 +155,7 @@ python -m proofs.print_equations
 With `venv` activated from the repository root:
 
 ```bash
-# 1. Pure-Rust workspace tests (solver, CPML, setups, probes, viewers, drivers)
+# 1. Pure-Rust workspace tests (solver, CPML, lumped/PEC, 16 RF scenarios, viewers, drivers)
 cargo test
 
 # 2. Rebuild & test Python/NumPy bindings
@@ -158,6 +172,6 @@ python -m mypy
 
 ## 7. Key Architectural Constraints
 
-- **WebGPU 8-storage-buffer limit:** Every WGSL shader stage must bind at most **8 storage buffers** (`wgpu::Limits::default().max_storage_buffers_per_shader_stage == 8`) so the solver remains portable to browsers/WASM. This is enforced by `engine_runs_within_webgpu_8_storage_buffer_limit` (`tests/runner.rs`), `simulation_and_probes_run_within_webgpu_8_storage_buffer_limit` (`tests/simulation.rs`), and `test_microstrip_presets_and_strict_webgpu_limits` (`test_ec_fdtd.py`).
-- **Platform-agnostic `visualiser_ui`:** Keep `engine/visualiser_ui` free of `winit`, `std::thread`, and blocking `device.poll` calls so it stays portable to native desktop, `eframe`, and `wasm32`. Store `wgpu` handles inside `egui_wgpu::Renderer::callback_resources` (not inside `CallbackTrait` structs) so callbacks remain `Send + Sync` on `wasm32`.
+- **WebGPU 8-storage-buffer limit:** Every WGSL shader stage must bind at most **8 storage buffers** (`wgpu::Limits::default().max_storage_buffers_per_shader_stage == 8`) so the solver remains portable to browsers/WASM. This is enforced by `engine_runs_within_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/runner.rs`), `simulation_and_probes_run_within_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/simulation.rs`), `decay_stop_and_lumped_elements_fit_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/lumped.rs`), and `test_port_probe_multi_source_and_strict_webgpu_limits` (`test_ec_fdtd.py`).
+- **Platform-agnostic `visualiser_ui`:** Keep `engine/visualiser_ui` free of `winit`, `std::thread`, and blocking `device.poll` calls so it stays portable to native desktop, `eframe`, and `wasm32`. Live probe readbacks use non-blocking `PendingProbeReadback::try_take`, and `wgpu` handles live inside `egui_wgpu::Renderer::callback_resources` (not inside `CallbackTrait` structs) so callbacks remain `Send + Sync` on `wasm32`.
 - **GPU buffer layouts:** Uniform and storage structs shared with WGSL must be `#[repr(C)]`, derive `bytemuck::Pod` / `Zeroable`, and include compile-time size/offset assertions matching WGSL alignment rules.

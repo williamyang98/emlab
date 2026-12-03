@@ -3,11 +3,6 @@ use std::ops::{Deref, DerefMut};
 use cgmath::Vector3;
 use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
 
-use crate::{
-    controller::SimulationController,
-    setup_config::{ExcitationConfig, SetupEditor, SetupKind, SetupPreset},
-};
-
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
 #[derive(Clone, Debug)]
 pub struct DriverStatus {
@@ -23,8 +18,9 @@ pub struct DriverStatus {
 
 /// Pluggable backend for [`crate::app::VisualiserUi`].
 ///
-/// Decouples the 2D/3D visualiser UI from built-in setup presets so the same UI can drive:
-/// - [`PresetDriver`]: interactive built-in setup editor (standalone desktop and WASM apps).
+/// Decouples the 2D/3D visualiser UI from any specific simulation source so the same UI can drive:
+/// - [`crate::scenario_ui::ScenarioDriver`]: built-in RF/physics validation scenarios with live
+///   `egui_plot` charts, error metrics, setup info, and parameter editing (desktop and WASM).
 /// - [`CustomSimulationDriver`]: any externally constructed [`Simulation`] (e.g. Rust tests,
 ///   headless scripts, or Python/NumPy bindings) with constant sources, a custom step callback,
 ///   or read-only inspection.
@@ -41,12 +37,32 @@ pub trait SimulationDriver {
     fn step(&mut self, steps: usize);
     fn reset(&mut self);
 
+    /// Polls any non-blocking GPU readbacks (e.g. live probe buffers). Returns `true` when the
+    /// UI should repaint (either because fresh data arrived or an async map is still in flight).
+    fn poll_async(&mut self) -> bool {
+        false
+    }
+
+    /// Returns `true` if a menu or external action replaced the active [`Setup`] / [`Grid`] and
+    /// the 2D/3D viewers must rebind their GPU buffers.
+    fn take_grid_rebind(&mut self) -> bool {
+        false
+    }
+
     fn has_side_panel(&self) -> bool {
         false
     }
 
     fn side_panel_title(&self) -> &str {
         "Configuration"
+    }
+
+    fn has_bottom_panel(&self) -> bool {
+        false
+    }
+
+    fn bottom_panel_title(&self) -> &str {
+        "Plots & Metrics"
     }
 
     fn render_menu_items(&mut self, _ui: &mut egui::Ui, _show_side_panel: &mut bool) {}
@@ -56,154 +72,9 @@ pub trait SimulationDriver {
     fn render_side_panel(&mut self, _ui: &mut egui::Ui) -> bool {
         false
     }
-}
 
-/// Built-in interactive preset driver combining [`SimulationController`] and [`SetupEditor`].
-pub struct PresetDriver {
-    controller: SimulationController,
-    editor: SetupEditor,
-}
-
-impl PresetDriver {
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        initial_preset: SetupPreset,
-        initial_excitation: ExcitationConfig,
-    ) -> Result<Self, String> {
-        let controller = SimulationController::new(
-            device,
-            queue,
-            &initial_preset,
-            initial_excitation,
-        )?;
-        Ok(Self {
-            controller,
-            editor: SetupEditor::new(initial_preset, initial_excitation),
-        })
-    }
-
-    pub fn controller(&self) -> &SimulationController {
-        &self.controller
-    }
-
-    pub fn controller_mut(&mut self) -> &mut SimulationController {
-        &mut self.controller
-    }
-
-    pub fn editor(&self) -> &SetupEditor {
-        &self.editor
-    }
-
-    pub fn editor_mut(&mut self) -> &mut SetupEditor {
-        &mut self.editor
-    }
-}
-
-impl SimulationDriver for PresetDriver {
-    fn setup(&self) -> &Setup {
-        self.controller.setup()
-    }
-
-    fn status(&self) -> DriverStatus {
-        let stats = self.controller.stats();
-        DriverStatus {
-            title: stats.active_setup_kind.label().to_owned(),
-            current_step: stats.current_step,
-            is_running: stats.is_running,
-            pml_enabled: stats.pml_enabled,
-            grid_size: stats.active_grid_size,
-            can_step: true,
-            can_reset: true,
-            last_error: stats.last_error.clone(),
-        }
-    }
-
-    fn suggested_z_slice(&self) -> usize {
-        self.controller.stats().suggested_z_slice
-    }
-
-    fn set_running(&mut self, running: bool) {
-        self.controller.set_running(running);
-    }
-
-    fn step(&mut self, steps: usize) {
-        self.controller.step(steps);
-    }
-
-    fn reset(&mut self) {
-        self.controller.reset();
-    }
-
-    fn has_side_panel(&self) -> bool {
-        true
-    }
-
-    fn side_panel_title(&self) -> &str {
-        "Setup Config"
-    }
-
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
-        ui.menu_button("Setups", |ui| {
-            for kind in SetupKind::ALL {
-                let is_selected = self.editor.selected == kind;
-                if ui.selectable_label(is_selected, kind.label()).clicked() {
-                    self.editor.select_kind(kind);
-                    *show_side_panel = true;
-                    ui.close();
-                }
-            }
-            ui.separator();
-            ui.checkbox(show_side_panel, "Show Configuration Panel");
-        });
-    }
-
-    fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut grid_changed = false;
-        if let Some((preset, excitation)) = self.editor.render(ui)
-            && self.controller.load_setup(&preset, excitation).is_ok()
-        {
-            self.editor.mark_applied(preset, excitation);
-            grid_changed = true;
-        }
-        grid_changed
-    }
-}
-
-impl SimulationDriver for SimulationController {
-    fn setup(&self) -> &Setup {
-        SimulationController::setup(self)
-    }
-
-    fn status(&self) -> DriverStatus {
-        let stats = self.stats();
-        DriverStatus {
-            title: stats.active_setup_kind.label().to_owned(),
-            current_step: stats.current_step,
-            is_running: stats.is_running,
-            pml_enabled: stats.pml_enabled,
-            grid_size: stats.active_grid_size,
-            can_step: true,
-            can_reset: true,
-            last_error: stats.last_error.clone(),
-        }
-    }
-
-    fn suggested_z_slice(&self) -> usize {
-        self.stats().suggested_z_slice
-    }
-
-    fn set_running(&mut self, running: bool) {
-        SimulationController::set_running(self, running);
-    }
-
-    fn step(&mut self, steps: usize) {
-        SimulationController::step(self, steps);
-    }
-
-    fn reset(&mut self) {
-        SimulationController::reset(self);
-    }
+    /// Renders optional bottom-panel plots or diagnostics (e.g. `egui_plot` live charts).
+    fn render_bottom_panel(&mut self, _ui: &mut egui::Ui) {}
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such
@@ -412,7 +283,10 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.label("Grid size:");
-                    ui.label(format!("{} × {} × {}", setup.size.x, setup.size.y, setup.size.z));
+                    ui.label(format!(
+                        "{} × {} × {}",
+                        setup.size.x, setup.size.y, setup.size.z
+                    ));
                     ui.end_row();
 
                     ui.label("Timestep dt:");

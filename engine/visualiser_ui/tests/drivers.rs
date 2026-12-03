@@ -3,8 +3,11 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
     probes::{FieldComponent, ProbeSpec},
     runner::Engine,
-    setups::{DipoleConfig, create_dipole},
     simulation::Simulation,
+};
+use ec_fdtd_scenarios::{
+    ScenarioId,
+    setups::{DipoleConfig, create_dipole},
 };
 use gpu_common::{primitives::Axis3D, tests::get_test_harness};
 use visualiser_ui::{
@@ -12,7 +15,6 @@ use visualiser_ui::{
     driver::{
         CustomSimulationDriver, SetupInspector, SimulationDriver, SimulationRef, StepAction,
     },
-    setup_config::{ExcitationConfig, SetupKind, SetupPreset},
 };
 
 fn compact_dipole_cfg() -> DipoleConfig {
@@ -179,7 +181,7 @@ async fn custom_driver_constant_sources_and_read_only_modes() {
 }
 
 #[pollster::test]
-async fn setup_inspector_and_preset_driver_render_both_viewer_modes() {
+async fn setup_inspector_and_scenario_driver_render_both_viewer_modes() {
     let (device, queue) = get_test_harness().await;
     let cfg = compact_dipole_cfg();
 
@@ -209,16 +211,24 @@ async fn setup_inspector_and_preset_driver_render_both_viewer_modes() {
         run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
     }
 
-    // Default PresetDriver via VisualiserUi::new
-    let preset = SetupPreset::Dipole(cfg);
-    let excitation = ExcitationConfig::for_setup(SetupKind::Dipole);
-    let mut ui_app = VisualiserUi::new(device.clone(), queue.clone(), preset, excitation)
-        .expect("preset visualiser ui");
+    // Default ScenarioDriver via VisualiserUi::new with live egui_plot bottom panel
+    let mut ui_app = VisualiserUi::new(device.clone(), queue.clone(), ScenarioId::LumpedRcStep)
+        .expect("scenario visualiser ui");
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
-    ui_app.driver_mut().step(4);
-    assert_eq!(ui_app.controller().stats().current_step, 4);
+    assert!(ui_app.driver().has_side_panel());
+    assert!(ui_app.driver().has_bottom_panel());
+
+    ui_app.driver_mut().step(40);
+    ui_app.driver_mut().refresh_report().await;
+    assert_eq!(ui_app.driver().status().current_step, 40);
+    assert!(!ui_app.driver().report().plots.is_empty());
+    assert!(!ui_app.driver().report().info.is_empty());
+
+    // Render full UI including side metrics/info/params panel and bottom egui_plot chart
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+    ui_app.set_viewer_kind(ViewerKind::Slice2D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 
     let driver = ui_app.into_driver();
-    assert_eq!(driver.controller().stats().current_step, 4);
+    assert_eq!(driver.status().current_step, 40);
 }

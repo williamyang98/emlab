@@ -44,7 +44,40 @@ class DecayStopResult:
     def final_decay_db(self) -> float: ...
 
 
+class PortProbe:
+    @property
+    def label(self) -> str: ...
+    @property
+    def x_index(self) -> int: ...
+    @property
+    def v_probe_id(self) -> int: ...
+    @property
+    def iy_top_id(self) -> int: ...
+    @property
+    def iy_bot_id(self) -> int: ...
+    @property
+    def iz_right_id(self) -> int: ...
+    @property
+    def iz_left_id(self) -> int: ...
+    @property
+    def spatial_average_x(self) -> bool: ...
+    def extract_vi(
+        self,
+        probe_matrix: ArrayLike,
+    ) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+
+
 class Simulation:
+    def __init__(
+        self,
+        size: tuple[int, int, int],
+        cell_spacing: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        pml: PmlSpec = None,
+        dt: float | None = None,
+        bake: bool = False,
+        context: WgpuContext | None = None,
+    ) -> None: ...
+
     @classmethod
     def empty(
         cls,
@@ -53,56 +86,6 @@ class Simulation:
         pml: PmlSpec = None,
         dt: float | None = None,
         bake: bool = False,
-        context: WgpuContext | None = None,
-    ) -> Simulation: ...
-
-    @classmethod
-    def dipole(
-        cls,
-        size: tuple[int, int, int] | None = None,
-        cell_spacing: tuple[float, float, float] | None = None,
-        pml: PmlSpec = None,
-        source_length: int | None = None,
-        source_direction: Axis | None = None,
-        source_amplitude: float | None = None,
-        bake: bool = True,
-        context: WgpuContext | None = None,
-    ) -> Simulation: ...
-
-    @classmethod
-    def single_ended_pair(
-        cls,
-        size: tuple[int, int, int] | None = None,
-        cell_spacing: tuple[float, float, float] | None = None,
-        pml: PmlSpec = None,
-        bottom_air_cells: int | None = None,
-        metal_thickness: int | None = None,
-        substrate_thickness: int | None = None,
-        trace_width: int | None = None,
-        port_margin_x: int | None = None,
-        substrate_epsilon_r: float | None = None,
-        conductor_sigma: float | None = None,
-        source_amplitude: float | None = None,
-        bake: bool = True,
-        context: WgpuContext | None = None,
-    ) -> Simulation: ...
-
-    @classmethod
-    def differential_pair(
-        cls,
-        size: tuple[int, int, int] | None = None,
-        cell_spacing: tuple[float, float, float] | None = None,
-        pml: PmlSpec = None,
-        bottom_air_cells: int | None = None,
-        metal_thickness: int | None = None,
-        substrate_thickness: int | None = None,
-        trace_width: int | None = None,
-        trace_gap: int | None = None,
-        port_margin_x: int | None = None,
-        substrate_epsilon_r: float | None = None,
-        conductor_sigma: float | None = None,
-        source_amplitude: float | None = None,
-        bake: bool = True,
         context: WgpuContext | None = None,
     ) -> Simulation: ...
 
@@ -257,6 +240,17 @@ class Simulation:
 
     def add_domain_energy_probe(self, label: str, field: FieldName) -> int: ...
     def add_domain_max_abs_probe(self, label: str, field: FieldName) -> int: ...
+    def add_microstrip_port(
+        self,
+        label: str,
+        x_index: int,
+        trace_y_range: tuple[int, int],
+        sub_z_range: tuple[int, int],
+        trace_z_end: int,
+        loop_margin_y: int = 2,
+        loop_margin_z: int = 2,
+        spatial_average_x: bool = True,
+    ) -> PortProbe: ...
     def probe_labels(self) -> list[str]: ...
     def record_probes(self) -> int | None: ...
     def clear_probe_samples(self) -> None: ...
