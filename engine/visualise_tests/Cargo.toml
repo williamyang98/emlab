@@ -1,0 +1,24 @@
+[package]
+name = "visualise_tests"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+cgmath = { workspace = true }
+eframe = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_plot = { workspace = true }
+env_logger = { workspace = true }
+log = { workspace = true }
+ndarray = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+gpu_common = { path = "../gpu_common" }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[dev-dependencies]
+egui-wgpu = { workspace = true }
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }

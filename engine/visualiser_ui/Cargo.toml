@@ -14,10 +14,10 @@ log = { workspace = true }
 ndarray = { workspace = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
-ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
 
 [dev-dependencies]
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 futures = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }

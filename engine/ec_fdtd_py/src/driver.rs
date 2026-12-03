@@ -3,6 +3,7 @@ use pyo3::prelude::*;
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
     ec_fdtd_3d_viewer::GridComponents,
+    overlays::{OverlayVisibility, SceneOverlay},
 };
 
 use crate::PySimulation;
@@ -20,6 +21,8 @@ pub struct PyCallbackDriver {
     is_running: bool,
     suggested_z: usize,
     last_error: Option<String>,
+    overlay: SceneOverlay,
+    visibility: OverlayVisibility,
 }
 
 impl PyCallbackDriver {
@@ -30,6 +33,7 @@ impl PyCallbackDriver {
         on_step: Py<PyAny>,
     ) -> Self {
         let suggested_z = sim.setup().size.z / 2;
+        let overlay = SceneOverlay::from_simulation(&sim);
         Self {
             title,
             sim: Some(sim),
@@ -38,6 +42,8 @@ impl PyCallbackDriver {
             is_running: false,
             suggested_z,
             last_error: None,
+            overlay,
+            visibility: OverlayVisibility::default(),
         }
     }
 
@@ -82,6 +88,14 @@ impl SimulationDriver for PyCallbackDriver {
 
     fn suggested_z_slice(&self) -> usize {
         self.suggested_z
+    }
+
+    fn scene_overlay(&self) -> Option<&SceneOverlay> {
+        Some(&self.overlay)
+    }
+
+    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
+        Some(self.visibility)
     }
 
     fn set_running(&mut self, running: bool) {
@@ -130,12 +144,14 @@ impl SimulationDriver for PyCallbackDriver {
                 self.last_error = Some(err);
             }
         }
+        self.overlay = SceneOverlay::from_simulation(self.sim());
     }
 
     fn reset(&mut self) {
         self.is_running = false;
         self.last_error = None;
         self.sim_mut().reset_fields();
+        self.overlay = SceneOverlay::from_simulation(self.sim());
     }
 
     fn has_side_panel(&self) -> bool {

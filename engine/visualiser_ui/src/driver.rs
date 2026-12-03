@@ -3,7 +3,10 @@ use std::ops::{Deref, DerefMut};
 use cgmath::Vector3;
 use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
 
-use crate::ec_fdtd_3d_viewer::GridComponents;
+use crate::{
+    ec_fdtd_3d_viewer::GridComponents,
+    overlays::{OverlayVisibility, SceneOverlay},
+};
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
 #[derive(Clone, Debug)]
@@ -33,6 +36,16 @@ pub trait SimulationDriver {
 
     fn suggested_z_slice(&self) -> usize {
         self.grid_components().grid_size.z / 2
+    }
+
+    /// Optional setup/probe/source/PEC/lumped overlay rendered on top of the 3D and 2D viewers.
+    fn scene_overlay(&self) -> Option<&SceneOverlay> {
+        None
+    }
+
+    /// Optional overlay visibility toggles corresponding to [`Self::scene_overlay`].
+    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
+        None
     }
 
     fn set_running(&mut self, running: bool);
@@ -130,6 +143,8 @@ pub struct CustomSimulationDriver<'a> {
     is_running: bool,
     suggested_z: usize,
     last_error: Option<String>,
+    overlay: SceneOverlay,
+    visibility: OverlayVisibility,
 }
 
 impl<'a> CustomSimulationDriver<'a> {
@@ -139,6 +154,7 @@ impl<'a> CustomSimulationDriver<'a> {
         action: StepAction<'a>,
     ) -> Self {
         let suggested_z = sim.setup().size.z / 2;
+        let overlay = SceneOverlay::from_simulation(&sim);
         Self {
             title: title.into(),
             sim,
@@ -146,6 +162,8 @@ impl<'a> CustomSimulationDriver<'a> {
             is_running: false,
             suggested_z,
             last_error: None,
+            overlay,
+            visibility: OverlayVisibility::default(),
         }
     }
 
@@ -221,6 +239,14 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
         self.suggested_z
     }
 
+    fn scene_overlay(&self) -> Option<&SceneOverlay> {
+        Some(&self.overlay)
+    }
+
+    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
+        Some(self.visibility)
+    }
+
     fn set_running(&mut self, running: bool) {
         if matches!(self.action, StepAction::ReadOnly) {
             self.is_running = false;
@@ -252,6 +278,7 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
             }
             StepAction::ReadOnly => {}
         }
+        self.overlay = SceneOverlay::from_simulation(&self.sim);
     }
 
     fn reset(&mut self) {
@@ -261,6 +288,7 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
         self.is_running = false;
         self.last_error = None;
         self.sim.reset_fields();
+        self.overlay = SceneOverlay::from_simulation(&self.sim);
     }
 
     fn has_side_panel(&self) -> bool {

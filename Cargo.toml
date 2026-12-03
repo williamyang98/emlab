@@ -6,7 +6,8 @@ members = [
     "engine/ec_fdtd_scenarios",
     "engine/electrostatic_3d",
     "engine/gpu_common",
-    "engine/visualiser",
+    "engine/visualise_running",
+    "engine/visualise_tests",
     "engine/visualiser_ui",
 ]
 default-members = [
@@ -14,7 +15,8 @@ default-members = [
     "engine/ec_fdtd_scenarios",
     "engine/electrostatic_3d",
     "engine/gpu_common",
-    "engine/visualiser",
+    "engine/visualise_running",
+    "engine/visualise_tests",
     "engine/visualiser_ui",
 ]
 

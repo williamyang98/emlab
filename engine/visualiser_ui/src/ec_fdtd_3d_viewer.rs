@@ -19,7 +19,10 @@ use gpu_common::{
     primitives::{Axis3D, HasAxis3D, Topology3D},
 };
 
-use crate::offscreen::SliceCameraConfig;
+use crate::{
+    offscreen::SliceCameraConfig,
+    overlays::{OverlayVisibility, SceneOverlay, SliceProjection2D, paint_2d_overlays},
+};
 
 static NEXT_GRID_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -35,6 +38,8 @@ pub struct GridComponents {
     pub grid_size: Vector3<usize>,
     pub physical_min: Vector2<f32>,
     pub physical_extent: Vector2<f32>,
+    pub x_lines_cpu: Vec<f32>,
+    pub y_lines_cpu: Vec<f32>,
     pub grid_lines: Vector3<NdGpuArray<f32, 1>>,
     pub voltage: Vector3<NdGpuArray<f32, 3>>,
     pub current: Vector3<NdGpuArray<f32, 3>>,
@@ -43,10 +48,12 @@ pub struct GridComponents {
 
 impl<'a> From<&'a Grid> for GridComponents {
     fn from(grid: &'a Grid) -> Self {
-        let x_min = grid.grid_lines.x.cpu[0];
-        let x_max = grid.grid_lines.x.cpu[grid.size.x];
-        let y_min = grid.grid_lines.y.cpu[0];
-        let y_max = grid.grid_lines.y.cpu[grid.size.y];
+        let x_lines_cpu = grid.grid_lines.x.cpu.to_vec();
+        let y_lines_cpu = grid.grid_lines.y.cpu.to_vec();
+        let x_min = x_lines_cpu[0];
+        let x_max = x_lines_cpu[grid.size.x];
+        let y_min = y_lines_cpu[0];
+        let y_max = y_lines_cpu[grid.size.y];
         let width = (x_max - x_min).abs();
         let height = (y_max - y_min).abs();
         let (physical_min, physical_extent) = if width > 0.0 && height > 0.0 {
@@ -61,6 +68,8 @@ impl<'a> From<&'a Grid> for GridComponents {
             grid_size: grid.size,
             physical_min,
             physical_extent,
+            x_lines_cpu,
+            y_lines_cpu,
             grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
             voltage: grid.voltage.as_vec_ref().map(|x| x.clone()),
             current: grid.current.as_vec_ref().map(|x| x.clone()),
@@ -317,6 +326,8 @@ pub struct GridViewer {
     axis_mode: Axis3D,
     components: Option<GridComponents>,
     components_dirty: bool,
+    scene_overlay: Option<SceneOverlay>,
+    overlay_visibility: OverlayVisibility,
 }
 
 impl GridViewer {
@@ -337,7 +348,18 @@ impl GridViewer {
             axis_mode: Axis3D::X,
             components: None,
             components_dirty: true,
+            scene_overlay: None,
+            overlay_visibility: OverlayVisibility::default(),
         }
+    }
+
+    pub fn set_scene_overlay(
+        &mut self,
+        overlay: Option<SceneOverlay>,
+        visibility: OverlayVisibility,
+    ) {
+        self.scene_overlay = overlay;
+        self.overlay_visibility = visibility;
     }
 
     pub fn set_components(&mut self, components: GridComponents) {
@@ -635,7 +657,7 @@ impl GridViewer {
         );
         ui.painter().rect_filled(rect, 0.0, clear_color32);
 
-        if self.components.is_some() {
+        if let Some(components) = &self.components {
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                 rect,
                 GridSlicePaintCallback {
@@ -651,6 +673,18 @@ impl GridViewer {
                     camera_aspect_ratio: self.camera_aspect_ratio,
                 },
             ));
+            if let Some(overlay) = &self.scene_overlay {
+                let proj = SliceProjection2D {
+                    rect,
+                    zoom: self.camera_zoom,
+                    offset: self.camera_offset,
+                    aspect_ratio: self.camera_aspect_ratio,
+                    z_slice: self.z_slice,
+                    x_lines: &components.x_lines_cpu,
+                    y_lines: &components.y_lines_cpu,
+                };
+                paint_2d_overlays(ui.painter(), &proj, overlay, self.overlay_visibility);
+            }
         }
 
         ui.painter().rect_stroke(

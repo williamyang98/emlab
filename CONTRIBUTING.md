@@ -12,9 +12,10 @@ This document explains how every part of the workspace is structured, built, run
 | `engine/ec_fdtd_3d` | Rust + WGSL | Core headless 3D Equivalent-Circuit FDTD solver, CFS-CPML, 2D PEC sheets, lumped RLC elements, GPU probes (`PortProbe`, `PendingProbeReadback`), and `Simulation` facade |
 | `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (16 built-in cases), analytical RF formulas, `ScenarioReport` (`MetricCheck`, `PlotData`, `InfoRow`), and full Rust E2E RF integration tests |
 | `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
-| `engine/visualiser_ui` | Rust | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` UI, 2D slice & 3D volume viewers, `ScenarioDriver`, and `SimulationDriver` trait (no `winit`, `std::thread`, or blocking polls) |
-| `engine/visualiser` | Rust | `eframe` standalone desktop workbench (`WorkbenchApp`) + reusable zero-copy `winit` inspection APIs (`launch_driver`, `inspect_simulation`, `run_simulation_visualiser`) |
-| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `Simulation(...)`, `edit_materials()`, `PortProbe`, PEC sheets, lumped RLC, `run_until_decayed()`, `ec_fdtd.rf`, and zero-copy live visualiser inspection |
+| `engine/visualiser_ui` | Rust | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` UI building blocks: 2D slice & 3D volume viewers, 3D/2D setup & probe overlays (`SceneOverlay`), `OffscreenRenderer`, `VisualiserUi`, `SimulationDriver`, and `RunningSimDriver` (no `winit`, `eframe`, or `ec_fdtd_scenarios`) |
+| `engine/visualise_tests` | Rust | Standalone `eframe` desktop workbench binary (`cargo run -p visualise_tests`) hosting `ScenarioDriver` to visually run and inspect all 16 built-in RF/physics validation tests (complementing headless `cargo test -p ec_fdtd_scenarios`) |
+| `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, and 3D/2D field probe, source, PEC, lumped, and CPML overlays |
+| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `Simulation(...)`, `edit_materials()`, `PortProbe`, PEC sheets, lumped RLC, `run_until_decayed()`, `ec_fdtd.rf`, `Window` (via `visualise_running`), `OffscreenRenderer`, `FieldStreamer`, and `asyncio` helpers |
 | `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, and LaTeX equation generator (`proofs/equations.tex`) |
 
 ---
@@ -54,18 +55,19 @@ python -m pip install -r requirements.txt
 
 ## 3. Rust Workspace (Core Solver, Validation Suite & Desktop Visualiser)
 
-Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `visualiser`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
+Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `visualise_tests`, `visualise_running`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
 
-### Build & Run the Desktop Visualiser Workbench
+### Build & Run the Visualiser Binaries
 ```bash
-# Debug build
-cargo run -p visualiser
+# Built-in RF & physics validation test workbench (debug / release)
+cargo run -p visualise_tests
+cargo run --release -p visualise_tests
 
-# Release build (recommended for interactive 3D/2D performance and live RF plots)
-cargo run --release -p visualiser
+# Standalone live running-simulation visualiser demo (setup + 3D/2D probe overlays)
+cargo run -p visualise_running
 ```
 
-The desktop visualiser opens directly into the `ScenarioDriver` workbench where you can switch between all 16 validation scenarios (core setups, microstrip $Z_0$, stepped-impedance S-parameters, 2D PEC sheets, lumped loads, and RC/LC circuits), edit parameters, inspect 3D/2D fields, and view live `egui_plot` curves and PASS/FAIL metrics.
+`visualise_tests` opens directly into the `ScenarioDriver` workbench where you can run all 16 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves. `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
 
 ### Run Rust Tests
 ```bash
@@ -85,12 +87,12 @@ cargo test -p ec_fdtd_scenarios --test microstrip_impedance
 cargo test -p ec_fdtd_scenarios --test microstrip_sparams
 cargo test -p ec_fdtd_scenarios --test lumped_and_pec
 
-# Run headless visualiser_ui viewer, driver, offscreen renderer, and scenario workbench tests
+# Run headless visualiser_ui & visualise_tests widget, driver, offscreen, and scenario tests
 cargo test -p visualiser_ui --test drivers
-cargo test -p visualiser_ui --test scenarios
 cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
 cargo test -p visualiser_ui --test offscreen
+cargo test -p visualise_tests --test scenarios
 ```
 
 ---
@@ -124,7 +126,7 @@ python -m pytest -v engine/ec_fdtd_py/tests
 python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
 
 # Run interactive & headless Python demos (Options 1, 2, and 3)
-python engine/ec_fdtd_py/examples/demo_window_suite.py --async
+python engine/ec_fdtd_py/examples/demo_running_visualiser.py
 python engine/ec_fdtd_py/examples/demo_headless_video.py
 python engine/ec_fdtd_py/examples/demo_async_stream.py
 ```

@@ -263,13 +263,14 @@ class Window:
     def __init__(
         self,
         sim: Simulation,
-        title: str = "EC-FDTD 3D Visualiser",
+        title: str = "EC-FDTD 3D Running Visualiser",
         viewer: ViewerName = "volume",
         window_size: tuple[float, float] = (1440.0, 900.0),
         suggested_z_slice: int | None = None,
     ) -> None: ...
     @property
     def is_open(self) -> bool: ...
+    def sync_setup(self, sim: Simulation) -> None: ...
     def set_simulation(
         self,
         sim: Simulation,
@@ -281,6 +282,16 @@ class Window:
     def set_viewer(self, viewer: ViewerName) -> None: ...
     def set_volume_camera(self, camera: VolumeCamera) -> None: ...
     def set_slice_camera(self, camera: SliceCamera) -> None: ...
+    def set_overlays(
+        self,
+        probes: bool | None = None,
+        sources: bool | None = None,
+        pec_sheets: bool | None = None,
+        lumped_elements: bool | None = None,
+        pml_bounds: bool | None = None,
+        labels: bool | None = None,
+    ) -> None: ...
+    def highlight_probe(self, probe_id: int | None = None) -> None: ...
     def set_report(
         self,
         summary: str = "",
@@ -288,8 +299,7 @@ class Window:
         metrics: Sequence[MetricRow] | None = None,
         plots: Sequence[PlotInput] | None = None,
     ) -> None: ...
-    def set_suite_items(self, items: Sequence[Mapping[str, Any]]) -> None: ...
-    def take_action(self) -> str | None: ...
+    def clear_report(self) -> None: ...
     def poll(
         self,
         sim: Simulation | None = None,

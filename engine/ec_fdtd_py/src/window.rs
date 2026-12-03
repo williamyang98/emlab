@@ -1,21 +1,18 @@
-//! Script-owned zero-copy native visualiser window (`ec_fdtd.Window`) and non-blocking
-//! `PendingProbeReadback` bindings for synchronous and `asyncio` Python applications.
+//! Script-owned zero-copy running-simulation visualiser window (`ec_fdtd.Window`) backed by
+//! `visualise_running::RunningWindow`, plus non-blocking `PendingProbeReadback` bindings for
+//! synchronous and `asyncio` Python applications.
 
 use std::time::Duration;
 
 use ec_fdtd_3d::probes::PendingProbeReadback;
-use ec_fdtd_scenarios::report::{InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries, ScenarioReport};
-use gpu_common::WgpuContext;
 use numpy::{IntoPyArray, PyArray2};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::PyDict,
 };
-use visualiser::{LaunchOptions, PumpWindow};
-use visualiser_ui::{
-    ec_fdtd_3d_viewer::GridComponents,
-    scripted_driver::{ScriptedDriver, ScriptedItemStatus, ScriptedSuiteItem},
+use visualise_running::{LaunchOptions, RunningWindow};
+use visualiser_ui::plot_panel::{
+    UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport,
 };
 
 use crate::{
@@ -71,19 +68,19 @@ impl PyPendingProbeReadback {
     }
 }
 
-fn parse_metric_status(obj: &Bound<'_, PyAny>) -> PyResult<MetricStatus> {
+fn parse_metric_status(obj: &Bound<'_, PyAny>) -> PyResult<UiMetricStatus> {
     if let Ok(passed) = obj.extract::<bool>() {
         return Ok(if passed {
-            MetricStatus::Pass
+            UiMetricStatus::Pass
         } else {
-            MetricStatus::Fail
+            UiMetricStatus::Fail
         });
     }
     if let Ok(s) = obj.extract::<String>() {
         return match s.trim().to_ascii_lowercase().as_str() {
-            "pass" | "passed" | "ok" => Ok(MetricStatus::Pass),
-            "fail" | "failed" | "error" => Ok(MetricStatus::Fail),
-            "pending" | "wait" | "running" => Ok(MetricStatus::Pending),
+            "pass" | "passed" | "ok" => Ok(UiMetricStatus::Pass),
+            "fail" | "failed" | "error" => Ok(UiMetricStatus::Fail),
+            "pending" | "wait" | "running" => Ok(UiMetricStatus::Pending),
             other => Err(PyValueError::new_err(format!(
                 "Invalid metric status '{other}'; expected bool or 'pass'/'fail'/'pending'"
             ))),
@@ -99,7 +96,7 @@ fn parse_report_parts(
     info: Option<&Bound<'_, PyAny>>,
     metrics: Option<&Bound<'_, PyAny>>,
     plots: Option<&Bound<'_, PyAny>>,
-) -> PyResult<ScenarioReport> {
+) -> PyResult<UiReport> {
     let mut info_rows = Vec::new();
     if let Some(info_obj) = info
         && !info_obj.is_none()
@@ -107,7 +104,7 @@ fn parse_report_parts(
         for item in info_obj.try_iter()? {
             let pair = item?;
             let (label, value): (String, String) = pair.extract()?;
-            info_rows.push(InfoRow::new(label, value));
+            info_rows.push(UiInfoRow { label, value });
         }
     }
 
@@ -125,7 +122,7 @@ fn parse_report_parts(
                 Bound<'_, PyAny>,
             ) = row.extract()?;
             let status = parse_metric_status(&status_obj)?;
-            metric_rows.push(MetricCheck {
+            metric_rows.push(UiMetricCheck {
                 name,
                 measured,
                 expected,
@@ -181,13 +178,13 @@ fn parse_report_parts(
                     .zip(ys.iter())
                     .map(|(&x, &y)| [x as f64, y as f64])
                     .collect();
-                series.push(if dashed {
-                    PlotSeries::dashed(s_name, points)
-                } else {
-                    PlotSeries::solid(s_name, points)
+                series.push(UiPlotSeries {
+                    name: s_name,
+                    points,
+                    dashed,
                 });
             }
-            plot_rows.push(PlotData {
+            plot_rows.push(UiPlotData {
                 title,
                 x_label,
                 y_label,
@@ -196,7 +193,7 @@ fn parse_report_parts(
         }
     }
 
-    Ok(ScenarioReport {
+    Ok(UiReport {
         summary: summary.unwrap_or_default().to_owned(),
         info: info_rows,
         metrics: metric_rows,
@@ -204,47 +201,16 @@ fn parse_report_parts(
     })
 }
 
-fn parse_report_dict(dict: &Bound<'_, PyDict>) -> PyResult<ScenarioReport> {
-    let summary: Option<String> = dict
-        .get_item("summary")?
-        .and_then(|v| if v.is_none() { None } else { Some(v) })
-        .map(|v| v.extract())
-        .transpose()?;
-    let info = dict.get_item("info")?;
-    let metrics = dict.get_item("metrics")?;
-    let plots = dict.get_item("plots")?;
-    parse_report_parts(
-        summary.as_deref(),
-        info.as_ref(),
-        metrics.as_ref(),
-        plots.as_ref(),
-    )
-}
-
-fn extract_sim_snapshot(
-    sim: &mut PySimulation,
-    suggested_z_slice: Option<usize>,
-) -> PyResult<(WgpuContext, GridComponents, bool, usize, usize)> {
-    let ctx = sim.wgpu_context().clone();
-    let s = sim.sim_mut()?;
-    s.flush();
-    let setup = s.setup();
-    let components: GridComponents = (&setup.grid).into();
-    let pml_enabled = setup.grid.pml.is_enabled();
-    let z = suggested_z_slice.unwrap_or(setup.size.z / 2);
-    let step = s.current_step();
-    Ok((ctx, components, pml_enabled, z, step))
-}
-
-/// Non-blocking, script-owned native GPU visualiser window.
+/// Non-blocking, script-owned native GPU visualiser window dedicated to a live running simulation
+/// (`visualise_running`).
 ///
 /// Shares GPU buffers zero-copy with any `Simulation` created on the same `WgpuContext` without
-/// taking ownership of the `Simulation`, so Python scripts (synchronous or `asyncio`) remain free
-/// to step simulations, swap between multiple tests in the same window, and push live pass/fail
-/// metrics, suite summaries, and `egui_plot` curves.
+/// taking ownership of `Simulation`. Automatically displays the simulation setup, current step
+/// and physical time, and interactive 3D/2D overlays for field probes (location + box extent),
+/// current sources, PEC sheets, lumped RLC elements, and CPML boundaries.
 #[pyclass(unsendable, name = "Window")]
 pub struct PyWindow {
-    inner: Option<PumpWindow<ScriptedDriver>>,
+    inner: Option<RunningWindow>,
 }
 
 #[pymethods]
@@ -252,7 +218,7 @@ impl PyWindow {
     #[new]
     #[pyo3(signature = (
         sim,
-        title = "EC-FDTD 3D Visualiser",
+        title = "EC-FDTD 3D Running Visualiser",
         viewer = "volume",
         window_size = (1440.0, 900.0),
         suggested_z_slice = None
@@ -265,26 +231,35 @@ impl PyWindow {
         suggested_z_slice: Option<usize>,
     ) -> PyResult<Self> {
         let viewer_kind = parse_viewer_kind(viewer)?;
-        let (ctx, components, pml_enabled, z, step) =
-            extract_sim_snapshot(sim, suggested_z_slice)?;
-        let driver = ScriptedDriver::new(title, components, pml_enabled, z, step);
+        let ctx = sim.wgpu_context().clone();
+        let s = sim.sim_mut()?;
         let options = LaunchOptions {
             window_title: title.to_owned(),
             initial_size: Some([window_size.0, window_size.1]),
             viewer_kind,
             steps_per_frame: 16,
+            suggested_z_slice,
         };
-        let win = PumpWindow::open(&ctx, driver, options)
+        let win = RunningWindow::open(&ctx, s, options)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner: Some(win) })
     }
 
     #[getter]
     fn is_open(&self) -> bool {
-        self.inner.as_ref().is_some_and(PumpWindow::is_open)
+        self.inner.as_ref().is_some_and(RunningWindow::is_open)
     }
 
-    /// Swaps the active GPU grid displayed by the 3D/2D viewers zero-copy inside the same window.
+    /// Synchronizes step count, setup metadata, and 3D/2D probe/source/PEC/lumped overlays from `sim`.
+    fn sync_setup(&mut self, sim: &mut PySimulation) -> PyResult<()> {
+        let s = sim.sim_mut()?;
+        if let Some(win) = self.inner.as_mut() {
+            win.sync_from_simulation(s);
+        }
+        Ok(())
+    }
+
+    /// Swaps the active GPU simulation displayed by the 3D/2D viewers zero-copy inside the same window.
     #[pyo3(signature = (sim, title = None, suggested_z_slice = None))]
     fn set_simulation(
         &mut self,
@@ -292,42 +267,29 @@ impl PyWindow {
         title: Option<&str>,
         suggested_z_slice: Option<usize>,
     ) -> PyResult<()> {
-        let (_, components, pml_enabled, z, step) =
-            extract_sim_snapshot(sim, suggested_z_slice)?;
+        let s = sim.sim_mut()?;
         if let Some(win) = self.inner.as_mut() {
-            win.with_driver_mut(|d| {
-                d.set_simulation_view(
-                    components,
-                    title.map(str::to_owned),
-                    pml_enabled,
-                    Some(z),
-                    step,
-                );
-            });
-            if let Some(t) = title {
-                win.set_window_title(t);
-            }
+            win.set_simulation(s, title.map(str::to_owned), suggested_z_slice);
         }
         Ok(())
     }
 
     fn set_title(&mut self, title: &str) {
         if let Some(win) = self.inner.as_mut() {
-            win.with_driver_mut(|d| d.set_title(title));
-            win.set_window_title(title);
+            win.set_title(title);
         }
     }
 
     fn set_step(&mut self, step: usize) {
         if let Some(win) = self.inner.as_mut() {
-            win.with_driver_mut(|d| d.set_step(step));
+            win.set_step(step);
         }
     }
 
     fn set_viewer(&mut self, viewer: &str) -> PyResult<()> {
         let kind = parse_viewer_kind(viewer)?;
         if let Some(win) = self.inner.as_mut() {
-            win.with_ui_mut(|ui| ui.set_viewer_kind(kind));
+            win.set_viewer_kind(kind);
         }
         Ok(())
     }
@@ -335,18 +297,70 @@ impl PyWindow {
     /// Applies a programmable `VolumeCamera` configuration directly to the live 3D viewer.
     fn set_volume_camera(&mut self, camera: &PyVolumeCamera) {
         if let Some(win) = self.inner.as_mut() {
-            win.with_ui_mut(|ui| ui.volume_viewer_mut().apply_camera_config(&camera.inner));
+            win.set_volume_camera(&camera.inner);
         }
     }
 
     /// Applies a programmable `SliceCamera` configuration directly to the live 2D slice viewer.
     fn set_slice_camera(&mut self, camera: &PySliceCamera) {
         if let Some(win) = self.inner.as_mut() {
-            win.with_ui_mut(|ui| ui.grid_viewer_mut().apply_camera_config(&camera.inner));
+            win.set_slice_camera(&camera.inner);
         }
     }
 
-    /// Updates the side-panel metrics/info and bottom-panel `egui_plot` charts.
+    /// Configures which 3D/2D setup overlays are drawn on top of the live GPU fields.
+    #[pyo3(signature = (
+        probes = None,
+        sources = None,
+        pec_sheets = None,
+        lumped_elements = None,
+        pml_bounds = None,
+        labels = None,
+    ))]
+    fn set_overlays(
+        &mut self,
+        probes: Option<bool>,
+        sources: Option<bool>,
+        pec_sheets: Option<bool>,
+        lumped_elements: Option<bool>,
+        pml_bounds: Option<bool>,
+        labels: Option<bool>,
+    ) {
+        if let Some(win) = self.inner.as_mut() {
+            let mut vis = win.overlay_visibility();
+            if let Some(v) = probes {
+                vis.probes = v;
+            }
+            if let Some(v) = sources {
+                vis.sources = v;
+            }
+            if let Some(v) = pec_sheets {
+                vis.pec_sheets = v;
+            }
+            if let Some(v) = lumped_elements {
+                vis.lumped_elements = v;
+            }
+            if let Some(v) = pml_bounds {
+                vis.pml_bounds = v;
+            }
+            if let Some(v) = labels {
+                vis.labels = v;
+            }
+            win.set_overlay_visibility(vis);
+        }
+    }
+
+    /// Highlights one field probe bounding box by its probe index (or `None` to clear highlight).
+    #[pyo3(signature = (probe_id = None))]
+    fn highlight_probe(&mut self, probe_id: Option<usize>) {
+        if let Some(win) = self.inner.as_mut() {
+            let mut vis = win.overlay_visibility();
+            vis.highlighted_probe = probe_id;
+            win.set_overlay_visibility(vis);
+        }
+    }
+
+    /// Pushes optional user diagnostics and live `egui_plot` curves to the window.
     #[pyo3(signature = (summary = "", info = None, metrics = None, plots = None))]
     fn set_report(
         &mut self,
@@ -357,104 +371,22 @@ impl PyWindow {
     ) -> PyResult<()> {
         let report = parse_report_parts(Some(summary), info, metrics, plots)?;
         if let Some(win) = self.inner.as_mut() {
-            win.with_driver_mut(|d| d.set_report(report));
+            win.set_report(report);
         }
         Ok(())
     }
 
-    /// Updates the Suite Overview list shown in the side panel.
-    ///
-    /// Each entry is a dict with keys:
-    /// - `name: str` (required)
-    /// - `status: str` (`"not_run"`, `"running"`, `"passed"`, `"failed"`)
-    /// - `summary: str` (optional)
-    /// - `report: dict` (optional; keys `summary`, `info`, `metrics`, `plots`)
-    /// - `sim: Simulation` (optional; enables clicking the test card to inspect its 3D/2D field)
-    /// - `suggested_z_slice: int` (optional)
-    /// - `step: int` (optional)
-    fn set_suite_items(&mut self, items: &Bound<'_, PyAny>) -> PyResult<()> {
-        let mut parsed = Vec::new();
-        for entry in items.try_iter()? {
-            let obj = entry?;
-            let dict = obj.cast::<PyDict>().map_err(|_| {
-                PyValueError::new_err("Each suite item must be a dict")
-            })?;
-            let name: String = dict
-                .get_item("name")?
-                .ok_or_else(|| PyValueError::new_err("Suite item missing required key 'name'"))?
-                .extract()?;
-            let status_str: String = dict
-                .get_item("status")?
-                .map(|v| v.extract())
-                .transpose()?
-                .unwrap_or_else(|| "not_run".to_owned());
-            let status = ScriptedItemStatus::parse(&status_str).map_err(PyValueError::new_err)?;
-            let summary: String = dict
-                .get_item("summary")?
-                .map(|v| v.extract())
-                .transpose()?
-                .unwrap_or_default();
-
-            let report = match dict.get_item("report")? {
-                Some(r) if !r.is_none() => {
-                    let r_dict = r.cast::<PyDict>().map_err(|_| {
-                        PyValueError::new_err("Suite item 'report' must be a dict")
-                    })?;
-                    Some(parse_report_dict(r_dict)?)
-                }
-                _ => None,
-            };
-
-            let suggested_z_opt: Option<usize> = dict
-                .get_item("suggested_z_slice")?
-                .and_then(|v| if v.is_none() { None } else { Some(v) })
-                .map(|v| v.extract())
-                .transpose()?;
-            let step_opt: Option<usize> = dict
-                .get_item("step")?
-                .and_then(|v| if v.is_none() { None } else { Some(v) })
-                .map(|v| v.extract())
-                .transpose()?;
-
-            let (components, pml_enabled, suggested_z, step) = match dict.get_item("sim")? {
-                Some(sim_any) if !sim_any.is_none() => {
-                    let mut sim_ref = sim_any.extract::<PyRefMut<'_, PySimulation>>()?;
-                    let (_, comps, pml, z, cur_step) =
-                        extract_sim_snapshot(&mut sim_ref, suggested_z_opt)?;
-                    (Some(comps), pml, z, step_opt.unwrap_or(cur_step))
-                }
-                _ => (None, false, suggested_z_opt.unwrap_or(0), step_opt.unwrap_or(0)),
-            };
-
-            parsed.push(ScriptedSuiteItem {
-                name,
-                status,
-                summary,
-                report,
-                components,
-                pml_enabled,
-                suggested_z,
-                step,
-            });
-        }
-
+    /// Clears any user-supplied diagnostics/plots and hides the bottom plot panel.
+    fn clear_report(&mut self) {
         if let Some(win) = self.inner.as_mut() {
-            win.with_driver_mut(|d| d.set_suite_items(parsed));
+            win.clear_report();
         }
-        Ok(())
-    }
-
-    /// Pops the next UI action requested by the user (e.g. `"run_all"` or `"focus:<name>"`).
-    fn take_action(&mut self) -> Option<String> {
-        self.inner
-            .as_mut()
-            .and_then(|win| win.with_driver_mut(ScriptedDriver::take_action))
     }
 
     /// Pumps OS/GUI events and optionally renders one frame, returning `True` while open.
     ///
     /// Pass `timeout_ms=0.0` (default) for non-blocking polling from scripts or `asyncio` loops.
-    /// If `sim` is supplied, flushes pending GPU commands and updates the displayed step count.
+    /// If `sim` is supplied, flushes pending GPU commands and synchronizes step count and setup/probe overlays.
     #[pyo3(signature = (sim = None, timeout_ms = 0.0, redraw = true))]
     fn poll(
         &mut self,
@@ -467,19 +399,15 @@ impl PyWindow {
                 "timeout_ms must be finite and >= 0.0",
             ));
         }
-        if let Some(sim_ref) = sim.as_deref_mut() {
-            let s = sim_ref.sim_mut()?;
-            s.flush();
-            let step = s.current_step();
-            if let Some(win) = self.inner.as_mut() {
-                win.with_driver_mut(|d| d.set_step(step));
-            }
-        }
         let Some(win) = self.inner.as_mut() else {
             return Ok(false);
         };
+        let sim_mut = match sim.as_deref_mut() {
+            Some(sim_ref) => Some(sim_ref.sim_mut()?),
+            None => None,
+        };
         let open = win
-            .poll(Duration::from_secs_f64(timeout_ms * 1e-3), redraw)
+            .poll(sim_mut, Duration::from_secs_f64(timeout_ms * 1e-3), redraw)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         if !open {
             self.inner = None;

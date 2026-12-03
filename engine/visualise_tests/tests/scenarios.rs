@@ -5,11 +5,11 @@ use ec_fdtd_scenarios::{
     setups::{DipoleConfig, SingleEndedPairConfig, create_dipole, create_single_ended_pair},
 };
 use gpu_common::tests::get_test_harness;
+use visualise_tests::scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
-    scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState},
 };
 
 #[pollster::test]
@@ -48,6 +48,15 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
             .unwrap_or_else(|e| panic!("failed to load {id:?}: {e}"));
         assert_eq!(driver.selected_id(), id);
         assert!(driver.take_grid_rebind());
+        let overlay = driver
+            .scene_overlay()
+            .expect("ScenarioDriver should expose SceneOverlay for 3D/2D viewers");
+        assert_eq!(overlay.probes.len(), driver.built().sim.probes().len());
+        assert_eq!(overlay.pec_sheets.len(), driver.built().sim.setup().pec_sheets.len());
+        assert_eq!(
+            overlay.lumped_elements.len(),
+            driver.built().sim.setup().lumped_elements.len()
+        );
         driver.step(8);
         assert_eq!(driver.status().current_step, 8);
         let rep = driver.refresh_report().await;
@@ -59,8 +68,9 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
 #[pollster::test]
 async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
     let (device, queue) = get_test_harness().await;
-    let mut ui_app = VisualiserUi::new(device.clone(), queue.clone(), ScenarioId::LumpedLcResonator)
-        .expect("LC scenario UI");
+    let driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedLcResonator)
+        .expect("LC scenario driver");
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
     let egui_ctx = egui::Context::default();
     let mut renderer = egui_wgpu::Renderer::new(
         &device,
@@ -95,9 +105,10 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
 #[pollster::test]
 async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     let (device, queue) = get_test_harness().await;
-    let mut ui_app =
-        VisualiserUi::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
-            .expect("scenario workbench UI");
+    let driver =
+        ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
+            .expect("scenario workbench driver");
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
     ui_app.set_steps_per_frame(256);
 
     let egui_ctx = egui::Context::default();

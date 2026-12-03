@@ -1,9 +1,7 @@
-use ec_fdtd_scenarios::ScenarioId;
-
 use crate::{
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
-    scenario_ui::ScenarioDriver,
+    overlays::OverlayVisibility,
     volume_viewer::VolumeViewer,
 };
 
@@ -15,12 +13,11 @@ pub enum ViewerKind {
 
 /// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
 ///
-/// Generic over any [`SimulationDriver`] (defaulting to [`ScenarioDriver`] for the interactive
-/// built-in validation suite). Contains no windowing (`winit`), threading (`std::thread`), or
-/// async runtime dependencies, so the same struct works in a native desktop host, a Python
-/// debugging session (`sim.inspect()` / `sim.run_visualiser()`), an `eframe` app, or a `wasm32`
-/// canvas.
-pub struct VisualiserUi<D: SimulationDriver = ScenarioDriver> {
+/// Generic over any [`SimulationDriver`] (e.g., [`crate::running_driver::RunningSimDriver`] for
+/// live Python/Rust simulations or `visualise_tests::ScenarioDriver` for the validation workbench).
+/// Contains no windowing (`winit`), threading (`std::thread`), or async runtime dependencies, so
+/// the same struct works in a native desktop host, an `eframe` app, or a `wasm32` canvas.
+pub struct VisualiserUi<D: SimulationDriver> {
     driver: D,
     grid_viewer: GridViewer,
     volume_viewer: VolumeViewer,
@@ -28,17 +25,6 @@ pub struct VisualiserUi<D: SimulationDriver = ScenarioDriver> {
     show_side_panel: bool,
     show_bottom_panel: bool,
     steps_per_frame: usize,
-}
-
-impl VisualiserUi<ScenarioDriver> {
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        initial_scenario: ScenarioId,
-    ) -> Result<Self, String> {
-        let driver = ScenarioDriver::new(device.clone(), queue.clone(), initial_scenario)?;
-        Ok(Self::with_driver(device, queue, driver))
-    }
 }
 
 impl<D: SimulationDriver> VisualiserUi<D> {
@@ -240,6 +226,13 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             }
 
             ui.separator();
+            let overlay = self.driver.scene_overlay().cloned();
+            let vis = self
+                .driver
+                .overlay_visibility()
+                .unwrap_or_else(OverlayVisibility::default);
+            self.volume_viewer.set_scene_overlay(overlay.clone(), vis);
+            self.grid_viewer.set_scene_overlay(overlay, vis);
             match self.viewer_kind {
                 ViewerKind::Volume3D => self.volume_viewer.render(ui),
                 ViewerKind::Slice2D => self.grid_viewer.render(ui),

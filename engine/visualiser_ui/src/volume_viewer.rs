@@ -24,6 +24,7 @@ use gpu_common::{
 use crate::{
     ec_fdtd_3d_viewer::{GridComponents, Quantity},
     offscreen::VolumeCameraConfig,
+    overlays::{OverlayVisibility, SceneOverlay, VolumeProjection3D, paint_3d_overlays},
 };
 
 static NEXT_VOLUME_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
@@ -309,6 +310,8 @@ pub struct VolumeViewer {
     background: RGBA<f32>,
     components: Option<GridComponents>,
     components_dirty: bool,
+    scene_overlay: Option<SceneOverlay>,
+    overlay_visibility: OverlayVisibility,
 }
 
 impl VolumeViewer {
@@ -343,7 +346,18 @@ impl VolumeViewer {
             },
             components: None,
             components_dirty: true,
+            scene_overlay: None,
+            overlay_visibility: OverlayVisibility::default(),
         }
+    }
+
+    pub fn set_scene_overlay(
+        &mut self,
+        overlay: Option<SceneOverlay>,
+        visibility: OverlayVisibility,
+    ) {
+        self.scene_overlay = overlay;
+        self.overlay_visibility = visibility;
     }
 
     pub fn set_components(&mut self, components: GridComponents) {
@@ -627,6 +641,18 @@ impl VolumeViewer {
                     background: self.background,
                 },
             ));
+            if let Some(overlay) = &self.scene_overlay {
+                let proj = VolumeProjection3D {
+                    rect,
+                    position,
+                    forward,
+                    right,
+                    up,
+                    aspect_ratio: self.camera.aspect_ratio,
+                    tan_half_fov: (0.5 * self.camera.field_of_view).tan(),
+                };
+                paint_3d_overlays(ui.painter(), &proj, overlay, self.overlay_visibility);
+            }
         }
 
         ui.painter().rect_stroke(

@@ -1,21 +1,21 @@
 [package]
-name = "visualiser"
+name = "visualise_running"
 version = "0.1.0"
 edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
-eframe = { workspace = true }
+cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 egui-winit = { workspace = true }
 egui-wgpu = { workspace = true, features = ["winit"] }
 env_logger = { workspace = true }
 log = { workspace = true }
+ndarray = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 wgpu = { workspace = true }
 winit = { workspace = true }
-# our own local dependencies
+# workspace crates (no ec_fdtd_scenarios / no eframe)
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
-ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
 visualiser_ui = { path = "../visualiser_ui" }

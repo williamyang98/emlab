@@ -1,23 +1,21 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
+    lumped::{LumpedElement, PecSheet},
     probes::{FieldComponent, ProbeSpec},
     runner::Engine,
     simulation::Simulation,
 };
-use ec_fdtd_scenarios::{
-    ScenarioId,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
-    setups::{DipoleConfig, create_dipole},
-};
+use ec_fdtd_scenarios::setups::{DipoleConfig, create_dipole};
 use gpu_common::{primitives::Axis3D, tests::get_test_harness};
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
     driver::{
         CustomSimulationDriver, SetupInspector, SimulationDriver, SimulationRef, StepAction,
     },
-    ec_fdtd_3d_viewer::GridComponents,
-    scripted_driver::{ScriptedDriver, ScriptedItemStatus, ScriptedSuiteItem},
+    overlays::OverlayVisibility,
+    plot_panel::{UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport},
+    running_driver::RunningSimDriver,
 };
 
 fn compact_dipole_cfg() -> DipoleConfig {
@@ -182,7 +180,7 @@ async fn custom_driver_constant_sources_and_read_only_modes() {
 }
 
 #[pollster::test]
-async fn setup_inspector_and_scenario_driver_render_both_viewer_modes() {
+async fn setup_inspector_renders_both_viewer_modes() {
     let (device, queue) = get_test_harness().await;
     let cfg = compact_dipole_cfg();
 
@@ -199,47 +197,49 @@ async fn setup_inspector_and_scenario_driver_render_both_viewer_modes() {
         egui_wgpu::RendererOptions::default(),
     );
 
-    {
-        let inspector = SetupInspector::new("Raw Baked Setup", &raw_setup);
-        let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), inspector);
-        ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
-        assert!(!ui_app.driver().status().can_step);
-
-        ui_app.set_viewer_kind(ViewerKind::Volume3D);
-        run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
-
-        ui_app.set_viewer_kind(ViewerKind::Slice2D);
-        run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
-    }
-
-    // Default ScenarioDriver via VisualiserUi::new with live egui_plot bottom panel
-    let mut ui_app = VisualiserUi::new(device.clone(), queue.clone(), ScenarioId::LumpedRcStep)
-        .expect("scenario visualiser ui");
+    let inspector = SetupInspector::new("Raw Baked Setup", &raw_setup);
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), inspector);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
-    assert!(ui_app.driver().has_side_panel());
-    assert!(ui_app.driver().has_bottom_panel());
+    assert!(!ui_app.driver().status().can_step);
 
-    ui_app.driver_mut().step(40);
-    ui_app.driver_mut().refresh_report().await;
-    assert_eq!(ui_app.driver().status().current_step, 40);
-    assert!(!ui_app.driver().report().plots.is_empty());
-    assert!(!ui_app.driver().report().info.is_empty());
-
-    // Render full UI including side metrics/info/params panel and bottom egui_plot chart
+    ui_app.set_viewer_kind(ViewerKind::Volume3D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+
     ui_app.set_viewer_kind(ViewerKind::Slice2D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
-
-    let driver = ui_app.into_driver();
-    assert_eq!(driver.status().current_step, 40);
 }
 
 #[pollster::test]
-async fn scripted_driver_swaps_grids_and_renders_reports_and_suite_overview() {
+async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     let (device, queue) = get_test_harness().await;
     let setup_a = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim_a = Simulation::new_baked(device.clone(), queue.clone(), setup_a);
-    sim_a.run_steps(4, 4, None);
+    let mut sim_a = Simulation::new(device.clone(), queue.clone(), setup_a);
+    sim_a.add_pec_sheet(PecSheet::xy(5, 4..20, 4..20)).unwrap();
+    sim_a
+        .add_lumped_element(LumpedElement::resistor(
+            Axis3D::Z,
+            Vector3::new(16, 12, 8),
+            Vector3::new(1, 1, 2),
+            50.0,
+        ))
+        .unwrap();
+    sim_a.bake_materials();
+    sim_a
+        .add_probe(ProbeSpec::point(
+            "near_vz",
+            FieldComponent::Voltage(Axis3D::Z),
+            Vector3::new(14, 12, 9),
+        ))
+        .unwrap();
+    sim_a
+        .add_probe(ProbeSpec::line_voltage(
+            "port_v",
+            Axis3D::Z,
+            Vector3::new(10, 12, 6),
+            4,
+        ))
+        .unwrap();
+    sim_a.run_steps(4, 4, Some(1));
 
     let mut cfg_b = compact_dipole_cfg();
     cfg_b.size = Vector3::new(20, 20, 14);
@@ -247,43 +247,44 @@ async fn scripted_driver_swaps_grids_and_renders_reports_and_suite_overview() {
     let mut sim_b = Simulation::new_baked(device.clone(), queue.clone(), setup_b);
     sim_b.run_steps(6, 6, None);
 
-    let comps_a: GridComponents = (&sim_a.setup().grid).into();
-    let comps_b: GridComponents = (&sim_b.setup().grid).into();
+    let mut driver = RunningSimDriver::from_simulation("Running Dipole", &sim_a, Some(9));
+    assert_eq!(driver.overlay().probes.len(), 2);
+    assert_eq!(driver.overlay().pec_sheets.len(), 1);
+    assert_eq!(driver.overlay().lumped_elements.len(), 1);
+    assert_eq!(driver.overlay().sources.len(), 1);
+    assert_eq!(driver.overlay().metadata.recorded_probe_samples, 4);
+    assert!(!driver.has_bottom_panel());
 
-    let mut driver = ScriptedDriver::new("Test A", comps_a.clone(), true, 9, sim_a.current_step());
-    driver.set_report(ScenarioReport {
-        summary: "Test A passed".to_owned(),
-        info: vec![InfoRow::new("Grid", "24x24x18")],
-        metrics: vec![MetricCheck::evaluated("Z0", "50.1 Ω", "50.0 Ω", "0.2%", true)],
-        plots: vec![PlotData {
+    // Optional user diagnostics & plot
+    driver.set_report(UiReport {
+        summary: "Custom diagnostic".to_owned(),
+        info: vec![UiInfoRow {
+            label: "Mode".to_owned(),
+            value: "Live".to_owned(),
+        }],
+        metrics: vec![UiMetricCheck {
+            name: "Peak Vz".to_owned(),
+            measured: "0.42 V".to_owned(),
+            expected: "> 0".to_owned(),
+            error: "0%".to_owned(),
+            status: UiMetricStatus::Pass,
+        }],
+        plots: vec![UiPlotData {
             title: "V(t)".to_owned(),
             x_label: "Step".to_owned(),
             y_label: "V".to_owned(),
-            series: vec![PlotSeries::solid("V1", vec![[0.0, 0.0], [1.0, 0.5], [2.0, 0.2]])],
+            series: vec![UiPlotSeries {
+                name: "near_vz".to_owned(),
+                points: vec![[0.0, 0.0], [1.0, 0.5], [2.0, 0.2]],
+                dashed: false,
+            }],
         }],
     });
-    driver.set_suite_items(vec![
-        ScriptedSuiteItem {
-            name: "Test A".to_owned(),
-            status: ScriptedItemStatus::Passed,
-            summary: "ok".to_owned(),
-            report: Some(driver.report().clone()),
-            components: Some(comps_a),
-            pml_enabled: true,
-            suggested_z: 9,
-            step: 4,
-        },
-        ScriptedSuiteItem {
-            name: "Test B".to_owned(),
-            status: ScriptedItemStatus::Running,
-            summary: "running".to_owned(),
-            report: None,
-            components: Some(comps_b.clone()),
-            pml_enabled: true,
-            suggested_z: 7,
-            step: 6,
-        },
-    ]);
+    assert!(driver.has_bottom_panel());
+
+    let mut vis = OverlayVisibility::default();
+    vis.highlighted_probe = Some(1);
+    driver.set_overlay_visibility(vis);
 
     let egui_ctx = egui::Context::default();
     let mut renderer = egui_wgpu::Renderer::new(
@@ -294,22 +295,22 @@ async fn scripted_driver_swaps_grids_and_renders_reports_and_suite_overview() {
     let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
-    // Render Suite Overview + egui_plot bottom panel on grid A
+    // Render 3D volume + overlays + Setup & Probes side panel + Live Plots bottom panel
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 
-    // Zero-copy swap to grid B of different dimensions inside the same VisualiserUi
-    ui_app.driver_mut().set_simulation_view(
-        comps_b,
-        Some("Test B".to_owned()),
-        true,
-        Some(7),
-        sim_b.current_step(),
-    );
+    // Render 2D slice + intersecting probe/source/PEC/lumped overlays
+    ui_app.set_viewer_kind(ViewerKind::Slice2D);
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+
+    // Zero-copy swap to sim_b of different dimensions inside the same VisualiserUi
+    ui_app
+        .driver_mut()
+        .set_simulation(&sim_b, Some("Sim B".to_owned()), Some(7));
     assert!(ui_app.driver_mut().take_grid_rebind());
     ui_app.rebind_viewers();
     assert_eq!(ui_app.driver().status().grid_size, Vector3::new(20, 20, 14));
     assert_eq!(ui_app.driver().status().current_step, 6);
+    assert_eq!(ui_app.driver().overlay().probes.len(), 0);
 
-    ui_app.set_viewer_kind(ViewerKind::Slice2D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 }

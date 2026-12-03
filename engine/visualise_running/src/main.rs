@@ -1,0 +1,115 @@
+//! Standalone demo binary for `visualise_running`.
+//!
+//! Builds a sample 3D FR-4 microstrip simulation with PEC sheets, a 50-ohm lumped load, a current
+//! source, and labeled field probes, then steps it live inside [`RunningWindow`] showing the
+//! 3D/2D field probe, source, PEC, lumped, and CPML overlays.
+
+use std::time::{Duration, Instant};
+
+use cgmath::Vector3;
+use ec_fdtd_3d::{
+    cpml::{PmlConfig, PmlFaceThickness},
+    grid::FR4_EPSILON_R,
+    lumped::{LumpedElement, PecSheet},
+    probes::{FieldComponent, ProbeSpec},
+    runner::{CurrentSource, GpuCurrentSource, Setup},
+    simulation::Simulation,
+};
+use gpu_common::primitives::Axis3D;
+use ndarray::s;
+use visualise_running::{LaunchOptions, RunningWindow, init_wgpu_blocking};
+
+fn main() -> anyhow::Result<()> {
+    env_logger::init();
+    let ctx = init_wgpu_blocking()?;
+
+    let size = Vector3::new(96, 48, 20);
+    let mut setup = Setup::new(ctx.device.clone(), size);
+    setup
+        .grid
+        .init_uniform_empty(Vector3::new(0.2e-3, 0.2e-3, 0.2e-3));
+    let mut pml = PmlConfig::uniform(6);
+    pml.thickness.z = PmlFaceThickness::uniform(4);
+    setup.grid.pml = pml;
+
+    let z_gnd = 5;
+    let z_sub_end = 9;
+    let y0 = size.y / 2 - 2;
+    let y1 = size.y / 2 + 2;
+    setup
+        .grid
+        .epsilon_r
+        .cpu
+        .slice_mut(s![z_gnd..z_sub_end, .., ..])
+        .fill(FR4_EPSILON_R);
+
+    let mut src = GpuCurrentSource::new(ctx.device.clone(), Some("launch"));
+    src.cpu = CurrentSource {
+        offset: Vector3::new(10, y0 as u32, z_gnd as u32),
+        size: Vector3::new(1, (y1 - y0) as u32, (z_sub_end - z_gnd) as u32),
+        direction: Axis3D::Z,
+        value: 1.0,
+    };
+    setup.sources.push(src);
+
+    let mut sim = Simulation::new(ctx.device.clone(), ctx.queue.clone(), setup);
+    sim.add_pec_sheet(PecSheet::xy(z_gnd, 0..size.x, 0..size.y))
+        .map_err(anyhow::Error::msg)?;
+    sim.add_pec_sheet(PecSheet::xy(z_sub_end, 8..size.x - 8, y0..y1))
+        .map_err(anyhow::Error::msg)?;
+    sim.add_lumped_element(LumpedElement::resistor(
+        Axis3D::Z,
+        Vector3::new((size.x - 10) as u32, y0 as u32, z_gnd as u32),
+        Vector3::new(1, (y1 - y0) as u32, (z_sub_end - z_gnd) as u32),
+        50.0,
+    ))
+    .map_err(anyhow::Error::msg)?;
+    sim.bake_materials();
+
+    sim.add_probe(ProbeSpec::line_voltage(
+        "port1_v",
+        Axis3D::Z,
+        Vector3::new(22, (y0 + y1) as u32 / 2, z_gnd as u32),
+        (z_sub_end - z_gnd) as u32,
+    ))
+    .map_err(anyhow::Error::msg)?;
+    sim.add_probe(ProbeSpec::line_voltage(
+        "port2_v",
+        Axis3D::Z,
+        Vector3::new((size.x - 20) as u32, (y0 + y1) as u32 / 2, z_gnd as u32),
+        (z_sub_end - z_gnd) as u32,
+    ))
+    .map_err(anyhow::Error::msg)?;
+    sim.add_probe(ProbeSpec::point(
+        "near_field",
+        FieldComponent::Voltage(Axis3D::Z),
+        Vector3::new(48, (y1 + 4) as u32, z_sub_end as u32),
+    ))
+    .map_err(anyhow::Error::msg)?;
+
+    let options = LaunchOptions {
+        window_title: "EC-FDTD Running Simulation Demo".to_owned(),
+        suggested_z_slice: Some(z_gnd + 2),
+        ..Default::default()
+    };
+    let mut win = RunningWindow::open(&ctx, &mut sim, options)?;
+
+    let mut step_idx = 0usize;
+    let mut last_step = Instant::now();
+    while win.is_open() {
+        if last_step.elapsed() >= Duration::from_millis(16) {
+            last_step = Instant::now();
+            let t = step_idx as f32;
+            let val = (-(t - 24.0) / 6.0) * (-0.5 * ((t - 24.0) / 6.0).powi(2)).exp() * 2.0;
+            let _ = sim.set_source_value(0, val);
+            sim.run_steps(2, 2, Some(1));
+            step_idx += 2;
+            if !win.poll(Some(&mut sim), Duration::ZERO, true)? {
+                break;
+            }
+        } else if !win.poll(None, Duration::from_millis(4), false)? {
+            break;
+        }
+    }
+    Ok(())
+}

@@ -20,7 +20,7 @@ use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
 };
-use visualiser::LaunchOptions;
+use visualise_running::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
@@ -1128,12 +1128,15 @@ impl PySimulation {
             initial_size: Some([window_size.0, window_size.1]),
             viewer_kind,
             steps_per_frame,
+            suggested_z_slice: None,
         };
         let ctx = self.ctx.clone();
         let title_owned = title.to_owned();
         let sim = self.sim_mut()?;
-        py.detach(|| visualiser::inspect_simulation(&ctx, sim, title_owned, read_only, options))
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+        py.detach(|| {
+            visualise_running::inspect_simulation(&ctx, sim, title_owned, read_only, options)
+        })
+        .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     /// Opens the native 3D/2D visualiser driven by a custom Python callback `on_step(sim, steps)`.
@@ -1162,6 +1165,7 @@ impl PySimulation {
             initial_size: Some([window_size.0, window_size.1]),
             viewer_kind,
             steps_per_frame,
+            suggested_z_slice: None,
         };
 
         let (ctx, mut sim) = {
@@ -1175,7 +1179,7 @@ impl PySimulation {
 
         let py_sim = slf.clone().unbind();
         let driver = PyCallbackDriver::new(title.to_owned(), sim, py_sim, on_step);
-        let launch_result = visualiser::launch_driver(&ctx, driver, options);
+        let launch_result = visualise_running::launch_driver(&ctx, driver, options);
 
         match launch_result {
             Ok(driver) => {

@@ -1,4 +1,10 @@
-pub mod eframe_app;
+//! Dedicated native visualiser for live running EC-FDTD simulations (`visualise_running`).
+//!
+//! Designed to be driven zero-copy by the Python bindings (`ec_fdtd_py`) or custom Rust loops
+//! without test-suite boilerplate. Displays the live 3D/2D GPU fields together with the exact
+//! simulation setup (grid dimensions, physical size, spacing, `dt`, step/time, CPML slabs) and
+//! 3D/2D bounding-box overlays for field probes, current sources, PEC sheets, and lumped elements.
+
 pub mod window;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
@@ -9,6 +15,10 @@ pub use visualiser_ui;
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
     driver::{CustomSimulationDriver, SetupInspector, SimulationDriver, StepAction},
+    offscreen::{SliceCameraConfig, VolumeCameraConfig},
+    overlays::OverlayVisibility,
+    plot_panel::UiReport,
+    running_driver::RunningSimDriver,
 };
 use window::{EguiApp, WinitApplication};
 use winit::platform::{
@@ -16,22 +26,24 @@ use winit::platform::{
     run_on_demand::EventLoopExtRunOnDemand,
 };
 
-/// Window and initial viewer settings for launching the native desktop visualiser.
+/// Window and initial viewer settings for launching `visualise_running`.
 #[derive(Clone, Debug)]
 pub struct LaunchOptions {
     pub window_title: String,
     pub initial_size: Option<[f32; 2]>,
     pub viewer_kind: ViewerKind,
     pub steps_per_frame: usize,
+    pub suggested_z_slice: Option<usize>,
 }
 
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            window_title: "EC-FDTD 3D Visualiser".to_owned(),
-            initial_size: Some([1280.0, 800.0]),
+            window_title: "EC-FDTD 3D Running Visualiser".to_owned(),
+            initial_size: Some([1440.0, 900.0]),
             viewer_kind: ViewerKind::Volume3D,
             steps_per_frame: 16,
+            suggested_z_slice: None,
         }
     }
 }
@@ -128,9 +140,6 @@ pub fn launch_driver<'a, D: SimulationDriver + 'a>(
 
 /// Opens the native desktop visualiser on an existing [`Simulation`] zero-copy (sharing `ctx`'s
 /// GPU buffers). Returns control to the caller once the window closes.
-///
-/// When `read_only` is `false`, the viewer starts paused and allows interactive `Start`/`Step`/`Reset`
-/// using constant source values; when `read_only` is `true`, mutation controls are disabled.
 pub fn inspect_simulation(
     ctx: &WgpuContext,
     sim: &mut Simulation,
@@ -152,7 +161,7 @@ pub fn inspect_simulation(
 }
 
 /// Opens the native desktop visualiser on an existing [`Simulation`] zero-copy with a custom
-/// stepping callback invoked on every `Step` / `Start` frame (e.g., a custom Rust or Python loop).
+/// stepping callback invoked on every `Step` / `Start` frame.
 pub fn run_simulation_visualiser<'a, F>(
     ctx: &WgpuContext,
     sim: &'a mut Simulation,
@@ -187,18 +196,17 @@ pub fn inspect_setup(
 
 /// Non-blocking, script-owned native desktop visualiser window backed by `winit`'s
 /// `EventLoopExtPumpEvents::pump_app_events`.
-///
-/// Allows an external Rust or Python (sync or `asyncio`) loop to stay in control of execution
-/// while periodically pumping OS/GUI events and rendering zero-copy GPU fields at near-zero
-/// overhead.
 pub struct PumpWindow<D: SimulationDriver + 'static> {
     desktop_app: Rc<RefCell<DesktopApp<D>>>,
     winit_app: WinitApplication<'static>,
 }
 
 impl<D: SimulationDriver + 'static> PumpWindow<D> {
-    /// Opens a native desktop window hosting `driver` and pumps initial creation/paint events.
-    pub fn open(ctx: &WgpuContext, driver: D, options: LaunchOptions) -> anyhow::Result<Self> {
+    pub fn open(
+        ctx: &WgpuContext,
+        driver: D,
+        options: LaunchOptions,
+    ) -> anyhow::Result<Self> {
         let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), ctx.queue.clone(), driver);
         ui_app.set_viewer_kind(options.viewer_kind);
         ui_app.set_steps_per_frame(options.steps_per_frame);
@@ -206,7 +214,7 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
         let desktop_app = Rc::new(RefCell::new(DesktopApp(ui_app)));
         let ui_dyn: Rc<RefCell<dyn EguiApp + 'static>> = desktop_app.clone();
 
-        let winit_app = WinitApplication::new(
+        let mut winit_app = WinitApplication::new(
             ctx.instance.clone(),
             ctx.device.clone(),
             ctx.adapter.clone(),
@@ -217,96 +225,193 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
         .with_initial_size(options.initial_size)
         .with_pump_mode(true);
 
-        let mut win = Self {
-            desktop_app,
-            winit_app,
-        };
-        // Pump once to trigger `resumed` (creates OS window) and a second time to draw frame 0.
-        win.pump_internal(Duration::ZERO, false)?;
-        if win.is_open() {
-            win.pump_internal(Duration::ZERO, true)?;
-        }
-        Ok(win)
-    }
-
-    pub fn is_open(&self) -> bool {
-        !self.winit_app.is_closed()
-    }
-
-    pub fn set_window_title(&mut self, title: &str) {
-        self.winit_app.set_window_title(title);
-    }
-
-    /// Borrows the underlying [`VisualiserUi`] mutably, automatically rebinding 2D/3D viewers
-    /// if the mutation requested a grid rebind.
-    pub fn with_ui_mut<R>(&mut self, f: impl FnOnce(&mut VisualiserUi<D>) -> R) -> R {
-        let mut app = self.desktop_app.borrow_mut();
-        let res = f(&mut app.0);
-        if app.0.driver_mut().take_grid_rebind() {
-            app.0.rebind_viewers();
-        }
-        res
-    }
-
-    /// Borrows the underlying driver mutably, automatically rebinding 2D/3D viewers if the
-    /// driver replaced its active GPU grid buffers.
-    pub fn with_driver_mut<R>(&mut self, f: impl FnOnce(&mut D) -> R) -> R {
-        self.with_ui_mut(|ui_app| f(ui_app.driver_mut()))
-    }
-
-    /// Pumps pending OS/GUI events and optionally renders one frame, returning `true` while the
-    /// window remains open and `false` once closed.
-    ///
-    /// Pass `Duration::ZERO` for strictly non-blocking polling from a simulation or `asyncio` loop.
-    pub fn poll(&mut self, timeout: Duration, request_redraw: bool) -> anyhow::Result<bool> {
-        if !self.is_open() {
-            return Ok(false);
-        }
-        self.pump_internal(timeout, request_redraw)?;
-        Ok(self.is_open())
-    }
-
-    /// Keeps pumping the window interactively until the user closes it.
-    pub fn wait_until_closed(&mut self) -> anyhow::Result<()> {
-        while self.is_open() {
-            self.pump_internal(Duration::from_millis(16), false)?;
-        }
-        Ok(())
-    }
-
-    /// Closes the OS window immediately and pumps pending destruction messages.
-    pub fn close(&mut self) {
-        if self.winit_app.has_window() || !self.winit_app.is_closed() {
-            self.winit_app.close_window();
-            let _ = self.pump_internal(Duration::ZERO, false);
-        }
-    }
-
-    fn pump_internal(&mut self, timeout: Duration, request_redraw: bool) -> anyhow::Result<()> {
-        if request_redraw {
-            self.winit_app.request_redraw();
-        }
         DESKTOP_EVENT_LOOP.with(|slot| -> anyhow::Result<()> {
             let mut guard = slot
                 .try_borrow_mut()
-                .map_err(|_| anyhow::anyhow!("Visualiser event loop is already borrowed"))?;
+                .map_err(|_| anyhow::anyhow!("Visualiser window is already open on this thread"))?;
             if guard.is_none() {
                 let event_loop = winit::event_loop::EventLoop::new()?;
                 event_loop.set_control_flow(winit::event_loop::ControlFlow::Wait);
                 *guard = Some(event_loop);
             }
             let event_loop = guard.as_mut().unwrap();
-            let status = event_loop.pump_app_events(Some(timeout), &mut self.winit_app);
-            if matches!(status, PumpStatus::Exit(_)) {
-                self.winit_app.close_window();
+            let _ = event_loop.pump_app_events(Some(Duration::from_millis(16)), &mut winit_app);
+            winit_app.request_redraw();
+            let _ = event_loop.pump_app_events(Some(Duration::ZERO), &mut winit_app);
+            Ok(())
+        })?;
+
+        Ok(Self {
+            desktop_app,
+            winit_app,
+        })
+    }
+
+    pub fn is_open(&self) -> bool {
+        !self.winit_app.is_closed() && self.winit_app.has_window()
+    }
+
+    pub fn set_window_title(&mut self, title: &str) {
+        self.winit_app.set_window_title(title);
+    }
+
+    pub fn with_driver_mut<R>(&mut self, f: impl FnOnce(&mut D) -> R) -> R {
+        let mut app = self.desktop_app.borrow_mut();
+        f(app.0.driver_mut())
+    }
+
+    pub fn with_ui_mut<R>(&mut self, f: impl FnOnce(&mut VisualiserUi<D>) -> R) -> R {
+        let mut app = self.desktop_app.borrow_mut();
+        f(&mut app.0)
+    }
+
+    pub fn poll(&mut self, timeout: Duration, request_redraw: bool) -> anyhow::Result<bool> {
+        if !self.is_open() {
+            return Ok(false);
+        }
+        if request_redraw {
+            self.winit_app.request_redraw();
+        }
+        DESKTOP_EVENT_LOOP.with(|slot| -> anyhow::Result<()> {
+            let mut guard = slot
+                .try_borrow_mut()
+                .map_err(|_| anyhow::anyhow!("Event loop is currently borrowed"))?;
+            if let Some(event_loop) = guard.as_mut() {
+                let status = event_loop.pump_app_events(Some(timeout), &mut self.winit_app);
+                if matches!(status, PumpStatus::Exit(_)) {
+                    self.winit_app.close_window();
+                }
             }
             Ok(())
-        })
+        })?;
+        Ok(self.is_open())
+    }
+
+    pub fn wait_until_closed(&mut self) -> anyhow::Result<()> {
+        while self.poll(Duration::from_millis(16), false)? {}
+        Ok(())
+    }
+
+    pub fn close(&mut self) {
+        self.winit_app.close_window();
+        let _ = DESKTOP_EVENT_LOOP.with(|slot| {
+            if let Ok(mut guard) = slot.try_borrow_mut()
+                && let Some(event_loop) = guard.as_mut()
+            {
+                let _ = event_loop.pump_app_events(Some(Duration::ZERO), &mut self.winit_app);
+            }
+        });
     }
 }
 
 impl<D: SimulationDriver + 'static> Drop for PumpWindow<D> {
     fn drop(&mut self) {
         self.close();
+    }
+}
+
+/// Dedicated zero-copy native window for inspecting a live running [`Simulation`].
+///
+/// Wraps [`PumpWindow<RunningSimDriver>`] and keeps setup metadata, step/time, field probe
+/// locations/sizes, current sources, PEC sheets, and lumped RLC overlays synchronized with the
+/// live simulation while never taking ownership of `sim`.
+pub struct RunningWindow {
+    inner: PumpWindow<RunningSimDriver>,
+}
+
+impl RunningWindow {
+    pub fn open(
+        ctx: &WgpuContext,
+        sim: &mut Simulation,
+        options: LaunchOptions,
+    ) -> anyhow::Result<Self> {
+        sim.flush();
+        let driver =
+            RunningSimDriver::from_simulation(&options.window_title, sim, options.suggested_z_slice);
+        let inner = PumpWindow::open(ctx, driver, options)?;
+        Ok(Self { inner })
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.inner.is_open()
+    }
+
+    pub fn sync_from_simulation(&mut self, sim: &mut Simulation) {
+        sim.flush();
+        self.inner.with_driver_mut(|d| d.sync_from_simulation(sim));
+    }
+
+    pub fn set_simulation(
+        &mut self,
+        sim: &mut Simulation,
+        title: Option<String>,
+        suggested_z: Option<usize>,
+    ) {
+        sim.flush();
+        if let Some(t) = title.as_deref() {
+            self.inner.set_window_title(t);
+        }
+        self.inner
+            .with_driver_mut(|d| d.set_simulation(sim, title, suggested_z));
+    }
+
+    pub fn set_title(&mut self, title: &str) {
+        self.inner.with_driver_mut(|d| d.set_title(title));
+        self.inner.set_window_title(title);
+    }
+
+    pub fn set_step(&mut self, step: usize) {
+        self.inner.with_driver_mut(|d| d.set_step(step));
+    }
+
+    pub fn set_viewer_kind(&mut self, kind: ViewerKind) {
+        self.inner.with_ui_mut(|ui| ui.set_viewer_kind(kind));
+    }
+
+    pub fn set_volume_camera(&mut self, cfg: &VolumeCameraConfig) {
+        self.inner
+            .with_ui_mut(|ui| ui.volume_viewer_mut().apply_camera_config(cfg));
+    }
+
+    pub fn set_slice_camera(&mut self, cfg: &SliceCameraConfig) {
+        self.inner
+            .with_ui_mut(|ui| ui.grid_viewer_mut().apply_camera_config(cfg));
+    }
+
+    pub fn overlay_visibility(&mut self) -> OverlayVisibility {
+        self.inner.with_driver_mut(|d| d.overlay_visibility())
+    }
+
+    pub fn set_overlay_visibility(&mut self, vis: OverlayVisibility) {
+        self.inner
+            .with_driver_mut(|d| d.set_overlay_visibility(vis));
+    }
+
+    pub fn set_report(&mut self, report: UiReport) {
+        self.inner.with_driver_mut(|d| d.set_report(report));
+    }
+
+    pub fn clear_report(&mut self) {
+        self.inner.with_driver_mut(|d| d.clear_report());
+    }
+
+    pub fn poll(
+        &mut self,
+        sim: Option<&mut Simulation>,
+        timeout: Duration,
+        redraw: bool,
+    ) -> anyhow::Result<bool> {
+        if let Some(s) = sim {
+            self.sync_from_simulation(s);
+        }
+        self.inner.poll(timeout, redraw)
+    }
+
+    pub fn wait_until_closed(&mut self) -> anyhow::Result<()> {
+        self.inner.wait_until_closed()
+    }
+
+    pub fn close(&mut self) {
+        self.inner.close();
     }
 }
