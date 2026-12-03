@@ -3118,6 +3118,7 @@ dependencies = [
  "egui-wgpu",
  "egui-winit",
  "env_logger",
+ "gpu_common",
  "log",
  "pollster",
  "visualiser_ui",

@@ -2,8 +2,9 @@ use cgmath::Vector2;
 
 use crate::{
     controller::SimulationController,
+    driver::{PresetDriver, SimulationDriver},
     ec_fdtd_3d_viewer::GridViewer,
-    setup_config::{ExcitationConfig, SetupEditor, SetupKind, SetupPreset},
+    setup_config::{ExcitationConfig, SetupPreset},
     volume_viewer::VolumeViewer,
 };
 
@@ -15,59 +16,123 @@ pub enum ViewerKind {
 
 /// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
 ///
-/// Contains no windowing (`winit`), threading (`std::thread`), or async runtime dependencies,
-/// so the same struct can be embedded in a native desktop host, an `eframe` app, or a `wasm32`
-/// WebGPU canvas host.
-pub struct VisualiserUi {
-    controller: SimulationController,
+/// Generic over any [`SimulationDriver`] (defaulting to [`PresetDriver`] for the interactive
+/// built-in setup editor). Contains no windowing (`winit`), threading (`std::thread`), or async
+/// runtime dependencies, so the same struct works in a native desktop host, a Python debugging
+/// session (`sim.inspect()` / `sim.run_visualiser()`), an `eframe` app, or a `wasm32` canvas.
+pub struct VisualiserUi<D: SimulationDriver = PresetDriver> {
+    driver: D,
     grid_viewer: GridViewer,
     volume_viewer: VolumeViewer,
     viewer_kind: ViewerKind,
-    setup_editor: SetupEditor,
-    show_setup_panel: bool,
+    show_side_panel: bool,
     steps_per_frame: usize,
 }
 
-impl VisualiserUi {
+impl VisualiserUi<PresetDriver> {
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
         initial_preset: SetupPreset,
         initial_excitation: ExcitationConfig,
     ) -> Result<Self, String> {
-        let controller = SimulationController::new(
+        let driver = PresetDriver::new(
             device.clone(),
             queue.clone(),
-            &initial_preset,
+            initial_preset,
             initial_excitation,
         )?;
+        Ok(Self::with_driver(device, queue, driver))
+    }
 
+    pub fn controller(&self) -> &SimulationController {
+        self.driver.controller()
+    }
+
+    pub fn controller_mut(&mut self) -> &mut SimulationController {
+        self.driver.controller_mut()
+    }
+}
+
+impl<D: SimulationDriver> VisualiserUi<D> {
+    pub fn with_driver(device: wgpu::Device, queue: wgpu::Queue, driver: D) -> Self {
         let mut grid_viewer =
             GridViewer::new(device.clone(), queue.clone(), Vector2 { x: 256, y: 256 });
         let mut volume_viewer =
             VolumeViewer::new(device, queue, Vector2 { x: 512, y: 512 });
 
-        grid_viewer.set_view_to_grid(&controller.setup().grid);
-        grid_viewer.set_z_slice(initial_preset.suggested_z_slice());
-        volume_viewer.set_view_to_grid(&controller.setup().grid);
+        let grid = &driver.setup().grid;
+        grid_viewer.set_view_to_grid(grid);
+        grid_viewer.set_z_slice(driver.suggested_z_slice());
+        volume_viewer.set_view_to_grid(grid);
 
-        Ok(Self {
-            controller,
+        let show_side_panel = driver.has_side_panel();
+
+        Self {
+            driver,
             grid_viewer,
             volume_viewer,
             viewer_kind: ViewerKind::Volume3D,
-            setup_editor: SetupEditor::new(initial_preset, initial_excitation),
-            show_setup_panel: true,
+            show_side_panel,
             steps_per_frame: 16,
-        })
+        }
     }
 
-    pub fn controller(&self) -> &SimulationController {
-        &self.controller
+    pub fn driver(&self) -> &D {
+        &self.driver
     }
 
-    pub fn controller_mut(&mut self) -> &mut SimulationController {
-        &mut self.controller
+    pub fn driver_mut(&mut self) -> &mut D {
+        &mut self.driver
+    }
+
+    pub fn into_driver(self) -> D {
+        self.driver
+    }
+
+    pub fn viewer_kind(&self) -> ViewerKind {
+        self.viewer_kind
+    }
+
+    pub fn set_viewer_kind(&mut self, kind: ViewerKind) {
+        self.viewer_kind = kind;
+    }
+
+    pub fn steps_per_frame(&self) -> usize {
+        self.steps_per_frame
+    }
+
+    pub fn set_steps_per_frame(&mut self, steps: usize) {
+        self.steps_per_frame = steps.clamp(1, 256);
+    }
+
+    pub fn set_show_side_panel(&mut self, show: bool) {
+        self.show_side_panel = show;
+    }
+
+    pub fn grid_viewer(&self) -> &GridViewer {
+        &self.grid_viewer
+    }
+
+    pub fn grid_viewer_mut(&mut self) -> &mut GridViewer {
+        &mut self.grid_viewer
+    }
+
+    pub fn volume_viewer(&self) -> &VolumeViewer {
+        &self.volume_viewer
+    }
+
+    pub fn volume_viewer_mut(&mut self) -> &mut VolumeViewer {
+        &mut self.volume_viewer
+    }
+
+    /// Rebinds the 2D and 3D viewers to the driver's current [`ec_fdtd_3d::grid::Grid`].
+    pub fn rebind_viewers(&mut self) {
+        let grid = &self.driver.setup().grid;
+        let suggested_z = self.driver.suggested_z_slice();
+        self.grid_viewer.set_view_to_grid(grid);
+        self.grid_viewer.set_z_slice(suggested_z);
+        self.volume_viewer.set_view_to_grid(grid);
     }
 
     pub fn on_egui_init(&mut self, renderer: &mut egui_wgpu::Renderer) {
@@ -76,80 +141,83 @@ impl VisualiserUi {
     }
 
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
-        if self.controller.is_running() {
-            self.controller.step(self.steps_per_frame.max(1));
-            ui.ctx().request_repaint();
+        if self.driver.status().is_running {
+            self.driver.step(self.steps_per_frame.max(1));
+            if self.driver.status().is_running {
+                ui.ctx().request_repaint();
+            }
         }
 
         self.render_menu_bar(ui);
 
-        if self.show_setup_panel {
-            egui::Panel::right("visualiser:setup_panel")
+        if self.driver.has_side_panel() && self.show_side_panel {
+            egui::Panel::right("visualiser:side_panel")
                 .resizable(true)
                 .default_size(300.0)
                 .min_size(240.0)
                 .show(ui, |ui| {
-                    if let Some((preset, excitation)) = self.setup_editor.render(ui) {
-                        if self.controller.load_setup(&preset, excitation).is_ok() {
-                            self.setup_editor.mark_applied(preset.clone(), excitation);
-                            self.rebind_viewers(preset.suggested_z_slice());
-                            ui.ctx().request_repaint();
-                        }
-                    }
-                    if let Some(err) = &self.controller.stats().last_error {
-                        ui.separator();
-                        ui.colored_label(egui::Color32::RED, format!("Bake error: {err}"));
+                    if self.driver.render_side_panel(ui) {
+                        self.rebind_viewers();
+                        ui.ctx().request_repaint();
                     }
                 });
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            let stats = self.controller.stats().clone();
+            let status = self.driver.status();
             ui.horizontal(|ui| {
                 ui.heading("EC-FDTD 3D Viewer");
                 ui.separator();
-                let sz = stats.active_grid_size;
-                let pml_str = if stats.pml_enabled {
+                let sz = status.grid_size;
+                let pml_str = if status.pml_enabled {
                     "CPML On"
                 } else {
                     "CPML Off"
                 };
                 ui.label(format!(
                     "Active: {} ({}×{}×{}, {pml_str})  ·  Step: {}",
-                    stats.active_setup_kind.label(),
-                    sz.x,
-                    sz.y,
-                    sz.z,
-                    stats.current_step,
+                    status.title, sz.x, sz.y, sz.z, status.current_step,
                 ));
             });
 
             ui.horizontal(|ui| {
-                if !stats.is_running {
-                    if ui.button("Start").clicked() {
-                        self.controller.set_running(true);
+                if status.can_step {
+                    if !status.is_running {
+                        if ui.button("Start").clicked() {
+                            self.driver.set_running(true);
+                            ui.ctx().request_repaint();
+                        }
+                    } else if ui.button("Stop").clicked() {
+                        self.driver.set_running(false);
+                    }
+                    if ui.button("Step").clicked() {
+                        self.driver.step(1);
                         ui.ctx().request_repaint();
                     }
-                } else if ui.button("Stop").clicked() {
-                    self.controller.set_running(false);
                 }
-                if ui.button("Step").clicked() {
-                    self.controller.step(1);
+                if status.can_reset && ui.button("Reset").clicked() {
+                    self.driver.reset();
                     ui.ctx().request_repaint();
                 }
-                if ui.button("Reset").clicked() {
-                    self.controller.reset();
-                    ui.ctx().request_repaint();
+                if status.can_step {
+                    ui.separator();
+                    ui.label("Steps/frame:");
+                    ui.add(egui::DragValue::new(&mut self.steps_per_frame).range(1..=256));
                 }
-                ui.separator();
-                ui.label("Steps/frame:");
-                ui.add(egui::DragValue::new(&mut self.steps_per_frame).range(1..=64));
-                ui.separator();
+                if status.can_step || status.can_reset {
+                    ui.separator();
+                }
                 ui.selectable_value(&mut self.viewer_kind, ViewerKind::Volume3D, "3D volume");
                 ui.selectable_value(&mut self.viewer_kind, ViewerKind::Slice2D, "2D slice");
-                ui.separator();
-                ui.toggle_value(&mut self.show_setup_panel, "Setup Config");
+                if self.driver.has_side_panel() {
+                    ui.separator();
+                    ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
+                }
             });
+
+            if let Some(err) = &status.last_error {
+                ui.colored_label(egui::Color32::RED, format!("Error: {err}"));
+            }
 
             ui.separator();
             match self.viewer_kind {
@@ -174,28 +242,11 @@ impl VisualiserUi {
         }
     }
 
-    fn rebind_viewers(&mut self, suggested_z_slice: usize) {
-        let grid = &self.controller.setup().grid;
-        self.grid_viewer.set_view_to_grid(grid);
-        self.grid_viewer.set_z_slice(suggested_z_slice);
-        self.volume_viewer.set_view_to_grid(grid);
-    }
-
     fn render_menu_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                ui.menu_button("Setups", |ui| {
-                    for kind in SetupKind::ALL {
-                        let is_selected = self.setup_editor.selected == kind;
-                        if ui.selectable_label(is_selected, kind.label()).clicked() {
-                            self.setup_editor.select_kind(kind);
-                            self.show_setup_panel = true;
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
-                    ui.checkbox(&mut self.show_setup_panel, "Show Configuration Panel");
-                });
+                self.driver
+                    .render_menu_items(ui, &mut self.show_side_panel);
 
                 ui.menu_button("View", |ui| {
                     if ui

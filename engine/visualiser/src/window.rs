@@ -20,7 +20,7 @@ pub trait EguiApp {
 /// Simulation stepping is driven synchronously from the UI pass on this same thread, so
 /// `surface.configure(...)`, compute submissions, and frame presentation are naturally serialized
 /// without needing a cross-thread `wgpu` mutex.
-pub struct WgpuWindow {
+pub struct WgpuWindow<'a> {
     window: Arc<winit::window::Window>,
     instance: wgpu::Instance,
     _adapter: wgpu::Adapter,
@@ -31,10 +31,10 @@ pub struct WgpuWindow {
     egui_renderer: egui_wgpu::Renderer,
     egui_state: egui_winit::State,
     is_redraw_requested: bool,
-    ui: Rc<RefCell<dyn EguiApp>>,
+    ui: Rc<RefCell<dyn EguiApp + 'a>>,
 }
 
-impl WgpuWindow {
+impl<'a> WgpuWindow<'a> {
     pub fn new(
         window: winit::window::Window,
         context: egui::Context,
@@ -42,7 +42,7 @@ impl WgpuWindow {
         adapter: wgpu::Adapter,
         device: wgpu::Device,
         queue: wgpu::Queue,
-        ui: Rc<RefCell<dyn EguiApp>>,
+        ui: Rc<RefCell<dyn EguiApp + 'a>>,
     ) -> anyhow::Result<Self> {
         let window = Arc::new(window);
         let initial_window_size = window.inner_size();
@@ -256,38 +256,55 @@ impl WgpuWindow {
 }
 
 /// Wraps `WgpuWindow` since the window can be created/recreated across `resumed` events.
-pub struct WinitApplication {
+pub struct WinitApplication<'a> {
     instance: wgpu::Instance,
     adapter: wgpu::Adapter,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    window: Option<WgpuWindow>,
-    ui: Rc<RefCell<dyn EguiApp>>,
+    title: String,
+    initial_size: Option<[f32; 2]>,
+    window: Option<WgpuWindow<'a>>,
+    ui: Rc<RefCell<dyn EguiApp + 'a>>,
 }
 
-impl WinitApplication {
+impl<'a> WinitApplication<'a> {
     pub fn new(
         instance: wgpu::Instance,
         device: wgpu::Device,
         adapter: wgpu::Adapter,
         queue: wgpu::Queue,
-        ui: Rc<RefCell<dyn EguiApp>>,
+        ui: Rc<RefCell<dyn EguiApp + 'a>>,
     ) -> Self {
         Self {
             instance,
             device,
             adapter,
             queue,
+            title: "EC-FDTD 3D Visualiser".to_owned(),
+            initial_size: None,
             window: None,
             ui,
         }
     }
+
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.title = title.into();
+        self
+    }
+
+    pub fn with_initial_size(mut self, size: Option<[f32; 2]>) -> Self {
+        self.initial_size = size;
+        self
+    }
 }
 
-impl winit::application::ApplicationHandler for WinitApplication {
+impl winit::application::ApplicationHandler for WinitApplication<'_> {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
         let context = egui::Context::default();
-        let viewport_builder = egui::ViewportBuilder::default();
+        let mut viewport_builder = egui::ViewportBuilder::default().with_title(self.title.clone());
+        if let Some([width, height]) = self.initial_size {
+            viewport_builder = viewport_builder.with_inner_size([width, height]);
+        }
         context.set_fonts(egui::FontDefinitions::default());
         context.set_theme(egui::ThemePreference::default());
         let winit_window =
@@ -313,13 +330,16 @@ impl winit::application::ApplicationHandler for WinitApplication {
         _id: winit::window::WindowId,
         event: winit::event::WindowEvent,
     ) {
-        let window = self
-            .window
-            .as_mut()
-            .expect("Event loop shouldn't be able to exist without window");
+        let Some(window) = self.window.as_mut() else {
+            return;
+        };
         let is_exit = window.on_window_event(&event);
         if is_exit {
             event_loop.exit();
         }
+    }
+
+    fn exiting(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop) {
+        self.window = None;
     }
 }
