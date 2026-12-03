@@ -5,6 +5,7 @@ from __future__ import annotations
 import numpy as np
 from numpy.typing import NDArray
 
+from . import rf
 from ._ec_fdtd import (
     AIR_EPSILON_R,
     COPPER_SIGMA,
@@ -61,5 +62,6 @@ __all__ = [
     "WgpuContext",
     "gaussian_pulse",
     "modulated_gaussian",
+    "rf",
     "sine_wave",
 ]
