@@ -142,7 +142,7 @@ async fn differential_pair_setup_initializes_symmetric_traces_and_opposite_ports
 async fn basic_scenarios_pass_through_unified_evaluator() {
     let (device, queue) = get_test_harness().await;
 
-    // 1. Dipole scenario
+    // 1. Dipole scenario (runs until pulse + k * max_dist_to_cpml / c0 to verify full CPML absorption)
     let mut dipole = ScenarioConfig::Dipole(DipoleConfig {
         size: Vector3::new(28, 28, 24),
         cell_spacing: Vector3::new(1.0, 1.0, 1.0),
@@ -153,8 +153,19 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     })
     .build(device.clone(), queue.clone())
     .unwrap();
-    let rep = dipole.run_and_evaluate(80).await;
+    let dipole_steps = dipole.target_steps();
+    let rep = dipole.run_and_evaluate(dipole_steps).await;
     rep.assert_all_passed("dipole");
+
+    // Also verify the default visualiser Dipole preset (64x64x32, 8-cell CPML).
+    let mut default_dipole = ec_fdtd_scenarios::ScenarioId::Dipole
+        .default_config()
+        .build(device.clone(), queue.clone())
+        .unwrap();
+    let default_dipole_steps = default_dipole.target_steps();
+    assert!(default_dipole_steps > 160);
+    let rep_default = default_dipole.run_and_evaluate(default_dipole_steps).await;
+    rep_default.assert_all_passed("dipole_default");
 
     // 2. Single-ended microstrip confinement
     let mut single = ScenarioConfig::SingleEnded(SingleEndedPairConfig {

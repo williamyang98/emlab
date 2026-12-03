@@ -4,7 +4,7 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     probes::{FieldComponent, ProbeSpec},
-    simulation::Simulation,
+    simulation::{Simulation, StopCondition},
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::Array2;
@@ -18,13 +18,23 @@ use crate::{
     },
 };
 
+/// Full duration of the symmetric dipole bipolar Gaussian pulse (`step = 0..=28`, centered at
+/// `step = 14`, `sigma = 3.5` so `sum(I) == 0` identically with zero residual static charge).
+const DIPOLE_PULSE_STEPS: usize = 29;
+/// Transit margin `k` (`1 < k << 2`) applied to `max_distance_to_cpml / c0` so the tail of the
+/// radiated spherical wavefront finishes entering and being absorbed by the CPML.
+const DIPOLE_CPML_TRANSIT_MARGIN: f64 = 1.35;
+/// Required interior electric-energy drop (relative to peak) once the wave has cleared into the
+/// CPML (`< -15 dB`, i.e. > 96.8% of peak interior energy radiated & absorbed).
+const DIPOLE_CPML_DECAY_TARGET_DB: f64 = -15.0;
+
 /// Free-space dipole excited by a bipolar Gaussian pulse, probing a nearby radiation point and
-/// whole-domain electric energy decay.
+/// whole-domain electric energy decay across all field components.
 pub struct DipoleScenario {
     config: DipoleConfig,
     dt: f64,
     obs_probe_id: usize,
-    energy_probe_id: usize,
+    energy_probe_ids: [usize; 3],
 }
 
 impl DipoleScenario {
@@ -47,11 +57,43 @@ impl DipoleScenario {
             FieldComponent::Voltage(config.source_direction),
             Vector3::new(obs_x, cy, cz),
         ))?;
-        let energy_probe_id = sim.add_probe(ProbeSpec::domain_energy(
-            "v_energy",
-            FieldComponent::Voltage(config.source_direction),
-            &sim.setup().grid,
-        ))?;
+        let pml = &config.pml.thickness;
+        let interior_offset = Vector3::new(pml.x.neg as u32, pml.y.neg as u32, pml.z.neg as u32);
+        let interior_size = Vector3::new(
+            config
+                .size
+                .x
+                .saturating_sub(pml.x.neg + pml.x.pos)
+                .max(1) as u32,
+            config
+                .size
+                .y
+                .saturating_sub(pml.y.neg + pml.y.pos)
+                .max(1) as u32,
+            config
+                .size
+                .z
+                .saturating_sub(pml.z.neg + pml.z.pos)
+                .max(1) as u32,
+        );
+        let add_interior_energy = |sim: &mut Simulation,
+                                   label: &str,
+                                   axis: Axis3D|
+         -> Result<usize, String> {
+            let mut spec = ProbeSpec::domain_energy(
+                label,
+                FieldComponent::Voltage(axis),
+                &sim.setup().grid,
+            );
+            if config.pml.is_enabled() {
+                spec.offset = interior_offset;
+                spec.size = interior_size;
+            }
+            sim.add_probe(spec)
+        };
+        let ex_id = add_interior_energy(&mut sim, "vx_interior_energy", Axis3D::X)?;
+        let ey_id = add_interior_energy(&mut sim, "vy_interior_energy", Axis3D::Y)?;
+        let ez_id = add_interior_energy(&mut sim, "vz_interior_energy", Axis3D::Z)?;
 
         Ok((
             sim,
@@ -59,9 +101,20 @@ impl DipoleScenario {
                 config,
                 dt,
                 obs_probe_id,
-                energy_probe_id,
+                energy_probe_ids: [ex_id, ey_id, ez_id],
             },
         ))
+    }
+
+    /// Maximum Euclidean distance from the centered dipole to the farthest outer CPML corner.
+    fn max_distance_to_cpml_m(&self) -> f64 {
+        let cx = (self.config.size.x / 2) as f64;
+        let cy = (self.config.size.y / 2) as f64;
+        let cz = (self.config.size.z / 2) as f64;
+        let dx = cx.max((self.config.size.x as f64) - cx) * (self.config.cell_spacing.x as f64);
+        let dy = cy.max((self.config.size.y as f64) - cy) * (self.config.cell_spacing.y as f64);
+        let dz = cz.max((self.config.size.z as f64) - cz) * (self.config.cell_spacing.z as f64);
+        (dx * dx + dy * dy + dz * dz).sqrt().max(1e-9)
     }
 }
 
@@ -71,7 +124,7 @@ impl Scenario for DipoleScenario {
     }
 
     fn description(&self) -> &'static str {
-        "Centered dipole current source in free space verifying isotropic wave propagation, stability, and CPML absorption."
+        "Centered dipole current source in free space verifying isotropic wave propagation, stability, and full CPML absorption."
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -79,16 +132,31 @@ impl Scenario for DipoleScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        160
+        self.stop_condition(self.dt).max_steps(self.dt)
+    }
+
+    fn stop_condition(&self, dt: f64) -> StopCondition {
+        // t_sim = pulse_length + k * (max_distance_to_cpml / c0) with 1 < k << 2
+        let pulse_duration_s = (DIPOLE_PULSE_STEPS as f64) * dt;
+        StopCondition::transits(
+            self.max_distance_to_cpml_m(),
+            1.0,
+            DIPOLE_CPML_TRANSIT_MARGIN,
+            pulse_duration_s,
+        )
     }
 
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
+        if step >= DIPOLE_PULSE_STEPS {
+            return 0.0;
+        }
         let arg = (step as f32 - 14.0) / 3.5;
         self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp())
     }
 
     fn evaluate(&self, raw_probes: &Array2<f32>, _dt: f64) -> ScenarioReport {
         let n = raw_probes.nrows();
+        let target_steps = self.recommended_steps();
         let info = vec![
             InfoRow::new(
                 "Grid",
@@ -97,6 +165,15 @@ impl Scenario for DipoleScenario {
             InfoRow::new("Spacing", format!("{:.3e} m", self.config.cell_spacing.x)),
             InfoRow::new("dt", format!("{:.3e} s", self.dt)),
             InfoRow::new("Source len", format!("{} cells ({:?})", self.config.source_length, self.config.source_direction)),
+            InfoRow::new(
+                "Max dist to CPML",
+                format!(
+                    "{:.2} m (k={:.2}, {} steps)",
+                    self.max_distance_to_cpml_m(),
+                    DIPOLE_CPML_TRANSIT_MARGIN,
+                    target_steps
+                ),
+            ),
             InfoRow::new(
                 "CPML",
                 if self.config.pml.is_enabled() {
@@ -114,11 +191,15 @@ impl Scenario for DipoleScenario {
 
         if n < 10 {
             return ScenarioReport {
-                summary: format!("Collecting dipole samples ({n} / 10)..."),
+                summary: format!("Collecting dipole samples ({n} / {target_steps})..."),
                 info,
                 metrics: vec![
                     MetricCheck::pending("Radiation reached probe", "> 0 V"),
                     MetricCheck::pending("Fields finite", "all finite"),
+                    MetricCheck::pending(
+                        "CPML energy decay",
+                        format!("< {DIPOLE_CPML_DECAY_TARGET_DB:.0} dB"),
+                    ),
                 ],
                 plots: Vec::new(),
             };
@@ -128,25 +209,55 @@ impl Scenario for DipoleScenario {
         let mut peak_energy = 0.0f64;
         let mut all_finite = true;
         let mut obs_pts = Vec::with_capacity(n);
+        let mut total_energy = Vec::with_capacity(n);
         let mut db_pts = Vec::with_capacity(n);
 
         for t in 0..n {
             let v = raw_probes[[t, self.obs_probe_id]] as f64;
-            let e = raw_probes[[t, self.energy_probe_id]] as f64;
+            let e = self
+                .energy_probe_ids
+                .iter()
+                .map(|&id| raw_probes[[t, id]] as f64)
+                .sum::<f64>();
             if !v.is_finite() || !e.is_finite() {
                 all_finite = false;
             }
             peak_obs = peak_obs.max(v.abs());
             peak_energy = peak_energy.max(e);
             obs_pts.push([t as f64, v]);
+            total_energy.push(e);
         }
         let ref_e = peak_energy.max(1e-30);
-        for t in 0..n {
-            let e = (raw_probes[[t, self.energy_probe_id]] as f64).max(1e-30);
-            db_pts.push([t as f64, 10.0 * (e / ref_e).log10()]);
+        for (t, &e) in total_energy.iter().enumerate() {
+            db_pts.push([t as f64, 10.0 * (e.max(1e-30) / ref_e).log10()]);
         }
 
         let final_db = db_pts.last().map_or(0.0, |p| p[1]);
+        let decay_metric = if !self.config.pml.is_enabled() {
+            MetricCheck::evaluated(
+                "Energy decay (no CPML)",
+                format!("{final_db:.1} dB"),
+                "CPML disabled",
+                format!("at step {n}"),
+                true,
+            )
+        } else if n < target_steps {
+            MetricCheck::pending(
+                "CPML energy decay",
+                format!(
+                    "< {DIPOLE_CPML_DECAY_TARGET_DB:.0} dB (now {final_db:.1} dB at {n}/{target_steps})"
+                ),
+            )
+        } else {
+            MetricCheck::evaluated(
+                "CPML energy decay",
+                format!("{final_db:.1} dB"),
+                format!("< {DIPOLE_CPML_DECAY_TARGET_DB:.0} dB"),
+                format!("{:+.1} dB margin", DIPOLE_CPML_DECAY_TARGET_DB - final_db),
+                final_db < DIPOLE_CPML_DECAY_TARGET_DB,
+            )
+        };
+
         let metrics = vec![
             MetricCheck::evaluated(
                 "Radiation reached probe",
@@ -162,13 +273,7 @@ impl Scenario for DipoleScenario {
                 if all_finite { "0 non-finite" } else { "diverged" },
                 all_finite,
             ),
-            MetricCheck::evaluated(
-                "Energy decay (end)",
-                format!("{final_db:.1} dB"),
-                "< -5 dB",
-                format!("at step {n}"),
-                n < 60 || final_db < -5.0,
-            ),
+            decay_metric,
         ];
 
         let plots = vec![
