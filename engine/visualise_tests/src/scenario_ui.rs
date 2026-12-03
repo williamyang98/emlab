@@ -661,6 +661,7 @@ impl SimulationDriver for ScenarioDriver {
                     } else {
                         self.is_running = false;
                     }
+                    self.pending_readback = None;
                     self.maybe_start_readback(true);
                     return;
                 }
@@ -692,15 +693,14 @@ impl SimulationDriver for ScenarioDriver {
             } else {
                 self.is_running = false;
             }
-        }
-
-        let _ = self.poll_readback();
-        // When we just hit the target step, discard any stale mid-run readback so the final
-        // full-sample readback is kicked off immediately.
-        if hit_target && self.pending_readback.is_some() {
+            // Discard any stale mid-run readback BEFORE polling so poll_readback() never
+            // finalizes the suite item using an earlier partial-step buffer.
             self.pending_readback = None;
+            self.maybe_start_readback(true);
+        } else {
+            let _ = self.poll_readback();
+            self.maybe_start_readback(!self.is_running);
         }
-        self.maybe_start_readback(hit_target || !self.is_running);
     }
 
     fn reset(&mut self) {
