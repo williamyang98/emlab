@@ -1,6 +1,6 @@
 use cgmath::Vector3;
 use gpu_common::{
-    ndgpuarray::{GpuBufferBinding, GpuVector3Ref, NdGpuArray}, primitives::{Axis3D, HasAxis3D},
+    ndgpuarray::{GpuBufferBinding, GpuVector3Ref}, primitives::{Axis3D, HasAxis3D},
 };
 use crate::grid::Grid;
 use crate::shaders::{
@@ -122,13 +122,20 @@ impl Engine {
         let mut command_encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("bake_materials:command_encoder"),
         });
-        // grid spacing and grid lines
+        // grid spacing, grid lines, and 1D CPML profiles
+        setup.grid.bake_cpml();
         setup.grid.grid_lines.x.write(queue);
         setup.grid.grid_lines.y.write(queue);
         setup.grid.grid_lines.z.write(queue);
         setup.grid.grid_spacing.x.write(queue);
         setup.grid.grid_spacing.y.write(queue);
         setup.grid.grid_spacing.z.write(queue);
+        setup.grid.cpml_e.x.write(queue);
+        setup.grid.cpml_e.y.write(queue);
+        setup.grid.cpml_e.z.write(queue);
+        setup.grid.cpml_m.x.write(queue);
+        setup.grid.cpml_m.y.write(queue);
+        setup.grid.cpml_m.z.write(queue);
         // epsilon_r, sigma_k, mu_r -> resistance, inductance, capacitance
         setup.grid.epsilon_r.write(queue);
         setup.grid.sigma_k.write(queue);
@@ -221,12 +228,19 @@ impl Engine {
         setup.grid.current.x.write(queue);
         setup.grid.current.y.write(queue);
         setup.grid.current.z.write(queue);
+        setup.grid.psi_v.x.write(queue);
+        setup.grid.psi_v.y.write(queue);
+        setup.grid.psi_v.z.write(queue);
+        setup.grid.psi_i.x.write(queue);
+        setup.grid.psi_i.y.write(queue);
+        setup.grid.psi_i.z.write(queue);
     }
 
     pub fn step_fdtd(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
         self.params_update_voltage.cpu.size_x = setup.size.x as u32;
         self.params_update_voltage.cpu.size_y = setup.size.y as u32;
         self.params_update_voltage.cpu.size_z = setup.size.z as u32;
+        self.params_update_voltage.cpu.pec_boundary = u32::from(setup.grid.pml.is_enabled());
         self.params_update_voltage.write(queue);
         self.params_update_current.cpu.size_x = setup.size.x as u32;
         self.params_update_current.cpu.size_y = setup.size.y as u32;
@@ -257,12 +271,14 @@ impl Engine {
             &mut command_encoder,
             &setup.grid.voltage.as_vec_ref(), &setup.grid.current.as_vec_ref(),
             &setup.grid.bake_alpha.as_vec_ref(), &setup.grid.bake_beta.as_vec_ref(),
+            &setup.grid.psi_v.as_vec_ref(), &setup.grid.cpml_e.as_vec_ref(),
             &self.params_update_voltage,
         );
         self.kernel_update_current.create_pass(
             &mut command_encoder,
             &setup.grid.current.as_vec_ref(), &setup.grid.voltage.as_vec_ref(),
             &setup.grid.bake_phi.as_vec_ref(),
+            &setup.grid.psi_i.as_vec_ref(), &setup.grid.cpml_m.as_vec_ref(),
             &self.params_update_current,
         );
         queue.submit([command_encoder.finish()]);

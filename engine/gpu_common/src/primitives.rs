@@ -12,6 +12,19 @@ pub struct RGBA<T> {
 
 unsafe impl<T: Pod> Pod for RGBA<T> {}
 
+/// Two-component shader vector with named fields.
+///
+/// This mirrors `vec2<f32>` in WGSL and `Vector2<f32>` in cgmath while
+/// staying directly usable in `#[repr(C)]` storage and uniform buffers.
+#[repr(C)]
+#[derive(Clone, Copy, Default, PartialEq, Zeroable, Debug)]
+pub struct Vec2f {
+    pub x: f32,
+    pub y: f32,
+}
+
+unsafe impl Pod for Vec2f {}
+
 /// Four-component shader vector with named fields.
 ///
 /// This mirrors `vec4<f32>` in WGSL and `Vector4<f32>` in cgmath while
@@ -51,6 +64,17 @@ pub enum Topology3D {
 }
 
 impl Axis3D {
+    pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
+
+    /// Returns the cyclic `(next, prev)` axes perpendicular to `self` in right-handed order.
+    pub const fn curl_axes(self) -> (Self, Self) {
+        match self {
+            Self::X => (Self::Y, Self::Z),
+            Self::Y => (Self::Z, Self::X),
+            Self::Z => (Self::X, Self::Y),
+        }
+    }
+
     pub fn edge_topology(self) -> Topology3D {
         match self {
             Self::X => Topology3D::EdgeX,

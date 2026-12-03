@@ -1,0 +1,230 @@
+use bytemuck::{Pod, Zeroable};
+use cgmath::Vector3;
+
+pub const EPSILON_0: f32 = 8.85e-12;
+pub const MU_0: f32 = 1.26e-6;
+
+/// Per-sample 1D CPML coefficients packed to match WGSL `CpmlCoefficients` (16 bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CpmlCoefficients {
+    pub inv_kappa: f32,
+    pub b: f32,
+    pub a: f32,
+    pub _pad_0: f32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<CpmlCoefficients>() == 16);
+};
+
+impl CpmlCoefficients {
+    pub const IDENTITY: Self = Self {
+        inv_kappa: 1.0,
+        b: 0.0,
+        a: 0.0,
+        _pad_0: 0.0,
+    };
+}
+
+/// Per-element 3D CPML recursive convolution memory along the two transverse axes (`8` bytes).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CpmlPsi {
+    pub next: f32,
+    pub prev: f32,
+}
+
+const _: () = {
+    assert!(std::mem::size_of::<CpmlPsi>() == 8);
+};
+
+/// PML cell thickness on the negative and positive ends of a single axis.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PmlFaceThickness {
+    pub neg: usize,
+    pub pos: usize,
+}
+
+impl PmlFaceThickness {
+    pub const fn uniform(cells: usize) -> Self {
+        Self { neg: cells, pos: cells }
+    }
+
+    pub fn is_zero(self) -> bool {
+        self.neg == 0 && self.pos == 0
+    }
+}
+
+/// Configuration for the CFS-CPML absorbing boundary layer along each axis.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PmlConfig {
+    pub thickness: Vector3<PmlFaceThickness>,
+    /// Polynomial grading exponent `m` for `sigma` and `kappa` (typically 3.0 to 4.0).
+    pub polynomial_order: f32,
+    /// Maximum coordinate stretching `kappa_max >= 1.0`.
+    pub kappa_max: f32,
+    /// CFS pole shift `alpha_max` expressed as a fraction of `sigma_max` (scale-invariant across grid spacings).
+    pub alpha_factor: f32,
+    /// Polynomial grading exponent for `alpha` from `alpha_max` at the interface to `0` at the outer wall.
+    pub alpha_order: f32,
+    /// Multiplier applied to the standard Roden-Gedney `sigma_opt`.
+    pub sigma_factor: f32,
+    /// Effective relative permittivity of the background medium at the PML interface.
+    pub epsilon_r_eff: f32,
+}
+
+impl Default for PmlConfig {
+    fn default() -> Self {
+        Self::disabled()
+    }
+}
+
+impl PmlConfig {
+    /// Disabled CPML (`0` cells on all six faces).
+    pub const fn disabled() -> Self {
+        Self {
+            thickness: Vector3::new(
+                PmlFaceThickness::uniform(0),
+                PmlFaceThickness::uniform(0),
+                PmlFaceThickness::uniform(0),
+            ),
+            polynomial_order: 3.0,
+            kappa_max: 1.0,
+            alpha_factor: 0.05,
+            alpha_order: 1.0,
+            sigma_factor: 1.0,
+            epsilon_r_eff: 1.0,
+        }
+    }
+
+    /// Uniform CPML thickness (in cells) on all six faces with standard CFS-CPML defaults.
+    pub const fn uniform(cells: usize) -> Self {
+        Self {
+            thickness: Vector3::new(
+                PmlFaceThickness::uniform(cells),
+                PmlFaceThickness::uniform(cells),
+                PmlFaceThickness::uniform(cells),
+            ),
+            polynomial_order: 3.0,
+            kappa_max: 1.0,
+            alpha_factor: 0.05,
+            alpha_order: 1.0,
+            sigma_factor: 1.0,
+            epsilon_r_eff: 1.0,
+        }
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        !self.thickness.x.is_zero() || !self.thickness.y.is_zero() || !self.thickness.z.is_zero()
+    }
+}
+
+fn eval_cpml_coefficients(
+    rho: f32,
+    sigma_max: f32,
+    dt: f32,
+    config: &PmlConfig,
+) -> CpmlCoefficients {
+    if rho <= 0.0 {
+        return CpmlCoefficients::IDENTITY;
+    }
+    let m = config.polynomial_order;
+    let m_alpha = config.alpha_order;
+    let rho_m = rho.powf(m);
+    let sigma = sigma_max * rho_m;
+    let kappa = 1.0 + (config.kappa_max - 1.0) * rho_m;
+    let alpha_max = config.alpha_factor * sigma_max;
+    let alpha = alpha_max * (1.0 - rho).max(0.0).powf(m_alpha);
+
+    let inv_kappa = 1.0 / kappa;
+    if sigma <= 0.0 {
+        return CpmlCoefficients {
+            inv_kappa,
+            ..CpmlCoefficients::IDENTITY
+        };
+    }
+    let b = (-(sigma / kappa + alpha) * dt / EPSILON_0).exp();
+    let denom = sigma * kappa + alpha * kappa * kappa;
+    let a = if denom > 0.0 {
+        (sigma / denom) * (b - 1.0)
+    } else {
+        0.0
+    };
+    CpmlCoefficients {
+        inv_kappa,
+        b,
+        a,
+        _pad_0: 0.0,
+    }
+}
+
+/// Evaluates 1D `(1/kappa, b, a)` CPML coefficients at both integer grid lines (`e`)
+/// and half-integer cell centers (`m`) along a single axis.
+pub fn bake_cpml_axis(
+    grid_lines: &[f32],
+    thickness: PmlFaceThickness,
+    dt: f32,
+    config: &PmlConfig,
+    cpml_e_out: &mut [CpmlCoefficients],
+    cpml_m_out: &mut [CpmlCoefficients],
+) {
+    let n = grid_lines.len().checked_sub(1).expect("grid_lines must have at least 1 cell");
+    assert_eq!(cpml_e_out.len(), n + 1);
+    assert_eq!(cpml_m_out.len(), n);
+    assert!(
+        thickness.neg + thickness.pos <= n,
+        "CPML thickness ({} + {}) exceeds grid size {}",
+        thickness.neg,
+        thickness.pos,
+        n
+    );
+    assert!(config.kappa_max >= 1.0, "kappa_max must be >= 1.0");
+    assert!(config.epsilon_r_eff > 0.0, "epsilon_r_eff must be > 0.0");
+
+    let eta_eff = (MU_0 / EPSILON_0).sqrt() / config.epsilon_r_eff.sqrt();
+
+    let (u_neg_iface, d_neg, sigma_max_neg) = if thickness.neg > 0 {
+        let u0 = grid_lines[0];
+        let u_iface = grid_lines[thickness.neg];
+        let d = u_iface - u0;
+        assert!(d > 0.0, "negative PML physical thickness must be > 0");
+        let du = d / (thickness.neg as f32);
+        let sigma_opt = 0.8 * (config.polynomial_order + 1.0) / (eta_eff * du);
+        (u_iface, d, config.sigma_factor * sigma_opt)
+    } else {
+        (grid_lines[0], 1.0, 0.0)
+    };
+
+    let (u_pos_iface, d_pos, sigma_max_pos) = if thickness.pos > 0 {
+        let u_end = grid_lines[n];
+        let u_iface = grid_lines[n - thickness.pos];
+        let d = u_end - u_iface;
+        assert!(d > 0.0, "positive PML physical thickness must be > 0");
+        let du = d / (thickness.pos as f32);
+        let sigma_opt = 0.8 * (config.polynomial_order + 1.0) / (eta_eff * du);
+        (u_iface, d, config.sigma_factor * sigma_opt)
+    } else {
+        (grid_lines[n], 1.0, 0.0)
+    };
+
+    let sample = |u: f32| -> CpmlCoefficients {
+        if thickness.neg > 0 && u < u_neg_iface {
+            let rho = ((u_neg_iface - u) / d_neg).clamp(0.0, 1.0);
+            eval_cpml_coefficients(rho, sigma_max_neg, dt, config)
+        } else if thickness.pos > 0 && u > u_pos_iface {
+            let rho = ((u - u_pos_iface) / d_pos).clamp(0.0, 1.0);
+            eval_cpml_coefficients(rho, sigma_max_pos, dt, config)
+        } else {
+            CpmlCoefficients::IDENTITY
+        }
+    };
+
+    for (i, out) in cpml_e_out.iter_mut().enumerate() {
+        *out = sample(grid_lines[i]);
+    }
+    for (i, out) in cpml_m_out.iter_mut().enumerate() {
+        let center = 0.5 * (grid_lines[i] + grid_lines[i + 1]);
+        *out = sample(center);
+    }
+}

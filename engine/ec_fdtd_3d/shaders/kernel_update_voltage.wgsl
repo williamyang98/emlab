@@ -3,66 +3,82 @@ struct Params {
     size_x: u32,
     size_y: u32,
     size_z: u32,
+    pec_boundary: u32,
+}
+
+struct CpmlCoefficients {
+    inv_kappa: f32,
+    b: f32,
+    a: f32,
+    _pad_0: f32,
+}
+
+struct CpmlPsi {
+    next: f32,
+    prev: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var<storage,read_write> Vx: array<f32>; // [z+1,y+1,x]
-@group(0) @binding(2) var<storage,read_write> Vy: array<f32>; // [z+1,y,x+1]
-@group(0) @binding(3) var<storage,read_write> Vz: array<f32>; // [z,y+1,x+1]
-@group(0) @binding(4) var<storage,read> Ix: array<f32>; // [z,y,x+1]
-@group(0) @binding(5) var<storage,read> Iy: array<f32>; // [z,y+1,x]
-@group(0) @binding(6) var<storage,read> Iz: array<f32>; // [z+1,y,x]
-@group(0) @binding(7) var<storage,read> alpha_x: array<f32>; // [z+1,y+1,x]
-@group(0) @binding(8) var<storage,read> alpha_y: array<f32>; // [z+1,y,x+1]
-@group(0) @binding(9) var<storage,read> alpha_z: array<f32>; // [z,y+1,x+1]
-@group(0) @binding(10) var<storage,read> beta_x: array<f32>; // [z+1,y+1,x]
-@group(0) @binding(11) var<storage,read> beta_y: array<f32>; // [z+1,y,x+1]
-@group(0) @binding(12) var<storage,read> beta_z: array<f32>; // [z,y+1,x+1]
+@group(0) @binding(1) var<storage,read_write> V: array<f32>;
+@group(0) @binding(2) var<storage,read> I_next: array<f32>;
+@group(0) @binding(3) var<storage,read> I_prev: array<f32>;
+@group(0) @binding(4) var<storage,read> alpha: array<f32>;
+@group(0) @binding(5) var<storage,read> beta: array<f32>;
+@group(0) @binding(6) var<storage,read_write> psi_v: array<CpmlPsi>;
+@group(0) @binding(7) var<storage,read> cpml_next: array<CpmlCoefficients>;
+@group(0) @binding(8) var<storage,read> cpml_prev: array<CpmlCoefficients>;
 
 override workgroup_size_x = 16;
 override workgroup_size_y = 16;
 override workgroup_size_z = 16;
 
-fn get_clamped_index(_i: i32, _j: i32, _k: i32, Mx: i32, My: i32, Mz: i32) -> i32 {
-    let i = clamp(_i, 0, Mx-1);
-    let j = clamp(_j, 0, My-1);
-    let k = clamp(_k, 0, Mz-1);
-    return k*(Mx*My) + j*Mx + i;
-}
-
-fn get_Ix(i: i32, j: i32, k: i32) -> f32 {
-    let Mx = i32(params.size_x+1);
-    let My = i32(params.size_y);
-    let Mz = i32(params.size_z);
+fn get_I_next(i: i32, j: i32, k: i32, Mx: i32, My: i32, Mz: i32) -> f32 {
     if (i < 0 || i >= Mx) { return 0.0; }
     if (j < 0 || j >= My) { return 0.0; }
     if (k < 0 || k >= Mz) { return 0.0; }
-    return Ix[k*(Mx*My) + j*Mx + i];
+    return I_next[k*(Mx*My) + j*Mx + i];
 }
 
-fn get_Iy(i: i32, j: i32, k: i32) -> f32 {
-    let Mx = i32(params.size_x);
-    let My = i32(params.size_y+1);
-    let Mz = i32(params.size_z);
+fn get_I_prev(i: i32, j: i32, k: i32, Mx: i32, My: i32, Mz: i32) -> f32 {
     if (i < 0 || i >= Mx) { return 0.0; }
     if (j < 0 || j >= My) { return 0.0; }
     if (k < 0 || k >= Mz) { return 0.0; }
-    return Iy[k*(Mx*My) + j*Mx + i];
+    return I_prev[k*(Mx*My) + j*Mx + i];
 }
 
-fn get_Iz(i: i32, j: i32, k: i32) -> f32 {
-    let Mx = i32(params.size_x);
-    let My = i32(params.size_y);
-    let Mz = i32(params.size_z+1);
-    if (i < 0 || i >= Mx) { return 0.0; }
-    if (j < 0 || j >= My) { return 0.0; }
-    if (k < 0 || k >= Mz) { return 0.0; }
-    return Iz[k*(Mx*My) + j*Mx + i];
+fn apply_cpml_voltage(
+    idx: i32,
+    d_next: f32,
+    d_prev: f32,
+    c_next: CpmlCoefficients,
+    c_prev: CpmlCoefficients,
+) {
+    var psi = psi_v[idx];
+    var psi_next = 0.0;
+    var psi_prev = 0.0;
+    var write_psi = false;
+
+    if (c_next.a != 0.0) {
+        psi_next = c_next.b * psi.next + c_next.a * d_next;
+        psi.next = psi_next;
+        write_psi = true;
+    }
+    if (c_prev.a != 0.0) {
+        psi_prev = c_prev.b * psi.prev + c_prev.a * d_prev;
+        psi.prev = psi_prev;
+        write_psi = true;
+    }
+    if (write_psi) {
+        psi_v[idx] = psi;
+    }
+
+    let cI = d_next * c_next.inv_kappa + d_prev * c_prev.inv_kappa + psi_next + psi_prev;
+    V[idx] = -alpha[idx] * cI + beta[idx] * V[idx];
 }
 
 @compute
 @workgroup_size(workgroup_size_x, workgroup_size_y, workgroup_size_z)
-fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
+fn update_vx(@builtin(global_invocation_id) _index: vec3<u32>) {
     let i = i32(_index.x);
     let j = i32(_index.y);
     let k = i32(_index.z);
@@ -70,41 +86,64 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     let Ny = i32(params.size_y);
     let Nz = i32(params.size_z);
 
-    if (i >= (Nx+1)) { return; }
-    if (j >= (Ny+1)) { return; }
-    if (k >= (Nz+1)) { return; }
+    if (i >= Nx || j > Ny || k > Nz) { return; }
 
-    // ijk = i,j,k
-    // i0jk = i-0.5,j,k
-    // i1jk = i+0.5,j,k
-    let Ix_ij1k0 = get_Ix(i,j,k-1);
-    let Ix_ij1k1 = get_Ix(i,j,k);
-    let Ix_ij0k1 = get_Ix(i,j-1,k);
-
-    let Iy_i0jk1 = get_Iy(i-1,j,k);
-    let Iy_i1jk1 = get_Iy(i,j,k);
-    let Iy_i1jk0 = get_Iy(i,j,k-1);
-
-    let Iz_i0j1k = get_Iz(i-1,j,k);
-    let Iz_i1j1k = get_Iz(i,j,k);
-    let Iz_i1j0k = get_Iz(i,j-1,k);
-
-    if (i < Nx) {
-        // Equation 3.8
-        let cIx_i1jk = -Iy_i1jk1+Iy_i1jk0+Iz_i1j1k-Iz_i1j0k; // @equation(3.3.10)
-        let index_Vx_i1jk = get_clamped_index(i,j,k,Nx,Ny+1,Nz+1);
-        Vx[index_Vx_i1jk] = -alpha_x[index_Vx_i1jk]*cIx_i1jk + beta_x[index_Vx_i1jk]*Vx[index_Vx_i1jk]; // @equation(3.4.1)
+    let idx = k * (Nx * (Ny + 1)) + j * Nx + i;
+    if (params.pec_boundary != 0u && (j == 0 || j == Ny || k == 0 || k == Nz)) {
+        V[idx] = 0.0;
+        return;
     }
 
-    if (j < Ny) {
-        let cIy_ij1k = Ix_ij1k1-Ix_ij1k0-Iz_i1j1k+Iz_i0j1k; // @equation(3.3.11)
-        let index_Vy_ij1k = get_clamped_index(i,j,k,Nx+1,Ny,Nz+1);
-        Vy[index_Vy_ij1k] = -alpha_y[index_Vy_ij1k]*cIy_ij1k + beta_y[index_Vy_ij1k]*Vy[index_Vy_ij1k]; // @equation(3.4.2)
+    // I_next = Iz [Nz+1, Ny, Nx], I_prev = Iy [Nz, Ny+1, Nx]
+    let dIz_dy = get_I_next(i, j, k, Nx, Ny, Nz + 1) - get_I_next(i, j - 1, k, Nx, Ny, Nz + 1);
+    let dIy_dz = -get_I_prev(i, j, k, Nx, Ny + 1, Nz) + get_I_prev(i, j, k - 1, Nx, Ny + 1, Nz);
+    apply_cpml_voltage(idx, dIz_dy, dIy_dz, cpml_next[j], cpml_prev[k]);
+}
+
+@compute
+@workgroup_size(workgroup_size_x, workgroup_size_y, workgroup_size_z)
+fn update_vy(@builtin(global_invocation_id) _index: vec3<u32>) {
+    let i = i32(_index.x);
+    let j = i32(_index.y);
+    let k = i32(_index.z);
+    let Nx = i32(params.size_x);
+    let Ny = i32(params.size_y);
+    let Nz = i32(params.size_z);
+
+    if (i > Nx || j >= Ny || k > Nz) { return; }
+
+    let idx = k * ((Nx + 1) * Ny) + j * (Nx + 1) + i;
+    if (params.pec_boundary != 0u && (i == 0 || i == Nx || k == 0 || k == Nz)) {
+        V[idx] = 0.0;
+        return;
     }
 
-    if (k < Nz) {
-        let cIz_ijk1 = -Ix_ij1k1+Ix_ij0k1+Iy_i1jk1-Iy_i0jk1; // @equation(3.3.12)
-        let index_Vz_ijk1 = get_clamped_index(i,j,k,Nx+1,Ny+1,Nz);
-        Vz[index_Vz_ijk1] = -alpha_z[index_Vz_ijk1]*cIz_ijk1 + beta_z[index_Vz_ijk1]*Vz[index_Vz_ijk1] ; // @equation(3.4.3)
+    // I_next = Ix [Nz, Ny, Nx+1], I_prev = Iz [Nz+1, Ny, Nx]
+    let dIx_dz = get_I_next(i, j, k, Nx + 1, Ny, Nz) - get_I_next(i, j, k - 1, Nx + 1, Ny, Nz);
+    let dIz_dx = -get_I_prev(i, j, k, Nx, Ny, Nz + 1) + get_I_prev(i - 1, j, k, Nx, Ny, Nz + 1);
+    apply_cpml_voltage(idx, dIx_dz, dIz_dx, cpml_next[k], cpml_prev[i]);
+}
+
+@compute
+@workgroup_size(workgroup_size_x, workgroup_size_y, workgroup_size_z)
+fn update_vz(@builtin(global_invocation_id) _index: vec3<u32>) {
+    let i = i32(_index.x);
+    let j = i32(_index.y);
+    let k = i32(_index.z);
+    let Nx = i32(params.size_x);
+    let Ny = i32(params.size_y);
+    let Nz = i32(params.size_z);
+
+    if (i > Nx || j > Ny || k >= Nz) { return; }
+
+    let idx = k * ((Nx + 1) * (Ny + 1)) + j * (Nx + 1) + i;
+    if (params.pec_boundary != 0u && (i == 0 || i == Nx || j == 0 || j == Ny)) {
+        V[idx] = 0.0;
+        return;
     }
+
+    // I_next = Iy [Nz, Ny+1, Nx], I_prev = Ix [Nz, Ny, Nx+1]
+    let dIy_dx = get_I_next(i, j, k, Nx, Ny + 1, Nz) - get_I_next(i - 1, j, k, Nx, Ny + 1, Nz);
+    let dIx_dy = -get_I_prev(i, j, k, Nx + 1, Ny, Nz) + get_I_prev(i, j - 1, k, Nx + 1, Ny, Nz);
+    apply_cpml_voltage(idx, dIy_dx, dIx_dy, cpml_next[i], cpml_prev[j]);
 }

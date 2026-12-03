@@ -1,7 +1,10 @@
 use std::{cell::RefCell, rc::Rc, sync::{Arc, Mutex}};
 use cgmath::{Vector2, Vector3};
 use futures::{SinkExt, channel::mpsc};
-use ec_fdtd_3d::runner::{Engine, GpuCurrentSource, Setup};
+use ec_fdtd_3d::{
+    cpml::{PmlConfig, PmlFaceThickness},
+    runner::{Engine, GpuCurrentSource, Setup},
+};
 use gpu_common::primitives::Axis3D;
 use visualiser::{
     ec_fdtd_3d_viewer::GridViewer,
@@ -9,12 +12,20 @@ use visualiser::{
     window::{EguiApp, UserEvent, WinitApplication},
 };
 
+fn default_pml_config() -> PmlConfig {
+    let mut pml = PmlConfig::uniform(12);
+    // Keep the 8..24 z-source clear of the +/-z PML slabs on the 32-cell-tall grid.
+    pml.thickness.z = PmlFaceThickness::uniform(6);
+    pml
+}
+
 #[derive(Clone, Copy, Debug)]
 enum ExecutorCommand {
     Start,
     Stop,
     Reset,
     Step,
+    SetPml(bool),
     Terminate,
 }
 
@@ -22,6 +33,7 @@ enum ExecutorCommand {
 struct Statistics {
     pub current_step: usize,
     pub is_running: bool,
+    pub pml_enabled: bool,
 }
 
 struct Executor {
@@ -83,9 +95,23 @@ impl Executor {
         let _wgpu_lock = self.wgpu_lock.lock().unwrap();
         let mut setup = self.setup.lock().unwrap();
         let mut stats = self.stats.lock().unwrap();
-        self.engine.copy_voltage_current_to_gpu(&self.queue, &mut setup);
+        setup.grid.clear_fields();
+        self.engine.copy_voltage_current_to_gpu(&self.queue, &setup);
         stats.current_step = 0;
         setup.sources[0].cpu.value = 1.0;
+    }
+
+    fn set_pml(&mut self, enabled: bool) {
+        let _wgpu_lock = self.wgpu_lock.lock().unwrap();
+        let mut setup = self.setup.lock().unwrap();
+        let mut stats = self.stats.lock().unwrap();
+        setup.grid.pml = if enabled {
+            default_pml_config()
+        } else {
+            PmlConfig::disabled()
+        };
+        stats.pml_enabled = enabled;
+        self.engine.bake_materials_to_gpu(&self.queue, &mut setup);
     }
 
     pub async fn run(&mut self) {
@@ -125,6 +151,10 @@ impl Executor {
                 }, 
                 Some(ExecutorCommand::Reset) => {
                     self.reset();
+                    continue;
+                },
+                Some(ExecutorCommand::SetPml(enabled)) => {
+                    self.set_pml(enabled);
                     continue;
                 },
                 Some(ExecutorCommand::Step) => {
@@ -207,6 +237,7 @@ impl EguiApp for UiApp {
             ui.heading("Equivalent Circuit FDTD 3D Viewer");
 
             let stats = self.stats.lock().unwrap();
+            let mut pml_enabled = stats.pml_enabled;
             ui.label(format!("Current step: {}", stats.current_step));
             ui.horizontal(|ui| {
                 if !stats.is_running {
@@ -223,6 +254,9 @@ impl EguiApp for UiApp {
                 }
                 if ui.button("Reset").clicked() {
                     let _result = self.tx_commands.start_send(ExecutorCommand::Reset);
+                }
+                if ui.checkbox(&mut pml_enabled, "CPML boundary").changed() {
+                    let _result = self.tx_commands.start_send(ExecutorCommand::SetPml(pml_enabled));
                 }
             });
             ui.horizontal(|ui| {
@@ -302,6 +336,7 @@ fn main() -> anyhow::Result<()> {
     let size = Vector3 { x: 256, y: 256, z: 32 };
     let mut setup = Setup::new(device.clone(), size);
     setup.grid.init_unit_empty();
+    setup.grid.pml = default_pml_config();
 
     let mut current_source = GpuCurrentSource::new(device.clone(), Some("current_source_0"));
     current_source.cpu.direction = Axis3D::Z;
@@ -316,7 +351,11 @@ fn main() -> anyhow::Result<()> {
     let winit_event_loop = winit::event_loop::EventLoop::<UserEvent>::with_user_event().build()?;
     let (mut tx_executor_commands, rx_executor_commands) = mpsc::channel::<ExecutorCommand>(16);
 
-    let stats = Arc::new(Mutex::new(Statistics::default()));
+    let stats = Arc::new(Mutex::new(Statistics {
+        current_step: 0,
+        is_running: false,
+        pml_enabled: true,
+    }));
     let mut executor = Executor::new(
         setup.clone(),
         stats.clone(),

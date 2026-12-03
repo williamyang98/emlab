@@ -1,12 +1,14 @@
 use cgmath::Vector3;
 use ndarray::{Dim, Dimension, Ix};
 use gpu_common::ndgpuarray::NdGpuArrayBinding;
+use crate::cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis};
 
 #[derive(Clone)]
 pub struct Grid {
     pub size: Vector3<usize>,
     pub dt: f32,
     pub device: wgpu::Device,
+    pub pml: PmlConfig,
     pub grid_lines: Vector3<NdGpuArrayBinding<f32, 1>>,
     pub grid_spacing: Vector3<NdGpuArrayBinding<f32, 1>>,
     pub sigma_k: NdGpuArrayBinding<f32, 3>,
@@ -14,6 +16,10 @@ pub struct Grid {
     pub mu_r: NdGpuArrayBinding<f32, 3>,
     pub voltage: Vector3<NdGpuArrayBinding<f32, 3>>,
     pub current: Vector3<NdGpuArrayBinding<f32, 3>>,
+    pub psi_v: Vector3<NdGpuArrayBinding<CpmlPsi, 3>>,
+    pub psi_i: Vector3<NdGpuArrayBinding<CpmlPsi, 3>>,
+    pub cpml_e: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
+    pub cpml_m: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     pub bake_resistance: Vector3<NdGpuArrayBinding<f32, 3>>,
     pub bake_capacitance: Vector3<NdGpuArrayBinding<f32, 3>>,
     pub bake_inductance: Vector3<NdGpuArrayBinding<f32, 3>>,
@@ -42,6 +48,20 @@ impl Grid {
                 z: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
             }
         };
+        let create_edge_psi_arrays = |label: String| {
+            Vector3 {
+                x: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
+                y: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
+                z: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
+            }
+        };
+        let create_face_psi_arrays = |label: String| {
+            Vector3 {
+                x: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
+                y: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
+                z: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
+            }
+        };
 
         let grid_spacing = Vector3 {
             x: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.x], Some("grid_spacing_x"), None, None),
@@ -53,11 +73,23 @@ impl Grid {
             y: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.y+1], Some("grid_lines_y"), None, None),
             z: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.z+1], Some("grid_lines_z"), None, None),
         };
+        let cpml_e = Vector3 {
+            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.x+1], Some("cpml_e_x"), None, None),
+            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.y+1], Some("cpml_e_y"), None, None),
+            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.z+1], Some("cpml_e_z"), None, None),
+        };
+        let cpml_m = Vector3 {
+            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.x], Some("cpml_m_x"), None, None),
+            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.y], Some("cpml_m_y"), None, None),
+            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.z], Some("cpml_m_z"), None, None),
+        };
         let sigma_k = create_cell_array("sigma_k".to_owned());
         let epsilon_r = create_cell_array("epsilon_r".to_owned());
         let mu_r = create_cell_array("mu_r".to_owned());
         let voltage = create_edge_arrays("voltage".to_owned());
         let current = create_face_arrays("current".to_owned());
+        let psi_v = create_edge_psi_arrays("psi_v".to_owned());
+        let psi_i = create_face_psi_arrays("psi_i".to_owned());
         let bake_resistance = create_edge_arrays("bake_resistance".to_owned());
         let bake_capacitance = create_edge_arrays("bake_capacitance".to_owned());
         let bake_inductance = create_face_arrays("bake_inductance".to_owned());
@@ -67,12 +99,16 @@ impl Grid {
 
         let max_size_bytes = [
             get_vec3_max_size_bytes(&grid_spacing),
-            get_vec3_max_size_bytes(&grid_spacing),
+            get_vec3_max_size_bytes(&grid_lines),
+            get_vec3_max_size_bytes(&cpml_e),
+            get_vec3_max_size_bytes(&cpml_m),
             sigma_k.gpu.data.size(),
             epsilon_r.gpu.data.size(),
             mu_r.gpu.data.size(),
             get_vec3_max_size_bytes(&voltage),
             get_vec3_max_size_bytes(&current),
+            get_vec3_max_size_bytes(&psi_v),
+            get_vec3_max_size_bytes(&psi_i),
             get_vec3_max_size_bytes(&bake_resistance),
             get_vec3_max_size_bytes(&bake_capacitance),
             get_vec3_max_size_bytes(&bake_inductance),
@@ -92,6 +128,7 @@ impl Grid {
             size,
             device: device.clone(),
             dt: 0.0,
+            pml: PmlConfig::disabled(),
             grid_spacing,
             grid_lines,
             sigma_k,
@@ -99,6 +136,10 @@ impl Grid {
             mu_r,
             voltage,
             current,
+            psi_v,
+            psi_i,
+            cpml_e,
+            cpml_m,
             bake_resistance,
             bake_capacitance,
             bake_inductance,
@@ -107,6 +148,48 @@ impl Grid {
             bake_phi,
             readback_buffer,
         }
+    }
+
+    pub fn bake_cpml(&mut self) {
+        bake_cpml_axis(
+            self.grid_lines.x.cpu.as_slice().expect("grid_lines.x must be contiguous"),
+            self.pml.thickness.x,
+            self.dt,
+            &self.pml,
+            self.cpml_e.x.cpu.as_slice_mut().expect("cpml_e.x must be contiguous"),
+            self.cpml_m.x.cpu.as_slice_mut().expect("cpml_m.x must be contiguous"),
+        );
+        bake_cpml_axis(
+            self.grid_lines.y.cpu.as_slice().expect("grid_lines.y must be contiguous"),
+            self.pml.thickness.y,
+            self.dt,
+            &self.pml,
+            self.cpml_e.y.cpu.as_slice_mut().expect("cpml_e.y must be contiguous"),
+            self.cpml_m.y.cpu.as_slice_mut().expect("cpml_m.y must be contiguous"),
+        );
+        bake_cpml_axis(
+            self.grid_lines.z.cpu.as_slice().expect("grid_lines.z must be contiguous"),
+            self.pml.thickness.z,
+            self.dt,
+            &self.pml,
+            self.cpml_e.z.cpu.as_slice_mut().expect("cpml_e.z must be contiguous"),
+            self.cpml_m.z.cpu.as_slice_mut().expect("cpml_m.z must be contiguous"),
+        );
+    }
+
+    pub fn clear_fields(&mut self) {
+        self.voltage.x.cpu.fill(0.0);
+        self.voltage.y.cpu.fill(0.0);
+        self.voltage.z.cpu.fill(0.0);
+        self.current.x.cpu.fill(0.0);
+        self.current.y.cpu.fill(0.0);
+        self.current.z.cpu.fill(0.0);
+        self.psi_v.x.cpu.fill(CpmlPsi::default());
+        self.psi_v.y.cpu.fill(CpmlPsi::default());
+        self.psi_v.z.cpu.fill(CpmlPsi::default());
+        self.psi_i.x.cpu.fill(CpmlPsi::default());
+        self.psi_i.y.cpu.fill(CpmlPsi::default());
+        self.psi_i.z.cpu.fill(CpmlPsi::default());
     }
 
     pub fn calculate_minimum_timestep(&self) -> f32 {

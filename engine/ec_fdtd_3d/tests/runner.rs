@@ -1,11 +1,16 @@
 use cgmath::{AbsDiffEq, Vector3};
 use ndarray::s;
-use ec_fdtd_3d::runner::{
-    CurrentSource, Engine, GpuCurrentSource, Setup,
-    MAX_RESISTANCE,
+use ec_fdtd_3d::{
+    cpml::{CpmlCoefficients, PmlConfig},
+    runner::{
+        CurrentSource, Engine, GpuCurrentSource, Setup,
+        MAX_RESISTANCE,
+    },
 };
 use gpu_common::{
-    ndgpuarray::{GpuVector3Ref, NdGpuArray}, primitives::{Axis3D, HasAxis3D}, tests::{fill_array3, get_test_harness, read_array},
+    ndgpuarray::{GpuVector3Ref, NdGpuArray},
+    primitives::{Axis3D, HasAxis3D},
+    tests::{fill_array3, get_test_harness, read_array},
 };
 
 #[pollster::test]
@@ -236,4 +241,231 @@ async fn step_fdtd_is_finite() {
     assert!(current.x.iter().all(|value| value.is_finite()));
     assert!(current.y.iter().all(|value| value.is_finite()));
     assert!(current.z.iter().all(|value| value.is_finite()));
+}
+
+#[pollster::test]
+async fn cpml_disabled_bakes_identity_profiles() {
+    let (device, _queue) = get_test_harness().await;
+    let mut setup = Setup::new(device, Vector3::new(8, 8, 8));
+    setup.grid.init_unit_empty();
+    setup.grid.bake_cpml();
+
+    assert!(setup.grid.cpml_e.x.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
+    assert!(setup.grid.cpml_e.y.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
+    assert!(setup.grid.cpml_e.z.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
+    assert!(setup.grid.cpml_m.x.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
+    assert!(setup.grid.cpml_m.y.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
+    assert!(setup.grid.cpml_m.z.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
+}
+
+#[pollster::test]
+async fn cpml_enabled_bakes_symmetric_graded_profiles() {
+    let (device, _queue) = get_test_harness().await;
+    let mut setup = Setup::new(device, Vector3::new(20, 20, 20));
+    setup.grid.init_unit_empty();
+    let mut pml = PmlConfig::uniform(6);
+    pml.kappa_max = 3.0;
+    setup.grid.pml = pml;
+    setup.grid.bake_cpml();
+
+    let cpml_ex = &setup.grid.cpml_e.x.cpu;
+    let cpml_mx = &setup.grid.cpml_m.x.cpu;
+
+    // Interior region [6..=14] for E and [6..14] for M must be unstretched identity.
+    for i in 6..=14 {
+        assert_eq!(cpml_ex[i], CpmlCoefficients::IDENTITY, "e index {i}");
+    }
+    for i in 6..14 {
+        assert_eq!(cpml_mx[i], CpmlCoefficients::IDENTITY, "m index {i}");
+    }
+
+    // Inside PML: 1/kappa <= 1, 0 < b < 1, a < 0, and symmetric between -x and +x.
+    for i in 0..6 {
+        let neg = cpml_ex[i];
+        let pos = cpml_ex[20 - i];
+        assert!(neg.inv_kappa > 0.0 && neg.inv_kappa < 1.0);
+        assert!(neg.b > 0.0 && neg.b < 1.0);
+        assert!(neg.a < 0.0);
+        assert!((neg.inv_kappa - pos.inv_kappa).abs() < 1e-6);
+        assert!((neg.b - pos.b).abs() < 1e-6);
+        assert!((neg.a - pos.a).abs() < 1e-6);
+
+        let m_neg = cpml_mx[i];
+        let m_pos = cpml_mx[19 - i];
+        assert!(m_neg.inv_kappa > 0.0 && m_neg.inv_kappa < 1.0);
+        assert!(m_neg.b > 0.0 && m_neg.b < 1.0);
+        assert!(m_neg.a < 0.0);
+        assert!((m_neg.inv_kappa - m_pos.inv_kappa).abs() < 1e-6);
+        assert!((m_neg.b - m_pos.b).abs() < 1e-6);
+        assert!((m_neg.a - m_pos.a).abs() < 1e-6);
+    }
+}
+
+async fn run_pulse_probe(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    size: Vector3<usize>,
+    pml: PmlConfig,
+    probe_offset_from_center: Vector3<usize>,
+    total_steps: usize,
+) -> Vec<f32> {
+    let mut setup = Setup::new(device.clone(), size);
+    setup.grid.init_unit_empty();
+    setup.grid.pml = pml;
+
+    let center = Vector3::new(size.x / 2, size.y / 2, size.z / 2);
+    let mut source = GpuCurrentSource::new(device.clone(), Some("pulse_source"));
+    source.cpu = CurrentSource {
+        offset: Vector3::new(center.x as u32, center.y as u32, center.z as u32),
+        size: Vector3::new(1, 1, 1),
+        direction: Axis3D::Z,
+        value: 0.0,
+    };
+    setup.sources.push(source);
+
+    let mut engine = Engine::new(device.clone());
+    engine.bake_materials_to_gpu(queue, &mut setup);
+
+    let probe = center + probe_offset_from_center;
+    let mut trace = Vec::with_capacity(total_steps);
+
+    // Differentiated Gaussian (bipolar, zero DC integral) peaking around step 12.
+    let t0 = 12.0f32;
+    let spread = 3.0f32;
+    for step in 0..total_steps {
+        let arg = (step as f32 - t0) / spread;
+        setup.sources[0].cpu.value = -arg * (-0.5 * arg * arg).exp();
+        engine.step_fdtd(queue, &mut setup);
+        let vz = read_array(device, queue, &setup.grid.voltage.z.gpu).await;
+        trace.push(vz[[probe.z, probe.y, probe.x]]);
+    }
+    trace
+}
+
+#[pollster::test]
+async fn cpml_absorbs_outgoing_pulse_and_remains_stable() {
+    let (device, queue) = get_test_harness().await;
+    let probe_offset = Vector3::new(4, 0, 0);
+    // CFL step along an axis is c*dt/dx = 0.98/3 ~= 0.327 cells/step.
+    // Over 115 steps, the wave travels ~37 cells:
+    // - In 80^3 ref (wall 40 cells away), wall reflections need ~76 cells round-trip (>115 steps).
+    // - In 28^3 no-PML (wall 14 cells away), reflection reaches probe at +4 after 24 cells (~73 steps + t0).
+    // - In 28^3 CPML(6) (PML 8 cells away), wave enters PML well before step 115.
+    let steps = 115;
+
+    let ref_trace = run_pulse_probe(
+        &device,
+        &queue,
+        Vector3::new(80, 80, 80),
+        PmlConfig::disabled(),
+        probe_offset,
+        steps,
+    )
+    .await;
+
+    let no_pml_trace = run_pulse_probe(
+        &device,
+        &queue,
+        Vector3::new(28, 28, 28),
+        PmlConfig::disabled(),
+        probe_offset,
+        steps,
+    )
+    .await;
+
+    let cpml_trace = run_pulse_probe(
+        &device,
+        &queue,
+        Vector3::new(28, 28, 28),
+        PmlConfig::uniform(6),
+        probe_offset,
+        steps,
+    )
+    .await;
+
+    let peak_ref = ref_trace.iter().copied().fold(0.0f32, |a, b| a.max(b.abs()));
+    assert!(peak_ref > 0.0, "reference pulse must propagate to probe");
+
+    let max_err_no_pml = ref_trace
+        .iter()
+        .zip(no_pml_trace.iter())
+        .map(|(r, p)| (r - p).abs())
+        .fold(0.0f32, f32::max);
+    let max_err_cpml = ref_trace
+        .iter()
+        .zip(cpml_trace.iter())
+        .map(|(r, p)| (r - p).abs())
+        .fold(0.0f32, f32::max);
+
+    let rel_err_no_pml = max_err_no_pml / peak_ref;
+    let rel_err_cpml = max_err_cpml / peak_ref;
+
+    assert!(
+        rel_err_no_pml > 0.05,
+        "expected strong reflection in no-PML domain, got {rel_err_no_pml}"
+    );
+    assert!(
+        rel_err_cpml < 0.02,
+        "CPML relative reflection error too high: {rel_err_cpml} (no-PML was {rel_err_no_pml})"
+    );
+    assert!(
+        rel_err_cpml < rel_err_no_pml * 0.2,
+        "CPML did not significantly suppress reflections: cpml={rel_err_cpml}, no_pml={rel_err_no_pml}"
+    );
+}
+
+#[pollster::test]
+async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
+    let (device, queue) = get_test_harness().await;
+    let size = Vector3::new(24, 24, 24);
+    let mut setup = Setup::new(device.clone(), size);
+    setup.grid.init_unit_empty();
+    // Place a dielectric slab extending all the way through the +x CPML.
+    setup.grid.epsilon_r.cpu.slice_mut(s![8..16, 8..16, 12..24]).fill(4.0);
+    setup.grid.pml = PmlConfig::uniform(6);
+
+    let mut source = GpuCurrentSource::new(device.clone(), Some("dielectric_source"));
+    source.cpu = CurrentSource {
+        offset: Vector3::new(10, 12, 12),
+        size: Vector3::new(1, 1, 1),
+        direction: Axis3D::Z,
+        value: 0.0,
+    };
+    setup.sources.push(source);
+
+    let mut engine = Engine::new(device.clone());
+    engine.bake_materials_to_gpu(&queue, &mut setup);
+
+    let mut peak_early_vz = 0.0f32;
+    for step in 0..300 {
+        let arg = (step as f32 - 12.0) / 3.0;
+        setup.sources[0].cpu.value = if step < 40 { -arg * (-0.5 * arg * arg).exp() } else { 0.0 };
+        engine.step_fdtd(&queue, &mut setup);
+        if step == 20 {
+            let vz = read_array(&device, &queue, &setup.grid.voltage.z.gpu).await;
+            peak_early_vz = vz.iter().copied().fold(0.0f32, |a, b| a.max(b.abs()));
+        }
+    }
+
+    engine.copy_voltage_current_to_cpu(&queue, &mut setup).await;
+    assert!(setup.grid.voltage.x.cpu.iter().all(|v| v.is_finite()));
+    assert!(setup.grid.voltage.y.cpu.iter().all(|v| v.is_finite()));
+    assert!(setup.grid.voltage.z.cpu.iter().all(|v| v.is_finite()));
+    assert!(setup.grid.current.x.cpu.iter().all(|v| v.is_finite()));
+    assert!(setup.grid.current.y.cpu.iter().all(|v| v.is_finite()));
+    assert!(setup.grid.current.z.cpu.iter().all(|v| v.is_finite()));
+
+    let peak_late_vz = setup
+        .grid
+        .voltage
+        .z
+        .cpu
+        .iter()
+        .copied()
+        .fold(0.0f32, |a, b| a.max(b.abs()));
+    assert!(peak_early_vz > 0.0);
+    assert!(
+        peak_late_vz < peak_early_vz * 0.05,
+        "expected dielectric-intersecting CPML to absorb pulse: early={peak_early_vz}, late={peak_late_vz}"
+    );
 }
