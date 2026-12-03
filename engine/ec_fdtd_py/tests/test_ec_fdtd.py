@@ -247,3 +247,54 @@ def test_edit_materials_context_manager() -> None:
     samples = sim.read_probes()
     assert samples.shape == (6, 1)
     assert float(samples[-1, 0]) > 0.0 and np.all(np.isfinite(samples))
+
+
+def test_pec_sheets_lumped_elements_and_decay_stop() -> None:
+    sim = ec_fdtd.Simulation.empty(size=(28, 28, 28), cell_spacing=(1.0, 1.0, 1.0), pml=8)
+    sim.add_pec_sheet("z", 10, (12, 16), (12, 16))
+    sim.add_lumped_resistor((16, 14, 14), (1, 1, 1), direction="z", r_ohms=500.0)
+    sim.add_lumped_capacitor((16, 14, 14), (1, 1, 1), direction="z", c_farads=1e-12)
+    sim.add_lumped_inductor((16, 14, 14), (1, 1, 1), direction="z", l_henries=1e-5)
+    sim.add_lumped_rlc((17, 14, 14), (1, 1, 1), direction="z", r_ohms=500.0, c_farads=0.5e-12)
+    assert sim.num_pec_sheets == 1
+    assert sim.num_lumped_elements == 4
+
+    with pytest.raises(ValueError):
+        sim.add_pec_sheet("z", 999, (0, 4), (0, 4))
+    with pytest.raises(ValueError):
+        sim.add_lumped_resistor((12, 12, 10), (1, 1, 1), direction="z", r_ohms=-10.0)
+    with pytest.raises(ValueError):
+        sim.add_lumped_rlc((12, 12, 10), (1, 1, 1), direction="z")
+
+    sim.add_current_source((14, 14, 14), (1, 1, 1), direction="z", value=1.0)
+    sim.bake_materials()
+    sim.add_point_probe("obs", "vz", (17, 14, 14))
+
+    # Zero-mean bipolar Gaussian so no static charge remains on the free-space dipole.
+    t = np.arange(40, dtype=np.float32)
+    arg = (t - 19.5) / 3.0
+    pulse = (-arg * np.exp(-0.5 * arg**2)).astype(np.float32)
+    pulse = (pulse - pulse.mean()).astype(np.float32)
+    with pytest.raises(ValueError):
+        sim.run_until_decayed(waveforms=pulse, decay_db=10.0)
+
+    res = sim.run_until_decayed(
+        waveforms=pulse,
+        decay_db=-30.0,
+        check_every=32,
+        max_steps=600,
+        batch_size=32,
+        record_stride=1,
+    )
+    assert res.converged
+    assert 40 <= res.steps_run < 600
+    assert res.final_decay_db <= -30.0
+    assert res.peak_energy > 0.0
+    probes = sim.read_probes()
+    assert probes.shape == (res.steps_run, 1)
+    assert np.all(np.isfinite(probes))
+
+    sim.clear_pec_sheets()
+    sim.clear_lumped_elements()
+    assert sim.num_pec_sheets == 0
+    assert sim.num_lumped_elements == 0

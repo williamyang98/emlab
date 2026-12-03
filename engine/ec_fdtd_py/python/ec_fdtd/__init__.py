@@ -12,6 +12,7 @@ from ._ec_fdtd import (
     COPPER_SIGMA,
     FR4_EPSILON_R,
     VACUUM_MU_R,
+    DecayStopResult,
     Simulation,
     WgpuContext,
 )
@@ -59,6 +60,7 @@ __all__ = [
     "COPPER_SIGMA",
     "FR4_EPSILON_R",
     "VACUUM_MU_R",
+    "DecayStopResult",
     "MaterialEditor",
     "Simulation",
     "WgpuContext",

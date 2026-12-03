@@ -27,9 +27,13 @@ fn bake_edge(idx: i32) {
     let R = R_in[idx];
     var alpha = 0.0;
     var beta = 0.0;
+    // PEC edge: R <= 0 => V^{n+1} = 0 identically (alpha = 0, beta = 0)
     // alpha = 2*dt*R/(dt + 2*R*C) -> dt/C as R -> inf
     // beta  = (-dt + 2*R*C)/(dt + 2*R*C) -> 1.0 as R -> inf
-    if (R < params.max_R) {
+    if (R <= 0.0) {
+        alpha = 0.0;
+        beta = 0.0;
+    } else if (R < params.max_R) {
         alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.1), @equation(3.3.2), @equation(3.3.3)
         beta = (-dt+2.0*R*C)/(dt+2.0*R*C); // @equation(3.3.4), @equation(3.3.5), @equation(3.3.6)
     } else { // limit R->inf

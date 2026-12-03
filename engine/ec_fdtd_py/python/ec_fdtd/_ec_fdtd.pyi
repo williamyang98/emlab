@@ -31,6 +31,19 @@ class WgpuContext:
     def max_storage_buffers_per_shader_stage(self) -> int: ...
 
 
+class DecayStopResult:
+    @property
+    def steps_run(self) -> int: ...
+    @property
+    def converged(self) -> bool: ...
+    @property
+    def peak_energy(self) -> float: ...
+    @property
+    def final_energy(self) -> float: ...
+    @property
+    def final_decay_db(self) -> float: ...
+
+
 class Simulation:
     @classmethod
     def empty(
@@ -104,6 +117,10 @@ class Simulation:
     @property
     def num_sources(self) -> int: ...
     @property
+    def num_pec_sheets(self) -> int: ...
+    @property
+    def num_lumped_elements(self) -> int: ...
+    @property
     def num_probes(self) -> int: ...
     @property
     def recorded_samples(self) -> int: ...
@@ -150,6 +167,54 @@ class Simulation:
     ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]: ...
 
     def set_pml(self, pml: PmlSpec) -> None: ...
+
+    def add_pec_sheet(
+        self,
+        normal: Axis,
+        plane_index: int,
+        u_range: tuple[int, int],
+        v_range: tuple[int, int],
+    ) -> int: ...
+    def clear_pec_sheets(self) -> None: ...
+
+    def add_lumped_resistor(
+        self,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int] = (1, 1, 1),
+        direction: Axis = "z",
+        r_ohms: float = 50.0,
+    ) -> int: ...
+    def add_lumped_capacitor(
+        self,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int] = (1, 1, 1),
+        direction: Axis = "z",
+        c_farads: float = 1e-12,
+    ) -> int: ...
+    def add_lumped_inductor(
+        self,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int] = (1, 1, 1),
+        direction: Axis = "z",
+        l_henries: float = 1e-9,
+    ) -> int: ...
+    def add_lumped_rlc(
+        self,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int] = (1, 1, 1),
+        direction: Axis = "z",
+        r_ohms: float | None = None,
+        c_farads: float | None = None,
+        l_henries: float | None = None,
+    ) -> int: ...
+    def add_lumped_pec(
+        self,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int] = (1, 1, 1),
+        direction: Axis = "z",
+    ) -> int: ...
+    def clear_lumped_elements(self) -> None: ...
+
     def bake_materials(self) -> None: ...
     def reset_fields(self) -> None: ...
 
@@ -215,6 +280,17 @@ class Simulation:
         batch_size: int = 64,
         record_stride: int | None = None,
     ) -> None: ...
+
+    def run_until_decayed(
+        self,
+        waveforms: ArrayLike | None = None,
+        decay_db: float = -50.0,
+        check_every: int = 128,
+        min_steps: int | None = None,
+        max_steps: int = 4096,
+        batch_size: int = 64,
+        record_stride: int | None = 1,
+    ) -> DecayStopResult: ...
 
     def apply_sources(self) -> None: ...
     def step_voltage(self) -> None: ...

@@ -4,6 +4,7 @@ mod parse;
 use std::sync::OnceLock;
 
 use ec_fdtd_3d::{
+    lumped::{LumpedElement, PecSheet},
     probes::ProbeSpec,
     runner::{CurrentSource, GpuCurrentSource, Setup},
     setups::{
@@ -11,7 +12,7 @@ use ec_fdtd_3d::{
         SingleEndedPairConfig, VACUUM_MU_R, create_differential_pair, create_dipole,
         create_single_ended_pair,
     },
-    simulation::Simulation,
+    simulation::{DecayStopConfig, DecayStopResult, Simulation},
 };
 use gpu_common::{WgpuContext, primitives::HasAxis3D};
 use ndarray::s;
@@ -75,6 +76,52 @@ fn resolve_context(context: Option<&PyWgpuContext>) -> PyResult<WgpuContext> {
     match context {
         Some(ctx) => Ok(ctx.inner.clone()),
         None => default_wgpu_context(),
+    }
+}
+
+/// Summary returned by `Simulation.run_until_decayed(...)`.
+#[pyclass(name = "DecayStopResult")]
+#[derive(Clone, Copy, Debug)]
+pub struct PyDecayStopResult {
+    inner: DecayStopResult,
+}
+
+#[pymethods]
+impl PyDecayStopResult {
+    #[getter]
+    fn steps_run(&self) -> usize {
+        self.inner.steps_run
+    }
+
+    #[getter]
+    fn converged(&self) -> bool {
+        self.inner.converged
+    }
+
+    #[getter]
+    fn peak_energy(&self) -> f32 {
+        self.inner.peak_energy
+    }
+
+    #[getter]
+    fn final_energy(&self) -> f32 {
+        self.inner.final_energy
+    }
+
+    #[getter]
+    fn final_decay_db(&self) -> f32 {
+        self.inner.final_decay_db
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "DecayStopResult(steps_run={}, converged={}, final_decay_db={:.2}, peak_energy={:.3e}, final_energy={:.3e})",
+            self.inner.steps_run,
+            self.inner.converged,
+            self.inner.final_decay_db,
+            self.inner.peak_energy,
+            self.inner.final_energy
+        )
     }
 }
 
@@ -397,6 +444,16 @@ impl PySimulation {
     }
 
     #[getter]
+    fn num_pec_sheets(&self) -> PyResult<usize> {
+        Ok(self.sim()?.setup().pec_sheets.len())
+    }
+
+    #[getter]
+    fn num_lumped_elements(&self) -> PyResult<usize> {
+        Ok(self.sim()?.setup().lumped_elements.len())
+    }
+
+    #[getter]
     fn num_probes(&self) -> PyResult<usize> {
         Ok(self.sim()?.probes().len())
     }
@@ -549,6 +606,147 @@ impl PySimulation {
     fn set_pml(&mut self, pml: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         let cfg = parse_pml_config(pml)?;
         self.sim_mut()?.setup_mut().grid.pml = cfg;
+        Ok(())
+    }
+
+    // --- 2D PEC sheets & lumped circuit elements ---
+
+    /// Adds a zero-thickness 2D PEC sheet on grid plane `plane_index` normal to `normal`
+    /// (`'x'`, `'y'`, or `'z'`) spanning `[u_range[0]..u_range[1], v_range[0]..v_range[1])`.
+    /// Call `bake_materials()` afterwards to apply it to GPU coefficients.
+    fn add_pec_sheet(
+        &mut self,
+        normal: &str,
+        plane_index: usize,
+        u_range: (usize, usize),
+        v_range: (usize, usize),
+    ) -> PyResult<usize> {
+        let axis = parse_axis(normal)?;
+        let sheet = PecSheet {
+            normal: axis,
+            plane_index,
+            u_range: u_range.0..u_range.1,
+            v_range: v_range.0..v_range.1,
+        };
+        self.sim_mut()?
+            .add_pec_sheet(sheet)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn clear_pec_sheets(&mut self) -> PyResult<()> {
+        self.sim_mut()?.clear_pec_sheets();
+        Ok(())
+    }
+
+    /// Adds a lumped resistor of total resistance `r_ohms` distributed across `[offset..offset+size)`
+    /// along `direction`. Call `bake_materials()` afterwards.
+    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", r_ohms = 50.0))]
+    fn add_lumped_resistor(
+        &mut self,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        direction: &str,
+        r_ohms: f32,
+    ) -> PyResult<usize> {
+        let elem = LumpedElement::resistor(
+            parse_axis(direction)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            r_ohms,
+        );
+        self.sim_mut()?
+            .add_lumped_element(elem)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Adds a lumped capacitor of total capacitance `c_farads` distributed across
+    /// `[offset..offset+size)` along `direction`. Call `bake_materials()` afterwards.
+    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", c_farads = 1e-12))]
+    fn add_lumped_capacitor(
+        &mut self,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        direction: &str,
+        c_farads: f32,
+    ) -> PyResult<usize> {
+        let elem = LumpedElement::capacitor(
+            parse_axis(direction)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            c_farads,
+        );
+        self.sim_mut()?
+            .add_lumped_element(elem)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Adds a lumped inductor of total inductance `l_henries` distributed across
+    /// `[offset..offset+size)` along `direction`. Call `bake_materials()` afterwards.
+    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", l_henries = 1e-9))]
+    fn add_lumped_inductor(
+        &mut self,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        direction: &str,
+        l_henries: f32,
+    ) -> PyResult<usize> {
+        let elem = LumpedElement::inductor(
+            parse_axis(direction)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            l_henries,
+        );
+        self.sim_mut()?
+            .add_lumped_element(elem)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Adds a parallel lumped RLC combination distributed across `[offset..offset+size)` along
+    /// `direction`. Call `bake_materials()` afterwards.
+    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", r_ohms = None, c_farads = None, l_henries = None))]
+    fn add_lumped_rlc(
+        &mut self,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        direction: &str,
+        r_ohms: Option<f32>,
+        c_farads: Option<f32>,
+        l_henries: Option<f32>,
+    ) -> PyResult<usize> {
+        let elem = LumpedElement::parallel_rlc(
+            parse_axis(direction)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            r_ohms,
+            c_farads,
+            l_henries,
+        );
+        self.sim_mut()?
+            .add_lumped_element(elem)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Forces voltage edges in `[offset..offset+size)` along `direction` to PEC (`alpha=0, beta=0`).
+    /// Call `bake_materials()` afterwards.
+    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z"))]
+    fn add_lumped_pec(
+        &mut self,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        direction: &str,
+    ) -> PyResult<usize> {
+        let elem = LumpedElement::pec(
+            parse_axis(direction)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+        );
+        self.sim_mut()?
+            .add_lumped_element(elem)
+            .map_err(PyValueError::new_err)
+    }
+
+    fn clear_lumped_elements(&mut self) -> PyResult<()> {
+        self.sim_mut()?.clear_lumped_elements();
         Ok(())
     }
 
@@ -795,6 +993,59 @@ impl PySimulation {
             .map_err(PyValueError::new_err)
     }
 
+    /// Runs FDTD steps (optionally driving `waveforms` first, then zero-source ringdown) until
+    /// domain energy decays below `decay_db` relative to peak or `max_steps` is reached.
+    #[pyo3(signature = (
+        waveforms = None,
+        decay_db = -50.0,
+        check_every = 128,
+        min_steps = None,
+        max_steps = 4096,
+        batch_size = 64,
+        record_stride = Some(1)
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn run_until_decayed(
+        &mut self,
+        py: Python<'_>,
+        waveforms: Option<&Bound<'_, PyAny>>,
+        decay_db: f32,
+        check_every: usize,
+        min_steps: Option<usize>,
+        max_steps: usize,
+        batch_size: usize,
+        record_stride: Option<usize>,
+    ) -> PyResult<PyDecayStopResult> {
+        let num_sources = self.sim()?.setup().sources.len();
+        let wf = match waveforms {
+            Some(arr) => Some(extract_array2_f32(arr, num_sources)?),
+            None => None,
+        };
+        let resolved_min = min_steps.unwrap_or_else(|| {
+            wf.as_ref().map_or(check_every, |w| w.ncols())
+        });
+        let config = DecayStopConfig {
+            decay_db,
+            min_steps: resolved_min,
+            max_steps,
+            check_every,
+            batch_size,
+            record_stride,
+        };
+        let sim = self.sim_mut()?;
+        let res = py
+            .detach(|| {
+                pollster::block_on(async {
+                    match &wf {
+                        Some(w) => sim.run_with_waveforms_until_decayed(w, config).await,
+                        None => sim.run_until_decayed(config).await,
+                    }
+                })
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(PyDecayStopResult { inner: res })
+    }
+
     fn apply_sources(&mut self) -> PyResult<()> {
         self.sim_mut()?.apply_sources();
         Ok(())
@@ -914,6 +1165,7 @@ impl PySimulation {
 #[pymodule]
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWgpuContext>()?;
+    m.add_class::<PyDecayStopResult>()?;
     m.add_class::<PySimulation>()?;
     m.add("AIR_EPSILON_R", AIR_EPSILON_R)?;
     m.add("FR4_EPSILON_R", FR4_EPSILON_R)?;

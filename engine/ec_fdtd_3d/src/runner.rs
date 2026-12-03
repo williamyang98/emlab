@@ -5,13 +5,16 @@ use gpu_common::{
     primitives::{Axis3D, HasAxis3D},
 };
 use crate::grid::Grid;
+use crate::lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet};
 use crate::shaders::{
     kernel_apply_current_source::{
         I_SOURCE_BYTE_OFFSET, KernelApplyCurrentSource, Params as ParamsCurrentSource,
     },
+    kernel_apply_edge_overrides::{KernelApplyEdgeOverrides, Params as ParamsEdgeOverrides},
     kernel_bake_alpha_beta::{KernelBakeAlphaBeta, Params as ParamsBakeAlphaBeta},
     kernel_bake_phi::{KernelBakePhi, Params as ParamsBakePhi},
     kernel_bake_rlc::{KernelBakeRlc, Params as ParamsBakeRlc},
+    kernel_lumped_inductor::KernelLumpedInductor,
     kernel_update_current::{KernelUpdateCurrent, Params as ParamsUpdateCurrent},
     kernel_update_voltage::{KernelUpdateVoltage, Params as ParamsUpdateVoltage},
 };
@@ -188,17 +191,23 @@ pub struct Setup {
     pub size: Vector3<usize>,
     pub grid: Grid,
     pub sources: Vec<GpuCurrentSource>,
+    pub pec_sheets: Vec<PecSheet>,
+    pub lumped_elements: Vec<LumpedElement>,
+    pub(crate) lumped_inductors: LumpedInductorGpuState,
 }
 
-/// Pre-built GPU bind groups for all per-step FDTD compute kernels (sources, voltage, current).
+/// Pre-built GPU bind groups for all per-step FDTD compute kernels (sources, voltage, current,
+/// and any active lumped inductors).
 ///
 /// Caching these across time steps avoids recreating ~7+ `wgpu::BindGroup` objects on every step.
-/// Rebuild whenever `setup.sources` changes or grid GPU buffers are reallocated.
+/// Rebuild whenever `setup.sources` changes, `bake_materials` runs, or grid GPU buffers are
+/// reallocated.
 pub struct StepBindGroups {
     pub size: Vector3<usize>,
     pub sources: Vec<(Vector3<u32>, wgpu::BindGroup)>,
     pub voltage: Vector3<wgpu::BindGroup>,
     pub current: Vector3<wgpu::BindGroup>,
+    pub inductors: Vec<(u32, wgpu::BindGroup)>,
 }
 
 impl Setup {
@@ -207,21 +216,41 @@ impl Setup {
             size,
             grid: Grid::new(device.clone(), size),
             sources: Vec::default(),
+            pec_sheets: Vec::default(),
+            lumped_elements: Vec::default(),
+            lumped_inductors: LumpedInductorGpuState::default(),
         }
+    }
+
+    pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> Result<usize, String> {
+        sheet.validate(self.size)?;
+        let idx = self.pec_sheets.len();
+        self.pec_sheets.push(sheet);
+        Ok(idx)
+    }
+
+    pub fn add_lumped_element(&mut self, element: LumpedElement) -> Result<usize, String> {
+        element.validate(self.size)?;
+        let idx = self.lumped_elements.len();
+        self.lumped_elements.push(element);
+        Ok(idx)
     }
 }
 
 pub struct Engine {
     pub device: wgpu::Device,
     pub kernel_apply_current_source: KernelApplyCurrentSource,
+    pub kernel_apply_edge_overrides: KernelApplyEdgeOverrides,
     pub kernel_bake_alpha_beta: KernelBakeAlphaBeta,
     pub kernel_bake_phi: KernelBakePhi,
     pub kernel_bake_rlc: KernelBakeRlc,
+    pub kernel_lumped_inductor: KernelLumpedInductor,
     pub kernel_update_current: KernelUpdateCurrent,
     pub kernel_update_voltage: KernelUpdateVoltage,
     pub params_bake_alpha_beta: GpuBufferBinding<ParamsBakeAlphaBeta>,
     pub params_bake_phi: GpuBufferBinding<ParamsBakePhi>,
     pub params_bake_rlc: GpuBufferBinding<ParamsBakeRlc>,
+    pub params_edge_overrides: Vector3<GpuBufferBinding<ParamsEdgeOverrides>>,
     pub params_update_voltage: GpuBufferBinding<ParamsUpdateVoltage>,
     pub params_update_current: GpuBufferBinding<ParamsUpdateCurrent>,
 }
@@ -233,9 +262,11 @@ impl Engine {
         Self {
             device: device.clone(),
             kernel_apply_current_source: KernelApplyCurrentSource::new(device.clone(), workgroup_size),
+            kernel_apply_edge_overrides: KernelApplyEdgeOverrides::new(device.clone()),
             kernel_bake_alpha_beta: KernelBakeAlphaBeta::new(device.clone(), workgroup_size),
             kernel_bake_phi: KernelBakePhi::new(device.clone(), workgroup_size),
             kernel_bake_rlc: KernelBakeRlc::new(device.clone(), workgroup_size),
+            kernel_lumped_inductor: KernelLumpedInductor::new(device.clone()),
             kernel_update_current: KernelUpdateCurrent::new(device.clone(), workgroup_size),
             kernel_update_voltage: KernelUpdateVoltage::new(device.clone(), workgroup_size),
             params_bake_alpha_beta: GpuBufferBinding::new(
@@ -256,6 +287,26 @@ impl Engine {
                 uniform_usage,
                 None,
             ),
+            params_edge_overrides: Vector3 {
+                x: GpuBufferBinding::new(
+                    device.clone(),
+                    Some("params_edge_overrides_x:uniform"),
+                    uniform_usage,
+                    None,
+                ),
+                y: GpuBufferBinding::new(
+                    device.clone(),
+                    Some("params_edge_overrides_y:uniform"),
+                    uniform_usage,
+                    None,
+                ),
+                z: GpuBufferBinding::new(
+                    device.clone(),
+                    Some("params_edge_overrides_z:uniform"),
+                    uniform_usage,
+                    None,
+                ),
+            },
             params_update_voltage: GpuBufferBinding::new(
                 device.clone(),
                 Some("params_update_voltage:uniform"),
@@ -314,6 +365,50 @@ impl Engine {
             &setup.grid.bake_inductance.as_vec_ref(),
             &self.params_bake_rlc,
         );
+        // Apply 2D zero-thickness PEC sheets and lumped R/C/L elements onto baked RLC / inductor state.
+        if !setup.pec_sheets.is_empty() || !setup.lumped_elements.is_empty() {
+            let compiled = CompiledLumpedData::compile(
+                setup.size,
+                setup.grid.dt,
+                &setup.pec_sheets,
+                &setup.lumped_elements,
+            )
+            .expect("PEC sheets and lumped elements must be valid for grid size");
+
+            for axis in Axis3D::ALL {
+                let overrides = compiled.edge_overrides.get_axis(axis);
+                if overrides.is_empty() {
+                    continue;
+                }
+                let params = self.params_edge_overrides.get_axis_mut(axis);
+                params.cpu.count = overrides.len() as u32;
+                params.cpu.max_resistance = MAX_RESISTANCE;
+                params.write(queue);
+
+                let bytes: &[u8] = bytemuck::cast_slice(overrides);
+                let overrides_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some(&format!("edge_overrides:{axis:?}")),
+                    size: bytes.len() as wgpu::BufferAddress,
+                    usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                queue.write_buffer(&overrides_buffer, 0, bytes);
+
+                self.kernel_apply_edge_overrides.create_pass(
+                    command_encoder,
+                    params,
+                    &overrides_buffer,
+                    &setup.grid.bake_resistance.get_axis(axis).gpu,
+                    &setup.grid.bake_capacitance.get_axis(axis).gpu,
+                );
+            }
+
+            setup
+                .lumped_inductors
+                .upload_from_compiled(&self.device, queue, compiled.inductors);
+        } else {
+            setup.lumped_inductors = LumpedInductorGpuState::default();
+        }
         // resistance, capacitance -> alpha, beta
         self.params_bake_alpha_beta.cpu.size_x = setup.size.x as u32;
         self.params_bake_alpha_beta.cpu.size_y = setup.size.y as u32;
@@ -400,6 +495,7 @@ impl Engine {
         setup.grid.psi_i.x.write(queue);
         setup.grid.psi_i.y.write(queue);
         setup.grid.psi_i.z.write(queue);
+        setup.lumped_inductors.reset_currents(queue);
     }
 
     /// Uploads uniform buffers for the voltage and current update kernels.
@@ -472,11 +568,24 @@ impl Engine {
             &setup.grid.cpml_m.as_vec_ref(),
             &self.params_update_current,
         );
+        let mut inductors = Vec::new();
+        for axis in Axis3D::ALL {
+            if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
+                let bind_group = self.kernel_lumped_inductor.create_bind_group(
+                    &ind.params,
+                    &setup.grid.voltage.get_axis(axis).gpu,
+                    &setup.grid.bake_alpha.get_axis(axis).gpu,
+                    &ind.buffer,
+                );
+                inductors.push((ind.count, bind_group));
+            }
+        }
         StepBindGroups {
             size: setup.size,
             sources,
             voltage,
             current,
+            inductors,
         }
     }
 
@@ -492,7 +601,8 @@ impl Engine {
         }
     }
 
-    /// Encodes the three-axis Yee voltage update passes using pre-built [`StepBindGroups`].
+    /// Encodes the three-axis Yee voltage update passes (plus any lumped inductor voltage
+    /// contributions) using pre-built [`StepBindGroups`].
     pub fn encode_update_voltage_cached(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
@@ -503,9 +613,14 @@ impl Engine {
             bind_groups.size,
             &bind_groups.voltage,
         );
+        for (count, bind_group) in &bind_groups.inductors {
+            self.kernel_lumped_inductor
+                .encode_apply_to_voltage(command_encoder, *count, bind_group);
+        }
     }
 
-    /// Encodes the three-axis Yee current update passes using pre-built [`StepBindGroups`].
+    /// Encodes the three-axis Yee current update passes (plus any lumped inductor branch current
+    /// updates) using pre-built [`StepBindGroups`].
     pub fn encode_update_current_cached(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
@@ -516,17 +631,24 @@ impl Engine {
             bind_groups.size,
             &bind_groups.current,
         );
+        for (count, bind_group) in &bind_groups.inductors {
+            self.kernel_lumped_inductor
+                .encode_update_current(command_encoder, *count, bind_group);
+        }
     }
 
-    /// Encodes one complete FDTD step (sources -> voltage -> current) using pre-built
+    /// Encodes one complete FDTD step (voltage -> sources -> current) using pre-built
     /// [`StepBindGroups`].
+    ///
+    /// Running voltage before sources evaluates `V^{n+1} = beta * V^n - alpha * cI + alpha * I_src`
+    /// exactly even on edges with finite shunt resistance (`beta != 1`, e.g. 50-ohm lumped ports).
     pub fn encode_step_fdtd_cached(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
         bind_groups: &StepBindGroups,
     ) {
-        self.encode_apply_sources_cached(command_encoder, bind_groups);
         self.encode_update_voltage_cached(command_encoder, bind_groups);
+        self.encode_apply_sources_cached(command_encoder, bind_groups);
         self.encode_update_current_cached(command_encoder, bind_groups);
     }
 
@@ -548,7 +670,8 @@ impl Engine {
         }
     }
 
-    /// Encodes the three-axis Yee voltage (E-field + CPML `psi_v`) update passes without submitting.
+    /// Encodes the three-axis Yee voltage (E-field + CPML `psi_v` + lumped inductors) update passes
+    /// without submitting.
     pub fn encode_update_voltage(&self, command_encoder: &mut wgpu::CommandEncoder, setup: &Setup) {
         self.kernel_update_voltage.create_pass(
             command_encoder,
@@ -560,9 +683,22 @@ impl Engine {
             &setup.grid.cpml_e.as_vec_ref(),
             &self.params_update_voltage,
         );
+        for axis in Axis3D::ALL {
+            if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
+                let bind_group = self.kernel_lumped_inductor.create_bind_group(
+                    &ind.params,
+                    &setup.grid.voltage.get_axis(axis).gpu,
+                    &setup.grid.bake_alpha.get_axis(axis).gpu,
+                    &ind.buffer,
+                );
+                self.kernel_lumped_inductor
+                    .encode_apply_to_voltage(command_encoder, ind.count, &bind_group);
+            }
+        }
     }
 
-    /// Encodes the three-axis Yee current (H-field + CPML `psi_i`) update passes without submitting.
+    /// Encodes the three-axis Yee current (H-field + CPML `psi_i` + lumped inductors) update passes
+    /// without submitting.
     pub fn encode_update_current(&self, command_encoder: &mut wgpu::CommandEncoder, setup: &Setup) {
         self.kernel_update_current.create_pass(
             command_encoder,
@@ -573,13 +709,25 @@ impl Engine {
             &setup.grid.cpml_m.as_vec_ref(),
             &self.params_update_current,
         );
+        for axis in Axis3D::ALL {
+            if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
+                let bind_group = self.kernel_lumped_inductor.create_bind_group(
+                    &ind.params,
+                    &setup.grid.voltage.get_axis(axis).gpu,
+                    &setup.grid.bake_alpha.get_axis(axis).gpu,
+                    &ind.buffer,
+                );
+                self.kernel_lumped_inductor
+                    .encode_update_current(command_encoder, ind.count, &bind_group);
+            }
+        }
     }
 
-    /// Encodes one complete FDTD step (sources -> voltage -> current) into `command_encoder`
+    /// Encodes one complete FDTD step (voltage -> sources -> current) into `command_encoder`
     /// without submitting.
     pub fn encode_step_fdtd(&self, command_encoder: &mut wgpu::CommandEncoder, setup: &Setup) {
-        self.encode_apply_sources(command_encoder, setup);
         self.encode_update_voltage(command_encoder, setup);
+        self.encode_apply_sources(command_encoder, setup);
         self.encode_update_current(command_encoder, setup);
     }
 

@@ -1,9 +1,57 @@
-use ndarray::{Array2, Array3};
+use ndarray::{Array2, Array3, s};
 
 use crate::{
+    lumped::{LumpedElement, PecSheet},
     probes::{FieldComponent, ProbeRecorder, ProbeSpec, read_field_from_gpu},
     runner::{Engine, GpuWaveformTable, Setup, StepBindGroups},
 };
+
+/// Configuration for energy-decay auto-stop execution ([`Simulation::run_until_decayed`] and
+/// [`Simulation::run_with_waveforms_until_decayed`]).
+#[derive(Clone, Copy, Debug)]
+pub struct DecayStopConfig {
+    /// Target energy drop below peak in dB (must be finite and negative, e.g. `-50.0`).
+    pub decay_db: f32,
+    /// Minimum number of steps to execute before checking convergence.
+    pub min_steps: usize,
+    /// Hard upper bound on steps executed during this call.
+    pub max_steps: usize,
+    /// Number of steps between GPU domain-energy checks.
+    pub check_every: usize,
+    /// Maximum FDTD steps packed per GPU command encoder batch.
+    pub batch_size: usize,
+    /// Optional probe recording stride (same semantics as [`Simulation::run_steps`]).
+    pub record_stride: Option<usize>,
+}
+
+impl Default for DecayStopConfig {
+    fn default() -> Self {
+        Self {
+            decay_db: -50.0,
+            min_steps: 128,
+            max_steps: 4096,
+            check_every: 128,
+            batch_size: 64,
+            record_stride: Some(1),
+        }
+    }
+}
+
+/// Summary returned by [`Simulation::run_until_decayed`] and
+/// [`Simulation::run_with_waveforms_until_decayed`].
+#[derive(Clone, Copy, Debug)]
+pub struct DecayStopResult {
+    /// Total FDTD steps executed during this call.
+    pub steps_run: usize,
+    /// `true` if both electric and magnetic domain energies decayed below `decay_db`.
+    pub converged: bool,
+    /// Peak observed electric-field energy proxy (`sum(Vx^2 + Vy^2 + Vz^2)`).
+    pub peak_energy: f32,
+    /// Final observed electric-field energy proxy at termination.
+    pub final_energy: f32,
+    /// Worst-case (slowest-decaying) energy ratio across E and H fields in dB relative to peak.
+    pub final_decay_db: f32,
+}
 
 fn count_stride_hits(start_step: usize, steps: usize, stride: usize) -> usize {
     if steps == 0 || stride == 0 {
@@ -30,6 +78,7 @@ pub struct Simulation {
     engine: Engine,
     setup: Setup,
     probes: ProbeRecorder,
+    energy_monitor: Option<ProbeRecorder>,
     current_step: usize,
     field_uniforms_dirty: bool,
     source_uniforms_dirty: bool,
@@ -51,6 +100,7 @@ impl Simulation {
             engine,
             setup,
             probes,
+            energy_monitor: None,
             current_step: 0,
             field_uniforms_dirty: true,
             source_uniforms_dirty: true,
@@ -91,6 +141,9 @@ impl Simulation {
         self.source_uniforms_dirty = true;
         self.cached_bind_groups = None;
         self.probes.invalidate_bind_groups();
+        if let Some(monitor) = &mut self.energy_monitor {
+            monitor.invalidate_bind_groups();
+        }
         &mut self.setup
     }
 
@@ -135,6 +188,26 @@ impl Simulation {
 
     pub fn add_probe(&mut self, spec: ProbeSpec) -> Result<usize, String> {
         self.probes.add_probe(&self.setup.grid, spec)
+    }
+
+    /// Adds a zero-thickness 2D PEC sheet. Call [`Simulation::bake_materials`] afterwards to apply
+    /// it onto the GPU coefficients.
+    pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> Result<usize, String> {
+        self.setup_mut().add_pec_sheet(sheet)
+    }
+
+    pub fn clear_pec_sheets(&mut self) {
+        self.setup_mut().pec_sheets.clear();
+    }
+
+    /// Adds a lumped circuit element (R, C, L, ParallelRLC, or PEC). Call
+    /// [`Simulation::bake_materials`] afterwards to apply it onto the GPU coefficients.
+    pub fn add_lumped_element(&mut self, element: LumpedElement) -> Result<usize, String> {
+        self.setup_mut().add_lumped_element(element)
+    }
+
+    pub fn clear_lumped_elements(&mut self) {
+        self.setup_mut().lumped_elements.clear();
     }
 
     pub fn clear_probe_samples(&mut self) {
@@ -229,11 +302,11 @@ impl Simulation {
         self.current_step += 1;
     }
 
-    /// Encodes one complete FDTD step (`apply_sources` -> `step_voltage` -> `step_current`) into
+    /// Encodes one complete FDTD step (`step_voltage` -> `apply_sources` -> `step_current`) into
     /// the pending command encoder.
     pub fn step_once(&mut self) {
-        self.apply_sources();
         self.step_voltage();
+        self.apply_sources();
         self.step_current();
     }
 
@@ -514,6 +587,177 @@ impl Simulation {
     pub async fn read_probes(&mut self) -> Array2<f32> {
         self.flush();
         self.probes.read_all(&self.queue).await
+    }
+
+    /// Samples whole-domain electric (`sum(Vx^2 + Vy^2 + Vz^2)`) and magnetic
+    /// (`sum(Ix^2 + Iy^2 + Iz^2)`) energy proxies on GPU using an internal probe recorder that does
+    /// not disturb user-registered probes.
+    pub async fn sample_domain_energies(&mut self) -> (f32, f32) {
+        self.flush();
+        if self.energy_monitor.is_none() {
+            let mut monitor = ProbeRecorder::new(self.device.clone());
+            for component in FieldComponent::ALL {
+                let spec = ProbeSpec::domain_energy(
+                    format!("_energy_{component:?}"),
+                    component,
+                    &self.setup.grid,
+                );
+                monitor
+                    .add_probe(&self.setup.grid, spec)
+                    .expect("domain energy probe is always valid");
+            }
+            self.energy_monitor = Some(monitor);
+        }
+        let monitor = self.energy_monitor.as_mut().unwrap();
+        monitor.clear_samples();
+        if monitor.needs_prepare(1) {
+            monitor.prepare(&self.queue, &self.setup.grid, 1);
+        }
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("simulation:sample_domain_energies"),
+            });
+        monitor.encode_sample_at(&mut encoder, &self.setup.grid, 0);
+        self.queue.submit([encoder.finish()]);
+        let row = monitor.read_all(&self.queue).await;
+        let e_v = row[[0, 0]] + row[[0, 1]] + row[[0, 2]];
+        let e_i = row[[0, 3]] + row[[0, 4]] + row[[0, 5]];
+        (e_v, e_i)
+    }
+
+    /// Runs FDTD steps with constant current sources until both electric and magnetic domain
+    /// energies decay below `config.decay_db` relative to their observed peak, or until
+    /// `config.max_steps` is reached.
+    pub async fn run_until_decayed(
+        &mut self,
+        config: DecayStopConfig,
+    ) -> Result<DecayStopResult, String> {
+        self.run_decay_loop(None, config).await
+    }
+
+    /// Drives `waveforms` (`[num_sources, wf_steps]`) for the first `wf_steps` steps and then
+    /// continues zero-source ringdown until domain energy decays below `config.decay_db` relative
+    /// to peak (after at least `config.min_steps` steps) or until `config.max_steps` is reached.
+    pub async fn run_with_waveforms_until_decayed(
+        &mut self,
+        waveforms: &Array2<f32>,
+        config: DecayStopConfig,
+    ) -> Result<DecayStopResult, String> {
+        if waveforms.nrows() != self.setup.sources.len() {
+            return Err(format!(
+                "Waveform table has {} rows, but setup has {} sources",
+                waveforms.nrows(),
+                self.setup.sources.len()
+            ));
+        }
+        self.run_decay_loop(Some(waveforms), config).await
+    }
+
+    async fn run_decay_loop(
+        &mut self,
+        waveforms: Option<&Array2<f32>>,
+        config: DecayStopConfig,
+    ) -> Result<DecayStopResult, String> {
+        if !config.decay_db.is_finite() || config.decay_db >= 0.0 {
+            return Err(format!(
+                "decay_db must be finite and negative (e.g. -50.0), got {}",
+                config.decay_db
+            ));
+        }
+        if config.check_every == 0 {
+            return Err("check_every must be >= 1".to_owned());
+        }
+        if config.max_steps == 0 {
+            return Ok(DecayStopResult {
+                steps_run: 0,
+                converged: false,
+                peak_energy: 0.0,
+                final_energy: 0.0,
+                final_decay_db: f32::NEG_INFINITY,
+            });
+        }
+
+        let batch_size = config.batch_size.max(1);
+        let threshold_ratio = 10.0f64.powf((config.decay_db as f64) / 10.0);
+        let wf_len = waveforms.map_or(0, |w| w.ncols());
+        let num_sources = self.setup.sources.len();
+
+        let mut steps_run = 0usize;
+        let mut peak_v = 0.0f64;
+        let mut peak_i = 0.0f64;
+        let mut final_v = 0.0f64;
+        let mut final_decay_db = f32::NEG_INFINITY;
+        let mut converged = false;
+        let mut sources_zeroed = false;
+
+        // Seed peak energy from any fields already present before this call (e.g. ringdown after
+        // an earlier waveform call).
+        let (init_v, init_i) = self.sample_domain_energies().await;
+        if !init_v.is_finite() || !init_i.is_finite() {
+            return Err("Field energy is non-finite before starting run_until_decayed".to_owned());
+        }
+        peak_v = peak_v.max(init_v as f64);
+        peak_i = peak_i.max(init_i as f64);
+
+        while steps_run < config.max_steps {
+            let remaining = config.max_steps - steps_run;
+            let chunk = if let Some(wf) = waveforms
+                && steps_run < wf_len
+            {
+                let wf_rem = wf_len - steps_run;
+                let n = config.check_every.min(remaining).min(wf_rem);
+                let slice = wf.slice(s![.., steps_run..steps_run + n]).to_owned();
+                self.run_with_waveforms(&slice, batch_size, config.record_stride)?;
+                n
+            } else {
+                if waveforms.is_some() && !sources_zeroed && num_sources > 0 {
+                    let zeros = vec![0.0f32; num_sources];
+                    self.set_source_values(&zeros)?;
+                    sources_zeroed = true;
+                }
+                let n = config.check_every.min(remaining);
+                self.run_steps(n, batch_size, config.record_stride);
+                n
+            };
+            steps_run += chunk;
+
+            let (e_v, e_i) = self.sample_domain_energies().await;
+            if !e_v.is_finite() || !e_i.is_finite() {
+                return Err(format!(
+                    "Field energy became non-finite at step {}",
+                    self.current_step
+                ));
+            }
+            let e_v_f64 = e_v as f64;
+            let e_i_f64 = e_i as f64;
+            peak_v = peak_v.max(e_v_f64);
+            peak_i = peak_i.max(e_i_f64);
+            final_v = e_v_f64;
+
+            let ratio_v = if peak_v > 0.0 { e_v_f64 / peak_v } else { 0.0 };
+            let ratio_i = if peak_i > 0.0 { e_i_f64 / peak_i } else { 0.0 };
+            let ratio = ratio_v.max(ratio_i);
+            let has_energy = peak_v > 0.0 || peak_i > 0.0;
+            final_decay_db = if !has_energy || ratio <= 0.0 {
+                f32::NEG_INFINITY
+            } else {
+                (10.0 * ratio.log10()) as f32
+            };
+
+            if steps_run >= config.min_steps && has_energy && ratio <= threshold_ratio {
+                converged = true;
+                break;
+            }
+        }
+
+        Ok(DecayStopResult {
+            steps_run,
+            converged,
+            peak_energy: peak_v as f32,
+            final_energy: final_v as f32,
+            final_decay_db,
+        })
     }
 
     /// Flushes pending GPU work and reads one full 3D field component (`shape = [nz, ny, nx]`).
