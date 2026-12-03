@@ -206,6 +206,9 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     // Face components: L
     // L = mu*A/d (Equation 3.2)
     // L_parallel = 1/sum(1/L) = 1/sum(d/(mu*A)) = 1/[1/A*sum(d/mu)] = A/sum(d/mu)
+    // We are approximating the inductance centered at the face and includes half of each of the adjacent cells
+    // d => d/2 to include only half the adjacent cells on each side of the face
+    // L_parallel = 1/sum(1/L) = 1/sum((d/2)/(mu*A)) = 1/[1/A*sum((d/2)/mu)] = A/sum((d/2)/mu) = 2*A/sum(d/mu)
     if (j < Ny && k < Nz) {
         let dx_i = get_dx(i);
         let dx_i0 = get_dx(i-1);
@@ -217,7 +220,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         // @equation(3.1.10)
         let mu_r_i = get_mu_r(i,j,k);
         let mu_r_i0 = get_mu_r(i-1,j,k);
-        let L = min(A_jk/(dx_i/mu_r_i + dx_i0/mu_r_i0)*mu_0, params.max_L);
+        let L = min(2.0*A_jk/(dx_i/mu_r_i + dx_i0/mu_r_i0)*mu_0, params.max_L);
         // bake
         let index_Ix_ij1k1 = get_clamped_index(i,j,k,Nx+1,Ny,Nz);
         Lx[index_Ix_ij1k1] = L;
@@ -234,7 +237,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         // @equation(3.1.11)
         let mu_r_j = get_mu_r(i,j,k);
         let mu_r_j0 = get_mu_r(i,j-1,k);
-        let L = min(A_ik/(dy_j/mu_r_j + dy_j0/mu_r_j0)*mu_0, params.max_L);
+        let L = min(2.0*A_ik/(dy_j/mu_r_j + dy_j0/mu_r_j0)*mu_0, params.max_L);
         // bake
         let index_Iy_i1jk1 = get_clamped_index(i,j,k,Nx,Ny+1,Nz);
         Ly[index_Iy_i1jk1] = L;
@@ -251,7 +254,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         // @equation(3.1.12)
         let mu_r_k = get_mu_r(i,j,k);
         let mu_r_k0 = get_mu_r(i,j,k-1);
-        let L = min(A_ij/(dz_k/mu_r_k + dz_k0/mu_r_k0)*mu_0, params.max_L);
+        let L = min(2.0*A_ij/(dz_k/mu_r_k + dz_k0/mu_r_k0)*mu_0, params.max_L);
         // bake
         let index_Iz_i1j1k = get_clamped_index(i,j,k,Nx,Ny,Nz+1);
         Lz[index_Iz_i1j1k] = L;

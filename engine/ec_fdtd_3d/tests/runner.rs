@@ -175,7 +175,7 @@ async fn bake_materials_unit_empty_grid() {
     const MU_0: f32 = 1.26e-6;
     const ESTIMATED_RESISTANCE: f32 = MAX_RESISTANCE; // @equation(3.1.13)
     const ESTIMATED_CAPACITANCE: f32 = EPSILON_0*AREA/LENGTH; // @equation(3.1.7)
-    const ESTIMATED_INDUCTANCE: f32 = 0.5*MU_0*AREA/LENGTH; // @equation(3.1.10)
+    const ESTIMATED_INDUCTANCE: f32 = MU_0*AREA/LENGTH; // @equation(3.1.10)
     assert!(setup.grid.bake_resistance.x.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
     assert!(setup.grid.bake_resistance.y.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
     assert!(setup.grid.bake_resistance.z.cpu.iter().all(|value| value.abs_diff_eq(&ESTIMATED_RESISTANCE, MAX_REL_ERROR*ESTIMATED_RESISTANCE)));
