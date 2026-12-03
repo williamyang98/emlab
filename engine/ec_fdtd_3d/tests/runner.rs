@@ -10,7 +10,7 @@ use ec_fdtd_3d::{
 use gpu_common::{
     ndgpuarray::{GpuVector3Ref, NdGpuArray},
     primitives::{Axis3D, HasAxis3D},
-    tests::{fill_array3, get_test_harness, read_array},
+    tests::{fill_array3, get_test_harness, get_test_harness_with_limits, read_array},
 };
 
 #[pollster::test]
@@ -468,4 +468,37 @@ async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
         peak_late_vz < peak_early_vz * 0.05,
         "expected dielectric-intersecting CPML to absorb pulse: early={peak_early_vz}, late={peak_late_vz}"
     );
+}
+
+#[pollster::test]
+async fn engine_runs_within_webgpu_8_storage_buffer_limit() {
+    // WebGPU baseline spec limit: max_storage_buffers_per_shader_stage == 8.
+    let limits = wgpu::Limits::default();
+    assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
+    let (device, queue) = get_test_harness_with_limits(limits).await;
+
+    let mut setup = Setup::new(device.clone(), Vector3::new(16, 16, 16));
+    setup.grid.init_unit_empty();
+    setup.grid.pml = PmlConfig::uniform(4);
+
+    let mut source = GpuCurrentSource::new(device.clone(), Some("baseline_source"));
+    source.cpu = CurrentSource {
+        offset: Vector3::new(8, 8, 8),
+        size: Vector3::new(1, 1, 1),
+        direction: Axis3D::Z,
+        value: 1.0,
+    };
+    setup.sources.push(source);
+
+    let mut engine = Engine::new(device.clone());
+    engine.bake_materials_to_gpu(&queue, &mut setup);
+    for _ in 0..8 {
+        engine.step_fdtd(&queue, &mut setup);
+    }
+    engine.copy_voltage_current_to_cpu(&queue, &mut setup).await;
+
+    assert!(setup.grid.voltage.z.cpu.iter().all(|v| v.is_finite()));
+    assert!(setup.grid.current.x.cpu.iter().all(|v| v.is_finite()));
+    let peak = setup.grid.voltage.z.cpu.iter().copied().fold(0.0f32, |a, b| a.max(b.abs()));
+    assert!(peak > 0.0, "expected non-zero field after stepping under baseline limits");
 }

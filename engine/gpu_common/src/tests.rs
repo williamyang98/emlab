@@ -22,15 +22,18 @@ static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
 });
 
 pub async fn get_test_harness() -> (wgpu::Device, wgpu::Queue) {
+    get_test_harness_with_limits(TEST_ADAPTER.limits()).await
+}
+
+pub async fn get_test_harness_with_limits(limits: wgpu::Limits) -> (wgpu::Device, wgpu::Queue) {
     let (device, queue) = TEST_ADAPTER
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("gpu_common_test_device"),
-            required_limits: TEST_ADAPTER.limits(),
+            required_limits: limits,
             ..Default::default()
         })
         .await
-        .ok()
-        .unwrap();
+        .expect("Failed to request test wgpu device");
 
     (device, queue)
 }
