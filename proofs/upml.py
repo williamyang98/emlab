@@ -39,6 +39,7 @@ def get_upml_stretching_equation(axis: Axis) -> sp.Expr:
 
 # stretched coordinate matrices
 s_coord: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: sp.Symbol(f"s_{{{axis}}}"))
+s_coord_expr: Vector3[sp.Expr] = Vector3.from_axes(lambda axis: get_upml_stretching_equation(axis))
 S_coord: sp.Matrix = sp.Matrix([
     [s_coord.y*s_coord.z/s_coord.x, 0, 0],
     [0, s_coord.x*s_coord.z/s_coord.y, 0],
@@ -92,7 +93,7 @@ def get_upml_stretched_coordinates_along_axis(stretch_axis: Axis) -> dict[sp.Sym
         if axis != stretch_axis:
             subs[s_coord[axis]] = 1
         else:
-            subs[s_coord[axis]] = get_upml_stretching_equation(axis)
+            subs[s_coord[axis]] = s_coord_expr[axis]
     return subs
 
 # step 2: convert from frequency domain to time domain
@@ -169,7 +170,14 @@ def substitute_inverse_fourier_transform_identities(expr: sp.Expr) -> sp.Expr:
     return expr.replace(query, value)
 
 # step 4: final cleanup of time domain laws
+curl_subs = {}
+for axis in AXES:
+    for time_axis in (t, tau): # multiple time axes available
+        curl_subs[curl_E_tensor[axis].subs(w, time_axis)] = curl_E[axis].subs(t, time_axis)
+        curl_subs[curl_H_tensor[axis].subs(w, time_axis)] = curl_H[axis].subs(t, time_axis)
+
 def cleanup_time_domain_law(law: sp.Matrix) -> sp.Matrix:
+    law = law.subs(curl_subs)
     law = sp.expand(law, power_exp=False) # for decaying exponential integrator
     # law = expand_and_cancel(law)
     # law = sp.simplify(law)
@@ -215,18 +223,3 @@ upmls_basic: Vector3[UpmlLaws] = upmls.map(lambda axis,value: (
         alpha[axis]: 0,
     })
 ))
-
-upml = upmls.x
-
-print(sp.latex(upml.ampere_maxwell.x, imaginary_unit="j"))
-print("\\\\")
-print(sp.latex(upml.ampere_maxwell.y, imaginary_unit="j"))
-print("\\\\")
-print(sp.latex(upml.ampere_maxwell.z, imaginary_unit="j"))
-print("\\\\")
-print(sp.latex(upml.faraday.x, imaginary_unit="j"))
-print("\\\\")
-print(sp.latex(upml.faraday.y, imaginary_unit="j"))
-print("\\\\")
-print(sp.latex(upml.faraday.z, imaginary_unit="j"))
-

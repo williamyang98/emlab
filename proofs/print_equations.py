@@ -363,6 +363,55 @@ def print_ec_fdtd(writer: LatexWriter, namespace: Namespace, config: Config) -> 
             writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_V[axis]), sp.latex(V_error[axis])))
         for axis in AXES:
             writer.write_equation("\\Delta {0} = {1}".format(sp.latex(s_I[axis]), sp.latex(I_error[axis])))
+
+@register_namespace("upml_derivation", "Uniaxial Perfectly Matched Layer Derivation", 4)
+def print_upml_derivation(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from .upml import (
+        j, w, epsilon_0, mu_0, epsilon_r, mu_r,
+        s_coord, s_coord_expr, S_coord,
+        upmls, upmls_basic, UpmlLaws,
+    )
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+    if not config.print_full:
+        return
+    
+    latex_kwargs = { "imaginary_unit": "j" }
+    def fmt_latex(expr: sp.Expr) -> str:
+        return sp.latex(expr, **latex_kwargs)
+
+    writer.write_subsection_header("Definitions for UPML")
+    for axis in AXES:
+        writer.write_equation("{0} = {1}".format(fmt_latex(s_coord[axis]), fmt_latex(s_coord_expr[axis])))
+
+    S_expr = sp.Symbol("\\bar{S}")
+    writer.write_equation("{0} = {1}".format(fmt_latex(S_expr), fmt_latex(S_coord)))
+    writer.write_equation("S_e = {0}".format(fmt_latex(epsilon_r*S_expr)))
+    writer.write_equation("S_m = {0}".format(fmt_latex(mu_r*S_expr)))
+    writer.write_equation("{0} = {1}".format(
+        fmt_latex(sp.Symbol("\\nabla \\times \\vec{H}")),
+        fmt_latex(-j*w*epsilon_0*sp.Symbol("S_e")*sp.Symbol("\\vec{E}")),
+    ))
+    writer.write_equation("{0} = {1}".format(
+        fmt_latex(sp.Symbol("\\nabla \\times \\vec{E}")),
+        fmt_latex(-j*w*mu_0*sp.Symbol("S_m")*sp.Symbol("\\vec{H}")),
+    ))
+
+    for axis in AXES:
+        writer.write_subsection_header(f"Full {axis}-axis UPML definition")
+        upml: UpmlLaws = upmls[axis]
+        for axis in AXES:
+            writer.write_equation(fmt_latex(sp.Eq(upml.ampere_maxwell[axis], 0)))
+        for axis in AXES:
+            writer.write_equation(fmt_latex(sp.Eq(upml.faraday[axis], 0)))
+
+    for axis in AXES:
+        writer.write_subsection_header(f"Basic {axis}-axis UPML definition (\\kappa = 1, \\alpha = 0)")
+        upml: UpmlLaws = upmls_basic[axis]
+        for axis in AXES:
+            writer.write_equation(fmt_latex(sp.Eq(upml.ampere_maxwell[axis], 0)))
+        for axis in AXES:
+            writer.write_equation(fmt_latex(sp.Eq(upml.faraday[axis], 0)))
     
 
 def main() -> None:
