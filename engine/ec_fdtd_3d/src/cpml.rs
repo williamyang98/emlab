@@ -5,6 +5,12 @@ pub const EPSILON_0: f32 = 8.85e-12;
 pub const MU_0: f32 = 1.26e-6;
 
 /// Per-sample 1D CPML coefficients packed to match WGSL `CpmlCoefficients` (16 bytes).
+///
+/// Stores `(1 / kappa, b, a)` from the partial-fraction and recursive-convolution
+/// derivation in `proofs/cpml.py`:
+/// - `inv_kappa = 1 / kappa` (@equation(5.1.4), @equation(5.1.5), @equation(5.1.6))
+/// - `b = exp(-(sigma_pml/kappa + alpha_pml) * dt / eps_0)` (@equation(5.1.7), @equation(5.1.8), @equation(5.1.9))
+/// - `a = sigma_pml / (sigma_pml*kappa + alpha_pml*kappa^2) * (b - 1)` (@equation(5.1.10), @equation(5.1.11), @equation(5.1.12))
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CpmlCoefficients {
@@ -28,6 +34,10 @@ impl CpmlCoefficients {
 }
 
 /// Per-element 3D CPML recursive convolution memory along the two transverse axes (`8` bytes).
+///
+/// Stores circuit-unit auxiliary fields `(Psi_{next}, Psi_{prev})`:
+/// - For voltage edges (`psi_v`, Amperes): @equation(5.2.1)–@equation(5.2.6), updated via @equation(5.3.13)–@equation(5.3.18)
+/// - For current faces (`psi_i`, Volts): @equation(5.2.7)–@equation(5.2.12), updated via @equation(5.3.19)–@equation(5.3.24)
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
 pub struct CpmlPsi {
@@ -137,17 +147,17 @@ fn eval_cpml_coefficients(
     let alpha_max = config.alpha_factor * sigma_max;
     let alpha = alpha_max * (1.0 - rho).max(0.0).powf(m_alpha);
 
-    let inv_kappa = 1.0 / kappa;
+    let inv_kappa = 1.0 / kappa; // @equation(5.1.4), @equation(5.1.5), @equation(5.1.6)
     if sigma <= 0.0 {
         return CpmlCoefficients {
             inv_kappa,
             ..CpmlCoefficients::IDENTITY
         };
     }
-    let b = (-(sigma / kappa + alpha) * dt / EPSILON_0).exp();
+    let b = (-(sigma / kappa + alpha) * dt / EPSILON_0).exp(); // @equation(5.1.7), @equation(5.1.8), @equation(5.1.9)
     let denom = sigma * kappa + alpha * kappa * kappa;
     let a = if denom > 0.0 {
-        (sigma / denom) * (b - 1.0)
+        (sigma / denom) * (b - 1.0) // @equation(5.1.10), @equation(5.1.11), @equation(5.1.12)
     } else {
         0.0
     };

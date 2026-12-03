@@ -295,4 +295,263 @@
 \begin{dmath}[number={3.5.6}]
 \Delta {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = 0
 \end{dmath}
+\setcounter{section}{4}
+\section{Convolutional Perfectly Matched Layer (CPML)}
+\subsection{Stretched coordinates and recursive-convolution coefficients}
+\begin{dmath}[number={5.1.1}]
+s_{x} = \kappa_{x} + \frac{\sigma_{\text{pml},x}}{\alpha_{\text{pml},x} + j \omega \varepsilon_{0}}
+\end{dmath}
+\begin{dmath}[number={5.1.2}]
+s_{y} = \kappa_{y} + \frac{\sigma_{\text{pml},y}}{\alpha_{\text{pml},y} + j \omega \varepsilon_{0}}
+\end{dmath}
+\begin{dmath}[number={5.1.3}]
+s_{z} = \kappa_{z} + \frac{\sigma_{\text{pml},z}}{\alpha_{\text{pml},z} + j \omega \varepsilon_{0}}
+\end{dmath}
+\begin{dmath}[number={5.1.4}]
+\frac{1}{s_{x}} = \frac{1}{\kappa_{x}} - \frac{\sigma_{\text{pml},x}}{\kappa_{x}^{2} \varepsilon_{0} \left(j \omega + \frac{\alpha_{\text{pml},x} + \frac{\sigma_{\text{pml},x}}{\kappa_{x}}}{\varepsilon_{0}}\right)}
+\end{dmath}
+\begin{dmath}[number={5.1.5}]
+\frac{1}{s_{y}} = \frac{1}{\kappa_{y}} - \frac{\sigma_{\text{pml},y}}{\kappa_{y}^{2} \varepsilon_{0} \left(j \omega + \frac{\alpha_{\text{pml},y} + \frac{\sigma_{\text{pml},y}}{\kappa_{y}}}{\varepsilon_{0}}\right)}
+\end{dmath}
+\begin{dmath}[number={5.1.6}]
+\frac{1}{s_{z}} = \frac{1}{\kappa_{z}} - \frac{\sigma_{\text{pml},z}}{\kappa_{z}^{2} \varepsilon_{0} \left(j \omega + \frac{\alpha_{\text{pml},z} + \frac{\sigma_{\text{pml},z}}{\kappa_{z}}}{\varepsilon_{0}}\right)}
+\end{dmath}
+\begin{dmath}[number={5.1.7}]
+b_{x} = e^{- \frac{\Delta t \left(\alpha_{\text{pml},x} + \frac{\sigma_{\text{pml},x}}{\kappa_{x}}\right)}{\varepsilon_{0}}}
+\end{dmath}
+\begin{dmath}[number={5.1.8}]
+b_{y} = e^{- \frac{\Delta t \left(\alpha_{\text{pml},y} + \frac{\sigma_{\text{pml},y}}{\kappa_{y}}\right)}{\varepsilon_{0}}}
+\end{dmath}
+\begin{dmath}[number={5.1.9}]
+b_{z} = e^{- \frac{\Delta t \left(\alpha_{\text{pml},z} + \frac{\sigma_{\text{pml},z}}{\kappa_{z}}\right)}{\varepsilon_{0}}}
+\end{dmath}
+\begin{dmath}[number={5.1.10}]
+a_{x} = \frac{\sigma_{\text{pml},x} \left(b_{x} - 1\right)}{\alpha_{\text{pml},x} \kappa_{x}^{2} + \kappa_{x} \sigma_{\text{pml},x}}
+\end{dmath}
+\begin{dmath}[number={5.1.11}]
+a_{y} = \frac{\sigma_{\text{pml},y} \left(b_{y} - 1\right)}{\alpha_{\text{pml},y} \kappa_{y}^{2} + \kappa_{y} \sigma_{\text{pml},y}}
+\end{dmath}
+\begin{dmath}[number={5.1.12}]
+a_{z} = \frac{\sigma_{\text{pml},z} \left(b_{z} - 1\right)}{\alpha_{\text{pml},z} \kappa_{z}^{2} + \kappa_{z} \sigma_{\text{pml},z}}
+\end{dmath}
+\subsection{Equivalent-circuit auxiliary field substitutions}
+\begin{dmath}[number={5.2.1}]
+{\psi_{e,xy}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = \frac{{\Psi_{V_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}}{{\Delta y}_{j} {\Delta z}_{k}}
+\end{dmath}
+\begin{dmath}[number={5.2.2}]
+{\psi_{e,xz}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = \frac{{\Psi_{V_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}}{{\Delta y}_{j} {\Delta z}_{k}}
+\end{dmath}
+\begin{dmath}[number={5.2.3}]
+{\psi_{e,yz}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = \frac{{\Psi_{V_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}}{{\Delta x}_{i} {\Delta z}_{k}}
+\end{dmath}
+\begin{dmath}[number={5.2.4}]
+{\psi_{e,yx}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = \frac{{\Psi_{V_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}}{{\Delta x}_{i} {\Delta z}_{k}}
+\end{dmath}
+\begin{dmath}[number={5.2.5}]
+{\psi_{e,zx}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = \frac{{\Psi_{V_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta x}_{i} {\Delta y}_{j}}
+\end{dmath}
+\begin{dmath}[number={5.2.6}]
+{\psi_{e,zy}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = \frac{{\Psi_{V_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}}{{\Delta x}_{i} {\Delta y}_{j}}
+\end{dmath}
+\begin{dmath}[number={5.2.7}]
+{\psi_{m,xy}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = - \frac{{\Psi_{I_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n}}{{\Delta y}_{j + \frac{1}{2}} {\Delta z}_{k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={5.2.8}]
+{\psi_{m,xz}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = - \frac{{\Psi_{I_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n}}{{\Delta y}_{j + \frac{1}{2}} {\Delta z}_{k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={5.2.9}]
+{\psi_{m,yz}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = - \frac{{\Psi_{I_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n}}{{\Delta x}_{i + \frac{1}{2}} {\Delta z}_{k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={5.2.10}]
+{\psi_{m,yx}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = - \frac{{\Psi_{I_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n}}{{\Delta x}_{i + \frac{1}{2}} {\Delta z}_{k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={5.2.11}]
+{\psi_{m,zx}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = - \frac{{\Psi_{I_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n}}{{\Delta x}_{i + \frac{1}{2}} {\Delta y}_{j + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={5.2.12}]
+{\psi_{m,zy}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = - \frac{{\Psi_{I_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n}}{{\Delta x}_{i + \frac{1}{2}} {\Delta y}_{j + \frac{1}{2}}}
+\end{dmath}
+\subsection{Extracted symbols}
+\begin{dmath}[number={5.3.1}]
+{D_{I_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} - {I_{z}}_{i + \frac{1}{2},j - \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.2}]
+{D_{I_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = - {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} + {I_{y}}_{i + \frac{1}{2},j,k - \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.3}]
+{D_{I_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} - {I_{x}}_{i,j + \frac{1}{2},k - \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.4}]
+{D_{I_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = - {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}} + {I_{z}}_{i - \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.5}]
+{D_{I_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}} - {I_{y}}_{i - \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.6}]
+{D_{I_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = - {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}} + {I_{x}}_{i,j - \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.7}]
+{D_{V_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = {V_{z}}_{i,j + 1,k + \frac{1}{2},n} - {V_{z}}_{i,j,k + \frac{1}{2},n}
+\end{dmath}
+\begin{dmath}[number={5.3.8}]
+{D_{V_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = - {V_{y}}_{i,j + \frac{1}{2},k + 1,n} + {V_{y}}_{i,j + \frac{1}{2},k,n}
+\end{dmath}
+\begin{dmath}[number={5.3.9}]
+{D_{V_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = {V_{x}}_{i + \frac{1}{2},j,k + 1,n} - {V_{x}}_{i + \frac{1}{2},j,k,n}
+\end{dmath}
+\begin{dmath}[number={5.3.10}]
+{D_{V_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = - {V_{z}}_{i + 1,j,k + \frac{1}{2},n} + {V_{z}}_{i,j,k + \frac{1}{2},n}
+\end{dmath}
+\begin{dmath}[number={5.3.11}]
+{D_{V_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = {V_{y}}_{i + 1,j + \frac{1}{2},k,n} - {V_{y}}_{i,j + \frac{1}{2},k,n}
+\end{dmath}
+\begin{dmath}[number={5.3.12}]
+{D_{V_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = - {V_{x}}_{i + \frac{1}{2},j + 1,k,n} + {V_{x}}_{i + \frac{1}{2},j,k,n}
+\end{dmath}
+\begin{dmath}[number={5.3.13}]
+{\Psi_{V_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = {D_{I_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} {a_{e,y}}_{j} + {\Psi_{V_x,y}}_{i + \frac{1}{2},j,k,n - \frac{3}{2}} {b_{e,y}}_{j}
+\end{dmath}
+\begin{dmath}[number={5.3.14}]
+{\Psi_{V_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = {D_{I_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} {a_{e,z}}_{k} + {\Psi_{V_x,z}}_{i + \frac{1}{2},j,k,n - \frac{3}{2}} {b_{e,z}}_{k}
+\end{dmath}
+\begin{dmath}[number={5.3.15}]
+{\Psi_{V_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = {D_{I_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} {a_{e,z}}_{k} + {\Psi_{V_y,z}}_{i,j + \frac{1}{2},k,n - \frac{3}{2}} {b_{e,z}}_{k}
+\end{dmath}
+\begin{dmath}[number={5.3.16}]
+{\Psi_{V_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = {D_{I_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} {a_{e,x}}_{i} + {\Psi_{V_y,x}}_{i,j + \frac{1}{2},k,n - \frac{3}{2}} {b_{e,x}}_{i}
+\end{dmath}
+\begin{dmath}[number={5.3.17}]
+{\Psi_{V_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = {D_{I_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} {a_{e,x}}_{i} + {\Psi_{V_z,x}}_{i,j,k + \frac{1}{2},n - \frac{3}{2}} {b_{e,x}}_{i}
+\end{dmath}
+\begin{dmath}[number={5.3.18}]
+{\Psi_{V_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = {D_{I_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} {a_{e,y}}_{j} + {\Psi_{V_z,y}}_{i,j,k + \frac{1}{2},n - \frac{3}{2}} {b_{e,y}}_{j}
+\end{dmath}
+\begin{dmath}[number={5.3.19}]
+{\Psi_{I_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = {D_{V_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} {a_{m,y}}_{j + \frac{1}{2}} + {\Psi_{I_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - 1} {b_{m,y}}_{j + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.20}]
+{\Psi_{I_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = {D_{V_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} {a_{m,z}}_{k + \frac{1}{2}} + {\Psi_{I_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - 1} {b_{m,z}}_{k + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.21}]
+{\Psi_{I_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = {D_{V_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} {a_{m,z}}_{k + \frac{1}{2}} + {\Psi_{I_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - 1} {b_{m,z}}_{k + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.22}]
+{\Psi_{I_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = {D_{V_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} {a_{m,x}}_{i + \frac{1}{2}} + {\Psi_{I_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - 1} {b_{m,x}}_{i + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.23}]
+{\Psi_{I_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = {D_{V_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} {a_{m,x}}_{i + \frac{1}{2}} + {\Psi_{I_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - 1} {b_{m,x}}_{i + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.24}]
+{\Psi_{I_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = {D_{V_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} {a_{m,y}}_{j + \frac{1}{2}} + {\Psi_{I_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - 1} {b_{m,y}}_{j + \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.25}]
+{\widetilde{\sum I}_x}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = \frac{{D_{I_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}}{{\kappa_{e,y}}_{j}} + \frac{{D_{I_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}}{{\kappa_{e,z}}_{k}} + {\Psi_{V_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} + {\Psi_{V_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.26}]
+{\widetilde{\sum I}_y}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = \frac{{D_{I_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}}{{\kappa_{e,x}}_{i}} + \frac{{D_{I_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}}{{\kappa_{e,z}}_{k}} + {\Psi_{V_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} + {\Psi_{V_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.27}]
+{\widetilde{\sum I}_z}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = \frac{{D_{I_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}}{{\kappa_{e,x}}_{i}} + \frac{{D_{I_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}}{{\kappa_{e,y}}_{j}} + {\Psi_{V_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} + {\Psi_{V_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.3.28}]
+{\widetilde{\sum V}_x}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = \frac{{D_{V_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n}}{{\kappa_{m,y}}_{j + \frac{1}{2}}} + \frac{{D_{V_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n}}{{\kappa_{m,z}}_{k + \frac{1}{2}}} + {\Psi_{I_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} + {\Psi_{I_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n}
+\end{dmath}
+\begin{dmath}[number={5.3.29}]
+{\widetilde{\sum V}_y}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = \frac{{D_{V_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n}}{{\kappa_{m,x}}_{i + \frac{1}{2}}} + \frac{{D_{V_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n}}{{\kappa_{m,z}}_{k + \frac{1}{2}}} + {\Psi_{I_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} + {\Psi_{I_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n}
+\end{dmath}
+\begin{dmath}[number={5.3.30}]
+{\widetilde{\sum V}_z}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = \frac{{D_{V_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n}}{{\kappa_{m,x}}_{i + \frac{1}{2}}} + \frac{{D_{V_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n}}{{\kappa_{m,y}}_{j + \frac{1}{2}}} + {\Psi_{I_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} + {\Psi_{I_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n}
+\end{dmath}
+\subsection{Formatted expressions}
+\begin{dmath}[number={5.4.1}]
+{V_{x}}_{i + \frac{1}{2},j,k,n} = \left({\bar{I}_x}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} - {\widetilde{\sum I}_x}_{i + \frac{1}{2},j,k,n - \frac{1}{2}}\right) {A_{0 x}}_{i + \frac{1}{2},j,k} + {A_{1 x}}_{i + \frac{1}{2},j,k} {V_{x}}_{i + \frac{1}{2},j,k,n - 1}
+\end{dmath}
+\begin{dmath}[number={5.4.2}]
+{V_{y}}_{i,j + \frac{1}{2},k,n} = \left({\bar{I}_y}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} - {\widetilde{\sum I}_y}_{i,j + \frac{1}{2},k,n - \frac{1}{2}}\right) {A_{0 y}}_{i,j + \frac{1}{2},k} + {A_{1 y}}_{i,j + \frac{1}{2},k} {V_{y}}_{i,j + \frac{1}{2},k,n - 1}
+\end{dmath}
+\begin{dmath}[number={5.4.3}]
+{V_{z}}_{i,j,k + \frac{1}{2},n} = \left({\bar{I}_z}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} - {\widetilde{\sum I}_z}_{i,j,k + \frac{1}{2},n - \frac{1}{2}}\right) {A_{0 z}}_{i,j,k + \frac{1}{2}} + {A_{1 z}}_{i,j,k + \frac{1}{2}} {V_{z}}_{i,j,k + \frac{1}{2},n - 1}
+\end{dmath}
+\begin{dmath}[number={5.4.4}]
+{I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = {A_{2 x}}_{i,j + \frac{1}{2},k + \frac{1}{2}} {\widetilde{\sum V}_x}_{i,j + \frac{1}{2},k + \frac{1}{2},n} + {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.4.5}]
+{I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = {A_{2 y}}_{i + \frac{1}{2},j,k + \frac{1}{2}} {\widetilde{\sum V}_y}_{i + \frac{1}{2},j,k + \frac{1}{2},n} + {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n - \frac{1}{2}}
+\end{dmath}
+\begin{dmath}[number={5.4.6}]
+{I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = {A_{2 z}}_{i + \frac{1}{2},j + \frac{1}{2},k} {\widetilde{\sum V}_z}_{i + \frac{1}{2},j + \frac{1}{2},k,n} + {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n - \frac{1}{2}}
+\end{dmath}
+\subsection{Errors}
+\begin{dmath}[number={5.5.1}]
+\Delta \frac{1}{s_{x}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.2}]
+\Delta \frac{1}{s_{y}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.3}]
+\Delta \frac{1}{s_{z}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.4}]
+\Delta Z_x(m) = 0
+\end{dmath}
+\begin{dmath}[number={5.5.5}]
+\Delta Z_y(m) = 0
+\end{dmath}
+\begin{dmath}[number={5.5.6}]
+\Delta Z_z(m) = 0
+\end{dmath}
+\begin{dmath}[number={5.5.7}]
+\Delta {V_{x}}_{i + \frac{1}{2},j,k,n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.8}]
+\Delta {V_{y}}_{i,j + \frac{1}{2},k,n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.9}]
+\Delta {V_{z}}_{i,j,k + \frac{1}{2},n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.10}]
+\Delta {I_{x}}_{i,j + \frac{1}{2},k + \frac{1}{2},n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.11}]
+\Delta {I_{y}}_{i + \frac{1}{2},j,k + \frac{1}{2},n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.12}]
+\Delta {I_{z}}_{i + \frac{1}{2},j + \frac{1}{2},k,n + \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.13}]
+\Delta {\Psi_{V_x,y}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.14}]
+\Delta {\Psi_{V_x,z}}_{i + \frac{1}{2},j,k,n - \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.15}]
+\Delta {\Psi_{V_y,z}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.16}]
+\Delta {\Psi_{V_y,x}}_{i,j + \frac{1}{2},k,n - \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.17}]
+\Delta {\Psi_{V_z,x}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.18}]
+\Delta {\Psi_{V_z,y}}_{i,j,k + \frac{1}{2},n - \frac{1}{2}} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.19}]
+\Delta {\Psi_{I_x,y}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.20}]
+\Delta {\Psi_{I_x,z}}_{i,j + \frac{1}{2},k + \frac{1}{2},n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.21}]
+\Delta {\Psi_{I_y,z}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.22}]
+\Delta {\Psi_{I_y,x}}_{i + \frac{1}{2},j,k + \frac{1}{2},n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.23}]
+\Delta {\Psi_{I_z,x}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = 0
+\end{dmath}
+\begin{dmath}[number={5.5.24}]
+\Delta {\Psi_{I_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = 0
+\end{dmath}
 \end{document}

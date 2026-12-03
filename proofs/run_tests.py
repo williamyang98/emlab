@@ -21,6 +21,11 @@ def test_fdtd() -> int:
     from .test_fdtd import test
     return test()
 
+@register_test("cpml")
+def test_cpml() -> int:
+    from .test_cpml import test
+    return test()
+
 def main() -> int:
     DEFAULT_TESTS = [test.name for test in TESTS]
     parser = argparse.ArgumentParser(

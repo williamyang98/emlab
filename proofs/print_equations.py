@@ -412,6 +412,216 @@ def print_upml_derivation(writer: LatexWriter, namespace: Namespace, config: Con
             writer.write_equation(fmt_latex(sp.Eq(upml.ampere_maxwell[axis], 0)))
         for axis in AXES:
             writer.write_equation(fmt_latex(sp.Eq(upml.faraday[axis], 0)))
+
+@register_namespace("cpml", "Convolutional Perfectly Matched Layer (CPML)", 5)
+def print_cpml(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from .primitives import get_perpendicular_axes
+    from .yee_grid import (
+        i, j, k, n, dt, HALF, ijk,
+        stagger_indices_along_edges, stagger_indices_along_faces,
+    )
+    from .ec_fdtd import V, I, Is, C, L, R
+    from .cpml import (
+        s_coord, s_coord_expr, inv_s_split_expr,
+        b_coeff_expr, a_coeff_expr, Z_m_integral, m_lag,
+        kappa_e, b_e, a_e, kappa_m, b_m, a_m,
+        psi_e_staggered, psi_m_staggered, psi_e_subs, psi_m_subs,
+        Psi_V_staggered, Psi_I_staggered,
+        diff_I_ec, diff_V_ec,
+        ampere_maxwell_ec_cpml, faraday_ec_cpml,
+        Psi_V_recurrence_ec, Psi_I_recurrence_ec,
+        _stagger_for_edge, _stagger_for_face, _m_coeff,
+    )
+
+    latex_kwargs = {"imaginary_unit": "j"}
+    def fmt_latex(expr: sp.Expr) -> str:
+        return sp.latex(expr, **latex_kwargs)
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+
+    # 5.1 Stretched coordinates and recursive-convolution coefficients
+    writer.write_subsection_header("Stretched coordinates and recursive-convolution coefficients")
+    b_sym: Vector3[sp.Symbol] = Vector3.from_axes(lambda axis: sp.Symbol(f"b_{axis}"))
+    a_sym: Vector3[sp.Symbol] = Vector3.from_axes(lambda axis: sp.Symbol(f"a_{axis}"))
+    if config.print_full:
+        for axis in AXES:
+            writer.write_equation(f"{fmt_latex(s_coord[axis])} = {fmt_latex(s_coord_expr[axis])}")
+        for axis in AXES:
+            writer.write_equation(f"\\frac{{1}}{{{fmt_latex(s_coord[axis])}}} = {fmt_latex(inv_s_split_expr[axis])}")
+        for axis in AXES:
+            writer.write_equation(f"{fmt_latex(b_sym[axis])} = {fmt_latex(b_coeff_expr[axis])}")
+        for axis in AXES:
+            a_display = a_coeff_expr[axis].subs(b_coeff_expr[axis], b_sym[axis])
+            writer.write_equation(f"{fmt_latex(a_sym[axis])} = {fmt_latex(a_display)}")
+
+    # 5.2 Equivalent-circuit Psi substitutions
+    writer.write_subsection_header("Equivalent-circuit auxiliary field substitutions")
+    if config.print_full:
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                lhs = psi_e_staggered[pair]
+                rhs = _stagger_for_edge(psi_e_subs[pair], axis).subs(n, n - HALF)
+                writer.write_equation(f"{fmt_latex(lhs)} = {fmt_latex(rhs)}")
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                lhs = psi_m_staggered[pair]
+                rhs = _stagger_for_face(psi_m_subs[pair], axis)
+                writer.write_equation(f"{fmt_latex(lhs)} = {fmt_latex(rhs)}")
+
+    # Reuse the EC-FDTD baked material coefficients A0, A1, A2 from Section 3.3
+    A0: Vector3[sp.Expr] = stagger_indices_along_edges(
+        Vector3.from_axes(lambda axis: sp.IndexedBase(f"A0_{axis}")[i, j, k])
+    )
+    A0_expr: Vector3[sp.Expr] = stagger_indices_along_edges(
+        Vector3.from_axes(lambda axis: (2 * dt * R[axis]) / (dt + 2 * R[axis] * C[axis]))
+    )
+    A1: Vector3[sp.Expr] = stagger_indices_along_edges(
+        Vector3.from_axes(lambda axis: sp.IndexedBase(f"A1_{axis}")[i, j, k])
+    )
+    A1_expr: Vector3[sp.Expr] = stagger_indices_along_edges(
+        Vector3.from_axes(lambda axis: (-dt + 2 * R[axis] * C[axis]) / (dt + 2 * R[axis] * C[axis]))
+    )
+    A2: Vector3[sp.Expr] = stagger_indices_along_faces(
+        Vector3.from_axes(lambda axis: sp.IndexedBase(f"A2_{axis}")[i, j, k])
+    )
+    A2_expr: Vector3[sp.Expr] = stagger_indices_along_faces(
+        Vector3.from_axes(lambda axis: dt / L[axis])
+    )
+
+    # 5.3 Extracted symbols: directional differences, Psi recurrences, stretched loop sums
+    from .cpml import AxisPair
+    D_I_sym: dict[AxisPair, sp.Expr] = {}
+    D_V_sym: dict[AxisPair, sp.Expr] = {}
+    Psi_V_update_expr: dict[AxisPair, sp.Expr] = {}
+    Psi_I_update_expr: dict[AxisPair, sp.Expr] = {}
+    for axis in AXES:
+        for diff_axis in get_perpendicular_axes(axis):
+            pair = (axis, diff_axis)
+            D_I_sym[pair] = _stagger_for_edge(
+                sp.IndexedBase(f"D_{{I_{axis},{diff_axis}}}")[i, j, k, n], axis
+            ).subs(n, n - HALF)
+            D_V_sym[pair] = _stagger_for_face(
+                sp.IndexedBase(f"D_{{V_{axis},{diff_axis}}}")[i, j, k, n], axis
+            )
+            Psi_V_update_expr[pair] = (
+                b_e[diff_axis] * Psi_V_staggered[pair].subs(n, n - 1)
+                + a_e[diff_axis] * D_I_sym[pair]
+            )
+            Psi_I_update_expr[pair] = (
+                _m_coeff(b_m, diff_axis) * Psi_I_staggered[pair].subs(n, n - 1)
+                + _m_coeff(a_m, diff_axis) * D_V_sym[pair]
+            )
+
+    sum_I_cpml: Vector3[sp.Expr] = stagger_indices_along_edges(
+        Vector3.from_axes(lambda axis: sp.IndexedBase(f"\\widetilde{{\\sum I}}_{axis}")[i, j, k, n])
+    ).map(lambda _, value: value.subs(n, n - HALF))
+    sum_I_cpml_expr: Vector3[sp.Expr] = Vector3.from_axes(
+        lambda axis: (
+            D_I_sym[(axis, get_perpendicular_axes(axis)[0])] / kappa_e[get_perpendicular_axes(axis)[0]]
+            + D_I_sym[(axis, get_perpendicular_axes(axis)[1])] / kappa_e[get_perpendicular_axes(axis)[1]]
+            + Psi_V_staggered[(axis, get_perpendicular_axes(axis)[0])]
+            + Psi_V_staggered[(axis, get_perpendicular_axes(axis)[1])]
+        )
+    )
+
+    sum_V_cpml: Vector3[sp.Expr] = stagger_indices_along_faces(
+        Vector3.from_axes(lambda axis: sp.IndexedBase(f"\\widetilde{{\\sum V}}_{axis}")[i, j, k, n])
+    )
+    sum_V_cpml_expr: Vector3[sp.Expr] = Vector3.from_axes(
+        lambda axis: (
+            D_V_sym[(axis, get_perpendicular_axes(axis)[0])] / _m_coeff(kappa_m, get_perpendicular_axes(axis)[0])
+            + D_V_sym[(axis, get_perpendicular_axes(axis)[1])] / _m_coeff(kappa_m, get_perpendicular_axes(axis)[1])
+            + Psi_I_staggered[(axis, get_perpendicular_axes(axis)[0])]
+            + Psi_I_staggered[(axis, get_perpendicular_axes(axis)[1])]
+        )
+    )
+
+    writer.write_subsection_header("Extracted symbols")
+    if config.print_formatted:
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                writer.write_equation(f"{fmt_latex(D_I_sym[pair])} = {fmt_latex(diff_I_ec[pair])}")
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                writer.write_equation(f"{fmt_latex(D_V_sym[pair])} = {fmt_latex(diff_V_ec[pair])}")
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                writer.write_equation(f"{fmt_latex(Psi_V_staggered[pair])} = {fmt_latex(Psi_V_update_expr[pair])}")
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                writer.write_equation(f"{fmt_latex(Psi_I_staggered[pair])} = {fmt_latex(Psi_I_update_expr[pair])}")
+        for axis in AXES:
+            writer.write_equation(f"{fmt_latex(sum_I_cpml[axis])} = {fmt_latex(sum_I_cpml_expr[axis])}")
+        for axis in AXES:
+            writer.write_equation(f"{fmt_latex(sum_V_cpml[axis])} = {fmt_latex(sum_V_cpml_expr[axis])}")
+
+    # 5.4 Formatted EC-FDTD CPML update equations
+    s_V: Vector3[sp.Expr] = stagger_indices_along_edges(V)
+    s_I: Vector3[sp.Expr] = stagger_indices_along_faces(I).map(lambda _, value: value.subs(n, n + HALF))
+    s_Is: Vector3[sp.Expr] = stagger_indices_along_edges(Is).map(lambda _, value: value.subs(n, n - HALF))
+
+    V_simp: Vector3[sp.Expr] = Vector3.from_axes(
+        lambda axis: A1[axis] * s_V[axis].subs(n, n - 1) + A0[axis] * (s_Is[axis] - sum_I_cpml[axis])
+    )
+    I_simp: Vector3[sp.Expr] = Vector3.from_axes(
+        lambda axis: s_I[axis].subs(n, n - 1) + A2[axis] * sum_V_cpml[axis]
+    )
+
+    writer.write_subsection_header("Formatted expressions")
+    if config.print_formatted:
+        for axis in AXES:
+            writer.write_equation(f"{fmt_latex(s_V[axis])} = {fmt_latex(V_simp[axis])}")
+        for axis in AXES:
+            writer.write_equation(f"{fmt_latex(s_I[axis])} = {fmt_latex(I_simp[axis])}")
+
+    # 5.5 Symbolic verification errors (must all simplify to 0)
+    writer.write_subsection_header("Errors")
+    if config.print_error:
+        for axis in AXES:
+            err_inv_s = sp.simplify(1 / s_coord_expr[axis] - inv_s_split_expr[axis])
+            writer.write_equation(f"\\Delta \\frac{{1}}{{{fmt_latex(s_coord[axis])}}} = {fmt_latex(err_inv_s)}")
+        for axis in AXES:
+            err_zm = sp.simplify(Z_m_integral[axis] - (b_coeff_expr[axis]**m_lag) * a_coeff_expr[axis])
+            writer.write_equation(f"\\Delta Z_{axis}(m) = {fmt_latex(err_zm)}")
+
+        V_raw: Vector3[sp.Expr] = Vector3.from_axes(
+            lambda axis: expand_and_cancel(solve(ampere_maxwell_ec_cpml[axis], s_V[axis]))
+        )
+        I_raw: Vector3[sp.Expr] = Vector3.from_axes(
+            lambda axis: expand_and_cancel(solve(faraday_ec_cpml[axis], s_I[axis]))
+        )
+        symbols: dict[sp.Expr, sp.Expr] = {}
+        for axis in AXES:
+            symbols[A0[axis]] = A0_expr[axis]
+            symbols[A1[axis]] = A1_expr[axis]
+            symbols[A2[axis]] = A2_expr[axis]
+            symbols[sum_I_cpml[axis]] = sum_I_cpml_expr[axis]
+            symbols[sum_V_cpml[axis]] = sum_V_cpml_expr[axis]
+        diff_symbols: dict[sp.Expr, sp.Expr] = {**{D_I_sym[p]: diff_I_ec[p] for p in D_I_sym}, **{D_V_sym[p]: diff_V_ec[p] for p in D_V_sym}}
+        for axis in AXES:
+            v_err = sp.simplify(V_raw[axis] - V_simp[axis].subs(symbols).subs(diff_symbols))
+            writer.write_equation(f"\\Delta {fmt_latex(s_V[axis])} = {fmt_latex(v_err)}")
+        for axis in AXES:
+            i_err = sp.simplify(I_raw[axis] - I_simp[axis].subs(symbols).subs(diff_symbols))
+            writer.write_equation(f"\\Delta {fmt_latex(s_I[axis])} = {fmt_latex(i_err)}")
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                psi_v_raw = solve(Psi_V_recurrence_ec[pair], Psi_V_staggered[pair])
+                psi_v_err = sp.simplify(psi_v_raw - Psi_V_update_expr[pair].subs(diff_symbols))
+                writer.write_equation(f"\\Delta {fmt_latex(Psi_V_staggered[pair])} = {fmt_latex(psi_v_err)}")
+        for axis in AXES:
+            for diff_axis in get_perpendicular_axes(axis):
+                pair = (axis, diff_axis)
+                psi_i_raw = solve(Psi_I_recurrence_ec[pair], Psi_I_staggered[pair])
+                psi_i_err = sp.simplify(psi_i_raw - Psi_I_update_expr[pair].subs(diff_symbols))
+                writer.write_equation(f"\\Delta {fmt_latex(Psi_I_staggered[pair])} = {fmt_latex(psi_i_err)}")
     
 
 def main() -> None:

@@ -45,6 +45,9 @@ fn get_V_prev(i: i32, j: i32, k: i32, Mx: i32, My: i32, Mz: i32) -> f32 {
     return V_prev[k*(Mx*My) + j*Mx + i];
 }
 
+// Applies the CFS-CPML recursive convolution and EC-FDTD current update for a single
+// face component (see proofs/cpml.py and Section 5 of proofs/equations.tex).
+// When outside the PML (inv_kappa = 1, b = 0, a = 0), this reduces identically to @equation(3.4.4)–@equation(3.4.6).
 fn apply_cpml_current(
     idx: i32,
     d_next: f32,
@@ -57,11 +60,13 @@ fn apply_cpml_current(
     var psi_prev = 0.0;
     var write_psi = false;
 
+    // @equation(5.3.19), @equation(5.3.21), @equation(5.3.23)
     if (c_next.a != 0.0) {
         psi_next = c_next.b * psi.next + c_next.a * d_next;
         psi.next = psi_next;
         write_psi = true;
     }
+    // @equation(5.3.20), @equation(5.3.22), @equation(5.3.24)
     if (c_prev.a != 0.0) {
         psi_prev = c_prev.b * psi.prev + c_prev.a * d_prev;
         psi.prev = psi_prev;
@@ -71,7 +76,9 @@ fn apply_cpml_current(
         psi_i[idx] = psi;
     }
 
+    // Stretched voltage loop sum: @equation(5.3.28), @equation(5.3.29), @equation(5.3.30)
     let cV = d_next * c_next.inv_kappa + d_prev * c_prev.inv_kappa + psi_next + psi_prev;
+    // @equation(5.4.4), @equation(5.4.5), @equation(5.4.6)
     I[idx] = I[idx] + phi[idx] * cV;
 }
 
@@ -89,9 +96,9 @@ fn update_ix(@builtin(global_invocation_id) _index: vec3<u32>) {
 
     let idx = k * ((Nx + 1) * Ny) + j * (Nx + 1) + i;
     // V_next = Vz [Nz, Ny+1, Nx+1], V_prev = Vy [Nz+1, Ny, Nx+1]
-    let dVz_dy = get_V_next(i, j + 1, k, Nx + 1, Ny + 1, Nz) - get_V_next(i, j, k, Nx + 1, Ny + 1, Nz);
-    let dVy_dz = -get_V_prev(i, j, k + 1, Nx + 1, Ny, Nz + 1) + get_V_prev(i, j, k, Nx + 1, Ny, Nz + 1);
-    apply_cpml_current(idx, dVz_dy, dVy_dz, cpml_next[j], cpml_prev[k]);
+    let dVz_dy = get_V_next(i, j + 1, k, Nx + 1, Ny + 1, Nz) - get_V_next(i, j, k, Nx + 1, Ny + 1, Nz); // @equation(5.3.7)
+    let dVy_dz = -get_V_prev(i, j, k + 1, Nx + 1, Ny, Nz + 1) + get_V_prev(i, j, k, Nx + 1, Ny, Nz + 1); // @equation(5.3.8)
+    apply_cpml_current(idx, dVz_dy, dVy_dz, cpml_next[j], cpml_prev[k]); // @equation(5.4.4)
 }
 
 @compute
@@ -108,9 +115,9 @@ fn update_iy(@builtin(global_invocation_id) _index: vec3<u32>) {
 
     let idx = k * (Nx * (Ny + 1)) + j * Nx + i;
     // V_next = Vx [Nz+1, Ny+1, Nx], V_prev = Vz [Nz, Ny+1, Nx+1]
-    let dVx_dz = get_V_next(i, j, k + 1, Nx, Ny + 1, Nz + 1) - get_V_next(i, j, k, Nx, Ny + 1, Nz + 1);
-    let dVz_dx = -get_V_prev(i + 1, j, k, Nx + 1, Ny + 1, Nz) + get_V_prev(i, j, k, Nx + 1, Ny + 1, Nz);
-    apply_cpml_current(idx, dVx_dz, dVz_dx, cpml_next[k], cpml_prev[i]);
+    let dVx_dz = get_V_next(i, j, k + 1, Nx, Ny + 1, Nz + 1) - get_V_next(i, j, k, Nx, Ny + 1, Nz + 1); // @equation(5.3.9)
+    let dVz_dx = -get_V_prev(i + 1, j, k, Nx + 1, Ny + 1, Nz) + get_V_prev(i, j, k, Nx + 1, Ny + 1, Nz); // @equation(5.3.10)
+    apply_cpml_current(idx, dVx_dz, dVz_dx, cpml_next[k], cpml_prev[i]); // @equation(5.4.5)
 }
 
 @compute
@@ -127,7 +134,7 @@ fn update_iz(@builtin(global_invocation_id) _index: vec3<u32>) {
 
     let idx = k * (Nx * Ny) + j * Nx + i;
     // V_next = Vy [Nz+1, Ny, Nx+1], V_prev = Vx [Nz+1, Ny+1, Nx]
-    let dVy_dx = get_V_next(i + 1, j, k, Nx + 1, Ny, Nz + 1) - get_V_next(i, j, k, Nx + 1, Ny, Nz + 1);
-    let dVx_dy = -get_V_prev(i, j + 1, k, Nx, Ny + 1, Nz + 1) + get_V_prev(i, j, k, Nx, Ny + 1, Nz + 1);
-    apply_cpml_current(idx, dVy_dx, dVx_dy, cpml_next[i], cpml_prev[j]);
+    let dVy_dx = get_V_next(i + 1, j, k, Nx + 1, Ny, Nz + 1) - get_V_next(i, j, k, Nx + 1, Ny, Nz + 1); // @equation(5.3.11)
+    let dVx_dy = -get_V_prev(i, j + 1, k, Nx, Ny + 1, Nz + 1) + get_V_prev(i, j, k, Nx, Ny + 1, Nz + 1); // @equation(5.3.12)
+    apply_cpml_current(idx, dVy_dx, dVx_dy, cpml_next[i], cpml_prev[j]); // @equation(5.4.6)
 }

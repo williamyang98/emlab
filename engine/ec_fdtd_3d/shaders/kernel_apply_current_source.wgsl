@@ -47,8 +47,8 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
     let index_ijk = ko*(Nx*Ny) + jo*Nx + io;
     let I_source = params.i_source;
     // Separate out the external current source into its own compute pass
-    // @equation(3.4.1)
-    // @equation(3.4.2)
-    // @equation(3.4.3)
+    // @equation(3.4.1), @equation(5.4.1)
+    // @equation(3.4.2), @equation(5.4.2)
+    // @equation(3.4.3), @equation(5.4.3)
     V[index_ijk] += alpha[index_ijk]*I_source;
 }
