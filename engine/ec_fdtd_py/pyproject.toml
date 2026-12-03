@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "ec-fdtd"
+version = "0.1.0"
+description = "WebGPU-accelerated 3D Equivalent-Circuit FDTD electromagnetic solver with NumPy interop and live visualiser"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+python-source = "python"
+module-name = "ec_fdtd._ec_fdtd"
+features = ["extension-module"]

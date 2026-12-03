@@ -1,0 +1,204 @@
+from __future__ import annotations
+
+import numpy as np
+import pytest
+
+import ec_fdtd
+
+
+def test_custom_materials_nonuniform_grid_and_batched_waveforms() -> None:
+    sim = ec_fdtd.Simulation.empty(
+        size=(24, 20, 16),
+        cell_spacing=(0.5e-3, 0.5e-3, 0.5e-3),
+        pml=4,
+        bake=False,
+    )
+    assert sim.size == (24, 20, 16)
+    assert sim.pml_enabled
+
+    # Edit materials directly via NumPy arrays (shape = (nz, ny, nx))
+    eps = sim.epsilon_r
+    assert eps.shape == (16, 20, 24)
+    assert eps.dtype == np.float32
+    eps[5:8, :, :] = ec_fdtd.FR4_EPSILON_R
+    sim.epsilon_r = eps
+
+    # Paint a copper trace using fill_material_box
+    sim.fill_material_box(
+        offset=(4, 9, 8),
+        size=(16, 2, 1),
+        sigma_k=ec_fdtd.COPPER_SIGMA,
+    )
+    assert float(sim.sigma_k[8, 9, 10]) == pytest.approx(ec_fdtd.COPPER_SIGMA)
+    assert float(sim.epsilon_r[6, 10, 10]) == pytest.approx(ec_fdtd.FR4_EPSILON_R)
+
+    # Set mildly graded non-uniform spacing and verify grid_lines & dt update
+    dx = np.full(24, 0.5e-3, dtype=np.float32)
+    dy = np.full(20, 0.5e-3, dtype=np.float32)
+    dz = np.linspace(0.4e-3, 0.6e-3, 16, dtype=np.float32)
+    sim.set_grid_spacing(dx, dy, dz)
+    x_lines, y_lines, z_lines = sim.get_grid_lines()
+    assert x_lines.shape == (25,)
+    assert y_lines.shape == (21,)
+    assert z_lines.shape == (17,)
+    assert float(z_lines[-1]) == pytest.approx(float(np.sum(dz)), rel=1e-5)
+    assert sim.dt == pytest.approx(sim.calculate_minimum_timestep(), rel=1e-6)
+
+    # Add source + probes, bake materials, and run a batched 1D Gaussian pulse
+    src_idx = sim.add_current_source(offset=(6, 9, 5), size=(1, 2, 3), direction="z", value=1.0)
+    assert src_idx == 0
+    assert sim.num_sources == 1
+
+    sim.add_line_voltage_probe("port_v", axis="z", offset=(14, 9, 5), length=3)
+    sim.add_domain_max_abs_probe("vz_peak", field="vz")
+    sim.add_domain_energy_probe("vz_energy", field="vz")
+    assert sim.probe_labels() == ["port_v", "vz_peak", "vz_energy"]
+
+    sim.bake_materials()
+
+    pulse = ec_fdtd.gaussian_pulse(num_steps=30, t0=8.0, spread=3.0)
+    sim.run_with_waveforms(pulse, batch_size=12, record_stride=1)
+    assert sim.current_step == 30
+    assert sim.recorded_samples == 30
+
+    traces = sim.read_probes()
+    assert traces.shape == (30, 3)
+    assert traces.dtype == np.float32
+    assert np.all(np.isfinite(traces))
+    assert float(np.max(traces[:, 1])) > 0.0
+    assert float(np.max(traces[:, 2])) > 0.0
+
+    # Verify reset_fields zeroes GPU fields and probe sample counter
+    sim.reset_fields()
+    assert sim.current_step == 0
+    assert sim.recorded_samples == 0
+    vz = sim.read_field("vz")
+    assert vz.shape == (16, 21, 25)
+    assert float(np.max(np.abs(vz))) == 0.0
+
+
+def test_batched_waveforms_match_custom_python_substep_loop() -> None:
+    steps = 20
+    waveform = ec_fdtd.modulated_gaussian(num_steps=steps, period_steps=10.0, t0=6.0, spread=3.0)
+
+    sim_batched = ec_fdtd.Simulation.dipole(
+        size=(24, 24, 18),
+        pml=4,
+        source_length=4,
+        bake=True,
+    )
+    sim_batched.add_domain_max_abs_probe("vz_max", "vz")
+    sim_batched.add_point_probe("vz_center", "vz", (12, 12, 9))
+    sim_batched.run_with_waveforms(waveform, batch_size=8, record_stride=1)
+    batched_probes = sim_batched.read_probes()
+    batched_vz = sim_batched.read_field("vz")
+
+    # Custom Python loop driving individual sub-steps
+    sim_custom = ec_fdtd.Simulation.dipole(
+        size=(24, 24, 18),
+        pml=4,
+        source_length=4,
+        bake=True,
+    )
+    sim_custom.add_domain_max_abs_probe("vz_max", "vz")
+    sim_custom.add_point_probe("vz_center", "vz", (12, 12, 9))
+    for n in range(steps):
+        sim_custom.set_source_value(0, float(waveform[n]))
+        sim_custom.apply_sources()
+        sim_custom.step_voltage()
+        sim_custom.step_current()
+        sim_custom.record_probes()
+    custom_probes = sim_custom.read_probes()
+    custom_vz = sim_custom.read_field("vz")
+
+    np.testing.assert_allclose(custom_probes, batched_probes, rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(custom_vz, batched_vz, rtol=1e-5, atol=1e-6)
+
+
+def test_midstep_hook_and_direct_field_write() -> None:
+    sim = ec_fdtd.Simulation.dipole(size=(20, 20, 16), pml=4, source_length=4, bake=True)
+    sim.add_domain_max_abs_probe("vz_max", "vz")
+    sim.add_domain_max_abs_probe("iy_max", "iy")
+
+    # Probe between voltage update and current update
+    sim.set_source_value(0, 1.0)
+    sim.apply_sources()
+    sim.step_voltage()
+    assert sim.current_step == 0
+    assert sim.record_probes() == 0
+
+    sim.step_current()
+    assert sim.current_step == 1
+    assert sim.record_probes() == 1
+
+    samples = sim.read_probes()
+    assert float(samples[0, 0]) > 0.0
+    assert float(samples[0, 1]) == 0.0
+    assert float(samples[1, 1]) > 0.0
+
+    # Direct write_field / read_field round-trip (also accepts float64 NumPy arrays)
+    vz = sim.read_field("vz")
+    injected = np.zeros(vz.shape, dtype=np.float64)
+    injected[8, 10, 10] = 3.25
+    sim.write_field("vz", injected)
+    read_back = sim.read_field("vz")
+    assert float(read_back[8, 10, 10]) == pytest.approx(3.25)
+
+
+def test_microstrip_presets_and_strict_webgpu_limits() -> None:
+    strict_ctx = ec_fdtd.WgpuContext(strict_webgpu_limits=True)
+    assert strict_ctx.max_storage_buffers_per_shader_stage == 8
+
+    se = ec_fdtd.Simulation.single_ended_pair(
+        size=(32, 24, 16),
+        pml=4,
+        bottom_air_cells=1,
+        metal_thickness=1,
+        substrate_thickness=3,
+        trace_width=2,
+        port_margin_x=2,
+        context=strict_ctx,
+    )
+    assert se.num_sources == 1
+    se.add_domain_max_abs_probe("vz_max", "vz")
+    se.run_steps(10, batch_size=5, record_stride=2)
+    se_probes = se.read_probes()
+    assert se_probes.shape == (5, 1)
+    assert float(se_probes[-1, 0]) > 0.0
+
+    diff = ec_fdtd.Simulation.differential_pair(
+        size=(32, 28, 16),
+        pml=(4, 4, 4),
+        bottom_air_cells=1,
+        metal_thickness=1,
+        substrate_thickness=3,
+        trace_width=2,
+        trace_gap=2,
+        port_margin_x=2,
+        context=strict_ctx,
+    )
+    assert diff.num_sources == 2
+    pulse = ec_fdtd.gaussian_pulse(12, t0=4.0, spread=2.0)
+    waveforms = np.vstack([pulse, -pulse])
+    diff.add_domain_energy_probe("vz_energy", "vz")
+    diff.run_with_waveforms(waveforms, batch_size=6, record_stride=1)
+    diff_probes = diff.read_probes()
+    assert diff_probes.shape == (12, 1)
+    assert np.all(np.isfinite(diff_probes))
+    assert float(diff_probes[-1, 0]) > 0.0
+
+
+def test_validation_errors_raise_value_error() -> None:
+    sim = ec_fdtd.Simulation.dipole(size=(20, 20, 16), pml=4, source_length=4, bake=True)
+
+    with pytest.raises(ValueError):
+        sim.add_point_probe("bad_field", "ex", (5, 5, 5))  # type: ignore[arg-type]
+
+    with pytest.raises(ValueError):
+        sim.add_point_probe("oob", "vz", (999, 0, 0))
+
+    with pytest.raises(ValueError):
+        sim.epsilon_r = np.ones((2, 2, 2), dtype=np.float32)
+
+    with pytest.raises(ValueError):
+        sim.run_with_waveforms(np.ones((3, 5), dtype=np.float32))
