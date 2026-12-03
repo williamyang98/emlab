@@ -1,3 +1,6 @@
 # python 3.13.2
 sympy==1.14.0
-mypy==1.18.2  # type checking: run "mypy" from the repo root
+mypy==1.18.2   # type checking: run "python -m mypy" from the repo root
+numpy==2.5.5
+maturin==1.16.0
+pytest==9.2.0
