@@ -568,3 +568,32 @@ async fn grid_readback_buffer_is_lazily_allocated() {
         "Full-grid readback should lazily allocate readback buffer"
     );
 }
+
+#[pollster::test]
+async fn courant_number_configures_cfl_timestep_and_validates_bounds() {
+    let (device, _queue) = get_test_harness().await;
+    let mut setup = Setup::new(device, Vector3::new(4, 4, 4));
+    assert_eq!(setup.grid.courant_number, ec_fdtd_3d::grid::DEFAULT_COURANT_NUMBER);
+    assert!((ec_fdtd_3d::grid::DEFAULT_COURANT_NUMBER - 0.98).abs() < 1e-6);
+
+    setup.grid.init_uniform_empty(Vector3::new(0.001, 0.001, 0.001));
+    let dt_default = setup.grid.dt;
+    let dt_calc_default = setup.grid.calculate_minimum_timestep();
+    assert!((dt_default - dt_calc_default).abs() < 1e-18);
+
+    // Explicit Courant number scales dt linearly.
+    let dt_half = setup.grid.calculate_minimum_timestep_with_courant(0.49);
+    assert!((dt_half - 0.5 * dt_default).abs() / dt_default < 1e-5);
+
+    // Setting courant_number on Grid updates both field and dt.
+    let updated_dt = setup.grid.set_courant_number(0.49).expect("valid courant number");
+    assert!((setup.grid.courant_number - 0.49).abs() < 1e-6);
+    assert!((setup.grid.dt - updated_dt).abs() < 1e-18);
+    assert!((updated_dt - dt_half).abs() / dt_half < 1e-5);
+
+    // Invalid Courant numbers are rejected without mutating grid state.
+    for bad in [0.0f32, -0.5, 1.01, f32::NAN, f32::INFINITY] {
+        assert!(setup.grid.set_courant_number(bad).is_err(), "expected error for {bad}");
+    }
+    assert!((setup.grid.courant_number - 0.49).abs() < 1e-6);
+}

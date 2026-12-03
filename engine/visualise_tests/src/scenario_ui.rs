@@ -175,7 +175,7 @@ impl ScenarioDriver {
         config: ScenarioConfig,
     ) -> Result<Self, String> {
         let built = config.build(device.clone(), queue.clone())?;
-        let target_steps = built.scenario.recommended_steps();
+        let target_steps = built.target_steps();
         let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
         let last_report = built.evaluate_probes(&empty);
         let overlay = SceneOverlay::from_simulation(&built.sim);
@@ -358,7 +358,7 @@ impl ScenarioDriver {
             let cfg = id.default_config();
             match self.load_scenario_internal(id, cfg, false) {
                 Ok(()) => {
-                    let target = self.built.scenario.recommended_steps();
+                    let target = self.built.target_steps();
                     let rec = &mut self.records[scenario_index(id)];
                     rec.target_steps = target;
                     rec.steps_completed = 0;
@@ -419,7 +419,7 @@ impl ScenarioDriver {
         self.auto_stop_at_target = true;
         self.is_running = true;
         self.last_error = None;
-        let target = self.built.scenario.recommended_steps();
+        let target = self.built.target_steps();
         let rec = &mut self.records[scenario_index(scenario_id)];
         rec.target_steps = target;
         rec.state = ScenarioRunState::Running {
@@ -450,7 +450,7 @@ impl ScenarioDriver {
                 return Err(err);
             }
         };
-        let target = built.scenario.recommended_steps();
+        let target = built.target_steps();
         let cached = if restore_cached_report {
             self.records[scenario_index(scenario_id)].report.clone()
         } else {
@@ -495,7 +495,7 @@ impl ScenarioDriver {
             self.selected_plot_idx = 0;
         }
 
-        let target = self.built.scenario.recommended_steps();
+        let target = self.built.target_steps();
         let cur_step = self.built.sim.current_step();
         let rec = &mut self.records[scenario_index(self.selected_id)];
         rec.steps_completed = cur_step;
@@ -615,7 +615,7 @@ impl SimulationDriver for ScenarioDriver {
         }
         if running {
             self.last_error = None;
-            let target = self.built.scenario.recommended_steps();
+            let target = self.built.target_steps();
             if self.auto_stop_at_target && self.built.sim.current_step() >= target {
                 self.auto_stop_at_target = false;
             }
@@ -650,7 +650,7 @@ impl SimulationDriver for ScenarioDriver {
             steps
         };
 
-        let target = self.built.scenario.recommended_steps();
+        let target = self.built.target_steps();
         let cur = self.built.sim.current_step();
         let (actual_steps, hit_target) =
             if self.is_running && (self.auto_stop_at_target || in_suite) {
@@ -1287,13 +1287,16 @@ impl ScenarioDriver {
         ui.add_space(4.0);
 
         let cur = self.built.sim.current_step();
-        let target = self.built.scenario.recommended_steps().max(1);
+        let dt = self.built.sim.setup().grid.dt as f64;
+        let stop_cond = self.built.scenario.stop_condition(dt);
+        let target = stop_cond.max_steps(dt).max(1);
         let frac = (cur as f32 / target as f32).clamp(0.0, 1.0);
         ui.add(
             egui::ProgressBar::new(frac)
                 .text(format!("Step {cur} / {target} (target)"))
                 .animate(self.is_running),
         );
+        ui.small(format!("Stop: {}", stop_cond.describe(dt)));
 
         ui.horizontal(|ui| {
             if ui.button("Run to Target").clicked() {
@@ -1557,6 +1560,14 @@ fn render_coupled_microstrip_editor(ui: &mut egui::Ui, cfg: &mut CoupledMicrostr
 
             ui.label("2D PEC Sheets (t = 0)");
             ui.checkbox(&mut cfg.use_pec_sheets, "");
+            ui.end_row();
+
+            ui.label("Stop Reflections");
+            ui.add(
+                egui::DragValue::new(&mut cfg.max_reflections)
+                    .speed(0.1)
+                    .range(0.5..=20.0),
+            );
             ui.end_row();
         });
 }

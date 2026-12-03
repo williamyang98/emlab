@@ -486,3 +486,58 @@ async fn probe_and_waveform_validation_returns_errors() {
         .is_ok()
     );
 }
+
+#[pollster::test]
+async fn stop_condition_variants_and_run_until_stop() {
+    use ec_fdtd_3d::simulation::StopCondition;
+
+    let (device, queue) = get_test_harness().await;
+    let setup = build_compact_dipole(device.clone());
+    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let dt = sim.setup().grid.dt as f64;
+
+    // 1. TransitTime & reflections math.
+    let refl = StopCondition::reflections(0.01, 4.0, 2.0, 1e-10);
+    let trans = StopCondition::transits(0.01, 4.0, 4.0, 1e-10);
+    assert_eq!(refl.max_steps(dt), trans.max_steps(dt));
+    assert!(refl.describe(dt).contains("refl"));
+
+    // 2. AnyOf takes min upper bound; AllOf takes max upper bound.
+    let any = StopCondition::AnyOf(vec![
+        StopCondition::fixed_steps(20),
+        StopCondition::fixed_steps(50),
+    ]);
+    let all = StopCondition::AllOf(vec![
+        StopCondition::fixed_steps(20),
+        StopCondition::fixed_steps(50),
+    ]);
+    assert_eq!(any.max_steps(dt), 20);
+    assert_eq!(all.max_steps(dt), 50);
+
+    // 3. Invalid conditions are rejected.
+    assert!(StopCondition::transits(-1.0, 1.0, 1.0, 0.0).validate().is_err());
+    assert!(StopCondition::transits(0.01, 0.5, 1.0, 0.0).validate().is_err());
+    assert!(StopCondition::AnyOf(vec![]).validate().is_err());
+
+    // 4. Execute FixedSteps via run_until_stop with waveforms + zero ringdown.
+    let mut wf = Array2::<f32>::zeros((1, 10));
+    for t in 0..10 {
+        wf[[0, t]] = (-((t as f32 - 4.0) / 1.5).powi(2)).exp();
+    }
+    let res_fixed = sim
+        .run_until_stop(&StopCondition::fixed_steps(25), Some(&wf), 8, None)
+        .await
+        .expect("fixed stop run");
+    assert_eq!(res_fixed.steps_run, 25);
+    assert_eq!(sim.current_step(), 25);
+
+    // 5. Execute EnergyDecay via run_until_stop.
+    sim.reset_fields();
+    let decay = StopCondition::energy_decay(-10.0, 16, 128, 16);
+    let res_decay = sim
+        .run_until_stop(&decay, Some(&wf), 16, None)
+        .await
+        .expect("decay stop run");
+    assert!(res_decay.steps_run >= 16 && res_decay.steps_run <= 128);
+    assert!(res_decay.peak_energy > 0.0);
+}

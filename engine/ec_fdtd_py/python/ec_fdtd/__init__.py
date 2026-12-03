@@ -22,6 +22,7 @@ from .materials import MaterialEditor
 from ._ec_fdtd import (
     AIR_EPSILON_R,
     COPPER_SIGMA,
+    DEFAULT_COURANT_NUMBER,
     FR4_EPSILON_R,
     VACUUM_MU_R,
     DecayStopResult,
@@ -33,6 +34,7 @@ from ._ec_fdtd import (
     PortProbe,
     Simulation,
     SliceCamera,
+    StopCondition,
     StreamFrame,
     VolumeCamera,
     WgpuContext,
@@ -80,6 +82,7 @@ def sine_wave(
 __all__ = [
     "AIR_EPSILON_R",
     "COPPER_SIGMA",
+    "DEFAULT_COURANT_NUMBER",
     "FR4_EPSILON_R",
     "VACUUM_MU_R",
     "DecayStopResult",
@@ -92,6 +95,7 @@ __all__ = [
     "PortProbe",
     "Simulation",
     "SliceCamera",
+    "StopCondition",
     "StreamFrame",
     "VolumeCamera",
     "WgpuContext",

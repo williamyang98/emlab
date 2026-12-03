@@ -474,3 +474,72 @@ def test_field_streamer_and_async_slice_streaming() -> None:
     assert drained[-1].step == sim.current_step
 
 
+def test_courant_number_and_stop_conditions() -> None:
+    assert abs(ec_fdtd.DEFAULT_COURANT_NUMBER - 0.98) < 1e-6
+
+    sim_default = ec_fdtd.Simulation((16, 16, 12), cell_spacing=(1e-3, 1e-3, 1e-3), pml=4)
+    assert abs(sim_default.courant_number - 0.98) < 1e-6
+    dt_default = sim_default.dt
+    assert abs(sim_default.calculate_minimum_timestep() - dt_default) < 1e-18
+
+    # Explicit Courant number in constructor and calculate_minimum_timestep().
+    sim_half = ec_fdtd.Simulation(
+        (16, 16, 12),
+        cell_spacing=(1e-3, 1e-3, 1e-3),
+        pml=4,
+        courant_number=0.49,
+    )
+    assert abs(sim_half.courant_number - 0.49) < 1e-6
+    assert abs(sim_half.dt - 0.5 * dt_default) / dt_default < 1e-5
+    assert abs(sim_default.calculate_minimum_timestep(0.49) - sim_half.dt) / dt_default < 1e-5
+
+    # Updating sim.courant_number recalculates dt.
+    sim_default.courant_number = 0.49
+    assert abs(sim_default.dt - sim_half.dt) / dt_default < 1e-5
+
+    with pytest.raises(ValueError):
+        sim_default.courant_number = 0.0
+    with pytest.raises(ValueError):
+        sim_default.courant_number = 1.05
+    with pytest.raises(ValueError):
+        sim_default.calculate_minimum_timestep(0.0)
+
+    # Composable StopCondition constructors & run_until_stop().
+    sim = _make_dipole(size=(20, 20, 16), pml=4, source_length=4)
+    sim.add_domain_energy_probe("vz_e", "vz")
+    pulse = ec_fdtd.gaussian_pulse(num_steps=16, t0=5.0, spread=2.0, amplitude=2.0)
+
+    cond_refl = ec_fdtd.StopCondition.reflections(
+        line_length_m=0.01,
+        eps_eff=4.0,
+        max_reflections=2.0,
+        pulse_duration_s=1e-10,
+    )
+    cond_trans = ec_fdtd.StopCondition.transits(
+        path_length_m=0.01,
+        eps_eff=4.0,
+        transits=4.0,
+        pulse_duration_s=1e-10,
+    )
+    assert cond_refl.max_steps(sim.dt) == cond_trans.max_steps(sim.dt)
+    assert "refl" in cond_refl.describe(sim.dt)
+
+    cond_fixed = ec_fdtd.StopCondition.fixed_steps(24)
+    res_fixed = sim.run_until_stop(cond_fixed, waveforms=pulse, batch_size=8, record_stride=1)
+    assert res_fixed.steps_run == 24
+    assert sim.current_step == 24
+    assert sim.read_probes().shape == (24, 1)
+
+    sim.reset_fields()
+    cond_combo = ec_fdtd.StopCondition.any_of(
+        [
+            ec_fdtd.StopCondition.fixed_steps(128),
+            ec_fdtd.StopCondition.energy_decay(decay_db=-10.0, min_steps=16, max_steps=128, check_every=16),
+        ]
+    )
+    res_combo = sim.run_until_stop(cond_combo, waveforms=pulse, batch_size=16, record_stride=1)
+    assert 16 <= res_combo.steps_run <= 128
+    assert res_combo.peak_energy > 0.0
+
+
+

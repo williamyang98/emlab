@@ -32,6 +32,7 @@ AIR_EPSILON_R: float
 FR4_EPSILON_R: float
 VACUUM_MU_R: float
 COPPER_SIGMA: float
+DEFAULT_COURANT_NUMBER: float
 
 
 class WgpuContext:
@@ -51,6 +52,48 @@ class DecayStopResult:
     def final_energy(self) -> float: ...
     @property
     def final_decay_db(self) -> float: ...
+
+
+class StopCondition:
+    @staticmethod
+    def fixed_steps(steps: int) -> StopCondition: ...
+    @staticmethod
+    def transits(
+        path_length_m: float,
+        eps_eff: float,
+        transits: float,
+        pulse_duration_s: float = 0.0,
+    ) -> StopCondition: ...
+    @staticmethod
+    def reflections(
+        line_length_m: float,
+        eps_eff: float,
+        max_reflections: float,
+        pulse_duration_s: float = 0.0,
+    ) -> StopCondition: ...
+    @staticmethod
+    def energy_decay(
+        decay_db: float = -50.0,
+        min_steps: int = 128,
+        max_steps: int = 4096,
+        check_every: int = 64,
+    ) -> StopCondition: ...
+    @staticmethod
+    def transits_or_decay(
+        path_length_m: float,
+        eps_eff: float,
+        min_transits: float,
+        max_transits: float,
+        dt: float,
+        pulse_duration_s: float = 0.0,
+        decay_db: float = -50.0,
+    ) -> StopCondition: ...
+    @staticmethod
+    def any_of(conditions: Sequence[StopCondition]) -> StopCondition: ...
+    @staticmethod
+    def all_of(conditions: Sequence[StopCondition]) -> StopCondition: ...
+    def max_steps(self, dt: float) -> int: ...
+    def describe(self, dt: float) -> str: ...
 
 
 MetricStatusInput: TypeAlias = bool | Literal["pass", "passed", "ok", "fail", "failed", "error", "pending", "wait", "running"]
@@ -349,6 +392,7 @@ class Simulation:
         dt: float | None = None,
         bake: bool = False,
         context: WgpuContext | None = None,
+        courant_number: float = 0.98,
     ) -> None: ...
 
     @classmethod
@@ -360,6 +404,7 @@ class Simulation:
         dt: float | None = None,
         bake: bool = False,
         context: WgpuContext | None = None,
+        courant_number: float = 0.98,
     ) -> Simulation: ...
 
     @property
@@ -368,6 +413,10 @@ class Simulation:
     def dt(self) -> float: ...
     @dt.setter
     def dt(self, value: float) -> None: ...
+    @property
+    def courant_number(self) -> float: ...
+    @courant_number.setter
+    def courant_number(self, value: float) -> None: ...
     @property
     def current_step(self) -> int: ...
     @property
@@ -383,7 +432,7 @@ class Simulation:
     @property
     def pml_enabled(self) -> bool: ...
 
-    def calculate_minimum_timestep(self) -> float: ...
+    def calculate_minimum_timestep(self, courant_number: float | None = None) -> float: ...
 
     @property
     def epsilon_r(self) -> NDArray[np.float32]: ...
@@ -571,6 +620,14 @@ class Simulation:
         check_every: int = 128,
         min_steps: int | None = None,
         max_steps: int = 4096,
+        batch_size: int = 64,
+        record_stride: int | None = 1,
+    ) -> DecayStopResult: ...
+
+    def run_until_stop(
+        self,
+        condition: StopCondition,
+        waveforms: ArrayLike | None = None,
         batch_size: int = 64,
         record_stride: int | None = 1,
     ) -> DecayStopResult: ...

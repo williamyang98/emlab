@@ -11,7 +11,10 @@ pub mod rf_math;
 pub mod setups;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{cpml::PmlConfig, simulation::Simulation};
+use ec_fdtd_3d::{
+    cpml::PmlConfig,
+    simulation::{Simulation, StopCondition},
+};
 use ndarray::Array2;
 
 use crate::{
@@ -33,6 +36,10 @@ pub trait Scenario {
     fn description(&self) -> &'static str;
     fn suggested_z_slice(&self) -> usize;
     fn recommended_steps(&self) -> usize;
+    /// Physics-driven stop condition for this scenario (defaults to `FixedSteps(recommended_steps())`).
+    fn stop_condition(&self, _dt: f64) -> StopCondition {
+        StopCondition::FixedSteps(self.recommended_steps())
+    }
     fn source_sample(&self, step: usize, source_idx: usize) -> f32;
     fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport;
 }
@@ -310,6 +317,16 @@ impl BuiltScenario {
     pub fn evaluate_probes(&self, raw_probes: &Array2<f32>) -> ScenarioReport {
         self.scenario
             .evaluate(raw_probes, self.sim.setup().grid.dt as f64)
+    }
+
+    /// Returns the scenario's resolved [`StopCondition`] for the built grid's timestep `dt`.
+    pub fn stop_condition(&self) -> StopCondition {
+        self.scenario.stop_condition(self.sim.setup().grid.dt as f64)
+    }
+
+    /// Returns the maximum step target implied by [`Self::stop_condition`].
+    pub fn target_steps(&self) -> usize {
+        self.stop_condition().max_steps(self.sim.setup().grid.dt as f64)
     }
 
     /// Runs `steps` headlessly and returns the evaluated [`ScenarioReport`].

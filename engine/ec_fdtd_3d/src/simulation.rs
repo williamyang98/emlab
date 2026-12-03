@@ -59,6 +59,257 @@ pub struct DecayStopResult {
     pub final_decay_db: f32,
 }
 
+/// Composable, physics-driven stop condition for FDTD simulations.
+///
+/// Supports fixed step counts, physical wave transit / reflection counts
+/// (`pulse_duration_s + transits * path_length_m * sqrt(eps_eff) / c0`), GPU energy-decay
+/// thresholds, and combined `AnyOf` / `AllOf` rules.
+#[derive(Clone, Debug, PartialEq)]
+pub enum StopCondition {
+    /// Run for an exact number of FDTD timesteps.
+    FixedSteps(usize),
+    /// Run for `pulse_duration_s + transits * (path_length_m * sqrt(eps_eff) / c0)`.
+    ///
+    /// Note: one full round-trip reflection equals `2.0` one-way transits (see [`Self::reflections`]).
+    TransitTime {
+        path_length_m: f64,
+        eps_eff: f64,
+        transits: f64,
+        pulse_duration_s: f64,
+    },
+    /// Stop early once both E and H domain energies drop below `decay_db` after `min_steps`,
+    /// bounded above by `max_steps`.
+    EnergyDecay {
+        decay_db: f32,
+        min_steps: usize,
+        max_steps: usize,
+        check_every: usize,
+    },
+    /// Stop as soon as ANY child condition is satisfied (takes the earliest upper bound).
+    AnyOf(Vec<StopCondition>),
+    /// Stop only once ALL child conditions are satisfied (takes the largest upper bound).
+    AllOf(Vec<StopCondition>),
+}
+
+impl StopCondition {
+    const C0_SI: f64 = 299_792_458.0;
+
+    pub fn fixed_steps(steps: usize) -> Self {
+        Self::FixedSteps(steps)
+    }
+
+    pub fn transits(
+        path_length_m: f64,
+        eps_eff: f64,
+        transits: f64,
+        pulse_duration_s: f64,
+    ) -> Self {
+        Self::TransitTime {
+            path_length_m,
+            eps_eff,
+            transits,
+            pulse_duration_s,
+        }
+    }
+
+    /// Convenience constructor specifying `max_reflections` round trips (`2.0 * max_reflections`
+    /// one-way transits) along a line of length `line_length_m`.
+    pub fn reflections(
+        line_length_m: f64,
+        eps_eff: f64,
+        max_reflections: f64,
+        pulse_duration_s: f64,
+    ) -> Self {
+        Self::TransitTime {
+            path_length_m: line_length_m,
+            eps_eff,
+            transits: 2.0 * max_reflections,
+            pulse_duration_s,
+        }
+    }
+
+    pub fn energy_decay(decay_db: f32, min_steps: usize, max_steps: usize, check_every: usize) -> Self {
+        Self::EnergyDecay {
+            decay_db,
+            min_steps,
+            max_steps,
+            check_every: check_every.max(1),
+        }
+    }
+
+    /// Combined rule: run at least `min_transits` after the pulse, then stop as soon as EITHER
+    /// domain energy decays below `decay_db` OR `max_transits` is reached.
+    pub fn transits_or_decay(
+        path_length_m: f64,
+        eps_eff: f64,
+        min_transits: f64,
+        max_transits: f64,
+        pulse_duration_s: f64,
+        decay_db: f32,
+        dt: f64,
+    ) -> Self {
+        let min_s = Self::transits(path_length_m, eps_eff, min_transits, pulse_duration_s).max_steps(dt);
+        let max_s = Self::transits(path_length_m, eps_eff, max_transits, pulse_duration_s)
+            .max_steps(dt)
+            .max(min_s);
+        Self::AnyOf(vec![
+            Self::transits(path_length_m, eps_eff, max_transits, pulse_duration_s),
+            Self::energy_decay(decay_db, min_s, max_s, 64),
+        ])
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        match self {
+            Self::FixedSteps(_) => Ok(()),
+            Self::TransitTime {
+                path_length_m,
+                eps_eff,
+                transits,
+                pulse_duration_s,
+            } => {
+                if !path_length_m.is_finite() || *path_length_m <= 0.0 {
+                    return Err(format!("path_length_m must be finite and > 0 (got {path_length_m})"));
+                }
+                if !eps_eff.is_finite() || *eps_eff < 1.0 {
+                    return Err(format!("eps_eff must be finite and >= 1.0 (got {eps_eff})"));
+                }
+                if !transits.is_finite() || *transits < 0.0 {
+                    return Err(format!("transits must be finite and >= 0.0 (got {transits})"));
+                }
+                if !pulse_duration_s.is_finite() || *pulse_duration_s < 0.0 {
+                    return Err(format!(
+                        "pulse_duration_s must be finite and >= 0.0 (got {pulse_duration_s})"
+                    ));
+                }
+                Ok(())
+            }
+            Self::EnergyDecay {
+                decay_db,
+                min_steps,
+                max_steps,
+                check_every,
+            } => {
+                if !decay_db.is_finite() || *decay_db >= 0.0 {
+                    return Err(format!("decay_db must be finite and < 0 (got {decay_db})"));
+                }
+                if *max_steps == 0 || *min_steps > *max_steps {
+                    return Err(format!(
+                        "min_steps ({min_steps}) must be <= max_steps ({max_steps}) and max_steps > 0"
+                    ));
+                }
+                if *check_every == 0 {
+                    return Err("check_every must be >= 1".to_owned());
+                }
+                Ok(())
+            }
+            Self::AnyOf(items) | Self::AllOf(items) => {
+                if items.is_empty() {
+                    return Err("Composite StopCondition must contain at least one condition".to_owned());
+                }
+                for item in items {
+                    item.validate()?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Resolves the maximum number of FDTD steps required for `self` at timestep `dt` (seconds).
+    pub fn max_steps(&self, dt: f64) -> usize {
+        let dt_safe = dt.max(1e-30);
+        match self {
+            Self::FixedSteps(n) => *n,
+            Self::TransitTime {
+                path_length_m,
+                eps_eff,
+                transits,
+                pulse_duration_s,
+            } => {
+                let one_way_s = path_length_m * eps_eff.max(1.0).sqrt() / Self::C0_SI;
+                let total_s = pulse_duration_s.max(0.0) + transits.max(0.0) * one_way_s;
+                (total_s / dt_safe).ceil().max(1.0) as usize
+            }
+            Self::EnergyDecay { max_steps, .. } => *max_steps,
+            Self::AnyOf(items) => items
+                .iter()
+                .map(|c| c.max_steps(dt_safe))
+                .min()
+                .unwrap_or(0),
+            Self::AllOf(items) => items
+                .iter()
+                .map(|c| c.max_steps(dt_safe))
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
+    /// Extracts an effective [`DecayStopConfig`] if this condition includes an `EnergyDecay` clause.
+    pub fn decay_config(&self, dt: f64, batch_size: usize, record_stride: Option<usize>) -> Option<DecayStopConfig> {
+        let cap = self.max_steps(dt);
+        match self {
+            Self::EnergyDecay {
+                decay_db,
+                min_steps,
+                check_every,
+                ..
+            } => Some(DecayStopConfig {
+                decay_db: *decay_db,
+                min_steps: (*min_steps).min(cap),
+                max_steps: cap,
+                check_every: (*check_every).max(1),
+                batch_size: batch_size.max(1),
+                record_stride,
+            }),
+            Self::AnyOf(items) | Self::AllOf(items) => {
+                for item in items {
+                    if let Some(mut cfg) = item.decay_config(dt, batch_size, record_stride) {
+                        cfg.max_steps = cap;
+                        cfg.min_steps = cfg.min_steps.min(cap);
+                        return Some(cfg);
+                    }
+                }
+                None
+            }
+            Self::FixedSteps(_) | Self::TransitTime { .. } => None,
+        }
+    }
+
+    /// Human-readable description of the stop condition resolved at timestep `dt`.
+    pub fn describe(&self, dt: f64) -> String {
+        let steps = self.max_steps(dt);
+        match self {
+            Self::FixedSteps(n) => format!("Fixed {n} steps"),
+            Self::TransitTime {
+                path_length_m,
+                eps_eff,
+                transits,
+                ..
+            } => format!(
+                "T_pulse + {:.1} transits ({:.1} refl, L={:.2} mm, eps={:.2}) -> {} steps",
+                transits,
+                transits * 0.5,
+                path_length_m * 1e3,
+                eps_eff,
+                steps
+            ),
+            Self::EnergyDecay {
+                decay_db,
+                min_steps,
+                max_steps,
+                ..
+            } => format!("Decay {decay_db:.0} dB (min {min_steps}, max {max_steps} steps)"),
+            Self::AnyOf(items) => {
+                let parts: Vec<String> = items.iter().map(|c| c.describe(dt)).collect();
+                format!("AnyOf({})", parts.join(" OR "))
+            }
+            Self::AllOf(items) => {
+                let parts: Vec<String> = items.iter().map(|c| c.describe(dt)).collect();
+                format!("AllOf({})", parts.join(" AND "))
+            }
+        }
+    }
+}
+
 fn count_stride_hits(start_step: usize, steps: usize, stride: usize) -> usize {
     if steps == 0 || stride == 0 {
         return 0;
@@ -777,6 +1028,60 @@ impl Simulation {
             peak_energy: peak_v as f32,
             final_energy: final_v as f32,
             final_decay_db,
+        })
+    }
+
+    /// Runs the simulation until `condition` is satisfied (`FixedSteps`, `TransitTime` /
+    /// `Reflections`, `EnergyDecay`, or `AnyOf` / `AllOf`).
+    ///
+    /// When `waveforms` is `Some(wf)` (shape `[num_sources, wf_steps]`), drives sources from `wf`
+    /// and zeroes them once `wf` ends; when `None`, holds current source values constant.
+    pub async fn run_until_stop(
+        &mut self,
+        condition: &StopCondition,
+        waveforms: Option<&Array2<f32>>,
+        batch_size: usize,
+        record_stride: Option<usize>,
+    ) -> Result<DecayStopResult, String> {
+        condition.validate()?;
+        let dt = self.setup.grid.dt as f64;
+        if let Some(decay_cfg) = condition.decay_config(dt, batch_size, record_stride) {
+            return match waveforms {
+                Some(wf) => self.run_with_waveforms_until_decayed(wf, decay_cfg).await,
+                None => self.run_until_decayed(decay_cfg).await,
+            };
+        }
+
+        let target_steps = condition.max_steps(dt);
+        if let Some(wf) = waveforms {
+            if wf.nrows() != self.setup.sources.len() {
+                return Err(format!(
+                    "Waveform table has {} rows, but setup has {} sources",
+                    wf.nrows(),
+                    self.setup.sources.len()
+                ));
+            }
+            let wf_steps = wf.ncols();
+            let drive = target_steps.min(wf_steps);
+            if drive > 0 {
+                let slice = wf.slice(s![.., 0..drive]).to_owned();
+                self.run_with_waveforms(&slice, batch_size, record_stride)?;
+            }
+            if target_steps > drive {
+                let zeros = vec![0.0f32; self.setup.sources.len()];
+                self.set_source_values(&zeros)?;
+                self.run_steps(target_steps - drive, batch_size, record_stride);
+            }
+        } else {
+            self.run_steps(target_steps, batch_size, record_stride);
+        }
+
+        Ok(DecayStopResult {
+            steps_run: target_steps,
+            converged: true,
+            peak_energy: 0.0,
+            final_energy: 0.0,
+            final_decay_db: f32::NEG_INFINITY,
         })
     }
 

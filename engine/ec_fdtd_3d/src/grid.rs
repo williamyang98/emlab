@@ -9,11 +9,15 @@ pub const AIR_EPSILON_R: f32 = 1.0;
 pub const FR4_EPSILON_R: f32 = 4.4;
 pub const VACUUM_MU_R: f32 = 1.0;
 pub const COPPER_SIGMA: f32 = 5.8e7;
+/// Default Courant-Friedrichs-Lewy (CFL) stability factor (slightly below 1.0 for stability).
+pub const DEFAULT_COURANT_NUMBER: f32 = 0.98;
 
 #[derive(Clone)]
 pub struct Grid {
     pub size: Vector3<usize>,
     pub dt: f32,
+    /// Courant stability factor in `(0.0, 1.0]` used by [`Grid::calculate_minimum_timestep`].
+    pub courant_number: f32,
     pub device: wgpu::Device,
     pub pml: PmlConfig,
     pub grid_lines: Vector3<NdGpuArrayBinding<f32, 1>>,
@@ -129,6 +133,7 @@ impl Grid {
             size,
             device: device.clone(),
             dt: 0.0,
+            courant_number: DEFAULT_COURANT_NUMBER,
             pml: PmlConfig::disabled(),
             grid_spacing,
             grid_lines,
@@ -267,14 +272,44 @@ impl Grid {
         self.psi_i.z.cpu.fill(CpmlPsi::default());
     }
 
-    pub fn calculate_minimum_timestep(&self) -> f32 {
+    /// Updates [`Grid::courant_number`] (must be finite and in `(0.0, 1.0]`) and recomputes
+    /// [`Grid::dt`] if grid spacings have already been initialized.
+    pub fn set_courant_number(&mut self, courant_number: f32) -> Result<f32, String> {
+        if !courant_number.is_finite() || courant_number <= 0.0 || courant_number > 1.0 {
+            return Err(format!(
+                "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
+            ));
+        }
+        self.courant_number = courant_number;
+        let min_fold = |acc: f32, x: &f32| acc.min(*x);
+        let dx_min = self.grid_spacing.x.cpu.fold(f32::INFINITY, min_fold);
+        let dy_min = self.grid_spacing.y.cpu.fold(f32::INFINITY, min_fold);
+        let dz_min = self.grid_spacing.z.cpu.fold(f32::INFINITY, min_fold);
+        if dx_min > 0.0
+            && dy_min > 0.0
+            && dz_min > 0.0
+            && dx_min.is_finite()
+            && dy_min.is_finite()
+            && dz_min.is_finite()
+        {
+            self.dt = self.calculate_minimum_timestep_with_courant(courant_number);
+        }
+        Ok(self.dt)
+    }
+
+    /// Calculates the maximum stable FDTD timestep for the current grid spacings using a custom
+    /// Courant stability factor `courant_number` in `(0.0, 1.0]`.
+    pub fn calculate_minimum_timestep_with_courant(&self, courant_number: f32) -> f32 {
+        assert!(
+            courant_number.is_finite() && courant_number > 0.0 && courant_number <= 1.0,
+            "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
+        );
         // https://en.wikipedia.org/wiki/Courant%E2%80%93Friedrichs%E2%80%93Lewy_condition#The_two_and_general_n-dimensional_case
         // satisfy courant criteria
         // Cmax >= dt*sum(ui/xi), u = speed, x = distance
         // Cmax >= dt*(c/dx + c/dy + c/dz)
         // dt <= Cmax/[c*(1/dx+1/dy+1/dz)]
         // For an explicit time marching solver Cmax=1
-        // dt <= Cmax/[c*(1/dx+1/dy+1/dz)]
         // dt(max) = Cmax/[c*(1/dx(min)+1/dy(min)+1/dz(min))]
         let min_fold = |acc: f32, x: &f32| acc.min(*x);
         let dx_min = self.grid_spacing.x.cpu.fold(f32::INFINITY, min_fold);
@@ -286,11 +321,16 @@ impl Grid {
         assert!(dx_min.is_finite(), "dx is not finite since no grid spacings provided");
         assert!(dy_min.is_finite(), "dy is not finite since no grid spacings provided");
         assert!(dz_min.is_finite(), "dz is not finite since no grid spacings provided");
-        const COURANT_NUMBER_MAX: f32 = 0.98; // slightly less than 1 to guarantee stability
         const SPEED_OF_LIGHT: f32 = 299792458.0;
-        let k_max: f32 = 1.0/dx_min + 1.0/dy_min + 1.0/dz_min;
-        
-        COURANT_NUMBER_MAX/(SPEED_OF_LIGHT*k_max)
+        let k_max: f32 = 1.0 / dx_min + 1.0 / dy_min + 1.0 / dz_min;
+
+        courant_number / (SPEED_OF_LIGHT * k_max)
+    }
+
+    /// Calculates the maximum stable FDTD timestep using [`Grid::courant_number`] (defaults to
+    /// [`DEFAULT_COURANT_NUMBER`] = `0.98`).
+    pub fn calculate_minimum_timestep(&self) -> f32 {
+        self.calculate_minimum_timestep_with_courant(self.courant_number)
     }
 
     pub fn init_uniform_empty(&mut self, spacing: Vector3<f32>) {

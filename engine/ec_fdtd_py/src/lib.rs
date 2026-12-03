@@ -7,11 +7,11 @@ mod window;
 use std::sync::OnceLock;
 
 use ec_fdtd_3d::{
-    grid::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R},
+    grid::{AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, VACUUM_MU_R},
     lumped::{LumpedElement, PecSheet},
     probes::{MicrostripPortSpec, PortProbe, ProbeSpec},
     runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::{DecayStopConfig, DecayStopResult, Simulation},
+    simulation::{DecayStopConfig, DecayStopResult, Simulation, StopCondition},
 };
 use gpu_common::{WgpuContext, primitives::HasAxis3D};
 use ndarray::s;
@@ -126,6 +126,135 @@ impl PyDecayStopResult {
             self.inner.peak_energy,
             self.inner.final_energy
         )
+    }
+}
+
+/// Composable, physics-driven stop condition for [`Simulation::run_until_stop`].
+///
+/// Supports fixed step counts, physical wave transit / reflection counts
+/// (`pulse_duration_s + transits * path_length_m * sqrt(eps_eff) / c0`), GPU energy-decay
+/// thresholds, and combined `any_of` / `all_of` rules.
+#[pyclass(name = "StopCondition")]
+#[derive(Clone, Debug)]
+pub struct PyStopCondition {
+    inner: StopCondition,
+}
+
+#[pymethods]
+impl PyStopCondition {
+    #[staticmethod]
+    fn fixed_steps(steps: usize) -> Self {
+        Self {
+            inner: StopCondition::fixed_steps(steps),
+        }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (path_length_m, eps_eff, transits, pulse_duration_s = 0.0))]
+    fn transits(
+        path_length_m: f64,
+        eps_eff: f64,
+        transits: f64,
+        pulse_duration_s: f64,
+    ) -> PyResult<Self> {
+        let cond = StopCondition::transits(path_length_m, eps_eff, transits, pulse_duration_s);
+        cond.validate().map_err(PyValueError::new_err)?;
+        Ok(Self { inner: cond })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (line_length_m, eps_eff, max_reflections, pulse_duration_s = 0.0))]
+    fn reflections(
+        line_length_m: f64,
+        eps_eff: f64,
+        max_reflections: f64,
+        pulse_duration_s: f64,
+    ) -> PyResult<Self> {
+        let cond =
+            StopCondition::reflections(line_length_m, eps_eff, max_reflections, pulse_duration_s);
+        cond.validate().map_err(PyValueError::new_err)?;
+        Ok(Self { inner: cond })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (decay_db = -50.0, min_steps = 128, max_steps = 4096, check_every = 64))]
+    fn energy_decay(
+        decay_db: f32,
+        min_steps: usize,
+        max_steps: usize,
+        check_every: usize,
+    ) -> PyResult<Self> {
+        let cond = StopCondition::energy_decay(decay_db, min_steps, max_steps, check_every);
+        cond.validate().map_err(PyValueError::new_err)?;
+        Ok(Self { inner: cond })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (
+        path_length_m,
+        eps_eff,
+        min_transits,
+        max_transits,
+        dt,
+        pulse_duration_s = 0.0,
+        decay_db = -50.0
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn transits_or_decay(
+        path_length_m: f64,
+        eps_eff: f64,
+        min_transits: f64,
+        max_transits: f64,
+        dt: f64,
+        pulse_duration_s: f64,
+        decay_db: f32,
+    ) -> PyResult<Self> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(PyValueError::new_err("dt must be finite and positive"));
+        }
+        let cond = StopCondition::transits_or_decay(
+            path_length_m,
+            eps_eff,
+            min_transits,
+            max_transits,
+            pulse_duration_s,
+            decay_db,
+            dt,
+        );
+        cond.validate().map_err(PyValueError::new_err)?;
+        Ok(Self { inner: cond })
+    }
+
+    #[staticmethod]
+    fn any_of(conditions: Vec<PyRef<'_, PyStopCondition>>) -> PyResult<Self> {
+        let cond = StopCondition::AnyOf(conditions.into_iter().map(|c| c.inner.clone()).collect());
+        cond.validate().map_err(PyValueError::new_err)?;
+        Ok(Self { inner: cond })
+    }
+
+    #[staticmethod]
+    fn all_of(conditions: Vec<PyRef<'_, PyStopCondition>>) -> PyResult<Self> {
+        let cond = StopCondition::AllOf(conditions.into_iter().map(|c| c.inner.clone()).collect());
+        cond.validate().map_err(PyValueError::new_err)?;
+        Ok(Self { inner: cond })
+    }
+
+    fn max_steps(&self, dt: f64) -> PyResult<usize> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(PyValueError::new_err("dt must be finite and positive"));
+        }
+        Ok(self.inner.max_steps(dt))
+    }
+
+    fn describe(&self, dt: f64) -> PyResult<String> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(PyValueError::new_err("dt must be finite and positive"));
+        }
+        Ok(self.inner.describe(dt))
+    }
+
+    fn __repr__(&self) -> String {
+        format!("StopCondition({:?})", self.inner)
     }
 }
 
@@ -279,7 +408,8 @@ impl PySimulation {
         pml = None,
         dt = None,
         bake = false,
-        context = None
+        context = None,
+        courant_number = DEFAULT_COURANT_NUMBER
     ))]
     fn new(
         size: (usize, usize, usize),
@@ -288,6 +418,7 @@ impl PySimulation {
         dt: Option<f32>,
         bake: bool,
         context: Option<&PyWgpuContext>,
+        courant_number: f32,
     ) -> PyResult<Self> {
         let size = parse_vec3_usize(size, "size")?;
         let spacing = parse_vec3_f32(cell_spacing, "cell_spacing")?;
@@ -295,6 +426,10 @@ impl PySimulation {
         let ctx = resolve_context(context)?;
 
         let mut setup = Setup::new(ctx.device.clone(), size);
+        setup
+            .grid
+            .set_courant_number(courant_number)
+            .map_err(PyValueError::new_err)?;
         setup.grid.init_uniform_empty(spacing);
         setup.grid.pml = pml_cfg;
         if let Some(custom_dt) = dt {
@@ -306,7 +441,7 @@ impl PySimulation {
         Ok(Self::from_setup(ctx, setup, bake))
     }
 
-    /// Alias for `Simulation(size, cell_spacing=..., pml=..., dt=..., bake=..., context=...)`.
+    /// Alias for `Simulation(size, cell_spacing=..., pml=..., dt=..., bake=..., context=..., courant_number=...)`.
     #[classmethod]
     #[pyo3(signature = (
         size,
@@ -314,8 +449,10 @@ impl PySimulation {
         pml = None,
         dt = None,
         bake = false,
-        context = None
+        context = None,
+        courant_number = DEFAULT_COURANT_NUMBER
     ))]
+    #[allow(clippy::too_many_arguments)]
     fn empty(
         _cls: &Bound<'_, pyo3::types::PyType>,
         size: (usize, usize, usize),
@@ -324,8 +461,9 @@ impl PySimulation {
         dt: Option<f32>,
         bake: bool,
         context: Option<&PyWgpuContext>,
+        courant_number: f32,
     ) -> PyResult<Self> {
-        Self::new(size, cell_spacing, pml, dt, bake, context)
+        Self::new(size, cell_spacing, pml, dt, bake, context, courant_number)
     }
 
     // --- Properties ---
@@ -347,6 +485,21 @@ impl PySimulation {
             return Err(PyValueError::new_err("dt must be finite and positive"));
         }
         self.sim_mut()?.setup_mut().grid.dt = value;
+        Ok(())
+    }
+
+    #[getter]
+    fn courant_number(&self) -> PyResult<f32> {
+        Ok(self.sim()?.setup().grid.courant_number)
+    }
+
+    #[setter]
+    fn set_courant_number(&mut self, value: f32) -> PyResult<()> {
+        self.sim_mut()?
+            .setup_mut()
+            .grid
+            .set_courant_number(value)
+            .map_err(PyValueError::new_err)?;
         Ok(())
     }
 
@@ -385,8 +538,20 @@ impl PySimulation {
         Ok(self.sim()?.setup().grid.pml.is_enabled())
     }
 
-    fn calculate_minimum_timestep(&self) -> PyResult<f32> {
-        Ok(self.sim()?.setup().grid.calculate_minimum_timestep())
+    #[pyo3(signature = (courant_number = None))]
+    fn calculate_minimum_timestep(&self, courant_number: Option<f32>) -> PyResult<f32> {
+        let grid = &self.sim()?.setup().grid;
+        match courant_number {
+            Some(c) => {
+                if !c.is_finite() || c <= 0.0 || c > 1.0 {
+                    return Err(PyValueError::new_err(format!(
+                        "courant_number must be finite and in (0, 1] (got {c})"
+                    )));
+                }
+                Ok(grid.calculate_minimum_timestep_with_courant(c))
+            }
+            None => Ok(grid.calculate_minimum_timestep()),
+        }
     }
 
     // --- Material & grid NumPy interop ---
@@ -1071,6 +1236,37 @@ impl PySimulation {
         Ok(PyDecayStopResult { inner: res })
     }
 
+    /// Runs FDTD steps (optionally driving `waveforms` first, then zero-source ringdown) until
+    /// the composable `StopCondition` is satisfied.
+    #[pyo3(signature = (
+        condition,
+        waveforms = None,
+        batch_size = 64,
+        record_stride = Some(1)
+    ))]
+    fn run_until_stop(
+        &mut self,
+        py: Python<'_>,
+        condition: &PyStopCondition,
+        waveforms: Option<&Bound<'_, PyAny>>,
+        batch_size: usize,
+        record_stride: Option<usize>,
+    ) -> PyResult<PyDecayStopResult> {
+        let num_sources = self.sim()?.setup().sources.len();
+        let wf = match waveforms {
+            Some(arr) => Some(extract_array2_f32(arr, num_sources)?),
+            None => None,
+        };
+        let cond = condition.inner.clone();
+        let sim = self.sim_mut()?;
+        let res = py
+            .detach(|| {
+                pollster::block_on(sim.run_until_stop(&cond, wf.as_ref(), batch_size, record_stride))
+            })
+            .map_err(PyValueError::new_err)?;
+        Ok(PyDecayStopResult { inner: res })
+    }
+
     fn apply_sources(&mut self) -> PyResult<()> {
         self.sim_mut()?.apply_sources();
         Ok(())
@@ -1195,6 +1391,7 @@ impl PySimulation {
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWgpuContext>()?;
     m.add_class::<PyDecayStopResult>()?;
+    m.add_class::<PyStopCondition>()?;
     m.add_class::<PyPortProbe>()?;
     m.add_class::<PyPendingProbeReadback>()?;
     m.add_class::<PyVolumeCamera>()?;
@@ -1210,5 +1407,6 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("FR4_EPSILON_R", FR4_EPSILON_R)?;
     m.add("VACUUM_MU_R", VACUUM_MU_R)?;
     m.add("COPPER_SIGMA", COPPER_SIGMA)?;
+    m.add("DEFAULT_COURANT_NUMBER", DEFAULT_COURANT_NUMBER)?;
     Ok(())
 }

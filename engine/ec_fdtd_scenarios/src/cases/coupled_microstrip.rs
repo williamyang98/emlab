@@ -15,7 +15,7 @@ use ec_fdtd_3d::{
     lumped::PecSheet,
     probes::{MicrostripPortSpec, PortProbe},
     runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::Simulation,
+    simulation::{Simulation, StopCondition},
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::{Array2, s};
@@ -24,8 +24,9 @@ use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
     rf_math::{
-        C0_SI, CoupledMicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse,
+        C0_SI, CoupledMicrostripAnalytics, TwoPortNetworkResult,
         coupled_microstrip_kirschning_jensen, extract_two_port_network, median,
+        recommended_gaussian_pulse,
     },
 };
 
@@ -78,6 +79,9 @@ pub struct CoupledMicrostripSpec {
     pub port_separation_cells: usize,
     pub port2_to_pml_cells: usize,
     pub loop_margin_z: usize,
+    /// Number of full round-trip line reflections (`2 * max_reflections` one-way transits) to
+    /// simulate after the excitation pulse completes.
+    pub max_reflections: f64,
 }
 
 impl Default for CoupledMicrostripSpec {
@@ -118,6 +122,7 @@ impl CoupledMicrostripSpec {
             port_separation_cells: 20,
             port2_to_pml_cells: 12,
             loop_margin_z: 2,
+            max_reflections: 2.0,
         }
     }
 
@@ -195,6 +200,13 @@ impl CoupledMicrostripSpec {
 
     pub fn port_separation_m(&self) -> f64 {
         (self.port_separation_cells as f64) * (self.cell_size_m as f64)
+    }
+
+    /// Physical propagation length from launch source through Port 2 to the far-end CPML boundary.
+    pub fn line_length_m(&self) -> f64 {
+        ((self.port1_from_source_cells + self.port_separation_cells + self.port2_to_pml_cells)
+            as f64)
+            * (self.cell_size_m as f64)
     }
 
     pub fn grid_size(&self) -> Vector3<usize> {
@@ -281,7 +293,7 @@ impl CoupledMicrostripSpec {
     }
 
     pub fn quasi_static_fmax_hz(&self) -> f64 {
-        0.12 * C0_SI / (self.height_m() * (self.epsilon_r as f64).sqrt())
+        C0_SI / (20.0 * (self.epsilon_r as f64).sqrt() * (self.cell_size_m as f64))
     }
 
     pub fn expected_analytics(&self) -> Result<CoupledMicrostripAnalytics, String> {
@@ -346,6 +358,7 @@ pub struct CoupledMicrostripScenario {
     port_b1: PortProbe,
     port_a2: PortProbe,
     port_b2: PortProbe,
+    dt: f64,
     f_max_hz: f64,
     pulse: Vec<f32>,
 }
@@ -466,10 +479,12 @@ impl CoupledMicrostripScenario {
         let port_a2 = make_port(&mut sim, "A2", spec.port2_x(), tr_a_y)?;
         let port_b2 = make_port(&mut sim, "B2", spec.port2_x(), tr_b_y)?;
 
-        // Size the pulse array to cover the full 10*sigma_t symmetric bipolar pulse without truncation.
+        // Size the pulse array to cover the full 10*sigma_t smooth Gaussian pulse without truncation.
+        // A DC-coupled Gaussian concentrates spectral energy in the quasi-static band where static
+        // Kirschning & Jansen (1984) formulas are most accurate.
         let sigma_t = (2.0 * 10.0_f64.ln()).sqrt() / (2.0 * std::f64::consts::PI * f_max_hz);
-        let pulse_steps = ((10.0 * sigma_t / dt).ceil() as usize).clamp(260, 700);
-        let pulse = bipolar_gaussian_pulse(dt, f_max_hz, pulse_steps);
+        let pulse_steps = ((10.0 * sigma_t / dt).ceil() as usize).max(260);
+        let pulse = recommended_gaussian_pulse(dt, f_max_hz, pulse_steps, 1.0, 20.0, 5.0);
 
         Ok((
             sim,
@@ -480,6 +495,7 @@ impl CoupledMicrostripScenario {
                 port_b1,
                 port_a2,
                 port_b2,
+                dt,
                 f_max_hz,
                 pulse,
             },
@@ -517,8 +533,8 @@ impl CoupledMicrostripScenario {
     }
 
     fn passband_indices(&self, net: &TwoPortNetworkResult) -> Vec<usize> {
-        let f_lo = 0.08 * self.f_max_hz;
-        let f_hi = 0.24 * self.f_max_hz;
+        let f_lo = 0.03 * self.f_max_hz;
+        let f_hi = 0.12 * self.f_max_hz;
         let peak = Self::peak_v1_mag(net);
         net.freqs_hz
             .iter()
@@ -687,7 +703,19 @@ impl Scenario for CoupledMicrostripScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        1100
+        self.stop_condition(self.dt).max_steps(self.dt)
+    }
+
+    fn stop_condition(&self, dt: f64) -> StopCondition {
+        // Run for the full excitation pulse duration plus `max_reflections` round-trip transits
+        // of the slower even mode along the full source-to-CPML line length.
+        let pulse_duration_s = (self.pulse.len() as f64) * dt;
+        StopCondition::reflections(
+            self.spec.line_length_m(),
+            self.expected.eps_eff_even,
+            self.spec.max_reflections,
+            pulse_duration_s,
+        )
     }
 
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
