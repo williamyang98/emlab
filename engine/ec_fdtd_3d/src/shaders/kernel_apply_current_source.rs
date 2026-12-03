@@ -24,8 +24,12 @@ pub struct Params {
     pub _pad_1: u32,
 }
 
+pub const I_SOURCE_BYTE_OFFSET: u64 = std::mem::offset_of!(Params, i_source) as u64;
+
 const _: () = {
     assert!(std::mem::size_of::<Params>() == 48);
+    assert!(I_SOURCE_BYTE_OFFSET == 36);
+    assert!(I_SOURCE_BYTE_OFFSET.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
 };
 
 pub struct KernelApplyCurrentSource {

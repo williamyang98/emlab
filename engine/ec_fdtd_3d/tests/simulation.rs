@@ -1,0 +1,474 @@
+use cgmath::Vector3;
+use ec_fdtd_3d::{
+    cpml::PmlConfig,
+    probes::{FieldComponent, ProbeReduction, ProbeSpec},
+    runner::Engine,
+    setups::{
+        DifferentialPairConfig, DipoleConfig, create_differential_pair, create_dipole,
+    },
+    simulation::Simulation,
+};
+use gpu_common::{
+    primitives::Axis3D,
+    tests::{get_test_harness, get_test_harness_with_limits, read_array},
+};
+use ndarray::{Array2, Array3};
+
+fn compact_dipole_config() -> DipoleConfig {
+    DipoleConfig {
+        size: Vector3::new(24, 24, 20),
+        pml: PmlConfig::uniform(4),
+        source_length: 4,
+        ..DipoleConfig::default()
+    }
+}
+
+fn compact_differential_config() -> DifferentialPairConfig {
+    DifferentialPairConfig {
+        size: Vector3::new(28, 24, 16),
+        pml: PmlConfig::uniform(4),
+        bottom_air_cells: 1,
+        metal_thickness: 1,
+        substrate_thickness: 3,
+        trace_width: 2,
+        trace_gap: 2,
+        port_margin_x: 2,
+        ..DifferentialPairConfig::default()
+    }
+}
+
+fn eval_probe_cpu(field: &Array3<f32>, spec: &ProbeSpec) -> f32 {
+    let ox = spec.offset.x as usize;
+    let oy = spec.offset.y as usize;
+    let oz = spec.offset.z as usize;
+    let sx = spec.size.x as usize;
+    let sy = spec.size.y as usize;
+    let sz = spec.size.z as usize;
+    let count = (sx * sy * sz) as f32;
+
+    let mut acc = 0.0f64;
+    let mut max_abs = 0.0f32;
+    for k in oz..oz + sz {
+        for j in oy..oy + sy {
+            for i in ox..ox + sx {
+                let v = field[[k, j, i]];
+                match spec.reduction {
+                    ProbeReduction::Sum | ProbeReduction::Mean => acc += v as f64,
+                    ProbeReduction::MaxAbs => max_abs = max_abs.max(v.abs()),
+                    ProbeReduction::SumSquares => acc += (v as f64) * (v as f64),
+                }
+            }
+        }
+    }
+
+    match spec.reduction {
+        ProbeReduction::Sum => acc as f32,
+        ProbeReduction::Mean => (acc / count as f64) as f32,
+        ProbeReduction::MaxAbs => max_abs,
+        ProbeReduction::SumSquares => acc as f32,
+    }
+}
+
+#[pollster::test]
+async fn batched_waveforms_and_generator_match_step_by_step_reference() {
+    let (device, queue) = get_test_harness().await;
+    let cfg = compact_dipole_config();
+    let total_steps = 35usize;
+
+    let mut waveforms = Array2::<f32>::zeros((1, total_steps));
+    for t in 0..total_steps {
+        let phase = (t as f32) * 0.25;
+        let env = (-((t as f32 - 12.0) / 6.0).powi(2)).exp();
+        waveforms[[0, t]] = env * phase.sin() + 0.2 * env;
+    }
+
+    // Reference: step-by-step Engine::step_fdtd (1 submit per step)
+    let mut ref_setup = create_dipole(device.clone(), &cfg);
+    let mut ref_engine = Engine::new(device.clone());
+    ref_engine.bake_materials_to_gpu(&queue, &mut ref_setup);
+    for t in 0..total_steps {
+        ref_setup.sources[0].cpu.value = waveforms[[0, t]];
+        ref_engine.step_fdtd(&queue, &mut ref_setup);
+    }
+
+    // Batched waveform table (batch_size = 16 -> 3 submits: 16 + 16 + 3)
+    let wf_setup = create_dipole(device.clone(), &cfg);
+    let mut wf_sim = Simulation::new_baked(device.clone(), queue.clone(), wf_setup);
+    wf_sim
+        .run_with_waveforms(&waveforms, 16, None)
+        .expect("batched waveforms should succeed");
+    assert_eq!(wf_sim.current_step(), total_steps);
+
+    // Streaming generator (non-divisible batch_size = 11 -> 4 submits: 11 + 11 + 11 + 2)
+    let gen_setup = create_dipole(device.clone(), &cfg);
+    let mut gen_sim = Simulation::new_baked(device.clone(), queue.clone(), gen_setup);
+    gen_sim.run_with_generator(total_steps, 11, None, |step, src_idx| {
+        waveforms[[src_idx, step]]
+    });
+    assert_eq!(gen_sim.current_step(), total_steps);
+
+    // Verify all 6 field components match bit-for-bit across all three runners.
+    for component in FieldComponent::ALL {
+        let ref_arr = read_array(&device, &queue, &component.array(&ref_setup.grid).gpu).await;
+        let wf_arr = wf_sim.read_field(component).await;
+        let gen_arr = gen_sim.read_field(component).await;
+
+        let max_diff_wf = ref_arr
+            .iter()
+            .zip(wf_arr.iter())
+            .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+        let max_diff_gen = ref_arr
+            .iter()
+            .zip(gen_arr.iter())
+            .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+
+        assert!(
+            max_diff_wf <= 1e-6,
+            "{component:?} waveform batch diverged from reference: max_diff={max_diff_wf}"
+        );
+        assert!(
+            max_diff_gen <= 1e-6,
+            "{component:?} generator batch diverged from reference: max_diff={max_diff_gen}"
+        );
+    }
+}
+
+#[pollster::test]
+async fn probes_match_cpu_reductions_across_all_modes_and_components() {
+    let (device, queue) = get_test_harness().await;
+    let cfg = compact_differential_config();
+    let setup = create_differential_pair(device.clone(), &cfg);
+    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+
+    let grid = &sim.setup().grid;
+    let z_sub_start = (cfg.pml.thickness.z.neg + cfg.bottom_air_cells + cfg.metal_thickness) as u32;
+    let z_sub_len = cfg.substrate_thickness as u32;
+    let x_probe = (cfg.pml.thickness.x.neg + cfg.port_margin_x + 3) as u32;
+    let y_mid = (cfg.size.y / 2) as u32;
+
+    let specs = vec![
+        ProbeSpec::point(
+            "vz_point",
+            FieldComponent::Voltage(Axis3D::Z),
+            Vector3::new(x_probe, y_mid - 2, z_sub_start),
+        ),
+        ProbeSpec::line_voltage(
+            "vz_port_integral",
+            Axis3D::Z,
+            Vector3::new(x_probe, y_mid - 2, z_sub_start),
+            z_sub_len,
+        ),
+        ProbeSpec::box_probe(
+            "vx_mean_box",
+            FieldComponent::Voltage(Axis3D::X),
+            Vector3::new(x_probe - 2, y_mid - 3, z_sub_start),
+            Vector3::new(5, 7, z_sub_len),
+            ProbeReduction::Mean,
+        ),
+        ProbeSpec::box_probe(
+            "ix_box_sum",
+            FieldComponent::Current(Axis3D::X),
+            Vector3::new(x_probe, y_mid - 3, z_sub_start),
+            Vector3::new(2, 6, z_sub_len),
+            ProbeReduction::Sum,
+        ),
+        ProbeSpec::domain_max_abs(
+            "vz_domain_max",
+            FieldComponent::Voltage(Axis3D::Z),
+            grid,
+        ),
+        ProbeSpec::domain_energy(
+            "iy_domain_energy",
+            FieldComponent::Current(Axis3D::Y),
+            grid,
+        ),
+    ];
+
+    for spec in &specs {
+        sim.add_probe(spec.clone()).expect("probe should be valid");
+    }
+
+    let steps = 16usize;
+    let mut expected = Array2::<f32>::zeros((steps, specs.len()));
+    let base_vals: Vec<f32> = sim.setup().sources.iter().map(|s| s.cpu.value).collect();
+
+    for t in 0..steps {
+        let env = (-((t as f32 - 5.0) / 3.0).powi(2)).exp();
+        let vals: Vec<f32> = base_vals.iter().map(|&b| b * env).collect();
+        sim.set_source_values(&vals).unwrap();
+        sim.step_once();
+        let slot = sim.record_probes().expect("probes registered");
+        assert_eq!(slot, t);
+
+        // Compute CPU ground truth at this exact step.
+        for (p_idx, spec) in specs.iter().enumerate() {
+            let field = sim.read_field(spec.field).await;
+            expected[[t, p_idx]] = eval_probe_cpu(&field, spec);
+        }
+    }
+
+    let gpu_probes = sim.read_probes().await;
+    assert_eq!(gpu_probes.shape(), &[steps, specs.len()]);
+
+    // Ensure the simulation actually produced nonzero energy so we aren't comparing all zeros.
+    let peak_vz_max = gpu_probes
+        .column(4)
+        .iter()
+        .fold(0.0f32, |acc, &v| acc.max(v));
+    assert!(peak_vz_max > 0.0, "expected nonzero Vz field during probe test");
+
+    for t in 0..steps {
+        for (p_idx, spec) in specs.iter().enumerate() {
+            let got = gpu_probes[[t, p_idx]];
+            let exp = expected[[t, p_idx]];
+            let tol = 1e-5 + 1e-4 * exp.abs();
+            assert!(
+                (got - exp).abs() <= tol,
+                "probe '{}' at step {t}: gpu={got}, cpu={exp}, diff={}",
+                spec.label,
+                (got - exp).abs()
+            );
+        }
+    }
+
+    // Now verify batched recording with record_stride = Some(2) matches every 2nd row of `expected`.
+    sim.reset_fields();
+    let mut waveforms = Array2::<f32>::zeros((base_vals.len(), steps));
+    for t in 0..steps {
+        let env = (-((t as f32 - 5.0) / 3.0).powi(2)).exp();
+        for (s, &b) in base_vals.iter().enumerate() {
+            waveforms[[s, t]] = b * env;
+        }
+    }
+    sim.run_with_waveforms(&waveforms, 8, Some(2))
+        .expect("batched strided probe run");
+    let strided = sim.read_probes().await;
+    assert_eq!(strided.shape(), &[steps / 2, specs.len()]);
+
+    for sample_row in 0..(steps / 2) {
+        let full_row = sample_row * 2 + 1; // steps 2, 4, 6, ..., 16 -> 0-based rows 1, 3, ..., 15
+        for (p_idx, spec) in specs.iter().enumerate() {
+            let got = strided[[sample_row, p_idx]];
+            let exp = gpu_probes[[full_row, p_idx]];
+            let tol = 1e-6 + 1e-5 * exp.abs();
+            assert!(
+                (got - exp).abs() <= tol,
+                "strided probe '{}' row {sample_row} (step {}): got={got}, expected={exp}",
+                spec.label,
+                full_row + 1
+            );
+        }
+    }
+}
+
+#[pollster::test]
+async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
+    let (device, queue) = get_test_harness().await;
+    let cfg = compact_dipole_config();
+
+    let mut sim_grow = Simulation::new_baked(
+        device.clone(),
+        queue.clone(),
+        create_dipole(device.clone(), &cfg),
+    );
+    let mut sim_reserved = Simulation::new_baked(
+        device.clone(),
+        queue.clone(),
+        create_dipole(device.clone(), &cfg),
+    );
+
+    let probe = ProbeSpec::domain_max_abs(
+        "vx_max",
+        FieldComponent::Voltage(Axis3D::X),
+        &sim_grow.setup().grid,
+    );
+    sim_grow.add_probe(probe.clone()).unwrap();
+    sim_reserved.add_probe(probe).unwrap();
+
+    // 90 steps forces growth past initial default capacity of 64.
+    let total_steps = 90usize;
+    let mut waveforms = Array2::<f32>::zeros((1, total_steps));
+    for t in 0..total_steps {
+        waveforms[[0, t]] = ((t as f32) * 0.2).sin();
+    }
+
+    // Record incrementally in small chunks so ProbeRecorder grows mid-recording.
+    for start in (0..total_steps).step_by(15) {
+        let end = (start + 15).min(total_steps);
+        let chunk = waveforms.slice(ndarray::s![.., start..end]).to_owned();
+        sim_grow.run_with_waveforms(&chunk, 15, Some(1)).unwrap();
+    }
+    assert!(sim_grow.probes().capacity() >= total_steps);
+
+    // Pre-reserved reference run in a single batch call.
+    sim_reserved.reserve_probe_samples(total_steps);
+    sim_reserved
+        .run_with_waveforms(&waveforms, 32, Some(1))
+        .unwrap();
+
+    let grown = sim_grow.read_probes().await;
+    let reference = sim_reserved.read_probes().await;
+    assert_eq!(grown.shape(), &[total_steps, 1]);
+    assert_eq!(reference.shape(), &[total_steps, 1]);
+
+    let max_diff = grown
+        .iter()
+        .zip(reference.iter())
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    assert!(
+        max_diff <= 1e-6,
+        "probe grow copy lost or corrupted samples: max_diff={max_diff}"
+    );
+    assert!(grown[[10, 0]] > 0.0 && grown[[80, 0]] > 0.0);
+}
+
+#[pollster::test]
+async fn custom_substep_loop_supports_midstep_probing_and_material_rebake() {
+    let (device, queue) = get_test_harness().await;
+    let cfg = compact_dipole_config();
+    let setup = create_dipole(device.clone(), &cfg);
+    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+
+    // Default dipole source is oriented along Z, so apply_sources + step_voltage excites V_z
+    // immediately while I_y remains 0 until step_current runs.
+    let v_probe = ProbeSpec::domain_max_abs(
+        "vz_max",
+        FieldComponent::Voltage(Axis3D::Z),
+        &sim.setup().grid,
+    );
+    let i_probe = ProbeSpec::domain_max_abs(
+        "iy_max",
+        FieldComponent::Current(Axis3D::Y),
+        &sim.setup().grid,
+    );
+    sim.add_probe(v_probe).unwrap();
+    sim.add_probe(i_probe).unwrap();
+
+    // Custom half-step: inject source + update voltage, probe BEFORE updating current!
+    sim.set_source_value(0, 1.0).unwrap();
+    sim.apply_sources();
+    sim.step_voltage();
+    let mut custom_hook_ran = false;
+    sim.encode_custom(|_device, _encoder, _setup| {
+        custom_hook_ran = true;
+    });
+    assert!(custom_hook_ran);
+    let mid_slot = sim.record_probes().unwrap();
+    assert_eq!(mid_slot, 0);
+    assert_eq!(sim.current_step(), 0); // current update hasn't run yet
+
+    // Complete the Yee step, then probe again.
+    sim.step_current();
+    assert_eq!(sim.current_step(), 1);
+    let end_slot = sim.record_probes().unwrap();
+    assert_eq!(end_slot, 1);
+
+    let samples = sim.read_probes().await;
+    // Mid-step: voltage is already nonzero while current is still strictly 0.
+    assert!(samples[[0, 0]] > 0.0, "expected nonzero V_z after step_voltage");
+    assert_eq!(samples[[0, 1]], 0.0, "expected zero I_y before step_current");
+    // End-of-step: current is now nonzero too.
+    assert!(samples[[1, 1]] > 0.0, "expected nonzero I_y after step_current");
+
+    // Edit materials mid-simulation (insert a dielectric slab) and re-bake on GPU.
+    {
+        let grid = &mut sim.setup_mut().grid;
+        let mut slab = grid.epsilon_r.cpu.slice_mut(ndarray::s![6..14, 6..18, 6..18]);
+        slab.fill(4.0);
+    }
+    sim.bake_materials();
+    sim.run_steps(10, 5, Some(1));
+    let after_rebake = sim.read_probes().await;
+    assert_eq!(after_rebake.nrows(), 12);
+    assert!(after_rebake.iter().all(|v| v.is_finite()));
+}
+
+#[pollster::test]
+async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
+    let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
+    assert_eq!(device.limits().max_storage_buffers_per_shader_stage, 8);
+
+    let cfg = compact_dipole_config();
+    let setup = create_dipole(device.clone(), &cfg);
+    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+
+    // Register one probe on every single FieldComponent (all 6).
+    for component in FieldComponent::ALL {
+        let probe = ProbeSpec::domain_max_abs(
+            format!("{component:?}_max"),
+            component,
+            &sim.setup().grid,
+        );
+        sim.add_probe(probe).unwrap();
+    }
+
+    let total_steps = 12usize;
+    let mut waveforms = Array2::<f32>::zeros((1, total_steps));
+    for t in 0..total_steps {
+        waveforms[[0, t]] = ((t as f32 + 1.0) * 0.3).sin();
+    }
+
+    sim.run_with_waveforms(&waveforms, 6, Some(1))
+        .expect("full simulation + 6-component probes must fit WebGPU 8-storage-buffer limit");
+    let probes = sim.read_probes().await;
+    assert_eq!(probes.shape(), &[total_steps, 6]);
+    assert!(probes.iter().all(|v| v.is_finite()));
+    assert!(probes[[total_steps - 1, 0]] > 0.0);
+}
+
+#[pollster::test]
+async fn probe_and_waveform_validation_returns_errors() {
+    let (device, queue) = get_test_harness().await;
+    let cfg = compact_dipole_config();
+    let setup = create_dipole(device.clone(), &cfg);
+    let mut sim = Simulation::new_baked(device, queue, setup);
+
+    // Zero size rejected
+    let zero_probe = ProbeSpec::box_probe(
+        "zero",
+        FieldComponent::Voltage(Axis3D::X),
+        Vector3::new(0, 0, 0),
+        Vector3::new(1, 0, 1),
+        ProbeReduction::Sum,
+    );
+    assert!(sim.add_probe(zero_probe).is_err());
+
+    // Out of bounds rejected
+    let oob_probe = ProbeSpec::point(
+        "oob",
+        FieldComponent::Voltage(Axis3D::X),
+        Vector3::new(999, 0, 0),
+    );
+    assert!(sim.add_probe(oob_probe).is_err());
+
+    // Mismatched waveform source count rejected
+    let bad_wf = Array2::<f32>::zeros((3, 5));
+    assert!(sim.run_with_waveforms(&bad_wf, 4, None).is_err());
+
+    // Adding a probe while samples are recorded is rejected until clear_probe_samples()
+    sim.add_probe(ProbeSpec::point(
+        "valid",
+        FieldComponent::Voltage(Axis3D::X),
+        Vector3::new(12, 12, 10),
+    ))
+    .unwrap();
+    sim.step_once();
+    sim.record_probes();
+    assert!(
+        sim.add_probe(ProbeSpec::point(
+            "late",
+            FieldComponent::Voltage(Axis3D::Y),
+            Vector3::new(12, 12, 10),
+        ))
+        .is_err()
+    );
+    sim.clear_probe_samples();
+    assert!(
+        sim.add_probe(ProbeSpec::point(
+            "after_clear",
+            FieldComponent::Voltage(Axis3D::Y),
+            Vector3::new(12, 12, 10),
+        ))
+        .is_ok()
+    );
+}

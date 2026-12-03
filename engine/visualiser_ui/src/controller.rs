@@ -1,5 +1,8 @@
 use cgmath::Vector3;
-use ec_fdtd_3d::runner::{Engine, Setup};
+use ec_fdtd_3d::{
+    runner::{Engine, Setup},
+    simulation::Simulation,
+};
 
 use crate::setup_config::{ExcitationConfig, SetupKind, SetupPreset};
 
@@ -30,16 +33,12 @@ impl SimulationStats {
 
 /// Synchronous, single-threaded simulation controller shared across native and WASM hosts.
 ///
-/// All GPU work (`bake_materials_to_gpu`, `step_fdtd`, `copy_voltage_current_to_gpu`) is pure
-/// command encoding and `queue.submit(...)` with no CPU readbacks or blocking device polls.
-/// Driving it from the UI frame loop serializes compute submissions with surface presentation
-/// and swapchain reconfiguration on a single thread, which works identically on desktop
-/// (`WgpuWindow` or `eframe`) and `wasm32`.
+/// Wraps [`ec_fdtd_3d::simulation::Simulation`] so multi-step frame budgets pack into a single
+/// batched `CommandEncoder` / `queue.submit` with no CPU readbacks or blocking device polls.
 pub struct SimulationController {
     device: wgpu::Device,
     queue: wgpu::Queue,
-    engine: Engine,
-    setup: Setup,
+    simulation: Simulation,
     excitation: ExcitationConfig,
     base_source_values: Vec<f32>,
     stats: SimulationStats,
@@ -52,32 +51,38 @@ impl SimulationController {
         initial_preset: &SetupPreset,
         initial_excitation: ExcitationConfig,
     ) -> Result<Self, String> {
-        let mut setup = initial_preset.build(device.clone())?;
+        let setup = initial_preset.build(device.clone())?;
         let base_source_values = setup.sources.iter().map(|s| s.cpu.value).collect();
-        let mut engine = Engine::new(device.clone());
-        engine.bake_materials_to_gpu(&queue, &mut setup);
+        let simulation = Simulation::new_baked(device.clone(), queue.clone(), setup);
 
         Ok(Self {
             device,
             queue,
-            engine,
-            setup,
+            simulation,
             excitation: initial_excitation,
             base_source_values,
             stats: SimulationStats::from_preset(initial_preset),
         })
     }
 
+    pub fn simulation(&self) -> &Simulation {
+        &self.simulation
+    }
+
+    pub fn simulation_mut(&mut self) -> &mut Simulation {
+        &mut self.simulation
+    }
+
     pub fn setup(&self) -> &Setup {
-        &self.setup
+        self.simulation.setup()
     }
 
     pub fn setup_mut(&mut self) -> &mut Setup {
-        &mut self.setup
+        self.simulation.setup_mut()
     }
 
     pub fn engine_mut(&mut self) -> &mut Engine {
-        &mut self.engine
+        self.simulation.engine_mut()
     }
 
     pub fn stats(&self) -> &SimulationStats {
@@ -93,36 +98,24 @@ impl SimulationController {
     }
 
     pub fn step(&mut self, total_steps: usize) {
-        for _ in 0..total_steps {
-            let step = self.stats.current_step;
-            let scale = self.excitation.sample(step);
-            for (source, &base) in self
-                .setup
-                .sources
-                .iter_mut()
-                .zip(self.base_source_values.iter())
-            {
-                source.cpu.value = base * scale;
-            }
-            self.engine.step_fdtd(&self.queue, &mut self.setup);
-            self.stats.current_step = step + 1;
+        if total_steps == 0 {
+            return;
         }
+        let excitation = self.excitation;
+        let base_values = &self.base_source_values;
+        self.simulation
+            .run_with_generator(total_steps, total_steps, None, |step, src_idx| {
+                base_values[src_idx] * excitation.sample(step)
+            });
+        self.stats.current_step = self.simulation.current_step();
     }
 
     pub fn reset(&mut self) {
-        self.setup.grid.clear_fields();
-        self.engine
-            .copy_voltage_current_to_gpu(&self.queue, &self.setup);
+        self.simulation.reset_fields();
         self.stats.current_step = 0;
         let scale = self.excitation.sample(0);
-        for (source, &base) in self
-            .setup
-            .sources
-            .iter_mut()
-            .zip(self.base_source_values.iter())
-        {
-            source.cpu.value = base * scale;
-        }
+        let values: Vec<f32> = self.base_source_values.iter().map(|&b| b * scale).collect();
+        let _ = self.simulation.set_source_values(&values);
     }
 
     pub fn load_setup(
@@ -130,7 +123,7 @@ impl SimulationController {
         preset: &SetupPreset,
         excitation: ExcitationConfig,
     ) -> Result<(), String> {
-        let mut new_setup = match preset.build(self.device.clone()) {
+        let new_setup = match preset.build(self.device.clone()) {
             Ok(setup) => setup,
             Err(err) => {
                 log::error!("Failed to build setup: {err}");
@@ -141,9 +134,7 @@ impl SimulationController {
         };
 
         let new_base_sources: Vec<f32> = new_setup.sources.iter().map(|s| s.cpu.value).collect();
-        self.engine.bake_materials_to_gpu(&self.queue, &mut new_setup);
-
-        self.setup = new_setup;
+        self.simulation = Simulation::new_baked(self.device.clone(), self.queue.clone(), new_setup);
         self.excitation = excitation;
         self.base_source_values = new_base_sources;
         self.stats = SimulationStats::from_preset(preset);
