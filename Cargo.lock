@@ -594,6 +594,7 @@ version = "0.1.0"
 dependencies = [
  "cgmath",
  "ec_fdtd_3d",
+ "ec_fdtd_scenarios",
  "egui",
  "gpu_common",
  "ndarray",

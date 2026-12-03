@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
-from typing import Literal, TypeAlias
+from collections.abc import Callable, Mapping, Sequence
+from typing import Any, Literal, TypeAlias
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -10,8 +10,17 @@ from .materials import MaterialEditor
 
 Axis: TypeAlias = Literal["x", "y", "z"]
 FieldName: TypeAlias = Literal["vx", "vy", "vz", "ix", "iy", "iz"]
+QuantityName: TypeAlias = Literal[
+    "voltage",
+    "face_current",
+    "edge_current",
+    "epsilon_r",
+    "sigma_k",
+    "mu_r",
+]
 ReductionName: TypeAlias = Literal["sum", "mean", "max_abs", "sum_squares"]
 ViewerName: TypeAlias = Literal["volume", "3d", "slice", "2d"]
+OverflowPolicyName: TypeAlias = Literal["drop_oldest", "drop_newest", "block"]
 PmlSpec: TypeAlias = (
     None
     | int
@@ -42,6 +51,255 @@ class DecayStopResult:
     def final_energy(self) -> float: ...
     @property
     def final_decay_db(self) -> float: ...
+
+
+MetricStatusInput: TypeAlias = bool | Literal["pass", "passed", "ok", "fail", "failed", "error", "pending", "wait", "running"]
+MetricRow: TypeAlias = tuple[str, str, str, str, MetricStatusInput]
+PlotSeriesInput: TypeAlias = (
+    tuple[str, ArrayLike, ArrayLike] | tuple[str, ArrayLike, ArrayLike, bool]
+)
+PlotInput: TypeAlias = tuple[str, str, str, Sequence[PlotSeriesInput]]
+
+
+class PendingProbeReadback:
+    @property
+    def is_consumed(self) -> bool: ...
+    def try_take(self) -> NDArray[np.float32] | None: ...
+    def wait(self) -> NDArray[np.float32]: ...
+
+
+class VolumeCamera:
+    quantity: QuantityName
+    axis: Axis
+    scale_db: float
+    density: float
+    max_steps: int | None
+    yaw: float
+    pitch: float
+    distance: float | None
+    target: tuple[float, float, float] | None
+    fov_deg: float
+    clip_min: tuple[float, float, float]
+    clip_max: tuple[float, float, float]
+    show_bounds: bool
+    background: tuple[float, float, float, float]
+    def __init__(
+        self,
+        quantity: QuantityName = "voltage",
+        axis: Axis = "z",
+        scale_db: float = 0.0,
+        density: float = 0.08,
+        max_steps: int | None = None,
+        yaw: float = 0.7,
+        pitch: float = 0.45,
+        distance: float | None = None,
+        target: tuple[float, float, float] | None = None,
+        fov_deg: float = 45.0,
+        clip_min: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        clip_max: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        show_bounds: bool = True,
+        background: tuple[float, float, float, float] = (0.02, 0.03, 0.06, 1.0),
+    ) -> None: ...
+    @staticmethod
+    def fit_to_size(size: tuple[int, int, int]) -> tuple[tuple[float, float, float], float]: ...
+    def look_at(
+        self,
+        position: tuple[float, float, float],
+        target: tuple[float, float, float],
+    ) -> None: ...
+    def copy(self) -> VolumeCamera: ...
+
+
+class SliceCamera:
+    quantity: QuantityName
+    axis: Axis
+    z_slice: int
+    scale_db: float
+    zoom: float | None
+    offset: tuple[float, float] | None
+    background: tuple[float, float, float, float]
+    mask_colour: tuple[float, float, float, float]
+    def __init__(
+        self,
+        quantity: QuantityName = "voltage",
+        axis: Axis = "z",
+        z_slice: int = 0,
+        scale_db: float = 0.0,
+        zoom: float | None = None,
+        offset: tuple[float, float] | None = None,
+        background: tuple[float, float, float, float] = (0.02, 0.03, 0.06, 1.0),
+        mask_colour: tuple[float, float, float, float] = (0.18, 0.2, 0.24, 1.0),
+    ) -> None: ...
+    def copy(self) -> SliceCamera: ...
+
+
+class PendingImageReadback:
+    @property
+    def is_consumed(self) -> bool: ...
+    def try_take(self) -> NDArray[np.uint8] | None: ...
+    def wait(self) -> NDArray[np.uint8]: ...
+
+
+class OffscreenRenderer:
+    def __init__(
+        self,
+        width: int = 640,
+        height: int = 480,
+        context: WgpuContext | None = None,
+    ) -> None: ...
+    @property
+    def width(self) -> int: ...
+    @property
+    def height(self) -> int: ...
+    def resize(self, width: int, height: int) -> None: ...
+    def begin_render_volume(
+        self,
+        sim: Simulation,
+        camera: VolumeCamera | None = None,
+    ) -> PendingImageReadback: ...
+    def begin_render_slice(
+        self,
+        sim: Simulation,
+        camera: SliceCamera | None = None,
+    ) -> PendingImageReadback: ...
+    def render_volume(
+        self,
+        sim: Simulation,
+        camera: VolumeCamera | None = None,
+    ) -> NDArray[np.uint8]: ...
+    def render_slice(
+        self,
+        sim: Simulation,
+        camera: SliceCamera | None = None,
+    ) -> NDArray[np.uint8]: ...
+
+
+class PendingArrayReadback:
+    @property
+    def step(self) -> int: ...
+    @property
+    def field(self) -> FieldName: ...
+    @property
+    def shape(self) -> list[int]: ...
+    @property
+    def is_consumed(self) -> bool: ...
+    def try_take(self) -> NDArray[np.float32] | None: ...
+    def wait(self) -> NDArray[np.float32]: ...
+
+
+class StreamFrame:
+    @property
+    def step(self) -> int: ...
+    @property
+    def dropped_before(self) -> int: ...
+    @property
+    def fields(self) -> dict[str, NDArray[np.float32]]: ...
+    def __getitem__(self, key: str) -> NDArray[np.float32]: ...
+    def __contains__(self, key: str) -> bool: ...
+    def __len__(self) -> int: ...
+
+
+class FieldStreamer:
+    def __init__(
+        self,
+        max_in_flight: int = 8,
+        overflow: OverflowPolicyName = "drop_oldest",
+        context: WgpuContext | None = None,
+    ) -> None: ...
+    def add_slice(
+        self,
+        sim: Simulation,
+        name: str,
+        field: FieldName,
+        axis: Axis = "z",
+        index: int = 0,
+        stride: int | tuple[int, int] | None = None,
+    ) -> int: ...
+    def add_subvolume(
+        self,
+        sim: Simulation,
+        name: str,
+        field: FieldName,
+        offset: tuple[int, int, int] = (0, 0, 0),
+        size: tuple[int, int, int] | None = None,
+        stride: int | tuple[int, int, int] | None = None,
+    ) -> int: ...
+    def add_field(
+        self,
+        sim: Simulation,
+        name: str,
+        field: FieldName,
+    ) -> int: ...
+    def clear_channels(self) -> None: ...
+    def capture(self, sim: Simulation) -> bool: ...
+    def poll(self) -> int: ...
+    def try_next(self) -> StreamFrame | None: ...
+    def take_all_ready(self) -> list[StreamFrame]: ...
+    def wait_next(self) -> StreamFrame | None: ...
+    def drain(self) -> list[StreamFrame]: ...
+    def finish(self) -> None: ...
+    def reset_stream(self) -> None: ...
+    @property
+    def is_finished(self) -> bool: ...
+    @property
+    def max_in_flight(self) -> int: ...
+    @property
+    def overflow(self) -> OverflowPolicyName: ...
+    @property
+    def in_flight(self) -> int: ...
+    @property
+    def ready_count(self) -> int: ...
+    @property
+    def captured_frames(self) -> int: ...
+    @property
+    def dropped_frames(self) -> int: ...
+    @property
+    def num_channels(self) -> int: ...
+    @property
+    def channel_names(self) -> list[str]: ...
+
+
+class Window:
+    def __init__(
+        self,
+        sim: Simulation,
+        title: str = "EC-FDTD 3D Visualiser",
+        viewer: ViewerName = "volume",
+        window_size: tuple[float, float] = (1440.0, 900.0),
+        suggested_z_slice: int | None = None,
+    ) -> None: ...
+    @property
+    def is_open(self) -> bool: ...
+    def set_simulation(
+        self,
+        sim: Simulation,
+        title: str | None = None,
+        suggested_z_slice: int | None = None,
+    ) -> None: ...
+    def set_title(self, title: str) -> None: ...
+    def set_step(self, step: int) -> None: ...
+    def set_viewer(self, viewer: ViewerName) -> None: ...
+    def set_volume_camera(self, camera: VolumeCamera) -> None: ...
+    def set_slice_camera(self, camera: SliceCamera) -> None: ...
+    def set_report(
+        self,
+        summary: str = "",
+        info: Sequence[tuple[str, str]] | None = None,
+        metrics: Sequence[MetricRow] | None = None,
+        plots: Sequence[PlotInput] | None = None,
+    ) -> None: ...
+    def set_suite_items(self, items: Sequence[Mapping[str, Any]]) -> None: ...
+    def take_action(self) -> str | None: ...
+    def poll(
+        self,
+        sim: Simulation | None = None,
+        timeout_ms: float = 0.0,
+        redraw: bool = True,
+    ) -> bool: ...
+    def wait_until_closed(self) -> None: ...
+    def close(self) -> None: ...
+    def __enter__(self) -> Window: ...
+    def __exit__(self, exc_type: Any = None, exc_val: Any = None, exc_tb: Any = None) -> None: ...
 
 
 class PortProbe:
@@ -257,8 +515,24 @@ class Simulation:
     def clear_probes(self) -> None: ...
     def reserve_probe_samples(self, min_capacity: int) -> None: ...
     def read_probes(self) -> NDArray[np.float32]: ...
+    def begin_read_probes(self) -> PendingProbeReadback | None: ...
 
     def read_field(self, field: FieldName) -> NDArray[np.float32]: ...
+    def begin_read_slice(
+        self,
+        field: FieldName,
+        axis: Axis = "z",
+        index: int = 0,
+        stride: int | tuple[int, int] | None = None,
+    ) -> PendingArrayReadback: ...
+    def begin_read_subvolume(
+        self,
+        field: FieldName,
+        offset: tuple[int, int, int] = (0, 0, 0),
+        size: tuple[int, int, int] | None = None,
+        stride: int | tuple[int, int, int] | None = None,
+    ) -> PendingArrayReadback: ...
+    def begin_read_field(self, field: FieldName) -> PendingArrayReadback: ...
     def write_field(self, field: FieldName, data: ArrayLike) -> None: ...
 
     def run_steps(

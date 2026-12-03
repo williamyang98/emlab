@@ -6,6 +6,18 @@ import numpy as np
 from numpy.typing import NDArray
 
 from . import rf
+from .async_helpers import (
+    await_array_readback,
+    await_image_readback,
+    await_readback,
+    pump_window_until_closed,
+    read_field_async,
+    read_probes_async,
+    read_slice_async,
+    render_slice_async,
+    render_volume_async,
+    stream_frames_async,
+)
 from .materials import MaterialEditor
 from ._ec_fdtd import (
     AIR_EPSILON_R,
@@ -13,9 +25,18 @@ from ._ec_fdtd import (
     FR4_EPSILON_R,
     VACUUM_MU_R,
     DecayStopResult,
+    FieldStreamer,
+    OffscreenRenderer,
+    PendingArrayReadback,
+    PendingImageReadback,
+    PendingProbeReadback,
     PortProbe,
     Simulation,
+    SliceCamera,
+    StreamFrame,
+    VolumeCamera,
     WgpuContext,
+    Window,
 )
 
 
@@ -62,12 +83,31 @@ __all__ = [
     "FR4_EPSILON_R",
     "VACUUM_MU_R",
     "DecayStopResult",
+    "FieldStreamer",
     "MaterialEditor",
+    "OffscreenRenderer",
+    "PendingArrayReadback",
+    "PendingImageReadback",
+    "PendingProbeReadback",
     "PortProbe",
     "Simulation",
+    "SliceCamera",
+    "StreamFrame",
+    "VolumeCamera",
     "WgpuContext",
+    "Window",
+    "await_array_readback",
+    "await_image_readback",
+    "await_readback",
     "gaussian_pulse",
     "modulated_gaussian",
+    "pump_window_until_closed",
+    "read_field_async",
+    "read_probes_async",
+    "read_slice_async",
+    "render_slice_async",
+    "render_volume_async",
     "rf",
     "sine_wave",
+    "stream_frames_async",
 ]

@@ -1,6 +1,9 @@
-use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
+use ec_fdtd_3d::simulation::Simulation;
 use pyo3::prelude::*;
-use visualiser_ui::driver::{DriverStatus, SimulationDriver};
+use visualiser_ui::{
+    driver::{DriverStatus, SimulationDriver},
+    ec_fdtd_3d_viewer::GridComponents,
+};
 
 use crate::PySimulation;
 
@@ -58,8 +61,8 @@ impl PyCallbackDriver {
 }
 
 impl SimulationDriver for PyCallbackDriver {
-    fn setup(&self) -> &Setup {
-        self.sim().setup()
+    fn grid_components(&self) -> GridComponents {
+        (&self.sim().setup().grid).into()
     }
 
     fn status(&self) -> DriverStatus {

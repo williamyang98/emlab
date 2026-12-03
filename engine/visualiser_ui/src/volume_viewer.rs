@@ -21,7 +21,10 @@ use gpu_common::{
     primitives::{Axis3D, RGBA},
 };
 
-use crate::ec_fdtd_3d_viewer::{GridComponents, Quantity};
+use crate::{
+    ec_fdtd_3d_viewer::{GridComponents, Quantity},
+    offscreen::VolumeCameraConfig,
+};
 
 static NEXT_VOLUME_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -343,21 +346,22 @@ impl VolumeViewer {
         }
     }
 
-    pub fn set_view_to_grid(&mut self, grid: &Grid) {
-        self.components = Some(grid.into());
+    pub fn set_components(&mut self, components: GridComponents) {
+        let size = components.grid_size;
+        self.components = Some(components);
         self.components_dirty = true;
-        let extent = Vector3::new(
-            grid.size.x as f32,
-            grid.size.y as f32,
-            grid.size.z as f32,
-        );
+        let extent = Vector3::new(size.x as f32, size.y as f32, size.z as f32);
         self.camera.fit_to_extent(extent);
         self.clip_min = Vector3::new(0.0, 0.0, 0.0);
         self.clip_max = Vector3::new(1.0, 1.0, 1.0);
         // A DDA ray crosses at most nx + ny + nz cells; add margin for
         // corner ties and clipped entry faces.
-        self.max_steps = (grid.size.x + grid.size.y + grid.size.z + 8).clamp(64, 4096);
-        self.volume_shape = grid.size;
+        self.max_steps = (size.x + size.y + size.z + 8).clamp(64, 4096);
+        self.volume_shape = size;
+    }
+
+    pub fn set_view_to_grid(&mut self, grid: &Grid) {
+        self.set_components(grid.into());
     }
 
     pub fn set_quantity(&mut self, quantity: Quantity) {
@@ -366,6 +370,34 @@ impl VolumeViewer {
 
     pub fn set_axis_mode(&mut self, axis_mode: Axis3D) {
         self.axis_mode = axis_mode;
+    }
+
+    /// Applies a programmatic [`VolumeCameraConfig`] (camera orbit, transfer function, clip box,
+    /// quantity, axis, background) directly to this live viewer.
+    pub fn apply_camera_config(&mut self, cfg: &VolumeCameraConfig) {
+        let (default_target, default_dist) = VolumeCameraConfig::default_fit(self.volume_shape);
+        let t = cfg.target.unwrap_or(default_target);
+        self.camera.target = Vector3::new(t[0], t[1], t[2]);
+        self.camera.yaw = cfg.yaw;
+        self.camera.pitch = cfg.pitch.clamp(-1.55, 1.55);
+        self.camera.distance = cfg.distance.unwrap_or(default_dist).clamp(0.1, 1e5);
+        self.camera.field_of_view = cfg.fov_deg.clamp(10.0, 140.0).to_radians();
+        self.quantity = cfg.quantity;
+        self.axis_mode = cfg.axis;
+        self.scale_db = cfg.scale_db;
+        self.density = cfg.density.clamp(1e-4, 2.0);
+        if let Some(steps) = cfg.max_steps {
+            self.max_steps = steps.clamp(16, 4096);
+        }
+        self.clip_min = Vector3::new(cfg.clip_min[0], cfg.clip_min[1], cfg.clip_min[2]);
+        self.clip_max = Vector3::new(cfg.clip_max[0], cfg.clip_max[1], cfg.clip_max[2]);
+        self.show_bounds = cfg.show_bounds;
+        self.background = RGBA {
+            r: cfg.background[0],
+            g: cfg.background[1],
+            b: cfg.background[2],
+            a: cfg.background[3],
+        };
     }
 
     pub fn background(&self) -> RGBA<f32> {

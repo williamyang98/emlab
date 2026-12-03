@@ -136,6 +136,10 @@ impl<'a> WgpuWindow<'a> {
         }
     }
 
+    pub fn set_title(&self, title: &str) {
+        self.window.set_title(title);
+    }
+
     pub fn on_redraw_requested(&mut self) {
         self.is_redraw_requested = false;
 
@@ -276,6 +280,8 @@ pub struct WinitApplication<'a> {
     initial_size: Option<[f32; 2]>,
     window: Option<WgpuWindow<'a>>,
     ui: Rc<RefCell<dyn EguiApp + 'a>>,
+    pump_mode: bool,
+    close_requested: bool,
 }
 
 impl<'a> WinitApplication<'a> {
@@ -295,6 +301,8 @@ impl<'a> WinitApplication<'a> {
             initial_size: None,
             window: None,
             ui,
+            pump_mode: false,
+            close_requested: false,
         }
     }
 
@@ -307,10 +315,44 @@ impl<'a> WinitApplication<'a> {
         self.initial_size = size;
         self
     }
+
+    pub fn with_pump_mode(mut self, pump_mode: bool) -> Self {
+        self.pump_mode = pump_mode;
+        self
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.close_requested
+    }
+
+    pub fn has_window(&self) -> bool {
+        self.window.is_some()
+    }
+
+    pub fn request_redraw(&mut self) {
+        if let Some(window) = self.window.as_mut() {
+            window.trigger_redraw();
+        }
+    }
+
+    pub fn set_window_title(&mut self, title: &str) {
+        self.title = title.to_owned();
+        if let Some(window) = self.window.as_ref() {
+            window.set_title(title);
+        }
+    }
+
+    pub fn close_window(&mut self) {
+        self.close_requested = true;
+        self.window = None;
+    }
 }
 
 impl winit::application::ApplicationHandler for WinitApplication<'_> {
     fn resumed(&mut self, event_loop: &winit::event_loop::ActiveEventLoop) {
+        if self.close_requested || self.window.is_some() {
+            return;
+        }
         let context = egui::Context::default();
         let mut viewport_builder = egui::ViewportBuilder::default().with_title(self.title.clone());
         if let Some([width, height]) = self.initial_size {
@@ -346,11 +388,16 @@ impl winit::application::ApplicationHandler for WinitApplication<'_> {
         };
         let is_exit = window.on_window_event(&event);
         if is_exit {
-            event_loop.exit();
+            self.close_requested = true;
+            self.window = None;
+            if !self.pump_mode {
+                event_loop.exit();
+            }
         }
     }
 
     fn exiting(&mut self, _event_loop: &winit::event_loop::ActiveEventLoop) {
+        self.close_requested = true;
         self.window = None;
     }
 }

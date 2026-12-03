@@ -6,7 +6,6 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     probes::PendingProbeReadback,
-    runner::Setup,
 };
 use ec_fdtd_scenarios::{
     BuiltScenario, LoadTerminationKind, ScenarioConfig, ScenarioId,
@@ -23,7 +22,10 @@ use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 use gpu_common::primitives::Axis3D;
 use ndarray::Array2;
 
-use crate::driver::{DriverStatus, SimulationDriver};
+use crate::{
+    driver::{DriverStatus, SimulationDriver},
+    ec_fdtd_3d_viewer::GridComponents,
+};
 
 const LIVE_READBACK_INTERVAL_STEPS: usize = 16;
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
@@ -558,8 +560,8 @@ impl ScenarioDriver {
 }
 
 impl SimulationDriver for ScenarioDriver {
-    fn setup(&self) -> &Setup {
-        self.built.sim.setup()
+    fn grid_components(&self) -> GridComponents {
+        (&self.built.sim.setup().grid).into()
     }
 
     fn status(&self) -> DriverStatus {
@@ -1384,7 +1386,7 @@ fn render_run_state_badge(ui: &mut egui::Ui, state: &ScenarioRunState) {
     ui.colored_label(color, egui::RichText::new(text).strong());
 }
 
-fn render_overall_badge(ui: &mut egui::Ui, report: &ScenarioReport) {
+pub(crate) fn render_overall_badge(ui: &mut egui::Ui, report: &ScenarioReport) {
     if report.metrics.is_empty() {
         ui.weak("NO METRICS");
         return;
@@ -1406,7 +1408,7 @@ fn render_overall_badge(ui: &mut egui::Ui, report: &ScenarioReport) {
     }
 }
 
-fn render_metrics_table(ui: &mut egui::Ui, report: &ScenarioReport) {
+pub(crate) fn render_metrics_table(ui: &mut egui::Ui, report: &ScenarioReport) {
     if report.metrics.is_empty() {
         ui.weak("Press Start to record probes and evaluate metrics.");
         return;

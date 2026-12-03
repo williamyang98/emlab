@@ -46,13 +46,12 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         let mut grid_viewer = GridViewer::new(device.clone());
         let mut volume_viewer = VolumeViewer::new(device);
 
-        let grid = &driver.setup().grid;
-        grid_viewer.set_view_to_grid(grid);
+        let components = driver.grid_components();
+        grid_viewer.set_components(components.clone());
         grid_viewer.set_z_slice(driver.suggested_z_slice());
-        volume_viewer.set_view_to_grid(grid);
+        volume_viewer.set_components(components);
 
         let show_side_panel = driver.has_side_panel();
-        let show_bottom_panel = driver.has_bottom_panel();
 
         Self {
             driver,
@@ -60,7 +59,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             volume_viewer,
             viewer_kind: ViewerKind::Volume3D,
             show_side_panel,
-            show_bottom_panel,
+            show_bottom_panel: true,
             steps_per_frame: 16,
         }
     }
@@ -117,13 +116,13 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         &mut self.volume_viewer
     }
 
-    /// Rebinds the 2D and 3D viewers to the driver's current [`ec_fdtd_3d::grid::Grid`].
+    /// Rebinds the 2D and 3D viewers to the driver's current GPU grid buffers.
     pub fn rebind_viewers(&mut self) {
-        let grid = &self.driver.setup().grid;
+        let components = self.driver.grid_components();
         let suggested_z = self.driver.suggested_z_slice();
-        self.grid_viewer.set_view_to_grid(grid);
+        self.grid_viewer.set_components(components.clone());
         self.grid_viewer.set_z_slice(suggested_z);
-        self.volume_viewer.set_view_to_grid(grid);
+        self.volume_viewer.set_components(components);
     }
 
     pub fn on_egui_init(

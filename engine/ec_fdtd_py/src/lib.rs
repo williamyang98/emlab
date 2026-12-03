@@ -1,5 +1,8 @@
 mod driver;
+mod offscreen;
 mod parse;
+mod streamer;
+mod window;
 
 use std::sync::OnceLock;
 
@@ -21,11 +24,16 @@ use visualiser::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
+    offscreen::{PyOffscreenRenderer, PyPendingImageReadback, PySliceCamera, PyVolumeCamera},
     parse::{
         extract_array1_f32, extract_array2_f32, extract_array3_f32, extract_matrix_f32,
         parse_axis, parse_field_component, parse_pml_config, parse_reduction, parse_vec3_f32,
         parse_vec3_u32, parse_vec3_usize, parse_viewer_kind,
     },
+    streamer::{
+        PyFieldStreamer, PyPendingArrayReadback, PyStreamFrame, parse_stride_2d, parse_stride_3d,
+    },
+    window::{PyPendingProbeReadback, PyWindow},
 };
 
 static DEFAULT_CONTEXT: OnceLock<Result<WgpuContext, String>> = OnceLock::new();
@@ -225,10 +233,14 @@ impl PySimulation {
         })
     }
 
-    fn sim_mut(&mut self) -> PyResult<&mut Simulation> {
+    pub(crate) fn sim_mut(&mut self) -> PyResult<&mut Simulation> {
         self.inner.as_mut().ok_or_else(|| {
             PyRuntimeError::new_err("Simulation is temporarily borrowed by an active visualiser")
         })
+    }
+
+    pub(crate) fn wgpu_context(&self) -> &WgpuContext {
+        &self.ctx
     }
 
     pub(crate) fn restore_sim(&mut self, sim: Simulation) {
@@ -880,6 +892,19 @@ impl PySimulation {
         Ok(data.into_pyarray(py))
     }
 
+    /// Starts a non-blocking GPU-to-CPU probe readback, returning a `PendingProbeReadback` handle
+    /// (or `None` when no probe samples have been recorded yet).
+    ///
+    /// Poll `pending.try_take()` without blocking, or `await ec_fdtd.await_readback(pending)` in
+    /// an `asyncio` application so the GPU FDTD solver and Python event loop run concurrently.
+    fn begin_read_probes(&mut self) -> PyResult<Option<PyPendingProbeReadback>> {
+        let device = self.ctx.device.clone();
+        let sim = self.sim_mut()?;
+        Ok(sim
+            .begin_read_probes()
+            .map(|pending| PyPendingProbeReadback::new(device, pending)))
+    }
+
     // --- Field read/write ---
 
     /// Reads one full 3D field component (`'vx'`, `'vy'`, `'vz'`, `'ix'`, `'iy'`, `'iz'`) from GPU
@@ -893,6 +918,61 @@ impl PySimulation {
         let sim = self.sim_mut()?;
         let data = py.detach(|| pollster::block_on(sim.read_field(comp)));
         Ok(data.into_pyarray(py))
+    }
+
+    /// Starts a non-blocking GPU-to-CPU readback of a 2D slice along `axis` (`"x"`, `"y"`, `"z"`).
+    #[pyo3(signature = (field, axis = "z", index = 0, stride = None))]
+    fn begin_read_slice(
+        &mut self,
+        field: &str,
+        axis: &str,
+        index: usize,
+        stride: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPendingArrayReadback> {
+        let comp = parse_field_component(field)?;
+        let ax = parse_axis(axis)?;
+        let stride_2d = parse_stride_2d(stride)?;
+        let device = self.ctx.device.clone();
+        let sim = self.sim_mut()?;
+        let pending = sim
+            .begin_read_slice(comp, ax, index, stride_2d)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyPendingArrayReadback::new(device, pending))
+    }
+
+    /// Starts a non-blocking GPU-to-CPU readback of a 3D ROI / strided downsampled subvolume.
+    #[pyo3(signature = (field, offset = (0, 0, 0), size = None, stride = None))]
+    fn begin_read_subvolume(
+        &mut self,
+        field: &str,
+        offset: (usize, usize, usize),
+        size: Option<(usize, usize, usize)>,
+        stride: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyPendingArrayReadback> {
+        let comp = parse_field_component(field)?;
+        let stride_3d = parse_stride_3d(stride)?;
+        let device = self.ctx.device.clone();
+        let sim = self.sim_mut()?;
+        let pending = sim
+            .begin_read_subvolume(
+                comp,
+                [offset.0, offset.1, offset.2],
+                size.map(|sz| [sz.0, sz.1, sz.2]),
+                stride_3d,
+            )
+            .map_err(PyValueError::new_err)?;
+        Ok(PyPendingArrayReadback::new(device, pending))
+    }
+
+    /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = (nz, ny, nx)`).
+    fn begin_read_field(&mut self, field: &str) -> PyResult<PyPendingArrayReadback> {
+        let comp = parse_field_component(field)?;
+        let device = self.ctx.device.clone();
+        let sim = self.sim_mut()?;
+        let pending = sim
+            .begin_read_field(comp)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyPendingArrayReadback::new(device, pending))
     }
 
     /// Writes a 3D `float32`/`float64` NumPy array directly into one GPU field buffer.
@@ -1112,6 +1192,15 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWgpuContext>()?;
     m.add_class::<PyDecayStopResult>()?;
     m.add_class::<PyPortProbe>()?;
+    m.add_class::<PyPendingProbeReadback>()?;
+    m.add_class::<PyVolumeCamera>()?;
+    m.add_class::<PySliceCamera>()?;
+    m.add_class::<PyPendingImageReadback>()?;
+    m.add_class::<PyOffscreenRenderer>()?;
+    m.add_class::<PyPendingArrayReadback>()?;
+    m.add_class::<PyStreamFrame>()?;
+    m.add_class::<PyFieldStreamer>()?;
+    m.add_class::<PyWindow>()?;
     m.add_class::<PySimulation>()?;
     m.add("AIR_EPSILON_R", AIR_EPSILON_R)?;
     m.add("FR4_EPSILON_R", FR4_EPSILON_R)?;

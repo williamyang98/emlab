@@ -3,6 +3,8 @@ use std::ops::{Deref, DerefMut};
 use cgmath::Vector3;
 use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
 
+use crate::ec_fdtd_3d_viewer::GridComponents;
+
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
 #[derive(Clone, Debug)]
 pub struct DriverStatus {
@@ -26,11 +28,11 @@ pub struct DriverStatus {
 ///   or read-only inspection.
 /// - [`SetupInspector`]: lightweight read-only inspection of any [`Setup`] / [`Grid`].
 pub trait SimulationDriver {
-    fn setup(&self) -> &Setup;
+    fn grid_components(&self) -> GridComponents;
     fn status(&self) -> DriverStatus;
 
     fn suggested_z_slice(&self) -> usize {
-        self.setup().size.z / 2
+        self.grid_components().grid_size.z / 2
     }
 
     fn set_running(&mut self, running: bool);
@@ -196,8 +198,8 @@ impl<'a> CustomSimulationDriver<'a> {
 }
 
 impl SimulationDriver for CustomSimulationDriver<'_> {
-    fn setup(&self) -> &Setup {
-        self.sim.setup()
+    fn grid_components(&self) -> GridComponents {
+        (&self.sim.setup().grid).into()
     }
 
     fn status(&self) -> DriverStatus {
@@ -372,8 +374,8 @@ impl<'a> SetupInspector<'a> {
 }
 
 impl SimulationDriver for SetupInspector<'_> {
-    fn setup(&self) -> &Setup {
-        self.setup
+    fn grid_components(&self) -> GridComponents {
+        (&self.setup.grid).into()
     }
 
     fn status(&self) -> DriverStatus {

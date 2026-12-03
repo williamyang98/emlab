@@ -5,3 +5,4 @@ pub mod probes;
 pub mod runner;
 pub mod shaders;
 pub mod simulation;
+pub mod streamer;

@@ -76,6 +76,7 @@ cargo test
 cargo test -p ec_fdtd_3d --test runner
 cargo test -p ec_fdtd_3d --test simulation
 cargo test -p ec_fdtd_3d --test lumped
+cargo test -p ec_fdtd_3d --test streamer
 
 # Run full E2E RF validation suites in ec_fdtd_scenarios
 cargo test -p ec_fdtd_scenarios --test rf_formulas
@@ -84,11 +85,12 @@ cargo test -p ec_fdtd_scenarios --test microstrip_impedance
 cargo test -p ec_fdtd_scenarios --test microstrip_sparams
 cargo test -p ec_fdtd_scenarios --test lumped_and_pec
 
-# Run headless visualiser_ui viewer, driver, and scenario workbench tests
+# Run headless visualiser_ui viewer, driver, offscreen renderer, and scenario workbench tests
 cargo test -p visualiser_ui --test drivers
 cargo test -p visualiser_ui --test scenarios
 cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
+cargo test -p visualiser_ui --test offscreen
 ```
 
 ---
@@ -118,8 +120,13 @@ The full parametric RF physics validation suite lives in Rust (`engine/ec_fdtd_s
 # Run pytest suite (requires maturin develop first)
 python -m pytest -v engine/ec_fdtd_py/tests
 
-# Type-check Python wrapper, .pyi stubs, and tests
-python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests
+# Type-check Python wrapper, .pyi stubs, tests, and examples
+python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
+
+# Run interactive & headless Python demos (Options 1, 2, and 3)
+python engine/ec_fdtd_py/examples/demo_window_suite.py --async
+python engine/ec_fdtd_py/examples/demo_headless_video.py
+python engine/ec_fdtd_py/examples/demo_async_stream.py
 ```
 
 ### Build a Distributable Wheel

@@ -1,3 +1,4 @@
+use gpu_common::primitives::Axis3D;
 use ndarray::{Array2, Array3, s};
 
 use crate::{
@@ -7,6 +8,8 @@ use crate::{
         ProbeSpec, read_field_from_gpu,
     },
     runner::{Engine, GpuWaveformTable, Setup, StepBindGroups},
+    shaders::kernel_extract_subvolume::KernelExtractSubvolume,
+    streamer::{PendingFieldReadback, StreamChannelSpec, begin_read_channel},
 };
 
 /// Configuration for energy-decay auto-stop execution ([`Simulation::run_until_decayed`] and
@@ -89,6 +92,7 @@ pub struct Simulation {
     pending_encoder: Option<wgpu::CommandEncoder>,
     pending_has_encoded_sources: bool,
     chunk_waveforms: Option<GpuWaveformTable>,
+    extract_kernel: Option<KernelExtractSubvolume>,
 }
 
 impl Simulation {
@@ -111,6 +115,7 @@ impl Simulation {
             pending_encoder: None,
             pending_has_encoded_sources: false,
             chunk_waveforms: None,
+            extract_kernel: None,
         }
     }
 
@@ -779,6 +784,69 @@ impl Simulation {
     pub async fn read_field(&mut self, component: FieldComponent) -> Array3<f32> {
         self.flush();
         read_field_from_gpu(&self.queue, &self.setup.grid, component).await
+    }
+
+    /// Starts a non-blocking GPU-to-CPU readback of a 2D slice along `axis` (`X`, `Y`, or `Z`).
+    pub fn begin_read_slice(
+        &mut self,
+        component: FieldComponent,
+        axis: Axis3D,
+        index: usize,
+        stride_2d: [usize; 2],
+    ) -> Result<PendingFieldReadback, String> {
+        self.flush();
+        let shape = component.shape(&self.setup.grid);
+        let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape)?;
+        let kernel = self
+            .extract_kernel
+            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
+        begin_read_channel(
+            &self.device,
+            &self.queue,
+            kernel,
+            &self.setup.grid,
+            self.current_step,
+            &spec,
+        )
+    }
+
+    /// Starts a non-blocking GPU-to-CPU readback of a 3D ROI / strided downsampled subvolume.
+    pub fn begin_read_subvolume(
+        &mut self,
+        component: FieldComponent,
+        offset: [usize; 3],
+        box_size: Option<[usize; 3]>,
+        stride: [usize; 3],
+    ) -> Result<PendingFieldReadback, String> {
+        self.flush();
+        let shape = component.shape(&self.setup.grid);
+        let spec = StreamChannelSpec::subvolume(
+            "subvolume",
+            component,
+            offset,
+            box_size,
+            stride,
+            shape,
+        )?;
+        let kernel = self
+            .extract_kernel
+            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
+        begin_read_channel(
+            &self.device,
+            &self.queue,
+            kernel,
+            &self.setup.grid,
+            self.current_step,
+            &spec,
+        )
+    }
+
+    /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = [nz, ny, nx]`).
+    pub fn begin_read_field(
+        &mut self,
+        component: FieldComponent,
+    ) -> Result<PendingFieldReadback, String> {
+        self.begin_read_subvolume(component, [0, 0, 0], None, [1, 1, 1])
     }
 
     fn ensure_uniforms(&mut self) {

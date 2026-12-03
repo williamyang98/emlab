@@ -7,6 +7,7 @@ use ec_fdtd_3d::{
 };
 use ec_fdtd_scenarios::{
     ScenarioId,
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
     setups::{DipoleConfig, create_dipole},
 };
 use gpu_common::{primitives::Axis3D, tests::get_test_harness};
@@ -15,6 +16,8 @@ use visualiser_ui::{
     driver::{
         CustomSimulationDriver, SetupInspector, SimulationDriver, SimulationRef, StepAction,
     },
+    ec_fdtd_3d_viewer::GridComponents,
+    scripted_driver::{ScriptedDriver, ScriptedItemStatus, ScriptedSuiteItem},
 };
 
 fn compact_dipole_cfg() -> DipoleConfig {
@@ -229,4 +232,84 @@ async fn setup_inspector_and_scenario_driver_render_both_viewer_modes() {
 
     let driver = ui_app.into_driver();
     assert_eq!(driver.status().current_step, 40);
+}
+
+#[pollster::test]
+async fn scripted_driver_swaps_grids_and_renders_reports_and_suite_overview() {
+    let (device, queue) = get_test_harness().await;
+    let setup_a = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
+    let mut sim_a = Simulation::new_baked(device.clone(), queue.clone(), setup_a);
+    sim_a.run_steps(4, 4, None);
+
+    let mut cfg_b = compact_dipole_cfg();
+    cfg_b.size = Vector3::new(20, 20, 14);
+    let setup_b = create_dipole(device.clone(), &cfg_b).unwrap();
+    let mut sim_b = Simulation::new_baked(device.clone(), queue.clone(), setup_b);
+    sim_b.run_steps(6, 6, None);
+
+    let comps_a: GridComponents = (&sim_a.setup().grid).into();
+    let comps_b: GridComponents = (&sim_b.setup().grid).into();
+
+    let mut driver = ScriptedDriver::new("Test A", comps_a.clone(), true, 9, sim_a.current_step());
+    driver.set_report(ScenarioReport {
+        summary: "Test A passed".to_owned(),
+        info: vec![InfoRow::new("Grid", "24x24x18")],
+        metrics: vec![MetricCheck::evaluated("Z0", "50.1 Ω", "50.0 Ω", "0.2%", true)],
+        plots: vec![PlotData {
+            title: "V(t)".to_owned(),
+            x_label: "Step".to_owned(),
+            y_label: "V".to_owned(),
+            series: vec![PlotSeries::solid("V1", vec![[0.0, 0.0], [1.0, 0.5], [2.0, 0.2]])],
+        }],
+    });
+    driver.set_suite_items(vec![
+        ScriptedSuiteItem {
+            name: "Test A".to_owned(),
+            status: ScriptedItemStatus::Passed,
+            summary: "ok".to_owned(),
+            report: Some(driver.report().clone()),
+            components: Some(comps_a),
+            pml_enabled: true,
+            suggested_z: 9,
+            step: 4,
+        },
+        ScriptedSuiteItem {
+            name: "Test B".to_owned(),
+            status: ScriptedItemStatus::Running,
+            summary: "running".to_owned(),
+            report: None,
+            components: Some(comps_b.clone()),
+            pml_enabled: true,
+            suggested_z: 7,
+            step: 6,
+        },
+    ]);
+
+    let egui_ctx = egui::Context::default();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        egui_wgpu::RendererOptions::default(),
+    );
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+
+    // Render Suite Overview + egui_plot bottom panel on grid A
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+
+    // Zero-copy swap to grid B of different dimensions inside the same VisualiserUi
+    ui_app.driver_mut().set_simulation_view(
+        comps_b,
+        Some("Test B".to_owned()),
+        true,
+        Some(7),
+        sim_b.current_step(),
+    );
+    assert!(ui_app.driver_mut().take_grid_rebind());
+    ui_app.rebind_viewers();
+    assert_eq!(ui_app.driver().status().grid_size, Vector3::new(20, 20, 14));
+    assert_eq!(ui_app.driver().status().current_step, 6);
+
+    ui_app.set_viewer_kind(ViewerKind::Slice2D);
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 }

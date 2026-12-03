@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import numpy as np
 import pytest
 
@@ -303,3 +305,172 @@ def test_pec_sheets_lumped_elements_and_decay_stop() -> None:
     sim.clear_lumped_elements()
     assert sim.num_pec_sheets == 0
     assert sim.num_lumped_elements == 0
+
+
+def test_async_nonblocking_probe_readback() -> None:
+    sim = _make_dipole(size=(20, 20, 16), pml=4, source_length=4)
+    sim.add_domain_max_abs_probe("vz_max", "vz")
+    sim.add_point_probe("vz_center", "vz", (10, 10, 8))
+
+    # Before any samples are recorded, begin_read_probes returns None.
+    assert sim.begin_read_probes() is None
+
+    pulse = ec_fdtd.gaussian_pulse(num_steps=16, t0=5.0, spread=2.0)
+    sim.run_with_waveforms(pulse, batch_size=8, record_stride=1)
+
+    # 1. Explicit PendingProbeReadback.wait() matches synchronous read_probes().
+    expected = sim.read_probes()
+    pending = sim.begin_read_probes()
+    assert pending is not None
+    assert not pending.is_consumed
+    waited = pending.wait()
+    assert pending.is_consumed
+    np.testing.assert_allclose(waited, expected, rtol=1e-6, atol=1e-7)
+
+    # 2. Asyncio non-blocking helper resolves cleanly alongside concurrent Python coroutines.
+    async def run_async_check() -> tuple[np.ndarray, int]:
+        ticks = 0
+
+        async def tick() -> None:
+            nonlocal ticks
+            for _ in range(3):
+                ticks += 1
+                await asyncio.sleep(0.0)
+
+        data, _ = await asyncio.gather(ec_fdtd.read_probes_async(sim, poll_interval_s=0.0), tick())
+        return data, ticks
+
+    async_data, tick_count = asyncio.run(run_async_check())
+    assert tick_count == 3
+    np.testing.assert_allclose(async_data, expected, rtol=1e-6, atol=1e-7)
+
+
+def test_offscreen_renderer_programmable_cameras_and_async() -> None:
+    sim = _make_dipole(size=(24, 24, 24), pml=4, source_length=6)
+    pulse = ec_fdtd.gaussian_pulse(num_steps=16, t0=5.0, spread=2.0, amplitude=2.0)
+    sim.run_with_waveforms(pulse, batch_size=8)
+
+    renderer = ec_fdtd.OffscreenRenderer(width=160, height=120)
+    assert (renderer.width, renderer.height) == (160, 120)
+
+    target, dist = ec_fdtd.VolumeCamera.fit_to_size(sim.size)
+    assert dist > 0.0
+    assert len(target) == 3
+
+    cam = ec_fdtd.VolumeCamera(
+        quantity="voltage",
+        axis="z",
+        scale_db=12.0,
+        density=0.35,
+        yaw=0.4,
+        pitch=0.3,
+    )
+    frame_a = renderer.render_volume(sim, camera=cam)
+    assert frame_a.shape == (120, 160, 4)
+    assert frame_a.dtype == np.uint8
+
+    # Programmatic camera orbit + look_at + clip changes output pixels.
+    cam_b = cam.copy()
+    cam_b.look_at((40.0, 22.0, 8.0), target)
+    cam_b.clip_max = (0.6, 1.0, 1.0)
+    frame_b = renderer.render_volume(sim, camera=cam_b)
+    assert frame_b.shape == (120, 160, 4)
+    assert int(np.count_nonzero(frame_a != frame_b)) > 200
+
+    # 2D slice rendering across quantities + non-256-aligned resize.
+    slice_cam = ec_fdtd.SliceCamera(quantity="voltage", axis="z", z_slice=12, scale_db=12.0)
+    slice_img = renderer.render_slice(sim, camera=slice_cam)
+    assert slice_img.shape == (120, 160, 4)
+    assert slice_img.dtype == np.uint8
+
+    renderer.resize(137, 83)
+    assert (renderer.width, renderer.height) == (137, 83)
+
+    # Async pipelined frame readbacks alongside concurrent asyncio tasks.
+    async def run_async_renders() -> tuple[np.ndarray, np.ndarray]:
+        p_vol = renderer.begin_render_volume(sim, camera=cam)
+        sim.run_steps(2, batch_size=2)
+        p_slice = renderer.begin_render_slice(sim, camera=slice_cam)
+        vol_img = await ec_fdtd.await_image_readback(p_vol, poll_interval_s=0.0)
+        sl_img = await ec_fdtd.await_image_readback(p_slice, poll_interval_s=0.0)
+        return vol_img, sl_img
+
+    vol_img, sl_img = asyncio.run(run_async_renders())
+    assert vol_img.shape == (83, 137, 4)
+    assert sl_img.shape == (83, 137, 4)
+
+    # Convenience async helpers also work end-to-end.
+    vol_img2 = asyncio.run(ec_fdtd.render_volume_async(renderer, sim, camera=cam, poll_interval_s=0.0))
+    sl_img2 = asyncio.run(ec_fdtd.render_slice_async(renderer, sim, camera=slice_cam, poll_interval_s=0.0))
+    assert vol_img2.shape == (83, 137, 4)
+    assert sl_img2.shape == (83, 137, 4)
+
+
+def test_field_streamer_and_async_slice_streaming() -> None:
+    sim = _make_dipole(size=(20, 16, 12), pml=0, source_length=4)
+    pulse = ec_fdtd.gaussian_pulse(num_steps=12, t0=4.0, spread=2.0, amplitude=2.0)
+    sim.run_with_waveforms(pulse, batch_size=6)
+
+    full = sim.read_field("vz")
+    assert full.shape == (12, 17, 21) or full.ndim == 3
+
+    # 1. Standalone non-blocking slice / subvolume / full-field readbacks match read_field() exactly.
+    z_slice = sim.begin_read_slice("vz", axis="z", index=5, stride=(2, 3)).wait()
+    np.testing.assert_array_equal(z_slice, full[5, ::2, ::3])
+
+    y_slice = sim.begin_read_slice("vz", axis="y", index=6, stride=2).wait()
+    np.testing.assert_array_equal(y_slice, full[::2, 6, ::2])
+
+    x_slice = sim.begin_read_slice("vz", axis="x", index=7).wait()
+    np.testing.assert_array_equal(x_slice, full[:, :, 7])
+
+    sub = sim.begin_read_subvolume("vz", offset=(2, 1, 1), size=(10, 8, 6), stride=(2, 2, 2)).wait()
+    np.testing.assert_array_equal(sub, full[1:7:2, 1:9:2, 2:12:2])
+
+    full_async = asyncio.run(ec_fdtd.read_field_async(sim, "vz", poll_interval_s=0.0))
+    np.testing.assert_array_equal(full_async, full)
+
+    # 2. Multi-channel FieldStreamer with asyncio producer/consumer decoupling.
+    streamer = ec_fdtd.FieldStreamer(max_in_flight=4, overflow="drop_oldest")
+    streamer.add_slice(sim, "vz_xy", "vz", axis="z", index=5)
+    streamer.add_slice(sim, "vz_xz", "vz", axis="y", index=8)
+    streamer.add_subvolume(sim, "vz_coarse", "vz", stride=2)
+    assert streamer.channel_names == ["vz_xy", "vz_xz", "vz_coarse"]
+
+    async def run_stream() -> list[ec_fdtd.StreamFrame]:
+        received: list[ec_fdtd.StreamFrame] = []
+
+        async def producer() -> None:
+            for _ in range(6):
+                sim.run_steps(2, batch_size=2)
+                streamer.capture(sim)
+                await asyncio.sleep(0.0)
+            streamer.finish()
+
+        async def consumer() -> None:
+            async for frame in ec_fdtd.stream_frames_async(streamer, poll_interval_s=0.0):
+                received.append(frame)
+
+        await asyncio.gather(producer(), consumer())
+        return received
+
+    frames = asyncio.run(run_stream())
+    assert len(frames) >= 1
+    assert frames[-1].step == sim.current_step
+    assert "vz_xy" in frames[-1] and "vz_xz" in frames[-1] and "vz_coarse" in frames[-1]
+    assert frames[-1]["vz_xy"].shape == full[5, :, :].shape
+    assert frames[-1]["vz_xz"].shape == full[:, 8, :].shape
+    assert frames[-1]["vz_coarse"].shape == full[::2, ::2, ::2].shape
+
+    # 3. Verify drop_oldest never stalls when producer outruns consumer.
+    streamer.reset_stream()
+    for _ in range(10):
+        sim.run_steps(1, batch_size=1)
+        streamer.capture(sim)
+    assert streamer.captured_frames == 10
+    assert streamer.dropped_frames == 6
+    drained = streamer.drain()
+    assert len(drained) == 4
+    assert drained[-1].step == sim.current_step
+
+

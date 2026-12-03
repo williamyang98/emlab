@@ -1,0 +1,136 @@
+use cgmath::Vector3;
+use ec_fdtd_3d::cpml::PmlConfig;
+use ec_fdtd_3d::simulation::Simulation;
+use ec_fdtd_scenarios::setups::{DipoleConfig, create_dipole};
+use gpu_common::primitives::Axis3D;
+use gpu_common::tests::{get_test_harness, get_test_harness_with_limits};
+use visualiser_ui::ec_fdtd_3d_viewer::Quantity;
+use visualiser_ui::offscreen::{OffscreenRenderer, SliceCameraConfig, VolumeCameraConfig};
+
+fn make_excited_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
+    let cfg = DipoleConfig {
+        size: Vector3::new(24, 24, 24),
+        cell_spacing: Vector3::new(1e-3, 1e-3, 1e-3),
+        pml: PmlConfig::disabled(),
+        source_length: 6,
+        source_direction: Axis3D::Z,
+        source_amplitude: 2.0,
+    };
+    let setup = create_dipole(device.clone(), &cfg).unwrap();
+    let mut sim = Simulation::new(device, queue, setup);
+    for _ in 0..8 {
+        sim.step_once();
+    }
+    sim.flush();
+    sim
+}
+
+#[pollster::test]
+async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
+    let (device, queue) = get_test_harness().await;
+    let sim = make_excited_sim(device.clone(), queue.clone());
+    let mut renderer = OffscreenRenderer::new(device, queue, 160, 120).unwrap();
+
+    let cfg_a = VolumeCameraConfig {
+        quantity: Quantity::Voltage,
+        axis: Axis3D::Z,
+        scale_db: 12.0,
+        density: 0.35,
+        yaw: 0.4,
+        pitch: 0.3,
+        ..Default::default()
+    };
+    let frame_a = renderer.render_volume(&sim.setup().grid, &cfg_a);
+    assert_eq!(frame_a.shape(), &[120, 160, 4]);
+
+    let bg = [frame_a[[0, 0, 0]], frame_a[[0, 0, 1]], frame_a[[0, 0, 2]]];
+    let mut non_bg_pixels = 0usize;
+    for y in 0..120 {
+        for x in 0..160 {
+            if frame_a[[y, x, 0]] != bg[0]
+                || frame_a[[y, x, 1]] != bg[1]
+                || frame_a[[y, x, 2]] != bg[2]
+            {
+                non_bg_pixels += 1;
+            }
+        }
+    }
+    assert!(
+        non_bg_pixels > 50,
+        "expected visible volume content, only found {non_bg_pixels} non-background pixels"
+    );
+
+    let cfg_b = VolumeCameraConfig {
+        yaw: 1.8,
+        pitch: -0.4,
+        clip_max: [0.55, 1.0, 1.0],
+        ..cfg_a.clone()
+    };
+    let frame_b = renderer.render_volume(&sim.setup().grid, &cfg_b);
+    assert_eq!(frame_b.shape(), &[120, 160, 4]);
+    let diff_count = frame_a
+        .iter()
+        .zip(frame_b.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        diff_count > 500,
+        "expected camera orbit + clip change to alter frame (only {diff_count} differing bytes)"
+    );
+}
+
+#[pollster::test]
+async fn offscreen_slice_and_resize_and_async_pipeline() {
+    let (device, queue) = get_test_harness().await;
+    let mut sim = make_excited_sim(device.clone(), queue.clone());
+    let mut renderer = OffscreenRenderer::new(device, queue, 128, 96).unwrap();
+
+    // Test pipelined async readbacks overlapped with simulation stepping.
+    let mut pending = Vec::new();
+    for i in 0..4 {
+        let slice_cfg = SliceCameraConfig {
+            quantity: match i % 3 {
+                0 => Quantity::Voltage,
+                1 => Quantity::EdgeCurrent,
+                _ => Quantity::EpsilonR,
+            },
+            axis: Axis3D::Z,
+            z_slice: 12,
+            scale_db: 12.0,
+            ..Default::default()
+        };
+        pending.push(renderer.begin_render_slice(&sim.setup().grid, &slice_cfg));
+        sim.step_once();
+        sim.flush();
+    }
+
+    for mut p in pending {
+        let mut frame = None;
+        for _ in 0..2000 {
+            if let Some(img) = p.try_take(renderer.device()) {
+                frame = Some(img);
+                break;
+            }
+            std::thread::yield_now();
+        }
+        let img = frame.unwrap_or_else(|| p.wait_and_take(renderer.device()));
+        assert_eq!(img.shape(), &[96, 128, 4]);
+    }
+
+    // Resize and verify new output dimensions (including non-256-aligned width!).
+    renderer.resize(137, 83).unwrap();
+    assert_eq!((renderer.width(), renderer.height()), (137, 83));
+    let resized = renderer.render_volume(&sim.setup().grid, &VolumeCameraConfig::default());
+    assert_eq!(resized.shape(), &[83, 137, 4]);
+}
+
+#[pollster::test]
+async fn offscreen_renderer_respects_webgpu_default_limits() {
+    let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
+    let sim = make_excited_sim(device.clone(), queue.clone());
+    let mut renderer = OffscreenRenderer::new(device, queue, 64, 64).unwrap();
+    let vol = renderer.render_volume(&sim.setup().grid, &VolumeCameraConfig::default());
+    assert_eq!(vol.shape(), &[64, 64, 4]);
+    let slice = renderer.render_slice(&sim.setup().grid, &SliceCameraConfig::default());
+    assert_eq!(slice.shape(), &[64, 64, 4]);
+}

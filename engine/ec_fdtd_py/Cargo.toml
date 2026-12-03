@@ -21,6 +21,7 @@ pyo3 = { workspace = true }
 wgpu = { workspace = true }
 # local workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
 visualiser = { path = "../visualiser" }
 visualiser_ui = { path = "../visualiser_ui" }
