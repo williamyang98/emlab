@@ -99,7 +99,7 @@ pub trait SimulationDriver {
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such
 /// as Python `sim.inspect()` / `sim.run_visualiser()`) retain ownership after the window closes.
 pub enum SimulationRef<'a> {
-    Owned(Simulation),
+    Owned(Box<Simulation>),
     Borrowed(&'a mut Simulation),
 }
 
@@ -123,6 +123,9 @@ impl DerefMut for SimulationRef<'_> {
     }
 }
 
+/// Custom stepping callback invoked by [`StepAction::Callback`].
+pub type StepCallback<'a> = Box<dyn FnMut(&mut Simulation, usize) -> Result<(), String> + 'a>;
+
 /// Stepping policy for [`CustomSimulationDriver`].
 pub enum StepAction<'a> {
     /// Step the simulation using constant current sources (`Simulation::run_steps`).
@@ -130,7 +133,7 @@ pub enum StepAction<'a> {
     /// Invoke a custom Rust or Python callback `(sim, steps) -> Result<(), String>`.
     ///
     /// Returning `Err(message)` pauses playback and displays the message in the UI.
-    Callback(Box<dyn FnMut(&mut Simulation, usize) -> Result<(), String> + 'a>),
+    Callback(StepCallback<'a>),
     /// Read-only inspection: disables Start/Stop/Step/Reset controls.
     ReadOnly,
 }
@@ -172,7 +175,7 @@ impl<'a> CustomSimulationDriver<'a> {
         sim: Simulation,
         action: StepAction<'a>,
     ) -> Self {
-        Self::new(title, SimulationRef::Owned(sim), action)
+        Self::new(title, SimulationRef::Owned(Box::new(sim)), action)
     }
 
     pub fn from_borrowed(
@@ -209,7 +212,7 @@ impl<'a> CustomSimulationDriver<'a> {
 
     pub fn into_simulation(self) -> Option<Simulation> {
         match self.sim {
-            SimulationRef::Owned(sim) => Some(sim),
+            SimulationRef::Owned(sim) => Some(*sim),
             SimulationRef::Borrowed(_) => None,
         }
     }

@@ -294,7 +294,7 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
 
     pub fn close(&mut self) {
         self.winit_app.close_window();
-        let _ = DESKTOP_EVENT_LOOP.with(|slot| {
+        DESKTOP_EVENT_LOOP.with(|slot| {
             if let Ok(mut guard) = slot.try_borrow_mut()
                 && let Some(event_loop) = guard.as_mut()
             {

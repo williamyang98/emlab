@@ -111,6 +111,7 @@ impl ComputeCopyToTexture3DEdge {
     }
 
     /// Reconstructs edge current from face currents into a 3D texture.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_pass(
         &mut self,
         command_encoder: &mut wgpu::CommandEncoder,

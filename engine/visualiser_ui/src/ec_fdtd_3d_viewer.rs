@@ -120,7 +120,7 @@ impl Quantity {
         !matches!(self, Self::EdgeCurrent)
     }
 
-    pub fn cell_array<'a>(self, components: &'a GridComponents) -> Option<&'a NdGpuArray<f32, 3>> {
+    pub fn cell_array(self, components: &GridComponents) -> Option<&NdGpuArray<f32, 3>> {
         match self {
             Self::EpsilonR => Some(&components.cell.epsilon_r),
             Self::SigmaK => Some(&components.cell.sigma_k),
@@ -130,11 +130,11 @@ impl Quantity {
     }
 
     /// Buffer for quantities that can be read directly by a topology shader.
-    pub fn direct_data<'a>(
+    pub fn direct_data(
         self,
-        components: &'a GridComponents,
+        components: &GridComponents,
         axis: Axis3D,
-    ) -> Option<&'a NdGpuArray<f32, 3>> {
+    ) -> Option<&NdGpuArray<f32, 3>> {
         match self {
             Self::Voltage => Some(components.voltage.get_axis(axis)),
             Self::FaceCurrent => Some(components.current.get_axis(axis)),

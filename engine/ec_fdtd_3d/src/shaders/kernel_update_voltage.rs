@@ -95,6 +95,7 @@ impl KernelUpdateVoltage {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_bind_groups(
         &self,
         voltage: &Vector3<&NdGpuArray<f32, 3>>,
@@ -185,6 +186,7 @@ impl KernelUpdateVoltage {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_pass(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,

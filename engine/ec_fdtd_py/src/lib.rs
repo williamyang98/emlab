@@ -36,6 +36,13 @@ use crate::{
     window::{PyPendingProbeReadback, PyWindow},
 };
 
+type PyPortViPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
+type PyGridLinesTriple<'py> = (
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+    Bound<'py, PyArray1<f32>>,
+);
+
 static DEFAULT_CONTEXT: OnceLock<Result<WgpuContext, String>> = OnceLock::new();
 
 fn default_wgpu_context() -> PyResult<WgpuContext> {
@@ -312,7 +319,7 @@ impl PyPortProbe {
         &self,
         py: Python<'py>,
         probe_matrix: &Bound<'_, PyAny>,
-    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    ) -> PyResult<PyPortViPair<'py>> {
         let raw = extract_matrix_f32(probe_matrix)?;
         let max_id = [
             self.inner.v_probe_id,
@@ -669,14 +676,7 @@ impl PySimulation {
             .map_err(PyValueError::new_err)
     }
 
-    fn get_grid_lines<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-        Bound<'py, PyArray1<f32>>,
-    )> {
+    fn get_grid_lines<'py>(&self, py: Python<'py>) -> PyResult<PyGridLinesTriple<'py>> {
         let lines = &self.sim()?.setup().grid.grid_lines;
         Ok((
             lines.x.cpu.clone().into_pyarray(py),

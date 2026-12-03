@@ -135,6 +135,7 @@ impl KernelBakeRlc {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn create_pass(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,

@@ -35,8 +35,8 @@ async fn gpu_current_source_write_populates_uniform_params_for_each_axis() {
     for (direction, [nz, ny, nx]) in cases {
         let mut source = GpuCurrentSource::new(device.clone(), Some("test_source"));
         source.cpu = CurrentSource {
-            offset: offset.clone(),
-            size: size.clone(),
+            offset,
+            size,
             direction,
             value: current_value,
         };
@@ -134,6 +134,7 @@ async fn copy_voltage_current_to_gpu_uploads_every_component() {
 
 
 #[pollster::test]
+#[allow(clippy::reversed_empty_ranges)] // ndarray::s![1..-1] uses negative indices for end-relative slicing
 async fn bake_materials_unit_empty_grid() {
     let (device, queue) = get_test_harness().await;
     let size = Vector3 { x: 5, y: 5, z: 5 };

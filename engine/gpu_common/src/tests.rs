@@ -17,8 +17,7 @@ static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
     let adapter = pollster::block_on(
         instance.request_adapter(&wgpu::RequestAdapterOptions::default())
     );
-    let adapter = adapter.ok().unwrap();
-    adapter
+    adapter.ok().unwrap()
 });
 
 static TEST_DEVICE_QUEUE: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(|| {

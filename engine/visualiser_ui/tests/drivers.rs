@@ -282,8 +282,10 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     });
     assert!(driver.has_bottom_panel());
 
-    let mut vis = OverlayVisibility::default();
-    vis.highlighted = Some(OverlayHighlight::Probe(1));
+    let vis = OverlayVisibility {
+        highlighted: Some(OverlayHighlight::Probe(1)),
+        ..Default::default()
+    };
     driver.set_overlay_visibility(vis);
 
     let egui_ctx = egui::Context::default();

@@ -660,9 +660,7 @@ impl FieldStreamer {
         if self.ready.len() + self.in_flight.len() >= self.max_in_flight {
             match self.overflow {
                 OverflowPolicy::DropOldest => {
-                    if self.ready.pop_front().is_some() {
-                        self.dropped_frames += 1;
-                    } else if self.in_flight.pop_front().is_some() {
+                    if self.ready.pop_front().is_some() || self.in_flight.pop_front().is_some() {
                         self.dropped_frames += 1;
                     }
                 }

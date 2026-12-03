@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 
-pub const EPSILON_0: f32 = 8.854_187_8e-12;
+pub const EPSILON_0: f32 = 8.854_188e-12;
 pub const MU_0: f32 = 1.256_637_1e-6;
 /// Default dimensionless CFS pole-shift ratio `alpha_max / sigma_max`.
 ///

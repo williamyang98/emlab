@@ -1,7 +1,6 @@
 use crate::{
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
-    overlays::OverlayVisibility,
     volume_viewer::VolumeViewer,
 };
 
@@ -230,7 +229,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             let vis = self
                 .driver
                 .overlay_visibility()
-                .unwrap_or_else(OverlayVisibility::default);
+                .unwrap_or_default();
             self.volume_viewer.set_scene_overlay(overlay.clone(), vis);
             self.grid_viewer.set_scene_overlay(overlay, vis);
             match self.viewer_kind {

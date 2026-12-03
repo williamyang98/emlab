@@ -159,7 +159,9 @@ async fn render_grid_viewer_into_egui_target(
 fn count_strongly_coloured_pixels_bgra(pixels: &[u8]) -> usize {
     // Positive values paint bright green (G > 180, B < 50, R < 50) and negative values paint bright red.
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .filter(|px| {
             let b = px[0];
             let g = px[1];

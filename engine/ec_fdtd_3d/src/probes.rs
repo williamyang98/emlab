@@ -44,14 +44,14 @@ impl FieldComponent {
         }
     }
 
-    pub fn array<'a>(self, grid: &'a Grid) -> &'a NdGpuArrayBinding<f32, 3> {
+    pub fn array(self, grid: &Grid) -> &NdGpuArrayBinding<f32, 3> {
         match self {
             Self::Voltage(axis) => grid.voltage.get_axis(axis),
             Self::Current(axis) => grid.current.get_axis(axis),
         }
     }
 
-    pub fn array_mut<'a>(self, grid: &'a mut Grid) -> &'a mut NdGpuArrayBinding<f32, 3> {
+    pub fn array_mut(self, grid: &mut Grid) -> &mut NdGpuArrayBinding<f32, 3> {
         match self {
             Self::Voltage(axis) => grid.voltage.get_axis_mut(axis),
             Self::Current(axis) => grid.current.get_axis_mut(axis),

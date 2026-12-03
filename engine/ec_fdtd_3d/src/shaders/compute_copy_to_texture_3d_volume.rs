@@ -107,6 +107,7 @@ impl ComputeCopyToTexture3DVolume {
     }
 
     /// Copies one directly stored scalar field into a 3D texture.
+    #[allow(clippy::too_many_arguments)]
     pub fn create_pass(
         &mut self,
         command_encoder: &mut wgpu::CommandEncoder,

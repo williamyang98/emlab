@@ -213,15 +213,21 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
 async fn setup_builders_return_err_for_invalid_configs() {
     let (device, _queue) = get_test_harness().await;
 
-    let mut bad_dipole = DipoleConfig::default();
-    bad_dipole.source_length = 0;
+    let bad_dipole = DipoleConfig {
+        source_length: 0,
+        ..Default::default()
+    };
     assert!(create_dipole(device.clone(), &bad_dipole).is_err());
 
-    let mut bad_se = SingleEndedPairConfig::default();
-    bad_se.substrate_thickness = 100;
+    let bad_se = SingleEndedPairConfig {
+        substrate_thickness: 100,
+        ..Default::default()
+    };
     assert!(create_single_ended_pair(device.clone(), &bad_se).is_err());
 
-    let mut bad_diff = DifferentialPairConfig::default();
-    bad_diff.trace_gap = 0;
+    let bad_diff = DifferentialPairConfig {
+        trace_gap: 0,
+        ..Default::default()
+    };
     assert!(create_differential_pair(device, &bad_diff).is_err());
 }

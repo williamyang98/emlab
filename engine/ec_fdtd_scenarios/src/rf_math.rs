@@ -636,6 +636,7 @@ fn safe_div(num: Complex64, den: Complex64) -> Complex64 {
 
 /// Extracts `Z0(f)`, `eps_eff(f)`, `S11(f)`, and `S21(f)` from two spatially co-located `(V, I)`
 /// port traces.
+#[allow(clippy::too_many_arguments)]
 pub fn extract_two_port_network(
     v1_t: &[f64],
     i1_t: &[f64],
