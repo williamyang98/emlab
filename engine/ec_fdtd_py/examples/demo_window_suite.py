@@ -23,6 +23,7 @@ import math
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
+import sys
 
 import numpy as np
 from numpy.typing import NDArray
@@ -469,7 +470,7 @@ def run_suite_sync(headless: bool, no_wait: bool) -> int:
                 "step": case.sim.current_step,
             }
             tag = "PASS" if passed else "FAIL"
-            print(f"  [{tag}] {case.name}: {report['summary']}")
+            print(f"  [{tag}] {case.name}: {report['summary']}", flush=True)
             if win is not None:
                 win.set_report(**report)
                 win.set_suite_items(suite_state)
@@ -478,13 +479,13 @@ def run_suite_sync(headless: bool, no_wait: bool) -> int:
 
         elapsed = time.perf_counter() - t_start
         n_pass = sum(1 for item in suite_state if item["status"] == "passed")
-        print(f"\nSuite finished in {elapsed:.2f}s: {n_pass}/{len(cases)} PASSED")
+        print(f"\nSuite finished in {elapsed:.2f}s: {n_pass}/{len(cases)} PASSED", flush=True)
         return True
 
     try:
         completed = execute_all()
         if win is not None and completed and not no_wait:
-            print("Window remains interactive — click tests in Suite Overview, click 'Run All', or close.")
+            print("Window remains interactive — click tests in Suite Overview, click 'Run All', or close.", flush=True)
             while win.poll(timeout_ms=16.0, redraw=False):
                 action = win.take_action()
                 if action == "run_all":
@@ -556,13 +557,13 @@ async def run_suite_async(headless: bool, no_wait: bool) -> int:
                 "step": case.sim.current_step,
             }
             tag = "PASS" if passed else "FAIL"
-            print(f"  [{tag}] {case.name}: {report['summary']}")
+            print(f"  [{tag}] {case.name}: {report['summary']}", flush=True)
             if win is not None:
                 win.set_report(**report)
                 win.set_suite_items(suite_state)
                 win.poll(sim=case.sim, timeout_ms=0.0)
 
-        print(f"\nAsyncio suite finished ({ticks} concurrent event-loop heartbeat ticks recorded).")
+        print(f"\nAsyncio suite finished ({ticks} concurrent event-loop heartbeat ticks recorded).", flush=True)
         if win is not None and not no_wait:
             await ec_fdtd.pump_window_until_closed(win)
     finally:
@@ -575,6 +576,7 @@ async def run_suite_async(headless: bool, no_wait: bool) -> int:
 
 
 def main() -> int:
+    sys.stdout.reconfigure(encoding='utf-8')
     parser = argparse.ArgumentParser(description="EC-FDTD Python multi-test visualiser demo")
     parser.add_argument("--async", dest="use_async", action="store_true", help="Run inside asyncio")
     parser.add_argument("--headless", action="store_true", help="Skip opening native window")
