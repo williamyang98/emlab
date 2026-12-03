@@ -64,7 +64,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         var beta = 0.0;
         if (R < params.max_R) {
             alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.1)
-            beta = (-dt+2.0*C)/(dt+2.0*C); // @equation(3.3.4)
+            beta = (-dt+2.0*R*C)/(dt+2.0*R*C); // @equation(3.3.4)
         } else { // limit R->inf
             alpha = dt/C;
             beta = 1.0;
@@ -82,7 +82,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         var beta = 0.0;
         if (R < params.max_R) {
             alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.2)
-            beta = (-dt+2.0*C)/(dt+2.0*C); // @equation(3.3.5)
+            beta = (-dt+2.0*R*C)/(dt+2.0*R*C); // @equation(3.3.5)
         } else { // limit R->inf
             alpha = dt/C;
             beta = 1.0;
@@ -100,7 +100,7 @@ fn main(@builtin(global_invocation_id) _index: vec3<u32>) {
         var beta = 0.0;
         if (R < params.max_R) {
             alpha = (2.0*dt*R)/(dt + 2.0*R*C); // @equation(3.3.3)
-            beta = (-dt+2.0*C)/(dt+2.0*C); // @equation(3.3.6)
+            beta = (-dt+2.0*R*C)/(dt+2.0*R*C); // @equation(3.3.6)
         } else { // limit R->inf
             alpha = dt/C;
             beta = 1.0;
