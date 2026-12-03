@@ -3,6 +3,13 @@ use cgmath::Vector3;
 
 pub const EPSILON_0: f32 = 8.854_187_8e-12;
 pub const MU_0: f32 = 1.256_637_1e-6;
+/// Default dimensionless CFS pole-shift ratio `alpha_max / sigma_max`.
+///
+/// Keeping this around `5e-4` places the CFS cutoff frequency `f_alpha = alpha_max / (2*pi*eps_0)`
+/// roughly two orders of magnitude below the resolved FDTD passband (~4000 cells/wavelength),
+/// preventing low-frequency / DC waves from stalling inside the CPML and rebounding off the outer
+/// PEC walls while still damping evanescent late-time tails.
+pub const DEFAULT_CPML_ALPHA_FACTOR: f32 = 0.0005;
 
 /// Per-sample 1D CPML coefficients packed to match WGSL `CpmlCoefficients` (16 bytes).
 ///
@@ -101,7 +108,7 @@ impl PmlConfig {
             ),
             polynomial_order: 3.0,
             kappa_max: 1.0,
-            alpha_factor: 0.05,
+            alpha_factor: DEFAULT_CPML_ALPHA_FACTOR,
             alpha_order: 1.0,
             sigma_factor: 1.0,
             epsilon_r_eff: 1.0,
@@ -118,7 +125,7 @@ impl PmlConfig {
             ),
             polynomial_order: 3.0,
             kappa_max: 1.0,
-            alpha_factor: 0.05,
+            alpha_factor: DEFAULT_CPML_ALPHA_FACTOR,
             alpha_order: 1.0,
             sigma_factor: 1.0,
             epsilon_r_eff: 1.0,

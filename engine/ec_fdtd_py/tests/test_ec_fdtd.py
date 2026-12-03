@@ -542,4 +542,41 @@ def test_courant_number_and_stop_conditions() -> None:
     assert res_combo.peak_energy > 0.0
 
 
+def test_probe_spatial_and_temporal_stride_and_interior_energy() -> None:
+    sim = _make_dipole(size=(20, 20, 16), pml=4, source_length=4)
+
+    with pytest.raises(ValueError):
+        sim.add_interior_energy_probe("bad_spatial", "vz", stride=0)
+    with pytest.raises(ValueError):
+        sim.add_interior_energy_probe("bad_temporal", "vz", sample_stride=0)
+
+    id_full = sim.add_interior_energy_probe("int_full", "vz")
+    id_strided = sim.add_interior_energy_probe("int_strided", "vz", stride=(2, 2, 2))
+    id_sparse = sim.add_interior_energy_probe("int_sparse", "vz", stride=2, sample_stride=4)
+
+    pulse = ec_fdtd.gaussian_pulse(num_steps=13, t0=4.0, spread=2.0, amplitude=2.0)
+    sim.run_with_waveforms(pulse, batch_size=8, record_stride=1)
+    probes = sim.read_probes()
+    assert probes.shape == (13, 3)
+
+    # Temporal stride=4 updates on multiples of 4 and holds previous value otherwise.
+    for s in range(13):
+        if s % 4 == 0:
+            np.testing.assert_allclose(probes[s, id_sparse], probes[s, id_strided], rtol=1e-6, atol=1e-7)
+        else:
+            assert probes[s, id_sparse] == probes[(s // 4) * 4, id_strided]
+
+    # Spatial stride=(2,2,2) matches NumPy sum-of-squares over the interior subvolume.
+    vz = sim.read_field("vz")
+    interior = vz[4:12, 4:16, 4:16]
+    np.testing.assert_allclose(probes[-1, id_full], float(np.sum(interior**2)), rtol=1e-5, atol=1e-6)
+    np.testing.assert_allclose(
+        probes[-1, id_strided],
+        float(np.sum(interior[::2, ::2, ::2] ** 2)),
+        rtol=1e-5,
+        atol=1e-6,
+    )
+
+
+
 

@@ -918,7 +918,16 @@ impl PySimulation {
 
     // --- Probes ---
 
-    #[pyo3(signature = (label, field, offset, size = (1, 1, 1), reduction = "sum"))]
+    #[pyo3(signature = (
+        label,
+        field,
+        offset,
+        size = (1, 1, 1),
+        reduction = "sum",
+        stride = None,
+        sample_stride = 1
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_probe(
         &mut self,
         label: &str,
@@ -926,14 +935,19 @@ impl PySimulation {
         offset: (u32, u32, u32),
         size: (u32, u32, u32),
         reduction: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        sample_stride: u32,
     ) -> PyResult<usize> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
         let spec = ProbeSpec::box_probe(
             label,
             parse_field_component(field)?,
             parse_vec3_u32(offset),
             parse_vec3_u32(size),
             parse_reduction(reduction)?,
-        );
+        )
+        .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
+        .with_sample_stride(sample_stride);
         self.sim_mut()?
             .add_probe(spec)
             .map_err(PyValueError::new_err)
@@ -964,17 +978,55 @@ impl PySimulation {
             .map_err(PyValueError::new_err)
     }
 
-    fn add_domain_energy_probe(&mut self, label: &str, field: &str) -> PyResult<usize> {
+    #[pyo3(signature = (label, field, stride = None, sample_stride = 1))]
+    fn add_domain_energy_probe(
+        &mut self,
+        label: &str,
+        field: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        sample_stride: u32,
+    ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
-        let spec = ProbeSpec::domain_energy(label, comp, &self.sim()?.setup().grid);
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let spec = ProbeSpec::domain_energy(label, comp, &self.sim()?.setup().grid)
+            .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_sample_stride(sample_stride);
         self.sim_mut()?
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
 
-    fn add_domain_max_abs_probe(&mut self, label: &str, field: &str) -> PyResult<usize> {
+    #[pyo3(signature = (label, field, stride = None, sample_stride = 1))]
+    fn add_interior_energy_probe(
+        &mut self,
+        label: &str,
+        field: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        sample_stride: u32,
+    ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
-        let spec = ProbeSpec::domain_max_abs(label, comp, &self.sim()?.setup().grid);
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let spec = ProbeSpec::interior_energy(label, comp, &self.sim()?.setup().grid)
+            .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_sample_stride(sample_stride);
+        self.sim_mut()?
+            .add_probe(spec)
+            .map_err(PyValueError::new_err)
+    }
+
+    #[pyo3(signature = (label, field, stride = None, sample_stride = 1))]
+    fn add_domain_max_abs_probe(
+        &mut self,
+        label: &str,
+        field: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        sample_stride: u32,
+    ) -> PyResult<usize> {
+        let comp = parse_field_component(field)?;
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let spec = ProbeSpec::domain_max_abs(label, comp, &self.sim()?.setup().grid)
+            .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_sample_stride(sample_stride);
         self.sim_mut()?
             .add_probe(spec)
             .map_err(PyValueError::new_err)

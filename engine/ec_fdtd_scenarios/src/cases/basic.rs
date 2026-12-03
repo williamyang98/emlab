@@ -57,43 +57,21 @@ impl DipoleScenario {
             FieldComponent::Voltage(config.source_direction),
             Vector3::new(obs_x, cy, cz),
         ))?;
-        let pml = &config.pml.thickness;
-        let interior_offset = Vector3::new(pml.x.neg as u32, pml.y.neg as u32, pml.z.neg as u32);
-        let interior_size = Vector3::new(
-            config
-                .size
-                .x
-                .saturating_sub(pml.x.neg + pml.x.pos)
-                .max(1) as u32,
-            config
-                .size
-                .y
-                .saturating_sub(pml.y.neg + pml.y.pos)
-                .max(1) as u32,
-            config
-                .size
-                .z
-                .saturating_sub(pml.z.neg + pml.z.pos)
-                .max(1) as u32,
-        );
-        let add_interior_energy = |sim: &mut Simulation,
-                                   label: &str,
-                                   axis: Axis3D|
-         -> Result<usize, String> {
-            let mut spec = ProbeSpec::domain_energy(
-                label,
-                FieldComponent::Voltage(axis),
-                &sim.setup().grid,
-            );
-            if config.pml.is_enabled() {
-                spec.offset = interior_offset;
-                spec.size = interior_size;
-            }
-            sim.add_probe(spec)
-        };
-        let ex_id = add_interior_energy(&mut sim, "vx_interior_energy", Axis3D::X)?;
-        let ey_id = add_interior_energy(&mut sim, "vy_interior_energy", Axis3D::Y)?;
-        let ez_id = add_interior_energy(&mut sim, "vz_interior_energy", Axis3D::Z)?;
+        let ex_id = sim.add_probe(ProbeSpec::interior_energy(
+            "vx_interior_energy",
+            FieldComponent::Voltage(Axis3D::X),
+            &sim.setup().grid,
+        ))?;
+        let ey_id = sim.add_probe(ProbeSpec::interior_energy(
+            "vy_interior_energy",
+            FieldComponent::Voltage(Axis3D::Y),
+            &sim.setup().grid,
+        ))?;
+        let ez_id = sim.add_probe(ProbeSpec::interior_energy(
+            "vz_interior_energy",
+            FieldComponent::Voltage(Axis3D::Z),
+            &sim.setup().grid,
+        ))?;
 
         Ok((
             sim,
@@ -300,10 +278,17 @@ impl Scenario for DipoleScenario {
     }
 }
 
+/// Full duration of the resolved zero-DC bipolar pulse for the basic microstrip scenarios
+/// (`t0 = 90`, `sigma = 18` -> `step = 0..=180`, symmetric so `sum(I) == 0` identically and
+/// well-resolved at ~18 cells/λ in FR-4 without Nyquist checkerboard ringing).
+const LINE_PULSE_STEPS: usize = 181;
+const LINE_CPML_TRANSIT_MARGIN: f64 = 1.35;
+
 /// Single-ended microstrip line validating guided wave confinement under the signal trace vs
 /// off-trace substrate field.
 pub struct SingleEndedMicrostripScenario {
     config: SingleEndedPairConfig,
+    dt: f64,
     under_probe_id: usize,
     off_probe_id: usize,
 }
@@ -316,6 +301,7 @@ impl SingleEndedMicrostripScenario {
     ) -> Result<(Simulation, Self), String> {
         let setup = create_single_ended_pair(device.clone(), &config)?;
         let mut sim = Simulation::new_baked(device, queue, setup);
+        let dt = sim.setup().grid.dt as f64;
 
         let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
         let trace_center_y = (config.trace_y_range().start + config.trace_width / 2) as u32;
@@ -343,10 +329,17 @@ impl SingleEndedMicrostripScenario {
             sim,
             Self {
                 config,
+                dt,
                 under_probe_id,
                 off_probe_id,
             },
         ))
+    }
+
+    fn max_propagation_m(&self) -> f64 {
+        let port_x = self.config.port_x();
+        let cells = port_x.max(self.config.size.x.saturating_sub(port_x)).max(1);
+        (cells as f64) * (self.config.cell_spacing.x as f64)
     }
 }
 
@@ -365,11 +358,24 @@ impl Scenario for SingleEndedMicrostripScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        160
+        self.stop_condition(self.dt).max_steps(self.dt)
+    }
+
+    fn stop_condition(&self, dt: f64) -> StopCondition {
+        let eps_eff = 0.5 * (self.config.substrate_epsilon_r as f64 + 1.0);
+        StopCondition::transits(
+            self.max_propagation_m(),
+            eps_eff.max(1.0),
+            LINE_CPML_TRANSIT_MARGIN,
+            (LINE_PULSE_STEPS as f64) * dt,
+        )
     }
 
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
-        let arg = (step as f32 - 14.0) / 3.5;
+        if step >= LINE_PULSE_STEPS {
+            return 0.0;
+        }
+        let arg = (step as f32 - 90.0) / 18.0;
         self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp())
     }
 
@@ -476,6 +482,7 @@ impl Scenario for SingleEndedMicrostripScenario {
 /// virtual ground (`V_mid == 0`) along the symmetry midplane.
 pub struct DifferentialPairScenario {
     config: DifferentialPairConfig,
+    dt: f64,
     pos_probe_id: usize,
     neg_probe_id: usize,
     mid_probe_id: usize,
@@ -489,6 +496,7 @@ impl DifferentialPairScenario {
     ) -> Result<(Simulation, Self), String> {
         let setup = create_differential_pair(device.clone(), &config)?;
         let mut sim = Simulation::new_baked(device, queue, setup);
+        let dt = sim.setup().grid.dt as f64;
 
         let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
         let pos_y = (config.pos_trace_y_range().start + config.trace_width / 2) as u32;
@@ -522,11 +530,18 @@ impl DifferentialPairScenario {
             sim,
             Self {
                 config,
+                dt,
                 pos_probe_id,
                 neg_probe_id,
                 mid_probe_id,
             },
         ))
+    }
+
+    fn max_propagation_m(&self) -> f64 {
+        let port_x = self.config.port_x();
+        let cells = port_x.max(self.config.size.x.saturating_sub(port_x)).max(1);
+        (cells as f64) * (self.config.cell_spacing.x as f64)
     }
 }
 
@@ -545,11 +560,24 @@ impl Scenario for DifferentialPairScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        160
+        self.stop_condition(self.dt).max_steps(self.dt)
+    }
+
+    fn stop_condition(&self, dt: f64) -> StopCondition {
+        let eps_eff = 0.5 * (self.config.substrate_epsilon_r as f64 + 1.0);
+        StopCondition::transits(
+            self.max_propagation_m(),
+            eps_eff.max(1.0),
+            LINE_CPML_TRANSIT_MARGIN,
+            (LINE_PULSE_STEPS as f64) * dt,
+        )
     }
 
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
-        let arg = (step as f32 - 14.0) / 3.5;
+        if step >= LINE_PULSE_STEPS {
+            return 0.0;
+        }
+        let arg = (step as f32 - 90.0) / 18.0;
         let pulse = self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp());
         if source_idx == 0 { pulse } else { -pulse }
     }

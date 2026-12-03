@@ -62,6 +62,7 @@ impl Default for SingleEndedPairConfig {
     fn default() -> Self {
         let mut pml = PmlConfig::uniform(12);
         pml.thickness.z = PmlFaceThickness::uniform(6);
+        pml.epsilon_r_eff = 0.5 * (FR4_EPSILON_R + 1.0);
         Self {
             size: Vector3::new(256, 128, 32),
             cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
@@ -129,6 +130,7 @@ impl Default for DifferentialPairConfig {
     fn default() -> Self {
         let mut pml = PmlConfig::uniform(12);
         pml.thickness.z = PmlFaceThickness::uniform(6);
+        pml.epsilon_r_eff = 0.5 * (FR4_EPSILON_R + 1.0);
         Self {
             size: Vector3::new(256, 128, 32),
             cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),

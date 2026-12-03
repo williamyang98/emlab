@@ -77,7 +77,8 @@ pub enum ProbeReduction {
     SumSquares = 3,
 }
 
-/// Descriptor for one scalar GPU probe evaluated over `[offset .. offset + size)` of a field.
+/// Descriptor for one scalar GPU probe evaluated over `[offset .. offset + size)` of a field,
+/// optionally subsampled spatially via `stride` and/or temporally via `sample_stride`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeSpec {
     pub label: String,
@@ -85,6 +86,11 @@ pub struct ProbeSpec {
     pub offset: Vector3<u32>,
     pub size: Vector3<u32>,
     pub reduction: ProbeReduction,
+    /// Spatial subsampling stride along `(x, y, z)` (`(1, 1, 1)` visits every element).
+    pub stride: Vector3<u32>,
+    /// Temporal subsampling stride in recorded samples (`1` evaluates on every recorded sample;
+    /// `N > 1` evaluates when `sample_index % N == 0` and holds the previous value on skipped steps).
+    pub sample_stride: u32,
 }
 
 impl ProbeSpec {
@@ -95,6 +101,8 @@ impl ProbeSpec {
             offset: pos,
             size: Vector3::new(1, 1, 1),
             reduction: ProbeReduction::Sum,
+            stride: Vector3::new(1, 1, 1),
+            sample_stride: 1,
         }
     }
 
@@ -111,6 +119,8 @@ impl ProbeSpec {
             offset,
             size,
             reduction,
+            stride: Vector3::new(1, 1, 1),
+            sample_stride: 1,
         }
     }
 
@@ -132,6 +142,8 @@ impl ProbeSpec {
             offset,
             size,
             reduction: ProbeReduction::Sum,
+            stride: Vector3::new(1, 1, 1),
+            sample_stride: 1,
         }
     }
 
@@ -144,6 +156,51 @@ impl ProbeSpec {
             offset: Vector3::new(0, 0, 0),
             size: Vector3::new(nx as u32, ny as u32, nz as u32),
             reduction: ProbeReduction::SumSquares,
+            stride: Vector3::new(1, 1, 1),
+            sample_stride: 1,
+        }
+    }
+
+    /// Non-PML interior sum-of-squares energy probe for one field component.
+    ///
+    /// Excludes the CPML boundary slabs when CPML is enabled (falling back to the full domain
+    /// when CPML is disabled). Chain `.with_stride(...)` or `.with_sample_stride(...)` to reduce
+    /// GPU summation overhead on long runs.
+    pub fn interior_energy(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
+        let [nz, ny, nx] = field.shape(grid);
+        if !grid.pml.is_enabled() {
+            return Self::domain_energy(label, field, grid);
+        }
+        let t = &grid.pml.thickness;
+        let ox = t.x.neg.min(nx.saturating_sub(1));
+        let oy = t.y.neg.min(ny.saturating_sub(1));
+        let oz = t.z.neg.min(nz.saturating_sub(1));
+        let sx = grid
+            .size
+            .x
+            .saturating_sub(t.x.neg + t.x.pos)
+            .max(1)
+            .min(nx.saturating_sub(ox));
+        let sy = grid
+            .size
+            .y
+            .saturating_sub(t.y.neg + t.y.pos)
+            .max(1)
+            .min(ny.saturating_sub(oy));
+        let sz = grid
+            .size
+            .z
+            .saturating_sub(t.z.neg + t.z.pos)
+            .max(1)
+            .min(nz.saturating_sub(oz));
+        Self {
+            label: label.into(),
+            field,
+            offset: Vector3::new(ox as u32, oy as u32, oz as u32),
+            size: Vector3::new(sx as u32, sy as u32, sz as u32),
+            reduction: ProbeReduction::SumSquares,
+            stride: Vector3::new(1, 1, 1),
+            sample_stride: 1,
         }
     }
 
@@ -156,7 +213,28 @@ impl ProbeSpec {
             offset: Vector3::new(0, 0, 0),
             size: Vector3::new(nx as u32, ny as u32, nz as u32),
             reduction: ProbeReduction::MaxAbs,
+            stride: Vector3::new(1, 1, 1),
+            sample_stride: 1,
         }
+    }
+
+    /// Sets the 3D spatial subsampling stride `(sx, sy, sz)` (each axis must be `>= 1`).
+    pub fn with_stride(mut self, stride: Vector3<u32>) -> Self {
+        self.stride = stride;
+        self
+    }
+
+    /// Sets a uniform 3D spatial subsampling stride `(s, s, s)` (`s >= 1`).
+    pub fn with_uniform_stride(mut self, stride: u32) -> Self {
+        self.stride = Vector3::new(stride, stride, stride);
+        self
+    }
+
+    /// Sets the temporal sampling stride (`N >= 1`): evaluates the probe every `N`-th recorded
+    /// sample and reuses the previous value in between without reading the 3D field buffer.
+    pub fn with_sample_stride(mut self, sample_stride: u32) -> Self {
+        self.sample_stride = sample_stride;
+        self
     }
 
     pub fn validate(&self, grid: &Grid) -> Result<(), String> {
@@ -164,6 +242,18 @@ impl ProbeSpec {
             return Err(format!(
                 "Probe '{}' size must be >= 1 on every axis (got {:?})",
                 self.label, self.size
+            ));
+        }
+        if self.stride.x == 0 || self.stride.y == 0 || self.stride.z == 0 {
+            return Err(format!(
+                "Probe '{}' spatial stride must be >= 1 on every axis (got {:?})",
+                self.label, self.stride
+            ));
+        }
+        if self.sample_stride == 0 {
+            return Err(format!(
+                "Probe '{}' sample_stride must be >= 1 (got 0)",
+                self.label
             ));
         }
         let [nz, ny, nx] = self.field.shape(grid);
@@ -416,6 +506,10 @@ impl ProbeRecorder {
                     size_y: spec.size.y,
                     size_z: spec.size.z,
                     output_slot: slot as u32,
+                    stride_x: spec.stride.x,
+                    stride_y: spec.stride.y,
+                    stride_z: spec.stride.z,
+                    sample_stride: spec.sample_stride,
                 });
             }
 

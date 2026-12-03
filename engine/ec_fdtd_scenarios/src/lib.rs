@@ -153,27 +153,35 @@ impl ScenarioId {
                 source_length: 8,
                 ..DipoleConfig::default()
             }),
-            Self::SingleEndedMicrostrip => ScenarioConfig::SingleEnded(SingleEndedPairConfig {
-                size: Vector3::new(80, 48, 28),
-                pml: PmlConfig::uniform(8),
-                bottom_air_cells: 2,
-                metal_thickness: 1,
-                substrate_thickness: 4,
-                trace_width: 4,
-                port_margin_x: 4,
-                ..SingleEndedPairConfig::default()
-            }),
-            Self::DifferentialPair => ScenarioConfig::Differential(DifferentialPairConfig {
-                size: Vector3::new(80, 56, 28),
-                pml: PmlConfig::uniform(8),
-                bottom_air_cells: 2,
-                metal_thickness: 1,
-                substrate_thickness: 4,
-                trace_width: 4,
-                trace_gap: 4,
-                port_margin_x: 4,
-                ..DifferentialPairConfig::default()
-            }),
+            Self::SingleEndedMicrostrip => {
+                let mut pml = PmlConfig::uniform(8);
+                pml.epsilon_r_eff = 0.5 * (setups::FR4_EPSILON_R + 1.0);
+                ScenarioConfig::SingleEnded(SingleEndedPairConfig {
+                    size: Vector3::new(80, 48, 28),
+                    pml,
+                    bottom_air_cells: 2,
+                    metal_thickness: 1,
+                    substrate_thickness: 4,
+                    trace_width: 4,
+                    port_margin_x: 4,
+                    ..SingleEndedPairConfig::default()
+                })
+            }
+            Self::DifferentialPair => {
+                let mut pml = PmlConfig::uniform(8);
+                pml.epsilon_r_eff = 0.5 * (setups::FR4_EPSILON_R + 1.0);
+                ScenarioConfig::Differential(DifferentialPairConfig {
+                    size: Vector3::new(80, 56, 28),
+                    pml,
+                    bottom_air_cells: 2,
+                    metal_thickness: 1,
+                    substrate_thickness: 4,
+                    trace_width: 4,
+                    trace_gap: 4,
+                    port_margin_x: 4,
+                    ..DifferentialPairConfig::default()
+                })
+            }
             Self::Microstrip50OhmFr4 => {
                 ScenarioConfig::MicrostripZ0(MicrostripSpec::fr4_standard_50ohm())
             }

@@ -543,6 +543,8 @@ class Simulation:
         offset: tuple[int, int, int],
         size: tuple[int, int, int] = (1, 1, 1),
         reduction: ReductionName = "sum",
+        stride: int | tuple[int, int, int] | None = None,
+        sample_stride: int = 1,
     ) -> int: ...
 
     def add_point_probe(
@@ -560,8 +562,27 @@ class Simulation:
         length: int,
     ) -> int: ...
 
-    def add_domain_energy_probe(self, label: str, field: FieldName) -> int: ...
-    def add_domain_max_abs_probe(self, label: str, field: FieldName) -> int: ...
+    def add_domain_energy_probe(
+        self,
+        label: str,
+        field: FieldName,
+        stride: int | tuple[int, int, int] | None = None,
+        sample_stride: int = 1,
+    ) -> int: ...
+    def add_interior_energy_probe(
+        self,
+        label: str,
+        field: FieldName,
+        stride: int | tuple[int, int, int] | None = None,
+        sample_stride: int = 1,
+    ) -> int: ...
+    def add_domain_max_abs_probe(
+        self,
+        label: str,
+        field: FieldName,
+        stride: int | tuple[int, int, int] | None = None,
+        sample_stride: int = 1,
+    ) -> int: ...
     def add_microstrip_port(
         self,
         label: str,

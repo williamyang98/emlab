@@ -541,3 +541,108 @@ async fn stop_condition_variants_and_run_until_stop() {
     assert!(res_decay.steps_run >= 16 && res_decay.steps_run <= 128);
     assert!(res_decay.peak_energy > 0.0);
 }
+
+#[pollster::test]
+async fn probe_spatial_and_temporal_stride_match_cpu_reference() {
+    let (device, queue) = get_test_harness().await;
+    let setup = build_compact_dipole(device.clone());
+    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+
+    // Validation rejects zero spatial stride or zero sample_stride.
+    assert!(
+        sim.add_probe(
+            ProbeSpec::interior_energy("bad_s", FieldComponent::Voltage(Axis3D::Z), &sim.setup().grid)
+                .with_stride(Vector3::new(0, 1, 1))
+        )
+        .is_err()
+    );
+    assert!(
+        sim.add_probe(
+            ProbeSpec::interior_energy("bad_t", FieldComponent::Voltage(Axis3D::Z), &sim.setup().grid)
+                .with_sample_stride(0)
+        )
+        .is_err()
+    );
+
+    let stride = Vector3::new(2u32, 3, 2);
+    let int_full = ProbeSpec::interior_energy(
+        "int_full",
+        FieldComponent::Voltage(Axis3D::Z),
+        &sim.setup().grid,
+    );
+    let int_spatial = int_full.clone().with_stride(stride);
+    let int_mean = ProbeSpec::box_probe(
+        "int_mean",
+        FieldComponent::Voltage(Axis3D::Z),
+        int_full.offset,
+        int_full.size,
+        ProbeReduction::Mean,
+    )
+    .with_stride(stride);
+    let int_temporal = int_spatial.clone().with_sample_stride(4);
+
+    let id_spatial = sim.add_probe(int_spatial.clone()).unwrap();
+    let id_mean = sim.add_probe(int_mean).unwrap();
+    let id_temporal = sim.add_probe(int_temporal).unwrap();
+
+    // Run 13 steps, reading the full field on the final step (sample_index = 12, divisible by 4).
+    let steps = 13usize;
+    let mut wf = Array2::<f32>::zeros((1, steps));
+    for t in 0..steps {
+        wf[[0, t]] = (-((t as f32 - 4.0) / 2.0).powi(2)).exp();
+    }
+    sim.run_with_waveforms(&wf, 8, Some(1)).unwrap();
+
+    let probes = sim.read_probes().await;
+    assert_eq!(probes.nrows(), steps);
+
+    // Check temporal sample_stride=4 holds previous value on non-multiples and updates on multiples.
+    for s in 0..steps {
+        if s % 4 == 0 {
+            assert!(
+                (probes[[s, id_temporal]] - probes[[s, id_spatial]]).abs() <= 1e-6,
+                "sample {s}: temporal probe should match fresh spatial probe"
+            );
+        } else {
+            let held = probes[[(s / 4) * 4, id_spatial]];
+            assert_eq!(
+                probes[[s, id_temporal]],
+                held,
+                "sample {s}: temporal probe should hold previous evaluated sample"
+            );
+        }
+    }
+
+    // Verify spatial stride matches exact CPU subsampled reduction on final step.
+    let vz = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await;
+    let mut cpu_sum_sq = 0.0f64;
+    let mut cpu_sum = 0.0f64;
+    let mut count = 0usize;
+    let ox = int_full.offset.x as usize;
+    let oy = int_full.offset.y as usize;
+    let oz = int_full.offset.z as usize;
+    let sx = int_full.size.x as usize;
+    let sy = int_full.size.y as usize;
+    let sz = int_full.size.z as usize;
+    for lz in (0..sz).step_by(stride.z as usize) {
+        for ly in (0..sy).step_by(stride.y as usize) {
+            for lx in (0..sx).step_by(stride.x as usize) {
+                let v = vz[[oz + lz, oy + ly, ox + lx]] as f64;
+                cpu_sum_sq += v * v;
+                cpu_sum += v;
+                count += 1;
+            }
+        }
+    }
+    let cpu_mean = cpu_sum / (count as f64);
+    let gpu_sum_sq = probes[[steps - 1, id_spatial]] as f64;
+    let gpu_mean = probes[[steps - 1, id_mean]] as f64;
+    assert!(
+        (gpu_sum_sq - cpu_sum_sq).abs() <= 1e-5 * cpu_sum_sq.abs() + 1e-6,
+        "strided sum_squares mismatch: gpu={gpu_sum_sq}, cpu={cpu_sum_sq}"
+    );
+    assert!(
+        (gpu_mean - cpu_mean).abs() <= 1e-5 * cpu_mean.abs() + 1e-6,
+        "strided mean mismatch: gpu={gpu_mean}, cpu={cpu_mean}"
+    );
+}

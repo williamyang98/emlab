@@ -35,6 +35,10 @@ pub struct ProbeDesc {
     pub size_y: u32,
     pub size_z: u32,
     pub output_slot: u32,
+    pub stride_x: u32,
+    pub stride_y: u32,
+    pub stride_z: u32,
+    pub sample_stride: u32,
 }
 
 pub const SAMPLE_INDEX_BYTE_OFFSET: u64 = std::mem::offset_of!(SampleCursor, sample_index) as u64;
@@ -42,7 +46,7 @@ pub const SAMPLE_INDEX_BYTE_OFFSET: u64 = std::mem::offset_of!(SampleCursor, sam
 const _: () = {
     assert!(std::mem::size_of::<ComponentParams>() == 16);
     assert!(std::mem::size_of::<SampleCursor>() == 16);
-    assert!(std::mem::size_of::<ProbeDesc>() == 32);
+    assert!(std::mem::size_of::<ProbeDesc>() == 48);
     assert!(SAMPLE_INDEX_BYTE_OFFSET == 0);
     assert!(SAMPLE_INDEX_BYTE_OFFSET.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
 };

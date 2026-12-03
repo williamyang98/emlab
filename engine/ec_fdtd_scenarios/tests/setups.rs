@@ -183,7 +183,8 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     })
     .build(device.clone(), queue.clone())
     .unwrap();
-    let rep = single.run_and_evaluate(140).await;
+    let single_steps = single.target_steps();
+    let rep = single.run_and_evaluate(single_steps).await;
     rep.assert_all_passed("single_ended_microstrip");
 
     // 3. Differential pair antisymmetry & virtual ground
@@ -203,7 +204,8 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     })
     .build(device, queue)
     .unwrap();
-    let rep = diff.run_and_evaluate(140).await;
+    let diff_steps = diff.target_steps();
+    let rep = diff.run_and_evaluate(diff_steps).await;
     rep.assert_all_passed("differential_pair");
 }
 

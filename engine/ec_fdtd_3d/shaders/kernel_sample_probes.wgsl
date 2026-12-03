@@ -22,11 +22,15 @@ struct ProbeDesc {
     offset_x: u32,
     offset_y: u32,
     offset_z: u32,
-    reduction: u32, // 0=Sum, 1=Mean, 2=MaxAbs, 3=SumSquares
+    reduction: u32,     // 0=Sum, 1=Mean, 2=MaxAbs, 3=SumSquares
     size_x: u32,
     size_y: u32,
     size_z: u32,
-    output_slot: u32, // 32 bytes
+    output_slot: u32,
+    stride_x: u32,      // spatial subsampling stride >= 1
+    stride_y: u32,      // spatial subsampling stride >= 1
+    stride_z: u32,      // spatial subsampling stride >= 1
+    sample_stride: u32, // temporal stride >= 1 (1 = evaluate every recorded sample)
 }
 
 @group(0) @binding(0) var<uniform> params: ComponentParams;
@@ -56,9 +60,22 @@ fn main(
 
     let tid = local_id.x;
     let p = probes[probe_idx];
-    let sx = p.size_x;
-    let sy = p.size_y;
-    let sz = p.size_z;
+
+    if (p.sample_stride > 1u && (cursor.sample_index % p.sample_stride) != 0u) {
+        if (tid == 0u) {
+            let prev_index = (cursor.sample_index - 1u) * cursor.total_probes + p.output_slot;
+            let out_index = cursor.sample_index * cursor.total_probes + p.output_slot;
+            output[out_index] = output[prev_index];
+        }
+        return;
+    }
+
+    let step_x = max(p.stride_x, 1u);
+    let step_y = max(p.stride_y, 1u);
+    let step_z = max(p.stride_z, 1u);
+    let sx = (p.size_x + step_x - 1u) / step_x;
+    let sy = (p.size_y + step_y - 1u) / step_y;
+    let sz = (p.size_z + step_z - 1u) / step_z;
     let total_elems = sx * sy * sz;
     let slice_xy = sx * sy;
     let nx = params.data_size_x;
@@ -73,9 +90,9 @@ fn main(
         let ly = rem / sx;
         let lx = rem - ly * sx;
 
-        let gx = p.offset_x + lx;
-        let gy = p.offset_y + ly;
-        let gz = p.offset_z + lz;
+        let gx = p.offset_x + lx * step_x;
+        let gy = p.offset_y + ly * step_y;
+        let gz = p.offset_z + lz * step_z;
         let v = field[gz * field_xy + gy * nx + gx];
 
         switch (p.reduction) {
