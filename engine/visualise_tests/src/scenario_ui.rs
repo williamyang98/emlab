@@ -10,6 +10,7 @@ use ec_fdtd_3d::{
 use ec_fdtd_scenarios::{
     BuiltScenario, LoadTerminationKind, ScenarioConfig, ScenarioId,
     cases::{
+        coupled_microstrip::{CoupledExcitationMode, CoupledMicrostripSpec},
         lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
         lumped_load::LumpedLoadSpec,
         microstrip_z0::MicrostripSpec,
@@ -1413,6 +1414,10 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::MicrostripAir => "Coarse-scale air microstrip (eps_r=1.0) vs HJ (900 steps)",
         ScenarioId::PecSheet50OhmFr4 => "Zero-thickness 2D PEC 50 Ω FR-4 trace vs HJ t=0 (1400 steps)",
         ScenarioId::PecSheet85OhmFr4 => "Zero-thickness 2D PEC 85 Ω FR-4 trace vs HJ t=0 (1400 steps)",
+        ScenarioId::DiffPair100OhmFr4 => "100 Ω FR-4 coupled pair: Z0e/Z0o, Zdiff, k & skew vs Kirschning-Jansen (1100 steps)",
+        ScenarioId::DiffPair85OhmTightFr4 => "Tightly coupled ~85 Ω FR-4 pair: strong coupling k & Z0e/Z0o split (1100 steps)",
+        ScenarioId::DiffPair120OhmLooseFr4 => "Loosely coupled ~120 Ω FR-4 pair: weak coupling k & Z0e≈Z0o (1100 steps)",
+        ScenarioId::DiffPair100OhmOddMode => "Pure odd-mode (+I/-I) 100 Ω pair: Zdiff, eps_eff_o & mode balance (1100 steps)",
         ScenarioId::SteppedImpedanceSParams => "Stepped-impedance |S11|/|S21| vs analytical ABCD (2000 steps)",
         ScenarioId::LumpedLoad50Ohm => "50 Ω lumped matched load on 50 Ω PEC line: |Γ| < 0.15 (1600 steps)",
         ScenarioId::LumpedLoad150Ohm => "150 Ω lumped mismatched load: |Γ| ≈ 0.50 (1600 steps)",
@@ -1494,11 +1499,66 @@ fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
         ScenarioConfig::SingleEnded(c) => render_single_ended_editor(ui, c),
         ScenarioConfig::Differential(c) => render_differential_editor(ui, c),
         ScenarioConfig::MicrostripZ0(c) => render_microstrip_spec_editor(ui, c),
+        ScenarioConfig::CoupledMicrostrip(c) => render_coupled_microstrip_editor(ui, c),
         ScenarioConfig::SteppedImpedance(c) => render_stepped_spec_editor(ui, c),
         ScenarioConfig::LumpedLoad(c) => render_lumped_load_editor(ui, c),
         ScenarioConfig::LumpedRc(c) => render_lumped_rc_editor(ui, c),
         ScenarioConfig::LumpedLc(c) => render_lumped_lc_editor(ui, c),
     }
+}
+
+fn render_coupled_microstrip_editor(ui: &mut egui::Ui, cfg: &mut CoupledMicrostripSpec) {
+    egui::Grid::new("cfg:coupled_microstrip")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Excitation Mode");
+            egui::ComboBox::from_id_salt("cfg:coupled:mode")
+                .selected_text(cfg.excitation_mode.label())
+                .show_ui(ui, |ui| {
+                    for mode in [
+                        CoupledExcitationMode::SingleEndedModal,
+                        CoupledExcitationMode::OddDifferential,
+                        CoupledExcitationMode::EvenCommon,
+                    ] {
+                        ui.selectable_value(&mut cfg.excitation_mode, mode, mode.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Trace Width (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.trace_width_cells).range(2..=24));
+            ui.end_row();
+
+            ui.label("Trace Gap S (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.trace_gap_cells).range(2..=24));
+            ui.end_row();
+
+            ui.label("Substrate Height h (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.substrate_height_cells).range(2..=16));
+            ui.end_row();
+
+            ui.label("Cell Size (mm)");
+            let mut mm = cfg.cell_size_m * 1e3;
+            if ui
+                .add(egui::DragValue::new(&mut mm).speed(0.01).range(0.02..=2.0))
+                .changed()
+            {
+                cfg.cell_size_m = mm * 1e-3;
+            }
+            ui.end_row();
+
+            ui.label("Substrate eps_r");
+            ui.add(
+                egui::DragValue::new(&mut cfg.epsilon_r)
+                    .speed(0.05)
+                    .range(1.0..=16.0),
+            );
+            ui.end_row();
+
+            ui.label("2D PEC Sheets (t = 0)");
+            ui.checkbox(&mut cfg.use_pec_sheets, "");
+            ui.end_row();
+        });
 }
 
 fn render_dipole_editor(ui: &mut egui::Ui, cfg: &mut DipoleConfig) {

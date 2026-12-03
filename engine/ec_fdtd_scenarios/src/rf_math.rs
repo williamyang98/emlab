@@ -278,6 +278,152 @@ pub fn microstrip_hammerstad_jensen(
     })
 }
 
+/// Analytical quasi-static edge-coupled microstrip (differential pair) parameters from
+/// Kirschning & Jansen (IEEE Trans. MTT-32, Jan. 1984, pp. 83–90).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoupledMicrostripAnalytics {
+    /// Isolated single-strip baseline impedance (`Z0_single`).
+    pub z0_single_ohms: f64,
+    /// Isolated single-strip effective permittivity (`eps_eff_0`).
+    pub eps_eff_single: f64,
+    /// Even-mode characteristic impedance (`Z0e`).
+    pub z0_even_ohms: f64,
+    /// Odd-mode characteristic impedance (`Z0o`).
+    pub z0_odd_ohms: f64,
+    /// Differential impedance (`Z_diff = 2 * Z0o`).
+    pub z_diff_ohms: f64,
+    /// Common-mode impedance (`Z_comm = Z0e / 2`).
+    pub z_common_ohms: f64,
+    /// Geometric mean impedance (`sqrt(Z0e * Z0o)`).
+    pub z0_geom_mean_ohms: f64,
+    /// Voltage coupling coefficient `k = (Z0e - Z0o) / (Z0e + Z0o)` (also saturated NEXT).
+    pub coupling_k: f64,
+    /// Coupling coefficient in dB (`20 * log10(k)`).
+    pub coupling_db: f64,
+    /// Even-mode effective permittivity (`eps_eff_e`).
+    pub eps_eff_even: f64,
+    /// Odd-mode effective permittivity (`eps_eff_o`).
+    pub eps_eff_odd: f64,
+    /// Even-mode phase velocity (`c0 / sqrt(eps_eff_e)`).
+    pub vp_even_m_s: f64,
+    /// Odd-mode phase velocity (`c0 / sqrt(eps_eff_o)`).
+    pub vp_odd_m_s: f64,
+    /// Relative modal velocity mismatch `(vp_odd - vp_even) / vp_even`.
+    pub modal_velocity_skew: f64,
+    pub width_over_height: f64,
+    pub gap_over_height: f64,
+}
+
+fn log_g10_over_1_plus_g_over_c_10(g: f64, c: f64) -> f64 {
+    let ratio = g / c;
+    if ratio > 30.0 {
+        10.0 * c.ln()
+    } else {
+        10.0 * g.ln() - (1.0 + ratio.powi(10)).ln()
+    }
+}
+
+/// Kirschning & Jansen (1984) closed-form static model for symmetric edge-coupled microstrip
+/// lines (differential pairs) of trace width `width_m`, edge-to-edge spacing `gap_m`, substrate
+/// height `height_m`, relative permittivity `epsilon_r`, and conductor thickness `thickness_m`.
+pub fn coupled_microstrip_kirschning_jensen(
+    width_m: f64,
+    gap_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> Result<CoupledMicrostripAnalytics, String> {
+    if width_m <= 0.0 || gap_m <= 0.0 || height_m <= 0.0 {
+        return Err("width_m, gap_m, and height_m must be positive".to_owned());
+    }
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    if thickness_m < 0.0 {
+        return Err("thickness_m must be >= 0.0".to_owned());
+    }
+
+    let single = microstrip_hammerstad_jensen(width_m, height_m, epsilon_r, thickness_m)?;
+    let u0 = width_m / height_m;
+    let g0 = gap_m / height_m;
+    // Apply effective width / gap adjustment when finite copper thickness is present.
+    let delta_w = single.effective_width_m - width_m;
+    let u = single.effective_width_m / height_m;
+    let g = ((gap_m - delta_w) / height_m).max(1e-3);
+
+    let z0 = single.z0_ohms;
+    let eps0 = single.eps_eff;
+
+    // Even-mode effective permittivity (Kirschning & Jansen 1984, Eq. 3)
+    let v = u * (20.0 + g * g) / (10.0 + g * g) + g * (-g).exp();
+    let v4 = v.powi(4);
+    let a_e = 1.0
+        + (1.0 / 49.0) * ((v4 + (v / 52.0).powi(2)) / (v4 + 0.432)).ln()
+        + (1.0 / 18.7) * (1.0 + (v / 18.1).powi(3)).ln();
+    let b_e = 0.564 * ((epsilon_r - 0.9) / (epsilon_r + 3.0)).powf(0.053);
+    let eps_eff_even =
+        0.5 * (epsilon_r + 1.0) + 0.5 * (epsilon_r - 1.0) * (1.0 + 10.0 / v).powf(-a_e * b_e);
+
+    // Odd-mode effective permittivity (Kirschning & Jansen 1984, Eq. 4)
+    let a_o = 0.7287 * (eps0 - 0.5 * (epsilon_r + 1.0)) * (1.0 - (-0.179 * u).exp());
+    let b_o = 0.747 * epsilon_r / (0.15 + epsilon_r);
+    let c_o = b_o - (b_o - 0.207) * (-0.414 * u).exp();
+    let d_o = 0.593 + 0.694 * (-0.562 * u).exp();
+    let eps_eff_odd =
+        (0.5 * (epsilon_r + 1.0) + a_o - eps0) * (-c_o * g.powf(d_o)).exp() + eps0;
+
+    // Even-mode impedance (Kirschning & Jansen 1984, Eq. 5-9)
+    let q1 = 0.8695 * u.powf(0.194);
+    let q2 = 1.0 + 0.7519 * g + 0.189 * g.powf(2.31);
+    let q3 = 0.1975
+        + (16.6 + (8.4 / g).powi(6)).powf(-0.387)
+        + (1.0 / 241.0) * log_g10_over_1_plus_g_over_c_10(g, 3.4);
+    let exp_neg_g = (-g).exp();
+    let q4 = (2.0 * q1) / (q2 * (exp_neg_g * u.powf(q3) + (2.0 - exp_neg_g) * u.powf(-q3)));
+    let z0_norm = (z0 / ETA_0_SI) * eps0.sqrt();
+    let z0_even_ohms = (z0 * (eps0 / eps_eff_even).sqrt()) / (1.0 - z0_norm * q4);
+
+    // Odd-mode impedance (Kirschning & Jansen 1984, Eq. 10-16)
+    let q5 = 1.794 + 1.14 * (1.0 + 0.638 / (g + 0.517 * g.powf(2.43))).ln();
+    let q6 = 0.2305
+        + (1.0 / 281.3) * log_g10_over_1_plus_g_over_c_10(g, 5.8)
+        + (1.0 / 5.1) * (1.0 + 0.598 * g.powf(1.154)).ln();
+    let q7 = (10.0 + 190.0 * g * g) / (1.0 + 82.3 * g.powi(3));
+    let q8_exp = -6.5 - 0.95 * g.ln() - (g / 0.15).powi(5).min(700.0);
+    let q8 = q8_exp.exp();
+    let q9 = q7.ln() * (q8 + 1.0 / 16.5);
+    let q10 = (q2 * q4 - q5 * (u.ln() * q6 * u.powf(-q9)).exp()) / q2;
+    let z0_odd_ohms = (z0 * (eps0 / eps_eff_odd).sqrt()) / (1.0 - z0_norm * q10);
+
+    let z_diff_ohms = 2.0 * z0_odd_ohms;
+    let z_common_ohms = 0.5 * z0_even_ohms;
+    let z0_geom_mean_ohms = (z0_even_ohms * z0_odd_ohms).sqrt();
+    let coupling_k = (z0_even_ohms - z0_odd_ohms) / (z0_even_ohms + z0_odd_ohms);
+    let coupling_db = 20.0 * coupling_k.abs().max(1e-12).log10();
+    let vp_even_m_s = C0_SI / eps_eff_even.sqrt();
+    let vp_odd_m_s = C0_SI / eps_eff_odd.sqrt();
+    let modal_velocity_skew = (vp_odd_m_s - vp_even_m_s) / vp_even_m_s;
+
+    Ok(CoupledMicrostripAnalytics {
+        z0_single_ohms: z0,
+        eps_eff_single: eps0,
+        z0_even_ohms,
+        z0_odd_ohms,
+        z_diff_ohms,
+        z_common_ohms,
+        z0_geom_mean_ohms,
+        coupling_k,
+        coupling_db,
+        eps_eff_even,
+        eps_eff_odd,
+        vp_even_m_s,
+        vp_odd_m_s,
+        modal_velocity_skew,
+        width_over_height: u0,
+        gap_over_height: g0,
+    })
+}
+
 /// Wheeler (1977) closed-form microstrip model.
 pub fn microstrip_wheeler(
     width_m: f64,
@@ -579,29 +725,29 @@ pub fn extract_two_port_network(
                 }
                 unwrapped[k] = unwrapped[k + 1] + diff;
             }
-            let thresh = 0.25 * peak_mag;
-            let strong: Vec<usize> = (1..bins)
-                .filter(|&k| v1_f[k].norm() >= thresh)
-                .collect();
-            if strong.len() >= 2 {
-                let n_s = strong.len() as f64;
-                let f_mean = strong.iter().map(|&k| freqs[k]).sum::<f64>() / n_s;
-                let p_mean = strong.iter().map(|&k| unwrapped[k]).sum::<f64>() / n_s;
-                let mut num = 0.0;
-                let mut den = 0.0;
-                for &k in &strong {
-                    let df = freqs[k] - f_mean;
-                    num += df * (unwrapped[k] - p_mean);
-                    den += df * df;
+            // Anchor the 2*pi branch at `k_peak` using the unambiguous time-domain cross-correlation
+            // propagation delay `tau_delay` between port 1 and port 2 (immune to dispersion curvature
+            // or bipolar pulse DC-bin noise).
+            let n_t = v1_t.len().min(v2_t.len());
+            let mut best_lag: isize = 0;
+            let mut best_corr = f64::NEG_INFINITY;
+            // Search causal lags [0 .. n_t/2] for forward-travelling wave from port 1 to port 2.
+            let max_lag = n_t / 2;
+            for lag in 0..=max_lag {
+                let mut acc = 0.0f64;
+                for t in 0..(n_t - lag) {
+                    acc += v1_t[t] * v2_t[t + lag];
                 }
-                if den > 0.0 {
-                    let slope = num / den;
-                    let intercept = p_mean - slope * f_mean;
-                    let shift = (intercept / (2.0 * PI)).round() * (2.0 * PI);
-                    for p in &mut unwrapped {
-                        *p -= shift;
-                    }
+                if acc > best_corr {
+                    best_corr = acc;
+                    best_lag = lag as isize;
                 }
+            }
+            let tau_delay = (best_lag as f64) * dt * (record_stride.max(1) as f64);
+            let expected_phi_peak = -2.0 * PI * freqs[k_peak] * tau_delay;
+            let shift = ((unwrapped[k_peak] - expected_phi_peak) / (2.0 * PI)).round() * (2.0 * PI);
+            for p in &mut unwrapped {
+                *p -= shift;
             }
         } else {
             unwrapped = unwrap_phase(&raw_angles);

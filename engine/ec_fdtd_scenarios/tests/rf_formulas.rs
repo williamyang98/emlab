@@ -2,8 +2,8 @@
 //! `test_rf_formulas.py`).
 
 use ec_fdtd_scenarios::rf_math::{
-    C0_SI, ETA_0_SI, cascaded_line_sparams, microstrip_hammerstad_jensen, microstrip_wheeler,
-    parallel_plate_impedance,
+    C0_SI, ETA_0_SI, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
+    microstrip_hammerstad_jensen, microstrip_wheeler, parallel_plate_impedance,
 };
 
 #[test]
@@ -72,4 +72,40 @@ fn cascaded_line_sparams_passivity_and_resonances() {
     // Quarter-wave peak reflection magnitude
     let expected_peak = (z_sec / z_port - z_port / z_sec).abs() / (z_sec / z_port + z_port / z_sec);
     assert!((s11[1].norm() - expected_peak).abs() / expected_peak < 1e-12);
+}
+
+#[test]
+fn kirschning_jensen_coupled_microstrip_limits_and_trends() {
+    // 1. Large gap limit: Z0e and Z0o must converge to isolated single-strip Z0, k -> 0
+    let single = microstrip_hammerstad_jensen(1.5e-3, 0.8e-3, 4.4, 0.0).unwrap();
+    let far = coupled_microstrip_kirschning_jensen(1.5e-3, 40.0e-3, 0.8e-3, 4.4, 0.0).unwrap();
+    assert!((far.z0_even_ohms - single.z0_ohms).abs() / single.z0_ohms < 0.01);
+    assert!((far.z0_odd_ohms - single.z0_ohms).abs() / single.z0_ohms < 0.01);
+    assert!(far.coupling_k < 0.005);
+
+    // 2. Air substrate (eps_r = 1.0): both modes must have eps_eff == 1.0 and zero velocity skew
+    let air = coupled_microstrip_kirschning_jensen(1.0e-3, 0.5e-3, 0.8e-3, 1.0, 0.0).unwrap();
+    assert!((air.eps_eff_even - 1.0).abs() < 1e-9);
+    assert!((air.eps_eff_odd - 1.0).abs() < 1e-9);
+    assert!(air.modal_velocity_skew.abs() < 1e-9);
+    assert!(air.z0_even_ohms > air.z0_odd_ohms);
+
+    // 3. Monotonic coupling & modal impedance split as gap narrows on FR-4
+    let tight = coupled_microstrip_kirschning_jensen(1.2e-3, 0.4e-3, 0.8e-3, 4.4, 0.0).unwrap();
+    let mid = coupled_microstrip_kirschning_jensen(1.2e-3, 0.8e-3, 0.8e-3, 4.4, 0.0).unwrap();
+    let loose = coupled_microstrip_kirschning_jensen(1.2e-3, 1.6e-3, 0.8e-3, 4.4, 0.0).unwrap();
+
+    assert!(tight.z0_even_ohms > mid.z0_even_ohms && mid.z0_even_ohms > loose.z0_even_ohms);
+    assert!(tight.z0_odd_ohms < mid.z0_odd_ohms && mid.z0_odd_ohms < loose.z0_odd_ohms);
+    assert!(tight.z_diff_ohms < mid.z_diff_ohms && mid.z_diff_ohms < loose.z_diff_ohms);
+    assert!(tight.coupling_k > mid.coupling_k && mid.coupling_k > loose.coupling_k);
+
+    // 4. Inhomogeneous FR-4 microstrip: odd mode travels faster than even mode (eps_eff_o < eps_eff_e)
+    for m in [tight, mid, loose] {
+        assert!(m.eps_eff_odd < m.eps_eff_even);
+        assert!(m.vp_odd_m_s > m.vp_even_m_s);
+        assert!(m.modal_velocity_skew > 0.0);
+        assert!((m.z_diff_ohms - 2.0 * m.z0_odd_ohms).abs() < 1e-12);
+        assert!((m.z_common_ohms - 0.5 * m.z0_even_ohms).abs() < 1e-12);
+    }
 }

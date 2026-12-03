@@ -17,6 +17,7 @@ use ndarray::Array2;
 use crate::{
     cases::{
         basic::{DifferentialPairScenario, DipoleScenario, SingleEndedMicrostripScenario},
+        coupled_microstrip::{CoupledMicrostripScenario, CoupledMicrostripSpec},
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
         lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
@@ -49,6 +50,10 @@ pub enum ScenarioId {
     MicrostripAir,
     PecSheet50OhmFr4,
     PecSheet85OhmFr4,
+    DiffPair100OhmFr4,
+    DiffPair85OhmTightFr4,
+    DiffPair120OhmLooseFr4,
+    DiffPair100OhmOddMode,
     SteppedImpedanceSParams,
     LumpedLoad50Ohm,
     LumpedLoad150Ohm,
@@ -58,7 +63,7 @@ pub enum ScenarioId {
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 20] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -69,6 +74,10 @@ impl ScenarioId {
         Self::MicrostripAir,
         Self::PecSheet50OhmFr4,
         Self::PecSheet85OhmFr4,
+        Self::DiffPair100OhmFr4,
+        Self::DiffPair85OhmTightFr4,
+        Self::DiffPair120OhmLooseFr4,
+        Self::DiffPair100OhmOddMode,
         Self::SteppedImpedanceSParams,
         Self::LumpedLoad50Ohm,
         Self::LumpedLoad150Ohm,
@@ -89,12 +98,16 @@ impl ScenarioId {
             | Self::MicrostripAir
             | Self::PecSheet50OhmFr4
             | Self::PecSheet85OhmFr4 => "2. Microstrip Impedance",
-            Self::SteppedImpedanceSParams => "3. 2-Port S-Parameters",
+            Self::DiffPair100OhmFr4
+            | Self::DiffPair85OhmTightFr4
+            | Self::DiffPair120OhmLooseFr4
+            | Self::DiffPair100OhmOddMode => "3. Differential Pairs",
+            Self::SteppedImpedanceSParams => "4. 2-Port S-Parameters",
             Self::LumpedLoad50Ohm
             | Self::LumpedLoad150Ohm
             | Self::LumpedLoadPecShort
             | Self::LumpedRcStep
-            | Self::LumpedLcResonator => "4. Lumped Elements & Loads",
+            | Self::LumpedLcResonator => "5. Lumped Elements & Loads",
         }
     }
 
@@ -110,6 +123,10 @@ impl ScenarioId {
             Self::MicrostripAir => "Microstrip Z0: Air Line",
             Self::PecSheet50OhmFr4 => "2D PEC Sheet: 50 Ω FR-4",
             Self::PecSheet85OhmFr4 => "2D PEC Sheet: 85 Ω FR-4",
+            Self::DiffPair100OhmFr4 => "Diff Pair: 100 Ω FR-4 (Even/Odd)",
+            Self::DiffPair85OhmTightFr4 => "Diff Pair: 85 Ω Tight Coupled",
+            Self::DiffPair120OhmLooseFr4 => "Diff Pair: 120 Ω Loose Coupled",
+            Self::DiffPair100OhmOddMode => "Diff Pair: 100 Ω Pure Odd Mode",
             Self::SteppedImpedanceSParams => "Stepped-Impedance S11/S21",
             Self::LumpedLoad50Ohm => "Lumped Load: 50 Ω Matched",
             Self::LumpedLoad150Ohm => "Lumped Load: 150 Ω Mismatched",
@@ -171,6 +188,18 @@ impl ScenarioId {
             Self::PecSheet85OhmFr4 => {
                 ScenarioConfig::MicrostripZ0(MicrostripSpec::pec_sheet_high_z_85ohm_fr4())
             }
+            Self::DiffPair100OhmFr4 => {
+                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_100ohm_modal())
+            }
+            Self::DiffPair85OhmTightFr4 => {
+                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_85ohm_tight_modal())
+            }
+            Self::DiffPair120OhmLooseFr4 => {
+                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_120ohm_loose_modal())
+            }
+            Self::DiffPair100OhmOddMode => {
+                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_100ohm_odd_mode())
+            }
             Self::SteppedImpedanceSParams => {
                 ScenarioConfig::SteppedImpedance(SteppedMicrostripSpec::default())
             }
@@ -192,6 +221,7 @@ pub enum ScenarioConfig {
     SingleEnded(SingleEndedPairConfig),
     Differential(DifferentialPairConfig),
     MicrostripZ0(MicrostripSpec),
+    CoupledMicrostrip(CoupledMicrostripSpec),
     SteppedImpedance(SteppedMicrostripSpec),
     LumpedLoad(LumpedLoadSpec),
     LumpedRc(LumpedRcSpec),
@@ -219,6 +249,10 @@ impl ScenarioConfig {
             }
             Self::MicrostripZ0(c) => {
                 let (s, sc) = MicrostripZ0Scenario::build(device, queue, c)?;
+                (s, Box::new(sc))
+            }
+            Self::CoupledMicrostrip(c) => {
+                let (s, sc) = CoupledMicrostripScenario::build(device, queue, c)?;
                 (s, Box::new(sc))
             }
             Self::SteppedImpedance(c) => {
