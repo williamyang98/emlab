@@ -67,6 +67,10 @@ pub trait SimulationDriver {
 
     fn render_menu_items(&mut self, _ui: &mut egui::Ui, _show_side_panel: &mut bool) {}
 
+    /// Renders optional compact action widgets (e.g. a one-click "Run All Tests" button and
+    /// suite pass/fail pill) directly in the main toolbar.
+    fn render_toolbar_actions(&mut self, _ui: &mut egui::Ui, _show_side_panel: &mut bool) {}
+
     /// Renders optional side-panel controls. Returns `true` when the active [`Setup`] / [`Grid`]
     /// was replaced and the 2D/3D viewers must rebind their GPU buffers.
     fn render_side_panel(&mut self, _ui: &mut egui::Ui) -> bool {

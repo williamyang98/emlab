@@ -1,5 +1,6 @@
-//! Interactive validation-scenario driver with live `egui_plot` charts, error metrics,
-//! setup inspection, and parameter editing (desktop and WASM compatible).
+//! Interactive validation-scenario driver with one-click "Run All Tests" suite execution,
+//! pass/fail overview dashboard, live `egui_plot` charts, error metrics, setup inspection,
+//! and parameter editing (desktop and WASM compatible).
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
@@ -25,10 +26,111 @@ use ndarray::Array2;
 use crate::driver::{DriverStatus, SimulationDriver};
 
 const LIVE_READBACK_INTERVAL_STEPS: usize = 16;
+const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
 
-/// Built-in validation workbench driver running any [`ec_fdtd_scenarios::ScenarioId`] with
-/// live 3D/2D field visualization, non-blocking probe readback, `egui_plot` waveforms/RF plots,
-/// setup info, editable parameters, and real-time pass/fail error metrics.
+/// Execution state for one scenario inside the validation suite dashboard.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum ScenarioRunState {
+    #[default]
+    NotRun,
+    Queued,
+    Running {
+        current_step: usize,
+        target_steps: usize,
+    },
+    Passed,
+    Failed,
+    Error(String),
+}
+
+/// Cached run status and latest evaluated [`ScenarioReport`] for one built-in scenario.
+#[derive(Clone, Debug)]
+pub struct ScenarioRunRecord {
+    pub id: ScenarioId,
+    pub state: ScenarioRunState,
+    pub steps_completed: usize,
+    pub target_steps: usize,
+    pub report: Option<ScenarioReport>,
+}
+
+impl ScenarioRunRecord {
+    fn new(id: ScenarioId) -> Self {
+        Self {
+            id,
+            state: ScenarioRunState::NotRun,
+            steps_completed: 0,
+            target_steps: 0,
+            report: None,
+        }
+    }
+
+    pub fn passed_metrics(&self) -> usize {
+        self.report.as_ref().map_or(0, |r| {
+            r.metrics
+                .iter()
+                .filter(|m| m.status == MetricStatus::Pass)
+                .count()
+        })
+    }
+
+    pub fn total_metrics(&self) -> usize {
+        self.report.as_ref().map_or(0, |r| r.metrics.len())
+    }
+}
+
+/// Aggregate pass/fail counts across all scenarios in [`ScenarioId::ALL`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SuiteSummary {
+    pub total: usize,
+    pub passed: usize,
+    pub failed: usize,
+    pub running: usize,
+    pub queued: usize,
+    pub not_run: usize,
+}
+
+impl SuiteSummary {
+    pub fn completed(&self) -> usize {
+        self.passed + self.failed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PanelViewMode {
+    SuiteOverview,
+    FocusedTest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SuiteFilter {
+    All,
+    Failed,
+    Passed,
+    NotRun,
+}
+
+struct SuiteRunner {
+    queue: Vec<ScenarioId>,
+    current_pos: usize,
+    awaiting_final_readback: bool,
+}
+
+impl SuiteRunner {
+    fn current_id(&self) -> Option<ScenarioId> {
+        self.queue.get(self.current_pos).copied()
+    }
+}
+
+fn scenario_index(id: ScenarioId) -> usize {
+    ScenarioId::ALL
+        .iter()
+        .position(|&candidate| candidate == id)
+        .expect("ScenarioId must exist in ScenarioId::ALL")
+}
+
+/// Built-in validation workbench driver running any [`ec_fdtd_scenarios::ScenarioId`] — or the
+/// entire suite in one click — with live 3D/2D field visualization, non-blocking probe readback,
+/// `egui_plot` waveforms/RF plots, setup info, editable parameters, and pass/fail summaries.
 pub struct ScenarioDriver {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -44,6 +146,10 @@ pub struct ScenarioDriver {
     last_readback_step: usize,
     selected_plot_idx: usize,
     grid_rebind_needed: bool,
+    records: Vec<ScenarioRunRecord>,
+    suite_runner: Option<SuiteRunner>,
+    panel_mode: PanelViewMode,
+    suite_filter: SuiteFilter,
 }
 
 impl ScenarioDriver {
@@ -63,8 +169,15 @@ impl ScenarioDriver {
         config: ScenarioConfig,
     ) -> Result<Self, String> {
         let built = config.build(device.clone(), queue.clone())?;
+        let target_steps = built.scenario.recommended_steps();
         let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
         let last_report = built.evaluate_probes(&empty);
+        let mut records: Vec<ScenarioRunRecord> = ScenarioId::ALL
+            .iter()
+            .map(|&id| ScenarioRunRecord::new(id))
+            .collect();
+        records[scenario_index(scenario_id)].target_steps = target_steps;
+
         Ok(Self {
             device,
             queue,
@@ -80,6 +193,10 @@ impl ScenarioDriver {
             last_readback_step: 0,
             selected_plot_idx: 0,
             grid_rebind_needed: false,
+            records,
+            suite_runner: None,
+            panel_mode: PanelViewMode::SuiteOverview,
+            suite_filter: SuiteFilter::All,
         })
     }
 
@@ -107,6 +224,49 @@ impl ScenarioDriver {
         &self.last_report
     }
 
+    pub fn records(&self) -> &[ScenarioRunRecord] {
+        &self.records
+    }
+
+    pub fn record_for(&self, id: ScenarioId) -> &ScenarioRunRecord {
+        &self.records[scenario_index(id)]
+    }
+
+    pub fn panel_mode(&self) -> PanelViewMode {
+        self.panel_mode
+    }
+
+    pub fn set_panel_mode(&mut self, mode: PanelViewMode) {
+        self.panel_mode = mode;
+    }
+
+    pub fn is_suite_running(&self) -> bool {
+        self.suite_runner.is_some()
+    }
+
+    pub fn suite_progress(&self) -> Option<(usize, usize, ScenarioId)> {
+        let runner = self.suite_runner.as_ref()?;
+        let id = runner.current_id()?;
+        Some((runner.current_pos + 1, runner.queue.len(), id))
+    }
+
+    pub fn suite_summary(&self) -> SuiteSummary {
+        let mut s = SuiteSummary {
+            total: self.records.len(),
+            ..Default::default()
+        };
+        for rec in &self.records {
+            match rec.state {
+                ScenarioRunState::Passed => s.passed += 1,
+                ScenarioRunState::Failed | ScenarioRunState::Error(_) => s.failed += 1,
+                ScenarioRunState::Running { .. } => s.running += 1,
+                ScenarioRunState::Queued => s.queued += 1,
+                ScenarioRunState::NotRun => s.not_run += 1,
+            }
+        }
+        s
+    }
+
     pub fn auto_stop_at_target(&self) -> bool {
         self.auto_stop_at_target
     }
@@ -115,35 +275,196 @@ impl ScenarioDriver {
         self.auto_stop_at_target = auto_stop;
     }
 
+    /// Starts a non-blocking sequential run across all built-in scenarios in [`ScenarioId::ALL`].
+    pub fn start_run_all(&mut self) {
+        self.start_suite_queue(ScenarioId::ALL.to_vec(), true);
+    }
+
+    /// Starts a non-blocking sequential run over scenarios that previously failed or errored.
+    pub fn start_rerun_failed(&mut self) {
+        let failed: Vec<ScenarioId> = self
+            .records
+            .iter()
+            .filter(|r| matches!(r.state, ScenarioRunState::Failed | ScenarioRunState::Error(_)))
+            .map(|r| r.id)
+            .collect();
+        if !failed.is_empty() {
+            self.start_suite_queue(failed, false);
+        }
+    }
+
+    /// Cancels an active multi-test suite run without losing results already collected.
+    pub fn stop_suite(&mut self) {
+        self.suite_runner = None;
+        self.is_running = false;
+        for rec in &mut self.records {
+            if matches!(rec.state, ScenarioRunState::Queued | ScenarioRunState::Running { .. }) {
+                rec.state = if let Some(rep) = &rec.report {
+                    if rep.all_passed() {
+                        ScenarioRunState::Passed
+                    } else if rep.metrics.iter().any(|m| m.status == MetricStatus::Fail) {
+                        ScenarioRunState::Failed
+                    } else {
+                        ScenarioRunState::NotRun
+                    }
+                } else {
+                    ScenarioRunState::NotRun
+                };
+            }
+        }
+    }
+
+    fn start_suite_queue(&mut self, queue: Vec<ScenarioId>, reset_all_records: bool) {
+        if queue.is_empty() {
+            return;
+        }
+        if reset_all_records {
+            for rec in &mut self.records {
+                rec.state = ScenarioRunState::Queued;
+                rec.steps_completed = 0;
+                rec.report = None;
+            }
+        } else {
+            for &id in &queue {
+                let rec = &mut self.records[scenario_index(id)];
+                rec.state = ScenarioRunState::Queued;
+                rec.steps_completed = 0;
+                rec.report = None;
+            }
+        }
+
+        self.suite_runner = Some(SuiteRunner {
+            queue,
+            current_pos: 0,
+            awaiting_final_readback: false,
+        });
+        self.panel_mode = PanelViewMode::SuiteOverview;
+        self.auto_stop_at_target = true;
+        self.last_error = None;
+        self.launch_current_suite_item();
+    }
+
+    fn launch_current_suite_item(&mut self) {
+        while let Some(id) = self.suite_runner.as_ref().and_then(SuiteRunner::current_id) {
+            let cfg = id.default_config();
+            match self.load_scenario_internal(id, cfg, false) {
+                Ok(()) => {
+                    let target = self.built.scenario.recommended_steps();
+                    let rec = &mut self.records[scenario_index(id)];
+                    rec.target_steps = target;
+                    rec.steps_completed = 0;
+                    rec.state = ScenarioRunState::Running {
+                        current_step: 0,
+                        target_steps: target,
+                    };
+                    self.auto_stop_at_target = true;
+                    self.is_running = true;
+                    if let Some(runner) = self.suite_runner.as_mut() {
+                        runner.awaiting_final_readback = false;
+                    }
+                    return;
+                }
+                Err(err) => {
+                    let rec = &mut self.records[scenario_index(id)];
+                    rec.state = ScenarioRunState::Error(err);
+                    if let Some(runner) = self.suite_runner.as_mut() {
+                        runner.current_pos += 1;
+                    }
+                }
+            }
+        }
+
+        // Queue exhausted.
+        self.suite_runner = None;
+        self.is_running = false;
+    }
+
     /// Switches to `scenario_id` using its default configuration and rebuilds the GPU simulation.
+    /// Restores any previously cached report so plots and pass/fail metrics remain visible until
+    /// new samples are recorded.
     pub fn select_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
+        self.stop_suite();
         let cfg = scenario_id.default_config();
-        self.selected_id = scenario_id;
-        self.draft_config = cfg.clone();
-        self.load_config(cfg)
+        self.load_scenario_internal(scenario_id, cfg, true)
+    }
+
+    /// Focuses `scenario_id` in the detail view (and loads it if it isn't already active).
+    pub fn focus_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
+        self.panel_mode = PanelViewMode::FocusedTest;
+        if self.selected_id != scenario_id || self.suite_runner.is_some() {
+            self.select_scenario(scenario_id)?;
+        }
+        Ok(())
+    }
+
+    /// Focuses `scenario_id` and immediately starts running it to its target step count.
+    pub fn focus_and_run_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
+        self.stop_suite();
+        self.panel_mode = PanelViewMode::FocusedTest;
+        if self.selected_id != scenario_id {
+            let cfg = scenario_id.default_config();
+            self.load_scenario_internal(scenario_id, cfg, false)?;
+        } else {
+            self.reset();
+        }
+        self.auto_stop_at_target = true;
+        self.is_running = true;
+        self.last_error = None;
+        let target = self.built.scenario.recommended_steps();
+        let rec = &mut self.records[scenario_index(scenario_id)];
+        rec.target_steps = target;
+        rec.state = ScenarioRunState::Running {
+            current_step: 0,
+            target_steps: target,
+        };
+        Ok(())
     }
 
     /// Builds and activates `config`, resetting playback, probes, and report state.
     pub fn load_config(&mut self, config: ScenarioConfig) -> Result<(), String> {
+        self.stop_suite();
+        self.load_scenario_internal(self.selected_id, config, false)
+    }
+
+    fn load_scenario_internal(
+        &mut self,
+        scenario_id: ScenarioId,
+        config: ScenarioConfig,
+        restore_cached_report: bool,
+    ) -> Result<(), String> {
         let built = match config.build(self.device.clone(), self.queue.clone()) {
             Ok(built) => built,
             Err(err) => {
-                log::error!("Failed to build scenario: {err}");
+                log::error!("Failed to build scenario {scenario_id:?}: {err}");
                 self.is_running = false;
                 self.last_error = Some(err.clone());
                 return Err(err);
             }
         };
-        let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
-        self.last_report = built.evaluate_probes(&empty);
-        self.built = built;
+        let target = built.scenario.recommended_steps();
+        let cached = if restore_cached_report {
+            self.records[scenario_index(scenario_id)].report.clone()
+        } else {
+            None
+        };
+        self.last_report = match cached {
+            Some(report) => report,
+            None => {
+                let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
+                built.evaluate_probes(&empty)
+            }
+        };
+        self.selected_id = scenario_id;
+        self.draft_config = config.clone();
         self.active_config = config;
+        self.built = built;
         self.is_running = false;
         self.last_error = None;
         self.pending_readback = None;
         self.last_readback_step = 0;
         self.selected_plot_idx = 0;
         self.grid_rebind_needed = true;
+        self.records[scenario_index(scenario_id)].target_steps = target;
         Ok(())
     }
 
@@ -151,12 +472,45 @@ impl ScenarioDriver {
     pub async fn refresh_report(&mut self) -> &ScenarioReport {
         self.pending_readback = None;
         let raw = self.built.sim.read_probes().await;
-        self.last_readback_step = raw.nrows();
-        self.last_report = self.built.evaluate_probes(&raw);
+        self.apply_probe_report(&raw, true);
+        &self.last_report
+    }
+
+    fn apply_probe_report(&mut self, raw: &Array2<f32>, allow_finalize: bool) {
+        let samples = raw.nrows();
+        self.last_readback_step = samples;
+        self.last_report = self.built.evaluate_probes(raw);
         if self.selected_plot_idx >= self.last_report.plots.len() {
             self.selected_plot_idx = 0;
         }
-        &self.last_report
+
+        let target = self.built.scenario.recommended_steps();
+        let cur_step = self.built.sim.current_step();
+        let rec = &mut self.records[scenario_index(self.selected_id)];
+        rec.steps_completed = cur_step;
+        rec.target_steps = target;
+        rec.report = Some(self.last_report.clone());
+
+        let reached_target = cur_step >= target;
+        let all_evaluated = !self.last_report.metrics.is_empty()
+            && self
+                .last_report
+                .metrics
+                .iter()
+                .all(|m| m.status != MetricStatus::Pending);
+
+        if allow_finalize && (reached_target || (!self.is_running && all_evaluated)) {
+            rec.state = if self.last_report.all_passed() {
+                ScenarioRunState::Passed
+            } else {
+                ScenarioRunState::Failed
+            };
+        } else if self.is_running {
+            rec.state = ScenarioRunState::Running {
+                current_step: cur_step,
+                target_steps: target,
+            };
+        }
     }
 
     fn maybe_start_readback(&mut self, force: bool) {
@@ -183,10 +537,18 @@ impl ScenarioDriver {
         };
         if let Some(raw) = pending.try_take(&self.device) {
             self.pending_readback = None;
-            self.last_readback_step = raw.nrows();
-            self.last_report = self.built.evaluate_probes(&raw);
-            if self.selected_plot_idx >= self.last_report.plots.len() {
-                self.selected_plot_idx = 0;
+            let finalize_suite_item = self
+                .suite_runner
+                .as_ref()
+                .is_some_and(|r| r.awaiting_final_readback);
+            self.apply_probe_report(&raw, true);
+
+            if finalize_suite_item {
+                if let Some(runner) = self.suite_runner.as_mut() {
+                    runner.current_pos += 1;
+                    runner.awaiting_final_readback = false;
+                }
+                self.launch_current_suite_item();
             }
             return true;
         }
@@ -202,8 +564,13 @@ impl SimulationDriver for ScenarioDriver {
 
     fn status(&self) -> DriverStatus {
         let setup = self.built.sim.setup();
+        let title = if let Some((idx, total, _)) = self.suite_progress() {
+            format!("[Suite {idx}/{total}] {}", self.built.scenario.title())
+        } else {
+            self.built.scenario.title()
+        };
         DriverStatus {
-            title: self.built.scenario.title(),
+            title,
             current_step: self.built.sim.current_step(),
             is_running: self.is_running,
             pml_enabled: setup.grid.pml.is_enabled(),
@@ -222,6 +589,11 @@ impl SimulationDriver for ScenarioDriver {
     }
 
     fn set_running(&mut self, running: bool) {
+        if !running && self.suite_runner.is_some() {
+            self.stop_suite();
+            self.maybe_start_readback(true);
+            return;
+        }
         if running {
             self.last_error = None;
             let target = self.built.scenario.recommended_steps();
@@ -239,30 +611,80 @@ impl SimulationDriver for ScenarioDriver {
         if steps == 0 {
             return;
         }
-        let target = self.built.scenario.recommended_steps();
-        let cur = self.built.sim.current_step();
-        let (actual_steps, hit_target) = if self.is_running && self.auto_stop_at_target {
-            if cur >= target {
-                self.is_running = false;
+
+        // In suite mode, wait cleanly for the final readback of the current scenario before
+        // advancing to the next scenario.
+        if let Some(runner) = self.suite_runner.as_ref()
+            && runner.awaiting_final_readback
+        {
+            if self.pending_readback.is_none() {
                 self.maybe_start_readback(true);
-                return;
             }
-            let remaining = target - cur;
-            let run = steps.min(remaining);
-            (run, run == remaining)
+            let _ = self.poll_readback();
+            return;
+        }
+
+        let in_suite = self.suite_runner.is_some();
+        let effective_steps = if in_suite {
+            steps.max(SUITE_MIN_STEPS_PER_FRAME)
         } else {
-            (steps, false)
+            steps
         };
 
+        let target = self.built.scenario.recommended_steps();
+        let cur = self.built.sim.current_step();
+        let (actual_steps, hit_target) =
+            if self.is_running && (self.auto_stop_at_target || in_suite) {
+                if cur >= target {
+                    if let Some(runner) = self.suite_runner.as_mut() {
+                        runner.awaiting_final_readback = true;
+                    } else {
+                        self.is_running = false;
+                    }
+                    self.maybe_start_readback(true);
+                    return;
+                }
+                let remaining = target - cur;
+                let run = effective_steps.min(remaining);
+                (run, run == remaining)
+            } else {
+                (effective_steps, false)
+            };
+
         self.built.step(actual_steps);
-        if hit_target {
-            self.is_running = false;
+
+        let new_step = self.built.sim.current_step();
+        {
+            let rec = &mut self.records[scenario_index(self.selected_id)];
+            rec.steps_completed = new_step;
+            rec.target_steps = target;
+            if self.is_running {
+                rec.state = ScenarioRunState::Running {
+                    current_step: new_step,
+                    target_steps: target,
+                };
+            }
         }
+
+        if hit_target {
+            if let Some(runner) = self.suite_runner.as_mut() {
+                runner.awaiting_final_readback = true;
+            } else {
+                self.is_running = false;
+            }
+        }
+
         let _ = self.poll_readback();
+        // When we just hit the target step, discard any stale mid-run readback so the final
+        // full-sample readback is kicked off immediately.
+        if hit_target && self.pending_readback.is_some() {
+            self.pending_readback = None;
+        }
         self.maybe_start_readback(hit_target || !self.is_running);
     }
 
     fn reset(&mut self) {
+        self.stop_suite();
         self.is_running = false;
         self.last_error = None;
         self.pending_readback = None;
@@ -274,6 +696,16 @@ impl SimulationDriver for ScenarioDriver {
 
     fn poll_async(&mut self) -> bool {
         let updated = self.poll_readback();
+        if self
+            .suite_runner
+            .as_ref()
+            .is_some_and(|r| r.awaiting_final_readback)
+        {
+            if self.pending_readback.is_none() {
+                self.maybe_start_readback(true);
+            }
+            return true;
+        }
         if !self.is_running
             && self.pending_readback.is_none()
             && self.built.sim.probes().recorded_samples() > self.last_readback_step
@@ -306,6 +738,26 @@ impl SimulationDriver for ScenarioDriver {
 
     fn render_menu_items(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
         ui.menu_button("Scenarios", |ui| {
+            if self.is_suite_running() {
+                if ui.button("⏹ Stop Running Suite").clicked() {
+                    self.stop_suite();
+                    ui.close();
+                }
+            } else if ui
+                .button(format!("▶ Run All {} Tests", ScenarioId::ALL.len()))
+                .clicked()
+            {
+                self.start_run_all();
+                *show_side_panel = true;
+                ui.close();
+            }
+            if ui.button("Show Suite Overview").clicked() {
+                self.panel_mode = PanelViewMode::SuiteOverview;
+                *show_side_panel = true;
+                ui.close();
+            }
+            ui.separator();
+
             let mut last_category = "";
             for id in ScenarioId::ALL {
                 let cat = id.category();
@@ -316,8 +768,17 @@ impl SimulationDriver for ScenarioDriver {
                     ui.small(cat);
                     last_category = cat;
                 }
-                if ui.selectable_label(self.selected_id == id, id.label()).clicked() {
-                    let _ = self.select_scenario(id);
+                let badge = match self.record_for(id).state {
+                    ScenarioRunState::Passed => "[PASS] ",
+                    ScenarioRunState::Failed | ScenarioRunState::Error(_) => "[FAIL] ",
+                    ScenarioRunState::Running { .. } => "[RUN] ",
+                    _ => "",
+                };
+                if ui
+                    .selectable_label(self.selected_id == id, format!("{badge}{}", id.label()))
+                    .clicked()
+                {
+                    let _ = self.focus_scenario(id);
                     *show_side_panel = true;
                     ui.close();
                 }
@@ -327,10 +788,443 @@ impl SimulationDriver for ScenarioDriver {
         });
     }
 
+    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
+        ui.separator();
+        if let Some((idx, total, _)) = self.suite_progress() {
+            if ui
+                .button(
+                    egui::RichText::new(format!("⏹ Stop Suite ({idx}/{total})"))
+                        .color(egui::Color32::from_rgb(240, 120, 80))
+                        .strong(),
+                )
+                .clicked()
+            {
+                self.stop_suite();
+            }
+        } else if ui
+            .button(
+                egui::RichText::new("▶ Run All Tests")
+                    .color(egui::Color32::from_rgb(80, 210, 115))
+                    .strong(),
+            )
+            .on_hover_text("Run all 16 built-in RF & physics validation scenarios sequentially")
+            .clicked()
+        {
+            self.start_run_all();
+            *show_side_panel = true;
+            ui.ctx().request_repaint();
+        }
+
+        let summary = self.suite_summary();
+        let (pill_text, pill_color) = if summary.failed > 0 {
+            (
+                format!("Suite: {} PASS · {} FAIL", summary.passed, summary.failed),
+                egui::Color32::from_rgb(235, 85, 85),
+            )
+        } else if summary.passed == summary.total {
+            (
+                format!("Suite: {}/{} PASS", summary.passed, summary.total),
+                egui::Color32::from_rgb(65, 200, 95),
+            )
+        } else if summary.passed > 0 || summary.running > 0 {
+            (
+                format!("Suite: {}/{} PASS", summary.passed, summary.total),
+                egui::Color32::from_rgb(220, 175, 55),
+            )
+        } else {
+            (
+                format!("Suite: 0/{} run", summary.total),
+                egui::Color32::GRAY,
+            )
+        };
+        if ui
+            .add(egui::Button::new(egui::RichText::new(pill_text).color(pill_color)))
+            .on_hover_text("Open the Suite Overview summary of all tests")
+            .clicked()
+        {
+            self.panel_mode = PanelViewMode::SuiteOverview;
+            *show_side_panel = true;
+        }
+    }
+
     fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
+        ui.horizontal(|ui| {
+            ui.selectable_value(
+                &mut self.panel_mode,
+                PanelViewMode::SuiteOverview,
+                "Suite Overview",
+            );
+            ui.selectable_value(
+                &mut self.panel_mode,
+                PanelViewMode::FocusedTest,
+                "Focused Test",
+            );
+        });
+        ui.separator();
+
+        match self.panel_mode {
+            PanelViewMode::SuiteOverview => self.render_suite_overview(ui),
+            PanelViewMode::FocusedTest => self.render_focused_test(ui),
+        }
+    }
+
+    fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal(|ui| {
+            ui.strong(format!("Live Plots — {}", self.selected_id.label()));
+            ui.separator();
+            for (idx, plot) in self.last_report.plots.iter().enumerate() {
+                ui.selectable_value(&mut self.selected_plot_idx, idx, &plot.title);
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                render_overall_badge(ui, &self.last_report);
+                ui.weak(format!(
+                    "{} samples",
+                    self.built.sim.probes().recorded_samples()
+                ));
+            });
+        });
+        ui.separator();
+
+        if let Some(plot_data) = self.last_report.plots.get(self.selected_plot_idx) {
+            let plot_id = format!(
+                "scenario_plot:{:?}:{}",
+                self.selected_id, self.selected_plot_idx
+            );
+            Plot::new(plot_id)
+                .legend(Legend::default())
+                .x_axis_label(&plot_data.x_label)
+                .y_axis_label(&plot_data.y_label)
+                .show(ui, |plot_ui| {
+                    for series in &plot_data.series {
+                        let mut line =
+                            Line::new(&series.name, PlotPoints::from(series.points.clone()));
+                        if series.dashed {
+                            line = line.style(LineStyle::dashed_dense());
+                        }
+                        plot_ui.line(line);
+                    }
+                });
+        } else {
+            ui.centered_and_justified(|ui| {
+                ui.weak(
+                    "No plots available yet — press Run All Tests or Start to record probe data.",
+                );
+            });
+        }
+    }
+}
+
+impl ScenarioDriver {
+    fn render_suite_overview(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut grid_changed = false;
+        let summary = self.suite_summary();
+
+        ui.horizontal(|ui| {
+            if self.is_suite_running() {
+                if ui
+                    .button(
+                        egui::RichText::new("⏹ Stop Suite")
+                            .color(egui::Color32::from_rgb(240, 120, 80))
+                            .strong(),
+                    )
+                    .clicked()
+                {
+                    self.stop_suite();
+                }
+            } else if ui
+                .button(
+                    egui::RichText::new(format!("▶ Run All {} Tests", summary.total))
+                        .color(egui::Color32::from_rgb(80, 210, 115))
+                        .strong(),
+                )
+                .clicked()
+            {
+                self.start_run_all();
+                grid_changed = true;
+                ui.ctx().request_repaint();
+            }
+
+            let can_rerun_failed = !self.is_suite_running() && summary.failed > 0;
+            if ui
+                .add_enabled(
+                    can_rerun_failed,
+                    egui::Button::new(format!("↻ Re-run Failed ({})", summary.failed)),
+                )
+                .clicked()
+            {
+                self.start_rerun_failed();
+                grid_changed = true;
+                ui.ctx().request_repaint();
+            }
+        });
+
+        ui.add_space(4.0);
+
+        // Overall suite summary strip & progress bar
+        let frac = if let Some((idx, total, active_id)) = self.suite_progress() {
+            let rec = self.record_for(active_id);
+            let sub = if rec.target_steps > 0 {
+                (rec.steps_completed as f32 / rec.target_steps as f32).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            ((idx.saturating_sub(1) as f32 + sub) / total.max(1) as f32).clamp(0.0, 1.0)
+        } else {
+            (summary.completed() as f32 / summary.total.max(1) as f32).clamp(0.0, 1.0)
+        };
+
+        let bar_text = if let Some((idx, total, active_id)) = self.suite_progress() {
+            let rec = self.record_for(active_id);
+            format!(
+                "Running {idx}/{total}: {} ({}/{})",
+                active_id.label(),
+                rec.steps_completed,
+                rec.target_steps
+            )
+        } else if summary.completed() == 0 {
+            format!("0 / {} tests run", summary.total)
+        } else if summary.failed == 0 && summary.passed == summary.total {
+            format!("All {} / {} tests PASSED", summary.passed, summary.total)
+        } else {
+            format!(
+                "{} / {} completed ({} pass, {} fail)",
+                summary.completed(),
+                summary.total,
+                summary.passed,
+                summary.failed
+            )
+        };
+        ui.add(
+            egui::ProgressBar::new(frac)
+                .text(bar_text)
+                .animate(self.is_suite_running()),
+        );
+
+        ui.horizontal(|ui| {
+            ui.colored_label(
+                egui::Color32::from_rgb(65, 200, 95),
+                format!("PASS: {}", summary.passed),
+            );
+            ui.separator();
+            ui.colored_label(
+                if summary.failed > 0 {
+                    egui::Color32::from_rgb(235, 80, 80)
+                } else {
+                    egui::Color32::GRAY
+                },
+                format!("FAIL: {}", summary.failed),
+            );
+            ui.separator();
+            ui.weak(format!(
+                "PENDING: {}",
+                summary.not_run + summary.queued + summary.running
+            ));
+        });
+
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.suite_filter, SuiteFilter::All, "All");
+            ui.selectable_value(
+                &mut self.suite_filter,
+                SuiteFilter::Failed,
+                format!("Failed ({})", summary.failed),
+            );
+            ui.selectable_value(
+                &mut self.suite_filter,
+                SuiteFilter::Passed,
+                format!("Passed ({})", summary.passed),
+            );
+            ui.selectable_value(
+                &mut self.suite_filter,
+                SuiteFilter::NotRun,
+                format!("Not Run ({})", summary.not_run + summary.queued),
+            );
+        });
+        ui.separator();
+
+        // Collect actions to execute after immutable iteration over records.
+        let mut focus_request: Option<ScenarioId> = None;
+        let mut run_one_request: Option<ScenarioId> = None;
+
+        egui::ScrollArea::vertical()
+            .id_salt("scenario_driver:suite_overview_scroll")
+            .show(ui, |ui| {
+                let mut last_category = "";
+                for rec in &self.records {
+                    let visible = match self.suite_filter {
+                        SuiteFilter::All => true,
+                        SuiteFilter::Failed => {
+                            matches!(rec.state, ScenarioRunState::Failed | ScenarioRunState::Error(_))
+                        }
+                        SuiteFilter::Passed => matches!(rec.state, ScenarioRunState::Passed),
+                        SuiteFilter::NotRun => matches!(
+                            rec.state,
+                            ScenarioRunState::NotRun
+                                | ScenarioRunState::Queued
+                                | ScenarioRunState::Running { .. }
+                        ),
+                    };
+                    if !visible {
+                        continue;
+                    }
+
+                    let cat = rec.id.category();
+                    if cat != last_category {
+                        if !last_category.is_empty() {
+                            ui.add_space(4.0);
+                        }
+                        ui.strong(cat);
+                        last_category = cat;
+                    }
+
+                    let is_active = rec.id == self.selected_id;
+                    let mut frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6));
+                    if is_active {
+                        frame = frame.stroke(egui::Stroke::new(
+                            1.2,
+                            egui::Color32::from_rgb(100, 170, 255),
+                        ));
+                    }
+
+                    frame.show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            render_run_state_badge(ui, &rec.state);
+                            if ui
+                                .add(
+                                    egui::Button::new(egui::RichText::new(rec.id.label()).strong())
+                                        .frame(false),
+                                )
+                                .on_hover_text("Focus this scenario to view full plots, metrics, and parameters")
+                                .clicked()
+                            {
+                                focus_request = Some(rec.id);
+                            }
+
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui
+                                    .small_button("Focus →")
+                                    .on_hover_text("Inspect plots, error metrics, and parameters")
+                                    .clicked()
+                                {
+                                    focus_request = Some(rec.id);
+                                }
+                                if ui
+                                    .small_button("▶")
+                                    .on_hover_text("Focus and run this test")
+                                    .clicked()
+                                {
+                                    run_one_request = Some(rec.id);
+                                }
+                                if rec.total_metrics() > 0 {
+                                    let ratio = format!(
+                                        "{}/{}",
+                                        rec.passed_metrics(),
+                                        rec.total_metrics()
+                                    );
+                                    let color = if rec.passed_metrics() == rec.total_metrics() {
+                                        egui::Color32::from_rgb(65, 200, 95)
+                                    } else if matches!(rec.state, ScenarioRunState::Failed) {
+                                        egui::Color32::from_rgb(235, 80, 80)
+                                    } else {
+                                        egui::Color32::GRAY
+                                    };
+                                    ui.colored_label(color, ratio);
+                                }
+                            });
+                        });
+
+                        // Compact per-test summary & key metrics before clicking in
+                        match &rec.state {
+                            ScenarioRunState::Running {
+                                current_step,
+                                target_steps,
+                            } => {
+                                let p = (*current_step as f32 / (*target_steps).max(1) as f32)
+                                    .clamp(0.0, 1.0);
+                                ui.add(
+                                    egui::ProgressBar::new(p)
+                                        .desired_height(12.0)
+                                        .text(format!("step {current_step} / {target_steps}")),
+                                );
+                            }
+                            ScenarioRunState::Error(err) => {
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(235, 80, 80),
+                                    format!("Build error: {err}"),
+                                );
+                            }
+                            _ => {}
+                        }
+
+                        if let Some(rep) = &rec.report {
+                            if !rep.summary.is_empty() {
+                                ui.small(&rep.summary);
+                            }
+                            // Surface any failed metrics prominently; otherwise show concise key metrics.
+                            let failed: Vec<_> = rep
+                                .metrics
+                                .iter()
+                                .filter(|m| m.status == MetricStatus::Fail)
+                                .collect();
+                            if !failed.is_empty() {
+                                for m in failed.iter().take(2) {
+                                    ui.colored_label(
+                                        egui::Color32::from_rgb(235, 95, 95),
+                                        format!(
+                                            "✗ {}: {} (exp {}, {})",
+                                            m.name, m.measured, m.expected, m.error
+                                        ),
+                                    );
+                                }
+                            } else if !rep.metrics.is_empty() {
+                                let snippet: Vec<String> = rep
+                                    .metrics
+                                    .iter()
+                                    .take(3)
+                                    .map(|m| format!("{}: {} ({})", m.name, m.measured, m.error))
+                                    .collect();
+                                ui.weak(snippet.join("  ·  "));
+                            }
+                        } else if matches!(
+                            rec.state,
+                            ScenarioRunState::NotRun | ScenarioRunState::Queued
+                        ) {
+                            ui.weak(scenario_brief_hint(rec.id));
+                        }
+                    });
+                }
+            });
+
+        if let Some(id) = run_one_request {
+            if self.focus_and_run_scenario(id).is_ok() {
+                grid_changed = true;
+                ui.ctx().request_repaint();
+            }
+        } else if let Some(id) = focus_request
+            && self.focus_scenario(id).is_ok()
+        {
+            grid_changed = true;
+            ui.ctx().request_repaint();
+        }
+
+        grid_changed
+    }
+
+    fn render_focused_test(&mut self, ui: &mut egui::Ui) -> bool {
         let mut grid_changed = false;
 
-        ui.heading("Validation Scenarios");
+        ui.horizontal(|ui| {
+            if ui.button("← Suite Overview").clicked() {
+                self.panel_mode = PanelViewMode::SuiteOverview;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let s = self.suite_summary();
+                if s.completed() > 0 {
+                    ui.weak(format!("Suite: {}/{} pass", s.passed, s.total));
+                }
+            });
+        });
+        ui.add_space(2.0);
 
         let mut picked = self.selected_id;
         egui::ComboBox::from_id_salt("scenario_driver:selector")
@@ -347,7 +1241,12 @@ impl SimulationDriver for ScenarioDriver {
                         ui.weak(cat);
                         last_category = cat;
                     }
-                    ui.selectable_value(&mut picked, id, id.label());
+                    let badge = match self.record_for(id).state {
+                        ScenarioRunState::Passed => "[PASS] ",
+                        ScenarioRunState::Failed | ScenarioRunState::Error(_) => "[FAIL] ",
+                        _ => "",
+                    };
+                    ui.selectable_value(&mut picked, id, format!("{badge}{}", id.label()));
                 }
             });
         if picked != self.selected_id && self.select_scenario(picked).is_ok() {
@@ -368,12 +1267,14 @@ impl SimulationDriver for ScenarioDriver {
 
         ui.horizontal(|ui| {
             if ui.button("Run to Target").clicked() {
+                self.stop_suite();
                 if cur >= target {
                     self.reset();
                 }
                 self.auto_stop_at_target = true;
                 self.is_running = true;
                 self.last_error = None;
+                ui.ctx().request_repaint();
             }
             ui.checkbox(&mut self.auto_stop_at_target, "Auto-stop");
         });
@@ -448,49 +1349,39 @@ impl SimulationDriver for ScenarioDriver {
 
         grid_changed
     }
+}
 
-    fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
-        ui.horizontal(|ui| {
-            ui.strong("Live RF & Probe Plots");
-            ui.separator();
-            for (idx, plot) in self.last_report.plots.iter().enumerate() {
-                ui.selectable_value(&mut self.selected_plot_idx, idx, &plot.title);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                render_overall_badge(ui, &self.last_report);
-                ui.weak(format!(
-                    "{} samples",
-                    self.built.sim.probes().recorded_samples()
-                ));
-            });
-        });
-        ui.separator();
-
-        if let Some(plot_data) = self.last_report.plots.get(self.selected_plot_idx) {
-            let plot_id = format!(
-                "scenario_plot:{:?}:{}",
-                self.selected_id, self.selected_plot_idx
-            );
-            Plot::new(plot_id)
-                .legend(Legend::default())
-                .x_axis_label(&plot_data.x_label)
-                .y_axis_label(&plot_data.y_label)
-                .show(ui, |plot_ui| {
-                    for series in &plot_data.series {
-                        let mut line =
-                            Line::new(&series.name, PlotPoints::from(series.points.clone()));
-                        if series.dashed {
-                            line = line.style(LineStyle::dashed_dense());
-                        }
-                        plot_ui.line(line);
-                    }
-                });
-        } else {
-            ui.centered_and_justified(|ui| {
-                ui.weak("No plots available yet — press Start or Run to Target to record probe data.");
-            });
-        }
+fn scenario_brief_hint(id: ScenarioId) -> &'static str {
+    match id {
+        ScenarioId::Dipole => "3D dipole radiation & CPML energy absorption (160 steps)",
+        ScenarioId::SingleEndedMicrostrip => "Guided wave confinement under copper trace (160 steps)",
+        ScenarioId::DifferentialPair => "Anti-symmetric +/- pair & midplane virtual ground (160 steps)",
+        ScenarioId::Microstrip50OhmFr4 => "Volumetric 50 Ω FR-4 line: Z0, eps_eff & matched S-params (900 steps)",
+        ScenarioId::Microstrip33OhmFr4 => "Wide low-Z (~33 Ω) FR-4 line vs Hammerstad-Jensen (900 steps)",
+        ScenarioId::Microstrip80OhmFr4 => "Narrow high-Z (~80 Ω) FR-4 line vs Hammerstad-Jensen (900 steps)",
+        ScenarioId::MicrostripRogers50Ohm => "Fine-scale Rogers 50 Ω line (eps_r=3.48) vs HJ (900 steps)",
+        ScenarioId::MicrostripAir => "Coarse-scale air microstrip (eps_r=1.0) vs HJ (900 steps)",
+        ScenarioId::PecSheet50OhmFr4 => "Zero-thickness 2D PEC 50 Ω FR-4 trace vs HJ t=0 (1400 steps)",
+        ScenarioId::PecSheet85OhmFr4 => "Zero-thickness 2D PEC 85 Ω FR-4 trace vs HJ t=0 (1400 steps)",
+        ScenarioId::SteppedImpedanceSParams => "Stepped-impedance |S11|/|S21| vs analytical ABCD (2000 steps)",
+        ScenarioId::LumpedLoad50Ohm => "50 Ω lumped matched load on 50 Ω PEC line: |Γ| < 0.15 (1600 steps)",
+        ScenarioId::LumpedLoad150Ohm => "150 Ω lumped mismatched load: |Γ| ≈ 0.50 (1600 steps)",
+        ScenarioId::LumpedLoadPecShort => "PEC short termination: |Γ| > 0.90 (1600 steps)",
+        ScenarioId::LumpedRcStep => "Lumped RC step response: Ohm's law & tau=RC (400 steps)",
+        ScenarioId::LumpedLcResonator => "Lossless parallel LC oscillator: f0 = 1/(2π√LC) (800 steps)",
     }
+}
+
+fn render_run_state_badge(ui: &mut egui::Ui, state: &ScenarioRunState) {
+    let (text, color) = match state {
+        ScenarioRunState::Passed => ("● PASS", egui::Color32::from_rgb(65, 200, 95)),
+        ScenarioRunState::Failed => ("● FAIL", egui::Color32::from_rgb(235, 80, 80)),
+        ScenarioRunState::Error(_) => ("● ERR", egui::Color32::from_rgb(235, 80, 80)),
+        ScenarioRunState::Running { .. } => ("▶ RUN", egui::Color32::from_rgb(80, 175, 255)),
+        ScenarioRunState::Queued => ("○ QUEUE", egui::Color32::from_rgb(215, 170, 55)),
+        ScenarioRunState::NotRun => ("— IDLE", egui::Color32::GRAY),
+    };
+    ui.colored_label(color, egui::RichText::new(text).strong());
 }
 
 fn render_overall_badge(ui: &mut egui::Ui, report: &ScenarioReport) {
@@ -853,19 +1744,34 @@ fn render_grid_size_spacing(
                     let mut y = spacing.y * 1e3;
                     let mut z = spacing.z * 1e3;
                     if ui
-                        .add(egui::DragValue::new(&mut x).speed(0.01).range(0.01..=50.0).prefix("x:"))
+                        .add(
+                            egui::DragValue::new(&mut x)
+                                .speed(0.01)
+                                .range(0.01..=50.0)
+                                .prefix("x:"),
+                        )
                         .changed()
                     {
                         spacing.x = x * 1e-3;
                     }
                     if ui
-                        .add(egui::DragValue::new(&mut y).speed(0.01).range(0.01..=50.0).prefix("y:"))
+                        .add(
+                            egui::DragValue::new(&mut y)
+                                .speed(0.01)
+                                .range(0.01..=50.0)
+                                .prefix("y:"),
+                        )
                         .changed()
                     {
                         spacing.y = y * 1e-3;
                     }
                     if ui
-                        .add(egui::DragValue::new(&mut z).speed(0.01).range(0.01..=50.0).prefix("z:"))
+                        .add(
+                            egui::DragValue::new(&mut z)
+                                .speed(0.01)
+                                .range(0.01..=50.0)
+                                .prefix("z:"),
+                        )
                         .changed()
                     {
                         spacing.z = z * 1e-3;
@@ -874,9 +1780,24 @@ fn render_grid_size_spacing(
             } else {
                 ui.label("Spacing (m)");
                 ui.horizontal(|ui| {
-                    ui.add(egui::DragValue::new(&mut spacing.x).speed(0.05).range(1e-3..=50.0).prefix("x:"));
-                    ui.add(egui::DragValue::new(&mut spacing.y).speed(0.05).range(1e-3..=50.0).prefix("y:"));
-                    ui.add(egui::DragValue::new(&mut spacing.z).speed(0.05).range(1e-3..=50.0).prefix("z:"));
+                    ui.add(
+                        egui::DragValue::new(&mut spacing.x)
+                            .speed(0.05)
+                            .range(1e-3..=50.0)
+                            .prefix("x:"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut spacing.y)
+                            .speed(0.05)
+                            .range(1e-3..=50.0)
+                            .prefix("y:"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut spacing.z)
+                            .speed(0.05)
+                            .range(1e-3..=50.0)
+                            .prefix("z:"),
+                    );
                 });
             }
             ui.end_row();
@@ -901,13 +1822,22 @@ fn render_pml_editor(ui: &mut egui::Ui, id: &str, pml: &mut PmlConfig) {
                 let mut pz = pml.thickness.z.neg;
                 ui.label("CPML cells");
                 ui.horizontal(|ui| {
-                    if ui.add(egui::DragValue::new(&mut px).range(0..=32).prefix("x:")).changed() {
+                    if ui
+                        .add(egui::DragValue::new(&mut px).range(0..=32).prefix("x:"))
+                        .changed()
+                    {
                         pml.thickness.x = PmlFaceThickness::uniform(px);
                     }
-                    if ui.add(egui::DragValue::new(&mut py).range(0..=32).prefix("y:")).changed() {
+                    if ui
+                        .add(egui::DragValue::new(&mut py).range(0..=32).prefix("y:"))
+                        .changed()
+                    {
                         pml.thickness.y = PmlFaceThickness::uniform(py);
                     }
-                    if ui.add(egui::DragValue::new(&mut pz).range(0..=32).prefix("z:")).changed() {
+                    if ui
+                        .add(egui::DragValue::new(&mut pz).range(0..=32).prefix("z:"))
+                        .changed()
+                    {
                         pml.thickness.z = PmlFaceThickness::uniform(pz);
                     }
                 });

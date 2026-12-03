@@ -155,8 +155,8 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         if self.driver.has_side_panel() && self.show_side_panel {
             egui::Panel::right("visualiser:side_panel")
                 .resizable(true)
-                .default_size(340.0)
-                .min_size(260.0)
+                .default_size(400.0)
+                .min_size(300.0)
                 .show(ui, |ui| {
                     if self.driver.render_side_panel(ui) || self.driver.take_grid_rebind() {
                         self.rebind_viewers();
@@ -227,6 +227,12 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 }
                 if self.driver.has_bottom_panel() {
                     ui.toggle_value(&mut self.show_bottom_panel, self.driver.bottom_panel_title());
+                }
+                self.driver
+                    .render_toolbar_actions(ui, &mut self.show_side_panel);
+                if self.driver.take_grid_rebind() {
+                    self.rebind_viewers();
+                    ui.ctx().request_repaint();
                 }
             });
 

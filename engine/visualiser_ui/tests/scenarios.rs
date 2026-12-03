@@ -9,7 +9,7 @@ use visualiser_ui::{
     app::VisualiserUi,
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
-    scenario_ui::ScenarioDriver,
+    scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState},
 };
 
 #[pollster::test]
@@ -92,6 +92,106 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
         got_samples,
         "non-blocking PendingProbeReadback should populate egui_plot series"
     );
+}
+
+#[pollster::test]
+async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
+    let (device, queue) = get_test_harness().await;
+    let mut ui_app =
+        VisualiserUi::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
+            .expect("scenario workbench UI");
+    ui_app.set_steps_per_frame(256);
+
+    let egui_ctx = egui::Context::default();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        egui_wgpu::RendererOptions::default(),
+    );
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+
+    // Default panel mode is Suite Overview so the user sees all test summaries before focusing.
+    assert_eq!(ui_app.driver().panel_mode(), PanelViewMode::SuiteOverview);
+    assert_eq!(ui_app.driver().suite_summary().total, ScenarioId::ALL.len());
+    assert_eq!(ui_app.driver().suite_summary().completed(), 0);
+
+    // Trigger one-click Run All Tests and pump frames until the entire 16-test suite finishes.
+    ui_app.driver_mut().start_run_all();
+    assert!(ui_app.driver().is_suite_running());
+
+    for _ in 0..4000 {
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        egui_ctx.begin_pass(egui::RawInput::default());
+        egui_ctx.root_ui(|ui| ui_app.render_ui(ui));
+        let mut out = egui_ctx.end_pass();
+        out.textures_delta.clear();
+
+        if !ui_app.driver().is_suite_running() {
+            break;
+        }
+    }
+
+    assert!(
+        !ui_app.driver().is_suite_running(),
+        "Run All suite should complete within frame budget"
+    );
+
+    let summary = ui_app.driver().suite_summary();
+    let mut failures = Vec::new();
+    for rec in ui_app.driver().records() {
+        assert!(
+            rec.report.is_some(),
+            "{:?} must store a cached ScenarioReport after Run All",
+            rec.id
+        );
+        if rec.state != ScenarioRunState::Passed {
+            let detail = rec
+                .report
+                .as_ref()
+                .map(|r| {
+                    let failed_m: Vec<String> = r
+                        .failed_metrics()
+                        .iter()
+                        .map(|m| format!("{}={} (exp {}, {})", m.name, m.measured, m.expected, m.error))
+                        .collect();
+                    format!("{} | failed: [{}]", r.summary, failed_m.join("; "))
+                })
+                .unwrap_or_else(|| format!("{:?}", rec.state));
+            failures.push(format!("{:?}: {detail}", rec.id));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "Expected all {} scenarios to pass in Run All (got {} pass, {} fail):\n{}",
+        summary.total,
+        summary.passed,
+        summary.failed,
+        failures.join("\n")
+    );
+    assert_eq!(summary.passed, ScenarioId::ALL.len());
+    assert_eq!(summary.failed, 0);
+
+    // Focusing any completed test immediately restores its cached report & plots in FocusedTest view.
+    ui_app
+        .driver_mut()
+        .focus_scenario(ScenarioId::SteppedImpedanceSParams)
+        .expect("focus stepped S-param test");
+    assert_eq!(ui_app.driver().panel_mode(), PanelViewMode::FocusedTest);
+    assert_eq!(
+        ui_app.driver().selected_id(),
+        ScenarioId::SteppedImpedanceSParams
+    );
+    assert!(ui_app.driver().report().all_passed());
+    assert!(!ui_app.driver().report().plots.is_empty());
+
+    // Render one final frame in FocusedTest mode to verify zero UI panics.
+    egui_ctx.begin_pass(egui::RawInput::default());
+    egui_ctx.root_ui(|ui| ui_app.render_ui(ui));
+    let mut out = egui_ctx.end_pass();
+    out.textures_delta.clear();
 }
 
 #[pollster::test]
