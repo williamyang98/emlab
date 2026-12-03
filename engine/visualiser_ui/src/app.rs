@@ -248,19 +248,21 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         });
     }
 
+    /// Synchronizes any updated grid buffer handles into `egui_wgpu::Renderer::callback_resources`.
+    ///
+    /// Call once per frame after [`Self::render_ui`] (e.g. inside `eframe::App::ui` via
+    /// `wgpu_render_state.renderer.write()` or before `renderer.update_buffers` in a custom host).
+    pub fn sync_renderer(&mut self, renderer: &mut egui_wgpu::Renderer) {
+        self.volume_viewer.sync_renderer(renderer);
+        self.grid_viewer.sync_renderer(renderer);
+    }
+
     pub fn on_command_encoder(
         &mut self,
-        command_encoder: &mut wgpu::CommandEncoder,
+        _command_encoder: &mut wgpu::CommandEncoder,
         renderer: &mut egui_wgpu::Renderer,
     ) {
-        match self.viewer_kind {
-            ViewerKind::Volume3D => self
-                .volume_viewer
-                .on_command_encoder(command_encoder, renderer),
-            ViewerKind::Slice2D => self
-                .grid_viewer
-                .on_command_encoder(command_encoder, renderer),
-        }
+        self.sync_renderer(renderer);
     }
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui) {

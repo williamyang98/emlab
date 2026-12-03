@@ -77,9 +77,7 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
             submission_index: None,
             timeout: None,
         });
-        egui_ctx.begin_pass(egui::RawInput::default());
-        egui_ctx.root_ui(|ui| ui_app.render_ui(ui));
-        let mut out = egui_ctx.end_pass();
+        let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
         out.textures_delta.clear();
         if let Some(plot) = ui_app.driver().report().plots.first()
             && plot.series.iter().any(|s| !s.points.is_empty())
@@ -124,9 +122,7 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
             submission_index: None,
             timeout: None,
         });
-        egui_ctx.begin_pass(egui::RawInput::default());
-        egui_ctx.root_ui(|ui| ui_app.render_ui(ui));
-        let mut out = egui_ctx.end_pass();
+        let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
         out.textures_delta.clear();
 
         if !ui_app.driver().is_suite_running() {
@@ -188,9 +184,7 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     assert!(!ui_app.driver().report().plots.is_empty());
 
     // Render one final frame in FocusedTest mode to verify zero UI panics.
-    egui_ctx.begin_pass(egui::RawInput::default());
-    egui_ctx.root_ui(|ui| ui_app.render_ui(ui));
-    let mut out = egui_ctx.end_pass();
+    let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
     out.textures_delta.clear();
 }
 

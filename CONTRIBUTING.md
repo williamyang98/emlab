@@ -13,7 +13,7 @@ This document explains how every part of the workspace is structured, built, run
 | `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (16 built-in cases), analytical RF formulas, `ScenarioReport` (`MetricCheck`, `PlotData`, `InfoRow`), and full Rust E2E RF integration tests |
 | `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
 | `engine/visualiser_ui` | Rust | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` UI, 2D slice & 3D volume viewers, `ScenarioDriver`, and `SimulationDriver` trait (no `winit`, `std::thread`, or blocking polls) |
-| `engine/visualiser` | Rust | Native desktop `winit` window host launching the `ScenarioDriver` workbench + reusable launch/inspection APIs (`launch_driver`, `inspect_simulation`, `run_simulation_visualiser`) |
+| `engine/visualiser` | Rust | `eframe` standalone desktop workbench (`WorkbenchApp`) + reusable zero-copy `winit` inspection APIs (`launch_driver`, `inspect_simulation`, `run_simulation_visualiser`) |
 | `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `Simulation(...)`, `edit_materials()`, `PortProbe`, PEC sheets, lumped RLC, `run_until_decayed()`, `ec_fdtd.rf`, and zero-copy live visualiser inspection |
 | `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, and LaTeX equation generator (`proofs/equations.tex`) |
 

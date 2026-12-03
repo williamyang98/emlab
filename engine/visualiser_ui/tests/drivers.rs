@@ -33,11 +33,9 @@ fn run_headless_ui_frame<D: SimulationDriver>(
     queue: &wgpu::Queue,
     renderer: &mut egui_wgpu::Renderer,
 ) -> bool {
-    ctx.begin_pass(egui::RawInput::default());
-    ctx.root_ui(|ui| {
+    let mut full_output = ctx.run_ui(egui::RawInput::default(), |ui| {
         ui_app.render_ui(ui);
     });
-    let mut full_output = ctx.end_pass();
     let needs_repaint = full_output
         .viewport_output
         .values()

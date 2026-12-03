@@ -411,11 +411,7 @@ impl GridViewer {
 
     /// Synchronizes any updated grid buffers into `renderer.callback_resources` before
     /// `renderer.update_buffers(...)` invokes the paint callback.
-    pub fn on_command_encoder(
-        &mut self,
-        _command_encoder: &mut wgpu::CommandEncoder,
-        renderer: &mut egui_wgpu::Renderer,
-    ) {
+    pub fn sync_renderer(&mut self, renderer: &mut egui_wgpu::Renderer) {
         if !self.components_dirty {
             return;
         }
@@ -432,6 +428,14 @@ impl GridViewer {
         entry.components = self.components.clone();
         entry.prepared = None;
         self.components_dirty = false;
+    }
+
+    pub fn on_command_encoder(
+        &mut self,
+        _command_encoder: &mut wgpu::CommandEncoder,
+        renderer: &mut egui_wgpu::Renderer,
+    ) {
+        self.sync_renderer(renderer);
     }
 
     pub fn render(&mut self, ui: &mut egui::Ui) {

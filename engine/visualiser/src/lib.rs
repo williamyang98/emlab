@@ -1,3 +1,4 @@
+pub mod eframe_app;
 pub mod window;
 
 use std::{cell::RefCell, rc::Rc};

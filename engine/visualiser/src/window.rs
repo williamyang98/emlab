@@ -95,6 +95,13 @@ impl<'a> WgpuWindow<'a> {
     }
 
     pub fn on_window_event(&mut self, event: &winit::event::WindowEvent) -> bool {
+        use winit::event::WindowEvent;
+
+        if matches!(event, WindowEvent::RedrawRequested) {
+            self.on_redraw_requested();
+            return false;
+        }
+
         let response = self.egui_state.on_window_event(&self.window, event);
         if response.repaint {
             self.trigger_redraw();
@@ -103,12 +110,10 @@ impl<'a> WgpuWindow<'a> {
             return false;
         }
 
-        use winit::event::WindowEvent;
         match event {
             WindowEvent::CloseRequested => {
                 return true;
             }
-            WindowEvent::RedrawRequested => self.on_redraw_requested(),
             WindowEvent::Resized(size) => self.on_resize(size.width, size.height),
             event => log::debug!("Unhandled window event: {0:?}", event),
         }
@@ -134,14 +139,15 @@ impl<'a> WgpuWindow<'a> {
     pub fn on_redraw_requested(&mut self) {
         self.is_redraw_requested = false;
 
-        // step 1: egui tessellation
+        // step 1: egui pass (must use `run_ui` so built-in plugins such as
+        // `LabelSelectionState` and `DragAndDrop` run their `on_begin_pass` / `on_end_pass` hooks)
         let raw_input = self.egui_state.take_egui_input(&self.window);
-        let context = self.egui_state.egui_ctx();
-        context.begin_pass(raw_input);
-        context.root_ui(|ui| {
+        let context = self.egui_state.egui_ctx().clone();
+        let mut full_output = context.run_ui(raw_input, |ui| {
             self.ui.borrow_mut().on_ui(ui);
         });
-        let mut full_output = context.end_pass();
+        self.egui_state
+            .handle_platform_output(&self.window, full_output.platform_output);
         let needs_repaint = full_output
             .viewport_output
             .values()

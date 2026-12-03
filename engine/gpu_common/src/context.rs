@@ -16,7 +16,7 @@ pub struct WgpuContext {
 impl WgpuContext {
     pub async fn new(limits: Option<wgpu::Limits>, label: Option<&str>) -> Result<Self, String> {
         #[cfg(target_arch = "wasm32")]
-        let backends = wgpu::Backends::BROWSER_WEBGPU | wgpu::Backends::GL;
+        let backends = wgpu::Backends::BROWSER_WEBGPU;
         #[cfg(not(target_arch = "wasm32"))]
         let backends = wgpu::Backends::VULKAN
             | wgpu::Backends::GL

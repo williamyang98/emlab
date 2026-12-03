@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 anyhow = { workspace = true }
+eframe = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 egui-winit = { workspace = true }
 egui-wgpu = { workspace = true, features = ["winit"] }
