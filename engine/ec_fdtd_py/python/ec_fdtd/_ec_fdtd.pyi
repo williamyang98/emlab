@@ -292,6 +292,11 @@ class Window:
         labels: bool | None = None,
     ) -> None: ...
     def highlight_probe(self, probe_id: int | None = None) -> None: ...
+    def highlight_overlay(
+        self,
+        kind: Literal["probe", "source", "pec", "lumped"] | None = None,
+        index: int | None = None,
+    ) -> None: ...
     def set_report(
         self,
         summary: str = "",

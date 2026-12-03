@@ -118,7 +118,16 @@ pub struct SceneOverlay {
     pub lumped_elements: Vec<LumpedOverlay>,
 }
 
-/// Per-layer toggle state and optional highlighted probe index.
+/// Selects one specific setup/probe overlay element to emphasize in both 3D and 2D viewers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverlayHighlight {
+    Probe(usize),
+    Source(usize),
+    PecSheet(usize),
+    Lumped(usize),
+}
+
+/// Per-layer toggle state and optional highlighted overlay element.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayVisibility {
     pub probes: bool,
@@ -127,7 +136,7 @@ pub struct OverlayVisibility {
     pub lumped_elements: bool,
     pub pml_bounds: bool,
     pub labels: bool,
-    pub highlighted_probe: Option<usize>,
+    pub highlighted: Option<OverlayHighlight>,
 }
 
 impl Default for OverlayVisibility {
@@ -139,7 +148,23 @@ impl Default for OverlayVisibility {
             lumped_elements: true,
             pml_bounds: true,
             labels: true,
-            highlighted_probe: None,
+            highlighted: None,
+        }
+    }
+}
+
+impl OverlayVisibility {
+    /// Clears [`Self::highlighted`] if its index is no longer valid for `overlay`.
+    pub fn clamp_highlight(&mut self, overlay: &SceneOverlay) {
+        let valid = match self.highlighted {
+            None => true,
+            Some(OverlayHighlight::Probe(i)) => i < overlay.probes.len(),
+            Some(OverlayHighlight::Source(i)) => i < overlay.sources.len(),
+            Some(OverlayHighlight::PecSheet(i)) => i < overlay.pec_sheets.len(),
+            Some(OverlayHighlight::Lumped(i)) => i < overlay.lumped_elements.len(),
+        };
+        if !valid {
+            self.highlighted = None;
         }
     }
 }
@@ -412,6 +437,11 @@ fn box_corners(min: [f32; 3], max: [f32; 3]) -> [Vector3<f32>; 8] {
     ]
 }
 
+const HIGHLIGHT_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 255, 110);
+pub const SOURCE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 92, 128);
+pub const PEC_COLOR: egui::Color32 = egui::Color32::from_rgb(165, 215, 255);
+pub const LUMPED_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 196, 64);
+
 fn draw_wire_box_3d(
     painter: &egui::Painter,
     proj: &VolumeProjection3D,
@@ -442,23 +472,45 @@ fn draw_wire_box_3d(
     }
 }
 
-fn draw_quad_3d(
+fn draw_compact_center_dot_3d(
+    painter: &egui::Painter,
+    proj: &VolumeProjection3D,
+    min: [f32; 3],
+    max: [f32; 3],
+    size: [usize; 3],
+    color: egui::Color32,
+    highlighted: bool,
+) {
+    if size[0] <= 2 && size[1] <= 2 && size[2] <= 2 {
+        let center = Vector3::new(
+            0.5 * (min[0] + max[0]),
+            0.5 * (min[1] + max[1]),
+            0.5 * (min[2] + max[2]),
+        );
+        if let Some(pos) = proj.project(center)
+            && proj.rect.contains(pos)
+        {
+            painter.circle_filled(pos, if highlighted { 4.5 } else { 3.0 }, color);
+        }
+    }
+}
+
+fn draw_quad_fill_3d(
     painter: &egui::Painter,
     proj: &VolumeProjection3D,
     corners: [Vector3<f32>; 4],
-    stroke: egui::Stroke,
     fill: egui::Color32,
 ) {
     let projected: [Option<egui::Pos2>; 4] = corners.map(|c| proj.project(c));
-    if projected.iter().all(Option::is_some) {
-        let pts: Vec<egui::Pos2> = projected.into_iter().flatten().collect();
-        painter.add(egui::Shape::convex_polygon(pts, fill, stroke));
-    } else {
-        for i in 0..4 {
-            if let (Some(a), Some(b)) = (projected[i], projected[(i + 1) % 4]) {
-                painter.line_segment([a, b], stroke);
-            }
+    if let [Some(p0), Some(p1), Some(p2), Some(p3)] = projected {
+        // Two triangles avoid convex_polygon winding/inversion issues from arbitrary camera angles.
+        let mut mesh = egui::Mesh::default();
+        for p in [p0, p1, p2, p3] {
+            mesh.colored_vertex(p, fill);
         }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(egui::Shape::mesh(mesh));
     }
 }
 
@@ -478,6 +530,46 @@ fn box_bounds_cells(offset: [usize; 3], size: [usize; 3]) -> ([f32; 3], [f32; 3]
         (offset[2] + size[2].max(1)) as f32,
     ];
     (min, max)
+}
+
+fn pec_box_bounds_3d(pec: &PecOverlay, half_thickness: f32) -> ([f32; 3], [f32; 3], [Vector3<f32>; 4]) {
+    let p = pec.plane_index as f32;
+    let u0 = pec.u_range.start as f32;
+    let u1 = pec.u_range.end as f32;
+    let v0 = pec.v_range.start as f32;
+    let v1 = pec.v_range.end as f32;
+    match pec.normal {
+        Axis3D::X => (
+            [p - half_thickness, u0, v0],
+            [p + half_thickness, u1, v1],
+            [
+                Vector3::new(p, u0, v0),
+                Vector3::new(p, u1, v0),
+                Vector3::new(p, u1, v1),
+                Vector3::new(p, u0, v1),
+            ],
+        ),
+        Axis3D::Y => (
+            [u0, p - half_thickness, v0],
+            [u1, p + half_thickness, v1],
+            [
+                Vector3::new(u0, p, v0),
+                Vector3::new(u1, p, v0),
+                Vector3::new(u1, p, v1),
+                Vector3::new(u0, p, v1),
+            ],
+        ),
+        Axis3D::Z => (
+            [u0, v0, p - half_thickness],
+            [u1, v1, p + half_thickness],
+            [
+                Vector3::new(u0, v0, p),
+                Vector3::new(u1, v0, p),
+                Vector3::new(u1, v1, p),
+                Vector3::new(u0, v1, p),
+            ],
+        ),
+    }
 }
 
 /// Paints CPML inner bounds, PEC sheets, lumped elements, sources, and field probes over the 3D
@@ -517,67 +609,85 @@ pub fn paint_3d_overlays(
         }
     }
 
-    // 2. Zero-thickness 2D PEC sheets
+    // 2. Zero-thickness 2D PEC sheets (3D wireframe bounding box + subtle translucent fill + label)
     if vis.pec_sheets {
-        let stroke = egui::Stroke::new(1.2, egui::Color32::from_rgba_unmultiplied(190, 215, 245, 190));
-        let fill = egui::Color32::from_rgba_unmultiplied(150, 190, 235, 32);
         for pec in &overlay.pec_sheets {
-            let p = pec.plane_index as f32;
-            let u0 = pec.u_range.start as f32;
-            let u1 = pec.u_range.end as f32;
-            let v0 = pec.v_range.start as f32;
-            let v1 = pec.v_range.end as f32;
-            let corners = match pec.normal {
-                Axis3D::X => [
-                    Vector3::new(p, u0, v0),
-                    Vector3::new(p, u1, v0),
-                    Vector3::new(p, u1, v1),
-                    Vector3::new(p, u0, v1),
-                ],
-                Axis3D::Y => [
-                    Vector3::new(u0, p, v0),
-                    Vector3::new(u1, p, v0),
-                    Vector3::new(u1, p, v1),
-                    Vector3::new(u0, p, v1),
-                ],
-                Axis3D::Z => [
-                    Vector3::new(u0, v0, p),
-                    Vector3::new(u1, v0, p),
-                    Vector3::new(u1, v1, p),
-                    Vector3::new(u0, v1, p),
-                ],
-            };
-            draw_quad_3d(&clipped, proj, corners, stroke, fill);
+            let is_hl = vis.highlighted == Some(OverlayHighlight::PecSheet(pec.index));
+            let col = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
+            let width = if is_hl { 2.6 } else { 1.6 };
+            let fill = egui::Color32::from_rgba_unmultiplied(
+                col.r(),
+                col.g(),
+                col.b(),
+                if is_hl { 60 } else { 26 },
+            );
+            let half_t = if is_hl { 0.16 } else { 0.08 };
+            let (min, max, quad_corners) = pec_box_bounds_3d(pec, half_t);
+            draw_quad_fill_3d(&clipped, proj, quad_corners, fill);
+            let tag = format!("PEC#{} ({:?}={})", pec.index, pec.normal, pec.plane_index);
+            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+            draw_wire_box_3d(
+                &clipped,
+                proj,
+                min,
+                max,
+                egui::Stroke::new(width, col),
+                lbl,
+                col,
+            );
         }
     }
 
-    // 3. Lumped RLC / PEC elements
+    // 3. Lumped RLC / PEC elements (3D wireframe bounding box + center dot + label + highlight)
     if vis.lumped_elements {
-        let col = egui::Color32::from_rgb(255, 210, 64);
         for elem in &overlay.lumped_elements {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Lumped(elem.index));
+            let col = if is_hl { HIGHLIGHT_COLOR } else { LUMPED_COLOR };
+            let width = if is_hl { 2.8 } else { 1.8 };
             let (min, max) = box_bounds_cells(elem.offset, elem.size);
-            let lbl = vis.labels.then_some(elem.kind_label.as_str());
-            draw_wire_box_3d(&clipped, proj, min, max, egui::Stroke::new(1.8, col), lbl, col);
+            let tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
+            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+            draw_wire_box_3d(
+                &clipped,
+                proj,
+                min,
+                max,
+                egui::Stroke::new(width, col),
+                lbl,
+                col,
+            );
+            draw_compact_center_dot_3d(&clipped, proj, min, max, elem.size, col, is_hl);
         }
     }
 
-    // 4. Current sources
+    // 4. Current sources (3D wireframe bounding box + center dot + label + highlight)
     if vis.sources {
-        let col = egui::Color32::from_rgb(255, 92, 128);
         for src in &overlay.sources {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Source(src.index));
+            let col = if is_hl { HIGHLIGHT_COLOR } else { SOURCE_COLOR };
+            let width = if is_hl { 2.8 } else { 2.0 };
             let (min, max) = box_bounds_cells(src.offset, src.size);
             let tag = format!("Src#{}({:?})", src.index, src.direction);
-            let lbl = vis.labels.then_some(tag.as_str());
-            draw_wire_box_3d(&clipped, proj, min, max, egui::Stroke::new(2.0, col), lbl, col);
+            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+            draw_wire_box_3d(
+                &clipped,
+                proj,
+                min,
+                max,
+                egui::Stroke::new(width, col),
+                lbl,
+                col,
+            );
+            draw_compact_center_dot_3d(&clipped, proj, min, max, src.size, col, is_hl);
         }
     }
 
-    // 5. Field probes (location + exact box extent + highlighted probe emphasis)
+    // 5. Field probes (3D wireframe bounding box + center dot + label + highlight)
     if vis.probes {
         for probe in &overlay.probes {
-            let is_hl = vis.highlighted_probe == Some(probe.id);
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Probe(probe.id));
             let col = if is_hl {
-                egui::Color32::from_rgb(255, 255, 110)
+                HIGHLIGHT_COLOR
             } else {
                 probe_palette_color(probe.id)
             };
@@ -594,19 +704,7 @@ pub fn paint_3d_overlays(
                 lbl,
                 col,
             );
-            // Draw center dot for compact / point probes so 1x1x1 probes remain easy to locate.
-            if probe.size[0] <= 2 && probe.size[1] <= 2 && probe.size[2] <= 2 {
-                let center = Vector3::new(
-                    0.5 * (min[0] + max[0]),
-                    0.5 * (min[1] + max[1]),
-                    0.5 * (min[2] + max[2]),
-                );
-                if let Some(pos) = proj.project(center)
-                    && proj.rect.contains(pos)
-                {
-                    clipped.circle_filled(pos, if is_hl { 4.5 } else { 3.0 }, col);
-                }
-            }
+            draw_compact_center_dot_3d(&clipped, proj, min, max, probe.size, col, is_hl);
         }
     }
 }
@@ -656,7 +754,53 @@ fn intersects_z(offset_z: usize, size_z: usize, z_slice: usize) -> bool {
     z_slice >= offset_z && z_slice < offset_z + size_z.max(1)
 }
 
-/// Paints setup and probe boxes intersecting the active `z_slice` over the 2D slice viewport.
+#[allow(clippy::too_many_arguments)]
+fn paint_2d_box_overlay(
+    clipped: &egui::Painter,
+    proj: &SliceProjection2D<'_>,
+    offset: [usize; 3],
+    size: [usize; 3],
+    base_color: egui::Color32,
+    is_hl: bool,
+    show_labels: bool,
+    on_slice_tag: &str,
+    off_slice_tag: &str,
+) {
+    let on_slice = intersects_z(offset[2], size[2], proj.z_slice);
+    if !on_slice && !is_hl {
+        return;
+    }
+    let base = if is_hl { HIGHLIGHT_COLOR } else { base_color };
+    let col = if on_slice {
+        base
+    } else {
+        egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 120)
+    };
+    let fill = egui::Color32::from_rgba_unmultiplied(
+        base.r(),
+        base.g(),
+        base.b(),
+        if is_hl { 58 } else if on_slice { 36 } else { 14 },
+    );
+    let r = proj.project_cell_rect(
+        offset[0],
+        offset[0] + size[0].max(1),
+        offset[1],
+        offset[1] + size[1].max(1),
+    );
+    let stroke_w = if is_hl { 2.6 } else { 1.8 };
+    clipped.rect(r, 0.0, fill, egui::Stroke::new(stroke_w, col), egui::StrokeKind::Middle);
+    if (show_labels || is_hl) && proj.rect.contains(r.center()) {
+        let tag = if on_slice { on_slice_tag } else { off_slice_tag };
+        draw_tag(clipped, r.left_top() + egui::vec2(2.0, -14.0), tag, col);
+    }
+}
+
+/// Paints setup and probe bounding boxes over the 2D Z-slice viewport.
+///
+/// Elements intersecting `z_slice` are drawn at full opacity; any element explicitly highlighted
+/// from the inspector panel is also drawn as a translucent ghost box with its Z range if it lies
+/// on a different Z slice.
 pub fn paint_2d_overlays(
     painter: &egui::Painter,
     proj: &SliceProjection2D<'_>,
@@ -679,129 +823,380 @@ pub fn paint_2d_overlays(
         }
     }
 
-    // 2. PEC sheets intersecting z_slice
+    // 2. PEC sheets (full rect on plane, edge line if cross-sectioned, or ghost if highlighted)
     if vis.pec_sheets {
-        let stroke = egui::Stroke::new(1.4, egui::Color32::from_rgba_unmultiplied(190, 215, 245, 200));
-        let fill = egui::Color32::from_rgba_unmultiplied(150, 190, 235, 36);
         for pec in &overlay.pec_sheets {
-            let rect_opt = match pec.normal {
-                Axis3D::Z if pec.plane_index == proj.z_slice => Some(proj.project_cell_rect(
-                    pec.u_range.start,
-                    pec.u_range.end,
-                    pec.v_range.start,
-                    pec.v_range.end,
-                )),
-                Axis3D::Y if pec.v_range.contains(&proj.z_slice) => Some(proj.project_cell_rect(
-                    pec.u_range.start,
-                    pec.u_range.end,
-                    pec.plane_index,
-                    pec.plane_index,
-                )),
-                Axis3D::X if pec.v_range.contains(&proj.z_slice) => Some(proj.project_cell_rect(
-                    pec.plane_index,
-                    pec.plane_index,
-                    pec.u_range.start,
-                    pec.u_range.end,
-                )),
-                _ => None,
+            let is_hl = vis.highlighted == Some(OverlayHighlight::PecSheet(pec.index));
+            let (on_slice, rect_opt, z_note) = match pec.normal {
+                Axis3D::Z => {
+                    let on = pec.plane_index == proj.z_slice;
+                    let r = (on || is_hl).then(|| {
+                        proj.project_cell_rect(
+                            pec.u_range.start,
+                            pec.u_range.end,
+                            pec.v_range.start,
+                            pec.v_range.end,
+                        )
+                    });
+                    (on, r, format!("z={}", pec.plane_index))
+                }
+                Axis3D::Y => {
+                    let on = pec.v_range.contains(&proj.z_slice);
+                    let r = (on || is_hl).then(|| {
+                        proj.project_cell_rect(
+                            pec.u_range.start,
+                            pec.u_range.end,
+                            pec.plane_index,
+                            pec.plane_index,
+                        )
+                    });
+                    (on, r, format!("z={}..{}", pec.v_range.start, pec.v_range.end))
+                }
+                Axis3D::X => {
+                    let on = pec.v_range.contains(&proj.z_slice);
+                    let r = (on || is_hl).then(|| {
+                        proj.project_cell_rect(
+                            pec.plane_index,
+                            pec.plane_index,
+                            pec.u_range.start,
+                            pec.u_range.end,
+                        )
+                    });
+                    (on, r, format!("z={}..{}", pec.v_range.start, pec.v_range.end))
+                }
             };
             if let Some(r) = rect_opt {
-                clipped.rect(r, 0.0, fill, stroke, egui::StrokeKind::Middle);
-            }
-        }
-    }
-
-    // 3. Lumped RLC elements intersecting z_slice
-    if vis.lumped_elements {
-        let col = egui::Color32::from_rgb(255, 210, 64);
-        let fill = egui::Color32::from_rgba_unmultiplied(255, 210, 64, 40);
-        for elem in &overlay.lumped_elements {
-            if !intersects_z(elem.offset[2], elem.size[2], proj.z_slice) {
-                continue;
-            }
-            let r = proj.project_cell_rect(
-                elem.offset[0],
-                elem.offset[0] + elem.size[0].max(1),
-                elem.offset[1],
-                elem.offset[1] + elem.size[1].max(1),
-            );
-            clipped.rect(r, 0.0, fill, egui::Stroke::new(1.8, col), egui::StrokeKind::Middle);
-            if vis.labels && proj.rect.contains(r.left_top()) {
-                draw_tag(&clipped, r.left_top() + egui::vec2(2.0, -14.0), &elem.kind_label, col);
-            }
-        }
-    }
-
-    // 4. Current sources intersecting z_slice
-    if vis.sources {
-        let col = egui::Color32::from_rgb(255, 92, 128);
-        let fill = egui::Color32::from_rgba_unmultiplied(255, 92, 128, 45);
-        for src in &overlay.sources {
-            if !intersects_z(src.offset[2], src.size[2], proj.z_slice) {
-                continue;
-            }
-            let r = proj.project_cell_rect(
-                src.offset[0],
-                src.offset[0] + src.size[0].max(1),
-                src.offset[1],
-                src.offset[1] + src.size[1].max(1),
-            );
-            clipped.rect(r, 0.0, fill, egui::Stroke::new(2.0, col), egui::StrokeKind::Middle);
-            if vis.labels && proj.rect.contains(r.left_top()) {
-                let tag = format!("Src#{}({:?})", src.index, src.direction);
-                draw_tag(&clipped, r.left_top() + egui::vec2(2.0, -14.0), &tag, col);
-            }
-        }
-    }
-
-    // 5. Field probes (full highlight when intersecting z_slice; faint ghost outline otherwise if highlighted)
-    if vis.probes {
-        for probe in &overlay.probes {
-            let on_slice = intersects_z(probe.offset[2], probe.size[2], proj.z_slice);
-            let is_hl = vis.highlighted_probe == Some(probe.id);
-            if !on_slice && !is_hl {
-                continue;
-            }
-            let base = if is_hl {
-                egui::Color32::from_rgb(255, 255, 110)
-            } else {
-                probe_palette_color(probe.id)
-            };
-            let col = if on_slice {
-                base
-            } else {
-                egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 110)
-            };
-            let fill = egui::Color32::from_rgba_unmultiplied(
-                base.r(),
-                base.g(),
-                base.b(),
-                if is_hl { 55 } else if on_slice { 32 } else { 12 },
-            );
-            let r = proj.project_cell_rect(
-                probe.offset[0],
-                probe.offset[0] + probe.size[0].max(1),
-                probe.offset[1],
-                probe.offset[1] + probe.size[1].max(1),
-            );
-            let stroke_w = if is_hl { 2.6 } else { 1.6 };
-            clipped.rect(r, 0.0, fill, egui::Stroke::new(stroke_w, col), egui::StrokeKind::Middle);
-            if vis.labels || is_hl {
-                let anchor = r.left_top() + egui::vec2(2.0, -14.0);
-                if proj.rect.contains(r.center()) {
+                let base = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
+                let col = if on_slice {
+                    base
+                } else {
+                    egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 120)
+                };
+                let fill = egui::Color32::from_rgba_unmultiplied(
+                    base.r(),
+                    base.g(),
+                    base.b(),
+                    if is_hl { 52 } else if on_slice { 36 } else { 14 },
+                );
+                let stroke_w = if is_hl { 2.6 } else { 1.6 };
+                clipped.rect(r, 0.0, fill, egui::Stroke::new(stroke_w, col), egui::StrokeKind::Middle);
+                if (vis.labels || is_hl) && proj.rect.contains(r.center()) {
                     let tag = if on_slice {
-                        format!("{} [{}]", probe.label, probe.field_short())
+                        format!("PEC#{} ({:?}={})", pec.index, pec.normal, pec.plane_index)
                     } else {
-                        format!(
-                            "{} [z={}..{}]",
-                            probe.label,
-                            probe.offset[2],
-                            probe.offset[2] + probe.size[2]
-                        )
+                        format!("PEC#{} [{z_note}]", pec.index)
                     };
-                    draw_tag(&clipped, anchor, &tag, col);
+                    draw_tag(&clipped, r.left_top() + egui::vec2(2.0, -14.0), &tag, col);
                 }
             }
         }
+    }
+
+    // 3. Lumped RLC / PEC elements
+    if vis.lumped_elements {
+        for elem in &overlay.lumped_elements {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Lumped(elem.index));
+            let on_tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
+            let off_tag = format!(
+                "Lmp#{} {} [z={}..{}]",
+                elem.index,
+                elem.kind_label,
+                elem.offset[2],
+                elem.offset[2] + elem.size[2].max(1),
+            );
+            paint_2d_box_overlay(
+                &clipped,
+                proj,
+                elem.offset,
+                elem.size,
+                LUMPED_COLOR,
+                is_hl,
+                vis.labels,
+                &on_tag,
+                &off_tag,
+            );
+        }
+    }
+
+    // 4. Current sources
+    if vis.sources {
+        for src in &overlay.sources {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Source(src.index));
+            let on_tag = format!("Src#{}({:?})", src.index, src.direction);
+            let off_tag = format!(
+                "Src#{}({:?}) [z={}..{}]",
+                src.index,
+                src.direction,
+                src.offset[2],
+                src.offset[2] + src.size[2].max(1),
+            );
+            paint_2d_box_overlay(
+                &clipped,
+                proj,
+                src.offset,
+                src.size,
+                SOURCE_COLOR,
+                is_hl,
+                vis.labels,
+                &on_tag,
+                &off_tag,
+            );
+        }
+    }
+
+    // 5. Field probes
+    if vis.probes {
+        for probe in &overlay.probes {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Probe(probe.id));
+            let on_tag = format!("{} [{}]", probe.label, probe.field_short());
+            let off_tag = format!(
+                "{} [z={}..{}]",
+                probe.label,
+                probe.offset[2],
+                probe.offset[2] + probe.size[2].max(1),
+            );
+            paint_2d_box_overlay(
+                &clipped,
+                proj,
+                probe.offset,
+                probe.size,
+                probe_palette_color(probe.id),
+                is_hl,
+                vis.labels,
+                &on_tag,
+                &off_tag,
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Shared egui Inspector Widget for 3D / 2D Overlays & Elements
+// ---------------------------------------------------------------------------
+
+fn toggle_highlight(vis: &mut OverlayVisibility, target: OverlayHighlight) {
+    if vis.highlighted == Some(target) {
+        vis.highlighted = None;
+    } else {
+        vis.highlighted = Some(target);
+    }
+}
+
+/// Reusable `egui` inspector widget for toggling 3D/2D setup overlays and interactively
+/// highlighting individual field probes, current sources, PEC sheets, and lumped elements.
+///
+/// Used by both [`crate::running_driver::RunningSimDriver`] (`visualise_running`) and
+/// `visualise_tests::scenario_ui::ScenarioDriver`.
+pub fn render_overlays_widget(
+    ui: &mut egui::Ui,
+    id_prefix: &str,
+    overlay: &SceneOverlay,
+    vis: &mut OverlayVisibility,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut vis.probes, format!("Probes ({})", overlay.probes.len()));
+        ui.checkbox(&mut vis.sources, format!("Sources ({})", overlay.sources.len()));
+        ui.checkbox(&mut vis.pec_sheets, format!("PEC ({})", overlay.pec_sheets.len()));
+        ui.checkbox(
+            &mut vis.lumped_elements,
+            format!("Lumped ({})", overlay.lumped_elements.len()),
+        );
+        ui.checkbox(&mut vis.pml_bounds, "CPML");
+        ui.checkbox(&mut vis.labels, "Labels");
+    });
+
+    ui.horizontal(|ui| {
+        ui.small("Click any row below to highlight its 3D / 2D bounding box:");
+        if vis.highlighted.is_some() && ui.small_button("Clear highlight").clicked() {
+            vis.highlighted = None;
+        }
+    });
+
+    // 1. Field Probes
+    ui.add_space(4.0);
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Field Probes ({})", overlay.probes.len()))
+            .color(probe_palette_color(0))
+            .strong(),
+    )
+    .id_salt(format!("{id_prefix}:probes_hdr"))
+    .default_open(!overlay.probes.is_empty())
+    .show(ui, |ui| {
+        if overlay.probes.is_empty() {
+            ui.weak("No field probes registered.");
+        } else {
+            egui::Grid::new(format!("{id_prefix}:probes_table"))
+                .num_columns(5)
+                .striped(true)
+                .spacing([6.0, 3.0])
+                .show(ui, |ui| {
+                    ui.strong("Label");
+                    ui.strong("Field");
+                    ui.strong("Offset");
+                    ui.strong("Size");
+                    ui.strong("Op");
+                    ui.end_row();
+
+                    for probe in &overlay.probes {
+                        let target = OverlayHighlight::Probe(probe.id);
+                        let is_hl = vis.highlighted == Some(target);
+                        let col = if is_hl {
+                            HIGHLIGHT_COLOR
+                        } else {
+                            probe_palette_color(probe.id)
+                        };
+                        let text =
+                            egui::RichText::new(format!("#{} {}", probe.id, probe.label)).color(col);
+                        if ui.selectable_label(is_hl, text).clicked() {
+                            vis.probes = true;
+                            toggle_highlight(vis, target);
+                        }
+                        ui.monospace(probe.field_short());
+                        ui.monospace(format!(
+                            "({},{},{})",
+                            probe.offset[0], probe.offset[1], probe.offset[2]
+                        ));
+                        ui.monospace(format!(
+                            "{}×{}×{}",
+                            probe.size[0], probe.size[1], probe.size[2]
+                        ));
+                        ui.monospace(probe.reduction_short());
+                        ui.end_row();
+                    }
+                });
+        }
+    });
+
+    // 2. Current Sources
+    if !overlay.sources.is_empty() {
+        egui::CollapsingHeader::new(
+            egui::RichText::new(format!("Current Sources ({})", overlay.sources.len()))
+                .color(SOURCE_COLOR)
+                .strong(),
+        )
+        .id_salt(format!("{id_prefix}:sources_hdr"))
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new(format!("{id_prefix}:sources_table"))
+                .num_columns(4)
+                .striped(true)
+                .spacing([6.0, 3.0])
+                .show(ui, |ui| {
+                    ui.strong("Source");
+                    ui.strong("Dir");
+                    ui.strong("Offset / Size");
+                    ui.strong("Value");
+                    ui.end_row();
+
+                    for src in &overlay.sources {
+                        let target = OverlayHighlight::Source(src.index);
+                        let is_hl = vis.highlighted == Some(target);
+                        let col = if is_hl { HIGHLIGHT_COLOR } else { SOURCE_COLOR };
+                        let text = egui::RichText::new(format!("Src#{}", src.index)).color(col);
+                        if ui.selectable_label(is_hl, text).clicked() {
+                            vis.sources = true;
+                            toggle_highlight(vis, target);
+                        }
+                        ui.monospace(format!("{:?}", src.direction));
+                        ui.monospace(format!(
+                            "({},{},{}) + {}×{}×{}",
+                            src.offset[0],
+                            src.offset[1],
+                            src.offset[2],
+                            src.size[0],
+                            src.size[1],
+                            src.size[2],
+                        ));
+                        ui.monospace(format!("{:.3e}", src.value));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    // 3. PEC Sheets
+    if !overlay.pec_sheets.is_empty() {
+        egui::CollapsingHeader::new(
+            egui::RichText::new(format!("PEC Sheets ({})", overlay.pec_sheets.len()))
+                .color(PEC_COLOR)
+                .strong(),
+        )
+        .id_salt(format!("{id_prefix}:pec_hdr"))
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new(format!("{id_prefix}:pec_table"))
+                .num_columns(4)
+                .striped(true)
+                .spacing([6.0, 3.0])
+                .show(ui, |ui| {
+                    ui.strong("Sheet");
+                    ui.strong("Plane");
+                    ui.strong("U");
+                    ui.strong("V");
+                    ui.end_row();
+
+                    for pec in &overlay.pec_sheets {
+                        let target = OverlayHighlight::PecSheet(pec.index);
+                        let is_hl = vis.highlighted == Some(target);
+                        let col = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
+                        let text = egui::RichText::new(format!("PEC#{}", pec.index)).color(col);
+                        if ui.selectable_label(is_hl, text).clicked() {
+                            vis.pec_sheets = true;
+                            toggle_highlight(vis, target);
+                        }
+                        ui.monospace(format!("{:?}={}", pec.normal, pec.plane_index));
+                        ui.monospace(format!("{}..{}", pec.u_range.start, pec.u_range.end));
+                        ui.monospace(format!("{}..{}", pec.v_range.start, pec.v_range.end));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
+    // 4. Lumped RLC Elements
+    if !overlay.lumped_elements.is_empty() {
+        egui::CollapsingHeader::new(
+            egui::RichText::new(format!("Lumped Elements ({})", overlay.lumped_elements.len()))
+                .color(LUMPED_COLOR)
+                .strong(),
+        )
+        .id_salt(format!("{id_prefix}:lumped_hdr"))
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new(format!("{id_prefix}:lumped_table"))
+                .num_columns(4)
+                .striped(true)
+                .spacing([6.0, 3.0])
+                .show(ui, |ui| {
+                    ui.strong("Elem");
+                    ui.strong("Kind");
+                    ui.strong("Dir");
+                    ui.strong("Offset / Size");
+                    ui.end_row();
+
+                    for elem in &overlay.lumped_elements {
+                        let target = OverlayHighlight::Lumped(elem.index);
+                        let is_hl = vis.highlighted == Some(target);
+                        let col = if is_hl { HIGHLIGHT_COLOR } else { LUMPED_COLOR };
+                        let text = egui::RichText::new(format!("Lmp#{}", elem.index)).color(col);
+                        if ui.selectable_label(is_hl, text).clicked() {
+                            vis.lumped_elements = true;
+                            toggle_highlight(vis, target);
+                        }
+                        ui.monospace(&elem.kind_label);
+                        ui.monospace(format!("{:?}", elem.direction));
+                        ui.monospace(format!(
+                            "({},{},{}) + {}×{}×{}",
+                            elem.offset[0],
+                            elem.offset[1],
+                            elem.offset[2],
+                            elem.size[0],
+                            elem.size[1],
+                            elem.size[2],
+                        ));
+                        ui.end_row();
+                    }
+                });
+        });
     }
 }

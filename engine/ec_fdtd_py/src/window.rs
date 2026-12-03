@@ -11,8 +11,11 @@ use pyo3::{
     prelude::*,
 };
 use visualise_running::{LaunchOptions, RunningWindow};
-use visualiser_ui::plot_panel::{
-    UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport,
+use visualiser_ui::{
+    overlays::OverlayHighlight,
+    plot_panel::{
+        UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport,
+    },
 };
 
 use crate::{
@@ -355,9 +358,37 @@ impl PyWindow {
     fn highlight_probe(&mut self, probe_id: Option<usize>) {
         if let Some(win) = self.inner.as_mut() {
             let mut vis = win.overlay_visibility();
-            vis.highlighted_probe = probe_id;
+            vis.highlighted = probe_id.map(OverlayHighlight::Probe);
             win.set_overlay_visibility(vis);
         }
+    }
+
+    /// Highlights one overlay bounding box (`kind`: `'probe'`, `'source'`, `'pec'`, or `'lumped'`),
+    /// or clears the highlight when `kind` or `index` is `None`.
+    #[pyo3(signature = (kind = None, index = None))]
+    fn highlight_overlay(&mut self, kind: Option<&str>, index: Option<usize>) -> PyResult<()> {
+        let target = match (kind, index) {
+            (Some(k), Some(i)) => Some(match k.trim().to_ascii_lowercase().as_str() {
+                "probe" | "probes" => OverlayHighlight::Probe(i),
+                "source" | "sources" | "current_source" => OverlayHighlight::Source(i),
+                "pec" | "pec_sheet" | "pec_sheets" => OverlayHighlight::PecSheet(i),
+                "lumped" | "lumped_element" | "lumped_elements" | "rlc" => {
+                    OverlayHighlight::Lumped(i)
+                }
+                other => {
+                    return Err(PyValueError::new_err(format!(
+                        "Invalid overlay kind '{other}'; expected 'probe', 'source', 'pec', or 'lumped'"
+                    )));
+                }
+            }),
+            (None, None) | (None, Some(_)) | (Some(_), None) => None,
+        };
+        if let Some(win) = self.inner.as_mut() {
+            let mut vis = win.overlay_visibility();
+            vis.highlighted = target;
+            win.set_overlay_visibility(vis);
+        }
+        Ok(())
     }
 
     /// Pushes optional user diagnostics and live `egui_plot` curves to the window.

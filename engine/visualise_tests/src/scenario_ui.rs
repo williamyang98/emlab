@@ -25,7 +25,7 @@ use ndarray::Array2;
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
     ec_fdtd_3d_viewer::GridComponents,
-    overlays::{OverlayVisibility, SceneOverlay, probe_palette_color},
+    overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
 };
 
 const LIVE_READBACK_INTERVAL_STEPS: usize = 16;
@@ -466,7 +466,7 @@ impl ScenarioDriver {
         self.draft_config = config.clone();
         self.active_config = config;
         self.overlay = SceneOverlay::from_simulation(&built.sim);
-        self.overlay_visibility.highlighted_probe = None;
+        self.overlay_visibility.highlighted = None;
         self.built = built;
         self.is_running = false;
         self.last_error = None;
@@ -1348,75 +1348,23 @@ impl ScenarioDriver {
 
                 ui.add_space(4.0);
 
-                // 3. 3D / 2D Overlays & Field Probes
+                // 3. 3D / 2D Overlays & Elements (Probes, Sources, PEC Sheets, Lumped RLC)
                 egui::CollapsingHeader::new(format!(
-                    "3D / 2D Overlays & Probes ({} probes · {} PEC · {} RLC)",
+                    "3D / 2D Overlays ({} probes · {} src · {} PEC · {} RLC)",
                     self.overlay.probes.len(),
+                    self.overlay.sources.len(),
                     self.overlay.pec_sheets.len(),
                     self.overlay.lumped_elements.len(),
                 ))
                 .id_salt("scenario_driver:overlays")
-                .default_open(false)
+                .default_open(true)
                 .show(ui, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.checkbox(&mut self.overlay_visibility.probes, "Probes");
-                        ui.checkbox(&mut self.overlay_visibility.sources, "Sources");
-                        ui.checkbox(&mut self.overlay_visibility.pec_sheets, "PEC");
-                        ui.checkbox(&mut self.overlay_visibility.lumped_elements, "Lumped");
-                        ui.checkbox(&mut self.overlay_visibility.pml_bounds, "CPML");
-                        ui.checkbox(&mut self.overlay_visibility.labels, "Labels");
-                    });
-                    if self.overlay_visibility.highlighted_probe.is_some()
-                        && ui.small_button("Clear probe highlight").clicked()
-                    {
-                        self.overlay_visibility.highlighted_probe = None;
-                    }
-                    if !self.overlay.probes.is_empty() {
-                        ui.add_space(4.0);
-                        ui.small("Click a probe to highlight its bounding box in 3D/2D:");
-                        egui::Grid::new("scenario_driver:probes_table")
-                            .num_columns(5)
-                            .striped(true)
-                            .spacing([6.0, 3.0])
-                            .show(ui, |ui| {
-                                ui.strong("Label");
-                                ui.strong("Field");
-                                ui.strong("Offset");
-                                ui.strong("Size");
-                                ui.strong("Op");
-                                ui.end_row();
-
-                                for probe in &self.overlay.probes {
-                                    let is_hl =
-                                        self.overlay_visibility.highlighted_probe == Some(probe.id);
-                                    let col = probe_palette_color(probe.id);
-                                    let text = egui::RichText::new(format!(
-                                        "#{} {}",
-                                        probe.id, probe.label
-                                    ))
-                                    .color(if is_hl {
-                                        egui::Color32::from_rgb(255, 255, 110)
-                                    } else {
-                                        col
-                                    });
-                                    if ui.selectable_label(is_hl, text).clicked() {
-                                        self.overlay_visibility.highlighted_probe =
-                                            if is_hl { None } else { Some(probe.id) };
-                                    }
-                                    ui.monospace(probe.field_short());
-                                    ui.monospace(format!(
-                                        "({},{},{})",
-                                        probe.offset[0], probe.offset[1], probe.offset[2]
-                                    ));
-                                    ui.monospace(format!(
-                                        "{}×{}×{}",
-                                        probe.size[0], probe.size[1], probe.size[2]
-                                    ));
-                                    ui.monospace(probe.reduction_short());
-                                    ui.end_row();
-                                }
-                            });
-                    }
+                    render_overlays_widget(
+                        ui,
+                        "scenario_driver",
+                        &self.overlay,
+                        &mut self.overlay_visibility,
+                    );
                 });
 
                 ui.add_space(4.0);

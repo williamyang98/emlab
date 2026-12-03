@@ -13,7 +13,7 @@ use visualiser_ui::{
     driver::{
         CustomSimulationDriver, SetupInspector, SimulationDriver, SimulationRef, StepAction,
     },
-    overlays::OverlayVisibility,
+    overlays::{OverlayHighlight, OverlayVisibility},
     plot_panel::{UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport},
     running_driver::RunningSimDriver,
 };
@@ -283,7 +283,7 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     assert!(driver.has_bottom_panel());
 
     let mut vis = OverlayVisibility::default();
-    vis.highlighted_probe = Some(1);
+    vis.highlighted = Some(OverlayHighlight::Probe(1));
     driver.set_overlay_visibility(vis);
 
     let egui_ctx = egui::Context::default();
@@ -295,12 +295,21 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
-    // Render 3D volume + overlays + Setup & Probes side panel + Live Plots bottom panel
-    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
-
-    // Render 2D slice + intersecting probe/source/PEC/lumped overlays
-    ui_app.set_viewer_kind(ViewerKind::Slice2D);
-    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+    // Render 3D volume + 2D slice across every overlay highlight kind (Probe, Source, PecSheet, Lumped)
+    for hl in [
+        OverlayHighlight::Probe(1),
+        OverlayHighlight::Source(0),
+        OverlayHighlight::PecSheet(0),
+        OverlayHighlight::Lumped(0),
+    ] {
+        let mut v = ui_app.driver().overlay_visibility();
+        v.highlighted = Some(hl);
+        ui_app.driver_mut().set_overlay_visibility(v);
+        ui_app.set_viewer_kind(ViewerKind::Volume3D);
+        run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+        ui_app.set_viewer_kind(ViewerKind::Slice2D);
+        run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+    }
 
     // Zero-copy swap to sim_b of different dimensions inside the same VisualiserUi
     ui_app

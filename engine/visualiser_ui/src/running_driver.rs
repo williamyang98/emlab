@@ -12,7 +12,7 @@ use crate::{
     driver::{DriverStatus, SimulationDriver},
     ec_fdtd_3d_viewer::GridComponents,
     overlays::{
-        OverlayVisibility, SceneOverlay, format_length_si, format_time_si, probe_palette_color,
+        OverlayVisibility, SceneOverlay, format_length_si, format_time_si, render_overlays_widget,
     },
     plot_panel::{UiReport, render_metrics_table, render_overall_badge, render_plots_panel},
 };
@@ -71,11 +71,7 @@ impl RunningSimDriver {
                 .min(self.components.grid_size.z.saturating_sub(1));
             self.grid_rebind_needed = true;
         }
-        if let Some(hl) = self.visibility.highlighted_probe
-            && hl >= new_overlay.probes.len()
-        {
-            self.visibility.highlighted_probe = None;
-        }
+        self.visibility.clamp_highlight(&new_overlay);
         self.overlay = new_overlay;
     }
 
@@ -93,7 +89,7 @@ impl RunningSimDriver {
             .min(max_z);
         self.components = components;
         self.overlay = SceneOverlay::from_simulation(sim);
-        self.visibility.highlighted_probe = None;
+        self.visibility.highlighted = None;
         self.current_step = sim.current_step();
         if let Some(t) = title {
             self.title = t;
@@ -305,171 +301,11 @@ impl SimulationDriver for RunningSimDriver {
                     ui.end_row();
                 });
 
-            // 2. Overlay Layer Toggles
+            // 2. Shared 3D / 2D Overlays & Interactive Element Inspector
             ui.add_space(6.0);
             ui.separator();
-            ui.strong("3D / 2D Overlays");
-            ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.visibility.probes, "Probes");
-                ui.checkbox(&mut self.visibility.sources, "Sources");
-                ui.checkbox(&mut self.visibility.pec_sheets, "PEC");
-                ui.checkbox(&mut self.visibility.lumped_elements, "Lumped");
-                ui.checkbox(&mut self.visibility.pml_bounds, "CPML");
-                ui.checkbox(&mut self.visibility.labels, "Labels");
-            });
-
-            // 3. Field Probes Inspector (click row to highlight box in 3D/2D!)
-            ui.add_space(6.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong(format!("Field Probes ({})", self.overlay.probes.len()));
-                if self.visibility.highlighted_probe.is_some()
-                    && ui.small_button("Clear highlight").clicked()
-                {
-                    self.visibility.highlighted_probe = None;
-                }
-            });
-            if self.overlay.probes.is_empty() {
-                ui.label("No field probes registered.");
-            } else {
-                ui.small("Click a probe to highlight its bounding box in the 3D/2D view:");
-                egui::Grid::new("running_sim:probes_table")
-                    .num_columns(5)
-                    .striped(true)
-                    .spacing([6.0, 3.0])
-                    .show(ui, |ui| {
-                        ui.strong("Label");
-                        ui.strong("Field");
-                        ui.strong("Offset");
-                        ui.strong("Size");
-                        ui.strong("Op");
-                        ui.end_row();
-
-                        for probe in &self.overlay.probes {
-                            let is_hl = self.visibility.highlighted_probe == Some(probe.id);
-                            let col = probe_palette_color(probe.id);
-                            let text = egui::RichText::new(format!("#{} {}", probe.id, probe.label))
-                                .color(if is_hl {
-                                    egui::Color32::from_rgb(255, 255, 110)
-                                } else {
-                                    col
-                                });
-                            if ui.selectable_label(is_hl, text).clicked() {
-                                self.visibility.highlighted_probe =
-                                    if is_hl { None } else { Some(probe.id) };
-                            }
-                            ui.monospace(probe.field_short());
-                            ui.monospace(format!(
-                                "({},{},{})",
-                                probe.offset[0], probe.offset[1], probe.offset[2]
-                            ));
-                            ui.monospace(format!(
-                                "{}×{}×{}",
-                                probe.size[0], probe.size[1], probe.size[2]
-                            ));
-                            ui.monospace(probe.reduction_short());
-                            ui.end_row();
-                        }
-                    });
-            }
-
-            // 4. Current Sources
-            if !self.overlay.sources.is_empty() {
-                ui.add_space(6.0);
-                ui.collapsing(
-                    format!("Current Sources ({})", self.overlay.sources.len()),
-                    |ui| {
-                        egui::Grid::new("running_sim:sources_table")
-                            .num_columns(4)
-                            .striped(true)
-                            .spacing([8.0, 3.0])
-                            .show(ui, |ui| {
-                                ui.strong("#");
-                                ui.strong("Dir");
-                                ui.strong("Offset / Size");
-                                ui.strong("Value");
-                                ui.end_row();
-                                for src in &self.overlay.sources {
-                                    ui.monospace(format!("{}", src.index));
-                                    ui.monospace(format!("{:?}", src.direction));
-                                    ui.monospace(format!(
-                                        "({},{},{}) + {}×{}×{}",
-                                        src.offset[0],
-                                        src.offset[1],
-                                        src.offset[2],
-                                        src.size[0],
-                                        src.size[1],
-                                        src.size[2],
-                                    ));
-                                    ui.monospace(format!("{:.3e}", src.value));
-                                    ui.end_row();
-                                }
-                            });
-                    },
-                );
-            }
-
-            // 5. PEC Sheets
-            if !self.overlay.pec_sheets.is_empty() {
-                ui.collapsing(
-                    format!("PEC Sheets ({})", self.overlay.pec_sheets.len()),
-                    |ui| {
-                        egui::Grid::new("running_sim:pec_table")
-                            .num_columns(4)
-                            .striped(true)
-                            .spacing([8.0, 3.0])
-                            .show(ui, |ui| {
-                                ui.strong("#");
-                                ui.strong("Plane");
-                                ui.strong("U");
-                                ui.strong("V");
-                                ui.end_row();
-                                for pec in &self.overlay.pec_sheets {
-                                    ui.monospace(format!("{}", pec.index));
-                                    ui.monospace(format!("{:?}={}", pec.normal, pec.plane_index));
-                                    ui.monospace(format!("{}..{}", pec.u_range.start, pec.u_range.end));
-                                    ui.monospace(format!("{}..{}", pec.v_range.start, pec.v_range.end));
-                                    ui.end_row();
-                                }
-                            });
-                    },
-                );
-            }
-
-            // 6. Lumped RLC Elements
-            if !self.overlay.lumped_elements.is_empty() {
-                ui.collapsing(
-                    format!("Lumped Elements ({})", self.overlay.lumped_elements.len()),
-                    |ui| {
-                        egui::Grid::new("running_sim:lumped_table")
-                            .num_columns(4)
-                            .striped(true)
-                            .spacing([8.0, 3.0])
-                            .show(ui, |ui| {
-                                ui.strong("#");
-                                ui.strong("Kind");
-                                ui.strong("Dir");
-                                ui.strong("Offset / Size");
-                                ui.end_row();
-                                for elem in &self.overlay.lumped_elements {
-                                    ui.monospace(format!("{}", elem.index));
-                                    ui.monospace(&elem.kind_label);
-                                    ui.monospace(format!("{:?}", elem.direction));
-                                    ui.monospace(format!(
-                                        "({},{},{}) + {}×{}×{}",
-                                        elem.offset[0],
-                                        elem.offset[1],
-                                        elem.offset[2],
-                                        elem.size[0],
-                                        elem.size[1],
-                                        elem.size[2],
-                                    ));
-                                    ui.end_row();
-                                }
-                            });
-                    },
-                );
-            }
+            ui.strong("3D / 2D Overlays & Elements");
+            render_overlays_widget(ui, "running_sim", &self.overlay, &mut self.visibility);
 
             // 7. Optional User-Supplied Report (hidden unless populated)
             if !self.report.is_empty() {
