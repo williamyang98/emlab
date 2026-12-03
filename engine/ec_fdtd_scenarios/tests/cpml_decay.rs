@@ -61,3 +61,21 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
         );
     }
 }
+
+#[pollster::test]
+async fn cpml_line_xyz_scenarios_pass_unified_evaluator() {
+    let (device, queue) = get_test_harness().await;
+    for id in [
+        ScenarioId::CpmlLineX,
+        ScenarioId::CpmlLineY,
+        ScenarioId::CpmlLineZ,
+    ] {
+        let mut built = id
+            .default_config()
+            .build(device.clone(), queue.clone())
+            .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
+        let steps = built.target_steps();
+        let report = built.run_and_evaluate(steps).await;
+        report.assert_all_passed(id.label());
+    }
+}

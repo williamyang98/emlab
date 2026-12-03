@@ -15,12 +15,14 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
     simulation::{Simulation, StopCondition},
 };
+use gpu_common::primitives::Axis3D;
 use ndarray::Array2;
 
 use crate::{
     cases::{
         basic::{DifferentialPairScenario, DipoleScenario, SingleEndedMicrostripScenario},
         coupled_microstrip::{CoupledMicrostripScenario, CoupledMicrostripSpec},
+        cpml_line::{CpmlLineScenario, CpmlLineSpec},
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
         lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
@@ -50,6 +52,9 @@ pub enum ScenarioId {
     Dipole,
     SingleEndedMicrostrip,
     DifferentialPair,
+    CpmlLineX,
+    CpmlLineY,
+    CpmlLineZ,
     Microstrip50OhmFr4,
     Microstrip33OhmFr4,
     Microstrip80OhmFr4,
@@ -70,10 +75,13 @@ pub enum ScenarioId {
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 23] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
+        Self::CpmlLineX,
+        Self::CpmlLineY,
+        Self::CpmlLineZ,
         Self::Microstrip50OhmFr4,
         Self::Microstrip33OhmFr4,
         Self::Microstrip80OhmFr4,
@@ -95,9 +103,12 @@ impl ScenarioId {
 
     pub fn category(self) -> &'static str {
         match self {
-            Self::Dipole | Self::SingleEndedMicrostrip | Self::DifferentialPair => {
-                "1. Core Verification"
-            }
+            Self::Dipole
+            | Self::SingleEndedMicrostrip
+            | Self::DifferentialPair
+            | Self::CpmlLineX
+            | Self::CpmlLineY
+            | Self::CpmlLineZ => "1. Core Verification",
             Self::Microstrip50OhmFr4
             | Self::Microstrip33OhmFr4
             | Self::Microstrip80OhmFr4
@@ -123,6 +134,9 @@ impl ScenarioId {
             Self::Dipole => "Free-Space Dipole (CPML)",
             Self::SingleEndedMicrostrip => "Single-Ended Microstrip",
             Self::DifferentialPair => "Differential Microstrip Pair",
+            Self::CpmlLineX => "CPML Decay: X-Axis Line",
+            Self::CpmlLineY => "CPML Decay: Y-Axis Line",
+            Self::CpmlLineZ => "CPML Decay: Z-Axis Line",
             Self::Microstrip50OhmFr4 => "Microstrip Z0: 50 Ω FR-4",
             Self::Microstrip33OhmFr4 => "Microstrip Z0: 33 Ω FR-4",
             Self::Microstrip80OhmFr4 => "Microstrip Z0: 80 Ω FR-4",
@@ -182,6 +196,9 @@ impl ScenarioId {
                     ..DifferentialPairConfig::default()
                 })
             }
+            Self::CpmlLineX => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::X)),
+            Self::CpmlLineY => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::Y)),
+            Self::CpmlLineZ => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::Z)),
             Self::Microstrip50OhmFr4 => {
                 ScenarioConfig::MicrostripZ0(MicrostripSpec::fr4_standard_50ohm())
             }
@@ -235,6 +252,7 @@ pub enum ScenarioConfig {
     Dipole(DipoleConfig),
     SingleEnded(SingleEndedPairConfig),
     Differential(DifferentialPairConfig),
+    CpmlLine(CpmlLineSpec),
     MicrostripZ0(MicrostripSpec),
     CoupledMicrostrip(CoupledMicrostripSpec),
     SteppedImpedance(SteppedMicrostripSpec),
@@ -260,6 +278,10 @@ impl ScenarioConfig {
             }
             Self::Differential(c) => {
                 let (s, sc) = DifferentialPairScenario::build(device, queue, c)?;
+                (s, Box::new(sc))
+            }
+            Self::CpmlLine(c) => {
+                let (s, sc) = CpmlLineScenario::build(device, queue, c)?;
                 (s, Box::new(sc))
             }
             Self::MicrostripZ0(c) => {
