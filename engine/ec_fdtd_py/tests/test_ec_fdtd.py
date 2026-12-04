@@ -187,7 +187,7 @@ def test_port_probe_multi_source_and_strict_webgpu_limits() -> None:
     assert isinstance(port, ec_fdtd.PortProbe)
     assert port.label == "p1"
     assert port.x_index == 14
-    assert sim.num_probes == 5
+    assert sim.num_probes == 2
 
     sim.bake_materials()
     pulse = ec_fdtd.gaussian_pulse(20, t0=6.0, spread=2.0)
@@ -195,7 +195,7 @@ def test_port_probe_multi_source_and_strict_webgpu_limits() -> None:
     sim.run_with_waveforms(waveforms, batch_size=10, record_stride=1)
 
     raw = sim.read_probes()
-    assert raw.shape == (20, 5)
+    assert raw.shape == (20, 2)
     v_t, i_t = port.extract_vi(raw)
     assert v_t.shape == (20,) and v_t.dtype == np.float64
     assert i_t.shape == (20,) and i_t.dtype == np.float64

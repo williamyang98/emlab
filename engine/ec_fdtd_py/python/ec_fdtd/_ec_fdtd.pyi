@@ -10,6 +10,9 @@ from .materials import MaterialEditor
 
 Axis: TypeAlias = Literal["x", "y", "z"]
 FieldName: TypeAlias = Literal["vx", "vy", "vz", "ix", "iy", "iz"]
+ProbeFieldName: TypeAlias = Literal[
+    "vx", "vy", "vz", "ix", "iy", "iz", "edge_ix", "edge_iy", "edge_iz"
+]
 QuantityName: TypeAlias = Literal[
     "voltage",
     "face_current",
@@ -469,13 +472,7 @@ class PortProbe:
     @property
     def v_probe_id(self) -> int: ...
     @property
-    def iy_top_id(self) -> int: ...
-    @property
-    def iy_bot_id(self) -> int: ...
-    @property
-    def iz_right_id(self) -> int: ...
-    @property
-    def iz_left_id(self) -> int: ...
+    def i_probe_id(self) -> int: ...
     @property
     def spatial_average_x(self) -> bool: ...
     def extract_vi(
@@ -641,7 +638,7 @@ class Simulation:
     def add_probe(
         self,
         label: str,
-        field: FieldName,
+        field: ProbeFieldName,
         offset: tuple[int, int, int],
         size: tuple[int, int, int] = (1, 1, 1),
         reduction: ReductionName = "sum",
@@ -652,7 +649,7 @@ class Simulation:
     def add_point_probe(
         self,
         label: str,
-        field: FieldName,
+        field: ProbeFieldName,
         pos: tuple[int, int, int],
     ) -> int: ...
 
@@ -667,21 +664,21 @@ class Simulation:
     def add_domain_energy_probe(
         self,
         label: str,
-        field: FieldName,
+        field: ProbeFieldName,
         stride: int | tuple[int, int, int] | None = None,
         sample_stride: int = 1,
     ) -> int: ...
     def add_interior_energy_probe(
         self,
         label: str,
-        field: FieldName,
+        field: ProbeFieldName,
         stride: int | tuple[int, int, int] | None = None,
         sample_stride: int = 1,
     ) -> int: ...
     def add_domain_max_abs_probe(
         self,
         label: str,
-        field: FieldName,
+        field: ProbeFieldName,
         stride: int | tuple[int, int, int] | None = None,
         sample_stride: int = 1,
     ) -> int: ...

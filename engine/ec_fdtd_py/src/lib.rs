@@ -598,7 +598,8 @@ impl PyStopCondition {
     }
 }
 
-/// Handle to five GPU probe channels forming one spatially co-located `(V, I)` planar port plane.
+/// Handle to two GPU probe channels forming one spatially co-located `(V, I)` planar port plane
+/// (`Voltage(Z)` line integral + `EdgeCurrent(X)` cross-section sum).
 #[pyclass(name = "PortProbe")]
 #[derive(Clone, Debug)]
 pub struct PyPortProbe {
@@ -623,23 +624,8 @@ impl PyPortProbe {
     }
 
     #[getter]
-    fn iy_top_id(&self) -> usize {
-        self.inner.iy_top_id
-    }
-
-    #[getter]
-    fn iy_bot_id(&self) -> usize {
-        self.inner.iy_bot_id
-    }
-
-    #[getter]
-    fn iz_right_id(&self) -> usize {
-        self.inner.iz_right_id
-    }
-
-    #[getter]
-    fn iz_left_id(&self) -> usize {
-        self.inner.iz_left_id
+    fn i_probe_id(&self) -> usize {
+        self.inner.i_probe_id
     }
 
     #[getter]
@@ -654,16 +640,7 @@ impl PyPortProbe {
         probe_matrix: &Bound<'_, PyAny>,
     ) -> PyResult<PyPortViPair<'py>> {
         let raw = extract_matrix_f32(probe_matrix)?;
-        let max_id = [
-            self.inner.v_probe_id,
-            self.inner.iy_top_id,
-            self.inner.iy_bot_id,
-            self.inner.iz_right_id,
-            self.inner.iz_left_id,
-        ]
-        .into_iter()
-        .max()
-        .unwrap_or(0);
+        let max_id = self.inner.v_probe_id.max(self.inner.i_probe_id);
         if max_id >= raw.ncols() {
             return Err(PyValueError::new_err(format!(
                 "PortProbe '{}' requires at least {} probe columns, got {}",

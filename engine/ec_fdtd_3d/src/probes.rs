@@ -863,21 +863,24 @@ impl MicrostripPortSpec {
     }
 }
 
-/// Handle to the five GPU probe channels forming one spatially co-located `(V, I)` port plane.
+/// Handle to the two GPU probe channels forming one spatially co-located `(V, I)` port plane:
+/// - `v_probe_id`: `Voltage(Z)` line integral on Yee edges `(x = i, y = j, z = k + 0.5)`
+/// - `i_probe_id`: `EdgeCurrent(X)` cross-section sum on Yee edges `(x = i + 0.5, y = j, z = k)`
+///
+/// When `spatial_average_x` is `true`, `i_probe_id` sums across the two bracketing planes
+/// `x = i - 1` and `x = i` (`size_x = 2`) and [`PortProbe::extract_vi`] multiplies by `0.5` to
+/// spatially align the current with the voltage plane at `x = i`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortProbe {
     pub label: String,
     pub x_index: usize,
     pub v_probe_id: usize,
-    pub iy_top_id: usize,
-    pub iy_bot_id: usize,
-    pub iz_right_id: usize,
-    pub iz_left_id: usize,
+    pub i_probe_id: usize,
     pub spatial_average_x: bool,
 }
 
 impl PortProbe {
-    /// Registers the 5 GPU probes (`V`, `Iy_top`, `Iy_bot`, `Iz_right`, `Iz_left`) on `recorder`.
+    /// Registers the 2 GPU probes (`V` line integral and `EdgeCurrent(X)` cross-section sum) on `recorder`.
     pub fn register(
         recorder: &mut ProbeRecorder,
         grid: &Grid,
@@ -914,12 +917,12 @@ impl PortProbe {
         let k1 = (spec.trace_z_end + spec.loop_margin_z).min(nz.saturating_sub(1));
         if k0 < 1 || k1 <= k0 {
             return Err(format!(
-                "Invalid vertical Ampere loop bounds k0={k0}, k1={k1} for nz={nz}"
+                "Invalid vertical cross-section bounds k0={k0}, k1={k1} for nz={nz}"
             ));
         }
         if j1 < j0 {
             return Err(format!(
-                "Invalid horizontal Ampere loop bounds j0={j0}, j1={j1} for ny={ny}"
+                "Invalid horizontal cross-section bounds j0={j0}, j1={j1} for ny={ny}"
             ));
         }
 
@@ -938,60 +941,32 @@ impl PortProbe {
             Vector3::new(spec.x_index as u32, y_center as u32, spec.sub_z_range.start as u32),
             sub_height as u32,
         );
-        let iy_top = ProbeSpec::box_probe(
-            format!("{}:Iy_top", spec.label),
-            FieldComponent::Current(Axis3D::Y),
-            Vector3::new(ix_start as u32, j0 as u32, k1 as u32),
-            Vector3::new(ix_len, y_span, 1),
-            ProbeReduction::Sum,
-        );
-        let iy_bot = ProbeSpec::box_probe(
-            format!("{}:Iy_bot", spec.label),
-            FieldComponent::Current(Axis3D::Y),
-            Vector3::new(ix_start as u32, j0 as u32, (k0 - 1) as u32),
-            Vector3::new(ix_len, y_span, 1),
-            ProbeReduction::Sum,
-        );
-        let iz_right = ProbeSpec::box_probe(
-            format!("{}:Iz_right", spec.label),
-            FieldComponent::Current(Axis3D::Z),
-            Vector3::new(ix_start as u32, j1 as u32, k0 as u32),
-            Vector3::new(ix_len, 1, z_span),
-            ProbeReduction::Sum,
-        );
-        let iz_left = ProbeSpec::box_probe(
-            format!("{}:Iz_left", spec.label),
-            FieldComponent::Current(Axis3D::Z),
-            Vector3::new(ix_start as u32, (j0 - 1) as u32, k0 as u32),
-            Vector3::new(ix_len, 1, z_span),
-            ProbeReduction::Sum,
+        let i_probe = ProbeSpec::edge_current(
+            format!("{}:I", spec.label),
+            Axis3D::X,
+            Vector3::new(ix_start as u32, j0 as u32, k0 as u32),
+            Vector3::new(ix_len, y_span, z_span),
         );
 
-        // Validate all 5 before mutating recorder so partial registration cannot occur on error.
-        for s in [&v_probe, &iy_top, &iy_bot, &iz_right, &iz_left] {
+        // Validate both before mutating recorder so partial registration cannot occur on error.
+        for s in [&v_probe, &i_probe] {
             s.validate(grid)?;
         }
 
         let v_probe_id = recorder.add_probe(grid, v_probe)?;
-        let iy_top_id = recorder.add_probe(grid, iy_top)?;
-        let iy_bot_id = recorder.add_probe(grid, iy_bot)?;
-        let iz_right_id = recorder.add_probe(grid, iz_right)?;
-        let iz_left_id = recorder.add_probe(grid, iz_left)?;
+        let i_probe_id = recorder.add_probe(grid, i_probe)?;
 
         Ok(Self {
             label: spec.label.clone(),
             x_index: spec.x_index,
             v_probe_id,
-            iy_top_id,
-            iy_bot_id,
-            iz_right_id,
-            iz_left_id,
+            i_probe_id,
             spatial_average_x: spec.spatial_average_x,
         })
     }
 
     /// Extracts `(V(t), I(t))` time series (in Volts and Amperes) from a raw `[samples, probes]`
-    /// GPU probe matrix using the exact EC-FDTD Ampere-loop sign convention.
+    /// GPU probe matrix.
     pub fn extract_vi(&self, raw_probes: &Array2<f32>) -> (Vec<f64>, Vec<f64>) {
         let n = raw_probes.nrows();
         let scale = if self.spatial_average_x { 0.5 } else { 1.0 };
@@ -999,13 +974,9 @@ impl PortProbe {
         let mut i_t = Vec::with_capacity(n);
         for row in 0..n {
             let v = raw_probes[[row, self.v_probe_id]] as f64;
-            let iy_top = raw_probes[[row, self.iy_top_id]] as f64;
-            let iy_bot = raw_probes[[row, self.iy_bot_id]] as f64;
-            let iz_right = raw_probes[[row, self.iz_right_id]] as f64;
-            let iz_left = raw_probes[[row, self.iz_left_id]] as f64;
-            let i_loop = -(iy_top - iy_bot - iz_right + iz_left) * scale;
+            let i_edge = (raw_probes[[row, self.i_probe_id]] as f64) * scale;
             v_t.push(v);
-            i_t.push(i_loop);
+            i_t.push(i_edge);
         }
         (v_t, i_t)
     }

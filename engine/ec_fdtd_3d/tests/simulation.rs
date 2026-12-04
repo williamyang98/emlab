@@ -819,8 +819,8 @@ async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop
         ))
         .unwrap();
 
-    // Register a classic 5-probe Microstrip PortProbe (V + 4 perimeter magnetic current strips)
-    // alongside a SINGLE EdgeCurrent(X) cross-section probe over the exact same enclosed region.
+    // Register the 2-probe Microstrip PortProbe (V + EdgeCurrent(X) cross-section) alongside an
+    // explicit 4-strip magnetic-current Ampere ring to cross-check Discrete Stokes' Theorem.
     let port_spec = MicrostripPortSpec::new("port1", 12, 9..11, 6..9, 10);
     let port = sim.add_microstrip_port(&port_spec).unwrap();
 
@@ -828,12 +828,43 @@ async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop
     let j1 = (port_spec.trace_y_range.end + port_spec.loop_margin_y).min(sim.setup().size.y - 1);
     let k0 = port_spec.sub_z_range.end;
     let k1 = (port_spec.trace_z_end + port_spec.loop_margin_z).min(sim.setup().size.z - 1);
-    let id_edge_port_i = sim
-        .add_probe(ProbeSpec::edge_current(
-            "port1:I_edge",
-            Axis3D::X,
-            Vector3::new((port_spec.x_index - 1) as u32, j0 as u32, k0 as u32),
-            Vector3::new(2, (j1 - j0 + 1) as u32, (k1 - k0 + 1) as u32),
+    let ix_start = (port_spec.x_index - 1) as u32;
+    let y_span = (j1 - j0 + 1) as u32;
+    let z_span = (k1 - k0 + 1) as u32;
+    let id_iy_top = sim
+        .add_probe(ProbeSpec::box_probe(
+            "ring:Iy_top",
+            FieldComponent::Current(Axis3D::Y),
+            Vector3::new(ix_start, j0 as u32, k1 as u32),
+            Vector3::new(2, y_span, 1),
+            ProbeReduction::Sum,
+        ))
+        .unwrap();
+    let id_iy_bot = sim
+        .add_probe(ProbeSpec::box_probe(
+            "ring:Iy_bot",
+            FieldComponent::Current(Axis3D::Y),
+            Vector3::new(ix_start, j0 as u32, (k0 - 1) as u32),
+            Vector3::new(2, y_span, 1),
+            ProbeReduction::Sum,
+        ))
+        .unwrap();
+    let id_iz_right = sim
+        .add_probe(ProbeSpec::box_probe(
+            "ring:Iz_right",
+            FieldComponent::Current(Axis3D::Z),
+            Vector3::new(ix_start, j1 as u32, k0 as u32),
+            Vector3::new(2, 1, z_span),
+            ProbeReduction::Sum,
+        ))
+        .unwrap();
+    let id_iz_left = sim
+        .add_probe(ProbeSpec::box_probe(
+            "ring:Iz_left",
+            FieldComponent::Current(Axis3D::Z),
+            Vector3::new(ix_start, (j0 - 1) as u32, k0 as u32),
+            Vector3::new(2, 1, z_span),
+            ProbeReduction::Sum,
         ))
         .unwrap();
 
@@ -850,17 +881,21 @@ async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop
     let probes = sim.read_probes().await;
     assert_eq!(probes.nrows(), steps);
 
-    // 1. Discrete Stokes' Theorem: 0.5 * sum(EdgeCurrent(X)) == PortProbe Ampere ring on EVERY step!
-    let (_v_port, i_port_ring) = port.extract_vi(&probes);
+    // 1. Discrete Stokes' Theorem: PortProbe's 0.5 * sum(EdgeCurrent(X)) == 4-strip Ampere ring!
+    let (_v_port, i_port_edge) = port.extract_vi(&probes);
     let mut peak_i = 0.0f64;
     for t in 0..steps {
-        let i_edge_avg = 0.5 * (probes[[t, id_edge_port_i]] as f64);
-        let i_ring = i_port_ring[t];
+        let i_edge_avg = i_port_edge[t];
+        let i_ring = -((probes[[t, id_iy_top]] as f64)
+            - (probes[[t, id_iy_bot]] as f64)
+            - (probes[[t, id_iz_right]] as f64)
+            + (probes[[t, id_iz_left]] as f64))
+            * 0.5;
         peak_i = peak_i.max(i_ring.abs());
         let diff = (i_edge_avg - i_ring).abs();
         assert!(
             diff <= 1e-5 * i_ring.abs().max(1.0) + 1e-6,
-            "Step {t}: EdgeCurrent cross-section ({i_edge_avg:.6e}) diverged from 4-strip Ampere ring ({i_ring:.6e}), diff={diff:.3e}"
+            "Step {t}: PortProbe EdgeCurrent ({i_edge_avg:.6e}) diverged from 4-strip Ampere ring ({i_ring:.6e}), diff={diff:.3e}"
         );
     }
     assert!(peak_i > 1e-4, "expected nonzero port current, got peak_i={peak_i:.3e}");
