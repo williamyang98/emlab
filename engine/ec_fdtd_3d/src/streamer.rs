@@ -16,13 +16,13 @@ use std::{
 
 use gpu_common::{
     GpuContext, GpuError, GpuReadback, GpuStream, PollMode, ReadbackDecoder,
-    ndgpuarray::GpuBufferBinding,
+    ndgpuarray::{GpuBufferBinding, NdGpuArray},
     primitives::Axis3D,
 };
 use ndarray::{ArrayD, IxDyn};
 
 use crate::{
-    grid::Grid,
+    grid::{FieldView, Grid},
     probes::FieldComponent,
     shaders::kernel_extract_subvolume::{ExtractParams, KernelExtractSubvolume},
 };
@@ -372,21 +372,18 @@ impl Future for PendingFieldReadback {
     }
 }
 
-/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] (2D slice, 3D ROI/strided
-/// subvolume, or full 3D field) directly onto `stream`.
-pub fn encode_read_channel(
+fn encode_read_array(
     stream: &mut GpuStream,
     kernel: &KernelExtractSubvolume,
-    grid: &Grid,
+    src: &NdGpuArray<f32, 3>,
     step: usize,
     spec: &StreamChannelSpec,
 ) -> Result<PendingFieldReadback, String> {
-    let field_shape = spec.field.shape(grid);
+    let field_shape = src.shape;
     spec.validate(field_shape)?;
     let num_elements = spec.num_elements();
     let byte_len = (num_elements * std::mem::size_of::<f32>()) as u64;
 
-    let src = &spec.field.array(grid).gpu;
     let decoder = ArrayDDecoder {
         output_shape: spec.output_shape.clone(),
     };
@@ -435,6 +432,30 @@ pub fn encode_read_channel(
     })
 }
 
+/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] (2D slice, 3D ROI/strided
+/// subvolume, or full 3D field) from a [`Grid`] directly onto `stream`.
+pub fn encode_read_channel(
+    stream: &mut GpuStream,
+    kernel: &KernelExtractSubvolume,
+    grid: &Grid,
+    step: usize,
+    spec: &StreamChannelSpec,
+) -> Result<PendingFieldReadback, String> {
+    encode_read_array(stream, kernel, spec.field.array(grid), step, spec)
+}
+
+/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] from a [`FieldView`]
+/// directly onto `stream` without borrowing [`Grid`] or `Simulation`.
+pub fn encode_read_channel_view(
+    stream: &mut GpuStream,
+    kernel: &KernelExtractSubvolume,
+    view: &FieldView,
+    step: usize,
+    spec: &StreamChannelSpec,
+) -> Result<PendingFieldReadback, String> {
+    encode_read_array(stream, kernel, view.field_array(spec.field), step, spec)
+}
+
 /// Starts a standalone non-blocking GPU-to-CPU extraction of any [`StreamChannelSpec`] (2D slice,
 /// 3D ROI/strided subvolume, or full 3D field) on `ctx`.
 pub fn begin_read_channel(
@@ -446,6 +467,20 @@ pub fn begin_read_channel(
 ) -> Result<PendingFieldReadback, String> {
     let mut stream = ctx.stream(Some("pending_field_readback"));
     let pending = encode_read_channel(&mut stream, kernel, grid, step, spec)?;
+    stream.submit();
+    Ok(pending)
+}
+
+/// Starts a standalone non-blocking GPU-to-CPU extraction from a [`FieldView`] on `ctx`.
+pub fn begin_read_channel_view(
+    ctx: &GpuContext,
+    kernel: &KernelExtractSubvolume,
+    view: &FieldView,
+    step: usize,
+    spec: &StreamChannelSpec,
+) -> Result<PendingFieldReadback, String> {
+    let mut stream = ctx.stream(Some("pending_field_readback"));
+    let pending = encode_read_channel_view(&mut stream, kernel, view, step, spec)?;
     stream.submit();
     Ok(pending)
 }
@@ -568,9 +603,11 @@ impl FieldStreamer {
         self.finished = false;
     }
 
-    /// Registers a validated channel on `grid` and returns its channel index.
-    pub fn add_channel(&mut self, grid: &Grid, spec: StreamChannelSpec) -> Result<usize, String> {
-        let field_shape = spec.field.shape(grid);
+    fn add_channel_with_shape(
+        &mut self,
+        field_shape: [usize; 3],
+        spec: StreamChannelSpec,
+    ) -> Result<usize, String> {
         spec.validate(field_shape)?;
         if self.channels.iter().any(|c| c.spec.name == spec.name) {
             return Err(format!("Duplicate stream channel name '{}'", spec.name));
@@ -594,6 +631,22 @@ impl FieldStreamer {
         });
         self.total_elems += elems;
         Ok(self.channels.len() - 1)
+    }
+
+    /// Registers a validated channel on `grid` and returns its channel index.
+    pub fn add_channel(&mut self, grid: &Grid, spec: StreamChannelSpec) -> Result<usize, String> {
+        let field_shape = spec.field.shape(grid);
+        self.add_channel_with_shape(field_shape, spec)
+    }
+
+    /// Registers a validated channel against a detached [`FieldView`] and returns its channel index.
+    pub fn add_channel_view(
+        &mut self,
+        view: &FieldView,
+        spec: StreamChannelSpec,
+    ) -> Result<usize, String> {
+        let field_shape = view.field_shape(spec.field);
+        self.add_channel_with_shape(field_shape, spec)
     }
 
     pub fn clear_channels(&mut self) {
@@ -637,23 +690,19 @@ impl FieldStreamer {
         self.ready.len()
     }
 
-    /// Encodes extraction + pooled readback of all registered channels at `step` directly onto
-    /// `stream`, returning a standalone [`GpuReadback<StreamFrame>`] without submitting `stream`.
-    ///
-    /// Returns `Ok(None)` if no channels are registered.
-    pub fn encode_capture(
+    fn encode_capture_with<'a>(
         &mut self,
         stream: &mut GpuStream,
-        grid: &Grid,
         step: usize,
+        field_for: impl Fn(FieldComponent) -> &'a NdGpuArray<f32, 3>,
     ) -> Result<Option<GpuReadback<StreamFrame>>, String> {
         if self.channels.is_empty() || self.total_elems == 0 {
             return Ok(None);
         }
 
-        // Validate current grid bounds & stage any updated uniform params in stream order.
+        // Validate current field bounds & stage any updated uniform params in stream order.
         for ch in &mut self.channels {
-            let field_shape = ch.spec.field.shape(grid);
+            let field_shape = field_for(ch.spec.field).shape;
             ch.spec.validate(field_shape)?;
             let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
             if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
@@ -678,9 +727,9 @@ impl FieldStreamer {
         let readback = if self.channels.len() == 1
             && self.channels[0]
                 .spec
-                .is_full_contiguous(self.channels[0].spec.field.shape(grid))
+                .is_full_contiguous(field_for(self.channels[0].spec.field).shape)
         {
-            let src = &self.channels[0].spec.field.array(grid).gpu;
+            let src = field_for(self.channels[0].spec.field);
             stream
                 .read_buffer(&src.data, 0, byte_len, decoder)
                 .map_err(|e| e.to_string())?
@@ -691,7 +740,7 @@ impl FieldStreamer {
                 .channels
                 .iter()
                 .map(|ch| {
-                    let src = &ch.spec.field.array(grid).gpu;
+                    let src = field_for(ch.spec.field);
                     let bg = self.kernel.create_bind_group(&ch.params, src, gpu_scratch);
                     (bg, ch.spec.num_elements() as u32)
                 })
@@ -717,11 +766,35 @@ impl FieldStreamer {
         Ok(Some(readback))
     }
 
-    /// Captures all registered channels at `step` in a single non-blocking GPU submission.
+    /// Encodes extraction + pooled readback of all registered channels at `step` directly onto
+    /// `stream`, returning a standalone [`GpuReadback<StreamFrame>`] without submitting `stream`.
     ///
-    /// Returns `true` if a frame was queued, or `false` if skipped (no channels registered or
-    /// dropped under [`OverflowPolicy::DropNewest`]).
-    pub fn capture(&mut self, grid: &Grid, step: usize) -> Result<bool, String> {
+    /// Returns `Ok(None)` if no channels are registered.
+    pub fn encode_capture(
+        &mut self,
+        stream: &mut GpuStream,
+        grid: &Grid,
+        step: usize,
+    ) -> Result<Option<GpuReadback<StreamFrame>>, String> {
+        self.encode_capture_with(stream, step, |comp| comp.array(grid))
+    }
+
+    /// Encodes extraction + pooled readback of all registered channels from a detached
+    /// [`FieldView`] directly onto `stream` without borrowing `Grid` or `Simulation`.
+    pub fn encode_capture_view(
+        &mut self,
+        stream: &mut GpuStream,
+        view: &FieldView,
+        step: usize,
+    ) -> Result<Option<GpuReadback<StreamFrame>>, String> {
+        self.encode_capture_with(stream, step, |comp| view.field_array(comp))
+    }
+
+    fn capture_with<'a>(
+        &mut self,
+        step: usize,
+        field_for: impl Fn(FieldComponent) -> &'a NdGpuArray<f32, 3>,
+    ) -> Result<bool, String> {
         if self.channels.is_empty() || self.total_elems == 0 {
             return Ok(false);
         }
@@ -768,7 +841,7 @@ impl FieldStreamer {
         }
 
         let mut stream = self.ctx.stream(Some("field_streamer:capture"));
-        let Some(rb) = self.encode_capture(&mut stream, grid, step)? else {
+        let Some(rb) = self.encode_capture_with(&mut stream, step, field_for)? else {
             return Ok(false);
         };
         stream.submit();
@@ -776,6 +849,20 @@ impl FieldStreamer {
         self.in_flight.push_back(rb);
         self.captured_frames += 1;
         Ok(true)
+    }
+
+    /// Captures all registered channels at `step` in a single non-blocking GPU submission.
+    ///
+    /// Returns `true` if a frame was queued, or `false` if skipped (no channels registered or
+    /// dropped under [`OverflowPolicy::DropNewest`]).
+    pub fn capture(&mut self, grid: &Grid, step: usize) -> Result<bool, String> {
+        self.capture_with(step, |comp| comp.array(grid))
+    }
+
+    /// Captures all registered channels from a detached [`FieldView`] at `step` in a single
+    /// non-blocking GPU submission.
+    pub fn capture_view(&mut self, view: &FieldView, step: usize) -> Result<bool, String> {
+        self.capture_with(step, |comp| view.field_array(comp))
     }
 
     /// Non-blockingly returns the oldest ready frame, or `None` if none have completed yet.

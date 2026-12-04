@@ -2,6 +2,7 @@ use gpu_common::{GpuContext, GpuReadback, GpuStream, PollMode, primitives::Axis3
 use ndarray::{Array2, Array3, s};
 
 use crate::{
+    grid::FieldView,
     lumped::{LumpedElement, PecSheet},
     probes::{
         FieldComponent, MicrostripPortSpec, PendingProbeReadback, PortProbe, ProbeRecorder,
@@ -658,15 +659,77 @@ impl Simulation {
         self.cached_bind_groups = None;
     }
 
-    /// Zeroes all voltage, current, and CPML auxiliary fields on CPU and GPU, clears recorded
-    /// probe samples, and resets `current_step` to 0.
+    /// Returns a cheap, `Clone`-able, `'static` zero-copy handle to this simulation's GPU field
+    /// and material buffers plus 1D physical axis metadata.
+    ///
+    /// Pass this to `visualiser_ui`, `OffscreenRenderer`, or `FieldStreamer` to render or stream
+    /// directly from VRAM without borrowing `&mut Simulation`.
+    pub fn field_view(&self) -> FieldView {
+        self.setup.grid.field_view()
+    }
+
+    /// Zeroes all voltage, current, CPML auxiliary fields, and lumped inductor branch currents
+    /// directly on the GPU via `clear_buffer`, clears recorded probe samples, and resets
+    /// `current_step` to 0.
     pub fn reset_fields(&mut self) {
         self.flush();
-        self.setup.grid.clear_fields();
-        self.engine
-            .copy_voltage_current_to_gpu(&self.queue, &self.setup);
+        self.engine.reset_fields_on_gpu(&self.queue, &self.setup);
         self.probes.clear_samples();
         self.current_step = 0;
+    }
+
+    /// Writes a 3D `f32` array directly into one VRAM field buffer (`Vx/Vy/Vz` or `Ix/Iy/Iz`)
+    /// with zero CPU mirror allocation, after flushing any pending commands.
+    pub fn write_field(
+        &mut self,
+        component: FieldComponent,
+        data: &Array3<f32>,
+    ) -> Result<(), String> {
+        let expected_shape = component.shape(&self.setup.grid);
+        if data.shape() != expected_shape {
+            return Err(format!(
+                "Field {:?} expects shape {:?}, got {:?}",
+                component,
+                expected_shape,
+                data.shape()
+            ));
+        }
+        self.flush();
+        let target = component.array(&self.setup.grid);
+        let contiguous = data.as_standard_layout();
+        let slice = contiguous
+            .as_slice()
+            .expect("standard-layout Array3 is contiguous");
+        let bytes = bytemuck::cast_slice(slice);
+        self.queue.write_buffer(&target.data, 0, bytes);
+        Ok(())
+    }
+
+    /// Stages a 3D `f32` array write into one VRAM field buffer directly onto `stream` in stream
+    /// order.
+    pub fn encode_write_field(
+        &self,
+        stream: &mut GpuStream,
+        component: FieldComponent,
+        data: &Array3<f32>,
+    ) -> Result<(), String> {
+        let target = component.array(&self.setup.grid);
+        if data.shape() != target.shape {
+            return Err(format!(
+                "Field {:?} expects shape {:?}, got {:?}",
+                component,
+                target.shape,
+                data.shape()
+            ));
+        }
+        let contiguous = data.as_standard_layout();
+        let slice = contiguous
+            .as_slice()
+            .expect("standard-layout Array3 is contiguous");
+        let bytes = bytemuck::cast_slice(slice);
+        stream
+            .stage_write(&target.data, 0, bytes)
+            .map_err(|e| e.to_string())
     }
 
     pub fn add_probe(&mut self, spec: ProbeSpec) -> Result<usize, String> {

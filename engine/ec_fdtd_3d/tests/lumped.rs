@@ -8,7 +8,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{
     primitives::Axis3D,
-    tests::{get_test_harness, get_test_harness_with_limits},
+    tests::{get_test_harness, get_test_harness_with_limits, read_array},
 };
 use ndarray::Array2;
 
@@ -38,29 +38,35 @@ async fn pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
 
     let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut setup);
-    engine.copy_bake_materials_to_cpu(&queue, &mut setup).await;
+
+    let bake_rx = read_array(&device, &queue, &setup.grid.bake_resistance.x).await;
+    let bake_ry = read_array(&device, &queue, &setup.grid.bake_resistance.y).await;
+    let bake_ax = read_array(&device, &queue, &setup.grid.bake_alpha.x).await;
+    let bake_ay = read_array(&device, &queue, &setup.grid.bake_alpha.y).await;
+    let bake_bx = read_array(&device, &queue, &setup.grid.bake_beta.x).await;
+    let bake_by = read_array(&device, &queue, &setup.grid.bake_beta.y).await;
 
     // On z = sheet_z, all Vx and Vy edges must have R = 0, alpha = 0, beta = 0.
     for j in 0..=size.y {
         for i in 0..size.x {
-            assert_eq!(setup.grid.bake_resistance.x.cpu[[sheet_z, j, i]], 0.0);
-            assert_eq!(setup.grid.bake_alpha.x.cpu[[sheet_z, j, i]], 0.0);
-            assert_eq!(setup.grid.bake_beta.x.cpu[[sheet_z, j, i]], 0.0);
+            assert_eq!(bake_rx[[sheet_z, j, i]], 0.0);
+            assert_eq!(bake_ax[[sheet_z, j, i]], 0.0);
+            assert_eq!(bake_bx[[sheet_z, j, i]], 0.0);
         }
     }
     for j in 0..size.y {
         for i in 0..=size.x {
-            assert_eq!(setup.grid.bake_resistance.y.cpu[[sheet_z, j, i]], 0.0);
-            assert_eq!(setup.grid.bake_alpha.y.cpu[[sheet_z, j, i]], 0.0);
-            assert_eq!(setup.grid.bake_beta.y.cpu[[sheet_z, j, i]], 0.0);
+            assert_eq!(bake_ry[[sheet_z, j, i]], 0.0);
+            assert_eq!(bake_ay[[sheet_z, j, i]], 0.0);
+            assert_eq!(bake_by[[sheet_z, j, i]], 0.0);
         }
     }
 
     // Adjacent planes (sheet_z - 1 and sheet_z + 1) must remain untouched free space (zero thickness).
-    assert!(setup.grid.bake_alpha.x.cpu[[sheet_z - 1, 10, 10]] > 0.0);
-    assert!(setup.grid.bake_alpha.x.cpu[[sheet_z + 1, 10, 10]] > 0.0);
-    assert_eq!(setup.grid.bake_beta.x.cpu[[sheet_z - 1, 10, 10]], 1.0);
-    assert_eq!(setup.grid.bake_beta.x.cpu[[sheet_z + 1, 10, 10]], 1.0);
+    assert!(bake_ax[[sheet_z - 1, 10, 10]] > 0.0);
+    assert!(bake_ax[[sheet_z + 1, 10, 10]] > 0.0);
+    assert_eq!(bake_bx[[sheet_z - 1, 10, 10]], 1.0);
+    assert_eq!(bake_bx[[sheet_z + 1, 10, 10]], 1.0);
 
     // Run 30 steps with a Gaussian pulse above the PEC sheet.
     let mut sim = Simulation::new_baked(device, queue, setup);
@@ -113,8 +119,7 @@ async fn lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
     // Read baseline free-space capacitance before adding lumped elements.
     let mut engine = Engine::new(device.clone());
     engine.bake_materials_to_gpu(&queue, &mut setup);
-    engine.copy_bake_materials_to_cpu(&queue, &mut setup).await;
-    let c_bg = setup.grid.bake_capacitance.z.cpu[[4, 5, 6]];
+    let c_bg = read_array(&device, &queue, &setup.grid.bake_capacitance.z).await[[4, 5, 6]];
 
     // 50-ohm resistor + 2 pF capacitor distributed across (1 x 5 x 4) Z edges:
     // N_series = 4, N_parallel = 5
@@ -135,15 +140,16 @@ async fn lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
         .unwrap();
 
     engine.bake_materials_to_gpu(&queue, &mut setup);
-    engine.copy_bake_materials_to_cpu(&queue, &mut setup).await;
+    let bake_rz = read_array(&device, &queue, &setup.grid.bake_resistance.z).await;
+    let bake_cz = read_array(&device, &queue, &setup.grid.bake_capacitance.z).await;
 
     let expected_r_edge = 50.0 * (5.0 / 4.0);
     let expected_c_edge = c_bg + 2.0e-12 * (4.0 / 5.0);
 
     for k in 3..7 {
         for j in 4..9 {
-            let r = setup.grid.bake_resistance.z.cpu[[k, j, 6]];
-            let c = setup.grid.bake_capacitance.z.cpu[[k, j, 6]];
+            let r = bake_rz[[k, j, 6]];
+            let c = bake_cz[[k, j, 6]];
             assert!(
                 (r - expected_r_edge).abs() / expected_r_edge < 1e-5,
                 "R mismatch at (6,{j},{k}): got {r}, expected {expected_r_edge}"
@@ -155,7 +161,7 @@ async fn lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
         }
     }
     // Untouched neighboring edge retains free-space capacitance.
-    assert!((setup.grid.bake_capacitance.z.cpu[[4, 2, 6]] - c_bg).abs() < 1e-18);
+    assert!((bake_cz[[4, 2, 6]] - c_bg).abs() < 1e-18);
 }
 
 #[pollster::test]

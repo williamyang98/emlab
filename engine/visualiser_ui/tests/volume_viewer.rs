@@ -193,12 +193,11 @@ async fn dda_samples_nonzero_volume() {
     let mut viewer = VolumeViewer::new(device.clone());
     viewer.on_egui_init(&mut renderer, TARGET_FORMAT);
 
-    let mut grid = test_grid(&device);
-    let shape = grid.voltage.z.gpu.shape;
+    let grid = test_grid(&device);
+    let shape = grid.voltage.z.shape;
     let mut data = Array3::<f32>::zeros(shape);
     data.fill(1.0);
-    grid.voltage.z.cpu = data;
-    grid.voltage.z.write(&queue);
+    grid.voltage.z.write(&queue, &data);
     viewer.set_view_to_grid(&grid);
 
     let pixels = render_volume_viewer_into_egui_target(&device, &queue, &mut viewer, &mut renderer).await;
@@ -257,13 +256,12 @@ async fn edge_current_topology_samples_reconstructed_field() {
     viewer.set_quantity(Quantity::EdgeCurrent);
     viewer.set_axis_mode(Axis3D::X);
 
-    let mut grid = test_grid(&device);
-    let shape = grid.current.y.gpu.shape;
+    let grid = test_grid(&device);
+    let shape = grid.current.y.shape;
     let data = Array3::<f32>::from_shape_fn(shape, |(k, _, _)| {
         if k % 2 == 0 { 1.0 } else { -1.0 }
     });
-    grid.current.y.cpu = data;
-    grid.current.y.write(&queue);
+    grid.current.y.write(&queue, &data);
     viewer.set_view_to_grid(&grid);
 
     let pixels = render_volume_viewer_into_egui_target(&device, &queue, &mut viewer, &mut renderer).await;

@@ -3,7 +3,7 @@ use std::ops::Range;
 use cgmath::Vector3;
 use gpu_common::{
     GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
-    ndgpuarray::{GpuBufferBinding, NdGpuArrayBinding},
+    ndgpuarray::{GpuBufferBinding, NdGpuArray},
     primitives::{Axis3D, HasAxis3D},
 };
 use ndarray::{Array2, Array3};
@@ -43,14 +43,14 @@ impl FieldComponent {
         }
     }
 
-    pub fn array(self, grid: &Grid) -> &NdGpuArrayBinding<f32, 3> {
+    pub fn array(self, grid: &Grid) -> &NdGpuArray<f32, 3> {
         match self {
             Self::Voltage(axis) => grid.voltage.get_axis(axis),
             Self::Current(axis) => grid.current.get_axis(axis),
         }
     }
 
-    pub fn array_mut(self, grid: &mut Grid) -> &mut NdGpuArrayBinding<f32, 3> {
+    pub fn array_mut(self, grid: &mut Grid) -> &mut NdGpuArray<f32, 3> {
         match self {
             Self::Voltage(axis) => grid.voltage.get_axis_mut(axis),
             Self::Current(axis) => grid.current.get_axis_mut(axis),
@@ -58,7 +58,7 @@ impl FieldComponent {
     }
 
     pub fn shape(self, grid: &Grid) -> [usize; 3] {
-        self.array(grid).gpu.shape
+        self.array(grid).shape
     }
 }
 
@@ -560,7 +560,7 @@ impl ProbeRecorder {
             for component in FieldComponent::ALL {
                 let group = &mut self.groups[component.index()];
                 if let Some(descs_buffer) = &group.descriptors {
-                    let field = &component.array(grid).gpu;
+                    let field = component.array(grid);
                     group.bind_group = Some(self.kernel.create_bind_group(
                         &group.params,
                         &self.cursor,
@@ -765,7 +765,7 @@ impl ProbeRecorder {
             for component in FieldComponent::ALL {
                 let group = &mut self.groups[component.index()];
                 if let Some(descs_buffer) = &group.descriptors {
-                    let field = &component.array(grid).gpu;
+                    let field = component.array(grid);
                     group.bind_group = Some(self.kernel.create_bind_group(
                         &group.params,
                         &self.cursor,
@@ -1120,7 +1120,7 @@ pub fn encode_read_field(
     grid: &Grid,
     component: FieldComponent,
 ) -> GpuReadback<Array3<f32>> {
-    let field = &component.array(grid).gpu;
+    let field = component.array(grid);
     let byte_len = field.data.size();
     stream
         .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape: field.shape })

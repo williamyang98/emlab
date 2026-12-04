@@ -864,7 +864,7 @@ impl PySimulation {
                 "Source size must be >= 1 on every axis",
             ));
         }
-        let shape = self.sim()?.setup().grid.voltage.get_axis(axis).gpu.shape;
+        let shape = self.sim()?.setup().grid.voltage.get_axis(axis).shape;
         let [nz, ny, nx] = shape;
         if (offset.0 + size.0) as usize > nx
             || (offset.1 + size.1) as usize > ny
@@ -1192,12 +1192,9 @@ impl PySimulation {
         let comp = parse_field_component(field)?;
         let shape = comp.shape(&self.sim()?.setup().grid);
         let arr = extract_array3_f32(data, shape)?;
-        let queue = self.ctx.queue.clone();
-        let sim = self.sim_mut()?;
-        let binding = comp.array_mut(&mut sim.setup_mut().grid);
-        binding.cpu = arr;
-        binding.write(&queue);
-        Ok(())
+        self.sim_mut()?
+            .write_field(comp, &arr)
+            .map_err(PyValueError::new_err)
     }
 
     // --- Execution: high-level max-rate batched & low-level custom loop ---

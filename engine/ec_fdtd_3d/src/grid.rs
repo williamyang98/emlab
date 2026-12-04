@@ -1,8 +1,14 @@
 use std::sync::{Arc, OnceLock};
-use cgmath::Vector3;
+use cgmath::{Vector2, Vector3};
 use ndarray::{Array1, Dim, Dimension, Ix};
-use gpu_common::ndgpuarray::NdGpuArrayBinding;
-use crate::cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis};
+use gpu_common::{
+    ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
+    primitives::HasAxis3D,
+};
+use crate::{
+    cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
+    probes::FieldComponent,
+};
 
 /// Standard reference electromagnetic material constants.
 pub const AIR_EPSILON_R: f32 = 1.0;
@@ -11,6 +17,90 @@ pub const VACUUM_MU_R: f32 = 1.0;
 pub const COPPER_SIGMA: f32 = 5.8e7;
 /// Default Courant-Friedrichs-Lewy (CFL) stability factor (slightly below 1.0 for stability).
 pub const DEFAULT_COURANT_NUMBER: f32 = 0.98;
+
+/// Cheap, `Clone`-able GPU handle view of the 3 cell-centered material arrays on a [`Grid`].
+#[derive(Clone, Debug)]
+pub struct MaterialFieldViews {
+    pub epsilon_r: NdGpuArray<f32, 3>,
+    pub sigma_k: NdGpuArray<f32, 3>,
+    pub mu_r: NdGpuArray<f32, 3>,
+}
+
+/// Cheap, `Clone`-able, `'static` zero-copy handle to a simulation's GPU field and material buffers
+/// plus 1D physical axis metadata.
+///
+/// Decouples visualisers (`visualiser_ui`), `OffscreenRenderer`, `FieldStreamer`, and external
+/// Python/WASM render loops from borrowing or owning `&mut Simulation`.
+#[derive(Clone, Debug)]
+pub struct FieldView {
+    pub grid_size: Vector3<usize>,
+    pub dt: f32,
+    pub physical_min: Vector2<f32>,
+    pub physical_extent: Vector2<f32>,
+    pub x_lines_cpu: Vec<f32>,
+    pub y_lines_cpu: Vec<f32>,
+    pub z_lines_cpu: Vec<f32>,
+    pub grid_lines: Vector3<NdGpuArray<f32, 1>>,
+    pub voltage: Vector3<NdGpuArray<f32, 3>>,
+    pub current: Vector3<NdGpuArray<f32, 3>>,
+    pub cell: MaterialFieldViews,
+}
+
+impl FieldView {
+    pub fn from_grid(grid: &Grid) -> Self {
+        let x_lines_cpu = grid.grid_lines.x.cpu.to_vec();
+        let y_lines_cpu = grid.grid_lines.y.cpu.to_vec();
+        let z_lines_cpu = grid.grid_lines.z.cpu.to_vec();
+        let x_min = x_lines_cpu[0];
+        let x_max = x_lines_cpu[grid.size.x];
+        let y_min = y_lines_cpu[0];
+        let y_max = y_lines_cpu[grid.size.y];
+        let width = (x_max - x_min).abs();
+        let height = (y_max - y_min).abs();
+        let (physical_min, physical_extent) = if width > 0.0 && height > 0.0 {
+            (Vector2::new(x_min, y_min), Vector2::new(width, height))
+        } else {
+            (
+                Vector2::new(0.0, 0.0),
+                Vector2::new(grid.size.x.max(1) as f32, grid.size.y.max(1) as f32),
+            )
+        };
+        Self {
+            grid_size: grid.size,
+            dt: grid.dt,
+            physical_min,
+            physical_extent,
+            x_lines_cpu,
+            y_lines_cpu,
+            z_lines_cpu,
+            grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
+            voltage: grid.voltage.clone(),
+            current: grid.current.clone(),
+            cell: MaterialFieldViews {
+                epsilon_r: grid.epsilon_r.gpu.clone(),
+                sigma_k: grid.sigma_k.gpu.clone(),
+                mu_r: grid.mu_r.gpu.clone(),
+            },
+        }
+    }
+
+    pub fn field_array(&self, component: FieldComponent) -> &NdGpuArray<f32, 3> {
+        match component {
+            FieldComponent::Voltage(axis) => self.voltage.get_axis(axis),
+            FieldComponent::Current(axis) => self.current.get_axis(axis),
+        }
+    }
+
+    pub fn field_shape(&self, component: FieldComponent) -> [usize; 3] {
+        self.field_array(component).shape
+    }
+}
+
+impl From<&Grid> for FieldView {
+    fn from(grid: &Grid) -> Self {
+        Self::from_grid(grid)
+    }
+}
 
 #[derive(Clone)]
 pub struct Grid {
@@ -25,18 +115,28 @@ pub struct Grid {
     pub sigma_k: NdGpuArrayBinding<f32, 3>,
     pub epsilon_r: NdGpuArrayBinding<f32, 3>,
     pub mu_r: NdGpuArrayBinding<f32, 3>,
-    pub voltage: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub current: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub psi_v: Vector3<NdGpuArrayBinding<CpmlPsi, 3>>,
-    pub psi_i: Vector3<NdGpuArrayBinding<CpmlPsi, 3>>,
+    /// VRAM-only Yee edge voltages (`Vx`, `Vy`, `Vz`).
+    pub voltage: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only Yee face currents (`Ix`, `Iy`, `Iz`).
+    pub current: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only CPML electric auxiliary fields.
+    pub psi_v: Vector3<NdGpuArray<CpmlPsi, 3>>,
+    /// VRAM-only CPML magnetic auxiliary fields.
+    pub psi_i: Vector3<NdGpuArray<CpmlPsi, 3>>,
     pub cpml_e: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     pub cpml_m: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
-    pub bake_resistance: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub bake_capacitance: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub bake_inductance: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub bake_alpha: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub bake_beta: Vector3<NdGpuArrayBinding<f32, 3>>,
-    pub bake_phi: Vector3<NdGpuArrayBinding<f32, 3>>,
+    /// VRAM-only baked equivalent-circuit edge resistances.
+    pub bake_resistance: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only baked equivalent-circuit edge capacitances.
+    pub bake_capacitance: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only baked equivalent-circuit face inductances.
+    pub bake_inductance: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only baked voltage update coefficients (`alpha`).
+    pub bake_alpha: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only baked voltage damping coefficients (`beta`).
+    pub bake_beta: Vector3<NdGpuArray<f32, 3>>,
+    /// VRAM-only baked current update coefficients (`phi`).
+    pub bake_phi: Vector3<NdGpuArray<f32, 3>>,
     max_readback_bytes: u64,
     readback_buffer: Arc<OnceLock<wgpu::Buffer>>,
 }
@@ -46,32 +146,32 @@ impl Grid {
         let create_cell_array = |label: String| {
             NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z, size.y, size.x], Some(&label), None, None)
         };
-        let create_edge_arrays = |label: String| {
+        let create_edge_gpu_arrays = |label: String| {
             Vector3 {
-                x: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
+                x: NdGpuArray::<f32, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
+                y: NdGpuArray::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
+                z: NdGpuArray::<f32, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
             }
         };
-        let create_face_arrays = |label: String| {
+        let create_face_gpu_arrays = |label: String| {
             Vector3 {
-                x: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
+                x: NdGpuArray::<f32, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
+                y: NdGpuArray::<f32, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
+                z: NdGpuArray::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
             }
         };
         let create_edge_psi_arrays = |label: String| {
             Vector3 {
-                x: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
+                x: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
+                y: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
+                z: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
             }
         };
         let create_face_psi_arrays = |label: String| {
             Vector3 {
-                x: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArrayBinding::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
+                x: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
+                y: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
+                z: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
             }
         };
 
@@ -98,35 +198,35 @@ impl Grid {
         let sigma_k = create_cell_array("sigma_k".to_owned());
         let epsilon_r = create_cell_array("epsilon_r".to_owned());
         let mu_r = create_cell_array("mu_r".to_owned());
-        let voltage = create_edge_arrays("voltage".to_owned());
-        let current = create_face_arrays("current".to_owned());
+        let voltage = create_edge_gpu_arrays("voltage".to_owned());
+        let current = create_face_gpu_arrays("current".to_owned());
         let psi_v = create_edge_psi_arrays("psi_v".to_owned());
         let psi_i = create_face_psi_arrays("psi_i".to_owned());
-        let bake_resistance = create_edge_arrays("bake_resistance".to_owned());
-        let bake_capacitance = create_edge_arrays("bake_capacitance".to_owned());
-        let bake_inductance = create_face_arrays("bake_inductance".to_owned());
-        let bake_alpha = create_edge_arrays("bake_alpha".to_owned());
-        let bake_beta = create_edge_arrays("bake_beta".to_owned());
-        let bake_phi = create_face_arrays("bake_phi".to_owned());
+        let bake_resistance = create_edge_gpu_arrays("bake_resistance".to_owned());
+        let bake_capacitance = create_edge_gpu_arrays("bake_capacitance".to_owned());
+        let bake_inductance = create_face_gpu_arrays("bake_inductance".to_owned());
+        let bake_alpha = create_edge_gpu_arrays("bake_alpha".to_owned());
+        let bake_beta = create_edge_gpu_arrays("bake_beta".to_owned());
+        let bake_phi = create_face_gpu_arrays("bake_phi".to_owned());
 
         let max_readback_bytes = [
-            get_vec3_max_size_bytes(&grid_spacing),
-            get_vec3_max_size_bytes(&grid_lines),
-            get_vec3_max_size_bytes(&cpml_e),
-            get_vec3_max_size_bytes(&cpml_m),
+            get_vec3_binding_max_size_bytes(&grid_spacing),
+            get_vec3_binding_max_size_bytes(&grid_lines),
+            get_vec3_binding_max_size_bytes(&cpml_e),
+            get_vec3_binding_max_size_bytes(&cpml_m),
             sigma_k.gpu.data.size(),
             epsilon_r.gpu.data.size(),
             mu_r.gpu.data.size(),
-            get_vec3_max_size_bytes(&voltage),
-            get_vec3_max_size_bytes(&current),
-            get_vec3_max_size_bytes(&psi_v),
-            get_vec3_max_size_bytes(&psi_i),
-            get_vec3_max_size_bytes(&bake_resistance),
-            get_vec3_max_size_bytes(&bake_capacitance),
-            get_vec3_max_size_bytes(&bake_inductance),
-            get_vec3_max_size_bytes(&bake_alpha),
-            get_vec3_max_size_bytes(&bake_beta),
-            get_vec3_max_size_bytes(&bake_phi),
+            get_vec3_gpu_max_size_bytes(&voltage),
+            get_vec3_gpu_max_size_bytes(&current),
+            get_vec3_gpu_max_size_bytes(&psi_v),
+            get_vec3_gpu_max_size_bytes(&psi_i),
+            get_vec3_gpu_max_size_bytes(&bake_resistance),
+            get_vec3_gpu_max_size_bytes(&bake_capacitance),
+            get_vec3_gpu_max_size_bytes(&bake_inductance),
+            get_vec3_gpu_max_size_bytes(&bake_alpha),
+            get_vec3_gpu_max_size_bytes(&bake_beta),
+            get_vec3_gpu_max_size_bytes(&bake_phi),
         ].iter().max().copied().unwrap();
 
         Self {
@@ -257,19 +357,37 @@ impl Grid {
         );
     }
 
-    pub fn clear_fields(&mut self) {
-        self.voltage.x.cpu.fill(0.0);
-        self.voltage.y.cpu.fill(0.0);
-        self.voltage.z.cpu.fill(0.0);
-        self.current.x.cpu.fill(0.0);
-        self.current.y.cpu.fill(0.0);
-        self.current.z.cpu.fill(0.0);
-        self.psi_v.x.cpu.fill(CpmlPsi::default());
-        self.psi_v.y.cpu.fill(CpmlPsi::default());
-        self.psi_v.z.cpu.fill(CpmlPsi::default());
-        self.psi_i.x.cpu.fill(CpmlPsi::default());
-        self.psi_i.y.cpu.fill(CpmlPsi::default());
-        self.psi_i.z.cpu.fill(CpmlPsi::default());
+    /// Returns a cheap, `Clone`-able [`FieldView`] of this grid's GPU buffers and 1D axis lines.
+    pub fn field_view(&self) -> FieldView {
+        FieldView::from_grid(self)
+    }
+
+    /// Encodes zero-copy GPU buffer clears (`encoder.clear_buffer`) for all dynamic electromagnetic
+    /// and CPML auxiliary fields (`voltage`, `current`, `psi_v`, `psi_i`).
+    pub fn encode_clear_fields(&self, encoder: &mut wgpu::CommandEncoder) {
+        encoder.clear_buffer(&self.voltage.x.data, 0, None);
+        encoder.clear_buffer(&self.voltage.y.data, 0, None);
+        encoder.clear_buffer(&self.voltage.z.data, 0, None);
+        encoder.clear_buffer(&self.current.x.data, 0, None);
+        encoder.clear_buffer(&self.current.y.data, 0, None);
+        encoder.clear_buffer(&self.current.z.data, 0, None);
+        encoder.clear_buffer(&self.psi_v.x.data, 0, None);
+        encoder.clear_buffer(&self.psi_v.y.data, 0, None);
+        encoder.clear_buffer(&self.psi_v.z.data, 0, None);
+        encoder.clear_buffer(&self.psi_i.x.data, 0, None);
+        encoder.clear_buffer(&self.psi_i.y.data, 0, None);
+        encoder.clear_buffer(&self.psi_i.z.data, 0, None);
+    }
+
+    /// Zeroes all dynamic electromagnetic and CPML auxiliary GPU buffers directly on the GPU.
+    pub fn clear_fields_on_gpu(&self, queue: &wgpu::Queue) {
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("grid:clear_fields_on_gpu"),
+            });
+        self.encode_clear_fields(&mut encoder);
+        queue.submit([encoder.finish()]);
     }
 
     /// Updates [`Grid::courant_number`] (must be finite and in `(0.0, 1.0]`) and recomputes
@@ -360,13 +478,31 @@ impl Grid {
     }
 }
 
-fn get_vec3_max_size_bytes<T: bytemuck::Pod, const N: usize>(buffers: &Vector3<NdGpuArrayBinding<T, N>>) -> u64
+fn get_vec3_binding_max_size_bytes<T: bytemuck::Pod, const N: usize>(
+    buffers: &Vector3<NdGpuArrayBinding<T, N>>,
+) -> u64
 where
-    Dim<[Ix; N]>: Dimension
+    Dim<[Ix; N]>: Dimension,
 {
     [
         buffers.x.gpu.data.size(),
         buffers.y.gpu.data.size(),
         buffers.z.gpu.data.size(),
-    ].iter().max().copied().unwrap()
+    ]
+    .iter()
+    .max()
+    .copied()
+    .unwrap()
+}
+
+fn get_vec3_gpu_max_size_bytes<T, const N: usize>(buffers: &Vector3<NdGpuArray<T, N>>) -> u64 {
+    [
+        buffers.x.data.size(),
+        buffers.y.data.size(),
+        buffers.z.data.size(),
+    ]
+    .iter()
+    .max()
+    .copied()
+    .unwrap()
 }

@@ -21,9 +21,8 @@ fn make_patterned_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
     let vz = Array3::from_shape_fn((nz, ny, nx), |(z, y, x)| {
         (z as f32) * 1000.0 + (y as f32) * 20.0 + (x as f32) * 0.5 + 1.0
     });
-    let vz_arr = FieldComponent::Voltage(Axis3D::Z).array_mut(&mut sim.setup_mut().grid);
-    vz_arr.cpu.assign(&vz);
-    vz_arr.write(&queue);
+    sim.write_field(FieldComponent::Voltage(Axis3D::Z), &vz)
+        .expect("write_field must accept matching Vz shape");
     sim
 }
 
@@ -219,4 +218,61 @@ async fn field_streamer_shares_gpu_context_and_supports_async_next_frame() {
     let async_frame = streamer.next_frame().await.expect("expected async frame");
     assert_eq!(async_frame.step, 43);
     assert!(ctx.staging_stats().pool_hits >= 1);
+}
+
+#[pollster::test]
+async fn field_streamer_captures_via_detached_field_view_while_simulation_steps() {
+    let (device, queue) = get_test_harness().await;
+    let mut sim = make_patterned_sim(device, queue);
+    let ctx = sim.context().clone();
+    // Detach a `'static` zero-copy FieldView once; no further borrows of `sim` needed to capture!
+    let view = sim.field_view();
+    let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
+
+    let mut streamer = FieldStreamer::with_context(ctx, 4, OverflowPolicy::DropOldest);
+    streamer
+        .add_channel_view(
+            &view,
+            StreamChannelSpec::slice(
+                "z_mid",
+                FieldComponent::Voltage(Axis3D::Z),
+                Axis3D::Z,
+                4,
+                [1, 1],
+                vz_shape,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Compose stepping (`&mut sim`) and streaming (`&view`) onto ONE shared GpuStream!
+    let mut stream = sim.stream(Some("step_and_capture_view"));
+    let before_rb = streamer
+        .encode_capture_view(&mut stream, &view, sim.current_step())
+        .unwrap()
+        .unwrap();
+    sim.encode_steps(&mut stream, 4, None);
+    let after_rb = streamer
+        .encode_capture_view(&mut stream, &view, sim.current_step())
+        .unwrap()
+        .unwrap();
+    stream.submit();
+
+    let before = before_rb.await.unwrap();
+    let after = after_rb.await.unwrap();
+    assert_eq!(before.step, 0);
+    assert_eq!(after.step, 4);
+    assert_eq!(before.fields[0].1.shape(), &[vz_shape[1], vz_shape[2]]);
+    assert_eq!(after.fields[0].1.shape(), &[vz_shape[1], vz_shape[2]]);
+    assert_ne!(
+        before.fields[0].1, after.fields[0].1,
+        "stepping simulation must mutate the VRAM buffer observed through the detached FieldView"
+    );
+
+    // Also verify standalone `capture_view` after reset_fields zeroes VRAM via clear_buffer.
+    sim.reset_fields();
+    assert!(streamer.capture_view(&view, sim.current_step()).unwrap());
+    let zeroed = streamer.next_frame().await.expect("expected zeroed frame");
+    assert_eq!(zeroed.step, 0);
+    assert!(zeroed.fields[0].1.iter().all(|&v| v == 0.0));
 }

@@ -1,9 +1,9 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cgmath::{Vector2, Vector3};
+use cgmath::Vector2;
 use ec_fdtd_3d::{
-    grid::Grid,
+    grid::{FieldView, Grid, MaterialFieldViews},
     shaders::{
         shader_render_component::{
             ColourMode, Params as ParamsComponents, PreparedDraw, ShaderRenderComponent,
@@ -26,61 +26,11 @@ use crate::{
 
 static NEXT_GRID_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone)]
-pub struct CellComponents {
-    pub epsilon_r: NdGpuArray<f32, 3>,
-    pub sigma_k: NdGpuArray<f32, 3>,
-    pub mu_r: NdGpuArray<f32, 3>,
-}
+/// Re-export of [`ec_fdtd_3d::grid::MaterialFieldViews`] kept under the historical viewer name.
+pub type CellComponents = MaterialFieldViews;
 
-#[derive(Clone)]
-pub struct GridComponents {
-    pub grid_size: Vector3<usize>,
-    pub physical_min: Vector2<f32>,
-    pub physical_extent: Vector2<f32>,
-    pub x_lines_cpu: Vec<f32>,
-    pub y_lines_cpu: Vec<f32>,
-    pub grid_lines: Vector3<NdGpuArray<f32, 1>>,
-    pub voltage: Vector3<NdGpuArray<f32, 3>>,
-    pub current: Vector3<NdGpuArray<f32, 3>>,
-    pub cell: CellComponents,
-}
-
-impl<'a> From<&'a Grid> for GridComponents {
-    fn from(grid: &'a Grid) -> Self {
-        let x_lines_cpu = grid.grid_lines.x.cpu.to_vec();
-        let y_lines_cpu = grid.grid_lines.y.cpu.to_vec();
-        let x_min = x_lines_cpu[0];
-        let x_max = x_lines_cpu[grid.size.x];
-        let y_min = y_lines_cpu[0];
-        let y_max = y_lines_cpu[grid.size.y];
-        let width = (x_max - x_min).abs();
-        let height = (y_max - y_min).abs();
-        let (physical_min, physical_extent) = if width > 0.0 && height > 0.0 {
-            (Vector2::new(x_min, y_min), Vector2::new(width, height))
-        } else {
-            (
-                Vector2::new(0.0, 0.0),
-                Vector2::new(grid.size.x.max(1) as f32, grid.size.y.max(1) as f32),
-            )
-        };
-        Self {
-            grid_size: grid.size,
-            physical_min,
-            physical_extent,
-            x_lines_cpu,
-            y_lines_cpu,
-            grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
-            voltage: grid.voltage.as_vec_ref().map(|x| x.clone()),
-            current: grid.current.as_vec_ref().map(|x| x.clone()),
-            cell: CellComponents {
-                epsilon_r: grid.epsilon_r.gpu.clone(),
-                sigma_k: grid.sigma_k.gpu.clone(),
-                mu_r: grid.mu_r.gpu.clone(),
-            },
-        }
-    }
-}
+/// Re-export of [`ec_fdtd_3d::grid::FieldView`] kept under the historical viewer name.
+pub type GridComponents = FieldView;
 
 /// User-facing field quantity. The viewers convert this to a shader-facing
 /// [`Topology3D`] plus the shader/buffer that knows how to obtain the value.

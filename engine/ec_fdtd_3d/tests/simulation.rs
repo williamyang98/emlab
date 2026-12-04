@@ -128,7 +128,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 
     // Verify all 6 field components match bit-for-bit across all three runners.
     for component in FieldComponent::ALL {
-        let ref_arr = read_array(&device, &queue, &component.array(&ref_setup.grid).gpu).await;
+        let ref_arr = read_array(&device, &queue, component.array(&ref_setup.grid)).await;
         let wf_arr = wf_sim.read_field(component).await;
         let gen_arr = gen_sim.read_field(component).await;
 

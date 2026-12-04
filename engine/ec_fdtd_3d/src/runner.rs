@@ -420,8 +420,8 @@ impl Engine {
                     command_encoder,
                     params,
                     &overrides_buffer,
-                    &setup.grid.bake_resistance.get_axis(axis).gpu,
-                    &setup.grid.bake_capacitance.get_axis(axis).gpu,
+                    setup.grid.bake_resistance.get_axis(axis),
+                    setup.grid.bake_capacitance.get_axis(axis),
                 );
             }
 
@@ -471,52 +471,15 @@ impl Engine {
         queue.submit([command_encoder.finish()]);
     }
 
-    pub async fn copy_bake_materials_to_cpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
-        // copy baked gpu buffers to cpu
-        let readback_buffer = setup.grid.readback_buffer().clone();
-        setup.grid.bake_resistance.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_resistance.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_resistance.z.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_capacitance.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_capacitance.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_capacitance.z.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_inductance.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_inductance.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_inductance.z.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_alpha.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_alpha.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_alpha.z.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_beta.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_beta.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_beta.z.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_phi.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_phi.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.bake_phi.z.mapped_read(queue, &readback_buffer).await;
+    /// Encodes zero-copy GPU clears for all dynamic electromagnetic and CPML auxiliary fields.
+    pub fn encode_reset_fields(&self, command_encoder: &mut wgpu::CommandEncoder, setup: &Setup) {
+        setup.grid.encode_clear_fields(command_encoder);
     }
 
-    pub async fn copy_voltage_current_to_cpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
-        let readback_buffer = setup.grid.readback_buffer().clone();
-        setup.grid.voltage.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.voltage.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.voltage.z.mapped_read(queue, &readback_buffer).await;
-        setup.grid.current.x.mapped_read(queue, &readback_buffer).await;
-        setup.grid.current.y.mapped_read(queue, &readback_buffer).await;
-        setup.grid.current.z.mapped_read(queue, &readback_buffer).await;
-    }
-
-    pub fn copy_voltage_current_to_gpu(&mut self, queue: &wgpu::Queue, setup: &Setup) {
-        setup.grid.voltage.x.write(queue);
-        setup.grid.voltage.y.write(queue);
-        setup.grid.voltage.z.write(queue);
-        setup.grid.current.x.write(queue);
-        setup.grid.current.y.write(queue);
-        setup.grid.current.z.write(queue);
-        setup.grid.psi_v.x.write(queue);
-        setup.grid.psi_v.y.write(queue);
-        setup.grid.psi_v.z.write(queue);
-        setup.grid.psi_i.x.write(queue);
-        setup.grid.psi_i.y.write(queue);
-        setup.grid.psi_i.z.write(queue);
+    /// Zeroes all dynamic GPU fields (`voltage`, `current`, `psi_v`, `psi_i`) and lumped inductor
+    /// branch currents directly on the GPU without CPU-to-GPU array uploads.
+    pub fn reset_fields_on_gpu(&self, queue: &wgpu::Queue, setup: &Setup) {
+        setup.grid.clear_fields_on_gpu(queue);
         setup.lumped_inductors.reset_currents(queue);
     }
 
@@ -554,7 +517,7 @@ impl Engine {
     pub fn prepare_source_uniforms(&self, queue: &wgpu::Queue, setup: &mut Setup) {
         for source in setup.sources.iter_mut() {
             let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
-            let [nz, ny, nx] = voltage.gpu.shape;
+            let [nz, ny, nx] = voltage.shape;
             let data_size = Vector3 {
                 x: nx,
                 y: ny,
@@ -572,7 +535,7 @@ impl Engine {
     ) -> Result<(), GpuError> {
         for source in setup.sources.iter_mut() {
             let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
-            let [nz, ny, nx] = voltage.gpu.shape;
+            let [nz, ny, nx] = voltage.shape;
             let data_size = Vector3 {
                 x: nx,
                 y: ny,
@@ -602,8 +565,8 @@ impl Engine {
                 let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
                 let alpha = setup.grid.bake_alpha.get_axis(source.cpu.direction);
                 let bind_group = self.kernel_apply_current_source.create_bind_group(
-                    &voltage.gpu,
-                    &alpha.gpu,
+                    voltage,
+                    alpha,
                     &source.binding,
                 );
                 (source.cpu.size, bind_group)
@@ -631,8 +594,8 @@ impl Engine {
             if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
                 let bind_group = self.kernel_lumped_inductor.create_bind_group(
                     &ind.params,
-                    &setup.grid.voltage.get_axis(axis).gpu,
-                    &setup.grid.bake_alpha.get_axis(axis).gpu,
+                    setup.grid.voltage.get_axis(axis),
+                    setup.grid.bake_alpha.get_axis(axis),
                     &ind.buffer,
                 );
                 inductors.push((ind.count, bind_group));
@@ -721,8 +684,8 @@ impl Engine {
             let alpha = setup.grid.bake_alpha.get_axis(source.cpu.direction);
             self.kernel_apply_current_source.create_pass(
                 command_encoder,
-                &voltage.gpu,
-                &alpha.gpu,
+                voltage,
+                alpha,
                 &source.binding,
             );
         }
@@ -745,8 +708,8 @@ impl Engine {
             if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
                 let bind_group = self.kernel_lumped_inductor.create_bind_group(
                     &ind.params,
-                    &setup.grid.voltage.get_axis(axis).gpu,
-                    &setup.grid.bake_alpha.get_axis(axis).gpu,
+                    setup.grid.voltage.get_axis(axis),
+                    setup.grid.bake_alpha.get_axis(axis),
                     &ind.buffer,
                 );
                 self.kernel_lumped_inductor
@@ -771,8 +734,8 @@ impl Engine {
             if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
                 let bind_group = self.kernel_lumped_inductor.create_bind_group(
                     &ind.params,
-                    &setup.grid.voltage.get_axis(axis).gpu,
-                    &setup.grid.bake_alpha.get_axis(axis).gpu,
+                    setup.grid.voltage.get_axis(axis),
+                    setup.grid.bake_alpha.get_axis(axis),
                     &ind.buffer,
                 );
                 self.kernel_lumped_inductor

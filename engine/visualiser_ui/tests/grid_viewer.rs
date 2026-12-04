@@ -184,16 +184,16 @@ async fn grid_viewer_renders_directly_into_egui_pass_for_voltage_cell_and_edge_c
     viewer.on_egui_init(&mut renderer, TARGET_FORMAT);
 
     let mut grid = test_grid(&device, &queue);
-    grid.voltage.x.cpu.fill(1.0);
-    grid.voltage.x.write(&queue);
+    let vx_data = Array3::from_elem(grid.voltage.x.shape, 1.0f32);
+    grid.voltage.x.write(&queue, &vx_data);
     grid.epsilon_r.cpu.fill(1.0);
     grid.epsilon_r.write(&queue);
 
-    let shape_iy = grid.current.y.gpu.shape;
-    grid.current.y.cpu = Array3::from_shape_fn(shape_iy, |(k, _, _)| {
+    let shape_iy = grid.current.y.shape;
+    let iy_data = Array3::from_shape_fn(shape_iy, |(k, _, _)| {
         if k % 2 == 0 { 1.0 } else { -1.0 }
     });
-    grid.current.y.write(&queue);
+    grid.current.y.write(&queue, &iy_data);
 
     viewer.set_view_to_grid(&grid);
     viewer.set_z_slice(1);

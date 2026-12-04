@@ -17,7 +17,7 @@ fn make_excited_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
         source_amplitude: 2.0,
     };
     let setup = create_dipole(device.clone(), &cfg).unwrap();
-    let mut sim = Simulation::new(device, queue, setup);
+    let mut sim = Simulation::new_baked(device, queue, setup);
     for _ in 0..8 {
         sim.step_once();
     }
@@ -208,5 +208,48 @@ async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() 
     assert!(
         diff_count > 300,
         "expected distinct frames from two cameras encoded in one GpuStream (only {diff_count} differing bytes)"
+    );
+}
+
+#[pollster::test]
+async fn offscreen_renders_via_detached_field_view_alongside_stepping_stream() {
+    let (device, queue) = get_test_harness().await;
+    let mut sim = make_excited_sim(device, queue);
+    let ctx = sim.context().clone();
+    let view = sim.field_view();
+    let mut renderer = OffscreenRenderer::with_context(ctx, 96, 72).unwrap();
+
+    let vol_cfg = VolumeCameraConfig {
+        quantity: Quantity::Voltage,
+        axis: Axis3D::Z,
+        scale_db: 12.0,
+        density: 0.35,
+        ..Default::default()
+    };
+    let slice_cfg = SliceCameraConfig {
+        quantity: Quantity::Voltage,
+        axis: Axis3D::Z,
+        z_slice: 12,
+        scale_db: 12.0,
+        ..Default::default()
+    };
+
+    // Compose stepping (`&mut sim`) and offscreen rendering (`&view`) on a single GpuStream!
+    let mut stream = sim.stream(Some("step_and_render_view"));
+    let frame_before_rb = renderer.encode_render_volume_view(&mut stream, &view, &vol_cfg);
+    sim.encode_steps(&mut stream, 6, None);
+    let frame_after_rb = renderer.encode_render_volume_view(&mut stream, &view, &vol_cfg);
+    let slice_after_rb = renderer.encode_render_slice_view(&mut stream, &view, &slice_cfg);
+    stream.submit();
+
+    let frame_before = frame_before_rb.await.unwrap();
+    let frame_after = frame_after_rb.await.unwrap();
+    let slice_after = slice_after_rb.await.unwrap();
+    assert_eq!(frame_before.shape(), &[72, 96, 4]);
+    assert_eq!(frame_after.shape(), &[72, 96, 4]);
+    assert_eq!(slice_after.shape(), &[72, 96, 4]);
+    assert_ne!(
+        frame_before, frame_after,
+        "volume render via detached FieldView must observe field evolution across steps"
     );
 }
