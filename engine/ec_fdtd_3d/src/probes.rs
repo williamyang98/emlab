@@ -825,9 +825,14 @@ pub type PendingProbeReadback = GpuReadback<Array2<f32>>;
 ///
 /// Follows the EC-FDTD sign & Yee staggering convention:
 /// - `V_port = +sum(Vz)` from `sub_z_range.start` to `sub_z_range.end` at `x = x_index`.
-/// - `I_port = -(sum(Iy_top) - sum(Iy_bot) - sum(Iz_right) + sum(Iz_left))` around the trace,
-///   optionally averaged over `x_index - 1` and `x_index` (`spatial_average_x = true`) so `I_port`
-///   is co-located at the exact plane `x = x_index` of `V_port`.
+/// - `I_port = sum(EdgeCurrent(X))` over the trace cross-section (`y in [j0..=j1]`, `z in [k0..=k1]`),
+///   optionally averaged over `x_index - 1` and `x_index` (`spatial_average_x = true`, `size.x = 2`,
+///   scaled by `0.5`) so `I_port` is co-located at the exact plane `x = x_index` of `V_port`.
+///
+/// With the default `loop_margin_y = 0, loop_margin_z = 0`, a zero-thickness 2D PEC sheet
+/// (`trace_z_end == sub_z_range.end`) uses a single-plane `size.z = 1` strip, while a volumetric
+/// trace (`trace_z_end > sub_z_range.end`) spans `trace_thickness + 1` edge planes in `z` to
+/// capture both bottom and top surface currents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicrostripPortSpec {
     pub label: String,
@@ -856,8 +861,8 @@ impl MicrostripPortSpec {
             trace_y_range,
             sub_z_range,
             trace_z_end,
-            loop_margin_y: 2,
-            loop_margin_z: 2,
+            loop_margin_y: 0,
+            loop_margin_z: 0,
             spatial_average_x: true,
         }
     }
@@ -915,7 +920,7 @@ impl PortProbe {
         let j1 = (spec.trace_y_range.end + spec.loop_margin_y).min(ny.saturating_sub(1));
         let k0 = spec.sub_z_range.end;
         let k1 = (spec.trace_z_end + spec.loop_margin_z).min(nz.saturating_sub(1));
-        if k0 < 1 || k1 <= k0 {
+        if k0 < 1 || k1 < k0 {
             return Err(format!(
                 "Invalid vertical cross-section bounds k0={k0}, k1={k1} for nz={nz}"
             ));

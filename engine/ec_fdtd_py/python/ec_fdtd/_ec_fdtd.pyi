@@ -689,8 +689,8 @@ class Simulation:
         trace_y_range: tuple[int, int],
         sub_z_range: tuple[int, int],
         trace_z_end: int,
-        loop_margin_y: int = 2,
-        loop_margin_z: int = 2,
+        loop_margin_y: int = 0,
+        loop_margin_z: int = 0,
         spatial_average_x: bool = True,
     ) -> PortProbe: ...
     def probe_labels(self) -> list[str]: ...

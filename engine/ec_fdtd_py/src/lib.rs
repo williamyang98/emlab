@@ -1333,8 +1333,8 @@ impl PySimulation {
         trace_y_range,
         sub_z_range,
         trace_z_end,
-        loop_margin_y = 2,
-        loop_margin_z = 2,
+        loop_margin_y = 0,
+        loop_margin_z = 0,
         spatial_average_x = true
     ))]
     #[allow(clippy::too_many_arguments)]
