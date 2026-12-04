@@ -1,0 +1,868 @@
+//! Uniform Linear Phased Array (ULA) antenna validation scenarios (Balanis 4e Ch. 6; Mailloux 2e).
+//!
+//! Ported from `engine/ec_fdtd_py/examples/demo_phased_array.py` into the unified `ec_fdtd_scenarios`
+//! catalog so all 5 canonical phased-array benchmarks run in both headless Rust E2E tests and the
+//! interactive `visualise_tests` workbench (desktop and browser WebGPU).
+
+use std::f64::consts::PI;
+
+use cgmath::Vector3;
+use ec_fdtd_3d::{
+    cpml::{PmlConfig, PmlFaceThickness},
+    probes::{FieldComponent, ProbeSpec},
+    runner::{CurrentSource, GpuCurrentSource, Setup},
+    simulation::Simulation,
+};
+use gpu_common::{GpuContext, primitives::Axis3D};
+use ndarray::{Array2, s};
+
+use crate::{
+    Scenario,
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    rf_math::{C0_SI, Complex64},
+};
+
+pub const DEFAULT_FREQ_HZ: f64 = 10.0e9;
+pub const DEFAULT_CELLS_PER_LAMBDA: usize = 20;
+pub const DEFAULT_PML_XY: usize = 10;
+pub const DEFAULT_PML_Z: usize = 8;
+pub const DEFAULT_ARC_RADIUS_CELLS: usize = 72; // 3.6 * lambda_0
+pub const DEFAULT_NUM_PROBES: usize = 37; // -90 deg to +90 deg in 5 deg increments
+pub const DIPOLE_LEN_CELLS: usize = 2;
+pub const RAMP_CYCLES: f64 = 2.0;
+pub const TOTAL_CYCLES: f64 = 12.0;
+pub const STEADY_CYCLES: f64 = 4.0;
+const PATTERN_FLOOR_DB: f64 = -40.0;
+
+/// Amplitude taper preset for editing in the visualiser UI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayTaper {
+    Uniform,
+    Binomial,
+}
+
+/// Editable specification for a Uniform Linear Phased Array (ULA) in free space.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PhasedArraySpec {
+    pub label: String,
+    pub reference: String,
+    pub freq_hz: f64,
+    pub cells_per_lambda: usize,
+    pub num_elements: usize,
+    pub spacing_wavelengths: f64,
+    pub taper: ArrayTaper,
+    pub steer_deg: f64,
+    pub arc_radius_cells: usize,
+    pub num_probes: usize,
+    pub expected_main_deg: f64,
+    pub expected_hpbw_deg: Option<f64>,
+    pub expected_grating_deg: Option<f64>,
+    pub expected_sll_db_max: Option<f64>,
+    pub expected_fbr_db_min: Option<f64>,
+}
+
+impl PhasedArraySpec {
+    /// 4-element uniform broadside ULA, `d = lambda/2`, `beta = 0 deg` (Balanis 4e Ch. 6.3.1).
+    pub fn broadside() -> Self {
+        Self {
+            label: "4-Element Broadside ULA (d = λ/2, β = 0°)".to_owned(),
+            reference: "Balanis 4e Ch. 6.3.1 (Uniform Broadside Array)".to_owned(),
+            freq_hz: DEFAULT_FREQ_HZ,
+            cells_per_lambda: DEFAULT_CELLS_PER_LAMBDA,
+            num_elements: 4,
+            spacing_wavelengths: 0.5,
+            taper: ArrayTaper::Uniform,
+            steer_deg: 0.0,
+            arc_radius_cells: DEFAULT_ARC_RADIUS_CELLS,
+            num_probes: DEFAULT_NUM_PROBES,
+            expected_main_deg: 0.0,
+            expected_hpbw_deg: Some(26.3),
+            expected_grating_deg: None,
+            expected_sll_db_max: None,
+            expected_fbr_db_min: None,
+        }
+    }
+
+    /// 4-element steered ULA, `d = lambda/2`, `theta_0 = +30 deg` (Balanis 4e Ch. 6.3.3).
+    pub fn steered30() -> Self {
+        Self {
+            label: "4-Element Steered ULA (d = λ/2, θ₀ = +30°)".to_owned(),
+            reference: "Balanis 4e Ch. 6.3.3 (Phased Scanning Array)".to_owned(),
+            freq_hz: DEFAULT_FREQ_HZ,
+            cells_per_lambda: DEFAULT_CELLS_PER_LAMBDA,
+            num_elements: 4,
+            spacing_wavelengths: 0.5,
+            taper: ArrayTaper::Uniform,
+            steer_deg: 30.0,
+            arc_radius_cells: DEFAULT_ARC_RADIUS_CELLS,
+            num_probes: DEFAULT_NUM_PROBES,
+            expected_main_deg: 30.0,
+            expected_hpbw_deg: Some(30.6),
+            expected_grating_deg: None,
+            expected_sll_db_max: None,
+            expected_fbr_db_min: None,
+        }
+    }
+
+    /// 4-element ordinary end-fire ULA, `d = lambda/4`, `theta_0 = +90 deg` (Balanis 4e Ch. 6.3.2).
+    pub fn endfire() -> Self {
+        Self {
+            label: "4-Element Ordinary End-Fire ULA (d = λ/4, θ₀ = +90°)".to_owned(),
+            reference: "Balanis 4e Ch. 6.3.2 (Unidirectional End-Fire Array)".to_owned(),
+            freq_hz: DEFAULT_FREQ_HZ,
+            cells_per_lambda: DEFAULT_CELLS_PER_LAMBDA,
+            num_elements: 4,
+            spacing_wavelengths: 0.25,
+            taper: ArrayTaper::Uniform,
+            steer_deg: 90.0,
+            arc_radius_cells: DEFAULT_ARC_RADIUS_CELLS,
+            num_probes: DEFAULT_NUM_PROBES,
+            expected_main_deg: 90.0,
+            expected_hpbw_deg: None,
+            expected_grating_deg: None,
+            expected_sll_db_max: None,
+            expected_fbr_db_min: Some(15.0),
+        }
+    }
+
+    /// 4-element binomial broadside array, `d = lambda/2`, weights `[1, 3, 3, 1]` (Balanis 6.8.2).
+    pub fn binomial() -> Self {
+        Self {
+            label: "4-Element Binomial Array (d = λ/2, w = [1,3,3,1])".to_owned(),
+            reference: "Balanis 4e Ch. 6.8.2 (Binomial Zero-Sidelobe Array)".to_owned(),
+            freq_hz: DEFAULT_FREQ_HZ,
+            cells_per_lambda: DEFAULT_CELLS_PER_LAMBDA,
+            num_elements: 4,
+            spacing_wavelengths: 0.5,
+            taper: ArrayTaper::Binomial,
+            steer_deg: 0.0,
+            arc_radius_cells: DEFAULT_ARC_RADIUS_CELLS,
+            num_probes: DEFAULT_NUM_PROBES,
+            expected_main_deg: 0.0,
+            expected_hpbw_deg: Some(34.9),
+            expected_grating_deg: None,
+            expected_sll_db_max: Some(-16.0),
+            expected_fbr_db_min: None,
+        }
+    }
+
+    /// 3-element sparse array with grating lobe, `d = lambda`, `theta_0 = +20 deg` (Mailloux 1.3).
+    pub fn grating_lobe() -> Self {
+        let grating_deg = (20.0_f64.to_radians().sin() - 1.0).asin().to_degrees();
+        Self {
+            label: "3-Element Sparse Array w/ Grating Lobe (d = λ, θ₀ = +20°)".to_owned(),
+            reference: "Balanis 4e Ch. 6.3.3 / Mailloux Ch. 1.3 (Grating Lobe Condition)".to_owned(),
+            freq_hz: DEFAULT_FREQ_HZ,
+            cells_per_lambda: DEFAULT_CELLS_PER_LAMBDA,
+            num_elements: 3,
+            spacing_wavelengths: 1.0,
+            taper: ArrayTaper::Uniform,
+            steer_deg: 20.0,
+            arc_radius_cells: DEFAULT_ARC_RADIUS_CELLS,
+            num_probes: DEFAULT_NUM_PROBES,
+            expected_main_deg: 20.0,
+            expected_hpbw_deg: None,
+            expected_grating_deg: Some(grating_deg),
+            expected_sll_db_max: None,
+            expected_fbr_db_min: None,
+        }
+    }
+
+    pub fn wavelength_m(&self) -> f64 {
+        C0_SI / self.freq_hz
+    }
+
+    pub fn dx_m(&self) -> f64 {
+        self.wavelength_m() / (self.cells_per_lambda as f64)
+    }
+
+    pub fn spacing_cells(&self) -> usize {
+        (self.spacing_wavelengths * (self.cells_per_lambda as f64))
+            .round()
+            .max(1.0) as usize
+    }
+
+    /// Progressive phase shift `beta = -k * d * sin(theta_0)` (Balanis Ch. 6.3.3).
+    pub fn progressive_phase_rad(&self) -> f64 {
+        -2.0 * PI * self.spacing_wavelengths * self.steer_deg.to_radians().sin()
+    }
+
+    /// Element excitation weights (`Uniform` = all 1s, `Binomial` = Pascal's triangle row).
+    pub fn weights(&self) -> Vec<f64> {
+        let n = self.num_elements.max(1);
+        match self.taper {
+            ArrayTaper::Uniform => vec![1.0; n],
+            ArrayTaper::Binomial => {
+                let mut row = vec![1.0; n];
+                let mut c = 1.0f64;
+                for (k, slot) in row.iter_mut().enumerate().skip(1) {
+                    c = c * ((n - k) as f64) / (k as f64);
+                    *slot = c;
+                }
+                row
+            }
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.freq_hz.is_finite() || self.freq_hz <= 0.0 {
+            return Err("freq_hz must be finite and > 0".to_owned());
+        }
+        if self.cells_per_lambda < 8 {
+            return Err("cells_per_lambda must be >= 8".to_owned());
+        }
+        if self.num_elements < 2 || self.num_elements > 16 {
+            return Err("num_elements must be in 2..=16".to_owned());
+        }
+        if !self.spacing_wavelengths.is_finite() || self.spacing_wavelengths < 0.1 {
+            return Err("spacing_wavelengths must be >= 0.1".to_owned());
+        }
+        if !self.steer_deg.is_finite() || self.steer_deg.abs() > 90.0 {
+            return Err("steer_deg must be in [-90, +90]".to_owned());
+        }
+        if self.arc_radius_cells < 24 {
+            return Err("arc_radius_cells must be >= 24".to_owned());
+        }
+        if self.num_probes < 7 {
+            return Err("num_probes must be >= 7".to_owned());
+        }
+        Ok(())
+    }
+
+    pub fn grid_dims(&self) -> (Vector3<usize>, usize, usize, usize) {
+        let x_array = DEFAULT_PML_XY + 22;
+        let y_margin = 14usize;
+        let span_half = ((self.num_elements.saturating_sub(1) * self.spacing_cells()) / 2) + 8;
+        let half_y_span = self.arc_radius_cells.max(span_half);
+        let y_center = DEFAULT_PML_XY + y_margin + half_y_span;
+        let nx = x_array + self.arc_radius_cells + 16 + DEFAULT_PML_XY;
+        let ny = 2 * y_center;
+        let nz = 2 * DEFAULT_PML_Z + 12;
+        (Vector3::new(nx, ny, nz), x_array, y_center, nz / 2)
+    }
+}
+
+/// Discrete grid coordinates for the phased-array elements and H-plane probe arc.
+#[derive(Clone, Debug)]
+pub struct ArrayGeometry {
+    pub element_xy: Vec<(usize, usize)>,
+    pub probe_xy: Vec<(usize, usize)>,
+    pub probe_angles_deg: Vec<f64>,
+    pub probe_radii_m: Vec<f64>,
+}
+
+/// Normalized far-field Balanis Array Factor `|AF(theta)|` in dB.
+pub fn analytical_array_factor_db(spec: &PhasedArraySpec, angles_deg: &[f64]) -> Vec<f64> {
+    let k0 = 2.0 * PI / spec.wavelength_m();
+    let d_m = (spec.spacing_cells() as f64) * spec.dx_m();
+    let beta = spec.progressive_phase_rad();
+    let weights = spec.weights();
+    let n = weights.len();
+    let center = 0.5 * ((n as f64) - 1.0);
+
+    let af: Vec<f64> = angles_deg
+        .iter()
+        .map(|&ang| {
+            let sin_t = ang.to_radians().sin();
+            let mut sum = Complex64::ZERO;
+            for (m, &w) in weights.iter().enumerate() {
+                let c = (m as f64) - center;
+                let phase = c * (k0 * d_m * sin_t + beta);
+                sum = sum + Complex64::from_polar(w, phase);
+            }
+            sum.norm_sqr().sqrt()
+        })
+        .collect();
+
+    let peak = af.iter().copied().fold(1e-12_f64, f64::max);
+    af.into_iter()
+        .map(|v| (20.0_f64 * (v / peak).max(1e-12).log10()).max(PATTERN_FLOOR_DB))
+        .collect()
+}
+
+/// Exact finite-distance 3D Hertzian-dipole H-plane superposition at the discrete probe coordinates.
+pub fn exact_finite_distance_pattern_db(
+    spec: &PhasedArraySpec,
+    geom: &ArrayGeometry,
+) -> Vec<f64> {
+    let k0 = 2.0 * PI / spec.wavelength_m();
+    let dx_m = spec.dx_m();
+    let beta = spec.progressive_phase_rad();
+    let weights = spec.weights();
+    let center = 0.5 * ((weights.len() as f64) - 1.0);
+
+    let exc: Vec<Complex64> = weights
+        .iter()
+        .enumerate()
+        .map(|(m, &w)| Complex64::from_polar(w, ((m as f64) - center) * beta))
+        .collect();
+
+    let mut mag_comp = Vec::with_capacity(geom.probe_xy.len());
+    for (p_idx, &(px, py)) in geom.probe_xy.iter().enumerate() {
+        let mut field = Complex64::ZERO;
+        for (m, &(ex, ey)) in geom.element_xy.iter().enumerate() {
+            let dx = ((px as f64) - (ex as f64)) * dx_m;
+            let dy = ((py as f64) - (ey as f64)) * dx_m;
+            let r = dx.hypot(dy).max(1e-12);
+            let kr = k0 * r;
+            // E_z(r) ~ (1/r + 1/(j*k*r^2) - 1/(k^2*r^3)) * exp(-j*k*r)
+            // Note: 1/(j*k*r^2) = -j / (k*r^2)
+            let radial = Complex64::new(1.0 / r - 1.0 / (k0 * k0 * r * r * r), -1.0 / (k0 * r * r));
+            let green = radial * Complex64::exp_j(-kr);
+            field = field + exc[m] * green;
+        }
+        mag_comp.push(field.norm_sqr().sqrt() * geom.probe_radii_m[p_idx]);
+    }
+
+    let peak = mag_comp.iter().copied().fold(1e-12_f64, f64::max);
+    mag_comp
+        .into_iter()
+        .map(|v| (20.0_f64 * (v / peak).max(1e-12).log10()).max(PATTERN_FLOOR_DB))
+        .collect()
+}
+
+/// Extracts steady-state Hann-windowed single-frequency DFT radiation pattern `|E_z(theta)|` in dB.
+pub fn extract_probe_pattern_db(
+    raw_probes: &Array2<f32>,
+    dt: f64,
+    freq_hz: f64,
+    geom: &ArrayGeometry,
+) -> Option<Vec<f64>> {
+    let (n_samples, n_probes) = raw_probes.dim();
+    if n_probes != geom.probe_radii_m.len() || n_probes == 0 {
+        return None;
+    }
+    let steps_per_cycle = (1.0 / freq_hz) / dt;
+    let min_samples = ((1.5 * steps_per_cycle).round() as usize).max(16);
+    if n_samples < min_samples {
+        return None;
+    }
+
+    let win_len = (STEADY_CYCLES * steps_per_cycle).round() as usize;
+    let use_len = n_samples.min(win_len).max(2);
+    let start = n_samples - use_len;
+
+    let mut carrier = Vec::with_capacity(use_len);
+    let denom = (use_len - 1) as f64;
+    for k in 0..use_len {
+        let t = (k as f64) * dt;
+        let hann = 0.5 * (1.0 - (2.0 * PI * (k as f64) / denom).cos());
+        carrier.push(Complex64::from_polar(hann, -2.0 * PI * freq_hz * t));
+    }
+
+    let mut mag = Vec::with_capacity(n_probes);
+    for p in 0..n_probes {
+        let mut phasor = Complex64::ZERO;
+        for (k, &c) in carrier.iter().enumerate() {
+            let v = raw_probes[[start + k, p]] as f64;
+            phasor = phasor + Complex64::new(c.re * v, c.im * v);
+        }
+        mag.push(phasor.norm_sqr().sqrt() * geom.probe_radii_m[p]);
+    }
+
+    let peak = mag.iter().copied().fold(0.0_f64, f64::max);
+    if peak <= 1e-12 {
+        return None;
+    }
+    Some(
+        mag.into_iter()
+            .map(|v| (20.0_f64 * (v / peak).max(1e-12).log10()).max(PATTERN_FLOOR_DB))
+            .collect(),
+    )
+}
+
+fn pearson_corr(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len());
+    if n < 2 {
+        return 0.0;
+    }
+    let mean_a = a[..n].iter().sum::<f64>() / (n as f64);
+    let mean_b = b[..n].iter().sum::<f64>() / (n as f64);
+    let mut num = 0.0;
+    let mut den_a = 0.0;
+    let mut den_b = 0.0;
+    for i in 0..n {
+        let da = a[i] - mean_a;
+        let db = b[i] - mean_b;
+        num += da * db;
+        den_a += da * da;
+        den_b += db * db;
+    }
+    let den = (den_a * den_b).sqrt();
+    if den <= 1e-30 { 0.0 } else { num / den }
+}
+
+fn quadratic_peak_angle(angles_deg: &[f64], pattern_db: &[f64], idx: usize) -> f64 {
+    if idx == 0 || idx + 1 >= angles_deg.len() {
+        return angles_deg[idx];
+    }
+    let y0 = pattern_db[idx - 1];
+    let y1 = pattern_db[idx];
+    let y2 = pattern_db[idx + 1];
+    let denom = y0 - 2.0 * y1 + y2;
+    if denom.abs() < 1e-12 {
+        return angles_deg[idx];
+    }
+    let delta = (0.5 * (y0 - y2) / denom).clamp(-0.5, 0.5);
+    let step = 0.5 * (angles_deg[idx + 1] - angles_deg[idx - 1]);
+    angles_deg[idx] + delta * step
+}
+
+fn measure_hpbw(angles_deg: &[f64], pattern_db: &[f64], peak_idx: usize) -> Option<f64> {
+    let target = -3.0;
+    let mut left_deg = None;
+    for i in (1..=peak_idx).rev() {
+        if pattern_db[i] >= target && pattern_db[i - 1] < target {
+            let frac = (target - pattern_db[i - 1]) / (pattern_db[i] - pattern_db[i - 1]);
+            left_deg = Some(angles_deg[i - 1] + frac * (angles_deg[i] - angles_deg[i - 1]));
+            break;
+        }
+    }
+    let mut right_deg = None;
+    for i in peak_idx..angles_deg.len().saturating_sub(1) {
+        if pattern_db[i] >= target && pattern_db[i + 1] < target {
+            let frac = (target - pattern_db[i]) / (pattern_db[i + 1] - pattern_db[i]);
+            right_deg = Some(angles_deg[i] + frac * (angles_deg[i + 1] - angles_deg[i]));
+            break;
+        }
+    }
+    Some(right_deg? - left_deg?)
+}
+
+/// Live phased-array validation scenario.
+pub struct PhasedArrayScenario {
+    spec: PhasedArraySpec,
+    geom: ArrayGeometry,
+    z_mid: usize,
+    total_steps: usize,
+    waveforms: Array2<f32>,
+}
+
+impl PhasedArrayScenario {
+    pub fn build(ctx: GpuContext, spec: PhasedArraySpec) -> Result<(Simulation, Self), String> {
+        spec.validate()?;
+        let device = ctx.device.clone();
+        let (size, x_array, y_center, z_mid) = spec.grid_dims();
+        let dx_m = spec.dx_m();
+
+        let mut setup = Setup::new(device.clone(), size);
+        setup
+            .grid
+            .init_uniform_empty(Vector3::new(dx_m as f32, dx_m as f32, dx_m as f32));
+        setup.grid.pml = PmlConfig {
+            thickness: Vector3::new(
+                PmlFaceThickness::uniform(DEFAULT_PML_XY),
+                PmlFaceThickness::uniform(DEFAULT_PML_XY),
+                PmlFaceThickness::uniform(DEFAULT_PML_Z),
+            ),
+            ..PmlConfig::uniform(DEFAULT_PML_XY)
+        };
+
+        let z0 = z_mid - DIPOLE_LEN_CELLS / 2;
+        let d_cells = spec.spacing_cells();
+        let total_span = (spec.num_elements - 1) * d_cells;
+        let y_start = y_center - total_span / 2;
+
+        let mut element_xy = Vec::with_capacity(spec.num_elements);
+        for m in 0..spec.num_elements {
+            let ym = y_start + m * d_cells;
+            element_xy.push((x_array, ym));
+            let mut src = GpuCurrentSource::new(device.clone(), Some(&format!("elem_{m}")));
+            src.cpu = CurrentSource {
+                offset: Vector3::new(x_array as u32, ym as u32, z0 as u32),
+                size: Vector3::new(1, 1, DIPOLE_LEN_CELLS as u32),
+                direction: Axis3D::Z,
+                value: 0.0,
+            };
+            setup.sources.push(src);
+        }
+
+        let mut sim = Simulation::new_baked(ctx, setup);
+
+        let mut probe_xy = Vec::with_capacity(spec.num_probes);
+        let mut probe_angles_deg = Vec::with_capacity(spec.num_probes);
+        let mut probe_radii_m = Vec::with_capacity(spec.num_probes);
+        let r_cells = spec.arc_radius_cells as f64;
+        for idx in 0..spec.num_probes {
+            let frac = (idx as f64) / ((spec.num_probes - 1) as f64);
+            let nom_deg = -90.0 + 180.0 * frac;
+            let rad = nom_deg.to_radians();
+            let px = ((x_array as f64) + r_cells * rad.cos()).round() as usize;
+            let py = ((y_center as f64) + r_cells * rad.sin()).round() as usize;
+            probe_xy.push((px, py));
+            probe_angles_deg.push(
+                ((py as f64) - (y_center as f64))
+                    .atan2((px as f64) - (x_array as f64))
+                    .to_degrees(),
+            );
+            probe_radii_m.push(
+                ((px as f64) - (x_array as f64)).hypot((py as f64) - (y_center as f64)) * dx_m,
+            );
+            sim.add_probe(ProbeSpec::point(
+                format!("arc_{:+03}deg", nom_deg.round() as i32),
+                FieldComponent::Voltage(Axis3D::Z),
+                Vector3::new(px as u32, py as u32, z_mid as u32),
+            ))?;
+        }
+
+        let dt = sim.setup().grid.dt as f64;
+        let steps_per_cycle = (1.0 / spec.freq_hz) / dt;
+        let total_steps = (TOTAL_CYCLES * steps_per_cycle).ceil() as usize;
+        let t_ramp = RAMP_CYCLES / spec.freq_hz;
+        let omega = 2.0 * PI * spec.freq_hz;
+        let beta = spec.progressive_phase_rad();
+        let weights = spec.weights();
+        let w_max = weights.iter().copied().fold(1e-12_f64, f64::max);
+        let center = 0.5 * ((spec.num_elements as f64) - 1.0);
+
+        let mut waveforms = Array2::<f32>::zeros((spec.num_elements, total_steps));
+        for step in 0..total_steps {
+            let t = (step as f64) * dt;
+            let ramp = 0.5 * (1.0 - (PI * (t / t_ramp).min(1.0)).cos());
+            for (m, &w) in weights.iter().enumerate() {
+                let phase_m = ((m as f64) - center) * beta;
+                waveforms[[m, step]] = ((w / w_max) * ramp * (omega * t + phase_m).sin()) as f32;
+            }
+        }
+
+        let geom = ArrayGeometry {
+            element_xy,
+            probe_xy,
+            probe_angles_deg,
+            probe_radii_m,
+        };
+
+        Ok((
+            sim,
+            Self {
+                spec,
+                geom,
+                z_mid,
+                total_steps,
+                waveforms,
+            },
+        ))
+    }
+
+    pub fn spec(&self) -> &PhasedArraySpec {
+        &self.spec
+    }
+
+    pub fn geometry(&self) -> &ArrayGeometry {
+        &self.geom
+    }
+
+    pub fn waveforms(&self) -> &Array2<f32> {
+        &self.waveforms
+    }
+}
+
+impl Scenario for PhasedArrayScenario {
+    fn title(&self) -> String {
+        self.spec.label.clone()
+    }
+
+    fn description(&self) -> &'static str {
+        "3D Uniform Linear Phased Array (z-directed dipoles, 37-probe H-plane arc) validated against far-field Balanis Array Factor & exact 3D Hertzian-dipole superposition."
+    }
+
+    fn suggested_z_slice(&self) -> usize {
+        self.z_mid
+    }
+
+    fn recommended_steps(&self) -> usize {
+        self.total_steps
+    }
+
+    fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
+        if source_idx < self.waveforms.nrows() && step < self.waveforms.ncols() {
+            self.waveforms[[source_idx, step]]
+        } else {
+            0.0
+        }
+    }
+
+    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
+        let angles = &self.geom.probe_angles_deg;
+        let ff_db = analytical_array_factor_db(&self.spec, angles);
+        let ex_db = exact_finite_distance_pattern_db(&self.spec, &self.geom);
+        let sim_db = extract_probe_pattern_db(raw_probes, dt, self.spec.freq_hz, &self.geom);
+
+        let info = vec![
+            InfoRow::new("Reference", self.spec.reference.clone()),
+            InfoRow::new(
+                "Frequency",
+                format!(
+                    "{:.1} GHz (λ = {:.1} mm)",
+                    self.spec.freq_hz * 1e-9,
+                    self.spec.wavelength_m() * 1e3
+                ),
+            ),
+            InfoRow::new(
+                "Array",
+                format!(
+                    "N={}, d={:.2}λ, β={:+.1}°",
+                    self.spec.num_elements,
+                    self.spec.spacing_wavelengths,
+                    self.spec.progressive_phase_rad().to_degrees()
+                ),
+            ),
+            InfoRow::new(
+                "Probe Arc",
+                format!(
+                    "{} probes @ R = {:.1}λ",
+                    self.spec.num_probes,
+                    (self.spec.arc_radius_cells as f64) / (self.spec.cells_per_lambda as f64)
+                ),
+            ),
+        ];
+
+        let mut pattern_series = Vec::new();
+        if let Some(ref s_db) = sim_db {
+            pattern_series.push(PlotSeries::solid(
+                "FDTD Simulated",
+                angles.iter().copied().zip(s_db.iter().copied()).map(|(a, g)| [a, g]).collect(),
+            ));
+        }
+        pattern_series.push(PlotSeries::dashed(
+            "Balanis Far-Field AF",
+            angles.iter().copied().zip(ff_db.iter().copied()).map(|(a, g)| [a, g]).collect(),
+        ));
+        pattern_series.push(PlotSeries::dashed(
+            "Exact 3D Finite-R Ref",
+            angles.iter().copied().zip(ex_db.iter().copied()).map(|(a, g)| [a, g]).collect(),
+        ));
+
+        let mut plots = vec![PlotData {
+            title: "Normalized H-Plane Radiation Pattern".to_owned(),
+            x_label: "Azimuth Angle (deg)".to_owned(),
+            y_label: "Gain (dB)".to_owned(),
+            series: pattern_series,
+        }];
+
+        if raw_probes.nrows() >= 2 && raw_probes.ncols() == angles.len() {
+            let nearest = |target_deg: f64| -> usize {
+                angles
+                    .iter()
+                    .enumerate()
+                    .min_by(|(_, a), (_, b)| {
+                        (*a - target_deg)
+                            .abs()
+                            .total_cmp(&(*b - target_deg).abs())
+                    })
+                    .map_or(0, |(i, _)| i)
+            };
+            let idx_target = nearest(self.spec.expected_main_deg);
+            let idx_0 = nearest(0.0);
+            let idx_neg30 = nearest(-30.0);
+
+            let make_wave = |col: usize| -> Vec<[f64; 2]> {
+                raw_probes
+                    .slice(s![.., col])
+                    .iter()
+                    .enumerate()
+                    .map(|(k, &v)| [(k as f64) * dt * 1e9, v as f64])
+                    .collect()
+            };
+
+            plots.push(PlotData {
+                title: "Streamed Probe Waveforms Vz(t)".to_owned(),
+                x_label: "Time (ns)".to_owned(),
+                y_label: "Voltage (V)".to_owned(),
+                series: vec![
+                    PlotSeries::solid(
+                        format!("Target ({:+.0}°)", angles[idx_target]),
+                        make_wave(idx_target),
+                    ),
+                    PlotSeries::solid("Broadside (0°)", make_wave(idx_0)),
+                    PlotSeries::solid("-30°", make_wave(idx_neg30)),
+                ],
+            });
+        }
+
+        let Some(sim_db) = sim_db else {
+            let mut metrics = Vec::new();
+            if self.spec.expected_fbr_db_min.is_some() {
+                metrics.push(MetricCheck::pending("End-Fire Gain (+90°)", ">= -0.50 dB"));
+                metrics.push(MetricCheck::pending("Broadside Null (0°)", "<= -15.0 dB"));
+            } else {
+                metrics.push(MetricCheck::pending(
+                    "Main Beam Angle",
+                    format!("{:+.1}° (±3.5°)", self.spec.expected_main_deg),
+                ));
+            }
+            metrics.push(MetricCheck::pending("Pattern Corr (Exact 3D)", ">= 0.9800"));
+            if let Some(hpbw) = self.spec.expected_hpbw_deg {
+                metrics.push(MetricCheck::pending(
+                    "Half-Power Beamwidth",
+                    format!("{hpbw:.1}° (±5.0°)"),
+                ));
+            }
+            if let Some(sll) = self.spec.expected_sll_db_max {
+                metrics.push(MetricCheck::pending(
+                    "Outer Level (|θ|>=45°)",
+                    format!("<= {sll:.1} dB"),
+                ));
+            }
+            if let Some(fbr) = self.spec.expected_fbr_db_min {
+                metrics.push(MetricCheck::pending(
+                    "Front-to-Back Ratio",
+                    format!(">= {fbr:.1} dB"),
+                ));
+            }
+            if let Some(g) = self.spec.expected_grating_deg {
+                metrics.push(MetricCheck::pending(
+                    "Grating Lobe Angle",
+                    format!("{g:+.1}° (±4.0°)"),
+                ));
+            }
+            return ScenarioReport {
+                summary: format!(
+                    "Collecting steady-state cycles ({}/{} steps)…",
+                    raw_probes.nrows(),
+                    self.total_steps
+                ),
+                info,
+                metrics,
+                plots,
+            };
+        };
+
+        let sim_lin: Vec<f64> = sim_db.iter().map(|&d| 10.0_f64.powf(d / 20.0)).collect();
+        let ff_lin: Vec<f64> = ff_db.iter().map(|&d| 10.0_f64.powf(d / 20.0)).collect();
+        let ex_lin: Vec<f64> = ex_db.iter().map(|&d| 10.0_f64.powf(d / 20.0)).collect();
+        let corr_exact = pearson_corr(&sim_lin, &ex_lin);
+        let corr_farfield = pearson_corr(&sim_lin, &ff_lin);
+
+        let peak_idx = if self.spec.expected_grating_deg.is_some() {
+            angles
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| **a >= 0.0)
+                .max_by(|(i, _), (j, _)| sim_db[*i].total_cmp(&sim_db[*j]))
+                .map_or(0, |(i, _)| i)
+        } else {
+            sim_db
+                .iter()
+                .enumerate()
+                .max_by(|(_, a), (_, b)| a.total_cmp(b))
+                .map_or(0, |(i, _)| i)
+        };
+        let main_deg = quadratic_peak_angle(angles, &sim_db, peak_idx);
+
+        let mut metrics = Vec::new();
+        if self.spec.expected_fbr_db_min.is_some() {
+            let endfire_gain_db = *sim_db.last().unwrap_or(&PATTERN_FLOOR_DB);
+            let idx_0 = angles
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| a.abs().total_cmp(&b.abs()))
+                .map_or(0, |(i, _)| i);
+            let broadside_null_db = sim_db[idx_0];
+            metrics.push(MetricCheck::evaluated(
+                "End-Fire Gain (+90°)",
+                format!("{endfire_gain_db:+.2} dB"),
+                ">= -0.50 dB of peak",
+                format!("peak @ {main_deg:+.1}°"),
+                endfire_gain_db >= -0.5,
+            ));
+            metrics.push(MetricCheck::evaluated(
+                "Broadside Null (0°)",
+                format!("{broadside_null_db:.1} dB"),
+                "<= -15.0 dB",
+                "exact analytical null",
+                broadside_null_db <= -15.0,
+            ));
+        } else {
+            let main_err = (main_deg - self.spec.expected_main_deg).abs();
+            metrics.push(MetricCheck::evaluated(
+                "Main Beam Angle",
+                format!("{main_deg:+.1}°"),
+                format!("{:+.1}° (±3.5°)", self.spec.expected_main_deg),
+                format!("err {main_err:.1}°"),
+                main_err <= 3.5,
+            ));
+        }
+
+        metrics.push(MetricCheck::evaluated(
+            "Pattern Corr (Exact 3D)",
+            format!("{corr_exact:.4}"),
+            ">= 0.9800",
+            format!("far-field r={corr_farfield:.4}"),
+            corr_exact >= 0.98,
+        ));
+
+        if let Some(expected_hpbw) = self.spec.expected_hpbw_deg {
+            let hpbw = measure_hpbw(angles, &sim_db, peak_idx);
+            let ok = hpbw.is_some_and(|w| (w - expected_hpbw).abs() <= 5.0);
+            metrics.push(MetricCheck::evaluated(
+                "Half-Power Beamwidth",
+                hpbw.map_or_else(|| "N/A".to_owned(), |w| format!("{w:.1}°")),
+                format!("{expected_hpbw:.1}° (±5.0°)"),
+                "Balanis -3 dB width",
+                ok,
+            ));
+        }
+
+        if let Some(sll_max) = self.spec.expected_sll_db_max {
+            let sll_db = angles
+                .iter()
+                .zip(sim_db.iter())
+                .filter(|&(&a, _)| (a - self.spec.expected_main_deg).abs() >= 45.0)
+                .map(|(_, &g)| g)
+                .fold(PATTERN_FLOOR_DB, f64::max);
+            metrics.push(MetricCheck::evaluated(
+                "Outer Level (|θ|>=45°)",
+                format!("{sll_db:.1} dB"),
+                format!("<= {sll_max:.1} dB"),
+                "Zero-sidelobe taper",
+                sll_db <= sll_max,
+            ));
+        }
+
+        if let Some(fbr_min) = self.spec.expected_fbr_db_min {
+            let fbr_db = *sim_db.last().unwrap_or(&PATTERN_FLOOR_DB)
+                - *sim_db.first().unwrap_or(&PATTERN_FLOOR_DB);
+            metrics.push(MetricCheck::evaluated(
+                "Front-to-Back Ratio",
+                format!("{fbr_db:.1} dB"),
+                format!(">= {fbr_min:.1} dB"),
+                "d=λ/4 unidirectional",
+                fbr_db >= fbr_min,
+            ));
+        }
+
+        if let Some(expected_grating) = self.spec.expected_grating_deg {
+            let g_idx = angles
+                .iter()
+                .enumerate()
+                .filter(|(_, a)| **a < -10.0)
+                .max_by(|(i, _), (j, _)| sim_db[*i].total_cmp(&sim_db[*j]))
+                .map_or(0, |(i, _)| i);
+            let grating_deg = quadratic_peak_angle(angles, &sim_db, g_idx);
+            let g_err = (grating_deg - expected_grating).abs();
+            let g_level = sim_db[g_idx];
+            metrics.push(MetricCheck::evaluated(
+                "Grating Lobe Angle",
+                format!("{grating_deg:+.1}° ({g_level:.1} dB)"),
+                format!("{expected_grating:+.1}° (±4.0°)"),
+                format!("err {g_err:.1}°"),
+                g_err <= 4.0 && g_level >= -3.0,
+            ));
+        }
+
+        let summary = format!(
+            "{} ({} steps, main {:+.1}°, r_exact={corr_exact:.4}, r_ff={corr_farfield:.4})",
+            self.spec.label,
+            raw_probes.nrows(),
+            main_deg
+        );
+
+        ScenarioReport {
+            summary,
+            info,
+            metrics,
+            plots,
+        }
+    }
+}

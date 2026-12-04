@@ -10,12 +10,13 @@ A GPU-accelerated 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD
 - **Open-Boundary Radiation & Termination (CFS-CPML)**: Includes Complex Frequency-Shifted Convolutional Perfectly Matched Layers configurable independently on all six domain faces to absorb outgoing waves and terminate transmission lines with minimal reflection.
 
 ### Built-In RF Validation Suite (`ec_fdtd_scenarios`)
-A single source of truth (23 built-in scenarios) shared between headless Rust integration tests and the interactive `visualise_tests` workbench:
+A single source of truth (28 built-in scenarios) shared between headless Rust integration tests and the interactive `visualise_tests` workbench:
 - **Core Verification**: Free-space dipole radiation with interior CPML absorption, single-ended & differential microstrip propagation, and X/Y/Z transmission-line CPML decay & anti-rebound benchmarks.
 - **Microstrip Impedance & Dispersion**: Volumetric copper and zero-thickness 2D PEC microstrips across low-$Z$ (`33 Ω`), standard (`50 Ω`), high-$Z$ (`80–85 Ω`), Rogers, and air-substrate geometries validated against Hammerstad-Jensen and Wheeler formulas.
 - **Differential Pairs**: Edge-coupled FR-4 differential pairs (`85 Ω` tight, `100 Ω` standard, `120 Ω` loose, and pure odd-mode) validating even/odd impedances ($Z_{0e}, Z_{0o}$), $Z_{\text{diff}}$, $Z_{\text{comm}}$, coupling coefficient $k$, modal $\varepsilon_{\text{eff}}$, and velocity skew against Kirschning & Jansen (1984).
 - **2-Port S-Parameters**: Stepped-impedance microstrips with thru de-embedding validated against the analytical lossless 2-port ABCD cascade formula ($|S_{11}|$, $|S_{21}|$, passivity, and quarter/half-wave resonances).
 - **Lumped Elements & Terminations**: Matched `50 Ω`, mismatched `150 Ω`, and PEC-short microstrip reflection coefficients ($|\Gamma(f)|$), plus lumped parallel RC step-response (Ohm's law & $\tau = RC$) and lossless LC resonator frequency ($f_0 = 1 / (2\pi\sqrt{LC})$) benchmarks.
+- **Phased Array Antennas**: 5 canonical Uniform Linear Array (ULA) benchmarks (broadside, `+30°` electronically steered, unidirectional `λ/4` end-fire, zero-sidelobe binomial `[1,3,3,1]`, and sparse `d = λ` grating-lobe) validated against far-field Balanis Array Factor & exact finite-distance 3D Hertzian-dipole superposition.
 
 ### Probing, Excitation & Post-Processing
 - **Flexible Excitations, CFL Control & Composable Stop Conditions**: Drive single or multi-port structures with Gaussian, bipolar Gaussian, sine-modulated, sinusoidal, or arbitrary NumPy waveforms, configure the CFL Courant number (default `0.98`), and terminate runs using composable `StopCondition` rules (`fixed_steps`, physical wave `transits` / `reflections`, `energy_decay`, and `any_of` / `all_of` combinations via `run_until_stop`).

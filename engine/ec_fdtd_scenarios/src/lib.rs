@@ -26,6 +26,7 @@ use crate::{
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
         lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
+        phased_array::{PhasedArrayScenario, PhasedArraySpec},
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     },
     report::ScenarioReport,
@@ -72,10 +73,15 @@ pub enum ScenarioId {
     LumpedLoadPecShort,
     LumpedRcStep,
     LumpedLcResonator,
+    PhasedArrayBroadside,
+    PhasedArraySteered30,
+    PhasedArrayEndFire,
+    PhasedArrayBinomial,
+    PhasedArrayGratingLobe,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 28] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -99,6 +105,11 @@ impl ScenarioId {
         Self::LumpedLoadPecShort,
         Self::LumpedRcStep,
         Self::LumpedLcResonator,
+        Self::PhasedArrayBroadside,
+        Self::PhasedArraySteered30,
+        Self::PhasedArrayEndFire,
+        Self::PhasedArrayBinomial,
+        Self::PhasedArrayGratingLobe,
     ];
 
     pub fn category(self) -> &'static str {
@@ -126,6 +137,11 @@ impl ScenarioId {
             | Self::LumpedLoadPecShort
             | Self::LumpedRcStep
             | Self::LumpedLcResonator => "5. Lumped Elements & Loads",
+            Self::PhasedArrayBroadside
+            | Self::PhasedArraySteered30
+            | Self::PhasedArrayEndFire
+            | Self::PhasedArrayBinomial
+            | Self::PhasedArrayGratingLobe => "6. Phased Array Antennas",
         }
     }
 
@@ -154,6 +170,11 @@ impl ScenarioId {
             Self::LumpedLoadPecShort => "Lumped Load: PEC Short",
             Self::LumpedRcStep => "Lumped RC Step (Ohm's Law)",
             Self::LumpedLcResonator => "Lumped LC Resonator",
+            Self::PhasedArrayBroadside => "Phased Array: Broadside (4-Elem, λ/2)",
+            Self::PhasedArraySteered30 => "Phased Array: Steered +30° (4-Elem, λ/2)",
+            Self::PhasedArrayEndFire => "Phased Array: End-Fire +90° (4-Elem, λ/4)",
+            Self::PhasedArrayBinomial => "Phased Array: Binomial [1,3,3,1]",
+            Self::PhasedArrayGratingLobe => "Phased Array: Grating Lobe (3-Elem, λ)",
         }
     }
 
@@ -242,6 +263,13 @@ impl ScenarioId {
             Self::LumpedLoadPecShort => ScenarioConfig::LumpedLoad(LumpedLoadSpec::pec_short()),
             Self::LumpedRcStep => ScenarioConfig::LumpedRc(LumpedRcSpec::default()),
             Self::LumpedLcResonator => ScenarioConfig::LumpedLc(LumpedLcSpec::default()),
+            Self::PhasedArrayBroadside => ScenarioConfig::PhasedArray(PhasedArraySpec::broadside()),
+            Self::PhasedArraySteered30 => ScenarioConfig::PhasedArray(PhasedArraySpec::steered30()),
+            Self::PhasedArrayEndFire => ScenarioConfig::PhasedArray(PhasedArraySpec::endfire()),
+            Self::PhasedArrayBinomial => ScenarioConfig::PhasedArray(PhasedArraySpec::binomial()),
+            Self::PhasedArrayGratingLobe => {
+                ScenarioConfig::PhasedArray(PhasedArraySpec::grating_lobe())
+            }
         }
     }
 }
@@ -259,6 +287,7 @@ pub enum ScenarioConfig {
     LumpedLoad(LumpedLoadSpec),
     LumpedRc(LumpedRcSpec),
     LumpedLc(LumpedLcSpec),
+    PhasedArray(PhasedArraySpec),
 }
 
 impl ScenarioConfig {
@@ -302,6 +331,10 @@ impl ScenarioConfig {
             }
             Self::LumpedLc(c) => {
                 let (s, sc) = LumpedLcScenario::build(ctx, c)?;
+                (s, Box::new(sc))
+            }
+            Self::PhasedArray(c) => {
+                let (s, sc) = PhasedArrayScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
         };

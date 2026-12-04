@@ -16,6 +16,7 @@ use ec_fdtd_scenarios::{
         lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
         lumped_load::LumpedLoadSpec,
         microstrip_z0::MicrostripSpec,
+        phased_array::{ArrayTaper, PhasedArraySpec},
         stepped_sparams::SteppedMicrostripSpec,
     },
     report::{MetricStatus, ScenarioReport},
@@ -1430,6 +1431,11 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::LumpedLoadPecShort => "PEC short termination: |Γ| > 0.90 (1600 steps)",
         ScenarioId::LumpedRcStep => "Lumped RC step response: Ohm's law & tau=RC (400 steps)",
         ScenarioId::LumpedLcResonator => "Lossless parallel LC oscillator: f0 = 1/(2π√LC) (800 steps)",
+        ScenarioId::PhasedArrayBroadside => "4-element broadside ULA (d=λ/2, β=0°): main 0°, HPBW ~26.3°",
+        ScenarioId::PhasedArraySteered30 => "4-element steered ULA (d=λ/2, θ₀=+30°): beam scan + broadening",
+        ScenarioId::PhasedArrayEndFire => "4-element ordinary end-fire ULA (d=λ/4, θ₀=+90°): FBR >= 15 dB",
+        ScenarioId::PhasedArrayBinomial => "4-element binomial array ([1,3,3,1]): zero sidelobes, HPBW ~34.9°",
+        ScenarioId::PhasedArrayGratingLobe => "3-element sparse array (d=λ, θ₀=+20°): grating lobe at -41.1°",
     }
 }
 
@@ -1511,7 +1517,59 @@ fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
         ScenarioConfig::LumpedLoad(c) => render_lumped_load_editor(ui, c),
         ScenarioConfig::LumpedRc(c) => render_lumped_rc_editor(ui, c),
         ScenarioConfig::LumpedLc(c) => render_lumped_lc_editor(ui, c),
+        ScenarioConfig::PhasedArray(c) => render_phased_array_editor(ui, c),
     }
+}
+
+fn render_phased_array_editor(ui: &mut egui::Ui, cfg: &mut PhasedArraySpec) {
+    egui::Grid::new("cfg:phased_array")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Elements (N)");
+            ui.add(egui::DragValue::new(&mut cfg.num_elements).range(2..=12));
+            ui.end_row();
+
+            ui.label("Spacing (d / λ)");
+            ui.add(
+                egui::DragValue::new(&mut cfg.spacing_wavelengths)
+                    .speed(0.05)
+                    .range(0.15..=1.5),
+            );
+            ui.end_row();
+
+            ui.label("Steer Angle θ₀ (deg)");
+            if ui
+                .add(
+                    egui::DragValue::new(&mut cfg.steer_deg)
+                        .speed(1.0)
+                        .range(-90.0..=90.0),
+                )
+                .changed()
+            {
+                cfg.expected_main_deg = cfg.steer_deg;
+            }
+            ui.end_row();
+
+            ui.label("Amplitude Taper");
+            egui::ComboBox::from_id_salt("cfg:phased_array:taper")
+                .selected_text(match cfg.taper {
+                    ArrayTaper::Uniform => "Uniform",
+                    ArrayTaper::Binomial => "Binomial",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut cfg.taper, ArrayTaper::Uniform, "Uniform");
+                    ui.selectable_value(&mut cfg.taper, ArrayTaper::Binomial, "Binomial");
+                });
+            ui.end_row();
+
+            ui.label("Cells / λ");
+            ui.add(egui::DragValue::new(&mut cfg.cells_per_lambda).range(10..=30));
+            ui.end_row();
+
+            ui.label("Arc Radius (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.arc_radius_cells).range(32..=96));
+            ui.end_row();
+        });
 }
 
 fn render_cpml_line_editor(ui: &mut egui::Ui, cfg: &mut CpmlLineSpec) {

@@ -100,6 +100,7 @@ cargo test -p ec_fdtd_scenarios --test differential_pair
 cargo test -p ec_fdtd_scenarios --test microstrip_sparams
 cargo test -p ec_fdtd_scenarios --test lumped_and_pec
 cargo test -p ec_fdtd_scenarios --test cpml_decay
+cargo test -p ec_fdtd_scenarios --test phased_array
 
 # Run headless visualiser_ui & visualise_tests widget, driver, offscreen, and scenario tests
 cargo test -p visualiser_ui --test drivers
