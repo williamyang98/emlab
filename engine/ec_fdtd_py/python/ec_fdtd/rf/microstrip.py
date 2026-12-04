@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .._ec_fdtd import COPPER_SIGMA, FR4_EPSILON_R, Simulation, WgpuContext
+from .._ec_fdtd import COPPER_SIGMA, FR4_EPSILON_R, GpuContext, Simulation
 from .formulas import MicrostripAnalytics, microstrip_hammerstad_jensen, microstrip_wheeler
 from .network import TwoPortNetworkResult, extract_two_port_network, recommended_gaussian_pulse
 from .probes import PortProbeGroup, add_microstrip_port_probes, extract_port_vi
@@ -291,7 +291,7 @@ class MicrostripTestbench:
 
 def build_microstrip_testbench(
     spec: MicrostripSpec,
-    context: WgpuContext | None = None,
+    context: GpuContext | None = None,
 ) -> MicrostripTestbench:
     """Construct a baked uniform microstrip simulation with launch source and two (V, I) ports."""
     nx, ny, nz = spec.grid_size
@@ -372,7 +372,7 @@ def build_microstrip_testbench(
 
 def build_stepped_microstrip_testbench(
     spec: SteppedMicrostripSpec,
-    context: WgpuContext | None = None,
+    context: GpuContext | None = None,
 ) -> MicrostripTestbench:
     """Construct a baked stepped-impedance microstrip (feed -> mismatched section -> feed)."""
     nx, ny, nz = spec.grid_size

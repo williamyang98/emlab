@@ -17,8 +17,9 @@ use ec_fdtd_3d::{
     probes::{FieldComponent, ProbeSpec},
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::{DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation},
+    streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame},
 };
-use gpu_common::{GpuContext, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
 use js_sys::{Array, Float32Array, Promise, Uint8ClampedArray, Uint32Array};
 use ndarray::{Array2, Array3, s};
 use visualiser_ui::{
@@ -71,15 +72,16 @@ fn parse_quantity(quantity: &str) -> Result<Quantity, JsValue> {
     }
 }
 
-/// Shared WebGPU context for browser simulations and zero-copy `<canvas>` renderers.
-#[wasm_bindgen(js_name = WebGpuContext)]
+/// Shared WebGPU context for browser simulations, explicit streams, and zero-copy `<canvas>`
+/// renderers.
+#[wasm_bindgen(js_name = GpuContext)]
 #[derive(Clone)]
-pub struct WasmWebGpuContext {
+pub struct WasmGpuContext {
     inner: GpuContext,
 }
 
-#[wasm_bindgen(js_class = WebGpuContext)]
-impl WasmWebGpuContext {
+#[wasm_bindgen(js_class = GpuContext)]
+impl WasmGpuContext {
     /// Asynchronously requests a browser WebGPU adapter and device.
     #[wasm_bindgen(js_name = create)]
     pub fn create(strict_webgpu_limits: Option<bool>) -> Promise {
@@ -103,6 +105,69 @@ impl WasmWebGpuContext {
             .device
             .limits()
             .max_storage_buffers_per_shader_stage
+    }
+
+    /// Opens a new explicit ordered [`GpuStream`] bound to this context.
+    pub fn stream(&self, label: Option<String>) -> WasmGpuStream {
+        WasmGpuStream {
+            inner: Some(self.inner.stream(label.as_deref())),
+        }
+    }
+}
+
+/// Explicit ordered WebGPU command stream (CUDA stream equivalent).
+#[wasm_bindgen(js_name = GpuStream)]
+pub struct WasmGpuStream {
+    inner: Option<GpuStream>,
+}
+
+impl WasmGpuStream {
+    fn stream_mut(&mut self) -> Result<&mut GpuStream, JsValue> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| js_err("GpuStream has already been submitted"))
+    }
+}
+
+#[wasm_bindgen(js_class = GpuStream)]
+impl WasmGpuStream {
+    #[wasm_bindgen(getter, js_name = isSubmitted)]
+    pub fn is_submitted(&self) -> bool {
+        self.inner.is_none()
+    }
+
+    /// Records a GPU completion event at the current point in this stream, returning a `Promise<void>`.
+    #[wasm_bindgen(js_name = recordEvent)]
+    pub fn record_event(&mut self) -> Result<Promise, JsValue> {
+        let ev = self.stream_mut()?.record_event();
+        Ok(future_to_promise(async move {
+            ev.await.map_err(js_err)?;
+            Ok(JsValue::UNDEFINED)
+        }))
+    }
+
+    /// Submits all encoded commands on this stream to the GPU queue.
+    pub fn submit(&mut self) -> Result<(), JsValue> {
+        let stream = self
+            .inner
+            .take()
+            .ok_or_else(|| js_err("GpuStream has already been submitted"))?;
+        stream.submit();
+        Ok(())
+    }
+
+    /// Submits all encoded commands and returns a `Promise<void>` resolving when the GPU finishes.
+    #[wasm_bindgen(js_name = submitWithEvent)]
+    pub fn submit_with_event(&mut self) -> Result<Promise, JsValue> {
+        let stream = self
+            .inner
+            .take()
+            .ok_or_else(|| js_err("GpuStream has already been submitted"))?;
+        let ev = stream.submit_with_event();
+        Ok(future_to_promise(async move {
+            ev.await.map_err(js_err)?;
+            Ok(JsValue::UNDEFINED)
+        }))
     }
 }
 
@@ -333,7 +398,7 @@ impl WasmSimulation {
     #[wasm_bindgen(constructor)]
     #[allow(clippy::too_many_arguments)]
     pub fn new(
-        ctx: &WasmWebGpuContext,
+        ctx: &WasmGpuContext,
         nx: usize,
         ny: usize,
         nz: usize,
@@ -805,6 +870,346 @@ impl WasmSimulation {
             Ok(JsValue::from(sample))
         }))
     }
+
+    /// Opens a new explicit ordered [`GpuStream`] bound to this simulation's shared [`GpuContext`].
+    pub fn stream(&mut self, label: Option<String>) -> WasmGpuStream {
+        WasmGpuStream {
+            inner: Some(self.inner.stream(label.as_deref())),
+        }
+    }
+
+    /// Encodes a single Yee FDTD step onto an explicit [`GpuStream`].
+    #[wasm_bindgen(js_name = encodeStepOnce)]
+    pub fn encode_step_once(&mut self, stream: &mut WasmGpuStream) -> Result<(), JsValue> {
+        let s = stream.stream_mut()?;
+        self.inner.encode_step_once(s);
+        Ok(())
+    }
+
+    /// Encodes `steps` Yee FDTD steps (optionally recording probes every `recordStride` steps)
+    /// onto an explicit [`GpuStream`].
+    #[wasm_bindgen(js_name = encodeSteps)]
+    pub fn encode_steps(
+        &mut self,
+        stream: &mut WasmGpuStream,
+        steps: usize,
+        record_stride: Option<usize>,
+    ) -> Result<(), JsValue> {
+        let s = stream.stream_mut()?;
+        self.inner.encode_steps(s, steps, record_stride);
+        Ok(())
+    }
+
+    /// Encodes a stream-ordered source amplitude update onto an explicit [`GpuStream`].
+    #[wasm_bindgen(js_name = encodeSetSourceValue)]
+    pub fn encode_set_source_value(
+        &mut self,
+        stream: &mut WasmGpuStream,
+        source_index: usize,
+        value: f32,
+    ) -> Result<(), JsValue> {
+        let s = stream.stream_mut()?;
+        self.inner
+            .encode_set_source_value(s, source_index, value)
+            .map_err(js_err)
+    }
+
+    /// Encodes one probe reduction sample onto an explicit [`GpuStream`].
+    #[wasm_bindgen(js_name = encodeRecordProbes)]
+    pub fn encode_record_probes(
+        &mut self,
+        stream: &mut WasmGpuStream,
+    ) -> Result<Option<usize>, JsValue> {
+        let s = stream.stream_mut()?;
+        Ok(self.inner.encode_record_probes(s))
+    }
+
+    /// Encodes a probe readback onto an explicit [`GpuStream`], returning `Promise<ProbeData>`.
+    #[wasm_bindgen(js_name = encodeReadProbes)]
+    pub fn encode_read_probes(&mut self, stream: &mut WasmGpuStream) -> Result<Promise, JsValue> {
+        let num_probes = self.inner.probes().len();
+        let s = stream.stream_mut()?;
+        let pending = self.inner.encode_read_probes(s);
+        Ok(future_to_promise(async move {
+            let Some(rb) = pending else {
+                return Ok(JsValue::from(WasmProbeData {
+                    num_samples: 0,
+                    num_probes,
+                    values: Vec::new(),
+                }));
+            };
+            let arr = rb.await.map_err(js_err)?;
+            let (num_samples, num_probes) = arr.dim();
+            let values = arr.into_raw_vec_and_offset().0;
+            Ok(JsValue::from(WasmProbeData {
+                num_samples,
+                num_probes,
+                values,
+            }))
+        }))
+    }
+
+    /// Encodes a 2D slice extraction + readback onto an explicit [`GpuStream`].
+    #[wasm_bindgen(js_name = encodeReadSlice)]
+    pub fn encode_read_slice(
+        &mut self,
+        stream: &mut WasmGpuStream,
+        field: &str,
+        axis: &str,
+        index: usize,
+        stride0: Option<usize>,
+        stride1: Option<usize>,
+    ) -> Result<Promise, JsValue> {
+        let comp = parse_field_component(field)?;
+        let ax = parse_axis(axis)?;
+        let s = stream.stream_mut()?;
+        let pending = self
+            .inner
+            .encode_read_slice(s, comp, ax, index, [stride0.unwrap_or(1), stride1.unwrap_or(1)])
+            .map_err(js_err)?;
+        let step = pending.step();
+        let shape: Vec<u32> = pending.shape().iter().map(|&d| d as u32).collect();
+        Ok(future_to_promise(async move {
+            let arr = pending.await.map_err(js_err)?;
+            let values = arr.into_raw_vec_and_offset().0;
+            Ok(JsValue::from(WasmFieldData {
+                step,
+                shape,
+                values,
+            }))
+        }))
+    }
+
+    /// Encodes a full 3D field readback onto an explicit [`GpuStream`].
+    #[wasm_bindgen(js_name = encodeReadField)]
+    pub fn encode_read_field(
+        &mut self,
+        stream: &mut WasmGpuStream,
+        field: &str,
+    ) -> Result<Promise, JsValue> {
+        let comp = parse_field_component(field)?;
+        let step = self.inner.current_step();
+        let shape: Vec<u32> = comp
+            .shape(&self.inner.setup().grid)
+            .into_iter()
+            .map(|d| d as u32)
+            .collect();
+        let s = stream.stream_mut()?;
+        let pending = self.inner.encode_read_field(s, comp);
+        Ok(future_to_promise(async move {
+            let arr = pending.await.map_err(js_err)?;
+            let values = arr.into_raw_vec_and_offset().0;
+            Ok(JsValue::from(WasmFieldData {
+                step,
+                shape,
+                values,
+            }))
+        }))
+    }
+}
+
+/// Camera and rendering configuration for 3D ray-marched volume renders.
+#[wasm_bindgen(js_name = VolumeCamera)]
+#[derive(Clone)]
+pub struct WasmVolumeCamera {
+    inner: VolumeCameraConfig,
+}
+
+#[wasm_bindgen(js_class = VolumeCamera)]
+impl WasmVolumeCamera {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            inner: VolumeCameraConfig::default(),
+        }
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_quantity(&mut self, value: &str) -> Result<(), JsValue> {
+        self.inner.quantity = parse_quantity(value)?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_axis(&mut self, value: &str) -> Result<(), JsValue> {
+        self.inner.axis = parse_axis(value)?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(getter, js_name = scaleDb)]
+    pub fn scale_db(&self) -> f32 {
+        self.inner.scale_db
+    }
+
+    #[wasm_bindgen(setter, js_name = scaleDb)]
+    pub fn set_scale_db(&mut self, value: f32) {
+        self.inner.scale_db = value;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn density(&self) -> f32 {
+        self.inner.density
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_density(&mut self, value: f32) {
+        self.inner.density = value;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn yaw(&self) -> f32 {
+        self.inner.yaw
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_yaw(&mut self, value: f32) {
+        self.inner.yaw = value;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn pitch(&self) -> f32 {
+        self.inner.pitch
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_pitch(&mut self, value: f32) {
+        self.inner.pitch = value;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn distance(&self) -> Option<f32> {
+        self.inner.distance
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_distance(&mut self, value: Option<f32>) {
+        self.inner.distance = value;
+    }
+
+    #[wasm_bindgen(getter, js_name = fovDeg)]
+    pub fn fov_deg(&self) -> f32 {
+        self.inner.fov_deg
+    }
+
+    #[wasm_bindgen(setter, js_name = fovDeg)]
+    pub fn set_fov_deg(&mut self, value: f32) {
+        self.inner.fov_deg = value;
+    }
+
+    #[wasm_bindgen(getter, js_name = showBounds)]
+    pub fn show_bounds(&self) -> bool {
+        self.inner.show_bounds
+    }
+
+    #[wasm_bindgen(setter, js_name = showBounds)]
+    pub fn set_show_bounds(&mut self, value: bool) {
+        self.inner.show_bounds = value;
+    }
+
+    #[wasm_bindgen(js_name = setClipBounds)]
+    pub fn set_clip_bounds(
+        &mut self,
+        min_x: f32,
+        min_y: f32,
+        min_z: f32,
+        max_x: f32,
+        max_y: f32,
+        max_z: f32,
+    ) {
+        self.inner.clip_min = [min_x, min_y, min_z];
+        self.inner.clip_max = [max_x, max_y, max_z];
+    }
+
+    #[wasm_bindgen(js_name = lookAt)]
+    pub fn look_at(
+        &mut self,
+        pos_x: f32,
+        pos_y: f32,
+        pos_z: f32,
+        tgt_x: f32,
+        tgt_y: f32,
+        tgt_z: f32,
+    ) {
+        let dx = pos_x - tgt_x;
+        let dy = pos_y - tgt_y;
+        let dz = pos_z - tgt_z;
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.1);
+        self.inner.target = Some([tgt_x, tgt_y, tgt_z]);
+        self.inner.distance = Some(dist);
+        self.inner.pitch = (dy / dist).clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
+        self.inner.yaw = dx.atan2(dz);
+    }
+}
+
+impl Default for WasmVolumeCamera {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Camera and rendering configuration for 2D Z-slice renders.
+#[wasm_bindgen(js_name = SliceCamera)]
+#[derive(Clone)]
+pub struct WasmSliceCamera {
+    inner: SliceCameraConfig,
+}
+
+#[wasm_bindgen(js_class = SliceCamera)]
+impl WasmSliceCamera {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self {
+            inner: SliceCameraConfig::default(),
+        }
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_quantity(&mut self, value: &str) -> Result<(), JsValue> {
+        self.inner.quantity = parse_quantity(value)?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_axis(&mut self, value: &str) -> Result<(), JsValue> {
+        self.inner.axis = parse_axis(value)?;
+        Ok(())
+    }
+
+    #[wasm_bindgen(getter, js_name = zSlice)]
+    pub fn z_slice(&self) -> usize {
+        self.inner.z_slice
+    }
+
+    #[wasm_bindgen(setter, js_name = zSlice)]
+    pub fn set_z_slice(&mut self, value: usize) {
+        self.inner.z_slice = value;
+    }
+
+    #[wasm_bindgen(getter, js_name = scaleDb)]
+    pub fn scale_db(&self) -> f32 {
+        self.inner.scale_db
+    }
+
+    #[wasm_bindgen(setter, js_name = scaleDb)]
+    pub fn set_scale_db(&mut self, value: f32) {
+        self.inner.scale_db = value;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn zoom(&self) -> Option<f32> {
+        self.inner.zoom
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_zoom(&mut self, value: Option<f32>) {
+        self.inner.zoom = value;
+    }
+}
+
+impl Default for WasmSliceCamera {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Zero-copy WebGPU `<canvas>` renderer backed by `visualiser_ui::OffscreenRenderer`.
@@ -824,7 +1229,7 @@ pub struct WasmCanvasRenderer {
 impl WasmCanvasRenderer {
     #[wasm_bindgen(constructor)]
     pub fn new(
-        ctx: &WasmWebGpuContext,
+        ctx: &WasmGpuContext,
         canvas: web_sys::HtmlCanvasElement,
     ) -> Result<Self, JsValue> {
         let width = canvas.width().max(1);
@@ -899,37 +1304,12 @@ impl WasmCanvasRenderer {
     }
 
     #[wasm_bindgen(js_name = renderVolume)]
-    #[allow(clippy::too_many_arguments)]
     pub fn render_volume(
         &mut self,
         view: &WasmFieldView,
-        quantity: Option<String>,
-        axis: Option<String>,
-        scale_db: Option<f32>,
-        density: Option<f32>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
+        camera: Option<WasmVolumeCamera>,
     ) -> Result<(), JsValue> {
-        let mut cfg = VolumeCameraConfig::default();
-        if let Some(q) = quantity {
-            cfg.quantity = parse_quantity(&q)?;
-        }
-        if let Some(a) = axis {
-            cfg.axis = parse_axis(&a)?;
-        }
-        if let Some(s) = scale_db {
-            cfg.scale_db = s;
-        }
-        if let Some(d) = density {
-            cfg.density = d;
-        }
-        if let Some(y) = yaw {
-            cfg.yaw = y;
-        }
-        if let Some(p) = pitch {
-            cfg.pitch = p;
-        }
-
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
         let Some(frame) = self.acquire_surface_texture()? else {
             return Ok(());
         };
@@ -949,25 +1329,9 @@ impl WasmCanvasRenderer {
     pub fn render_slice(
         &mut self,
         view: &WasmFieldView,
-        quantity: Option<String>,
-        axis: Option<String>,
-        z_slice: Option<usize>,
-        scale_db: Option<f32>,
+        camera: Option<WasmSliceCamera>,
     ) -> Result<(), JsValue> {
-        let mut cfg = SliceCameraConfig::default();
-        if let Some(q) = quantity {
-            cfg.quantity = parse_quantity(&q)?;
-        }
-        if let Some(a) = axis {
-            cfg.axis = parse_axis(&a)?;
-        }
-        if let Some(z) = z_slice {
-            cfg.z_slice = z;
-        }
-        if let Some(s) = scale_db {
-            cfg.scale_db = s;
-        }
-
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
         let Some(frame) = self.acquire_surface_texture()? else {
             return Ok(());
         };
@@ -994,7 +1358,7 @@ pub struct WasmOffscreenRenderer {
 #[wasm_bindgen(js_class = OffscreenRenderer)]
 impl WasmOffscreenRenderer {
     #[wasm_bindgen(constructor)]
-    pub fn new(ctx: &WasmWebGpuContext, width: u32, height: u32) -> Result<Self, JsValue> {
+    pub fn new(ctx: &WasmGpuContext, width: u32, height: u32) -> Result<Self, JsValue> {
         let inner = OffscreenRenderer::new(ctx.inner.clone(), width, height)
             .map_err(js_err)?;
         Ok(Self { inner })
@@ -1005,37 +1369,45 @@ impl WasmOffscreenRenderer {
     }
 
     #[wasm_bindgen(js_name = renderVolumeRgba)]
-    #[allow(clippy::too_many_arguments)]
     pub fn render_volume_rgba(
         &mut self,
         view: &WasmFieldView,
-        quantity: Option<String>,
-        axis: Option<String>,
-        scale_db: Option<f32>,
-        density: Option<f32>,
-        yaw: Option<f32>,
-        pitch: Option<f32>,
-    ) -> Result<Promise, JsValue> {
-        let mut cfg = VolumeCameraConfig::default();
-        if let Some(q) = quantity {
-            cfg.quantity = parse_quantity(&q)?;
-        }
-        if let Some(a) = axis {
-            cfg.axis = parse_axis(&a)?;
-        }
-        if let Some(s) = scale_db {
-            cfg.scale_db = s;
-        }
-        if let Some(d) = density {
-            cfg.density = d;
-        }
-        if let Some(y) = yaw {
-            cfg.yaw = y;
-        }
-        if let Some(p) = pitch {
-            cfg.pitch = p;
-        }
+        camera: Option<WasmVolumeCamera>,
+    ) -> Promise {
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
         let rb = self.inner.begin_render_volume(&view.inner, &cfg);
+        future_to_promise(async move {
+            let img = rb.await.map_err(js_err)?;
+            let bytes = img.into_raw_vec_and_offset().0;
+            Ok(JsValue::from(Uint8ClampedArray::from(bytes.as_slice())))
+        })
+    }
+
+    #[wasm_bindgen(js_name = renderSliceRgba)]
+    pub fn render_slice_rgba(
+        &mut self,
+        view: &WasmFieldView,
+        camera: Option<WasmSliceCamera>,
+    ) -> Promise {
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+        let rb = self.inner.begin_render_slice(&view.inner, &cfg);
+        future_to_promise(async move {
+            let img = rb.await.map_err(js_err)?;
+            let bytes = img.into_raw_vec_and_offset().0;
+            Ok(JsValue::from(Uint8ClampedArray::from(bytes.as_slice())))
+        })
+    }
+
+    #[wasm_bindgen(js_name = encodeRenderVolumeRgba)]
+    pub fn encode_render_volume_rgba(
+        &mut self,
+        stream: &mut WasmGpuStream,
+        view: &WasmFieldView,
+        camera: Option<WasmVolumeCamera>,
+    ) -> Result<Promise, JsValue> {
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+        let s = stream.stream_mut()?;
+        let rb = self.inner.encode_render_volume(s, &view.inner, &cfg);
         Ok(future_to_promise(async move {
             let img = rb.await.map_err(js_err)?;
             let bytes = img.into_raw_vec_and_offset().0;
@@ -1043,33 +1415,208 @@ impl WasmOffscreenRenderer {
         }))
     }
 
-    #[wasm_bindgen(js_name = renderSliceRgba)]
-    pub fn render_slice_rgba(
+    #[wasm_bindgen(js_name = encodeRenderSliceRgba)]
+    pub fn encode_render_slice_rgba(
         &mut self,
+        stream: &mut WasmGpuStream,
         view: &WasmFieldView,
-        quantity: Option<String>,
-        axis: Option<String>,
-        z_slice: Option<usize>,
-        scale_db: Option<f32>,
+        camera: Option<WasmSliceCamera>,
     ) -> Result<Promise, JsValue> {
-        let mut cfg = SliceCameraConfig::default();
-        if let Some(q) = quantity {
-            cfg.quantity = parse_quantity(&q)?;
-        }
-        if let Some(a) = axis {
-            cfg.axis = parse_axis(&a)?;
-        }
-        if let Some(z) = z_slice {
-            cfg.z_slice = z;
-        }
-        if let Some(s) = scale_db {
-            cfg.scale_db = s;
-        }
-        let rb = self.inner.begin_render_slice(&view.inner, &cfg);
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+        let s = stream.stream_mut()?;
+        let rb = self.inner.encode_render_slice(s, &view.inner, &cfg);
         Ok(future_to_promise(async move {
             let img = rb.await.map_err(js_err)?;
             let bytes = img.into_raw_vec_and_offset().0;
             Ok(JsValue::from(Uint8ClampedArray::from(bytes.as_slice())))
         }))
+    }
+}
+
+/// Completed multi-channel snapshot delivered by [`FieldStreamer`].
+#[wasm_bindgen(js_name = StreamFrame)]
+pub struct WasmStreamFrame {
+    inner: StreamFrame,
+}
+
+#[wasm_bindgen(js_class = StreamFrame)]
+impl WasmStreamFrame {
+    #[wasm_bindgen(getter)]
+    pub fn step(&self) -> usize {
+        self.inner.step
+    }
+
+    #[wasm_bindgen(getter, js_name = droppedBefore)]
+    pub fn dropped_before(&self) -> u64 {
+        self.inner.dropped_before
+    }
+
+    #[wasm_bindgen(js_name = channelNames)]
+    pub fn channel_names(&self) -> Array {
+        let arr = Array::new();
+        for (name, _) in &self.inner.fields {
+            arr.push(&JsValue::from_str(name));
+        }
+        arr
+    }
+
+    pub fn field(&self, name: &str) -> Option<WasmFieldData> {
+        self.inner.fields.iter().find(|(n, _)| n == name).map(|(_, a)| {
+            let shape: Vec<u32> = a.shape().iter().map(|&d| d as u32).collect();
+            let values = a.as_standard_layout().iter().copied().collect();
+            WasmFieldData {
+                step: self.inner.step,
+                shape,
+                values,
+            }
+        })
+    }
+}
+
+/// Pipelined multi-channel GPU-to-CPU field streamer for browser/WASM consumers.
+#[wasm_bindgen(js_name = FieldStreamer)]
+pub struct WasmFieldStreamer {
+    inner: FieldStreamer,
+}
+
+#[wasm_bindgen(js_class = FieldStreamer)]
+impl WasmFieldStreamer {
+    #[wasm_bindgen(constructor)]
+    pub fn new(
+        ctx: &WasmGpuContext,
+        max_in_flight: Option<usize>,
+        overflow: Option<String>,
+    ) -> Result<Self, JsValue> {
+        let cap = max_in_flight.unwrap_or(8);
+        if cap == 0 {
+            return Err(js_err("maxInFlight must be >= 1"));
+        }
+        let policy = match overflow.as_deref().unwrap_or("drop_oldest") {
+            "drop_oldest" => OverflowPolicy::DropOldest,
+            "drop_newest" => OverflowPolicy::DropNewest,
+            "block" => OverflowPolicy::Block,
+            other => {
+                return Err(js_err(format!(
+                    "Unknown overflow policy '{other}'; expected 'drop_oldest', 'drop_newest', or 'block'"
+                )));
+            }
+        };
+        Ok(Self {
+            inner: FieldStreamer::new(ctx.inner.clone(), cap, policy),
+        })
+    }
+
+    #[wasm_bindgen(js_name = addSlice)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_slice(
+        &mut self,
+        view: &WasmFieldView,
+        name: &str,
+        field: &str,
+        axis: &str,
+        index: usize,
+        stride0: Option<usize>,
+        stride1: Option<usize>,
+    ) -> Result<usize, JsValue> {
+        let comp = parse_field_component(field)?;
+        let ax = parse_axis(axis)?;
+        let shape = view.inner.field_shape(comp);
+        let spec = StreamChannelSpec::slice(
+            name,
+            comp,
+            ax,
+            index,
+            [stride0.unwrap_or(1), stride1.unwrap_or(1)],
+            shape,
+        )
+        .map_err(js_err)?;
+        self.inner.add_channel(&view.inner, spec).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = addField)]
+    pub fn add_field(
+        &mut self,
+        view: &WasmFieldView,
+        name: &str,
+        field: &str,
+    ) -> Result<usize, JsValue> {
+        let comp = parse_field_component(field)?;
+        let shape = view.inner.field_shape(comp);
+        let spec = StreamChannelSpec::full_field(name, comp, shape).map_err(js_err)?;
+        self.inner.add_channel(&view.inner, spec).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = clearChannels)]
+    pub fn clear_channels(&mut self) {
+        self.inner.clear_channels();
+    }
+
+    pub fn capture(&mut self, view: &WasmFieldView, step: usize) -> Result<bool, JsValue> {
+        self.inner.capture(&view.inner, step).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = encodeCapture)]
+    pub fn encode_capture(
+        &mut self,
+        stream: &mut WasmGpuStream,
+        view: &WasmFieldView,
+        step: usize,
+    ) -> Result<Option<Promise>, JsValue> {
+        let s = stream.stream_mut()?;
+        let pending = self
+            .inner
+            .encode_capture(s, &view.inner, step)
+            .map_err(js_err)?;
+        Ok(pending.map(|rb| {
+            future_to_promise(async move {
+                let frame = rb.await.map_err(js_err)?;
+                Ok(JsValue::from(WasmStreamFrame { inner: frame }))
+            })
+        }))
+    }
+
+    pub fn poll(&mut self) -> usize {
+        self.inner.poll()
+    }
+
+    #[wasm_bindgen(js_name = tryNext)]
+    pub fn try_next(&mut self) -> Option<WasmStreamFrame> {
+        self.inner
+            .try_next()
+            .map(|inner| WasmStreamFrame { inner })
+    }
+
+    pub fn finish(&mut self) {
+        self.inner.finish();
+    }
+
+    #[wasm_bindgen(js_name = resetStream)]
+    pub fn reset_stream(&mut self) {
+        self.inner.reset_stream();
+    }
+
+    #[wasm_bindgen(getter, js_name = inFlight)]
+    pub fn in_flight(&self) -> usize {
+        self.inner.in_flight_count()
+    }
+
+    #[wasm_bindgen(getter, js_name = readyCount)]
+    pub fn ready_count(&self) -> usize {
+        self.inner.ready_count()
+    }
+
+    #[wasm_bindgen(getter, js_name = capturedFrames)]
+    pub fn captured_frames(&self) -> u64 {
+        self.inner.captured_frames()
+    }
+
+    #[wasm_bindgen(getter, js_name = droppedFrames)]
+    pub fn dropped_frames(&self) -> u64 {
+        self.inner.dropped_frames()
+    }
+
+    #[wasm_bindgen(getter, js_name = isFinished)]
+    pub fn is_finished(&self) -> bool {
+        self.inner.is_finished()
     }
 }

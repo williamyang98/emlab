@@ -14,7 +14,7 @@ def _make_dipole(
     size: tuple[int, int, int] = (24, 24, 18),
     pml: int = 4,
     source_length: int = 4,
-    context: ec_fdtd.WgpuContext | None = None,
+    context: ec_fdtd.GpuContext | None = None,
 ) -> ec_fdtd.Simulation:
     """Construct a compact free-space dipole directly via the Python API."""
     nx, ny, nz = size
@@ -160,7 +160,7 @@ def test_midstep_hook_and_direct_field_write() -> None:
 
 
 def test_port_probe_multi_source_and_strict_webgpu_limits() -> None:
-    strict_ctx = ec_fdtd.WgpuContext(strict_webgpu_limits=True)
+    strict_ctx = ec_fdtd.GpuContext(strict_webgpu_limits=True)
     assert strict_ctx.max_storage_buffers_per_shader_stage == 8
 
     sim = ec_fdtd.Simulation(
@@ -337,7 +337,7 @@ def test_async_nonblocking_probe_readback() -> None:
                 ticks += 1
                 await asyncio.sleep(0.0)
 
-        data, _ = await asyncio.gather(ec_fdtd.read_probes_async(sim, poll_interval_s=0.0), tick())
+        data, _ = await asyncio.gather(ec_fdtd.read_probes_async(sim), tick())
         return data, ticks
 
     async_data, tick_count = asyncio.run(run_async_check())
@@ -391,8 +391,8 @@ def test_offscreen_renderer_programmable_cameras_and_async() -> None:
         p_vol = renderer.begin_render_volume(sim, camera=cam)
         sim.run_steps(2, batch_size=2)
         p_slice = renderer.begin_render_slice(sim, camera=slice_cam)
-        vol_img = await ec_fdtd.await_image_readback(p_vol, poll_interval_s=0.0)
-        sl_img = await ec_fdtd.await_image_readback(p_slice, poll_interval_s=0.0)
+        vol_img = await p_vol
+        sl_img = await p_slice
         return vol_img, sl_img
 
     vol_img, sl_img = asyncio.run(run_async_renders())
@@ -400,8 +400,8 @@ def test_offscreen_renderer_programmable_cameras_and_async() -> None:
     assert sl_img.shape == (83, 137, 4)
 
     # Convenience async helpers also work end-to-end.
-    vol_img2 = asyncio.run(ec_fdtd.render_volume_async(renderer, sim, camera=cam, poll_interval_s=0.0))
-    sl_img2 = asyncio.run(ec_fdtd.render_slice_async(renderer, sim, camera=slice_cam, poll_interval_s=0.0))
+    vol_img2 = asyncio.run(ec_fdtd.render_volume_async(renderer, sim, camera=cam))
+    sl_img2 = asyncio.run(ec_fdtd.render_slice_async(renderer, sim, camera=slice_cam))
     assert vol_img2.shape == (83, 137, 4)
     assert sl_img2.shape == (83, 137, 4)
 
@@ -427,7 +427,7 @@ def test_field_streamer_and_async_slice_streaming() -> None:
     sub = sim.begin_read_subvolume("vz", offset=(2, 1, 1), size=(10, 8, 6), stride=(2, 2, 2)).wait()
     np.testing.assert_array_equal(sub, full[1:7:2, 1:9:2, 2:12:2])
 
-    full_async = asyncio.run(ec_fdtd.read_field_async(sim, "vz", poll_interval_s=0.0))
+    full_async = asyncio.run(ec_fdtd.read_field_async(sim, "vz"))
     np.testing.assert_array_equal(full_async, full)
 
     # 2. Multi-channel FieldStreamer with asyncio producer/consumer decoupling.
@@ -448,7 +448,7 @@ def test_field_streamer_and_async_slice_streaming() -> None:
             streamer.finish()
 
         async def consumer() -> None:
-            async for frame in ec_fdtd.stream_frames_async(streamer, poll_interval_s=0.0):
+            async for frame in ec_fdtd.stream_frames_async(streamer):
                 received.append(frame)
 
         await asyncio.gather(producer(), consumer())
@@ -598,7 +598,7 @@ def test_event_driven_asyncio_awaitables_gpu_event_and_detached_field_view() -> 
         await ev
         assert ev.is_ready
 
-        # Direct `await` on PendingProbeReadback, PendingArrayReadback, PendingImageReadback.
+        # Direct `await` on ProbeReadback, ArrayReadback, ImageReadback.
         pending_probes = sim.begin_read_probes()
         assert pending_probes is not None
         probes = await pending_probes
@@ -615,10 +615,10 @@ def test_event_driven_asyncio_awaitables_gpu_event_and_detached_field_view() -> 
         )
         assert img_before.shape == (72, 96, 4)
 
-        streamer.capture_view(view, sim.current_step)
+        streamer.capture(view, sim.current_step)
         sim.run_steps(6, batch_size=6, record_stride=1)
         sim.flush()
-        streamer.capture_view(view, sim.current_step)
+        streamer.capture(view, sim.current_step)
         streamer.finish()
 
         frames: list[ec_fdtd.StreamFrame] = []
@@ -632,6 +632,77 @@ def test_event_driven_asyncio_awaitables_gpu_event_and_detached_field_view() -> 
             camera=ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=12.0, density=0.35),
         )
         assert not np.array_equal(img_before, img_after)
+
+    asyncio.run(run_async())
+
+
+def test_explicit_gpu_stream_and_non_blocking_decay_stop_tracker() -> None:
+    ctx = ec_fdtd.GpuContext()
+    sim = _make_dipole(size=(20, 20, 16), pml=4, context=ctx)
+    sim.add_probe("vz_max", "vz", (0, 0, 0), (20, 20, 16), reduction="max_abs")
+    view = sim.field_view()
+
+    renderer = ec_fdtd.OffscreenRenderer(width=64, height=48, context=ctx)
+    streamer = ec_fdtd.FieldStreamer(max_in_flight=4, overflow="drop_oldest", context=ctx)
+    streamer.add_slice(view, "vz_mid", "vz", axis="z", index=8)
+
+    async def run_async() -> None:
+        # Compose varying source updates, stepping, probes, slice, energy, render, and streamer
+        # capture into ONE explicit `GpuStream` committed automatically on context exit.
+        with sim.stream("composed_py_stream") as stream:
+            for t in range(8):
+                sim.encode_set_source_value(stream, 0, float(np.sin(0.3 * (t + 1))))
+                sim.encode_step_once(stream)
+                sim.encode_record_probes(stream)
+            probes_rb = sim.encode_read_probes(stream)
+            slice_rb = sim.encode_read_slice(stream, "vz", axis="z", index=8)
+            energy_rb = sim.encode_sample_energies(stream)
+            img_rb = renderer.encode_render_volume(
+                stream,
+                view,
+                camera=ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=12.0, density=0.35),
+            )
+            frame_rb = streamer.encode_capture(stream, view, step=sim.current_step)
+            done = stream.record_event()
+
+        assert stream.is_submitted
+        assert probes_rb is not None
+        assert frame_rb is not None
+
+        _, probes, sl, (e_v, e_i), img, frame = await asyncio.gather(
+            done, probes_rb, slice_rb, energy_rb, img_rb, frame_rb
+        )
+        assert probes.shape == (8, 1)
+        assert float(np.max(np.abs(probes))) > 0.0
+        assert sl.shape == (21, 21)
+        assert e_v > 0.0 and e_i > 0.0
+        assert img.shape == (48, 64, 4)
+        assert frame.step == 8
+        assert np.array_equal(frame["vz_mid"], sl)
+
+        # Non-blocking DecayStopTracker loop driven cleanly from Python asyncio.
+        sim.reset_fields()
+        wf = ec_fdtd.gaussian_pulse(12, t0=4.0, spread=1.5, amplitude=1.0)
+        tracker = ec_fdtd.DecayStopTracker(
+            decay_db=-10.0,
+            min_steps=16,
+            max_steps=128,
+            check_every=16,
+            batch_size=16,
+            waveform_steps=len(wf),
+        )
+        result: ec_fdtd.DecayStopResult | None = None
+        while result is None:
+            outcome = sim.enqueue_decay_step(tracker, waveforms=wf)
+            if isinstance(outcome, ec_fdtd.DecayStopResult):
+                result = outcome
+            else:
+                steps_encoded, pending_e = outcome
+                ev_cur, ei_cur = await pending_e
+                result = tracker.record_energy(steps_encoded, ev_cur, ei_cur)
+
+        assert 16 <= result.steps_run <= 128
+        assert result.peak_energy > 0.0
 
     asyncio.run(run_async())
 

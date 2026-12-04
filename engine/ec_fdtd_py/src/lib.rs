@@ -13,9 +13,12 @@ use ec_fdtd_3d::{
     lumped::{LumpedElement, PecSheet},
     probes::{MicrostripPortSpec, PortProbe, ProbeSpec},
     runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::{DecayStopConfig, DecayStopResult, Simulation, StopCondition},
+    simulation::{
+        DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation,
+        StopCondition,
+    },
 };
-use gpu_common::{GpuContext, GpuEvent, primitives::HasAxis3D};
+use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::HasAxis3D};
 use ndarray::s;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
 use pyo3::{
@@ -26,16 +29,17 @@ use visualise_running::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
-    offscreen::{PyOffscreenRenderer, PyPendingImageReadback, PySliceCamera, PyVolumeCamera},
+    offscreen::{PyImageReadback, PyOffscreenRenderer, PySliceCamera, PyVolumeCamera},
     parse::{
         extract_array1_f32, extract_array2_f32, extract_array3_f32, extract_matrix_f32,
         parse_axis, parse_field_component, parse_pml_config, parse_reduction, parse_vec3_f32,
         parse_vec3_u32, parse_vec3_usize, parse_viewer_kind,
     },
     streamer::{
-        PyFieldStreamer, PyPendingArrayReadback, PyStreamFrame, parse_stride_2d, parse_stride_3d,
+        PyArrayReadback, PyFieldStreamer, PyStreamFrame, PyStreamFrameReadback, parse_stride_2d,
+        parse_stride_3d,
     },
-    window::{PyPendingProbeReadback, PyWindow},
+    window::{PyProbeReadback, PyWindow},
 };
 
 type PyPortViPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
@@ -98,7 +102,7 @@ impl PyGpuEvent {
     }
 
     fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        await_via_helper(slf.py(), slf.as_any(), "await_event")
+        await_via_helper(slf.py(), slf.as_any(), "_await_event")
     }
 
     /// Releases the GIL and waits until the GPU completes all work up to this event.
@@ -160,23 +164,154 @@ impl PyFieldView {
     }
 }
 
-fn default_wgpu_context() -> PyResult<GpuContext> {
+/// Explicit ordered GPU command stream (CUDA stream equivalent).
+///
+/// Encode multiple simulation steps, source updates, probe recordings, readbacks, renders, and
+/// `FieldStreamer` captures onto a single `GpuStream` and commit them in one GPU submission via
+/// `submit()` / `submit_with_event()` (or automatically when exiting a `with sim.stream() as s:`
+/// block).
+#[pyclass(unsendable, name = "GpuStream")]
+pub struct PyGpuStream {
+    inner: Option<GpuStream>,
+}
+
+impl PyGpuStream {
+    pub(crate) fn new(stream: GpuStream) -> Self {
+        Self {
+            inner: Some(stream),
+        }
+    }
+
+    pub(crate) fn stream_mut(&mut self) -> PyResult<&mut GpuStream> {
+        self.inner
+            .as_mut()
+            .ok_or_else(|| PyRuntimeError::new_err("GpuStream has already been submitted"))
+    }
+}
+
+#[pymethods]
+impl PyGpuStream {
+    #[getter]
+    fn is_submitted(&self) -> bool {
+        self.inner.is_none()
+    }
+
+    /// Records a non-blocking `GpuEvent` at the current point in this stream.
+    fn record_event(&mut self) -> PyResult<PyGpuEvent> {
+        Ok(PyGpuEvent::new(self.stream_mut()?.record_event()))
+    }
+
+    /// Submits all encoded commands on this stream to the GPU queue.
+    fn submit(&mut self) -> PyResult<()> {
+        let stream = self
+            .inner
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("GpuStream has already been submitted"))?;
+        stream.submit();
+        Ok(())
+    }
+
+    /// Submits all encoded commands on this stream and returns a `GpuEvent` tracking completion.
+    fn submit_with_event(&mut self) -> PyResult<PyGpuEvent> {
+        let stream = self
+            .inner
+            .take()
+            .ok_or_else(|| PyRuntimeError::new_err("GpuStream has already been submitted"))?;
+        Ok(PyGpuEvent::new(stream.submit_with_event()))
+    }
+
+    fn __enter__<'py>(slf: Bound<'py, Self>) -> Bound<'py, Self> {
+        slf
+    }
+
+    fn __exit__(
+        &mut self,
+        _exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_value: Option<&Bound<'_, PyAny>>,
+        _traceback: Option<&Bound<'_, PyAny>>,
+    ) {
+        if let Some(stream) = self.inner.take() {
+            stream.submit();
+        }
+    }
+}
+
+/// Non-blocking `(electric_energy, magnetic_energy)` readback handle.
+#[pyclass(name = "EnergyReadback")]
+pub struct PyEnergyReadback {
+    pending: Option<GpuReadback<(f32, f32)>>,
+}
+
+impl PyEnergyReadback {
+    pub(crate) fn new(pending: GpuReadback<(f32, f32)>) -> Self {
+        Self {
+            pending: Some(pending),
+        }
+    }
+}
+
+#[pymethods]
+impl PyEnergyReadback {
+    #[getter]
+    fn is_consumed(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(GpuReadback::is_consumed)
+    }
+
+    fn try_take(&mut self) -> PyResult<Option<(f32, f32)>> {
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(None);
+        };
+        let Some(pair) = pending
+            .try_take()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        self.pending = None;
+        Ok(Some(pair))
+    }
+
+    fn on_ready(&self, callback: Py<PyAny>) {
+        match self.pending.as_ref() {
+            Some(pending) => {
+                pending.on_ready(move || invoke_py_callback(callback));
+            }
+            None => invoke_py_callback(callback),
+        }
+    }
+
+    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        await_via_helper(slf.py(), slf.as_any(), "_await_readback")
+    }
+
+    fn wait(&mut self, py: Python<'_>) -> PyResult<(f32, f32)> {
+        let pending = self.pending.take().ok_or_else(|| {
+            PyRuntimeError::new_err("EnergyReadback has already been consumed")
+        })?;
+        py.detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+}
+
+fn default_gpu_context() -> PyResult<GpuContext> {
     let res = DEFAULT_CONTEXT.get_or_init(|| {
         pollster::block_on(GpuContext::new_default()).map_err(|e| e.to_string())
     });
     res.clone().map_err(PyRuntimeError::new_err)
 }
 
-/// Shared WebGPU device/queue context that can be reused across multiple `Simulation` objects
-/// and the live native visualiser.
-#[pyclass(name = "WgpuContext")]
+/// Shared WebGPU device/queue context that can be reused across multiple `Simulation` objects,
+/// `OffscreenRenderer`, `FieldStreamer`, and the live native visualiser.
+#[pyclass(name = "GpuContext")]
 #[derive(Clone)]
-pub struct PyWgpuContext {
+pub struct PyGpuContext {
     inner: GpuContext,
 }
 
 #[pymethods]
-impl PyWgpuContext {
+impl PyGpuContext {
     #[new]
     #[pyo3(signature = (strict_webgpu_limits = false))]
     fn new(py: Python<'_>, strict_webgpu_limits: bool) -> PyResult<Self> {
@@ -198,12 +333,93 @@ impl PyWgpuContext {
             .limits()
             .max_storage_buffers_per_shader_stage
     }
+
+    /// Opens a new explicit ordered `GpuStream` on this context.
+    #[pyo3(signature = (label = None))]
+    fn stream(&self, label: Option<&str>) -> PyGpuStream {
+        PyGpuStream::new(self.inner.stream(label))
+    }
 }
 
-fn resolve_context(context: Option<&PyWgpuContext>) -> PyResult<GpuContext> {
+fn resolve_context(context: Option<&PyGpuContext>) -> PyResult<GpuContext> {
     match context {
         Some(ctx) => Ok(ctx.inner.clone()),
-        None => default_wgpu_context(),
+        None => default_gpu_context(),
+    }
+}
+
+/// Non-blocking state machine for energy-decay auto-stop loops (`Simulation.enqueue_decay_step`).
+#[pyclass(name = "DecayStopTracker")]
+pub struct PyDecayStopTracker {
+    inner: DecayStopTracker,
+}
+
+#[pymethods]
+impl PyDecayStopTracker {
+    #[new]
+    #[pyo3(signature = (
+        decay_db = -50.0,
+        min_steps = 64,
+        max_steps = 10_000,
+        check_every = 64,
+        batch_size = 64,
+        record_stride = None,
+        waveform_steps = None,
+    ))]
+    fn new(
+        decay_db: f32,
+        min_steps: usize,
+        max_steps: usize,
+        check_every: usize,
+        batch_size: usize,
+        record_stride: Option<usize>,
+        waveform_steps: Option<usize>,
+    ) -> PyResult<Self> {
+        let cfg = DecayStopConfig {
+            decay_db,
+            min_steps,
+            max_steps,
+            check_every,
+            batch_size,
+            record_stride,
+        };
+        let inner = DecayStopTracker::new(cfg, waveform_steps).map_err(PyValueError::new_err)?;
+        Ok(Self { inner })
+    }
+
+    #[getter]
+    fn steps_run(&self) -> usize {
+        self.inner.steps_run()
+    }
+
+    #[getter]
+    fn peak_energy(&self) -> f32 {
+        self.inner.current_result().peak_energy
+    }
+
+    #[getter]
+    fn latest_energy(&self) -> f32 {
+        self.inner.current_result().final_energy
+    }
+
+    #[getter]
+    fn decay_db(&self) -> f32 {
+        self.inner.current_result().final_decay_db
+    }
+
+    /// Feeds one completed `(electric_energy, magnetic_energy)` measurement back into the tracker.
+    /// Returns a `DecayStopResult` once converged or `max_steps` is reached, or `None` to continue.
+    fn record_energy(
+        &mut self,
+        steps_encoded: usize,
+        electric_energy: f32,
+        magnetic_energy: f32,
+    ) -> PyResult<Option<PyDecayStopResult>> {
+        let done = self
+            .inner
+            .observe_energy(steps_encoded, electric_energy, magnetic_energy)
+            .map_err(PyRuntimeError::new_err)?;
+        Ok(done.map(|inner| PyDecayStopResult { inner }))
     }
 }
 
@@ -523,7 +739,7 @@ impl PySimulation {
         pml: Option<&Bound<'_, PyAny>>,
         dt: Option<f32>,
         bake: bool,
-        context: Option<&PyWgpuContext>,
+        context: Option<&PyGpuContext>,
         courant_number: f32,
     ) -> PyResult<Self> {
         let size = parse_vec3_usize(size, "size")?;
@@ -566,7 +782,7 @@ impl PySimulation {
         pml: Option<&Bound<'_, PyAny>>,
         dt: Option<f32>,
         bake: bool,
-        context: Option<&PyWgpuContext>,
+        context: Option<&PyGpuContext>,
         courant_number: f32,
     ) -> PyResult<Self> {
         Self::new(size, cell_spacing, pml, dt, bake, context, courant_number)
@@ -1198,23 +1414,166 @@ impl PySimulation {
         self.sim_mut().reserve_probe_samples(min_capacity);
     }
 
-    /// Reads all GPU-recorded probe samples back as a 2D `float32` NumPy array of shape
-    /// `(recorded_samples, num_probes)`.
-    fn read_probes<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
-        let sim = self.sim_mut();
-        let data = py.detach(|| pollster::block_on(sim.read_probes()));
-        data.into_pyarray(py)
+    /// Opens a new explicit ordered `GpuStream` bound to this simulation's shared `GpuContext`.
+    /// Flushes any buffered single-step work first so stream ordering is preserved.
+    #[pyo3(signature = (label = None))]
+    fn stream(&mut self, label: Option<&str>) -> PyGpuStream {
+        PyGpuStream::new(self.sim_mut().stream(label))
     }
 
-    /// Starts a non-blocking GPU-to-CPU probe readback, returning a `PendingProbeReadback` handle
+    /// Encodes a single Yee FDTD step onto an explicit `GpuStream`.
+    fn encode_step_once(&mut self, stream: &mut PyGpuStream) -> PyResult<()> {
+        let s = stream.stream_mut()?;
+        self.sim_mut().encode_step_once(s);
+        Ok(())
+    }
+
+    /// Encodes `steps` Yee FDTD steps (optionally recording probes every `record_stride` steps)
+    /// onto an explicit `GpuStream`.
+    #[pyo3(signature = (stream, steps, record_stride = None))]
+    fn encode_steps(
+        &mut self,
+        stream: &mut PyGpuStream,
+        steps: usize,
+        record_stride: Option<usize>,
+    ) -> PyResult<()> {
+        let s = stream.stream_mut()?;
+        self.sim_mut().encode_steps(s, steps, record_stride);
+        Ok(())
+    }
+
+    /// Encodes a stream-ordered source amplitude update onto an explicit `GpuStream`.
+    fn encode_set_source_value(
+        &mut self,
+        stream: &mut PyGpuStream,
+        source_index: usize,
+        value: f32,
+    ) -> PyResult<()> {
+        let s = stream.stream_mut()?;
+        self.sim_mut()
+            .encode_set_source_value(s, source_index, value)
+            .map_err(PyValueError::new_err)
+    }
+
+    /// Encodes one GPU probe reduction sample onto an explicit `GpuStream`, returning the sample
+    /// slot index (or `None` if no probes are registered).
+    fn encode_record_probes(&mut self, stream: &mut PyGpuStream) -> PyResult<Option<usize>> {
+        let s = stream.stream_mut()?;
+        Ok(self.sim_mut().encode_record_probes(s))
+    }
+
+    /// Encodes a probe readback onto an explicit `GpuStream`, returning a `ProbeReadback` (or
+    /// `None` if no probe samples have been recorded yet).
+    fn encode_read_probes(&mut self, stream: &mut PyGpuStream) -> PyResult<Option<PyProbeReadback>> {
+        let s = stream.stream_mut()?;
+        Ok(self
+            .sim_mut()
+            .encode_read_probes(s)
+            .map(PyProbeReadback::new))
+    }
+
+    /// Encodes a 2D slice extraction + readback onto an explicit `GpuStream`.
+    #[pyo3(signature = (stream, field, axis = "z", index = 0, stride = None))]
+    fn encode_read_slice(
+        &mut self,
+        stream: &mut PyGpuStream,
+        field: &str,
+        axis: &str,
+        index: usize,
+        stride: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<PyArrayReadback> {
+        let comp = parse_field_component(field)?;
+        let ax = parse_axis(axis)?;
+        let stride_2d = parse_stride_2d(stride)?;
+        let s = stream.stream_mut()?;
+        let pending = self
+            .sim_mut()
+            .encode_read_slice(s, comp, ax, index, stride_2d)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyArrayReadback::new(pending))
+    }
+
+    /// Encodes a full 3D field readback onto an explicit `GpuStream`.
+    fn encode_read_field(
+        &mut self,
+        stream: &mut PyGpuStream,
+        field: &str,
+    ) -> PyResult<PyArrayReadback> {
+        let comp = parse_field_component(field)?;
+        let s = stream.stream_mut()?;
+        let pending = self
+            .sim_mut()
+            .encode_read_subvolume(s, comp, [0, 0, 0], None, [1, 1, 1])
+            .map_err(PyValueError::new_err)?;
+        Ok(PyArrayReadback::new(pending))
+    }
+
+    /// Encodes a full-domain `(electric_energy, magnetic_energy)` reduction onto an explicit
+    /// `GpuStream`.
+    fn encode_sample_energies(&mut self, stream: &mut PyGpuStream) -> PyResult<PyEnergyReadback> {
+        let s = stream.stream_mut()?;
+        Ok(PyEnergyReadback::new(
+            self.sim_mut().encode_sample_energies(s),
+        ))
+    }
+
+    /// Enqueues the next non-blocking energy-decay window using `tracker`.
+    ///
+    /// Returns either:
+    /// - `(steps_encoded, EnergyReadback)` while the simulation is still running (await the
+    ///   `EnergyReadback` and pass `(steps_encoded, e_v, e_i)` to `tracker.record_energy(...)`), or
+    /// - `DecayStopResult` if the tracker has already reached `max_steps`.
+    #[pyo3(signature = (tracker, waveforms = None))]
+    fn enqueue_decay_step(
+        &mut self,
+        py: Python<'_>,
+        tracker: &PyDecayStopTracker,
+        waveforms: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let wf = match waveforms {
+            Some(obj) => Some(extract_array2_f32(obj, self.sim().setup().sources.len())?),
+            None => None,
+        };
+        let outcome = self
+            .sim_mut()
+            .enqueue_decay_step(&tracker.inner, wf.as_ref())
+            .map_err(PyValueError::new_err)?;
+        match outcome {
+            DecayStepOutcome::Finished(res) => {
+                Ok(Py::new(py, PyDecayStopResult { inner: res })?.into_any())
+            }
+            DecayStepOutcome::PendingEnergy {
+                steps_encoded,
+                energy,
+            } => {
+                let rb = Py::new(py, PyEnergyReadback::new(energy))?;
+                Ok((steps_encoded, rb).into_pyobject(py)?.into_any().unbind())
+            }
+        }
+    }
+
+    /// Reads all GPU-recorded probe samples back as a 2D `float32` NumPy array of shape
+    /// `(recorded_samples, num_probes)`.
+    fn read_probes<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
+        let num_probes = self.sim().probes().len();
+        let Some(pending) = self.sim_mut().begin_read_probes() else {
+            return Ok(ndarray::Array2::<f32>::zeros((0, num_probes)).into_pyarray(py));
+        };
+        let data = py
+            .detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(data.into_pyarray(py))
+    }
+
+    /// Starts a non-blocking GPU-to-CPU probe readback, returning a `ProbeReadback` handle
     /// (or `None` when no probe samples have been recorded yet).
     ///
-    /// Directly awaitable in `asyncio` (`await sim.begin_read_probes()`) or via
-    /// `await ec_fdtd.await_readback(pending)` with zero-spin event-driven completion.
-    fn begin_read_probes(&mut self) -> Option<PyPendingProbeReadback> {
+    /// Directly awaitable in `asyncio` (`await sim.begin_read_probes()`) with zero-spin
+    /// event-driven completion.
+    fn begin_read_probes(&mut self) -> Option<PyProbeReadback> {
         self.sim_mut()
             .begin_read_probes()
-            .map(PyPendingProbeReadback::new)
+            .map(PyProbeReadback::new)
     }
 
     // --- Field read/write ---
@@ -1227,8 +1586,16 @@ impl PySimulation {
         field: &str,
     ) -> PyResult<Bound<'py, PyArray3<f32>>> {
         let comp = parse_field_component(field)?;
-        let sim = self.sim_mut();
-        let data = py.detach(|| pollster::block_on(sim.read_field(comp)));
+        let pending = self
+            .sim_mut()
+            .begin_read_field(comp)
+            .map_err(PyValueError::new_err)?;
+        let arr_dyn = py
+            .detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        let data = arr_dyn
+            .into_dimensionality::<ndarray::Ix3>()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(data.into_pyarray(py))
     }
 
@@ -1240,7 +1607,7 @@ impl PySimulation {
         axis: &str,
         index: usize,
         stride: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<PyPendingArrayReadback> {
+    ) -> PyResult<PyArrayReadback> {
         let comp = parse_field_component(field)?;
         let ax = parse_axis(axis)?;
         let stride_2d = parse_stride_2d(stride)?;
@@ -1248,7 +1615,7 @@ impl PySimulation {
             .sim_mut()
             .begin_read_slice(comp, ax, index, stride_2d)
             .map_err(PyValueError::new_err)?;
-        Ok(PyPendingArrayReadback::new(pending))
+        Ok(PyArrayReadback::new(pending))
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of a 3D ROI / strided downsampled subvolume.
@@ -1259,7 +1626,7 @@ impl PySimulation {
         offset: (usize, usize, usize),
         size: Option<(usize, usize, usize)>,
         stride: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<PyPendingArrayReadback> {
+    ) -> PyResult<PyArrayReadback> {
         let comp = parse_field_component(field)?;
         let stride_3d = parse_stride_3d(stride)?;
         let pending = self
@@ -1271,17 +1638,17 @@ impl PySimulation {
                 stride_3d,
             )
             .map_err(PyValueError::new_err)?;
-        Ok(PyPendingArrayReadback::new(pending))
+        Ok(PyArrayReadback::new(pending))
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = (nz, ny, nx)`).
-    fn begin_read_field(&mut self, field: &str) -> PyResult<PyPendingArrayReadback> {
+    fn begin_read_field(&mut self, field: &str) -> PyResult<PyArrayReadback> {
         let comp = parse_field_component(field)?;
         let pending = self
             .sim_mut()
             .begin_read_field(comp)
             .map_err(PyValueError::new_err)?;
-        Ok(PyPendingArrayReadback::new(pending))
+        Ok(PyArrayReadback::new(pending))
     }
 
     /// Writes a 3D `float32`/`float64` NumPy array directly into one GPU field buffer.
@@ -1515,19 +1882,23 @@ impl PySimulation {
 
 #[pymodule]
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyWgpuContext>()?;
+    m.add_class::<PyGpuContext>()?;
+    m.add_class::<PyGpuStream>()?;
     m.add_class::<PyGpuEvent>()?;
     m.add_class::<PyFieldView>()?;
+    m.add_class::<PyEnergyReadback>()?;
     m.add_class::<PyDecayStopResult>()?;
+    m.add_class::<PyDecayStopTracker>()?;
     m.add_class::<PyStopCondition>()?;
     m.add_class::<PyPortProbe>()?;
-    m.add_class::<PyPendingProbeReadback>()?;
+    m.add_class::<PyProbeReadback>()?;
     m.add_class::<PyVolumeCamera>()?;
     m.add_class::<PySliceCamera>()?;
-    m.add_class::<PyPendingImageReadback>()?;
+    m.add_class::<PyImageReadback>()?;
     m.add_class::<PyOffscreenRenderer>()?;
-    m.add_class::<PyPendingArrayReadback>()?;
+    m.add_class::<PyArrayReadback>()?;
     m.add_class::<PyStreamFrame>()?;
+    m.add_class::<PyStreamFrameReadback>()?;
     m.add_class::<PyFieldStreamer>()?;
     m.add_class::<PyWindow>()?;
     m.add_class::<PySimulation>()?;

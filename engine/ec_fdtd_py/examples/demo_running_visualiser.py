@@ -28,7 +28,7 @@ import ec_fdtd
 
 
 def build_microstrip_setup(
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
 ) -> tuple[ec_fdtd.Simulation, NDArray[np.float32], int]:
     """Builds a 50-ohm FR-4 microstrip PCB trace with PEC sheets, lumped load, and field probes."""
     nx, ny, nz = 112, 56, 20
@@ -118,7 +118,7 @@ def push_live_probe_plots(win: ec_fdtd.Window, sim: ec_fdtd.Simulation, samples:
 
 
 async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
-    ctx = ec_fdtd.WgpuContext()
+    ctx = ec_fdtd.GpuContext()
     sim, pulse, suggested_z = build_microstrip_setup(ctx)
     renderer = ec_fdtd.OffscreenRenderer(width=320, height=180, context=ctx)
 
@@ -151,7 +151,7 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
     hb = asyncio.create_task(background_app_heartbeat())
     t0 = time.perf_counter()
     chunk = 8
-    in_flight_probes: ec_fdtd.PendingProbeReadback | None = None
+    in_flight_probes: ec_fdtd.ProbeReadback | None = None
     offscreen_frames = 0
 
     try:
@@ -170,7 +170,7 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
 
             # Demonstrate OffscreenRenderer working seamlessly whether Window is active or headless
             if start % 64 == 0:
-                img = await ec_fdtd.render_volume_async(renderer, sim, poll_interval_s=0.0)
+                img = await ec_fdtd.render_volume_async(renderer, sim)
                 assert img.shape == (180, 320, 4)
                 offscreen_frames += 1
 
@@ -178,7 +178,7 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
                 break
             await asyncio.sleep(0.0)
 
-        final_samples = await ec_fdtd.read_probes_async(sim, poll_interval_s=0.0)
+        final_samples = await ec_fdtd.read_probes_async(sim)
         if win is not None and win.is_open:
             push_live_probe_plots(win, sim, final_samples)
             win.poll(sim, timeout_ms=0.0, redraw=True)

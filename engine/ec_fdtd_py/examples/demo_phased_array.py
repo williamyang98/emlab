@@ -250,7 +250,7 @@ def exact_finite_distance_pattern_db(
 
 def build_phased_array_setup(
     cfg: PhasedArrayConfig,
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
 ) -> tuple[ec_fdtd.Simulation, NDArray[np.float32], ArrayGeometry]:
     """Construct the 3D free-space phased array simulation, multi-element waveforms, and probe arc."""
     sim = ec_fdtd.Simulation(
@@ -616,7 +616,7 @@ def push_live_report(
 
 async def run_single_config(
     cfg: PhasedArrayConfig,
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
     win: ec_fdtd.Window | None,
     viewer: str,
 ) -> tuple[ValidationResult, ec_fdtd.Window | None]:
@@ -644,7 +644,7 @@ async def run_single_config(
 
     t0 = time.perf_counter()
     chunk = 8
-    in_flight_probes: ec_fdtd.PendingProbeReadback | None = None
+    in_flight_probes: ec_fdtd.ProbeReadback | None = None
 
     for start in range(0, total_steps, chunk):
         end = min(start + chunk, total_steps)
@@ -664,7 +664,7 @@ async def run_single_config(
             break
         await asyncio.sleep(0.0)
 
-    final_samples = await ec_fdtd.read_probes_async(sim, poll_interval_s=0.0)
+    final_samples = await ec_fdtd.read_probes_async(sim)
     elapsed = time.perf_counter() - t0
 
     sim_db = extract_probe_pattern_db(final_samples, float(sim.dt), geom)
@@ -697,7 +697,7 @@ async def run_phased_array_demo(
     viewer: str,
 ) -> list[ValidationResult]:
     """Run one or all phased-array configurations and optionally keep the visualiser open."""
-    ctx = ec_fdtd.WgpuContext()
+    ctx = ec_fdtd.GpuContext()
     selected = list(CONFIGS.values()) if config_name == "all" else [CONFIGS[config_name]]
     win: ec_fdtd.Window | None = None
     results: list[ValidationResult] = []

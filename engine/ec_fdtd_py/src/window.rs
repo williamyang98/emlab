@@ -26,15 +26,14 @@ use crate::{
 
 /// Non-blocking in-flight GPU probe readback started by `Simulation.begin_read_probes()`.
 ///
-/// Poll `try_take()` from a simulation loop or `asyncio` coroutine without stalling the GPU or
-/// blocking the Python event loop, or call `wait()` (which releases the GIL) when you need the
-/// result immediately.
-#[pyclass(name = "PendingProbeReadback")]
-pub struct PyPendingProbeReadback {
+/// Poll `try_take()` from a simulation loop, await directly in `asyncio` (`await pending`), or
+/// call `wait()` (which releases the GIL) when you need the result immediately.
+#[pyclass(name = "ProbeReadback")]
+pub struct PyProbeReadback {
     pending: Option<PendingProbeReadback>,
 }
 
-impl PyPendingProbeReadback {
+impl PyProbeReadback {
     pub(crate) fn new(pending: PendingProbeReadback) -> Self {
         Self {
             pending: Some(pending),
@@ -43,7 +42,7 @@ impl PyPendingProbeReadback {
 }
 
 #[pymethods]
-impl PyPendingProbeReadback {
+impl PyProbeReadback {
     #[getter]
     fn is_consumed(&self) -> bool {
         self.pending
@@ -53,11 +52,18 @@ impl PyPendingProbeReadback {
 
     /// Polls the GPU non-blockingly and returns the `(num_samples, num_probes)` `float32` array
     /// once ready, or `None` if the GPU copy/map is still in flight (or already consumed).
-    fn try_take<'py>(&mut self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f32>>> {
-        let pending = self.pending.as_mut()?;
-        let data = pending.try_take().ok()??;
+    fn try_take<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray2<f32>>>> {
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(None);
+        };
+        let Some(data) = pending
+            .try_take()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        else {
+            return Ok(None);
+        };
         self.pending = None;
-        Some(data.into_pyarray(py))
+        Ok(Some(data.into_pyarray(py)))
     }
 
     /// Registers a one-shot callback invoked when the GPU readback completes (or immediately if
@@ -72,13 +78,13 @@ impl PyPendingProbeReadback {
     }
 
     fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        await_via_helper(slf.py(), slf.as_any(), "await_readback")
+        await_via_helper(slf.py(), slf.as_any(), "_await_readback")
     }
 
     /// Releases the GIL and waits until the GPU probe readback completes.
     fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
         let pending = self.pending.take().ok_or_else(|| {
-            PyRuntimeError::new_err("PendingProbeReadback has already been consumed")
+            PyRuntimeError::new_err("ProbeReadback has already been consumed")
         })?;
         let data = py
             .detach(move || pending.wait_blocking())

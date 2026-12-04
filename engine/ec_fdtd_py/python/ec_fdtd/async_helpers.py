@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
@@ -14,9 +14,6 @@ from ._ec_fdtd import (
     FieldView,
     GpuEvent,
     OffscreenRenderer,
-    PendingArrayReadback,
-    PendingImageReadback,
-    PendingProbeReadback,
     Simulation,
     SliceCamera,
     StreamFrame,
@@ -26,6 +23,15 @@ from ._ec_fdtd import (
 
 if TYPE_CHECKING:
     from ._ec_fdtd import Axis, FieldName
+
+_T_co = TypeVar("_T_co", covariant=True)
+
+
+class _ReadbackHandle(Protocol[_T_co]):
+    @property
+    def is_consumed(self) -> bool: ...
+    def try_take(self) -> _T_co | None: ...
+    def on_ready(self, callback: Callable[[], None]) -> None: ...
 
 
 def _wait_for_on_ready(register: Callable[[Callable[[], None]], None]) -> asyncio.Future[None]:
@@ -48,98 +54,48 @@ def _wait_for_on_ready(register: Callable[[Callable[[], None]], None]) -> asynci
     return fut
 
 
-async def await_event(event: GpuEvent) -> None:
-    """Await a :class:`GpuEvent` without polling or blocking the Python ``asyncio`` event loop."""
+async def _await_event(event: GpuEvent) -> None:
+    """Powers ``await event`` on :class:`GpuEvent` via event-driven ``on_ready`` wakeup."""
     if event.is_ready:
         return
     await _wait_for_on_ready(event.on_ready)
 
 
-async def await_readback(
-    pending: PendingProbeReadback,
-    poll_interval_s: float = 0.0,
-) -> NDArray[np.float32]:
-    """Await a :class:`PendingProbeReadback` via event-driven ``on_ready`` wakeup (zero polling).
-
-    ``poll_interval_s`` is accepted for backward compatibility and ignored.
-    """
-    del poll_interval_s
+async def _await_readback(pending: _ReadbackHandle[_T_co]) -> _T_co:
+    """Powers ``await pending`` on all ``*Readback`` handles via event-driven ``on_ready`` wakeup."""
     while True:
         data = pending.try_take()
         if data is not None:
             return data
         if pending.is_consumed:
-            raise RuntimeError("PendingProbeReadback was already consumed")
+            raise RuntimeError(f"{type(pending).__name__} was already consumed")
         await _wait_for_on_ready(pending.on_ready)
 
 
-async def read_probes_async(
-    sim: Simulation,
-    poll_interval_s: float = 0.0,
-) -> NDArray[np.float32]:
+async def read_probes_async(sim: Simulation) -> NDArray[np.float32]:
     """Asynchronously read all GPU-recorded probe samples without blocking ``asyncio``."""
     pending = sim.begin_read_probes()
     if pending is None:
         return np.zeros((0, sim.num_probes), dtype=np.float32)
-    return await await_readback(pending, poll_interval_s=poll_interval_s)
-
-
-async def await_image_readback(
-    pending: PendingImageReadback,
-    poll_interval_s: float = 0.0,
-) -> NDArray[np.uint8]:
-    """Await a :class:`PendingImageReadback` via event-driven ``on_ready`` wakeup (zero polling).
-
-    ``poll_interval_s`` is accepted for backward compatibility and ignored.
-    """
-    del poll_interval_s
-    while True:
-        img = pending.try_take()
-        if img is not None:
-            return img
-        if pending.is_consumed:
-            raise RuntimeError("PendingImageReadback was already consumed")
-        await _wait_for_on_ready(pending.on_ready)
+    return await pending
 
 
 async def render_volume_async(
     renderer: OffscreenRenderer,
     sim: Simulation | FieldView,
     camera: VolumeCamera | None = None,
-    poll_interval_s: float = 0.0,
 ) -> NDArray[np.uint8]:
     """Asynchronously render one 3D volume RGBA frame without blocking ``asyncio``."""
-    pending = renderer.begin_render_volume(sim, camera=camera)
-    return await await_image_readback(pending, poll_interval_s=poll_interval_s)
+    return await renderer.begin_render_volume(sim, camera=camera)
 
 
 async def render_slice_async(
     renderer: OffscreenRenderer,
     sim: Simulation | FieldView,
     camera: SliceCamera | None = None,
-    poll_interval_s: float = 0.0,
 ) -> NDArray[np.uint8]:
     """Asynchronously render one 2D Z-slice RGBA frame without blocking ``asyncio``."""
-    pending = renderer.begin_render_slice(sim, camera=camera)
-    return await await_image_readback(pending, poll_interval_s=poll_interval_s)
-
-
-async def await_array_readback(
-    pending: PendingArrayReadback,
-    poll_interval_s: float = 0.0,
-) -> NDArray[np.float32]:
-    """Await a :class:`PendingArrayReadback` via event-driven ``on_ready`` wakeup (zero polling).
-
-    ``poll_interval_s`` is accepted for backward compatibility and ignored.
-    """
-    del poll_interval_s
-    while True:
-        arr = pending.try_take()
-        if arr is not None:
-            return arr
-        if pending.is_consumed:
-            raise RuntimeError("PendingArrayReadback was already consumed")
-        await _wait_for_on_ready(pending.on_ready)
+    return await renderer.begin_render_slice(sim, camera=camera)
 
 
 async def read_slice_async(
@@ -148,35 +104,26 @@ async def read_slice_async(
     axis: Axis = "z",
     index: int = 0,
     stride: int | tuple[int, int] | None = None,
-    poll_interval_s: float = 0.0,
 ) -> NDArray[np.float32]:
     """Asynchronously read a 2D field slice without blocking ``asyncio``."""
-    pending = sim.begin_read_slice(field, axis=axis, index=index, stride=stride)
-    return await await_array_readback(pending, poll_interval_s=poll_interval_s)
+    return await sim.begin_read_slice(field, axis=axis, index=index, stride=stride)
 
 
 async def read_field_async(
     sim: Simulation,
     field: FieldName,
-    poll_interval_s: float = 0.0,
 ) -> NDArray[np.float32]:
     """Asynchronously read a full 3D field without blocking ``asyncio``."""
-    pending = sim.begin_read_field(field)
-    return await await_array_readback(pending, poll_interval_s=poll_interval_s)
+    return await sim.begin_read_field(field)
 
 
-async def stream_frames_async(
-    streamer: FieldStreamer,
-    poll_interval_s: float = 0.0,
-) -> AsyncIterator[StreamFrame]:
+async def stream_frames_async(streamer: FieldStreamer) -> AsyncIterator[StreamFrame]:
     """Yields completed :class:`StreamFrame`s from a :class:`FieldStreamer` inside ``asyncio``.
 
     Uses event-driven wakeups (``FieldStreamer.on_next_ready``) with zero polling sleep loops,
     yielding frames until ``streamer.finish()`` has been called and all remaining in-flight and
-    ready frames have been drained. ``poll_interval_s`` is accepted for backward compatibility
-    and ignored.
+    ready frames have been drained.
     """
-    del poll_interval_s
     while True:
         frame = streamer.try_next()
         if frame is not None:

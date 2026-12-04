@@ -25,7 +25,7 @@ import ec_fdtd
 
 TEST_SIZE: tuple[int, int, int] = (128, 64, 24)
 
-def build_microstrip_sim(ctx: ec_fdtd.WgpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
+def build_microstrip_sim(ctx: ec_fdtd.GpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
     nx, ny, nz = TEST_SIZE
     pml = (8, 8, 6, 6, 4, 4)
     dx = 0.2e-3
@@ -52,7 +52,7 @@ def build_microstrip_sim(ctx: ec_fdtd.WgpuContext) -> tuple[ec_fdtd.Simulation, 
     return sim, pulse
 
 
-def bench_baseline_fdtd(ctx: ec_fdtd.WgpuContext, captures: int, steps_per_capture: int) -> float:
+def bench_baseline_fdtd(ctx: ec_fdtd.GpuContext, captures: int, steps_per_capture: int) -> float:
     sim, pulse = build_microstrip_sim(ctx)
     wave = pulse[: captures * steps_per_capture]
     sim.run_steps(1, batch_size=1)
@@ -68,7 +68,7 @@ def bench_baseline_fdtd(ctx: ec_fdtd.WgpuContext, captures: int, steps_per_captu
 
 
 def bench_naive_sync_full_field(
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
     captures: int,
     steps_per_capture: int,
 ) -> tuple[float, float]:
@@ -89,7 +89,7 @@ def bench_naive_sync_full_field(
 
 
 async def bench_async_streamer(
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
     captures: int,
     steps_per_capture: int,
     consumer_delay_s: float = 0.0,
@@ -135,7 +135,7 @@ async def bench_async_streamer(
 
     async def consumer() -> None:
         nonlocal consumed, peak_v
-        async for frame in ec_fdtd.stream_frames_async(streamer, poll_interval_s=0.0):
+        async for frame in ec_fdtd.stream_frames_async(streamer):
             # User-defined NumPy / custom visualiser processing
             xy = frame["xy_sub"]
             peak_v = max(peak_v, float(np.max(np.abs(xy))))
@@ -164,7 +164,7 @@ def main() -> None:
     parser.add_argument("--steps-per-capture", type=int, default=4, help="FDTD steps between captures")
     args = parser.parse_args()
 
-    ctx = ec_fdtd.WgpuContext()
+    ctx = ec_fdtd.GpuContext()
     total_steps = args.captures * args.steps_per_capture
     print(
         f"Profiling async FieldStreamer ({TEST_SIZE[0]}x{TEST_SIZE[1]}x{TEST_SIZE[2]} microstrip, "

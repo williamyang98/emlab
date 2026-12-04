@@ -245,7 +245,7 @@ def write_ffmpeg_mp4(path: Path, frames: list[NDArray[np.uint8]], fps: int = 30)
 # ---------------------------------------------------------------------------
 
 
-def build_microstrip_sim(ctx: ec_fdtd.WgpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
+def build_microstrip_sim(ctx: ec_fdtd.GpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
     """Builds a 3D FR-4 microstrip wave-propagation scene with rich 3D field structure."""
     nx, ny, nz = 128, 64, 24
     pml = (8, 8, 6, 6, 4, 4)
@@ -344,7 +344,7 @@ def program_slice_camera(frame_idx: int, total_frames: int, nz: int) -> ec_fdtd.
 
 
 def run_baseline_fdtd(
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
     total_frames: int,
     steps_per_frame: int,
 ) -> float:
@@ -365,7 +365,7 @@ def run_baseline_fdtd(
 
 
 def run_sync_render(
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
     renderer: ec_fdtd.OffscreenRenderer,
     view: str,
     total_frames: int,
@@ -395,7 +395,7 @@ def run_sync_render(
 
 
 async def run_async_pipelined_render(
-    ctx: ec_fdtd.WgpuContext,
+    ctx: ec_fdtd.GpuContext,
     renderer: ec_fdtd.OffscreenRenderer,
     view: str,
     total_frames: int,
@@ -421,7 +421,7 @@ async def run_async_pipelined_render(
             await asyncio.sleep(0.002)
 
     bg_task = asyncio.create_task(background_app_task())
-    in_flight: deque[ec_fdtd.PendingImageReadback] = deque()
+    in_flight: deque[ec_fdtd.ImageReadback] = deque()
     frames: list[NDArray[np.uint8]] = []
 
     t0 = time.perf_counter()
@@ -446,13 +446,13 @@ async def run_async_pipelined_render(
     # Backpressure bound: keep at most `max_in_flight` staged frames in flight
         if len(in_flight) >= max_in_flight:
             oldest = in_flight.popleft()
-            frames.append(await ec_fdtd.await_image_readback(oldest, poll_interval_s=0.0))
+            frames.append(await oldest)
         else:
             await asyncio.sleep(0.0)
 
     while in_flight:
         oldest = in_flight.popleft()
-        frames.append(await ec_fdtd.await_image_readback(oldest, poll_interval_s=0.0))
+        frames.append(await oldest)
 
     elapsed = time.perf_counter() - t0
     done_flag = True
@@ -480,7 +480,7 @@ def main() -> None:
         Path(tempfile.gettempdir()) / f"ec_fdtd_headless_{args.view}_{args.width}x{args.height}.avi"
     )
 
-    ctx = ec_fdtd.WgpuContext()
+    ctx = ec_fdtd.GpuContext()
     renderer = ec_fdtd.OffscreenRenderer(width=args.width, height=args.height, context=ctx)
     total_steps = args.frames * args.steps_per_frame
 

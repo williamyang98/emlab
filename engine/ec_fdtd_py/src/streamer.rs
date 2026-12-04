@@ -14,7 +14,7 @@ use pyo3::{
 };
 
 use crate::{
-    PyFieldView, PySimulation, PyWgpuContext, await_via_helper, invoke_py_callback,
+    PyFieldView, PyGpuContext, PyGpuStream, PySimulation, await_via_helper, invoke_py_callback,
     parse::{parse_axis, parse_field_component},
     resolve_context,
 };
@@ -98,15 +98,15 @@ pub(crate) fn parse_stride_3d(obj: Option<&Bound<'_, PyAny>>) -> PyResult<[usize
 }
 
 /// Non-blocking single-channel GPU-to-CPU field/slice/subvolume readback.
-#[pyclass(name = "PendingArrayReadback")]
-pub struct PyPendingArrayReadback {
+#[pyclass(name = "ArrayReadback")]
+pub struct PyArrayReadback {
     step: usize,
     field_name: &'static str,
     shape: Vec<usize>,
     pending: Option<PendingFieldReadback>,
 }
 
-impl PyPendingArrayReadback {
+impl PyArrayReadback {
     pub(crate) fn new(pending: PendingFieldReadback) -> Self {
         Self {
             step: pending.step(),
@@ -118,7 +118,7 @@ impl PyPendingArrayReadback {
 }
 
 #[pymethods]
-impl PyPendingArrayReadback {
+impl PyArrayReadback {
     #[getter]
     fn step(&self) -> usize {
         self.step
@@ -143,11 +143,18 @@ impl PyPendingArrayReadback {
 
     /// Polls the GPU non-blockingly and returns the extracted `float32` NumPy array once ready,
     /// or `None` if still in flight (or already consumed).
-    fn try_take<'py>(&mut self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f32>>> {
-        let pending = self.pending.as_mut()?;
-        let arr = pending.try_take()?;
+    fn try_take<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArrayDyn<f32>>>> {
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(None);
+        };
+        let Some(arr) = pending
+            .try_take_result()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        else {
+            return Ok(None);
+        };
         self.pending = None;
-        Some(arr.into_pyarray(py))
+        Ok(Some(arr.into_pyarray(py)))
     }
 
     /// Registers a one-shot callback invoked when the GPU readback completes (or immediately if
@@ -162,18 +169,71 @@ impl PyPendingArrayReadback {
     }
 
     fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        await_via_helper(slf.py(), slf.as_any(), "await_array_readback")
+        await_via_helper(slf.py(), slf.as_any(), "_await_readback")
     }
 
     /// Releases the GIL and waits until the GPU readback completes.
     fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
         let pending = self.pending.take().ok_or_else(|| {
-            PyRuntimeError::new_err("PendingArrayReadback has already been consumed")
+            PyRuntimeError::new_err("ArrayReadback has already been consumed")
         })?;
         let arr = py
             .detach(move || pending.wait_blocking())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(arr.into_pyarray(py))
+    }
+}
+
+/// Non-blocking multi-channel `StreamFrame` readback encoded onto an explicit `GpuStream`.
+#[pyclass(name = "StreamFrameReadback")]
+pub struct PyStreamFrameReadback {
+    pending: Option<gpu_common::GpuReadback<StreamFrame>>,
+}
+
+#[pymethods]
+impl PyStreamFrameReadback {
+    #[getter]
+    fn is_consumed(&self) -> bool {
+        self.pending
+            .as_ref()
+            .is_none_or(gpu_common::GpuReadback::is_consumed)
+    }
+
+    fn try_take(&mut self, py: Python<'_>) -> PyResult<Option<PyStreamFrame>> {
+        let Some(pending) = self.pending.as_mut() else {
+            return Ok(None);
+        };
+        let Some(frame) = pending
+            .try_take()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        self.pending = None;
+        Ok(Some(PyStreamFrame::from_rust(py, frame)?))
+    }
+
+    fn on_ready(&self, callback: Py<PyAny>) {
+        match self.pending.as_ref() {
+            Some(pending) => {
+                pending.on_ready(move || invoke_py_callback(callback));
+            }
+            None => invoke_py_callback(callback),
+        }
+    }
+
+    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        await_via_helper(slf.py(), slf.as_any(), "_await_readback")
+    }
+
+    fn wait(&mut self, py: Python<'_>) -> PyResult<PyStreamFrame> {
+        let pending = self.pending.take().ok_or_else(|| {
+            PyRuntimeError::new_err("StreamFrameReadback has already been consumed")
+        })?;
+        let frame = py
+            .detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        PyStreamFrame::from_rust(py, frame)
     }
 }
 
@@ -309,7 +369,7 @@ impl PyFieldStreamer {
     fn new(
         max_in_flight: usize,
         overflow: &str,
-        context: Option<&PyWgpuContext>,
+        context: Option<&PyGpuContext>,
     ) -> PyResult<Self> {
         if max_in_flight == 0 {
             return Err(PyValueError::new_err("max_in_flight must be >= 1"));
@@ -390,29 +450,61 @@ impl PyFieldStreamer {
         self.inner.clear_channels();
     }
 
-    /// Flushes `sim` and captures all registered channels in a single non-blocking GPU submission.
-    fn capture(&mut self, sim: &mut PySimulation) -> PyResult<bool> {
-        let s = sim.sim_mut();
-        s.flush();
-        let step = s.current_step();
-        let view = s.field_view();
-        let queued = self
-            .inner
-            .capture(&view, step)
-            .map_err(PyRuntimeError::new_err)?;
+    /// Captures all registered channels in a single non-blocking GPU submission.
+    /// Accepts either a `Simulation` (flushing it and defaulting `step` to `sim.current_step`)
+    /// or a detached `FieldView` (using `step`, defaulting to `0`).
+    #[pyo3(signature = (target, step = None))]
+    fn capture(&mut self, target: &Bound<'_, PyAny>, step: Option<usize>) -> PyResult<bool> {
+        let queued = if let Ok(mut sim_ref) = target.extract::<PyRefMut<'_, PySimulation>>() {
+            let s = sim_ref.sim_mut();
+            s.flush();
+            let resolved_step = step.unwrap_or_else(|| s.current_step());
+            let view = s.field_view();
+            self.inner
+                .capture(&view, resolved_step)
+                .map_err(PyRuntimeError::new_err)?
+        } else if let Ok(view_ref) = target.extract::<PyRef<'_, PyFieldView>>() {
+            self.inner
+                .capture(&view_ref.inner, step.unwrap_or(0))
+                .map_err(PyRuntimeError::new_err)?
+        } else {
+            return Err(PyValueError::new_err(
+                "Expected a Simulation or FieldView instance",
+            ));
+        };
         self.wake_activity_waiters();
         Ok(queued)
     }
 
-    /// Captures all registered channels from a detached `FieldView` at `step` without borrowing
-    /// `Simulation`.
-    fn capture_view(&mut self, view: &PyFieldView, step: usize) -> PyResult<bool> {
-        let queued = self
-            .inner
-            .capture(&view.inner, step)
-            .map_err(PyRuntimeError::new_err)?;
-        self.wake_activity_waiters();
-        Ok(queued)
+    /// Encodes a multi-channel capture directly onto an explicit `GpuStream`, returning a
+    /// `StreamFrameReadback` (or `None` if no channels are registered).
+    /// Accepts either a `Simulation` or a detached `FieldView`.
+    #[pyo3(signature = (stream, target, step = None))]
+    fn encode_capture(
+        &mut self,
+        stream: &mut PyGpuStream,
+        target: &Bound<'_, PyAny>,
+        step: Option<usize>,
+    ) -> PyResult<Option<PyStreamFrameReadback>> {
+        let s_stream = stream.stream_mut()?;
+        let pending = if let Ok(mut sim_ref) = target.extract::<PyRefMut<'_, PySimulation>>() {
+            let s = sim_ref.sim_mut();
+            s.flush();
+            let resolved_step = step.unwrap_or_else(|| s.current_step());
+            let view = s.field_view();
+            self.inner
+                .encode_capture(s_stream, &view, resolved_step)
+                .map_err(PyRuntimeError::new_err)?
+        } else if let Ok(view_ref) = target.extract::<PyRef<'_, PyFieldView>>() {
+            self.inner
+                .encode_capture(s_stream, &view_ref.inner, step.unwrap_or(0))
+                .map_err(PyRuntimeError::new_err)?
+        } else {
+            return Err(PyValueError::new_err(
+                "Expected a Simulation or FieldView instance",
+            ));
+        };
+        Ok(pending.map(|rb| PyStreamFrameReadback { pending: Some(rb) }))
     }
 
     /// Registers a one-shot callback invoked when the next frame completes, when new activity
