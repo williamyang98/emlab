@@ -3408,6 +3408,9 @@ dependencies = [
  "ndarray",
  "pollster",
  "visualiser_ui",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "wgpu",
 ]
 
