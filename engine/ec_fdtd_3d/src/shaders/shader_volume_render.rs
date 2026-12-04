@@ -317,42 +317,6 @@ impl ShaderVolumeRender {
             .expect("ShaderVolumeRender uniform staging must succeed");
         self.build_prepared(volume_view, params, settings.show_bounds)
     }
-
-    /// Ray marches `volume_view` into an offscreen `texture_view`.
-    pub fn create_pass(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        texture_view: &wgpu::TextureView,
-        volume_view: &wgpu::TextureView,
-        params: &mut GpuBufferBinding<Params>,
-        settings: RenderSettings,
-    ) {
-        let prepared = self.prepare_draw(queue, volume_view, params, settings);
-        let background = wgpu::Color {
-            r: settings.background.r as f64,
-            g: settings.background.g as f64,
-            b: settings.background.b as f64,
-            a: settings.background.a as f64,
-        };
-        let mut pass = command_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(&format!("{}:render_pass", self.label)),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: texture_view,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(background),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        prepared.draw(&mut pass);
-    }
 }
 
 fn create_pipelines(

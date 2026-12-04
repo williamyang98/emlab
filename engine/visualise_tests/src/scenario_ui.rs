@@ -5,6 +5,7 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
+    grid::FieldView,
     probes::PendingProbeReadback,
 };
 use ec_fdtd_scenarios::{
@@ -26,7 +27,6 @@ use ndarray::Array2;
 
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
-    ec_fdtd_3d_viewer::GridComponents,
     overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
 };
 
@@ -570,8 +570,8 @@ impl ScenarioDriver {
 }
 
 impl SimulationDriver for ScenarioDriver {
-    fn grid_components(&self) -> GridComponents {
-        (&self.built.sim.setup().grid).into()
+    fn field_view(&self) -> FieldView {
+        self.built.sim.field_view()
     }
 
     fn status(&self) -> DriverStatus {

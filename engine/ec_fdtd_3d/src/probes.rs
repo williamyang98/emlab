@@ -296,7 +296,6 @@ pub struct ProbeRecorder {
     descriptors_dirty: bool,
     bind_groups_dirty: bool,
     output: Option<wgpu::Buffer>,
-    index_staging: Option<wgpu::Buffer>,
     capacity: usize,
     recorded_samples: usize,
 }
@@ -339,7 +338,6 @@ impl ProbeRecorder {
             descriptors_dirty: true,
             bind_groups_dirty: true,
             output: None,
-            index_staging: None,
             capacity: 0,
             recorded_samples: 0,
         }
@@ -417,219 +415,15 @@ impl ProbeRecorder {
             group.bind_group = None;
         }
         self.output = None;
-        self.index_staging = None;
         self.capacity = 0;
         self.recorded_samples = 0;
         self.descriptors_dirty = true;
         self.bind_groups_dirty = true;
     }
 
-    /// Ensures the GPU recording buffer can hold at least `min_capacity` samples.
-    ///
-    /// If growing an active recording (`recorded_samples > 0`), existing GPU samples are preserved
-    /// via a GPU-to-GPU buffer copy. Callers must flush any pending command encoder that writes to
-    /// the previous output buffer before calling `reserve`.
-    pub fn reserve(&mut self, queue: &wgpu::Queue, min_capacity: usize) {
-        if self.specs.is_empty() || min_capacity == 0 {
-            return;
-        }
-        if self.output.is_some() && self.capacity >= min_capacity {
-            return;
-        }
-
-        let new_capacity = self
-            .capacity
-            .saturating_mul(2)
-            .max(min_capacity)
-            .max(64);
-        let num_probes = self.specs.len();
-        let elem_bytes = std::mem::size_of::<f32>() as u64;
-        let new_size_bytes = (new_capacity as u64) * (num_probes as u64) * elem_bytes;
-
-        let new_output = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe_recorder:output"),
-            size: new_size_bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        if let Some(old_output) = &self.output
-            && self.recorded_samples > 0
-        {
-            let copy_bytes = (self.recorded_samples as u64) * (num_probes as u64) * elem_bytes;
-            let mut encoder =
-                self.device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("probe_recorder:grow_copy"),
-                    });
-            encoder.copy_buffer_to_buffer(old_output, 0, &new_output, 0, copy_bytes);
-            queue.submit([encoder.finish()]);
-        }
-
-        let indices: Vec<u32> = (0..new_capacity as u32).collect();
-        let index_staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe_recorder:index_staging"),
-            size: (new_capacity * std::mem::size_of::<u32>()) as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&index_staging, 0, bytemuck::cast_slice(&indices));
-
-        self.output = Some(new_output);
-        self.index_staging = Some(index_staging);
-        self.capacity = new_capacity;
-        self.bind_groups_dirty = true;
-    }
-
-    /// Uploads probe descriptors / component metadata (if dirty), reserves capacity for at
-    /// least `min_capacity` samples, and builds cached probe bind groups.
-    pub fn prepare(&mut self, queue: &wgpu::Queue, grid: &Grid, min_capacity: usize) {
-        if self.specs.is_empty() {
-            return;
-        }
-        self.reserve(queue, min_capacity.max(self.recorded_samples + 1));
-
-        if self.descriptors_dirty {
-            let mut grouped: [Vec<ProbeDesc>; 6] = std::array::from_fn(|_| Vec::new());
-            for (slot, spec) in self.specs.iter().enumerate() {
-                spec.validate(grid)
-                    .expect("ProbeSpec must remain within grid bounds");
-                grouped[spec.field.index()].push(ProbeDesc {
-                    offset_x: spec.offset.x,
-                    offset_y: spec.offset.y,
-                    offset_z: spec.offset.z,
-                    reduction: spec.reduction as u32,
-                    size_x: spec.size.x,
-                    size_y: spec.size.y,
-                    size_z: spec.size.z,
-                    output_slot: slot as u32,
-                    stride_x: spec.stride.x,
-                    stride_y: spec.stride.y,
-                    stride_z: spec.stride.z,
-                    sample_stride: spec.sample_stride,
-                });
-            }
-
-            for component in FieldComponent::ALL {
-                let idx = component.index();
-                let descs = &grouped[idx];
-                let [nz, ny, nx] = component.shape(grid);
-                let group = &mut self.groups[idx];
-                group.params.cpu = ComponentParams {
-                    data_size_x: nx as u32,
-                    data_size_y: ny as u32,
-                    data_size_z: nz as u32,
-                    probe_count: descs.len() as u32,
-                };
-                group.params.write(queue);
-
-                if descs.is_empty() {
-                    group.descriptors = None;
-                    group.bind_group = None;
-                } else {
-                    let bytes: &[u8] = bytemuck::cast_slice(descs);
-                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(&format!("probe_recorder:descs_{component:?}")),
-                        size: bytes.len() as wgpu::BufferAddress,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    queue.write_buffer(&buffer, 0, bytes);
-                    group.descriptors = Some(buffer);
-                }
-            }
-
-            self.cursor.cpu = SampleCursor {
-                sample_index: 0,
-                total_probes: self.specs.len() as u32,
-                _pad_0: 0,
-                _pad_1: 0,
-            };
-            self.cursor.write(queue);
-            self.descriptors_dirty = false;
-            self.bind_groups_dirty = true;
-        }
-
-        if self.bind_groups_dirty {
-            let output_buffer = self
-                .output
-                .as_ref()
-                .expect("ProbeRecorder output buffer must be allocated");
-            for component in FieldComponent::ALL {
-                let group = &mut self.groups[component.index()];
-                if let Some(descs_buffer) = &group.descriptors {
-                    let field = component.array(grid);
-                    group.bind_group = Some(self.kernel.create_bind_group(
-                        &group.params,
-                        &self.cursor,
-                        field,
-                        descs_buffer,
-                        output_buffer,
-                    ));
-                } else {
-                    group.bind_group = None;
-                }
-            }
-            self.bind_groups_dirty = false;
-        }
-    }
-
-    /// Encodes GPU sampling of all probes into row `sample_index` of the output buffer.
-    ///
-    /// Call [`ProbeRecorder::prepare`] first with `min_capacity > sample_index`.
-    pub fn encode_sample_at(
-        &mut self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        _grid: &Grid,
-        sample_index: usize,
-    ) {
-        if self.specs.is_empty() {
-            return;
-        }
-        assert!(
-            !self.descriptors_dirty && !self.bind_groups_dirty,
-            "ProbeRecorder::prepare() must be called before encode_sample_at()"
-        );
-        assert!(
-            sample_index < self.capacity,
-            "Sample index {sample_index} exceeds reserved probe capacity {}",
-            self.capacity
-        );
-
-        let index_staging = self
-            .index_staging
-            .as_ref()
-            .expect("ProbeRecorder index staging buffer must be allocated");
-
-        let index_byte_offset = (sample_index * std::mem::size_of::<u32>()) as u64;
-        command_encoder.copy_buffer_to_buffer(
-            index_staging,
-            index_byte_offset,
-            &self.cursor.gpu.data,
-            SAMPLE_INDEX_BYTE_OFFSET,
-            std::mem::size_of::<u32>() as u64,
-        );
-
-        for component in FieldComponent::ALL {
-            let group = &self.groups[component.index()];
-            let Some(bind_group) = &group.bind_group else {
-                continue;
-            };
-            self.kernel.create_pass_with_bind_group(
-                command_encoder,
-                group.params.cpu.probe_count,
-                bind_group,
-            );
-        }
-
-        self.recorded_samples = self.recorded_samples.max(sample_index + 1);
-    }
-
-    /// Stream-ordered variant of [`Self::reserve`]: grows the GPU output buffer inside `stream`
-    /// without forcing a flush/submit.
-    pub fn reserve_stream(&mut self, stream: &mut GpuStream, min_capacity: usize) {
+    /// Ensures the GPU recording buffer can hold at least `min_capacity` samples, preserving
+    /// earlier samples via a stream-ordered GPU-to-GPU buffer copy when growing.
+    pub fn reserve(&mut self, stream: &mut GpuStream, min_capacity: usize) {
         if self.specs.is_empty() || min_capacity == 0 {
             return;
         }
@@ -664,31 +458,18 @@ impl ProbeRecorder {
                 .copy_buffer_to_buffer(old_output, 0, &new_output, 0, copy_bytes);
         }
 
-        // Freshly allocated staging table for legacy `encode_sample_at(&mut CommandEncoder, ...)`.
-        let indices: Vec<u32> = (0..new_capacity as u32).collect();
-        let index_staging = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe_recorder:index_staging"),
-            size: (new_capacity * std::mem::size_of::<u32>()) as wgpu::BufferAddress,
-            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        stream
-            .queue()
-            .write_buffer(&index_staging, 0, bytemuck::cast_slice(&indices));
-
         self.output = Some(new_output);
-        self.index_staging = Some(index_staging);
         self.capacity = new_capacity;
         self.bind_groups_dirty = true;
     }
 
-    /// Stream-ordered variant of [`Self::prepare`]: grows capacity, stages metadata uniforms into
-    /// `stream`, and rebuilds probe bind groups without forcing a flush.
-    pub fn prepare_stream(&mut self, stream: &mut GpuStream, grid: &Grid, min_capacity: usize) {
+    /// Grows capacity, stages probe metadata uniforms onto `stream`, and rebuilds cached bind
+    /// groups without forcing a flush.
+    pub fn prepare(&mut self, stream: &mut GpuStream, grid: &Grid, min_capacity: usize) {
         if self.specs.is_empty() {
             return;
         }
-        self.reserve_stream(stream, min_capacity.max(self.recorded_samples + 1));
+        self.reserve(stream, min_capacity.max(self.recorded_samples + 1));
 
         if self.descriptors_dirty {
             let mut grouped: [Vec<ProbeDesc>; 6] = std::array::from_fn(|_| Vec::new());
@@ -783,7 +564,7 @@ impl ProbeRecorder {
 
     /// Stream-ordered GPU probe sampling at `sample_index`, staging the 4-byte cursor index
     /// directly onto `stream` (automatically preparing/growing capacity in stream order if needed).
-    pub fn encode_sample_at_stream(
+    pub fn encode_sample_at(
         &mut self,
         stream: &mut GpuStream,
         grid: &Grid,
@@ -793,7 +574,7 @@ impl ProbeRecorder {
             return;
         }
         if self.needs_prepare(sample_index + 1) {
-            self.prepare_stream(stream, grid, sample_index + 1);
+            self.prepare(stream, grid, sample_index + 1);
         }
         let idx_u32 = sample_index as u32;
         stream
@@ -817,21 +598,9 @@ impl ProbeRecorder {
     }
 
     /// Stream-ordered GPU probe sampling into the next sequential slot (`recorded_samples`).
-    pub fn encode_sample_next_stream(&mut self, stream: &mut GpuStream, grid: &Grid) -> usize {
+    pub fn encode_sample_next(&mut self, stream: &mut GpuStream, grid: &Grid) -> usize {
         let slot = self.recorded_samples;
-        self.encode_sample_at_stream(stream, grid, slot);
-        slot
-    }
-
-    /// Encodes GPU sampling into the next sequential sample slot (`recorded_samples`) and returns
-    /// that slot index.
-    pub fn encode_sample_next(
-        &mut self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        grid: &Grid,
-    ) -> usize {
-        let slot = self.recorded_samples;
-        self.encode_sample_at(command_encoder, grid, slot);
+        self.encode_sample_at(stream, grid, slot);
         slot
     }
 
@@ -858,17 +627,6 @@ impl ProbeRecorder {
             )
             .expect("ProbeRecorder output buffer size must cover recorded samples");
         Some(readback)
-    }
-
-    /// Reads all recorded probe samples back to CPU as an `Array2<f32>` of shape
-    /// `[recorded_samples, num_probes]` using a pooled, non-blocking [`GpuReadback`].
-    pub async fn read_all(&self, ctx: &GpuContext) -> Array2<f32> {
-        let num_probes = self.specs.len();
-        let num_samples = self.recorded_samples;
-        let Some(rb) = self.begin_read_all(ctx) else {
-            return Array2::zeros((num_samples, num_probes));
-        };
-        rb.await.expect("Failed to read GPU probe samples")
     }
 
     /// Starts a non-blocking GPU-to-CPU snapshot of all currently recorded probe samples.
@@ -1125,17 +883,4 @@ pub fn encode_read_field(
     stream
         .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape: field.shape })
         .expect("Field GPU buffer must be readable")
-}
-
-/// Reads one full 3D field component from GPU into a freshly allocated `Array3<f32>`
-/// (`shape = [nz, ny, nx]`) using `ctx`'s pooled staging allocator.
-pub async fn read_field_from_gpu(
-    ctx: &GpuContext,
-    grid: &Grid,
-    component: FieldComponent,
-) -> Array3<f32> {
-    let mut stream = ctx.stream(Some("read_field_from_gpu"));
-    let rb = encode_read_field(&mut stream, grid, component);
-    stream.submit();
-    rb.await.expect("Failed to read 3D field from GPU")
 }

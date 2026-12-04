@@ -3,7 +3,6 @@ use ec_fdtd_3d::grid::FieldView;
 use pyo3::prelude::*;
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
-    ec_fdtd_3d_viewer::GridComponents,
     overlays::{OverlayVisibility, SceneOverlay},
 };
 
@@ -80,7 +79,7 @@ impl PyCallbackDriver {
 }
 
 impl SimulationDriver for PyCallbackDriver {
-    fn grid_components(&self) -> GridComponents {
+    fn field_view(&self) -> FieldView {
         self.field_view.clone()
     }
 

@@ -284,15 +284,16 @@ impl PyFieldStreamer {
         spec: StreamChannelSpec,
     ) -> PyResult<usize> {
         if let Ok(sim_ref) = target.extract::<PyRef<'_, PySimulation>>() {
+            let view = sim_ref.sim().field_view();
             return self
                 .inner
-                .add_channel(&sim_ref.sim().setup().grid, spec)
+                .add_channel(&view, spec)
                 .map_err(PyValueError::new_err);
         }
         if let Ok(view_ref) = target.extract::<PyRef<'_, PyFieldView>>() {
             return self
                 .inner
-                .add_channel_view(&view_ref.inner, spec)
+                .add_channel(&view_ref.inner, spec)
                 .map_err(PyValueError::new_err);
         }
         Err(PyValueError::new_err(
@@ -394,9 +395,10 @@ impl PyFieldStreamer {
         let s = sim.sim_mut();
         s.flush();
         let step = s.current_step();
+        let view = s.field_view();
         let queued = self
             .inner
-            .capture(&s.setup().grid, step)
+            .capture(&view, step)
             .map_err(PyRuntimeError::new_err)?;
         self.wake_activity_waiters();
         Ok(queued)
@@ -407,7 +409,7 @@ impl PyFieldStreamer {
     fn capture_view(&mut self, view: &PyFieldView, step: usize) -> PyResult<bool> {
         let queued = self
             .inner
-            .capture_view(&view.inner, step)
+            .capture(&view.inner, step)
             .map_err(PyRuntimeError::new_err)?;
         self.wake_activity_waiters();
         Ok(queued)

@@ -6,7 +6,7 @@ use crate::{
     lumped::{LumpedElement, PecSheet},
     probes::{
         FieldComponent, MicrostripPortSpec, PendingProbeReadback, PortProbe, ProbeRecorder,
-        ProbeSpec, encode_read_field, read_field_from_gpu,
+        ProbeSpec, encode_read_field,
     },
     runner::{Engine, Setup, StepBindGroups},
     shaders::kernel_extract_subvolume::KernelExtractSubvolume,
@@ -539,8 +539,6 @@ fn count_stride_hits(start_step: usize, steps: usize, stride: usize) -> usize {
 ///   [`Simulation::record_probes`]), allowing custom Rust/Python update loops and mid-step hooks.
 pub struct Simulation {
     ctx: GpuContext,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
     engine: Engine,
     setup: Setup,
     probes: ProbeRecorder,
@@ -556,14 +554,10 @@ pub struct Simulation {
 impl Simulation {
     /// Creates a new simulation sharing `ctx`'s pooled staging buffers and completion poller.
     pub fn with_context(ctx: GpuContext, setup: Setup) -> Self {
-        let device = ctx.device.clone();
-        let queue = ctx.queue.clone();
-        let engine = Engine::new(device.clone());
-        let probes = ProbeRecorder::new(device.clone());
+        let engine = Engine::new(ctx.device.clone());
+        let probes = ProbeRecorder::new(ctx.device.clone());
         Self {
             ctx,
-            device,
-            queue,
             engine,
             setup,
             probes,
@@ -603,11 +597,11 @@ impl Simulation {
     }
 
     pub fn device(&self) -> &wgpu::Device {
-        &self.device
+        &self.ctx.device
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
-        &self.queue
+        &self.ctx.queue
     }
 
     pub fn setup(&self) -> &Setup {
@@ -652,8 +646,10 @@ impl Simulation {
     /// Uploads raw grid materials and CPML profiles and executes the GPU bake kernels.
     pub fn bake_materials(&mut self) {
         self.flush();
+        let mut stream = self.ctx.stream(Some("simulation:bake_materials"));
         self.engine
-            .bake_materials_to_gpu(&self.queue, &mut self.setup);
+            .encode_bake_materials(&mut stream, &mut self.setup);
+        stream.submit();
         self.field_uniforms_dirty = true;
         self.source_uniforms_dirty = true;
         self.cached_bind_groups = None;
@@ -673,7 +669,8 @@ impl Simulation {
     /// `current_step` to 0.
     pub fn reset_fields(&mut self) {
         self.flush();
-        self.engine.reset_fields_on_gpu(&self.queue, &self.setup);
+        self.engine
+            .reset_fields_on_gpu(&self.ctx.queue, &self.setup);
         self.probes.clear_samples();
         self.current_step = 0;
     }
@@ -701,7 +698,7 @@ impl Simulation {
             .as_slice()
             .expect("standard-layout Array3 is contiguous");
         let bytes = bytemuck::cast_slice(slice);
-        self.queue.write_buffer(&target.data, 0, bytes);
+        self.ctx.queue.write_buffer(&target.data, 0, bytes);
         Ok(())
     }
 
@@ -773,8 +770,9 @@ impl Simulation {
 
     pub fn reserve_probe_samples(&mut self, min_capacity: usize) {
         if self.probes.needs_grow(min_capacity) {
-            self.flush();
-            self.probes.reserve(&self.queue, min_capacity);
+            let mut stream = self.stream(Some("simulation:reserve_probes"));
+            self.probes.reserve(&mut stream, min_capacity);
+            stream.submit();
         }
     }
 
@@ -902,8 +900,7 @@ impl Simulation {
         {
             let new_samples = count_stride_hits(self.current_step, steps, stride);
             let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes
-                .prepare_stream(stream, &self.setup.grid, total_needed);
+            self.probes.prepare(stream, &self.setup.grid, total_needed);
         }
 
         for _ in 0..steps {
@@ -915,8 +912,54 @@ impl Simulation {
                 && !self.probes.is_empty()
                 && self.current_step.is_multiple_of(stride)
             {
-                self.probes
-                    .encode_sample_next_stream(stream, &self.setup.grid);
+                self.probes.encode_sample_next(stream, &self.setup.grid);
+            }
+        }
+    }
+
+    /// Encodes `steps` FDTD steps driven by a streaming generator `source_fn(step_index, source_index)`
+    /// staged directly onto `stream`.
+    pub fn encode_generator<F>(
+        &mut self,
+        stream: &mut GpuStream,
+        steps: usize,
+        record_stride: Option<usize>,
+        mut source_fn: F,
+    ) where
+        F: FnMut(usize, usize) -> f32,
+    {
+        if steps == 0 {
+            return;
+        }
+        let stride = record_stride.filter(|&s| s > 0);
+        self.ensure_uniforms_on_stream(stream);
+        self.ensure_step_bind_groups();
+
+        if let Some(stride) = stride
+            && !self.probes.is_empty()
+        {
+            let new_samples = count_stride_hits(self.current_step, steps, stride);
+            let total_needed = self.probes.recorded_samples() + new_samples;
+            self.probes.prepare(stream, &self.setup.grid, total_needed);
+        }
+
+        let start_step = self.current_step;
+        for local in 0..steps {
+            for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
+                let val = source_fn(start_step + local, src_idx);
+                source
+                    .stage_value(stream, val)
+                    .expect("source value staging must succeed");
+            }
+            let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+            self.engine
+                .encode_step_fdtd_cached(stream.encoder(), bind_groups);
+            self.current_step += 1;
+            if let Some(stride) = stride
+                && !self.probes.is_empty()
+                && self.current_step.is_multiple_of(stride)
+            {
+                self.probes.encode_sample_next(stream, &self.setup.grid);
             }
         }
     }
@@ -937,40 +980,10 @@ impl Simulation {
             ));
         }
         let total_steps = waveforms.ncols();
-        if total_steps == 0 {
-            return Ok(());
-        }
-        let stride = record_stride.filter(|&s| s > 0);
-        self.ensure_uniforms_on_stream(stream);
-        self.ensure_step_bind_groups();
-
-        if let Some(stride) = stride
-            && !self.probes.is_empty()
-        {
-            let new_samples = count_stride_hits(self.current_step, total_steps, stride);
-            let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes
-                .prepare_stream(stream, &self.setup.grid, total_needed);
-        }
-
-        for wf_step in 0..total_steps {
-            for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
-                source
-                    .stage_value(stream, waveforms[[src_idx, wf_step]])
-                    .map_err(|e| e.to_string())?;
-            }
-            let bind_groups = self.cached_bind_groups.as_ref().unwrap();
-            self.engine
-                .encode_step_fdtd_cached(stream.encoder(), bind_groups);
-            self.current_step += 1;
-            if let Some(stride) = stride
-                && !self.probes.is_empty()
-                && self.current_step.is_multiple_of(stride)
-            {
-                self.probes
-                    .encode_sample_next_stream(stream, &self.setup.grid);
-            }
-        }
+        let start_step = self.current_step;
+        self.encode_generator(stream, total_steps, record_stride, |step, src_idx| {
+            waveforms[[src_idx, step - start_step]]
+        });
         Ok(())
     }
 
@@ -979,10 +992,7 @@ impl Simulation {
         if self.probes.is_empty() {
             return None;
         }
-        Some(
-            self.probes
-                .encode_sample_next_stream(stream, &self.setup.grid),
-        )
+        Some(self.probes.encode_sample_next(stream, &self.setup.grid))
     }
 
     /// Encodes a pooled GPU-to-CPU readback of all currently recorded probe samples onto `stream`.
@@ -1008,12 +1018,14 @@ impl Simulation {
         index: usize,
         stride_2d: [usize; 2],
     ) -> Result<PendingFieldReadback, String> {
-        let shape = component.shape(&self.setup.grid);
+        let view = self.field_view();
+        let shape = view.field_shape(component);
         let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape)?;
+        let device = self.ctx.device.clone();
         let kernel = self
             .extract_kernel
-            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
-        encode_read_channel(stream, kernel, &self.setup.grid, self.current_step, &spec)
+            .get_or_insert_with(|| KernelExtractSubvolume::new(device));
+        encode_read_channel(stream, kernel, &view, self.current_step, &spec)
     }
 
     /// Encodes a pooled GPU-to-CPU 3D ROI/strided subvolume readback onto `stream`.
@@ -1025,7 +1037,8 @@ impl Simulation {
         box_size: Option<[usize; 3]>,
         stride: [usize; 3],
     ) -> Result<PendingFieldReadback, String> {
-        let shape = component.shape(&self.setup.grid);
+        let view = self.field_view();
+        let shape = view.field_shape(component);
         let spec = StreamChannelSpec::subvolume(
             "subvolume",
             component,
@@ -1034,17 +1047,18 @@ impl Simulation {
             stride,
             shape,
         )?;
+        let device = self.ctx.device.clone();
         let kernel = self
             .extract_kernel
-            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
-        encode_read_channel(stream, kernel, &self.setup.grid, self.current_step, &spec)
+            .get_or_insert_with(|| KernelExtractSubvolume::new(device));
+        encode_read_channel(stream, kernel, &view, self.current_step, &spec)
     }
 
     /// Encodes GPU domain-energy reduction (`sum(Vx^2+Vy^2+Vz^2)`, `sum(Ix^2+Iy^2+Iz^2)`) and
     /// pooled readback directly onto `stream`, returning a standalone `'static` [`GpuReadback`].
     pub fn encode_sample_energies(&mut self, stream: &mut GpuStream) -> GpuReadback<(f32, f32)> {
         if self.energy_monitor.is_none() {
-            let mut monitor = ProbeRecorder::new(self.device.clone());
+            let mut monitor = ProbeRecorder::new(self.ctx.device.clone());
             for component in FieldComponent::ALL {
                 let spec = ProbeSpec::domain_energy(
                     format!("_energy_{component:?}"),
@@ -1059,7 +1073,7 @@ impl Simulation {
         }
         let monitor = self.energy_monitor.as_mut().unwrap();
         monitor.clear_samples();
-        monitor.encode_sample_at_stream(stream, &self.setup.grid, 0);
+        monitor.encode_sample_at(stream, &self.setup.grid, 0);
         monitor
             .encode_read_all(stream)
             .expect("energy monitor must produce a readback")
@@ -1243,7 +1257,7 @@ impl Simulation {
         F: FnOnce(&wgpu::Device, &mut wgpu::CommandEncoder, &Setup),
     {
         let mut stream = self.take_or_new_pending_stream();
-        hook(&self.device, stream.encoder(), &self.setup);
+        hook(&self.ctx.device, stream.encoder(), &self.setup);
         self.pending_stream = Some(stream);
     }
 
@@ -1303,7 +1317,7 @@ impl Simulation {
         {
             let new_samples = count_stride_hits(self.current_step, steps, stride);
             let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes.reserve(&self.queue, total_needed);
+            self.reserve_probe_samples(total_needed);
         }
 
         let mut remaining = steps;
@@ -1332,59 +1346,10 @@ impl Simulation {
             ));
         }
         let total_steps = waveforms.ncols();
-        if total_steps == 0 {
-            return Ok(());
-        }
-        let batch_size = batch_size.max(1);
-        let stride = record_stride.filter(|&s| s > 0);
-        self.flush();
-
-        if let Some(stride) = stride
-            && !self.probes.is_empty()
-        {
-            let new_samples = count_stride_hits(self.current_step, total_steps, stride);
-            let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes.reserve(&self.queue, total_needed);
-        }
-
-        let mut step_offset = 0;
-        while step_offset < total_steps {
-            let chunk = (total_steps - step_offset).min(batch_size);
-            let mut stream = self.ctx.stream(Some("simulation:run_waveforms_batch"));
-            self.ensure_uniforms_on_stream(&mut stream);
-            self.ensure_step_bind_groups();
-
-            if let Some(stride) = stride
-                && !self.probes.is_empty()
-            {
-                let new_samples = count_stride_hits(self.current_step, chunk, stride);
-                let total_needed = self.probes.recorded_samples() + new_samples;
-                self.probes
-                    .prepare_stream(&mut stream, &self.setup.grid, total_needed);
-            }
-
-            for local in 0..chunk {
-                let wf_step = step_offset + local;
-                for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
-                    source
-                        .stage_value(&mut stream, waveforms[[src_idx, wf_step]])
-                        .map_err(|e| e.to_string())?;
-                }
-                let bind_groups = self.cached_bind_groups.as_ref().unwrap();
-                self.engine
-                    .encode_step_fdtd_cached(stream.encoder(), bind_groups);
-                self.current_step += 1;
-                if let Some(stride) = stride
-                    && !self.probes.is_empty()
-                    && self.current_step.is_multiple_of(stride)
-                {
-                    self.probes
-                        .encode_sample_next_stream(&mut stream, &self.setup.grid);
-                }
-            }
-            stream.submit();
-            step_offset += chunk;
-        }
+        let start_step = self.current_step;
+        self.run_with_generator(total_steps, batch_size, record_stride, |step, src_idx| {
+            waveforms[[src_idx, step - start_step]]
+        });
         Ok(())
     }
 
@@ -1411,45 +1376,14 @@ impl Simulation {
         {
             let new_samples = count_stride_hits(self.current_step, steps, stride);
             let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes.reserve(&self.queue, total_needed);
+            self.reserve_probe_samples(total_needed);
         }
 
         let mut remaining = steps;
         while remaining > 0 {
             let chunk = remaining.min(batch_size);
-            let chunk_start_step = self.current_step;
             let mut stream = self.ctx.stream(Some("simulation:run_generator_batch"));
-            self.ensure_uniforms_on_stream(&mut stream);
-            self.ensure_step_bind_groups();
-
-            if let Some(stride) = stride
-                && !self.probes.is_empty()
-            {
-                let new_samples = count_stride_hits(self.current_step, chunk, stride);
-                let total_needed = self.probes.recorded_samples() + new_samples;
-                self.probes
-                    .prepare_stream(&mut stream, &self.setup.grid, total_needed);
-            }
-
-            for local in 0..chunk {
-                for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
-                    let val = source_fn(chunk_start_step + local, src_idx);
-                    source
-                        .stage_value(&mut stream, val)
-                        .expect("source value staging must succeed");
-                }
-                let bind_groups = self.cached_bind_groups.as_ref().unwrap();
-                self.engine
-                    .encode_step_fdtd_cached(stream.encoder(), bind_groups);
-                self.current_step += 1;
-                if let Some(stride) = stride
-                    && !self.probes.is_empty()
-                    && self.current_step.is_multiple_of(stride)
-                {
-                    self.probes
-                        .encode_sample_next_stream(&mut stream, &self.setup.grid);
-                }
-            }
+            self.encode_generator(&mut stream, chunk, stride, &mut source_fn);
             stream.submit();
             remaining -= chunk;
         }
@@ -1458,8 +1392,12 @@ impl Simulation {
     /// Flushes pending GPU work and reads all recorded probe samples as an `Array2<f32>` of shape
     /// `[recorded_samples, num_probes]`.
     pub async fn read_probes(&mut self) -> Array2<f32> {
-        self.flush();
-        self.probes.read_all(&self.ctx).await
+        let num_probes = self.probes.len();
+        let num_samples = self.probes.recorded_samples();
+        let Some(rb) = self.begin_read_probes() else {
+            return Array2::zeros((num_samples, num_probes));
+        };
+        rb.await.expect("Failed to read GPU probe samples")
     }
 
     /// Flushes pending GPU work and initiates a non-blocking GPU probe readback suitable for
@@ -1585,8 +1523,10 @@ impl Simulation {
 
     /// Flushes pending GPU work and reads one full 3D field component (`shape = [nz, ny, nx]`).
     pub async fn read_field(&mut self, component: FieldComponent) -> Array3<f32> {
-        self.flush();
-        read_field_from_gpu(&self.ctx, &self.setup.grid, component).await
+        let mut stream = self.stream(Some("simulation:read_field"));
+        let rb = self.encode_read_field(&mut stream, component);
+        stream.submit();
+        rb.await.expect("Failed to read 3D field from GPU")
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of a 2D slice along `axis` (`X`, `Y`, or `Z`).
@@ -1598,18 +1538,14 @@ impl Simulation {
         stride_2d: [usize; 2],
     ) -> Result<PendingFieldReadback, String> {
         self.flush();
-        let shape = component.shape(&self.setup.grid);
+        let view = self.field_view();
+        let shape = view.field_shape(component);
         let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape)?;
+        let device = self.ctx.device.clone();
         let kernel = self
             .extract_kernel
-            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
-        begin_read_channel(
-            &self.ctx,
-            kernel,
-            &self.setup.grid,
-            self.current_step,
-            &spec,
-        )
+            .get_or_insert_with(|| KernelExtractSubvolume::new(device));
+        begin_read_channel(&self.ctx, kernel, &view, self.current_step, &spec)
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of a 3D ROI / strided downsampled subvolume.
@@ -1621,7 +1557,8 @@ impl Simulation {
         stride: [usize; 3],
     ) -> Result<PendingFieldReadback, String> {
         self.flush();
-        let shape = component.shape(&self.setup.grid);
+        let view = self.field_view();
+        let shape = view.field_shape(component);
         let spec = StreamChannelSpec::subvolume(
             "subvolume",
             component,
@@ -1630,16 +1567,11 @@ impl Simulation {
             stride,
             shape,
         )?;
+        let device = self.ctx.device.clone();
         let kernel = self
             .extract_kernel
-            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
-        begin_read_channel(
-            &self.ctx,
-            kernel,
-            &self.setup.grid,
-            self.current_step,
-            &spec,
-        )
+            .get_or_insert_with(|| KernelExtractSubvolume::new(device));
+        begin_read_channel(&self.ctx, kernel, &view, self.current_step, &spec)
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = [nz, ny, nx]`).

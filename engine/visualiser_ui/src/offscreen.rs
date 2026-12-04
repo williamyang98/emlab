@@ -7,7 +7,7 @@
 
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ec_fdtd_3d::{
-    grid::{FieldView, Grid},
+    grid::FieldView,
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,
@@ -409,7 +409,7 @@ impl OffscreenRenderer {
     /// without borrowing `Grid` or `Simulation` and without CPU readback.
     ///
     /// Uniforms are staged in stream order so multiple cameras can be encoded onto one [`GpuStream`].
-    pub fn encode_volume_view_to_texture(
+    pub fn encode_volume_to_texture(
         &mut self,
         stream: &mut GpuStream,
         view: &FieldView,
@@ -512,23 +512,9 @@ impl OffscreenRenderer {
         }
     }
 
-    /// Encodes a zero-copy 3D volume ray-march render directly into `target` on `stream` without
-    /// CPU readback.
-    pub fn encode_volume_to_texture(
-        &mut self,
-        stream: &mut GpuStream,
-        grid: &Grid,
-        cfg: &VolumeCameraConfig,
-        target: &wgpu::TextureView,
-        viewport: (u32, u32),
-    ) {
-        let view = grid.field_view();
-        self.encode_volume_view_to_texture(stream, &view, cfg, target, viewport);
-    }
-
     /// Encodes a zero-copy 2D Z-slice render from a detached [`FieldView`] directly into `target`
     /// on `stream` without borrowing `Grid` or `Simulation` and without CPU readback.
-    pub fn encode_slice_view_to_texture(
+    pub fn encode_slice_to_texture(
         &mut self,
         stream: &mut GpuStream,
         view: &FieldView,
@@ -645,20 +631,6 @@ impl OffscreenRenderer {
         }
     }
 
-    /// Encodes a zero-copy 2D Z-slice render directly into `target` on `stream` without CPU
-    /// readback.
-    pub fn encode_slice_to_texture(
-        &mut self,
-        stream: &mut GpuStream,
-        grid: &Grid,
-        cfg: &SliceCameraConfig,
-        target: &wgpu::TextureView,
-        viewport: (u32, u32),
-    ) {
-        let view = grid.field_view();
-        self.encode_slice_view_to_texture(stream, &view, cfg, target, viewport);
-    }
-
     fn enqueue_color_readback(&self, stream: &mut GpuStream) -> PendingImageReadback {
         stream
             .read_texture_2d(
@@ -677,7 +649,7 @@ impl OffscreenRenderer {
 
     /// Encodes a 3D volume render from a detached [`FieldView`] into the internal offscreen RGBA
     /// target and queues a pooled [`PendingImageReadback`] on `stream` without submitting.
-    pub fn encode_render_volume_view(
+    pub fn encode_render_volume(
         &mut self,
         stream: &mut GpuStream,
         view: &FieldView,
@@ -685,13 +657,13 @@ impl OffscreenRenderer {
     ) -> PendingImageReadback {
         let target = self.color_view.clone();
         let vp = (self.width, self.height);
-        self.encode_volume_view_to_texture(stream, view, cfg, &target, vp);
+        self.encode_volume_to_texture(stream, view, cfg, &target, vp);
         self.enqueue_color_readback(stream)
     }
 
     /// Encodes a 2D Z-slice render from a detached [`FieldView`] into the internal offscreen RGBA
     /// target and queues a pooled [`PendingImageReadback`] on `stream` without submitting.
-    pub fn encode_render_slice_view(
+    pub fn encode_render_slice(
         &mut self,
         stream: &mut GpuStream,
         view: &FieldView,
@@ -699,91 +671,51 @@ impl OffscreenRenderer {
     ) -> PendingImageReadback {
         let target = self.color_view.clone();
         let vp = (self.width, self.height);
-        self.encode_slice_view_to_texture(stream, view, cfg, &target, vp);
+        self.encode_slice_to_texture(stream, view, cfg, &target, vp);
         self.enqueue_color_readback(stream)
     }
 
-    /// Encodes a 3D volume render into the internal offscreen RGBA target and queues a pooled
-    /// [`PendingImageReadback`] on `stream` without submitting.
-    pub fn encode_render_volume(
-        &mut self,
-        stream: &mut GpuStream,
-        grid: &Grid,
-        cfg: &VolumeCameraConfig,
-    ) -> PendingImageReadback {
-        let view = grid.field_view();
-        self.encode_render_volume_view(stream, &view, cfg)
-    }
-
-    /// Encodes a 2D Z-slice render into the internal offscreen RGBA target and queues a pooled
-    /// [`PendingImageReadback`] on `stream` without submitting.
-    pub fn encode_render_slice(
-        &mut self,
-        stream: &mut GpuStream,
-        grid: &Grid,
-        cfg: &SliceCameraConfig,
-    ) -> PendingImageReadback {
-        let view = grid.field_view();
-        self.encode_render_slice_view(stream, &view, cfg)
-    }
-
     /// Starts a non-blocking 3D volume ray-march render from a detached [`FieldView`].
-    pub fn begin_render_volume_view(
+    pub fn begin_render_volume(
         &mut self,
         view: &FieldView,
         cfg: &VolumeCameraConfig,
     ) -> PendingImageReadback {
         let mut stream = self.ctx.stream(Some("offscreen:render_volume"));
-        let rb = self.encode_render_volume_view(&mut stream, view, cfg);
+        let rb = self.encode_render_volume(&mut stream, view, cfg);
         stream.submit();
         rb
     }
 
     /// Starts a non-blocking 2D Z-slice render from a detached [`FieldView`].
-    pub fn begin_render_slice_view(
+    pub fn begin_render_slice(
         &mut self,
         view: &FieldView,
         cfg: &SliceCameraConfig,
     ) -> PendingImageReadback {
         let mut stream = self.ctx.stream(Some("offscreen:render_slice"));
-        let rb = self.encode_render_slice_view(&mut stream, view, cfg);
+        let rb = self.encode_render_slice(&mut stream, view, cfg);
         stream.submit();
         rb
     }
 
-    /// Starts a non-blocking 3D volume ray-march render into the offscreen RGBA target.
-    pub fn begin_render_volume(
-        &mut self,
-        grid: &Grid,
-        cfg: &VolumeCameraConfig,
-    ) -> PendingImageReadback {
-        let view = grid.field_view();
-        self.begin_render_volume_view(&view, cfg)
-    }
-
-    /// Starts a non-blocking 2D Z-slice render into the offscreen RGBA target.
-    pub fn begin_render_slice(
-        &mut self,
-        grid: &Grid,
-        cfg: &SliceCameraConfig,
-    ) -> PendingImageReadback {
-        let view = grid.field_view();
-        self.begin_render_slice_view(&view, cfg)
-    }
-
     /// Synchronously renders one 3D volume frame to an `(height, width, 4)` `u8` RGBA array.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_volume(&mut self, grid: &Grid, cfg: &VolumeCameraConfig) -> Array3<u8> {
-        self.begin_render_volume(grid, cfg)
-            .wait_blocking()
-            .expect("OffscreenRenderer volume readback failed")
+    pub fn render_volume(
+        &mut self,
+        view: &FieldView,
+        cfg: &VolumeCameraConfig,
+    ) -> Result<Array3<u8>, GpuError> {
+        self.begin_render_volume(view, cfg).wait_blocking()
     }
 
     /// Synchronously renders one 2D Z-slice frame to an `(height, width, 4)` `u8` RGBA array.
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_slice(&mut self, grid: &Grid, cfg: &SliceCameraConfig) -> Array3<u8> {
-        self.begin_render_slice(grid, cfg)
-            .wait_blocking()
-            .expect("OffscreenRenderer slice readback failed")
+    pub fn render_slice(
+        &mut self,
+        view: &FieldView,
+        cfg: &SliceCameraConfig,
+    ) -> Result<Array3<u8>, GpuError> {
+        self.begin_render_slice(view, cfg).wait_blocking()
     }
 }

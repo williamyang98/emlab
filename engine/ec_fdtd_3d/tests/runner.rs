@@ -545,31 +545,6 @@ async fn grid_set_spacing_validates_and_rebuilds_lines_and_dt() {
 }
 
 #[pollster::test]
-async fn grid_readback_buffer_is_lazily_allocated() {
-    let (device, queue) = get_test_harness().await;
-    let mut setup = Setup::new(device.clone(), Vector3::new(8, 8, 8));
-    setup.grid.init_unit_empty();
-    assert!(
-        !setup.grid.has_readback_buffer(),
-        "Grid::new should not eagerly allocate full-grid readback buffer"
-    );
-
-    let mut engine = Engine::new(device);
-    engine.bake_materials_to_gpu(&queue, &mut setup);
-    engine.step_fdtd(&queue, &mut setup);
-    assert!(
-        !setup.grid.has_readback_buffer(),
-        "GPU bake and step must not allocate full-grid readback buffer"
-    );
-
-    let _ = setup.grid.readback_buffer();
-    assert!(
-        setup.grid.has_readback_buffer(),
-        "Calling readback_buffer() should lazily allocate readback buffer"
-    );
-}
-
-#[pollster::test]
 async fn courant_number_configures_cfl_timestep_and_validates_bounds() {
     let (device, _queue) = get_test_harness().await;
     let mut setup = Setup::new(device, Vector3::new(4, 4, 4));

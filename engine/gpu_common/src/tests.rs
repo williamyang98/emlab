@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
 use ndarray::{Array, Array3, Dim, Dimension, Ix, ShapeBuilder};
-use crate::ndgpuarray::NdGpuArray;
+use crate::{GpuContext, PodVecDecoder, PollMode, ndgpuarray::NdGpuArray};
 
 static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
     let backends = wgpu::Backends::VULKAN
@@ -47,19 +47,18 @@ pub async fn read_array<T, const N: usize>(
     gpu: &NdGpuArray<T, N>,
 ) -> Array<T, Dim<[Ix; N]>>
 where
-    T: bytemuck::Pod,
+    T: bytemuck::Pod + Send + 'static,
     Dim<[Ix; N]>: Dimension,
     [usize; N]: ShapeBuilder<Dim = Dim<[Ix; N]>>,
 {
-    let readback = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("gpu_common_test_readback"),
-        size: gpu.data.size(),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut cpu: Array<T, Dim<[Ix; N]>> = Array::from_shape_fn(gpu.shape, |_| T::zeroed());
-    gpu.mapped_read(queue, &mut cpu, &readback).await;
-    cpu
+    let ctx = GpuContext::from_device_queue(device.clone(), queue.clone(), PollMode::Manual);
+    let mut stream = ctx.stream(Some("gpu_common_test_read_array"));
+    let rb = stream
+        .read_buffer(&gpu.data, 0, gpu.data.size(), PodVecDecoder::<T>::new())
+        .expect("test read_buffer must succeed");
+    stream.submit();
+    let values = rb.wait_blocking().expect("test readback must succeed");
+    Array::from_shape_vec(gpu.shape, values).expect("test readback shape mismatch")
 }
 
 pub fn fill_array3(cpu: &mut Array3<f32>, offset: f32) {

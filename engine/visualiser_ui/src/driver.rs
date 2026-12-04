@@ -1,12 +1,9 @@
 use std::ops::{Deref, DerefMut};
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
+use ec_fdtd_3d::{grid::FieldView, runner::Setup, simulation::Simulation};
 
-use crate::{
-    ec_fdtd_3d_viewer::GridComponents,
-    overlays::{OverlayVisibility, SceneOverlay},
-};
+use crate::overlays::{OverlayVisibility, SceneOverlay};
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
 #[derive(Clone, Debug)]
@@ -31,11 +28,11 @@ pub struct DriverStatus {
 ///   or read-only inspection.
 /// - [`SetupInspector`]: lightweight read-only inspection of any [`Setup`] / [`Grid`].
 pub trait SimulationDriver {
-    fn grid_components(&self) -> GridComponents;
+    fn field_view(&self) -> FieldView;
     fn status(&self) -> DriverStatus;
 
     fn suggested_z_slice(&self) -> usize {
-        self.grid_components().grid_size.z / 2
+        self.field_view().grid_size.z / 2
     }
 
     /// Optional setup/probe/source/PEC/lumped overlay rendered on top of the 3D and 2D viewers.
@@ -219,8 +216,8 @@ impl<'a> CustomSimulationDriver<'a> {
 }
 
 impl SimulationDriver for CustomSimulationDriver<'_> {
-    fn grid_components(&self) -> GridComponents {
-        (&self.sim.setup().grid).into()
+    fn field_view(&self) -> FieldView {
+        self.sim.field_view()
     }
 
     fn status(&self) -> DriverStatus {
@@ -405,8 +402,8 @@ impl<'a> SetupInspector<'a> {
 }
 
 impl SimulationDriver for SetupInspector<'_> {
-    fn grid_components(&self) -> GridComponents {
-        (&self.setup.grid).into()
+    fn field_view(&self) -> FieldView {
+        self.setup.grid.field_view()
     }
 
     fn status(&self) -> DriverStatus {

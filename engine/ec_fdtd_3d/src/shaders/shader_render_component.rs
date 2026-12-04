@@ -306,57 +306,6 @@ impl ShaderRenderComponent {
         let queue = stream.queue().clone();
         self.build_prepared(&queue, topology, colour_mode, params, camera, grid_lines, data)
     }
-
-    /// Draws one quad per `(x,y)` instance of the selected component into an offscreen `texture_view`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_pass(
-        &mut self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        queue: &wgpu::Queue,
-        texture_view: &wgpu::TextureView,
-        clear_colour: wgpu::Color,
-        mask_colour: wgpu::Color,
-        topology: Topology3D,
-        colour_mode: ColourMode,
-        params: &mut GpuBufferBinding<Params>,
-        camera: &mut Camera2D,
-        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
-        data: &NdGpuArray<f32, 3>,
-        z_slice: usize,
-        scale: f32,
-    ) {
-        let prepared = self.prepare_draw(
-            queue,
-            clear_colour,
-            mask_colour,
-            topology,
-            colour_mode,
-            params,
-            camera,
-            grid_lines,
-            data,
-            z_slice,
-            scale,
-        );
-
-        let mut render_pass = command_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some(&format!("{}:render_pass", self.label)),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(clear_colour),
-                    store: wgpu::StoreOp::Store,
-                },
-                depth_slice: None,
-                resolve_target: None,
-                view: texture_view,
-            })],
-            depth_stencil_attachment: None,
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-        prepared.draw(&mut render_pass);
-    }
 }
 
 fn get_data_shape(size: Vector3<usize>, topology: Topology3D) -> Vector3<usize> {

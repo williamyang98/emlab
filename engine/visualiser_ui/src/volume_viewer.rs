@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{InnerSpace, Vector3};
 use ec_fdtd_3d::{
-    grid::Grid,
+    grid::{FieldView, Grid},
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,
@@ -22,7 +22,7 @@ use gpu_common::{
 };
 
 use crate::{
-    ec_fdtd_3d_viewer::{GridComponents, Quantity},
+    ec_fdtd_3d_viewer::Quantity,
     offscreen::VolumeCameraConfig,
     overlays::{OverlayVisibility, SceneOverlay, VolumeProjection3D, paint_3d_overlays},
 };
@@ -73,7 +73,7 @@ struct VolumeResourceEntry {
     shader_copy_volume: ComputeCopyToTexture3DVolume,
     shader_copy_edge: ComputeCopyToTexture3DEdge,
     shader_render_volume: ShaderVolumeRender,
-    components: Option<GridComponents>,
+    components: Option<FieldView>,
     prepared: Option<PreparedVolumeDraw>,
 }
 
@@ -308,7 +308,7 @@ pub struct VolumeViewer {
     clip_max: Vector3<f32>,
     show_bounds: bool,
     background: RGBA<f32>,
-    components: Option<GridComponents>,
+    components: Option<FieldView>,
     components_dirty: bool,
     scene_overlay: Option<SceneOverlay>,
     overlay_visibility: OverlayVisibility,
@@ -360,9 +360,9 @@ impl VolumeViewer {
         self.overlay_visibility = visibility;
     }
 
-    pub fn set_components(&mut self, components: GridComponents) {
-        let size = components.grid_size;
-        self.components = Some(components);
+    pub fn set_field_view(&mut self, view: FieldView) {
+        let size = view.grid_size;
+        self.components = Some(view);
         self.components_dirty = true;
         let extent = Vector3::new(size.x as f32, size.y as f32, size.z as f32);
         self.camera.fit_to_extent(extent);
@@ -375,7 +375,7 @@ impl VolumeViewer {
     }
 
     pub fn set_view_to_grid(&mut self, grid: &Grid) {
-        self.set_components(grid.into());
+        self.set_field_view(grid.field_view());
     }
 
     pub fn set_quantity(&mut self, quantity: Quantity) {

@@ -6,11 +6,10 @@
 //! field probe locations/extents, current sources, PEC sheets, and lumped RLC elements, plus
 //! optional user-supplied plots/metrics.
 
-use ec_fdtd_3d::simulation::Simulation;
+use ec_fdtd_3d::{grid::FieldView, simulation::Simulation};
 
 use crate::{
     driver::{DriverStatus, SimulationDriver},
-    ec_fdtd_3d_viewer::GridComponents,
     overlays::{
         OverlayVisibility, SceneOverlay, format_length_si, format_time_si, render_overlays_widget,
     },
@@ -19,12 +18,12 @@ use crate::{
 
 /// Live running-simulation inspector backend for `visualise_running`.
 ///
-/// Shares GPU field buffers zero-copy (`GridComponents`) without borrowing or owning the
+/// Shares GPU field buffers zero-copy ([`FieldView`]) without borrowing or owning the
 /// [`Simulation`], so Python scripts or Rust loops remain in full control of stepping,
 /// async probe readbacks, and streaming while optionally inspecting setup geometry and fields.
 pub struct RunningSimDriver {
     title: String,
-    components: GridComponents,
+    field_view: FieldView,
     overlay: SceneOverlay,
     visibility: OverlayVisibility,
     suggested_z: usize,
@@ -40,15 +39,15 @@ impl RunningSimDriver {
         sim: &Simulation,
         suggested_z: Option<usize>,
     ) -> Self {
-        let components: GridComponents = (&sim.setup().grid).into();
+        let field_view = sim.field_view();
         let overlay = SceneOverlay::from_simulation(sim);
-        let max_z = components.grid_size.z.saturating_sub(1);
+        let max_z = field_view.grid_size.z.saturating_sub(1);
         let z = suggested_z
-            .unwrap_or(components.grid_size.z / 2)
+            .unwrap_or(field_view.grid_size.z / 2)
             .min(max_z);
         Self {
             title: title.into(),
-            components,
+            field_view,
             overlay,
             visibility: OverlayVisibility::default(),
             suggested_z: z,
@@ -64,11 +63,11 @@ impl RunningSimDriver {
     pub fn sync_from_simulation(&mut self, sim: &Simulation) {
         self.current_step = sim.current_step();
         let new_overlay = SceneOverlay::from_simulation(sim);
-        if new_overlay.metadata.grid_size != self.components.grid_size {
-            self.components = (&sim.setup().grid).into();
+        if new_overlay.metadata.grid_size != self.field_view.grid_size {
+            self.field_view = sim.field_view();
             self.suggested_z = self
                 .suggested_z
-                .min(self.components.grid_size.z.saturating_sub(1));
+                .min(self.field_view.grid_size.z.saturating_sub(1));
             self.grid_rebind_needed = true;
         }
         self.visibility.clamp_highlight(&new_overlay);
@@ -82,12 +81,12 @@ impl RunningSimDriver {
         title: Option<String>,
         suggested_z: Option<usize>,
     ) {
-        let components: GridComponents = (&sim.setup().grid).into();
-        let max_z = components.grid_size.z.saturating_sub(1);
+        let field_view = sim.field_view();
+        let max_z = field_view.grid_size.z.saturating_sub(1);
         self.suggested_z = suggested_z
-            .unwrap_or(components.grid_size.z / 2)
+            .unwrap_or(field_view.grid_size.z / 2)
             .min(max_z);
-        self.components = components;
+        self.field_view = field_view;
         self.overlay = SceneOverlay::from_simulation(sim);
         self.visibility.highlighted = None;
         self.current_step = sim.current_step();
@@ -135,8 +134,8 @@ impl RunningSimDriver {
 }
 
 impl SimulationDriver for RunningSimDriver {
-    fn grid_components(&self) -> GridComponents {
-        self.components.clone()
+    fn field_view(&self) -> FieldView {
+        self.field_view.clone()
     }
 
     fn status(&self) -> DriverStatus {
@@ -145,7 +144,7 @@ impl SimulationDriver for RunningSimDriver {
             current_step: self.current_step,
             is_running: false,
             pml_enabled: self.overlay.pml.enabled,
-            grid_size: self.components.grid_size,
+            grid_size: self.field_view.grid_size,
             can_step: false,
             can_reset: false,
             last_error: None,

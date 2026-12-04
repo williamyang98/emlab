@@ -594,9 +594,10 @@ impl PyOffscreenRenderer {
         let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
             let s = sim_ref.sim_mut();
             s.flush();
-            self.inner.begin_render_volume(&s.setup().grid, cfg)
+            let view = s.field_view();
+            self.inner.begin_render_volume(&view, cfg)
         } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
-            self.inner.begin_render_volume_view(&view_ref.inner, cfg)
+            self.inner.begin_render_volume(&view_ref.inner, cfg)
         } else {
             return Err(PyValueError::new_err(
                 "Expected a Simulation or FieldView instance",
@@ -620,9 +621,10 @@ impl PyOffscreenRenderer {
         let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
             let s = sim_ref.sim_mut();
             s.flush();
-            self.inner.begin_render_slice(&s.setup().grid, cfg)
+            let view = s.field_view();
+            self.inner.begin_render_slice(&view, cfg)
         } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
-            self.inner.begin_render_slice_view(&view_ref.inner, cfg)
+            self.inner.begin_render_slice(&view_ref.inner, cfg)
         } else {
             return Err(PyValueError::new_err(
                 "Expected a Simulation or FieldView instance",

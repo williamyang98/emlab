@@ -1,6 +1,5 @@
-use std::sync::{Arc, OnceLock};
 use cgmath::{Vector2, Vector3};
-use ndarray::{Array1, Dim, Dimension, Ix};
+use ndarray::Array1;
 use gpu_common::{
     ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
     primitives::HasAxis3D,
@@ -137,8 +136,6 @@ pub struct Grid {
     pub bake_beta: Vector3<NdGpuArray<f32, 3>>,
     /// VRAM-only baked current update coefficients (`phi`).
     pub bake_phi: Vector3<NdGpuArray<f32, 3>>,
-    max_readback_bytes: u64,
-    readback_buffer: Arc<OnceLock<wgpu::Buffer>>,
 }
 
 impl Grid {
@@ -209,26 +206,6 @@ impl Grid {
         let bake_beta = create_edge_gpu_arrays("bake_beta".to_owned());
         let bake_phi = create_face_gpu_arrays("bake_phi".to_owned());
 
-        let max_readback_bytes = [
-            get_vec3_binding_max_size_bytes(&grid_spacing),
-            get_vec3_binding_max_size_bytes(&grid_lines),
-            get_vec3_binding_max_size_bytes(&cpml_e),
-            get_vec3_binding_max_size_bytes(&cpml_m),
-            sigma_k.gpu.data.size(),
-            epsilon_r.gpu.data.size(),
-            mu_r.gpu.data.size(),
-            get_vec3_gpu_max_size_bytes(&voltage),
-            get_vec3_gpu_max_size_bytes(&current),
-            get_vec3_gpu_max_size_bytes(&psi_v),
-            get_vec3_gpu_max_size_bytes(&psi_i),
-            get_vec3_gpu_max_size_bytes(&bake_resistance),
-            get_vec3_gpu_max_size_bytes(&bake_capacitance),
-            get_vec3_gpu_max_size_bytes(&bake_inductance),
-            get_vec3_gpu_max_size_bytes(&bake_alpha),
-            get_vec3_gpu_max_size_bytes(&bake_beta),
-            get_vec3_gpu_max_size_bytes(&bake_phi),
-        ].iter().max().copied().unwrap();
-
         Self {
             size,
             device: device.clone(),
@@ -252,27 +229,7 @@ impl Grid {
             bake_alpha,
             bake_beta,
             bake_phi,
-            max_readback_bytes,
-            readback_buffer: Arc::new(OnceLock::new()),
         }
-    }
-
-    /// Lazily allocates and returns the shared `MAP_READ` staging buffer used for full-grid GPU
-    /// readbacks. Headless probe-only runs never allocate this buffer.
-    pub fn readback_buffer(&self) -> &wgpu::Buffer {
-        self.readback_buffer.get_or_init(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("readback_buffer"),
-                size: self.max_readback_bytes,
-                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-                mapped_at_creation: false,
-            })
-        })
-    }
-
-    /// Returns `true` if the lazy full-grid `MAP_READ` staging buffer has been allocated.
-    pub fn has_readback_buffer(&self) -> bool {
-        self.readback_buffer.get().is_some()
     }
 
     /// Sets potentially non-uniform 1D cell spacings `dx`, `dy`, `dz` (lengths `size.x`, `size.y`,
@@ -476,33 +433,4 @@ impl Grid {
     pub fn init_unit_empty(&mut self) {
         self.init_uniform_empty(Vector3::new(1.0, 1.0, 1.0));
     }
-}
-
-fn get_vec3_binding_max_size_bytes<T: bytemuck::Pod, const N: usize>(
-    buffers: &Vector3<NdGpuArrayBinding<T, N>>,
-) -> u64
-where
-    Dim<[Ix; N]>: Dimension,
-{
-    [
-        buffers.x.gpu.data.size(),
-        buffers.y.gpu.data.size(),
-        buffers.z.gpu.data.size(),
-    ]
-    .iter()
-    .max()
-    .copied()
-    .unwrap()
-}
-
-fn get_vec3_gpu_max_size_bytes<T, const N: usize>(buffers: &Vector3<NdGpuArray<T, N>>) -> u64 {
-    [
-        buffers.x.data.size(),
-        buffers.y.data.size(),
-        buffers.z.data.size(),
-    ]
-    .iter()
-    .max()
-    .copied()
-    .unwrap()
 }

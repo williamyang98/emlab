@@ -931,7 +931,7 @@ impl WasmCanvasRenderer {
         let vp = (self.surface_config.width, self.surface_config.height);
         let mut stream = self.renderer.context().stream(Some("wasm:canvas_volume"));
         self.renderer
-            .encode_volume_view_to_texture(&mut stream, &view.inner, &cfg, &target, vp);
+            .encode_volume_to_texture(&mut stream, &view.inner, &cfg, &target, vp);
         stream.submit();
         self.renderer.context().queue.present(frame);
         Ok(())
@@ -969,7 +969,7 @@ impl WasmCanvasRenderer {
         let vp = (self.surface_config.width, self.surface_config.height);
         let mut stream = self.renderer.context().stream(Some("wasm:canvas_slice"));
         self.renderer
-            .encode_slice_view_to_texture(&mut stream, &view.inner, &cfg, &target, vp);
+            .encode_slice_to_texture(&mut stream, &view.inner, &cfg, &target, vp);
         stream.submit();
         self.renderer.context().queue.present(frame);
         Ok(())
@@ -1027,7 +1027,7 @@ impl WasmOffscreenRenderer {
         if let Some(p) = pitch {
             cfg.pitch = p;
         }
-        let rb = self.inner.begin_render_volume_view(&view.inner, &cfg);
+        let rb = self.inner.begin_render_volume(&view.inner, &cfg);
         Ok(future_to_promise(async move {
             let img = rb.await.map_err(js_err)?;
             let bytes = img.into_raw_vec_and_offset().0;
@@ -1057,7 +1057,7 @@ impl WasmOffscreenRenderer {
         if let Some(s) = scale_db {
             cfg.scale_db = s;
         }
-        let rb = self.inner.begin_render_slice_view(&view.inner, &cfg);
+        let rb = self.inner.begin_render_slice(&view.inner, &cfg);
         Ok(future_to_promise(async move {
             let img = rb.await.map_err(js_err)?;
             let bytes = img.into_raw_vec_and_offset().0;
