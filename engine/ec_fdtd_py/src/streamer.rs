@@ -27,6 +27,9 @@ pub(crate) fn field_component_name(field: FieldComponent) -> &'static str {
         FieldComponent::Current(Axis3D::X) => "ix",
         FieldComponent::Current(Axis3D::Y) => "iy",
         FieldComponent::Current(Axis3D::Z) => "iz",
+        FieldComponent::EdgeCurrent(Axis3D::X) => "edge_ix",
+        FieldComponent::EdgeCurrent(Axis3D::Y) => "edge_iy",
+        FieldComponent::EdgeCurrent(Axis3D::Z) => "edge_iz",
     }
 }
 

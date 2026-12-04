@@ -37,6 +37,9 @@ impl ProbeOverlay {
             FieldComponent::Current(Axis3D::X) => "Ix",
             FieldComponent::Current(Axis3D::Y) => "Iy",
             FieldComponent::Current(Axis3D::Z) => "Iz",
+            FieldComponent::EdgeCurrent(Axis3D::X) => "I_edge_x",
+            FieldComponent::EdgeCurrent(Axis3D::Y) => "I_edge_y",
+            FieldComponent::EdgeCurrent(Axis3D::Z) => "I_edge_z",
         }
     }
 

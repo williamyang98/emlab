@@ -159,16 +159,16 @@ fn vertex_main(
     let Iz_i1j0k = get_Iz(i,j-1,k);
     var I_edge: f32 = 0.0;
     if (topology == TOPOLOGY_EDGE_X) {
-        // Equation 3.8
-        let cIx_i1jk = Iz_i1j0k + Iy_i1jk1 - Iz_i1j1k - Iy_i1jk0;
+        // Right-hand-rule Ampere curl: @equation(5.3.1), @equation(5.3.2)
+        let cIx_i1jk = (Iz_i1j1k - Iz_i1j0k) - (Iy_i1jk1 - Iy_i1jk0);
         I_edge = cIx_i1jk;
     } else if (topology == TOPOLOGY_EDGE_Y) {
-        // Equation 3.9
-        let cIy_ij1k = Ix_ij1k0 + Iz_i1j1k - Ix_ij1k1 - Iz_i0j1k;
+        // Right-hand-rule Ampere curl: @equation(5.3.3), @equation(5.3.4)
+        let cIy_ij1k = (Ix_ij1k1 - Ix_ij1k0) - (Iz_i1j1k - Iz_i0j1k);
         I_edge = cIy_ij1k;
     } else if (topology == TOPOLOGY_EDGE_Z) {
-        // Equation 3.10
-        let cIz_ijk1 = Iy_i0jk1 + Ix_ij1k1 - Iy_i1jk1 - Ix_ij0k1;
+        // Right-hand-rule Ampere curl: @equation(5.3.5), @equation(5.3.6)
+        let cIz_ijk1 = (Iy_i1jk1 - Iy_i0jk1) - (Ix_ij1k1 - Ix_ij0k1);
         I_edge = cIz_ijk1;
     }
 

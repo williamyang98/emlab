@@ -7,6 +7,7 @@ pub mod kernel_bake_phi;
 pub mod kernel_bake_rlc;
 pub mod kernel_extract_subvolume;
 pub mod kernel_lumped_inductor;
+pub mod kernel_sample_edge_current_probe;
 pub mod kernel_sample_probes;
 pub mod kernel_update_current;
 pub mod kernel_update_voltage;

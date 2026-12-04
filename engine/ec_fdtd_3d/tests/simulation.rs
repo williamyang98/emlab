@@ -786,3 +786,126 @@ async fn non_blocking_decay_stop_tracker_matches_run_until_decayed() {
     assert!((got.peak_energy - expected.peak_energy).abs() <= 1e-5 * expected.peak_energy.abs() + 1e-6);
     assert!((got.final_decay_db - expected.final_decay_db).abs() <= 1e-4);
 }
+
+#[pollster::test]
+async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop() {
+    use ec_fdtd_3d::probes::MicrostripPortSpec;
+
+    // Also verifies `kernel_sample_edge_current_probe.wgsl` fits WebGPU's 8-storage-buffer limit.
+    let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
+    assert_eq!(ctx.device.limits().max_storage_buffers_per_shader_stage, 8);
+
+    let setup = build_compact_differential(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
+
+    // Register point EdgeCurrent probes along all 3 axes (X, Y, Z) plus Mean/MaxAbs/SumSquares.
+    let pt = Vector3::new(11u32, 10, 8);
+    let id_ex = sim
+        .add_probe(ProbeSpec::point("edge_ix_pt", FieldComponent::EdgeCurrent(Axis3D::X), pt))
+        .unwrap();
+    let id_ey = sim
+        .add_probe(ProbeSpec::point("edge_iy_pt", FieldComponent::EdgeCurrent(Axis3D::Y), pt))
+        .unwrap();
+    let id_ez = sim
+        .add_probe(ProbeSpec::point("edge_iz_pt", FieldComponent::EdgeCurrent(Axis3D::Z), pt))
+        .unwrap();
+    let id_box_max = sim
+        .add_probe(ProbeSpec::box_probe(
+            "edge_ix_max",
+            FieldComponent::EdgeCurrent(Axis3D::X),
+            Vector3::new(10, 8, 7),
+            Vector3::new(3, 4, 4),
+            ProbeReduction::MaxAbs,
+        ))
+        .unwrap();
+
+    // Register a classic 5-probe Microstrip PortProbe (V + 4 perimeter magnetic current strips)
+    // alongside a SINGLE EdgeCurrent(X) cross-section probe over the exact same enclosed region.
+    let port_spec = MicrostripPortSpec::new("port1", 12, 9..11, 6..9, 10);
+    let port = sim.add_microstrip_port(&port_spec).unwrap();
+
+    let j0 = port_spec.trace_y_range.start.saturating_sub(port_spec.loop_margin_y).max(1);
+    let j1 = (port_spec.trace_y_range.end + port_spec.loop_margin_y).min(sim.setup().size.y - 1);
+    let k0 = port_spec.sub_z_range.end;
+    let k1 = (port_spec.trace_z_end + port_spec.loop_margin_z).min(sim.setup().size.z - 1);
+    let id_edge_port_i = sim
+        .add_probe(ProbeSpec::edge_current(
+            "port1:I_edge",
+            Axis3D::X,
+            Vector3::new((port_spec.x_index - 1) as u32, j0 as u32, k0 as u32),
+            Vector3::new(2, (j1 - j0 + 1) as u32, (k1 - k0 + 1) as u32),
+        ))
+        .unwrap();
+
+    // Drive differential sources for 20 steps and record every step.
+    let steps = 20usize;
+    let mut wf = Array2::<f32>::zeros((2, steps));
+    for t in 0..steps {
+        let g = (-((t as f32 - 6.0) / 2.5).powi(2)).exp();
+        wf[[0, t]] = g;
+        wf[[1, t]] = -g;
+    }
+    sim.run_with_waveforms(&wf, 10, Some(1)).unwrap();
+
+    let probes = sim.read_probes().await;
+    assert_eq!(probes.nrows(), steps);
+
+    // 1. Discrete Stokes' Theorem: 0.5 * sum(EdgeCurrent(X)) == PortProbe Ampere ring on EVERY step!
+    let (_v_port, i_port_ring) = port.extract_vi(&probes);
+    let mut peak_i = 0.0f64;
+    for t in 0..steps {
+        let i_edge_avg = 0.5 * (probes[[t, id_edge_port_i]] as f64);
+        let i_ring = i_port_ring[t];
+        peak_i = peak_i.max(i_ring.abs());
+        let diff = (i_edge_avg - i_ring).abs();
+        assert!(
+            diff <= 1e-5 * i_ring.abs().max(1.0) + 1e-6,
+            "Step {t}: EdgeCurrent cross-section ({i_edge_avg:.6e}) diverged from 4-strip Ampere ring ({i_ring:.6e}), diff={diff:.3e}"
+        );
+    }
+    assert!(peak_i > 1e-4, "expected nonzero port current, got peak_i={peak_i:.3e}");
+
+    // 2. Exact single-edge curl verification against full 3D Ix, Iy, Iz on the final step.
+    let ix = sim.read_field(FieldComponent::Current(Axis3D::X)).await;
+    let iy = sim.read_field(FieldComponent::Current(Axis3D::Y)).await;
+    let iz = sim.read_field(FieldComponent::Current(Axis3D::Z)).await;
+    let (i, j, k) = (pt.x as usize, pt.y as usize, pt.z as usize);
+
+    let cpu_ex = (iz[[k, j, i]] - iz[[k, j - 1, i]]) - (iy[[k, j, i]] - iy[[k - 1, j, i]]);
+    let cpu_ey = (ix[[k, j, i]] - ix[[k - 1, j, i]]) - (iz[[k, j, i]] - iz[[k, j, i - 1]]);
+    let cpu_ez = (iy[[k, j, i]] - iy[[k, j, i - 1]]) - (ix[[k, j, i]] - ix[[k, j - 1, i]]);
+
+    let last = steps - 1;
+    assert!(
+        (probes[[last, id_ex]] - cpu_ex).abs() <= 1e-6,
+        "EdgeCurrent(X) mismatch: gpu={}, cpu={cpu_ex}",
+        probes[[last, id_ex]]
+    );
+    assert!(
+        (probes[[last, id_ey]] - cpu_ey).abs() <= 1e-6,
+        "EdgeCurrent(Y) mismatch: gpu={}, cpu={cpu_ey}",
+        probes[[last, id_ey]]
+    );
+    assert!(
+        (probes[[last, id_ez]] - cpu_ez).abs() <= 1e-6,
+        "EdgeCurrent(Z) mismatch: gpu={}, cpu={cpu_ez}",
+        probes[[last, id_ez]]
+    );
+
+    // 3. Verify box MaxAbs reduction on EdgeCurrent(X).
+    let mut cpu_max = 0.0f32;
+    for bk in 7..11 {
+        for bj in 8..12 {
+            for bi in 10..13 {
+                let v = (iz[[bk, bj, bi]] - iz[[bk, bj - 1, bi]])
+                    - (iy[[bk, bj, bi]] - iy[[bk - 1, bj, bi]]);
+                cpu_max = cpu_max.max(v.abs());
+            }
+        }
+    }
+    assert!(
+        (probes[[last, id_box_max]] - cpu_max).abs() <= 1e-6,
+        "EdgeCurrent(X) MaxAbs mismatch: gpu={}, cpu={cpu_max}",
+        probes[[last, id_box_max]]
+    );
+}

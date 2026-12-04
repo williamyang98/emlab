@@ -56,7 +56,7 @@ fn get_Iz(i: i32, j: i32, k: i32, n: vec3<i32>) -> f32 {
     return current_z[data_index(shape, i, j, k)];
 }
 
-// Same edge-current reconstruction as the 2D slice viewer (eqs. 3.8 - 3.10).
+// Right-hand-rule Ampere curl reconstruction matching kernel_update_voltage.wgsl (@equation(5.3.1)-(5.3.6)).
 fn load_edge_current(i: i32, j: i32, k: i32, n: vec3<i32>) -> f32 {
     let Ix_ij1k0 = get_Ix(i, j, k - 1, n);
     let Ix_ij1k1 = get_Ix(i, j, k, n);
@@ -69,12 +69,12 @@ fn load_edge_current(i: i32, j: i32, k: i32, n: vec3<i32>) -> f32 {
     let Iz_i1j0k = get_Iz(i, j - 1, k, n);
 
     if (topology == TOPOLOGY_EDGE_X) {
-        return Iz_i1j0k + Iy_i1jk1 - Iz_i1j1k - Iy_i1jk0;
+        return (Iz_i1j1k - Iz_i1j0k) - (Iy_i1jk1 - Iy_i1jk0);
     }
     if (topology == TOPOLOGY_EDGE_Y) {
-        return Ix_ij1k0 + Iz_i1j1k - Ix_ij1k1 - Iz_i0j1k;
+        return (Ix_ij1k1 - Ix_ij1k0) - (Iz_i1j1k - Iz_i0j1k);
     }
-    return Iy_i0jk1 + Ix_ij1k1 - Iy_i1jk1 - Ix_ij0k1;
+    return (Iy_i1jk1 - Iy_i0jk1) - (Ix_ij1k1 - Ix_ij0k1);
 }
 
 @compute @workgroup_size(4, 4, 4)

@@ -52,8 +52,11 @@ fn parse_field_component(field: &str) -> Result<FieldComponent, JsValue> {
         "ix" => Ok(FieldComponent::Current(Axis3D::X)),
         "iy" => Ok(FieldComponent::Current(Axis3D::Y)),
         "iz" => Ok(FieldComponent::Current(Axis3D::Z)),
+        "edge_ix" | "edge_current_x" | "jx" => Ok(FieldComponent::EdgeCurrent(Axis3D::X)),
+        "edge_iy" | "edge_current_y" | "jy" => Ok(FieldComponent::EdgeCurrent(Axis3D::Y)),
+        "edge_iz" | "edge_current_z" | "jz" => Ok(FieldComponent::EdgeCurrent(Axis3D::Z)),
         other => Err(js_err(format!(
-            "Invalid field '{other}'; expected one of 'vx', 'vy', 'vz', 'ix', 'iy', 'iz'"
+            "Invalid field '{other}'; expected one of 'vx', 'vy', 'vz', 'ix', 'iy', 'iz', 'edge_ix', 'edge_iy', 'edge_iz'"
         ))),
     }
 }

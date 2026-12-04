@@ -87,11 +87,19 @@ impl FieldView {
         match component {
             FieldComponent::Voltage(axis) => self.voltage.get_axis(axis),
             FieldComponent::Current(axis) => self.current.get_axis(axis),
+            FieldComponent::EdgeCurrent(_) => {
+                panic!("EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer")
+            }
         }
     }
 
     pub fn field_shape(&self, component: FieldComponent) -> [usize; 3] {
-        self.field_array(component).shape
+        match component {
+            FieldComponent::Voltage(axis) | FieldComponent::EdgeCurrent(axis) => {
+                self.voltage.get_axis(axis).shape
+            }
+            FieldComponent::Current(axis) => self.current.get_axis(axis).shape,
+        }
     }
 }
 
