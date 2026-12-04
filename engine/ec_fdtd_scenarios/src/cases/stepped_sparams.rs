@@ -197,10 +197,10 @@ pub struct SteppedMicrostripScenario {
 
 impl SteppedMicrostripScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         spec: SteppedMicrostripSpec,
     ) -> Result<(Simulation, Self), String> {
+        let device = ctx.device.clone();
         let feed_hj = spec.feed_analytics()?;
         let section_hj = spec.section_analytics()?;
         let size = spec.grid_size();
@@ -267,7 +267,7 @@ impl SteppedMicrostripScenario {
         };
         setup.sources.push(src);
 
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
 
         let mut p1_spec = MicrostripPortSpec::new(

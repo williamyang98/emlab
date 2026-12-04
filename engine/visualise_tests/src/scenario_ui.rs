@@ -22,7 +22,7 @@ use ec_fdtd_scenarios::{
     setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
 };
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
-use gpu_common::primitives::Axis3D;
+use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use ndarray::Array2;
 
 use visualiser_ui::{
@@ -137,8 +137,7 @@ fn scenario_index(id: ScenarioId) -> usize {
 /// entire suite in one click — with live 3D/2D field visualization, non-blocking probe readback,
 /// `egui_plot` waveforms/RF plots, setup info, editable parameters, and pass/fail summaries.
 pub struct ScenarioDriver {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    ctx: GpuContext,
     selected_id: ScenarioId,
     draft_config: ScenarioConfig,
     active_config: ScenarioConfig,
@@ -175,7 +174,8 @@ impl ScenarioDriver {
         scenario_id: ScenarioId,
         config: ScenarioConfig,
     ) -> Result<Self, String> {
-        let built = config.build(device.clone(), queue.clone())?;
+        let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
+        let built = config.build(ctx.clone())?;
         let target_steps = built.target_steps();
         let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
         let last_report = built.evaluate_probes(&empty);
@@ -187,8 +187,7 @@ impl ScenarioDriver {
         records[scenario_index(scenario_id)].target_steps = target_steps;
 
         Ok(Self {
-            device,
-            queue,
+            ctx,
             selected_id: scenario_id,
             draft_config: config.clone(),
             active_config: config,
@@ -442,7 +441,7 @@ impl ScenarioDriver {
         config: ScenarioConfig,
         restore_cached_report: bool,
     ) -> Result<(), String> {
-        let built = match config.build(self.device.clone(), self.queue.clone()) {
+        let built = match config.build(self.ctx.clone()) {
             Ok(built) => built,
             Err(err) => {
                 log::error!("Failed to build scenario {scenario_id:?}: {err}");

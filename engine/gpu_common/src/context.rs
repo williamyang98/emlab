@@ -34,16 +34,54 @@ impl GpuContext {
     pub async fn new(
         limits: Option<wgpu::Limits>,
         label: Option<&str>,
+    ) -> Result<Self, GpuError> {
+        Self::new_with_poll_mode(limits, label, PollMode::default_for_target()).await
+    }
+
+    pub async fn new_with_poll_mode(
+        limits: Option<wgpu::Limits>,
+        label: Option<&str>,
         poll_mode: PollMode,
     ) -> Result<Self, GpuError> {
-        let wgpu_ctx = WgpuContext::new_with_poll_mode(limits, label, poll_mode)
+        #[cfg(target_arch = "wasm32")]
+        let backends = wgpu::Backends::BROWSER_WEBGPU;
+        #[cfg(not(target_arch = "wasm32"))]
+        let backends = wgpu::Backends::VULKAN
+            | wgpu::Backends::GL
+            | wgpu::Backends::METAL
+            | wgpu::Backends::DX12;
+
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+
+        let adapter = instance
+            .request_adapter(&wgpu::RequestAdapterOptions::default())
             .await
-            .map_err(GpuError::Init)?;
-        Ok(wgpu_ctx.gpu)
+            .map_err(|err| GpuError::Init(format!("Failed to find a suitable wgpu adapter: {err}")))?;
+
+        let required_limits = limits.unwrap_or_else(|| adapter.limits());
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label,
+                required_limits,
+                ..Default::default()
+            })
+            .await
+            .map_err(|err| GpuError::Init(format!("Failed to create wgpu device: {err}")))?;
+
+        Ok(Self::from_parts(
+            Some(instance),
+            Some(adapter),
+            device,
+            queue,
+            poll_mode,
+        ))
     }
 
     pub async fn new_default() -> Result<Self, GpuError> {
-        Self::new(None, Some("ec_fdtd_device"), PollMode::default_for_target()).await
+        Self::new(None, Some("ec_fdtd_device")).await
     }
 
     /// Adopts an existing `wgpu::Device` and `wgpu::Queue` (e.g. from `eframe` or a JS `GPUDevice`).
@@ -108,106 +146,5 @@ impl GpuContext {
 
     pub(crate) fn poller(&self) -> &PollDriver {
         &self.poller
-    }
-}
-
-/// Shared WebGPU handles (`Instance`, `Adapter`, `Device`, `Queue`) that can be cloned cheaply
-/// across a simulation engine and a window/surface host.
-///
-/// Sharing a single [`WgpuContext`] between headless [`ec_fdtd_3d::simulation::Simulation`] code
-/// (Rust or Python) and the native desktop visualiser guarantees that swapchain surfaces created
-/// on `instance` / `adapter` are compatible with the simulation's GPU buffers for zero-copy
-/// live inspection.
-///
-/// Internally embeds a shared [`GpuContext`] so all clones also share the same [`StagingPool`],
-/// [`UploadArenaPool`], and [`PollDriver`].
-#[derive(Clone)]
-pub struct WgpuContext {
-    pub instance: wgpu::Instance,
-    pub adapter: wgpu::Adapter,
-    pub device: wgpu::Device,
-    pub queue: wgpu::Queue,
-    gpu: GpuContext,
-}
-
-impl WgpuContext {
-    pub async fn new(limits: Option<wgpu::Limits>, label: Option<&str>) -> Result<Self, String> {
-        Self::new_with_poll_mode(limits, label, PollMode::default_for_target()).await
-    }
-
-    pub async fn new_with_poll_mode(
-        limits: Option<wgpu::Limits>,
-        label: Option<&str>,
-        poll_mode: PollMode,
-    ) -> Result<Self, String> {
-        #[cfg(target_arch = "wasm32")]
-        let backends = wgpu::Backends::BROWSER_WEBGPU;
-        #[cfg(not(target_arch = "wasm32"))]
-        let backends = wgpu::Backends::VULKAN
-            | wgpu::Backends::GL
-            | wgpu::Backends::METAL
-            | wgpu::Backends::DX12;
-
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-
-        let adapter = instance
-            .request_adapter(&wgpu::RequestAdapterOptions::default())
-            .await
-            .map_err(|err| format!("Failed to find a suitable wgpu adapter: {err}"))?;
-
-        let required_limits = limits.unwrap_or_else(|| adapter.limits());
-        let (device, queue) = adapter
-            .request_device(&wgpu::DeviceDescriptor {
-                label,
-                required_limits,
-                ..Default::default()
-            })
-            .await
-            .map_err(|err| format!("Failed to create wgpu device: {err}"))?;
-
-        let gpu = GpuContext::from_parts(
-            Some(instance.clone()),
-            Some(adapter.clone()),
-            device.clone(),
-            queue.clone(),
-            poll_mode,
-        );
-
-        Ok(Self {
-            instance,
-            adapter,
-            device,
-            queue,
-            gpu,
-        })
-    }
-
-    pub async fn new_default() -> Result<Self, String> {
-        Self::new(None, Some("ec_fdtd_device")).await
-    }
-
-    /// Returns the shared [`GpuContext`] backing this `WgpuContext`.
-    pub fn gpu_context(&self) -> &GpuContext {
-        &self.gpu
-    }
-
-    /// Convenience shortcut to open a [`GpuStream`] on the shared [`GpuContext`].
-    pub fn stream(&self, label: Option<&str>) -> GpuStream {
-        self.gpu.stream(label)
-    }
-}
-
-impl From<&WgpuContext> for GpuContext {
-    fn from(ctx: &WgpuContext) -> Self {
-        ctx.gpu.clone()
-    }
-}
-
-impl From<WgpuContext> for GpuContext {
-    fn from(ctx: WgpuContext) -> Self {
-        ctx.gpu
     }
 }

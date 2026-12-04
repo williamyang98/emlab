@@ -8,13 +8,15 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{
     primitives::Axis3D,
-    tests::{get_test_harness, get_test_harness_with_limits, read_array},
+    tests::{get_test_context, get_test_context_with_limits, get_test_harness, read_array},
 };
 use ndarray::Array2;
 
 #[pollster::test]
 async fn pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let queue = ctx.queue.clone();
     let size = Vector3::new(20, 20, 20);
     let mut setup = Setup::new(device.clone(), size);
     setup.grid.init_unit_empty();
@@ -69,7 +71,7 @@ async fn pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
     assert_eq!(bake_bx[[sheet_z + 1, 10, 10]], 1.0);
 
     // Run 30 steps with a Gaussian pulse above the PEC sheet.
-    let mut sim = Simulation::new_baked(device, queue, setup);
+    let mut sim = Simulation::new_baked(ctx, setup);
     let mut wf = Array2::<f32>::zeros((1, 30));
     for t in 0..30 {
         let arg = (t as f32 - 8.0) / 3.0;
@@ -166,7 +168,8 @@ async fn lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
 
 #[pollster::test]
 async fn lumped_rc_matches_ohms_law_and_exponential_rise() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
     let size = Vector3::new(6, 6, 6);
     let mut setup = Setup::new(device.clone(), size);
     setup.grid.init_uniform_empty(Vector3::new(1e-3, 1e-3, 1e-3));
@@ -196,7 +199,7 @@ async fn lumped_rc_matches_ohms_law_and_exponential_rise() {
     };
     setup.sources.push(src);
 
-    let mut sim = Simulation::new_baked(device, queue, setup);
+    let mut sim = Simulation::new_baked(ctx, setup);
     let dt = sim.setup().grid.dt;
     // Total edge capacitance includes small free-space cell capacitance (~8.85 fF).
     let c_bg = ec_fdtd_3d::cpml::EPSILON_0 * 1e-3;
@@ -235,7 +238,8 @@ async fn lumped_rc_matches_ohms_law_and_exponential_rise() {
 
 #[pollster::test]
 async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
     let size = Vector3::new(6, 6, 6);
     let mut setup = Setup::new(device.clone(), size);
     setup.grid.init_uniform_empty(Vector3::new(1e-3, 1e-3, 1e-3));
@@ -265,7 +269,7 @@ async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() 
     };
     setup.sources.push(src);
 
-    let mut sim = Simulation::new_baked(device, queue, setup);
+    let mut sim = Simulation::new_baked(ctx, setup);
     let dt = sim.setup().grid.dt as f64;
     let c_total = (c_lump + ec_fdtd_3d::cpml::EPSILON_0 * 1e-3) as f64;
     let f0_expected = 1.0 / (2.0 * std::f64::consts::PI * ((l_henries as f64) * c_total).sqrt());
@@ -325,7 +329,8 @@ async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() 
 
 #[pollster::test]
 async fn decay_stop_and_lumped_elements_fit_webgpu_8_storage_buffer_limit() {
-    let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
+    let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
+    let device = ctx.device.clone();
     assert_eq!(device.limits().max_storage_buffers_per_shader_stage, 8);
 
     let mut pml = PmlConfig::uniform(8);
@@ -358,7 +363,7 @@ async fn decay_stop_and_lumped_elements_fit_webgpu_8_storage_buffer_limit() {
         ))
         .unwrap();
 
-    let mut sim = Simulation::new_baked(device, queue, setup);
+    let mut sim = Simulation::new_baked(ctx, setup);
     sim.add_probe(ProbeSpec::point(
         "obs",
         FieldComponent::Voltage(Axis3D::Z),

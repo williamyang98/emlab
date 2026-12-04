@@ -4,19 +4,18 @@ use std::sync::{
 };
 
 use gpu_common::{
-    BytesDecoder, FnDecoder, GpuContext, GpuError, PollMode, PodVecDecoder, ReadbackDecoder,
-    WgpuContext,
+    BytesDecoder, FnDecoder, GpuContext, GpuError, PodVecDecoder, PollMode, ReadbackDecoder,
 };
 
-static SHARED_WGPU: LazyLock<WgpuContext> = LazyLock::new(|| {
-    pollster::block_on(WgpuContext::new(None, Some("gpu_common_async_test")))
-        .expect("Failed to create shared WgpuContext for tests")
+static SHARED_CTX: LazyLock<GpuContext> = LazyLock::new(|| {
+    pollster::block_on(GpuContext::new(None, Some("gpu_common_async_test")))
+        .expect("Failed to create shared GpuContext for tests")
 });
 
 /// Creates an isolated `GpuContext` (fresh `StagingPool`, `UploadArenaPool`, and `PollDriver`)
 /// sharing the process-wide GPU `Device`/`Queue` so parallel tests avoid concurrent driver init.
 fn make_ctx(mode: PollMode) -> GpuContext {
-    let base = &*SHARED_WGPU;
+    let base = &*SHARED_CTX;
     GpuContext::from_device_queue(base.device.clone(), base.queue.clone(), mode)
 }
 
@@ -311,13 +310,13 @@ fn zero_byte_readback_and_texture_2d_readback() {
 }
 
 #[test]
-fn wgpu_context_shares_gpu_context_and_drop_auto_submits() {
-    let wctx = SHARED_WGPU.clone();
-    let wctx_clone = wctx.clone();
-    let before_hits = wctx_clone.gpu_context().staging_stats().pool_hits;
-    let before_allocs = wctx_clone.gpu_context().staging_stats().total_allocations;
+fn gpu_context_clones_share_pool_and_drop_auto_submits() {
+    let ctx = SHARED_CTX.clone();
+    let ctx_clone = ctx.clone();
+    let before_hits = ctx_clone.staging_stats().pool_hits;
+    let before_allocs = ctx_clone.staging_stats().total_allocations;
 
-    let buf = wctx.device.create_buffer(&wgpu::BufferDescriptor {
+    let buf = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("drop_submit_buf"),
         size: 16,
         usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
@@ -327,7 +326,7 @@ fn wgpu_context_shares_gpu_context_and_drop_auto_submits() {
 
     // Drop the stream without explicitly calling `submit()`: `Drop` must auto-submit!
     let (ev1, ev2, rb) = {
-        let mut stream = wctx.stream(Some("auto_submit"));
+        let mut stream = ctx.stream(Some("auto_submit"));
         stream.stage_pod(&buf, 0, &expected).unwrap();
         let rb = stream
             .read_buffer(&buf, 0, 16, PodVecDecoder::<u32>::new())
@@ -342,8 +341,8 @@ fn wgpu_context_shares_gpu_context_and_drop_auto_submits() {
     r2.unwrap();
     assert_eq!(data.unwrap(), expected);
 
-    // Cloned `WgpuContext` must observe the exact same underlying `StagingPool` stats.
-    let after = wctx_clone.gpu_context().staging_stats();
+    // Cloned `GpuContext` must observe the exact same underlying `StagingPool` stats.
+    let after = ctx_clone.staging_stats();
     assert!(after.cached_buffers >= 1);
     assert!(after.total_allocations > before_allocs || after.pool_hits > before_hits);
 }

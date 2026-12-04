@@ -15,7 +15,7 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
     simulation::{Simulation, StopCondition},
 };
-use gpu_common::primitives::Axis3D;
+use gpu_common::{GpuContext, primitives::Axis3D};
 use ndarray::Array2;
 
 use crate::{
@@ -262,50 +262,46 @@ pub enum ScenarioConfig {
 }
 
 impl ScenarioConfig {
-    pub fn build(
-        &self,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-    ) -> Result<BuiltScenario, String> {
+    pub fn build(&self, ctx: GpuContext) -> Result<BuiltScenario, String> {
         let (sim, scenario): (Simulation, Box<dyn Scenario>) = match self.clone() {
             Self::Dipole(c) => {
-                let (s, sc) = DipoleScenario::build(device, queue, c)?;
+                let (s, sc) = DipoleScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::SingleEnded(c) => {
-                let (s, sc) = SingleEndedMicrostripScenario::build(device, queue, c)?;
+                let (s, sc) = SingleEndedMicrostripScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::Differential(c) => {
-                let (s, sc) = DifferentialPairScenario::build(device, queue, c)?;
+                let (s, sc) = DifferentialPairScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::CpmlLine(c) => {
-                let (s, sc) = CpmlLineScenario::build(device, queue, c)?;
+                let (s, sc) = CpmlLineScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::MicrostripZ0(c) => {
-                let (s, sc) = MicrostripZ0Scenario::build(device, queue, c)?;
+                let (s, sc) = MicrostripZ0Scenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::CoupledMicrostrip(c) => {
-                let (s, sc) = CoupledMicrostripScenario::build(device, queue, c)?;
+                let (s, sc) = CoupledMicrostripScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::SteppedImpedance(c) => {
-                let (s, sc) = SteppedMicrostripScenario::build(device, queue, c)?;
+                let (s, sc) = SteppedMicrostripScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::LumpedLoad(c) => {
-                let (s, sc) = LumpedLoadScenario::build(device, queue, c)?;
+                let (s, sc) = LumpedLoadScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::LumpedRc(c) => {
-                let (s, sc) = LumpedRcScenario::build(device, queue, c)?;
+                let (s, sc) = LumpedRcScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
             Self::LumpedLc(c) => {
-                let (s, sc) = LumpedLcScenario::build(device, queue, c)?;
+                let (s, sc) = LumpedLcScenario::build(ctx, c)?;
                 (s, Box::new(sc))
             }
         };

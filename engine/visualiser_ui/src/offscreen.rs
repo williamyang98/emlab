@@ -23,7 +23,7 @@ use ec_fdtd_3d::{
     },
 };
 use gpu_common::{
-    GpuContext, GpuError, GpuReadback, GpuStream, PollMode, ReadbackDecoder,
+    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
     camera_2d::Camera2D,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
     primitives::{Axis3D, RGBA},
@@ -316,18 +316,8 @@ impl OffscreenRenderer {
     }
 
     /// Creates an `Rgba8Unorm` `OffscreenRenderer` sharing `ctx`'s pooled staging buffers.
-    pub fn with_context(ctx: GpuContext, width: u32, height: u32) -> Result<Self, String> {
+    pub fn new(ctx: GpuContext, width: u32, height: u32) -> Result<Self, String> {
         Self::with_format(ctx, width, height, TARGET_FORMAT)
-    }
-
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, String> {
-        let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        Self::with_context(ctx, width, height)
     }
 
     pub fn context(&self) -> &GpuContext {

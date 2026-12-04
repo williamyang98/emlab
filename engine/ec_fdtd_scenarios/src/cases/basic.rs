@@ -39,12 +39,11 @@ pub struct DipoleScenario {
 
 impl DipoleScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         config: DipoleConfig,
     ) -> Result<(Simulation, Self), String> {
-        let setup = create_dipole(device.clone(), &config)?;
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let setup = create_dipole(ctx.device.clone(), &config)?;
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
 
         let cx = (config.size.x / 2) as u32;
@@ -295,12 +294,11 @@ pub struct SingleEndedMicrostripScenario {
 
 impl SingleEndedMicrostripScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         config: SingleEndedPairConfig,
     ) -> Result<(Simulation, Self), String> {
-        let setup = create_single_ended_pair(device.clone(), &config)?;
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let setup = create_single_ended_pair(ctx.device.clone(), &config)?;
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
 
         let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
@@ -490,12 +488,11 @@ pub struct DifferentialPairScenario {
 
 impl DifferentialPairScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         config: DifferentialPairConfig,
     ) -> Result<(Simulation, Self), String> {
-        let setup = create_differential_pair(device.clone(), &config)?;
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let setup = create_differential_pair(ctx.device.clone(), &config)?;
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
 
         let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;

@@ -8,7 +8,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{
     primitives::Axis3D,
-    tests::{get_test_harness, get_test_harness_with_limits, read_array},
+    tests::{get_test_context, get_test_context_with_limits, read_array},
 };
 use ndarray::{Array2, Array3, s};
 
@@ -91,7 +91,9 @@ fn eval_probe_cpu(field: &Array3<f32>, spec: &ProbeSpec) -> f32 {
 
 #[pollster::test]
 async fn batched_waveforms_and_generator_match_step_by_step_reference() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let queue = ctx.queue.clone();
     let total_steps = 35usize;
 
     let mut waveforms = Array2::<f32>::zeros((1, total_steps));
@@ -112,7 +114,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 
     // Batched waveform table (batch_size = 16 -> 3 submits: 16 + 16 + 3)
     let wf_setup = build_compact_dipole(device.clone());
-    let mut wf_sim = Simulation::new_baked(device.clone(), queue.clone(), wf_setup);
+    let mut wf_sim = Simulation::new_baked(ctx.clone(), wf_setup);
     wf_sim
         .run_with_waveforms(&waveforms, 16, None)
         .expect("batched waveforms should succeed");
@@ -120,7 +122,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 
     // Streaming generator (non-divisible batch_size = 11 -> 4 submits: 11 + 11 + 11 + 2)
     let gen_setup = build_compact_dipole(device.clone());
-    let mut gen_sim = Simulation::new_baked(device.clone(), queue.clone(), gen_setup);
+    let mut gen_sim = Simulation::new_baked(ctx, gen_setup);
     gen_sim.run_with_generator(total_steps, 11, None, |step, src_idx| {
         waveforms[[src_idx, step]]
     });
@@ -154,9 +156,9 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 
 #[pollster::test]
 async fn probes_match_cpu_reductions_across_all_modes_and_components() {
-    let (device, queue) = get_test_harness().await;
-    let setup = build_compact_differential(device.clone());
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let ctx = get_test_context().await;
+    let setup = build_compact_differential(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
 
     let grid = &sim.setup().grid;
     let z_sub_start = 6u32;
@@ -281,17 +283,15 @@ async fn probes_match_cpu_reductions_across_all_modes_and_components() {
 
 #[pollster::test]
 async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
 
     let mut sim_grow = Simulation::new_baked(
-        device.clone(),
-        queue.clone(),
-        build_compact_dipole(device.clone()),
+        ctx.clone(),
+        build_compact_dipole(ctx.device.clone()),
     );
     let mut sim_reserved = Simulation::new_baked(
-        device.clone(),
-        queue.clone(),
-        build_compact_dipole(device.clone()),
+        ctx.clone(),
+        build_compact_dipole(ctx.device.clone()),
     );
 
     let probe = ProbeSpec::domain_max_abs(
@@ -341,9 +341,9 @@ async fn probe_recorder_grows_capacity_preserving_earlier_samples() {
 
 #[pollster::test]
 async fn custom_substep_loop_supports_midstep_probing_and_material_rebake() {
-    let (device, queue) = get_test_harness().await;
-    let setup = build_compact_dipole(device.clone());
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let ctx = get_test_context().await;
+    let setup = build_compact_dipole(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
 
     // Default dipole source is oriented along Z, so apply_sources + step_voltage excites V_z
     // immediately while I_y remains 0 until step_current runs.
@@ -401,11 +401,11 @@ async fn custom_substep_loop_supports_midstep_probing_and_material_rebake() {
 
 #[pollster::test]
 async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
-    let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
-    assert_eq!(device.limits().max_storage_buffers_per_shader_stage, 8);
+    let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
+    assert_eq!(ctx.device.limits().max_storage_buffers_per_shader_stage, 8);
 
-    let setup = build_compact_dipole(device.clone());
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let setup = build_compact_dipole(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
 
     // Register one probe on every single FieldComponent (all 6).
     for component in FieldComponent::ALL {
@@ -433,9 +433,9 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
 
 #[pollster::test]
 async fn probe_and_waveform_validation_returns_errors() {
-    let (device, queue) = get_test_harness().await;
-    let setup = build_compact_dipole(device.clone());
-    let mut sim = Simulation::new_baked(device, queue, setup);
+    let ctx = get_test_context().await;
+    let setup = build_compact_dipole(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
 
     // Zero size rejected
     let zero_probe = ProbeSpec::box_probe(
@@ -491,9 +491,9 @@ async fn probe_and_waveform_validation_returns_errors() {
 async fn stop_condition_variants_and_run_until_stop() {
     use ec_fdtd_3d::simulation::StopCondition;
 
-    let (device, queue) = get_test_harness().await;
-    let setup = build_compact_dipole(device.clone());
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let ctx = get_test_context().await;
+    let setup = build_compact_dipole(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
     let dt = sim.setup().grid.dt as f64;
 
     // 1. TransitTime & reflections math.
@@ -544,9 +544,9 @@ async fn stop_condition_variants_and_run_until_stop() {
 
 #[pollster::test]
 async fn probe_spatial_and_temporal_stride_match_cpu_reference() {
-    let (device, queue) = get_test_harness().await;
-    let setup = build_compact_dipole(device.clone());
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let ctx = get_test_context().await;
+    let setup = build_compact_dipole(ctx.device.clone());
+    let mut sim = Simulation::new_baked(ctx, setup);
 
     // Validation rejects zero spatial stride or zero sample_stride.
     assert!(
@@ -649,7 +649,7 @@ async fn probe_spatial_and_temporal_stride_match_cpu_reference() {
 
 #[pollster::test]
 async fn single_gpu_stream_composes_varying_sources_probes_energies_and_slices() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let steps = 12usize;
 
     let mut wf = Array2::<f32>::zeros((1, steps));
@@ -660,9 +660,8 @@ async fn single_gpu_stream_composes_varying_sources_probes_energies_and_slices()
 
     // Reference via `run_with_waveforms`.
     let mut sim_ref = Simulation::new_baked(
-        device.clone(),
-        queue.clone(),
-        build_compact_dipole(device.clone()),
+        ctx.clone(),
+        build_compact_dipole(ctx.device.clone()),
     );
     let probe = ProbeSpec::domain_max_abs(
         "vz_max",
@@ -682,9 +681,8 @@ async fn single_gpu_stream_composes_varying_sources_probes_energies_and_slices()
     // Composed run: ALL 12 varying-amplitude steps + probe sampling + probe readback +
     // domain energy reduction + 2D slice extraction + completion event in ONE `GpuStream`!
     let mut sim = Simulation::new_baked(
-        device.clone(),
-        queue.clone(),
-        build_compact_dipole(device),
+        ctx.clone(),
+        build_compact_dipole(ctx.device.clone()),
     );
     sim.add_probe(probe).unwrap();
 
@@ -736,7 +734,7 @@ async fn single_gpu_stream_composes_varying_sources_probes_energies_and_slices()
 async fn non_blocking_decay_stop_tracker_matches_run_until_decayed() {
     use ec_fdtd_3d::simulation::{DecayStepOutcome, DecayStopConfig, DecayStopTracker};
 
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let mut wf = Array2::<f32>::zeros((1, 10));
     for t in 0..10 {
         wf[[0, t]] = (-((t as f32 - 4.0) / 1.5).powi(2)).exp();
@@ -751,9 +749,8 @@ async fn non_blocking_decay_stop_tracker_matches_run_until_decayed() {
     };
 
     let mut sim_ref = Simulation::new_baked(
-        device.clone(),
-        queue.clone(),
-        build_compact_dipole(device.clone()),
+        ctx.clone(),
+        build_compact_dipole(ctx.device.clone()),
     );
     let expected = sim_ref
         .run_with_waveforms_until_decayed(&wf, cfg)
@@ -763,9 +760,8 @@ async fn non_blocking_decay_stop_tracker_matches_run_until_decayed() {
     // Drive the exact same simulation via `DecayStopTracker` + `enqueue_decay_step`, verifying
     // `sim` is freely inspectable while `energy` is in flight (no `&mut Simulation` held across `.await`).
     let mut sim = Simulation::new_baked(
-        device.clone(),
-        queue,
-        build_compact_dipole(device),
+        ctx.clone(),
+        build_compact_dipole(ctx.device.clone()),
     );
     let mut tracker = DecayStopTracker::new(cfg, Some(wf.ncols())).unwrap();
     let got = loop {

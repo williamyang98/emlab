@@ -6,15 +6,16 @@ use ec_fdtd_3d::{
     streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec},
 };
 use gpu_common::{
+    GpuContext,
     primitives::Axis3D,
-    tests::{get_test_harness, get_test_harness_with_limits},
+    tests::{get_test_context, get_test_context_with_limits},
 };
 use ndarray::{Array3, s};
 
-fn make_patterned_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
-    let mut setup = Setup::new(device.clone(), Vector3::new(16, 12, 10));
+fn make_patterned_sim(ctx: GpuContext) -> Simulation {
+    let mut setup = Setup::new(ctx.device.clone(), Vector3::new(16, 12, 10));
     setup.grid.init_uniform_empty(Vector3::new(1e-3, 1e-3, 1e-3));
-    let mut sim = Simulation::new_baked(device, queue.clone(), setup);
+    let mut sim = Simulation::new_baked(ctx, setup);
 
     // Fill Vz with a unique deterministic value at every (z, y, x) coordinate.
     let [nz, ny, nx] = FieldComponent::Voltage(Axis3D::Z).shape(&sim.setup().grid);
@@ -28,8 +29,8 @@ fn make_patterned_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
 
 #[pollster::test]
 async fn slice_and_subvolume_extraction_matches_full_field_exact() {
-    let (device, queue) = get_test_harness().await;
-    let mut sim = make_patterned_sim(device.clone(), queue.clone());
+    let ctx = get_test_context().await;
+    let mut sim = make_patterned_sim(ctx);
     let full = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await;
 
     // Z-slice (unit stride and strided)
@@ -96,12 +97,12 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
 
 #[pollster::test]
 async fn field_streamer_multichannel_and_overflow_policies() {
-    let (device, queue) = get_test_harness().await;
-    let mut sim = make_patterned_sim(device.clone(), queue.clone());
+    let ctx = get_test_context().await;
+    let mut sim = make_patterned_sim(ctx.clone());
     let view = sim.field_view();
     let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
 
-    let mut streamer = FieldStreamer::new(device.clone(), queue.clone(), 3, OverflowPolicy::DropOldest);
+    let mut streamer = FieldStreamer::new(ctx.clone(), 3, OverflowPolicy::DropOldest);
     streamer
         .add_channel(
             &view,
@@ -147,7 +148,7 @@ async fn field_streamer_multichannel_and_overflow_policies() {
     assert_eq!(frames[0].fields[2].0, "coarse_3d");
 
     // Verify DropNewest preserves oldest frames and skips excess captures.
-    let mut drop_new = FieldStreamer::new(device, queue, 2, OverflowPolicy::DropNewest);
+    let mut drop_new = FieldStreamer::new(ctx, 2, OverflowPolicy::DropNewest);
     drop_new
         .add_channel(
             &view,
@@ -166,12 +167,12 @@ async fn field_streamer_multichannel_and_overflow_policies() {
 
 #[pollster::test]
 async fn field_streamer_respects_webgpu_default_limits() {
-    let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
-    let sim = make_patterned_sim(device.clone(), queue.clone());
+    let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
+    let sim = make_patterned_sim(ctx.clone());
     let view = sim.field_view();
     let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
 
-    let mut streamer = FieldStreamer::new(device, queue, 4, OverflowPolicy::DropOldest);
+    let mut streamer = FieldStreamer::new(ctx, 4, OverflowPolicy::DropOldest);
     streamer
         .add_channel(
             &view,
@@ -186,13 +187,12 @@ async fn field_streamer_respects_webgpu_default_limits() {
 
 #[pollster::test]
 async fn field_streamer_shares_gpu_context_and_supports_async_next_frame() {
-    let (device, queue) = get_test_harness().await;
-    let sim = make_patterned_sim(device, queue);
-    let ctx = sim.context().clone();
+    let ctx = get_test_context().await;
+    let sim = make_patterned_sim(ctx.clone());
     let view = sim.field_view();
     let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
 
-    let mut streamer = FieldStreamer::with_context(ctx.clone(), 4, OverflowPolicy::DropOldest);
+    let mut streamer = FieldStreamer::new(ctx.clone(), 4, OverflowPolicy::DropOldest);
     streamer
         .add_channel(
             &view,
@@ -230,14 +230,13 @@ async fn field_streamer_shares_gpu_context_and_supports_async_next_frame() {
 
 #[pollster::test]
 async fn field_streamer_captures_via_detached_field_view_while_simulation_steps() {
-    let (device, queue) = get_test_harness().await;
-    let mut sim = make_patterned_sim(device, queue);
-    let ctx = sim.context().clone();
+    let ctx = get_test_context().await;
+    let mut sim = make_patterned_sim(ctx.clone());
     // Detach a `'static` zero-copy FieldView once; no further borrows of `sim` needed to capture!
     let view = sim.field_view();
     let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
 
-    let mut streamer = FieldStreamer::with_context(ctx, 4, OverflowPolicy::DropOldest);
+    let mut streamer = FieldStreamer::new(ctx, 4, OverflowPolicy::DropOldest);
     streamer
         .add_channel(
             &view,

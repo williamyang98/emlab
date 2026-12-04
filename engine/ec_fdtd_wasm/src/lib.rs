@@ -18,7 +18,7 @@ use ec_fdtd_3d::{
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::{DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation},
 };
-use gpu_common::{WgpuContext, primitives::Axis3D};
+use gpu_common::{GpuContext, primitives::Axis3D};
 use js_sys::{Array, Float32Array, Promise, Uint8ClampedArray, Uint32Array};
 use ndarray::{Array2, Array3, s};
 use visualiser_ui::{
@@ -75,7 +75,7 @@ fn parse_quantity(quantity: &str) -> Result<Quantity, JsValue> {
 #[wasm_bindgen(js_name = WebGpuContext)]
 #[derive(Clone)]
 pub struct WasmWebGpuContext {
-    inner: WgpuContext,
+    inner: GpuContext,
 }
 
 #[wasm_bindgen(js_class = WebGpuContext)]
@@ -90,7 +90,7 @@ impl WasmWebGpuContext {
             } else {
                 None
             };
-            let inner = WgpuContext::new(limits, Some("ec_fdtd_wasm_device"))
+            let inner = GpuContext::new(limits, Some("ec_fdtd_wasm_device"))
                 .await
                 .map_err(js_err)?;
             Ok(JsValue::from(Self { inner }))
@@ -364,11 +364,11 @@ impl WasmSimulation {
             n => PmlConfig::uniform(n),
         };
 
-        let gpu_ctx = ctx.inner.gpu_context().clone();
+        let gpu_ctx = ctx.inner.clone();
         let inner = if bake.unwrap_or(false) {
-            Simulation::with_context_baked(gpu_ctx, setup)
+            Simulation::new_baked(gpu_ctx, setup)
         } else {
-            Simulation::with_context(gpu_ctx, setup)
+            Simulation::new(gpu_ctx, setup)
         };
         Ok(Self { inner })
     }
@@ -829,12 +829,20 @@ impl WasmCanvasRenderer {
     ) -> Result<Self, JsValue> {
         let width = canvas.width().max(1);
         let height = canvas.height().max(1);
-        let surface = ctx
+        let instance = ctx
             .inner
             .instance
+            .as_ref()
+            .ok_or_else(|| js_err("GpuContext has no wgpu::Instance"))?;
+        let adapter = ctx
+            .inner
+            .adapter
+            .as_ref()
+            .ok_or_else(|| js_err("GpuContext has no wgpu::Adapter"))?;
+        let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
             .map_err(js_err)?;
-        let caps = surface.get_capabilities(&ctx.inner.adapter);
+        let caps = surface.get_capabilities(adapter);
         let format = caps
             .formats
             .iter()
@@ -843,13 +851,13 @@ impl WasmCanvasRenderer {
             .or_else(|| caps.formats.first().copied())
             .ok_or_else(|| js_err("No compatible WebGPU surface texture format found"))?;
         let mut surface_config = surface
-            .get_default_config(&ctx.inner.adapter, width, height)
+            .get_default_config(adapter, width, height)
             .ok_or_else(|| js_err("WebGPU surface is not compatible with the selected adapter"))?;
         surface_config.format = format;
         surface_config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         surface.configure(&ctx.inner.device, &surface_config);
         let renderer = OffscreenRenderer::with_format(
-            ctx.inner.gpu_context().clone(),
+            ctx.inner.clone(),
             width,
             height,
             format,
@@ -987,7 +995,7 @@ pub struct WasmOffscreenRenderer {
 impl WasmOffscreenRenderer {
     #[wasm_bindgen(constructor)]
     pub fn new(ctx: &WasmWebGpuContext, width: u32, height: u32) -> Result<Self, JsValue> {
-        let inner = OffscreenRenderer::with_context(ctx.inner.gpu_context().clone(), width, height)
+        let inner = OffscreenRenderer::new(ctx.inner.clone(), width, height)
             .map_err(js_err)?;
         Ok(Self { inner })
     }

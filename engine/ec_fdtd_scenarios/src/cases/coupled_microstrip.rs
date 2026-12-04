@@ -365,10 +365,10 @@ pub struct CoupledMicrostripScenario {
 
 impl CoupledMicrostripScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         spec: CoupledMicrostripSpec,
     ) -> Result<(Simulation, Self), String> {
+        let device = ctx.device.clone();
         spec.validate()?;
         let expected = spec.expected_analytics()?;
         let size = spec.grid_size();
@@ -458,7 +458,7 @@ impl CoupledMicrostripScenario {
         };
         setup.sources.push(src_b);
 
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
         let f_max_hz = spec.quasi_static_fmax_hz();
         let loop_y = spec.safe_loop_margin_y();

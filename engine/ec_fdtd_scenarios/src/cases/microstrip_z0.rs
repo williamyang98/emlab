@@ -262,10 +262,10 @@ pub struct MicrostripZ0Scenario {
 
 impl MicrostripZ0Scenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         spec: MicrostripSpec,
     ) -> Result<(Simulation, Self), String> {
+        let device = ctx.device.clone();
         spec.validate()?;
         let expected = spec.hammerstad_jensen()?;
         let size = spec.grid_size();
@@ -322,7 +322,7 @@ impl MicrostripZ0Scenario {
         };
         setup.sources.push(src);
 
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
         let f_max_hz = spec.quasi_static_fmax_hz();
 

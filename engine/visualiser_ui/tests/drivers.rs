@@ -7,7 +7,10 @@ use ec_fdtd_3d::{
     simulation::Simulation,
 };
 use ec_fdtd_scenarios::setups::{DipoleConfig, create_dipole};
-use gpu_common::{primitives::Axis3D, tests::get_test_harness};
+use gpu_common::{
+    primitives::Axis3D,
+    tests::{get_test_context, get_test_harness},
+};
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
     driver::{
@@ -53,9 +56,11 @@ fn run_headless_ui_frame<D: SimulationDriver>(
 
 #[pollster::test]
 async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let queue = ctx.queue.clone();
     let setup = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let mut sim = Simulation::new_baked(ctx, setup);
     sim.add_probe(ProbeSpec::domain_max_abs(
         "vz_max",
         FieldComponent::Voltage(Axis3D::Z),
@@ -136,9 +141,9 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
 
 #[pollster::test]
 async fn custom_driver_constant_sources_and_read_only_modes() {
-    let (device, queue) = get_test_harness().await;
-    let setup = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let ctx = get_test_context().await;
+    let setup = create_dipole(ctx.device.clone(), &compact_dipole_cfg()).unwrap();
+    let mut sim = Simulation::new_baked(ctx, setup);
     sim.add_probe(ProbeSpec::domain_max_abs(
         "vz_max",
         FieldComponent::Voltage(Axis3D::Z),
@@ -211,9 +216,11 @@ async fn setup_inspector_renders_both_viewer_modes() {
 
 #[pollster::test]
 async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let queue = ctx.queue.clone();
     let setup_a = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim_a = Simulation::new(device.clone(), queue.clone(), setup_a);
+    let mut sim_a = Simulation::new(ctx.clone(), setup_a);
     sim_a.add_pec_sheet(PecSheet::xy(5, 4..20, 4..20)).unwrap();
     sim_a
         .add_lumped_element(LumpedElement::resistor(
@@ -244,7 +251,7 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     let mut cfg_b = compact_dipole_cfg();
     cfg_b.size = Vector3::new(20, 20, 14);
     let setup_b = create_dipole(device.clone(), &cfg_b).unwrap();
-    let mut sim_b = Simulation::new_baked(device.clone(), queue.clone(), setup_b);
+    let mut sim_b = Simulation::new_baked(ctx, setup_b);
     sim_b.run_steps(6, 6, None);
 
     let mut driver = RunningSimDriver::from_simulation("Running Dipole", &sim_a, Some(9));

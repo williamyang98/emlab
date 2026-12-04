@@ -4,11 +4,11 @@
 
 use ec_fdtd_3d::probes::{FieldComponent, ProbeSpec};
 use ec_fdtd_scenarios::ScenarioId;
-use gpu_common::{primitives::Axis3D, tests::get_test_harness};
+use gpu_common::{primitives::Axis3D, tests::get_test_context};
 
 #[pollster::test]
 async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let cases = [
         (ScenarioId::SingleEndedMicrostrip, 1600usize, -50.0f64, -40.0f64),
         (ScenarioId::DifferentialPair, 1600, -50.0, -40.0),
@@ -19,7 +19,7 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
     for (id, steps, min_final_db, min_late_max_db) in cases {
         let mut built = id
             .default_config()
-            .build(device.clone(), queue.clone())
+            .build(ctx.clone())
             .unwrap();
         let mut int_e_ids = Vec::with_capacity(3);
         for ax in Axis3D::ALL {
@@ -64,7 +64,7 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
 
 #[pollster::test]
 async fn cpml_line_xyz_scenarios_pass_unified_evaluator() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     for id in [
         ScenarioId::CpmlLineX,
         ScenarioId::CpmlLineY,
@@ -72,7 +72,7 @@ async fn cpml_line_xyz_scenarios_pass_unified_evaluator() {
     ] {
         let mut built = id
             .default_config()
-            .build(device.clone(), queue.clone())
+            .build(ctx.clone())
             .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
         let steps = built.target_steps();
         let report = built.run_and_evaluate(steps).await;

@@ -11,7 +11,10 @@ use ec_fdtd_scenarios::{
         create_single_ended_pair,
     },
 };
-use gpu_common::{primitives::Axis3D, tests::get_test_harness};
+use gpu_common::{
+    primitives::Axis3D,
+    tests::{get_test_context, get_test_harness},
+};
 
 #[pollster::test]
 async fn dipole_setup_initializes_grid_and_source() {
@@ -140,7 +143,7 @@ async fn differential_pair_setup_initializes_symmetric_traces_and_opposite_ports
 
 #[pollster::test]
 async fn basic_scenarios_pass_through_unified_evaluator() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
 
     // 1. Dipole scenario (runs until pulse + k * max_dist_to_cpml / c0 to verify full CPML absorption)
     let mut dipole = ScenarioConfig::Dipole(DipoleConfig {
@@ -151,7 +154,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
         source_direction: Axis3D::Z,
         source_amplitude: 1.0,
     })
-    .build(device.clone(), queue.clone())
+    .build(ctx.clone())
     .unwrap();
     let dipole_steps = dipole.target_steps();
     let rep = dipole.run_and_evaluate(dipole_steps).await;
@@ -160,7 +163,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     // Also verify the default visualiser Dipole preset (64x64x32, 8-cell CPML).
     let mut default_dipole = ec_fdtd_scenarios::ScenarioId::Dipole
         .default_config()
-        .build(device.clone(), queue.clone())
+        .build(ctx.clone())
         .unwrap();
     let default_dipole_steps = default_dipole.target_steps();
     assert!(default_dipole_steps > 160);
@@ -181,7 +184,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
         conductor_sigma: COPPER_SIGMA,
         source_amplitude: 1.0,
     })
-    .build(device.clone(), queue.clone())
+    .build(ctx.clone())
     .unwrap();
     let single_steps = single.target_steps();
     let rep = single.run_and_evaluate(single_steps).await;
@@ -202,7 +205,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
         conductor_sigma: COPPER_SIGMA,
         source_amplitude: 1.0,
     })
-    .build(device, queue)
+    .build(ctx)
     .unwrap();
     let diff_steps = diff.target_steps();
     let rep = diff.run_and_evaluate(diff_steps).await;

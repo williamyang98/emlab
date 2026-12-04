@@ -10,7 +10,7 @@ pub mod window;
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
-pub use gpu_common::WgpuContext;
+pub use gpu_common::GpuContext;
 pub use visualiser_ui;
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
@@ -73,9 +73,21 @@ thread_local! {
         const { RefCell::new(None) };
 }
 
-/// Initializes a native [`WgpuContext`] synchronously using `pollster`.
-pub fn init_wgpu_blocking() -> anyhow::Result<WgpuContext> {
-    pollster::block_on(WgpuContext::new_default()).map_err(anyhow::Error::msg)
+/// Initializes a native [`GpuContext`] synchronously using `pollster`.
+pub fn init_wgpu_blocking() -> anyhow::Result<GpuContext> {
+    pollster::block_on(GpuContext::new_default()).map_err(anyhow::Error::new)
+}
+
+fn require_surface_handles(ctx: &GpuContext) -> anyhow::Result<(wgpu::Instance, wgpu::Adapter)> {
+    let instance = ctx
+        .instance
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("GpuContext has no wgpu::Instance (created via from_device_queue)"))?;
+    let adapter = ctx
+        .adapter
+        .clone()
+        .ok_or_else(|| anyhow::anyhow!("GpuContext has no wgpu::Adapter (created via from_device_queue)"))?;
+    Ok((instance, adapter))
 }
 
 /// Runs a native desktop window hosting `ui_app`, returning `ui_app` once the window closes.
@@ -83,10 +95,11 @@ pub fn init_wgpu_blocking() -> anyhow::Result<WgpuContext> {
 /// Reuses a thread-local `winit::EventLoop` via `run_app_on_demand`, allowing repeated
 /// `inspect_simulation` / `run_simulation_visualiser` calls within one Rust or Python process.
 pub fn launch_ui<'a, D: SimulationDriver + 'a>(
-    ctx: &WgpuContext,
+    ctx: &GpuContext,
     mut ui_app: VisualiserUi<D>,
     options: LaunchOptions,
 ) -> anyhow::Result<VisualiserUi<D>> {
+    let (instance, adapter) = require_surface_handles(ctx)?;
     ui_app.set_viewer_kind(options.viewer_kind);
     ui_app.set_steps_per_frame(options.steps_per_frame);
 
@@ -94,9 +107,9 @@ pub fn launch_ui<'a, D: SimulationDriver + 'a>(
     let ui_dyn: Rc<RefCell<dyn EguiApp + 'a>> = desktop_app.clone();
 
     let mut winit_app = WinitApplication::new(
-        ctx.instance.clone(),
+        instance,
         ctx.device.clone(),
-        ctx.adapter.clone(),
+        adapter,
         ctx.queue.clone(),
         ui_dyn,
     )
@@ -129,7 +142,7 @@ pub fn launch_ui<'a, D: SimulationDriver + 'a>(
 /// Launches the native desktop visualiser for any [`SimulationDriver`] and returns the driver
 /// once the window closes.
 pub fn launch_driver<'a, D: SimulationDriver + 'a>(
-    ctx: &WgpuContext,
+    ctx: &GpuContext,
     driver: D,
     options: LaunchOptions,
 ) -> anyhow::Result<D> {
@@ -141,7 +154,7 @@ pub fn launch_driver<'a, D: SimulationDriver + 'a>(
 /// Opens the native desktop visualiser on an existing [`Simulation`] zero-copy (sharing `ctx`'s
 /// GPU buffers). Returns control to the caller once the window closes.
 pub fn inspect_simulation(
-    ctx: &WgpuContext,
+    ctx: &GpuContext,
     sim: &mut Simulation,
     title: impl Into<String>,
     read_only: bool,
@@ -163,7 +176,7 @@ pub fn inspect_simulation(
 /// Opens the native desktop visualiser on an existing [`Simulation`] zero-copy with a custom
 /// stepping callback invoked on every `Step` / `Start` frame.
 pub fn run_simulation_visualiser<'a, F>(
-    ctx: &WgpuContext,
+    ctx: &GpuContext,
     sim: &'a mut Simulation,
     title: impl Into<String>,
     options: LaunchOptions,
@@ -184,7 +197,7 @@ where
 
 /// Opens the native desktop visualiser in read-only mode to inspect any baked [`Setup`].
 pub fn inspect_setup(
-    ctx: &WgpuContext,
+    ctx: &GpuContext,
     setup: &Setup,
     title: impl Into<String>,
     options: LaunchOptions,
@@ -203,10 +216,11 @@ pub struct PumpWindow<D: SimulationDriver + 'static> {
 
 impl<D: SimulationDriver + 'static> PumpWindow<D> {
     pub fn open(
-        ctx: &WgpuContext,
+        ctx: &GpuContext,
         driver: D,
         options: LaunchOptions,
     ) -> anyhow::Result<Self> {
+        let (instance, adapter) = require_surface_handles(ctx)?;
         let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), ctx.queue.clone(), driver);
         ui_app.set_viewer_kind(options.viewer_kind);
         ui_app.set_steps_per_frame(options.steps_per_frame);
@@ -215,9 +229,9 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
         let ui_dyn: Rc<RefCell<dyn EguiApp + 'static>> = desktop_app.clone();
 
         let mut winit_app = WinitApplication::new(
-            ctx.instance.clone(),
+            instance,
             ctx.device.clone(),
-            ctx.adapter.clone(),
+            adapter,
             ctx.queue.clone(),
             ui_dyn,
         )
@@ -321,7 +335,7 @@ pub struct RunningWindow {
 
 impl RunningWindow {
     pub fn open(
-        ctx: &WgpuContext,
+        ctx: &GpuContext,
         sim: &mut Simulation,
         options: LaunchOptions,
     ) -> anyhow::Result<Self> {

@@ -47,10 +47,10 @@ pub struct LumpedRcScenario {
 
 impl LumpedRcScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         spec: LumpedRcSpec,
     ) -> Result<(Simulation, Self), String> {
+        let device = ctx.device.clone();
         let size = Vector3::new(6, 6, 6);
         let dx = spec.cell_size_m;
         let mut setup = Setup::new(device.clone(), size);
@@ -77,7 +77,7 @@ impl LumpedRcScenario {
         };
         setup.sources.push(src);
 
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let mut sim = Simulation::new_baked(ctx, setup);
         let probe_id = sim.add_probe(ProbeSpec::point(
             "v_rc",
             FieldComponent::Voltage(Axis3D::Z),
@@ -209,10 +209,10 @@ pub struct LumpedLcScenario {
 
 impl LumpedLcScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         spec: LumpedLcSpec,
     ) -> Result<(Simulation, Self), String> {
+        let device = ctx.device.clone();
         let size = Vector3::new(6, 6, 6);
         let dx = spec.cell_size_m;
         let mut setup = Setup::new(device.clone(), size);
@@ -238,7 +238,7 @@ impl LumpedLcScenario {
         };
         setup.sources.push(src);
 
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let mut sim = Simulation::new_baked(ctx, setup);
         let probe_id = sim.add_probe(ProbeSpec::point(
             "v_lc",
             FieldComponent::Voltage(Axis3D::Z),

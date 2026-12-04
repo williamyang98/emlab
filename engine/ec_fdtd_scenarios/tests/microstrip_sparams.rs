@@ -6,18 +6,18 @@ use ec_fdtd_scenarios::{
     cases::stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     rf_math::{cascaded_line_sparams, extract_thru_deembedded_sparams},
 };
-use gpu_common::tests::get_test_harness;
+use gpu_common::tests::get_test_context;
 use ndarray::Array2;
 
 #[pollster::test]
 async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let step_spec = SteppedMicrostripSpec::default();
     let thru_spec = step_spec.thru_reference();
 
     // 1. Uniform feed thru line reference.
     let (mut sim_thru, sc_thru) =
-        SteppedMicrostripScenario::build(device.clone(), queue.clone(), thru_spec).unwrap();
+        SteppedMicrostripScenario::build(ctx.clone(), thru_spec).unwrap();
     let dt = sim_thru.setup().grid.dt as f64;
     let pulse = sc_thru.pulse_waveform();
     let wf = Array2::from_shape_vec((1, pulse.len()), pulse.to_vec()).unwrap();
@@ -27,7 +27,7 @@ async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
 
     // 2. Stepped-impedance DUT referenced to feed line impedance.
     let (mut sim_dut, sc_dut) =
-        SteppedMicrostripScenario::build(device, queue, step_spec.clone()).unwrap();
+        SteppedMicrostripScenario::build(ctx, step_spec.clone()).unwrap();
     sim_dut.run_with_waveforms(&wf, 64, Some(1)).unwrap();
     let raw_dut = sim_dut.read_probes().await;
     let net_dut = sc_dut.extract_network(&raw_dut, dt, Some(net_thru.z_ref_ohms), 4096);

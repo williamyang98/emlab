@@ -13,11 +13,11 @@ use ec_fdtd_scenarios::{
         CoupledExcitationMode, CoupledMicrostripScenario, CoupledMicrostripSpec,
     },
 };
-use gpu_common::tests::get_test_harness;
+use gpu_common::tests::get_test_context;
 
 #[pollster::test]
 async fn differential_pair_scenarios_match_kirschning_jensen() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let ids = [
         ScenarioId::DiffPair100OhmFr4,
         ScenarioId::DiffPair85OhmTightFr4,
@@ -28,7 +28,7 @@ async fn differential_pair_scenarios_match_kirschning_jensen() {
     for id in ids {
         let mut built = id
             .default_config()
-            .build(device.clone(), queue.clone())
+            .build(ctx.clone())
             .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
         let steps = built.scenario.recommended_steps();
         let report = built.run_and_evaluate(steps).await;
@@ -38,7 +38,7 @@ async fn differential_pair_scenarios_match_kirschning_jensen() {
 
 #[pollster::test]
 async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
 
     // 1. Sweep trace gap S = 2, 4, 8 cells at fixed W = 6, h = 4 on FR-4 (single-ended modal).
     let gaps = [2usize, 4, 8];
@@ -58,7 +58,7 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
             CoupledExcitationMode::SingleEndedModal,
         );
         let (mut sim, scenario) =
-            CoupledMicrostripScenario::build(device.clone(), queue.clone(), spec).unwrap();
+            CoupledMicrostripScenario::build(ctx.clone(), spec).unwrap();
         let dt = sim.setup().grid.dt as f64;
         let wf = scenario.waveform_matrix(1100);
         sim.run_with_waveforms(&wf, 64, Some(1)).unwrap();
@@ -112,7 +112,7 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
     };
 
     let mut modal_built = run_mode(CoupledExcitationMode::SingleEndedModal)
-        .build(device.clone(), queue.clone())
+        .build(ctx.clone())
         .unwrap();
     let modal_raw = {
         modal_built.step(1100);
@@ -120,8 +120,7 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
     };
     let modal_dt = modal_built.sim.setup().grid.dt as f64;
     let (_, modal_sc) = CoupledMicrostripScenario::build(
-        device.clone(),
-        queue.clone(),
+        ctx.clone(),
         CoupledMicrostripSpec::fr4_100ohm_modal(),
     )
     .unwrap();
@@ -130,7 +129,7 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
     let mut odd_spec = CoupledMicrostripSpec::fr4_100ohm_modal();
     odd_spec.excitation_mode = CoupledExcitationMode::OddDifferential;
     let (mut odd_sim, odd_sc) =
-        CoupledMicrostripScenario::build(device.clone(), queue.clone(), odd_spec).unwrap();
+        CoupledMicrostripScenario::build(ctx.clone(), odd_spec).unwrap();
     let odd_wf = odd_sc.waveform_matrix(1100);
     odd_sim.run_with_waveforms(&odd_wf, 64, Some(1)).unwrap();
     let odd_raw = odd_sim.read_probes().await;
@@ -139,7 +138,7 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
     let mut even_spec = CoupledMicrostripSpec::fr4_100ohm_modal();
     even_spec.excitation_mode = CoupledExcitationMode::EvenCommon;
     let (mut even_sim, even_sc) =
-        CoupledMicrostripScenario::build(device.clone(), queue.clone(), even_spec).unwrap();
+        CoupledMicrostripScenario::build(ctx, even_spec).unwrap();
     let even_wf = even_sc.waveform_matrix(1100);
     even_sim.run_with_waveforms(&even_wf, 64, Some(1)).unwrap();
     let even_raw = even_sim.read_probes().await;

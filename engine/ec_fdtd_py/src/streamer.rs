@@ -316,7 +316,7 @@ impl PyFieldStreamer {
         }
         let policy = parse_overflow_policy(overflow)?;
         let ctx = resolve_context(context)?;
-        let inner = FieldStreamer::with_context(ctx.gpu_context().clone(), max_in_flight, policy);
+        let inner = FieldStreamer::new(ctx, max_in_flight, policy);
         Ok(Self {
             inner,
             activity_waiters: Vec::new(),

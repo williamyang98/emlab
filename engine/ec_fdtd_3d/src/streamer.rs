@@ -15,7 +15,7 @@ use std::{
 };
 
 use gpu_common::{
-    GpuContext, GpuError, GpuReadback, GpuStream, PollMode, ReadbackDecoder,
+    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
     ndgpuarray::GpuBufferBinding,
     primitives::Axis3D,
 };
@@ -470,7 +470,7 @@ pub struct FieldStreamer {
 
 impl FieldStreamer {
     /// Creates a `FieldStreamer` sharing `ctx`'s pooled staging buffers and completion poller.
-    pub fn with_context(
+    pub fn new(
         ctx: GpuContext,
         max_in_flight: usize,
         overflow: OverflowPolicy,
@@ -490,16 +490,6 @@ impl FieldStreamer {
             dropped_frames: 0,
             finished: false,
         }
-    }
-
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        max_in_flight: usize,
-        overflow: OverflowPolicy,
-    ) -> Self {
-        let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        Self::with_context(ctx, max_in_flight, overflow)
     }
 
     pub fn context(&self) -> &GpuContext {

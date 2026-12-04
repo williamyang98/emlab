@@ -24,8 +24,22 @@ static TEST_DEVICE_QUEUE: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(
     pollster::block_on(get_test_harness_with_limits(TEST_ADAPTER.limits()))
 });
 
+static TEST_CONTEXT: LazyLock<GpuContext> = LazyLock::new(|| {
+    let (device, queue) = TEST_DEVICE_QUEUE.clone();
+    GpuContext::from_device_queue(device, queue, PollMode::default_for_target())
+});
+
 pub async fn get_test_harness() -> (wgpu::Device, wgpu::Queue) {
     TEST_DEVICE_QUEUE.clone()
+}
+
+pub async fn get_test_context() -> GpuContext {
+    TEST_CONTEXT.clone()
+}
+
+pub async fn get_test_context_with_limits(limits: wgpu::Limits) -> GpuContext {
+    let (device, queue) = get_test_harness_with_limits(limits).await;
+    GpuContext::from_device_queue(device, queue, PollMode::default_for_target())
 }
 
 pub async fn get_test_harness_with_limits(limits: wgpu::Limits) -> (wgpu::Device, wgpu::Queue) {

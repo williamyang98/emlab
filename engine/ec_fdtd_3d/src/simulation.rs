@@ -1,4 +1,4 @@
-use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, PollMode, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::Axis3D};
 use ndarray::{Array2, Array3, s};
 
 use crate::{
@@ -552,8 +552,9 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    /// Creates a new simulation sharing `ctx`'s pooled staging buffers and completion poller.
-    pub fn with_context(ctx: GpuContext, setup: Setup) -> Self {
+    /// Creates a new simulation from `setup` without baking materials yet, allowing further edits
+    /// to `setup.grid.{epsilon_r, sigma_k, mu_r}` before calling [`Simulation::bake_materials`].
+    pub fn new(ctx: GpuContext, setup: Setup) -> Self {
         let engine = Engine::new(ctx.device.clone());
         let probes = ProbeRecorder::new(ctx.device.clone());
         Self {
@@ -571,23 +572,9 @@ impl Simulation {
         }
     }
 
-    /// Creates a new simulation sharing `ctx` and immediately bakes materials + CPML profiles.
-    pub fn with_context_baked(ctx: GpuContext, setup: Setup) -> Self {
-        let mut sim = Self::with_context(ctx, setup);
-        sim.bake_materials();
-        sim
-    }
-
-    /// Creates a new simulation from `setup` without baking materials yet, allowing further edits
-    /// to `setup.grid.{epsilon_r, sigma_k, mu_r}` before calling [`Simulation::bake_materials`].
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, setup: Setup) -> Self {
-        let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        Self::with_context(ctx, setup)
-    }
-
     /// Creates a new simulation and immediately bakes materials + CPML profiles onto the GPU.
-    pub fn new_baked(device: wgpu::Device, queue: wgpu::Queue, setup: Setup) -> Self {
-        let mut sim = Self::new(device, queue, setup);
+    pub fn new_baked(ctx: GpuContext, setup: Setup) -> Self {
+        let mut sim = Self::new(ctx, setup);
         sim.bake_materials();
         sim
     }

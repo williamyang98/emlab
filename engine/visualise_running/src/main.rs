@@ -52,7 +52,7 @@ fn main() -> anyhow::Result<()> {
     };
     setup.sources.push(src);
 
-    let mut sim = Simulation::new(ctx.device.clone(), ctx.queue.clone(), setup);
+    let mut sim = Simulation::new(ctx.clone(), setup);
     sim.add_pec_sheet(PecSheet::xy(z_gnd, 0..size.x, 0..size.y))
         .map_err(anyhow::Error::msg)?;
     sim.add_pec_sheet(PecSheet::xy(z_sub_end, 8..size.x - 8, y0..y1))

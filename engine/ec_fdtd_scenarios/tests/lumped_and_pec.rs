@@ -12,12 +12,12 @@ use ec_fdtd_scenarios::{
     },
     rf_math::{Complex64, compute_port_spectrum},
 };
-use gpu_common::tests::get_test_harness;
+use gpu_common::tests::get_test_context;
 use ndarray::Array2;
 
 #[pollster::test]
 async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let specs = [
         MicrostripSpec::pec_sheet_50ohm_fr4(),
         MicrostripSpec::pec_sheet_high_z_85ohm_fr4(),
@@ -26,7 +26,7 @@ async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
     for spec in specs {
         let name = spec.label.clone();
         let (mut sim, scenario) =
-            MicrostripZ0Scenario::build(device.clone(), queue.clone(), spec).unwrap();
+            MicrostripZ0Scenario::build(ctx.clone(), spec).unwrap();
         let dt = sim.setup().grid.dt as f64;
         let pulse = scenario.pulse_waveform();
         let wf = Array2::from_shape_vec((1, pulse.len()), pulse.to_vec()).unwrap();
@@ -56,11 +56,11 @@ async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
 
 #[pollster::test]
 async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
 
     // 1. Reference infinite matched line to extract exact discrete line impedance Z0(f).
     let (mut ref_sim, ref_sc) =
-        LumpedLoadScenario::build(device.clone(), queue.clone(), LumpedLoadSpec::infinite_ref())
+        LumpedLoadScenario::build(ctx.clone(), LumpedLoadSpec::infinite_ref())
             .unwrap();
     let dt = ref_sim.setup().grid.dt as f64;
     let pulse = ref_sc.pulse_waveform().to_vec();
@@ -84,13 +84,12 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
     let (v_ref, i_ref) = ref_sc.port1.extract_vi(&raw_ref);
 
     let measure_gamma = |spec: LumpedLoadSpec| {
-        let device = device.clone();
-        let queue = queue.clone();
+        let ctx = ctx.clone();
         let wf = wf.clone();
         let v_ref = v_ref.clone();
         let i_ref = i_ref.clone();
         async move {
-            let (mut sim, sc) = LumpedLoadScenario::build(device, queue, spec).unwrap();
+            let (mut sim, sc) = LumpedLoadScenario::build(ctx, spec).unwrap();
             let stop = sim
                 .run_with_waveforms_until_decayed(
                     &wf,
@@ -146,16 +145,16 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
 
 #[pollster::test]
 async fn lumped_rc_and_lc_scenarios_pass_evaluator() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
 
     let mut rc = ScenarioConfig::LumpedRc(LumpedRcSpec::default())
-        .build(device.clone(), queue.clone())
+        .build(ctx.clone())
         .unwrap();
     let rc_report = rc.run_and_evaluate(400).await;
     rc_report.assert_all_passed("lumped_rc");
 
     let mut lc = ScenarioConfig::LumpedLc(LumpedLcSpec::default())
-        .build(device, queue)
+        .build(ctx)
         .unwrap();
     let lc_report = lc.run_and_evaluate(1024).await;
     lc_report.assert_all_passed("lumped_lc");

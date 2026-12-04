@@ -250,7 +250,7 @@ impl PyWindow {
         suggested_z_slice: Option<usize>,
     ) -> PyResult<Self> {
         let viewer_kind = parse_viewer_kind(viewer)?;
-        let ctx = sim.wgpu_context().clone();
+        let ctx = sim.gpu_context().clone();
         let s = sim.sim_mut();
         let options = LaunchOptions {
             window_title: title.to_owned(),

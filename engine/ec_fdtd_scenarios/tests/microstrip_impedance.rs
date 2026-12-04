@@ -7,12 +7,12 @@ use ec_fdtd_scenarios::{
     cases::microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
     rf_math::median,
 };
-use gpu_common::tests::get_test_harness;
+use gpu_common::tests::get_test_context;
 use ndarray::Array2;
 
 #[pollster::test]
 async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let specs = [
         MicrostripSpec::fr4_low_z_33ohm(),
         MicrostripSpec::fr4_standard_50ohm(),
@@ -24,7 +24,7 @@ async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
     for spec in specs {
         let name = spec.label.clone();
         let mut built = ScenarioConfig::MicrostripZ0(spec)
-            .build(device.clone(), queue.clone())
+            .build(ctx.clone())
             .expect("microstrip scenario should build");
         let report = built.run_and_evaluate(900).await;
         report.assert_all_passed(&name);
@@ -33,7 +33,7 @@ async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
 
 #[pollster::test]
 async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let widths = [3usize, 7, 14];
     let mut measured_z0 = Vec::new();
     let mut fr4_50_eps_low = 0.0f64;
@@ -42,7 +42,7 @@ async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion
     for w in widths {
         let spec = MicrostripSpec::volumetric(format!("w={w}"), w, 4, 0.2e-3, 4.4);
         let f_max = spec.quasi_static_fmax_hz();
-        let (mut sim, scenario) = MicrostripZ0Scenario::build(device.clone(), queue.clone(), spec)
+        let (mut sim, scenario) = MicrostripZ0Scenario::build(ctx.clone(), spec)
             .expect("microstrip scenario build");
         let dt = sim.setup().grid.dt as f64;
         let pulse = scenario.pulse_waveform();

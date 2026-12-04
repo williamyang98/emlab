@@ -105,10 +105,10 @@ pub struct LumpedLoadScenario {
 
 impl LumpedLoadScenario {
     pub fn build(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+        ctx: gpu_common::GpuContext,
         spec: LumpedLoadSpec,
     ) -> Result<(Simulation, Self), String> {
+        let device = ctx.device.clone();
         let pml_x = 10usize;
         let pml_y = 10usize;
         let pml_z = 8usize;
@@ -201,7 +201,7 @@ impl LumpedLoadScenario {
         };
         setup.sources.push(src);
 
-        let mut sim = Simulation::new_baked(device, queue, setup);
+        let mut sim = Simulation::new_baked(ctx, setup);
         let dt = sim.setup().grid.dt as f64;
         let f_max_hz = C0_SI / (10.0 * (dx as f64) * (spec.epsilon_r as f64).sqrt());
         let pulse = bipolar_gaussian_pulse(dt, f_max_hz, 260);

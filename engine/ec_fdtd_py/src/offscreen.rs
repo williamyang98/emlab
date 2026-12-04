@@ -560,7 +560,7 @@ impl PyOffscreenRenderer {
     #[pyo3(signature = (width = 640, height = 480, context = None))]
     fn new(width: u32, height: u32, context: Option<&PyWgpuContext>) -> PyResult<Self> {
         let ctx = resolve_context(context)?;
-        let inner = OffscreenRenderer::with_context(ctx.gpu_context().clone(), width, height)
+        let inner = OffscreenRenderer::new(ctx, width, height)
             .map_err(PyValueError::new_err)?;
         Ok(Self { inner })
     }

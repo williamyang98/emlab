@@ -15,7 +15,7 @@ use ec_fdtd_3d::{
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::{DecayStopConfig, DecayStopResult, Simulation, StopCondition},
 };
-use gpu_common::{GpuEvent, WgpuContext, primitives::HasAxis3D};
+use gpu_common::{GpuContext, GpuEvent, primitives::HasAxis3D};
 use ndarray::s;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
 use pyo3::{
@@ -45,7 +45,7 @@ type PyGridLinesTriple<'py> = (
     Bound<'py, PyArray1<f32>>,
 );
 
-static DEFAULT_CONTEXT: OnceLock<Result<WgpuContext, String>> = OnceLock::new();
+static DEFAULT_CONTEXT: OnceLock<Result<GpuContext, String>> = OnceLock::new();
 
 /// Invokes a one-shot Python completion callback safely from any thread (including the native
 /// `gpu_common` background `PollDriver` thread), releasing the `Py<PyAny>` handle while attached.
@@ -160,8 +160,10 @@ impl PyFieldView {
     }
 }
 
-fn default_wgpu_context() -> PyResult<WgpuContext> {
-    let res = DEFAULT_CONTEXT.get_or_init(|| pollster::block_on(WgpuContext::new_default()));
+fn default_wgpu_context() -> PyResult<GpuContext> {
+    let res = DEFAULT_CONTEXT.get_or_init(|| {
+        pollster::block_on(GpuContext::new_default()).map_err(|e| e.to_string())
+    });
     res.clone().map_err(PyRuntimeError::new_err)
 }
 
@@ -170,7 +172,7 @@ fn default_wgpu_context() -> PyResult<WgpuContext> {
 #[pyclass(name = "WgpuContext")]
 #[derive(Clone)]
 pub struct PyWgpuContext {
-    inner: WgpuContext,
+    inner: GpuContext,
 }
 
 #[pymethods]
@@ -184,8 +186,8 @@ impl PyWgpuContext {
             None
         };
         let ctx = py
-            .detach(|| pollster::block_on(WgpuContext::new(limits, Some("ec_fdtd_py_device"))))
-            .map_err(PyRuntimeError::new_err)?;
+            .detach(|| pollster::block_on(GpuContext::new(limits, Some("ec_fdtd_py_device"))))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(Self { inner: ctx })
     }
 
@@ -198,7 +200,7 @@ impl PyWgpuContext {
     }
 }
 
-fn resolve_context(context: Option<&PyWgpuContext>) -> PyResult<WgpuContext> {
+fn resolve_context(context: Option<&PyWgpuContext>) -> PyResult<GpuContext> {
     match context {
         Some(ctx) => Ok(ctx.inner.clone()),
         None => default_wgpu_context(),
@@ -473,7 +475,6 @@ impl PyPortProbe {
 /// recording, customisable update loops, and zero-copy live visualiser inspection.
 #[pyclass(unsendable, name = "Simulation")]
 pub struct PySimulation {
-    ctx: WgpuContext,
     inner: Simulation,
 }
 
@@ -486,18 +487,17 @@ impl PySimulation {
         &mut self.inner
     }
 
-    pub(crate) fn wgpu_context(&self) -> &WgpuContext {
-        &self.ctx
+    pub(crate) fn gpu_context(&self) -> &GpuContext {
+        self.inner.context()
     }
 
-    fn from_setup(ctx: WgpuContext, setup: Setup, bake: bool) -> Self {
-        let gpu_ctx = ctx.gpu_context().clone();
+    fn from_setup(ctx: GpuContext, setup: Setup, bake: bool) -> Self {
         let sim = if bake {
-            Simulation::with_context_baked(gpu_ctx, setup)
+            Simulation::new_baked(ctx, setup)
         } else {
-            Simulation::with_context(gpu_ctx, setup)
+            Simulation::new(ctx, setup)
         };
-        Self { ctx, inner: sim }
+        Self { inner: sim }
     }
 }
 
@@ -983,7 +983,7 @@ impl PySimulation {
             )));
         }
 
-        let device = self.ctx.device.clone();
+        let device = self.inner.device().clone();
         let mut source = GpuCurrentSource::new(device, label);
         source.cpu = CurrentSource {
             offset: parse_vec3_u32(offset),
@@ -1466,7 +1466,7 @@ impl PySimulation {
             steps_per_frame,
             suggested_z_slice: None,
         };
-        let ctx = self.ctx.clone();
+        let ctx = self.inner.context().clone();
         let title_owned = title.to_owned();
         let sim = self.sim_mut();
         py.detach(|| {
@@ -1504,7 +1504,7 @@ impl PySimulation {
             suggested_z_slice: None,
         };
 
-        let ctx = slf.borrow().ctx.clone();
+        let ctx = slf.borrow().inner.context().clone();
         let py_sim = slf.clone().unbind();
         let driver = PyCallbackDriver::new(slf.py(), title.to_owned(), py_sim, on_step);
         visualise_running::launch_driver(&ctx, driver, options)

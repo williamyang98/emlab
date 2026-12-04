@@ -2,12 +2,13 @@ use cgmath::Vector3;
 use ec_fdtd_3d::cpml::PmlConfig;
 use ec_fdtd_3d::simulation::Simulation;
 use ec_fdtd_scenarios::setups::{DipoleConfig, create_dipole};
+use gpu_common::GpuContext;
 use gpu_common::primitives::Axis3D;
-use gpu_common::tests::{get_test_harness, get_test_harness_with_limits};
+use gpu_common::tests::{get_test_context, get_test_context_with_limits};
 use visualiser_ui::ec_fdtd_3d_viewer::Quantity;
 use visualiser_ui::offscreen::{OffscreenRenderer, SliceCameraConfig, VolumeCameraConfig};
 
-fn make_excited_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
+fn make_excited_sim(ctx: GpuContext) -> Simulation {
     let cfg = DipoleConfig {
         size: Vector3::new(24, 24, 24),
         cell_spacing: Vector3::new(1e-3, 1e-3, 1e-3),
@@ -16,8 +17,8 @@ fn make_excited_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
         source_direction: Axis3D::Z,
         source_amplitude: 2.0,
     };
-    let setup = create_dipole(device.clone(), &cfg).unwrap();
-    let mut sim = Simulation::new_baked(device, queue, setup);
+    let setup = create_dipole(ctx.device.clone(), &cfg).unwrap();
+    let mut sim = Simulation::new_baked(ctx, setup);
     for _ in 0..8 {
         sim.step_once();
     }
@@ -27,10 +28,10 @@ fn make_excited_sim(device: wgpu::Device, queue: wgpu::Queue) -> Simulation {
 
 #[pollster::test]
 async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
-    let (device, queue) = get_test_harness().await;
-    let sim = make_excited_sim(device.clone(), queue.clone());
+    let ctx = get_test_context().await;
+    let sim = make_excited_sim(ctx.clone());
     let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(device, queue, 160, 120).unwrap();
+    let mut renderer = OffscreenRenderer::new(ctx, 160, 120).unwrap();
 
     let cfg_a = VolumeCameraConfig {
         quantity: Quantity::Voltage,
@@ -82,10 +83,10 @@ async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
 
 #[pollster::test]
 async fn offscreen_slice_and_resize_and_async_pipeline() {
-    let (device, queue) = get_test_harness().await;
-    let mut sim = make_excited_sim(device.clone(), queue.clone());
+    let ctx = get_test_context().await;
+    let mut sim = make_excited_sim(ctx.clone());
     let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(device, queue, 128, 96).unwrap();
+    let mut renderer = OffscreenRenderer::new(ctx, 128, 96).unwrap();
 
     // Test pipelined async readbacks overlapped with simulation stepping.
     let mut pending = Vec::new();
@@ -130,10 +131,10 @@ async fn offscreen_slice_and_resize_and_async_pipeline() {
 
 #[pollster::test]
 async fn offscreen_renderer_respects_webgpu_default_limits() {
-    let (device, queue) = get_test_harness_with_limits(wgpu::Limits::default()).await;
-    let sim = make_excited_sim(device.clone(), queue.clone());
+    let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
+    let sim = make_excited_sim(ctx.clone());
     let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(device, queue, 64, 64).unwrap();
+    let mut renderer = OffscreenRenderer::new(ctx, 64, 64).unwrap();
     let vol = renderer
         .render_volume(&view, &VolumeCameraConfig::default())
         .unwrap();
@@ -146,11 +147,10 @@ async fn offscreen_renderer_respects_webgpu_default_limits() {
 
 #[pollster::test]
 async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() {
-    let (device, queue) = get_test_harness().await;
-    let sim = make_excited_sim(device, queue);
-    let ctx = sim.context().clone();
+    let ctx = get_test_context().await;
+    let sim = make_excited_sim(ctx.clone());
     let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::with_context(ctx.clone(), 96, 72).unwrap();
+    let mut renderer = OffscreenRenderer::new(ctx.clone(), 96, 72).unwrap();
 
     let cfg_a = VolumeCameraConfig {
         quantity: Quantity::Voltage,
@@ -223,11 +223,10 @@ async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() 
 
 #[pollster::test]
 async fn offscreen_renders_via_detached_field_view_alongside_stepping_stream() {
-    let (device, queue) = get_test_harness().await;
-    let mut sim = make_excited_sim(device, queue);
-    let ctx = sim.context().clone();
+    let ctx = get_test_context().await;
+    let mut sim = make_excited_sim(ctx.clone());
     let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::with_context(ctx, 96, 72).unwrap();
+    let mut renderer = OffscreenRenderer::new(ctx, 96, 72).unwrap();
 
     let vol_cfg = VolumeCameraConfig {
         quantity: Quantity::Voltage,

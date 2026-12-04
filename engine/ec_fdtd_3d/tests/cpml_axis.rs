@@ -16,7 +16,7 @@ use ec_fdtd_3d::{
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::Simulation,
 };
-use gpu_common::{primitives::Axis3D, tests::get_test_harness};
+use gpu_common::{GpuContext, primitives::Axis3D, tests::get_test_context};
 use ndarray::s;
 
 struct AxisLineRun {
@@ -30,12 +30,12 @@ struct AxisLineRun {
 }
 
 async fn run_line_along_axis(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+    ctx: &GpuContext,
     axis: Axis3D,
     bipolar: bool,
     total_steps: usize,
 ) -> AxisLineRun {
+    let device = &ctx.device;
     let (size, gnd_sheet, trace_sheet, sub_box, src_off, src_sz, src_dir) = match axis {
         Axis3D::X => (
             Vector3::new(64, 36, 28),
@@ -87,7 +87,7 @@ async fn run_line_along_axis(
     };
     setup.sources.push(src);
 
-    let mut sim = Simulation::new_baked(device.clone(), queue.clone(), setup);
+    let mut sim = Simulation::new_baked(ctx.clone(), setup);
 
     // Track total interior electric (Vx, Vy, Vz) and magnetic (Ix, Iy, Iz) energy plus full-domain E.
     let mut int_v_ids = Vec::with_capacity(3);
@@ -173,7 +173,7 @@ async fn run_line_along_axis(
 
 #[pollster::test]
 async fn single_ended_transmission_line_cpml_decays_along_x_y_and_z() {
-    let (device, queue) = get_test_harness().await;
+    let ctx = get_test_context().await;
     let total_steps = 2000usize;
 
     for (pulse_name, bipolar, min_int_decay_db, min_late_max_db, min_all_decay_db) in [
@@ -182,7 +182,7 @@ async fn single_ended_transmission_line_cpml_decays_along_x_y_and_z() {
     ] {
         let mut results = Vec::new();
         for axis in Axis3D::ALL {
-            let res = run_line_along_axis(&device, &queue, axis, bipolar, total_steps).await;
+            let res = run_line_along_axis(&ctx, axis, bipolar, total_steps).await;
             assert!(res.all_finite, "{pulse_name} axis {axis:?}: non-finite values");
             assert!(
                 res.final_int_v_db < min_int_decay_db,
