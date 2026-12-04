@@ -1,6 +1,7 @@
 use std::ops::Range;
 
 use cgmath::Vector3;
+use enum_map::{enum_map, Enum, EnumMap};
 use gpu_common::{
     GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
@@ -8,22 +9,16 @@ use gpu_common::{
 };
 use ndarray::{Array2, Array3};
 
-use crate::{
-    grid::Grid,
-    shaders::{
-        kernel_sample_edge_current_probe::{
-            EdgeCurrentProbeParams, KernelSampleEdgeCurrentProbes,
-        },
-        kernel_sample_probes::{
-            ComponentParams, KernelSampleProbes, ProbeDesc, SAMPLE_INDEX_BYTE_OFFSET, SampleCursor,
-        },
-    },
+use crate::grid::Grid;
+use crate::shaders::kernel_sample_edge_current_probe::KernelSampleEdgeCurrentProbes;
+use crate::shaders::kernel_sample_probes::{
+    KernelSampleProbes, ProbeDesc, ProbeParams, SampleCursor, SAMPLE_INDEX_BYTE_OFFSET,
 };
 
 /// Selects one of the six staggered Yee field buffers on a [`Grid`], or a reconstructed
 /// circuital edge current (`EdgeCurrent`, discrete right-hand-rule Ampere curl of surrounding
 /// face magnetic currents) for GPU probes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Enum)]
 pub enum FieldComponent {
     Voltage(Axis3D),
     Current(Axis3D),
@@ -31,72 +26,53 @@ pub enum FieldComponent {
 }
 
 impl FieldComponent {
-    /// The six direct VRAM field buffers (`Vx, Vy, Vz, Ix, Iy, Iz`).
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 9] = [
         Self::Voltage(Axis3D::X),
         Self::Voltage(Axis3D::Y),
         Self::Voltage(Axis3D::Z),
         Self::Current(Axis3D::X),
         Self::Current(Axis3D::Y),
         Self::Current(Axis3D::Z),
-    ];
-
-    /// The three reconstructed circuital edge-current probe quantities (`I_edge_x/y/z`).
-    pub const EDGE_CURRENTS: [Self; 3] = [
         Self::EdgeCurrent(Axis3D::X),
         Self::EdgeCurrent(Axis3D::Y),
         Self::EdgeCurrent(Axis3D::Z),
     ];
 
-    pub fn index(self) -> usize {
-        match self {
-            Self::Voltage(Axis3D::X) => 0,
-            Self::Voltage(Axis3D::Y) => 1,
-            Self::Voltage(Axis3D::Z) => 2,
-            Self::Current(Axis3D::X) => 3,
-            Self::Current(Axis3D::Y) => 4,
-            Self::Current(Axis3D::Z) => 5,
-            Self::EdgeCurrent(Axis3D::X) => 6,
-            Self::EdgeCurrent(Axis3D::Y) => 7,
-            Self::EdgeCurrent(Axis3D::Z) => 8,
-        }
-    }
-
-    pub fn is_edge_current(self) -> bool {
+    pub fn is_edge_current(&self) -> bool {
         matches!(self, Self::EdgeCurrent(_))
     }
 
-    pub fn edge_current_axis(self) -> Option<Axis3D> {
+    pub fn get_axis(&self) -> Axis3D {
         match self {
-            Self::EdgeCurrent(axis) => Some(axis),
-            _ => None,
+            Self::Voltage(axis) => *axis,
+            Self::Current(axis) => *axis,
+            Self::EdgeCurrent(axis) => *axis,
         }
     }
 
-    pub fn array(self, grid: &Grid) -> &NdGpuArray<f32, 3> {
+    pub fn array(self, grid: &Grid) -> Option<&NdGpuArray<f32, 3>> {
         match self {
-            Self::Voltage(axis) => grid.voltage.get_axis(axis),
-            Self::Current(axis) => grid.current.get_axis(axis),
-            Self::EdgeCurrent(_) => {
-                panic!("EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer")
-            }
+            Self::Voltage(axis) => Some(grid.voltage.get_axis(axis)),
+            Self::Current(axis) => Some(grid.current.get_axis(axis)),
+            // EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer
+            Self::EdgeCurrent(_) => None,
         }
     }
 
-    pub fn array_mut(self, grid: &mut Grid) -> &mut NdGpuArray<f32, 3> {
+    pub fn array_mut(self, grid: &mut Grid) -> Option<&mut NdGpuArray<f32, 3>> {
         match self {
-            Self::Voltage(axis) => grid.voltage.get_axis_mut(axis),
-            Self::Current(axis) => grid.current.get_axis_mut(axis),
-            Self::EdgeCurrent(_) => {
-                panic!("EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer")
-            }
+            Self::Voltage(axis) => Some(grid.voltage.get_axis_mut(axis)),
+            Self::Current(axis) => Some(grid.current.get_axis_mut(axis)),
+            // EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer
+            Self::EdgeCurrent(_) => None,
         }
     }
 
     pub fn shape(self, grid: &Grid) -> [usize; 3] {
         match self {
-            Self::Voltage(axis) | Self::EdgeCurrent(axis) => grid.voltage.get_axis(axis).shape,
-            Self::Current(axis) => grid.current.get_axis(axis).shape,
+            Self::Voltage(axis)     => grid.voltage.get_axis(axis).shape,
+            Self::Current(axis)     => grid.current.get_axis(axis).shape,
+            Self::EdgeCurrent(axis) => grid.voltage.get_axis(axis).shape,
         }
     }
 }
@@ -337,14 +313,9 @@ impl ProbeSpec {
     }
 }
 
-struct ComponentProbeGroup {
-    params: GpuBufferBinding<ComponentParams>,
-    descriptors: Option<wgpu::Buffer>,
-    bind_group: Option<wgpu::BindGroup>,
-}
-
-struct EdgeCurrentProbeGroup {
-    params: GpuBufferBinding<EdgeCurrentProbeParams>,
+/// Cache the step invariant params uniform for each probe along each [`FieldComponent`] use in their respective kernels
+struct ProbeGroup {
+    params: GpuBufferBinding<ProbeParams>,
     descriptors: Option<wgpu::Buffer>,
     bind_group: Option<wgpu::BindGroup>,
 }
@@ -356,12 +327,11 @@ struct EdgeCurrentProbeGroup {
 /// [`ProbeRecorder::encode_read_all`] / [`ProbeRecorder::begin_read_all`].
 pub struct ProbeRecorder {
     device: wgpu::Device,
-    kernel: KernelSampleProbes,
-    edge_kernel: KernelSampleEdgeCurrentProbes,
+    kernel_sample_probes: KernelSampleProbes,
+    kernel_edge_current_probes: KernelSampleEdgeCurrentProbes,
     specs: Vec<ProbeSpec>,
     cursor: GpuBufferBinding<SampleCursor>,
-    groups: [ComponentProbeGroup; 6],
-    edge_groups: [EdgeCurrentProbeGroup; 3],
+    probe_groups: EnumMap<FieldComponent, ProbeGroup>, 
     descriptors_dirty: bool,
     bind_groups_dirty: bool,
     output: Option<wgpu::Buffer>,
@@ -372,15 +342,15 @@ pub struct ProbeRecorder {
 impl ProbeRecorder {
     pub fn new(device: wgpu::Device) -> Self {
         let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let kernel = KernelSampleProbes::new(device.clone());
-        let edge_kernel = KernelSampleEdgeCurrentProbes::new(device.clone());
+        let kernel_sample_probes = KernelSampleProbes::new(device.clone());
+        let kernel_edge_current_probes = KernelSampleEdgeCurrentProbes::new(device.clone());
         let cursor = GpuBufferBinding::new(
             device.clone(),
             Some("probe_recorder:cursor_uniform"),
             uniform_usage,
             None,
         );
-        let make_group = |name: &str| ComponentProbeGroup {
+        let make_group = |name: &str| ProbeGroup {
             params: GpuBufferBinding::new(
                 device.clone(),
                 Some(&format!("probe_recorder:{name}:params")),
@@ -390,38 +360,25 @@ impl ProbeRecorder {
             descriptors: None,
             bind_group: None,
         };
-        let make_edge_group = |name: &str| EdgeCurrentProbeGroup {
-            params: GpuBufferBinding::new(
-                device.clone(),
-                Some(&format!("probe_recorder:{name}:params")),
-                uniform_usage,
-                None,
-            ),
-            descriptors: None,
-            bind_group: None,
+        let probe_groups: EnumMap<FieldComponent, ProbeGroup> = enum_map! {
+            FieldComponent::Voltage(Axis3D::X) => make_group("vx"),
+            FieldComponent::Voltage(Axis3D::Y) => make_group("vy"),
+            FieldComponent::Voltage(Axis3D::Z) => make_group("vz"),
+            FieldComponent::Current(Axis3D::X) => make_group("ix"),
+            FieldComponent::Current(Axis3D::Y) => make_group("iy"),
+            FieldComponent::Current(Axis3D::Z) => make_group("iz"),
+            FieldComponent::EdgeCurrent(Axis3D::X) => make_group("edge_ix"),
+            FieldComponent::EdgeCurrent(Axis3D::Y) => make_group("edge_iy"),
+            FieldComponent::EdgeCurrent(Axis3D::Z) => make_group("edge_iz"),
         };
-        let groups = [
-            make_group("vx"),
-            make_group("vy"),
-            make_group("vz"),
-            make_group("ix"),
-            make_group("iy"),
-            make_group("iz"),
-        ];
-        let edge_groups = [
-            make_edge_group("edge_ix"),
-            make_edge_group("edge_iy"),
-            make_edge_group("edge_iz"),
-        ];
 
         Self {
             device,
-            kernel,
-            edge_kernel,
+            kernel_sample_probes,
+            kernel_edge_current_probes,
             specs: Vec::new(),
             cursor,
-            groups,
-            edge_groups,
+            probe_groups,
             descriptors_dirty: true,
             bind_groups_dirty: true,
             output: None,
@@ -483,10 +440,7 @@ impl ProbeRecorder {
     /// rebuilds them against the current grid buffers.
     pub fn invalidate_bind_groups(&mut self) {
         self.bind_groups_dirty = true;
-        for group in &mut self.groups {
-            group.bind_group = None;
-        }
-        for group in &mut self.edge_groups {
+        for group in &mut self.probe_groups.values_mut() {
             group.bind_group = None;
         }
     }
@@ -499,12 +453,7 @@ impl ProbeRecorder {
     /// Removes all probe definitions and resets recorded samples.
     pub fn clear_probes(&mut self) {
         self.specs.clear();
-        for group in &mut self.groups {
-            group.params.cpu.probe_count = 0;
-            group.descriptors = None;
-            group.bind_group = None;
-        }
-        for group in &mut self.edge_groups {
+        for group in &mut self.probe_groups.values_mut() {
             group.params.cpu.probe_count = 0;
             group.descriptors = None;
             group.bind_group = None;
@@ -567,11 +516,11 @@ impl ProbeRecorder {
         self.reserve(stream, min_capacity.max(self.recorded_samples + 1));
 
         if self.descriptors_dirty {
-            let mut grouped: [Vec<ProbeDesc>; 9] = std::array::from_fn(|_| Vec::new());
+            let mut grouped: EnumMap<FieldComponent, Vec<ProbeDesc>> = EnumMap::from_fn(|_key| Vec::new());
             for (slot, spec) in self.specs.iter().enumerate() {
                 spec.validate(grid)
                     .expect("ProbeSpec must remain within grid bounds");
-                grouped[spec.field.index()].push(ProbeDesc {
+                grouped[spec.field].push(ProbeDesc {
                     offset_x: spec.offset.x,
                     offset_y: spec.offset.y,
                     offset_z: spec.offset.z,
@@ -588,16 +537,27 @@ impl ProbeRecorder {
             }
 
             for component in FieldComponent::ALL {
-                let idx = component.index();
-                let descs = &grouped[idx];
-                let [nz, ny, nx] = component.shape(grid);
-                let group = &mut self.groups[idx];
-                group.params.cpu = ComponentParams {
-                    data_size_x: nx as u32,
-                    data_size_y: ny as u32,
-                    data_size_z: nz as u32,
-                    probe_count: descs.len() as u32,
-                };
+                let descs = &grouped[component];
+                let group = &mut self.probe_groups[component];
+                match component {
+                    FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                        let [nz, ny, nx] = component.shape(grid);
+                        group.params.cpu = ProbeParams {
+                            data_size_x: nx as u32,
+                            data_size_y: ny as u32,
+                            data_size_z: nz as u32,
+                            probe_count: descs.len() as u32,
+                        };
+                    },
+                    FieldComponent::EdgeCurrent(_) => {
+                        group.params.cpu = ProbeParams {
+                            data_size_x: grid.size.x as u32,
+                            data_size_y: grid.size.y as u32,
+                            data_size_z: grid.size.z as u32,
+                            probe_count: descs.len() as u32,
+                        };
+                    },
+                }
                 group
                     .params
                     .stage_write(stream)
@@ -609,36 +569,6 @@ impl ProbeRecorder {
                 } else {
                     let bytes: &[u8] = bytemuck::cast_slice(descs);
                     // Freshly allocated buffer: safe to populate directly via `queue.write_buffer`.
-                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(&format!("probe_recorder:descs_{component:?}")),
-                        size: bytes.len() as wgpu::BufferAddress,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    stream.queue().write_buffer(&buffer, 0, bytes);
-                    group.descriptors = Some(buffer);
-                }
-            }
-
-            for (edge_idx, component) in FieldComponent::EDGE_CURRENTS.into_iter().enumerate() {
-                let descs = &grouped[component.index()];
-                let group = &mut self.edge_groups[edge_idx];
-                group.params.cpu = EdgeCurrentProbeParams {
-                    grid_size_x: grid.size.x as u32,
-                    grid_size_y: grid.size.y as u32,
-                    grid_size_z: grid.size.z as u32,
-                    probe_count: descs.len() as u32,
-                };
-                group
-                    .params
-                    .stage_write(stream)
-                    .expect("ProbeRecorder edge-current params staging must succeed");
-
-                if descs.is_empty() {
-                    group.descriptors = None;
-                    group.bind_group = None;
-                } else {
-                    let bytes: &[u8] = bytemuck::cast_slice(descs);
                     let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some(&format!("probe_recorder:descs_{component:?}")),
                         size: bytes.len() as wgpu::BufferAddress,
@@ -668,43 +598,47 @@ impl ProbeRecorder {
                 .output
                 .as_ref()
                 .expect("ProbeRecorder output buffer must be allocated");
+
+            // Create bind groups for regular probes
             for component in FieldComponent::ALL {
-                let group = &mut self.groups[component.index()];
+                let group = &mut self.probe_groups[component];
                 if let Some(descs_buffer) = &group.descriptors {
-                    let field = component.array(grid);
-                    group.bind_group = Some(self.kernel.create_bind_group(
-                        &group.params,
-                        &self.cursor,
-                        field,
-                        descs_buffer,
-                        output_buffer,
-                    ));
-                } else {
-                    group.bind_group = None;
-                }
-            }
-            for (edge_idx, axis) in Axis3D::ALL.into_iter().enumerate() {
-                let group = &mut self.edge_groups[edge_idx];
-                if let Some(descs_buffer) = &group.descriptors {
-                    let (i_next, i_prev) = match axis {
-                        Axis3D::X => (&grid.current.z, &grid.current.y),
-                        Axis3D::Y => (&grid.current.x, &grid.current.z),
-                        Axis3D::Z => (&grid.current.y, &grid.current.x),
+                    let bind_group = match component {
+                        FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                            let field = component.array(grid).expect("Expected field buffer to bind to kernel");
+                            self.kernel_sample_probes.create_bind_group(
+                                &group.params,
+                                &self.cursor,
+                                field,
+                                descs_buffer,
+                                output_buffer,
+                            )
+                        },
+                        FieldComponent::EdgeCurrent(axis) => {
+                            let (i_next, i_prev) = match axis {
+                                Axis3D::X => (&grid.current.z, &grid.current.y),
+                                Axis3D::Y => (&grid.current.x, &grid.current.z),
+                                Axis3D::Z => (&grid.current.y, &grid.current.x),
+                            };
+                            self.kernel_edge_current_probes.create_bind_group(
+                                &group.params,
+                                &self.cursor,
+                                i_next,
+                                i_prev,
+                                descs_buffer,
+                                output_buffer,
+                            )
+                        },
                     };
-                    group.bind_group = Some(self.edge_kernel.create_bind_group(
-                        &group.params,
-                        &self.cursor,
-                        i_next,
-                        i_prev,
-                        descs_buffer,
-                        output_buffer,
-                    ));
+                    group.bind_group = Some(bind_group);
                 } else {
                     group.bind_group = None;
                 }
             }
+
             self.bind_groups_dirty = false;
         }
+
     }
 
     /// Stream-ordered GPU probe sampling at `sample_index`, staging the 4-byte cursor index
@@ -728,27 +662,27 @@ impl ProbeRecorder {
 
         let encoder = stream.encoder();
         for component in FieldComponent::ALL {
-            let group = &self.groups[component.index()];
+            let group = &self.probe_groups[component];
             let Some(bind_group) = &group.bind_group else {
                 continue;
             };
-            self.kernel.create_pass_with_bind_group(
-                encoder,
-                group.params.cpu.probe_count,
-                bind_group,
-            );
-        }
-        for (edge_idx, axis) in Axis3D::ALL.into_iter().enumerate() {
-            let group = &self.edge_groups[edge_idx];
-            let Some(bind_group) = &group.bind_group else {
-                continue;
-            };
-            self.edge_kernel.create_pass_with_bind_group(
-                encoder,
-                axis,
-                group.params.cpu.probe_count,
-                bind_group,
-            );
+            match component {
+                FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                    self.kernel_sample_probes.create_pass_with_bind_group(
+                        encoder,
+                        group.params.cpu.probe_count,
+                        bind_group,
+                    );
+                },
+                FieldComponent::EdgeCurrent(axis) => {
+                    self.kernel_edge_current_probes.create_pass_with_bind_group(
+                        encoder,
+                        axis,
+                        group.params.cpu.probe_count,
+                        bind_group,
+                    );
+                },
+            }
         }
 
         self.recorded_samples = self.recorded_samples.max(sample_index + 1);
@@ -1010,10 +944,14 @@ pub fn encode_read_field(
     stream: &mut GpuStream,
     grid: &Grid,
     component: FieldComponent,
-) -> GpuReadback<Array3<f32>> {
+) -> Result<GpuReadback<Array3<f32>>, String> {
     let field = component.array(grid);
+    let Some(field) = field else {
+        return Err(format!("Field {:?} cannot be read from directly", component));
+    };
     let byte_len = field.data.size();
-    stream
+    let result = stream
         .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape: field.shape })
-        .expect("Field GPU buffer must be readable")
+        .expect("Field GPU buffer must be readable");
+    Ok(result)
 }

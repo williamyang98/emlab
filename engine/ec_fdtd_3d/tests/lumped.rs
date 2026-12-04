@@ -79,9 +79,9 @@ async fn pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
     }
     sim.run_with_waveforms(&wf, 15, None).unwrap();
 
-    let vx = sim.read_field(FieldComponent::Voltage(Axis3D::X)).await;
-    let vy = sim.read_field(FieldComponent::Voltage(Axis3D::Y)).await;
-    let vz = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await;
+    let vx = sim.read_field(FieldComponent::Voltage(Axis3D::X)).await.unwrap();
+    let vy = sim.read_field(FieldComponent::Voltage(Axis3D::Y)).await.unwrap();
+    let vz = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await.unwrap();
 
     // Tangential fields on the PEC plane must be identically 0.
     let max_on_sheet_vx = vx

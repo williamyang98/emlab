@@ -680,6 +680,9 @@ impl Simulation {
         }
         self.flush();
         let target = component.array(&self.setup.grid);
+        let Some(target) = target else {
+            return Err(format!("Field {:?} cannot be directly written to", component));
+        };
         let contiguous = data.as_standard_layout();
         let slice = contiguous
             .as_slice()
@@ -698,6 +701,9 @@ impl Simulation {
         data: &Array3<f32>,
     ) -> Result<(), String> {
         let target = component.array(&self.setup.grid);
+        let Some(target) = target else {
+            return Err(format!("Field {:?} cannot be directly written to", component));
+        };
         if data.shape() != target.shape {
             return Err(format!(
                 "Field {:?} expects shape {:?}, got {:?}",
@@ -992,7 +998,7 @@ impl Simulation {
         &self,
         stream: &mut GpuStream,
         component: FieldComponent,
-    ) -> GpuReadback<Array3<f32>> {
+    ) -> Result<GpuReadback<Array3<f32>>, String> {
         encode_read_field(stream, &self.setup.grid, component)
     }
 
@@ -1509,11 +1515,11 @@ impl Simulation {
     }
 
     /// Flushes pending GPU work and reads one full 3D field component (`shape = [nz, ny, nx]`).
-    pub async fn read_field(&mut self, component: FieldComponent) -> Array3<f32> {
+    pub async fn read_field(&mut self, component: FieldComponent) -> Result<Array3<f32>, String> {
         let mut stream = self.stream(Some("simulation:read_field"));
-        let rb = self.encode_read_field(&mut stream, component);
+        let readback = self.encode_read_field(&mut stream, component)?;
         stream.submit();
-        rb.await.expect("Failed to read 3D field from GPU")
+        readback.await.map_err(|err| format!("Failed to read 3D field from GPU: {err:?}"))
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of a 2D slice along `axis` (`X`, `Y`, or `Z`).

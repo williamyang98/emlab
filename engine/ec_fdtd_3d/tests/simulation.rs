@@ -130,9 +130,13 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 
     // Verify all 6 field components match bit-for-bit across all three runners.
     for component in FieldComponent::ALL {
-        let ref_arr = read_array(&device, &queue, component.array(&ref_setup.grid)).await;
-        let wf_arr = wf_sim.read_field(component).await;
-        let gen_arr = gen_sim.read_field(component).await;
+        let field = component.array(&ref_setup.grid);
+        let Some(field) = field else {
+            continue;
+        };
+        let ref_arr = read_array(&device, &queue, field).await;
+        let wf_arr = wf_sim.read_field(component).await.unwrap();
+        let gen_arr = gen_sim.read_field(component).await.unwrap();
 
         let max_diff_wf = ref_arr
             .iter()
@@ -222,7 +226,7 @@ async fn probes_match_cpu_reductions_across_all_modes_and_components() {
 
         // Compute CPU ground truth at this exact step.
         for (p_idx, spec) in specs.iter().enumerate() {
-            let field = sim.read_field(spec.field).await;
+            let field = sim.read_field(spec.field).await.unwrap();
             expected[[t, p_idx]] = eval_probe_cpu(&field, spec);
         }
     }
@@ -407,8 +411,9 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
     let setup = build_compact_dipole(ctx.device.clone());
     let mut sim = Simulation::new_baked(ctx, setup);
 
-    // Register one probe on every single FieldComponent (all 6).
-    for component in FieldComponent::ALL {
+    // Register one probe on every single FieldComponent
+    let components = FieldComponent::ALL;
+    for component in components {
         let probe = ProbeSpec::domain_max_abs(
             format!("{component:?}_max"),
             component,
@@ -426,7 +431,7 @@ async fn simulation_and_probes_run_within_webgpu_8_storage_buffer_limit() {
     sim.run_with_waveforms(&waveforms, 6, Some(1))
         .expect("full simulation + 6-component probes must fit WebGPU 8-storage-buffer limit");
     let probes = sim.read_probes().await;
-    assert_eq!(probes.shape(), &[total_steps, 6]);
+    assert_eq!(probes.shape(), &[total_steps, components.len()]);
     assert!(probes.iter().all(|v| v.is_finite()));
     assert!(probes[[total_steps - 1, 0]] > 0.0);
 }
@@ -614,7 +619,7 @@ async fn probe_spatial_and_temporal_stride_match_cpu_reference() {
     }
 
     // Verify spatial stride matches exact CPU subsampled reduction on final step.
-    let vz = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await;
+    let vz = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await.unwrap();
     let mut cpu_sum_sq = 0.0f64;
     let mut cpu_sum = 0.0f64;
     let mut count = 0usize;
@@ -901,9 +906,9 @@ async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop
     assert!(peak_i > 1e-4, "expected nonzero port current, got peak_i={peak_i:.3e}");
 
     // 2. Exact single-edge curl verification against full 3D Ix, Iy, Iz on the final step.
-    let ix = sim.read_field(FieldComponent::Current(Axis3D::X)).await;
-    let iy = sim.read_field(FieldComponent::Current(Axis3D::Y)).await;
-    let iz = sim.read_field(FieldComponent::Current(Axis3D::Z)).await;
+    let ix = sim.read_field(FieldComponent::Current(Axis3D::X)).await.unwrap();
+    let iy = sim.read_field(FieldComponent::Current(Axis3D::Y)).await.unwrap();
+    let iz = sim.read_field(FieldComponent::Current(Axis3D::Z)).await.unwrap();
     let (i, j, k) = (pt.x as usize, pt.y as usize, pt.z as usize);
 
     let cpu_ex = (iz[[k, j, i]] - iz[[k, j - 1, i]]) - (iy[[k, j, i]] - iy[[k - 1, j, i]]);

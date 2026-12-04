@@ -8,7 +8,7 @@ use gpu_common::{
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct ComponentParams {
+pub struct ProbeParams {
     pub data_size_x: u32,
     pub data_size_y: u32,
     pub data_size_z: u32,
@@ -44,7 +44,7 @@ pub struct ProbeDesc {
 pub const SAMPLE_INDEX_BYTE_OFFSET: u64 = std::mem::offset_of!(SampleCursor, sample_index) as u64;
 
 const _: () = {
-    assert!(std::mem::size_of::<ComponentParams>() == 16);
+    assert!(std::mem::size_of::<ProbeParams>() == 16);
     assert!(std::mem::size_of::<SampleCursor>() == 16);
     assert!(std::mem::size_of::<ProbeDesc>() == 48);
     assert!(SAMPLE_INDEX_BYTE_OFFSET == 0);
@@ -106,7 +106,7 @@ impl KernelSampleProbes {
 
     pub fn create_bind_group(
         &self,
-        params: &GpuBufferBinding<ComponentParams>,
+        params: &GpuBufferBinding<ProbeParams>,
         cursor: &GpuBufferBinding<SampleCursor>,
         field: &NdGpuArray<f32, 3>,
         probes_buffer: &wgpu::Buffer,
@@ -151,7 +151,7 @@ impl KernelSampleProbes {
     pub fn create_pass(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
-        params: &GpuBufferBinding<ComponentParams>,
+        params: &GpuBufferBinding<ProbeParams>,
         cursor: &GpuBufferBinding<SampleCursor>,
         field: &NdGpuArray<f32, 3>,
         probes_buffer: &wgpu::Buffer,

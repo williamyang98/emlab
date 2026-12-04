@@ -31,6 +31,7 @@ egui_extras = { version = "0.37.0" }
 egui_plot = { version = "0.38.0" }
 egui-winit = { version = "0.37.0" }
 egui-wgpu = { version = "0.37.0", features = ["winit"] }
+enum-map = { version = "3.1.0" }
 env_logger = { version = "0.11.12" }
 futures = { version = "0.3.34" }
 js-sys = { version = "0.3.107" }

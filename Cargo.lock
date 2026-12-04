@@ -581,6 +581,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cgmath",
+ "enum-map",
  "futures",
  "gpu_common",
  "ndarray",
@@ -1246,6 +1247,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "cgmath",
+ "enum-map",
  "futures",
  "ndarray",
  "pollster",

@@ -1,25 +1,15 @@
 // @bindings(wgpu) kernel_sample_edge_current_probe
 use std::borrow::Cow;
-use bytemuck::{Pod, Zeroable};
 use gpu_common::{
     bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::{GpuBufferBinding, NdGpuArray},
     primitives::Axis3D,
 };
 
-use crate::shaders::kernel_sample_probes::SampleCursor;
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct EdgeCurrentProbeParams {
-    pub grid_size_x: u32,
-    pub grid_size_y: u32,
-    pub grid_size_z: u32,
-    pub probe_count: u32,
-}
+use crate::shaders::kernel_sample_probes::{SampleCursor, ProbeParams};
 
 const _: () = {
-    assert!(std::mem::size_of::<EdgeCurrentProbeParams>() == 16);
+    assert!(std::mem::size_of::<ProbeParams>() == 16);
 };
 
 pub struct KernelSampleEdgeCurrentProbes {
@@ -96,7 +86,7 @@ impl KernelSampleEdgeCurrentProbes {
 
     pub fn create_bind_group(
         &self,
-        params: &GpuBufferBinding<EdgeCurrentProbeParams>,
+        params: &GpuBufferBinding<ProbeParams>,
         cursor: &GpuBufferBinding<SampleCursor>,
         i_next: &NdGpuArray<f32, 3>,
         i_prev: &NdGpuArray<f32, 3>,

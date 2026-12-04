@@ -998,7 +998,7 @@ impl WasmSimulation {
             .map(|d| d as u32)
             .collect();
         let s = stream.stream_mut()?;
-        let pending = self.inner.encode_read_field(s, comp);
+        let pending = self.inner.encode_read_field(s, comp)?;
         Ok(future_to_promise(async move {
             let arr = pending.await.map_err(js_err)?;
             let values = arr.into_raw_vec_and_offset().0;

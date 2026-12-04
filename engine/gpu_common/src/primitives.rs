@@ -1,5 +1,6 @@
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
+use enum_map::Enum;
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Zeroable, Debug)]
@@ -41,7 +42,7 @@ pub struct Vec4f {
 unsafe impl Pod for Vec4f {}
 
 #[repr(i32)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Enum)]
 pub enum Axis3D {
     X = 0,
     Y = 1,
@@ -52,7 +53,7 @@ pub enum Axis3D {
 ///
 /// The numeric values mirror the `TOPOLOGY_*` constants in the WGSL shaders.
 #[repr(i32)]
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Enum)]
 pub enum Topology3D {
     EdgeX = 0,
     EdgeY = 1,

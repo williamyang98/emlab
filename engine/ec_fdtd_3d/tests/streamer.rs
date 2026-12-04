@@ -31,7 +31,7 @@ fn make_patterned_sim(ctx: GpuContext) -> Simulation {
 async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let ctx = get_test_context().await;
     let mut sim = make_patterned_sim(ctx);
-    let full = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await;
+    let full = sim.read_field(FieldComponent::Voltage(Axis3D::Z)).await.unwrap();
 
     // Z-slice (unit stride and strided)
     let z_sl = sim

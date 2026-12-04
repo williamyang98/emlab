@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 bytemuck = { workspace = true }
 cgmath = { workspace = true }
+enum-map = { workspace = true }
 ndarray = { workspace = true }
 wgpu = { workspace = true, features = ["naga-ir"] }
 gpu_common = { path = "../gpu_common" }
