@@ -9,7 +9,7 @@ Profiles GPU FDTD throughput across four modes:
      demonstrating that GPU FDTD execution is NOT delayed by slow Python plotting/UI consumers.
 
 Run from the repository root:
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_async_stream.py
+    python engine/ec_fdtd_py/examples/demo_async_stream.py
 """
 
 from __future__ import annotations
@@ -23,9 +23,10 @@ from numpy.typing import NDArray
 
 import ec_fdtd
 
+TEST_SIZE: tuple[int, int, int] = (128, 64, 24)
 
 def build_microstrip_sim(ctx: ec_fdtd.WgpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
-    nx, ny, nz = 128, 64, 24
+    nx, ny, nz = TEST_SIZE
     pml = (8, 8, 6, 6, 4, 4)
     dx = 0.2e-3
     sim = ec_fdtd.Simulation(
@@ -158,7 +159,7 @@ async def bench_async_streamer(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Option 3 zero-stall async FieldStreamer benchmark")
+    parser = argparse.ArgumentParser(description="Zero stall async FieldStreamer benchmark")
     parser.add_argument("--captures", type=int, default=72, help="Number of streamed frame snapshots")
     parser.add_argument("--steps-per-capture", type=int, default=4, help="FDTD steps between captures")
     args = parser.parse_args()
@@ -166,7 +167,7 @@ def main() -> None:
     ctx = ec_fdtd.WgpuContext()
     total_steps = args.captures * args.steps_per_capture
     print(
-        f"Profiling Option 3 FieldStreamer (128x64x24 microstrip, "
+        f"Profiling async FieldStreamer ({TEST_SIZE[0]}x{TEST_SIZE[1]}x{TEST_SIZE[2]} microstrip, "
         f"{args.captures} captures x {args.steps_per_capture} steps = {total_steps} steps)..."
     )
 
@@ -179,7 +180,7 @@ def main() -> None:
         bench_async_streamer(ctx, args.captures, args.steps_per_capture, consumer_delay_s=0.015)
     )
 
-    print("\n--- Option 3 Streaming Results ---")
+    print("\n--- Async streaming results ---")
     print(
         f"  1. Baseline FDTD only                 : {t_base*1e3:7.1f} ms "
         f"({total_steps / t_base:7.1f} steps/s)"

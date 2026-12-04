@@ -3,6 +3,8 @@ use cgmath::Vector3;
 use ndarray::{Array, Dim, Dimension, Ix, ShapeBuilder};
 use futures::channel::oneshot;
 
+use crate::{error::GpuError, stream::GpuStream};
+
 #[derive(Clone, Debug)]
 pub struct NdGpuArray<T, const N: usize> {
     pub device: wgpu::Device,
@@ -172,6 +174,11 @@ impl<T: bytemuck::Pod> GpuBufferBinding<T> {
         self.gpu.write(queue, &self.cpu);
     }
 
+    /// Stream-ordered uniform/buffer upload into `stream`.
+    pub fn stage_write(&self, stream: &mut GpuStream) -> Result<(), GpuError> {
+        stream.stage_pod(&self.gpu.data, 0, &self.cpu)
+    }
+
     pub async fn mapped_read(&mut self, queue: &wgpu::Queue, readback: &wgpu::Buffer) {
         self.gpu.mapped_read(queue, &mut self.cpu, readback).await
     }
@@ -202,6 +209,12 @@ where
 
     pub fn write(&self, queue: &wgpu::Queue) {
         self.gpu.write(queue, &self.cpu);
+    }
+
+    /// Stream-ordered contiguous array upload into `stream`.
+    pub fn stage_write(&self, stream: &mut GpuStream) -> Result<(), GpuError> {
+        let src_view: &[T] = self.cpu.as_slice().expect("Expected contiguous array");
+        stream.stage_write(&self.gpu.data, 0, bytemuck::cast_slice(src_view))
     }
 
     pub async fn mapped_read(&mut self, queue: &wgpu::Queue, readback: &wgpu::Buffer) {

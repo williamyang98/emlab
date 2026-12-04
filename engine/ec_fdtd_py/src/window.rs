@@ -31,14 +31,12 @@ use crate::{
 /// result immediately.
 #[pyclass(name = "PendingProbeReadback")]
 pub struct PyPendingProbeReadback {
-    device: wgpu::Device,
     pending: Option<PendingProbeReadback>,
 }
 
 impl PyPendingProbeReadback {
-    pub(crate) fn new(device: wgpu::Device, pending: PendingProbeReadback) -> Self {
+    pub(crate) fn new(pending: PendingProbeReadback) -> Self {
         Self {
-            device,
             pending: Some(pending),
         }
     }
@@ -48,14 +46,16 @@ impl PyPendingProbeReadback {
 impl PyPendingProbeReadback {
     #[getter]
     fn is_consumed(&self) -> bool {
-        self.pending.is_none()
+        self.pending
+            .as_ref()
+            .is_none_or(PendingProbeReadback::is_consumed)
     }
 
     /// Polls the GPU non-blockingly and returns the `(num_samples, num_probes)` `float32` array
     /// once ready, or `None` if the GPU copy/map is still in flight (or already consumed).
     fn try_take<'py>(&mut self, py: Python<'py>) -> Option<Bound<'py, PyArray2<f32>>> {
-        let pending = self.pending.as_ref()?;
-        let data = pending.try_take(&self.device)?;
+        let pending = self.pending.as_mut()?;
+        let data = pending.try_take().ok()??;
         self.pending = None;
         Some(data.into_pyarray(py))
     }
@@ -65,8 +65,9 @@ impl PyPendingProbeReadback {
         let pending = self.pending.take().ok_or_else(|| {
             PyRuntimeError::new_err("PendingProbeReadback has already been consumed")
         })?;
-        let device = self.device.clone();
-        let data = py.detach(move || pending.wait_and_take(&device));
+        let data = py
+            .detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(data.into_pyarray(py))
     }
 }

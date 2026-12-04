@@ -492,7 +492,6 @@ impl PySliceCamera {
 /// Non-blocking in-flight GPU-to-CPU RGBA frame readback started by `OffscreenRenderer`.
 #[pyclass(name = "PendingImageReadback")]
 pub struct PyPendingImageReadback {
-    device: wgpu::Device,
     pending: Option<PendingImageReadback>,
 }
 
@@ -509,7 +508,7 @@ impl PyPendingImageReadback {
     /// once ready, or `None` if the GPU copy/map is still in flight (or already consumed).
     fn try_take<'py>(&mut self, py: Python<'py>) -> Option<Bound<'py, PyArray3<u8>>> {
         let pending = self.pending.as_mut()?;
-        let img = pending.try_take(&self.device)?;
+        let img = pending.try_take().ok()??;
         self.pending = None;
         Some(img.into_pyarray(py))
     }
@@ -519,8 +518,9 @@ impl PyPendingImageReadback {
         let pending = self.pending.take().ok_or_else(|| {
             PyRuntimeError::new_err("PendingImageReadback has already been consumed")
         })?;
-        let device = self.device.clone();
-        let img = py.detach(move || pending.wait_and_take(&device));
+        let img = py
+            .detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(img.into_pyarray(py))
     }
 }
@@ -542,7 +542,7 @@ impl PyOffscreenRenderer {
     #[pyo3(signature = (width = 640, height = 480, context = None))]
     fn new(width: u32, height: u32, context: Option<&PyWgpuContext>) -> PyResult<Self> {
         let ctx = resolve_context(context)?;
-        let inner = OffscreenRenderer::new(ctx.device, ctx.queue, width, height)
+        let inner = OffscreenRenderer::with_context(ctx.gpu_context().clone(), width, height)
             .map_err(PyValueError::new_err)?;
         Ok(Self { inner })
     }
@@ -576,7 +576,6 @@ impl PyOffscreenRenderer {
         let cfg = camera.map_or(&default_cfg, |c| &c.inner);
         let pending = self.inner.begin_render_volume(&s.setup().grid, cfg);
         Ok(PyPendingImageReadback {
-            device: self.inner.device().clone(),
             pending: Some(pending),
         })
     }
@@ -594,7 +593,6 @@ impl PyOffscreenRenderer {
         let cfg = camera.map_or(&default_cfg, |c| &c.inner);
         let pending = self.inner.begin_render_slice(&s.setup().grid, cfg);
         Ok(PyPendingImageReadback {
-            device: self.inner.device().clone(),
             pending: Some(pending),
         })
     }

@@ -106,6 +106,64 @@ impl ComputeCopyToTexture3DVolume {
         pipeline
     }
 
+    /// Stream-ordered variant of [`Self::create_pass`] that stages uniforms onto `stream` so
+    /// multiple volume renders can share one command submission without uniform clobbering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_pass(
+        &mut self,
+        stream: &mut gpu_common::GpuStream,
+        volume_view: &wgpu::TextureView,
+        topology: Topology3D,
+        params: &mut GpuBufferBinding<Params>,
+        grid_size: [usize; 3],
+        data: &NdGpuArray<f32, 3>,
+        scale: f32,
+    ) {
+        let [nx, ny, nz] = grid_size;
+        params.cpu.grid_size = GridSize {
+            nx: nx as u32,
+            ny: ny as u32,
+            nz: nz as u32,
+            _pad: 0,
+        };
+        params.cpu.scale = Scale {
+            linear: scale,
+            _pad_y: 0.0,
+            _pad_z: 0.0,
+            _pad_w: 0.0,
+        };
+        params
+            .stage_write(stream)
+            .expect("ComputeCopyToTexture3DVolume uniform staging must succeed");
+
+        let expected_shape = data_shape(grid_size, topology);
+        assert_eq!(data.shape, [expected_shape[2], expected_shape[1], expected_shape[0]]);
+
+        let pipeline = self.get_compute_pipeline(topology);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:bind_group:{:?}", self.label, topology)),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &data.data),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(volume_view),
+                },
+            ],
+        });
+
+        let mut pass = stream
+            .encoder()
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(&format!("{}:compute_pass", self.label)),
+                timestamp_writes: None,
+            });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(nx.div_ceil(4) as u32, ny.div_ceil(4) as u32, nz.div_ceil(4) as u32);
+    }
+
     /// Copies one directly stored scalar field into a 3D texture.
     #[allow(clippy::too_many_arguments)]
     pub fn create_pass(

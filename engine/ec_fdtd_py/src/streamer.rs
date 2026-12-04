@@ -100,7 +100,6 @@ pub(crate) fn parse_stride_3d(obj: Option<&Bound<'_, PyAny>>) -> PyResult<[usize
 /// Non-blocking single-channel GPU-to-CPU field/slice/subvolume readback.
 #[pyclass(name = "PendingArrayReadback")]
 pub struct PyPendingArrayReadback {
-    device: wgpu::Device,
     step: usize,
     field_name: &'static str,
     shape: Vec<usize>,
@@ -108,9 +107,8 @@ pub struct PyPendingArrayReadback {
 }
 
 impl PyPendingArrayReadback {
-    pub(crate) fn new(device: wgpu::Device, pending: PendingFieldReadback) -> Self {
+    pub(crate) fn new(pending: PendingFieldReadback) -> Self {
         Self {
-            device,
             step: pending.step(),
             field_name: field_component_name(pending.field()),
             shape: pending.shape().to_vec(),
@@ -147,7 +145,7 @@ impl PyPendingArrayReadback {
     /// or `None` if still in flight (or already consumed).
     fn try_take<'py>(&mut self, py: Python<'py>) -> Option<Bound<'py, PyArrayDyn<f32>>> {
         let pending = self.pending.as_mut()?;
-        let arr = pending.try_take(&self.device)?;
+        let arr = pending.try_take()?;
         self.pending = None;
         Some(arr.into_pyarray(py))
     }
@@ -157,8 +155,9 @@ impl PyPendingArrayReadback {
         let pending = self.pending.take().ok_or_else(|| {
             PyRuntimeError::new_err("PendingArrayReadback has already been consumed")
         })?;
-        let device = self.device.clone();
-        let arr = py.detach(move || pending.wait_and_take(&device));
+        let arr = py
+            .detach(move || pending.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(arr.into_pyarray(py))
     }
 }
@@ -257,7 +256,7 @@ impl PyFieldStreamer {
         }
         let policy = parse_overflow_policy(overflow)?;
         let ctx = resolve_context(context)?;
-        let inner = FieldStreamer::new(ctx.device, ctx.queue, max_in_flight, policy);
+        let inner = FieldStreamer::with_context(ctx.gpu_context().clone(), max_in_flight, policy);
         Ok(Self { inner })
     }
 

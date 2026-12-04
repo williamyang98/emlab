@@ -1,7 +1,7 @@
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector2;
 
-use crate::{ndgpuarray::GpuBuffer, primitives::Vec4f};
+use crate::{error::GpuError, ndgpuarray::GpuBuffer, primitives::Vec4f, stream::GpuStream};
 
 /// A 3x3 affine transform padded to three `vec4<f32>` columns.
 ///
@@ -42,7 +42,7 @@ impl Camera2D {
         }
     }
 
-    pub fn write(&mut self, queue: &wgpu::Queue) {
+    fn update_matrix(&mut self) {
         // x' = H/W * z*(x + x0) = H/W*z*x + H/W*z*x0
         // y' = z*(y+y0) = z*y + z*y0
         // [x', y', 1.0] = A * [x, y, 1.0]
@@ -51,6 +51,16 @@ impl Camera2D {
         self.data.col_y.y = self.zoom;
         self.data.col_y.z = self.zoom * self.offset.y;
         self.data.col_z.z = 1.0;
+    }
+
+    pub fn write(&mut self, queue: &wgpu::Queue) {
+        self.update_matrix();
         self.gpu.write(queue, &self.data);
+    }
+
+    /// Stream-ordered uniform upload into `stream` (no `queue.write_buffer` ordering hazards).
+    pub fn stage_write(&mut self, stream: &mut GpuStream) -> Result<(), GpuError> {
+        self.update_matrix();
+        stream.stage_pod(&self.gpu.data, 0, &self.data)
     }
 }

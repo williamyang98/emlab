@@ -10,9 +10,9 @@ Demonstrates using the optional live running-simulation visualiser alongside a P
     how `OffscreenRenderer` works identically with or without an active `Window`).
 
 Run from the repository root:
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_running_visualiser.py
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_running_visualiser.py --async --no-wait
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_running_visualiser.py --headless
+    python engine/ec_fdtd_py/examples/demo_running_visualiser.py
+    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --async --no-wait
+    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --headless
 """
 
 from __future__ import annotations

@@ -544,10 +544,10 @@ impl ScenarioDriver {
     }
 
     fn poll_readback(&mut self) -> bool {
-        let Some(pending) = self.pending_readback.as_ref() else {
+        let Some(pending) = self.pending_readback.as_mut() else {
             return false;
         };
-        if let Some(raw) = pending.try_take(&self.device) {
+        if let Ok(Some(raw)) = pending.try_take() {
             self.pending_readback = None;
             let finalize_suite_item = self
                 .suite_runner

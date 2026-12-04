@@ -181,23 +181,15 @@ impl ShaderRenderComponent {
         render_pipeline
     }
 
-    /// Uploads uniforms and builds a [`PreparedDraw`] that can be drawn inside any active
-    /// `wgpu::RenderPass` (such as egui's own render pass).
     #[allow(clippy::too_many_arguments)]
-    pub fn prepare_draw(
-        &mut self,
-        queue: &wgpu::Queue,
+    fn fill_params(
+        params: &mut GpuBufferBinding<Params>,
         clear_colour: wgpu::Color,
         mask_colour: wgpu::Color,
-        topology: Topology3D,
-        colour_mode: ColourMode,
-        params: &mut GpuBufferBinding<Params>,
-        camera: &mut Camera2D,
         grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
-        data: &NdGpuArray<f32, 3>,
         z_slice: usize,
         scale: f32,
-    ) -> PreparedDraw {
+    ) {
         params.cpu.scale = scale;
         params.cpu.grid_size_x = grid_lines.x.shape[0] as u32 - 1;
         params.cpu.grid_size_y = grid_lines.y.shape[0] as u32 - 1;
@@ -214,9 +206,19 @@ impl ShaderRenderComponent {
         const MAX_RANGE: f32 = 1e8;
         params.cpu.value_min = -MAX_RANGE;
         params.cpu.value_max = MAX_RANGE;
-        params.write(queue);
-        camera.write(queue);
+    }
 
+    #[allow(clippy::too_many_arguments)]
+    fn build_prepared(
+        &mut self,
+        queue: &wgpu::Queue,
+        topology: Topology3D,
+        colour_mode: ColourMode,
+        params: &GpuBufferBinding<Params>,
+        camera: &Camera2D,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
+        data: &NdGpuArray<f32, 3>,
+    ) -> PreparedDraw {
         let nx = params.cpu.grid_size_x as usize;
         let ny = params.cpu.grid_size_y as usize;
         let nz = params.cpu.grid_size_z as usize;
@@ -253,6 +255,56 @@ impl ShaderRenderComponent {
             index_count: mesh.get_total_indices() as u32,
             instance_count,
         }
+    }
+
+    /// Uploads uniforms and builds a [`PreparedDraw`] that can be drawn inside any active
+    /// `wgpu::RenderPass` (such as egui's own render pass).
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_draw(
+        &mut self,
+        queue: &wgpu::Queue,
+        clear_colour: wgpu::Color,
+        mask_colour: wgpu::Color,
+        topology: Topology3D,
+        colour_mode: ColourMode,
+        params: &mut GpuBufferBinding<Params>,
+        camera: &mut Camera2D,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
+        data: &NdGpuArray<f32, 3>,
+        z_slice: usize,
+        scale: f32,
+    ) -> PreparedDraw {
+        Self::fill_params(params, clear_colour, mask_colour, grid_lines, z_slice, scale);
+        params.write(queue);
+        camera.write(queue);
+        self.build_prepared(queue, topology, colour_mode, params, camera, grid_lines, data)
+    }
+
+    /// Stream-ordered variant of [`Self::prepare_draw`] staging uniforms onto `stream`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_draw_stream(
+        &mut self,
+        stream: &mut gpu_common::GpuStream,
+        clear_colour: wgpu::Color,
+        mask_colour: wgpu::Color,
+        topology: Topology3D,
+        colour_mode: ColourMode,
+        params: &mut GpuBufferBinding<Params>,
+        camera: &mut Camera2D,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
+        data: &NdGpuArray<f32, 3>,
+        z_slice: usize,
+        scale: f32,
+    ) -> PreparedDraw {
+        Self::fill_params(params, clear_colour, mask_colour, grid_lines, z_slice, scale);
+        params
+            .stage_write(stream)
+            .expect("ShaderRenderComponent uniform staging must succeed");
+        camera
+            .stage_write(stream)
+            .expect("Camera2D uniform staging must succeed");
+        let queue = stream.queue().clone();
+        self.build_prepared(&queue, topology, colour_mode, params, camera, grid_lines, data)
     }
 
     /// Draws one quad per `(x,y)` instance of the selected component into an offscreen `texture_view`.

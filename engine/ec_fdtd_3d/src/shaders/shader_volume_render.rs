@@ -188,15 +188,7 @@ impl ShaderVolumeRender {
         }
     }
 
-    /// Uploads uniforms and builds a [`PreparedVolumeDraw`] that can be drawn inside any active
-    /// `wgpu::RenderPass` (including egui's own render pass).
-    pub fn prepare_draw(
-        &self,
-        queue: &wgpu::Queue,
-        volume_view: &wgpu::TextureView,
-        params: &mut GpuBufferBinding<Params>,
-        settings: RenderSettings,
-    ) -> PreparedVolumeDraw {
+    fn fill_params(params: &mut GpuBufferBinding<Params>, settings: RenderSettings) {
         let grid_size = settings.grid_size;
         params.cpu.camera_position = Vec4f {
             x: settings.camera_position.x,
@@ -265,8 +257,14 @@ impl ShaderVolumeRender {
             w: 0.0,
         };
         params.cpu.background = settings.background;
-        params.write(queue);
+    }
 
+    fn build_prepared(
+        &self,
+        volume_view: &wgpu::TextureView,
+        params: &GpuBufferBinding<Params>,
+        show_bounds: bool,
+    ) -> PreparedVolumeDraw {
         let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
             layout: &self.bind_group_layout,
@@ -287,8 +285,37 @@ impl ShaderVolumeRender {
             volume_pipeline: self.volume_pipeline.clone(),
             box_pipeline: self.box_pipeline.clone(),
             bind_group,
-            show_bounds: settings.show_bounds,
+            show_bounds,
         }
+    }
+
+    /// Uploads uniforms and builds a [`PreparedVolumeDraw`] that can be drawn inside any active
+    /// `wgpu::RenderPass` (including egui's own render pass).
+    pub fn prepare_draw(
+        &self,
+        queue: &wgpu::Queue,
+        volume_view: &wgpu::TextureView,
+        params: &mut GpuBufferBinding<Params>,
+        settings: RenderSettings,
+    ) -> PreparedVolumeDraw {
+        Self::fill_params(params, settings);
+        params.write(queue);
+        self.build_prepared(volume_view, params, settings.show_bounds)
+    }
+
+    /// Stream-ordered variant of [`Self::prepare_draw`] staging camera/transfer uniforms onto `stream`.
+    pub fn prepare_draw_stream(
+        &self,
+        stream: &mut gpu_common::GpuStream,
+        volume_view: &wgpu::TextureView,
+        params: &mut GpuBufferBinding<Params>,
+        settings: RenderSettings,
+    ) -> PreparedVolumeDraw {
+        Self::fill_params(params, settings);
+        params
+            .stage_write(stream)
+            .expect("ShaderVolumeRender uniform staging must succeed");
+        self.build_prepared(volume_view, params, settings.show_bounds)
     }
 
     /// Ray marches `volume_view` into an offscreen `texture_view`.

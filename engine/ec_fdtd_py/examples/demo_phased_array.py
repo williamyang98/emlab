@@ -23,9 +23,9 @@ and compares steady-state DFT patterns against both the closed-form far-field Ba
 and the exact finite-distance 3D Hertzian-dipole superposition.
 
 Run from the repository root:
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_phased_array.py
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_phased_array.py --config steered30 --viewer slice
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_phased_array.py --config all --headless
+    python engine/ec_fdtd_py/examples/demo_phased_array.py
+    python engine/ec_fdtd_py/examples/demo_phased_array.py --config steered30 --viewer slice
+    python engine/ec_fdtd_py/examples/demo_phased_array.py --config all --headless
 """
 
 from __future__ import annotations

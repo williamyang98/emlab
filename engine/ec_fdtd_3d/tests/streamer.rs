@@ -37,7 +37,8 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let z_sl = sim
         .begin_read_slice(FieldComponent::Voltage(Axis3D::Z), Axis3D::Z, 4, [1, 1])
         .unwrap()
-        .wait_and_take(&device);
+        .await
+        .unwrap();
     assert_eq!(z_sl.shape(), &[full.shape()[1], full.shape()[2]]);
     let expected_z = full.slice(s![4, .., ..]).into_dyn().to_owned();
     assert_eq!(z_sl, expected_z);
@@ -45,7 +46,7 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let z_sl_s = sim
         .begin_read_slice(FieldComponent::Voltage(Axis3D::Z), Axis3D::Z, 4, [2, 3])
         .unwrap()
-        .wait_and_take(&device);
+        .wait_and_take();
     let expected_z_s = full.slice(s![4, ..;2, ..;3]).into_dyn().to_owned();
     assert_eq!(z_sl_s, expected_z_s);
 
@@ -53,7 +54,7 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let y_sl = sim
         .begin_read_slice(FieldComponent::Voltage(Axis3D::Z), Axis3D::Y, 5, [1, 2])
         .unwrap()
-        .wait_and_take(&device);
+        .wait_and_take();
     let expected_y = full.slice(s![.., 5, ..;2]).into_dyn().to_owned();
     assert_eq!(y_sl, expected_y);
 
@@ -61,7 +62,7 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let x_sl = sim
         .begin_read_slice(FieldComponent::Voltage(Axis3D::Z), Axis3D::X, 7, [2, 1])
         .unwrap()
-        .wait_and_take(&device);
+        .wait_and_take();
     let expected_x = full.slice(s![..;2, .., 7]).into_dyn().to_owned();
     assert_eq!(x_sl, expected_x);
 
@@ -74,7 +75,7 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
             [2, 3, 2],
         )
         .unwrap()
-        .wait_and_take(&device);
+        .wait_and_take();
     let expected_sub = full
         .slice(s![1..7;2, 2..9;3, 3..13;2])
         .into_dyn()
@@ -85,7 +86,7 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let full_async = sim
         .begin_read_field(FieldComponent::Voltage(Axis3D::Z))
         .unwrap()
-        .wait_and_take(&device);
+        .wait_and_take();
     assert_eq!(full_async, full.into_dyn());
 }
 
@@ -175,4 +176,47 @@ async fn field_streamer_respects_webgpu_default_limits() {
     streamer.capture(&sim.setup().grid, 1).unwrap();
     let frames = streamer.drain();
     assert_eq!(frames.len(), 1);
+}
+
+#[pollster::test]
+async fn field_streamer_shares_gpu_context_and_supports_async_next_frame() {
+    let (device, queue) = get_test_harness().await;
+    let sim = make_patterned_sim(device, queue);
+    let ctx = sim.context().clone();
+    let vz_shape = FieldComponent::Voltage(Axis3D::Z).shape(&sim.setup().grid);
+
+    let mut streamer = FieldStreamer::with_context(ctx.clone(), 4, OverflowPolicy::DropOldest);
+    streamer
+        .add_channel(
+            &sim.setup().grid,
+            StreamChannelSpec::slice(
+                "z_mid",
+                FieldComponent::Voltage(Axis3D::Z),
+                Axis3D::Z,
+                4,
+                [1, 1],
+                vz_shape,
+            )
+            .unwrap(),
+        )
+        .unwrap();
+
+    // Compose capture directly onto a caller-owned `GpuStream`.
+    let mut stream = ctx.stream(Some("composed_capture"));
+    let rb = streamer
+        .encode_capture(&mut stream, &sim.setup().grid, 42)
+        .unwrap()
+        .expect("registered channel must produce readback");
+    stream.submit();
+    let frame = rb.await.unwrap();
+    assert_eq!(frame.step, 42);
+    assert_eq!(frame.fields.len(), 1);
+    assert_eq!(frame.fields[0].0, "z_mid");
+
+    // Verify `next_frame().await` resolves via the shared `GpuContext` background poller and
+    // reuses the pooled staging buffer.
+    streamer.capture(&sim.setup().grid, 43).unwrap();
+    let async_frame = streamer.next_frame().await.expect("expected async frame");
+    assert_eq!(async_frame.step, 43);
+    assert!(ctx.staging_stats().pool_hits >= 1);
 }

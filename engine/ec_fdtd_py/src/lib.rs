@@ -390,10 +390,11 @@ impl PySimulation {
     }
 
     fn from_setup(ctx: WgpuContext, setup: Setup, bake: bool) -> Self {
+        let gpu_ctx = ctx.gpu_context().clone();
         let sim = if bake {
-            Simulation::new_baked(ctx.device.clone(), ctx.queue.clone(), setup)
+            Simulation::with_context_baked(gpu_ctx, setup)
         } else {
-            Simulation::new(ctx.device.clone(), ctx.queue.clone(), setup)
+            Simulation::with_context(gpu_ctx, setup)
         };
         Self {
             ctx,
@@ -1115,11 +1116,8 @@ impl PySimulation {
     /// Poll `pending.try_take()` without blocking, or `await ec_fdtd.await_readback(pending)` in
     /// an `asyncio` application so the GPU FDTD solver and Python event loop run concurrently.
     fn begin_read_probes(&mut self) -> PyResult<Option<PyPendingProbeReadback>> {
-        let device = self.ctx.device.clone();
         let sim = self.sim_mut()?;
-        Ok(sim
-            .begin_read_probes()
-            .map(|pending| PyPendingProbeReadback::new(device, pending)))
+        Ok(sim.begin_read_probes().map(PyPendingProbeReadback::new))
     }
 
     // --- Field read/write ---
@@ -1149,12 +1147,11 @@ impl PySimulation {
         let comp = parse_field_component(field)?;
         let ax = parse_axis(axis)?;
         let stride_2d = parse_stride_2d(stride)?;
-        let device = self.ctx.device.clone();
         let sim = self.sim_mut()?;
         let pending = sim
             .begin_read_slice(comp, ax, index, stride_2d)
             .map_err(PyValueError::new_err)?;
-        Ok(PyPendingArrayReadback::new(device, pending))
+        Ok(PyPendingArrayReadback::new(pending))
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of a 3D ROI / strided downsampled subvolume.
@@ -1168,7 +1165,6 @@ impl PySimulation {
     ) -> PyResult<PyPendingArrayReadback> {
         let comp = parse_field_component(field)?;
         let stride_3d = parse_stride_3d(stride)?;
-        let device = self.ctx.device.clone();
         let sim = self.sim_mut()?;
         let pending = sim
             .begin_read_subvolume(
@@ -1178,18 +1174,17 @@ impl PySimulation {
                 stride_3d,
             )
             .map_err(PyValueError::new_err)?;
-        Ok(PyPendingArrayReadback::new(device, pending))
+        Ok(PyPendingArrayReadback::new(pending))
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = (nz, ny, nx)`).
     fn begin_read_field(&mut self, field: &str) -> PyResult<PyPendingArrayReadback> {
         let comp = parse_field_component(field)?;
-        let device = self.ctx.device.clone();
         let sim = self.sim_mut()?;
         let pending = sim
             .begin_read_field(comp)
             .map_err(PyValueError::new_err)?;
-        Ok(PyPendingArrayReadback::new(device, pending))
+        Ok(PyPendingArrayReadback::new(pending))
     }
 
     /// Writes a 3D `float32`/`float64` NumPy array directly into one GPU field buffer.

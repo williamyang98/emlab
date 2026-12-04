@@ -9,10 +9,13 @@
 
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    future::Future,
+    pin::Pin,
+    task::{Context, Poll},
 };
 
 use gpu_common::{
+    GpuContext, GpuError, GpuReadback, GpuStream, PollMode, ReadbackDecoder,
     ndgpuarray::GpuBufferBinding,
     primitives::Axis3D,
 };
@@ -243,14 +246,69 @@ pub struct StreamFrame {
     pub fields: Vec<(String, ArrayD<f32>)>,
 }
 
-/// Non-blocking single-channel GPU-to-CPU field readback (2D slice, 3D ROI, or full 3D field).
+/// Decodes a packed `f32` slice/subvolume/field into a contiguous `ArrayD<f32>`.
+#[derive(Clone, Debug)]
+pub struct ArrayDDecoder {
+    pub output_shape: Vec<usize>,
+}
+
+impl ReadbackDecoder for ArrayDDecoder {
+    type Output = ArrayD<f32>;
+
+    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
+        let slice: &[f32] = bytemuck::try_cast_slice(mapped)
+            .map_err(|err| GpuError::Validation(format!("Field slice cast failed: {err}")))?;
+        ArrayD::from_shape_vec(IxDyn(&self.output_shape), slice.to_vec())
+            .map_err(|err| GpuError::Validation(format!("Field slice shape mismatch: {err}")))
+    }
+}
+
+/// Decodes a multi-channel packed `FieldStreamer` staging buffer into a [`StreamFrame`].
+#[derive(Clone, Debug)]
+pub struct StreamFrameDecoder {
+    pub step: usize,
+    pub dropped_before: u64,
+    pub layout: Vec<(String, usize, Vec<usize>)>,
+}
+
+impl ReadbackDecoder for StreamFrameDecoder {
+    type Output = StreamFrame;
+
+    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
+        let all: &[f32] = bytemuck::try_cast_slice(mapped)
+            .map_err(|err| GpuError::Validation(format!("StreamFrame cast failed: {err}")))?;
+        let mut fields = Vec::with_capacity(self.layout.len());
+        for (name, offset, shape) in self.layout {
+            let count: usize = shape.iter().product();
+            let end = offset.checked_add(count).ok_or_else(|| {
+                GpuError::Validation("StreamFrame channel offset overflow".to_owned())
+            })?;
+            if end > all.len() {
+                return Err(GpuError::Validation(format!(
+                    "StreamFrame channel '{name}' range {offset}..{end} exceeds buffer len {}",
+                    all.len()
+                )));
+            }
+            let arr = ArrayD::from_shape_vec(IxDyn(&shape), all[offset..end].to_vec()).map_err(
+                |err| GpuError::Validation(format!("StreamFrame channel '{name}' shape: {err}")),
+            )?;
+            fields.push((name, arr));
+        }
+        Ok(StreamFrame {
+            step: self.step,
+            dropped_before: self.dropped_before,
+            fields,
+        })
+    }
+}
+
+/// Non-blocking single-channel GPU-to-CPU field readback (2D slice, 3D ROI, or full 3D field)
+/// backed by [`GpuReadback`] and [`gpu_common::StagingPool`].
 pub struct PendingFieldReadback {
     step: usize,
     field: FieldComponent,
     output_shape: Vec<usize>,
-    num_elements: usize,
-    staging: Option<wgpu::Buffer>,
-    ready: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+    readback: GpuReadback<ArrayD<f32>>,
 }
 
 impl PendingFieldReadback {
@@ -267,54 +325,57 @@ impl PendingFieldReadback {
     }
 
     pub fn is_consumed(&self) -> bool {
-        self.staging.is_none()
+        self.readback.is_consumed()
+    }
+
+    /// Registers a one-shot wakeup callback invoked when the GPU readback finishes.
+    pub fn on_ready(&self, f: impl FnOnce() + Send + 'static) {
+        self.readback.on_ready(f);
+    }
+
+    /// Unwraps the underlying [`GpuReadback`].
+    pub fn into_readback(self) -> GpuReadback<ArrayD<f32>> {
+        self.readback
     }
 
     /// Polls the GPU non-blockingly and returns the extracted `f32` array once ready, or `None`
     /// if the copy/map is still in flight (or already consumed).
-    pub fn try_take(&mut self, device: &wgpu::Device) -> Option<ArrayD<f32>> {
-        let _ = device.poll(wgpu::PollType::Poll);
-        let status = self.ready.lock().ok()?.take()?;
-        status.ok()?;
-        let buffer = self.staging.take()?;
-        let byte_len = (self.num_elements * std::mem::size_of::<f32>()) as u64;
-        let mapped = buffer.get_mapped_range(0..byte_len).ok()?;
-        let slice: &[f32] = bytemuck::cast_slice(&mapped);
-        let data = slice.to_vec();
-        drop(mapped);
-        buffer.unmap();
-        Some(
-            ArrayD::from_shape_vec(IxDyn(&self.output_shape), data)
-                .expect("PendingFieldReadback shape must match element count"),
-        )
+    pub fn try_take(&mut self) -> Option<ArrayD<f32>> {
+        self.readback.try_take().ok().flatten()
     }
 
+    /// Non-blocking poll preserving structured [`GpuError`]s.
+    pub fn try_take_result(&mut self) -> Result<Option<ArrayD<f32>>, GpuError> {
+        self.readback.try_take()
+    }
+
+    /// Explicitly waits for *this specific readback* to complete (native only).
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn wait_and_take(mut self, device: &wgpu::Device) -> ArrayD<f32> {
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .unwrap();
-        self.try_take(device)
-            .expect("PendingFieldReadback must be ready after blocking device poll")
+    pub fn wait_blocking(self) -> Result<ArrayD<f32>, GpuError> {
+        self.readback.wait_blocking()
+    }
+
+    /// Convenience blocking wait returning the decoded array directly (native only).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_and_take(self) -> ArrayD<f32> {
+        self.readback
+            .wait_blocking()
+            .expect("PendingFieldReadback failed")
     }
 }
 
-impl Drop for PendingFieldReadback {
-    fn drop(&mut self) {
-        if let Some(buf) = self.staging.take() {
-            buf.unmap();
-        }
+impl Future for PendingFieldReadback {
+    type Output = Result<ArrayD<f32>, GpuError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.get_mut().readback).poll(cx)
     }
 }
 
-/// Starts a standalone non-blocking GPU-to-CPU extraction of any [`StreamChannelSpec`] (2D slice,
-/// 3D ROI/strided subvolume, or full 3D field).
-pub fn begin_read_channel(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
+/// Encodes a pooled GPU-to-CPU extraction of any [`StreamChannelSpec`] (2D slice, 3D ROI/strided
+/// subvolume, or full 3D field) directly onto `stream`.
+pub fn encode_read_channel(
+    stream: &mut GpuStream,
     kernel: &KernelExtractSubvolume,
     grid: &Grid,
     step: usize,
@@ -325,21 +386,17 @@ pub fn begin_read_channel(
     let num_elements = spec.num_elements();
     let byte_len = (num_elements * std::mem::size_of::<f32>()) as u64;
 
-    let staging = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("pending_field_readback:staging"),
-        size: byte_len.max(4),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-
-    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
-        label: Some("pending_field_readback:encoder"),
-    });
-
     let src = &spec.field.array(grid).gpu;
-    if spec.is_full_contiguous(field_shape) {
-        encoder.copy_buffer_to_buffer(&src.data, 0, &staging, 0, byte_len);
+    let decoder = ArrayDDecoder {
+        output_shape: spec.output_shape.clone(),
+    };
+
+    let readback = if spec.is_full_contiguous(field_shape) {
+        stream
+            .read_buffer(&src.data, 0, byte_len, decoder)
+            .map_err(|e| e.to_string())?
     } else {
+        let device = stream.device().clone();
         let gpu_dst = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("pending_field_readback:gpu_dst"),
             size: byte_len.max(4),
@@ -347,44 +404,50 @@ pub fn begin_read_channel(
             mapped_at_creation: false,
         });
         let mut params = GpuBufferBinding::new(
-            device.clone(),
+            device,
             Some("pending_field_readback:params"),
             Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             None,
         );
         params.cpu = spec.to_extract_params(field_shape, 0);
-        params.write(queue);
+        params.stage_write(stream).map_err(|e| e.to_string())?;
+
         let bind_group = kernel.create_bind_group(&params, src, &gpu_dst);
         {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("pending_field_readback:extract"),
-                timestamp_writes: None,
-            });
+            let mut pass = stream
+                .encoder()
+                .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("pending_field_readback:extract"),
+                    timestamp_writes: None,
+                });
             kernel.dispatch_in_pass(&mut pass, &bind_group, num_elements as u32);
         }
-        encoder.copy_buffer_to_buffer(&gpu_dst, 0, &staging, 0, byte_len);
-    }
-
-    queue.submit([encoder.finish()]);
-
-    let ready = Arc::new(Mutex::new(None));
-    let ready_cb = Arc::clone(&ready);
-    staging
-        .slice(0..byte_len)
-        .map_async(wgpu::MapMode::Read, move |res| {
-            if let Ok(mut guard) = ready_cb.lock() {
-                *guard = Some(res);
-            }
-        });
+        stream
+            .read_buffer(&gpu_dst, 0, byte_len, decoder)
+            .map_err(|e| e.to_string())?
+    };
 
     Ok(PendingFieldReadback {
         step,
         field: spec.field,
         output_shape: spec.output_shape.clone(),
-        num_elements,
-        staging: Some(staging),
-        ready,
+        readback,
     })
+}
+
+/// Starts a standalone non-blocking GPU-to-CPU extraction of any [`StreamChannelSpec`] (2D slice,
+/// 3D ROI/strided subvolume, or full 3D field) on `ctx`.
+pub fn begin_read_channel(
+    ctx: &GpuContext,
+    kernel: &KernelExtractSubvolume,
+    grid: &Grid,
+    step: usize,
+    spec: &StreamChannelSpec,
+) -> Result<PendingFieldReadback, String> {
+    let mut stream = ctx.stream(Some("pending_field_readback"));
+    let pending = encode_read_channel(&mut stream, kernel, grid, step, spec)?;
+    stream.submit();
+    Ok(pending)
 }
 
 struct RegisteredChannel {
@@ -393,80 +456,18 @@ struct RegisteredChannel {
     params: GpuBufferBinding<ExtractParams>,
 }
 
-struct InFlightFrame {
-    step: usize,
-    dropped_before: u64,
-    layout: Vec<(String, usize, Vec<usize>)>,
-    total_elems: usize,
-    staging: Option<wgpu::Buffer>,
-    pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
-    max_pool: usize,
-    ready: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
-}
-
-impl InFlightFrame {
-    fn try_finish(&mut self) -> Option<StreamFrame> {
-        let status = self.ready.lock().ok()?.take()?;
-        status.ok()?;
-        let buffer = self.staging.take()?;
-        let byte_len = (self.total_elems * std::mem::size_of::<f32>()) as u64;
-        let mapped = buffer.get_mapped_range(0..byte_len).ok()?;
-        let all: &[f32] = bytemuck::cast_slice(&mapped);
-
-        let mut fields = Vec::with_capacity(self.layout.len());
-        for (name, offset, shape) in &self.layout {
-            let count: usize = shape.iter().product();
-            let slice = all[*offset..*offset + count].to_vec();
-            let arr = ArrayD::from_shape_vec(IxDyn(shape), slice)
-                .expect("StreamFrame channel shape must match packed length");
-            fields.push((name.clone(), arr));
-        }
-
-        drop(mapped);
-        buffer.unmap();
-        if let Ok(mut pool) = self.pool.lock()
-            && pool.len() < self.max_pool
-        {
-            pool.push(buffer);
-        }
-
-        Some(StreamFrame {
-            step: self.step,
-            dropped_before: self.dropped_before,
-            fields,
-        })
-    }
-}
-
-impl Drop for InFlightFrame {
-    fn drop(&mut self) {
-        if let Some(buf) = self.staging.take() {
-            let is_ready = self.ready.lock().is_ok_and(|g| g.is_some());
-            buf.unmap();
-            if is_ready
-                && let Ok(mut pool) = self.pool.lock()
-                && pool.len() < self.max_pool
-            {
-                pool.push(buf);
-            }
-        }
-    }
-}
-
 /// Multi-channel ring-buffered zero-stall GPU field streamer.
 ///
-/// Packs all registered slice/ROI/field channels into one GPU submission and one pooled `MAP_READ`
-/// staging buffer per captured step, decoupling high-speed GPU FDTD execution from slower Python
-/// or `asyncio` visualization / analytics consumers.
+/// Packs all registered slice/ROI/field channels into one [`GpuStream`] submission and one pooled
+/// `MAP_READ` staging buffer per captured step, decoupling high-speed GPU FDTD execution from
+/// slower Rust, Python, or WASM consumers.
 pub struct FieldStreamer {
-    device: wgpu::Device,
-    queue: wgpu::Queue,
+    ctx: GpuContext,
     kernel: KernelExtractSubvolume,
     channels: Vec<RegisteredChannel>,
     total_elems: usize,
     gpu_scratch: Option<wgpu::Buffer>,
-    staging_pool: Arc<Mutex<Vec<wgpu::Buffer>>>,
-    in_flight: VecDeque<InFlightFrame>,
+    in_flight: VecDeque<GpuReadback<StreamFrame>>,
     ready: VecDeque<StreamFrame>,
     max_in_flight: usize,
     overflow: OverflowPolicy,
@@ -476,21 +477,19 @@ pub struct FieldStreamer {
 }
 
 impl FieldStreamer {
-    pub fn new(
-        device: wgpu::Device,
-        queue: wgpu::Queue,
+    /// Creates a `FieldStreamer` sharing `ctx`'s pooled staging buffers and completion poller.
+    pub fn with_context(
+        ctx: GpuContext,
         max_in_flight: usize,
         overflow: OverflowPolicy,
     ) -> Self {
-        let kernel = KernelExtractSubvolume::new(device.clone());
+        let kernel = KernelExtractSubvolume::new(ctx.device.clone());
         Self {
-            device,
-            queue,
+            ctx,
             kernel,
             channels: Vec::new(),
             total_elems: 0,
             gpu_scratch: None,
-            staging_pool: Arc::new(Mutex::new(Vec::new())),
             in_flight: VecDeque::new(),
             ready: VecDeque::new(),
             max_in_flight: max_in_flight.max(1),
@@ -501,8 +500,22 @@ impl FieldStreamer {
         }
     }
 
+    pub fn new(
+        device: wgpu::Device,
+        queue: wgpu::Queue,
+        max_in_flight: usize,
+        overflow: OverflowPolicy,
+    ) -> Self {
+        let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
+        Self::with_context(ctx, max_in_flight, overflow)
+    }
+
+    pub fn context(&self) -> &GpuContext {
+        &self.ctx
+    }
+
     pub fn device(&self) -> &wgpu::Device {
-        &self.device
+        &self.ctx.device
     }
 
     pub fn max_in_flight(&self) -> usize {
@@ -541,7 +554,7 @@ impl FieldStreamer {
         self.finished
     }
 
-    /// Marks the stream as finished so `asyncio` consumers know no more frames will be captured.
+    /// Marks the stream as finished so async consumers know no more frames will be captured.
     pub fn finish(&mut self) {
         self.finished = true;
     }
@@ -566,13 +579,13 @@ impl FieldStreamer {
         let dst_offset = self.total_elems;
         let elems = spec.num_elements();
         let mut params = GpuBufferBinding::new(
-            self.device.clone(),
+            self.ctx.device.clone(),
             Some(&format!("field_streamer:params:{}", spec.name)),
             Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             None,
         );
         params.cpu = spec.to_extract_params(field_shape, dst_offset as u32);
-        params.write(&self.queue);
+        params.write(&self.ctx.queue);
 
         self.channels.push(RegisteredChannel {
             spec,
@@ -580,10 +593,6 @@ impl FieldStreamer {
             params,
         });
         self.total_elems += elems;
-        // Invalidate staging pool size when total packed bytes change.
-        if let Ok(mut pool) = self.staging_pool.lock() {
-            pool.clear();
-        }
         Ok(self.channels.len() - 1)
     }
 
@@ -591,9 +600,6 @@ impl FieldStreamer {
         self.channels.clear();
         self.total_elems = 0;
         self.gpu_scratch = None;
-        if let Ok(mut pool) = self.staging_pool.lock() {
-            pool.clear();
-        }
     }
 
     fn ensure_gpu_scratch(&mut self, byte_len: u64) {
@@ -602,7 +608,7 @@ impl FieldStreamer {
             None => true,
         };
         if needs_alloc {
-            self.gpu_scratch = Some(self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.gpu_scratch = Some(self.ctx.device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("field_streamer:gpu_scratch"),
                 size: byte_len.max(4),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
@@ -611,37 +617,104 @@ impl FieldStreamer {
         }
     }
 
-    fn acquire_staging(&self, byte_len: u64) -> wgpu::Buffer {
-        let req = byte_len.max(4);
-        if let Ok(mut pool) = self.staging_pool.lock() {
-            while let Some(buf) = pool.pop() {
-                if buf.size() == req {
-                    return buf;
-                }
-            }
-        }
-        self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("field_streamer:staging"),
-            size: req,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        })
-    }
-
     /// Non-blockingly polls the GPU and promotes all completed in-flight frames to `ready`.
     pub fn poll(&mut self) -> usize {
         if !self.in_flight.is_empty() {
-            let _ = self.device.poll(wgpu::PollType::Poll);
+            self.ctx.poll_once();
             while let Some(front) = self.in_flight.front_mut() {
-                if let Some(frame) = front.try_finish() {
-                    self.in_flight.pop_front();
-                    self.ready.push_back(frame);
-                } else {
-                    break;
+                match front.try_take() {
+                    Ok(Some(frame)) => {
+                        self.in_flight.pop_front();
+                        self.ready.push_back(frame);
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        self.in_flight.pop_front();
+                    }
                 }
             }
         }
         self.ready.len()
+    }
+
+    /// Encodes extraction + pooled readback of all registered channels at `step` directly onto
+    /// `stream`, returning a standalone [`GpuReadback<StreamFrame>`] without submitting `stream`.
+    ///
+    /// Returns `Ok(None)` if no channels are registered.
+    pub fn encode_capture(
+        &mut self,
+        stream: &mut GpuStream,
+        grid: &Grid,
+        step: usize,
+    ) -> Result<Option<GpuReadback<StreamFrame>>, String> {
+        if self.channels.is_empty() || self.total_elems == 0 {
+            return Ok(None);
+        }
+
+        // Validate current grid bounds & stage any updated uniform params in stream order.
+        for ch in &mut self.channels {
+            let field_shape = ch.spec.field.shape(grid);
+            ch.spec.validate(field_shape)?;
+            let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
+            if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
+                ch.params.cpu = desired;
+                ch.params.stage_write(stream).map_err(|e| e.to_string())?;
+            }
+        }
+
+        let byte_len = (self.total_elems * std::mem::size_of::<f32>()) as u64;
+        let layout = self
+            .channels
+            .iter()
+            .map(|c| (c.spec.name.clone(), c.dst_offset, c.spec.output_shape.clone()))
+            .collect();
+        let decoder = StreamFrameDecoder {
+            step,
+            dropped_before: self.dropped_frames,
+            layout,
+        };
+
+        // Fast path: single full contiguous 3D field -> direct GPU-to-staging copy, 0 compute!
+        let readback = if self.channels.len() == 1
+            && self.channels[0]
+                .spec
+                .is_full_contiguous(self.channels[0].spec.field.shape(grid))
+        {
+            let src = &self.channels[0].spec.field.array(grid).gpu;
+            stream
+                .read_buffer(&src.data, 0, byte_len, decoder)
+                .map_err(|e| e.to_string())?
+        } else {
+            self.ensure_gpu_scratch(byte_len);
+            let gpu_scratch = self.gpu_scratch.as_ref().unwrap();
+            let bind_groups: Vec<(wgpu::BindGroup, u32)> = self
+                .channels
+                .iter()
+                .map(|ch| {
+                    let src = &ch.spec.field.array(grid).gpu;
+                    let bg = self.kernel.create_bind_group(&ch.params, src, gpu_scratch);
+                    (bg, ch.spec.num_elements() as u32)
+                })
+                .collect();
+
+            {
+                let mut pass = stream
+                    .encoder()
+                    .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                        label: Some("field_streamer:extract_all"),
+                        timestamp_writes: None,
+                    });
+                for (bg, count) in &bind_groups {
+                    self.kernel.dispatch_in_pass(&mut pass, bg, *count);
+                }
+            }
+
+            stream
+                .read_buffer(gpu_scratch, 0, byte_len, decoder)
+                .map_err(|e| e.to_string())?
+        };
+
+        Ok(Some(readback))
     }
 
     /// Captures all registered channels at `step` in a single non-blocking GPU submission.
@@ -672,21 +745,12 @@ impl FieldStreamer {
                     #[cfg(not(target_arch = "wasm32"))]
                     {
                         while self.ready.len() + self.in_flight.len() >= self.max_in_flight {
-                            if let Some(front) = self.in_flight.front_mut() {
-                                let _ = self.device.poll(wgpu::PollType::Wait {
-                                    submission_index: None,
-                                    timeout: None,
-                                });
-                                if let Some(frame) = front.try_finish() {
-                                    self.in_flight.pop_front();
+                            if let Some(oldest) = self.in_flight.pop_front() {
+                                if let Ok(frame) = oldest.wait_blocking() {
                                     self.ready.push_back(frame);
                                     break;
                                 }
                             } else {
-                                // Ready queue itself is full and nothing is in flight; consumer
-                                // hasn't drained yet. Drop oldest only as a deadlock safeguard?
-                                // Actually in Block mode if ready is full, we can't wait on GPU,
-                                // so return an error telling caller to drain `try_next`/`poll`.
                                 return Err(
                                     "FieldStreamer ready queue is full in 'block' mode; consume frames with poll()/try_next() before capturing more"
                                         .to_owned(),
@@ -703,88 +767,13 @@ impl FieldStreamer {
             }
         }
 
-        // Validate current grid bounds & refresh uniform params if needed.
-        for ch in &mut self.channels {
-            let field_shape = ch.spec.field.shape(grid);
-            ch.spec.validate(field_shape)?;
-            let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
-            if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
-                ch.params.cpu = desired;
-                ch.params.write(&self.queue);
-            }
-        }
+        let mut stream = self.ctx.stream(Some("field_streamer:capture"));
+        let Some(rb) = self.encode_capture(&mut stream, grid, step)? else {
+            return Ok(false);
+        };
+        stream.submit();
 
-        let byte_len = (self.total_elems * std::mem::size_of::<f32>()) as u64;
-        self.ensure_gpu_scratch(byte_len);
-        let staging = self.acquire_staging(byte_len);
-        let gpu_scratch = self.gpu_scratch.as_ref().unwrap();
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("field_streamer:capture"),
-            });
-
-        // Fast path: single full contiguous 3D field -> direct GPU-to-staging copy, 0 compute!
-        if self.channels.len() == 1
-            && self.channels[0]
-                .spec
-                .is_full_contiguous(self.channels[0].spec.field.shape(grid))
-        {
-            let src = &self.channels[0].spec.field.array(grid).gpu;
-            encoder.copy_buffer_to_buffer(&src.data, 0, &staging, 0, byte_len);
-        } else {
-            let bind_groups: Vec<(wgpu::BindGroup, u32)> = self
-                .channels
-                .iter()
-                .map(|ch| {
-                    let src = &ch.spec.field.array(grid).gpu;
-                    let bg = self.kernel.create_bind_group(&ch.params, src, gpu_scratch);
-                    (bg, ch.spec.num_elements() as u32)
-                })
-                .collect();
-
-            {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("field_streamer:extract_all"),
-                    timestamp_writes: None,
-                });
-                for (bg, count) in &bind_groups {
-                    self.kernel.dispatch_in_pass(&mut pass, bg, *count);
-                }
-            }
-
-            encoder.copy_buffer_to_buffer(gpu_scratch, 0, &staging, 0, byte_len);
-        }
-
-        self.queue.submit([encoder.finish()]);
-
-        let ready_flag = Arc::new(Mutex::new(None));
-        let ready_cb = Arc::clone(&ready_flag);
-        staging
-            .slice(0..byte_len)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                if let Ok(mut guard) = ready_cb.lock() {
-                    *guard = Some(res);
-                }
-            });
-
-        let layout = self
-            .channels
-            .iter()
-            .map(|c| (c.spec.name.clone(), c.dst_offset, c.spec.output_shape.clone()))
-            .collect();
-
-        self.in_flight.push_back(InFlightFrame {
-            step,
-            dropped_before: self.dropped_frames,
-            layout,
-            total_elems: self.total_elems,
-            staging: Some(staging),
-            pool: Arc::clone(&self.staging_pool),
-            max_pool: self.max_in_flight + 2,
-            ready: ready_flag,
-        });
+        self.in_flight.push_back(rb);
         self.captured_frames += 1;
         Ok(true)
     }
@@ -801,18 +790,32 @@ impl FieldStreamer {
         self.ready.drain(..).collect()
     }
 
+    /// Asynchronously awaits the next captured frame without polling or blocking the executor.
+    ///
+    /// Returns `None` if no frames are ready or currently in flight.
+    pub async fn next_frame(&mut self) -> Option<StreamFrame> {
+        if let Some(frame) = self.try_next() {
+            return Some(frame);
+        }
+        while let Some(oldest) = self.in_flight.pop_front() {
+            if let Ok(frame) = oldest.await {
+                return Some(frame);
+            }
+        }
+        None
+    }
+
     /// Blocks until the next frame is ready (returns `None` if neither ready nor in-flight).
+    ///
+    /// Waits *only* on the oldest in-flight frame's `SubmissionIndex` rather than draining the
+    /// entire GPU device.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_next(&mut self) -> Option<StreamFrame> {
         if let Some(frame) = self.try_next() {
             return Some(frame);
         }
-        while !self.in_flight.is_empty() {
-            let _ = self.device.poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            });
-            if let Some(frame) = self.try_next() {
+        while let Some(oldest) = self.in_flight.pop_front() {
+            if let Ok(frame) = oldest.wait_blocking() {
                 return Some(frame);
             }
         }

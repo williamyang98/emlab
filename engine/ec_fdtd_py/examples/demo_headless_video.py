@@ -2,9 +2,9 @@
 profiling (FDTD-only vs sync vs pipelined async), and zero-dependency video export.
 
 Run from the repository root:
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_headless_video.py
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_headless_video.py --width 640 --height 360 --frames 90 --out video.avi
-    .\\venv\\Scripts\\python.exe engine\\ec_fdtd_py\\examples\\demo_headless_video.py --view slice --out slice.apng
+    python engine/ec_fdtd_py/examples/demo_headless_video.py
+    python engine/ec_fdtd_py/examples/demo_headless_video.py --width 640 --height 360 --frames 90 --out video.avi
+    python engine/ec_fdtd_py/examples/demo_headless_video.py --view slice --out slice.apng
 """
 
 from __future__ import annotations
@@ -485,7 +485,7 @@ def main() -> None:
     total_steps = args.frames * args.steps_per_frame
 
     print(
-        f"Profiling Option 2 ({args.view}, {args.width}x{args.height}, "
+        f"Profiling offscreen rendering to video stream ({args.view}, {args.width}x{args.height}, "
         f"{args.frames} frames x {args.steps_per_frame} steps = {total_steps} steps)..."
     )
 
@@ -497,7 +497,7 @@ def main() -> None:
         )
     )
 
-    print("\n--- Option 2 Profiling Results ---")
+    print("\n--- Profiling offscreen rendering to video stream results ---")
     print(
         f"  Baseline FDTD only       : {t_fdtd*1e3:7.1f} ms "
         f"({total_steps / t_fdtd:7.1f} steps/s, {t_fdtd*1e3/total_steps:.3f} ms/step)"

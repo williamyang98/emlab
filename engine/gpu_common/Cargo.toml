@@ -13,3 +13,6 @@ pollster = { workspace = true, optional = true }
 
 [features]
 tests = ["dep:pollster"]
+
+[dev-dependencies]
+pollster = { workspace = true }

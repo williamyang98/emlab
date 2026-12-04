@@ -110,6 +110,68 @@ impl ComputeCopyToTexture3DEdge {
         pipeline
     }
 
+    /// Stream-ordered variant of [`Self::create_pass`] that stages uniforms onto `stream` so
+    /// multiple volume renders can share one command submission without uniform clobbering.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_pass(
+        &mut self,
+        stream: &mut gpu_common::GpuStream,
+        volume_view: &wgpu::TextureView,
+        topology: Topology3D,
+        params: &mut GpuBufferBinding<Params>,
+        grid_size: [usize; 3],
+        current: &Vector3<&NdGpuArray<f32, 3>>,
+        scale: f32,
+    ) {
+        assert!(topology.is_edge(), "edge-current shader only supports edge topology");
+        let [nx, ny, nz] = grid_size;
+        params.cpu.grid_size = GridSize {
+            nx: nx as u32,
+            ny: ny as u32,
+            nz: nz as u32,
+            _pad: 0,
+        };
+        params.cpu.scale = Scale {
+            linear: scale,
+            _pad_y: 0.0,
+            _pad_z: 0.0,
+            _pad_w: 0.0,
+        };
+        params
+            .stage_write(stream)
+            .expect("ComputeCopyToTexture3DEdge uniform staging must succeed");
+
+        assert_eq!(current.x.shape, [nz, ny, nx + 1]);
+        assert_eq!(current.y.shape, [nz, ny + 1, nx]);
+        assert_eq!(current.z.shape, [nz + 1, ny, nx]);
+
+        let pipeline = self.get_compute_pipeline(topology);
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:bind_group:{:?}", self.label, topology)),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &current.x.data),
+                bind_gpu_buffer(2, &current.y.data),
+                bind_gpu_buffer(3, &current.z.data),
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(volume_view),
+                },
+            ],
+        });
+
+        let mut pass = stream
+            .encoder()
+            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some(&format!("{}:compute_pass", self.label)),
+                timestamp_writes: None,
+            });
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &bind_group, &[]);
+        pass.dispatch_workgroups(nx.div_ceil(4) as u32, ny.div_ceil(4) as u32, nz.div_ceil(4) as u32);
+    }
+
     /// Reconstructs edge current from face currents into a 3D texture.
     #[allow(clippy::too_many_arguments)]
     pub fn create_pass(

@@ -175,6 +175,59 @@ impl ShaderRenderEdgeCurrent {
         params.write(queue);
         camera.write(queue);
 
+        self.build_prepared(queue, topology, params, camera, grid_lines, current)
+    }
+
+    /// Stream-ordered variant of [`Self::prepare_draw`] staging uniforms onto `stream`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn prepare_draw_stream(
+        &mut self,
+        stream: &mut gpu_common::GpuStream,
+        clear_colour: wgpu::Color,
+        mask_colour: wgpu::Color,
+        topology: Topology3D,
+        params: &mut GpuBufferBinding<Params>,
+        camera: &mut Camera2D,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
+        current: &Vector3<&NdGpuArray<f32, 3>>,
+        z_slice: usize,
+        scale: f32,
+    ) -> PreparedDraw {
+        params.cpu.scale = scale;
+        params.cpu.size_x = grid_lines.x.shape[0] as u32 - 1;
+        params.cpu.size_y = grid_lines.y.shape[0] as u32 - 1;
+        params.cpu.size_z = grid_lines.z.shape[0] as u32 - 1;
+        params.cpu.z_slice = z_slice as u32;
+        params.cpu.clear_colour.r = clear_colour.r as f32;
+        params.cpu.clear_colour.g = clear_colour.g as f32;
+        params.cpu.clear_colour.b = clear_colour.b as f32;
+        params.cpu.clear_colour.a = clear_colour.a as f32;
+        params.cpu.mask_colour.r = mask_colour.r as f32;
+        params.cpu.mask_colour.g = mask_colour.g as f32;
+        params.cpu.mask_colour.b = mask_colour.b as f32;
+        params.cpu.mask_colour.a = mask_colour.a as f32;
+        const MAX_RANGE: f32 = 1e8;
+        params.cpu.value_min = -MAX_RANGE;
+        params.cpu.value_max = MAX_RANGE;
+        params
+            .stage_write(stream)
+            .expect("ShaderRenderEdgeCurrent uniform staging must succeed");
+        camera
+            .stage_write(stream)
+            .expect("Camera2D uniform staging must succeed");
+        let queue = stream.queue().clone();
+        self.build_prepared(&queue, topology, params, camera, grid_lines, current)
+    }
+
+    fn build_prepared(
+        &mut self,
+        queue: &wgpu::Queue,
+        topology: Topology3D,
+        params: &GpuBufferBinding<Params>,
+        camera: &Camera2D,
+        grid_lines: &Vector3<&NdGpuArray<f32, 1>>,
+        current: &Vector3<&NdGpuArray<f32, 3>>,
+    ) -> PreparedDraw {
         let nx = params.cpu.size_x as usize;
         let ny = params.cpu.size_y as usize;
         let nz = params.cpu.size_z as usize;

@@ -107,13 +107,13 @@ async fn offscreen_slice_and_resize_and_async_pipeline() {
     for mut p in pending {
         let mut frame = None;
         for _ in 0..2000 {
-            if let Some(img) = p.try_take(renderer.device()) {
+            if let Some(img) = p.try_take().unwrap() {
                 frame = Some(img);
                 break;
             }
             std::thread::yield_now();
         }
-        let img = frame.unwrap_or_else(|| p.wait_and_take(renderer.device()));
+        let img = frame.unwrap_or_else(|| p.wait_blocking().unwrap());
         assert_eq!(img.shape(), &[96, 128, 4]);
     }
 
@@ -133,4 +133,80 @@ async fn offscreen_renderer_respects_webgpu_default_limits() {
     assert_eq!(vol.shape(), &[64, 64, 4]);
     let slice = renderer.render_slice(&sim.setup().grid, &SliceCameraConfig::default());
     assert_eq!(slice.shape(), &[64, 64, 4]);
+}
+
+#[pollster::test]
+async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() {
+    let (device, queue) = get_test_harness().await;
+    let sim = make_excited_sim(device, queue);
+    let ctx = sim.context().clone();
+    let mut renderer = OffscreenRenderer::with_context(ctx.clone(), 96, 72).unwrap();
+
+    let cfg_a = VolumeCameraConfig {
+        quantity: Quantity::Voltage,
+        axis: Axis3D::Z,
+        scale_db: 12.0,
+        density: 0.35,
+        yaw: 0.3,
+        pitch: 0.25,
+        ..Default::default()
+    };
+    let cfg_b = VolumeCameraConfig {
+        yaw: 2.0,
+        pitch: -0.4,
+        clip_max: [0.55, 1.0, 1.0],
+        ..cfg_a.clone()
+    };
+    let slice_cfg = SliceCameraConfig {
+        quantity: Quantity::Voltage,
+        axis: Axis3D::Z,
+        z_slice: 12,
+        scale_db: 12.0,
+        ..Default::default()
+    };
+
+    // Encode TWO distinct 3D volume cameras + ONE 2D slice render into a SINGLE `GpuStream`
+    // and ONE `queue.submit` — stream-ordered uniform staging prevents clobbering.
+    let mut stream = ctx.stream(Some("multi_camera_single_submit"));
+    let rb_a = renderer.encode_render_volume(&mut stream, &sim.setup().grid, &cfg_a);
+    let rb_b = renderer.encode_render_volume(&mut stream, &sim.setup().grid, &cfg_b);
+    let rb_s = renderer.encode_render_slice(&mut stream, &sim.setup().grid, &slice_cfg);
+
+    // Also render zero-copy into an external caller-owned texture without CPU readback.
+    let external_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("external_target_tex"),
+        size: wgpu::Extent3d {
+            width: 80,
+            height: 60,
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: renderer.target_format(),
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+    });
+    let external_view = external_tex.create_view(&wgpu::TextureViewDescriptor::default());
+    renderer.encode_volume_to_texture(&mut stream, &sim.setup().grid, &cfg_a, &external_view, (80, 60));
+
+    let done = stream.submit_with_event();
+    done.await.unwrap();
+
+    let frame_a = rb_a.await.unwrap();
+    let frame_b = rb_b.await.unwrap();
+    let frame_s = rb_s.await.unwrap();
+    assert_eq!(frame_a.shape(), &[72, 96, 4]);
+    assert_eq!(frame_b.shape(), &[72, 96, 4]);
+    assert_eq!(frame_s.shape(), &[72, 96, 4]);
+
+    let diff_count = frame_a
+        .iter()
+        .zip(frame_b.iter())
+        .filter(|(a, b)| a != b)
+        .count();
+    assert!(
+        diff_count > 300,
+        "expected distinct frames from two cameras encoded in one GpuStream (only {diff_count} differing bytes)"
+    );
 }

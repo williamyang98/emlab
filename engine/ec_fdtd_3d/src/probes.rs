@@ -1,9 +1,8 @@
 use std::ops::Range;
-use std::sync::{Arc, Mutex};
 
 use cgmath::Vector3;
-use futures::channel::oneshot;
 use gpu_common::{
+    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
     ndgpuarray::{GpuBufferBinding, NdGpuArrayBinding},
     primitives::{Axis3D, HasAxis3D},
 };
@@ -640,73 +639,10 @@ impl ProbeRecorder {
         slot
     }
 
-    /// Reads all recorded probe samples back to CPU as an `Array2<f32>` of shape
-    /// `[recorded_samples, num_probes]`.
-    pub async fn read_all(&self, queue: &wgpu::Queue) -> Array2<f32> {
-        let num_probes = self.specs.len();
-        let num_samples = self.recorded_samples;
-        if num_probes == 0 || num_samples == 0 {
-            return Array2::zeros((num_samples, num_probes));
-        }
-
-        let output_buffer = self
-            .output
-            .as_ref()
-            .expect("ProbeRecorder output buffer must exist when samples are recorded");
-        let total_elems = num_samples * num_probes;
-        let byte_len = (total_elems * std::mem::size_of::<f32>()) as u64;
-
-        let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe_recorder:readback"),
-            size: byte_len,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("probe_recorder:read_all"),
-            });
-        encoder.copy_buffer_to_buffer(output_buffer, 0, &readback, 0, byte_len);
-        queue.submit([encoder.finish()]);
-
-        let (tx, rx) = oneshot::channel();
-        readback
-            .slice(0..byte_len)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                tx.send(res)
-                    .expect("Failed to send probe readback result");
-            });
-
-        #[cfg(not(target_arch = "wasm32"))]
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .unwrap();
-
-        rx.await
-            .expect("Failed to receive probe readback result")
-            .expect("Failed map_async on probe readback buffer");
-
-        let mapped = readback
-            .get_mapped_range(0..byte_len)
-            .expect("Failed to map probe readback range");
-        let values: &[f32] = bytemuck::cast_slice(&mapped);
-        let result = Array2::from_shape_vec((num_samples, num_probes), values.to_vec())
-            .expect("Probe output shape must match buffer size");
-        drop(mapped);
-        readback.unmap();
-        result
-    }
-
-    /// Starts a non-blocking GPU-to-CPU snapshot of all currently recorded probe samples.
+    /// Encodes a pooled GPU-to-CPU snapshot of all currently recorded probe samples onto `stream`.
     ///
-    /// Poll the returned [`PendingProbeReadback`] with [`PendingProbeReadback::try_take`] on
-    /// subsequent frames without blocking the UI thread (native and `wasm32` safe).
-    pub fn begin_read_all(&self, queue: &wgpu::Queue) -> Option<PendingProbeReadback> {
+    /// Returns `None` if no probes are registered or no samples have been recorded yet.
+    pub fn encode_read_all(&self, stream: &mut GpuStream) -> Option<GpuReadback<Array2<f32>>> {
         let num_probes = self.specs.len();
         let num_samples = self.recorded_samples;
         if num_probes == 0 || num_samples == 0 {
@@ -714,78 +650,64 @@ impl ProbeRecorder {
         }
         let output_buffer = self.output.as_ref()?;
         let byte_len = ((num_samples * num_probes) * std::mem::size_of::<f32>()) as u64;
+        let readback = stream
+            .read_buffer(
+                output_buffer,
+                0,
+                byte_len,
+                ProbeMatrixDecoder {
+                    num_samples,
+                    num_probes,
+                },
+            )
+            .expect("ProbeRecorder output buffer size must cover recorded samples");
+        Some(readback)
+    }
 
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe_recorder:async_readback"),
-            size: byte_len,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
+    /// Reads all recorded probe samples back to CPU as an `Array2<f32>` of shape
+    /// `[recorded_samples, num_probes]` using a pooled, non-blocking [`GpuReadback`].
+    pub async fn read_all(&self, ctx: &GpuContext) -> Array2<f32> {
+        let num_probes = self.specs.len();
+        let num_samples = self.recorded_samples;
+        let Some(rb) = self.begin_read_all(ctx) else {
+            return Array2::zeros((num_samples, num_probes));
+        };
+        rb.await.expect("Failed to read GPU probe samples")
+    }
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("probe_recorder:begin_read_all"),
-            });
-        encoder.copy_buffer_to_buffer(output_buffer, 0, &buffer, 0, byte_len);
-        queue.submit([encoder.finish()]);
-
-        let ready = Arc::new(Mutex::new(None));
-        let ready_cb = Arc::clone(&ready);
-        buffer
-            .slice(0..byte_len)
-            .map_async(wgpu::MapMode::Read, move |res| {
-                if let Ok(mut guard) = ready_cb.lock() {
-                    *guard = Some(res);
-                }
-            });
-
-        Some(PendingProbeReadback {
-            buffer,
-            byte_len,
-            num_samples,
-            num_probes,
-            ready,
-        })
+    /// Starts a non-blocking GPU-to-CPU snapshot of all currently recorded probe samples.
+    ///
+    /// Poll the returned [`PendingProbeReadback`] with [`GpuReadback::try_take`], `.await` it
+    /// directly, or wait explicitly on native with [`GpuReadback::wait_blocking`].
+    pub fn begin_read_all(&self, ctx: &GpuContext) -> Option<PendingProbeReadback> {
+        let mut stream = ctx.stream(Some("probe_recorder:begin_read_all"));
+        let rb = self.encode_read_all(&mut stream)?;
+        stream.submit();
+        Some(rb)
     }
 }
 
-/// Non-blocking in-flight GPU probe readback started by [`ProbeRecorder::begin_read_all`].
-pub struct PendingProbeReadback {
-    buffer: wgpu::Buffer,
-    byte_len: u64,
-    num_samples: usize,
-    num_probes: usize,
-    ready: Arc<Mutex<Option<Result<(), wgpu::BufferAsyncError>>>>,
+/// Decodes a packed row-major `[num_samples, num_probes]` `f32` probe matrix from mapped staging.
+#[derive(Clone, Copy, Debug)]
+pub struct ProbeMatrixDecoder {
+    pub num_samples: usize,
+    pub num_probes: usize,
 }
 
-impl PendingProbeReadback {
-    /// Polls the GPU non-blockingly and returns the probe sample table once mapping completes.
-    pub fn try_take(&self, device: &wgpu::Device) -> Option<Array2<f32>> {
-        let _ = device.poll(wgpu::PollType::Poll);
-        let status = self.ready.lock().ok()?.take()?;
-        status.ok()?;
-        let mapped = self.buffer.get_mapped_range(0..self.byte_len).ok()?;
-        let values: &[f32] = bytemuck::cast_slice(&mapped);
-        let result = Array2::from_shape_vec((self.num_samples, self.num_probes), values.to_vec())
-            .expect("Probe output shape must match buffer size");
-        drop(mapped);
-        self.buffer.unmap();
-        Some(result)
-    }
+impl ReadbackDecoder for ProbeMatrixDecoder {
+    type Output = Array2<f32>;
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn wait_and_take(self, device: &wgpu::Device) -> Array2<f32> {
-        device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .unwrap();
-        self.try_take(device)
-            .expect("PendingProbeReadback must be ready after blocking device poll")
+    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
+        let values: &[f32] = bytemuck::try_cast_slice(mapped)
+            .map_err(|err| GpuError::Validation(format!("Probe buffer cast failed: {err}")))?;
+        Array2::from_shape_vec((self.num_samples, self.num_probes), values.to_vec())
+            .map_err(|err| GpuError::Validation(format!("Probe output shape mismatch: {err}")))
     }
 }
+
+/// Non-blocking in-flight GPU probe readback started by [`ProbeRecorder::begin_read_all`] or
+/// [`ProbeRecorder::encode_read_all`].
+pub type PendingProbeReadback = GpuReadback<Array2<f32>>;
 
 /// Geometry descriptor for registering a spatially co-located `(V, I)` planar transmission-line
 /// port reference plane perpendicular to the X axis.
@@ -978,17 +900,46 @@ impl PortProbe {
     }
 }
 
+/// Decodes a contiguous 3D `[nz, ny, nx]` `f32` field array from mapped staging bytes.
+#[derive(Clone, Copy, Debug)]
+pub struct Field3DDecoder {
+    pub shape: [usize; 3],
+}
+
+impl ReadbackDecoder for Field3DDecoder {
+    type Output = Array3<f32>;
+
+    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
+        let values: &[f32] = bytemuck::try_cast_slice(mapped)
+            .map_err(|err| GpuError::Validation(format!("Field3D buffer cast failed: {err}")))?;
+        Array3::from_shape_vec(self.shape, values.to_vec())
+            .map_err(|err| GpuError::Validation(format!("Field3D shape mismatch: {err}")))
+    }
+}
+
+/// Encodes a pooled GPU-to-CPU readback of one full 3D field component (`shape = [nz, ny, nx]`)
+/// onto `stream`.
+pub fn encode_read_field(
+    stream: &mut GpuStream,
+    grid: &Grid,
+    component: FieldComponent,
+) -> GpuReadback<Array3<f32>> {
+    let field = &component.array(grid).gpu;
+    let byte_len = field.data.size();
+    stream
+        .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape: field.shape })
+        .expect("Field GPU buffer must be readable")
+}
+
 /// Reads one full 3D field component from GPU into a freshly allocated `Array3<f32>`
-/// (`shape = [nz, ny, nx]`) using `grid.readback_buffer()`.
+/// (`shape = [nz, ny, nx]`) using `ctx`'s pooled staging allocator.
 pub async fn read_field_from_gpu(
-    queue: &wgpu::Queue,
+    ctx: &GpuContext,
     grid: &Grid,
     component: FieldComponent,
 ) -> Array3<f32> {
-    let field = &component.array(grid).gpu;
-    let mut out = Array3::<f32>::zeros(field.shape);
-    field
-        .mapped_read(queue, &mut out, grid.readback_buffer())
-        .await;
-    out
+    let mut stream = ctx.stream(Some("read_field_from_gpu"));
+    let rb = encode_read_field(&mut stream, grid, component);
+    stream.submit();
+    rb.await.expect("Failed to read 3D field from GPU")
 }

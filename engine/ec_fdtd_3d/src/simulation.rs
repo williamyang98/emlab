@@ -1,4 +1,4 @@
-use gpu_common::primitives::Axis3D;
+use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use ndarray::{Array2, Array3, s};
 
 use crate::{
@@ -330,6 +330,7 @@ fn count_stride_hits(start_step: usize, steps: usize, stride: usize) -> usize {
 ///   [`Simulation::step_voltage`], [`Simulation::step_current`], [`Simulation::encode_custom`],
 ///   [`Simulation::record_probes`]), allowing custom Rust/Python update loops and mid-step hooks.
 pub struct Simulation {
+    ctx: GpuContext,
     device: wgpu::Device,
     queue: wgpu::Queue,
     engine: Engine,
@@ -347,12 +348,14 @@ pub struct Simulation {
 }
 
 impl Simulation {
-    /// Creates a new simulation from `setup` without baking materials yet, allowing further edits
-    /// to `setup.grid.{epsilon_r, sigma_k, mu_r}` before calling [`Simulation::bake_materials`].
-    pub fn new(device: wgpu::Device, queue: wgpu::Queue, setup: Setup) -> Self {
+    /// Creates a new simulation sharing `ctx`'s pooled staging buffers and completion poller.
+    pub fn with_context(ctx: GpuContext, setup: Setup) -> Self {
+        let device = ctx.device.clone();
+        let queue = ctx.queue.clone();
         let engine = Engine::new(device.clone());
         let probes = ProbeRecorder::new(device.clone());
         Self {
+            ctx,
             device,
             queue,
             engine,
@@ -370,11 +373,29 @@ impl Simulation {
         }
     }
 
+    /// Creates a new simulation sharing `ctx` and immediately bakes materials + CPML profiles.
+    pub fn with_context_baked(ctx: GpuContext, setup: Setup) -> Self {
+        let mut sim = Self::with_context(ctx, setup);
+        sim.bake_materials();
+        sim
+    }
+
+    /// Creates a new simulation from `setup` without baking materials yet, allowing further edits
+    /// to `setup.grid.{epsilon_r, sigma_k, mu_r}` before calling [`Simulation::bake_materials`].
+    pub fn new(device: wgpu::Device, queue: wgpu::Queue, setup: Setup) -> Self {
+        let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
+        Self::with_context(ctx, setup)
+    }
+
     /// Creates a new simulation and immediately bakes materials + CPML profiles onto the GPU.
     pub fn new_baked(device: wgpu::Device, queue: wgpu::Queue, setup: Setup) -> Self {
         let mut sim = Self::new(device, queue, setup);
         sim.bake_materials();
         sim
+    }
+
+    pub fn context(&self) -> &GpuContext {
+        &self.ctx
     }
 
     pub fn device(&self) -> &wgpu::Device {
@@ -850,14 +871,14 @@ impl Simulation {
     /// `[recorded_samples, num_probes]`.
     pub async fn read_probes(&mut self) -> Array2<f32> {
         self.flush();
-        self.probes.read_all(&self.queue).await
+        self.probes.read_all(&self.ctx).await
     }
 
     /// Flushes pending GPU work and initiates a non-blocking GPU probe readback suitable for
     /// real-time UI loops on both native and `wasm32`.
     pub fn begin_read_probes(&mut self) -> Option<PendingProbeReadback> {
         self.flush();
-        self.probes.begin_read_all(&self.queue)
+        self.probes.begin_read_all(&self.ctx)
     }
 
     /// Samples whole-domain electric (`sum(Vx^2 + Vy^2 + Vz^2)`) and magnetic
@@ -884,14 +905,13 @@ impl Simulation {
         if monitor.needs_prepare(1) {
             monitor.prepare(&self.queue, &self.setup.grid, 1);
         }
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("simulation:sample_domain_energies"),
-            });
-        monitor.encode_sample_at(&mut encoder, &self.setup.grid, 0);
-        self.queue.submit([encoder.finish()]);
-        let row = monitor.read_all(&self.queue).await;
+        let mut stream = self.ctx.stream(Some("simulation:sample_domain_energies"));
+        monitor.encode_sample_at(stream.encoder(), &self.setup.grid, 0);
+        let rb = monitor
+            .encode_read_all(&mut stream)
+            .expect("energy monitor must produce a readback");
+        stream.submit();
+        let row = rb.await.expect("Failed to read domain energies");
         let e_v = row[[0, 0]] + row[[0, 1]] + row[[0, 2]];
         let e_i = row[[0, 3]] + row[[0, 4]] + row[[0, 5]];
         (e_v, e_i)
@@ -1088,7 +1108,7 @@ impl Simulation {
     /// Flushes pending GPU work and reads one full 3D field component (`shape = [nz, ny, nx]`).
     pub async fn read_field(&mut self, component: FieldComponent) -> Array3<f32> {
         self.flush();
-        read_field_from_gpu(&self.queue, &self.setup.grid, component).await
+        read_field_from_gpu(&self.ctx, &self.setup.grid, component).await
     }
 
     /// Starts a non-blocking GPU-to-CPU readback of a 2D slice along `axis` (`X`, `Y`, or `Z`).
@@ -1106,8 +1126,7 @@ impl Simulation {
             .extract_kernel
             .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
         begin_read_channel(
-            &self.device,
-            &self.queue,
+            &self.ctx,
             kernel,
             &self.setup.grid,
             self.current_step,
@@ -1137,8 +1156,7 @@ impl Simulation {
             .extract_kernel
             .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
         begin_read_channel(
-            &self.device,
-            &self.queue,
+            &self.ctx,
             kernel,
             &self.setup.grid,
             self.current_step,
