@@ -19,7 +19,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    PySimulation,
+    PySimulation, await_via_helper, invoke_py_callback,
     offscreen::{PySliceCamera, PyVolumeCamera},
     parse::{extract_array1_f32, parse_viewer_kind},
 };
@@ -58,6 +58,21 @@ impl PyPendingProbeReadback {
         let data = pending.try_take().ok()??;
         self.pending = None;
         Some(data.into_pyarray(py))
+    }
+
+    /// Registers a one-shot callback invoked when the GPU readback completes (or immediately if
+    /// already ready). Designed for `loop.call_soon_threadsafe(...)` in `asyncio`.
+    fn on_ready(&self, callback: Py<PyAny>) {
+        match self.pending.as_ref() {
+            Some(pending) => {
+                pending.on_ready(move || invoke_py_callback(callback));
+            }
+            None => invoke_py_callback(callback),
+        }
+    }
+
+    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        await_via_helper(slf.py(), slf.as_any(), "await_readback")
     }
 
     /// Releases the GIL and waits until the GPU probe readback completes.
@@ -236,7 +251,7 @@ impl PyWindow {
     ) -> PyResult<Self> {
         let viewer_kind = parse_viewer_kind(viewer)?;
         let ctx = sim.wgpu_context().clone();
-        let s = sim.sim_mut()?;
+        let s = sim.sim_mut();
         let options = LaunchOptions {
             window_title: title.to_owned(),
             initial_size: Some([window_size.0, window_size.1]),
@@ -255,12 +270,11 @@ impl PyWindow {
     }
 
     /// Synchronizes step count, setup metadata, and 3D/2D probe/source/PEC/lumped overlays from `sim`.
-    fn sync_setup(&mut self, sim: &mut PySimulation) -> PyResult<()> {
-        let s = sim.sim_mut()?;
+    fn sync_setup(&mut self, sim: &mut PySimulation) {
+        let s = sim.sim_mut();
         if let Some(win) = self.inner.as_mut() {
             win.sync_from_simulation(s);
         }
-        Ok(())
     }
 
     /// Swaps the active GPU simulation displayed by the 3D/2D viewers zero-copy inside the same window.
@@ -270,12 +284,11 @@ impl PyWindow {
         sim: &mut PySimulation,
         title: Option<&str>,
         suggested_z_slice: Option<usize>,
-    ) -> PyResult<()> {
-        let s = sim.sim_mut()?;
+    ) {
+        let s = sim.sim_mut();
         if let Some(win) = self.inner.as_mut() {
             win.set_simulation(s, title.map(str::to_owned), suggested_z_slice);
         }
-        Ok(())
     }
 
     fn set_title(&mut self, title: &str) {
@@ -434,10 +447,7 @@ impl PyWindow {
         let Some(win) = self.inner.as_mut() else {
             return Ok(false);
         };
-        let sim_mut = match sim.as_deref_mut() {
-            Some(sim_ref) => Some(sim_ref.sim_mut()?),
-            None => None,
-        };
+        let sim_mut = sim.as_deref_mut().map(PySimulation::sim_mut);
         let open = win
             .poll(sim_mut, Duration::from_secs_f64(timeout_ms * 1e-3), redraw)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;

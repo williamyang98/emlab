@@ -618,6 +618,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec_fdtd_wasm"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "gpu_common",
+ "js-sys",
+ "ndarray",
+ "visualiser_ui",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
 name = "ecolor"
 version = "0.37.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

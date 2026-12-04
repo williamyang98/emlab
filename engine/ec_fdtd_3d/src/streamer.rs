@@ -877,6 +877,23 @@ impl FieldStreamer {
         self.ready.drain(..).collect()
     }
 
+    /// Registers a one-shot callback invoked when the oldest in-flight frame completes (or
+    /// immediately if a completed frame is already queued).
+    ///
+    /// Returns `true` if a frame was ready or in flight, or `false` if the streamer is currently
+    /// idle (no ready or in-flight frames).
+    pub fn on_next_ready(&self, f: impl FnOnce() + Send + 'static) -> bool {
+        if !self.ready.is_empty() {
+            f();
+            return true;
+        }
+        if let Some(front) = self.in_flight.front() {
+            front.on_ready(f);
+            return true;
+        }
+        false
+    }
+
     /// Asynchronously awaits the next captured frame without polling or blocking the executor.
     ///
     /// Returns `None` if no frames are ready or currently in flight.

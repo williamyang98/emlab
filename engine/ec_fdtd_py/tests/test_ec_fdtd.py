@@ -578,5 +578,64 @@ def test_probe_spatial_and_temporal_stride_and_interior_energy() -> None:
     )
 
 
+def test_event_driven_asyncio_awaitables_gpu_event_and_detached_field_view() -> None:
+    sim = _make_dipole(size=(20, 20, 16), pml=4, source_length=4)
+    sim.add_point_probe("vz_center", "vz", (10, 10, 8))
+    view = sim.field_view()
+    assert view.size == (20, 20, 16)
+    assert view.dt == pytest.approx(sim.dt)
+    assert view.field_shape("vz") == (16, 21, 21)
+
+    renderer = ec_fdtd.OffscreenRenderer(width=96, height=72)
+    streamer = ec_fdtd.FieldStreamer(max_in_flight=4, overflow="drop_oldest")
+    streamer.add_slice(view, "vz_mid", "vz", axis="z", index=8)
+
+    async def run_async() -> None:
+        sim.run_steps(6, batch_size=6, record_stride=1)
+
+        # Direct `await` on GpuEvent (no polling sleep loop).
+        ev = sim.record_event()
+        await ev
+        assert ev.is_ready
+
+        # Direct `await` on PendingProbeReadback, PendingArrayReadback, PendingImageReadback.
+        pending_probes = sim.begin_read_probes()
+        assert pending_probes is not None
+        probes = await pending_probes
+        assert probes.shape == (6, 1)
+        assert float(np.max(np.abs(probes))) > 0.0
+
+        sl = await sim.begin_read_slice("vz", axis="z", index=8)
+        assert sl.shape == (21, 21)
+
+        # Render and stream via detached `FieldView` without borrowing `Simulation`.
+        img_before = await renderer.begin_render_volume(
+            view,
+            camera=ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=12.0, density=0.35),
+        )
+        assert img_before.shape == (72, 96, 4)
+
+        streamer.capture_view(view, sim.current_step)
+        sim.run_steps(6, batch_size=6, record_stride=1)
+        sim.flush()
+        streamer.capture_view(view, sim.current_step)
+        streamer.finish()
+
+        frames: list[ec_fdtd.StreamFrame] = []
+        async for frame in ec_fdtd.stream_frames_async(streamer):
+            frames.append(frame)
+        assert [f.step for f in frames] == [6, 12]
+        assert not np.array_equal(frames[0]["vz_mid"], frames[1]["vz_mid"])
+
+        img_after = await renderer.begin_render_volume(
+            view,
+            camera=ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=12.0, density=0.35),
+        )
+        assert not np.array_equal(img_before, img_after)
+
+    asyncio.run(run_async())
+
+
+
 
 

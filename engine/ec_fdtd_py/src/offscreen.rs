@@ -14,7 +14,10 @@ use visualiser_ui::{
     offscreen::{OffscreenRenderer, PendingImageReadback, SliceCameraConfig, VolumeCameraConfig},
 };
 
-use crate::{PySimulation, PyWgpuContext, parse::parse_axis, resolve_context};
+use crate::{
+    PyFieldView, PySimulation, PyWgpuContext, await_via_helper, invoke_py_callback,
+    parse::parse_axis, resolve_context,
+};
 
 pub(crate) fn parse_quantity(s: &str) -> PyResult<Quantity> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -513,6 +516,21 @@ impl PyPendingImageReadback {
         Some(img.into_pyarray(py))
     }
 
+    /// Registers a one-shot callback invoked when the GPU readback completes (or immediately if
+    /// already ready). Designed for `loop.call_soon_threadsafe(...)` in `asyncio`.
+    fn on_ready(&self, callback: Py<PyAny>) {
+        match self.pending.as_ref() {
+            Some(pending) => {
+                pending.on_ready(move || invoke_py_callback(callback));
+            }
+            None => invoke_py_callback(callback),
+        }
+    }
+
+    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        await_via_helper(slf.py(), slf.as_any(), "await_image_readback")
+    }
+
     /// Releases the GIL and blocks until the GPU frame readback completes.
     fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
         let pending = self.pending.take().ok_or_else(|| {
@@ -564,45 +582,64 @@ impl PyOffscreenRenderer {
     }
 
     /// Starts a non-blocking 3D ray-marched volume render and returns a `PendingImageReadback`.
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     #[pyo3(signature = (sim, camera = None))]
     fn begin_render_volume(
         &mut self,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         camera: Option<&PyVolumeCamera>,
     ) -> PyResult<PyPendingImageReadback> {
-        let s = sim.sim_mut()?;
-        s.flush();
         let default_cfg = VolumeCameraConfig::default();
         let cfg = camera.map_or(&default_cfg, |c| &c.inner);
-        let pending = self.inner.begin_render_volume(&s.setup().grid, cfg);
+        let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
+            let s = sim_ref.sim_mut();
+            s.flush();
+            self.inner.begin_render_volume(&s.setup().grid, cfg)
+        } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
+            self.inner.begin_render_volume_view(&view_ref.inner, cfg)
+        } else {
+            return Err(PyValueError::new_err(
+                "Expected a Simulation or FieldView instance",
+            ));
+        };
         Ok(PyPendingImageReadback {
             pending: Some(pending),
         })
     }
 
     /// Starts a non-blocking 2D Z-slice render and returns a `PendingImageReadback`.
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     #[pyo3(signature = (sim, camera = None))]
     fn begin_render_slice(
         &mut self,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         camera: Option<&PySliceCamera>,
     ) -> PyResult<PyPendingImageReadback> {
-        let s = sim.sim_mut()?;
-        s.flush();
         let default_cfg = SliceCameraConfig::default();
         let cfg = camera.map_or(&default_cfg, |c| &c.inner);
-        let pending = self.inner.begin_render_slice(&s.setup().grid, cfg);
+        let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
+            let s = sim_ref.sim_mut();
+            s.flush();
+            self.inner.begin_render_slice(&s.setup().grid, cfg)
+        } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
+            self.inner.begin_render_slice_view(&view_ref.inner, cfg)
+        } else {
+            return Err(PyValueError::new_err(
+                "Expected a Simulation or FieldView instance",
+            ));
+        };
         Ok(PyPendingImageReadback {
             pending: Some(pending),
         })
     }
 
     /// Synchronously renders one 3D volume frame to an `(height, width, 4)` `uint8` RGBA array.
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     #[pyo3(signature = (sim, camera = None))]
     fn render_volume<'py>(
         &mut self,
         py: Python<'py>,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         camera: Option<&PyVolumeCamera>,
     ) -> PyResult<Bound<'py, PyArray3<u8>>> {
         let mut pending = self.begin_render_volume(sim, camera)?;
@@ -610,11 +647,12 @@ impl PyOffscreenRenderer {
     }
 
     /// Synchronously renders one 2D Z-slice frame to an `(height, width, 4)` `uint8` RGBA array.
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     #[pyo3(signature = (sim, camera = None))]
     fn render_slice<'py>(
         &mut self,
         py: Python<'py>,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         camera: Option<&PySliceCamera>,
     ) -> PyResult<Bound<'py, PyArray3<u8>>> {
         let mut pending = self.begin_render_slice(sim, camera)?;

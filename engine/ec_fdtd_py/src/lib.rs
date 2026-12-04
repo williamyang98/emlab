@@ -7,13 +7,15 @@ mod window;
 use std::sync::OnceLock;
 
 use ec_fdtd_3d::{
-    grid::{AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, VACUUM_MU_R},
+    grid::{
+        AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, FieldView, VACUUM_MU_R,
+    },
     lumped::{LumpedElement, PecSheet},
     probes::{MicrostripPortSpec, PortProbe, ProbeSpec},
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::{DecayStopConfig, DecayStopResult, Simulation, StopCondition},
 };
-use gpu_common::{WgpuContext, primitives::HasAxis3D};
+use gpu_common::{GpuEvent, WgpuContext, primitives::HasAxis3D};
 use ndarray::s;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
 use pyo3::{
@@ -44,6 +46,119 @@ type PyGridLinesTriple<'py> = (
 );
 
 static DEFAULT_CONTEXT: OnceLock<Result<WgpuContext, String>> = OnceLock::new();
+
+/// Invokes a one-shot Python completion callback safely from any thread (including the native
+/// `gpu_common` background `PollDriver` thread), releasing the `Py<PyAny>` handle while attached.
+pub(crate) fn invoke_py_callback(callback: Py<PyAny>) {
+    Python::attach(|py| {
+        let _ = callback.call0(py);
+        drop(callback);
+    });
+}
+
+/// Delegates `__await__` on a Rust readback/event handle to the matching event-driven helper in
+/// `ec_fdtd.async_helpers`.
+pub(crate) fn await_via_helper<'py>(
+    py: Python<'py>,
+    slf: &Bound<'py, PyAny>,
+    helper_name: &str,
+) -> PyResult<Bound<'py, PyAny>> {
+    let helpers = py.import("ec_fdtd.async_helpers")?;
+    let coro = helpers.getattr(helper_name)?.call1((slf,))?;
+    coro.call_method0("__await__")
+}
+
+/// Non-blocking GPU timeline completion event returned by `Simulation.record_event()`.
+///
+/// Mirrors CUDA events: supports non-blocking `is_ready`, GIL-releasing `wait()`, event-driven
+/// `on_ready(callback)`, and direct `await event` in Python `asyncio`.
+#[pyclass(name = "GpuEvent")]
+#[derive(Clone)]
+pub struct PyGpuEvent {
+    inner: GpuEvent,
+}
+
+impl PyGpuEvent {
+    pub(crate) fn new(inner: GpuEvent) -> Self {
+        Self { inner }
+    }
+}
+
+#[pymethods]
+impl PyGpuEvent {
+    #[getter]
+    fn is_ready(&self) -> bool {
+        self.inner.is_ready().unwrap_or(false)
+    }
+
+    /// Registers a one-shot callback invoked when all GPU work before this event finishes (or
+    /// immediately if already complete).
+    fn on_ready(&self, callback: Py<PyAny>) {
+        self.inner.on_ready(move || invoke_py_callback(callback));
+    }
+
+    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        await_via_helper(slf.py(), slf.as_any(), "await_event")
+    }
+
+    /// Releases the GIL and waits until the GPU completes all work up to this event.
+    fn wait(&self, py: Python<'_>) -> PyResult<()> {
+        let ev = self.inner.clone();
+        py.detach(move || ev.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+}
+
+/// Cheap, cloneable, detached zero-copy handle to a simulation's GPU field and material buffers
+/// plus 1D physical axis metadata.
+///
+/// Pass a `FieldView` (obtained via `sim.field_view()`) to `OffscreenRenderer` or `FieldStreamer`
+/// to render or stream directly from VRAM without borrowing `Simulation`.
+#[pyclass(name = "FieldView")]
+#[derive(Clone)]
+pub struct PyFieldView {
+    pub(crate) inner: FieldView,
+}
+
+#[pymethods]
+impl PyFieldView {
+    #[getter]
+    fn size(&self) -> (usize, usize, usize) {
+        let s = self.inner.grid_size;
+        (s.x, s.y, s.z)
+    }
+
+    #[getter]
+    fn dt(&self) -> f32 {
+        self.inner.dt
+    }
+
+    #[getter]
+    fn physical_min(&self) -> (f32, f32) {
+        (self.inner.physical_min.x, self.inner.physical_min.y)
+    }
+
+    #[getter]
+    fn physical_extent(&self) -> (f32, f32) {
+        (self.inner.physical_extent.x, self.inner.physical_extent.y)
+    }
+
+    /// Returns the `(nz, ny, nx)` tensor shape of one field component (`'vx'`, `'vy'`, `'vz'`,
+    /// `'ix'`, `'iy'`, `'iz'`).
+    fn field_shape(&self, field: &str) -> PyResult<(usize, usize, usize)> {
+        let comp = parse_field_component(field)?;
+        let [nz, ny, nx] = self.inner.field_shape(comp);
+        Ok((nz, ny, nx))
+    }
+
+    fn __repr__(&self) -> String {
+        let s = self.inner.grid_size;
+        format!(
+            "FieldView(size=({}, {}, {}), dt={:.4e})",
+            s.x, s.y, s.z, self.inner.dt
+        )
+    }
+}
 
 fn default_wgpu_context() -> PyResult<WgpuContext> {
     let res = DEFAULT_CONTEXT.get_or_init(|| pollster::block_on(WgpuContext::new_default()));
@@ -359,34 +474,20 @@ impl PyPortProbe {
 #[pyclass(unsendable, name = "Simulation")]
 pub struct PySimulation {
     ctx: WgpuContext,
-    inner: Option<Simulation>,
+    inner: Simulation,
 }
 
 impl PySimulation {
-    fn sim(&self) -> PyResult<&Simulation> {
-        self.inner.as_ref().ok_or_else(|| {
-            PyRuntimeError::new_err("Simulation is temporarily borrowed by an active visualiser")
-        })
+    pub(crate) fn sim(&self) -> &Simulation {
+        &self.inner
     }
 
-    pub(crate) fn sim_mut(&mut self) -> PyResult<&mut Simulation> {
-        self.inner.as_mut().ok_or_else(|| {
-            PyRuntimeError::new_err("Simulation is temporarily borrowed by an active visualiser")
-        })
+    pub(crate) fn sim_mut(&mut self) -> &mut Simulation {
+        &mut self.inner
     }
 
     pub(crate) fn wgpu_context(&self) -> &WgpuContext {
         &self.ctx
-    }
-
-    pub(crate) fn restore_sim(&mut self, sim: Simulation) {
-        self.inner = Some(sim);
-    }
-
-    pub(crate) fn take_sim_unchecked(&mut self) -> Simulation {
-        self.inner
-            .take()
-            .expect("Simulation must be present in PySimulation")
     }
 
     fn from_setup(ctx: WgpuContext, setup: Setup, bake: bool) -> Self {
@@ -396,10 +497,7 @@ impl PySimulation {
         } else {
             Simulation::with_context(gpu_ctx, setup)
         };
-        Self {
-            ctx,
-            inner: Some(sim),
-        }
+        Self { ctx, inner: sim }
     }
 }
 
@@ -477,14 +575,14 @@ impl PySimulation {
     // --- Properties ---
 
     #[getter]
-    fn size(&self) -> PyResult<(usize, usize, usize)> {
-        let s = self.sim()?.setup().size;
-        Ok((s.x, s.y, s.z))
+    fn size(&self) -> (usize, usize, usize) {
+        let s = self.sim().setup().size;
+        (s.x, s.y, s.z)
     }
 
     #[getter]
-    fn dt(&self) -> PyResult<f32> {
-        Ok(self.sim()?.setup().grid.dt)
+    fn dt(&self) -> f32 {
+        self.sim().setup().grid.dt
     }
 
     #[setter]
@@ -492,18 +590,18 @@ impl PySimulation {
         if !value.is_finite() || value <= 0.0 {
             return Err(PyValueError::new_err("dt must be finite and positive"));
         }
-        self.sim_mut()?.setup_mut().grid.dt = value;
+        self.sim_mut().setup_mut().grid.dt = value;
         Ok(())
     }
 
     #[getter]
-    fn courant_number(&self) -> PyResult<f32> {
-        Ok(self.sim()?.setup().grid.courant_number)
+    fn courant_number(&self) -> f32 {
+        self.sim().setup().grid.courant_number
     }
 
     #[setter]
     fn set_courant_number(&mut self, value: f32) -> PyResult<()> {
-        self.sim_mut()?
+        self.sim_mut()
             .setup_mut()
             .grid
             .set_courant_number(value)
@@ -512,43 +610,50 @@ impl PySimulation {
     }
 
     #[getter]
-    fn current_step(&self) -> PyResult<usize> {
-        Ok(self.sim()?.current_step())
+    fn current_step(&self) -> usize {
+        self.sim().current_step()
     }
 
     #[getter]
-    fn num_sources(&self) -> PyResult<usize> {
-        Ok(self.sim()?.setup().sources.len())
+    fn num_sources(&self) -> usize {
+        self.sim().setup().sources.len()
     }
 
     #[getter]
-    fn num_pec_sheets(&self) -> PyResult<usize> {
-        Ok(self.sim()?.setup().pec_sheets.len())
+    fn num_pec_sheets(&self) -> usize {
+        self.sim().setup().pec_sheets.len()
     }
 
     #[getter]
-    fn num_lumped_elements(&self) -> PyResult<usize> {
-        Ok(self.sim()?.setup().lumped_elements.len())
+    fn num_lumped_elements(&self) -> usize {
+        self.sim().setup().lumped_elements.len()
     }
 
     #[getter]
-    fn num_probes(&self) -> PyResult<usize> {
-        Ok(self.sim()?.probes().len())
+    fn num_probes(&self) -> usize {
+        self.sim().probes().len()
     }
 
     #[getter]
-    fn recorded_samples(&self) -> PyResult<usize> {
-        Ok(self.sim()?.probes().recorded_samples())
+    fn recorded_samples(&self) -> usize {
+        self.sim().probes().recorded_samples()
     }
 
     #[getter]
-    fn pml_enabled(&self) -> PyResult<bool> {
-        Ok(self.sim()?.setup().grid.pml.is_enabled())
+    fn pml_enabled(&self) -> bool {
+        self.sim().setup().grid.pml.is_enabled()
+    }
+
+    /// Returns a detached zero-copy `FieldView` handle to this simulation's live GPU buffers.
+    fn field_view(&self) -> PyFieldView {
+        PyFieldView {
+            inner: self.sim().field_view(),
+        }
     }
 
     #[pyo3(signature = (courant_number = None))]
     fn calculate_minimum_timestep(&self, courant_number: Option<f32>) -> PyResult<f32> {
-        let grid = &self.sim()?.setup().grid;
+        let grid = &self.sim().setup().grid;
         match courant_number {
             Some(c) => {
                 if !c.is_finite() || c <= 0.0 || c > 1.0 {
@@ -565,41 +670,41 @@ impl PySimulation {
     // --- Material & grid NumPy interop ---
 
     #[getter]
-    fn epsilon_r<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
-        Ok(self.sim()?.setup().grid.epsilon_r.cpu.clone().into_pyarray(py))
+    fn epsilon_r<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f32>> {
+        self.sim().setup().grid.epsilon_r.cpu.clone().into_pyarray(py)
     }
 
     #[setter]
     fn set_epsilon_r(&mut self, arr: &Bound<'_, PyAny>) -> PyResult<()> {
-        let shape = self.sim()?.setup().grid.epsilon_r.gpu.shape;
+        let shape = self.sim().setup().grid.epsilon_r.gpu.shape;
         let data = extract_array3_f32(arr, shape)?;
-        self.sim_mut()?.setup_mut().grid.epsilon_r.cpu = data;
+        self.sim_mut().setup_mut().grid.epsilon_r.cpu = data;
         Ok(())
     }
 
     #[getter]
-    fn sigma_k<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
-        Ok(self.sim()?.setup().grid.sigma_k.cpu.clone().into_pyarray(py))
+    fn sigma_k<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f32>> {
+        self.sim().setup().grid.sigma_k.cpu.clone().into_pyarray(py)
     }
 
     #[setter]
     fn set_sigma_k(&mut self, arr: &Bound<'_, PyAny>) -> PyResult<()> {
-        let shape = self.sim()?.setup().grid.sigma_k.gpu.shape;
+        let shape = self.sim().setup().grid.sigma_k.gpu.shape;
         let data = extract_array3_f32(arr, shape)?;
-        self.sim_mut()?.setup_mut().grid.sigma_k.cpu = data;
+        self.sim_mut().setup_mut().grid.sigma_k.cpu = data;
         Ok(())
     }
 
     #[getter]
-    fn mu_r<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<f32>>> {
-        Ok(self.sim()?.setup().grid.mu_r.cpu.clone().into_pyarray(py))
+    fn mu_r<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f32>> {
+        self.sim().setup().grid.mu_r.cpu.clone().into_pyarray(py)
     }
 
     #[setter]
     fn set_mu_r(&mut self, arr: &Bound<'_, PyAny>) -> PyResult<()> {
-        let shape = self.sim()?.setup().grid.mu_r.gpu.shape;
+        let shape = self.sim().setup().grid.mu_r.gpu.shape;
         let data = extract_array3_f32(arr, shape)?;
-        self.sim_mut()?.setup_mut().grid.mu_r.cpu = data;
+        self.sim_mut().setup_mut().grid.mu_r.cpu = data;
         Ok(())
     }
 
@@ -614,7 +719,7 @@ impl PySimulation {
         sigma_k: Option<f32>,
         mu_r: Option<f32>,
     ) -> PyResult<()> {
-        let grid_size = self.sim()?.setup().size;
+        let grid_size = self.sim().setup().size;
         let (ox, oy, oz) = offset;
         let (sx, sy, sz) = size;
         if ox + sx > grid_size.x || oy + sy > grid_size.y || oz + sz > grid_size.z {
@@ -628,7 +733,7 @@ impl PySimulation {
                 grid_size.z
             )));
         }
-        let grid = &mut self.sim_mut()?.setup_mut().grid;
+        let grid = &mut self.sim_mut().setup_mut().grid;
         if let Some(val) = epsilon_r {
             grid.epsilon_r
                 .cpu
@@ -670,25 +775,25 @@ impl PySimulation {
         let dx_arr = extract_array1_f32(dx)?;
         let dy_arr = extract_array1_f32(dy)?;
         let dz_arr = extract_array1_f32(dz)?;
-        self.sim_mut()?
+        self.sim_mut()
             .setup_mut()
             .grid
             .set_spacing(dx_arr, dy_arr, dz_arr)
             .map_err(PyValueError::new_err)
     }
 
-    fn get_grid_lines<'py>(&self, py: Python<'py>) -> PyResult<PyGridLinesTriple<'py>> {
-        let lines = &self.sim()?.setup().grid.grid_lines;
-        Ok((
+    fn get_grid_lines<'py>(&self, py: Python<'py>) -> PyGridLinesTriple<'py> {
+        let lines = &self.sim().setup().grid.grid_lines;
+        (
             lines.x.cpu.clone().into_pyarray(py),
             lines.y.cpu.clone().into_pyarray(py),
             lines.z.cpu.clone().into_pyarray(py),
-        ))
+        )
     }
 
     fn set_pml(&mut self, pml: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
         let cfg = parse_pml_config(pml)?;
-        self.sim_mut()?.setup_mut().grid.pml = cfg;
+        self.sim_mut().setup_mut().grid.pml = cfg;
         Ok(())
     }
 
@@ -711,14 +816,13 @@ impl PySimulation {
             u_range: u_range.0..u_range.1,
             v_range: v_range.0..v_range.1,
         };
-        self.sim_mut()?
+        self.sim_mut()
             .add_pec_sheet(sheet)
             .map_err(PyValueError::new_err)
     }
 
-    fn clear_pec_sheets(&mut self) -> PyResult<()> {
-        self.sim_mut()?.clear_pec_sheets();
-        Ok(())
+    fn clear_pec_sheets(&mut self) {
+        self.sim_mut().clear_pec_sheets();
     }
 
     /// Adds a lumped resistor of total resistance `r_ohms` distributed across `[offset..offset+size)`
@@ -737,7 +841,7 @@ impl PySimulation {
             parse_vec3_u32(size),
             r_ohms,
         );
-        self.sim_mut()?
+        self.sim_mut()
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
@@ -758,7 +862,7 @@ impl PySimulation {
             parse_vec3_u32(size),
             c_farads,
         );
-        self.sim_mut()?
+        self.sim_mut()
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
@@ -779,7 +883,7 @@ impl PySimulation {
             parse_vec3_u32(size),
             l_henries,
         );
-        self.sim_mut()?
+        self.sim_mut()
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
@@ -804,7 +908,7 @@ impl PySimulation {
             c_farads,
             l_henries,
         );
-        self.sim_mut()?
+        self.sim_mut()
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
@@ -823,28 +927,25 @@ impl PySimulation {
             parse_vec3_u32(offset),
             parse_vec3_u32(size),
         );
-        self.sim_mut()?
+        self.sim_mut()
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
 
-    fn clear_lumped_elements(&mut self) -> PyResult<()> {
-        self.sim_mut()?.clear_lumped_elements();
-        Ok(())
+    fn clear_lumped_elements(&mut self) {
+        self.sim_mut().clear_lumped_elements();
     }
 
     /// Uploads raw materials and CPML profiles and executes the GPU bake kernels.
-    fn bake_materials(&mut self, py: Python<'_>) -> PyResult<()> {
-        let sim = self.sim_mut()?;
+    fn bake_materials(&mut self, py: Python<'_>) {
+        let sim = self.sim_mut();
         py.detach(|| sim.bake_materials());
-        Ok(())
     }
 
-    /// Zeroes all GPU/CPU voltage, current, and CPML auxiliary fields, clears probe samples, and
-    /// resets `current_step` to 0.
-    fn reset_fields(&mut self) -> PyResult<()> {
-        self.sim_mut()?.reset_fields();
-        Ok(())
+    /// Zeroes all GPU voltage, current, CPML auxiliary fields, and lumped inductor branch
+    /// currents via `clear_buffer`, clears probe samples, and resets `current_step` to 0.
+    fn reset_fields(&mut self) {
+        self.sim_mut().reset_fields();
     }
 
     // --- Sources ---
@@ -864,7 +965,7 @@ impl PySimulation {
                 "Source size must be >= 1 on every axis",
             ));
         }
-        let shape = self.sim()?.setup().grid.voltage.get_axis(axis).shape;
+        let shape = self.sim().setup().grid.voltage.get_axis(axis).shape;
         let [nz, ny, nx] = shape;
         if (offset.0 + size.0) as usize > nx
             || (offset.1 + size.1) as usize > ny
@@ -890,19 +991,18 @@ impl PySimulation {
             direction: axis,
             value,
         };
-        let sources = &mut self.sim_mut()?.setup_mut().sources;
+        let sources = &mut self.sim_mut().setup_mut().sources;
         let idx = sources.len();
         sources.push(source);
         Ok(idx)
     }
 
-    fn clear_sources(&mut self) -> PyResult<()> {
-        self.sim_mut()?.setup_mut().sources.clear();
-        Ok(())
+    fn clear_sources(&mut self) {
+        self.sim_mut().setup_mut().sources.clear();
     }
 
     fn set_source_value(&mut self, source_idx: usize, value: f32) -> PyResult<()> {
-        self.sim_mut()?
+        self.sim_mut()
             .set_source_value(source_idx, value)
             .map_err(PyValueError::new_err)
     }
@@ -912,7 +1012,7 @@ impl PySimulation {
         let slice = vals
             .as_slice()
             .expect("extracted 1D array is contiguous");
-        self.sim_mut()?
+        self.sim_mut()
             .set_source_values(slice)
             .map_err(PyValueError::new_err)
     }
@@ -949,7 +1049,7 @@ impl PySimulation {
         )
         .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
         .with_sample_stride(sample_stride);
-        self.sim_mut()?
+        self.sim_mut()
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
@@ -961,7 +1061,7 @@ impl PySimulation {
         pos: (u32, u32, u32),
     ) -> PyResult<usize> {
         let spec = ProbeSpec::point(label, parse_field_component(field)?, parse_vec3_u32(pos));
-        self.sim_mut()?
+        self.sim_mut()
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
@@ -974,7 +1074,7 @@ impl PySimulation {
         length: u32,
     ) -> PyResult<usize> {
         let spec = ProbeSpec::line_voltage(label, parse_axis(axis)?, parse_vec3_u32(offset), length);
-        self.sim_mut()?
+        self.sim_mut()
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
@@ -989,10 +1089,10 @@ impl PySimulation {
     ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
         let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::domain_energy(label, comp, &self.sim()?.setup().grid)
+        let spec = ProbeSpec::domain_energy(label, comp, &self.sim().setup().grid)
             .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
             .with_sample_stride(sample_stride);
-        self.sim_mut()?
+        self.sim_mut()
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
@@ -1007,10 +1107,10 @@ impl PySimulation {
     ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
         let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::interior_energy(label, comp, &self.sim()?.setup().grid)
+        let spec = ProbeSpec::interior_energy(label, comp, &self.sim().setup().grid)
             .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
             .with_sample_stride(sample_stride);
-        self.sim_mut()?
+        self.sim_mut()
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
@@ -1025,10 +1125,10 @@ impl PySimulation {
     ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
         let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::domain_max_abs(label, comp, &self.sim()?.setup().grid)
+        let spec = ProbeSpec::domain_max_abs(label, comp, &self.sim().setup().grid)
             .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
             .with_sample_stride(sample_stride);
-        self.sim_mut()?
+        self.sim_mut()
             .add_probe(spec)
             .map_err(PyValueError::new_err)
     }
@@ -1067,57 +1167,54 @@ impl PySimulation {
             spatial_average_x,
         };
         let port = self
-            .sim_mut()?
+            .sim_mut()
             .add_microstrip_port(&spec)
             .map_err(PyValueError::new_err)?;
         Ok(PyPortProbe { inner: port })
     }
 
-    fn probe_labels(&self) -> PyResult<Vec<String>> {
-        Ok(self
-            .sim()?
+    fn probe_labels(&self) -> Vec<String> {
+        self.sim()
             .probes()
             .specs()
             .iter()
             .map(|s| s.label.clone())
-            .collect())
+            .collect()
     }
 
-    fn record_probes(&mut self) -> PyResult<Option<usize>> {
-        Ok(self.sim_mut()?.record_probes())
+    fn record_probes(&mut self) -> Option<usize> {
+        self.sim_mut().record_probes()
     }
 
-    fn clear_probe_samples(&mut self) -> PyResult<()> {
-        self.sim_mut()?.clear_probe_samples();
-        Ok(())
+    fn clear_probe_samples(&mut self) {
+        self.sim_mut().clear_probe_samples();
     }
 
-    fn clear_probes(&mut self) -> PyResult<()> {
-        self.sim_mut()?.clear_probes();
-        Ok(())
+    fn clear_probes(&mut self) {
+        self.sim_mut().clear_probes();
     }
 
-    fn reserve_probe_samples(&mut self, min_capacity: usize) -> PyResult<()> {
-        self.sim_mut()?.reserve_probe_samples(min_capacity);
-        Ok(())
+    fn reserve_probe_samples(&mut self, min_capacity: usize) {
+        self.sim_mut().reserve_probe_samples(min_capacity);
     }
 
     /// Reads all GPU-recorded probe samples back as a 2D `float32` NumPy array of shape
     /// `(recorded_samples, num_probes)`.
-    fn read_probes<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
-        let sim = self.sim_mut()?;
+    fn read_probes<'py>(&mut self, py: Python<'py>) -> Bound<'py, PyArray2<f32>> {
+        let sim = self.sim_mut();
         let data = py.detach(|| pollster::block_on(sim.read_probes()));
-        Ok(data.into_pyarray(py))
+        data.into_pyarray(py)
     }
 
     /// Starts a non-blocking GPU-to-CPU probe readback, returning a `PendingProbeReadback` handle
     /// (or `None` when no probe samples have been recorded yet).
     ///
-    /// Poll `pending.try_take()` without blocking, or `await ec_fdtd.await_readback(pending)` in
-    /// an `asyncio` application so the GPU FDTD solver and Python event loop run concurrently.
-    fn begin_read_probes(&mut self) -> PyResult<Option<PyPendingProbeReadback>> {
-        let sim = self.sim_mut()?;
-        Ok(sim.begin_read_probes().map(PyPendingProbeReadback::new))
+    /// Directly awaitable in `asyncio` (`await sim.begin_read_probes()`) or via
+    /// `await ec_fdtd.await_readback(pending)` with zero-spin event-driven completion.
+    fn begin_read_probes(&mut self) -> Option<PyPendingProbeReadback> {
+        self.sim_mut()
+            .begin_read_probes()
+            .map(PyPendingProbeReadback::new)
     }
 
     // --- Field read/write ---
@@ -1130,7 +1227,7 @@ impl PySimulation {
         field: &str,
     ) -> PyResult<Bound<'py, PyArray3<f32>>> {
         let comp = parse_field_component(field)?;
-        let sim = self.sim_mut()?;
+        let sim = self.sim_mut();
         let data = py.detach(|| pollster::block_on(sim.read_field(comp)));
         Ok(data.into_pyarray(py))
     }
@@ -1147,8 +1244,8 @@ impl PySimulation {
         let comp = parse_field_component(field)?;
         let ax = parse_axis(axis)?;
         let stride_2d = parse_stride_2d(stride)?;
-        let sim = self.sim_mut()?;
-        let pending = sim
+        let pending = self
+            .sim_mut()
             .begin_read_slice(comp, ax, index, stride_2d)
             .map_err(PyValueError::new_err)?;
         Ok(PyPendingArrayReadback::new(pending))
@@ -1165,8 +1262,8 @@ impl PySimulation {
     ) -> PyResult<PyPendingArrayReadback> {
         let comp = parse_field_component(field)?;
         let stride_3d = parse_stride_3d(stride)?;
-        let sim = self.sim_mut()?;
-        let pending = sim
+        let pending = self
+            .sim_mut()
             .begin_read_subvolume(
                 comp,
                 [offset.0, offset.1, offset.2],
@@ -1180,8 +1277,8 @@ impl PySimulation {
     /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = (nz, ny, nx)`).
     fn begin_read_field(&mut self, field: &str) -> PyResult<PyPendingArrayReadback> {
         let comp = parse_field_component(field)?;
-        let sim = self.sim_mut()?;
-        let pending = sim
+        let pending = self
+            .sim_mut()
             .begin_read_field(comp)
             .map_err(PyValueError::new_err)?;
         Ok(PyPendingArrayReadback::new(pending))
@@ -1190,9 +1287,9 @@ impl PySimulation {
     /// Writes a 3D `float32`/`float64` NumPy array directly into one GPU field buffer.
     fn write_field(&mut self, field: &str, data: &Bound<'_, PyAny>) -> PyResult<()> {
         let comp = parse_field_component(field)?;
-        let shape = comp.shape(&self.sim()?.setup().grid);
+        let shape = comp.shape(&self.sim().setup().grid);
         let arr = extract_array3_f32(data, shape)?;
-        self.sim_mut()?
+        self.sim_mut()
             .write_field(comp, &arr)
             .map_err(PyValueError::new_err)
     }
@@ -1206,10 +1303,9 @@ impl PySimulation {
         steps: usize,
         batch_size: usize,
         record_stride: Option<usize>,
-    ) -> PyResult<()> {
-        let sim = self.sim_mut()?;
+    ) {
+        let sim = self.sim_mut();
         py.detach(|| sim.run_steps(steps, batch_size, record_stride));
-        Ok(())
     }
 
     #[pyo3(signature = (waveforms, batch_size = 64, record_stride = None))]
@@ -1220,9 +1316,9 @@ impl PySimulation {
         batch_size: usize,
         record_stride: Option<usize>,
     ) -> PyResult<()> {
-        let num_sources = self.sim()?.setup().sources.len();
+        let num_sources = self.sim().setup().sources.len();
         let wf = extract_array2_f32(waveforms, num_sources)?;
-        let sim = self.sim_mut()?;
+        let sim = self.sim_mut();
         py.detach(|| sim.run_with_waveforms(&wf, batch_size, record_stride))
             .map_err(PyValueError::new_err)
     }
@@ -1250,7 +1346,7 @@ impl PySimulation {
         batch_size: usize,
         record_stride: Option<usize>,
     ) -> PyResult<PyDecayStopResult> {
-        let num_sources = self.sim()?.setup().sources.len();
+        let num_sources = self.sim().setup().sources.len();
         let wf = match waveforms {
             Some(arr) => Some(extract_array2_f32(arr, num_sources)?),
             None => None,
@@ -1266,7 +1362,7 @@ impl PySimulation {
             batch_size,
             record_stride,
         };
-        let sim = self.sim_mut()?;
+        let sim = self.sim_mut();
         let res = py
             .detach(|| {
                 pollster::block_on(async {
@@ -1296,13 +1392,13 @@ impl PySimulation {
         batch_size: usize,
         record_stride: Option<usize>,
     ) -> PyResult<PyDecayStopResult> {
-        let num_sources = self.sim()?.setup().sources.len();
+        let num_sources = self.sim().setup().sources.len();
         let wf = match waveforms {
             Some(arr) => Some(extract_array2_f32(arr, num_sources)?),
             None => None,
         };
         let cond = condition.inner.clone();
-        let sim = self.sim_mut()?;
+        let sim = self.sim_mut();
         let res = py
             .detach(|| {
                 pollster::block_on(sim.run_until_stop(&cond, wf.as_ref(), batch_size, record_stride))
@@ -1311,35 +1407,35 @@ impl PySimulation {
         Ok(PyDecayStopResult { inner: res })
     }
 
-    fn apply_sources(&mut self) -> PyResult<()> {
-        self.sim_mut()?.apply_sources();
-        Ok(())
+    fn apply_sources(&mut self) {
+        self.sim_mut().apply_sources();
     }
 
-    fn step_voltage(&mut self) -> PyResult<()> {
-        self.sim_mut()?.step_voltage();
-        Ok(())
+    fn step_voltage(&mut self) {
+        self.sim_mut().step_voltage();
     }
 
-    fn step_current(&mut self) -> PyResult<()> {
-        self.sim_mut()?.step_current();
-        Ok(())
+    fn step_current(&mut self) {
+        self.sim_mut().step_current();
     }
 
-    fn step_once(&mut self) -> PyResult<()> {
-        self.sim_mut()?.step_once();
-        Ok(())
+    fn step_once(&mut self) {
+        self.sim_mut().step_once();
     }
 
-    fn flush(&mut self) -> PyResult<()> {
-        self.sim_mut()?.flush();
-        Ok(())
+    fn flush(&mut self) {
+        self.sim_mut().flush();
     }
 
-    fn sync(&mut self, py: Python<'_>) -> PyResult<()> {
-        let sim = self.sim_mut()?;
+    /// Submits any pending commands and returns a non-blocking `GpuEvent` that resolves once all
+    /// GPU work submitted so far has completed.
+    fn record_event(&mut self) -> PyGpuEvent {
+        PyGpuEvent::new(self.sim_mut().record_event())
+    }
+
+    fn sync(&mut self, py: Python<'_>) {
+        let sim = self.sim_mut();
         py.detach(|| sim.sync());
-        Ok(())
     }
 
     // --- Visualiser integration ---
@@ -1372,7 +1468,7 @@ impl PySimulation {
         };
         let ctx = self.ctx.clone();
         let title_owned = title.to_owned();
-        let sim = self.sim_mut()?;
+        let sim = self.sim_mut();
         py.detach(|| {
             visualise_running::inspect_simulation(&ctx, sim, title_owned, read_only, options)
         })
@@ -1408,32 +1504,20 @@ impl PySimulation {
             suggested_z_slice: None,
         };
 
-        let (ctx, mut sim) = {
-            let mut borrowed = slf.borrow_mut();
-            let sim = borrowed.inner.take().ok_or_else(|| {
-                PyRuntimeError::new_err("Simulation is already open in a visualiser window")
-            })?;
-            (borrowed.ctx.clone(), sim)
-        };
-        sim.flush();
-
+        let ctx = slf.borrow().ctx.clone();
         let py_sim = slf.clone().unbind();
-        let driver = PyCallbackDriver::new(title.to_owned(), sim, py_sim, on_step);
-        let launch_result = visualise_running::launch_driver(&ctx, driver, options);
-
-        match launch_result {
-            Ok(driver) => {
-                slf.borrow_mut().restore_sim(driver.into_simulation());
-                Ok(())
-            }
-            Err(err) => Err(PyRuntimeError::new_err(err.to_string())),
-        }
+        let driver = PyCallbackDriver::new(slf.py(), title.to_owned(), py_sim, on_step);
+        visualise_running::launch_driver(&ctx, driver, options)
+            .map(|_| ())
+            .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }
 }
 
 #[pymodule]
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyWgpuContext>()?;
+    m.add_class::<PyGpuEvent>()?;
+    m.add_class::<PyFieldView>()?;
     m.add_class::<PyDecayStopResult>()?;
     m.add_class::<PyStopCondition>()?;
     m.add_class::<PyPortProbe>()?;

@@ -14,7 +14,7 @@ use pyo3::{
 };
 
 use crate::{
-    PySimulation, PyWgpuContext,
+    PyFieldView, PySimulation, PyWgpuContext, await_via_helper, invoke_py_callback,
     parse::{parse_axis, parse_field_component},
     resolve_context,
 };
@@ -150,6 +150,21 @@ impl PyPendingArrayReadback {
         Some(arr.into_pyarray(py))
     }
 
+    /// Registers a one-shot callback invoked when the GPU readback completes (or immediately if
+    /// already ready). Designed for `loop.call_soon_threadsafe(...)` in `asyncio`.
+    fn on_ready(&self, callback: Py<PyAny>) {
+        match self.pending.as_ref() {
+            Some(pending) => {
+                pending.on_ready(move || invoke_py_callback(callback));
+            }
+            None => invoke_py_callback(callback),
+        }
+    }
+
+    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
+        await_via_helper(slf.py(), slf.as_any(), "await_array_readback")
+    }
+
     /// Releases the GIL and waits until the GPU readback completes.
     fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArrayDyn<f32>>> {
         let pending = self.pending.take().ok_or_else(|| {
@@ -240,6 +255,50 @@ impl PyStreamFrame {
 #[pyclass(name = "FieldStreamer")]
 pub struct PyFieldStreamer {
     inner: FieldStreamer,
+    activity_waiters: Vec<Py<PyAny>>,
+}
+
+impl PyFieldStreamer {
+    fn wake_activity_waiters(&mut self) {
+        let waiters = std::mem::take(&mut self.activity_waiters);
+        for cb in waiters {
+            invoke_py_callback(cb);
+        }
+    }
+
+    fn resolve_field_shape(target: &Bound<'_, PyAny>, comp: FieldComponent) -> PyResult<[usize; 3]> {
+        if let Ok(sim_ref) = target.extract::<PyRef<'_, PySimulation>>() {
+            return Ok(comp.shape(&sim_ref.sim().setup().grid));
+        }
+        if let Ok(view_ref) = target.extract::<PyRef<'_, PyFieldView>>() {
+            return Ok(view_ref.inner.field_shape(comp));
+        }
+        Err(PyValueError::new_err(
+            "Expected a Simulation or FieldView instance",
+        ))
+    }
+
+    fn add_channel_for_target(
+        &mut self,
+        target: &Bound<'_, PyAny>,
+        spec: StreamChannelSpec,
+    ) -> PyResult<usize> {
+        if let Ok(sim_ref) = target.extract::<PyRef<'_, PySimulation>>() {
+            return self
+                .inner
+                .add_channel(&sim_ref.sim().setup().grid, spec)
+                .map_err(PyValueError::new_err);
+        }
+        if let Ok(view_ref) = target.extract::<PyRef<'_, PyFieldView>>() {
+            return self
+                .inner
+                .add_channel_view(&view_ref.inner, spec)
+                .map_err(PyValueError::new_err);
+        }
+        Err(PyValueError::new_err(
+            "Expected a Simulation or FieldView instance",
+        ))
+    }
 }
 
 #[pymethods]
@@ -257,14 +316,18 @@ impl PyFieldStreamer {
         let policy = parse_overflow_policy(overflow)?;
         let ctx = resolve_context(context)?;
         let inner = FieldStreamer::with_context(ctx.gpu_context().clone(), max_in_flight, policy);
-        Ok(Self { inner })
+        Ok(Self {
+            inner,
+            activity_waiters: Vec::new(),
+        })
     }
 
     /// Registers a 2D slice channel along `axis` (`"x"`, `"y"`, or `"z"`) at `index`.
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     #[pyo3(signature = (sim, name, field, axis = "z", index = 0, stride = None))]
     fn add_slice(
         &mut self,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         name: &str,
         field: &str,
         axis: &str,
@@ -274,20 +337,18 @@ impl PyFieldStreamer {
         let comp = parse_field_component(field)?;
         let ax = parse_axis(axis)?;
         let stride_2d = parse_stride_2d(stride)?;
-        let s = sim.sim_mut()?;
-        let field_shape = comp.shape(&s.setup().grid);
+        let field_shape = Self::resolve_field_shape(sim, comp)?;
         let spec = StreamChannelSpec::slice(name, comp, ax, index, stride_2d, field_shape)
             .map_err(PyValueError::new_err)?;
-        self.inner
-            .add_channel(&s.setup().grid, spec)
-            .map_err(PyValueError::new_err)
+        self.add_channel_for_target(sim, spec)
     }
 
     /// Registers a 3D ROI or strided downsampled subvolume channel with `(x, y, z)` coordinates.
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     #[pyo3(signature = (sim, name, field, offset = (0, 0, 0), size = None, stride = None))]
     fn add_subvolume(
         &mut self,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         name: &str,
         field: &str,
         offset: (usize, usize, usize),
@@ -296,8 +357,7 @@ impl PyFieldStreamer {
     ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
         let stride_3d = parse_stride_3d(stride)?;
-        let s = sim.sim_mut()?;
-        let field_shape = comp.shape(&s.setup().grid);
+        let field_shape = Self::resolve_field_shape(sim, comp)?;
         let spec = StreamChannelSpec::subvolume(
             name,
             comp,
@@ -307,26 +367,22 @@ impl PyFieldStreamer {
             field_shape,
         )
         .map_err(PyValueError::new_err)?;
-        self.inner
-            .add_channel(&s.setup().grid, spec)
-            .map_err(PyValueError::new_err)
+        self.add_channel_for_target(sim, spec)
     }
 
     /// Registers a full 3D field channel (`shape = (nz, ny, nx)`).
+    /// Accepts either a `Simulation` or a detached `FieldView`.
     fn add_field(
         &mut self,
-        sim: &mut PySimulation,
+        sim: &Bound<'_, PyAny>,
         name: &str,
         field: &str,
     ) -> PyResult<usize> {
         let comp = parse_field_component(field)?;
-        let s = sim.sim_mut()?;
-        let field_shape = comp.shape(&s.setup().grid);
+        let field_shape = Self::resolve_field_shape(sim, comp)?;
         let spec = StreamChannelSpec::full_field(name, comp, field_shape)
             .map_err(PyValueError::new_err)?;
-        self.inner
-            .add_channel(&s.setup().grid, spec)
-            .map_err(PyValueError::new_err)
+        self.add_channel_for_target(sim, spec)
     }
 
     fn clear_channels(&mut self) {
@@ -335,12 +391,46 @@ impl PyFieldStreamer {
 
     /// Flushes `sim` and captures all registered channels in a single non-blocking GPU submission.
     fn capture(&mut self, sim: &mut PySimulation) -> PyResult<bool> {
-        let s = sim.sim_mut()?;
+        let s = sim.sim_mut();
         s.flush();
         let step = s.current_step();
-        self.inner
+        let queued = self
+            .inner
             .capture(&s.setup().grid, step)
-            .map_err(PyRuntimeError::new_err)
+            .map_err(PyRuntimeError::new_err)?;
+        self.wake_activity_waiters();
+        Ok(queued)
+    }
+
+    /// Captures all registered channels from a detached `FieldView` at `step` without borrowing
+    /// `Simulation`.
+    fn capture_view(&mut self, view: &PyFieldView, step: usize) -> PyResult<bool> {
+        let queued = self
+            .inner
+            .capture_view(&view.inner, step)
+            .map_err(PyRuntimeError::new_err)?;
+        self.wake_activity_waiters();
+        Ok(queued)
+    }
+
+    /// Registers a one-shot callback invoked when the next frame completes, when new activity
+    /// (`capture` / `capture_view` / `finish`) occurs, or immediately if a frame is already ready.
+    /// Powers zero-spin event-driven `stream_frames_async(...)` in `asyncio`.
+    fn on_next_ready(&mut self, callback: Py<PyAny>) {
+        if self.inner.ready_count() > 0
+            || (self.inner.is_finished() && self.inner.in_flight_count() == 0)
+        {
+            invoke_py_callback(callback);
+            return;
+        }
+        if self.inner.in_flight_count() > 0 {
+            let registered = self
+                .inner
+                .on_next_ready(move || invoke_py_callback(callback));
+            debug_assert!(registered);
+            return;
+        }
+        self.activity_waiters.push(callback);
     }
 
     /// Non-blockingly polls the GPU and returns the number of completed frames ready to read.
@@ -386,11 +476,13 @@ impl PyFieldStreamer {
     /// Signals that the producer will not capture any more frames (terminates `stream_frames_async`).
     fn finish(&mut self) {
         self.inner.finish();
+        self.wake_activity_waiters();
     }
 
     /// Clears queued frames/counters and re-opens the stream while keeping registered channels.
     fn reset_stream(&mut self) {
         self.inner.reset_stream();
+        self.wake_activity_waiters();
     }
 
     #[getter]

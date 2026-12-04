@@ -8,6 +8,7 @@ from numpy.typing import NDArray
 from . import rf
 from .async_helpers import (
     await_array_readback,
+    await_event,
     await_image_readback,
     await_readback,
     pump_window_until_closed,
@@ -27,6 +28,8 @@ from ._ec_fdtd import (
     VACUUM_MU_R,
     DecayStopResult,
     FieldStreamer,
+    FieldView,
+    GpuEvent,
     OffscreenRenderer,
     PendingArrayReadback,
     PendingImageReadback,
@@ -87,6 +90,8 @@ __all__ = [
     "VACUUM_MU_R",
     "DecayStopResult",
     "FieldStreamer",
+    "FieldView",
+    "GpuEvent",
     "MaterialEditor",
     "OffscreenRenderer",
     "PendingArrayReadback",
@@ -101,6 +106,7 @@ __all__ = [
     "WgpuContext",
     "Window",
     "await_array_readback",
+    "await_event",
     "await_image_readback",
     "await_readback",
     "gaussian_pulse",

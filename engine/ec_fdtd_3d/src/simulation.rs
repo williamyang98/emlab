@@ -1,4 +1,4 @@
-use gpu_common::{GpuContext, GpuReadback, GpuStream, PollMode, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, PollMode, primitives::Axis3D};
 use ndarray::{Array2, Array3, s};
 
 use crate::{
@@ -1266,17 +1266,23 @@ impl Simulation {
         }
     }
 
+    /// Submits any pending commands and returns a non-blocking [`GpuEvent`] that resolves once
+    /// all GPU work recorded up to this point has completed.
+    pub fn record_event(&mut self) -> GpuEvent {
+        match self.pending_stream.take() {
+            Some(stream) => stream.submit_with_event(),
+            None => self.ctx.stream(Some("simulation:event")).submit_with_event(),
+        }
+    }
+
     /// Flushes pending commands and waits for *this simulation's submitted work* to complete
     /// (native only; uses a `SubmissionIndex`-scoped [`gpu_common::GpuEvent`]).
     pub fn sync(&mut self) {
-        let ev = match self.pending_stream.take() {
-            Some(stream) => stream.submit_with_event(),
-            None => self.ctx.stream(Some("simulation:sync")).submit_with_event(),
-        };
+        let ev = self.record_event();
         #[cfg(not(target_arch = "wasm32"))]
         ev.wait_blocking().unwrap();
         #[cfg(target_arch = "wasm32")]
-        let _ = ev;
+        drop(ev);
     }
 
     /// Runs `steps` FDTD steps with constant current source values, packing `batch_size` steps

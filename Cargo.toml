@@ -4,6 +4,7 @@ members = [
     "engine/ec_fdtd_3d",
     "engine/ec_fdtd_py",
     "engine/ec_fdtd_scenarios",
+    "engine/ec_fdtd_wasm",
     "engine/electrostatic_3d",
     "engine/gpu_common",
     "engine/visualise_running",
@@ -32,10 +33,14 @@ egui-winit = { version = "0.37.0" }
 egui-wgpu = { version = "0.37.0", features = ["winit"] }
 env_logger = { version = "0.11.12" }
 futures = { version = "0.3.34" }
+js-sys = { version = "0.3.107" }
 log = { version = "0.4.35" }
 ndarray = { version = "0.17.2" }
 numpy = { version = "0.30.0" }
 pollster = { version = "1.0.3", features = ["macro"] }
 pyo3 = { version = "0.30.1" }
+wasm-bindgen = { version = "0.2.130" }
+wasm-bindgen-futures = { version = "0.4.80" }
+web-sys = { version = "0.3.107" }
 winit = { version = "0.30.13" }
 wgpu = { version = "30.0.2", features = ["naga-ir"] }
