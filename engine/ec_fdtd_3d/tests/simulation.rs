@@ -1,8 +1,9 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
+    field_component::{FieldComponent, HasFieldComponents},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
-    probes::{FieldComponent, ProbeReduction, ProbeSpec},
+    probes::{ProbeReduction, ProbeSpec},
     runner::{CurrentSource, Engine, GpuCurrentSource, Setup},
     simulation::Simulation,
 };
@@ -130,8 +131,7 @@ async fn batched_waveforms_and_generator_match_step_by_step_reference() {
 
     // Verify all 6 field components match bit-for-bit across all three runners.
     for component in FieldComponent::ALL {
-        let field = component.array(&ref_setup.grid);
-        let Some(field) = field else {
+        let Some(field) = ref_setup.grid.try_get_field_array(component) else {
             continue;
         };
         let ref_arr = read_array(&device, &queue, field).await;

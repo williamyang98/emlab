@@ -9,7 +9,8 @@ use std::f64::consts::PI;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
-    probes::{FieldComponent, ProbeSpec},
+    field_component::FieldComponent,
+    probes::ProbeSpec,
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::Simulation,
 };

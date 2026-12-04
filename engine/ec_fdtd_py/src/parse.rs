@@ -1,7 +1,8 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
-    probes::{FieldComponent, ProbeReduction},
+    field_component::FieldComponent,
+    probes::ProbeReduction,
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::{Array1, Array2, Array3};

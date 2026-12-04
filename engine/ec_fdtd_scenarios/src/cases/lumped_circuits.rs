@@ -5,8 +5,9 @@ use std::f64::consts::PI;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::EPSILON_0,
+    field_component::FieldComponent,
     lumped::LumpedElement,
-    probes::{FieldComponent, ProbeSpec},
+    probes::ProbeSpec,
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::Simulation,
 };

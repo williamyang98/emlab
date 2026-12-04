@@ -3,7 +3,8 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    probes::{FieldComponent, ProbeSpec},
+    field_component::FieldComponent,
+    probes::ProbeSpec,
     simulation::{Simulation, StopCondition},
 };
 use gpu_common::primitives::Axis3D;

@@ -1,16 +1,11 @@
-use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::{AsNdArrayShape, Axis3D}};
 use ndarray::{Array2, Array3, s};
 
 use crate::{
-    grid::FieldView,
-    lumped::{LumpedElement, PecSheet},
-    probes::{
-        FieldComponent, MicrostripPortSpec, PendingProbeReadback, PortProbe, ProbeRecorder,
+    field_component::{FieldComponent, HasFieldComponents}, grid::FieldView, lumped::{LumpedElement, PecSheet}, probes::{
+        MicrostripPortSpec, PendingProbeReadback, PortProbe, ProbeRecorder,
         ProbeSpec, encode_read_field,
-    },
-    runner::{Engine, Setup, StepBindGroups},
-    shaders::kernel_extract_subvolume::KernelExtractSubvolume,
-    streamer::{
+    }, runner::{Engine, Setup, StepBindGroups}, shaders::kernel_extract_subvolume::KernelExtractSubvolume, streamer::{
         PendingFieldReadback, StreamChannelSpec, begin_read_channel, encode_read_channel,
     },
 };
@@ -669,8 +664,8 @@ impl Simulation {
         component: FieldComponent,
         data: &Array3<f32>,
     ) -> Result<(), String> {
-        let expected_shape = component.shape(&self.setup.grid);
-        if data.shape() != expected_shape {
+        let expected_shape = self.setup.grid.get_field_shape(component);
+        if data.shape() != expected_shape.into_ndarray_shape() {
             return Err(format!(
                 "Field {:?} expects shape {:?}, got {:?}",
                 component,
@@ -679,7 +674,7 @@ impl Simulation {
             ));
         }
         self.flush();
-        let target = component.array(&self.setup.grid);
+        let target = self.setup.grid.try_get_field_array(component);
         let Some(target) = target else {
             return Err(format!("Field {:?} cannot be directly written to", component));
         };
@@ -700,7 +695,7 @@ impl Simulation {
         component: FieldComponent,
         data: &Array3<f32>,
     ) -> Result<(), String> {
-        let target = component.array(&self.setup.grid);
+        let target = self.setup.grid.try_get_field_array(component);
         let Some(target) = target else {
             return Err(format!("Field {:?} cannot be directly written to", component));
         };
@@ -1012,8 +1007,8 @@ impl Simulation {
         stride_2d: [usize; 2],
     ) -> Result<PendingFieldReadback, String> {
         let view = self.field_view();
-        let shape = view.field_shape(component);
-        let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape)?;
+        let shape = view.get_field_shape(component);
+        let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape.into_ndarray_shape())?;
         let device = self.ctx.device.clone();
         let kernel = self
             .extract_kernel
@@ -1031,14 +1026,14 @@ impl Simulation {
         stride: [usize; 3],
     ) -> Result<PendingFieldReadback, String> {
         let view = self.field_view();
-        let shape = view.field_shape(component);
+        let shape = view.get_field_shape(component);
         let spec = StreamChannelSpec::subvolume(
             "subvolume",
             component,
             offset,
             box_size,
             stride,
-            shape,
+            shape.into_ndarray_shape(),
         )?;
         let device = self.ctx.device.clone();
         let kernel = self
@@ -1514,7 +1509,7 @@ impl Simulation {
         })
     }
 
-    /// Flushes pending GPU work and reads one full 3D field component (`shape = [nz, ny, nx]`).
+    /// Flushes pending GPU work and reads one full 3D field component
     pub async fn read_field(&mut self, component: FieldComponent) -> Result<Array3<f32>, String> {
         let mut stream = self.stream(Some("simulation:read_field"));
         let readback = self.encode_read_field(&mut stream, component)?;
@@ -1532,8 +1527,8 @@ impl Simulation {
     ) -> Result<PendingFieldReadback, String> {
         self.flush();
         let view = self.field_view();
-        let shape = view.field_shape(component);
-        let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape)?;
+        let shape =  view.get_field_shape(component);
+        let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape.into_ndarray_shape())?;
         let device = self.ctx.device.clone();
         let kernel = self
             .extract_kernel
@@ -1551,14 +1546,14 @@ impl Simulation {
     ) -> Result<PendingFieldReadback, String> {
         self.flush();
         let view = self.field_view();
-        let shape = view.field_shape(component);
+        let shape = view.get_field_shape(component);
         let spec = StreamChannelSpec::subvolume(
             "subvolume",
             component,
             offset,
             box_size,
             stride,
-            shape,
+            shape.into_ndarray_shape(),
         )?;
         let device = self.ctx.device.clone();
         let kernel = self

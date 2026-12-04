@@ -2,7 +2,10 @@
 //! transmission-line scenarios, verifying fields decay cleanly rather than lingering at the x-axis
 //! CPML boundary and rebounding back into the simulation interior.
 
-use ec_fdtd_3d::probes::{FieldComponent, ProbeSpec};
+use ec_fdtd_3d::{
+    field_component::FieldComponent,
+    probes::ProbeSpec,
+};
 use ec_fdtd_scenarios::ScenarioId;
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 

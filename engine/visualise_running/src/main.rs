@@ -9,9 +9,10 @@ use std::time::{Duration, Instant};
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
+    field_component::FieldComponent,
     grid::FR4_EPSILON_R,
     lumped::{LumpedElement, PecSheet},
-    probes::{FieldComponent, ProbeSpec},
+    probes::ProbeSpec,
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::Simulation,
 };

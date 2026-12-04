@@ -11,15 +11,9 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    cpml::PmlConfig,
-    grid::FieldView,
-    lumped::{LumpedElement, PecSheet},
-    probes::{FieldComponent, ProbeSpec},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::{DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation},
-    streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame},
+    cpml::PmlConfig, field_component::{FieldComponent, HasFieldComponents}, grid::FieldView, lumped::{LumpedElement, PecSheet}, probes::ProbeSpec, runner::{CurrentSource, GpuCurrentSource, Setup}, simulation::{DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation}, streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame},
 };
-use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuStream, primitives::{AsNdArrayShape, Axis3D}};
 use js_sys::{Array, Float32Array, Promise, Uint8ClampedArray, Uint32Array};
 use ndarray::{Array2, Array3, s};
 use visualiser_ui::{
@@ -199,7 +193,7 @@ impl WasmFieldView {
     #[wasm_bindgen(js_name = fieldShape)]
     pub fn field_shape(&self, field: &str) -> Result<Uint32Array, JsValue> {
         let comp = parse_field_component(field)?;
-        let [nz, ny, nx] = self.inner.field_shape(comp);
+        let [nz, ny, nx] = self.inner.get_field_shape(comp).into_ndarray_shape();
         Ok(Uint32Array::from([nz as u32, ny as u32, nx as u32].as_slice()))
     }
 }
@@ -753,7 +747,7 @@ impl WasmSimulation {
     #[wasm_bindgen(js_name = writeField)]
     pub fn write_field(&mut self, field: &str, values: &[f32]) -> Result<(), JsValue> {
         let comp = parse_field_component(field)?;
-        let shape = comp.shape(&self.inner.setup().grid);
+        let shape = self.inner.setup().grid.get_field_shape(comp).into_ndarray_shape();
         let arr = Array3::from_shape_vec(shape, values.to_vec()).map_err(js_err)?;
         self.inner.write_field(comp, &arr).map_err(js_err)
     }
@@ -992,11 +986,9 @@ impl WasmSimulation {
     ) -> Result<Promise, JsValue> {
         let comp = parse_field_component(field)?;
         let step = self.inner.current_step();
-        let shape: Vec<u32> = comp
-            .shape(&self.inner.setup().grid)
-            .into_iter()
-            .map(|d| d as u32)
-            .collect();
+        let shape = self.inner.setup().grid.get_field_shape(comp);
+        let shape = shape.map(|v| v as u32).into_ndarray_shape();
+        let shape: Vec<u32> = shape.to_vec();
         let s = stream.stream_mut()?;
         let pending = self.inner.encode_read_field(s, comp)?;
         Ok(future_to_promise(async move {
@@ -1523,7 +1515,7 @@ impl WasmFieldStreamer {
     ) -> Result<usize, JsValue> {
         let comp = parse_field_component(field)?;
         let ax = parse_axis(axis)?;
-        let shape = view.inner.field_shape(comp);
+        let shape = view.inner.get_field_shape(comp).into_ndarray_shape();
         let spec = StreamChannelSpec::slice(
             name,
             comp,
@@ -1544,7 +1536,7 @@ impl WasmFieldStreamer {
         field: &str,
     ) -> Result<usize, JsValue> {
         let comp = parse_field_component(field)?;
-        let shape = view.inner.field_shape(comp);
+        let shape = view.inner.get_field_shape(comp).into_ndarray_shape();
         let spec = StreamChannelSpec::full_field(name, comp, shape).map_err(js_err)?;
         self.inner.add_channel(&view.inner, spec).map_err(js_err)
     }

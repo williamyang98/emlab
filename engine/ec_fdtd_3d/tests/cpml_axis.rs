@@ -10,9 +10,10 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
+    field_component::FieldComponent,
     grid::FR4_EPSILON_R,
     lumped::PecSheet,
-    probes::{FieldComponent, ProbeSpec},
+    probes::ProbeSpec,
     runner::{CurrentSource, GpuCurrentSource, Setup},
     simulation::Simulation,
 };

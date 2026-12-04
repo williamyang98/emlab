@@ -241,37 +241,39 @@ impl LumpedElement {
                 self.size
             ));
         }
-        let [nz, ny, nx] = voltage_edge_shape(grid_size, self.direction);
-        let end_x = self.offset.x as usize + self.size.x as usize;
-        let end_y = self.offset.y as usize + self.size.y as usize;
-        let end_z = self.offset.z as usize + self.size.z as usize;
-        if end_x > nx || end_y > ny || end_z > nz {
+        let voltage_size = voltage_edge_shape(grid_size, self.direction);
+        let end = (self.offset + self.size).map(|v| v as usize);
+        if end.x > voltage_size.x || end.y > voltage_size.y || end.z > voltage_size.z {
             return Err(format!(
-                "LumpedElement box ({}..{}, {}..{}, {}..{}) exceeds {:?} voltage shape [{nz}, {ny}, {nx}]",
+                "LumpedElement box ({}..{}, {}..{}, {}..{}) exceeds {:?} voltage shape {:?}",
                 self.offset.x,
-                end_x,
+                end.x,
                 self.offset.y,
-                end_y,
+                end.y,
                 self.offset.z,
-                end_z,
-                self.direction
+                end.z,
+                self.direction,
+                voltage_size,
             ));
         }
         Ok(())
     }
 }
 
-pub fn voltage_edge_shape(grid_size: Vector3<usize>, axis: Axis3D) -> [usize; 3] {
+pub fn voltage_edge_shape(grid_size: Vector3<usize>, axis: Axis3D) -> Vector3<usize> {
     match axis {
-        Axis3D::X => [grid_size.z + 1, grid_size.y + 1, grid_size.x],
-        Axis3D::Y => [grid_size.z + 1, grid_size.y, grid_size.x + 1],
-        Axis3D::Z => [grid_size.z, grid_size.y + 1, grid_size.x + 1],
+        Axis3D::X => Vector3::new(grid_size.x, grid_size.y+1, grid_size.z+1),
+        Axis3D::Y => Vector3::new(grid_size.x+1, grid_size.y, grid_size.z+1),
+        Axis3D::Z => Vector3::new(grid_size.x+1, grid_size.y+1, grid_size.z),
     }
 }
 
-fn flat_edge_index(shape: [usize; 3], i: usize, j: usize, k: usize) -> u32 {
-    let [_nz, ny, nx] = shape;
-    (k * (ny * nx) + j * nx + i) as u32
+fn flat_edge_index(shape: Vector3<usize>, i: usize, j: usize, k: usize) -> u32 {
+    let nx = shape.x;
+    let ny = shape.y;
+    let _nz = shape.z;
+    let index = k*(ny*nx) + j*nx + i;
+    index.try_into().expect("Index could not be cast to u32")
 }
 
 /// CPU-compiled, deduplicated per-axis edge overrides (PEC + R + C) and lumped inductors (L).
@@ -298,11 +300,9 @@ impl CompiledLumpedData {
             z: BTreeMap::new(),
         };
 
-        let shapes = Vector3 {
-            x: voltage_edge_shape(grid_size, Axis3D::X),
-            y: voltage_edge_shape(grid_size, Axis3D::Y),
-            z: voltage_edge_shape(grid_size, Axis3D::Z),
-        };
+        let shapes = Vector3::from_axes(|axis| {
+            voltage_edge_shape(grid_size, axis)
+        });
 
         let mark_pec = |map: &mut BTreeMap<u32, EdgeOverride>, idx: u32| {
             let entry = map.entry(idx).or_insert(EdgeOverride {

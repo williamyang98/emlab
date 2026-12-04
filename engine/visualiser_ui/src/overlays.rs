@@ -10,8 +10,9 @@ use std::ops::Range;
 
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ec_fdtd_3d::{
+    field_component::FieldComponent,
     lumped::LumpedKind,
-    probes::{FieldComponent, ProbeReduction},
+    probes::ProbeReduction,
     runner::Setup,
     simulation::Simulation,
 };

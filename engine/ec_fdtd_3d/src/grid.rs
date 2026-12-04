@@ -2,12 +2,10 @@ use cgmath::{Vector2, Vector3};
 use ndarray::Array1;
 use gpu_common::{
     ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
-    primitives::HasAxis3D,
+    primitives::{HasAxis3D, AsNdArrayShape},
 };
-use crate::{
-    cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
-    probes::FieldComponent,
-};
+use crate::cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis};
+use crate::field_component::{FieldComponent, HasFieldComponents};
 
 /// Standard reference electromagnetic material constants.
 pub const AIR_EPSILON_R: f32 = 1.0;
@@ -82,30 +80,39 @@ impl FieldView {
             },
         }
     }
-
-    pub fn field_array(&self, component: FieldComponent) -> &NdGpuArray<f32, 3> {
-        match component {
-            FieldComponent::Voltage(axis) => self.voltage.get_axis(axis),
-            FieldComponent::Current(axis) => self.current.get_axis(axis),
-            FieldComponent::EdgeCurrent(_) => {
-                panic!("EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer")
-            }
-        }
-    }
-
-    pub fn field_shape(&self, component: FieldComponent) -> [usize; 3] {
-        match component {
-            FieldComponent::Voltage(axis) | FieldComponent::EdgeCurrent(axis) => {
-                self.voltage.get_axis(axis).shape
-            }
-            FieldComponent::Current(axis) => self.current.get_axis(axis).shape,
-        }
-    }
 }
 
 impl From<&Grid> for FieldView {
     fn from(grid: &Grid) -> Self {
         Self::from_grid(grid)
+    }
+}
+
+impl HasFieldComponents for FieldView {
+    type Output = NdGpuArray<f32, 3>;
+    fn try_get_field_array(&self, field: FieldComponent) -> Option<&Self::Output> {
+        match field {
+            FieldComponent::Voltage(axis) => Some(self.voltage.get_axis(axis)),
+            FieldComponent::Current(axis) => Some(self.current.get_axis(axis)),
+            FieldComponent::EdgeCurrent(_axis) => None,
+        }
+    }
+
+    fn try_get_field_array_mut(&mut self, field: FieldComponent) -> Option<&mut Self::Output> {
+        match field {
+            FieldComponent::Voltage(axis) => Some(self.voltage.get_axis_mut(axis)),
+            FieldComponent::Current(axis) => Some(self.current.get_axis_mut(axis)),
+            FieldComponent::EdgeCurrent(_axis) => None,
+        }
+    }
+
+    fn get_field_shape(&self, field: FieldComponent) -> Vector3<usize> {
+        let shape = match field {
+            FieldComponent::Voltage(axis) => self.voltage.get_axis(axis).shape,
+            FieldComponent::Current(axis) => self.current.get_axis(axis).shape,
+            FieldComponent::EdgeCurrent(axis) => self.voltage.get_axis(axis).shape,
+        };
+        Vector3::from_ndarray_shape(&shape)
     }
 }
 
@@ -440,5 +447,33 @@ impl Grid {
 
     pub fn init_unit_empty(&mut self) {
         self.init_uniform_empty(Vector3::new(1.0, 1.0, 1.0));
+    }
+}
+
+impl HasFieldComponents for Grid {
+    type Output = NdGpuArray<f32, 3>;
+    fn try_get_field_array(&self, field: FieldComponent) -> Option<&Self::Output> {
+        match field {
+            FieldComponent::Voltage(axis) => Some(self.voltage.get_axis(axis)),
+            FieldComponent::Current(axis) => Some(self.current.get_axis(axis)),
+            FieldComponent::EdgeCurrent(_axis) => None,
+        }
+    }
+
+    fn try_get_field_array_mut(&mut self, field: FieldComponent) -> Option<&mut Self::Output> {
+        match field {
+            FieldComponent::Voltage(axis) => Some(self.voltage.get_axis_mut(axis)),
+            FieldComponent::Current(axis) => Some(self.current.get_axis_mut(axis)),
+            FieldComponent::EdgeCurrent(_axis) => None,
+        }
+    }
+
+    fn get_field_shape(&self, field: FieldComponent) -> Vector3<usize> {
+        let shape = match field {
+            FieldComponent::Voltage(axis) => self.voltage.get_axis(axis).shape,
+            FieldComponent::Current(axis) => self.current.get_axis(axis).shape,
+            FieldComponent::EdgeCurrent(axis) => self.voltage.get_axis(axis).shape,
+        };
+        Vector3::from_ndarray_shape(&shape)
     }
 }

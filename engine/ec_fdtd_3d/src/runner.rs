@@ -2,7 +2,7 @@ use cgmath::Vector3;
 use gpu_common::{
     GpuContext, GpuError, GpuStream, PollMode,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
-    primitives::{Axis3D, HasAxis3D},
+    primitives::{Axis3D, HasAxis3D, AsNdArrayShape},
 };
 use crate::grid::Grid;
 use crate::lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet};
@@ -394,12 +394,7 @@ impl Engine {
     ) -> Result<(), GpuError> {
         for source in setup.sources.iter_mut() {
             let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
-            let [nz, ny, nx] = voltage.shape;
-            let data_size = Vector3 {
-                x: nx,
-                y: ny,
-                z: nz,
-            };
+            let data_size = Vector3::from_ndarray_shape(&voltage.shape);
             source.stage_write(stream, data_size)?;
         }
         Ok(())

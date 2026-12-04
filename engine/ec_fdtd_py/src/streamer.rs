@@ -2,10 +2,10 @@
 //! and standalone non-blocking field/slice readbacks (`PendingArrayReadback`).
 
 use ec_fdtd_3d::{
-    probes::FieldComponent,
+    field_component::{FieldComponent, HasFieldComponents},
     streamer::{FieldStreamer, OverflowPolicy, PendingFieldReadback, StreamChannelSpec, StreamFrame},
 };
-use gpu_common::primitives::Axis3D;
+use gpu_common::primitives::{AsNdArrayShape, Axis3D};
 use numpy::{IntoPyArray, PyArrayDyn};
 use pyo3::{
     exceptions::{PyKeyError, PyRuntimeError, PyValueError},
@@ -331,10 +331,11 @@ impl PyFieldStreamer {
 
     fn resolve_field_shape(target: &Bound<'_, PyAny>, comp: FieldComponent) -> PyResult<[usize; 3]> {
         if let Ok(sim_ref) = target.extract::<PyRef<'_, PySimulation>>() {
-            return Ok(comp.shape(&sim_ref.sim().setup().grid));
+            let shape = sim_ref.sim().setup().grid.get_field_shape(comp);
+            return Ok([shape.z, shape.y, shape.x]);
         }
         if let Ok(view_ref) = target.extract::<PyRef<'_, PyFieldView>>() {
-            return Ok(view_ref.inner.field_shape(comp));
+            return Ok(view_ref.inner.get_field_shape(comp).into_ndarray_shape());
         }
         Err(PyValueError::new_err(
             "Expected a Simulation or FieldView instance",

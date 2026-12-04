@@ -1,8 +1,9 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
+    field_component::FieldComponent,
     lumped::{LumpedElement, PecSheet},
-    probes::{FieldComponent, ProbeSpec},
+    probes::ProbeSpec,
     runner::Engine,
     simulation::Simulation,
 };

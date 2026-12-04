@@ -15,16 +15,12 @@ use std::{
 };
 
 use gpu_common::{
-    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
-    ndgpuarray::GpuBufferBinding,
-    primitives::Axis3D,
+    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder, ndgpuarray::GpuBufferBinding, primitives::{AsNdArrayShape, Axis3D},
 };
 use ndarray::{ArrayD, IxDyn};
 
 use crate::{
-    grid::FieldView,
-    probes::FieldComponent,
-    shaders::kernel_extract_subvolume::{ExtractParams, KernelExtractSubvolume},
+    field_component::{FieldComponent, HasFieldComponents}, grid::FieldView, shaders::kernel_extract_subvolume::{ExtractParams, KernelExtractSubvolume},
 };
 
 /// Behaviour when [`FieldStreamer::capture`] is called while `max_in_flight` frames are already
@@ -373,7 +369,10 @@ pub fn encode_read_channel(
     step: usize,
     spec: &StreamChannelSpec,
 ) -> Result<PendingFieldReadback, String> {
-    let src = view.field_array(spec.field);
+    let src = view.try_get_field_array(spec.field);
+    let Some(src) = src else {
+        return Err(format!("Field {:?} has no buffer to read from", spec.field));
+    };
     let field_shape = src.shape;
     spec.validate(field_shape)?;
     let num_elements = spec.num_elements();
@@ -556,8 +555,8 @@ impl FieldStreamer {
         view: &FieldView,
         spec: StreamChannelSpec,
     ) -> Result<usize, String> {
-        let field_shape = view.field_shape(spec.field);
-        spec.validate(field_shape)?;
+        let field_shape = view.get_field_shape(spec.field);
+        spec.validate(field_shape.into_ndarray_shape())?;
         if self.channels.iter().any(|c| c.spec.name == spec.name) {
             return Err(format!("Duplicate stream channel name '{}'", spec.name));
         }
@@ -570,7 +569,7 @@ impl FieldStreamer {
             Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST),
             None,
         );
-        params.cpu = spec.to_extract_params(field_shape, dst_offset as u32);
+        params.cpu = spec.to_extract_params(field_shape.into_ndarray_shape(), dst_offset as u32);
         params.write(&self.ctx.queue);
 
         self.channels.push(RegisteredChannel {
@@ -639,7 +638,8 @@ impl FieldStreamer {
 
         // Validate current field bounds & stage any updated uniform params in stream order.
         for ch in &mut self.channels {
-            let field_shape = view.field_shape(ch.spec.field);
+            let field_shape = view.get_field_shape(ch.spec.field);
+            let field_shape = field_shape.into_ndarray_shape();
             ch.spec.validate(field_shape)?;
             let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
             if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
@@ -664,9 +664,12 @@ impl FieldStreamer {
         let readback = if self.channels.len() == 1
             && self.channels[0]
                 .spec
-                .is_full_contiguous(view.field_shape(self.channels[0].spec.field))
+                .is_full_contiguous(view.get_field_shape(self.channels[0].spec.field).into_ndarray_shape())
         {
-            let src = view.field_array(self.channels[0].spec.field);
+            let src = view.try_get_field_array(self.channels[0].spec.field);
+            let Some(src) = src else {
+                return Err(format!("Field {:?} cannot be directly read", self.channels[0].spec.field));
+            };
             stream
                 .read_buffer(&src.data, 0, byte_len, decoder)
                 .map_err(|e| e.to_string())?
@@ -677,7 +680,9 @@ impl FieldStreamer {
                 .channels
                 .iter()
                 .map(|ch| {
-                    let src = view.field_array(ch.spec.field);
+                    let Some(src) = view.try_get_field_array(ch.spec.field) else {
+                        panic!("Field {:?} cannot be read", ch.spec.field);
+                    };
                     let bg = self.kernel.create_bind_group(&ch.params, src, gpu_scratch);
                     (bg, ch.spec.num_elements() as u32)
                 })

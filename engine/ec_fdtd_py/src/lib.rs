@@ -7,18 +7,14 @@ mod window;
 use std::sync::OnceLock;
 
 use ec_fdtd_3d::{
-    grid::{
+    field_component::HasFieldComponents, grid::{
         AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, FieldView, VACUUM_MU_R,
-    },
-    lumped::{LumpedElement, PecSheet},
-    probes::{MicrostripPortSpec, PortProbe, ProbeSpec},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::{
+    }, lumped::{LumpedElement, PecSheet}, probes::{MicrostripPortSpec, PortProbe, ProbeSpec}, runner::{CurrentSource, GpuCurrentSource, Setup}, simulation::{
         DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation,
         StopCondition,
     },
 };
-use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::HasAxis3D};
+use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::{AsNdArrayShape, HasAxis3D}};
 use ndarray::s;
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
 use pyo3::{
@@ -151,7 +147,7 @@ impl PyFieldView {
     /// `'ix'`, `'iy'`, `'iz'`).
     fn field_shape(&self, field: &str) -> PyResult<(usize, usize, usize)> {
         let comp = parse_field_component(field)?;
-        let [nz, ny, nx] = self.inner.field_shape(comp);
+        let [nz, ny, nx] = self.inner.get_field_shape(comp).into_ndarray_shape();
         Ok((nz, ny, nx))
     }
 
@@ -1631,7 +1627,8 @@ impl PySimulation {
     /// Writes a 3D `float32`/`float64` NumPy array directly into one GPU field buffer.
     fn write_field(&mut self, field: &str, data: &Bound<'_, PyAny>) -> PyResult<()> {
         let comp = parse_field_component(field)?;
-        let shape = comp.shape(&self.sim().setup().grid);
+        let shape = self.sim().setup().grid.get_field_shape(comp);
+        let shape = [shape.z, shape.y, shape.x];
         let arr = extract_array3_f32(data, shape)?;
         self.sim_mut()
             .write_field(comp, &arr)

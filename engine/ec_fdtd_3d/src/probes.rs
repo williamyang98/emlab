@@ -1,81 +1,20 @@
 use std::ops::Range;
 
 use cgmath::Vector3;
-use enum_map::{enum_map, Enum, EnumMap};
+use enum_map::{enum_map, EnumMap};
 use gpu_common::{
     GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
-    ndgpuarray::{GpuBufferBinding, NdGpuArray},
-    primitives::{Axis3D, HasAxis3D},
+    ndgpuarray::GpuBufferBinding,
+    primitives::{Axis3D, HasAxis3D, AsNdArrayShape},
 };
 use ndarray::{Array2, Array3};
 
-use crate::grid::Grid;
+use crate::{field_component::HasFieldComponents, grid::Grid};
+use crate::field_component::FieldComponent;
 use crate::shaders::kernel_sample_edge_current_probe::KernelSampleEdgeCurrentProbes;
 use crate::shaders::kernel_sample_probes::{
     KernelSampleProbes, ProbeDesc, ProbeParams, SampleCursor, SAMPLE_INDEX_BYTE_OFFSET,
 };
-
-/// Selects one of the six staggered Yee field buffers on a [`Grid`], or a reconstructed
-/// circuital edge current (`EdgeCurrent`, discrete right-hand-rule Ampere curl of surrounding
-/// face magnetic currents) for GPU probes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Enum)]
-pub enum FieldComponent {
-    Voltage(Axis3D),
-    Current(Axis3D),
-    EdgeCurrent(Axis3D),
-}
-
-impl FieldComponent {
-    pub const ALL: [Self; 9] = [
-        Self::Voltage(Axis3D::X),
-        Self::Voltage(Axis3D::Y),
-        Self::Voltage(Axis3D::Z),
-        Self::Current(Axis3D::X),
-        Self::Current(Axis3D::Y),
-        Self::Current(Axis3D::Z),
-        Self::EdgeCurrent(Axis3D::X),
-        Self::EdgeCurrent(Axis3D::Y),
-        Self::EdgeCurrent(Axis3D::Z),
-    ];
-
-    pub fn is_edge_current(&self) -> bool {
-        matches!(self, Self::EdgeCurrent(_))
-    }
-
-    pub fn get_axis(&self) -> Axis3D {
-        match self {
-            Self::Voltage(axis) => *axis,
-            Self::Current(axis) => *axis,
-            Self::EdgeCurrent(axis) => *axis,
-        }
-    }
-
-    pub fn array(self, grid: &Grid) -> Option<&NdGpuArray<f32, 3>> {
-        match self {
-            Self::Voltage(axis) => Some(grid.voltage.get_axis(axis)),
-            Self::Current(axis) => Some(grid.current.get_axis(axis)),
-            // EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer
-            Self::EdgeCurrent(_) => None,
-        }
-    }
-
-    pub fn array_mut(self, grid: &mut Grid) -> Option<&mut NdGpuArray<f32, 3>> {
-        match self {
-            Self::Voltage(axis) => Some(grid.voltage.get_axis_mut(axis)),
-            Self::Current(axis) => Some(grid.current.get_axis_mut(axis)),
-            // EdgeCurrent is reconstructed from surrounding face currents and has no direct 3D storage buffer
-            Self::EdgeCurrent(_) => None,
-        }
-    }
-
-    pub fn shape(self, grid: &Grid) -> [usize; 3] {
-        match self {
-            Self::Voltage(axis)     => grid.voltage.get_axis(axis).shape,
-            Self::Current(axis)     => grid.current.get_axis(axis).shape,
-            Self::EdgeCurrent(axis) => grid.voltage.get_axis(axis).shape,
-        }
-    }
-}
 
 /// Scalar reduction evaluated by `kernel_sample_probes.wgsl` across a probe's 3D box.
 #[repr(u32)]
@@ -185,12 +124,12 @@ impl ProbeSpec {
 
     /// Whole-domain sum-of-squares energy probe for one field component.
     pub fn domain_energy(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
-        let [nz, ny, nx] = field.shape(grid);
+        let size = grid.get_field_shape(field);
         Self {
             label: label.into(),
             field,
             offset: Vector3::new(0, 0, 0),
-            size: Vector3::new(nx as u32, ny as u32, nz as u32),
+            size: size.map(|v| v as u32),
             reduction: ProbeReduction::SumSquares,
             stride: Vector3::new(1, 1, 1),
             sample_stride: 1,
@@ -203,37 +142,30 @@ impl ProbeSpec {
     /// when CPML is disabled). Chain `.with_stride(...)` or `.with_sample_stride(...)` to reduce
     /// GPU summation overhead on long runs.
     pub fn interior_energy(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
-        let [nz, ny, nx] = field.shape(grid);
+        let grid_size = grid.get_field_shape(field);
         if !grid.pml.is_enabled() {
             return Self::domain_energy(label, field, grid);
         }
-        let t = &grid.pml.thickness;
-        let ox = t.x.neg.min(nx.saturating_sub(1));
-        let oy = t.y.neg.min(ny.saturating_sub(1));
-        let oz = t.z.neg.min(nz.saturating_sub(1));
-        let sx = grid
-            .size
-            .x
-            .saturating_sub(t.x.neg + t.x.pos)
-            .max(1)
-            .min(nx.saturating_sub(ox));
-        let sy = grid
-            .size
-            .y
-            .saturating_sub(t.y.neg + t.y.pos)
-            .max(1)
-            .min(ny.saturating_sub(oy));
-        let sz = grid
-            .size
-            .z
-            .saturating_sub(t.z.neg + t.z.pos)
-            .max(1)
-            .min(nz.saturating_sub(oz));
+        let thickness = &grid.pml.thickness;
+        let offset = Vector3::from_axes(move |axis| {
+            let thickness = thickness.get_axis(axis).neg;
+            
+            thickness.min(grid_size.get_axis(axis).saturating_sub(1))
+        });
+        let size = Vector3::from_axes(move |axis| {
+            let grid_size = grid_size.get_axis(axis);
+            let thickness = thickness.get_axis(axis);
+            let shrink_size = thickness.neg + thickness.pos;
+            let size = grid_size.saturating_sub(shrink_size);
+            let offset = offset.get_axis(axis);
+            
+            size.max(1).min(grid_size.saturating_sub(*offset))
+        });
         Self {
             label: label.into(),
             field,
-            offset: Vector3::new(ox as u32, oy as u32, oz as u32),
-            size: Vector3::new(sx as u32, sy as u32, sz as u32),
+            offset: offset.map(|v| v as u32),
+            size: size.map(|v| v as u32),
             reduction: ProbeReduction::SumSquares,
             stride: Vector3::new(1, 1, 1),
             sample_stride: 1,
@@ -242,12 +174,12 @@ impl ProbeSpec {
 
     /// Whole-domain `max(|v|)` probe for one field component.
     pub fn domain_max_abs(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
-        let [nz, ny, nx] = field.shape(grid);
+        let size = grid.get_field_shape(field);
         Self {
             label: label.into(),
             field,
             offset: Vector3::new(0, 0, 0),
-            size: Vector3::new(nx as u32, ny as u32, nz as u32),
+            size: size.map(|v| v as u32),
             reduction: ProbeReduction::MaxAbs,
             stride: Vector3::new(1, 1, 1),
             sample_stride: 1,
@@ -292,21 +224,21 @@ impl ProbeSpec {
                 self.label
             ));
         }
-        let [nz, ny, nx] = self.field.shape(grid);
-        let end_x = self.offset.x as usize + self.size.x as usize;
-        let end_y = self.offset.y as usize + self.size.y as usize;
-        let end_z = self.offset.z as usize + self.size.z as usize;
-        if end_x > nx || end_y > ny || end_z > nz {
+        let field_size = grid.get_field_shape(self.field);
+        let end = (self.offset + self.size).map(|v| v as usize);
+
+        if end.x > field_size.x || end.y > field_size.y || end.z > field_size.z {
             return Err(format!(
-                "Probe '{}' range ({}..{}, {}..{}, {}..{}) exceeds {:?} shape [{nz}, {ny}, {nx}]",
+                "Probe '{}' range ({}..{}, {}..{}, {}..{}) exceeds {:?} shape {:?}",
                 self.label,
                 self.offset.x,
-                end_x,
+                end.x,
                 self.offset.y,
-                end_y,
+                end.y,
                 self.offset.z,
-                end_z,
+                end.z,
                 self.field,
+                field_size,
             ));
         }
         Ok(())
@@ -541,11 +473,11 @@ impl ProbeRecorder {
                 let group = &mut self.probe_groups[component];
                 match component {
                     FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
-                        let [nz, ny, nx] = component.shape(grid);
+                        let size = grid.get_field_shape(component);
                         group.params.cpu = ProbeParams {
-                            data_size_x: nx as u32,
-                            data_size_y: ny as u32,
-                            data_size_z: nz as u32,
+                            data_size_x: size.x as u32,
+                            data_size_y: size.y as u32,
+                            data_size_z: size.z as u32,
                             probe_count: descs.len() as u32,
                         };
                     },
@@ -605,7 +537,9 @@ impl ProbeRecorder {
                 if let Some(descs_buffer) = &group.descriptors {
                     let bind_group = match component {
                         FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
-                            let field = component.array(grid).expect("Expected field buffer to bind to kernel");
+                            let field = grid
+                                .try_get_field_array(component)
+                                .expect("Expected field buffer to bind to kernel");
                             self.kernel_sample_probes.create_bind_group(
                                 &group.params,
                                 &self.cursor,
@@ -921,10 +855,10 @@ impl PortProbe {
     }
 }
 
-/// Decodes a contiguous 3D `[nz, ny, nx]` `f32` field array from mapped staging bytes.
+/// Decodes a contiguous 3D `f32` field array from mapped staging bytes
 #[derive(Clone, Copy, Debug)]
 pub struct Field3DDecoder {
-    pub shape: [usize; 3],
+    pub shape: Vector3<usize>,
 }
 
 impl ReadbackDecoder for Field3DDecoder {
@@ -933,25 +867,26 @@ impl ReadbackDecoder for Field3DDecoder {
     fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
         let values: &[f32] = bytemuck::try_cast_slice(mapped)
             .map_err(|err| GpuError::Validation(format!("Field3D buffer cast failed: {err}")))?;
-        Array3::from_shape_vec(self.shape, values.to_vec())
+        let shape = [self.shape.z, self.shape.y, self.shape.x];
+        Array3::from_shape_vec(shape, values.to_vec())
             .map_err(|err| GpuError::Validation(format!("Field3D shape mismatch: {err}")))
     }
 }
 
-/// Encodes a pooled GPU-to-CPU readback of one full 3D field component (`shape = [nz, ny, nx]`)
-/// onto `stream`.
+/// Encodes a pooled GPU-to-CPU readback of one full 3D field component (shape = [`Vector3<usize>`])
 pub fn encode_read_field(
     stream: &mut GpuStream,
     grid: &Grid,
     component: FieldComponent,
 ) -> Result<GpuReadback<Array3<f32>>, String> {
-    let field = component.array(grid);
+    let field = grid.try_get_field_array(component);
     let Some(field) = field else {
         return Err(format!("Field {:?} cannot be read from directly", component));
     };
     let byte_len = field.data.size();
+    let shape = Vector3::from_ndarray_shape(&field.shape);
     let result = stream
-        .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape: field.shape })
+        .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape })
         .expect("Field GPU buffer must be readable");
     Ok(result)
 }

@@ -1,13 +1,13 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    probes::FieldComponent,
+    field_component::{FieldComponent, HasFieldComponents},
     runner::Setup,
     simulation::Simulation,
     streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec},
 };
 use gpu_common::{
     GpuContext,
-    primitives::Axis3D,
+    primitives::{AsNdArrayShape, Axis3D},
     tests::{get_test_context, get_test_context_with_limits},
 };
 use ndarray::{Array3, s};
@@ -18,8 +18,9 @@ fn make_patterned_sim(ctx: GpuContext) -> Simulation {
     let mut sim = Simulation::new_baked(ctx, setup);
 
     // Fill Vz with a unique deterministic value at every (z, y, x) coordinate.
-    let [nz, ny, nx] = FieldComponent::Voltage(Axis3D::Z).shape(&sim.setup().grid);
-    let vz = Array3::from_shape_fn((nz, ny, nx), |(z, y, x)| {
+    let component = FieldComponent::Voltage(Axis3D::Z);
+    let size = sim.setup().grid.get_field_shape(component);
+    let vz = Array3::from_shape_fn((size.z, size.y, size.x), |(z, y, x)| {
         (z as f32) * 1000.0 + (y as f32) * 20.0 + (x as f32) * 0.5 + 1.0
     });
     sim.write_field(FieldComponent::Voltage(Axis3D::Z), &vz)
@@ -100,7 +101,8 @@ async fn field_streamer_multichannel_and_overflow_policies() {
     let ctx = get_test_context().await;
     let mut sim = make_patterned_sim(ctx.clone());
     let view = sim.field_view();
-    let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
+    let component = FieldComponent::Voltage(Axis3D::Z);
+    let vz_shape = view.get_field_shape(component).into_ndarray_shape();
 
     let mut streamer = FieldStreamer::new(ctx.clone(), 3, OverflowPolicy::DropOldest);
     streamer
@@ -170,7 +172,8 @@ async fn field_streamer_respects_webgpu_default_limits() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
     let sim = make_patterned_sim(ctx.clone());
     let view = sim.field_view();
-    let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
+    let component = FieldComponent::Voltage(Axis3D::Z);
+    let vz_shape = view.get_field_shape(component).into_ndarray_shape();
 
     let mut streamer = FieldStreamer::new(ctx, 4, OverflowPolicy::DropOldest);
     streamer
@@ -190,7 +193,8 @@ async fn field_streamer_shares_gpu_context_and_supports_async_next_frame() {
     let ctx = get_test_context().await;
     let sim = make_patterned_sim(ctx.clone());
     let view = sim.field_view();
-    let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
+    let component = FieldComponent::Voltage(Axis3D::Z);
+    let vz_shape = view.get_field_shape(component).into_ndarray_shape();
 
     let mut streamer = FieldStreamer::new(ctx.clone(), 4, OverflowPolicy::DropOldest);
     streamer
@@ -234,7 +238,8 @@ async fn field_streamer_captures_via_detached_field_view_while_simulation_steps(
     let mut sim = make_patterned_sim(ctx.clone());
     // Detach a `'static` zero-copy FieldView once; no further borrows of `sim` needed to capture!
     let view = sim.field_view();
-    let vz_shape = view.field_shape(FieldComponent::Voltage(Axis3D::Z));
+    let component = FieldComponent::Voltage(Axis3D::Z);
+    let vz_shape = view.get_field_shape(component).into_ndarray_shape();
 
     let mut streamer = FieldStreamer::new(ctx, 4, OverflowPolicy::DropOldest);
     streamer
