@@ -1,15 +1,17 @@
-use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuReadback, GpuStream, PollMode, primitives::Axis3D};
 use ndarray::{Array2, Array3, s};
 
 use crate::{
     lumped::{LumpedElement, PecSheet},
     probes::{
         FieldComponent, MicrostripPortSpec, PendingProbeReadback, PortProbe, ProbeRecorder,
-        ProbeSpec, read_field_from_gpu,
+        ProbeSpec, encode_read_field, read_field_from_gpu,
     },
-    runner::{Engine, GpuWaveformTable, Setup, StepBindGroups},
+    runner::{Engine, Setup, StepBindGroups},
     shaders::kernel_extract_subvolume::KernelExtractSubvolume,
-    streamer::{PendingFieldReadback, StreamChannelSpec, begin_read_channel},
+    streamer::{
+        PendingFieldReadback, StreamChannelSpec, begin_read_channel, encode_read_channel,
+    },
 };
 
 /// Configuration for energy-decay auto-stop execution ([`Simulation::run_until_decayed`] and
@@ -45,7 +47,7 @@ impl Default for DecayStopConfig {
 
 /// Summary returned by [`Simulation::run_until_decayed`] and
 /// [`Simulation::run_with_waveforms_until_decayed`].
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DecayStopResult {
     /// Total FDTD steps executed during this call.
     pub steps_run: usize,
@@ -57,6 +59,211 @@ pub struct DecayStopResult {
     pub final_energy: f32,
     /// Worst-case (slowest-decaying) energy ratio across E and H fields in dB relative to peak.
     pub final_decay_db: f32,
+}
+
+/// Next chunk instruction returned by [`DecayStopTracker::next_action`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum DecayAction {
+    /// Sample domain energies before running the first chunk (seeds peak energy from any
+    /// pre-existing fields in the grid).
+    SampleInitialEnergy,
+    /// Drive `steps` from waveform columns `wf_start..wf_start + steps`, then sample domain energy.
+    RunWaveformChunk { wf_start: usize, steps: usize },
+    /// Run `steps` with constant sources (zeroing sources first if `zero_sources == true`), then
+    /// sample domain energy.
+    RunConstantChunk { steps: usize, zero_sources: bool },
+    /// Convergence threshold or `max_steps` has been reached.
+    Finished(DecayStopResult),
+}
+
+/// Result of one non-blocking [`Simulation::enqueue_decay_step`] call.
+///
+/// The `PendingEnergy` variant returns a standalone `'static` [`GpuReadback`] so callers in Rust
+/// `async`, Python `asyncio`, or browser WASM `requestAnimationFrame` can release their borrow of
+/// [`Simulation`], render frames or cancel freely, and feed `(e_v, e_i)` back into
+/// [`DecayStopTracker::observe_energy`] once ready.
+pub enum DecayStepOutcome {
+    /// No more chunks to execute; simulation reached convergence or `max_steps`.
+    Finished(DecayStopResult),
+    /// Chunk and energy reduction were submitted on GPU; await or poll `energy`, then pass
+    /// `(steps_encoded, e_v, e_i)` to [`DecayStopTracker::observe_energy`].
+    PendingEnergy {
+        steps_encoded: usize,
+        energy: GpuReadback<(f32, f32)>,
+    },
+}
+
+/// Pure-data state machine for non-blocking energy-decay auto-stop execution.
+///
+/// Decouples convergence logic from `&mut Simulation` so callers never have to hold a mutable
+/// borrow of `Simulation` across an `.await` point.
+#[derive(Clone, Debug)]
+pub struct DecayStopTracker {
+    config: DecayStopConfig,
+    wf_len: usize,
+    has_waveforms: bool,
+    threshold_ratio: f64,
+    initialized: bool,
+    sources_zeroed: bool,
+    steps_run: usize,
+    peak_v: f64,
+    peak_i: f64,
+    final_v: f64,
+    final_decay_db: f32,
+    converged: bool,
+    finished: bool,
+}
+
+impl DecayStopTracker {
+    pub fn new(config: DecayStopConfig, wf_len: Option<usize>) -> Result<Self, String> {
+        if !config.decay_db.is_finite() || config.decay_db >= 0.0 {
+            return Err(format!(
+                "decay_db must be finite and negative (e.g. -50.0), got {}",
+                config.decay_db
+            ));
+        }
+        if config.check_every == 0 {
+            return Err("check_every must be >= 1".to_owned());
+        }
+        let finished = config.max_steps == 0;
+        Ok(Self {
+            config,
+            wf_len: wf_len.unwrap_or(0),
+            has_waveforms: wf_len.is_some(),
+            threshold_ratio: 10.0f64.powf((config.decay_db as f64) / 10.0),
+            initialized: false,
+            sources_zeroed: false,
+            steps_run: 0,
+            peak_v: 0.0,
+            peak_i: 0.0,
+            final_v: 0.0,
+            final_decay_db: f32::NEG_INFINITY,
+            converged: false,
+            finished,
+        })
+    }
+
+    pub fn config(&self) -> DecayStopConfig {
+        self.config
+    }
+
+    pub fn steps_run(&self) -> usize {
+        self.steps_run
+    }
+
+    pub fn is_finished(&self) -> bool {
+        self.finished
+    }
+
+    pub fn current_result(&self) -> DecayStopResult {
+        DecayStopResult {
+            steps_run: self.steps_run,
+            converged: self.converged,
+            peak_energy: self.peak_v as f32,
+            final_energy: self.final_v as f32,
+            final_decay_db: self.final_decay_db,
+        }
+    }
+
+    /// Returns the next chunk action to encode on [`Simulation`].
+    pub fn next_action(&self) -> DecayAction {
+        if self.finished {
+            return DecayAction::Finished(self.current_result());
+        }
+        if !self.initialized {
+            return DecayAction::SampleInitialEnergy;
+        }
+        let remaining = self.config.max_steps.saturating_sub(self.steps_run);
+        if remaining == 0 {
+            return DecayAction::Finished(self.current_result());
+        }
+        if self.has_waveforms && self.steps_run < self.wf_len {
+            let wf_rem = self.wf_len - self.steps_run;
+            let steps = self.config.check_every.min(remaining).min(wf_rem);
+            DecayAction::RunWaveformChunk {
+                wf_start: self.steps_run,
+                steps,
+            }
+        } else {
+            let steps = self.config.check_every.min(remaining);
+            let zero_sources = self.has_waveforms && !self.sources_zeroed;
+            DecayAction::RunConstantChunk {
+                steps,
+                zero_sources,
+            }
+        }
+    }
+
+    /// Feeds an observed `(e_v, e_i)` energy sample back into the state machine.
+    ///
+    /// Pass `steps_just_run = 0` for the initial energy sample and the executed chunk step count
+    /// for subsequent samples. Returns `Ok(Some(result))` once converged or `max_steps` is reached.
+    pub fn observe_energy(
+        &mut self,
+        steps_just_run: usize,
+        e_v: f32,
+        e_i: f32,
+    ) -> Result<Option<DecayStopResult>, String> {
+        if self.finished {
+            return Ok(Some(self.current_result()));
+        }
+        if !e_v.is_finite() || !e_i.is_finite() {
+            let msg = if !self.initialized {
+                "Field energy is non-finite before starting run_until_decayed".to_owned()
+            } else {
+                format!(
+                    "Field energy became non-finite after {} steps",
+                    self.steps_run + steps_just_run
+                )
+            };
+            return Err(msg);
+        }
+
+        let e_v_f64 = e_v as f64;
+        let e_i_f64 = e_i as f64;
+        self.peak_v = self.peak_v.max(e_v_f64);
+        self.peak_i = self.peak_i.max(e_i_f64);
+
+        if !self.initialized {
+            self.initialized = true;
+            return Ok(None);
+        }
+
+        if self.has_waveforms && self.steps_run >= self.wf_len && steps_just_run > 0 {
+            self.sources_zeroed = true;
+        }
+        self.steps_run += steps_just_run;
+        self.final_v = e_v_f64;
+
+        let ratio_v = if self.peak_v > 0.0 {
+            e_v_f64 / self.peak_v
+        } else {
+            0.0
+        };
+        let ratio_i = if self.peak_i > 0.0 {
+            e_i_f64 / self.peak_i
+        } else {
+            0.0
+        };
+        let ratio = ratio_v.max(ratio_i);
+        let has_energy = self.peak_v > 0.0 || self.peak_i > 0.0;
+        self.final_decay_db = if !has_energy || ratio <= 0.0 {
+            f32::NEG_INFINITY
+        } else {
+            (10.0 * ratio.log10()) as f32
+        };
+
+        if self.steps_run >= self.config.min_steps && has_energy && ratio <= self.threshold_ratio {
+            self.converged = true;
+            self.finished = true;
+            return Ok(Some(self.current_result()));
+        }
+        if self.steps_run >= self.config.max_steps {
+            self.finished = true;
+            return Ok(Some(self.current_result()));
+        }
+        Ok(None)
+    }
 }
 
 /// Composable, physics-driven stop condition for FDTD simulations.
@@ -341,9 +548,7 @@ pub struct Simulation {
     field_uniforms_dirty: bool,
     source_uniforms_dirty: bool,
     cached_bind_groups: Option<StepBindGroups>,
-    pending_encoder: Option<wgpu::CommandEncoder>,
-    pending_has_encoded_sources: bool,
-    chunk_waveforms: Option<GpuWaveformTable>,
+    pending_stream: Option<GpuStream>,
     extract_kernel: Option<KernelExtractSubvolume>,
 }
 
@@ -366,9 +571,7 @@ impl Simulation {
             field_uniforms_dirty: true,
             source_uniforms_dirty: true,
             cached_bind_groups: None,
-            pending_encoder: None,
-            pending_has_encoded_sources: false,
-            chunk_waveforms: None,
+            pending_stream: None,
             extract_kernel: None,
         }
     }
@@ -512,24 +715,414 @@ impl Simulation {
         }
     }
 
+    /// Opens a new explicit [`GpuStream`] on this simulation's shared [`GpuContext`].
+    ///
+    /// Flushes any commands previously recorded on the implicit custom-loop stream so execution
+    /// ordering between implicit (`step_once`, `record_probes`) and explicit (`encode_*`) calls
+    /// is always preserved.
+    pub fn stream(&mut self, label: Option<&str>) -> GpuStream {
+        self.flush();
+        self.ctx.stream(label)
+    }
+
+    // -------------------------------------------------------------------------
+    // Explicit GpuStream-native encoding API (zero hidden flushes, composable
+    // with FieldStreamer, OffscreenRenderer, and GpuEvent in a single submit)
+    // -------------------------------------------------------------------------
+
+    /// Stages one source's scalar amplitude (`i_source`) onto `stream` in stream order.
+    pub fn encode_set_source_value(
+        &mut self,
+        stream: &mut GpuStream,
+        source_idx: usize,
+        value: f32,
+    ) -> Result<(), String> {
+        let len = self.setup.sources.len();
+        if source_idx >= len {
+            return Err(format!("Source index {source_idx} out of bounds (len={len})"));
+        }
+        if self.source_uniforms_dirty {
+            self.setup.sources[source_idx].cpu.value = value;
+            self.ensure_uniforms_on_stream(stream);
+        } else {
+            self.setup.sources[source_idx]
+                .stage_value(stream, value)
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Stages all source scalar amplitudes (`i_source`) onto `stream` in stream order.
+    pub fn encode_set_source_values(
+        &mut self,
+        stream: &mut GpuStream,
+        values: &[f32],
+    ) -> Result<(), String> {
+        if values.len() != self.setup.sources.len() {
+            return Err(format!(
+                "Expected {} source values, got {}",
+                self.setup.sources.len(),
+                values.len()
+            ));
+        }
+        if self.source_uniforms_dirty {
+            for (source, &val) in self.setup.sources.iter_mut().zip(values.iter()) {
+                source.cpu.value = val;
+            }
+            self.ensure_uniforms_on_stream(stream);
+        } else {
+            for (source, &val) in self.setup.sources.iter_mut().zip(values.iter()) {
+                source
+                    .stage_value(stream, val)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Encodes external current source injection onto `stream`.
+    pub fn encode_apply_sources(&mut self, stream: &mut GpuStream) {
+        self.ensure_uniforms_on_stream(stream);
+        self.ensure_step_bind_groups();
+        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+        self.engine
+            .encode_apply_sources_cached(stream.encoder(), bind_groups);
+    }
+
+    /// Encodes the Yee voltage (E-field + CPML `psi_v` + lumped inductors) update onto `stream`.
+    pub fn encode_step_voltage(&mut self, stream: &mut GpuStream) {
+        self.ensure_uniforms_on_stream(stream);
+        self.ensure_step_bind_groups();
+        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+        self.engine
+            .encode_update_voltage_cached(stream.encoder(), bind_groups);
+    }
+
+    /// Encodes the Yee current (H-field + CPML `psi_i` + lumped inductors) update onto `stream`
+    /// and advances `current_step` by 1.
+    pub fn encode_step_current(&mut self, stream: &mut GpuStream) {
+        self.ensure_uniforms_on_stream(stream);
+        self.ensure_step_bind_groups();
+        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+        self.engine
+            .encode_update_current_cached(stream.encoder(), bind_groups);
+        self.current_step += 1;
+    }
+
+    /// Encodes one complete FDTD step (`encode_step_voltage` -> `encode_apply_sources` ->
+    /// `encode_step_current`) onto `stream`.
+    pub fn encode_step_once(&mut self, stream: &mut GpuStream) {
+        self.encode_step_voltage(stream);
+        self.encode_apply_sources(stream);
+        self.encode_step_current(stream);
+    }
+
+    /// Encodes `steps` FDTD steps with constant current source amplitudes onto `stream`.
+    ///
+    /// When `record_stride` is `Some(k)` (`k >= 1`), probes are sampled in stream order whenever
+    /// `current_step % k == 0`.
+    pub fn encode_steps(
+        &mut self,
+        stream: &mut GpuStream,
+        steps: usize,
+        record_stride: Option<usize>,
+    ) {
+        if steps == 0 {
+            return;
+        }
+        let stride = record_stride.filter(|&s| s > 0);
+        self.ensure_uniforms_on_stream(stream);
+        self.ensure_step_bind_groups();
+
+        if let Some(stride) = stride
+            && !self.probes.is_empty()
+        {
+            let new_samples = count_stride_hits(self.current_step, steps, stride);
+            let total_needed = self.probes.recorded_samples() + new_samples;
+            self.probes
+                .prepare_stream(stream, &self.setup.grid, total_needed);
+        }
+
+        for _ in 0..steps {
+            let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+            self.engine
+                .encode_step_fdtd_cached(stream.encoder(), bind_groups);
+            self.current_step += 1;
+            if let Some(stride) = stride
+                && !self.probes.is_empty()
+                && self.current_step.is_multiple_of(stride)
+            {
+                self.probes
+                    .encode_sample_next_stream(stream, &self.setup.grid);
+            }
+        }
+    }
+
+    /// Encodes `waveforms.ncols()` FDTD steps driven by `[num_sources, num_steps]` amplitudes
+    /// staged directly onto `stream` without submitting or allocating temporary waveform buffers.
+    pub fn encode_waveforms(
+        &mut self,
+        stream: &mut GpuStream,
+        waveforms: &Array2<f32>,
+        record_stride: Option<usize>,
+    ) -> Result<(), String> {
+        if waveforms.nrows() != self.setup.sources.len() {
+            return Err(format!(
+                "Waveform table has {} rows, but setup has {} sources",
+                waveforms.nrows(),
+                self.setup.sources.len()
+            ));
+        }
+        let total_steps = waveforms.ncols();
+        if total_steps == 0 {
+            return Ok(());
+        }
+        let stride = record_stride.filter(|&s| s > 0);
+        self.ensure_uniforms_on_stream(stream);
+        self.ensure_step_bind_groups();
+
+        if let Some(stride) = stride
+            && !self.probes.is_empty()
+        {
+            let new_samples = count_stride_hits(self.current_step, total_steps, stride);
+            let total_needed = self.probes.recorded_samples() + new_samples;
+            self.probes
+                .prepare_stream(stream, &self.setup.grid, total_needed);
+        }
+
+        for wf_step in 0..total_steps {
+            for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
+                source
+                    .stage_value(stream, waveforms[[src_idx, wf_step]])
+                    .map_err(|e| e.to_string())?;
+            }
+            let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+            self.engine
+                .encode_step_fdtd_cached(stream.encoder(), bind_groups);
+            self.current_step += 1;
+            if let Some(stride) = stride
+                && !self.probes.is_empty()
+                && self.current_step.is_multiple_of(stride)
+            {
+                self.probes
+                    .encode_sample_next_stream(stream, &self.setup.grid);
+            }
+        }
+        Ok(())
+    }
+
+    /// Encodes GPU sampling of all registered probes into the next sample slot on `stream`.
+    pub fn encode_record_probes(&mut self, stream: &mut GpuStream) -> Option<usize> {
+        if self.probes.is_empty() {
+            return None;
+        }
+        Some(
+            self.probes
+                .encode_sample_next_stream(stream, &self.setup.grid),
+        )
+    }
+
+    /// Encodes a pooled GPU-to-CPU readback of all currently recorded probe samples onto `stream`.
+    pub fn encode_read_probes(&self, stream: &mut GpuStream) -> Option<PendingProbeReadback> {
+        self.probes.encode_read_all(stream)
+    }
+
+    /// Encodes a pooled GPU-to-CPU readback of one full 3D field component onto `stream`.
+    pub fn encode_read_field(
+        &self,
+        stream: &mut GpuStream,
+        component: FieldComponent,
+    ) -> GpuReadback<Array3<f32>> {
+        encode_read_field(stream, &self.setup.grid, component)
+    }
+
+    /// Encodes a pooled GPU-to-CPU 2D slice readback onto `stream`.
+    pub fn encode_read_slice(
+        &mut self,
+        stream: &mut GpuStream,
+        component: FieldComponent,
+        axis: Axis3D,
+        index: usize,
+        stride_2d: [usize; 2],
+    ) -> Result<PendingFieldReadback, String> {
+        let shape = component.shape(&self.setup.grid);
+        let spec = StreamChannelSpec::slice("slice", component, axis, index, stride_2d, shape)?;
+        let kernel = self
+            .extract_kernel
+            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
+        encode_read_channel(stream, kernel, &self.setup.grid, self.current_step, &spec)
+    }
+
+    /// Encodes a pooled GPU-to-CPU 3D ROI/strided subvolume readback onto `stream`.
+    pub fn encode_read_subvolume(
+        &mut self,
+        stream: &mut GpuStream,
+        component: FieldComponent,
+        offset: [usize; 3],
+        box_size: Option<[usize; 3]>,
+        stride: [usize; 3],
+    ) -> Result<PendingFieldReadback, String> {
+        let shape = component.shape(&self.setup.grid);
+        let spec = StreamChannelSpec::subvolume(
+            "subvolume",
+            component,
+            offset,
+            box_size,
+            stride,
+            shape,
+        )?;
+        let kernel = self
+            .extract_kernel
+            .get_or_insert_with(|| KernelExtractSubvolume::new(self.device.clone()));
+        encode_read_channel(stream, kernel, &self.setup.grid, self.current_step, &spec)
+    }
+
+    /// Encodes GPU domain-energy reduction (`sum(Vx^2+Vy^2+Vz^2)`, `sum(Ix^2+Iy^2+Iz^2)`) and
+    /// pooled readback directly onto `stream`, returning a standalone `'static` [`GpuReadback`].
+    pub fn encode_sample_energies(&mut self, stream: &mut GpuStream) -> GpuReadback<(f32, f32)> {
+        if self.energy_monitor.is_none() {
+            let mut monitor = ProbeRecorder::new(self.device.clone());
+            for component in FieldComponent::ALL {
+                let spec = ProbeSpec::domain_energy(
+                    format!("_energy_{component:?}"),
+                    component,
+                    &self.setup.grid,
+                );
+                monitor
+                    .add_probe(&self.setup.grid, spec)
+                    .expect("domain energy probe is always valid");
+            }
+            self.energy_monitor = Some(monitor);
+        }
+        let monitor = self.energy_monitor.as_mut().unwrap();
+        monitor.clear_samples();
+        monitor.encode_sample_at_stream(stream, &self.setup.grid, 0);
+        monitor
+            .encode_read_all(stream)
+            .expect("energy monitor must produce a readback")
+            .map(|row| {
+                let e_v = row[[0, 0]] + row[[0, 1]] + row[[0, 2]];
+                let e_i = row[[0, 3]] + row[[0, 4]] + row[[0, 5]];
+                (e_v, e_i)
+            })
+    }
+
+    /// Enqueues one non-blocking chunk for `tracker` and returns a standalone
+    /// [`DecayStepOutcome`] without holding any borrow of `self` across `.await`.
+    pub fn enqueue_decay_step(
+        &mut self,
+        tracker: &DecayStopTracker,
+        waveforms: Option<&Array2<f32>>,
+    ) -> Result<DecayStepOutcome, String> {
+        if let Some(wf) = waveforms
+            && wf.nrows() != self.setup.sources.len()
+        {
+            return Err(format!(
+                "Waveform table has {} rows, but setup has {} sources",
+                wf.nrows(),
+                self.setup.sources.len()
+            ));
+        }
+
+        let cfg = tracker.config();
+        let batch_size = cfg.batch_size.max(1);
+
+        match tracker.next_action() {
+            DecayAction::Finished(res) => Ok(DecayStepOutcome::Finished(res)),
+            DecayAction::SampleInitialEnergy => {
+                let mut stream = self.stream(Some("simulation:decay_init_energy"));
+                let energy = self.encode_sample_energies(&mut stream);
+                stream.submit();
+                Ok(DecayStepOutcome::PendingEnergy {
+                    steps_encoded: 0,
+                    energy,
+                })
+            }
+            DecayAction::RunWaveformChunk { wf_start, steps } => {
+                let wf = waveforms.ok_or_else(|| {
+                    "DecayStopTracker expected waveforms for RunWaveformChunk".to_owned()
+                })?;
+                if steps <= batch_size {
+                    let slice = wf.slice(s![.., wf_start..wf_start + steps]).to_owned();
+                    let mut stream = self.stream(Some("simulation:decay_wf_chunk"));
+                    self.encode_waveforms(&mut stream, &slice, cfg.record_stride)?;
+                    let energy = self.encode_sample_energies(&mut stream);
+                    stream.submit();
+                    Ok(DecayStepOutcome::PendingEnergy {
+                        steps_encoded: steps,
+                        energy,
+                    })
+                } else {
+                    let slice = wf.slice(s![.., wf_start..wf_start + steps]).to_owned();
+                    self.run_with_waveforms(&slice, batch_size, cfg.record_stride)?;
+                    let mut stream = self.stream(Some("simulation:decay_wf_energy"));
+                    let energy = self.encode_sample_energies(&mut stream);
+                    stream.submit();
+                    Ok(DecayStepOutcome::PendingEnergy {
+                        steps_encoded: steps,
+                        energy,
+                    })
+                }
+            }
+            DecayAction::RunConstantChunk {
+                steps,
+                zero_sources,
+            } => {
+                if steps <= batch_size {
+                    let mut stream = self.stream(Some("simulation:decay_const_chunk"));
+                    if zero_sources && !self.setup.sources.is_empty() {
+                        let zeros = vec![0.0f32; self.setup.sources.len()];
+                        self.encode_set_source_values(&mut stream, &zeros)?;
+                    }
+                    self.encode_steps(&mut stream, steps, cfg.record_stride);
+                    let energy = self.encode_sample_energies(&mut stream);
+                    stream.submit();
+                    Ok(DecayStepOutcome::PendingEnergy {
+                        steps_encoded: steps,
+                        energy,
+                    })
+                } else {
+                    if zero_sources && !self.setup.sources.is_empty() {
+                        let zeros = vec![0.0f32; self.setup.sources.len()];
+                        self.set_source_values(&zeros)?;
+                    }
+                    self.run_steps(steps, batch_size, cfg.record_stride);
+                    let mut stream = self.stream(Some("simulation:decay_const_energy"));
+                    let energy = self.encode_sample_energies(&mut stream);
+                    stream.submit();
+                    Ok(DecayStepOutcome::PendingEnergy {
+                        steps_encoded: steps,
+                        energy,
+                    })
+                }
+            }
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Implicit custom-loop convenience API (backed by `pending_stream`, with
+    // stream-ordered uniform staging and zero mid-loop flushes!)
+    // -------------------------------------------------------------------------
+
     /// Updates one source's scalar amplitude for low-level step-by-step loops.
     ///
-    /// Automatically flushes any pending command encoder that already encoded `apply_sources` so
-    /// the uniform write cannot overwrite an earlier step's amplitude.
+    /// Staged in stream order onto any active pending stream without forcing a GPU flush.
     pub fn set_source_value(&mut self, source_idx: usize, value: f32) -> Result<(), String> {
         let len = self.setup.sources.len();
         if source_idx >= len {
             return Err(format!("Source index {source_idx} out of bounds (len={len})"));
         }
-        if self.pending_has_encoded_sources {
-            self.flush();
+        if let Some(mut stream) = self.pending_stream.take() {
+            let res = self.encode_set_source_value(&mut stream, source_idx, value);
+            self.pending_stream = Some(stream);
+            return res;
         }
         self.setup.sources[source_idx].cpu.value = value;
         self.source_uniforms_dirty = true;
         Ok(())
     }
 
-    /// Updates all source scalar amplitudes for low-level step-by-step loops.
+    /// Updates all source scalar amplitudes for low-level step-by-step loops without flushing.
     pub fn set_source_values(&mut self, values: &[f32]) -> Result<(), String> {
         if values.len() != self.setup.sources.len() {
             return Err(format!(
@@ -538,8 +1131,10 @@ impl Simulation {
                 values.len()
             ));
         }
-        if self.pending_has_encoded_sources {
-            self.flush();
+        if let Some(mut stream) = self.pending_stream.take() {
+            let res = self.encode_set_source_values(&mut stream, values);
+            self.pending_stream = Some(stream);
+            return res;
         }
         for (source, &val) in self.setup.sources.iter_mut().zip(values.iter()) {
             source.cpu.value = val;
@@ -548,107 +1143,81 @@ impl Simulation {
         Ok(())
     }
 
-    /// Encodes external current source injection into the pending command encoder.
+    /// Encodes external current source injection into the pending stream.
     pub fn apply_sources(&mut self) {
-        self.ensure_uniforms();
-        self.ensure_step_bind_groups();
-        if self.pending_encoder.is_none() {
-            self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
-        }
-        let encoder = self.pending_encoder.as_mut().unwrap();
-        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
-        self.engine.encode_apply_sources_cached(encoder, bind_groups);
-        self.pending_has_encoded_sources = true;
+        let mut stream = self.take_or_new_pending_stream();
+        self.encode_apply_sources(&mut stream);
+        self.pending_stream = Some(stream);
     }
 
-    /// Encodes the Yee voltage (E-field + CPML `psi_v`) update into the pending command encoder.
+    /// Encodes the Yee voltage (E-field + CPML `psi_v`) update into the pending stream.
     pub fn step_voltage(&mut self) {
-        self.ensure_uniforms();
-        self.ensure_step_bind_groups();
-        if self.pending_encoder.is_none() {
-            self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
-        }
-        let encoder = self.pending_encoder.as_mut().unwrap();
-        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
-        self.engine.encode_update_voltage_cached(encoder, bind_groups);
+        let mut stream = self.take_or_new_pending_stream();
+        self.encode_step_voltage(&mut stream);
+        self.pending_stream = Some(stream);
     }
 
-    /// Encodes the Yee current (H-field + CPML `psi_i`) update into the pending command encoder
+    /// Encodes the Yee current (H-field + CPML `psi_i`) update into the pending stream
     /// and advances `current_step` by 1.
     pub fn step_current(&mut self) {
-        self.ensure_uniforms();
-        self.ensure_step_bind_groups();
-        if self.pending_encoder.is_none() {
-            self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
-        }
-        let encoder = self.pending_encoder.as_mut().unwrap();
-        let bind_groups = self.cached_bind_groups.as_ref().unwrap();
-        self.engine.encode_update_current_cached(encoder, bind_groups);
-        self.current_step += 1;
+        let mut stream = self.take_or_new_pending_stream();
+        self.encode_step_current(&mut stream);
+        self.pending_stream = Some(stream);
     }
 
     /// Encodes one complete FDTD step (`step_voltage` -> `apply_sources` -> `step_current`) into
-    /// the pending command encoder.
+    /// the pending stream.
     pub fn step_once(&mut self) {
-        self.step_voltage();
-        self.apply_sources();
-        self.step_current();
+        let mut stream = self.take_or_new_pending_stream();
+        self.encode_step_once(&mut stream);
+        self.pending_stream = Some(stream);
     }
 
-    /// Encodes a custom user GPU pass directly into the pending command encoder (e.g., between
+    /// Encodes a custom user GPU pass directly into the pending stream (e.g., between
     /// [`Simulation::step_voltage`] and [`Simulation::step_current`]).
     pub fn encode_custom<F>(&mut self, hook: F)
     where
         F: FnOnce(&wgpu::Device, &mut wgpu::CommandEncoder, &Setup),
     {
-        if self.pending_encoder.is_none() {
-            self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
-        }
-        let encoder = self.pending_encoder.as_mut().unwrap();
-        hook(&self.device, encoder, &self.setup);
+        let mut stream = self.take_or_new_pending_stream();
+        hook(&self.device, stream.encoder(), &self.setup);
+        self.pending_stream = Some(stream);
     }
 
     /// Encodes GPU sampling of all registered probes into the next sample slot of the pending
-    /// command encoder. Returns `None` if no probes are registered.
+    /// stream without forcing a flush. Returns `None` if no probes are registered.
     pub fn record_probes(&mut self) -> Option<usize> {
         if self.probes.is_empty() {
             return None;
         }
-        let next_slot = self.probes.recorded_samples();
-        if self.probes.needs_prepare(next_slot + 1) {
-            self.flush();
-            self.probes
-                .prepare(&self.queue, &self.setup.grid, next_slot + 1);
-        }
-        if self.pending_encoder.is_none() {
-            self.pending_encoder = Some(self.new_encoder("simulation:custom_loop"));
-        }
-        let encoder = self.pending_encoder.as_mut().unwrap();
-        Some(self.probes.encode_sample_next(encoder, &self.setup.grid))
+        let mut stream = self.take_or_new_pending_stream();
+        let slot = self.encode_record_probes(&mut stream);
+        self.pending_stream = Some(stream);
+        slot
     }
 
     /// Submits any pending encoded commands to the GPU queue.
     pub fn flush(&mut self) {
-        if let Some(encoder) = self.pending_encoder.take() {
-            self.queue.submit([encoder.finish()]);
-            self.pending_has_encoded_sources = false;
+        if let Some(stream) = self.pending_stream.take() {
+            stream.submit();
         }
     }
 
-    /// Flushes pending commands and blocks until all submitted GPU work completes (native only).
+    /// Flushes pending commands and waits for *this simulation's submitted work* to complete
+    /// (native only; uses a `SubmissionIndex`-scoped [`gpu_common::GpuEvent`]).
     pub fn sync(&mut self) {
-        self.flush();
+        let ev = match self.pending_stream.take() {
+            Some(stream) => stream.submit_with_event(),
+            None => self.ctx.stream(Some("simulation:sync")).submit_with_event(),
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        self.device
-            .poll(wgpu::PollType::Wait {
-                submission_index: None,
-                timeout: None,
-            })
-            .unwrap();
+        ev.wait_blocking().unwrap();
+        #[cfg(target_arch = "wasm32")]
+        let _ = ev;
     }
 
     /// Runs `steps` FDTD steps with constant current source values, packing `batch_size` steps
-    /// into each `CommandEncoder` / `queue.submit`.
+    /// into each [`GpuStream`] submission.
     ///
     /// When `record_stride` is `Some(k)` (`k >= 1`), probes are sampled on GPU whenever
     /// `current_step % k == 0` after each completed step.
@@ -658,49 +1227,28 @@ impl Simulation {
         }
         let batch_size = batch_size.max(1);
         let stride = record_stride.filter(|&s| s > 0);
-
         self.flush();
-        self.engine
-            .prepare_step_uniforms(&self.queue, &mut self.setup);
-        self.field_uniforms_dirty = false;
-        self.source_uniforms_dirty = false;
-        self.ensure_step_bind_groups();
 
         if let Some(stride) = stride
             && !self.probes.is_empty()
         {
             let new_samples = count_stride_hits(self.current_step, steps, stride);
             let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes
-                .prepare(&self.queue, &self.setup.grid, total_needed);
+            self.probes.reserve(&self.queue, total_needed);
         }
 
         let mut remaining = steps;
         while remaining > 0 {
             let chunk = remaining.min(batch_size);
-            let mut encoder = self.new_encoder("simulation:run_steps_batch");
-            for _ in 0..chunk {
-                self.engine.encode_step_fdtd_cached(
-                    &mut encoder,
-                    self.cached_bind_groups.as_ref().unwrap(),
-                );
-                self.current_step += 1;
-                if let Some(stride) = stride
-                    && !self.probes.is_empty()
-                    && self.current_step.is_multiple_of(stride)
-                {
-                    self.probes
-                        .encode_sample_next(&mut encoder, &self.setup.grid);
-                }
-            }
-            self.queue.submit([encoder.finish()]);
+            let mut stream = self.ctx.stream(Some("simulation:run_steps_batch"));
+            self.encode_steps(&mut stream, chunk, stride);
+            stream.submit();
             remaining -= chunk;
         }
     }
 
     /// Runs `waveforms.ncols()` FDTD steps driven by a precomputed `[num_sources, num_steps]`
-    /// amplitude table uploaded once to the GPU, packing `batch_size` steps into each
-    /// `CommandEncoder`.
+    /// amplitude table, packing `batch_size` steps into each [`GpuStream`] submission.
     pub fn run_with_waveforms(
         &mut self,
         waveforms: &Array2<f32>,
@@ -720,58 +1268,59 @@ impl Simulation {
         }
         let batch_size = batch_size.max(1);
         let stride = record_stride.filter(|&s| s > 0);
-
         self.flush();
-        self.engine
-            .prepare_step_uniforms(&self.queue, &mut self.setup);
-        self.field_uniforms_dirty = false;
-        self.source_uniforms_dirty = false;
-        self.ensure_step_bind_groups();
-
-        let table = GpuWaveformTable::from_array(&self.device, &self.queue, waveforms);
 
         if let Some(stride) = stride
             && !self.probes.is_empty()
         {
             let new_samples = count_stride_hits(self.current_step, total_steps, stride);
             let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes
-                .prepare(&self.queue, &self.setup.grid, total_needed);
+            self.probes.reserve(&self.queue, total_needed);
         }
 
         let mut step_offset = 0;
         while step_offset < total_steps {
             let chunk = (total_steps - step_offset).min(batch_size);
-            let mut encoder = self.new_encoder("simulation:run_waveforms_batch");
+            let mut stream = self.ctx.stream(Some("simulation:run_waveforms_batch"));
+            self.ensure_uniforms_on_stream(&mut stream);
+            self.ensure_step_bind_groups();
+
+            if let Some(stride) = stride
+                && !self.probes.is_empty()
+            {
+                let new_samples = count_stride_hits(self.current_step, chunk, stride);
+                let total_needed = self.probes.recorded_samples() + new_samples;
+                self.probes
+                    .prepare_stream(&mut stream, &self.setup.grid, total_needed);
+            }
+
             for local in 0..chunk {
                 let wf_step = step_offset + local;
-                table.encode_copy_step_to_sources(&mut encoder, &self.setup, wf_step);
-                self.engine.encode_step_fdtd_cached(
-                    &mut encoder,
-                    self.cached_bind_groups.as_ref().unwrap(),
-                );
+                for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
+                    source
+                        .stage_value(&mut stream, waveforms[[src_idx, wf_step]])
+                        .map_err(|e| e.to_string())?;
+                }
+                let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+                self.engine
+                    .encode_step_fdtd_cached(stream.encoder(), bind_groups);
                 self.current_step += 1;
                 if let Some(stride) = stride
                     && !self.probes.is_empty()
                     && self.current_step.is_multiple_of(stride)
                 {
                     self.probes
-                        .encode_sample_next(&mut encoder, &self.setup.grid);
+                        .encode_sample_next_stream(&mut stream, &self.setup.grid);
                 }
             }
-            self.queue.submit([encoder.finish()]);
+            stream.submit();
             step_offset += chunk;
-        }
-
-        for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
-            source.cpu.value = waveforms[[src_idx, total_steps - 1]];
         }
         Ok(())
     }
 
     /// Runs `steps` FDTD steps using a streaming generator `source_fn(step_index, source_index)`
-    /// evaluated per batch into a reusable GPU staging table, packing `batch_size` steps into each
-    /// `CommandEncoder`.
+    /// staged directly onto each batch's [`GpuStream`], packing `batch_size` steps per submission.
     pub fn run_with_generator<F>(
         &mut self,
         steps: usize,
@@ -786,83 +1335,53 @@ impl Simulation {
         }
         let batch_size = batch_size.max(1);
         let stride = record_stride.filter(|&s| s > 0);
-        let num_sources = self.setup.sources.len();
-
         self.flush();
-        self.engine
-            .prepare_step_uniforms(&self.queue, &mut self.setup);
-        self.field_uniforms_dirty = false;
-        self.source_uniforms_dirty = false;
-        self.ensure_step_bind_groups();
 
         if let Some(stride) = stride
             && !self.probes.is_empty()
         {
             let new_samples = count_stride_hits(self.current_step, steps, stride);
             let total_needed = self.probes.recorded_samples() + new_samples;
-            self.probes
-                .prepare(&self.queue, &self.setup.grid, total_needed);
+            self.probes.reserve(&self.queue, total_needed);
         }
 
-        let need_new_table = match &self.chunk_waveforms {
-            Some(t) => t.num_sources() != num_sources || t.num_steps() < batch_size.min(steps),
-            None => true,
-        };
-        if need_new_table && num_sources > 0 {
-            self.chunk_waveforms = Some(GpuWaveformTable::new(
-                &self.device,
-                num_sources,
-                batch_size.min(steps),
-            ));
-        }
-
-        let mut host_chunk = vec![0.0f32; num_sources * batch_size.min(steps)];
         let mut remaining = steps;
         while remaining > 0 {
             let chunk = remaining.min(batch_size);
             let chunk_start_step = self.current_step;
+            let mut stream = self.ctx.stream(Some("simulation:run_generator_batch"));
+            self.ensure_uniforms_on_stream(&mut stream);
+            self.ensure_step_bind_groups();
 
-            if num_sources > 0 {
-                let active_len = num_sources * chunk;
-                for src_idx in 0..num_sources {
-                    for local in 0..chunk {
-                        host_chunk[src_idx * chunk + local] =
-                            source_fn(chunk_start_step + local, src_idx);
-                    }
-                }
-                self.chunk_waveforms
-                    .as_ref()
-                    .unwrap()
-                    .write_rows(&self.queue, &host_chunk[..active_len], chunk);
+            if let Some(stride) = stride
+                && !self.probes.is_empty()
+            {
+                let new_samples = count_stride_hits(self.current_step, chunk, stride);
+                let total_needed = self.probes.recorded_samples() + new_samples;
+                self.probes
+                    .prepare_stream(&mut stream, &self.setup.grid, total_needed);
             }
 
-            let mut encoder = self.new_encoder("simulation:run_generator_batch");
             for local in 0..chunk {
-                if let Some(table) = &self.chunk_waveforms
-                    && num_sources > 0
-                {
-                    table.encode_copy_step_to_sources(&mut encoder, &self.setup, local);
+                for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
+                    let val = source_fn(chunk_start_step + local, src_idx);
+                    source
+                        .stage_value(&mut stream, val)
+                        .expect("source value staging must succeed");
                 }
-                self.engine.encode_step_fdtd_cached(
-                    &mut encoder,
-                    self.cached_bind_groups.as_ref().unwrap(),
-                );
+                let bind_groups = self.cached_bind_groups.as_ref().unwrap();
+                self.engine
+                    .encode_step_fdtd_cached(stream.encoder(), bind_groups);
                 self.current_step += 1;
                 if let Some(stride) = stride
                     && !self.probes.is_empty()
                     && self.current_step.is_multiple_of(stride)
                 {
                     self.probes
-                        .encode_sample_next(&mut encoder, &self.setup.grid);
+                        .encode_sample_next_stream(&mut stream, &self.setup.grid);
                 }
             }
-            self.queue.submit([encoder.finish()]);
-
-            if num_sources > 0 {
-                for (src_idx, source) in self.setup.sources.iter_mut().enumerate() {
-                    source.cpu.value = host_chunk[src_idx * chunk + (chunk - 1)];
-                }
-            }
+            stream.submit();
             remaining -= chunk;
         }
     }
@@ -885,36 +1404,10 @@ impl Simulation {
     /// (`sum(Ix^2 + Iy^2 + Iz^2)`) energy proxies on GPU using an internal probe recorder that does
     /// not disturb user-registered probes.
     pub async fn sample_domain_energies(&mut self) -> (f32, f32) {
-        self.flush();
-        if self.energy_monitor.is_none() {
-            let mut monitor = ProbeRecorder::new(self.device.clone());
-            for component in FieldComponent::ALL {
-                let spec = ProbeSpec::domain_energy(
-                    format!("_energy_{component:?}"),
-                    component,
-                    &self.setup.grid,
-                );
-                monitor
-                    .add_probe(&self.setup.grid, spec)
-                    .expect("domain energy probe is always valid");
-            }
-            self.energy_monitor = Some(monitor);
-        }
-        let monitor = self.energy_monitor.as_mut().unwrap();
-        monitor.clear_samples();
-        if monitor.needs_prepare(1) {
-            monitor.prepare(&self.queue, &self.setup.grid, 1);
-        }
-        let mut stream = self.ctx.stream(Some("simulation:sample_domain_energies"));
-        monitor.encode_sample_at(stream.encoder(), &self.setup.grid, 0);
-        let rb = monitor
-            .encode_read_all(&mut stream)
-            .expect("energy monitor must produce a readback");
+        let mut stream = self.stream(Some("simulation:sample_domain_energies"));
+        let rb = self.encode_sample_energies(&mut stream);
         stream.submit();
-        let row = rb.await.expect("Failed to read domain energies");
-        let e_v = row[[0, 0]] + row[[0, 1]] + row[[0, 2]];
-        let e_i = row[[0, 3]] + row[[0, 4]] + row[[0, 5]];
-        (e_v, e_i)
+        rb.await.expect("Failed to read domain energies")
     }
 
     /// Runs FDTD steps with constant current sources until both electric and magnetic domain
@@ -950,105 +1443,21 @@ impl Simulation {
         waveforms: Option<&Array2<f32>>,
         config: DecayStopConfig,
     ) -> Result<DecayStopResult, String> {
-        if !config.decay_db.is_finite() || config.decay_db >= 0.0 {
-            return Err(format!(
-                "decay_db must be finite and negative (e.g. -50.0), got {}",
-                config.decay_db
-            ));
-        }
-        if config.check_every == 0 {
-            return Err("check_every must be >= 1".to_owned());
-        }
-        if config.max_steps == 0 {
-            return Ok(DecayStopResult {
-                steps_run: 0,
-                converged: false,
-                peak_energy: 0.0,
-                final_energy: 0.0,
-                final_decay_db: f32::NEG_INFINITY,
-            });
-        }
-
-        let batch_size = config.batch_size.max(1);
-        let threshold_ratio = 10.0f64.powf((config.decay_db as f64) / 10.0);
-        let wf_len = waveforms.map_or(0, |w| w.ncols());
-        let num_sources = self.setup.sources.len();
-
-        let mut steps_run = 0usize;
-        let mut peak_v = 0.0f64;
-        let mut peak_i = 0.0f64;
-        let mut final_v = 0.0f64;
-        let mut final_decay_db = f32::NEG_INFINITY;
-        let mut converged = false;
-        let mut sources_zeroed = false;
-
-        // Seed peak energy from any fields already present before this call (e.g. ringdown after
-        // an earlier waveform call).
-        let (init_v, init_i) = self.sample_domain_energies().await;
-        if !init_v.is_finite() || !init_i.is_finite() {
-            return Err("Field energy is non-finite before starting run_until_decayed".to_owned());
-        }
-        peak_v = peak_v.max(init_v as f64);
-        peak_i = peak_i.max(init_i as f64);
-
-        while steps_run < config.max_steps {
-            let remaining = config.max_steps - steps_run;
-            let chunk = if let Some(wf) = waveforms
-                && steps_run < wf_len
-            {
-                let wf_rem = wf_len - steps_run;
-                let n = config.check_every.min(remaining).min(wf_rem);
-                let slice = wf.slice(s![.., steps_run..steps_run + n]).to_owned();
-                self.run_with_waveforms(&slice, batch_size, config.record_stride)?;
-                n
-            } else {
-                if waveforms.is_some() && !sources_zeroed && num_sources > 0 {
-                    let zeros = vec![0.0f32; num_sources];
-                    self.set_source_values(&zeros)?;
-                    sources_zeroed = true;
+        let mut tracker = DecayStopTracker::new(config, waveforms.map(Array2::ncols))?;
+        loop {
+            match self.enqueue_decay_step(&tracker, waveforms)? {
+                DecayStepOutcome::Finished(res) => return Ok(res),
+                DecayStepOutcome::PendingEnergy {
+                    steps_encoded,
+                    energy,
+                } => {
+                    let (e_v, e_i) = energy.await.map_err(|e| e.to_string())?;
+                    if let Some(res) = tracker.observe_energy(steps_encoded, e_v, e_i)? {
+                        return Ok(res);
+                    }
                 }
-                let n = config.check_every.min(remaining);
-                self.run_steps(n, batch_size, config.record_stride);
-                n
-            };
-            steps_run += chunk;
-
-            let (e_v, e_i) = self.sample_domain_energies().await;
-            if !e_v.is_finite() || !e_i.is_finite() {
-                return Err(format!(
-                    "Field energy became non-finite at step {}",
-                    self.current_step
-                ));
-            }
-            let e_v_f64 = e_v as f64;
-            let e_i_f64 = e_i as f64;
-            peak_v = peak_v.max(e_v_f64);
-            peak_i = peak_i.max(e_i_f64);
-            final_v = e_v_f64;
-
-            let ratio_v = if peak_v > 0.0 { e_v_f64 / peak_v } else { 0.0 };
-            let ratio_i = if peak_i > 0.0 { e_i_f64 / peak_i } else { 0.0 };
-            let ratio = ratio_v.max(ratio_i);
-            let has_energy = peak_v > 0.0 || peak_i > 0.0;
-            final_decay_db = if !has_energy || ratio <= 0.0 {
-                f32::NEG_INFINITY
-            } else {
-                (10.0 * ratio.log10()) as f32
-            };
-
-            if steps_run >= config.min_steps && has_energy && ratio <= threshold_ratio {
-                converged = true;
-                break;
             }
         }
-
-        Ok(DecayStopResult {
-            steps_run,
-            converged,
-            peak_energy: peak_v as f32,
-            final_energy: final_v as f32,
-            final_decay_db,
-        })
     }
 
     /// Runs the simulation until `condition` is satisfied (`FixedSteps`, `TransitTime` /
@@ -1172,20 +1581,23 @@ impl Simulation {
         self.begin_read_subvolume(component, [0, 0, 0], None, [1, 1, 1])
     }
 
-    fn ensure_uniforms(&mut self) {
+    fn take_or_new_pending_stream(&mut self) -> GpuStream {
+        self.pending_stream
+            .take()
+            .unwrap_or_else(|| self.ctx.stream(Some("simulation:custom_loop")))
+    }
+
+    fn ensure_uniforms_on_stream(&mut self, stream: &mut GpuStream) {
         if self.field_uniforms_dirty {
-            if self.pending_encoder.is_some() {
-                self.flush();
-            }
-            self.engine.prepare_field_uniforms(&self.queue, &self.setup);
+            self.engine
+                .stage_field_uniforms(stream, &self.setup)
+                .expect("field uniform staging must succeed");
             self.field_uniforms_dirty = false;
         }
         if self.source_uniforms_dirty {
-            if self.pending_has_encoded_sources {
-                self.flush();
-            }
             self.engine
-                .prepare_source_uniforms(&self.queue, &mut self.setup);
+                .stage_source_uniforms(stream, &mut self.setup)
+                .expect("source uniform staging must succeed");
             self.source_uniforms_dirty = false;
         }
     }
@@ -1194,10 +1606,5 @@ impl Simulation {
         if self.cached_bind_groups.is_none() {
             self.cached_bind_groups = Some(self.engine.create_step_bind_groups(&self.setup));
         }
-    }
-
-    fn new_encoder(&self, label: &str) -> wgpu::CommandEncoder {
-        self.device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some(label) })
     }
 }

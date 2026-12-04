@@ -1,6 +1,7 @@
 use cgmath::Vector3;
 use ndarray::Array2;
 use gpu_common::{
+    GpuError, GpuStream,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
     primitives::{Axis3D, HasAxis3D},
 };
@@ -56,7 +57,7 @@ impl GpuCurrentSource {
         }
     }
 
-    pub fn write(&mut self, queue: &wgpu::Queue, data_size: Vector3<usize>) {
+    fn fill_params(&mut self, data_size: Vector3<usize>) {
         self.binding.cpu.data_size_x = data_size.x as u32;
         self.binding.cpu.data_size_y = data_size.y as u32;
         self.binding.cpu.data_size_z = data_size.z as u32;
@@ -67,7 +68,28 @@ impl GpuCurrentSource {
         self.binding.cpu.source_offset_y = self.cpu.offset.y;
         self.binding.cpu.source_offset_z = self.cpu.offset.z;
         self.binding.cpu.i_source = self.cpu.value;
+    }
+
+    pub fn write(&mut self, queue: &wgpu::Queue, data_size: Vector3<usize>) {
+        self.fill_params(data_size);
         self.binding.write(queue);
+    }
+
+    /// Stream-ordered full uniform upload onto `stream`.
+    pub fn stage_write(
+        &mut self,
+        stream: &mut GpuStream,
+        data_size: Vector3<usize>,
+    ) -> Result<(), GpuError> {
+        self.fill_params(data_size);
+        self.binding.stage_write(stream)
+    }
+
+    /// Stream-ordered 4-byte amplitude update (`i_source`) onto `stream` without flushing.
+    pub fn stage_value(&mut self, stream: &mut GpuStream, value: f32) -> Result<(), GpuError> {
+        self.cpu.value = value;
+        self.binding.cpu.i_source = value;
+        stream.stage_pod(&self.binding.gpu.data, I_SOURCE_BYTE_OFFSET, &value)
     }
 }
 
@@ -511,6 +533,23 @@ impl Engine {
         self.params_update_current.write(queue);
     }
 
+    /// Stream-ordered uniform upload for voltage and current update kernels.
+    pub fn stage_field_uniforms(
+        &mut self,
+        stream: &mut GpuStream,
+        setup: &Setup,
+    ) -> Result<(), GpuError> {
+        self.params_update_voltage.cpu.size_x = setup.size.x as u32;
+        self.params_update_voltage.cpu.size_y = setup.size.y as u32;
+        self.params_update_voltage.cpu.size_z = setup.size.z as u32;
+        self.params_update_voltage.cpu.pec_boundary = u32::from(setup.grid.pml.is_enabled());
+        self.params_update_voltage.stage_write(stream)?;
+        self.params_update_current.cpu.size_x = setup.size.x as u32;
+        self.params_update_current.cpu.size_y = setup.size.y as u32;
+        self.params_update_current.cpu.size_z = setup.size.z as u32;
+        self.params_update_current.stage_write(stream)
+    }
+
     /// Uploads geometry metadata and current CPU amplitudes for every source in `setup.sources`.
     pub fn prepare_source_uniforms(&self, queue: &wgpu::Queue, setup: &mut Setup) {
         for source in setup.sources.iter_mut() {
@@ -523,6 +562,25 @@ impl Engine {
             };
             source.write(queue, data_size);
         }
+    }
+
+    /// Stream-ordered geometry metadata and amplitude upload for every source in `setup.sources`.
+    pub fn stage_source_uniforms(
+        &self,
+        stream: &mut GpuStream,
+        setup: &mut Setup,
+    ) -> Result<(), GpuError> {
+        for source in setup.sources.iter_mut() {
+            let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
+            let [nz, ny, nx] = voltage.gpu.shape;
+            let data_size = Vector3 {
+                x: nx,
+                y: ny,
+                z: nz,
+            };
+            source.stage_write(stream, data_size)?;
+        }
+        Ok(())
     }
 
     /// Uploads all uniforms required before calling `encode_apply_sources`,

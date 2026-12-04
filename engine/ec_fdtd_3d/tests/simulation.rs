@@ -646,3 +646,147 @@ async fn probe_spatial_and_temporal_stride_match_cpu_reference() {
         "strided mean mismatch: gpu={gpu_mean}, cpu={cpu_mean}"
     );
 }
+
+#[pollster::test]
+async fn single_gpu_stream_composes_varying_sources_probes_energies_and_slices() {
+    let (device, queue) = get_test_harness().await;
+    let steps = 12usize;
+
+    let mut wf = Array2::<f32>::zeros((1, steps));
+    for t in 0..steps {
+        let env = (-((t as f32 - 5.0) / 2.5).powi(2)).exp();
+        wf[[0, t]] = env * ((t as f32) * 0.4).sin() + 0.15 * env;
+    }
+
+    // Reference via `run_with_waveforms`.
+    let mut sim_ref = Simulation::new_baked(
+        device.clone(),
+        queue.clone(),
+        build_compact_dipole(device.clone()),
+    );
+    let probe = ProbeSpec::domain_max_abs(
+        "vz_max",
+        FieldComponent::Voltage(Axis3D::Z),
+        &sim_ref.setup().grid,
+    );
+    sim_ref.add_probe(probe.clone()).unwrap();
+    sim_ref.run_with_waveforms(&wf, 4, Some(1)).unwrap();
+    let ref_probes = sim_ref.read_probes().await;
+    let ref_energy = sim_ref.sample_domain_energies().await;
+    let ref_slice = sim_ref
+        .begin_read_slice(FieldComponent::Voltage(Axis3D::Z), Axis3D::Z, 10, [1, 1])
+        .unwrap()
+        .await
+        .unwrap();
+
+    // Composed run: ALL 12 varying-amplitude steps + probe sampling + probe readback +
+    // domain energy reduction + 2D slice extraction + completion event in ONE `GpuStream`!
+    let mut sim = Simulation::new_baked(
+        device.clone(),
+        queue.clone(),
+        build_compact_dipole(device),
+    );
+    sim.add_probe(probe).unwrap();
+
+    let mut stream = sim.stream(Some("composed_step3_stream"));
+    for t in 0..steps {
+        sim.encode_set_source_value(&mut stream, 0, wf[[0, t]])
+            .unwrap();
+        sim.encode_step_once(&mut stream);
+        let slot = sim.encode_record_probes(&mut stream).unwrap();
+        assert_eq!(slot, t);
+    }
+    let probes_rb = sim
+        .encode_read_probes(&mut stream)
+        .expect("probes recorded on stream");
+    let energy_rb = sim.encode_sample_energies(&mut stream);
+    let slice_rb = sim
+        .encode_read_slice(
+            &mut stream,
+            FieldComponent::Voltage(Axis3D::Z),
+            Axis3D::Z,
+            10,
+            [1, 1],
+        )
+        .unwrap();
+    let done = stream.submit_with_event();
+
+    let (done_res, got_probes, got_energy, got_slice) =
+        futures::future::join4(done, probes_rb, energy_rb, slice_rb).await;
+    done_res.unwrap();
+    let got_probes = got_probes.unwrap();
+    let got_energy = got_energy.unwrap();
+    let got_slice = got_slice.unwrap();
+
+    assert_eq!(got_probes.shape(), ref_probes.shape());
+    let max_probe_diff = got_probes
+        .iter()
+        .zip(ref_probes.iter())
+        .fold(0.0f32, |acc, (&a, &b)| acc.max((a - b).abs()));
+    assert!(
+        max_probe_diff <= 1e-6,
+        "composed stream probes diverged: max_diff={max_probe_diff}"
+    );
+    assert!((got_energy.0 - ref_energy.0).abs() <= 1e-5 * ref_energy.0.abs() + 1e-6);
+    assert!((got_energy.1 - ref_energy.1).abs() <= 1e-5 * ref_energy.1.abs() + 1e-6);
+    assert_eq!(got_slice, ref_slice);
+}
+
+#[pollster::test]
+async fn non_blocking_decay_stop_tracker_matches_run_until_decayed() {
+    use ec_fdtd_3d::simulation::{DecayStepOutcome, DecayStopConfig, DecayStopTracker};
+
+    let (device, queue) = get_test_harness().await;
+    let mut wf = Array2::<f32>::zeros((1, 10));
+    for t in 0..10 {
+        wf[[0, t]] = (-((t as f32 - 4.0) / 1.5).powi(2)).exp();
+    }
+    let cfg = DecayStopConfig {
+        decay_db: -10.0,
+        min_steps: 16,
+        max_steps: 128,
+        check_every: 16,
+        batch_size: 16,
+        record_stride: None,
+    };
+
+    let mut sim_ref = Simulation::new_baked(
+        device.clone(),
+        queue.clone(),
+        build_compact_dipole(device.clone()),
+    );
+    let expected = sim_ref
+        .run_with_waveforms_until_decayed(&wf, cfg)
+        .await
+        .unwrap();
+
+    // Drive the exact same simulation via `DecayStopTracker` + `enqueue_decay_step`, verifying
+    // `sim` is freely inspectable while `energy` is in flight (no `&mut Simulation` held across `.await`).
+    let mut sim = Simulation::new_baked(
+        device.clone(),
+        queue,
+        build_compact_dipole(device),
+    );
+    let mut tracker = DecayStopTracker::new(cfg, Some(wf.ncols())).unwrap();
+    let got = loop {
+        match sim.enqueue_decay_step(&tracker, Some(&wf)).unwrap() {
+            DecayStepOutcome::Finished(res) => break res,
+            DecayStepOutcome::PendingEnergy {
+                steps_encoded,
+                energy,
+            } => {
+                // Borrow `sim` while `energy` readback is still in flight on GPU!
+                assert_eq!(sim.current_step(), tracker.steps_run() + steps_encoded);
+                let (e_v, e_i) = energy.await.unwrap();
+                if let Some(res) = tracker.observe_energy(steps_encoded, e_v, e_i).unwrap() {
+                    break res;
+                }
+            }
+        }
+    };
+
+    assert_eq!(got.steps_run, expected.steps_run);
+    assert_eq!(got.converged, expected.converged);
+    assert!((got.peak_energy - expected.peak_energy).abs() <= 1e-5 * expected.peak_energy.abs() + 1e-6);
+    assert!((got.final_decay_db - expected.final_decay_db).abs() <= 1e-4);
+}
