@@ -4,10 +4,11 @@
 use ec_fdtd_scenarios::{
     Scenario,
     cases::stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
+    flush_scenario_probes,
     rf_math::{cascaded_line_sparams, extract_thru_deembedded_sparams},
+    step_scenario,
 };
 use gpu_common::tests::get_test_context;
-use ndarray::Array2;
 
 #[pollster::test]
 async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
@@ -17,20 +18,20 @@ async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
 
     // 1. Uniform feed thru line reference.
     let (mut sim_thru, sc_thru) =
-        SteppedMicrostripScenario::build(ctx.clone(), thru_spec).unwrap();
-    let dt = sim_thru.setup().grid.dt as f64;
-    let pulse = sc_thru.pulse_waveform();
-    let wf = Array2::from_shape_vec((1, pulse.len()), pulse.to_vec()).unwrap();
-    sim_thru.run_with_waveforms(&wf, 64, Some(1)).unwrap();
-    let raw_thru = sim_thru.read_probes().await;
-    let net_thru = sc_thru.extract_network(&raw_thru, dt, None, 4096);
+        SteppedMicrostripScenario::build(ctx.stream(Some("thru")), thru_spec).unwrap();
+    let dt = sim_thru.dt();
+    let n_steps = sc_thru.pulse_waveform().len();
+    step_scenario(&mut sim_thru, &sc_thru, n_steps);
+    flush_scenario_probes(&mut sim_thru, &sc_thru).await;
+    let net_thru = sc_thru.extract_network(dt, None, 4096);
 
     // 2. Stepped-impedance DUT referenced to feed line impedance.
     let (mut sim_dut, sc_dut) =
-        SteppedMicrostripScenario::build(ctx, step_spec.clone()).unwrap();
-    sim_dut.run_with_waveforms(&wf, 64, Some(1)).unwrap();
-    let raw_dut = sim_dut.read_probes().await;
-    let net_dut = sc_dut.extract_network(&raw_dut, dt, Some(net_thru.z_ref_ohms), 4096);
+        SteppedMicrostripScenario::build(ctx.stream(Some("dut")), step_spec.clone())
+            .unwrap();
+    step_scenario(&mut sim_dut, &sc_dut, n_steps);
+    flush_scenario_probes(&mut sim_dut, &sc_dut).await;
+    let net_dut = sc_dut.extract_network(dt, Some(net_thru.z_ref_ohms), 4096);
 
     let (s11_thru, s21_thru) = extract_thru_deembedded_sparams(&net_dut, &net_thru);
 
@@ -79,15 +80,29 @@ async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
     }
 
     assert!(band_count >= 5);
-    assert!(max_s11_pw_thru < 0.03, "S11 power-wave vs thru diff={max_s11_pw_thru:.4}");
-    assert!(max_s21_pw_thru < 0.04, "S21 power-wave vs thru diff={max_s21_pw_thru:.4}");
+    assert!(
+        max_s11_pw_thru < 0.03,
+        "S11 power-wave vs thru diff={max_s11_pw_thru:.4}"
+    );
+    assert!(
+        max_s21_pw_thru < 0.04,
+        "S21 power-wave vs thru diff={max_s21_pw_thru:.4}"
+    );
     assert!(max_s11_th < 0.06, "S11 vs ABCD diff={max_s11_th:.4}");
     assert!(max_s21_th < 0.06, "S21 vs ABCD diff={max_s21_th:.4}");
-    assert!(qtr_peak > 0.48, "expected quarter-wave peak > 0.48, got {qtr_peak:.3}");
-    assert!(half_dip < 0.15, "expected half-wave dip < 0.15, got {half_dip:.3}");
-    assert!(min_pow > 0.92 && max_pow < 1.09, "power balance={min_pow:.3}..{max_pow:.3}");
+    assert!(
+        qtr_peak > 0.48,
+        "expected quarter-wave peak > 0.48, got {qtr_peak:.3}"
+    );
+    assert!(
+        half_dip < 0.15,
+        "expected half-wave dip < 0.15, got {half_dip:.3}"
+    );
+    assert!(
+        min_pow > 0.92 && max_pow < 1.09,
+        "power balance={min_pow:.3}..{max_pow:.3}"
+    );
 
-    // Also verify the Scenario::evaluate report passes directly!
-    let report = sc_dut.evaluate(&raw_dut, dt);
+    let report = sc_dut.evaluate(sim_dut.current_step(), dt);
     report.assert_all_passed("stepped_impedance_microstrip");
 }

@@ -13,10 +13,12 @@ pub mod setups;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::PmlConfig,
-    simulation::{Simulation, StopCondition},
+    field_component::FieldVector,
+    probes::{ProbeHandle, VectorProbeSpec},
+    runner::SourceHandle,
+    simulation::Simulation,
 };
-use gpu_common::{GpuContext, primitives::Axis3D};
-use ndarray::Array2;
+use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
 
 use crate::{
     cases::{
@@ -33,18 +35,83 @@ use crate::{
     setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
 };
 
+/// Computes the step count covering `pulse_duration_s` plus `transits` one-way wave transits
+/// across `path_length_m` in a medium with effective permittivity `eps_eff`.
+pub fn transit_steps(
+    path_length_m: f64,
+    eps_eff: f64,
+    transits: f64,
+    pulse_duration_s: f64,
+    dt: f64,
+) -> usize {
+    let v_phase = rf_math::C0_SI / eps_eff.max(1.0).sqrt();
+    let t_total = pulse_duration_s.max(0.0) + transits.max(0.0) * (path_length_m.max(0.0) / v_phase);
+    (t_total / dt).ceil().max(1.0) as usize
+}
+
+/// Computes the step count covering `pulse_duration_s` plus `reflections` round-trip transits
+/// (`2 * reflections` one-way transits) along `line_length_m`.
+pub fn reflection_steps(
+    line_length_m: f64,
+    eps_eff: f64,
+    reflections: f64,
+    pulse_duration_s: f64,
+    dt: f64,
+) -> usize {
+    transit_steps(line_length_m, eps_eff, 2.0 * reflections, pulse_duration_s, dt)
+}
+
+/// Configuration for running a [`BuiltScenario`] until total domain electromagnetic energy decays
+/// below a threshold relative to peak energy using a composable 3-axis energy probe.
+#[derive(Clone, Copy, Debug)]
+pub struct DecayRunConfig {
+    pub min_steps: usize,
+    pub max_steps: usize,
+    pub check_interval: usize,
+    pub decay_db: f64,
+    pub consecutive_checks: usize,
+}
+
+impl Default for DecayRunConfig {
+    fn default() -> Self {
+        Self {
+            min_steps: 200,
+            max_steps: 6000,
+            check_interval: 100,
+            decay_db: -45.0,
+            consecutive_checks: 3,
+        }
+    }
+}
+
+/// Outcome returned by [`BuiltScenario::run_until_decayed`].
+#[derive(Clone, Copy, Debug)]
+pub struct DecayRunResult {
+    pub steps_run: usize,
+    pub peak_energy: f64,
+    pub final_energy: f64,
+    pub converged: bool,
+}
+
 /// Unified interface implemented by every built-in validation / demonstration scenario.
+///
+/// Each scenario owns its typed [`SourceHandle`]s and [`ProbeHandle`]s directly and reads its own
+/// probes' histories in [`Scenario::evaluate`].
 pub trait Scenario {
     fn title(&self) -> String;
     fn description(&self) -> &'static str;
     fn suggested_z_slice(&self) -> usize;
     fn recommended_steps(&self) -> usize;
-    /// Physics-driven stop condition for this scenario (defaults to `FixedSteps(recommended_steps())`).
-    fn stop_condition(&self, _dt: f64) -> StopCondition {
-        StopCondition::FixedSteps(self.recommended_steps())
+    /// Dynamic source handles attached to the simulation in `source_idx` order.
+    fn sources(&self) -> &[SourceHandle];
+    /// Scalar probe handles sampled on each cadence step and awaited on evaluation.
+    fn probes(&self) -> Vec<&ProbeHandle>;
+    /// Temporal sampling cadence in FDTD steps (`1` = sample every step).
+    fn sample_stride(&self) -> usize {
+        1
     }
     fn source_sample(&self, step: usize, source_idx: usize) -> f32;
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport;
+    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport;
 }
 
 /// Catalog identifier for every built-in scenario selectable in tests and the visualiser UI.
@@ -292,53 +359,184 @@ pub enum ScenarioConfig {
 
 impl ScenarioConfig {
     pub fn build(&self, ctx: GpuContext) -> Result<BuiltScenario, String> {
+        let stream = ctx.stream(Some("scenario"));
+        self.build_on_stream(stream)
+    }
+
+    pub fn build_on_stream(&self, stream: GpuStream) -> Result<BuiltScenario, String> {
         let (sim, scenario): (Simulation, Box<dyn Scenario>) = match self.clone() {
             Self::Dipole(c) => {
-                let (s, sc) = DipoleScenario::build(ctx, c)?;
+                let (s, sc) = DipoleScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::SingleEnded(c) => {
-                let (s, sc) = SingleEndedMicrostripScenario::build(ctx, c)?;
+                let (s, sc) = SingleEndedMicrostripScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::Differential(c) => {
-                let (s, sc) = DifferentialPairScenario::build(ctx, c)?;
+                let (s, sc) = DifferentialPairScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::CpmlLine(c) => {
-                let (s, sc) = CpmlLineScenario::build(ctx, c)?;
+                let (s, sc) = CpmlLineScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::MicrostripZ0(c) => {
-                let (s, sc) = MicrostripZ0Scenario::build(ctx, c)?;
+                let (s, sc) = MicrostripZ0Scenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::CoupledMicrostrip(c) => {
-                let (s, sc) = CoupledMicrostripScenario::build(ctx, c)?;
+                let (s, sc) = CoupledMicrostripScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::SteppedImpedance(c) => {
-                let (s, sc) = SteppedMicrostripScenario::build(ctx, c)?;
+                let (s, sc) = SteppedMicrostripScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::LumpedLoad(c) => {
-                let (s, sc) = LumpedLoadScenario::build(ctx, c)?;
+                let (s, sc) = LumpedLoadScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::LumpedRc(c) => {
-                let (s, sc) = LumpedRcScenario::build(ctx, c)?;
+                let (s, sc) = LumpedRcScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::LumpedLc(c) => {
-                let (s, sc) = LumpedLcScenario::build(ctx, c)?;
+                let (s, sc) = LumpedLcScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::PhasedArray(c) => {
-                let (s, sc) = PhasedArrayScenario::build(ctx, c)?;
+                let (s, sc) = PhasedArrayScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
         };
         Ok(BuiltScenario { sim, scenario })
+    }
+}
+
+/// Encodes `steps` FDTD iterations for `scenario` onto `sim`'s [`GpuStream`], updating sources,
+/// sampling scenario probes at `scenario.sample_stride()`, and flushing every 64 steps for
+/// GPU/CPU pipelining. Does not force a trailing flush so callers can interleave extra probes or
+/// operations on the same stream.
+pub fn encode_scenario_steps<S: Scenario + ?Sized>(sim: &mut Simulation, scenario: &S, steps: usize) {
+    if steps == 0 {
+        return;
+    }
+    let stride = scenario.sample_stride().max(1);
+    let sources: Vec<SourceHandle> = scenario.sources().to_vec();
+    let probes: Vec<ProbeHandle> = scenario.probes().into_iter().cloned().collect();
+    let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
+    let mut updates: Vec<(SourceHandle, f32)> = Vec::with_capacity(sources.len());
+
+    for _ in 0..steps {
+        let cur_step = sim.current_step();
+        if !sources.is_empty() {
+            updates.clear();
+            for (idx, &handle) in sources.iter().enumerate() {
+                updates.push((handle, scenario.source_sample(cur_step, idx)));
+            }
+            sim.update_sources(&updates)
+                .expect("scenario source handles are valid");
+        }
+        sim.step();
+        let after_step = sim.current_step();
+        if !probe_refs.is_empty() && (after_step - 1) % stride == 0 {
+            let _ = sim
+                .sample_probes(&probe_refs)
+                .expect("scenario probe handles are valid");
+        }
+        if after_step % 64 == 0 {
+            sim.flush();
+        }
+    }
+}
+
+/// Steps `steps` FDTD iterations for `scenario` and flushes the stream.
+pub fn step_scenario<S: Scenario + ?Sized>(sim: &mut Simulation, scenario: &S, steps: usize) {
+    if steps == 0 {
+        return;
+    }
+    encode_scenario_steps(sim, scenario, steps);
+    sim.flush();
+}
+
+/// Flushes partial GPU probe batches and awaits all in-flight readbacks for `scenario`'s probes.
+pub async fn flush_scenario_probes<S: Scenario + ?Sized>(sim: &mut Simulation, scenario: &S) {
+    let probes: Vec<ProbeHandle> = scenario.probes().into_iter().cloned().collect();
+    let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
+    if !probe_refs.is_empty() {
+        let _ = sim
+            .flush_probes(&probe_refs)
+            .expect("scenario probe handles are valid");
+        sim.flush();
+        for p in &probes {
+            let _ = p.read_history().await;
+        }
+    }
+}
+
+/// Runs `scenario` until a dynamically attached 3-axis domain energy probe (`batch_size = 1`)
+/// decays `cfg.decay_db` below peak energy for `cfg.consecutive_checks` consecutive checks (or
+/// until `cfg.max_steps` is reached), then flushes all scenario probes.
+pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
+    sim: &mut Simulation,
+    scenario: &S,
+    cfg: DecayRunConfig,
+) -> DecayRunResult {
+    let field_data = sim.field_data();
+    let energy_probe = sim
+        .add_vector_probe(
+            VectorProbeSpec::domain_energy("decay_energy", FieldVector::Voltage, &field_data)
+                .with_batch_size(1)
+                .with_retain_history(false),
+        )
+        .expect("valid domain energy probe");
+
+    let check_interval = cfg.check_interval.max(1);
+    let decay_ratio = 10.0_f64.powf(cfg.decay_db / 10.0);
+    let mut steps_run = 0usize;
+    let mut peak_energy = 0.0f64;
+    let mut final_energy = 0.0f64;
+    let mut quiet_streak = 0usize;
+    let mut converged = false;
+
+    while steps_run < cfg.max_steps {
+        let chunk = check_interval.min(cfg.max_steps - steps_run);
+        encode_scenario_steps(sim, scenario, chunk);
+        steps_run += chunk;
+
+        let ticket = sim
+            .sample_vector_probe(&energy_probe)
+            .expect("valid energy probe sample");
+        sim.flush();
+        if let Ok(Some(batch)) = ticket.await
+            && let Some(sample) = batch.last()
+        {
+            let v = sample.value;
+            final_energy = (v.x as f64) + (v.y as f64) + (v.z as f64);
+            peak_energy = peak_energy.max(final_energy);
+            if steps_run >= cfg.min_steps
+                && peak_energy > 0.0
+                && final_energy <= peak_energy * decay_ratio
+            {
+                quiet_streak += 1;
+                if quiet_streak >= cfg.consecutive_checks {
+                    converged = true;
+                    break;
+                }
+            } else {
+                quiet_streak = 0;
+            }
+        }
+    }
+
+    flush_scenario_probes(sim, scenario).await;
+
+    DecayRunResult {
+        steps_run,
+        peak_energy,
+        final_energy,
+        converged,
     }
 }
 
@@ -349,50 +547,59 @@ pub struct BuiltScenario {
 }
 
 impl BuiltScenario {
-    /// Steps `steps` FDTD iterations while recording all scenario probes on GPU.
+    /// Encodes `steps` FDTD iterations onto the stream without forcing a trailing flush.
+    pub fn encode_steps(&mut self, steps: usize) {
+        encode_scenario_steps(&mut self.sim, self.scenario.as_ref(), steps);
+    }
+
+    /// Steps `steps` FDTD iterations while updating sources and sampling scenario probes onto the
+    /// shared [`GpuStream`], flushing the stream when done.
     pub fn step(&mut self, steps: usize) {
-        if steps == 0 {
-            return;
-        }
-        let scenario = self.scenario.as_ref();
-        self.sim
-            .run_with_generator(steps, steps.min(64), Some(1), |step, src_idx| {
-                scenario.source_sample(step, src_idx)
-            });
+        step_scenario(&mut self.sim, self.scenario.as_ref(), steps);
     }
 
     pub fn reset(&mut self) {
         self.sim.reset_fields();
-        let num_sources = self.sim.setup().sources.len();
-        if num_sources > 0 {
-            let init: Vec<f32> = (0..num_sources)
-                .map(|s| self.scenario.source_sample(0, s))
+        let sources: Vec<SourceHandle> = self.scenario.sources().to_vec();
+        if !sources.is_empty() {
+            let updates: Vec<(SourceHandle, f32)> = sources
+                .iter()
+                .enumerate()
+                .map(|(idx, &h)| (h, self.scenario.source_sample(0, idx)))
                 .collect();
-            let _ = self.sim.set_source_values(&init);
+            let _ = self.sim.update_sources(&updates);
+            self.sim.flush();
         }
     }
 
-    /// Evaluates a raw `[samples, num_probes]` array into a [`ScenarioReport`].
-    pub fn evaluate_probes(&self, raw_probes: &Array2<f32>) -> ScenarioReport {
-        self.scenario
-            .evaluate(raw_probes, self.sim.setup().grid.dt as f64)
+    /// Non-blocking snapshot evaluation using whatever probe batches have already drained to CPU.
+    pub fn evaluate(&self) -> ScenarioReport {
+        self.scenario.evaluate(self.sim.current_step(), self.sim.dt())
     }
 
-    /// Returns the scenario's resolved [`StopCondition`] for the built grid's timestep `dt`.
-    pub fn stop_condition(&self) -> StopCondition {
-        self.scenario.stop_condition(self.sim.setup().grid.dt as f64)
+    /// Flushes partial GPU probe batches, awaits all in-flight readbacks for the scenario's
+    /// probes, and evaluates the complete [`ScenarioReport`].
+    pub async fn flush_and_evaluate(&mut self) -> ScenarioReport {
+        flush_scenario_probes(&mut self.sim, self.scenario.as_ref()).await;
+        self.evaluate()
     }
 
-    /// Returns the maximum step target implied by [`Self::stop_condition`].
+    /// Returns the scenario's recommended step count.
     pub fn target_steps(&self) -> usize {
-        self.stop_condition().max_steps(self.sim.setup().grid.dt as f64)
+        self.scenario.recommended_steps()
     }
 
-    /// Runs `steps` headlessly and returns the evaluated [`ScenarioReport`].
+    /// Runs `steps` headlessly, flushes and awaits all probes, and returns the [`ScenarioReport`].
     pub async fn run_and_evaluate(&mut self, steps: usize) -> ScenarioReport {
         self.step(steps);
-        let raw = self.sim.read_probes().await;
-        self.evaluate_probes(&raw)
+        self.flush_and_evaluate().await
+    }
+
+    /// Runs until a dynamically attached 3-axis domain energy probe (`batch_size = 1`) decays
+    /// `cfg.decay_db` below peak energy for `cfg.consecutive_checks` consecutive checks (or until
+    /// `cfg.max_steps` is reached).
+    pub async fn run_until_decayed(&mut self, cfg: DecayRunConfig) -> DecayRunResult {
+        run_scenario_until_decayed(&mut self.sim, self.scenario.as_ref(), cfg).await
     }
 }
 

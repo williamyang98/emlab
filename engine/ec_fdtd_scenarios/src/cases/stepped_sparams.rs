@@ -7,12 +7,12 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
-    probes::{MicrostripPortSpec, PortProbe},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
+    probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
+    runner::{Setup, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
-use ndarray::{Array2, s};
+use gpu_common::{GpuStream, primitives::Axis3D};
+use ndarray::s;
 
 use crate::{
     Scenario,
@@ -189,6 +189,7 @@ pub struct SteppedMicrostripScenario {
     pub spec: SteppedMicrostripSpec,
     pub feed_hj: MicrostripAnalytics,
     pub section_hj: MicrostripAnalytics,
+    sources: Vec<SourceHandle>,
     pub port1: PortProbe,
     pub port2: PortProbe,
     pub f_max_hz: f64,
@@ -197,22 +198,20 @@ pub struct SteppedMicrostripScenario {
 
 impl SteppedMicrostripScenario {
     pub fn build(
-        ctx: gpu_common::GpuContext,
+        stream: GpuStream,
         spec: SteppedMicrostripSpec,
     ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
         let feed_hj = spec.feed_analytics()?;
         let section_hj = spec.section_analytics()?;
         let size = spec.grid_size();
         let dx = spec.cell_size_m;
 
-        let mut setup = Setup::new(device.clone(), size);
-        setup.grid.init_uniform_empty(Vector3::new(dx, dx, dx));
+        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
         let mut pml = PmlConfig::uniform(spec.pml_x_cells);
         pml.thickness.x = PmlFaceThickness::uniform(spec.pml_x_cells);
         pml.thickness.y = PmlFaceThickness::uniform(spec.pml_y_cells);
         pml.thickness.z = PmlFaceThickness::uniform(spec.pml_z_cells);
-        setup.grid.pml = pml;
+        setup.pml = pml;
 
         let gnd_z = spec.ground_z_range();
         let sub_z = spec.substrate_z_range();
@@ -222,53 +221,45 @@ impl SteppedMicrostripScenario {
         let step_x = spec.step_x_range();
 
         setup
-            .grid
             .sigma_k
-            .cpu
             .slice_mut(s![gnd_z.clone(), .., ..])
             .fill(spec.conductor_sigma);
         setup
-            .grid
             .epsilon_r
-            .cpu
             .slice_mut(s![sub_z.clone(), .., ..])
             .fill(spec.epsilon_r);
 
         // Feed -> mismatched central section -> feed.
         setup
-            .grid
             .sigma_k
-            .cpu
             .slice_mut(s![tr_z.clone(), feed_y.clone(), 0..step_x.start])
             .fill(spec.conductor_sigma);
         setup
-            .grid
             .sigma_k
-            .cpu
             .slice_mut(s![tr_z.clone(), sec_y.clone(), step_x.clone()])
             .fill(spec.conductor_sigma);
         setup
-            .grid
             .sigma_k
-            .cpu
             .slice_mut(s![tr_z.clone(), feed_y.clone(), step_x.end..size.x])
             .fill(spec.conductor_sigma);
 
-        let mut src = GpuCurrentSource::new(device.clone(), Some("port1_launch"));
-        src.cpu = CurrentSource {
-            offset: Vector3::new(spec.source_x() as u32, feed_y.start as u32, sub_z.start as u32),
-            size: Vector3::new(
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+        let src = sim.add_source(SourceSpec::new(
+            "port1_launch",
+            Vector3::new(
+                spec.source_x() as u32,
+                feed_y.start as u32,
+                sub_z.start as u32,
+            ),
+            Vector3::new(
                 1,
                 (spec.feed_width_cells + 1) as u32,
                 spec.substrate_height_cells as u32,
             ),
-            direction: Axis3D::Z,
-            value: 1.0,
-        };
-        setup.sources.push(src);
-
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
+            Axis3D::Z,
+            1.0,
+        ))?;
 
         let mut p1_spec = MicrostripPortSpec::new(
             "port1",
@@ -281,13 +272,8 @@ impl SteppedMicrostripScenario {
         p1_spec.loop_margin_z = spec.loop_margin_z;
         let port1 = sim.add_microstrip_port(&p1_spec)?;
 
-        let mut p2_spec = MicrostripPortSpec::new(
-            "port2",
-            spec.port2_x(),
-            feed_y,
-            sub_z,
-            tr_z.end,
-        );
+        let mut p2_spec =
+            MicrostripPortSpec::new("port2", spec.port2_x(), feed_y, sub_z, tr_z.end);
         p2_spec.loop_margin_y = spec.loop_margin_y;
         p2_spec.loop_margin_z = spec.loop_margin_z;
         let port2 = sim.add_microstrip_port(&p2_spec)?;
@@ -301,6 +287,7 @@ impl SteppedMicrostripScenario {
                 spec,
                 feed_hj,
                 section_hj,
+                sources: vec![src],
                 port1,
                 port2,
                 f_max_hz,
@@ -315,13 +302,12 @@ impl SteppedMicrostripScenario {
 
     pub fn extract_network(
         &self,
-        raw_probes: &Array2<f32>,
         dt: f64,
         z_ref_ohms: Option<f64>,
         min_nfft: usize,
     ) -> TwoPortNetworkResult {
-        let (v1, i1) = self.port1.extract_vi(raw_probes);
-        let (v2, i2) = self.port2.extract_vi(raw_probes);
+        let (v1, i1) = self.port1.extract_vi_from_history();
+        let (v2, i2) = self.port2.extract_vi_from_history();
         extract_two_port_network(
             &v1,
             &i1,
@@ -354,12 +340,27 @@ impl Scenario for SteppedMicrostripScenario {
         2000
     }
 
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![
+            &self.port1.v_probe,
+            &self.port1.i_probe,
+            &self.port2.v_probe,
+            &self.port2.i_probe,
+        ]
+    }
+
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let (v1, i1) = self.port1.extract_vi_from_history();
+        let (v2, i2) = self.port2.extract_vi_from_history();
+        let n = v1.len().min(v2.len());
         let size = self.spec.grid_size();
         let info = vec![
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
@@ -382,8 +383,6 @@ impl Scenario for SteppedMicrostripScenario {
             InfoRow::new("Substrate", format!("eps_r = {:.2}", self.spec.epsilon_r)),
         ];
 
-        let (v1, i1) = self.port1.extract_vi(raw_probes);
-        let (v2, i2) = self.port2.extract_vi(raw_probes);
         let v1_pts: Vec<[f64; 2]> = v1
             .iter()
             .enumerate()
@@ -407,7 +406,9 @@ impl Scenario for SteppedMicrostripScenario {
 
         if n < 300 {
             return ScenarioReport {
-                summary: format!("Stepped-impedance ringdown ({n} / 300 steps before S-params)..."),
+                summary: format!(
+                    "Stepped-impedance ringdown ({n} / 300 steps before S-params)..."
+                ),
                 info,
                 metrics: vec![
                     MetricCheck::pending("Max |S11| error vs ABCD (1-7 GHz)", "< 0.06"),

@@ -17,15 +17,6 @@ pub struct ProbeParams {
 
 #[repr(C)]
 #[derive(Copy, Clone, Debug, Pod, Zeroable)]
-pub struct SampleCursor {
-    pub sample_index: u32,
-    pub total_probes: u32,
-    pub _pad_0: u32,
-    pub _pad_1: u32,
-}
-
-#[repr(C)]
-#[derive(Copy, Clone, Debug, Pod, Zeroable)]
 pub struct ProbeDesc {
     pub offset_x: u32,
     pub offset_y: u32,
@@ -34,21 +25,20 @@ pub struct ProbeDesc {
     pub size_x: u32,
     pub size_y: u32,
     pub size_z: u32,
-    pub output_slot: u32,
+    pub output_index: u32,
     pub stride_x: u32,
     pub stride_y: u32,
     pub stride_z: u32,
-    pub sample_stride: u32,
+    pub _pad: u32,
 }
 
-pub const SAMPLE_INDEX_BYTE_OFFSET: u64 = std::mem::offset_of!(SampleCursor, sample_index) as u64;
+pub const PROBE_COUNT_BYTE_OFFSET: u64 = std::mem::offset_of!(ProbeParams, probe_count) as u64;
 
 const _: () = {
     assert!(std::mem::size_of::<ProbeParams>() == 16);
-    assert!(std::mem::size_of::<SampleCursor>() == 16);
     assert!(std::mem::size_of::<ProbeDesc>() == 48);
-    assert!(SAMPLE_INDEX_BYTE_OFFSET == 0);
-    assert!(SAMPLE_INDEX_BYTE_OFFSET.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
+    assert!(PROBE_COUNT_BYTE_OFFSET == 12);
+    assert!(PROBE_COUNT_BYTE_OFFSET.is_multiple_of(wgpu::COPY_BUFFER_ALIGNMENT));
 };
 
 pub struct KernelSampleProbes {
@@ -73,10 +63,9 @@ impl KernelSampleProbes {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
-                layout_uniform(1, wgpu::ShaderStages::COMPUTE),        // cursor
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // field
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // probes
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // output
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, true),  // field
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // probes
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, false), // output
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -107,7 +96,6 @@ impl KernelSampleProbes {
     pub fn create_bind_group(
         &self,
         params: &GpuBufferBinding<ProbeParams>,
-        cursor: &GpuBufferBinding<SampleCursor>,
         field: &NdGpuArray<f32, 3>,
         probes_buffer: &wgpu::Buffer,
         output_buffer: &wgpu::Buffer,
@@ -122,10 +110,9 @@ impl KernelSampleProbes {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &cursor.gpu.data),
-                bind_gpu_buffer(2, &field.data),
-                bind_gpu_buffer(3, probes_buffer),
-                bind_gpu_buffer(4, output_buffer),
+                bind_gpu_buffer(1, &field.data),
+                bind_gpu_buffer(2, probes_buffer),
+                bind_gpu_buffer(3, output_buffer),
             ],
         })
     }
@@ -146,23 +133,5 @@ impl KernelSampleProbes {
         compute_pass.set_pipeline(&self.compute_pipeline);
         compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(probe_count, 1, 1);
-    }
-
-    pub fn create_pass(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        params: &GpuBufferBinding<ProbeParams>,
-        cursor: &GpuBufferBinding<SampleCursor>,
-        field: &NdGpuArray<f32, 3>,
-        probes_buffer: &wgpu::Buffer,
-        output_buffer: &wgpu::Buffer,
-    ) {
-        let probe_count = params.cpu.probe_count;
-        if probe_count == 0 {
-            return;
-        }
-        let bind_group =
-            self.create_bind_group(params, cursor, field, probes_buffer, output_buffer);
-        self.create_pass_with_bind_group(command_encoder, probe_count, &bind_group);
     }
 }

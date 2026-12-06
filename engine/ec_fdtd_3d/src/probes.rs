@@ -1,22 +1,43 @@
-use std::ops::Range;
+use std::{
+    collections::VecDeque,
+    future::Future,
+    ops::Range,
+    pin::Pin,
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll},
+};
 
 use cgmath::Vector3;
-use enum_map::{enum_map, EnumMap};
+use enum_map::{EnumMap, enum_map};
 use gpu_common::{
-    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
+    GpuError, GpuReadback, GpuStream, MaybeSend, ReadbackDecoder,
     ndgpuarray::GpuBufferBinding,
-    primitives::{Axis3D, HasAxis3D, AsNdArrayShape},
-};
-use ndarray::{Array2, Array3};
-
-use crate::{field_component::HasFieldComponents, grid::Grid};
-use crate::field_component::FieldComponent;
-use crate::shaders::kernel_sample_edge_current_probe::KernelSampleEdgeCurrentProbes;
-use crate::shaders::kernel_sample_probes::{
-    KernelSampleProbes, ProbeDesc, ProbeParams, SampleCursor, SAMPLE_INDEX_BYTE_OFFSET,
+    primitives::{Axis3D, HasAxis3D},
 };
 
-/// Scalar reduction evaluated by `kernel_sample_probes.wgsl` across a probe's 3D box.
+use crate::{
+    field_component::{FieldComponent, FieldVector, HasFieldComponents},
+    grid::{FieldData, field_component_shape},
+    shaders::{
+        kernel_sample_edge_current_probe::KernelSampleEdgeCurrentProbes,
+        kernel_sample_probes::{
+            KernelSampleProbes, PROBE_COUNT_BYTE_OFFSET, ProbeDesc, ProbeParams,
+        },
+    },
+};
+
+static NEXT_BANK_ID: AtomicU64 = AtomicU64::new(1);
+
+/// Default GPU batch size for recording probes (`batch_size = 1` triggers eager readback on every
+/// sample, while larger values amortize GPU-to-CPU copy overhead).
+pub const DEFAULT_PROBE_BATCH_SIZE: usize = 64;
+/// Default circular staging ring depth per probe (>= 2 enables non-blocking double/triple buffering).
+pub const DEFAULT_PROBE_RING_SLOTS: usize = 3;
+
+/// Scalar reduction evaluated on GPU across a probe's 3D box.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeReduction {
@@ -30,8 +51,17 @@ pub enum ProbeReduction {
     SumSquares = 3,
 }
 
-/// Descriptor for one scalar GPU probe evaluated over `[offset .. offset + size)` of a field,
-/// optionally subsampled spatially via `stride` and/or temporally via `sample_stride`.
+/// Single timestamped sample decoded from a GPU probe readback.
+///
+/// Timestamps are computed on the CPU from `step as f64 * dt` (zero extra VRAM cost) so probes
+/// started at different times or sampled at different cadences remain accurately aligned.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ProbeSample<T> {
+    pub time: f64,
+    pub value: T,
+}
+
+/// Descriptor for one scalar GPU probe evaluated over `[offset .. offset + size)` of a field.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeSpec {
     pub label: String,
@@ -41,22 +71,25 @@ pub struct ProbeSpec {
     pub reduction: ProbeReduction,
     /// Spatial subsampling stride along `(x, y, z)` (`(1, 1, 1)` visits every element).
     pub stride: Vector3<u32>,
-    /// Temporal subsampling stride in recorded samples (`1` evaluates on every recorded sample;
-    /// `N > 1` evaluates when `sample_index % N == 0` and holds the previous value on skipped steps).
-    pub sample_stride: u32,
+    /// Number of samples accumulated in the GPU batch buffer before enqueuing a GPU-to-CPU copy.
+    /// Set to `1` for immediate eager readbacks (e.g. energy decay monitors).
+    pub batch_size: usize,
+    /// Number of circular staging readback slots per probe (`>= 2` for non-blocking pipelining).
+    pub ring_slots: usize,
+    /// Whether decoded batches are appended to the probe handle's CPU history `Vec`.
+    pub retain_history: bool,
+    /// Optional pre-allocated capacity for the CPU history `Vec`.
+    pub history_capacity: usize,
+    /// When `false` (default), unread circular readback slots are never overwritten (native waits
+    /// on the oldest in-flight slot; `wasm32` returns [`GpuError::RingFull`]).
+    /// When `true`, the oldest unread slot is dropped and [`ProbeHandle::dropped_samples`] is
+    /// incremented by the dropped batch size.
+    pub allow_overwrite: bool,
 }
 
 impl ProbeSpec {
     pub fn point(label: impl Into<String>, field: FieldComponent, pos: Vector3<u32>) -> Self {
-        Self {
-            label: label.into(),
-            field,
-            offset: pos,
-            size: Vector3::new(1, 1, 1),
-            reduction: ProbeReduction::Sum,
-            stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
-        }
+        Self::box_probe(label, field, pos, Vector3::new(1, 1, 1), ProbeReduction::Sum)
     }
 
     pub fn box_probe(
@@ -73,7 +106,11 @@ impl ProbeSpec {
             size,
             reduction,
             stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
+            batch_size: DEFAULT_PROBE_BATCH_SIZE,
+            ring_slots: DEFAULT_PROBE_RING_SLOTS,
+            retain_history: true,
+            history_capacity: 0,
+            allow_overwrite: false,
         }
     }
 
@@ -89,123 +126,131 @@ impl ProbeSpec {
             Axis3D::Y => Vector3::new(1, length, 1),
             Axis3D::Z => Vector3::new(1, 1, length),
         };
-        Self {
-            label: label.into(),
-            field: FieldComponent::Voltage(axis),
+        Self::box_probe(
+            label,
+            FieldComponent::Voltage(axis),
             offset,
             size,
-            reduction: ProbeReduction::Sum,
-            stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
-        }
+            ProbeReduction::Sum,
+        )
     }
 
     /// Circuital edge-current (`EdgeCurrent(axis)`) sum probe over `[offset .. offset + size)`.
-    ///
-    /// Evaluates the exact discrete right-hand-rule Ampere curl of the surrounding face magnetic
-    /// currents on each edge in the region and sums them on GPU (by Discrete Stokes' Theorem,
-    /// summing over a 2D cross-section equals the closed Ampere loop around its perimeter).
     pub fn edge_current(
         label: impl Into<String>,
         axis: Axis3D,
         offset: Vector3<u32>,
         size: Vector3<u32>,
     ) -> Self {
-        Self {
-            label: label.into(),
-            field: FieldComponent::EdgeCurrent(axis),
+        Self::box_probe(
+            label,
+            FieldComponent::EdgeCurrent(axis),
             offset,
             size,
-            reduction: ProbeReduction::Sum,
-            stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
-        }
+            ProbeReduction::Sum,
+        )
     }
 
     /// Whole-domain sum-of-squares energy probe for one field component.
-    pub fn domain_energy(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
-        let size = grid.get_field_shape(field);
-        Self {
-            label: label.into(),
+    pub fn domain_energy(
+        label: impl Into<String>,
+        field: FieldComponent,
+        field_data: &FieldData,
+    ) -> Self {
+        let size = field_data.get_field_shape(field);
+        Self::box_probe(
+            label,
             field,
-            offset: Vector3::new(0, 0, 0),
-            size: size.map(|v| v as u32),
-            reduction: ProbeReduction::SumSquares,
-            stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
-        }
+            Vector3::new(0, 0, 0),
+            size.map(|v| v as u32),
+            ProbeReduction::SumSquares,
+        )
     }
 
     /// Non-PML interior sum-of-squares energy probe for one field component.
-    ///
-    /// Excludes the CPML boundary slabs when CPML is enabled (falling back to the full domain
-    /// when CPML is disabled). Chain `.with_stride(...)` or `.with_sample_stride(...)` to reduce
-    /// GPU summation overhead on long runs.
-    pub fn interior_energy(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
-        let grid_size = grid.get_field_shape(field);
-        if !grid.pml.is_enabled() {
-            return Self::domain_energy(label, field, grid);
+    pub fn interior_energy(
+        label: impl Into<String>,
+        field: FieldComponent,
+        field_data: &FieldData,
+    ) -> Self {
+        let grid_size = field_data.get_field_shape(field);
+        if !field_data.pml.is_enabled() {
+            return Self::domain_energy(label, field, field_data);
         }
-        let thickness = &grid.pml.thickness;
-        let offset = Vector3::from_axes(move |axis| {
-            let thickness = thickness.get_axis(axis).neg;
-            
-            thickness.min(grid_size.get_axis(axis).saturating_sub(1))
+        let thickness = &field_data.pml.thickness;
+        let offset = Vector3::from_axes(|axis| {
+            let t = thickness.get_axis(axis).neg;
+            t.min(grid_size.get_axis(axis).saturating_sub(1))
         });
-        let size = Vector3::from_axes(move |axis| {
-            let grid_size = grid_size.get_axis(axis);
-            let thickness = thickness.get_axis(axis);
-            let shrink_size = thickness.neg + thickness.pos;
-            let size = grid_size.saturating_sub(shrink_size);
-            let offset = offset.get_axis(axis);
-            
-            size.max(1).min(grid_size.saturating_sub(*offset))
+        let size = Vector3::from_axes(|axis| {
+            let gs = grid_size.get_axis(axis);
+            let t = thickness.get_axis(axis);
+            let shrink = t.neg + t.pos;
+            let sz = gs.saturating_sub(shrink);
+            let off = offset.get_axis(axis);
+            sz.max(1).min(gs.saturating_sub(*off))
         });
-        Self {
-            label: label.into(),
+        Self::box_probe(
+            label,
             field,
-            offset: offset.map(|v| v as u32),
-            size: size.map(|v| v as u32),
-            reduction: ProbeReduction::SumSquares,
-            stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
-        }
+            offset.map(|v| v as u32),
+            size.map(|v| v as u32),
+            ProbeReduction::SumSquares,
+        )
     }
 
     /// Whole-domain `max(|v|)` probe for one field component.
-    pub fn domain_max_abs(label: impl Into<String>, field: FieldComponent, grid: &Grid) -> Self {
-        let size = grid.get_field_shape(field);
-        Self {
-            label: label.into(),
+    pub fn domain_max_abs(
+        label: impl Into<String>,
+        field: FieldComponent,
+        field_data: &FieldData,
+    ) -> Self {
+        let size = field_data.get_field_shape(field);
+        Self::box_probe(
+            label,
             field,
-            offset: Vector3::new(0, 0, 0),
-            size: size.map(|v| v as u32),
-            reduction: ProbeReduction::MaxAbs,
-            stride: Vector3::new(1, 1, 1),
-            sample_stride: 1,
-        }
+            Vector3::new(0, 0, 0),
+            size.map(|v| v as u32),
+            ProbeReduction::MaxAbs,
+        )
     }
 
-    /// Sets the 3D spatial subsampling stride `(sx, sy, sz)` (each axis must be `>= 1`).
     pub fn with_stride(mut self, stride: Vector3<u32>) -> Self {
         self.stride = stride;
         self
     }
 
-    /// Sets a uniform 3D spatial subsampling stride `(s, s, s)` (`s >= 1`).
     pub fn with_uniform_stride(mut self, stride: u32) -> Self {
         self.stride = Vector3::new(stride, stride, stride);
         self
     }
 
-    /// Sets the temporal sampling stride (`N >= 1`): evaluates the probe every `N`-th recorded
-    /// sample and reuses the previous value in between without reading the 3D field buffer.
-    pub fn with_sample_stride(mut self, sample_stride: u32) -> Self {
-        self.sample_stride = sample_stride;
+    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+        self.batch_size = batch_size;
         self
     }
 
-    pub fn validate(&self, grid: &Grid) -> Result<(), String> {
+    pub fn with_ring_slots(mut self, ring_slots: usize) -> Self {
+        self.ring_slots = ring_slots;
+        self
+    }
+
+    pub fn with_retain_history(mut self, retain_history: bool) -> Self {
+        self.retain_history = retain_history;
+        self
+    }
+
+    pub fn with_history_capacity(mut self, capacity: usize) -> Self {
+        self.history_capacity = capacity;
+        self
+    }
+
+    pub fn with_allow_overwrite(mut self, allow_overwrite: bool) -> Self {
+        self.allow_overwrite = allow_overwrite;
+        self
+    }
+
+    pub fn validate(&self, grid_size: Vector3<usize>) -> Result<(), String> {
         if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
             return Err(format!(
                 "Probe '{}' size must be >= 1 on every axis (got {:?})",
@@ -218,15 +263,20 @@ impl ProbeSpec {
                 self.label, self.stride
             ));
         }
-        if self.sample_stride == 0 {
+        if self.batch_size == 0 {
             return Err(format!(
-                "Probe '{}' sample_stride must be >= 1 (got 0)",
+                "Probe '{}' batch_size must be >= 1 (got 0)",
                 self.label
             ));
         }
-        let field_size = grid.get_field_shape(self.field);
+        if self.ring_slots == 0 {
+            return Err(format!(
+                "Probe '{}' ring_slots must be >= 1 (got 0)",
+                self.label
+            ));
+        }
+        let field_size = field_component_shape(grid_size, self.field);
         let end = (self.offset + self.size).map(|v| v as usize);
-
         if end.x > field_size.x || end.y > field_size.y || end.z > field_size.z {
             return Err(format!(
                 "Probe '{}' range ({}..{}, {}..{}, {}..{}) exceeds {:?} shape {:?}",
@@ -245,474 +295,870 @@ impl ProbeSpec {
     }
 }
 
-/// Cache the step invariant params uniform for each probe along each [`FieldComponent`] use in their respective kernels
-struct ProbeGroup {
-    params: GpuBufferBinding<ProbeParams>,
-    descriptors: Option<wgpu::Buffer>,
-    bind_group: Option<wgpu::BindGroup>,
+/// Descriptor for a 3-axis vector probe (`Vector3<f32>`) composed from three scalar axis probes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VectorProbeSpec {
+    pub label: String,
+    pub x: ProbeSpec,
+    pub y: ProbeSpec,
+    pub z: ProbeSpec,
 }
 
-/// GPU-side recorder that samples registered [`ProbeSpec`]s directly into a dense GPU buffer
-/// without stalling the CPU between time steps.
-///
-/// Output layout is row-major `[sample_index, probe_id]` (`Array2<f32>`), read back on demand via
-/// [`ProbeRecorder::encode_read_all`] / [`ProbeRecorder::begin_read_all`].
-pub struct ProbeRecorder {
-    device: wgpu::Device,
-    kernel_sample_probes: KernelSampleProbes,
-    kernel_edge_current_probes: KernelSampleEdgeCurrentProbes,
-    specs: Vec<ProbeSpec>,
-    cursor: GpuBufferBinding<SampleCursor>,
-    probe_groups: EnumMap<FieldComponent, ProbeGroup>, 
-    descriptors_dirty: bool,
-    bind_groups_dirty: bool,
-    output: Option<wgpu::Buffer>,
-    capacity: usize,
-    recorded_samples: usize,
-}
+impl VectorProbeSpec {
+    pub fn point(label: impl Into<String>, field: FieldVector, pos: Vector3<u32>) -> Self {
+        Self::box_probe(label, field, pos, Vector3::new(1, 1, 1), ProbeReduction::Sum)
+    }
 
-impl ProbeRecorder {
-    pub fn new(device: wgpu::Device) -> Self {
-        let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
-        let kernel_sample_probes = KernelSampleProbes::new(device.clone());
-        let kernel_edge_current_probes = KernelSampleEdgeCurrentProbes::new(device.clone());
-        let cursor = GpuBufferBinding::new(
-            device.clone(),
-            Some("probe_recorder:cursor_uniform"),
-            uniform_usage,
-            None,
-        );
-        let make_group = |name: &str| ProbeGroup {
-            params: GpuBufferBinding::new(
-                device.clone(),
-                Some(&format!("probe_recorder:{name}:params")),
-                uniform_usage,
-                None,
-            ),
-            descriptors: None,
-            bind_group: None,
-        };
-        let probe_groups: EnumMap<FieldComponent, ProbeGroup> = enum_map! {
-            FieldComponent::Voltage(Axis3D::X) => make_group("vx"),
-            FieldComponent::Voltage(Axis3D::Y) => make_group("vy"),
-            FieldComponent::Voltage(Axis3D::Z) => make_group("vz"),
-            FieldComponent::Current(Axis3D::X) => make_group("ix"),
-            FieldComponent::Current(Axis3D::Y) => make_group("iy"),
-            FieldComponent::Current(Axis3D::Z) => make_group("iz"),
-            FieldComponent::EdgeCurrent(Axis3D::X) => make_group("edge_ix"),
-            FieldComponent::EdgeCurrent(Axis3D::Y) => make_group("edge_iy"),
-            FieldComponent::EdgeCurrent(Axis3D::Z) => make_group("edge_iz"),
-        };
-
+    pub fn box_probe(
+        label: impl Into<String>,
+        field: FieldVector,
+        offset: Vector3<u32>,
+        size: Vector3<u32>,
+        reduction: ProbeReduction,
+    ) -> Self {
+        let label = label.into();
         Self {
-            device,
-            kernel_sample_probes,
-            kernel_edge_current_probes,
-            specs: Vec::new(),
-            cursor,
-            probe_groups,
-            descriptors_dirty: true,
-            bind_groups_dirty: true,
-            output: None,
-            capacity: 0,
-            recorded_samples: 0,
+            x: ProbeSpec::box_probe(
+                format!("{label}_x"),
+                field.component(Axis3D::X),
+                offset,
+                size,
+                reduction,
+            ),
+            y: ProbeSpec::box_probe(
+                format!("{label}_y"),
+                field.component(Axis3D::Y),
+                offset,
+                size,
+                reduction,
+            ),
+            z: ProbeSpec::box_probe(
+                format!("{label}_z"),
+                field.component(Axis3D::Z),
+                offset,
+                size,
+                reduction,
+            ),
+            label,
         }
     }
 
-    pub fn add_probe(&mut self, grid: &Grid, spec: ProbeSpec) -> Result<usize, String> {
-        if self.recorded_samples > 0 {
-            return Err(
-                "Cannot add probes while samples are recorded; call clear_samples() first"
-                    .to_owned(),
-            );
-        }
-        spec.validate(grid)?;
-        let id = self.specs.len();
-        self.specs.push(spec);
-        self.descriptors_dirty = true;
-        self.bind_groups_dirty = true;
-        // Row stride (`total_probes`) changed, so reallocate output on next prepare().
-        self.output = None;
-        self.capacity = 0;
-        Ok(id)
-    }
-
-    pub fn len(&self) -> usize {
-        self.specs.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.specs.is_empty()
-    }
-
-    pub fn specs(&self) -> &[ProbeSpec] {
-        &self.specs
-    }
-
-    pub fn capacity(&self) -> usize {
-        self.capacity
-    }
-
-    pub fn recorded_samples(&self) -> usize {
-        self.recorded_samples
-    }
-
-    pub fn needs_grow(&self, required_samples: usize) -> bool {
-        !self.specs.is_empty() && (self.output.is_none() || required_samples > self.capacity)
-    }
-
-    pub fn needs_prepare(&self, required_samples: usize) -> bool {
-        !self.specs.is_empty()
-            && (self.descriptors_dirty
-                || self.bind_groups_dirty
-                || self.needs_grow(required_samples))
-    }
-
-    /// Invalidates cached per-component probe bind groups so the next [`ProbeRecorder::prepare`]
-    /// rebuilds them against the current grid buffers.
-    pub fn invalidate_bind_groups(&mut self) {
-        self.bind_groups_dirty = true;
-        for group in &mut self.probe_groups.values_mut() {
-            group.bind_group = None;
+    /// Whole-domain sum-of-squares energy vector probe `(E_x, E_y, E_z)` using each axis's exact
+    /// staggered Yee field shape.
+    pub fn domain_energy(
+        label: impl Into<String>,
+        field: FieldVector,
+        field_data: &FieldData,
+    ) -> Self {
+        let label = label.into();
+        Self {
+            x: ProbeSpec::domain_energy(format!("{label}_x"), field.component(Axis3D::X), field_data),
+            y: ProbeSpec::domain_energy(format!("{label}_y"), field.component(Axis3D::Y), field_data),
+            z: ProbeSpec::domain_energy(format!("{label}_z"), field.component(Axis3D::Z), field_data),
+            label,
         }
     }
 
-    /// Resets the recorded sample counter to 0 while keeping all probe definitions and GPU capacity.
-    pub fn clear_samples(&mut self) {
-        self.recorded_samples = 0;
+    /// Non-PML interior sum-of-squares energy vector probe `(E_x, E_y, E_z)`.
+    pub fn interior_energy(
+        label: impl Into<String>,
+        field: FieldVector,
+        field_data: &FieldData,
+    ) -> Self {
+        let label = label.into();
+        Self {
+            x: ProbeSpec::interior_energy(
+                format!("{label}_x"),
+                field.component(Axis3D::X),
+                field_data,
+            ),
+            y: ProbeSpec::interior_energy(
+                format!("{label}_y"),
+                field.component(Axis3D::Y),
+                field_data,
+            ),
+            z: ProbeSpec::interior_energy(
+                format!("{label}_z"),
+                field.component(Axis3D::Z),
+                field_data,
+            ),
+            label,
+        }
     }
 
-    /// Removes all probe definitions and resets recorded samples.
-    pub fn clear_probes(&mut self) {
-        self.specs.clear();
-        for group in &mut self.probe_groups.values_mut() {
-            group.params.cpu.probe_count = 0;
-            group.descriptors = None;
-            group.bind_group = None;
-        }
-        self.output = None;
-        self.capacity = 0;
-        self.recorded_samples = 0;
-        self.descriptors_dirty = true;
-        self.bind_groups_dirty = true;
+    pub fn with_stride(mut self, stride: Vector3<u32>) -> Self {
+        self.x = self.x.with_stride(stride);
+        self.y = self.y.with_stride(stride);
+        self.z = self.z.with_stride(stride);
+        self
     }
 
-    /// Ensures the GPU recording buffer can hold at least `min_capacity` samples, preserving
-    /// earlier samples via a stream-ordered GPU-to-GPU buffer copy when growing.
-    pub fn reserve(&mut self, stream: &mut GpuStream, min_capacity: usize) {
-        if self.specs.is_empty() || min_capacity == 0 {
-            return;
-        }
-        if self.output.is_some() && self.capacity >= min_capacity {
-            return;
-        }
-
-        let new_capacity = self
-            .capacity
-            .saturating_mul(2)
-            .max(min_capacity)
-            .max(64);
-        let num_probes = self.specs.len();
-        let elem_bytes = std::mem::size_of::<f32>() as u64;
-        let new_size_bytes = (new_capacity as u64) * (num_probes as u64) * elem_bytes;
-
-        let new_output = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("probe_recorder:output"),
-            size: new_size_bytes,
-            usage: wgpu::BufferUsages::STORAGE
-                | wgpu::BufferUsages::COPY_SRC
-                | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-
-        if let Some(old_output) = &self.output
-            && self.recorded_samples > 0
-        {
-            let copy_bytes = (self.recorded_samples as u64) * (num_probes as u64) * elem_bytes;
-            stream
-                .encoder()
-                .copy_buffer_to_buffer(old_output, 0, &new_output, 0, copy_bytes);
-        }
-
-        self.output = Some(new_output);
-        self.capacity = new_capacity;
-        self.bind_groups_dirty = true;
+    pub fn with_uniform_stride(mut self, stride: u32) -> Self {
+        self.x = self.x.with_uniform_stride(stride);
+        self.y = self.y.with_uniform_stride(stride);
+        self.z = self.z.with_uniform_stride(stride);
+        self
     }
 
-    /// Grows capacity, stages probe metadata uniforms onto `stream`, and rebuilds cached bind
-    /// groups without forcing a flush.
-    pub fn prepare(&mut self, stream: &mut GpuStream, grid: &Grid, min_capacity: usize) {
-        if self.specs.is_empty() {
-            return;
-        }
-        self.reserve(stream, min_capacity.max(self.recorded_samples + 1));
-
-        if self.descriptors_dirty {
-            let mut grouped: EnumMap<FieldComponent, Vec<ProbeDesc>> = EnumMap::from_fn(|_key| Vec::new());
-            for (slot, spec) in self.specs.iter().enumerate() {
-                spec.validate(grid)
-                    .expect("ProbeSpec must remain within grid bounds");
-                grouped[spec.field].push(ProbeDesc {
-                    offset_x: spec.offset.x,
-                    offset_y: spec.offset.y,
-                    offset_z: spec.offset.z,
-                    reduction: spec.reduction as u32,
-                    size_x: spec.size.x,
-                    size_y: spec.size.y,
-                    size_z: spec.size.z,
-                    output_slot: slot as u32,
-                    stride_x: spec.stride.x,
-                    stride_y: spec.stride.y,
-                    stride_z: spec.stride.z,
-                    sample_stride: spec.sample_stride,
-                });
-            }
-
-            for component in FieldComponent::ALL {
-                let descs = &grouped[component];
-                let group = &mut self.probe_groups[component];
-                match component {
-                    FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
-                        let size = grid.get_field_shape(component);
-                        group.params.cpu = ProbeParams {
-                            data_size_x: size.x as u32,
-                            data_size_y: size.y as u32,
-                            data_size_z: size.z as u32,
-                            probe_count: descs.len() as u32,
-                        };
-                    },
-                    FieldComponent::EdgeCurrent(_) => {
-                        group.params.cpu = ProbeParams {
-                            data_size_x: grid.size.x as u32,
-                            data_size_y: grid.size.y as u32,
-                            data_size_z: grid.size.z as u32,
-                            probe_count: descs.len() as u32,
-                        };
-                    },
-                }
-                group
-                    .params
-                    .stage_write(stream)
-                    .expect("ProbeRecorder component params staging must succeed");
-
-                if descs.is_empty() {
-                    group.descriptors = None;
-                    group.bind_group = None;
-                } else {
-                    let bytes: &[u8] = bytemuck::cast_slice(descs);
-                    // Freshly allocated buffer: safe to populate directly via `queue.write_buffer`.
-                    let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-                        label: Some(&format!("probe_recorder:descs_{component:?}")),
-                        size: bytes.len() as wgpu::BufferAddress,
-                        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-                        mapped_at_creation: false,
-                    });
-                    stream.queue().write_buffer(&buffer, 0, bytes);
-                    group.descriptors = Some(buffer);
-                }
-            }
-
-            self.cursor.cpu = SampleCursor {
-                sample_index: 0,
-                total_probes: self.specs.len() as u32,
-                _pad_0: 0,
-                _pad_1: 0,
-            };
-            self.cursor
-                .stage_write(stream)
-                .expect("ProbeRecorder cursor staging must succeed");
-            self.descriptors_dirty = false;
-            self.bind_groups_dirty = true;
-        }
-
-        if self.bind_groups_dirty {
-            let output_buffer = self
-                .output
-                .as_ref()
-                .expect("ProbeRecorder output buffer must be allocated");
-
-            // Create bind groups for regular probes
-            for component in FieldComponent::ALL {
-                let group = &mut self.probe_groups[component];
-                if let Some(descs_buffer) = &group.descriptors {
-                    let bind_group = match component {
-                        FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
-                            let field = grid
-                                .try_get_field_array(component)
-                                .expect("Expected field buffer to bind to kernel");
-                            self.kernel_sample_probes.create_bind_group(
-                                &group.params,
-                                &self.cursor,
-                                field,
-                                descs_buffer,
-                                output_buffer,
-                            )
-                        },
-                        FieldComponent::EdgeCurrent(axis) => {
-                            let (i_next, i_prev) = match axis {
-                                Axis3D::X => (&grid.current.z, &grid.current.y),
-                                Axis3D::Y => (&grid.current.x, &grid.current.z),
-                                Axis3D::Z => (&grid.current.y, &grid.current.x),
-                            };
-                            self.kernel_edge_current_probes.create_bind_group(
-                                &group.params,
-                                &self.cursor,
-                                i_next,
-                                i_prev,
-                                descs_buffer,
-                                output_buffer,
-                            )
-                        },
-                    };
-                    group.bind_group = Some(bind_group);
-                } else {
-                    group.bind_group = None;
-                }
-            }
-
-            self.bind_groups_dirty = false;
-        }
-
+    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+        self.x = self.x.with_batch_size(batch_size);
+        self.y = self.y.with_batch_size(batch_size);
+        self.z = self.z.with_batch_size(batch_size);
+        self
     }
 
-    /// Stream-ordered GPU probe sampling at `sample_index`, staging the 4-byte cursor index
-    /// directly onto `stream` (automatically preparing/growing capacity in stream order if needed).
-    pub fn encode_sample_at(
-        &mut self,
-        stream: &mut GpuStream,
-        grid: &Grid,
-        sample_index: usize,
-    ) {
-        if self.specs.is_empty() {
-            return;
-        }
-        if self.needs_prepare(sample_index + 1) {
-            self.prepare(stream, grid, sample_index + 1);
-        }
-        let idx_u32 = sample_index as u32;
-        stream
-            .stage_pod(&self.cursor.gpu.data, SAMPLE_INDEX_BYTE_OFFSET, &idx_u32)
-            .expect("ProbeRecorder sample_index staging must succeed");
-
-        let encoder = stream.encoder();
-        for component in FieldComponent::ALL {
-            let group = &self.probe_groups[component];
-            let Some(bind_group) = &group.bind_group else {
-                continue;
-            };
-            match component {
-                FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
-                    self.kernel_sample_probes.create_pass_with_bind_group(
-                        encoder,
-                        group.params.cpu.probe_count,
-                        bind_group,
-                    );
-                },
-                FieldComponent::EdgeCurrent(axis) => {
-                    self.kernel_edge_current_probes.create_pass_with_bind_group(
-                        encoder,
-                        axis,
-                        group.params.cpu.probe_count,
-                        bind_group,
-                    );
-                },
-            }
-        }
-
-        self.recorded_samples = self.recorded_samples.max(sample_index + 1);
+    pub fn with_ring_slots(mut self, ring_slots: usize) -> Self {
+        self.x = self.x.with_ring_slots(ring_slots);
+        self.y = self.y.with_ring_slots(ring_slots);
+        self.z = self.z.with_ring_slots(ring_slots);
+        self
     }
 
-    /// Stream-ordered GPU probe sampling into the next sequential slot (`recorded_samples`).
-    pub fn encode_sample_next(&mut self, stream: &mut GpuStream, grid: &Grid) -> usize {
-        let slot = self.recorded_samples;
-        self.encode_sample_at(stream, grid, slot);
-        slot
+    pub fn with_retain_history(mut self, retain_history: bool) -> Self {
+        self.x = self.x.with_retain_history(retain_history);
+        self.y = self.y.with_retain_history(retain_history);
+        self.z = self.z.with_retain_history(retain_history);
+        self
     }
 
-    /// Encodes a pooled GPU-to-CPU snapshot of all currently recorded probe samples onto `stream`.
-    ///
-    /// Returns `None` if no probes are registered or no samples have been recorded yet.
-    pub fn encode_read_all(&self, stream: &mut GpuStream) -> Option<GpuReadback<Array2<f32>>> {
-        let num_probes = self.specs.len();
-        let num_samples = self.recorded_samples;
-        if num_probes == 0 || num_samples == 0 {
-            return None;
-        }
-        let output_buffer = self.output.as_ref()?;
-        let byte_len = ((num_samples * num_probes) * std::mem::size_of::<f32>()) as u64;
-        let readback = stream
-            .read_buffer(
-                output_buffer,
-                0,
-                byte_len,
-                ProbeMatrixDecoder {
-                    num_samples,
-                    num_probes,
-                },
-            )
-            .expect("ProbeRecorder output buffer size must cover recorded samples");
-        Some(readback)
+    pub fn with_history_capacity(mut self, capacity: usize) -> Self {
+        self.x = self.x.with_history_capacity(capacity);
+        self.y = self.y.with_history_capacity(capacity);
+        self.z = self.z.with_history_capacity(capacity);
+        self
     }
 
-    /// Starts a non-blocking GPU-to-CPU snapshot of all currently recorded probe samples.
-    ///
-    /// Poll the returned [`PendingProbeReadback`] with [`GpuReadback::try_take`], `.await` it
-    /// directly, or wait explicitly on native with [`GpuReadback::wait_blocking`].
-    pub fn begin_read_all(&self, ctx: &GpuContext) -> Option<PendingProbeReadback> {
-        let mut stream = ctx.stream(Some("probe_recorder:begin_read_all"));
-        let rb = self.encode_read_all(&mut stream)?;
-        stream.submit();
-        Some(rb)
+    pub fn with_allow_overwrite(mut self, allow_overwrite: bool) -> Self {
+        self.x = self.x.with_allow_overwrite(allow_overwrite);
+        self.y = self.y.with_allow_overwrite(allow_overwrite);
+        self.z = self.z.with_allow_overwrite(allow_overwrite);
+        self
     }
 }
 
-/// Decodes a packed row-major `[num_samples, num_probes]` `f32` probe matrix from mapped staging.
-#[derive(Clone, Copy, Debug)]
-pub struct ProbeMatrixDecoder {
-    pub num_samples: usize,
-    pub num_probes: usize,
+/// Decodes a packed batch of `f32` probe values and pairs them with their CPU timestamps.
+struct ProbeBatchDecoder {
+    times: Vec<f64>,
 }
 
-impl ReadbackDecoder for ProbeMatrixDecoder {
-    type Output = Array2<f32>;
+impl ReadbackDecoder for ProbeBatchDecoder {
+    type Output = Vec<ProbeSample<f32>>;
 
     fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
         let values: &[f32] = bytemuck::try_cast_slice(mapped)
-            .map_err(|err| GpuError::Validation(format!("Probe buffer cast failed: {err}")))?;
-        Array2::from_shape_vec((self.num_samples, self.num_probes), values.to_vec())
-            .map_err(|err| GpuError::Validation(format!("Probe output shape mismatch: {err}")))
+            .map_err(|err| GpuError::Validation(format!("Probe batch cast failed: {err}")))?;
+        if values.len() != self.times.len() {
+            return Err(GpuError::Validation(format!(
+                "Probe batch length mismatch: got {} values for {} timestamps",
+                values.len(),
+                self.times.len()
+            )));
+        }
+        Ok(self
+            .times
+            .into_iter()
+            .zip(values.iter().copied())
+            .map(|(time, value)| ProbeSample { time, value })
+            .collect())
     }
 }
 
-/// Non-blocking in-flight GPU probe readback started by [`ProbeRecorder::begin_read_all`] or
-/// [`ProbeRecorder::encode_read_all`].
-pub type PendingProbeReadback = GpuReadback<Array2<f32>>;
+struct InFlightBatch {
+    readback: Option<GpuReadback<Vec<ProbeSample<f32>>>>,
+    resolved: Option<Result<Vec<ProbeSample<f32>>, GpuError>>,
+    batch_len: usize,
+    appended_to_history: bool,
+}
+
+impl InFlightBatch {
+    fn new(readback: GpuReadback<Vec<ProbeSample<f32>>>, batch_len: usize) -> Arc<Mutex<Self>> {
+        Arc::new(Mutex::new(Self {
+            readback: Some(readback),
+            resolved: None,
+            batch_len,
+            appended_to_history: false,
+        }))
+    }
+
+    /// Non-blockingly polls the underlying `GpuReadback`.
+    /// When `auto_flush` is `false`, skips unsubmitted readbacks so callers building a stream
+    /// batch never trigger a premature flush.
+    fn try_resolve(batch: &Arc<Mutex<Self>>, auto_flush: bool) -> bool {
+        let mut guard = batch.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.resolved.is_some() {
+            return true;
+        }
+        let Some(rb) = guard.readback.as_mut() else {
+            guard.resolved = Some(Err(GpuError::Cancelled));
+            return true;
+        };
+        let poll_res = if auto_flush {
+            rb.try_take()
+        } else {
+            rb.try_take_if_submitted()
+        };
+        match poll_res {
+            Ok(Some(samples)) => {
+                guard.readback = None;
+                guard.resolved = Some(Ok(samples));
+                true
+            }
+            Ok(None) => false,
+            Err(err) => {
+                guard.readback = None;
+                guard.resolved = Some(Err(err));
+                true
+            }
+        }
+    }
+
+    /// Blocks on native until this batch resolves (auto-flushing if needed).
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_resolve(batch: &Arc<Mutex<Self>>) -> Result<Vec<ProbeSample<f32>>, GpuError> {
+        let taken_rb = {
+            let mut guard = batch.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(res) = &guard.resolved {
+                return res.clone();
+            }
+            guard.readback.take()
+        };
+        let res = match taken_rb {
+            Some(rb) => rb.wait_blocking(),
+            None => Err(GpuError::Cancelled),
+        };
+        let mut guard = batch.lock().unwrap_or_else(|e| e.into_inner());
+        guard.resolved = Some(res.clone());
+        res
+    }
+
+    /// Registers a completion callback (auto-flushing the originating stream if unsubmitted).
+    fn on_ready(batch: &Arc<Mutex<Self>>, f: impl FnOnce() + Send + 'static) {
+        let guard = batch.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.resolved.is_some() {
+            drop(guard);
+            f();
+            return;
+        }
+        if let Some(rb) = &guard.readback {
+            rb.on_ready(f);
+        } else {
+            drop(guard);
+            f();
+        }
+    }
+
+    /// Polls this batch as a `Future`, storing its decoded result on completion.
+    fn poll_future(
+        batch: &Arc<Mutex<Self>>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Vec<ProbeSample<f32>>, GpuError>> {
+        let mut guard = batch.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(res) = &guard.resolved {
+            return Poll::Ready(res.clone());
+        }
+        let Some(rb) = guard.readback.as_mut() else {
+            guard.resolved = Some(Err(GpuError::Cancelled));
+            return Poll::Ready(Err(GpuError::Cancelled));
+        };
+        match Pin::new(rb).poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(res) => {
+                guard.readback = None;
+                guard.resolved = Some(res.clone());
+                Poll::Ready(res)
+            }
+        }
+    }
+
+    /// Cancels an unread batch (used when `allow_overwrite = true` and the ring is full).
+    fn cancel_overwrite(batch: &Arc<Mutex<Self>>) -> usize {
+        let mut guard = batch.lock().unwrap_or_else(|e| e.into_inner());
+        // Dropping `readback` safely defers unmap & returns staging buffer to StagingPool.
+        let _ = guard.readback.take();
+        if guard.resolved.is_none() {
+            guard.resolved = Some(Err(GpuError::Cancelled));
+        }
+        if !guard.appended_to_history {
+            guard.appended_to_history = true;
+            guard.batch_len
+        } else {
+            0
+        }
+    }
+}
+
+struct ProbeState {
+    in_flight: VecDeque<Arc<Mutex<InFlightBatch>>>,
+    history: Vec<ProbeSample<f32>>,
+    dropped_samples: usize,
+}
+
+pub(crate) struct ProbeShared {
+    pub(crate) bank_id: u64,
+    pub(crate) id: usize,
+    pub(crate) spec: ProbeSpec,
+    state: Mutex<ProbeState>,
+}
+
+impl ProbeShared {
+    fn new(bank_id: u64, id: usize, spec: ProbeSpec) -> Arc<Self> {
+        let history = Vec::with_capacity(spec.history_capacity);
+        Arc::new(Self {
+            bank_id,
+            id,
+            spec,
+            state: Mutex::new(ProbeState {
+                in_flight: VecDeque::new(),
+                history,
+                dropped_samples: 0,
+            }),
+        })
+    }
+
+    /// Drains all completed batches from the front of `in_flight` in strict FIFO order so
+    /// `history` is always chronologically ordered.
+    fn drain_ready(&self, auto_flush: bool) {
+        loop {
+            let front = {
+                let guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.in_flight.front().cloned()
+            };
+            let Some(batch) = front else {
+                break;
+            };
+            if !InFlightBatch::try_resolve(&batch, auto_flush) {
+                break;
+            }
+            self.commit_front_if_same(&batch);
+        }
+    }
+
+    /// Commits a resolved `batch` to `history` if it is currently at the front of `in_flight`,
+    /// preserving strict chronological order.
+    fn commit_front_if_same(&self, target: &Arc<Mutex<InFlightBatch>>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while let Some(front) = state.in_flight.front().cloned() {
+            let mut b = front.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(res) = &b.resolved else {
+                break;
+            };
+            if self.spec.retain_history && !b.appended_to_history {
+                if let Ok(samples) = res {
+                    state.history.extend_from_slice(samples);
+                }
+                b.appended_to_history = true;
+            }
+            drop(b);
+            let popped = state.in_flight.pop_front();
+            let _ = target;
+            if popped.is_none() {
+                break;
+            }
+        }
+    }
+
+    fn ensure_ring_capacity(&self) -> Result<(), GpuError> {
+        // First reclaim any already-finished submitted slots without forcing a premature flush.
+        self.drain_ready(false);
+
+        loop {
+            let oldest = {
+                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+                if state.in_flight.len() < self.spec.ring_slots {
+                    return Ok(());
+                }
+                if self.spec.allow_overwrite {
+                    let dropped_batch = state.in_flight.pop_front().expect("ring non-empty");
+                    let dropped_count = InFlightBatch::cancel_overwrite(&dropped_batch);
+                    state.dropped_samples += dropped_count;
+                    continue;
+                }
+                state.in_flight.front().cloned()
+            };
+
+            let Some(oldest_batch) = oldest else {
+                return Ok(());
+            };
+
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                // Native Option A: never overwrite unread values; auto-flush & wait for the oldest
+                // in-flight slot to complete and drain into CPU history.
+                let _ = InFlightBatch::wait_resolve(&oldest_batch);
+                self.commit_front_if_same(&oldest_batch);
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                // WASM Option B: cannot block; try one auto-flushed non-blocking poll and return
+                // a structured `RingFull` error if the GPU hasn't finished yet.
+                if InFlightBatch::try_resolve(&oldest_batch, true) {
+                    self.commit_front_if_same(&oldest_batch);
+                } else {
+                    return Err(GpuError::RingFull(format!(
+                        "Probe '{}' circular readback buffer ({} slots) is full and allow_overwrite is false",
+                        self.spec.label, self.spec.ring_slots
+                    )));
+                }
+            }
+        }
+    }
+
+    fn push_in_flight(&self, batch: Arc<Mutex<InFlightBatch>>) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight.push_back(batch);
+    }
+
+    fn reset(&self) {
+        let old = {
+            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            state.history.clear();
+            state.dropped_samples = 0;
+            std::mem::take(&mut state.in_flight)
+        };
+        for batch in old {
+            let _ = InFlightBatch::cancel_overwrite(&batch);
+        }
+    }
+}
+
+/// Typed, cheaply `Clone`-able handle to a scalar GPU probe registered on a [`crate::simulation::Simulation`].
+///
+/// Owns shared access to its accumulated CPU history (`Vec<ProbeSample<f32>>`) and diagnostics
+/// (`dropped_samples`, `in_flight_batches`) so handles can be passed freely to async tasks and
+/// analysis helpers without borrowing `Simulation`.
+#[derive(Clone)]
+pub struct ProbeHandle {
+    pub(crate) shared: Arc<ProbeShared>,
+}
+
+impl std::fmt::Debug for ProbeHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeHandle")
+            .field("id", &self.shared.id)
+            .field("label", &self.shared.spec.label)
+            .field("field", &self.shared.spec.field)
+            .finish()
+    }
+}
+
+impl PartialEq for ProbeHandle {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
+    }
+}
+
+impl Eq for ProbeHandle {}
+
+impl ProbeHandle {
+    pub fn id(&self) -> usize {
+        self.shared.id
+    }
+
+    pub fn label(&self) -> &str {
+        &self.shared.spec.label
+    }
+
+    pub fn spec(&self) -> &ProbeSpec {
+        &self.shared.spec
+    }
+
+    /// Non-blockingly drains completed GPU batches into CPU history and returns a snapshot of all
+    /// accumulated `(time, value)` samples so far.
+    pub fn history(&self) -> Vec<ProbeSample<f32>> {
+        self.shared.drain_ready(false);
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.history.clone()
+    }
+
+    /// Non-blockingly drains completed GPU batches and empties/returns the accumulated history.
+    pub fn drain_history(&self) -> Vec<ProbeSample<f32>> {
+        self.shared.drain_ready(false);
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut state.history)
+    }
+
+    /// Awaits all currently in-flight GPU batches for this probe (auto-flushing if needed) and
+    /// returns the complete accumulated `(time, value)` history in chronological order.
+    pub async fn read_history(&self) -> Result<Vec<ProbeSample<f32>>, GpuError> {
+        loop {
+            let front = {
+                let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                state.in_flight.front().cloned()
+            };
+            let Some(batch) = front else {
+                break;
+            };
+            let ticket = ProbeTicket::<f32>::Pending(ScalarPendingBatch {
+                shared: Arc::clone(&self.shared),
+                batch,
+                consumed: false,
+            });
+            let _ = ticket.await?;
+        }
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        Ok(state.history.clone())
+    }
+
+    /// Number of batches currently in flight in this probe's circular readback ring.
+    pub fn in_flight_batches(&self) -> usize {
+        self.shared.drain_ready(false);
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.in_flight.len()
+    }
+
+    /// Total number of samples dropped because `allow_overwrite` was enabled and the circular ring
+    /// filled before the CPU/GPU retired the oldest slot.
+    pub fn dropped_samples(&self) -> usize {
+        let state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.dropped_samples
+    }
+
+    /// Clears the accumulated CPU history `Vec` and resets `dropped_samples` to 0.
+    pub fn clear_history(&self) {
+        let mut state = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.history.clear();
+        state.dropped_samples = 0;
+    }
+}
+
+/// Composite handle to a 3-axis vector probe (`Vector3<f32>`) backed by three scalar [`ProbeHandle`]s.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VectorProbeHandle {
+    pub label: String,
+    pub x: ProbeHandle,
+    pub y: ProbeHandle,
+    pub z: ProbeHandle,
+}
+
+impl VectorProbeHandle {
+    pub fn handles(&self) -> [&ProbeHandle; 3] {
+        [&self.x, &self.y, &self.z]
+    }
+
+    pub fn history(&self) -> Vec<ProbeSample<Vector3<f32>>> {
+        zip_vector_samples(&self.x.history(), &self.y.history(), &self.z.history())
+    }
+
+    pub async fn read_history(&self) -> Result<Vec<ProbeSample<Vector3<f32>>>, GpuError> {
+        let hx = self.x.read_history().await?;
+        let hy = self.y.read_history().await?;
+        let hz = self.z.read_history().await?;
+        Ok(zip_vector_samples(&hx, &hy, &hz))
+    }
+
+    pub fn dropped_samples(&self) -> usize {
+        self.x.dropped_samples() + self.y.dropped_samples() + self.z.dropped_samples()
+    }
+
+    pub fn clear_history(&self) {
+        self.x.clear_history();
+        self.y.clear_history();
+        self.z.clear_history();
+    }
+}
+
+fn zip_vector_samples(
+    xs: &[ProbeSample<f32>],
+    ys: &[ProbeSample<f32>],
+    zs: &[ProbeSample<f32>],
+) -> Vec<ProbeSample<Vector3<f32>>> {
+    let n = xs.len().min(ys.len()).min(zs.len());
+    (0..n)
+        .map(|i| ProbeSample {
+            time: xs[i].time,
+            value: Vector3::new(xs[i].value, ys[i].value, zs[i].value),
+        })
+        .collect()
+}
+
+/// Sealed backend trait allowing a single zero-overhead [`ProbeTicket<T>`] type for both scalar
+/// (`f32`) and vector (`Vector3<f32>`) probes without dynamic dispatch.
+pub trait ProbeValueType: Sized + MaybeSend + 'static {
+    #[doc(hidden)]
+    type Pending: Unpin + MaybeSend + 'static;
+
+    #[doc(hidden)]
+    fn try_take_pending(pending: &mut Self::Pending) -> Result<Option<Vec<ProbeSample<Self>>>, GpuError>;
+    #[doc(hidden)]
+    fn on_ready_pending(pending: &Self::Pending, f: impl FnOnce() + Send + 'static);
+    #[doc(hidden)]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_pending(pending: Self::Pending) -> Result<Vec<ProbeSample<Self>>, GpuError>;
+    #[doc(hidden)]
+    fn poll_pending(
+        pending: &mut Self::Pending,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Vec<ProbeSample<Self>>, GpuError>>;
+}
+
+pub struct ScalarPendingBatch {
+    shared: Arc<ProbeShared>,
+    batch: Arc<Mutex<InFlightBatch>>,
+    consumed: bool,
+}
+
+impl ProbeValueType for f32 {
+    type Pending = ScalarPendingBatch;
+
+    fn try_take_pending(
+        pending: &mut Self::Pending,
+    ) -> Result<Option<Vec<ProbeSample<f32>>>, GpuError> {
+        if pending.consumed {
+            return Err(GpuError::AlreadyConsumed);
+        }
+        if !InFlightBatch::try_resolve(&pending.batch, true) {
+            return Ok(None);
+        }
+        pending.shared.commit_front_if_same(&pending.batch);
+        pending.consumed = true;
+        let guard = pending.batch.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .resolved
+            .clone()
+            .unwrap_or(Err(GpuError::Cancelled))
+            .map(Some)
+    }
+
+    fn on_ready_pending(pending: &Self::Pending, f: impl FnOnce() + Send + 'static) {
+        if pending.consumed {
+            f();
+            return;
+        }
+        InFlightBatch::on_ready(&pending.batch, f);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_pending(mut pending: Self::Pending) -> Result<Vec<ProbeSample<f32>>, GpuError> {
+        if pending.consumed {
+            return Err(GpuError::AlreadyConsumed);
+        }
+        let res = InFlightBatch::wait_resolve(&pending.batch);
+        pending.shared.commit_front_if_same(&pending.batch);
+        pending.consumed = true;
+        res
+    }
+
+    fn poll_pending(
+        pending: &mut Self::Pending,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Vec<ProbeSample<f32>>, GpuError>> {
+        if pending.consumed {
+            return Poll::Ready(Err(GpuError::AlreadyConsumed));
+        }
+        match InFlightBatch::poll_future(&pending.batch, cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(res) => {
+                pending.shared.commit_front_if_same(&pending.batch);
+                pending.consumed = true;
+                Poll::Ready(res)
+            }
+        }
+    }
+}
+
+pub struct VectorPendingBatch {
+    x: ScalarPendingBatch,
+    y: ScalarPendingBatch,
+    z: ScalarPendingBatch,
+    x_done: Option<Vec<ProbeSample<f32>>>,
+    y_done: Option<Vec<ProbeSample<f32>>>,
+    z_done: Option<Vec<ProbeSample<f32>>>,
+    consumed: bool,
+}
+
+impl ProbeValueType for Vector3<f32> {
+    type Pending = VectorPendingBatch;
+
+    fn try_take_pending(
+        pending: &mut Self::Pending,
+    ) -> Result<Option<Vec<ProbeSample<Vector3<f32>>>>, GpuError> {
+        if pending.consumed {
+            return Err(GpuError::AlreadyConsumed);
+        }
+        if pending.x_done.is_none()
+            && let Some(v) = f32::try_take_pending(&mut pending.x)?
+        {
+            pending.x_done = Some(v);
+        }
+        if pending.y_done.is_none()
+            && let Some(v) = f32::try_take_pending(&mut pending.y)?
+        {
+            pending.y_done = Some(v);
+        }
+        if pending.z_done.is_none()
+            && let Some(v) = f32::try_take_pending(&mut pending.z)?
+        {
+            pending.z_done = Some(v);
+        }
+        if let (Some(xs), Some(ys), Some(zs)) = (&pending.x_done, &pending.y_done, &pending.z_done) {
+            let out = zip_vector_samples(xs, ys, zs);
+            pending.x_done = None;
+            pending.y_done = None;
+            pending.z_done = None;
+            pending.consumed = true;
+            Ok(Some(out))
+        } else {
+            Ok(None)
+        }
+    }
+
+    fn on_ready_pending(pending: &Self::Pending, f: impl FnOnce() + Send + 'static) {
+        if pending.consumed {
+            f();
+            return;
+        }
+        // All 3 copies were recorded in order onto the same stream, so `z` completing implies
+        // `x` and `y` have completed too.
+        f32::on_ready_pending(&pending.z, f);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_pending(mut pending: Self::Pending) -> Result<Vec<ProbeSample<Vector3<f32>>>, GpuError> {
+        if pending.consumed {
+            return Err(GpuError::AlreadyConsumed);
+        }
+        let xs = match pending.x_done.take() {
+            Some(v) => v,
+            None => f32::wait_pending(pending.x)?,
+        };
+        let ys = match pending.y_done.take() {
+            Some(v) => v,
+            None => f32::wait_pending(pending.y)?,
+        };
+        let zs = match pending.z_done.take() {
+            Some(v) => v,
+            None => f32::wait_pending(pending.z)?,
+        };
+        pending.consumed = true;
+        Ok(zip_vector_samples(&xs, &ys, &zs))
+    }
+
+    fn poll_pending(
+        pending: &mut Self::Pending,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<Vec<ProbeSample<Vector3<f32>>>, GpuError>> {
+        if pending.consumed {
+            return Poll::Ready(Err(GpuError::AlreadyConsumed));
+        }
+        if pending.x_done.is_none() {
+            match f32::poll_pending(&mut pending.x, cx) {
+                Poll::Ready(Ok(v)) => pending.x_done = Some(v),
+                Poll::Ready(Err(e)) => {
+                    pending.consumed = true;
+                    return Poll::Ready(Err(e));
+                }
+                Poll::Pending => {}
+            }
+        }
+        if pending.y_done.is_none() {
+            match f32::poll_pending(&mut pending.y, cx) {
+                Poll::Ready(Ok(v)) => pending.y_done = Some(v),
+                Poll::Ready(Err(e)) => {
+                    pending.consumed = true;
+                    return Poll::Ready(Err(e));
+                }
+                Poll::Pending => {}
+            }
+        }
+        if pending.z_done.is_none() {
+            match f32::poll_pending(&mut pending.z, cx) {
+                Poll::Ready(Ok(v)) => pending.z_done = Some(v),
+                Poll::Ready(Err(e)) => {
+                    pending.consumed = true;
+                    return Poll::Ready(Err(e));
+                }
+                Poll::Pending => {}
+            }
+        }
+        if let (Some(xs), Some(ys), Some(zs)) = (&pending.x_done, &pending.y_done, &pending.z_done) {
+            let out = zip_vector_samples(xs, ys, zs);
+            pending.x_done = None;
+            pending.y_done = None;
+            pending.z_done = None;
+            pending.consumed = true;
+            Poll::Ready(Ok(out))
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+/// Ticket returned by every [`crate::simulation::Simulation::sample_probes`] /
+/// [`crate::simulation::Simulation::flush_probes`] call.
+///
+/// - When the probe's GPU batch buffer did not fill (and was not flushed), returns
+///   [`ProbeTicket::Empty`], which resolves immediately to `Ok(None)` with zero allocation.
+/// - When a batch readback was staged, returns [`ProbeTicket::Pending`], which resolves to
+///   `Ok(Some(Vec<ProbeSample<T>>))` once the GPU finishes the staging copy (auto-flushing the
+///   originating [`GpuStream`] if needed so awaiting can never deadlock).
+/// - Dropping a `ProbeTicket` **never** cancels recording into [`ProbeHandle::history`].
+pub enum ProbeTicket<T: ProbeValueType = f32> {
+    Empty,
+    Pending(T::Pending),
+}
+
+impl<T: ProbeValueType> ProbeTicket<T> {
+    /// Returns `true` if no GPU-to-CPU copy was triggered for this sample call.
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Empty)
+    }
+
+    /// Non-blockingly polls for the batch result. Returns `Ok(None)` immediately if `Empty` or
+    /// still in flight on GPU.
+    pub fn try_take(&mut self) -> Result<Option<Vec<ProbeSample<T>>>, GpuError> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Pending(p) => T::try_take_pending(p),
+        }
+    }
+
+    /// Registers a completion callback invoked when the batch finishes (or immediately if `Empty`
+    /// or already ready).
+    pub fn on_ready(&self, f: impl FnOnce() + Send + 'static) {
+        match self {
+            Self::Empty => f(),
+            Self::Pending(p) => T::on_ready_pending(p, f),
+        }
+    }
+
+    /// Blocks on native until the batch resolves (returning `Ok(None)` immediately if `Empty`).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_blocking(self) -> Result<Option<Vec<ProbeSample<T>>>, GpuError> {
+        match self {
+            Self::Empty => Ok(None),
+            Self::Pending(p) => T::wait_pending(p).map(Some),
+        }
+    }
+}
+
+impl<T: ProbeValueType> Future for ProbeTicket<T> {
+    type Output = Result<Option<Vec<ProbeSample<T>>>, GpuError>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.get_mut() {
+            Self::Empty => Poll::Ready(Ok(None)),
+            Self::Pending(p) => match T::poll_pending(p, cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Ok(samples)) => Poll::Ready(Ok(Some(samples))),
+                Poll::Ready(Err(err)) => Poll::Ready(Err(err)),
+            },
+        }
+    }
+}
 
 /// Geometry descriptor for registering a spatially co-located `(V, I)` planar transmission-line
 /// port reference plane perpendicular to the X axis.
-///
-/// Follows the EC-FDTD sign & Yee staggering convention:
-/// - `V_port = +sum(Vz)` from `sub_z_range.start` to `sub_z_range.end` at `x = x_index`.
-/// - `I_port = sum(EdgeCurrent(X))` over the trace cross-section (`y in [j0..=j1]`, `z in [k0..=k1]`),
-///   optionally averaged over `x_index - 1` and `x_index` (`spatial_average_x = true`, `size.x = 2`,
-///   scaled by `0.5`) so `I_port` is co-located at the exact plane `x = x_index` of `V_port`.
-///
-/// With the default `loop_margin_y = 0, loop_margin_z = 0`, a zero-thickness 2D PEC sheet
-/// (`trace_z_end == sub_z_range.end`) uses a single-plane `size.z = 1` strip, while a volumetric
-/// trace (`trace_z_end > sub_z_range.end`) spans `trace_thickness + 1` edge planes in `z` to
-/// capture both bottom and top surface currents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MicrostripPortSpec {
     pub label: String,
     pub x_index: usize,
     pub trace_y_range: Range<usize>,
     pub sub_z_range: Range<usize>,
-    /// Upper Z cell boundary of the signal trace (`sub_z_range.end` for a zero-thickness PEC sheet,
-    /// or `sub_z_range.end + metal_thickness` for volumetric copper).
     pub trace_z_end: usize,
     pub loop_margin_y: usize,
     pub loop_margin_z: usize,
     pub spatial_average_x: bool,
+    pub batch_size: usize,
 }
 
 impl MicrostripPortSpec {
@@ -732,62 +1178,48 @@ impl MicrostripPortSpec {
             loop_margin_y: 0,
             loop_margin_z: 0,
             spatial_average_x: true,
+            batch_size: DEFAULT_PROBE_BATCH_SIZE,
         }
     }
-}
 
-/// Handle to the two GPU probe channels forming one spatially co-located `(V, I)` port plane:
-/// - `v_probe_id`: `Voltage(Z)` line integral on Yee edges `(x = i, y = j, z = k + 0.5)`
-/// - `i_probe_id`: `EdgeCurrent(X)` cross-section sum on Yee edges `(x = i + 0.5, y = j, z = k)`
-///
-/// When `spatial_average_x` is `true`, `i_probe_id` sums across the two bracketing planes
-/// `x = i - 1` and `x = i` (`size_x = 2`) and [`PortProbe::extract_vi`] multiplies by `0.5` to
-/// spatially align the current with the voltage plane at `x = i`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PortProbe {
-    pub label: String,
-    pub x_index: usize,
-    pub v_probe_id: usize,
-    pub i_probe_id: usize,
-    pub spatial_average_x: bool,
-}
+    pub fn with_batch_size(mut self, batch_size: usize) -> Self {
+        self.batch_size = batch_size;
+        self
+    }
 
-impl PortProbe {
-    /// Registers the 2 GPU probes (`V` line integral and `EdgeCurrent(X)` cross-section sum) on `recorder`.
-    pub fn register(
-        recorder: &mut ProbeRecorder,
-        grid: &Grid,
-        spec: &MicrostripPortSpec,
-    ) -> Result<Self, String> {
-        let nx = grid.size.x;
-        let ny = grid.size.y;
-        let nz = grid.size.z;
-        if spec.spatial_average_x && spec.x_index < 1 {
+    pub fn build_probe_specs(&self, grid_size: Vector3<usize>) -> Result<(ProbeSpec, ProbeSpec), String> {
+        let nx = grid_size.x;
+        let ny = grid_size.y;
+        let nz = grid_size.z;
+        if self.spatial_average_x && self.x_index < 1 {
             return Err("x_index must be >= 1 when spatial_average_x is true".to_owned());
         }
-        if spec.x_index >= nx {
-            return Err(format!("x_index ({}) must be < nx ({nx})", spec.x_index));
+        if self.x_index >= nx {
+            return Err(format!("x_index ({}) must be < nx ({nx})", self.x_index));
         }
-        if spec.trace_y_range.is_empty() || spec.trace_y_range.end > ny {
+        if self.trace_y_range.is_empty() || self.trace_y_range.end > ny {
             return Err(format!(
                 "Invalid trace_y_range ({}..{}) for ny={ny}",
-                spec.trace_y_range.start, spec.trace_y_range.end
+                self.trace_y_range.start, self.trace_y_range.end
             ));
         }
-        if spec.sub_z_range.is_empty() || spec.sub_z_range.end > nz {
+        if self.sub_z_range.is_empty() || self.sub_z_range.end > nz {
             return Err(format!(
                 "Invalid sub_z_range ({}..{}) for nz={nz}",
-                spec.sub_z_range.start, spec.sub_z_range.end
+                self.sub_z_range.start, self.sub_z_range.end
             ));
         }
 
-        let y_center = (spec.trace_y_range.start + spec.trace_y_range.end) / 2;
-        let sub_height = spec.sub_z_range.len();
-
-        let j0 = spec.trace_y_range.start.saturating_sub(spec.loop_margin_y).max(1);
-        let j1 = (spec.trace_y_range.end + spec.loop_margin_y).min(ny.saturating_sub(1));
-        let k0 = spec.sub_z_range.end;
-        let k1 = (spec.trace_z_end + spec.loop_margin_z).min(nz.saturating_sub(1));
+        let y_center = (self.trace_y_range.start + self.trace_y_range.end) / 2;
+        let sub_height = self.sub_z_range.len();
+        let j0 = self
+            .trace_y_range
+            .start
+            .saturating_sub(self.loop_margin_y)
+            .max(1);
+        let j1 = (self.trace_y_range.end + self.loop_margin_y).min(ny.saturating_sub(1));
+        let k0 = self.sub_z_range.end;
+        let k1 = (self.trace_z_end + self.loop_margin_z).min(nz.saturating_sub(1));
         if k0 < 1 || k1 < k0 {
             return Err(format!(
                 "Invalid vertical cross-section bounds k0={k0}, k1={k1} for nz={nz}"
@@ -799,94 +1231,510 @@ impl PortProbe {
             ));
         }
 
-        let ix_start = if spec.spatial_average_x {
-            spec.x_index - 1
-        } else {
-            spec.x_index
-        };
-        let ix_len = if spec.spatial_average_x { 2 } else { 1 };
-        let y_span = (j1 - j0 + 1) as u32;
-        let z_span = (k1 - k0 + 1) as u32;
-
-        let v_probe = ProbeSpec::line_voltage(
-            format!("{}:V", spec.label),
+        let v_spec = ProbeSpec::line_voltage(
+            format!("{}_v", self.label),
             Axis3D::Z,
-            Vector3::new(spec.x_index as u32, y_center as u32, spec.sub_z_range.start as u32),
+            Vector3::new(self.x_index as u32, y_center as u32, self.sub_z_range.start as u32),
             sub_height as u32,
-        );
-        let i_probe = ProbeSpec::edge_current(
-            format!("{}:I", spec.label),
+        )
+        .with_batch_size(self.batch_size);
+
+        let (i_x_off, i_x_len) = if self.spatial_average_x {
+            ((self.x_index - 1) as u32, 2u32)
+        } else {
+            (self.x_index as u32, 1u32)
+        };
+        let i_spec = ProbeSpec::edge_current(
+            format!("{}_i", self.label),
             Axis3D::X,
-            Vector3::new(ix_start as u32, j0 as u32, k0 as u32),
-            Vector3::new(ix_len, y_span, z_span),
-        );
+            Vector3::new(i_x_off, j0 as u32, k0 as u32),
+            Vector3::new(i_x_len, (j1 - j0 + 1) as u32, (k1 - k0 + 1) as u32),
+        )
+        .with_batch_size(self.batch_size);
 
-        // Validate both before mutating recorder so partial registration cannot occur on error.
-        for s in [&v_probe, &i_probe] {
-            s.validate(grid)?;
+        Ok((v_spec, i_spec))
+    }
+}
+
+/// Handle to the two GPU probes forming one spatially co-located `(V, I)` planar port plane.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PortProbe {
+    pub label: String,
+    pub x_index: usize,
+    pub v_probe: ProbeHandle,
+    pub i_probe: ProbeHandle,
+    pub spatial_average_x: bool,
+}
+
+impl PortProbe {
+    pub fn handles(&self) -> [&ProbeHandle; 2] {
+        [&self.v_probe, &self.i_probe]
+    }
+
+    /// Extracts `(V(t), I(t))` in `f64` from the probes' current accumulated CPU histories.
+    pub fn extract_vi_from_history(&self) -> (Vec<f64>, Vec<f64>) {
+        let vh = self.v_probe.history();
+        let ih = self.i_probe.history();
+        self.zip_vi(&vh, &ih)
+    }
+
+    /// Awaits all in-flight batches for both port probes and returns `(V(t), I(t))` in `f64`.
+    pub async fn read_vi(&self) -> Result<(Vec<f64>, Vec<f64>), GpuError> {
+        let vh = self.v_probe.read_history().await?;
+        let ih = self.i_probe.read_history().await?;
+        Ok(self.zip_vi(&vh, &ih))
+    }
+
+    fn zip_vi(&self, vh: &[ProbeSample<f32>], ih: &[ProbeSample<f32>]) -> (Vec<f64>, Vec<f64>) {
+        let n = vh.len().min(ih.len());
+        let i_scale = if self.spatial_average_x { 0.5f64 } else { 1.0f64 };
+        let mut v = Vec::with_capacity(n);
+        let mut i = Vec::with_capacity(n);
+        for k in 0..n {
+            v.push(vh[k].value as f64);
+            i.push((ih[k].value as f64) * i_scale);
         }
+        (v, i)
+    }
+}
 
-        let v_probe_id = recorder.add_probe(grid, v_probe)?;
-        let i_probe_id = recorder.add_probe(grid, i_probe)?;
+struct RegisteredProbe {
+    shared: Arc<ProbeShared>,
+    arena_offset: usize,
+    write_cursor: usize,
+    pending_times: Vec<f64>,
+}
 
-        Ok(Self {
-            label: spec.label.clone(),
-            x_index: spec.x_index,
-            v_probe_id,
-            i_probe_id,
-            spatial_average_x: spec.spatial_average_x,
+struct ComponentProbeGroup {
+    params: GpuBufferBinding<ProbeParams>,
+    params_uploaded: bool,
+    active_descs: wgpu::Buffer,
+    active_descs_cap: usize,
+    bind_group: Option<wgpu::BindGroup>,
+}
+
+/// GPU-side dynamic probe bank supporting selective sampling, per-probe batching, circular
+/// non-overwriting readback rings, and dynamic probe registration at any step.
+pub(crate) struct ProbeBank {
+    bank_id: u64,
+    device: wgpu::Device,
+    kernel_sample_probes: KernelSampleProbes,
+    kernel_edge_current_probes: KernelSampleEdgeCurrentProbes,
+    probes: Vec<RegisteredProbe>,
+    arena: wgpu::Buffer,
+    arena_len: usize,
+    arena_cap: usize,
+    groups: EnumMap<FieldComponent, ComponentProbeGroup>,
+}
+
+impl ProbeBank {
+    const INITIAL_ARENA_ELEMS: usize = 256;
+    const INITIAL_ACTIVE_DESCS: usize = 16;
+
+    pub fn new(device: wgpu::Device) -> Self {
+        let bank_id = NEXT_BANK_ID.fetch_add(1, Ordering::Relaxed);
+        let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+        let kernel_sample_probes = KernelSampleProbes::new(device.clone());
+        let kernel_edge_current_probes = KernelSampleEdgeCurrentProbes::new(device.clone());
+
+        let arena = Self::create_arena_buffer(&device, Self::INITIAL_ARENA_ELEMS);
+
+        let make_group = |name: &str| ComponentProbeGroup {
+            params: GpuBufferBinding::new(
+                device.clone(),
+                Some(&format!("probe_bank:{name}:params")),
+                uniform_usage,
+                None,
+            ),
+            params_uploaded: false,
+            active_descs: Self::create_descs_buffer(&device, name, Self::INITIAL_ACTIVE_DESCS),
+            active_descs_cap: Self::INITIAL_ACTIVE_DESCS,
+            bind_group: None,
+        };
+
+        let groups = enum_map! {
+            FieldComponent::Voltage(Axis3D::X) => make_group("vx"),
+            FieldComponent::Voltage(Axis3D::Y) => make_group("vy"),
+            FieldComponent::Voltage(Axis3D::Z) => make_group("vz"),
+            FieldComponent::Current(Axis3D::X) => make_group("ix"),
+            FieldComponent::Current(Axis3D::Y) => make_group("iy"),
+            FieldComponent::Current(Axis3D::Z) => make_group("iz"),
+            FieldComponent::EdgeCurrent(Axis3D::X) => make_group("edge_ix"),
+            FieldComponent::EdgeCurrent(Axis3D::Y) => make_group("edge_iy"),
+            FieldComponent::EdgeCurrent(Axis3D::Z) => make_group("edge_iz"),
+        };
+
+        Self {
+            bank_id,
+            device,
+            kernel_sample_probes,
+            kernel_edge_current_probes,
+            probes: Vec::new(),
+            arena,
+            arena_len: 0,
+            arena_cap: Self::INITIAL_ARENA_ELEMS,
+            groups,
+        }
+    }
+
+    fn create_arena_buffer(device: &wgpu::Device, cap_elems: usize) -> wgpu::Buffer {
+        let byte_size = ((cap_elems.max(1)) * std::mem::size_of::<f32>()) as u64;
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("probe_bank:arena"),
+            size: byte_size,
+            usage: wgpu::BufferUsages::STORAGE
+                | wgpu::BufferUsages::COPY_SRC
+                | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
         })
     }
 
-    /// Extracts `(V(t), I(t))` time series (in Volts and Amperes) from a raw `[samples, probes]`
-    /// GPU probe matrix.
-    pub fn extract_vi(&self, raw_probes: &Array2<f32>) -> (Vec<f64>, Vec<f64>) {
-        let n = raw_probes.nrows();
-        let scale = if self.spatial_average_x { 0.5 } else { 1.0 };
-        let mut v_t = Vec::with_capacity(n);
-        let mut i_t = Vec::with_capacity(n);
-        for row in 0..n {
-            let v = raw_probes[[row, self.v_probe_id]] as f64;
-            let i_edge = (raw_probes[[row, self.i_probe_id]] as f64) * scale;
-            v_t.push(v);
-            i_t.push(i_edge);
+    fn create_descs_buffer(device: &wgpu::Device, name: &str, cap_descs: usize) -> wgpu::Buffer {
+        let byte_size = ((cap_descs.max(1)) * std::mem::size_of::<ProbeDesc>()) as u64;
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(&format!("probe_bank:{name}:active_descs")),
+            size: byte_size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    pub fn len(&self) -> usize {
+        self.probes.len()
+    }
+
+    pub fn handles(&self) -> Vec<ProbeHandle> {
+        self.probes
+            .iter()
+            .map(|p| ProbeHandle {
+                shared: Arc::clone(&p.shared),
+            })
+            .collect()
+    }
+
+    /// Dynamically registers a new probe at any point during simulation execution.
+    pub fn add_probe(
+        &mut self,
+        stream: &GpuStream,
+        field_data: &FieldData,
+        spec: ProbeSpec,
+    ) -> Result<ProbeHandle, String> {
+        spec.validate(field_data.grid_size)?;
+        let id = self.probes.len();
+        let arena_offset = self.arena_len;
+        let needed = arena_offset + spec.batch_size;
+        if needed > self.arena_cap {
+            let new_cap = self.arena_cap.saturating_mul(2).max(needed);
+            let new_arena = Self::create_arena_buffer(&self.device, new_cap);
+            if self.arena_len > 0 {
+                let copy_bytes = (self.arena_len * std::mem::size_of::<f32>()) as u64;
+                stream.with_encoder(|enc| {
+                    enc.copy_buffer_to_buffer(&self.arena, 0, &new_arena, 0, copy_bytes);
+                });
+            }
+            self.arena = new_arena;
+            self.arena_cap = new_cap;
+            for group in self.groups.values_mut() {
+                group.bind_group = None;
+            }
         }
-        (v_t, i_t)
+        self.arena_len = needed;
+
+        let batch_cap = spec.batch_size;
+        let shared = ProbeShared::new(self.bank_id, id, spec);
+        self.probes.push(RegisteredProbe {
+            shared: Arc::clone(&shared),
+            arena_offset,
+            write_cursor: 0,
+            pending_times: Vec::with_capacity(batch_cap),
+        });
+        Ok(ProbeHandle { shared })
+    }
+
+    fn validate_handle(&self, handle: &ProbeHandle) -> Result<usize, GpuError> {
+        if handle.shared.bank_id != self.bank_id || handle.shared.id >= self.probes.len() {
+            return Err(GpuError::Validation(format!(
+                "ProbeHandle '{}' does not belong to this Simulation",
+                handle.shared.spec.label
+            )));
+        }
+        Ok(handle.shared.id)
+    }
+
+    /// Samples an arbitrary subset of probes at `time`, dispatching one GPU pass per touched
+    /// [`FieldComponent`] and staging a pooled circular-buffer readback for each probe whose
+    /// GPU batch buffer becomes full.
+    pub fn sample_probes(
+        &mut self,
+        stream: &GpuStream,
+        field_data: &FieldData,
+        handles: &[&ProbeHandle],
+        time: f64,
+    ) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        if handles.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let mut ids = Vec::with_capacity(handles.len());
+        for h in handles {
+            let id = self.validate_handle(h)?;
+            if ids.contains(&id) {
+                return Err(GpuError::Validation(format!(
+                    "Duplicate probe '{}' in single sample_probes call",
+                    h.label()
+                )));
+            }
+            ids.push(id);
+        }
+
+        // Group requested probes by FieldComponent while assigning each its exact `output_index`.
+        let mut grouped: EnumMap<FieldComponent, Vec<ProbeDesc>> = EnumMap::from_fn(|_| Vec::new());
+        for &id in &ids {
+            let p = &mut self.probes[id];
+            let spec = &p.shared.spec;
+            let output_index = (p.arena_offset + p.write_cursor) as u32;
+            grouped[spec.field].push(ProbeDesc {
+                offset_x: spec.offset.x,
+                offset_y: spec.offset.y,
+                offset_z: spec.offset.z,
+                reduction: spec.reduction as u32,
+                size_x: spec.size.x,
+                size_y: spec.size.y,
+                size_z: spec.size.z,
+                output_index,
+                stride_x: spec.stride.x,
+                stride_y: spec.stride.y,
+                stride_z: spec.stride.z,
+                _pad: 0,
+            });
+            p.write_cursor += 1;
+            p.pending_times.push(time);
+        }
+
+        // Dispatch one GPU compute pass per touched FieldComponent.
+        for component in FieldComponent::ALL {
+            let descs = &grouped[component];
+            if descs.is_empty() {
+                continue;
+            }
+            let count = descs.len();
+            let group = &mut self.groups[component];
+
+            if !group.params_uploaded {
+                let (dx, dy, dz) = match component {
+                    FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                        let s = field_data.get_field_shape(component);
+                        (s.x as u32, s.y as u32, s.z as u32)
+                    }
+                    FieldComponent::EdgeCurrent(_) => (
+                        field_data.grid_size.x as u32,
+                        field_data.grid_size.y as u32,
+                        field_data.grid_size.z as u32,
+                    ),
+                };
+                group.params.cpu = ProbeParams {
+                    data_size_x: dx,
+                    data_size_y: dy,
+                    data_size_z: dz,
+                    probe_count: count as u32,
+                };
+                group.params.stage_write(stream)?;
+                group.params_uploaded = true;
+            } else {
+                let count_u32 = count as u32;
+                group.params.cpu.probe_count = count_u32;
+                stream.stage_pod(&group.params.gpu.data, PROBE_COUNT_BYTE_OFFSET, &count_u32)?;
+            }
+
+            if count > group.active_descs_cap {
+                let new_cap = group.active_descs_cap.saturating_mul(2).max(count);
+                group.active_descs =
+                    Self::create_descs_buffer(&self.device, &format!("{component:?}"), new_cap);
+                group.active_descs_cap = new_cap;
+                group.bind_group = None;
+            }
+
+            stream.stage_write(&group.active_descs, 0, bytemuck::cast_slice(descs))?;
+
+            if group.bind_group.is_none() {
+                let bg = match component {
+                    FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                        let field = field_data
+                            .try_get_field_array(component)
+                            .expect("Voltage/Current component must have GPU buffer");
+                        self.kernel_sample_probes.create_bind_group(
+                            &group.params,
+                            field,
+                            &group.active_descs,
+                            &self.arena,
+                        )
+                    }
+                    FieldComponent::EdgeCurrent(axis) => {
+                        let (i_next, i_prev) = match axis {
+                            Axis3D::X => (&field_data.current.z, &field_data.current.y),
+                            Axis3D::Y => (&field_data.current.x, &field_data.current.z),
+                            Axis3D::Z => (&field_data.current.y, &field_data.current.x),
+                        };
+                        self.kernel_edge_current_probes.create_bind_group(
+                            &group.params,
+                            i_next,
+                            i_prev,
+                            &group.active_descs,
+                            &self.arena,
+                        )
+                    }
+                };
+                group.bind_group = Some(bg);
+            }
+
+            let bind_group = group.bind_group.as_ref().unwrap();
+            stream.with_encoder(|encoder| match component {
+                FieldComponent::Voltage(_) | FieldComponent::Current(_) => {
+                    self.kernel_sample_probes.create_pass_with_bind_group(
+                        encoder,
+                        count as u32,
+                        bind_group,
+                    );
+                }
+                FieldComponent::EdgeCurrent(axis) => {
+                    self.kernel_edge_current_probes.create_pass_with_bind_group(
+                        encoder,
+                        axis,
+                        count as u32,
+                        bind_group,
+                    );
+                }
+            });
+        }
+
+        // Enqueue circular-ring readbacks for probes whose GPU batch buffer just filled.
+        let mut tickets = Vec::with_capacity(ids.len());
+        for id in ids {
+            let is_full = {
+                let p = &self.probes[id];
+                p.write_cursor >= p.shared.spec.batch_size
+            };
+            if is_full {
+                tickets.push(self.enqueue_batch_readback(stream, id)?);
+            } else {
+                tickets.push(ProbeTicket::Empty);
+            }
+        }
+        Ok(tickets)
+    }
+
+    /// Forces a partial GPU-to-CPU batch readback for any requested probes that currently have
+    /// buffered samples (`0 < write_cursor < batch_size`). Returns [`ProbeTicket::Empty`] for
+    /// probes with zero buffered samples.
+    pub fn flush_probes(
+        &mut self,
+        stream: &GpuStream,
+        handles: &[&ProbeHandle],
+    ) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        let mut tickets = Vec::with_capacity(handles.len());
+        for h in handles {
+            let id = self.validate_handle(h)?;
+            if self.probes[id].write_cursor > 0 {
+                tickets.push(self.enqueue_batch_readback(stream, id)?);
+            } else {
+                tickets.push(ProbeTicket::Empty);
+            }
+        }
+        Ok(tickets)
+    }
+
+    pub fn flush_all(&mut self, stream: &GpuStream) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        let mut tickets = Vec::with_capacity(self.probes.len());
+        for id in 0..self.probes.len() {
+            if self.probes[id].write_cursor > 0 {
+                tickets.push(self.enqueue_batch_readback(stream, id)?);
+            } else {
+                tickets.push(ProbeTicket::Empty);
+            }
+        }
+        Ok(tickets)
+    }
+
+    pub fn sample_vector_probe(
+        &mut self,
+        stream: &GpuStream,
+        field_data: &FieldData,
+        handle: &VectorProbeHandle,
+        time: f64,
+    ) -> Result<ProbeTicket<Vector3<f32>>, GpuError> {
+        let mut tickets =
+            self.sample_probes(stream, field_data, &[&handle.x, &handle.y, &handle.z], time)?;
+        combine_vector_tickets(tickets.drain(..))
+    }
+
+    pub fn flush_vector_probe(
+        &mut self,
+        stream: &GpuStream,
+        handle: &VectorProbeHandle,
+    ) -> Result<ProbeTicket<Vector3<f32>>, GpuError> {
+        let mut tickets = self.flush_probes(stream, &[&handle.x, &handle.y, &handle.z])?;
+        combine_vector_tickets(tickets.drain(..))
+    }
+
+    fn enqueue_batch_readback(
+        &mut self,
+        stream: &GpuStream,
+        id: usize,
+    ) -> Result<ProbeTicket<f32>, GpuError> {
+        // Enforce circular ring capacity BEFORE scheduling the copy.
+        let shared = Arc::clone(&self.probes[id].shared);
+        shared.ensure_ring_capacity()?;
+
+        let p = &mut self.probes[id];
+        let count = p.write_cursor;
+        debug_assert!(count > 0);
+        let times = std::mem::take(&mut p.pending_times);
+        p.write_cursor = 0;
+
+        let src_offset = (p.arena_offset * std::mem::size_of::<f32>()) as u64;
+        let byte_len = (count * std::mem::size_of::<f32>()) as u64;
+        let rb = stream.read_buffer(&self.arena, src_offset, byte_len, ProbeBatchDecoder { times })?;
+
+        let batch = InFlightBatch::new(rb, count);
+        shared.push_in_flight(Arc::clone(&batch));
+
+        Ok(ProbeTicket::Pending(ScalarPendingBatch {
+            shared,
+            batch,
+            consumed: false,
+        }))
+    }
+
+    pub fn reset(&mut self) {
+        for p in &mut self.probes {
+            p.write_cursor = 0;
+            p.pending_times.clear();
+            p.shared.reset();
+        }
     }
 }
 
-/// Decodes a contiguous 3D `f32` field array from mapped staging bytes
-#[derive(Clone, Copy, Debug)]
-pub struct Field3DDecoder {
-    pub shape: Vector3<usize>,
-}
-
-impl ReadbackDecoder for Field3DDecoder {
-    type Output = Array3<f32>;
-
-    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
-        let values: &[f32] = bytemuck::try_cast_slice(mapped)
-            .map_err(|err| GpuError::Validation(format!("Field3D buffer cast failed: {err}")))?;
-        let shape = [self.shape.z, self.shape.y, self.shape.x];
-        Array3::from_shape_vec(shape, values.to_vec())
-            .map_err(|err| GpuError::Validation(format!("Field3D shape mismatch: {err}")))
+fn combine_vector_tickets(
+    mut iter: impl Iterator<Item = ProbeTicket<f32>>,
+) -> Result<ProbeTicket<Vector3<f32>>, GpuError> {
+    let tx = iter.next().expect("vector probe x ticket");
+    let ty = iter.next().expect("vector probe y ticket");
+    let tz = iter.next().expect("vector probe z ticket");
+    match (tx, ty, tz) {
+        (ProbeTicket::Empty, ProbeTicket::Empty, ProbeTicket::Empty) => Ok(ProbeTicket::Empty),
+        (ProbeTicket::Pending(x), ProbeTicket::Pending(y), ProbeTicket::Pending(z)) => {
+            Ok(ProbeTicket::Pending(VectorPendingBatch {
+                x,
+                y,
+                z,
+                x_done: None,
+                y_done: None,
+                z_done: None,
+                consumed: false,
+            }))
+        }
+        _ => Err(GpuError::Validation(
+            "VectorProbeHandle axis probes have mismatched batch_size / flush alignment".to_owned(),
+        )),
     }
-}
-
-/// Encodes a pooled GPU-to-CPU readback of one full 3D field component (shape = [`Vector3<usize>`])
-pub fn encode_read_field(
-    stream: &mut GpuStream,
-    grid: &Grid,
-    component: FieldComponent,
-) -> Result<GpuReadback<Array3<f32>>, String> {
-    let field = grid.try_get_field_array(component);
-    let Some(field) = field else {
-        return Err(format!("Field {:?} cannot be read from directly", component));
-    };
-    let byte_len = field.data.size();
-    let shape = Vector3::from_ndarray_shape(&field.shape);
-    let result = stream
-        .read_buffer(&field.data, 0, byte_len, Field3DDecoder { shape })
-        .expect("Field GPU buffer must be readable");
-    Ok(result)
 }

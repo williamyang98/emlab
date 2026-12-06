@@ -1,131 +1,335 @@
 use cgmath::Vector3;
 use gpu_common::{
-    GpuContext, GpuError, GpuStream, PollMode,
+    GpuError, GpuStream,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
-    primitives::{Axis3D, HasAxis3D, AsNdArrayShape},
+    primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
-use crate::grid::Grid;
-use crate::lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet};
-use crate::shaders::{
-    kernel_apply_current_source::{
-        I_SOURCE_BYTE_OFFSET, KernelApplyCurrentSource, Params as ParamsCurrentSource,
+use ndarray::{Array1, Array3};
+
+use crate::{
+    cpml::PmlConfig,
+    grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, VACUUM_MU_R},
+    lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet, voltage_edge_shape},
+    shaders::{
+        kernel_apply_current_source::{
+            I_SOURCE_BYTE_OFFSET, KernelApplyCurrentSource, Params as ParamsCurrentSource,
+        },
+        kernel_apply_edge_overrides::{KernelApplyEdgeOverrides, Params as ParamsEdgeOverrides},
+        kernel_bake_alpha_beta::{KernelBakeAlphaBeta, Params as ParamsBakeAlphaBeta},
+        kernel_bake_phi::{KernelBakePhi, Params as ParamsBakePhi},
+        kernel_bake_rlc::{KernelBakeRlc, Params as ParamsBakeRlc},
+        kernel_extract_subvolume::KernelExtractSubvolume,
+        kernel_lumped_inductor::KernelLumpedInductor,
+        kernel_update_current::{KernelUpdateCurrent, Params as ParamsUpdateCurrent},
+        kernel_update_voltage::{KernelUpdateVoltage, Params as ParamsUpdateVoltage},
+        kernel_write_subvolume::KernelWriteSubvolume,
     },
-    kernel_apply_edge_overrides::{KernelApplyEdgeOverrides, Params as ParamsEdgeOverrides},
-    kernel_bake_alpha_beta::{KernelBakeAlphaBeta, Params as ParamsBakeAlphaBeta},
-    kernel_bake_phi::{KernelBakePhi, Params as ParamsBakePhi},
-    kernel_bake_rlc::{KernelBakeRlc, Params as ParamsBakeRlc},
-    kernel_lumped_inductor::KernelLumpedInductor,
-    kernel_update_current::{KernelUpdateCurrent, Params as ParamsUpdateCurrent},
-    kernel_update_voltage::{KernelUpdateVoltage, Params as ParamsUpdateVoltage},
+    simulation::Simulation,
 };
 
-#[derive(Clone, Copy, Debug)]
-pub struct CurrentSource {
+pub const MAX_INDUCTANCE: f32 = 1e10;
+pub const MAX_RESISTANCE: f32 = 1e10;
+
+/// Descriptor for an external Yee-edge current source attached dynamically to a [`Simulation`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceSpec {
+    pub label: String,
     pub offset: Vector3<u32>,
     pub size: Vector3<u32>,
     pub direction: Axis3D,
     pub value: f32,
 }
 
-impl Default for CurrentSource {
-    fn default() -> Self {
+impl SourceSpec {
+    pub fn new(
+        label: impl Into<String>,
+        offset: Vector3<u32>,
+        size: Vector3<u32>,
+        direction: Axis3D,
+        value: f32,
+    ) -> Self {
         Self {
-            offset: Vector3 { x: 0, y: 0, z: 0 },
-            size: Vector3 { x: 0, y: 0, z: 0 },
-            direction: Axis3D::X,
-            value: 0.0,
+            label: label.into(),
+            offset,
+            size,
+            direction,
+            value,
         }
+    }
+
+    pub fn validate(&self, grid_size: Vector3<usize>) -> Result<(), String> {
+        if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
+            return Err(format!(
+                "Source '{}' size must be >= 1 on every axis (got {:?})",
+                self.label, self.size
+            ));
+        }
+        if !self.value.is_finite() {
+            return Err(format!(
+                "Source '{}' initial value must be finite (got {})",
+                self.label, self.value
+            ));
+        }
+        let field_size = voltage_edge_shape(grid_size, self.direction);
+        let end = (self.offset + self.size).map(|v| v as usize);
+        if end.x > field_size.x || end.y > field_size.y || end.z > field_size.z {
+            return Err(format!(
+                "Source '{}' range ({}..{}, {}..{}, {}..{}) exceeds {:?} voltage shape {:?}",
+                self.label,
+                self.offset.x,
+                end.x,
+                self.offset.y,
+                end.y,
+                self.offset.z,
+                end.z,
+                self.direction,
+                field_size
+            ));
+        }
+        Ok(())
     }
 }
 
-pub const MAX_INDUCTANCE: f32 = 1e10;
-pub const MAX_RESISTANCE: f32 = 1e10;
+/// Typed, cheaply copyable handle to a current source registered on a [`Simulation`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct SourceHandle(pub(crate) usize);
+
+impl SourceHandle {
+    pub fn index(self) -> usize {
+        self.0
+    }
+}
 
 #[derive(Clone)]
-pub struct GpuCurrentSource {
-    pub cpu: CurrentSource,
+pub(crate) struct GpuCurrentSource {
+    pub spec: SourceSpec,
     pub binding: GpuBufferBinding<ParamsCurrentSource>,
+    pub bind_group: wgpu::BindGroup,
 }
 
 impl GpuCurrentSource {
-    pub fn new(device: wgpu::Device, label: Option<&str>) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        engine: &Engine,
+        grid: &Grid,
+        stream: &GpuStream,
+        spec: SourceSpec,
+    ) -> Result<Self, String> {
+        spec.validate(grid.size)?;
         let buffer_usages = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
-        Self {
-            cpu: CurrentSource::default(),
-            binding: GpuBufferBinding::new(device.clone(), label, Some(buffer_usages), None),
-        }
-    }
+        let mut binding = GpuBufferBinding::<ParamsCurrentSource>::new(
+            device.clone(),
+            Some(&format!("source:{}", spec.label)),
+            Some(buffer_usages),
+            None,
+        );
+        let voltage = grid.voltage.get_axis(spec.direction);
+        let alpha = grid.bake_alpha.get_axis(spec.direction);
+        let data_size = Vector3::from_ndarray_shape(&voltage.shape);
+        binding.cpu.data_size_x = data_size.x as u32;
+        binding.cpu.data_size_y = data_size.y as u32;
+        binding.cpu.data_size_z = data_size.z as u32;
+        binding.cpu.source_size_x = spec.size.x;
+        binding.cpu.source_size_y = spec.size.y;
+        binding.cpu.source_size_z = spec.size.z;
+        binding.cpu.source_offset_x = spec.offset.x;
+        binding.cpu.source_offset_y = spec.offset.y;
+        binding.cpu.source_offset_z = spec.offset.z;
+        binding.cpu.i_source = spec.value;
+        binding.stage_write(stream).map_err(|e| e.to_string())?;
 
-    fn fill_params(&mut self, data_size: Vector3<usize>) {
-        self.binding.cpu.data_size_x = data_size.x as u32;
-        self.binding.cpu.data_size_y = data_size.y as u32;
-        self.binding.cpu.data_size_z = data_size.z as u32;
-        self.binding.cpu.source_size_x = self.cpu.size.x;
-        self.binding.cpu.source_size_y = self.cpu.size.y;
-        self.binding.cpu.source_size_z = self.cpu.size.z;
-        self.binding.cpu.source_offset_x = self.cpu.offset.x;
-        self.binding.cpu.source_offset_y = self.cpu.offset.y;
-        self.binding.cpu.source_offset_z = self.cpu.offset.z;
-        self.binding.cpu.i_source = self.cpu.value;
-    }
+        let bind_group = engine
+            .kernel_apply_current_source
+            .create_bind_group(voltage, alpha, &binding);
 
-    pub fn write(&mut self, queue: &wgpu::Queue, data_size: Vector3<usize>) {
-        self.fill_params(data_size);
-        self.binding.write(queue);
-    }
-
-    /// Stream-ordered full uniform upload onto `stream`.
-    pub fn stage_write(
-        &mut self,
-        stream: &mut GpuStream,
-        data_size: Vector3<usize>,
-    ) -> Result<(), GpuError> {
-        self.fill_params(data_size);
-        self.binding.stage_write(stream)
+        Ok(Self {
+            spec,
+            binding,
+            bind_group,
+        })
     }
 
     /// Stream-ordered 4-byte amplitude update (`i_source`) onto `stream` without flushing.
-    pub fn stage_value(&mut self, stream: &mut GpuStream, value: f32) -> Result<(), GpuError> {
-        self.cpu.value = value;
+    pub fn stage_value(&mut self, stream: &GpuStream, value: f32) -> Result<(), GpuError> {
+        self.spec.value = value;
         self.binding.cpu.i_source = value;
         stream.stage_pod(&self.binding.gpu.data, I_SOURCE_BYTE_OFFSET, &value)
     }
 }
 
-#[derive(Clone)]
+/// Pure-CPU geometry, grid spacing, CPML, material, PEC sheet, and lumped-element specification.
+///
+/// Holds no GPU resources and can be freely constructed, edited, cloned, and validated without a
+/// GPU. Call [`Setup::bake_simulation`] with a [`GpuStream`] to allocate GPU buffers, bake the
+/// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`), and obtain a live
+/// [`Simulation`].
+#[derive(Clone, Debug)]
 pub struct Setup {
     pub size: Vector3<usize>,
-    pub grid: Grid,
-    pub sources: Vec<GpuCurrentSource>,
+    pub grid_spacing: Vector3<Array1<f32>>,
+    pub grid_lines: Vector3<Array1<f32>>,
+    /// Cell-centered relative permittivity (`shape = [nz, ny, nx]`).
+    pub epsilon_r: Array3<f32>,
+    /// Cell-centered electrical conductivity in S/m (`shape = [nz, ny, nx]`).
+    pub sigma_k: Array3<f32>,
+    /// Cell-centered relative permeability (`shape = [nz, ny, nx]`).
+    pub mu_r: Array3<f32>,
+    pub pml: PmlConfig,
+    /// Courant stability factor in `(0.0, 1.0]` used to compute `dt` from grid spacing.
+    pub courant_number: f64,
+    /// Physical timestep in seconds (`f64` for exact probe timestamps).
+    pub dt: f64,
     pub pec_sheets: Vec<PecSheet>,
     pub lumped_elements: Vec<LumpedElement>,
-    pub(crate) lumped_inductors: LumpedInductorGpuState,
-}
-
-/// Pre-built GPU bind groups for all per-step FDTD compute kernels (sources, voltage, current,
-/// and any active lumped inductors).
-///
-/// Caching these across time steps avoids recreating ~7+ `wgpu::BindGroup` objects on every step.
-/// Rebuild whenever `setup.sources` changes, `bake_materials` runs, or grid GPU buffers are
-/// reallocated.
-pub struct StepBindGroups {
-    pub size: Vector3<usize>,
-    pub sources: Vec<(Vector3<u32>, wgpu::BindGroup)>,
-    pub voltage: Vector3<wgpu::BindGroup>,
-    pub current: Vector3<wgpu::BindGroup>,
-    pub inductors: Vec<(u32, wgpu::BindGroup)>,
 }
 
 impl Setup {
-    pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
-        Self {
+    /// Creates a pure-CPU air-filled setup with unit cell spacing `(1.0, 1.0, 1.0)` and
+    /// auto-computed CFL timestep.
+    pub fn new(size: Vector3<usize>) -> Self {
+        let mut setup = Self {
             size,
-            grid: Grid::new(device.clone(), size),
-            sources: Vec::default(),
-            pec_sheets: Vec::default(),
-            lumped_elements: Vec::default(),
-            lumped_inductors: LumpedInductorGpuState::default(),
+            grid_spacing: Vector3 {
+                x: Array1::from_elem(size.x, 1.0),
+                y: Array1::from_elem(size.y, 1.0),
+                z: Array1::from_elem(size.z, 1.0),
+            },
+            grid_lines: Vector3 {
+                x: Array1::zeros(size.x + 1),
+                y: Array1::zeros(size.y + 1),
+                z: Array1::zeros(size.z + 1),
+            },
+            epsilon_r: Array3::from_elem([size.z, size.y, size.x], AIR_EPSILON_R),
+            sigma_k: Array3::zeros([size.z, size.y, size.x]),
+            mu_r: Array3::from_elem([size.z, size.y, size.x], VACUUM_MU_R),
+            pml: PmlConfig::disabled(),
+            courant_number: DEFAULT_COURANT_NUMBER,
+            dt: 0.0,
+            pec_sheets: Vec::new(),
+            lumped_elements: Vec::new(),
+        };
+        setup.init_unit_empty();
+        setup
+    }
+
+    /// Creates a pure-CPU air-filled setup with uniform cell spacing `spacing` (meters).
+    pub fn uniform(size: Vector3<usize>, spacing: Vector3<f32>) -> Result<Self, String> {
+        if size.x == 0 || size.y == 0 || size.z == 0 {
+            return Err(format!("Grid size must be >= 1 on every axis (got {size:?})"));
         }
+        if !spacing.x.is_finite()
+            || spacing.x <= 0.0
+            || !spacing.y.is_finite()
+            || spacing.y <= 0.0
+            || !spacing.z.is_finite()
+            || spacing.z <= 0.0
+        {
+            return Err(format!(
+                "Cell spacing must be finite and positive (got {spacing:?})"
+            ));
+        }
+        let mut setup = Self::new(size);
+        setup.init_uniform_empty(spacing);
+        Ok(setup)
+    }
+
+    pub fn init_uniform_empty(&mut self, spacing: Vector3<f32>) {
+        assert!(
+            spacing.x > 0.0 && spacing.x.is_finite(),
+            "spacing.x must be finite and positive"
+        );
+        assert!(
+            spacing.y > 0.0 && spacing.y.is_finite(),
+            "spacing.y must be finite and positive"
+        );
+        assert!(
+            spacing.z > 0.0 && spacing.z.is_finite(),
+            "spacing.z must be finite and positive"
+        );
+        self.grid_spacing.x.fill(spacing.x);
+        self.grid_spacing.y.fill(spacing.y);
+        self.grid_spacing.z.fill(spacing.z);
+        Self::rebuild_grid_lines(&self.grid_spacing.x, &mut self.grid_lines.x);
+        Self::rebuild_grid_lines(&self.grid_spacing.y, &mut self.grid_lines.y);
+        Self::rebuild_grid_lines(&self.grid_spacing.z, &mut self.grid_lines.z);
+        self.epsilon_r.fill(AIR_EPSILON_R);
+        self.mu_r.fill(VACUUM_MU_R);
+        self.sigma_k.fill(0.0);
+        self.dt = self.calculate_minimum_timestep();
+    }
+
+    pub fn init_unit_empty(&mut self) {
+        self.init_uniform_empty(Vector3::new(1.0, 1.0, 1.0));
+    }
+
+    /// Sets potentially non-uniform 1D cell spacings `dx`, `dy`, `dz`, rebuilds cumulative
+    /// `grid_lines`, and updates the CFL timestep `dt`.
+    pub fn set_spacing(
+        &mut self,
+        dx: Array1<f32>,
+        dy: Array1<f32>,
+        dz: Array1<f32>,
+    ) -> Result<(), String> {
+        if dx.len() != self.size.x || dy.len() != self.size.y || dz.len() != self.size.z {
+            return Err(format!(
+                "Grid spacing lengths ({}, {}, {}) must match grid size ({}, {}, {})",
+                dx.len(),
+                dy.len(),
+                dz.len(),
+                self.size.x,
+                self.size.y,
+                self.size.z
+            ));
+        }
+        if dx
+            .iter()
+            .chain(dy.iter())
+            .chain(dz.iter())
+            .any(|&v| !v.is_finite() || v <= 0.0)
+        {
+            return Err("All grid spacing entries must be finite and positive".to_owned());
+        }
+        self.grid_spacing.x = dx;
+        self.grid_spacing.y = dy;
+        self.grid_spacing.z = dz;
+        Self::rebuild_grid_lines(&self.grid_spacing.x, &mut self.grid_lines.x);
+        Self::rebuild_grid_lines(&self.grid_spacing.y, &mut self.grid_lines.y);
+        Self::rebuild_grid_lines(&self.grid_spacing.z, &mut self.grid_lines.z);
+        self.dt = self.calculate_minimum_timestep();
+        Ok(())
+    }
+
+    fn rebuild_grid_lines(spacing: &Array1<f32>, lines: &mut Array1<f32>) {
+        let mut acc = 0.0f32;
+        lines[0] = 0.0;
+        for (i, &ds) in spacing.iter().enumerate() {
+            acc += ds;
+            lines[i + 1] = acc;
+        }
+    }
+
+    pub fn set_courant_number(&mut self, courant_number: f64) -> Result<f64, String> {
+        if !courant_number.is_finite() || courant_number <= 0.0 || courant_number > 1.0 {
+            return Err(format!(
+                "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
+            ));
+        }
+        self.courant_number = courant_number;
+        self.dt = self.calculate_minimum_timestep_with_courant(courant_number);
+        Ok(self.dt)
+    }
+
+    pub fn calculate_minimum_timestep_with_courant(&self, courant_number: f64) -> f64 {
+        Grid::calculate_cfl_timestep(
+            &self.grid_spacing.x,
+            &self.grid_spacing.y,
+            &self.grid_spacing.z,
+            courant_number,
+        )
+    }
+
+    pub fn calculate_minimum_timestep(&self) -> f64 {
+        self.calculate_minimum_timestep_with_courant(self.courant_number)
     }
 
     pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> Result<usize, String> {
@@ -141,8 +345,65 @@ impl Setup {
         self.lumped_elements.push(element);
         Ok(idx)
     }
+
+    /// Allocates GPU grid & engine resources, uploads materials/CPML/PEC/lumped overrides, bakes
+    /// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`) onto `stream`, and returns
+    /// a live [`Simulation`] bound to `stream`.
+    pub fn bake_simulation(&self, stream: GpuStream) -> Result<Simulation, String> {
+        if !self.dt.is_finite() || self.dt <= 0.0 {
+            return Err(format!(
+                "Setup::dt must be finite and positive before baking (got {})",
+                self.dt
+            ));
+        }
+        let device = stream.device().clone();
+        let mut grid = Grid::new(device.clone(), self.size);
+        grid.dt = self.dt;
+        grid.courant_number = self.courant_number;
+        grid.pml = self.pml.clone();
+        grid.grid_spacing.x.cpu.assign(&self.grid_spacing.x);
+        grid.grid_spacing.y.cpu.assign(&self.grid_spacing.y);
+        grid.grid_spacing.z.cpu.assign(&self.grid_spacing.z);
+        grid.grid_lines.x.cpu.assign(&self.grid_lines.x);
+        grid.grid_lines.y.cpu.assign(&self.grid_lines.y);
+        grid.grid_lines.z.cpu.assign(&self.grid_lines.z);
+        grid.epsilon_r.cpu.assign(&self.epsilon_r);
+        grid.sigma_k.cpu.assign(&self.sigma_k);
+        grid.mu_r.cpu.assign(&self.mu_r);
+
+        let mut engine = Engine::new(device);
+        let mut lumped_inductors = LumpedInductorGpuState::default();
+        engine.encode_bake_materials(
+            &stream,
+            &mut grid,
+            &self.pec_sheets,
+            &self.lumped_elements,
+            &mut lumped_inductors,
+        )?;
+        engine
+            .stage_field_uniforms(&stream, &grid)
+            .map_err(|e| e.to_string())?;
+        let step_bind_groups = engine.create_step_bind_groups(&grid, &lumped_inductors);
+
+        Ok(Simulation::from_baked(
+            stream,
+            engine,
+            grid,
+            lumped_inductors,
+            step_bind_groups,
+        ))
+    }
 }
 
+/// Pre-built GPU bind groups for per-step Yee field updates and active lumped inductors.
+pub(crate) struct StepBindGroups {
+    pub size: Vector3<usize>,
+    pub voltage: Vector3<wgpu::BindGroup>,
+    pub current: Vector3<wgpu::BindGroup>,
+    pub inductors: Vec<(u32, wgpu::BindGroup)>,
+}
+
+/// Low-level FDTD compute kernel collection and uniform bindings.
 pub struct Engine {
     pub device: wgpu::Device,
     pub kernel_apply_current_source: KernelApplyCurrentSource,
@@ -150,9 +411,11 @@ pub struct Engine {
     pub kernel_bake_alpha_beta: KernelBakeAlphaBeta,
     pub kernel_bake_phi: KernelBakePhi,
     pub kernel_bake_rlc: KernelBakeRlc,
+    pub kernel_extract_subvolume: KernelExtractSubvolume,
     pub kernel_lumped_inductor: KernelLumpedInductor,
     pub kernel_update_current: KernelUpdateCurrent,
     pub kernel_update_voltage: KernelUpdateVoltage,
+    pub kernel_write_subvolume: KernelWriteSubvolume,
     pub params_bake_alpha_beta: GpuBufferBinding<ParamsBakeAlphaBeta>,
     pub params_bake_phi: GpuBufferBinding<ParamsBakePhi>,
     pub params_bake_rlc: GpuBufferBinding<ParamsBakeRlc>,
@@ -167,14 +430,19 @@ impl Engine {
         let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         Self {
             device: device.clone(),
-            kernel_apply_current_source: KernelApplyCurrentSource::new(device.clone(), workgroup_size),
+            kernel_apply_current_source: KernelApplyCurrentSource::new(
+                device.clone(),
+                workgroup_size,
+            ),
             kernel_apply_edge_overrides: KernelApplyEdgeOverrides::new(device.clone()),
             kernel_bake_alpha_beta: KernelBakeAlphaBeta::new(device.clone(), workgroup_size),
             kernel_bake_phi: KernelBakePhi::new(device.clone(), workgroup_size),
             kernel_bake_rlc: KernelBakeRlc::new(device.clone(), workgroup_size),
+            kernel_extract_subvolume: KernelExtractSubvolume::new(device.clone()),
             kernel_lumped_inductor: KernelLumpedInductor::new(device.clone()),
             kernel_update_current: KernelUpdateCurrent::new(device.clone(), workgroup_size),
             kernel_update_voltage: KernelUpdateVoltage::new(device.clone(), workgroup_size),
+            kernel_write_subvolume: KernelWriteSubvolume::new(device.clone()),
             params_bake_alpha_beta: GpuBufferBinding::new(
                 device.clone(),
                 Some("params_bake_alpha_beta:uniform"),
@@ -228,56 +496,62 @@ impl Engine {
         }
     }
 
-    /// Stages raw grid materials and encodes the RLC -> (alpha, beta, phi) bake passes onto
-    /// `stream` without submitting.
-    pub fn encode_bake_materials(&mut self, stream: &mut GpuStream, setup: &mut Setup) {
+    pub(crate) fn encode_bake_materials(
+        &mut self,
+        stream: &GpuStream,
+        grid: &mut Grid,
+        pec_sheets: &[PecSheet],
+        lumped_elements: &[LumpedElement],
+        lumped_inductors: &mut LumpedInductorGpuState,
+    ) -> Result<(), String> {
         let queue = stream.queue().clone();
-        // grid spacing, grid lines, and 1D CPML profiles
-        setup.grid.bake_cpml();
-        setup.grid.grid_lines.x.write(&queue);
-        setup.grid.grid_lines.y.write(&queue);
-        setup.grid.grid_lines.z.write(&queue);
-        setup.grid.grid_spacing.x.write(&queue);
-        setup.grid.grid_spacing.y.write(&queue);
-        setup.grid.grid_spacing.z.write(&queue);
-        setup.grid.cpml_e.x.write(&queue);
-        setup.grid.cpml_e.y.write(&queue);
-        setup.grid.cpml_e.z.write(&queue);
-        setup.grid.cpml_m.x.write(&queue);
-        setup.grid.cpml_m.y.write(&queue);
-        setup.grid.cpml_m.z.write(&queue);
-        // epsilon_r, sigma_k, mu_r -> resistance, inductance, capacitance
-        setup.grid.epsilon_r.write(&queue);
-        setup.grid.sigma_k.write(&queue);
-        setup.grid.mu_r.write(&queue);
-        self.params_bake_rlc.cpu.size_x = setup.size.x as u32;
-        self.params_bake_rlc.cpu.size_y = setup.size.y as u32;
-        self.params_bake_rlc.cpu.size_z = setup.size.z as u32;
+        grid.bake_cpml();
+        grid.grid_lines.x.write(&queue);
+        grid.grid_lines.y.write(&queue);
+        grid.grid_lines.z.write(&queue);
+        grid.grid_spacing.x.write(&queue);
+        grid.grid_spacing.y.write(&queue);
+        grid.grid_spacing.z.write(&queue);
+        grid.cpml_e.x.write(&queue);
+        grid.cpml_e.y.write(&queue);
+        grid.cpml_e.z.write(&queue);
+        grid.cpml_m.x.write(&queue);
+        grid.cpml_m.y.write(&queue);
+        grid.cpml_m.z.write(&queue);
+        grid.epsilon_r.write(&queue);
+        grid.sigma_k.write(&queue);
+        grid.mu_r.write(&queue);
+
+        self.params_bake_rlc.cpu.size_x = grid.size.x as u32;
+        self.params_bake_rlc.cpu.size_y = grid.size.y as u32;
+        self.params_bake_rlc.cpu.size_z = grid.size.z as u32;
         self.params_bake_rlc.cpu.max_inductance = MAX_INDUCTANCE;
         self.params_bake_rlc.cpu.max_resistance = MAX_RESISTANCE;
         self.params_bake_rlc
             .stage_write(stream)
-            .expect("bake_rlc params staging must succeed");
-        self.kernel_bake_rlc.create_pass(
-            stream.encoder(),
-            &setup.grid.grid_spacing.as_vec_ref(),
-            &setup.grid.epsilon_r.gpu,
-            &setup.grid.sigma_k.gpu,
-            &setup.grid.mu_r.gpu,
-            &setup.grid.bake_resistance.as_vec_ref(),
-            &setup.grid.bake_capacitance.as_vec_ref(),
-            &setup.grid.bake_inductance.as_vec_ref(),
-            &self.params_bake_rlc,
-        );
-        // Apply 2D zero-thickness PEC sheets and lumped R/C/L elements onto baked RLC / inductor state.
-        if !setup.pec_sheets.is_empty() || !setup.lumped_elements.is_empty() {
+            .map_err(|e| e.to_string())?;
+
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_rlc.create_pass(
+                encoder,
+                &grid.grid_spacing.as_vec_ref(),
+                &grid.epsilon_r.gpu,
+                &grid.sigma_k.gpu,
+                &grid.mu_r.gpu,
+                &grid.bake_resistance.as_vec_ref(),
+                &grid.bake_capacitance.as_vec_ref(),
+                &grid.bake_inductance.as_vec_ref(),
+                &self.params_bake_rlc,
+            );
+        });
+
+        if !pec_sheets.is_empty() || !lumped_elements.is_empty() {
             let compiled = CompiledLumpedData::compile(
-                setup.size,
-                setup.grid.dt,
-                &setup.pec_sheets,
-                &setup.lumped_elements,
-            )
-            .expect("PEC sheets and lumped elements must be valid for grid size");
+                grid.size,
+                grid.dt_f32(),
+                pec_sheets,
+                lumped_elements,
+            )?;
 
             for axis in Axis3D::ALL {
                 let overrides = compiled.edge_overrides.get_axis(axis);
@@ -287,9 +561,7 @@ impl Engine {
                 let params = self.params_edge_overrides.get_axis_mut(axis);
                 params.cpu.count = overrides.len() as u32;
                 params.cpu.max_resistance = MAX_RESISTANCE;
-                params
-                    .stage_write(stream)
-                    .expect("edge_overrides params staging must succeed");
+                params.stage_write(stream).map_err(|e| e.to_string())?;
 
                 let bytes: &[u8] = bytemuck::cast_slice(overrides);
                 let overrides_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -300,178 +572,154 @@ impl Engine {
                 });
                 queue.write_buffer(&overrides_buffer, 0, bytes);
 
-                self.kernel_apply_edge_overrides.create_pass(
-                    stream.encoder(),
-                    params,
-                    &overrides_buffer,
-                    setup.grid.bake_resistance.get_axis(axis),
-                    setup.grid.bake_capacitance.get_axis(axis),
-                );
+                stream.with_encoder(|encoder| {
+                    self.kernel_apply_edge_overrides.create_pass(
+                        encoder,
+                        params,
+                        &overrides_buffer,
+                        grid.bake_resistance.get_axis(axis),
+                        grid.bake_capacitance.get_axis(axis),
+                    );
+                });
             }
 
-            setup
-                .lumped_inductors
-                .upload_from_compiled(&self.device, &queue, compiled.inductors);
+            lumped_inductors.upload_from_compiled(&self.device, &queue, compiled.inductors);
         } else {
-            setup.lumped_inductors = LumpedInductorGpuState::default();
+            *lumped_inductors = LumpedInductorGpuState::default();
         }
+
         // resistance, capacitance -> alpha, beta
-        self.params_bake_alpha_beta.cpu.size_x = setup.size.x as u32;
-        self.params_bake_alpha_beta.cpu.size_y = setup.size.y as u32;
-        self.params_bake_alpha_beta.cpu.size_z = setup.size.z as u32;
-        self.params_bake_alpha_beta.cpu.dt = setup.grid.dt;
+        self.params_bake_alpha_beta.cpu.size_x = grid.size.x as u32;
+        self.params_bake_alpha_beta.cpu.size_y = grid.size.y as u32;
+        self.params_bake_alpha_beta.cpu.size_z = grid.size.z as u32;
+        self.params_bake_alpha_beta.cpu.dt = grid.dt_f32();
         self.params_bake_alpha_beta.cpu.max_resistance = MAX_RESISTANCE;
         self.params_bake_alpha_beta
             .stage_write(stream)
-            .expect("bake_alpha_beta params staging must succeed");
-        self.kernel_bake_alpha_beta.create_pass(
-            stream.encoder(),
-            &setup.grid.bake_resistance.as_vec_ref(),
-            &setup.grid.bake_capacitance.as_vec_ref(),
-            &setup.grid.bake_alpha.as_vec_ref(),
-            &setup.grid.bake_beta.as_vec_ref(),
-            &self.params_bake_alpha_beta,
-        );
+            .map_err(|e| e.to_string())?;
+
         // inductance -> phi
-        self.params_bake_phi.cpu.size_x = setup.size.x as u32;
-        self.params_bake_phi.cpu.size_y = setup.size.y as u32;
-        self.params_bake_phi.cpu.size_z = setup.size.z as u32;
-        self.params_bake_phi.cpu.dt = setup.grid.dt;
+        self.params_bake_phi.cpu.size_x = grid.size.x as u32;
+        self.params_bake_phi.cpu.size_y = grid.size.y as u32;
+        self.params_bake_phi.cpu.size_z = grid.size.z as u32;
+        self.params_bake_phi.cpu.dt = grid.dt_f32();
         self.params_bake_phi.cpu.max_inductance = MAX_INDUCTANCE;
         self.params_bake_phi
             .stage_write(stream)
-            .expect("bake_phi params staging must succeed");
-        self.kernel_bake_phi.create_pass(
-            stream.encoder(),
-            &setup.grid.bake_inductance.as_vec_ref(),
-            &setup.grid.bake_phi.as_vec_ref(),
-            &self.params_bake_phi,
-        );
-    }
+            .map_err(|e| e.to_string())?;
 
-    pub fn bake_materials_to_gpu(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
-        let ctx =
-            GpuContext::from_device_queue(self.device.clone(), queue.clone(), PollMode::Manual);
-        let mut stream = ctx.stream(Some("bake_materials"));
-        self.encode_bake_materials(&mut stream, setup);
-        stream.submit();
-    }
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_alpha_beta.create_pass(
+                encoder,
+                &grid.bake_resistance.as_vec_ref(),
+                &grid.bake_capacitance.as_vec_ref(),
+                &grid.bake_alpha.as_vec_ref(),
+                &grid.bake_beta.as_vec_ref(),
+                &self.params_bake_alpha_beta,
+            );
+            self.kernel_bake_phi.create_pass(
+                encoder,
+                &grid.bake_inductance.as_vec_ref(),
+                &grid.bake_phi.as_vec_ref(),
+                &self.params_bake_phi,
+            );
+        });
 
-    /// Encodes zero-copy GPU clears for all dynamic electromagnetic and CPML auxiliary fields.
-    pub fn encode_reset_fields(&self, command_encoder: &mut wgpu::CommandEncoder, setup: &Setup) {
-        setup.grid.encode_clear_fields(command_encoder);
-    }
-
-    /// Zeroes all dynamic GPU fields (`voltage`, `current`, `psi_v`, `psi_i`) and lumped inductor
-    /// branch currents directly on the GPU without CPU-to-GPU array uploads.
-    pub fn reset_fields_on_gpu(&self, queue: &wgpu::Queue, setup: &Setup) {
-        setup.grid.clear_fields_on_gpu(queue);
-        setup.lumped_inductors.reset_currents(queue);
-    }
-
-    /// Stream-ordered uniform upload for voltage and current update kernels.
-    pub fn stage_field_uniforms(
-        &mut self,
-        stream: &mut GpuStream,
-        setup: &Setup,
-    ) -> Result<(), GpuError> {
-        self.params_update_voltage.cpu.size_x = setup.size.x as u32;
-        self.params_update_voltage.cpu.size_y = setup.size.y as u32;
-        self.params_update_voltage.cpu.size_z = setup.size.z as u32;
-        self.params_update_voltage.cpu.pec_boundary = u32::from(setup.grid.pml.is_enabled());
-        self.params_update_voltage.stage_write(stream)?;
-        self.params_update_current.cpu.size_x = setup.size.x as u32;
-        self.params_update_current.cpu.size_y = setup.size.y as u32;
-        self.params_update_current.cpu.size_z = setup.size.z as u32;
-        self.params_update_current.stage_write(stream)
-    }
-
-    /// Stream-ordered geometry metadata and amplitude upload for every source in `setup.sources`.
-    pub fn stage_source_uniforms(
-        &self,
-        stream: &mut GpuStream,
-        setup: &mut Setup,
-    ) -> Result<(), GpuError> {
-        for source in setup.sources.iter_mut() {
-            let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
-            let data_size = Vector3::from_ndarray_shape(&voltage.shape);
-            source.stage_write(stream, data_size)?;
-        }
         Ok(())
     }
 
-    /// Builds reusable GPU bind groups for all per-step kernels (sources, voltage, current).
-    ///
-    /// Call `prepare_step_uniforms` at least once beforehand so uniform buffer metadata matches
-    /// the grid and source shapes.
-    pub fn create_step_bind_groups(&self, setup: &Setup) -> StepBindGroups {
-        let sources = setup
-            .sources
-            .iter()
-            .map(|source| {
-                let voltage = setup.grid.voltage.get_axis(source.cpu.direction);
-                let alpha = setup.grid.bake_alpha.get_axis(source.cpu.direction);
-                let bind_group = self.kernel_apply_current_source.create_bind_group(
-                    voltage,
-                    alpha,
-                    &source.binding,
-                );
-                (source.cpu.size, bind_group)
-            })
-            .collect();
+    /// Re-bakes `alpha` and `beta` for a single edge axis on `stream` after runtime `R` or `C`
+    /// mutation via `write_data`.
+    pub(crate) fn encode_rebake_alpha_beta_axis(
+        &self,
+        stream: &GpuStream,
+        grid: &Grid,
+        axis: Axis3D,
+    ) {
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_alpha_beta.create_axis_pass(
+                encoder,
+                axis,
+                grid.bake_resistance.get_axis(axis),
+                grid.bake_capacitance.get_axis(axis),
+                grid.bake_alpha.get_axis(axis),
+                grid.bake_beta.get_axis(axis),
+                &self.params_bake_alpha_beta,
+            );
+        });
+    }
+
+    /// Re-bakes `phi` on `stream` after runtime `L` mutation via `write_data`.
+    pub(crate) fn encode_rebake_phi(&self, stream: &GpuStream, grid: &Grid) {
+        stream.with_encoder(|encoder| {
+            self.kernel_bake_phi.create_pass(
+                encoder,
+                &grid.bake_inductance.as_vec_ref(),
+                &grid.bake_phi.as_vec_ref(),
+                &self.params_bake_phi,
+            );
+        });
+    }
+
+    pub(crate) fn stage_field_uniforms(
+        &mut self,
+        stream: &GpuStream,
+        grid: &Grid,
+    ) -> Result<(), GpuError> {
+        self.params_update_voltage.cpu.size_x = grid.size.x as u32;
+        self.params_update_voltage.cpu.size_y = grid.size.y as u32;
+        self.params_update_voltage.cpu.size_z = grid.size.z as u32;
+        self.params_update_voltage.cpu.pec_boundary = u32::from(grid.pml.is_enabled());
+        self.params_update_voltage.stage_write(stream)?;
+        self.params_update_current.cpu.size_x = grid.size.x as u32;
+        self.params_update_current.cpu.size_y = grid.size.y as u32;
+        self.params_update_current.cpu.size_z = grid.size.z as u32;
+        self.params_update_current.stage_write(stream)
+    }
+
+    pub(crate) fn create_step_bind_groups(
+        &self,
+        grid: &Grid,
+        lumped_inductors: &LumpedInductorGpuState,
+    ) -> StepBindGroups {
         let voltage = self.kernel_update_voltage.create_bind_groups(
-            &setup.grid.voltage.as_vec_ref(),
-            &setup.grid.current.as_vec_ref(),
-            &setup.grid.bake_alpha.as_vec_ref(),
-            &setup.grid.bake_beta.as_vec_ref(),
-            &setup.grid.psi_v.as_vec_ref(),
-            &setup.grid.cpml_e.as_vec_ref(),
+            &grid.voltage.as_vec_ref(),
+            &grid.current.as_vec_ref(),
+            &grid.bake_alpha.as_vec_ref(),
+            &grid.bake_beta.as_vec_ref(),
+            &grid.psi_v.as_vec_ref(),
+            &grid.cpml_e.as_vec_ref(),
             &self.params_update_voltage,
         );
         let current = self.kernel_update_current.create_bind_groups(
-            &setup.grid.current.as_vec_ref(),
-            &setup.grid.voltage.as_vec_ref(),
-            &setup.grid.bake_phi.as_vec_ref(),
-            &setup.grid.psi_i.as_vec_ref(),
-            &setup.grid.cpml_m.as_vec_ref(),
+            &grid.current.as_vec_ref(),
+            &grid.voltage.as_vec_ref(),
+            &grid.bake_phi.as_vec_ref(),
+            &grid.psi_i.as_vec_ref(),
+            &grid.cpml_m.as_vec_ref(),
             &self.params_update_current,
         );
         let mut inductors = Vec::new();
         for axis in Axis3D::ALL {
-            if let Some(ind) = setup.lumped_inductors.get_axis(axis) {
+            if let Some(ind) = lumped_inductors.get_axis(axis) {
                 let bind_group = self.kernel_lumped_inductor.create_bind_group(
                     &ind.params,
-                    setup.grid.voltage.get_axis(axis),
-                    setup.grid.bake_alpha.get_axis(axis),
+                    grid.voltage.get_axis(axis),
+                    grid.bake_alpha.get_axis(axis),
                     &ind.buffer,
                 );
                 inductors.push((ind.count, bind_group));
             }
         }
         StepBindGroups {
-            size: setup.size,
-            sources,
+            size: grid.size,
             voltage,
             current,
             inductors,
         }
     }
 
-    /// Encodes external current source injection passes using pre-built [`StepBindGroups`].
-    pub fn encode_apply_sources_cached(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        bind_groups: &StepBindGroups,
-    ) {
-        for (source_size, bind_group) in &bind_groups.sources {
-            self.kernel_apply_current_source
-                .create_pass_with_bind_group(command_encoder, *source_size, bind_group);
-        }
-    }
-
-    /// Encodes the three-axis Yee voltage update passes (plus any lumped inductor voltage
-    /// contributions) using pre-built [`StepBindGroups`].
-    pub fn encode_update_voltage_cached(
+    pub(crate) fn encode_update_voltage_cached(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
         bind_groups: &StepBindGroups,
@@ -487,9 +735,21 @@ impl Engine {
         }
     }
 
-    /// Encodes the three-axis Yee current update passes (plus any lumped inductor branch current
-    /// updates) using pre-built [`StepBindGroups`].
-    pub fn encode_update_current_cached(
+    pub(crate) fn encode_apply_sources(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        sources: &[GpuCurrentSource],
+    ) {
+        for source in sources {
+            self.kernel_apply_current_source.create_pass_with_bind_group(
+                command_encoder,
+                source.spec.size,
+                &source.bind_group,
+            );
+        }
+    }
+
+    pub(crate) fn encode_update_current_cached(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
         bind_groups: &StepBindGroups,
@@ -503,35 +763,5 @@ impl Engine {
             self.kernel_lumped_inductor
                 .encode_update_current(command_encoder, *count, bind_group);
         }
-    }
-
-    /// Encodes one complete FDTD step (voltage -> sources -> current) using pre-built
-    /// [`StepBindGroups`].
-    ///
-    /// Running voltage before sources evaluates `V^{n+1} = beta * V^n - alpha * cI + alpha * I_src`
-    /// exactly even on edges with finite shunt resistance (`beta != 1`, e.g. 50-ohm lumped ports).
-    pub fn encode_step_fdtd_cached(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        bind_groups: &StepBindGroups,
-    ) {
-        self.encode_update_voltage_cached(command_encoder, bind_groups);
-        self.encode_apply_sources_cached(command_encoder, bind_groups);
-        self.encode_update_current_cached(command_encoder, bind_groups);
-    }
-
-    /// Convenience single-step execution helper (stages uniforms and runs one FDTD step via
-    /// cached bind groups). Prefer [`crate::simulation::Simulation`] for multi-step batching.
-    pub fn step_fdtd(&mut self, queue: &wgpu::Queue, setup: &mut Setup) {
-        let ctx =
-            GpuContext::from_device_queue(self.device.clone(), queue.clone(), PollMode::Manual);
-        let mut stream = ctx.stream(Some("step_fdtd"));
-        self.stage_field_uniforms(&mut stream, setup)
-            .expect("field uniform staging must succeed");
-        self.stage_source_uniforms(&mut stream, setup)
-            .expect("source uniform staging must succeed");
-        let bind_groups = self.create_step_bind_groups(setup);
-        self.encode_step_fdtd_cached(stream.encoder(), &bind_groups);
-        stream.submit();
     }
 }

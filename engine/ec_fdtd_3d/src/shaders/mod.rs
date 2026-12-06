@@ -11,6 +11,7 @@ pub mod kernel_sample_edge_current_probe;
 pub mod kernel_sample_probes;
 pub mod kernel_update_current;
 pub mod kernel_update_voltage;
+pub mod kernel_write_subvolume;
 pub mod shader_render_component;
 pub mod shader_render_edge_current;
 pub mod shader_volume_render;

@@ -7,12 +7,11 @@ use ec_fdtd_3d::{
     cpml::EPSILON_0,
     field_component::FieldComponent,
     lumped::LumpedElement,
-    probes::ProbeSpec,
-    runner::{CurrentSource, GpuCurrentSource, Setup},
+    probes::{ProbeHandle, ProbeSpec},
+    runner::{Setup, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
-use ndarray::Array2;
+use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
     Scenario,
@@ -42,22 +41,18 @@ impl Default for LumpedRcSpec {
 /// and exponential charging curve `V(t) = R*I*(1 - exp(-t/(R*C)))`.
 pub struct LumpedRcScenario {
     pub spec: LumpedRcSpec,
-    probe_id: usize,
+    sources: Vec<SourceHandle>,
+    probe: ProbeHandle,
     c_total: f64,
 }
 
 impl LumpedRcScenario {
-    pub fn build(
-        ctx: gpu_common::GpuContext,
-        spec: LumpedRcSpec,
-    ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
+    pub fn build(stream: GpuStream, spec: LumpedRcSpec) -> Result<(Simulation, Self), String> {
         let size = Vector3::new(6, 6, 6);
         let dx = spec.cell_size_m;
-        let mut setup = Setup::new(device.clone(), size);
-        setup.grid.init_uniform_empty(Vector3::new(dx, dx, dx));
+        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
         // Decouple surrounding magnetic curl so the edge behaves as an ideal lumped RC node.
-        setup.grid.mu_r.cpu.fill(1e12);
+        setup.mu_r.fill(1e12);
 
         let pos = Vector3::new(3, 3, 3);
         setup.add_lumped_element(LumpedElement::parallel_rlc(
@@ -69,24 +64,30 @@ impl LumpedRcScenario {
             None,
         ))?;
 
-        let mut src = GpuCurrentSource::new(device.clone(), Some("rc_step"));
-        src.cpu = CurrentSource {
-            offset: pos,
-            size: Vector3::new(1, 1, 1),
-            direction: Axis3D::Z,
-            value: spec.step_current_a,
-        };
-        setup.sources.push(src);
-
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let probe_id = sim.add_probe(ProbeSpec::point(
+        let mut sim = setup.bake_simulation(stream)?;
+        let src = sim.add_source(SourceSpec::new(
+            "rc_step",
+            pos,
+            Vector3::new(1, 1, 1),
+            Axis3D::Z,
+            spec.step_current_a,
+        ))?;
+        let probe = sim.add_probe(ProbeSpec::point(
             "v_rc",
             FieldComponent::Voltage(Axis3D::Z),
             pos,
         ))?;
         let c_total = (spec.c_farads as f64) + (EPSILON_0 as f64) * (dx as f64);
 
-        Ok((sim, Self { spec, probe_id, c_total }))
+        Ok((
+            sim,
+            Self {
+                spec,
+                sources: vec![src],
+                probe,
+                c_total,
+            },
+        ))
     }
 }
 
@@ -107,27 +108,39 @@ impl Scenario for LumpedRcScenario {
         400
     }
 
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![&self.probe]
+    }
+
     fn source_sample(&self, _step: usize, _source_idx: usize) -> f32 {
         self.spec.step_current_a
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let hist = self.probe.history();
+        let n = hist.len();
         let r = self.spec.r_ohms as f64;
         let v_ss_expected = r * (self.spec.step_current_a as f64);
         let tau = r * self.c_total;
 
         let info = vec![
-            InfoRow::new("R / C", format!("{:.1} Ω || {:.2} pF", self.spec.r_ohms, self.c_total * 1e12)),
+            InfoRow::new(
+                "R / C",
+                format!("{:.1} Ω || {:.2} pF", self.spec.r_ohms, self.c_total * 1e12),
+            ),
             InfoRow::new("Time constant τ", format!("{:.2} ps", tau * 1e12)),
             InfoRow::new("Steady-state V_ss", format!("{v_ss_expected:.2} V")),
         ];
 
         let mut sim_pts = Vec::with_capacity(n);
         let mut ref_pts = Vec::with_capacity(n);
-        for t in 0..n {
+        for (t, sample) in hist.iter().enumerate() {
             let t_sec = ((t + 1) as f64) * dt;
-            let v_sim = raw_probes[[t, self.probe_id]] as f64;
+            let v_sim = sample.value as f64;
             let v_ref = v_ss_expected * (1.0 - (-t_sec / tau).exp());
             sim_pts.push([t_sec * 1e12, v_sim]);
             ref_pts.push([t_sec * 1e12, v_ref]);
@@ -147,7 +160,7 @@ impl Scenario for LumpedRcScenario {
         let tau_metric = if n >= k_tau {
             let t_tau = (k_tau as f64) * dt;
             let v_exp = v_ss_expected * (1.0 - (-t_tau / tau).exp());
-            let v_meas = raw_probes[[k_tau - 1, self.probe_id]] as f64;
+            let v_meas = hist[k_tau - 1].value as f64;
             let rel = (v_meas - v_exp).abs() / v_exp.abs().max(1e-12);
             MetricCheck::evaluated(
                 "Rise at t = τ",
@@ -157,11 +170,14 @@ impl Scenario for LumpedRcScenario {
                 rel < 0.03,
             )
         } else {
-            MetricCheck::pending("Rise at t = τ", format!("{:.2} V", v_ss_expected * (1.0 - (-1.0f64).exp())))
+            MetricCheck::pending(
+                "Rise at t = τ",
+                format!("{:.2} V", v_ss_expected * (1.0 - (-1.0f64).exp())),
+            )
         };
 
         let ss_metric = if n >= k_tau * 8 {
-            let v_ss = raw_probes[[n - 1, self.probe_id]] as f64;
+            let v_ss = hist[n - 1].value as f64;
             let rel = (v_ss - v_ss_expected).abs() / v_ss_expected.abs().max(1e-12);
             MetricCheck::evaluated(
                 "Steady-state Ohm's law",
@@ -204,21 +220,17 @@ impl Default for LumpedLcSpec {
 /// resonant frequency `f0 = 1 / (2*pi*sqrt(L*C))`.
 pub struct LumpedLcScenario {
     pub spec: LumpedLcSpec,
-    probe_id: usize,
+    sources: Vec<SourceHandle>,
+    probe: ProbeHandle,
     c_total: f64,
 }
 
 impl LumpedLcScenario {
-    pub fn build(
-        ctx: gpu_common::GpuContext,
-        spec: LumpedLcSpec,
-    ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
+    pub fn build(stream: GpuStream, spec: LumpedLcSpec) -> Result<(Simulation, Self), String> {
         let size = Vector3::new(6, 6, 6);
         let dx = spec.cell_size_m;
-        let mut setup = Setup::new(device.clone(), size);
-        setup.grid.init_uniform_empty(Vector3::new(dx, dx, dx));
-        setup.grid.mu_r.cpu.fill(1e12);
+        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
+        setup.mu_r.fill(1e12);
 
         let pos = Vector3::new(3, 3, 3);
         setup.add_lumped_element(LumpedElement::parallel_rlc(
@@ -230,24 +242,30 @@ impl LumpedLcScenario {
             Some(spec.l_henries),
         ))?;
 
-        let mut src = GpuCurrentSource::new(device.clone(), Some("lc_impulse"));
-        src.cpu = CurrentSource {
-            offset: pos,
-            size: Vector3::new(1, 1, 1),
-            direction: Axis3D::Z,
-            value: 0.0,
-        };
-        setup.sources.push(src);
-
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let probe_id = sim.add_probe(ProbeSpec::point(
+        let mut sim = setup.bake_simulation(stream)?;
+        let src = sim.add_source(SourceSpec::new(
+            "lc_impulse",
+            pos,
+            Vector3::new(1, 1, 1),
+            Axis3D::Z,
+            0.0,
+        ))?;
+        let probe = sim.add_probe(ProbeSpec::point(
             "v_lc",
             FieldComponent::Voltage(Axis3D::Z),
             pos,
         ))?;
         let c_total = (spec.c_farads as f64) + (EPSILON_0 as f64) * (dx as f64);
 
-        Ok((sim, Self { spec, probe_id, c_total }))
+        Ok((
+            sim,
+            Self {
+                spec,
+                sources: vec![src],
+                probe,
+                c_total,
+            },
+        ))
     }
 }
 
@@ -268,32 +286,44 @@ impl Scenario for LumpedLcScenario {
         1024
     }
 
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![&self.probe]
+    }
+
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         if step == 0 { 1.0 } else { 0.0 }
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let hist = self.probe.history();
+        let n = hist.len();
         let l = self.spec.l_henries as f64;
         let f0_expected = 1.0 / (2.0 * PI * (l * self.c_total).sqrt());
 
         let info = vec![
-            InfoRow::new("L / C", format!("{:.2} nH || {:.3} pF", l * 1e9, self.c_total * 1e12)),
+            InfoRow::new(
+                "L / C",
+                format!("{:.2} nH || {:.3} pF", l * 1e9, self.c_total * 1e12),
+            ),
             InfoRow::new("Expected f0", format!("{:.4} GHz", f0_expected * 1e-9)),
             InfoRow::new("Period T0", format!("{:.1} ps", 1e12 / f0_expected)),
         ];
 
-        let v0 = if n > 0 { raw_probes[[0, self.probe_id]] as f64 } else { 0.0 };
+        let v0 = if n > 0 { hist[0].value as f64 } else { 0.0 };
         let mut sim_pts = Vec::with_capacity(n);
         let mut ref_pts = Vec::with_capacity(n);
         let mut crossings = Vec::new();
         for t in 0..n {
-            let v = raw_probes[[t, self.probe_id]] as f64;
+            let v = hist[t].value as f64;
             let t_sec = (t as f64) * dt;
             sim_pts.push([t_sec * 1e12, v]);
             ref_pts.push([t_sec * 1e12, v0 * (2.0 * PI * f0_expected * t_sec).cos()]);
             if t > 0 {
-                let prev = raw_probes[[t - 1, self.probe_id]] as f64;
+                let prev = hist[t - 1].value as f64;
                 if prev <= 0.0 && v > 0.0 {
                     let frac = -prev / (v - prev);
                     crossings.push((t - 1) as f64 + frac);
@@ -312,8 +342,8 @@ impl Scenario for LumpedLcScenario {
         }];
 
         let freq_metric = if crossings.len() >= 3 {
-            let avg_period_steps =
-                (crossings.last().unwrap() - crossings.first().unwrap()) / ((crossings.len() - 1) as f64);
+            let avg_period_steps = (crossings.last().unwrap() - crossings.first().unwrap())
+                / ((crossings.len() - 1) as f64);
             let f0_meas = 1.0 / (avg_period_steps * dt);
             let rel_err = (f0_meas - f0_expected).abs() / f0_expected;
             MetricCheck::evaluated(
@@ -324,7 +354,10 @@ impl Scenario for LumpedLcScenario {
                 rel_err < 0.01,
             )
         } else {
-            MetricCheck::pending("Resonant frequency f0", format!("{:.4} GHz", f0_expected * 1e-9))
+            MetricCheck::pending(
+                "Resonant frequency f0",
+                format!("{:.4} GHz", f0_expected * 1e-9),
+            )
         };
 
         ScenarioReport {

@@ -6,12 +6,12 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     grid::FR4_EPSILON_R,
     lumped::{LumpedElement, PecSheet},
-    probes::{MicrostripPortSpec, PortProbe},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
+    probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
+    runner::{Setup, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
-use ndarray::{Array2, s};
+use gpu_common::{GpuStream, primitives::Axis3D};
+use ndarray::s;
 
 use crate::{
     Scenario,
@@ -96,6 +96,7 @@ impl LumpedLoadSpec {
 
 pub struct LumpedLoadScenario {
     pub spec: LumpedLoadSpec,
+    sources: Vec<SourceHandle>,
     pub port1: PortProbe,
     pub z0_hj: f64,
     pub f_max_hz: f64,
@@ -104,11 +105,7 @@ pub struct LumpedLoadScenario {
 }
 
 impl LumpedLoadScenario {
-    pub fn build(
-        ctx: gpu_common::GpuContext,
-        spec: LumpedLoadSpec,
-    ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
+    pub fn build(stream: GpuStream, spec: LumpedLoadSpec) -> Result<(Simulation, Self), String> {
         let pml_x = 10usize;
         let pml_y = 10usize;
         let pml_z = 8usize;
@@ -135,18 +132,15 @@ impl LumpedLoadScenario {
 
         let size = Vector3::new(nx, ny, nz);
         let dx = spec.cell_size_m;
-        let mut setup = Setup::new(device.clone(), size);
-        setup.grid.init_uniform_empty(Vector3::new(dx, dx, dx));
+        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
         let mut pml = PmlConfig::uniform(pml_x);
         pml.thickness.x = PmlFaceThickness::uniform(pml_x);
         pml.thickness.y = PmlFaceThickness::uniform(pml_y);
         pml.thickness.z = PmlFaceThickness::uniform(pml_z);
-        setup.grid.pml = pml;
+        setup.pml = pml;
 
         setup
-            .grid
             .epsilon_r
-            .cpu
             .slice_mut(s![gnd_z..trace_z, .., ..])
             .fill(spec.epsilon_r);
 
@@ -192,17 +186,16 @@ impl LumpedLoadScenario {
             }
         }
 
-        let mut src = GpuCurrentSource::new(device.clone(), Some("lumped_port1"));
-        src.cpu = CurrentSource {
-            offset: Vector3::new(source_x as u32, y0 as u32, gnd_z as u32),
-            size: port_box_size,
-            direction: Axis3D::Z,
-            value: 1.0,
-        };
-        setup.sources.push(src);
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+        let src = sim.add_source(SourceSpec::new(
+            "lumped_port1",
+            Vector3::new(source_x as u32, y0 as u32, gnd_z as u32),
+            port_box_size,
+            Axis3D::Z,
+            1.0,
+        ))?;
 
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
         let f_max_hz = C0_SI / (10.0 * (dx as f64) * (spec.epsilon_r as f64).sqrt());
         let pulse = bipolar_gaussian_pulse(dt, f_max_hz, 260);
 
@@ -221,6 +214,7 @@ impl LumpedLoadScenario {
             sim,
             Self {
                 spec,
+                sources: vec![src],
                 port1,
                 z0_hj,
                 f_max_hz,
@@ -238,12 +232,11 @@ impl LumpedLoadScenario {
     /// line impedance spectrum `z0_line` (or `self.z0_hj` if `None`).
     pub fn compute_reflection_spectrum(
         &self,
-        raw_probes: &Array2<f32>,
         dt: f64,
         z0_ref_spectrum: Option<&[Complex64]>,
         min_nfft: usize,
     ) -> (Vec<f64>, Vec<f64>, f64) {
-        let (v, i) = self.port1.extract_vi(raw_probes);
+        let (v, i) = self.port1.extract_vi_from_history();
         let (freqs, v_f, i_f) = compute_port_spectrum(&v, &i, dt, 1, min_nfft);
         let mut gamma_mag = Vec::with_capacity(freqs.len());
         let mut band_vals = Vec::new();
@@ -287,21 +280,32 @@ impl Scenario for LumpedLoadScenario {
         1600
     }
 
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![&self.port1.v_probe, &self.port1.i_probe]
+    }
+
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let (v, i) = self.port1.extract_vi_from_history();
+        let n = v.len();
         let expected_gamma = self.spec.load.expected_gamma_mag(self.z0_hj);
         let info = vec![
-            InfoRow::new("Source port", format!("{:.0} Ω lumped Norton port", self.spec.source_ohms)),
+            InfoRow::new(
+                "Source port",
+                format!("{:.0} Ω lumped Norton port", self.spec.source_ohms),
+            ),
             InfoRow::new("Termination", self.spec.load.label()),
             InfoRow::new("Line Z0 (HJ t=0)", format!("{:.2} Ω", self.z0_hj)),
             InfoRow::new("Expected |Γ|", format!("{expected_gamma:.3}")),
         ];
 
-        let (v, i) = self.port1.extract_vi(raw_probes);
         let v_pts: Vec<[f64; 2]> = v
             .iter()
             .enumerate()
@@ -335,8 +339,7 @@ impl Scenario for LumpedLoadScenario {
             };
         }
 
-        let (freqs, gamma_mag, med_gamma) =
-            self.compute_reflection_spectrum(raw_probes, dt, None, 4096);
+        let (freqs, gamma_mag, med_gamma) = self.compute_reflection_spectrum(dt, None, 4096);
 
         let f_lo = 0.04 * self.f_max_hz;
         let f_hi = 0.25 * self.f_max_hz;

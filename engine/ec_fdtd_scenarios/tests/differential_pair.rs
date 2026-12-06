@@ -8,10 +8,11 @@
 //!   modal decomposition (`+I/0`).
 
 use ec_fdtd_scenarios::{
-    ScenarioConfig, ScenarioId,
+    ScenarioId,
     cases::coupled_microstrip::{
         CoupledExcitationMode, CoupledMicrostripScenario, CoupledMicrostripSpec,
     },
+    flush_scenario_probes, step_scenario,
 };
 use gpu_common::tests::get_test_context;
 
@@ -58,12 +59,11 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
             CoupledExcitationMode::SingleEndedModal,
         );
         let (mut sim, scenario) =
-            CoupledMicrostripScenario::build(ctx.clone(), spec).unwrap();
-        let dt = sim.setup().grid.dt as f64;
-        let wf = scenario.waveform_matrix(1100);
-        sim.run_with_waveforms(&wf, 64, Some(1)).unwrap();
-        let raw = sim.read_probes().await;
-        let sum = scenario.extract_summary(&raw, dt, 4096);
+            CoupledMicrostripScenario::build(ctx.stream(Some("gap")), spec).unwrap();
+        let dt = sim.dt();
+        step_scenario(&mut sim, &scenario, 1100);
+        flush_scenario_probes(&mut sim, &scenario).await;
+        let sum = scenario.extract_summary(dt, 4096);
 
         let ze = sum.z0_even_ohms.expect("Z0e extracted");
         let zo = sum.z0_odd_ohms.expect("Z0o extracted");
@@ -72,7 +72,6 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
         let ee = sum.eps_eff_even.expect("eps_eff_e extracted");
         let eo = sum.eps_eff_odd.expect("eps_eff_o extracted");
 
-        // Even mode must always have higher impedance and slower phase velocity than odd mode on FR-4.
         assert!(ze > zo, "gap={gap}: expected Z0e ({ze:.2}) > Z0o ({zo:.2})");
         assert!(
             eo < ee,
@@ -85,7 +84,6 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
         coupling_k.push(k);
     }
 
-    // Tighter spacing must monotonically increase Z0e & coupling k, and decrease Z0o & Z_diff.
     assert!(
         z_even[0] > z_even[1] && z_even[1] > z_even[2],
         "expected monotonic Z0e decrease with gap: {z_even:?}"
@@ -105,46 +103,31 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
 
     // 2. Cross-check pure Even (+I/+I) and pure Odd (+I/-I) runs against Single-Ended modal
     //    decomposition on the exact same 100-ohm FR-4 geometry.
-    let run_mode = |mode: CoupledExcitationMode| {
-        let mut spec = CoupledMicrostripSpec::fr4_100ohm_modal();
-        spec.excitation_mode = mode;
-        ScenarioConfig::CoupledMicrostrip(spec)
-    };
-
-    let mut modal_built = run_mode(CoupledExcitationMode::SingleEndedModal)
-        .build(ctx.clone())
-        .unwrap();
-    let modal_raw = {
-        modal_built.step(1100);
-        modal_built.sim.read_probes().await
-    };
-    let modal_dt = modal_built.sim.setup().grid.dt as f64;
-    let (_, modal_sc) = CoupledMicrostripScenario::build(
-        ctx.clone(),
+    let (mut modal_sim, modal_sc) = CoupledMicrostripScenario::build(
+        ctx.stream(Some("modal")),
         CoupledMicrostripSpec::fr4_100ohm_modal(),
     )
     .unwrap();
-    let modal_sum = modal_sc.extract_summary(&modal_raw, modal_dt, 4096);
+    step_scenario(&mut modal_sim, &modal_sc, 1100);
+    flush_scenario_probes(&mut modal_sim, &modal_sc).await;
+    let modal_sum = modal_sc.extract_summary(modal_sim.dt(), 4096);
 
     let mut odd_spec = CoupledMicrostripSpec::fr4_100ohm_modal();
     odd_spec.excitation_mode = CoupledExcitationMode::OddDifferential;
     let (mut odd_sim, odd_sc) =
-        CoupledMicrostripScenario::build(ctx.clone(), odd_spec).unwrap();
-    let odd_wf = odd_sc.waveform_matrix(1100);
-    odd_sim.run_with_waveforms(&odd_wf, 64, Some(1)).unwrap();
-    let odd_raw = odd_sim.read_probes().await;
-    let odd_sum = odd_sc.extract_summary(&odd_raw, odd_sim.setup().grid.dt as f64, 4096);
+        CoupledMicrostripScenario::build(ctx.stream(Some("odd")), odd_spec).unwrap();
+    step_scenario(&mut odd_sim, &odd_sc, 1100);
+    flush_scenario_probes(&mut odd_sim, &odd_sc).await;
+    let odd_sum = odd_sc.extract_summary(odd_sim.dt(), 4096);
 
     let mut even_spec = CoupledMicrostripSpec::fr4_100ohm_modal();
     even_spec.excitation_mode = CoupledExcitationMode::EvenCommon;
     let (mut even_sim, even_sc) =
-        CoupledMicrostripScenario::build(ctx, even_spec).unwrap();
-    let even_wf = even_sc.waveform_matrix(1100);
-    even_sim.run_with_waveforms(&even_wf, 64, Some(1)).unwrap();
-    let even_raw = even_sim.read_probes().await;
-    let even_sum = even_sc.extract_summary(&even_raw, even_sim.setup().grid.dt as f64, 4096);
+        CoupledMicrostripScenario::build(ctx.stream(Some("even")), even_spec).unwrap();
+    step_scenario(&mut even_sim, &even_sc, 1100);
+    flush_scenario_probes(&mut even_sim, &even_sc).await;
+    let even_sum = even_sc.extract_summary(even_sim.dt(), 4096);
 
-    // Pure Even/Odd modes must agree with Single-Ended modal decomposition within 1%.
     let ze_modal = modal_sum.z0_even_ohms.unwrap();
     let ze_pure = even_sum.z0_even_ohms.unwrap();
     let zo_modal = modal_sum.z0_odd_ohms.unwrap();

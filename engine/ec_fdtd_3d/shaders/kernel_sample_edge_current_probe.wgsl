@@ -1,10 +1,10 @@
 // @bindings(wgpu) kernel_sample_edge_current_probe
 //
 // Samples and reduces circuital edge current (discrete right-hand-rule Ampere curl of surrounding
-// face magnetic currents, @equation(5.3.1)-(5.3.6)) over 3D axis-aligned probe regions into the
-// shared `[sample_index, total_probes]` GPU probe recording buffer.
+// face magnetic currents, @equation(5.3.1)-(5.3.6)) over 3D axis-aligned probe regions into
+// per-probe batch slots in the shared GPU arena (`output[p.output_index]`).
 //
-// Uses 4 storage buffers (i_next, i_prev, probes, output), staying well under WebGPU's 8-buffer limit.
+// Uses 4 storage buffers (i_next, i_prev, probes, output) + 1 uniform buffer.
 
 struct EdgeCurrentProbeParams {
     grid_size_x: u32,
@@ -13,34 +13,26 @@ struct EdgeCurrentProbeParams {
     probe_count: u32, // 16 bytes
 }
 
-struct SampleCursor {
-    sample_index: u32,
-    total_probes: u32,
-    _pad_0: u32,
-    _pad_1: u32, // 16 bytes
-}
-
 struct ProbeDesc {
     offset_x: u32,
     offset_y: u32,
     offset_z: u32,
-    reduction: u32,     // 0=Sum, 1=Mean, 2=MaxAbs, 3=SumSquares
+    reduction: u32,    // 0=Sum, 1=Mean, 2=MaxAbs, 3=SumSquares
     size_x: u32,
     size_y: u32,
     size_z: u32,
-    output_slot: u32,
-    stride_x: u32,      // spatial subsampling stride >= 1
-    stride_y: u32,      // spatial subsampling stride >= 1
-    stride_z: u32,      // spatial subsampling stride >= 1
-    sample_stride: u32, // temporal stride >= 1
+    output_index: u32, // exact f32 slot in `output`
+    stride_x: u32,     // spatial subsampling stride >= 1
+    stride_y: u32,     // spatial subsampling stride >= 1
+    stride_z: u32,     // spatial subsampling stride >= 1
+    _pad: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: EdgeCurrentProbeParams;
-@group(0) @binding(1) var<uniform> cursor: SampleCursor;
-@group(0) @binding(2) var<storage, read> i_next: array<f32>;       // X: Iz, Y: Ix, Z: Iy
-@group(0) @binding(3) var<storage, read> i_prev: array<f32>;       // X: Iy, Y: Iz, Z: Ix
-@group(0) @binding(4) var<storage, read> probes: array<ProbeDesc>; // length=probe_count
-@group(0) @binding(5) var<storage, read_write> output: array<f32>; // shape=[capacity, total_probes]
+@group(0) @binding(1) var<storage, read> i_next: array<f32>;       // X: Iz, Y: Ix, Z: Iy
+@group(0) @binding(2) var<storage, read> i_prev: array<f32>;       // X: Iy, Y: Iz, Z: Ix
+@group(0) @binding(3) var<storage, read> probes: array<ProbeDesc>; // length >= probe_count
+@group(0) @binding(4) var<storage, read_write> output: array<f32>; // shared per-probe batch arena
 
 const WORKGROUP_SIZE: u32 = 64u;
 const REDUCTION_SUM: u32 = 0u;
@@ -75,19 +67,16 @@ fn sample_edge_current(i: i32, j: i32, k: i32, axis: u32) -> f32 {
 
     if (axis == AXIS_X) {
         // I_next = Iz [Nz+1, Ny, Nx], I_prev = Iy [Nz, Ny+1, Nx]
-        // @equation(5.3.1), @equation(5.3.2)
         let d_iz_dy = get_i_next(i, j, k, nx, ny, nz + 1) - get_i_next(i, j - 1, k, nx, ny, nz + 1);
         let d_iy_dz = get_i_prev(i, j, k, nx, ny + 1, nz) - get_i_prev(i, j, k - 1, nx, ny + 1, nz);
         return d_iz_dy - d_iy_dz;
     } else if (axis == AXIS_Y) {
         // I_next = Ix [Nz, Ny, Nx+1], I_prev = Iz [Nz+1, Ny, Nx]
-        // @equation(5.3.3), @equation(5.3.4)
         let d_ix_dz = get_i_next(i, j, k, nx + 1, ny, nz) - get_i_next(i, j, k - 1, nx + 1, ny, nz);
         let d_iz_dx = get_i_prev(i, j, k, nx, ny, nz + 1) - get_i_prev(i - 1, j, k, nx, ny, nz + 1);
         return d_ix_dz - d_iz_dx;
     } else {
         // I_next = Iy [Nz, Ny+1, Nx], I_prev = Ix [Nz, Ny, Nx+1]
-        // @equation(5.3.5), @equation(5.3.6)
         let d_iy_dx = get_i_next(i, j, k, nx, ny + 1, nz) - get_i_next(i - 1, j, k, nx, ny + 1, nz);
         let d_ix_dy = get_i_prev(i, j, k, nx + 1, ny, nz) - get_i_prev(i, j - 1, k, nx + 1, ny, nz);
         return d_iy_dx - d_ix_dy;
@@ -102,15 +91,6 @@ fn reduce_edge_probes(wg_id: vec3<u32>, local_id: vec3<u32>, axis: u32) {
 
     let tid = local_id.x;
     let p = probes[probe_idx];
-
-    if (p.sample_stride > 1u && (cursor.sample_index % p.sample_stride) != 0u) {
-        if (tid == 0u) {
-            let prev_index = (cursor.sample_index - 1u) * cursor.total_probes + p.output_slot;
-            let out_index = cursor.sample_index * cursor.total_probes + p.output_slot;
-            output[out_index] = output[prev_index];
-        }
-        return;
-    }
 
     let step_x = max(p.stride_x, 1u);
     let step_y = max(p.stride_y, 1u);
@@ -171,8 +151,7 @@ fn reduce_edge_probes(wg_id: vec3<u32>, local_id: vec3<u32>, axis: u32) {
         if (p.reduction == REDUCTION_MEAN && total_elems > 0u) {
             result = result / f32(total_elems);
         }
-        let out_index = cursor.sample_index * cursor.total_probes + p.output_slot;
-        output[out_index] = result;
+        output[p.output_index] = result;
     }
 }
 

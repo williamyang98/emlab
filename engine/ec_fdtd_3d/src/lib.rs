@@ -1,9 +1,26 @@
-pub mod field_component;
 pub mod cpml;
+pub mod field_component;
 pub mod grid;
 pub mod lumped;
 pub mod probes;
+pub mod render;
 pub mod runner;
 pub mod shaders;
 pub mod simulation;
 pub mod streamer;
+
+pub use field_component::{FieldComponent, FieldTarget, FieldVector, HasFieldComponents};
+pub use grid::{
+    AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, FieldData, Grid,
+    VACUUM_MU_R,
+};
+pub use lumped::{LumpedElement, LumpedKind, PecSheet};
+pub use probes::{
+    DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, MicrostripPortSpec, PortProbe,
+    ProbeHandle, ProbeReduction, ProbeSample, ProbeSpec, ProbeTicket, VectorProbeHandle,
+    VectorProbeSpec,
+};
+pub use render::{FieldRenderShader, ReadSpec, RgbaImage, TextureSpec, WriteSpec};
+pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, Setup, SourceHandle, SourceSpec};
+pub use simulation::Simulation;
+pub use streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame};

@@ -522,7 +522,16 @@ impl LumpedInductorGpuState {
         self.z = build_axis("z", inductors.z);
     }
 
-    /// Resets all lumped inductor branch currents back to zero on GPU (called on `reset_fields`).
+    /// Stream-ordered reset of all lumped inductor branch currents back to zero on GPU.
+    pub fn stage_reset_currents(&self, stream: &gpu_common::GpuStream) {
+        for axis in [&self.x, &self.y, &self.z].into_iter().flatten() {
+            stream
+                .stage_write(&axis.buffer, 0, bytemuck::cast_slice(&axis.initial_edges))
+                .expect("lumped inductor reset staging must succeed");
+        }
+    }
+
+    /// Resets all lumped inductor branch currents back to zero on GPU immediately via `queue`.
     pub fn reset_currents(&self, queue: &wgpu::Queue) {
         for axis in [&self.x, &self.y, &self.z].into_iter().flatten() {
             queue.write_buffer(&axis.buffer, 0, bytemuck::cast_slice(&axis.initial_edges));

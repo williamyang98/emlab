@@ -1,21 +1,10 @@
 //! Regression tests verifying CPML absorption on a single-ended FR-4 microstrip transmission line
 //! oriented along each Cartesian axis (`X`, `Y`, `Z`) for both DC-coupled Gaussian and zero-DC
 //! bipolar excitation pulses.
-//!
-//! Guards against:
-//! - Excessively large CFS `alpha_factor` turning CPML into a slow-wave reflector that lets fields
-//!   linger at the boundary and shoot back into the interior as a permanent standing voltage.
-//! - Any axis-specific CPML binding, indexing, or sign bug (`X`, `Y`, `Z` must behave identically).
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    cpml::PmlConfig,
-    field_component::FieldComponent,
-    grid::FR4_EPSILON_R,
-    lumped::PecSheet,
-    probes::ProbeSpec,
-    runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::Simulation,
+    FR4_EPSILON_R, FieldVector, PecSheet, Setup, SourceSpec, VectorProbeSpec, cpml::PmlConfig,
 };
 use gpu_common::{GpuContext, primitives::Axis3D, tests::get_test_context};
 use ndarray::s;
@@ -36,7 +25,6 @@ async fn run_line_along_axis(
     bipolar: bool,
     total_steps: usize,
 ) -> AxisLineRun {
-    let device = &ctx.device;
     let (size, gnd_sheet, trace_sheet, sub_box, src_off, src_sz, src_dir) = match axis {
         Axis3D::X => (
             Vector3::new(64, 36, 28),
@@ -70,92 +58,85 @@ async fn run_line_along_axis(
     let mut pml = PmlConfig::uniform(8);
     pml.epsilon_r_eff = 0.5 * (FR4_EPSILON_R + 1.0);
 
-    let mut setup = Setup::new(device.clone(), size);
-    setup
-        .grid
-        .init_uniform_empty(Vector3::new(0.2e-3, 0.2e-3, 0.2e-3));
-    setup.grid.pml = pml;
-    setup.grid.epsilon_r.cpu.slice_mut(sub_box).fill(FR4_EPSILON_R);
+    let mut setup = Setup::uniform(size, Vector3::new(0.2e-3, 0.2e-3, 0.2e-3)).unwrap();
+    setup.pml = pml;
+    setup.epsilon_r.slice_mut(sub_box).fill(FR4_EPSILON_R);
     setup.add_pec_sheet(gnd_sheet).unwrap();
     setup.add_pec_sheet(trace_sheet).unwrap();
 
-    let mut src = GpuCurrentSource::new(device.clone(), Some("line_src"));
-    src.cpu = CurrentSource {
-        offset: src_off,
-        size: src_sz,
-        direction: src_dir,
-        value: 0.0,
-    };
-    setup.sources.push(src);
+    let stream = ctx.stream(Some("cpml_axis"));
+    stream.set_auto_flush_threshold(Some(64));
+    let mut sim = setup.bake_simulation(stream).unwrap();
 
-    let mut sim = Simulation::new_baked(ctx.clone(), setup);
+    let src = sim
+        .add_source(SourceSpec::new("line_src", src_off, src_sz, src_dir, 0.0))
+        .unwrap();
 
-    // Track total interior electric (Vx, Vy, Vz) and magnetic (Ix, Iy, Iz) energy plus full-domain E.
-    let mut int_v_ids = Vec::with_capacity(3);
-    let mut int_i_ids = Vec::with_capacity(3);
-    let mut all_v_ids = Vec::with_capacity(3);
-    for ax in Axis3D::ALL {
-        int_v_ids.push(
-            sim.add_probe(ProbeSpec::interior_energy(
-                format!("int_v_{ax:?}"),
-                FieldComponent::Voltage(ax),
-                &sim.setup().grid,
-            ))
-            .unwrap(),
-        );
-        int_i_ids.push(
-            sim.add_probe(ProbeSpec::interior_energy(
-                format!("int_i_{ax:?}"),
-                FieldComponent::Current(ax),
-                &sim.setup().grid,
-            ))
-            .unwrap(),
-        );
-        all_v_ids.push(
-            sim.add_probe(ProbeSpec::domain_energy(
-                format!("all_v_{ax:?}"),
-                FieldComponent::Voltage(ax),
-                &sim.setup().grid,
-            ))
-            .unwrap(),
-        );
-    }
+    let fd = sim.field_data();
+    let int_v = sim
+        .add_vector_probe(
+            VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage, &fd).with_batch_size(64),
+        )
+        .unwrap();
+    let int_i = sim
+        .add_vector_probe(
+            VectorProbeSpec::interior_energy("int_i", FieldVector::Current, &fd).with_batch_size(64),
+        )
+        .unwrap();
+    let all_v = sim
+        .add_vector_probe(
+            VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage, &fd).with_batch_size(64),
+        )
+        .unwrap();
+
+    let sample_handles = [
+        &int_v.x, &int_v.y, &int_v.z, &int_i.x, &int_i.y, &int_i.z, &all_v.x, &all_v.y, &all_v.z,
+    ];
 
     let stride = 10usize;
-    sim.run_with_generator(total_steps, 64, Some(stride), |step, _| {
-        if step > 180 {
-            return 0.0;
-        }
-        let arg = (step as f32 - 90.0) / 18.0;
-        if bipolar {
-            -arg * (-0.5 * arg * arg).exp()
+    for step in 0..total_steps {
+        let val = if step > 180 {
+            0.0
         } else {
-            (-0.5 * arg * arg).exp()
+            let arg = (step as f32 - 90.0) / 18.0;
+            if bipolar {
+                -arg * (-0.5 * arg * arg).exp()
+            } else {
+                (-0.5 * arg * arg).exp()
+            }
+        };
+        sim.update_source(src, val).unwrap();
+        sim.step();
+        if (step + 1) % stride == 0 {
+            let _ = sim.sample_probes(&sample_handles).unwrap();
         }
+    }
+    let _ = sim.flush_probes(&sample_handles).unwrap();
+
+    let hv = int_v.read_history().await.unwrap();
+    let hi = int_i.read_history().await.unwrap();
+    let ha = all_v.read_history().await.unwrap();
+    let n = hv.len();
+    assert_eq!(n, total_steps / stride);
+
+    let sum_vec = |v: Vector3<f32>| (v.x as f64) + (v.y as f64) + (v.z as f64);
+    let all_finite = hv.iter().chain(hi.iter()).chain(ha.iter()).all(|s| {
+        s.value.x.is_finite() && s.value.y.is_finite() && s.value.z.is_finite()
     });
 
-    let raw = sim.read_probes().await;
-    let all_finite = raw.iter().all(|v| v.is_finite());
-
-    let sum_cols = |row: usize, cols: &[usize]| -> f64 {
-        cols.iter().map(|&c| raw[[row, c]] as f64).sum()
-    };
-
-    let n = raw.nrows();
     let mut peak_int_v = 1e-30f64;
     let mut peak_int_i = 1e-30f64;
     let mut peak_all_v = 1e-30f64;
     for r in 0..n {
-        peak_int_v = peak_int_v.max(sum_cols(r, &int_v_ids));
-        peak_int_i = peak_int_i.max(sum_cols(r, &int_i_ids));
-        peak_all_v = peak_all_v.max(sum_cols(r, &all_v_ids));
+        peak_int_v = peak_int_v.max(sum_vec(hv[r].value));
+        peak_int_i = peak_int_i.max(sum_vec(hi[r].value));
+        peak_all_v = peak_all_v.max(sum_vec(ha[r].value));
     }
 
-    // Check late-time window (second half of run, step >= total_steps / 2) to catch any CPML rebound.
     let late_start = n / 2;
     let mut late_max_int_v = 1e-30f64;
     for r in late_start..n {
-        late_max_int_v = late_max_int_v.max(sum_cols(r, &int_v_ids));
+        late_max_int_v = late_max_int_v.max(sum_vec(hv[r].value));
     }
 
     let end = n - 1;
@@ -164,10 +145,10 @@ async fn run_line_along_axis(
     AxisLineRun {
         peak_int_v,
         peak_int_i,
-        final_int_v_db: to_db(sum_cols(end, &int_v_ids), peak_int_v),
-        final_int_i_db: to_db(sum_cols(end, &int_i_ids), peak_int_i),
+        final_int_v_db: to_db(sum_vec(hv[end].value), peak_int_v),
+        final_int_i_db: to_db(sum_vec(hi[end].value), peak_int_i),
         late_max_int_v_db: to_db(late_max_int_v, peak_int_v),
-        final_all_v_db: to_db(sum_cols(end, &all_v_ids), peak_all_v),
+        final_all_v_db: to_db(sum_vec(ha[end].value), peak_all_v),
         all_finite,
     }
 }
@@ -187,49 +168,37 @@ async fn single_ended_transmission_line_cpml_decays_along_x_y_and_z() {
             assert!(res.all_finite, "{pulse_name} axis {axis:?}: non-finite values");
             assert!(
                 res.final_int_v_db < min_int_decay_db,
-                "{pulse_name} axis {axis:?}: final interior E decay {:.1} dB did not reach < {min_int_decay_db:.1} dB",
+                "{pulse_name} axis {axis:?}: final interior E decay {:.1} dB >= {min_int_decay_db:.1} dB",
                 res.final_int_v_db
             );
             assert!(
                 res.final_int_i_db < min_int_decay_db,
-                "{pulse_name} axis {axis:?}: final interior H decay {:.1} dB did not reach < {min_int_decay_db:.1} dB",
+                "{pulse_name} axis {axis:?}: final interior H decay {:.1} dB >= {min_int_decay_db:.1} dB",
                 res.final_int_i_db
             );
             assert!(
                 res.late_max_int_v_db < min_late_max_db,
-                "{pulse_name} axis {axis:?}: CPML energy rebounded in second half (late max {:.1} dB >= {min_late_max_db:.1} dB)",
+                "{pulse_name} axis {axis:?}: CPML rebounded (late max {:.1} dB >= {min_late_max_db:.1} dB)",
                 res.late_max_int_v_db
             );
             assert!(
                 res.final_all_v_db < min_all_decay_db,
-                "{pulse_name} axis {axis:?}: residual energy lingered inside CPML slabs ({:.1} dB >= {min_all_decay_db:.1} dB)",
+                "{pulse_name} axis {axis:?}: residual energy in CPML ({:.1} dB >= {min_all_decay_db:.1} dB)",
                 res.final_all_v_db
             );
             results.push((axis, res));
         }
 
-        // All three Cartesian orientations must agree closely in peak energy and CPML decay.
         let ref_res = &results[0].1;
-        for &(axis, ref res) in &results[1..] {
+        for &(_axis, ref res) in &results[1..] {
             let peak_rel_diff =
                 (res.peak_int_v - ref_res.peak_int_v).abs() / ref_res.peak_int_v.max(1e-30);
-            assert!(
-                peak_rel_diff < 1e-4,
-                "{pulse_name} axis {axis:?} peak interior E mismatch vs X: rel_diff={peak_rel_diff:.3e}"
-            );
+            assert!(peak_rel_diff < 1e-4);
             let peak_i_rel_diff =
                 (res.peak_int_i - ref_res.peak_int_i).abs() / ref_res.peak_int_i.max(1e-30);
-            assert!(
-                peak_i_rel_diff < 1e-4,
-                "{pulse_name} axis {axis:?} peak interior H mismatch vs X: rel_diff={peak_i_rel_diff:.3e}"
-            );
+            assert!(peak_i_rel_diff < 1e-4);
             let decay_diff_db = (res.final_int_v_db - ref_res.final_int_v_db).abs();
-            assert!(
-                decay_diff_db < 0.5,
-                "{pulse_name} axis {axis:?} CPML decay ({:.2} dB) diverged from X ({:.2} dB)",
-                res.final_int_v_db,
-                ref_res.final_int_v_db
-            );
+            assert!(decay_diff_db < 0.5);
         }
     }
 }

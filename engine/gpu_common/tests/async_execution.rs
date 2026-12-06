@@ -32,27 +32,26 @@ fn stream_stage_write_ordering_within_single_submission() {
     let first: [u32; 4] = [10, 20, 30, 40];
     let second: [u32; 4] = [99, 88, 77, 66];
 
-    let mut stream = ctx.stream(Some("ordered_stage_write"));
+    let stream = ctx.stream(Some("ordered_stage_write"));
+    let stream_clone = stream.clone();
     stream.stage_pod(&dst, 0, &first).unwrap();
-    let rb_first = stream
+    let rb_first = stream_clone
         .read_buffer(&dst, 0, 16, PodVecDecoder::<u32>::new())
         .unwrap();
 
-    // Overwrite the SAME GPU buffer inside the SAME command encoder.
-    // With `queue.write_buffer`, `rb_first` would see `second`; with `stage_write`, each copy sees
-    // the exact state at its stream position.
-    stream.stage_pod(&dst, 0, &second).unwrap();
+    // Overwrite the SAME GPU buffer inside the SAME command encoder through a cloned stream handle.
+    stream_clone.stage_pod(&dst, 0, &second).unwrap();
     let rb_second = stream
         .read_buffer(&dst, 0, 16, PodVecDecoder::<u32>::new())
         .unwrap();
 
-    let done = stream.submit_with_event();
+    let done = stream.flush_with_event();
     done.wait_blocking().unwrap();
 
     assert_eq!(rb_first.wait_blocking().unwrap(), first);
     assert_eq!(rb_second.wait_blocking().unwrap(), second);
 
-    // Upload slab should have been recycled immediately after `submit()`.
+    // Upload slab should have been recycled immediately after `flush()`.
     let upload_stats = ctx.upload_stats();
     assert_eq!(upload_stats.total_allocations, 1);
     assert_eq!(upload_stats.cached_slabs, 1);
@@ -72,19 +71,17 @@ fn background_poller_resolves_futures_without_manual_poll() {
     let cb_fired = Arc::new(AtomicBool::new(false));
     let cb_flag = Arc::clone(&cb_fired);
 
-    let mut stream = ctx.stream(Some("bg_future_test"));
+    let stream = ctx.stream(Some("bg_future_test"));
     stream.stage_pod(&src, 0, &expected).unwrap();
     let rb = stream
         .read_buffer(&src, 0, 32, PodVecDecoder::<f32>::new())
         .unwrap()
         .map(|vals| vals.into_iter().map(|x| x * 2.0).collect::<Vec<f32>>());
+    let ev = stream.flush_with_event();
     rb.on_ready(move || {
         cb_flag.store(true, Ordering::SeqCst);
     });
-    let ev = stream.submit_with_event();
 
-    // `futures::executor::block_on` NEVER calls `device.poll`; resolution relies 100% on the
-    // background poller thread waking the Rust `Waker`.
     let (ev_res, data_res) = futures::executor::block_on(futures::future::join(ev, rb));
     ev_res.unwrap();
     let doubled = data_res.unwrap();
@@ -104,17 +101,16 @@ fn manual_poller_supports_blocking_and_non_blocking_try_take() {
     });
     let payload: [u32; 4] = [0x11223344, 0x55667788, 0xAABBCCDD, 0xCAFEBABE];
 
-    let mut stream = ctx.stream(Some("manual_test"));
+    let stream = ctx.stream(Some("manual_test"));
     stream.stage_pod(&src, 0, &payload).unwrap();
     let mut rb = stream
         .read_buffer(&src, 0, 16, PodVecDecoder::<u32>::new())
         .unwrap();
-    let ev = stream.submit_with_event();
+    let ev = stream.flush_with_event();
 
     ev.wait_blocking().unwrap();
     assert!(ev.is_ready().unwrap());
 
-    // After the event completed, `try_take` should yield the decoded result immediately.
     let mut result = None;
     for _ in 0..1000 {
         if let Some(vals) = rb.try_take().unwrap() {
@@ -139,16 +135,16 @@ fn staging_pool_reuses_buffers_and_reclaims_early_dropped_readbacks() {
     });
     let data: Vec<u32> = (0..256).collect();
 
-    // 4 sequential readbacks of the same size class should allocate only 1 staging buffer.
+    // Persistent stream reused across 4 flushes should allocate only 1 staging buffer.
+    let stream = ctx.stream(Some("pool_reuse"));
     for iter in 0..4 {
-        let mut stream = ctx.stream(Some("pool_reuse"));
         stream
             .stage_write(&src, 0, bytemuck::cast_slice(&data))
             .unwrap();
         let rb = stream
             .read_buffer(&src, 0, 1024, PodVecDecoder::<u32>::new())
             .unwrap();
-        stream.submit();
+        stream.flush();
         let out = rb.wait_blocking().unwrap();
         assert_eq!(out, data, "mismatch on iter {iter}");
     }
@@ -158,11 +154,9 @@ fn staging_pool_reuses_buffers_and_reclaims_early_dropped_readbacks() {
     assert_eq!(stats_after_reuse.pool_hits, 3);
     assert_eq!(stats_after_reuse.cached_buffers, 1);
 
-    // Now drop an in-flight readback BEFORE completion and verify it is safely unmapped and
-    // returned to the pool (no callback deadlock, no leaked buffer).
-    let mut stream = ctx.stream(Some("early_drop"));
+    // Drop an in-flight readback BEFORE completion and verify safe unmap + pool return.
     let rb_dropped = stream.read_buffer(&src, 0, 1024, BytesDecoder).unwrap();
-    let ev = stream.submit_with_event();
+    let ev = stream.flush_with_event();
     drop(rb_dropped);
 
     ev.wait_blocking().unwrap();
@@ -175,7 +169,41 @@ fn staging_pool_reuses_buffers_and_reclaims_early_dropped_readbacks() {
 }
 
 #[test]
-fn unsubmitted_wait_and_abort_do_not_deadlock() {
+fn awaiting_or_waiting_unsubmitted_readback_auto_flushes_without_deadlock() {
+    let ctx = make_ctx(PollMode::Background);
+    let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("auto_flush_src"),
+        size: 16,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let payload: [u32; 4] = [7, 8, 9, 10];
+
+    let stream = ctx.stream(Some("auto_flush_on_await"));
+    stream.stage_pod(&src, 0, &payload).unwrap();
+    let rb = stream
+        .read_buffer(&src, 0, 16, PodVecDecoder::<u32>::new())
+        .unwrap();
+    let ev = stream.record_event();
+    assert!(!stream.is_empty());
+
+    // Never called `stream.flush()`: awaiting must auto-flush and resolve without deadlocking!
+    let (ev_res, data_res) = futures::executor::block_on(futures::future::join(ev, rb));
+    ev_res.unwrap();
+    assert_eq!(data_res.unwrap(), payload);
+    assert!(stream.is_empty());
+
+    // Also test blocking wait without explicit flush.
+    let payload2: [u32; 4] = [11, 22, 33, 44];
+    stream.stage_pod(&src, 0, &payload2).unwrap();
+    let rb2 = stream
+        .read_buffer(&src, 0, 16, PodVecDecoder::<u32>::new())
+        .unwrap();
+    assert_eq!(rb2.wait_blocking().unwrap(), payload2);
+}
+
+#[test]
+fn abort_cancels_unsubmitted_work_and_stream_remains_reusable() {
     let ctx = make_ctx(PollMode::Background);
     let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("abort_src"),
@@ -184,40 +212,44 @@ fn unsubmitted_wait_and_abort_do_not_deadlock() {
         mapped_at_creation: false,
     });
 
-    let mut stream = ctx.stream(Some("abort_test"));
+    let stream = ctx.stream(Some("abort_test"));
     let ev = stream.record_event();
     let rb = stream.read_buffer(&src, 0, 64, BytesDecoder).unwrap();
 
-    // Waiting on an unsubmitted event must return `NotSubmitted` immediately instead of hanging.
-    assert!(matches!(ev.wait_blocking(), Err(GpuError::NotSubmitted)));
-
-    // Aborting the stream cancels all pending events & readbacks and returns the staging buffer.
+    // Aborting discards unsubmitted commands and returns staging buffers to pool.
     stream.abort();
     assert!(matches!(ev.wait_blocking(), Err(GpuError::Cancelled)));
     assert!(matches!(rb.wait_blocking(), Err(GpuError::Cancelled)));
     assert_eq!(ctx.staging_stats().cached_buffers, 1);
+
+    // Stream remains usable after abort.
+    let val: [u32; 4] = [1, 2, 3, 4];
+    stream.stage_pod(&src, 0, &val).unwrap();
+    let rb_ok = stream
+        .read_buffer(&src, 0, 16, PodVecDecoder::<u32>::new())
+        .unwrap();
+    stream.flush();
+    assert_eq!(rb_ok.wait_blocking().unwrap(), val);
 }
 
 #[test]
 fn zero_byte_readback_and_texture_2d_readback() {
     let ctx = make_ctx(PollMode::Background);
 
-    // 1. Zero-byte readback allocates no staging buffer.
     let dummy = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("zero_src"),
         size: 16,
         usage: wgpu::BufferUsages::COPY_SRC,
         mapped_at_creation: false,
     });
-    let mut stream = ctx.stream(Some("zero_byte"));
+    let stream = ctx.stream(Some("zero_byte"));
     let rb0 = stream
         .read_buffer(&dummy, 0, 0, FnDecoder::new(|b| Ok(b.len())))
         .unwrap();
-    stream.submit();
+    stream.flush();
     assert_eq!(rb0.wait_blocking().unwrap(), 0);
     assert_eq!(ctx.staging_stats().total_allocations, 0);
 
-    // 2. 2D texture readback with non-aligned width (17x5 RGBA8 -> 256 padded bytes/row).
     let width = 17u32;
     let height = 5u32;
     let unpadded_bpr = width * 4;
@@ -289,7 +321,6 @@ fn zero_byte_readback_and_texture_2d_readback() {
         }
     }
 
-    let mut stream = ctx.stream(Some("tex_readback"));
     let tex_rb = stream
         .read_texture_2d(
             &texture,
@@ -303,14 +334,14 @@ fn zero_byte_readback_and_texture_2d_readback() {
             },
         )
         .unwrap();
-    stream.submit();
+    stream.flush();
 
     let got_rgba = futures::executor::block_on(tex_rb).unwrap();
     assert_eq!(got_rgba, expected_rgba);
 }
 
 #[test]
-fn gpu_context_clones_share_pool_and_drop_auto_submits() {
+fn scoped_guard_and_last_drop_auto_flush_and_share_pool() {
     let ctx = SHARED_CTX.clone();
     let ctx_clone = ctx.clone();
     let before_hits = ctx_clone.staging_stats().pool_hits;
@@ -324,14 +355,26 @@ fn gpu_context_clones_share_pool_and_drop_auto_submits() {
     });
     let expected: [u32; 4] = [1, 2, 3, 4];
 
-    // Drop the stream without explicitly calling `submit()`: `Drop` must auto-submit!
-    let (ev1, ev2, rb) = {
-        let mut stream = ctx.stream(Some("auto_submit"));
+    // 1. `StreamScope` flushes when dropped even though the outer `stream` stays alive.
+    let stream = ctx.stream(Some("scoped_flush"));
+    let rb_scoped = {
+        let _guard = stream.scoped();
         stream.stage_pod(&buf, 0, &expected).unwrap();
-        let rb = stream
+        stream
+            .read_buffer(&buf, 0, 16, PodVecDecoder::<u32>::new())
+            .unwrap()
+    };
+    assert!(stream.is_empty());
+    assert_eq!(rb_scoped.wait_blocking().unwrap(), expected);
+
+    // 2. Dropping the last `GpuStream` handle auto-flushes.
+    let (ev1, ev2, rb) = {
+        let s = ctx.stream(Some("auto_submit"));
+        s.stage_pod(&buf, 0, &expected).unwrap();
+        let rb = s
             .read_buffer(&buf, 0, 16, PodVecDecoder::<u32>::new())
             .unwrap();
-        let ev1 = stream.record_event();
+        let ev1 = s.record_event();
         let ev2 = ev1.clone();
         (ev1, ev2, rb)
     };
@@ -341,7 +384,6 @@ fn gpu_context_clones_share_pool_and_drop_auto_submits() {
     r2.unwrap();
     assert_eq!(data.unwrap(), expected);
 
-    // Cloned `GpuContext` must observe the exact same underlying `StagingPool` stats.
     let after = ctx_clone.staging_stats();
     assert!(after.cached_buffers >= 1);
     assert!(after.total_allocations > before_allocs || after.pool_hits > before_hits);

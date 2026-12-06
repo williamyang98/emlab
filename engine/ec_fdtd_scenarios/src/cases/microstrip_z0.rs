@@ -9,12 +9,12 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     lumped::PecSheet,
-    probes::{MicrostripPortSpec, PortProbe},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
+    probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
+    runner::{Setup, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
-use ndarray::{Array2, s};
+use gpu_common::{GpuStream, primitives::Axis3D};
+use ndarray::s;
 
 use crate::{
     Scenario,
@@ -98,7 +98,13 @@ impl MicrostripSpec {
         cell_size_m: f32,
         epsilon_r: f32,
     ) -> Self {
-        let mut s = Self::volumetric(label, trace_width_cells, substrate_height_cells, cell_size_m, epsilon_r);
+        let mut s = Self::volumetric(
+            label,
+            trace_width_cells,
+            substrate_height_cells,
+            cell_size_m,
+            epsilon_r,
+        );
         s.use_pec_sheets = true;
         s.metal_thickness_cells = 0;
         s.port2_to_pml_cells = 12;
@@ -177,7 +183,11 @@ impl MicrostripSpec {
 
     pub fn ground_z_range(&self) -> Range<usize> {
         let z0 = self.pml_z_cells + self.bottom_air_cells;
-        let t = if self.use_pec_sheets { 0 } else { self.metal_thickness_cells };
+        let t = if self.use_pec_sheets {
+            0
+        } else {
+            self.metal_thickness_cells
+        };
         z0..(z0 + t)
     }
 
@@ -188,7 +198,11 @@ impl MicrostripSpec {
 
     pub fn trace_z_range(&self) -> Range<usize> {
         let z0 = self.substrate_z_range().end;
-        let t = if self.use_pec_sheets { 0 } else { self.metal_thickness_cells };
+        let t = if self.use_pec_sheets {
+            0
+        } else {
+            self.metal_thickness_cells
+        };
         z0..(z0 + t)
     }
 
@@ -254,6 +268,7 @@ impl MicrostripSpec {
 pub struct MicrostripZ0Scenario {
     pub spec: MicrostripSpec,
     pub expected: MicrostripAnalytics,
+    sources: Vec<SourceHandle>,
     pub port1: PortProbe,
     pub port2: PortProbe,
     pub f_max_hz: f64,
@@ -261,23 +276,18 @@ pub struct MicrostripZ0Scenario {
 }
 
 impl MicrostripZ0Scenario {
-    pub fn build(
-        ctx: gpu_common::GpuContext,
-        spec: MicrostripSpec,
-    ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
+    pub fn build(stream: GpuStream, spec: MicrostripSpec) -> Result<(Simulation, Self), String> {
         spec.validate()?;
         let expected = spec.hammerstad_jensen()?;
         let size = spec.grid_size();
         let dx = spec.cell_size_m;
 
-        let mut setup = Setup::new(device.clone(), size);
-        setup.grid.init_uniform_empty(Vector3::new(dx, dx, dx));
+        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
         let mut pml = PmlConfig::uniform(spec.pml_x_cells);
         pml.thickness.x = PmlFaceThickness::uniform(spec.pml_x_cells);
         pml.thickness.y = PmlFaceThickness::uniform(spec.pml_y_cells);
         pml.thickness.z = PmlFaceThickness::uniform(spec.pml_z_cells);
-        setup.grid.pml = pml;
+        setup.pml = pml;
 
         let gnd_z = spec.ground_z_range();
         let sub_z = spec.substrate_z_range();
@@ -285,9 +295,7 @@ impl MicrostripZ0Scenario {
         let tr_y = spec.trace_y_range();
 
         setup
-            .grid
             .epsilon_r
-            .cpu
             .slice_mut(s![sub_z.clone(), .., ..])
             .fill(spec.epsilon_r);
 
@@ -296,34 +304,33 @@ impl MicrostripZ0Scenario {
             setup.add_pec_sheet(PecSheet::xy(sub_z.end, 0..size.x, tr_y.clone()))?;
         } else {
             setup
-                .grid
                 .sigma_k
-                .cpu
                 .slice_mut(s![gnd_z.clone(), .., ..])
                 .fill(spec.conductor_sigma);
             setup
-                .grid
                 .sigma_k
-                .cpu
                 .slice_mut(s![tr_z.clone(), tr_y.clone(), ..])
                 .fill(spec.conductor_sigma);
         }
 
-        let mut src = GpuCurrentSource::new(device.clone(), Some("port1_launch"));
-        src.cpu = CurrentSource {
-            offset: Vector3::new(spec.source_x() as u32, tr_y.start as u32, sub_z.start as u32),
-            size: Vector3::new(
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+        let src = sim.add_source(SourceSpec::new(
+            "port1_launch",
+            Vector3::new(
+                spec.source_x() as u32,
+                tr_y.start as u32,
+                sub_z.start as u32,
+            ),
+            Vector3::new(
                 1,
                 (spec.trace_width_cells + 1) as u32,
                 spec.substrate_height_cells as u32,
             ),
-            direction: Axis3D::Z,
-            value: 1.0,
-        };
-        setup.sources.push(src);
+            Axis3D::Z,
+            1.0,
+        ))?;
 
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
         let f_max_hz = spec.quasi_static_fmax_hz();
 
         let mut p1_spec = MicrostripPortSpec::new(
@@ -337,13 +344,8 @@ impl MicrostripZ0Scenario {
         p1_spec.loop_margin_z = spec.loop_margin_z;
         let port1 = sim.add_microstrip_port(&p1_spec)?;
 
-        let mut p2_spec = MicrostripPortSpec::new(
-            "port2",
-            spec.port2_x(),
-            tr_y,
-            sub_z,
-            tr_z.end,
-        );
+        let mut p2_spec =
+            MicrostripPortSpec::new("port2", spec.port2_x(), tr_y, sub_z, tr_z.end);
         p2_spec.loop_margin_y = spec.loop_margin_y;
         p2_spec.loop_margin_z = spec.loop_margin_z;
         let port2 = sim.add_microstrip_port(&p2_spec)?;
@@ -359,6 +361,7 @@ impl MicrostripZ0Scenario {
             Self {
                 spec,
                 expected,
+                sources: vec![src],
                 port1,
                 port2,
                 f_max_hz,
@@ -371,9 +374,9 @@ impl MicrostripZ0Scenario {
         &self.pulse
     }
 
-    pub fn extract_network(&self, raw_probes: &Array2<f32>, dt: f64, min_nfft: usize) -> TwoPortNetworkResult {
-        let (v1, i1) = self.port1.extract_vi(raw_probes);
-        let (v2, i2) = self.port2.extract_vi(raw_probes);
+    pub fn extract_network(&self, dt: f64, min_nfft: usize) -> TwoPortNetworkResult {
+        let (v1, i1) = self.port1.extract_vi_from_history();
+        let (v2, i2) = self.port2.extract_vi_from_history();
         extract_two_port_network(
             &v1,
             &i1,
@@ -406,12 +409,27 @@ impl Scenario for MicrostripZ0Scenario {
         if self.spec.use_pec_sheets { 1200 } else { 900 }
     }
 
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![
+            &self.port1.v_probe,
+            &self.port1.i_probe,
+            &self.port2.v_probe,
+            &self.port2.i_probe,
+        ]
+    }
+
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let (v1, i1) = self.port1.extract_vi_from_history();
+        let (v2, i2) = self.port2.extract_vi_from_history();
+        let n = v1.len().min(v2.len());
         let size = self.spec.grid_size();
         let info = vec![
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
@@ -420,7 +438,10 @@ impl Scenario for MicrostripZ0Scenario {
                 if self.spec.use_pec_sheets {
                     "Zero-thickness 2D PEC sheet (t = 0)".to_owned()
                 } else {
-                    format!("Volumetric copper (t = {:.2} mm)", self.spec.thickness_m() * 1e3)
+                    format!(
+                        "Volumetric copper (t = {:.2} mm)",
+                        self.spec.thickness_m() * 1e3
+                    )
                 },
             ),
             InfoRow::new(
@@ -441,9 +462,6 @@ impl Scenario for MicrostripZ0Scenario {
                 ),
             ),
         ];
-
-        let (v1, i1) = self.port1.extract_vi(raw_probes);
-        let (v2, i2) = self.port2.extract_vi(raw_probes);
 
         let v1_pts: Vec<[f64; 2]> = v1
             .iter()
@@ -469,10 +487,15 @@ impl Scenario for MicrostripZ0Scenario {
         let min_steps_for_fft = 200;
         if n < min_steps_for_fft {
             return ScenarioReport {
-                summary: format!("Propagating pulse ({n} / {min_steps_for_fft} steps before FFT)..."),
+                summary: format!(
+                    "Propagating pulse ({n} / {min_steps_for_fft} steps before FFT)..."
+                ),
                 info,
                 metrics: vec![
-                    MetricCheck::pending("Z0 vs Hammerstad-Jensen", format!("{:.2} Ω", self.expected.z0_ohms)),
+                    MetricCheck::pending(
+                        "Z0 vs Hammerstad-Jensen",
+                        format!("{:.2} Ω", self.expected.z0_ohms),
+                    ),
                     MetricCheck::pending("Im(Z0) / Re(Z0)", "< 8%"),
                     MetricCheck::pending("eps_eff vs HJ", format!("{:.3}", self.expected.eps_eff)),
                     MetricCheck::pending("Matched |S11|", "< 0.10"),
@@ -573,15 +596,12 @@ impl Scenario for MicrostripZ0Scenario {
             ),
             MetricCheck::evaluated(
                 "Im(Z0) / Re(Z0)",
-                format!("{:.3}", imag_ratio),
+                format!("{imag_ratio:.3}"),
                 "< 0.080",
                 format!("{:.1}%", imag_ratio * 100.0),
                 imag_ratio < 0.08,
             ),
         ];
-        // For volumetric lines we validate eps_eff, matched S11/S21, and power conservation; for
-        // bipolar zero-thickness PEC lines (zero DC), phase unwrap starts at f > 0, so we still
-        // check S11/S21 & power balance.
         if !self.spec.use_pec_sheets {
             metrics.push(MetricCheck::evaluated(
                 "eps_eff vs HJ",

@@ -99,7 +99,7 @@ impl<T: bytemuck::Pod> GpuBufferBinding<T> {
     }
 
     /// Stream-ordered uniform/buffer upload into `stream`.
-    pub fn stage_write(&self, stream: &mut GpuStream) -> Result<(), GpuError> {
+    pub fn stage_write(&self, stream: &GpuStream) -> Result<(), GpuError> {
         stream.stage_pod(&self.gpu.data, 0, &self.cpu)
     }
 }
@@ -132,7 +132,7 @@ where
     }
 
     /// Stream-ordered contiguous array upload into `stream`.
-    pub fn stage_write(&self, stream: &mut GpuStream) -> Result<(), GpuError> {
+    pub fn stage_write(&self, stream: &GpuStream) -> Result<(), GpuError> {
         let src_view: &[T] = self.cpu.as_slice().expect("Expected contiguous array");
         stream.stage_write(&self.gpu.data, 0, bytemuck::cast_slice(src_view))
     }

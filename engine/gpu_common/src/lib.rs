@@ -13,7 +13,10 @@ pub use context::GpuContext;
 pub use error::{GpuError, MaybeSend, MaybeSync};
 pub use poller::PollMode;
 pub use staging::{StagingPool, StagingPoolStats, UploadArenaPool, UploadPoolStats};
-pub use stream::{BytesDecoder, FnDecoder, GpuEvent, GpuReadback, GpuStream, PodVecDecoder, ReadbackDecoder};
+pub use stream::{
+    BytesDecoder, FnDecoder, GpuEvent, GpuReadback, GpuStream, PodVecDecoder, ReadbackDecoder,
+    StreamScope,
+};
 
 #[cfg(feature = "tests")]
 pub mod tests;

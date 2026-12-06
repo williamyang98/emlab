@@ -3,12 +3,12 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    field_component::FieldComponent,
-    probes::ProbeSpec,
-    simulation::{Simulation, StopCondition},
+    field_component::{FieldComponent, FieldVector},
+    probes::{ProbeHandle, ProbeSpec, VectorProbeHandle, VectorProbeSpec},
+    runner::SourceHandle,
+    simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
-use ndarray::Array2;
+use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
     Scenario,
@@ -17,6 +17,7 @@ use crate::{
         DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig, create_differential_pair,
         create_dipole, create_single_ended_pair,
     },
+    transit_steps,
 };
 
 /// Full duration of the symmetric dipole bipolar Gaussian pulse (`step = 0..=28`, centered at
@@ -30,47 +31,41 @@ const DIPOLE_CPML_TRANSIT_MARGIN: f64 = 1.35;
 const DIPOLE_CPML_DECAY_TARGET_DB: f64 = -15.0;
 
 /// Free-space dipole excited by a bipolar Gaussian pulse, probing a nearby radiation point and
-/// whole-domain electric energy decay across all field components.
+/// interior electric energy decay across all field components.
 pub struct DipoleScenario {
     config: DipoleConfig,
     dt: f64,
-    obs_probe_id: usize,
-    energy_probe_ids: [usize; 3],
+    sources: Vec<SourceHandle>,
+    obs_probe: ProbeHandle,
+    energy_probe: VectorProbeHandle,
 }
 
 impl DipoleScenario {
-    pub fn build(
-        ctx: gpu_common::GpuContext,
-        config: DipoleConfig,
-    ) -> Result<(Simulation, Self), String> {
-        let setup = create_dipole(ctx.device.clone(), &config)?;
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
+    pub fn build(stream: GpuStream, config: DipoleConfig) -> Result<(Simulation, Self), String> {
+        let (setup, source_specs) = create_dipole(&config)?;
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+        let field_data = sim.field_data();
+
+        let mut sources = Vec::with_capacity(source_specs.len());
+        for spec in source_specs {
+            sources.push(sim.add_source(spec)?);
+        }
 
         let cx = (config.size.x / 2) as u32;
         let cy = (config.size.y / 2) as u32;
         let cz = (config.size.z / 2) as u32;
         let obs_x = (cx + 4).min(config.size.x.saturating_sub(2) as u32);
 
-        let obs_probe_id = sim.add_probe(ProbeSpec::point(
+        let obs_probe = sim.add_probe(ProbeSpec::point(
             "dipole_obs",
             FieldComponent::Voltage(config.source_direction),
             Vector3::new(obs_x, cy, cz),
         ))?;
-        let ex_id = sim.add_probe(ProbeSpec::interior_energy(
-            "vx_interior_energy",
-            FieldComponent::Voltage(Axis3D::X),
-            &sim.setup().grid,
-        ))?;
-        let ey_id = sim.add_probe(ProbeSpec::interior_energy(
-            "vy_interior_energy",
-            FieldComponent::Voltage(Axis3D::Y),
-            &sim.setup().grid,
-        ))?;
-        let ez_id = sim.add_probe(ProbeSpec::interior_energy(
-            "vz_interior_energy",
-            FieldComponent::Voltage(Axis3D::Z),
-            &sim.setup().grid,
+        let energy_probe = sim.add_vector_probe(VectorProbeSpec::interior_energy(
+            "v_interior_energy",
+            FieldVector::Voltage,
+            &field_data,
         ))?;
 
         Ok((
@@ -78,8 +73,9 @@ impl DipoleScenario {
             Self {
                 config,
                 dt,
-                obs_probe_id,
-                energy_probe_ids: [ex_id, ey_id, ez_id],
+                sources,
+                obs_probe,
+                energy_probe,
             },
         ))
     }
@@ -110,18 +106,27 @@ impl Scenario for DipoleScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.stop_condition(self.dt).max_steps(self.dt)
-    }
-
-    fn stop_condition(&self, dt: f64) -> StopCondition {
-        // t_sim = pulse_length + k * (max_distance_to_cpml / c0) with 1 < k << 2
-        let pulse_duration_s = (DIPOLE_PULSE_STEPS as f64) * dt;
-        StopCondition::transits(
+        let pulse_duration_s = (DIPOLE_PULSE_STEPS as f64) * self.dt;
+        transit_steps(
             self.max_distance_to_cpml_m(),
             1.0,
             DIPOLE_CPML_TRANSIT_MARGIN,
             pulse_duration_s,
+            self.dt,
         )
+    }
+
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![
+            &self.obs_probe,
+            &self.energy_probe.x,
+            &self.energy_probe.y,
+            &self.energy_probe.z,
+        ]
     }
 
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
@@ -132,17 +137,28 @@ impl Scenario for DipoleScenario {
         self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp())
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, _dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, current_step: usize, _dt: f64) -> ScenarioReport {
+        let obs_hist = self.obs_probe.history();
+        let energy_hist = self.energy_probe.history();
+        let n = obs_hist.len().min(energy_hist.len());
         let target_steps = self.recommended_steps();
         let info = vec![
             InfoRow::new(
                 "Grid",
-                format!("{}×{}×{}", self.config.size.x, self.config.size.y, self.config.size.z),
+                format!(
+                    "{}×{}×{}",
+                    self.config.size.x, self.config.size.y, self.config.size.z
+                ),
             ),
             InfoRow::new("Spacing", format!("{:.3e} m", self.config.cell_spacing.x)),
             InfoRow::new("dt", format!("{:.3e} s", self.dt)),
-            InfoRow::new("Source len", format!("{} cells ({:?})", self.config.source_length, self.config.source_direction)),
+            InfoRow::new(
+                "Source len",
+                format!(
+                    "{} cells ({:?})",
+                    self.config.source_length, self.config.source_direction
+                ),
+            ),
             InfoRow::new(
                 "Max dist to CPML",
                 format!(
@@ -191,12 +207,9 @@ impl Scenario for DipoleScenario {
         let mut db_pts = Vec::with_capacity(n);
 
         for t in 0..n {
-            let v = raw_probes[[t, self.obs_probe_id]] as f64;
-            let e = self
-                .energy_probe_ids
-                .iter()
-                .map(|&id| raw_probes[[t, id]] as f64)
-                .sum::<f64>();
+            let v = obs_hist[t].value as f64;
+            let ev = energy_hist[t].value;
+            let e = (ev.x as f64) + (ev.y as f64) + (ev.z as f64);
             if !v.is_finite() || !e.is_finite() {
                 all_finite = false;
             }
@@ -216,14 +229,14 @@ impl Scenario for DipoleScenario {
                 "Energy decay (no CPML)",
                 format!("{final_db:.1} dB"),
                 "CPML disabled",
-                format!("at step {n}"),
+                format!("at step {current_step}"),
                 true,
             )
-        } else if n < target_steps {
+        } else if current_step < target_steps {
             MetricCheck::pending(
                 "CPML energy decay",
                 format!(
-                    "< {DIPOLE_CPML_DECAY_TARGET_DB:.0} dB (now {final_db:.1} dB at {n}/{target_steps})"
+                    "< {DIPOLE_CPML_DECAY_TARGET_DB:.0} dB (now {final_db:.1} dB at {current_step}/{target_steps})"
                 ),
             )
         } else {
@@ -241,14 +254,22 @@ impl Scenario for DipoleScenario {
                 "Radiation reached probe",
                 format!("{peak_obs:.3e} V"),
                 "> 0 V",
-                if peak_obs > 0.0 { "detected" } else { "no signal" },
+                if peak_obs > 0.0 {
+                    "detected"
+                } else {
+                    "no signal"
+                },
                 peak_obs > 0.0,
             ),
             MetricCheck::evaluated(
                 "Fields finite",
                 if all_finite { "Yes" } else { "NaN/Inf" },
                 "All finite",
-                if all_finite { "0 non-finite" } else { "diverged" },
+                if all_finite {
+                    "0 non-finite"
+                } else {
+                    "diverged"
+                },
                 all_finite,
             ),
             decay_metric,
@@ -270,7 +291,9 @@ impl Scenario for DipoleScenario {
         ];
 
         ScenarioReport {
-            summary: format!("Dipole radiation ({n} samples, peak={peak_obs:.2e} V, decay={final_db:.1} dB)"),
+            summary: format!(
+                "Dipole radiation ({n} samples, peak={peak_obs:.2e} V, decay={final_db:.1} dB)"
+            ),
             info,
             metrics,
             plots,
@@ -289,18 +312,24 @@ const LINE_CPML_TRANSIT_MARGIN: f64 = 1.35;
 pub struct SingleEndedMicrostripScenario {
     config: SingleEndedPairConfig,
     dt: f64,
-    under_probe_id: usize,
-    off_probe_id: usize,
+    sources: Vec<SourceHandle>,
+    under_probe: ProbeHandle,
+    off_probe: ProbeHandle,
 }
 
 impl SingleEndedMicrostripScenario {
     pub fn build(
-        ctx: gpu_common::GpuContext,
+        stream: GpuStream,
         config: SingleEndedPairConfig,
     ) -> Result<(Simulation, Self), String> {
-        let setup = create_single_ended_pair(ctx.device.clone(), &config)?;
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
+        let (setup, source_specs) = create_single_ended_pair(&config)?;
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+
+        let mut sources = Vec::with_capacity(source_specs.len());
+        for spec in source_specs {
+            sources.push(sim.add_source(spec)?);
+        }
 
         let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
         let trace_center_y = (config.trace_y_range().start + config.trace_width / 2) as u32;
@@ -313,12 +342,12 @@ impl SingleEndedMicrostripScenario {
                 .max(config.port_x() + 1),
         ) as u32;
 
-        let under_probe_id = sim.add_probe(ProbeSpec::point(
+        let under_probe = sim.add_probe(ProbeSpec::point(
             "vz_under_trace",
             FieldComponent::Voltage(Axis3D::Z),
             Vector3::new(probe_x, trace_center_y, sub_k),
         ))?;
-        let off_probe_id = sim.add_probe(ProbeSpec::point(
+        let off_probe = sim.add_probe(ProbeSpec::point(
             "vz_off_trace",
             FieldComponent::Voltage(Axis3D::Z),
             Vector3::new(probe_x, far_y, sub_k),
@@ -329,8 +358,9 @@ impl SingleEndedMicrostripScenario {
             Self {
                 config,
                 dt,
-                under_probe_id,
-                off_probe_id,
+                sources,
+                under_probe,
+                off_probe,
             },
         ))
     }
@@ -357,17 +387,22 @@ impl Scenario for SingleEndedMicrostripScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.stop_condition(self.dt).max_steps(self.dt)
-    }
-
-    fn stop_condition(&self, dt: f64) -> StopCondition {
         let eps_eff = 0.5 * (self.config.substrate_epsilon_r as f64 + 1.0);
-        StopCondition::transits(
+        transit_steps(
             self.max_propagation_m(),
             eps_eff.max(1.0),
             LINE_CPML_TRANSIT_MARGIN,
-            (LINE_PULSE_STEPS as f64) * dt,
+            (LINE_PULSE_STEPS as f64) * self.dt,
+            self.dt,
         )
+    }
+
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![&self.under_probe, &self.off_probe]
     }
 
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
@@ -378,13 +413,18 @@ impl Scenario for SingleEndedMicrostripScenario {
         self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp())
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let under_hist = self.under_probe.history();
+        let off_hist = self.off_probe.history();
+        let n = under_hist.len().min(off_hist.len());
         let dx_mm = self.config.cell_spacing.x * 1e3;
         let info = vec![
             InfoRow::new(
                 "Grid",
-                format!("{}×{}×{}", self.config.size.x, self.config.size.y, self.config.size.z),
+                format!(
+                    "{}×{}×{}",
+                    self.config.size.x, self.config.size.y, self.config.size.z
+                ),
             ),
             InfoRow::new("Cell size", format!("{dx_mm:.3} mm (dt={:.2} ps)", dt * 1e12)),
             InfoRow::new(
@@ -395,7 +435,10 @@ impl Scenario for SingleEndedMicrostripScenario {
                     self.config.substrate_thickness as f32 * dx_mm
                 ),
             ),
-            InfoRow::new("Substrate eps_r", format!("{:.2}", self.config.substrate_epsilon_r)),
+            InfoRow::new(
+                "Substrate eps_r",
+                format!("{:.2}", self.config.substrate_epsilon_r),
+            ),
         ];
 
         if n < 20 {
@@ -416,14 +459,14 @@ impl Scenario for SingleEndedMicrostripScenario {
         let mut off_pts = Vec::with_capacity(n);
         let mut all_finite = true;
         for t in 0..n {
-            let u = raw_probes[[t, self.under_probe_id]] as f64;
-            let o = raw_probes[[t, self.off_probe_id]] as f64;
+            let u = under_hist[t].value as f64;
+            let o = off_hist[t].value as f64;
             if !u.is_finite() || !o.is_finite() {
                 all_finite = false;
             }
             peak_under = peak_under.max(u.abs());
             peak_off = peak_off.max(o.abs());
-            let t_ps = (t as f64) * dt * 1e12;
+            let t_ps = under_hist[t].time * 1e12;
             under_pts.push([t_ps, u]);
             off_pts.push([t_ps, o]);
         }
@@ -482,19 +525,25 @@ impl Scenario for SingleEndedMicrostripScenario {
 pub struct DifferentialPairScenario {
     config: DifferentialPairConfig,
     dt: f64,
-    pos_probe_id: usize,
-    neg_probe_id: usize,
-    mid_probe_id: usize,
+    sources: Vec<SourceHandle>,
+    pos_probe: ProbeHandle,
+    neg_probe: ProbeHandle,
+    mid_probe: ProbeHandle,
 }
 
 impl DifferentialPairScenario {
     pub fn build(
-        ctx: gpu_common::GpuContext,
+        stream: GpuStream,
         config: DifferentialPairConfig,
     ) -> Result<(Simulation, Self), String> {
-        let setup = create_differential_pair(ctx.device.clone(), &config)?;
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
+        let (setup, source_specs) = create_differential_pair(&config)?;
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+
+        let mut sources = Vec::with_capacity(source_specs.len());
+        for spec in source_specs {
+            sources.push(sim.add_source(spec)?);
+        }
 
         let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
         let pos_y = (config.pos_trace_y_range().start + config.trace_width / 2) as u32;
@@ -508,17 +557,17 @@ impl DifferentialPairScenario {
                 .max(config.port_x() + 1),
         ) as u32;
 
-        let pos_probe_id = sim.add_probe(ProbeSpec::point(
+        let pos_probe = sim.add_probe(ProbeSpec::point(
             "vz_pos",
             FieldComponent::Voltage(Axis3D::Z),
             Vector3::new(probe_x, pos_y, sub_k),
         ))?;
-        let neg_probe_id = sim.add_probe(ProbeSpec::point(
+        let neg_probe = sim.add_probe(ProbeSpec::point(
             "vz_neg",
             FieldComponent::Voltage(Axis3D::Z),
             Vector3::new(probe_x, neg_y, sub_k),
         ))?;
-        let mid_probe_id = sim.add_probe(ProbeSpec::point(
+        let mid_probe = sim.add_probe(ProbeSpec::point(
             "vz_mid",
             FieldComponent::Voltage(Axis3D::Z),
             Vector3::new(probe_x, mid_y, sub_k),
@@ -529,9 +578,10 @@ impl DifferentialPairScenario {
             Self {
                 config,
                 dt,
-                pos_probe_id,
-                neg_probe_id,
-                mid_probe_id,
+                sources,
+                pos_probe,
+                neg_probe,
+                mid_probe,
             },
         ))
     }
@@ -558,17 +608,22 @@ impl Scenario for DifferentialPairScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.stop_condition(self.dt).max_steps(self.dt)
-    }
-
-    fn stop_condition(&self, dt: f64) -> StopCondition {
         let eps_eff = 0.5 * (self.config.substrate_epsilon_r as f64 + 1.0);
-        StopCondition::transits(
+        transit_steps(
             self.max_propagation_m(),
             eps_eff.max(1.0),
             LINE_CPML_TRANSIT_MARGIN,
-            (LINE_PULSE_STEPS as f64) * dt,
+            (LINE_PULSE_STEPS as f64) * self.dt,
+            self.dt,
         )
+    }
+
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![&self.pos_probe, &self.neg_probe, &self.mid_probe]
     }
 
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
@@ -580,13 +635,19 @@ impl Scenario for DifferentialPairScenario {
         if source_idx == 0 { pulse } else { -pulse }
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let pos_hist = self.pos_probe.history();
+        let neg_hist = self.neg_probe.history();
+        let mid_hist = self.mid_probe.history();
+        let n = pos_hist.len().min(neg_hist.len()).min(mid_hist.len());
         let dx_mm = self.config.cell_spacing.x * 1e3;
         let info = vec![
             InfoRow::new(
                 "Grid",
-                format!("{}×{}×{}", self.config.size.x, self.config.size.y, self.config.size.z),
+                format!(
+                    "{}×{}×{}",
+                    self.config.size.x, self.config.size.y, self.config.size.z
+                ),
             ),
             InfoRow::new("Cell size", format!("{dx_mm:.3} mm (dt={:.2} ps)", dt * 1e12)),
             InfoRow::new(
@@ -598,7 +659,10 @@ impl Scenario for DifferentialPairScenario {
                     self.config.substrate_thickness as f32 * dx_mm
                 ),
             ),
-            InfoRow::new("Substrate eps_r", format!("{:.2}", self.config.substrate_epsilon_r)),
+            InfoRow::new(
+                "Substrate eps_r",
+                format!("{:.2}", self.config.substrate_epsilon_r),
+            ),
         ];
 
         if n < 20 {
@@ -621,20 +685,24 @@ impl Scenario for DifferentialPairScenario {
         let mut mid_pts = Vec::with_capacity(n);
 
         for t in 0..n {
-            let vp = raw_probes[[t, self.pos_probe_id]] as f64;
-            let vn = raw_probes[[t, self.neg_probe_id]] as f64;
-            let vm = raw_probes[[t, self.mid_probe_id]] as f64;
+            let vp = pos_hist[t].value as f64;
+            let vn = neg_hist[t].value as f64;
+            let vm = mid_hist[t].value as f64;
             peak_pos = peak_pos.max(vp.abs());
             max_antisym = max_antisym.max((vp + vn).abs());
             max_mid = max_mid.max(vm.abs());
-            let t_ps = (t as f64) * dt * 1e12;
+            let t_ps = pos_hist[t].time * 1e12;
             pos_pts.push([t_ps, vp]);
             neg_pts.push([t_ps, vn]);
             mid_pts.push([t_ps, vm]);
         }
 
         let has_arrived = peak_pos > 1e-9;
-        let rel_antisym = if has_arrived { max_antisym / peak_pos } else { 1.0 };
+        let rel_antisym = if has_arrived {
+            max_antisym / peak_pos
+        } else {
+            1.0
+        };
         let rel_mid = if has_arrived { max_mid / peak_pos } else { 1.0 };
 
         let metrics = vec![
@@ -674,7 +742,9 @@ impl Scenario for DifferentialPairScenario {
         }];
 
         ScenarioReport {
-            summary: format!("Differential pair ({n} steps, antisym={rel_antisym:.1e}, mid={rel_mid:.1e})"),
+            summary: format!(
+                "Differential pair ({n} steps, antisym={rel_antisym:.1e}, mid={rel_mid:.1e})"
+            ),
             info,
             metrics,
             plots,

@@ -47,6 +47,8 @@ pub enum GpuError {
     AlreadyConsumed,
     /// Invalid buffer size, offset alignment, or decoder shape mismatch.
     Validation(String),
+    /// A bounded circular GPU-to-CPU readback ring is full and overwrite is disabled (e.g. WASM).
+    RingFull(String),
 }
 
 impl From<wgpu::BufferAsyncError> for GpuError {
@@ -75,6 +77,7 @@ impl fmt::Display for GpuError {
             Self::Cancelled => write!(f, "GPU operation was cancelled before completion"),
             Self::AlreadyConsumed => write!(f, "GPU readback has already been consumed"),
             Self::Validation(msg) => write!(f, "GPU validation error: {msg}"),
+            Self::RingFull(msg) => write!(f, "GPU readback ring full: {msg}"),
         }
     }
 }

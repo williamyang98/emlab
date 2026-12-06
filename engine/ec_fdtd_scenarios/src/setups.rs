@@ -1,14 +1,15 @@
-//! Reusable preliminary test setup builders (`DipoleConfig`, `SingleEndedPairConfig`,
-//! `DifferentialPairConfig`) moved out of the core `ec_fdtd_3d` solver crate.
+//! Reusable pure-CPU test setup builders (`DipoleConfig`, `SingleEndedPairConfig`,
+//! `DifferentialPairConfig`) returning `(Setup, Vec<SourceSpec>)` with no GPU device dependency.
 
 use std::ops::Range;
+
 use cgmath::Vector3;
-use ndarray::s;
-use gpu_common::primitives::Axis3D;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
+    runner::{Setup, SourceSpec},
 };
+use gpu_common::primitives::Axis3D;
+use ndarray::s;
 
 pub use ec_fdtd_3d::grid::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R};
 
@@ -239,12 +240,11 @@ impl DipoleConfig {
     }
 }
 
-/// Builds a free-space grid with a centered dipole current source.
-pub fn create_dipole(device: wgpu::Device, config: &DipoleConfig) -> Result<Setup, String> {
+/// Builds a pure-CPU free-space [`Setup`] and centered dipole [`SourceSpec`].
+pub fn create_dipole(config: &DipoleConfig) -> Result<(Setup, Vec<SourceSpec>), String> {
     config.validate()?;
-    let mut setup = Setup::new(device.clone(), config.size);
-    setup.grid.init_uniform_empty(config.cell_spacing);
-    setup.grid.pml = config.pml.clone();
+    let mut setup = Setup::uniform(config.size, config.cell_spacing)?;
+    setup.pml = config.pml.clone();
 
     let (src_size, src_offset) = match config.source_direction {
         Axis3D::X => (
@@ -273,15 +273,14 @@ pub fn create_dipole(device: wgpu::Device, config: &DipoleConfig) -> Result<Setu
         ),
     };
 
-    let mut source = GpuCurrentSource::new(device, Some("dipole_source"));
-    source.cpu = CurrentSource {
-        offset: src_offset,
-        size: src_size,
-        direction: config.source_direction,
-        value: config.source_amplitude,
-    };
-    setup.sources.push(source);
-    Ok(setup)
+    let source = SourceSpec::new(
+        "dipole_source",
+        src_offset,
+        src_size,
+        config.source_direction,
+        config.source_amplitude,
+    );
+    Ok((setup, vec![source]))
 }
 
 impl SingleEndedPairConfig {
@@ -334,11 +333,10 @@ impl SingleEndedPairConfig {
     }
 }
 
-/// Builds a single-ended microstrip transmission line over dielectric substrate and ground plane.
+/// Builds a pure-CPU single-ended microstrip [`Setup`] and launch port [`SourceSpec`].
 pub fn create_single_ended_pair(
-    device: wgpu::Device,
     config: &SingleEndedPairConfig,
-) -> Result<Setup, String> {
+) -> Result<(Setup, Vec<SourceSpec>), String> {
     config.validate()?;
 
     let gnd_z = config.ground_z_range();
@@ -347,23 +345,34 @@ pub fn create_single_ended_pair(
     let trace_y = config.trace_y_range();
     let port_x = config.port_x();
 
-    let mut setup = Setup::new(device.clone(), config.size);
-    setup.grid.init_uniform_empty(config.cell_spacing);
-    setup.grid.pml = config.pml.clone();
+    let mut setup = Setup::uniform(config.size, config.cell_spacing)?;
+    setup.pml = config.pml.clone();
 
-    setup.grid.sigma_k.cpu.slice_mut(s![gnd_z.clone(), .., ..]).fill(config.conductor_sigma);
-    setup.grid.epsilon_r.cpu.slice_mut(s![sub_z.clone(), .., ..]).fill(config.substrate_epsilon_r);
-    setup.grid.sigma_k.cpu.slice_mut(s![trace_z.clone(), trace_y.clone(), ..]).fill(config.conductor_sigma);
+    setup
+        .sigma_k
+        .slice_mut(s![gnd_z.clone(), .., ..])
+        .fill(config.conductor_sigma);
+    setup
+        .epsilon_r
+        .slice_mut(s![sub_z.clone(), .., ..])
+        .fill(config.substrate_epsilon_r);
+    setup
+        .sigma_k
+        .slice_mut(s![trace_z.clone(), trace_y.clone(), ..])
+        .fill(config.conductor_sigma);
 
-    let mut source = GpuCurrentSource::new(device, Some("single_ended_port"));
-    source.cpu = CurrentSource {
-        offset: Vector3::new(port_x as u32, trace_y.start as u32, sub_z.start as u32),
-        size: Vector3::new(1, (config.trace_width + 1) as u32, config.substrate_thickness as u32),
-        direction: Axis3D::Z,
-        value: config.source_amplitude,
-    };
-    setup.sources.push(source);
-    Ok(setup)
+    let source = SourceSpec::new(
+        "single_ended_port",
+        Vector3::new(port_x as u32, trace_y.start as u32, sub_z.start as u32),
+        Vector3::new(
+            1,
+            (config.trace_width + 1) as u32,
+            config.substrate_thickness as u32,
+        ),
+        Axis3D::Z,
+        config.source_amplitude,
+    );
+    Ok((setup, vec![source]))
 }
 
 impl DifferentialPairConfig {
@@ -418,11 +427,10 @@ impl DifferentialPairConfig {
     }
 }
 
-/// Builds a coupled differential microstrip pair over dielectric substrate and ground plane.
+/// Builds a pure-CPU coupled differential microstrip [`Setup`] and opposite-polarity [`SourceSpec`]s.
 pub fn create_differential_pair(
-    device: wgpu::Device,
     config: &DifferentialPairConfig,
-) -> Result<Setup, String> {
+) -> Result<(Setup, Vec<SourceSpec>), String> {
     config.validate()?;
 
     let gnd_z = config.ground_z_range();
@@ -432,32 +440,49 @@ pub fn create_differential_pair(
     let pos_y = config.pos_trace_y_range();
     let port_x = config.port_x();
 
-    let mut setup = Setup::new(device.clone(), config.size);
-    setup.grid.init_uniform_empty(config.cell_spacing);
-    setup.grid.pml = config.pml.clone();
+    let mut setup = Setup::uniform(config.size, config.cell_spacing)?;
+    setup.pml = config.pml.clone();
 
-    setup.grid.sigma_k.cpu.slice_mut(s![gnd_z.clone(), .., ..]).fill(config.conductor_sigma);
-    setup.grid.epsilon_r.cpu.slice_mut(s![sub_z.clone(), .., ..]).fill(config.substrate_epsilon_r);
-    setup.grid.sigma_k.cpu.slice_mut(s![trace_z.clone(), neg_y.clone(), ..]).fill(config.conductor_sigma);
-    setup.grid.sigma_k.cpu.slice_mut(s![trace_z.clone(), pos_y.clone(), ..]).fill(config.conductor_sigma);
+    setup
+        .sigma_k
+        .slice_mut(s![gnd_z.clone(), .., ..])
+        .fill(config.conductor_sigma);
+    setup
+        .epsilon_r
+        .slice_mut(s![sub_z.clone(), .., ..])
+        .fill(config.substrate_epsilon_r);
+    setup
+        .sigma_k
+        .slice_mut(s![trace_z.clone(), neg_y.clone(), ..])
+        .fill(config.conductor_sigma);
+    setup
+        .sigma_k
+        .slice_mut(s![trace_z.clone(), pos_y.clone(), ..])
+        .fill(config.conductor_sigma);
 
-    let mut source_pos = GpuCurrentSource::new(device.clone(), Some("differential_port_pos"));
-    source_pos.cpu = CurrentSource {
-        offset: Vector3::new(port_x as u32, pos_y.start as u32, sub_z.start as u32),
-        size: Vector3::new(1, (config.trace_width + 1) as u32, config.substrate_thickness as u32),
-        direction: Axis3D::Z,
-        value: config.source_amplitude,
-    };
+    let source_pos = SourceSpec::new(
+        "differential_port_pos",
+        Vector3::new(port_x as u32, pos_y.start as u32, sub_z.start as u32),
+        Vector3::new(
+            1,
+            (config.trace_width + 1) as u32,
+            config.substrate_thickness as u32,
+        ),
+        Axis3D::Z,
+        config.source_amplitude,
+    );
 
-    let mut source_neg = GpuCurrentSource::new(device, Some("differential_port_neg"));
-    source_neg.cpu = CurrentSource {
-        offset: Vector3::new(port_x as u32, neg_y.start as u32, sub_z.start as u32),
-        size: Vector3::new(1, (config.trace_width + 1) as u32, config.substrate_thickness as u32),
-        direction: Axis3D::Z,
-        value: -config.source_amplitude,
-    };
+    let source_neg = SourceSpec::new(
+        "differential_port_neg",
+        Vector3::new(port_x as u32, neg_y.start as u32, sub_z.start as u32),
+        Vector3::new(
+            1,
+            (config.trace_width + 1) as u32,
+            config.substrate_thickness as u32,
+        ),
+        Axis3D::Z,
+        -config.source_amplitude,
+    );
 
-    setup.sources.push(source_pos);
-    setup.sources.push(source_neg);
-    Ok(setup)
+    Ok((setup, vec![source_pos, source_neg]))
 }

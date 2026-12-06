@@ -115,7 +115,7 @@ impl ComputeCopyToTexture3DEdge {
     #[allow(clippy::too_many_arguments)]
     pub fn encode_pass(
         &mut self,
-        stream: &mut gpu_common::GpuStream,
+        stream: &gpu_common::GpuStream,
         volume_view: &wgpu::TextureView,
         topology: Topology3D,
         params: &mut GpuBufferBinding<Params>,
@@ -161,15 +161,19 @@ impl ComputeCopyToTexture3DEdge {
             ],
         });
 
-        let mut pass = stream
-            .encoder()
-            .begin_compute_pass(&wgpu::ComputePassDescriptor {
+        stream.with_encoder(|encoder| {
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(&format!("{}:compute_pass", self.label)),
                 timestamp_writes: None,
             });
-        pass.set_pipeline(&pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(nx.div_ceil(4) as u32, ny.div_ceil(4) as u32, nz.div_ceil(4) as u32);
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind_group, &[]);
+            pass.dispatch_workgroups(
+                nx.div_ceil(4) as u32,
+                ny.div_ceil(4) as u32,
+                nz.div_ceil(4) as u32,
+            );
+        });
     }
 
     /// Reconstructs edge current from face currents into a 3D texture.

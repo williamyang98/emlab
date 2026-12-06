@@ -2,12 +2,9 @@
 //! transmission-line scenarios, verifying fields decay cleanly rather than lingering at the x-axis
 //! CPML boundary and rebounding back into the simulation interior.
 
-use ec_fdtd_3d::{
-    field_component::FieldComponent,
-    probes::ProbeSpec,
-};
+use ec_fdtd_3d::{field_component::FieldVector, probes::VectorProbeSpec};
 use ec_fdtd_scenarios::ScenarioId;
-use gpu_common::{primitives::Axis3D, tests::get_test_context};
+use gpu_common::tests::get_test_context;
 
 #[pollster::test]
 async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
@@ -20,38 +17,46 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
     ];
 
     for (id, steps, min_final_db, min_late_max_db) in cases {
-        let mut built = id
-            .default_config()
-            .build(ctx.clone())
-            .unwrap();
-        let mut int_e_ids = Vec::with_capacity(3);
-        for ax in Axis3D::ALL {
-            let spec = ProbeSpec::interior_energy(
-                format!("int_v_{ax:?}"),
-                FieldComponent::Voltage(ax),
-                &built.sim.setup().grid,
+        let mut built = id.default_config().build(ctx.clone()).unwrap();
+        let field_data = built.sim.field_data();
+        let int_e = built
+            .sim
+            .add_vector_probe(
+                VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage, &field_data)
+                    .with_uniform_stride(2),
             )
-            .with_uniform_stride(2)
-            .with_sample_stride(8);
-            int_e_ids.push(built.sim.add_probe(spec).unwrap());
-        }
+            .unwrap();
 
-        built.step(steps);
-        let raw = built.sim.read_probes().await;
+        let stride = 8usize;
+        let mut done = 0usize;
+        while done < steps {
+            let chunk = stride.min(steps - done);
+            built.encode_steps(chunk);
+            done += chunk;
+            let _ = built.sim.sample_vector_probe(&int_e).unwrap();
+        }
+        let _ = built.sim.flush_vector_probe(&int_e).unwrap();
+        built.sim.flush();
+
+        let hist = int_e.read_history().await.unwrap();
+        let energies: Vec<f64> = hist
+            .iter()
+            .map(|s| (s.value.x as f64) + (s.value.y as f64) + (s.value.z as f64))
+            .collect();
         assert!(
-            raw.iter().all(|v| v.is_finite()),
+            energies.iter().all(|v| v.is_finite()),
             "{id:?}: non-finite probe values at {steps} steps"
         );
 
-        let energy = |row: usize| -> f64 {
-            int_e_ids.iter().map(|&pid| raw[[row, pid]] as f64).sum()
-        };
-        let n = raw.nrows();
-        let pk = (0..n).map(energy).fold(1e-30f64, f64::max);
-        let final_db = 10.0 * (energy(n - 1).max(1e-30) / pk).log10();
+        let n = energies.len();
+        let pk = energies.iter().copied().fold(1e-30f64, f64::max);
+        let final_db = 10.0 * (energies[n - 1].max(1e-30) / pk).log10();
 
         let late_start = (n * 3) / 4;
-        let late_max = (late_start..n).map(energy).fold(1e-30f64, f64::max);
+        let late_max = energies[late_start..]
+            .iter()
+            .copied()
+            .fold(1e-30f64, f64::max);
         let late_max_db = 10.0 * (late_max / pk).log10();
 
         assert!(

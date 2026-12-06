@@ -13,15 +13,15 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     lumped::PecSheet,
-    probes::{MicrostripPortSpec, PortProbe},
-    runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::{Simulation, StopCondition},
+    probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
+    runner::{Setup, SourceHandle, SourceSpec},
+    simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
+use gpu_common::{GpuStream, primitives::Axis3D};
 use ndarray::{Array2, s};
 
 use crate::{
-    Scenario,
+    Scenario, reflection_steps,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
     rf_math::{
         C0_SI, CoupledMicrostripAnalytics, TwoPortNetworkResult,
@@ -354,6 +354,7 @@ pub struct CoupledExtractionSummary {
 pub struct CoupledMicrostripScenario {
     spec: CoupledMicrostripSpec,
     expected: CoupledMicrostripAnalytics,
+    sources: Vec<SourceHandle>,
     port_a1: PortProbe,
     port_b1: PortProbe,
     port_a2: PortProbe,
@@ -365,18 +366,17 @@ pub struct CoupledMicrostripScenario {
 
 impl CoupledMicrostripScenario {
     pub fn build(
-        ctx: gpu_common::GpuContext,
+        stream: GpuStream,
         spec: CoupledMicrostripSpec,
     ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
         spec.validate()?;
         let expected = spec.expected_analytics()?;
         let size = spec.grid_size();
-        let mut setup = Setup::new(device.clone(), size);
-        setup
-            .grid
-            .init_uniform_empty(Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m));
-        setup.grid.pml = PmlConfig {
+        let mut setup = Setup::uniform(
+            size,
+            Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m),
+        )?;
+        setup.pml = PmlConfig {
             thickness: Vector3::new(
                 PmlFaceThickness::uniform(spec.pml_x_cells),
                 PmlFaceThickness::uniform(spec.pml_y_cells),
@@ -392,9 +392,7 @@ impl CoupledMicrostripScenario {
         let (tr_a_y, tr_b_y) = spec.trace_y_ranges();
 
         setup
-            .grid
             .epsilon_r
-            .cpu
             .slice_mut(s![sub_z.clone(), .., ..])
             .fill(spec.epsilon_r);
 
@@ -404,62 +402,54 @@ impl CoupledMicrostripScenario {
             setup.add_pec_sheet(PecSheet::xy(sub_z.end, 0..size.x, tr_b_y.clone()))?;
         } else {
             setup
-                .grid
                 .sigma_k
-                .cpu
                 .slice_mut(s![gnd_z.clone(), .., ..])
                 .fill(spec.conductor_sigma);
             setup
-                .grid
                 .sigma_k
-                .cpu
                 .slice_mut(s![tr_z.clone(), tr_a_y.clone(), ..])
                 .fill(spec.conductor_sigma);
             setup
-                .grid
                 .sigma_k
-                .cpu
                 .slice_mut(s![tr_z.clone(), tr_b_y.clone(), ..])
                 .fill(spec.conductor_sigma);
         }
 
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+
         // Source 0 on Trace A, Source 1 on Trace B (used for Odd/Even modes; kept 0 in SingleEndedModal).
-        let mut src_a = GpuCurrentSource::new(device.clone(), Some("trace_a_launch"));
-        src_a.cpu = CurrentSource {
-            offset: Vector3::new(
+        let src_a = sim.add_source(SourceSpec::new(
+            "trace_a_launch",
+            Vector3::new(
                 spec.source_x() as u32,
                 tr_a_y.start as u32,
                 sub_z.start as u32,
             ),
-            size: Vector3::new(
+            Vector3::new(
                 1,
                 (spec.trace_width_cells + 1) as u32,
                 spec.substrate_height_cells as u32,
             ),
-            direction: Axis3D::Z,
-            value: 1.0,
-        };
-        setup.sources.push(src_a);
-
-        let mut src_b = GpuCurrentSource::new(device.clone(), Some("trace_b_launch"));
-        src_b.cpu = CurrentSource {
-            offset: Vector3::new(
+            Axis3D::Z,
+            1.0,
+        ))?;
+        let src_b = sim.add_source(SourceSpec::new(
+            "trace_b_launch",
+            Vector3::new(
                 spec.source_x() as u32,
                 tr_b_y.start as u32,
                 sub_z.start as u32,
             ),
-            size: Vector3::new(
+            Vector3::new(
                 1,
                 (spec.trace_width_cells + 1) as u32,
                 spec.substrate_height_cells as u32,
             ),
-            direction: Axis3D::Z,
-            value: 0.0,
-        };
-        setup.sources.push(src_b);
+            Axis3D::Z,
+            0.0,
+        ))?;
 
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
         let f_max_hz = spec.quasi_static_fmax_hz();
         let loop_y = spec.safe_loop_margin_y();
 
@@ -479,9 +469,6 @@ impl CoupledMicrostripScenario {
         let port_a2 = make_port(&mut sim, "A2", spec.port2_x(), tr_a_y)?;
         let port_b2 = make_port(&mut sim, "B2", spec.port2_x(), tr_b_y)?;
 
-        // Size the pulse array to cover the full 10*sigma_t smooth Gaussian pulse without truncation.
-        // A DC-coupled Gaussian concentrates spectral energy in the quasi-static band where static
-        // Kirschning & Jansen (1984) formulas are most accurate.
         let sigma_t = (2.0 * 10.0_f64.ln()).sqrt() / (2.0 * std::f64::consts::PI * f_max_hz);
         let pulse_steps = ((10.0 * sigma_t / dt).ceil() as usize).max(260);
         let pulse = recommended_gaussian_pulse(dt, f_max_hz, pulse_steps, 1.0, 20.0, 5.0);
@@ -491,6 +478,7 @@ impl CoupledMicrostripScenario {
             Self {
                 spec,
                 expected,
+                sources: vec![src_a, src_b],
                 port_a1,
                 port_b1,
                 port_a2,
@@ -545,17 +533,12 @@ impl CoupledMicrostripScenario {
     }
 
     /// Extracts modal networks and passband medians (`Z0e`, `Z0o`, `Z_diff`, `Z_comm`, `k`,
-    /// `eps_eff_e`, `eps_eff_o`, velocity skew, and mode-balance symmetry) from `raw_probes`.
-    pub fn extract_summary(
-        &self,
-        raw_probes: &Array2<f32>,
-        dt: f64,
-        min_nfft: usize,
-    ) -> CoupledExtractionSummary {
-        let (va1, ia1) = self.port_a1.extract_vi(raw_probes);
-        let (vb1, ib1) = self.port_b1.extract_vi(raw_probes);
-        let (va2, ia2) = self.port_a2.extract_vi(raw_probes);
-        let (vb2, ib2) = self.port_b2.extract_vi(raw_probes);
+    /// `eps_eff_e`, `eps_eff_o`, velocity skew, and mode-balance symmetry) from port histories.
+    pub fn extract_summary(&self, dt: f64, min_nfft: usize) -> CoupledExtractionSummary {
+        let (va1, ia1) = self.port_a1.extract_vi_from_history();
+        let (vb1, ib1) = self.port_b1.extract_vi_from_history();
+        let (va2, ia2) = self.port_a2.extract_vi_from_history();
+        let (vb2, ib2) = self.port_b2.extract_vi_from_history();
 
         let add = |a: &[f64], b: &[f64]| -> Vec<f64> {
             a.iter().zip(b.iter()).map(|(&x, &y)| x + y).collect()
@@ -576,10 +559,13 @@ impl CoupledMicrostripScenario {
 
         let peak_va1 = va1.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
         let peak_vb1 = vb1.iter().fold(0.0_f64, |acc, &v| acc.max(v.abs()));
-        let rms_even = (v_even1.iter().map(|v| v * v).sum::<f64>() / (v_even1.len().max(1) as f64)).sqrt();
-        let rms_odd = (v_odd1.iter().map(|v| v * v).sum::<f64>() / (v_odd1.len().max(1) as f64)).sqrt();
+        let rms_even =
+            (v_even1.iter().map(|v| v * v).sum::<f64>() / (v_even1.len().max(1) as f64)).sqrt();
+        let rms_odd =
+            (v_odd1.iter().map(|v| v * v).sum::<f64>() / (v_odd1.len().max(1) as f64)).sqrt();
 
-        let (even_net, odd_net, balance_ratio, victim_peak_ratio) = match self.spec.excitation_mode {
+        let (even_net, odd_net, balance_ratio, victim_peak_ratio) = match self.spec.excitation_mode
+        {
             CoupledExcitationMode::SingleEndedModal => {
                 let even = extract_two_port_network(
                     &v_even1,
@@ -703,19 +689,31 @@ impl Scenario for CoupledMicrostripScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.stop_condition(self.dt).max_steps(self.dt)
-    }
-
-    fn stop_condition(&self, dt: f64) -> StopCondition {
-        // Run for the full excitation pulse duration plus `max_reflections` round-trip transits
-        // of the slower even mode along the full source-to-CPML line length.
-        let pulse_duration_s = (self.pulse.len() as f64) * dt;
-        StopCondition::reflections(
+        let pulse_duration_s = (self.pulse.len() as f64) * self.dt;
+        reflection_steps(
             self.spec.line_length_m(),
             self.expected.eps_eff_even,
             self.spec.max_reflections,
             pulse_duration_s,
+            self.dt,
         )
+    }
+
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![
+            &self.port_a1.v_probe,
+            &self.port_a1.i_probe,
+            &self.port_b1.v_probe,
+            &self.port_b1.i_probe,
+            &self.port_a2.v_probe,
+            &self.port_a2.i_probe,
+            &self.port_b2.v_probe,
+            &self.port_b2.i_probe,
+        ]
     }
 
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
@@ -730,8 +728,12 @@ impl Scenario for CoupledMicrostripScenario {
         }
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let (va1, _) = self.port_a1.extract_vi_from_history();
+        let (vb1, _) = self.port_b1.extract_vi_from_history();
+        let (va2, _) = self.port_a2.extract_vi_from_history();
+        let (vb2, _) = self.port_b2.extract_vi_from_history();
+        let n = va1.len().min(vb1.len()).min(va2.len()).min(vb2.len());
         let size = self.spec.grid_size();
         let exp = &self.expected;
 
@@ -770,11 +772,6 @@ impl Scenario for CoupledMicrostripScenario {
             ),
         ];
 
-        let (va1, _) = self.port_a1.extract_vi(raw_probes);
-        let (vb1, _) = self.port_b1.extract_vi(raw_probes);
-        let (va2, _) = self.port_a2.extract_vi(raw_probes);
-        let (vb2, _) = self.port_b2.extract_vi(raw_probes);
-
         let to_pts = |arr: &[f64]| -> Vec<[f64; 2]> {
             arr.iter()
                 .enumerate()
@@ -810,10 +807,10 @@ impl Scenario for CoupledMicrostripScenario {
             };
         }
 
-        let summary = self.extract_summary(raw_probes, dt, 4096);
+        let summary = self.extract_summary(dt, 4096);
         let mut metrics = Vec::new();
-        let z_tol = 0.08; // 8% tolerance vs static Kirschning-Jansen on coarse FDTD mesh
-        let eps_tol = 0.12; // 12% tolerance accounting for finite-frequency FR-4 dispersion vs static KJ
+        let z_tol = 0.08;
+        let eps_tol = 0.12;
 
         if let Some(ze) = summary.z0_even_ohms {
             let err = (ze - exp.z0_even_ohms).abs() / exp.z0_even_ohms;
@@ -860,7 +857,10 @@ impl Scenario for CoupledMicrostripScenario {
             let k_tol = (0.20 * exp.coupling_k).max(0.025);
             metrics.push(MetricCheck::evaluated(
                 "Coupling k",
-                format!("{k_meas:.4} ({:.1} dB)", 20.0 * k_meas.abs().max(1e-12).log10()),
+                format!(
+                    "{k_meas:.4} ({:.1} dB)",
+                    20.0 * k_meas.abs().max(1e-12).log10()
+                ),
                 format!("{:.4} ({:.1} dB)", exp.coupling_k, exp.coupling_db),
                 format!("{:+.4}", k_meas - exp.coupling_k),
                 k_meas > 0.0 && abs_err < k_tol,
@@ -910,7 +910,6 @@ impl Scenario for CoupledMicrostripScenario {
             ));
         }
 
-        // Frequency-domain plots across the valid passband
         let f_lo = 0.05 * self.f_max_hz;
         let f_hi = 0.70 * self.f_max_hz;
         let mut z_series = Vec::new();

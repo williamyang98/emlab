@@ -1,11 +1,21 @@
-use cgmath::{Vector2, Vector3};
-use ndarray::Array1;
-use gpu_common::{
-    ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
-    primitives::{HasAxis3D, AsNdArrayShape},
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
 };
-use crate::cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis};
-use crate::field_component::{FieldComponent, HasFieldComponents};
+
+use cgmath::{Vector2, Vector3};
+use gpu_common::{
+    GpuReadback, GpuStream,
+    ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
+    primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
+};
+use ndarray::Array1;
+
+use crate::{
+    cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
+    field_component::{FieldComponent, FieldTarget, HasFieldComponents},
+    render::{FieldRenderShader, RgbaImage, TextureSpec, encode_render_to_texture},
+};
 
 /// Standard reference electromagnetic material constants.
 pub const AIR_EPSILON_R: f32 = 1.0;
@@ -13,38 +23,54 @@ pub const FR4_EPSILON_R: f32 = 4.4;
 pub const VACUUM_MU_R: f32 = 1.0;
 pub const COPPER_SIGMA: f32 = 5.8e7;
 /// Default Courant-Friedrichs-Lewy (CFL) stability factor (slightly below 1.0 for stability).
-pub const DEFAULT_COURANT_NUMBER: f32 = 0.98;
+pub const DEFAULT_COURANT_NUMBER: f64 = 0.98;
 
-/// Cheap, `Clone`-able GPU handle view of the 3 cell-centered material arrays on a [`Grid`].
-#[derive(Clone, Debug)]
-pub struct MaterialFieldViews {
-    pub epsilon_r: NdGpuArray<f32, 3>,
-    pub sigma_k: NdGpuArray<f32, 3>,
-    pub mu_r: NdGpuArray<f32, 3>,
-}
-
-/// Cheap, `Clone`-able, `'static` zero-copy handle to a simulation's GPU field and material buffers
-/// plus 1D physical axis metadata.
+/// Cheap, `Clone`-able, `'static` zero-copy handle to all baked GPU buffers, physical axis lines,
+/// CPML configuration, and step counter of a running simulation.
 ///
-/// Decouples visualisers (`visualiser_ui`), `OffscreenRenderer`, `FieldStreamer`, and external
-/// Python/WASM render loops from borrowing or owning `&mut Simulation`.
+/// Shared between [`crate::simulation::Simulation`], `OffscreenRenderer`, `FieldStreamer`,
+/// `Window`, and custom GPU shaders so independent subsystems synchronize purely through a shared
+/// [`GpuStream`] with zero ownership conflicts.
 #[derive(Clone, Debug)]
-pub struct FieldView {
+pub struct FieldData {
     pub grid_size: Vector3<usize>,
-    pub dt: f32,
+    /// Physical timestep in seconds (stored in `f64` on CPU for exact probe timestamps).
+    pub dt: f64,
+    pub pml: PmlConfig,
     pub physical_min: Vector2<f32>,
     pub physical_extent: Vector2<f32>,
     pub x_lines_cpu: Vec<f32>,
     pub y_lines_cpu: Vec<f32>,
     pub z_lines_cpu: Vec<f32>,
     pub grid_lines: Vector3<NdGpuArray<f32, 1>>,
+    /// Yee edge voltages (`Vx`, `Vy`, `Vz`).
     pub voltage: Vector3<NdGpuArray<f32, 3>>,
+    /// Yee face magnetic currents (`Ix`, `Iy`, `Iz`).
     pub current: Vector3<NdGpuArray<f32, 3>>,
-    pub cell: MaterialFieldViews,
+    /// Equivalent-circuit edge resistances (`Rx`, `Ry`, `Rz`).
+    pub resistance: Vector3<NdGpuArray<f32, 3>>,
+    /// Equivalent-circuit edge capacitances (`Cx`, `Cy`, `Cz`).
+    pub capacitance: Vector3<NdGpuArray<f32, 3>>,
+    /// Equivalent-circuit face inductances (`Lx`, `Ly`, `Lz`).
+    pub inductance: Vector3<NdGpuArray<f32, 3>>,
+    /// Baked voltage update coefficients (`alpha`).
+    pub alpha: Vector3<NdGpuArray<f32, 3>>,
+    /// Baked voltage damping coefficients (`beta`).
+    pub beta: Vector3<NdGpuArray<f32, 3>>,
+    /// Baked current update coefficients (`phi`).
+    pub phi: Vector3<NdGpuArray<f32, 3>>,
+    /// Cell-centered relative permittivity (`epsilon_r`).
+    pub epsilon_r: NdGpuArray<f32, 3>,
+    /// Cell-centered electrical conductivity (`sigma_k`).
+    pub sigma_k: NdGpuArray<f32, 3>,
+    /// Cell-centered relative permeability (`mu_r`).
+    pub mu_r: NdGpuArray<f32, 3>,
+    /// Shared atomic step counter updated by [`crate::simulation::Simulation::step`].
+    pub current_step: Arc<AtomicUsize>,
 }
 
-impl FieldView {
-    pub fn from_grid(grid: &Grid) -> Self {
+impl FieldData {
+    pub fn from_grid(grid: &Grid, current_step: Arc<AtomicUsize>) -> Self {
         let x_lines_cpu = grid.grid_lines.x.cpu.to_vec();
         let y_lines_cpu = grid.grid_lines.y.cpu.to_vec();
         let z_lines_cpu = grid.grid_lines.z.cpu.to_vec();
@@ -65,6 +91,7 @@ impl FieldView {
         Self {
             grid_size: grid.size,
             dt: grid.dt,
+            pml: grid.pml.clone(),
             physical_min,
             physical_extent,
             x_lines_cpu,
@@ -73,28 +100,73 @@ impl FieldView {
             grid_lines: grid.grid_lines.as_vec_ref().map(|x| x.clone()),
             voltage: grid.voltage.clone(),
             current: grid.current.clone(),
-            cell: MaterialFieldViews {
-                epsilon_r: grid.epsilon_r.gpu.clone(),
-                sigma_k: grid.sigma_k.gpu.clone(),
-                mu_r: grid.mu_r.gpu.clone(),
-            },
+            resistance: grid.bake_resistance.clone(),
+            capacitance: grid.bake_capacitance.clone(),
+            inductance: grid.bake_inductance.clone(),
+            alpha: grid.bake_alpha.clone(),
+            beta: grid.bake_beta.clone(),
+            phi: grid.bake_phi.clone(),
+            epsilon_r: grid.epsilon_r.gpu.clone(),
+            sigma_k: grid.sigma_k.gpu.clone(),
+            mu_r: grid.mu_r.gpu.clone(),
+            current_step,
         }
     }
-}
 
-impl From<&Grid> for FieldView {
-    fn from(grid: &Grid) -> Self {
-        Self::from_grid(grid)
+    pub fn dt_f32(&self) -> f32 {
+        self.dt as f32
+    }
+
+    pub fn current_step(&self) -> usize {
+        self.current_step.load(Ordering::Acquire)
+    }
+
+    pub fn current_time(&self) -> f64 {
+        (self.current_step() as f64) * self.dt
+    }
+
+    /// Returns the underlying GPU buffer for any [`FieldTarget`].
+    pub fn target_array(&self, target: FieldTarget) -> &NdGpuArray<f32, 3> {
+        match target {
+            FieldTarget::Voltage(axis) => self.voltage.get_axis(axis),
+            FieldTarget::Current(axis) => self.current.get_axis(axis),
+            FieldTarget::Resistance(axis) => self.resistance.get_axis(axis),
+            FieldTarget::Capacitance(axis) => self.capacitance.get_axis(axis),
+            FieldTarget::Inductance(axis) => self.inductance.get_axis(axis),
+            FieldTarget::Alpha(axis) => self.alpha.get_axis(axis),
+            FieldTarget::Beta(axis) => self.beta.get_axis(axis),
+            FieldTarget::Phi(axis) => self.phi.get_axis(axis),
+            FieldTarget::EpsilonR => &self.epsilon_r,
+            FieldTarget::SigmaK => &self.sigma_k,
+            FieldTarget::MuR => &self.mu_r,
+        }
+    }
+
+    /// Returns the `(x, y, z)` element dimensions of `target`.
+    pub fn target_shape(&self, target: FieldTarget) -> Vector3<usize> {
+        Vector3::from_ndarray_shape(&self.target_array(target).shape)
+    }
+
+    /// Renders this simulation's live GPU fields into an offscreen 2D texture on `stream` using
+    /// `shader` and returns a standalone [`GpuReadback<RgbaImage>`] ticket.
+    pub fn render_to_texture<S: FieldRenderShader>(
+        &self,
+        stream: &GpuStream,
+        shader: &mut S,
+        spec: TextureSpec,
+    ) -> Result<GpuReadback<RgbaImage>, String> {
+        encode_render_to_texture(self, stream, shader, spec)
     }
 }
 
-impl HasFieldComponents for FieldView {
+impl HasFieldComponents for FieldData {
     type Output = NdGpuArray<f32, 3>;
+
     fn try_get_field_array(&self, field: FieldComponent) -> Option<&Self::Output> {
         match field {
             FieldComponent::Voltage(axis) => Some(self.voltage.get_axis(axis)),
             FieldComponent::Current(axis) => Some(self.current.get_axis(axis)),
-            FieldComponent::EdgeCurrent(_axis) => None,
+            FieldComponent::EdgeCurrent(_) => None,
         }
     }
 
@@ -102,7 +174,7 @@ impl HasFieldComponents for FieldView {
         match field {
             FieldComponent::Voltage(axis) => Some(self.voltage.get_axis_mut(axis)),
             FieldComponent::Current(axis) => Some(self.current.get_axis_mut(axis)),
-            FieldComponent::EdgeCurrent(_axis) => None,
+            FieldComponent::EdgeCurrent(_) => None,
         }
     }
 
@@ -116,12 +188,13 @@ impl HasFieldComponents for FieldView {
     }
 }
 
+/// GPU-allocated staggered Yee FDTD grid holding dynamic fields, CPML auxiliary fields, and
+/// baked equivalent-circuit parameters.
 #[derive(Clone)]
 pub struct Grid {
     pub size: Vector3<usize>,
-    pub dt: f32,
-    /// Courant stability factor in `(0.0, 1.0]` used by [`Grid::calculate_minimum_timestep`].
-    pub courant_number: f32,
+    pub dt: f64,
+    pub courant_number: f64,
     pub device: wgpu::Device,
     pub pml: PmlConfig,
     pub grid_lines: Vector3<NdGpuArrayBinding<f32, 1>>,
@@ -139,11 +212,11 @@ pub struct Grid {
     pub psi_i: Vector3<NdGpuArray<CpmlPsi, 3>>,
     pub cpml_e: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
     pub cpml_m: Vector3<NdGpuArrayBinding<CpmlCoefficients, 1>>,
-    /// VRAM-only baked equivalent-circuit edge resistances.
+    /// VRAM-only baked equivalent-circuit edge resistances (`Rx`, `Ry`, `Rz`).
     pub bake_resistance: Vector3<NdGpuArray<f32, 3>>,
-    /// VRAM-only baked equivalent-circuit edge capacitances.
+    /// VRAM-only baked equivalent-circuit edge capacitances (`Cx`, `Cy`, `Cz`).
     pub bake_capacitance: Vector3<NdGpuArray<f32, 3>>,
-    /// VRAM-only baked equivalent-circuit face inductances.
+    /// VRAM-only baked equivalent-circuit face inductances (`Lx`, `Ly`, `Lz`).
     pub bake_inductance: Vector3<NdGpuArray<f32, 3>>,
     /// VRAM-only baked voltage update coefficients (`alpha`).
     pub bake_alpha: Vector3<NdGpuArray<f32, 3>>,
@@ -156,70 +229,199 @@ pub struct Grid {
 impl Grid {
     pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
         let create_cell_array = |label: String| {
-            NdGpuArrayBinding::<f32, 3>::new(device.clone(), [size.z, size.y, size.x], Some(&label), None, None)
+            NdGpuArrayBinding::<f32, 3>::new(
+                device.clone(),
+                [size.z, size.y, size.x],
+                Some(&label),
+                None,
+                None,
+            )
         };
-        let create_edge_gpu_arrays = |label: String| {
-            Vector3 {
-                x: NdGpuArray::<f32, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArray::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArray::<f32, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
-            }
+        let create_edge_gpu_arrays = |label: String| Vector3 {
+            x: NdGpuArray::<f32, 3>::new(
+                device.clone(),
+                [size.z + 1, size.y + 1, size.x],
+                Some(&format!("{label}_x")),
+                None,
+                None,
+            ),
+            y: NdGpuArray::<f32, 3>::new(
+                device.clone(),
+                [size.z + 1, size.y, size.x + 1],
+                Some(&format!("{label}_y")),
+                None,
+                None,
+            ),
+            z: NdGpuArray::<f32, 3>::new(
+                device.clone(),
+                [size.z, size.y + 1, size.x + 1],
+                Some(&format!("{label}_z")),
+                None,
+                None,
+            ),
         };
-        let create_face_gpu_arrays = |label: String| {
-            Vector3 {
-                x: NdGpuArray::<f32, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArray::<f32, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArray::<f32, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
-            }
+        let create_face_gpu_arrays = |label: String| Vector3 {
+            x: NdGpuArray::<f32, 3>::new(
+                device.clone(),
+                [size.z, size.y, size.x + 1],
+                Some(&format!("{label}_x")),
+                None,
+                None,
+            ),
+            y: NdGpuArray::<f32, 3>::new(
+                device.clone(),
+                [size.z, size.y + 1, size.x],
+                Some(&format!("{label}_y")),
+                None,
+                None,
+            ),
+            z: NdGpuArray::<f32, 3>::new(
+                device.clone(),
+                [size.z + 1, size.y, size.x],
+                Some(&format!("{label}_z")),
+                None,
+                None,
+            ),
         };
-        let create_edge_psi_arrays = |label: String| {
-            Vector3 {
-                x: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y+1,size.x], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x+1], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x+1], Some(&format!("{label}_z")), None, None),
-            }
+        let create_edge_psi_arrays = |label: String| Vector3 {
+            x: NdGpuArray::<CpmlPsi, 3>::new(
+                device.clone(),
+                [size.z + 1, size.y + 1, size.x],
+                Some(&format!("{label}_x")),
+                None,
+                None,
+            ),
+            y: NdGpuArray::<CpmlPsi, 3>::new(
+                device.clone(),
+                [size.z + 1, size.y, size.x + 1],
+                Some(&format!("{label}_y")),
+                None,
+                None,
+            ),
+            z: NdGpuArray::<CpmlPsi, 3>::new(
+                device.clone(),
+                [size.z, size.y + 1, size.x + 1],
+                Some(&format!("{label}_z")),
+                None,
+                None,
+            ),
         };
-        let create_face_psi_arrays = |label: String| {
-            Vector3 {
-                x: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y,size.x+1], Some(&format!("{label}_x")), None, None),
-                y: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z,size.y+1,size.x], Some(&format!("{label}_y")), None, None),
-                z: NdGpuArray::<CpmlPsi, 3>::new(device.clone(), [size.z+1,size.y,size.x], Some(&format!("{label}_z")), None, None),
-            }
+        let create_face_psi_arrays = |label: String| Vector3 {
+            x: NdGpuArray::<CpmlPsi, 3>::new(
+                device.clone(),
+                [size.z, size.y, size.x + 1],
+                Some(&format!("{label}_x")),
+                None,
+                None,
+            ),
+            y: NdGpuArray::<CpmlPsi, 3>::new(
+                device.clone(),
+                [size.z, size.y + 1, size.x],
+                Some(&format!("{label}_y")),
+                None,
+                None,
+            ),
+            z: NdGpuArray::<CpmlPsi, 3>::new(
+                device.clone(),
+                [size.z + 1, size.y, size.x],
+                Some(&format!("{label}_z")),
+                None,
+                None,
+            ),
         };
 
         let grid_spacing = Vector3 {
-            x: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.x], Some("grid_spacing_x"), None, None),
-            y: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.y], Some("grid_spacing_y"), None, None),
-            z: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.z], Some("grid_spacing_z"), None, None),
+            x: NdGpuArrayBinding::<f32, 1>::new(
+                device.clone(),
+                [size.x],
+                Some("grid_spacing_x"),
+                None,
+                None,
+            ),
+            y: NdGpuArrayBinding::<f32, 1>::new(
+                device.clone(),
+                [size.y],
+                Some("grid_spacing_y"),
+                None,
+                None,
+            ),
+            z: NdGpuArrayBinding::<f32, 1>::new(
+                device.clone(),
+                [size.z],
+                Some("grid_spacing_z"),
+                None,
+                None,
+            ),
         };
         let grid_lines = Vector3 {
-            x: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.x+1], Some("grid_lines_x"), None, None),
-            y: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.y+1], Some("grid_lines_y"), None, None),
-            z: NdGpuArrayBinding::<f32, 1>::new(device.clone(), [size.z+1], Some("grid_lines_z"), None, None),
+            x: NdGpuArrayBinding::<f32, 1>::new(
+                device.clone(),
+                [size.x + 1],
+                Some("grid_lines_x"),
+                None,
+                None,
+            ),
+            y: NdGpuArrayBinding::<f32, 1>::new(
+                device.clone(),
+                [size.y + 1],
+                Some("grid_lines_y"),
+                None,
+                None,
+            ),
+            z: NdGpuArrayBinding::<f32, 1>::new(
+                device.clone(),
+                [size.z + 1],
+                Some("grid_lines_z"),
+                None,
+                None,
+            ),
         };
         let cpml_e = Vector3 {
-            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.x+1], Some("cpml_e_x"), None, None),
-            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.y+1], Some("cpml_e_y"), None, None),
-            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.z+1], Some("cpml_e_z"), None, None),
+            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
+                device.clone(),
+                [size.x + 1],
+                Some("cpml_e_x"),
+                None,
+                None,
+            ),
+            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
+                device.clone(),
+                [size.y + 1],
+                Some("cpml_e_y"),
+                None,
+                None,
+            ),
+            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
+                device.clone(),
+                [size.z + 1],
+                Some("cpml_e_z"),
+                None,
+                None,
+            ),
         };
         let cpml_m = Vector3 {
-            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.x], Some("cpml_m_x"), None, None),
-            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.y], Some("cpml_m_y"), None, None),
-            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(device.clone(), [size.z], Some("cpml_m_z"), None, None),
+            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
+                device.clone(),
+                [size.x],
+                Some("cpml_m_x"),
+                None,
+                None,
+            ),
+            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
+                device.clone(),
+                [size.y],
+                Some("cpml_m_y"),
+                None,
+                None,
+            ),
+            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
+                device.clone(),
+                [size.z],
+                Some("cpml_m_z"),
+                None,
+                None,
+            ),
         };
-        let sigma_k = create_cell_array("sigma_k".to_owned());
-        let epsilon_r = create_cell_array("epsilon_r".to_owned());
-        let mu_r = create_cell_array("mu_r".to_owned());
-        let voltage = create_edge_gpu_arrays("voltage".to_owned());
-        let current = create_face_gpu_arrays("current".to_owned());
-        let psi_v = create_edge_psi_arrays("psi_v".to_owned());
-        let psi_i = create_face_psi_arrays("psi_i".to_owned());
-        let bake_resistance = create_edge_gpu_arrays("bake_resistance".to_owned());
-        let bake_capacitance = create_edge_gpu_arrays("bake_capacitance".to_owned());
-        let bake_inductance = create_face_gpu_arrays("bake_inductance".to_owned());
-        let bake_alpha = create_edge_gpu_arrays("bake_alpha".to_owned());
-        let bake_beta = create_edge_gpu_arrays("bake_beta".to_owned());
-        let bake_phi = create_face_gpu_arrays("bake_phi".to_owned());
 
         Self {
             size,
@@ -229,109 +431,95 @@ impl Grid {
             pml: PmlConfig::disabled(),
             grid_spacing,
             grid_lines,
-            sigma_k,
-            epsilon_r,
-            mu_r,
-            voltage,
-            current,
-            psi_v,
-            psi_i,
+            sigma_k: create_cell_array("sigma_k".to_owned()),
+            epsilon_r: create_cell_array("epsilon_r".to_owned()),
+            mu_r: create_cell_array("mu_r".to_owned()),
+            voltage: create_edge_gpu_arrays("voltage".to_owned()),
+            current: create_face_gpu_arrays("current".to_owned()),
+            psi_v: create_edge_psi_arrays("psi_v".to_owned()),
+            psi_i: create_face_psi_arrays("psi_i".to_owned()),
             cpml_e,
             cpml_m,
-            bake_resistance,
-            bake_capacitance,
-            bake_inductance,
-            bake_alpha,
-            bake_beta,
-            bake_phi,
+            bake_resistance: create_edge_gpu_arrays("bake_resistance".to_owned()),
+            bake_capacitance: create_edge_gpu_arrays("bake_capacitance".to_owned()),
+            bake_inductance: create_face_gpu_arrays("bake_inductance".to_owned()),
+            bake_alpha: create_edge_gpu_arrays("bake_alpha".to_owned()),
+            bake_beta: create_edge_gpu_arrays("bake_beta".to_owned()),
+            bake_phi: create_face_gpu_arrays("bake_phi".to_owned()),
         }
     }
 
-    /// Sets potentially non-uniform 1D cell spacings `dx`, `dy`, `dz` (lengths `size.x`, `size.y`,
-    /// `size.z`), recomputes cumulative `grid_lines`, and updates the CFL timestep `dt`.
-    pub fn set_spacing(
-        &mut self,
-        dx: Array1<f32>,
-        dy: Array1<f32>,
-        dz: Array1<f32>,
-    ) -> Result<(), String> {
-        if dx.len() != self.size.x || dy.len() != self.size.y || dz.len() != self.size.z {
-            return Err(format!(
-                "Grid spacing lengths ({}, {}, {}) must match grid size ({}, {}, {})",
-                dx.len(),
-                dy.len(),
-                dz.len(),
-                self.size.x,
-                self.size.y,
-                self.size.z
-            ));
-        }
-        if dx
-            .iter()
-            .chain(dy.iter())
-            .chain(dz.iter())
-            .any(|&v| !v.is_finite() || v <= 0.0)
-        {
-            return Err("All grid spacing entries must be finite and positive".to_owned());
-        }
-
-        self.grid_spacing.x.cpu = dx;
-        self.grid_spacing.y.cpu = dy;
-        self.grid_spacing.z.cpu = dz;
-
-        Self::rebuild_grid_lines(&self.grid_spacing.x.cpu, &mut self.grid_lines.x.cpu);
-        Self::rebuild_grid_lines(&self.grid_spacing.y.cpu, &mut self.grid_lines.y.cpu);
-        Self::rebuild_grid_lines(&self.grid_spacing.z.cpu, &mut self.grid_lines.z.cpu);
-
-        self.dt = self.calculate_minimum_timestep();
-        Ok(())
-    }
-
-    fn rebuild_grid_lines(spacing: &Array1<f32>, lines: &mut Array1<f32>) {
-        let mut acc = 0.0f32;
-        lines[0] = 0.0;
-        for (i, &ds) in spacing.iter().enumerate() {
-            acc += ds;
-            lines[i + 1] = acc;
-        }
+    pub fn dt_f32(&self) -> f32 {
+        self.dt as f32
     }
 
     pub fn bake_cpml(&mut self) {
         assert!(
             self.dt.is_finite() && self.dt > 0.0,
-            "Grid::dt must be finite and positive before baking CPML/materials (got {}); \
-             call init_uniform_empty(), init_unit_empty(), or set_spacing() first",
+            "Grid::dt must be finite and positive before baking CPML/materials (got {})",
             self.dt
         );
+        let dt = self.dt as f32;
         bake_cpml_axis(
-            self.grid_lines.x.cpu.as_slice().expect("grid_lines.x must be contiguous"),
+            self.grid_lines
+                .x
+                .cpu
+                .as_slice()
+                .expect("grid_lines.x must be contiguous"),
             self.pml.thickness.x,
-            self.dt,
+            dt,
             &self.pml,
-            self.cpml_e.x.cpu.as_slice_mut().expect("cpml_e.x must be contiguous"),
-            self.cpml_m.x.cpu.as_slice_mut().expect("cpml_m.x must be contiguous"),
+            self.cpml_e
+                .x
+                .cpu
+                .as_slice_mut()
+                .expect("cpml_e.x must be contiguous"),
+            self.cpml_m
+                .x
+                .cpu
+                .as_slice_mut()
+                .expect("cpml_m.x must be contiguous"),
         );
         bake_cpml_axis(
-            self.grid_lines.y.cpu.as_slice().expect("grid_lines.y must be contiguous"),
+            self.grid_lines
+                .y
+                .cpu
+                .as_slice()
+                .expect("grid_lines.y must be contiguous"),
             self.pml.thickness.y,
-            self.dt,
+            dt,
             &self.pml,
-            self.cpml_e.y.cpu.as_slice_mut().expect("cpml_e.y must be contiguous"),
-            self.cpml_m.y.cpu.as_slice_mut().expect("cpml_m.y must be contiguous"),
+            self.cpml_e
+                .y
+                .cpu
+                .as_slice_mut()
+                .expect("cpml_e.y must be contiguous"),
+            self.cpml_m
+                .y
+                .cpu
+                .as_slice_mut()
+                .expect("cpml_m.y must be contiguous"),
         );
         bake_cpml_axis(
-            self.grid_lines.z.cpu.as_slice().expect("grid_lines.z must be contiguous"),
+            self.grid_lines
+                .z
+                .cpu
+                .as_slice()
+                .expect("grid_lines.z must be contiguous"),
             self.pml.thickness.z,
-            self.dt,
+            dt,
             &self.pml,
-            self.cpml_e.z.cpu.as_slice_mut().expect("cpml_e.z must be contiguous"),
-            self.cpml_m.z.cpu.as_slice_mut().expect("cpml_m.z must be contiguous"),
+            self.cpml_e
+                .z
+                .cpu
+                .as_slice_mut()
+                .expect("cpml_e.z must be contiguous"),
+            self.cpml_m
+                .z
+                .cpu
+                .as_slice_mut()
+                .expect("cpml_m.z must be contiguous"),
         );
-    }
-
-    /// Returns a cheap, `Clone`-able [`FieldView`] of this grid's GPU buffers and 1D axis lines.
-    pub fn field_view(&self) -> FieldView {
-        FieldView::from_grid(self)
     }
 
     /// Encodes zero-copy GPU buffer clears (`encoder.clear_buffer`) for all dynamic electromagnetic
@@ -351,112 +539,62 @@ impl Grid {
         encoder.clear_buffer(&self.psi_i.z.data, 0, None);
     }
 
-    /// Zeroes all dynamic electromagnetic and CPML auxiliary GPU buffers directly on the GPU.
-    pub fn clear_fields_on_gpu(&self, queue: &wgpu::Queue) {
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("grid:clear_fields_on_gpu"),
-            });
-        self.encode_clear_fields(&mut encoder);
-        queue.submit([encoder.finish()]);
+    pub fn target_array(&self, target: FieldTarget) -> &NdGpuArray<f32, 3> {
+        match target {
+            FieldTarget::Voltage(axis) => self.voltage.get_axis(axis),
+            FieldTarget::Current(axis) => self.current.get_axis(axis),
+            FieldTarget::Resistance(axis) => self.bake_resistance.get_axis(axis),
+            FieldTarget::Capacitance(axis) => self.bake_capacitance.get_axis(axis),
+            FieldTarget::Inductance(axis) => self.bake_inductance.get_axis(axis),
+            FieldTarget::Alpha(axis) => self.bake_alpha.get_axis(axis),
+            FieldTarget::Beta(axis) => self.bake_beta.get_axis(axis),
+            FieldTarget::Phi(axis) => self.bake_phi.get_axis(axis),
+            FieldTarget::EpsilonR => &self.epsilon_r.gpu,
+            FieldTarget::SigmaK => &self.sigma_k.gpu,
+            FieldTarget::MuR => &self.mu_r.gpu,
+        }
     }
 
-    /// Updates [`Grid::courant_number`] (must be finite and in `(0.0, 1.0]`) and recomputes
-    /// [`Grid::dt`] if grid spacings have already been initialized.
-    pub fn set_courant_number(&mut self, courant_number: f32) -> Result<f32, String> {
-        if !courant_number.is_finite() || courant_number <= 0.0 || courant_number > 1.0 {
-            return Err(format!(
-                "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
-            ));
-        }
-        self.courant_number = courant_number;
-        let min_fold = |acc: f32, x: &f32| acc.min(*x);
-        let dx_min = self.grid_spacing.x.cpu.fold(f32::INFINITY, min_fold);
-        let dy_min = self.grid_spacing.y.cpu.fold(f32::INFINITY, min_fold);
-        let dz_min = self.grid_spacing.z.cpu.fold(f32::INFINITY, min_fold);
-        if dx_min > 0.0
-            && dy_min > 0.0
-            && dz_min > 0.0
-            && dx_min.is_finite()
-            && dy_min.is_finite()
-            && dz_min.is_finite()
-        {
-            self.dt = self.calculate_minimum_timestep_with_courant(courant_number);
-        }
-        Ok(self.dt)
-    }
-
-    /// Calculates the maximum stable FDTD timestep for the current grid spacings using a custom
-    /// Courant stability factor `courant_number` in `(0.0, 1.0]`.
-    pub fn calculate_minimum_timestep_with_courant(&self, courant_number: f32) -> f32 {
+    pub fn calculate_cfl_timestep(
+        dx: &Array1<f32>,
+        dy: &Array1<f32>,
+        dz: &Array1<f32>,
+        courant_number: f64,
+    ) -> f64 {
         assert!(
             courant_number.is_finite() && courant_number > 0.0 && courant_number <= 1.0,
             "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
         );
-        // https://en.wikipedia.org/wiki/Courant%E2%80%93Friedrichs%E2%80%93Lewy_condition#The_two_and_general_n-dimensional_case
-        // satisfy courant criteria
-        // Cmax >= dt*sum(ui/xi), u = speed, x = distance
-        // Cmax >= dt*(c/dx + c/dy + c/dz)
-        // dt <= Cmax/[c*(1/dx+1/dy+1/dz)]
-        // For an explicit time marching solver Cmax=1
-        // dt(max) = Cmax/[c*(1/dx(min)+1/dy(min)+1/dz(min))]
-        let min_fold = |acc: f32, x: &f32| acc.min(*x);
-        let dx_min = self.grid_spacing.x.cpu.fold(f32::INFINITY, min_fold);
-        let dy_min = self.grid_spacing.y.cpu.fold(f32::INFINITY, min_fold);
-        let dz_min = self.grid_spacing.z.cpu.fold(f32::INFINITY, min_fold);
-        assert!(dx_min > 0.0, "min(dx) is zero or less but must have a finite positive cell dimension");
-        assert!(dy_min > 0.0, "min(dy) is zero or less but must have a finite positive cell dimension");
-        assert!(dz_min > 0.0, "min(dz) is zero or less but must have a finite positive cell dimension");
-        assert!(dx_min.is_finite(), "dx is not finite since no grid spacings provided");
-        assert!(dy_min.is_finite(), "dy is not finite since no grid spacings provided");
-        assert!(dz_min.is_finite(), "dz is not finite since no grid spacings provided");
-        const SPEED_OF_LIGHT: f32 = 299792458.0;
-        let k_max: f32 = 1.0 / dx_min + 1.0 / dy_min + 1.0 / dz_min;
-
+        let min_fold = |acc: f64, &x: &f32| acc.min(x as f64);
+        let dx_min = dx.fold(f64::INFINITY, min_fold);
+        let dy_min = dy.fold(f64::INFINITY, min_fold);
+        let dz_min = dz.fold(f64::INFINITY, min_fold);
+        assert!(
+            dx_min > 0.0 && dx_min.is_finite(),
+            "min(dx) must be finite and positive"
+        );
+        assert!(
+            dy_min > 0.0 && dy_min.is_finite(),
+            "min(dy) must be finite and positive"
+        );
+        assert!(
+            dz_min > 0.0 && dz_min.is_finite(),
+            "min(dz) must be finite and positive"
+        );
+        const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+        let k_max = 1.0 / dx_min + 1.0 / dy_min + 1.0 / dz_min;
         courant_number / (SPEED_OF_LIGHT * k_max)
-    }
-
-    /// Calculates the maximum stable FDTD timestep using [`Grid::courant_number`] (defaults to
-    /// [`DEFAULT_COURANT_NUMBER`] = `0.98`).
-    pub fn calculate_minimum_timestep(&self) -> f32 {
-        self.calculate_minimum_timestep_with_courant(self.courant_number)
-    }
-
-    pub fn init_uniform_empty(&mut self, spacing: Vector3<f32>) {
-        assert!(spacing.x > 0.0 && spacing.x.is_finite(), "spacing.x must be finite and positive");
-        assert!(spacing.y > 0.0 && spacing.y.is_finite(), "spacing.y must be finite and positive");
-        assert!(spacing.z > 0.0 && spacing.z.is_finite(), "spacing.z must be finite and positive");
-        self.grid_spacing.x.cpu.fill(spacing.x);
-        self.grid_spacing.y.cpu.fill(spacing.y);
-        self.grid_spacing.z.cpu.fill(spacing.z);
-        for (i, v) in self.grid_lines.x.cpu.indexed_iter_mut() {
-            *v = i as f32 * spacing.x;
-        }
-        for (i, v) in self.grid_lines.y.cpu.indexed_iter_mut() {
-            *v = i as f32 * spacing.y;
-        }
-        for (i, v) in self.grid_lines.z.cpu.indexed_iter_mut() {
-            *v = i as f32 * spacing.z;
-        }
-        self.epsilon_r.cpu.fill(1.0);
-        self.mu_r.cpu.fill(1.0);
-        self.sigma_k.cpu.fill(0.0);
-        self.dt = self.calculate_minimum_timestep();
-    }
-
-    pub fn init_unit_empty(&mut self) {
-        self.init_uniform_empty(Vector3::new(1.0, 1.0, 1.0));
     }
 }
 
 impl HasFieldComponents for Grid {
     type Output = NdGpuArray<f32, 3>;
+
     fn try_get_field_array(&self, field: FieldComponent) -> Option<&Self::Output> {
         match field {
             FieldComponent::Voltage(axis) => Some(self.voltage.get_axis(axis)),
             FieldComponent::Current(axis) => Some(self.current.get_axis(axis)),
-            FieldComponent::EdgeCurrent(_axis) => None,
+            FieldComponent::EdgeCurrent(_) => None,
         }
     }
 
@@ -464,7 +602,7 @@ impl HasFieldComponents for Grid {
         match field {
             FieldComponent::Voltage(axis) => Some(self.voltage.get_axis_mut(axis)),
             FieldComponent::Current(axis) => Some(self.current.get_axis_mut(axis)),
-            FieldComponent::EdgeCurrent(_axis) => None,
+            FieldComponent::EdgeCurrent(_) => None,
         }
     }
 
@@ -475,5 +613,29 @@ impl HasFieldComponents for Grid {
             FieldComponent::EdgeCurrent(axis) => self.voltage.get_axis(axis).shape,
         };
         Vector3::from_ndarray_shape(&shape)
+    }
+}
+
+/// Helper for computing element dimensions of any Yee edge/face/cell field from grid dimensions.
+pub fn field_component_shape(grid_size: Vector3<usize>, field: FieldComponent) -> Vector3<usize> {
+    match field {
+        FieldComponent::Voltage(Axis3D::X) | FieldComponent::EdgeCurrent(Axis3D::X) => {
+            Vector3::new(grid_size.x, grid_size.y + 1, grid_size.z + 1)
+        }
+        FieldComponent::Voltage(Axis3D::Y) | FieldComponent::EdgeCurrent(Axis3D::Y) => {
+            Vector3::new(grid_size.x + 1, grid_size.y, grid_size.z + 1)
+        }
+        FieldComponent::Voltage(Axis3D::Z) | FieldComponent::EdgeCurrent(Axis3D::Z) => {
+            Vector3::new(grid_size.x + 1, grid_size.y + 1, grid_size.z)
+        }
+        FieldComponent::Current(Axis3D::X) => {
+            Vector3::new(grid_size.x + 1, grid_size.y, grid_size.z)
+        }
+        FieldComponent::Current(Axis3D::Y) => {
+            Vector3::new(grid_size.x, grid_size.y + 1, grid_size.z)
+        }
+        FieldComponent::Current(Axis3D::Z) => {
+            Vector3::new(grid_size.x, grid_size.y, grid_size.z + 1)
+        }
     }
 }

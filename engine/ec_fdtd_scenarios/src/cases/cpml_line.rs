@@ -8,18 +8,18 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{DEFAULT_CPML_ALPHA_FACTOR, PmlConfig},
-    field_component::FieldComponent,
+    field_component::FieldVector,
     grid::FR4_EPSILON_R,
     lumped::PecSheet,
-    probes::ProbeSpec,
-    runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::{Simulation, StopCondition},
+    probes::{ProbeHandle, VectorProbeHandle, VectorProbeSpec},
+    runner::{Setup, SourceHandle, SourceSpec},
+    simulation::Simulation,
 };
-use gpu_common::primitives::Axis3D;
-use ndarray::{Array2, s};
+use gpu_common::{GpuStream, primitives::Axis3D};
+use ndarray::s;
 
 use crate::{
-    Scenario,
+    Scenario, reflection_steps,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
 };
 
@@ -130,17 +130,14 @@ impl CpmlLineSpec {
 pub struct CpmlLineScenario {
     spec: CpmlLineSpec,
     dt: f64,
-    int_v_ids: [usize; 3],
-    int_i_ids: [usize; 3],
-    all_v_ids: [usize; 3],
+    sources: Vec<SourceHandle>,
+    int_v: VectorProbeHandle,
+    int_i: VectorProbeHandle,
+    all_v: VectorProbeHandle,
 }
 
 impl CpmlLineScenario {
-    pub fn build(
-        ctx: gpu_common::GpuContext,
-        spec: CpmlLineSpec,
-    ) -> Result<(Simulation, Self), String> {
-        let device = ctx.device.clone();
+    pub fn build(stream: GpuStream, spec: CpmlLineSpec) -> Result<(Simulation, Self), String> {
         spec.validate()?;
         let size = spec.grid_size();
 
@@ -172,25 +169,21 @@ impl CpmlLineScenario {
         pml.alpha_factor = spec.alpha_factor;
         pml.epsilon_r_eff = (0.5 * (spec.epsilon_r + 1.0)).max(1.0);
 
-        let mut setup = Setup::new(device.clone(), size);
-        setup
-            .grid
-            .init_uniform_empty(Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m));
-        setup.grid.pml = pml;
+        let mut setup = Setup::uniform(
+            size,
+            Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m),
+        )?;
+        setup.pml = pml;
         match spec.axis {
             Axis3D::X | Axis3D::Y => {
                 setup
-                    .grid
                     .epsilon_r
-                    .cpu
                     .slice_mut(s![11..15, .., ..])
                     .fill(spec.epsilon_r);
             }
             Axis3D::Z => {
                 setup
-                    .grid
                     .epsilon_r
-                    .cpu
                     .slice_mut(s![.., .., 11..15])
                     .fill(spec.epsilon_r);
             }
@@ -198,59 +191,40 @@ impl CpmlLineScenario {
         setup.add_pec_sheet(gnd_sheet)?;
         setup.add_pec_sheet(trace_sheet)?;
 
-        let mut src = GpuCurrentSource::new(device.clone(), Some("cpml_line_src"));
-        src.cpu = CurrentSource {
-            offset: src_off,
-            size: src_sz,
-            direction: src_dir,
-            value: 0.0,
-        };
-        setup.sources.push(src);
+        let mut sim = setup.bake_simulation(stream)?;
+        let dt = sim.dt();
+        let field_data = sim.field_data();
 
-        let mut sim = Simulation::new_baked(ctx, setup);
-        let dt = sim.setup().grid.dt as f64;
+        let src = sim.add_source(SourceSpec::new(
+            "cpml_line_src",
+            src_off,
+            src_sz,
+            src_dir,
+            0.0,
+        ))?;
 
-        let mut int_v_ids = [0usize; 3];
-        let mut int_i_ids = [0usize; 3];
-        let mut all_v_ids = [0usize; 3];
-        for (idx, ax) in Axis3D::ALL.into_iter().enumerate() {
-            int_v_ids[idx] = sim.add_probe(
-                ProbeSpec::interior_energy(
-                    format!("int_v_{ax:?}"),
-                    FieldComponent::Voltage(ax),
-                    &sim.setup().grid,
-                )
-                .with_uniform_stride(spec.probe_spatial_stride)
-                .with_sample_stride(spec.probe_sample_stride),
-            )?;
-            int_i_ids[idx] = sim.add_probe(
-                ProbeSpec::interior_energy(
-                    format!("int_i_{ax:?}"),
-                    FieldComponent::Current(ax),
-                    &sim.setup().grid,
-                )
-                .with_uniform_stride(spec.probe_spatial_stride)
-                .with_sample_stride(spec.probe_sample_stride),
-            )?;
-            all_v_ids[idx] = sim.add_probe(
-                ProbeSpec::domain_energy(
-                    format!("all_v_{ax:?}"),
-                    FieldComponent::Voltage(ax),
-                    &sim.setup().grid,
-                )
-                .with_uniform_stride(spec.probe_spatial_stride)
-                .with_sample_stride(spec.probe_sample_stride),
-            )?;
-        }
+        let int_v = sim.add_vector_probe(
+            VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage, &field_data)
+                .with_uniform_stride(spec.probe_spatial_stride),
+        )?;
+        let int_i = sim.add_vector_probe(
+            VectorProbeSpec::interior_energy("int_i", FieldVector::Current, &field_data)
+                .with_uniform_stride(spec.probe_spatial_stride),
+        )?;
+        let all_v = sim.add_vector_probe(
+            VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage, &field_data)
+                .with_uniform_stride(spec.probe_spatial_stride),
+        )?;
 
         Ok((
             sim,
             Self {
                 spec,
                 dt,
-                int_v_ids,
-                int_i_ids,
-                all_v_ids,
+                sources: vec![src],
+                int_v,
+                int_i,
+                all_v,
             },
         ))
     }
@@ -273,17 +247,36 @@ impl Scenario for CpmlLineScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.stop_condition(self.dt).max_steps(self.dt)
-    }
-
-    fn stop_condition(&self, dt: f64) -> StopCondition {
         let eps_eff = (0.5 * (self.spec.epsilon_r as f64 + 1.0)).max(1.0);
-        StopCondition::reflections(
+        reflection_steps(
             self.spec.line_length_m(),
             eps_eff,
             self.spec.max_reflections,
-            (CPML_LINE_PULSE_STEPS as f64) * dt,
+            (CPML_LINE_PULSE_STEPS as f64) * self.dt,
+            self.dt,
         )
+    }
+
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        vec![
+            &self.int_v.x,
+            &self.int_v.y,
+            &self.int_v.z,
+            &self.int_i.x,
+            &self.int_i.y,
+            &self.int_i.z,
+            &self.all_v.x,
+            &self.all_v.y,
+            &self.all_v.z,
+        ]
+    }
+
+    fn sample_stride(&self) -> usize {
+        self.spec.probe_sample_stride as usize
     }
 
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
@@ -297,8 +290,11 @@ impl Scenario for CpmlLineScenario {
         }
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, _dt: f64) -> ScenarioReport {
-        let n = raw_probes.nrows();
+    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
+        let int_v_hist = self.int_v.history();
+        let int_i_hist = self.int_i.history();
+        let all_v_hist = self.all_v.history();
+        let n = int_v_hist.len().min(int_i_hist.len()).min(all_v_hist.len());
         let size = self.spec.grid_size();
         let target_steps = self.recommended_steps();
 
@@ -327,9 +323,12 @@ impl Scenario for CpmlLineScenario {
             ),
         ];
 
-        if n < 20 {
+        if n < 5 {
             return ScenarioReport {
-                summary: format!("Launching pulse along {:?}-axis ({n}/{target_steps})...", self.spec.axis),
+                summary: format!(
+                    "Launching pulse along {:?}-axis ({current_step}/{target_steps})...",
+                    self.spec.axis
+                ),
                 info,
                 metrics: vec![
                     MetricCheck::pending("Fields finite", "All finite"),
@@ -341,45 +340,49 @@ impl Scenario for CpmlLineScenario {
             };
         }
 
-        let all_finite = raw_probes.iter().all(|v| v.is_finite());
-        let sum_cols = |row: usize, cols: &[usize; 3]| -> f64 {
-            cols.iter().map(|&c| raw_probes[[row, c]] as f64).sum()
-        };
-
+        let mut all_finite = true;
         let mut int_v = Vec::with_capacity(n);
         let mut int_i = Vec::with_capacity(n);
         let mut all_v = Vec::with_capacity(n);
+        let mut steps_axis = Vec::with_capacity(n);
         let mut pk_int_v = 1e-30f64;
         let mut pk_int_i = 1e-30f64;
         let mut pk_all_v = 1e-30f64;
 
         for r in 0..n {
-            let ev = sum_cols(r, &self.int_v_ids);
-            let ei = sum_cols(r, &self.int_i_ids);
-            let av = sum_cols(r, &self.all_v_ids);
+            let v_vec = int_v_hist[r].value;
+            let i_vec = int_i_hist[r].value;
+            let a_vec = all_v_hist[r].value;
+            let ev = (v_vec.x as f64) + (v_vec.y as f64) + (v_vec.z as f64);
+            let ei = (i_vec.x as f64) + (i_vec.y as f64) + (i_vec.z as f64);
+            let av = (a_vec.x as f64) + (a_vec.y as f64) + (a_vec.z as f64);
+            if !ev.is_finite() || !ei.is_finite() || !av.is_finite() {
+                all_finite = false;
+            }
             pk_int_v = pk_int_v.max(ev);
             pk_int_i = pk_int_i.max(ei);
             pk_all_v = pk_all_v.max(av);
             int_v.push(ev);
             int_i.push(ei);
             all_v.push(av);
+            steps_axis.push((int_v_hist[r].time / dt).round());
         }
 
         let to_db = |val: f64, pk: f64| 10.0 * (val.max(1e-30) / pk).log10();
         let int_v_pts: Vec<[f64; 2]> = int_v
             .iter()
-            .enumerate()
-            .map(|(t, &v)| [t as f64, to_db(v, pk_int_v)])
+            .zip(steps_axis.iter())
+            .map(|(&v, &s)| [s, to_db(v, pk_int_v)])
             .collect();
         let int_i_pts: Vec<[f64; 2]> = int_i
             .iter()
-            .enumerate()
-            .map(|(t, &v)| [t as f64, to_db(v, pk_int_i)])
+            .zip(steps_axis.iter())
+            .map(|(&v, &s)| [s, to_db(v, pk_int_i)])
             .collect();
         let all_v_pts: Vec<[f64; 2]> = all_v
             .iter()
-            .enumerate()
-            .map(|(t, &v)| [t as f64, to_db(v, pk_all_v)])
+            .zip(steps_axis.iter())
+            .map(|(&v, &s)| [s, to_db(v, pk_all_v)])
             .collect();
 
         let final_int_v_db = int_v_pts.last().map_or(0.0, |p| p[1]);
@@ -393,12 +396,14 @@ impl Scenario for CpmlLineScenario {
             .fold(1e-30f64, f64::max);
         let late_max_db = to_db(late_max_int_v, pk_int_v);
 
-        let done = n >= target_steps;
+        let done = current_step >= target_steps;
         let eval_or_wait = |name: &str, val_db: f64, thresh_db: f64| -> MetricCheck {
             if !done {
                 MetricCheck::pending(
                     name,
-                    format!("< {thresh_db:.0} dB (now {val_db:.1} dB at {n}/{target_steps})"),
+                    format!(
+                        "< {thresh_db:.0} dB (now {val_db:.1} dB at {current_step}/{target_steps})"
+                    ),
                 )
             } else {
                 MetricCheck::evaluated(
@@ -416,7 +421,11 @@ impl Scenario for CpmlLineScenario {
                 "Fields finite",
                 if all_finite { "Yes" } else { "NaN/Inf" },
                 "All finite",
-                if all_finite { "0 non-finite" } else { "diverged" },
+                if all_finite {
+                    "0 non-finite"
+                } else {
+                    "diverged"
+                },
                 all_finite,
             ),
             eval_or_wait("Interior E decay", final_int_v_db, min_int_db),
@@ -448,7 +457,7 @@ impl Scenario for CpmlLineScenario {
 
         ScenarioReport {
             summary: format!(
-                "{:?}-axis CPML decay ({n}/{target_steps} steps, E_int={final_int_v_db:.1} dB, H_int={final_int_i_db:.1} dB, E_all={final_all_v_db:.1} dB)",
+                "{:?}-axis CPML decay ({current_step}/{target_steps} steps, E_int={final_int_v_db:.1} dB, H_int={final_int_i_db:.1} dB, E_all={final_all_v_db:.1} dB)",
                 self.spec.axis
             ),
             info,

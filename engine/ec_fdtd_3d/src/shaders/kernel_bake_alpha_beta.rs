@@ -95,6 +95,45 @@ impl KernelBakeAlphaBeta {
         }
     }
 
+    pub fn create_axis_pass(
+        &self,
+        command_encoder: &mut wgpu::CommandEncoder,
+        axis: Axis3D,
+        r: &NdGpuArray<f32, 3>,
+        c: &NdGpuArray<f32, 3>,
+        a: &NdGpuArray<f32, 3>,
+        b: &NdGpuArray<f32, 3>,
+        params: &GpuBufferBinding<Params>,
+    ) {
+        let [dim_z, dim_y, dim_x] = r.shape;
+        assert_eq!(c.shape, r.shape);
+        assert_eq!(a.shape, r.shape);
+        assert_eq!(b.shape, r.shape);
+        let dispatch_size = Vector3 {
+            x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
+            y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
+            z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
+        };
+        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(&format!("{}:{axis:?}:bind_group", self.label)),
+            layout: &self.bind_group_layout,
+            entries: &[
+                bind_gpu_buffer(0, &params.gpu.data),
+                bind_gpu_buffer(1, &r.data),
+                bind_gpu_buffer(2, &c.data),
+                bind_gpu_buffer(3, &a.data),
+                bind_gpu_buffer(4, &b.data),
+            ],
+        });
+        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some(&format!("{}:{axis:?}:compute_pass", self.label)),
+            timestamp_writes: None,
+        });
+        compute_pass.set_pipeline(self.pipelines.get_axis(axis));
+        compute_pass.set_bind_group(0, &bind_group, &[]);
+        compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
+    }
+
     pub fn create_pass(
         &self,
         command_encoder: &mut wgpu::CommandEncoder,
@@ -104,51 +143,16 @@ impl KernelBakeAlphaBeta {
         beta: &Vector3<&NdGpuArray<f32, 3>>,
         params: &GpuBufferBinding<Params>,
     ) {
-        let nx = params.cpu.size_x as usize;
-        let ny = params.cpu.size_y as usize;
-        let nz = params.cpu.size_z as usize;
-        assert_eq!(resistance.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(resistance.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(resistance.z.shape, [nz, ny + 1, nx + 1]);
-        assert_eq!(capacitance.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(capacitance.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(capacitance.z.shape, [nz, ny + 1, nx + 1]);
-        assert_eq!(alpha.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(alpha.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(alpha.z.shape, [nz, ny + 1, nx + 1]);
-        assert_eq!(beta.x.shape, [nz + 1, ny + 1, nx]);
-        assert_eq!(beta.y.shape, [nz + 1, ny, nx + 1]);
-        assert_eq!(beta.z.shape, [nz, ny + 1, nx + 1]);
-
         for axis in Axis3D::ALL {
-            let r = resistance.get_axis(axis);
-            let c = capacitance.get_axis(axis);
-            let a = alpha.get_axis(axis);
-            let b = beta.get_axis(axis);
-            let [dim_z, dim_y, dim_x] = r.shape;
-            let dispatch_size = Vector3 {
-                x: (dim_x as f32 / self.workgroup_size.x as f32).ceil() as u32,
-                y: (dim_y as f32 / self.workgroup_size.y as f32).ceil() as u32,
-                z: (dim_z as f32 / self.workgroup_size.z as f32).ceil() as u32,
-            };
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(&format!("{}:{axis:?}:bind_group", self.label)),
-                layout: &self.bind_group_layout,
-                entries: &[
-                    bind_gpu_buffer(0, &params.gpu.data),
-                    bind_gpu_buffer(1, &r.data),
-                    bind_gpu_buffer(2, &c.data),
-                    bind_gpu_buffer(3, &a.data),
-                    bind_gpu_buffer(4, &b.data),
-                ],
-            });
-            let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(&format!("{}:{axis:?}:compute_pass", self.label)),
-                timestamp_writes: None,
-            });
-            compute_pass.set_pipeline(self.pipelines.get_axis(axis));
-            compute_pass.set_bind_group(0, &bind_group, &[]);
-            compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
+            self.create_axis_pass(
+                command_encoder,
+                axis,
+                resistance.get_axis(axis),
+                capacitance.get_axis(axis),
+                alpha.get_axis(axis),
+                beta.get_axis(axis),
+                params,
+            );
         }
     }
 }

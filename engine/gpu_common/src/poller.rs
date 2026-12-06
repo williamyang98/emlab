@@ -101,6 +101,12 @@ impl CompletionSlot {
         })
     }
 
+    /// Returns `true` if the slot is still `Encoded` (its originating `GpuStream` has not flushed yet).
+    pub(crate) fn is_encoded(&self) -> bool {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        matches!(guard.lifecycle, SlotLifecycle::Encoded)
+    }
+
     /// Transitions `Encoded -> InFlight { sub_idx }`. Returns `false` if the slot was already
     /// cancelled/consumed before submission.
     pub(crate) fn mark_submitted(&self, sub_idx: wgpu::SubmissionIndex) -> bool {

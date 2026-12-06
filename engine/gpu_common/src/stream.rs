@@ -2,7 +2,7 @@ use std::{
     future::Future,
     marker::PhantomData,
     pin::Pin,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     task::{Context, Poll},
 };
 
@@ -108,19 +108,37 @@ where
 /// Supports non-blocking polling ([`Self::is_ready`]), zero-spin `Future` awaiting (native and
 /// `wasm32`), completion callbacks ([`Self::on_ready`]), and native `SubmissionIndex`-scoped
 /// blocking waits ([`Self::wait_blocking`]).
+///
+/// To prevent deadlocks when callers forget to flush a [`GpuStream`] before awaiting or waiting,
+/// querying, polling, registering callbacks, or waiting on an unsubmitted event automatically
+/// flushes its originating stream.
 #[derive(Clone)]
 pub struct GpuEvent {
     ctx: GpuContext,
     slot: Arc<CompletionSlot>,
+    stream: Weak<StreamShared>,
 }
 
 impl GpuEvent {
-    pub(crate) fn new(ctx: GpuContext, slot: Arc<CompletionSlot>) -> Self {
-        Self { ctx, slot }
+    pub(crate) fn new(
+        ctx: GpuContext,
+        slot: Arc<CompletionSlot>,
+        stream: Weak<StreamShared>,
+    ) -> Self {
+        Self { ctx, slot, stream }
+    }
+
+    fn ensure_flushed(&self) {
+        if self.slot.is_encoded()
+            && let Some(shared) = self.stream.upgrade()
+        {
+            shared.flush();
+        }
     }
 
     /// Non-blockingly queries whether the GPU has reached this event (`cudaEventQuery`).
     pub fn is_ready(&self) -> Result<bool, GpuError> {
+        self.ensure_flushed();
         self.ctx.poll_once();
         Ok(self.slot.query()?.is_some())
     }
@@ -130,15 +148,17 @@ impl GpuEvent {
     ///
     /// Contract: `f` must not call back into `wgpu`.
     pub fn on_ready(&self, f: impl FnOnce() + Send + 'static) {
+        self.ensure_flushed();
         self.slot.on_ready(Box::new(f));
     }
 
     /// Blocks the current thread until *this specific submission* completes (native only).
     ///
     /// Unlike `device.poll(Wait { submission_index: None })`, later submissions enqueued after this
-    /// event do not delay wakeup.
+    /// event do not delay wakeup. Automatically flushes the originating stream if not yet submitted.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_blocking(&self) -> Result<(), GpuError> {
+        self.ensure_flushed();
         self.slot.wait_blocking(self.ctx.poller())
     }
 }
@@ -147,6 +167,7 @@ impl Future for GpuEvent {
     type Output = Result<(), GpuError>;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.ensure_flushed();
         match self.slot.poll_waker(cx.waker()) {
             Ok(Some(())) => Poll::Ready(Ok(())),
             Ok(None) => Poll::Pending,
@@ -165,7 +186,8 @@ struct LeaseState {
 /// Shared state linking a [`GpuReadback`] handle, the originating [`GpuStream`]'s deferred
 /// `map_async` submission, and the `map_async` completion callback.
 ///
-/// Lock discipline: `lease_state` and `slot` are NEVER held simultaneously.
+/// Lock discipline: `lease_state` and `slot` are NEVER held simultaneously, and neither is ever
+/// held while calling `StreamShared::flush()`.
 pub(crate) struct ReadbackState {
     slot: Arc<CompletionSlot>,
     lease_state: Mutex<LeaseState>,
@@ -186,7 +208,7 @@ impl ReadbackState {
         })
     }
 
-    /// Called by `GpuStream::submit()` strictly AFTER `queue.submit(...)` returns `sub_idx`.
+    /// Called by `StreamShared::flush()` strictly AFTER `queue.submit(...)` returns `sub_idx`.
     fn start_map_async(self: &Arc<Self>, sub_idx: wgpu::SubmissionIndex) -> bool {
         let buffer_to_map = {
             let mut guard = self.lease_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -254,7 +276,7 @@ impl ReadbackState {
         self.slot.complete(res.map_err(GpuError::from));
     }
 
-    /// Called by `GpuStream::abort()` when the stream is discarded before submission.
+    /// Called by `StreamShared::abort()` when unsubmitted commands are discarded.
     fn abort_before_submit(&self) {
         let lease = {
             let mut guard = self.lease_state.lock().unwrap_or_else(|e| e.into_inner());
@@ -304,9 +326,13 @@ type BoxedDecoder<T> = Box<dyn FnOnce(&[u8]) -> Result<T, GpuError> + 'static>;
 ///
 /// Holds no borrow of `GpuStream` or `Simulation`, making it safe to await across browser WASM
 /// `Promise` boundaries, Python `asyncio` coroutines, and native Rust tasks simultaneously.
+///
+/// Querying, polling, registering callbacks, or waiting on an unsubmitted readback automatically
+/// flushes its originating [`GpuStream`] so callers can never accidentally deadlock.
 pub struct GpuReadback<T: MaybeSend + 'static> {
     ctx: GpuContext,
     state: Arc<ReadbackState>,
+    stream: Weak<StreamShared>,
     decoder: Mutex<Option<BoxedDecoder<T>>>,
 }
 
@@ -314,12 +340,22 @@ impl<T: MaybeSend + 'static> GpuReadback<T> {
     pub(crate) fn new<D: ReadbackDecoder<Output = T>>(
         ctx: GpuContext,
         state: Arc<ReadbackState>,
+        stream: Weak<StreamShared>,
         decoder: D,
     ) -> Self {
         Self {
             ctx,
             state,
+            stream,
             decoder: Mutex::new(Some(Box::new(move |bytes| decoder.decode(bytes)))),
+        }
+    }
+
+    fn ensure_flushed(&self) {
+        if self.state.slot.is_encoded()
+            && let Some(shared) = self.stream.upgrade()
+        {
+            shared.flush();
         }
     }
 
@@ -331,11 +367,33 @@ impl<T: MaybeSend + 'static> GpuReadback<T> {
             .is_none()
     }
 
+    /// Returns `true` if the originating stream has not flushed this readback yet.
+    pub fn is_encoded(&self) -> bool {
+        self.state.slot.is_encoded()
+    }
+
     /// Non-blockingly polls the GPU and decodes the result once ready, or returns `Ok(None)` if
-    /// still in flight.
+    /// still in flight. Automatically flushes the originating stream if not yet submitted.
     pub fn try_take(&mut self) -> Result<Option<T>, GpuError> {
         if self.is_consumed() {
             return Err(GpuError::AlreadyConsumed);
+        }
+        self.ensure_flushed();
+        self.ctx.poll_once();
+        match self.state.slot.query()? {
+            None => Ok(None),
+            Some(()) => self.decode_ready().map(Some),
+        }
+    }
+
+    /// Non-blockingly polls ONLY if already submitted, without triggering an auto-flush.
+    /// Useful for internal background draining of ring slots while building a new batch.
+    pub fn try_take_if_submitted(&mut self) -> Result<Option<T>, GpuError> {
+        if self.is_consumed() {
+            return Err(GpuError::AlreadyConsumed);
+        }
+        if self.state.slot.is_encoded() {
+            return Ok(None);
         }
         self.ctx.poll_once();
         match self.state.slot.query()? {
@@ -345,8 +403,10 @@ impl<T: MaybeSend + 'static> GpuReadback<T> {
     }
 
     /// Registers a one-shot wakeup callback invoked when the GPU readback finishes (or immediately
-    /// if already ready). Contract: `f` must not call back into `wgpu`.
+    /// if already ready). Automatically flushes the originating stream if not yet submitted.
+    /// Contract: `f` must not call back into `wgpu`.
     pub fn on_ready(&self, f: impl FnOnce() + Send + 'static) {
+        self.ensure_flushed();
         self.state.slot.on_ready(Box::new(f));
     }
 
@@ -368,16 +428,19 @@ impl<T: MaybeSend + 'static> GpuReadback<T> {
         GpuReadback {
             ctx: self.ctx.clone(),
             state: Arc::clone(&self.state),
+            stream: Weak::clone(&self.stream),
             decoder: Mutex::new(next_decoder),
         }
     }
 
     /// Explicitly blocks the current thread until *this specific readback* completes (native only).
+    /// Automatically flushes the originating stream if not yet submitted.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_blocking(mut self) -> Result<T, GpuError> {
         if self.is_consumed() {
             return Err(GpuError::AlreadyConsumed);
         }
+        self.ensure_flushed();
         self.state.slot.wait_blocking(self.ctx.poller())?;
         self.decode_ready()
     }
@@ -423,6 +486,7 @@ impl<T: MaybeSend + 'static> Future for GpuReadback<T> {
         if this.is_consumed() {
             return Poll::Ready(Err(GpuError::AlreadyConsumed));
         }
+        this.ensure_flushed();
         match this.state.slot.poll_waker(cx.waker()) {
             Ok(Some(())) => Poll::Ready(this.decode_ready()),
             Ok(None) => Poll::Pending,
@@ -442,66 +506,234 @@ impl<T: MaybeSend + 'static> Drop for GpuReadback<T> {
     }
 }
 
-/// Ordered GPU command recording stream (analogous to `cudaStream_t` over WebGPU's `wgpu::Queue`).
-///
-/// Packs compute passes, render passes, stream-ordered inline uploads ([`Self::stage_write`]),
-/// pooled readbacks ([`Self::read_buffer`], [`Self::read_texture_2d`]), and completion events
-/// ([`Self::record_event`]) into one `wgpu::CommandEncoder` and one `queue.submit(...)`.
-///
-/// Dropping a non-empty `GpuStream` automatically submits it unless [`Self::abort`] was called.
-pub struct GpuStream {
-    ctx: GpuContext,
-    label: Option<String>,
+struct StreamState {
     encoder: Option<wgpu::CommandEncoder>,
     upload_slabs: Vec<UploadSlab>,
     pending_maps: Vec<Arc<ReadbackState>>,
     pending_events: Vec<Arc<CompletionSlot>>,
-    submitted_or_aborted: bool,
+    pending_ops: usize,
+    auto_flush_threshold: Option<usize>,
 }
 
-impl GpuStream {
-    pub(crate) fn new(ctx: GpuContext, label: Option<&str>) -> Self {
-        Self {
-            ctx,
-            label: label.map(str::to_owned),
-            encoder: None,
-            upload_slabs: Vec::new(),
-            pending_maps: Vec::new(),
-            pending_events: Vec::new(),
-            submitted_or_aborted: false,
-        }
-    }
-
-    pub fn context(&self) -> &GpuContext {
-        &self.ctx
-    }
-
-    pub fn device(&self) -> &wgpu::Device {
-        &self.ctx.device
-    }
-
-    pub fn queue(&self) -> &wgpu::Queue {
-        &self.ctx.queue
-    }
-
-    /// Returns `true` if no commands, staged uploads, readbacks, or events have been recorded yet.
-    pub fn is_empty(&self) -> bool {
+impl StreamState {
+    fn is_empty(&self) -> bool {
         self.encoder.is_none()
             && self.upload_slabs.is_empty()
             && self.pending_maps.is_empty()
             && self.pending_events.is_empty()
     }
 
-    /// Returns mutable access to the active `wgpu::CommandEncoder`, lazily creating it on first use.
-    pub fn encoder(&mut self) -> &mut wgpu::CommandEncoder {
+    fn ensure_encoder<'a>(
+        &'a mut self,
+        device: &wgpu::Device,
+        label: Option<&str>,
+    ) -> &'a mut wgpu::CommandEncoder {
         if self.encoder.is_none() {
-            self.encoder = Some(self.ctx.device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
-                    label: self.label.as_deref(),
-                },
+            self.encoder = Some(device.create_command_encoder(
+                &wgpu::CommandEncoderDescriptor { label },
             ));
         }
         self.encoder.as_mut().unwrap()
+    }
+}
+
+pub(crate) struct StreamShared {
+    ctx: GpuContext,
+    label: Option<String>,
+    state: Mutex<StreamState>,
+}
+
+impl StreamShared {
+    fn flush(&self) {
+        let (slabs, encoder, pending_maps, events) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_empty() {
+                return;
+            }
+            guard.pending_ops = 0;
+            (
+                std::mem::take(&mut guard.upload_slabs),
+                guard.encoder.take(),
+                std::mem::take(&mut guard.pending_maps),
+                std::mem::take(&mut guard.pending_events),
+            )
+        };
+
+        // 1. Flush upload slabs via `queue.write_buffer` BEFORE `queue.submit`, so all
+        //    `copy_buffer_to_buffer` commands inside `encoder` see the exact staged bytes.
+        for slab in &slabs {
+            if !slab.cpu.is_empty() {
+                self.ctx.queue.write_buffer(&slab.gpu, 0, &slab.cpu);
+            }
+        }
+
+        // 2. Submit command buffer (or an empty command buffer if only events were recorded).
+        let encoder = encoder.unwrap_or_else(|| {
+            self.ctx
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: self.label.as_deref(),
+                })
+        });
+        let sub_idx = self.ctx.queue.submit([encoder.finish()]);
+
+        // WebGPU orders future `queue.write_buffer` calls strictly after `sub_idx`, so upload
+        // slabs can be recycled immediately without waiting for GPU completion.
+        for slab in slabs {
+            self.ctx.upload_pool().recycle(slab);
+        }
+
+        // 3. Initiate deferred `map_async` calls strictly AFTER `queue.submit`.
+        let mut needs_poll = false;
+        for rb in pending_maps {
+            if rb.start_map_async(sub_idx.clone()) {
+                needs_poll = true;
+            }
+        }
+
+        // 4. Attach a single `on_submitted_work_done` callback to complete all events for this
+        //    submission in one shot.
+        if !events.is_empty() {
+            let mut active = Vec::with_capacity(events.len());
+            for ev in events {
+                if ev.mark_submitted(sub_idx.clone()) {
+                    active.push(ev);
+                }
+            }
+            if !active.is_empty() {
+                needs_poll = true;
+                self.ctx.queue.on_submitted_work_done(move || {
+                    for ev in active {
+                        ev.complete(Ok(()));
+                    }
+                });
+            }
+        }
+
+        // 5. Wake the native background poller (no-op on Manual / wasm32).
+        if needs_poll {
+            self.ctx.poller().register_submission(sub_idx);
+        }
+    }
+
+    fn abort(&self) {
+        let (slabs, pending_maps, events) = {
+            let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.encoder = None;
+            guard.pending_ops = 0;
+            (
+                std::mem::take(&mut guard.upload_slabs),
+                std::mem::take(&mut guard.pending_maps),
+                std::mem::take(&mut guard.pending_events),
+            )
+        };
+        for slab in slabs {
+            self.ctx.upload_pool().recycle(slab);
+        }
+        for rb in pending_maps {
+            rb.abort_before_submit();
+        }
+        for ev in events {
+            ev.complete(Err(GpuError::Cancelled));
+        }
+    }
+}
+
+impl Drop for StreamShared {
+    fn drop(&mut self) {
+        self.flush();
+    }
+}
+
+/// Persistent, cheaply cloneable ordered GPU command stream handle (analogous to `cudaStream_t`
+/// over WebGPU's `wgpu::Queue`).
+///
+/// All clones of a `GpuStream` share the same underlying command encoder and upload slabs, so
+/// independent subsystems (`Simulation`, `OffscreenRenderer`, `FieldStreamer`, custom shaders)
+/// synchronize simply by recording commands onto clones of the same stream in call order.
+///
+/// Commands are submitted explicitly via [`Self::flush`], automatically when a [`StreamScope`]
+/// exits, automatically when [`Self::record_op`] crosses `auto_flush_threshold`, lazily whenever
+/// a caller awaits/waits on a [`GpuReadback`] or [`GpuEvent`] (preventing deadlocks), or when the
+/// last clone of the stream is dropped.
+#[derive(Clone)]
+pub struct GpuStream {
+    inner: Arc<StreamShared>,
+}
+
+impl GpuStream {
+    pub(crate) fn new(ctx: GpuContext, label: Option<&str>) -> Self {
+        Self {
+            inner: Arc::new(StreamShared {
+                ctx,
+                label: label.map(str::to_owned),
+                state: Mutex::new(StreamState {
+                    encoder: None,
+                    upload_slabs: Vec::new(),
+                    pending_maps: Vec::new(),
+                    pending_events: Vec::new(),
+                    pending_ops: 0,
+                    auto_flush_threshold: None,
+                }),
+            }),
+        }
+    }
+
+    pub fn context(&self) -> &GpuContext {
+        &self.inner.ctx
+    }
+
+    pub fn device(&self) -> &wgpu::Device {
+        &self.inner.ctx.device
+    }
+
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.inner.ctx.queue
+    }
+
+    pub fn label(&self) -> Option<&str> {
+        self.inner.label.as_deref()
+    }
+
+    /// Returns `true` if no unsubmitted commands, staged uploads, readbacks, or events are queued.
+    pub fn is_empty(&self) -> bool {
+        let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.is_empty()
+    }
+
+    /// Configures an automatic flush threshold on [`Self::record_op`] calls (e.g., `Some(64)` FDTD
+    /// steps per GPU submission). Pass `None` for purely manual / readback-triggered flushing.
+    pub fn set_auto_flush_threshold(&self, threshold: Option<usize>) {
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.auto_flush_threshold = threshold.map(|n| n.max(1));
+    }
+
+    pub fn auto_flush_threshold(&self) -> Option<usize> {
+        let guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.auto_flush_threshold
+    }
+
+    /// Records completion of one logical operation (such as one FDTD step) and automatically
+    /// flushes if `pending_ops` reaches `auto_flush_threshold`.
+    pub fn record_op(&self) {
+        let should_flush = {
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pending_ops += 1;
+            guard
+                .auto_flush_threshold
+                .is_some_and(|limit| guard.pending_ops >= limit)
+        };
+        if should_flush {
+            self.flush();
+        }
+    }
+
+    /// Executes `f` with exclusive mutable access to the active `wgpu::CommandEncoder` (creating
+    /// it lazily on first use).
+    pub fn with_encoder<R>(&self, f: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> R {
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        f(encoder)
     }
 
     /// Enqueues a **stream-ordered** host-to-device write into `dst` at `dst_offset`.
@@ -509,9 +741,9 @@ impl GpuStream {
     /// Unlike `queue.write_buffer` (which executes before the entire `CommandEncoder`), bytes are
     /// staged into a pooled upload slab and copied via `encoder.copy_buffer_to_buffer(...)` at the
     /// exact point in the stream where `stage_write` is called. Multiple updates to the same
-    /// uniform or storage buffer inside one `GpuStream` never clobber earlier passes.
+    /// uniform or storage buffer inside one batch never clobber earlier passes.
     pub fn stage_write(
-        &mut self,
+        &self,
         dst: &wgpu::Buffer,
         dst_offset: u64,
         bytes: &[u8],
@@ -540,29 +772,29 @@ impl GpuStream {
             )));
         }
 
-        let needs_new_slab = self
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_new_slab = guard
             .upload_slabs
             .last()
             .is_none_or(|slab| slab.remaining() < len);
         if needs_new_slab {
-            let slab = self.ctx.upload_pool().acquire(len);
-            self.upload_slabs.push(slab);
+            let slab = self.inner.ctx.upload_pool().acquire(len);
+            guard.upload_slabs.push(slab);
         }
 
-        // Write into the active slab and record a GPU-to-GPU copy at this exact encoder position.
         let (slab_buf, src_offset) = {
-            let slab = self.upload_slabs.last_mut().unwrap();
+            let slab = guard.upload_slabs.last_mut().unwrap();
             let offset = slab.append_aligned(bytes);
             (slab.gpu.clone(), offset)
         };
-        self.encoder()
-            .copy_buffer_to_buffer(&slab_buf, src_offset, dst, dst_offset, len);
+        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        encoder.copy_buffer_to_buffer(&slab_buf, src_offset, dst, dst_offset, len);
         Ok(())
     }
 
     /// Convenience wrapper over [`Self::stage_write`] for any `bytemuck::Pod` struct or scalar.
     pub fn stage_pod<T: bytemuck::Pod>(
-        &mut self,
+        &self,
         dst: &wgpu::Buffer,
         dst_offset: u64,
         value: &T,
@@ -573,9 +805,10 @@ impl GpuStream {
     /// Enqueues a pooled GPU-to-CPU buffer copy and returns a standalone [`GpuReadback`].
     ///
     /// The returned handle can be held across `.await` points without borrowing `self`; `map_async`
-    /// is deferred automatically until [`Self::submit`] runs.
+    /// is deferred automatically until [`Self::flush`] runs (and awaiting/waiting on the handle
+    /// will automatically flush this stream if needed).
     pub fn read_buffer<D: ReadbackDecoder>(
-        &mut self,
+        &self,
         src: &wgpu::Buffer,
         src_offset: u64,
         byte_len: u64,
@@ -601,25 +834,29 @@ impl GpuStream {
             )));
         }
 
+        let weak = Arc::downgrade(&self.inner);
         if byte_len == 0 {
             let state = ReadbackState::new(None, 0);
-            self.pending_maps.push(Arc::clone(&state));
-            return Ok(GpuReadback::new(self.ctx.clone(), state, decoder));
+            let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+            guard.pending_maps.push(Arc::clone(&state));
+            return Ok(GpuReadback::new(self.inner.ctx.clone(), state, weak, decoder));
         }
 
-        let lease = self.ctx.staging_pool().acquire(byte_len);
+        let lease = self.inner.ctx.staging_pool().acquire(byte_len);
         let staging_buf = lease.buffer().clone();
-        self.encoder()
-            .copy_buffer_to_buffer(src, src_offset, &staging_buf, 0, byte_len);
-
         let state = ReadbackState::new(Some(lease), byte_len);
-        self.pending_maps.push(Arc::clone(&state));
-        Ok(GpuReadback::new(self.ctx.clone(), state, decoder))
+
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        encoder.copy_buffer_to_buffer(src, src_offset, &staging_buf, 0, byte_len);
+        guard.pending_maps.push(Arc::clone(&state));
+
+        Ok(GpuReadback::new(self.inner.ctx.clone(), state, weak, decoder))
     }
 
     /// Enqueues a pooled 2D texture-to-CPU readback and returns a standalone [`GpuReadback`].
     pub fn read_texture_2d<D: ReadbackDecoder>(
-        &mut self,
+        &self,
         src: &wgpu::Texture,
         width: u32,
         height: u32,
@@ -639,10 +876,14 @@ impl GpuStream {
         }
 
         let byte_len = (padded_bytes_per_row as u64) * (height as u64);
-        let lease = self.ctx.staging_pool().acquire(byte_len);
+        let lease = self.inner.ctx.staging_pool().acquire(byte_len);
         let staging_buf = lease.buffer().clone();
+        let state = ReadbackState::new(Some(lease), byte_len);
+        let weak = Arc::downgrade(&self.inner);
 
-        self.encoder().copy_texture_to_buffer(
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: src,
                 mip_level: 0,
@@ -663,117 +904,75 @@ impl GpuStream {
                 depth_or_array_layers: 1,
             },
         );
+        guard.pending_maps.push(Arc::clone(&state));
 
-        let state = ReadbackState::new(Some(lease), byte_len);
-        self.pending_maps.push(Arc::clone(&state));
-        Ok(GpuReadback::new(self.ctx.clone(), state, decoder))
+        Ok(GpuReadback::new(self.inner.ctx.clone(), state, weak, decoder))
     }
 
-    /// Records a [`GpuEvent`] that resolves when this stream's submission finishes on the GPU.
-    pub fn record_event(&mut self) -> GpuEvent {
+    /// Records a [`GpuEvent`] that resolves when the current batch finishes on the GPU.
+    pub fn record_event(&self) -> GpuEvent {
         let slot = CompletionSlot::new_encoded();
-        self.pending_events.push(Arc::clone(&slot));
-        GpuEvent::new(self.ctx.clone(), slot)
+        let weak = Arc::downgrade(&self.inner);
+        let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.pending_events.push(Arc::clone(&slot));
+        GpuEvent::new(self.inner.ctx.clone(), slot, weak)
     }
 
-    /// Submits all recorded commands, flushes staged upload slabs, and initiates all deferred
-    /// `map_async` readbacks and recorded [`GpuEvent`]s.
-    pub fn submit(mut self) {
-        self.submit_internal();
+    /// Submits all currently recorded commands, flushes staged upload slabs, and initiates all
+    /// deferred `map_async` readbacks and recorded [`GpuEvent`]s without consuming the stream.
+    pub fn flush(&self) {
+        self.inner.flush();
     }
 
-    /// Records a completion [`GpuEvent`] and submits all recorded commands in one call.
-    pub fn submit_with_event(mut self) -> GpuEvent {
+    /// Records a completion [`GpuEvent`] and immediately flushes the stream.
+    pub fn flush_with_event(&self) -> GpuEvent {
         let done_event = self.record_event();
-        self.submit_internal();
+        self.flush();
         done_event
     }
 
-    /// Discards all recorded commands and marks pending events/readbacks as [`GpuError::Cancelled`].
-    pub fn abort(mut self) {
-        self.submitted_or_aborted = true;
-        self.encoder = None;
-        for slab in self.upload_slabs.drain(..) {
-            self.ctx.upload_pool().recycle(slab);
+    /// Flushes all pending commands and blocks until the GPU completes them (native only; on
+    /// `wasm32`, flushes without blocking).
+    pub fn sync(&self) -> Result<(), GpuError> {
+        let ev = self.flush_with_event();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            ev.wait_blocking()
         }
-        for rb in self.pending_maps.drain(..) {
-            rb.abort_before_submit();
-        }
-        for ev in self.pending_events.drain(..) {
-            ev.complete(Err(GpuError::Cancelled));
+        #[cfg(target_arch = "wasm32")]
+        {
+            drop(ev);
+            Ok(())
         }
     }
 
-    fn submit_internal(&mut self) {
-        if self.submitted_or_aborted {
-            return;
-        }
-        self.submitted_or_aborted = true;
+    /// Discards all currently unsubmitted commands and marks their pending events/readbacks as
+    /// [`GpuError::Cancelled`]. The stream remains usable for subsequent commands.
+    pub fn abort(&self) {
+        self.inner.abort();
+    }
 
-        // 1. Flush upload slabs via `queue.write_buffer` BEFORE `queue.submit`, so all
-        //    `copy_buffer_to_buffer` commands inside `encoder` see the exact staged bytes.
-        let slabs = std::mem::take(&mut self.upload_slabs);
-        for slab in &slabs {
-            if !slab.cpu.is_empty() {
-                self.ctx.queue.write_buffer(&slab.gpu, 0, &slab.cpu);
-            }
-        }
-
-        // 2. Submit command buffer (or an empty command buffer if only events were recorded).
-        let encoder = self.encoder.take().unwrap_or_else(|| {
-            self.ctx.device.create_command_encoder(
-                &wgpu::CommandEncoderDescriptor {
-                    label: self.label.as_deref(),
-                },
-            )
-        });
-        let sub_idx = self.ctx.queue.submit([encoder.finish()]);
-
-        // WebGPU orders future `queue.write_buffer` calls strictly after `sub_idx`, so upload
-        // slabs can be recycled immediately without waiting for GPU completion.
-        for slab in slabs {
-            self.ctx.upload_pool().recycle(slab);
-        }
-
-        // 3. Initiate deferred `map_async` calls strictly AFTER `queue.submit`.
-        let mut needs_poll = false;
-        for rb in self.pending_maps.drain(..) {
-            if rb.start_map_async(sub_idx.clone()) {
-                needs_poll = true;
-            }
-        }
-
-        // 4. Attach a single `on_submitted_work_done` callback to complete all events for this
-        //    submission in one shot.
-        let events = std::mem::take(&mut self.pending_events);
-        if !events.is_empty() {
-            let mut active = Vec::with_capacity(events.len());
-            for ev in events {
-                if ev.mark_submitted(sub_idx.clone()) {
-                    active.push(ev);
-                }
-            }
-            if !active.is_empty() {
-                needs_poll = true;
-                self.ctx.queue.on_submitted_work_done(move || {
-                    for ev in active {
-                        ev.complete(Ok(()));
-                    }
-                });
-            }
-        }
-
-        // 5. Wake the native background poller (no-op on Manual / wasm32).
-        if needs_poll {
-            self.ctx.poller().register_submission(sub_idx);
+    /// Returns an RAII [`StreamScope`] guard that automatically calls [`Self::flush`] when dropped.
+    pub fn scoped(&self) -> StreamScope {
+        StreamScope {
+            stream: self.clone(),
         }
     }
 }
 
-impl Drop for GpuStream {
+/// RAII scope guard created by [`GpuStream::scoped`] that flushes the stream on `Drop`.
+pub struct StreamScope {
+    stream: GpuStream,
+}
+
+impl StreamScope {
+    pub fn stream(&self) -> &GpuStream {
+        &self.stream
+    }
+}
+
+impl Drop for StreamScope {
     fn drop(&mut self) {
-        if !self.submitted_or_aborted && !self.is_empty() {
-            self.submit_internal();
-        }
+        self.stream.flush();
     }
 }

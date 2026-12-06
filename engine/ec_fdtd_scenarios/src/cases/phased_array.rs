@@ -10,12 +10,12 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     field_component::FieldComponent,
-    probes::ProbeSpec,
-    runner::{CurrentSource, GpuCurrentSource, Setup},
+    probes::{ProbeHandle, ProbeSample, ProbeSpec},
+    runner::{Setup, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
-use gpu_common::{GpuContext, primitives::Axis3D};
-use ndarray::{Array2, s};
+use gpu_common::{GpuStream, primitives::Axis3D};
+use ndarray::Array2;
 
 use crate::{
     Scenario,
@@ -306,9 +306,8 @@ pub fn exact_finite_distance_pattern_db(
             let dy = ((py as f64) - (ey as f64)) * dx_m;
             let r = dx.hypot(dy).max(1e-12);
             let kr = k0 * r;
-            // E_z(r) ~ (1/r + 1/(j*k*r^2) - 1/(k^2*r^3)) * exp(-j*k*r)
-            // Note: 1/(j*k*r^2) = -j / (k*r^2)
-            let radial = Complex64::new(1.0 / r - 1.0 / (k0 * k0 * r * r * r), -1.0 / (k0 * r * r));
+            let radial =
+                Complex64::new(1.0 / r - 1.0 / (k0 * k0 * r * r * r), -1.0 / (k0 * r * r));
             let green = radial * Complex64::exp_j(-kr);
             field = field + exc[m] * green;
         }
@@ -322,17 +321,19 @@ pub fn exact_finite_distance_pattern_db(
         .collect()
 }
 
-/// Extracts steady-state Hann-windowed single-frequency DFT radiation pattern `|E_z(theta)|` in dB.
+/// Extracts steady-state Hann-windowed single-frequency DFT radiation pattern `|E_z(theta)|` in dB
+/// from the per-probe histories.
 pub fn extract_probe_pattern_db(
-    raw_probes: &Array2<f32>,
+    histories: &[Vec<ProbeSample<f32>>],
     dt: f64,
     freq_hz: f64,
     geom: &ArrayGeometry,
 ) -> Option<Vec<f64>> {
-    let (n_samples, n_probes) = raw_probes.dim();
+    let n_probes = histories.len();
     if n_probes != geom.probe_radii_m.len() || n_probes == 0 {
         return None;
     }
+    let n_samples = histories.iter().map(Vec::len).min().unwrap_or(0);
     let steps_per_cycle = (1.0 / freq_hz) / dt;
     let min_samples = ((1.5 * steps_per_cycle).round() as usize).max(16);
     if n_samples < min_samples {
@@ -352,10 +353,10 @@ pub fn extract_probe_pattern_db(
     }
 
     let mut mag = Vec::with_capacity(n_probes);
-    for p in 0..n_probes {
+    for (p, hist) in histories.iter().enumerate() {
         let mut phasor = Complex64::ZERO;
         for (k, &c) in carrier.iter().enumerate() {
-            let v = raw_probes[[start + k, p]] as f64;
+            let v = hist[start + k].value as f64;
             phasor = phasor + Complex64::new(c.re * v, c.im * v);
         }
         mag.push(phasor.norm_sqr().sqrt() * geom.probe_radii_m[p]);
@@ -434,23 +435,21 @@ fn measure_hpbw(angles_deg: &[f64], pattern_db: &[f64], peak_idx: usize) -> Opti
 pub struct PhasedArrayScenario {
     spec: PhasedArraySpec,
     geom: ArrayGeometry,
+    sources: Vec<SourceHandle>,
+    arc_probes: Vec<ProbeHandle>,
     z_mid: usize,
     total_steps: usize,
     waveforms: Array2<f32>,
 }
 
 impl PhasedArrayScenario {
-    pub fn build(ctx: GpuContext, spec: PhasedArraySpec) -> Result<(Simulation, Self), String> {
+    pub fn build(stream: GpuStream, spec: PhasedArraySpec) -> Result<(Simulation, Self), String> {
         spec.validate()?;
-        let device = ctx.device.clone();
         let (size, x_array, y_center, z_mid) = spec.grid_dims();
         let dx_m = spec.dx_m();
 
-        let mut setup = Setup::new(device.clone(), size);
-        setup
-            .grid
-            .init_uniform_empty(Vector3::new(dx_m as f32, dx_m as f32, dx_m as f32));
-        setup.grid.pml = PmlConfig {
+        let mut setup = Setup::uniform(size, Vector3::new(dx_m as f32, dx_m as f32, dx_m as f32))?;
+        setup.pml = PmlConfig {
             thickness: Vector3::new(
                 PmlFaceThickness::uniform(DEFAULT_PML_XY),
                 PmlFaceThickness::uniform(DEFAULT_PML_XY),
@@ -459,30 +458,32 @@ impl PhasedArrayScenario {
             ..PmlConfig::uniform(DEFAULT_PML_XY)
         };
 
+        let mut sim = setup.bake_simulation(stream)?;
+
         let z0 = z_mid - DIPOLE_LEN_CELLS / 2;
         let d_cells = spec.spacing_cells();
         let total_span = (spec.num_elements - 1) * d_cells;
         let y_start = y_center - total_span / 2;
 
         let mut element_xy = Vec::with_capacity(spec.num_elements);
+        let mut sources = Vec::with_capacity(spec.num_elements);
         for m in 0..spec.num_elements {
             let ym = y_start + m * d_cells;
             element_xy.push((x_array, ym));
-            let mut src = GpuCurrentSource::new(device.clone(), Some(&format!("elem_{m}")));
-            src.cpu = CurrentSource {
-                offset: Vector3::new(x_array as u32, ym as u32, z0 as u32),
-                size: Vector3::new(1, 1, DIPOLE_LEN_CELLS as u32),
-                direction: Axis3D::Z,
-                value: 0.0,
-            };
-            setup.sources.push(src);
+            let src = sim.add_source(SourceSpec::new(
+                format!("elem_{m}"),
+                Vector3::new(x_array as u32, ym as u32, z0 as u32),
+                Vector3::new(1, 1, DIPOLE_LEN_CELLS as u32),
+                Axis3D::Z,
+                0.0,
+            ))?;
+            sources.push(src);
         }
-
-        let mut sim = Simulation::new_baked(ctx, setup);
 
         let mut probe_xy = Vec::with_capacity(spec.num_probes);
         let mut probe_angles_deg = Vec::with_capacity(spec.num_probes);
         let mut probe_radii_m = Vec::with_capacity(spec.num_probes);
+        let mut arc_probes = Vec::with_capacity(spec.num_probes);
         let r_cells = spec.arc_radius_cells as f64;
         for idx in 0..spec.num_probes {
             let frac = (idx as f64) / ((spec.num_probes - 1) as f64);
@@ -499,14 +500,15 @@ impl PhasedArrayScenario {
             probe_radii_m.push(
                 ((px as f64) - (x_array as f64)).hypot((py as f64) - (y_center as f64)) * dx_m,
             );
-            sim.add_probe(ProbeSpec::point(
+            let probe = sim.add_probe(ProbeSpec::point(
                 format!("arc_{:+03}deg", nom_deg.round() as i32),
                 FieldComponent::Voltage(Axis3D::Z),
                 Vector3::new(px as u32, py as u32, z_mid as u32),
             ))?;
+            arc_probes.push(probe);
         }
 
-        let dt = sim.setup().grid.dt as f64;
+        let dt = sim.dt();
         let steps_per_cycle = (1.0 / spec.freq_hz) / dt;
         let total_steps = (TOTAL_CYCLES * steps_per_cycle).ceil() as usize;
         let t_ramp = RAMP_CYCLES / spec.freq_hz;
@@ -538,6 +540,8 @@ impl PhasedArrayScenario {
             Self {
                 spec,
                 geom,
+                sources,
+                arc_probes,
                 z_mid,
                 total_steps,
                 waveforms,
@@ -575,6 +579,14 @@ impl Scenario for PhasedArrayScenario {
         self.total_steps
     }
 
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
+        self.arc_probes.iter().collect()
+    }
+
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
         if source_idx < self.waveforms.nrows() && step < self.waveforms.ncols() {
             self.waveforms[[source_idx, step]]
@@ -583,11 +595,14 @@ impl Scenario for PhasedArrayScenario {
         }
     }
 
-    fn evaluate(&self, raw_probes: &Array2<f32>, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+        let histories: Vec<Vec<ProbeSample<f32>>> =
+            self.arc_probes.iter().map(ProbeHandle::history).collect();
+        let n_samples = histories.iter().map(Vec::len).min().unwrap_or(0);
         let angles = &self.geom.probe_angles_deg;
         let ff_db = analytical_array_factor_db(&self.spec, angles);
         let ex_db = exact_finite_distance_pattern_db(&self.spec, &self.geom);
-        let sim_db = extract_probe_pattern_db(raw_probes, dt, self.spec.freq_hz, &self.geom);
+        let sim_db = extract_probe_pattern_db(&histories, dt, self.spec.freq_hz, &self.geom);
 
         let info = vec![
             InfoRow::new("Reference", self.spec.reference.clone()),
@@ -622,16 +637,31 @@ impl Scenario for PhasedArrayScenario {
         if let Some(ref s_db) = sim_db {
             pattern_series.push(PlotSeries::solid(
                 "FDTD Simulated",
-                angles.iter().copied().zip(s_db.iter().copied()).map(|(a, g)| [a, g]).collect(),
+                angles
+                    .iter()
+                    .copied()
+                    .zip(s_db.iter().copied())
+                    .map(|(a, g)| [a, g])
+                    .collect(),
             ));
         }
         pattern_series.push(PlotSeries::dashed(
             "Balanis Far-Field AF",
-            angles.iter().copied().zip(ff_db.iter().copied()).map(|(a, g)| [a, g]).collect(),
+            angles
+                .iter()
+                .copied()
+                .zip(ff_db.iter().copied())
+                .map(|(a, g)| [a, g])
+                .collect(),
         ));
         pattern_series.push(PlotSeries::dashed(
             "Exact 3D Finite-R Ref",
-            angles.iter().copied().zip(ex_db.iter().copied()).map(|(a, g)| [a, g]).collect(),
+            angles
+                .iter()
+                .copied()
+                .zip(ex_db.iter().copied())
+                .map(|(a, g)| [a, g])
+                .collect(),
         ));
 
         let mut plots = vec![PlotData {
@@ -641,7 +671,7 @@ impl Scenario for PhasedArrayScenario {
             series: pattern_series,
         }];
 
-        if raw_probes.nrows() >= 2 && raw_probes.ncols() == angles.len() {
+        if n_samples >= 2 && histories.len() == angles.len() {
             let nearest = |target_deg: f64| -> usize {
                 angles
                     .iter()
@@ -658,11 +688,10 @@ impl Scenario for PhasedArrayScenario {
             let idx_neg30 = nearest(-30.0);
 
             let make_wave = |col: usize| -> Vec<[f64; 2]> {
-                raw_probes
-                    .slice(s![.., col])
+                histories[col]
                     .iter()
                     .enumerate()
-                    .map(|(k, &v)| [(k as f64) * dt * 1e9, v as f64])
+                    .map(|(k, s)| [(k as f64) * dt * 1e9, s.value as f64])
                     .collect()
             };
 
@@ -719,8 +748,7 @@ impl Scenario for PhasedArrayScenario {
             }
             return ScenarioReport {
                 summary: format!(
-                    "Collecting steady-state cycles ({}/{} steps)…",
-                    raw_probes.nrows(),
+                    "Collecting steady-state cycles ({n_samples}/{} steps)…",
                     self.total_steps
                 ),
                 info,
@@ -853,10 +881,8 @@ impl Scenario for PhasedArrayScenario {
         }
 
         let summary = format!(
-            "{} ({} steps, main {:+.1}°, r_exact={corr_exact:.4}, r_ff={corr_farfield:.4})",
-            self.spec.label,
-            raw_probes.nrows(),
-            main_deg
+            "{} ({n_samples} steps, main {:+.1}°, r_exact={corr_exact:.4}, r_ff={corr_farfield:.4})",
+            self.spec.label, main_deg
         );
 
         ScenarioReport {

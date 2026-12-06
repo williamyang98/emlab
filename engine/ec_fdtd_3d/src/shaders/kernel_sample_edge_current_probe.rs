@@ -6,7 +6,7 @@ use gpu_common::{
     primitives::Axis3D,
 };
 
-use crate::shaders::kernel_sample_probes::{SampleCursor, ProbeParams};
+use crate::shaders::kernel_sample_probes::ProbeParams;
 
 const _: () = {
     assert!(std::mem::size_of::<ProbeParams>() == 16);
@@ -37,11 +37,10 @@ impl KernelSampleEdgeCurrentProbes {
             label: Some(&format!("{label}:bind_group_layout")),
             entries: &[
                 layout_uniform(0, wgpu::ShaderStages::COMPUTE),        // params
-                layout_uniform(1, wgpu::ShaderStages::COMPUTE),        // cursor
-                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // i_next
-                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // i_prev
-                layout_storage(4, wgpu::ShaderStages::COMPUTE, true),  // probes
-                layout_storage(5, wgpu::ShaderStages::COMPUTE, false), // output
+                layout_storage(1, wgpu::ShaderStages::COMPUTE, true),  // i_next
+                layout_storage(2, wgpu::ShaderStages::COMPUTE, true),  // i_prev
+                layout_storage(3, wgpu::ShaderStages::COMPUTE, true),  // probes
+                layout_storage(4, wgpu::ShaderStages::COMPUTE, false), // output
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -87,7 +86,6 @@ impl KernelSampleEdgeCurrentProbes {
     pub fn create_bind_group(
         &self,
         params: &GpuBufferBinding<ProbeParams>,
-        cursor: &GpuBufferBinding<SampleCursor>,
         i_next: &NdGpuArray<f32, 3>,
         i_prev: &NdGpuArray<f32, 3>,
         probes_buffer: &wgpu::Buffer,
@@ -98,11 +96,10 @@ impl KernelSampleEdgeCurrentProbes {
             layout: &self.bind_group_layout,
             entries: &[
                 bind_gpu_buffer(0, &params.gpu.data),
-                bind_gpu_buffer(1, &cursor.gpu.data),
-                bind_gpu_buffer(2, &i_next.data),
-                bind_gpu_buffer(3, &i_prev.data),
-                bind_gpu_buffer(4, probes_buffer),
-                bind_gpu_buffer(5, output_buffer),
+                bind_gpu_buffer(1, &i_next.data),
+                bind_gpu_buffer(2, &i_prev.data),
+                bind_gpu_buffer(3, probes_buffer),
+                bind_gpu_buffer(4, output_buffer),
             ],
         })
     }

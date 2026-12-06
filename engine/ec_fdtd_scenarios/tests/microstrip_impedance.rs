@@ -5,10 +5,11 @@
 use ec_fdtd_scenarios::{
     ScenarioConfig,
     cases::microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
+    flush_scenario_probes,
     rf_math::median,
+    step_scenario,
 };
 use gpu_common::tests::get_test_context;
-use ndarray::Array2;
 
 #[pollster::test]
 async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
@@ -42,14 +43,14 @@ async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion
     for w in widths {
         let spec = MicrostripSpec::volumetric(format!("w={w}"), w, 4, 0.2e-3, 4.4);
         let f_max = spec.quasi_static_fmax_hz();
-        let (mut sim, scenario) = MicrostripZ0Scenario::build(ctx.clone(), spec)
-            .expect("microstrip scenario build");
-        let dt = sim.setup().grid.dt as f64;
-        let pulse = scenario.pulse_waveform();
-        let wf = Array2::from_shape_vec((1, pulse.len()), pulse.to_vec()).unwrap();
-        sim.run_with_waveforms(&wf, 64, Some(1)).unwrap();
-        let raw = sim.read_probes().await;
-        let net = scenario.extract_network(&raw, dt, 4096);
+        let (mut sim, scenario) =
+            MicrostripZ0Scenario::build(ctx.stream(Some("width_sweep")), spec)
+                .expect("microstrip scenario build");
+        let dt = sim.dt();
+        let n_steps = scenario.pulse_waveform().len();
+        step_scenario(&mut sim, &scenario, n_steps);
+        flush_scenario_probes(&mut sim, &scenario).await;
+        let net = scenario.extract_network(dt, 4096);
 
         let low_z: Vec<f64> = net
             .freqs_hz

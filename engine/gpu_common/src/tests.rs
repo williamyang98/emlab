@@ -66,11 +66,11 @@ where
     [usize; N]: ShapeBuilder<Dim = Dim<[Ix; N]>>,
 {
     let ctx = GpuContext::from_device_queue(device.clone(), queue.clone(), PollMode::Manual);
-    let mut stream = ctx.stream(Some("gpu_common_test_read_array"));
+    let stream = ctx.stream(Some("gpu_common_test_read_array"));
     let rb = stream
         .read_buffer(&gpu.data, 0, gpu.data.size(), PodVecDecoder::<T>::new())
         .expect("test read_buffer must succeed");
-    stream.submit();
+    stream.flush();
     let values = rb.wait_blocking().expect("test readback must succeed");
     Array::from_shape_vec(gpu.shape, values).expect("test readback shape mismatch")
 }

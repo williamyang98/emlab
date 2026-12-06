@@ -1,8 +1,9 @@
 // @bindings(wgpu) kernel_sample_probes
 //
-// Samples and reduces 3D axis-aligned probe regions from one EC-FDTD field buffer into a
-// dense `[sample_index, total_probes]` GPU recording buffer. One 64-thread workgroup handles
-// one probe via parallel tree reduction (zero atomics, deterministic order, 3 storage buffers).
+// Samples and reduces 3D axis-aligned probe regions from one EC-FDTD field buffer into
+// per-probe batch slots in a shared GPU arena buffer (`output[p.output_index]`).
+// One 64-thread workgroup handles one probe via parallel tree reduction (zero atomics,
+// deterministic order, 3 storage buffers + 1 uniform buffer).
 
 struct ComponentParams {
     data_size_x: u32,
@@ -11,33 +12,25 @@ struct ComponentParams {
     probe_count: u32, // 16 bytes
 }
 
-struct SampleCursor {
-    sample_index: u32,
-    total_probes: u32,
-    _pad_0: u32,
-    _pad_1: u32, // 16 bytes
-}
-
 struct ProbeDesc {
     offset_x: u32,
     offset_y: u32,
     offset_z: u32,
-    reduction: u32,     // 0=Sum, 1=Mean, 2=MaxAbs, 3=SumSquares
+    reduction: u32,    // 0=Sum, 1=Mean, 2=MaxAbs, 3=SumSquares
     size_x: u32,
     size_y: u32,
     size_z: u32,
-    output_slot: u32,
-    stride_x: u32,      // spatial subsampling stride >= 1
-    stride_y: u32,      // spatial subsampling stride >= 1
-    stride_z: u32,      // spatial subsampling stride >= 1
-    sample_stride: u32, // temporal stride >= 1 (1 = evaluate every recorded sample)
+    output_index: u32, // exact f32 slot in `output`
+    stride_x: u32,     // spatial subsampling stride >= 1
+    stride_y: u32,     // spatial subsampling stride >= 1
+    stride_z: u32,     // spatial subsampling stride >= 1
+    _pad: u32,
 }
 
 @group(0) @binding(0) var<uniform> params: ComponentParams;
-@group(0) @binding(1) var<uniform> cursor: SampleCursor;
-@group(0) @binding(2) var<storage, read> field: array<f32>;        // shape=[z, y, x]
-@group(0) @binding(3) var<storage, read> probes: array<ProbeDesc>; // length=probe_count
-@group(0) @binding(4) var<storage, read_write> output: array<f32>; // shape=[capacity, total_probes]
+@group(0) @binding(1) var<storage, read> field: array<f32>;        // shape=[z, y, x]
+@group(0) @binding(2) var<storage, read> probes: array<ProbeDesc>; // length >= probe_count
+@group(0) @binding(3) var<storage, read_write> output: array<f32>; // shared per-probe batch arena
 
 const WORKGROUP_SIZE: u32 = 64u;
 const REDUCTION_SUM: u32 = 0u;
@@ -60,15 +53,6 @@ fn main(
 
     let tid = local_id.x;
     let p = probes[probe_idx];
-
-    if (p.sample_stride > 1u && (cursor.sample_index % p.sample_stride) != 0u) {
-        if (tid == 0u) {
-            let prev_index = (cursor.sample_index - 1u) * cursor.total_probes + p.output_slot;
-            let out_index = cursor.sample_index * cursor.total_probes + p.output_slot;
-            output[out_index] = output[prev_index];
-        }
-        return;
-    }
 
     let step_x = max(p.stride_x, 1u);
     let step_y = max(p.stride_y, 1u);
@@ -132,7 +116,6 @@ fn main(
         if (p.reduction == REDUCTION_MEAN && total_elems > 0u) {
             result = result / f32(total_elems);
         }
-        let out_index = cursor.sample_index * cursor.total_probes + p.output_slot;
-        output[out_index] = result;
+        output[p.output_index] = result;
     }
 }
