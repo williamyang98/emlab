@@ -1,14 +1,13 @@
 """Concise Python-authored end-to-end RF smoke tests.
 
-Full parametric microstrip Z0, stepped-impedance S-parameter, zero-thickness PEC sheet,
-and lumped-element validation suites live in Rust (`engine/ec_fdtd_scenarios/tests/`).
-These smoke tests verify that a user authoring a complete RF workflow from scratch in Python
-(`Simulation(...)`, `edit_materials`, `add_pec_sheet`, `add_lumped_resistor`,
-`add_microstrip_port`, `run_until_decayed`, and `ec_fdtd.rf`) obtains accurate RF results.
+Verifies that a user authoring a complete RF workflow from scratch in Python using the
+async-stream API (`Setup`, `bake_simulation`, `add_source`, `add_microstrip_port`,
+batched `sample_probes`, `batch_size=1` energy stop loop, and `ec_fdtd.rf`) obtains accurate RF results.
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 
 import numpy as np
@@ -34,6 +33,55 @@ def _bipolar_gaussian(dt: float, f_max_hz: float, num_steps: int) -> np.ndarray:
     return pulse.astype(np.float32)
 
 
+async def _run_until_decayed(
+    sim: ec_fdtd.Simulation,
+    source: ec_fdtd.SourceHandle,
+    waveforms: np.ndarray,
+    probe_handles: list[ec_fdtd.ProbeHandle],
+    *,
+    decay_db: float = -50.0,
+    check_every: int = 64,
+    max_steps: int = 2800,
+) -> tuple[bool, float]:
+    """Composable async-stream energy-decay stop loop using a 3-axis domain energy vector probe."""
+    e_probe = sim.add_domain_energy_vector_probe("e_v", field="v", batch_size=1)
+    threshold_ratio = 10.0 ** (decay_db / 10.0)
+    peak_energy = 0.0
+    final_db = 0.0
+    converged = False
+    n_wf = len(waveforms)
+
+    for step in range(max_steps):
+        val = float(waveforms[step]) if step < n_wf else 0.0
+        sim.update_source(source, val)
+        sim.step()
+        sim.sample_probes(probe_handles)
+
+        if step >= n_wf and (step - n_wf) % check_every == check_every - 1:
+            res = await sim.sample_vector_probe(e_probe)
+            assert res is not None
+            _, vec = res
+            e_now = float(np.sum(vec[0]))
+            if e_now > peak_energy:
+                peak_energy = e_now
+            if peak_energy > 0.0:
+                ratio = max(e_now / peak_energy, 1e-30)
+                final_db = 10.0 * math.log10(ratio)
+                if ratio <= threshold_ratio:
+                    converged = True
+                    break
+        elif step < n_wf and step % check_every == check_every - 1:
+            res = await sim.sample_vector_probe(e_probe)
+            if res is not None:
+                e_now = float(np.sum(res[1][0]))
+                if e_now > peak_energy:
+                    peak_energy = e_now
+
+    sim.flush_probes(probe_handles)
+    sim.flush()
+    return converged, final_db
+
+
 def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
     dx = 0.2e-3
     w_cells, h_cells = 8, 4
@@ -49,37 +97,39 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
     tr_y0 = (ny - w_cells) // 2
     tr_y1 = tr_y0 + w_cells
 
-    sim = ec_fdtd.Simulation(
+    setup = ec_fdtd.Setup(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=(pml_x, pml_y, pml_z),
     )
-    with sim.edit_materials(bake=False) as m:
-        m.epsilon_r[gnd_z:sub_z1, :, :] = ec_fdtd.FR4_EPSILON_R
+    setup.epsilon_r[gnd_z:sub_z1, :, :] = ec_fdtd.FR4_EPSILON_R
 
-    sim.add_pec_sheet("z", gnd_z, (0, nx), (0, ny))
-    sim.add_pec_sheet("z", sub_z1, (0, nx), (tr_y0, tr_y1))
-    sim.add_current_source((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
+    setup.add_pec_sheet("z", gnd_z, (0, nx), (0, ny))
+    setup.add_pec_sheet("z", sub_z1, (0, nx), (tr_y0, tr_y1))
+
+    sim = setup.bake_simulation()
+    src = sim.add_source((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
     p1 = sim.add_microstrip_port("p1", p1_x, (tr_y0, tr_y1), (gnd_z, sub_z1), sub_z1)
     p2 = sim.add_microstrip_port("p2", p2_x, (tr_y0, tr_y1), (gnd_z, sub_z1), sub_z1)
-    sim.bake_materials()
 
     f_max_hz = C0_SI / (10.0 * math.sqrt(ec_fdtd.FR4_EPSILON_R) * dx)
     pulse = _bipolar_gaussian(sim.dt, f_max_hz=f_max_hz, num_steps=260)
-    decay = sim.run_until_decayed(
-        waveforms=pulse,
-        decay_db=-50.0,
-        check_every=64,
-        max_steps=2800,
-        batch_size=64,
-        record_stride=1,
+    converged, final_db = asyncio.run(
+        _run_until_decayed(
+            sim,
+            src,
+            pulse,
+            p1.handles() + p2.handles(),
+            decay_db=-50.0,
+            check_every=64,
+            max_steps=2800,
+        )
     )
-    assert decay.converged
-    assert decay.final_decay_db <= -50.0
+    assert converged
+    assert final_db <= -50.0
 
-    raw = sim.read_probes()
-    v1_t, i1_t = p1.extract_vi(raw)
-    v2_t, i2_t = p2.extract_vi(raw)
+    v1_t, i1_t = p1.wait_vi()
+    v2_t, i2_t = p2.wait_vi()
     net = extract_two_port_network(
         v1_t=v1_t,
         i1_t=i1_t,
@@ -88,7 +138,9 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
         dt=sim.dt,
         port_separation_m=(p2_x - p1_x) * dx,
     )
-    hj = microstrip_hammerstad_jensen(w_cells * dx, h_cells * dx, ec_fdtd.FR4_EPSILON_R, thickness_m=0.0)
+    hj = microstrip_hammerstad_jensen(
+        w_cells * dx, h_cells * dx, ec_fdtd.FR4_EPSILON_R, thickness_m=0.0
+    )
     band = (net.freqs_hz >= 4e9) & (net.freqs_hz <= 14e9)
     z0_sim = float(np.median(net.z0_port1[band].real))
     eps_sim = float(np.median(net.eps_eff[band]))
@@ -111,30 +163,48 @@ def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
     tr_y0 = (ny - w_cells) // 2
     tr_y1 = tr_y0 + w_cells
 
+    ctx = ec_fdtd.GpuContext()
+
     def run_case(load_kind: str) -> tuple[np.ndarray, float]:
-        sim = ec_fdtd.Simulation(
+        setup = ec_fdtd.Setup(
             size=(nx, ny, nz),
             cell_spacing=(dx, dx, dx),
             pml=(pml_x, pml_y, pml_z),
         )
-        with sim.edit_materials(bake=False) as m:
-            m.epsilon_r[gnd_z:sub_z1, :, :] = ec_fdtd.FR4_EPSILON_R
-        sim.add_pec_sheet("z", gnd_z, (0, nx), (0, ny))
+        setup.epsilon_r[gnd_z:sub_z1, :, :] = ec_fdtd.FR4_EPSILON_R
+        setup.add_pec_sheet("z", gnd_z, (0, nx), (0, ny))
         trace_end_x = nx if load_kind == "ref" else load_x + 1
-        sim.add_pec_sheet("z", sub_z1, (src_x, trace_end_x), (tr_y0, tr_y1))
-        sim.add_lumped_resistor((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z", r_ohms=50.0)
+        setup.add_pec_sheet("z", sub_z1, (src_x, trace_end_x), (tr_y0, tr_y1))
+        setup.add_lumped_resistor(
+            (src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z", r_ohms=50.0
+        )
         if load_kind == "matched":
-            sim.add_lumped_resistor((load_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z", r_ohms=50.0)
+            setup.add_lumped_resistor(
+                (load_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z", r_ohms=50.0
+            )
         elif load_kind == "short":
-            sim.add_lumped_pec((load_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
-        sim.add_current_source((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
+            setup.add_lumped_pec(
+                (load_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z"
+            )
+
+        sim = setup.bake_simulation(context=ctx)
+        src = sim.add_source((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
         p1 = sim.add_microstrip_port("p1", p1_x, (tr_y0, tr_y1), (gnd_z, sub_z1), sub_z1)
-        sim.bake_materials()
 
         f_max_hz = C0_SI / (10.0 * math.sqrt(ec_fdtd.FR4_EPSILON_R) * dx)
         pulse = _bipolar_gaussian(sim.dt, f_max_hz=f_max_hz, num_steps=260)
-        sim.run_until_decayed(waveforms=pulse, decay_db=-50.0, check_every=64, max_steps=2600, batch_size=64)
-        v1_t, _ = p1.extract_vi(sim.read_probes())
+        asyncio.run(
+            _run_until_decayed(
+                sim,
+                src,
+                pulse,
+                p1.handles(),
+                decay_db=-50.0,
+                check_every=64,
+                max_steps=2600,
+            )
+        )
+        v1_t, _ = p1.wait_vi()
         return v1_t, sim.dt
 
     v_ref, dt = run_case("ref")

@@ -13,8 +13,7 @@ use ec_fdtd_3d::{
     grid::FR4_EPSILON_R,
     lumped::{LumpedElement, PecSheet},
     probes::ProbeSpec,
-    runner::{CurrentSource, GpuCurrentSource, Setup},
-    simulation::Simulation,
+    runner::{Setup, SourceSpec},
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::s;
@@ -25,68 +24,72 @@ fn main() -> anyhow::Result<()> {
     let ctx = init_wgpu_blocking()?;
 
     let size = Vector3::new(96, 48, 20);
-    let mut setup = Setup::new(ctx.device.clone(), size);
-    setup
-        .grid
-        .init_uniform_empty(Vector3::new(0.2e-3, 0.2e-3, 0.2e-3));
+    let mut setup = Setup::uniform(size, Vector3::new(0.2e-3, 0.2e-3, 0.2e-3))
+        .map_err(anyhow::Error::msg)?;
     let mut pml = PmlConfig::uniform(6);
     pml.thickness.z = PmlFaceThickness::uniform(4);
-    setup.grid.pml = pml;
+    setup.pml = pml;
 
     let z_gnd = 5;
     let z_sub_end = 9;
     let y0 = size.y / 2 - 2;
     let y1 = size.y / 2 + 2;
     setup
-        .grid
         .epsilon_r
-        .cpu
         .slice_mut(s![z_gnd..z_sub_end, .., ..])
         .fill(FR4_EPSILON_R);
-
-    let mut src = GpuCurrentSource::new(ctx.device.clone(), Some("launch"));
-    src.cpu = CurrentSource {
-        offset: Vector3::new(10, y0 as u32, z_gnd as u32),
-        size: Vector3::new(1, (y1 - y0) as u32, (z_sub_end - z_gnd) as u32),
-        direction: Axis3D::Z,
-        value: 1.0,
-    };
-    setup.sources.push(src);
-
-    let mut sim = Simulation::new(ctx.clone(), setup);
-    sim.add_pec_sheet(PecSheet::xy(z_gnd, 0..size.x, 0..size.y))
+    setup
+        .add_pec_sheet(PecSheet::xy(z_gnd, 0..size.x, 0..size.y))
         .map_err(anyhow::Error::msg)?;
-    sim.add_pec_sheet(PecSheet::xy(z_sub_end, 8..size.x - 8, y0..y1))
+    setup
+        .add_pec_sheet(PecSheet::xy(z_sub_end, 8..size.x - 8, y0..y1))
         .map_err(anyhow::Error::msg)?;
-    sim.add_lumped_element(LumpedElement::resistor(
-        Axis3D::Z,
-        Vector3::new((size.x - 10) as u32, y0 as u32, z_gnd as u32),
-        Vector3::new(1, (y1 - y0) as u32, (z_sub_end - z_gnd) as u32),
-        50.0,
-    ))
-    .map_err(anyhow::Error::msg)?;
-    sim.bake_materials();
+    setup
+        .add_lumped_element(LumpedElement::resistor(
+            Axis3D::Z,
+            Vector3::new((size.x - 10) as u32, y0 as u32, z_gnd as u32),
+            Vector3::new(1, (y1 - y0) as u32, (z_sub_end - z_gnd) as u32),
+            50.0,
+        ))
+        .map_err(anyhow::Error::msg)?;
 
-    sim.add_probe(ProbeSpec::line_voltage(
-        "port1_v",
-        Axis3D::Z,
-        Vector3::new(22, (y0 + y1) as u32 / 2, z_gnd as u32),
-        (z_sub_end - z_gnd) as u32,
-    ))
-    .map_err(anyhow::Error::msg)?;
-    sim.add_probe(ProbeSpec::line_voltage(
-        "port2_v",
-        Axis3D::Z,
-        Vector3::new((size.x - 20) as u32, (y0 + y1) as u32 / 2, z_gnd as u32),
-        (z_sub_end - z_gnd) as u32,
-    ))
-    .map_err(anyhow::Error::msg)?;
-    sim.add_probe(ProbeSpec::point(
-        "near_field",
-        FieldComponent::Voltage(Axis3D::Z),
-        Vector3::new(48, (y1 + 4) as u32, z_sub_end as u32),
-    ))
-    .map_err(anyhow::Error::msg)?;
+    let mut sim = setup
+        .bake_simulation(ctx.stream(Some("running_demo")))
+        .map_err(anyhow::Error::msg)?;
+
+    let launch_src = sim
+        .add_source(SourceSpec::new(
+            "launch",
+            Vector3::new(10, y0 as u32, z_gnd as u32),
+            Vector3::new(1, (y1 - y0) as u32, (z_sub_end - z_gnd) as u32),
+            Axis3D::Z,
+            1.0,
+        ))
+        .map_err(anyhow::Error::msg)?;
+
+    let p1 = sim
+        .add_probe(ProbeSpec::line_voltage(
+            "port1_v",
+            Axis3D::Z,
+            Vector3::new(22, (y0 + y1) as u32 / 2, z_gnd as u32),
+            (z_sub_end - z_gnd) as u32,
+        ))
+        .map_err(anyhow::Error::msg)?;
+    let p2 = sim
+        .add_probe(ProbeSpec::line_voltage(
+            "port2_v",
+            Axis3D::Z,
+            Vector3::new((size.x - 20) as u32, (y0 + y1) as u32 / 2, z_gnd as u32),
+            (z_sub_end - z_gnd) as u32,
+        ))
+        .map_err(anyhow::Error::msg)?;
+    let p3 = sim
+        .add_probe(ProbeSpec::point(
+            "near_field",
+            FieldComponent::Voltage(Axis3D::Z),
+            Vector3::new(48, (y1 + 4) as u32, z_sub_end as u32),
+        ))
+        .map_err(anyhow::Error::msg)?;
 
     let options = LaunchOptions {
         window_title: "EC-FDTD Running Simulation Demo".to_owned(),
@@ -100,11 +103,15 @@ fn main() -> anyhow::Result<()> {
     while win.is_open() {
         if last_step.elapsed() >= Duration::from_millis(16) {
             last_step = Instant::now();
-            let t = step_idx as f32;
-            let val = (-(t - 24.0) / 6.0) * (-0.5 * ((t - 24.0) / 6.0).powi(2)).exp() * 2.0;
-            let _ = sim.set_source_value(0, val);
-            sim.run_steps(2, 2, Some(1));
-            step_idx += 2;
+            for _ in 0..2 {
+                let t = step_idx as f32;
+                let val = (-(t - 24.0) / 6.0) * (-0.5 * ((t - 24.0) / 6.0).powi(2)).exp() * 2.0;
+                let _ = sim.update_source(launch_src, val);
+                sim.step();
+                let _ = sim.sample_probes(&[&p1, &p2, &p3]);
+                step_idx += 1;
+            }
+            sim.flush();
             if !win.poll(Some(&mut sim), Duration::ZERO, true)? {
                 break;
             }

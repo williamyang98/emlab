@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 
-from .._ec_fdtd import COPPER_SIGMA, FR4_EPSILON_R, GpuContext, Simulation
+from .._ec_fdtd import COPPER_SIGMA, FR4_EPSILON_R, GpuContext, Setup, Simulation, SourceHandle
 from .formulas import MicrostripAnalytics, microstrip_hammerstad_jensen, microstrip_wheeler
 from .network import TwoPortNetworkResult, extract_two_port_network, recommended_gaussian_pulse
 from .probes import PortProbeGroup, add_microstrip_port_probes, extract_port_vi
@@ -250,6 +250,7 @@ class MicrostripTestbench:
     """Assembled microstrip simulation ready for broadband pulse excitation and RF extraction."""
 
     sim: Simulation
+    source: SourceHandle
     port1: PortProbeGroup
     port2: PortProbeGroup
     port_separation_m: float
@@ -258,11 +259,10 @@ class MicrostripTestbench:
         self,
         num_steps: int,
         f_max_hz: float,
-        batch_size: int = 64,
         record_stride: int = 1,
         z_ref_ohms: float | None = None,
         nfft: int | None = None,
-    ) -> tuple[TwoPortNetworkResult, NDArray[np.float32]]:
+    ) -> TwoPortNetworkResult:
         """Excite Port 1 with a Gaussian pulse, run on GPU, and extract 2-port RF parameters."""
         pulse = recommended_gaussian_pulse(
             dt=self.sim.dt,
@@ -270,12 +270,18 @@ class MicrostripTestbench:
             num_steps=num_steps,
         )
         self.sim.reset_fields()
-        self.sim.run_with_waveforms(pulse, batch_size=batch_size, record_stride=record_stride)
-        raw_probes = self.sim.read_probes()
+        probes = self.port1.handles() + self.port2.handles()
+        with self.sim.stream():
+            for step in range(num_steps):
+                self.sim.update_source(self.source, float(pulse[step]))
+                self.sim.step()
+                if step % record_stride == 0:
+                    self.sim.sample_probes(probes)
+            self.sim.flush_probes(probes)
 
-        v1_t, i1_t = extract_port_vi(raw_probes, self.port1)
-        v2_t, i2_t = extract_port_vi(raw_probes, self.port2)
-        network = extract_two_port_network(
+        v1_t, i1_t = extract_port_vi(self.port1)
+        v2_t, i2_t = extract_port_vi(self.port2)
+        return extract_two_port_network(
             v1_t=v1_t,
             i1_t=i1_t,
             v2_t=v2_t,
@@ -286,7 +292,6 @@ class MicrostripTestbench:
             record_stride=record_stride,
             nfft=nfft,
         )
-        return network, raw_probes
 
 
 def build_microstrip_testbench(
@@ -296,12 +301,10 @@ def build_microstrip_testbench(
     """Construct a baked uniform microstrip simulation with launch source and two (V, I) ports."""
     nx, ny, nz = spec.grid_size
     dx = spec.cell_size_m
-    sim = Simulation(
+    setup = Setup(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=(spec.pml_x_cells, spec.pml_y_cells, spec.pml_z_cells),
-        bake=False,
-        context=context,
     )
 
     gnd_z0, gnd_z1 = spec.ground_z_range
@@ -309,26 +312,24 @@ def build_microstrip_testbench(
     tr_z0, tr_z1 = spec.trace_z_range
     tr_y0, tr_y1 = spec.trace_y_range
 
-    # Full-width ground plane and dielectric substrate extending into PMLs
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(0, 0, gnd_z0),
         size=(nx, ny, gnd_z1 - gnd_z0),
         sigma_k=spec.conductor_sigma,
     )
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(0, 0, sub_z0),
         size=(nx, ny, sub_z1 - sub_z0),
         epsilon_r=spec.epsilon_r,
     )
-    # Signal trace spanning full X into both -x and +x CPMLs
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(0, tr_y0, tr_z0),
         size=(nx, tr_y1 - tr_y0, tr_z1 - tr_z0),
         sigma_k=spec.conductor_sigma,
     )
 
-    # Vertical current sheet source spanning the substrate beneath the signal trace
-    sim.add_current_source(
+    sim = setup.bake_simulation(context=context)
+    source = sim.add_source(
         offset=(spec.source_x, tr_y0, sub_z0),
         size=(1, spec.trace_width_cells + 1, spec.substrate_height_cells),
         direction="z",
@@ -361,9 +362,9 @@ def build_microstrip_testbench(
         loop_margin_z=spec.loop_margin_z,
     )
 
-    sim.bake_materials()
     return MicrostripTestbench(
         sim=sim,
+        source=source,
         port1=port1,
         port2=port2,
         port_separation_m=spec.port_separation_m,
@@ -377,12 +378,10 @@ def build_stepped_microstrip_testbench(
     """Construct a baked stepped-impedance microstrip (feed -> mismatched section -> feed)."""
     nx, ny, nz = spec.grid_size
     dx = spec.cell_size_m
-    sim = Simulation(
+    setup = Setup(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=(spec.pml_x_cells, spec.pml_y_cells, spec.pml_z_cells),
-        bake=False,
-        context=context,
     )
 
     gnd_z0, gnd_z1 = spec.ground_z_range
@@ -392,35 +391,35 @@ def build_stepped_microstrip_testbench(
     sec_y0, sec_y1 = spec.section_y_range
     step_x0, step_x1 = spec.step_x_range
 
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(0, 0, gnd_z0),
         size=(nx, ny, gnd_z1 - gnd_z0),
         sigma_k=spec.conductor_sigma,
     )
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(0, 0, sub_z0),
         size=(nx, ny, sub_z1 - sub_z0),
         epsilon_r=spec.epsilon_r,
     )
 
-    # Feed line left of step, mismatched central section, feed line right of step
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(0, feed_y0, tr_z0),
         size=(step_x0, feed_y1 - feed_y0, tr_z1 - tr_z0),
         sigma_k=spec.conductor_sigma,
     )
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(step_x0, sec_y0, tr_z0),
         size=(step_x1 - step_x0, sec_y1 - sec_y0, tr_z1 - tr_z0),
         sigma_k=spec.conductor_sigma,
     )
-    sim.fill_material_box(
+    setup.fill_material_box(
         offset=(step_x1, feed_y0, tr_z0),
         size=(nx - step_x1, feed_y1 - feed_y0, tr_z1 - tr_z0),
         sigma_k=spec.conductor_sigma,
     )
 
-    sim.add_current_source(
+    sim = setup.bake_simulation(context=context)
+    source = sim.add_source(
         offset=(spec.source_x, feed_y0, sub_z0),
         size=(1, spec.feed_width_cells + 1, spec.substrate_height_cells),
         direction="z",
@@ -453,9 +452,9 @@ def build_stepped_microstrip_testbench(
         loop_margin_z=spec.loop_margin_z,
     )
 
-    sim.bake_materials()
     return MicrostripTestbench(
         sim=sim,
+        source=source,
         port1=port1,
         port2=port2,
         port_separation_m=spec.port_separation_m,

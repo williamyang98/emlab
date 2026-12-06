@@ -12,7 +12,7 @@ from typing import TypeAlias
 import numpy as np
 from numpy.typing import NDArray
 
-from .._ec_fdtd import PortProbe, Simulation
+from .._ec_fdtd import DEFAULT_PROBE_BATCH_SIZE, PortProbe, Simulation
 
 PortProbeGroup: TypeAlias = PortProbe
 
@@ -29,6 +29,7 @@ def add_microstrip_port_probes(
     loop_margin_y: int = 2,
     loop_margin_z: int = 2,
     spatial_average_x: bool = True,
+    batch_size: int = DEFAULT_PROBE_BATCH_SIZE,
 ) -> PortProbe:
     """Register GPU probes for voltage V(t) and Ampere-loop current I(t) at plane ``x = x_index``."""
     return sim.add_microstrip_port(
@@ -40,12 +41,12 @@ def add_microstrip_port_probes(
         loop_margin_y=loop_margin_y,
         loop_margin_z=loop_margin_z,
         spatial_average_x=spatial_average_x,
+        batch_size=batch_size,
     )
 
 
 def extract_port_vi(
-    probe_matrix: NDArray[np.float32] | NDArray[np.float64],
     port: PortProbe,
 ) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-    """Extract time-domain ``(V(t), I(t))`` in Volts and Amperes for a :class:`PortProbe`."""
-    return port.extract_vi(probe_matrix)
+    """Wait for all in-flight batches and extract time-domain ``(V(t), I(t))`` in Volts and Amperes."""
+    return port.wait_vi()

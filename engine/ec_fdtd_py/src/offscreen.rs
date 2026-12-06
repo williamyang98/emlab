@@ -1,23 +1,18 @@
-//! Python bindings for headless GPU offscreen rendering (`OffscreenRenderer`),
-//! programmable camera configs (`VolumeCamera`, `SliceCamera`), and non-blocking
-//! frame readbacks (`PendingImageReadback`).
-
 use cgmath::Vector3;
-use gpu_common::primitives::Axis3D;
+use ec_fdtd_3d::FieldData;
+use gpu_common::{GpuReadback, GpuStream, primitives::Axis3D};
+use ndarray::Array3;
 use numpy::{IntoPyArray, PyArray3};
 use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
+    exceptions::{PyRuntimeError, PyTypeError, PyValueError},
     prelude::*,
 };
-use visualiser_ui::{
+use visualise_running::visualiser_ui::{
     ec_fdtd_3d_viewer::Quantity,
-    offscreen::{OffscreenRenderer, PendingImageReadback, SliceCameraConfig, VolumeCameraConfig},
+    offscreen::{OffscreenRenderer, SliceCameraConfig, VolumeCameraConfig},
 };
 
-use crate::{
-    PyFieldView, PyGpuContext, PyGpuStream, PySimulation, await_via_helper, invoke_py_callback,
-    parse::parse_axis, resolve_context,
-};
+use crate::{PyFieldData, PyGpuStream, PySimulation, parse::parse_axis};
 
 pub(crate) fn parse_quantity(s: &str) -> PyResult<Quantity> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -78,10 +73,7 @@ fn check_rgba(v: (f32, f32, f32, f32), name: &str) -> PyResult<[f32; 4]> {
 }
 
 /// Programmable 3D ray-marched volume camera & transfer-function configuration.
-///
-/// Can be passed to `OffscreenRenderer.render_volume(...)`, `OffscreenRenderer.begin_render_volume(...)`,
-/// or applied live to a native `Window.set_volume_camera(...)`.
-#[pyclass(name = "VolumeCamera")]
+#[pyclass(name = "VolumeCamera", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone, Debug)]
 pub struct PyVolumeCamera {
     pub(crate) inner: VolumeCameraConfig,
@@ -146,14 +138,12 @@ impl PyVolumeCamera {
         Ok(Self { inner: cfg })
     }
 
-    /// Returns the default auto-fitted `(target, distance)` in grid-cell units for `size = (nx, ny, nz)`.
     #[staticmethod]
     fn fit_to_size(size: (usize, usize, usize)) -> ((f32, f32, f32), f32) {
         let (t, dist) = VolumeCameraConfig::default_fit(Vector3::new(size.0, size.1, size.2));
         ((t[0], t[1], t[2]), dist)
     }
 
-    /// Positions the camera in grid-cell coordinates looking from `position` toward `target`.
     fn look_at(&mut self, position: (f32, f32, f32), target: (f32, f32, f32)) -> PyResult<()> {
         let p = check_vec3_finite(position, "position")?;
         let t = check_vec3_finite(target, "target")?;
@@ -335,7 +325,7 @@ impl PyVolumeCamera {
 }
 
 /// Programmable 2D Z-slice camera & colormap configuration.
-#[pyclass(name = "SliceCamera")]
+#[pyclass(name = "SliceCamera", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone, Debug)]
 pub struct PySliceCamera {
     pub(crate) inner: SliceCameraConfig,
@@ -479,84 +469,108 @@ impl PySliceCamera {
         self.inner.mask_colour = check_rgba(val, "mask_colour")?;
         Ok(())
     }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "SliceCamera(quantity='{}', axis='{}', z_slice={}, scale_db={:.1}, zoom={:?})",
-            quantity_name(self.inner.quantity),
-            axis_name(self.inner.axis),
-            self.inner.z_slice,
-            self.inner.scale_db,
-            self.inner.zoom,
-        )
-    }
 }
 
-/// Non-blocking in-flight GPU-to-CPU RGBA frame readback started by `OffscreenRenderer`.
-#[pyclass(name = "ImageReadback")]
+/// Non-blocking GPU-to-CPU handle for an offscreen RGBA8 frame (`(height, width, 4)` `uint8`).
+///
+/// Directly awaitable in `asyncio` (`await renderer.render_volume()`) and deadlock-free (waiting
+/// or awaiting automatically flushes the originating `GpuStream` if still encoded).
+#[pyclass(name = "ImageReadback", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PyImageReadback {
-    pending: Option<PendingImageReadback>,
+    pending: Option<GpuReadback<Array3<u8>>>,
+}
+
+impl PyImageReadback {
+    pub(crate) fn new(pending: GpuReadback<Array3<u8>>) -> Self {
+        Self {
+            pending: Some(pending),
+        }
+    }
 }
 
 #[pymethods]
 impl PyImageReadback {
     #[getter]
     fn is_consumed(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_none_or(PendingImageReadback::is_consumed)
+        self.pending.is_none()
     }
 
-    /// Polls the GPU non-blockingly and returns an `(height, width, 4)` `uint8` RGBA NumPy array
-    /// once ready, or `None` if the GPU copy/map is still in flight (or already consumed).
     fn try_take<'py>(&mut self, py: Python<'py>) -> PyResult<Option<Bound<'py, PyArray3<u8>>>> {
-        let Some(pending) = self.pending.as_mut() else {
+        let Some(p) = self.pending.as_mut() else {
             return Ok(None);
         };
-        let Some(img) = pending
-            .try_take()
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-        else {
-            return Ok(None);
-        };
-        self.pending = None;
-        Ok(Some(img.into_pyarray(py)))
-    }
-
-    /// Registers a one-shot callback invoked when the GPU readback completes (or immediately if
-    /// already ready). Designed for `loop.call_soon_threadsafe(...)` in `asyncio`.
-    fn on_ready(&self, callback: Py<PyAny>) {
-        match self.pending.as_ref() {
-            Some(pending) => {
-                pending.on_ready(move || invoke_py_callback(callback));
+        match p.try_take() {
+            Ok(Some(img)) => {
+                self.pending = None;
+                Ok(Some(img.into_pyarray(py)))
             }
-            None => invoke_py_callback(callback),
+            Ok(None) => Ok(None),
+            Err(err) => {
+                self.pending = None;
+                Err(PyRuntimeError::new_err(err.to_string()))
+            }
         }
     }
 
-    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        await_via_helper(slf.py(), slf.as_any(), "_await_readback")
+    fn on_ready(&self, callback: Py<PyAny>) -> PyResult<()> {
+        let Some(p) = self.pending.as_ref() else {
+            return Err(PyRuntimeError::new_err("ImageReadback was already consumed"));
+        };
+        p.on_ready(move || {
+            Python::attach(|py| {
+                let _ = callback.call0(py);
+            });
+        });
+        Ok(())
     }
 
-    /// Releases the GIL and blocks until the GPU frame readback completes.
     fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let pending = self.pending.take().ok_or_else(|| {
-            PyRuntimeError::new_err("ImageReadback has already been consumed")
-        })?;
+        let Some(p) = self.pending.take() else {
+            return Err(PyRuntimeError::new_err("ImageReadback was already consumed"));
+        };
         let img = py
-            .detach(move || pending.wait_blocking())
+            .detach(move || p.wait_blocking())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(img.into_pyarray(py))
     }
+
+    fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_readback", (slf,))?;
+        Ok(coro.call_method0("__await__")?.unbind())
+    }
 }
 
-/// Headless GPU offscreen renderer producing `(height, width, 4)` `uint8` RGBA frames.
+pub(crate) fn extract_field_data_and_stream(
+    target: &Bound<'_, PyAny>,
+    stream: Option<&PyGpuStream>,
+) -> PyResult<(FieldData, GpuStream)> {
+    if let Ok(sim) = target.extract::<PyRef<'_, PySimulation>>() {
+        let fd = sim.sim().field_data();
+        let st = match stream {
+            Some(s) => s.inner.clone(),
+            None => sim.sim().stream(),
+        };
+        return Ok((fd, st));
+    }
+    if let Ok(fd) = target.extract::<PyRef<'_, PyFieldData>>() {
+        let Some(s) = stream else {
+            return Err(PyValueError::new_err(
+                "Passing FieldData requires an explicit `stream=GpuStream` argument",
+            ));
+        };
+        return Ok((fd.inner.clone(), s.inner.clone()));
+    }
+    Err(PyTypeError::new_err(
+        "Expected a Simulation or FieldData instance",
+    ))
+}
+
+/// Stream-ordered headless GPU offscreen renderer bound to `(FieldData, GpuStream)`.
 ///
-/// Shares GPU buffers zero-copy with any `Simulation` created on the same `GpuContext`.
-/// Supports synchronous `render_volume`/`render_slice`, pipelined non-blocking
-/// `begin_render_volume`/`begin_render_slice`, and explicit stream composition via
-/// `encode_render_volume`/`encode_render_slice`.
-#[pyclass(name = "OffscreenRenderer")]
+/// Shares the simulation's GPU buffers zero-copy and synchronizes with `sim.step()` purely
+/// through call order on the shared `GpuStream`.
+#[pyclass(name = "OffscreenRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PyOffscreenRenderer {
     inner: OffscreenRenderer,
 }
@@ -564,167 +578,49 @@ pub struct PyOffscreenRenderer {
 #[pymethods]
 impl PyOffscreenRenderer {
     #[new]
-    #[pyo3(signature = (width = 640, height = 480, context = None))]
-    fn new(width: u32, height: u32, context: Option<&PyGpuContext>) -> PyResult<Self> {
-        let ctx = resolve_context(context)?;
-        let inner = OffscreenRenderer::new(ctx, width, height)
+    #[pyo3(signature = (target, width = 640, height = 480, stream = None))]
+    fn new(
+        target: &Bound<'_, PyAny>,
+        width: u32,
+        height: u32,
+        stream: Option<&PyGpuStream>,
+    ) -> PyResult<Self> {
+        let (field_data, gpu_stream) = extract_field_data_and_stream(target, stream)?;
+        let inner = OffscreenRenderer::new(field_data, gpu_stream, width, height)
             .map_err(PyValueError::new_err)?;
         Ok(Self { inner })
     }
 
     #[getter]
-    fn width(&self) -> u32 {
-        self.inner.width()
+    fn size(&self) -> (u32, u32) {
+        (self.inner.width(), self.inner.height())
     }
 
-    #[getter]
-    fn height(&self) -> u32 {
-        self.inner.height()
+    fn stream(&self) -> PyGpuStream {
+        PyGpuStream::new(self.inner.stream().clone())
     }
 
     fn resize(&mut self, width: u32, height: u32) -> PyResult<()> {
-        self.inner
-            .resize(width, height)
-            .map_err(PyValueError::new_err)
+        self.inner.resize(width, height).map_err(PyValueError::new_err)
     }
 
-    /// Encodes a 3D ray-marched volume render + readback onto an explicit `GpuStream`.
-    /// Accepts either a `Simulation` or a detached `FieldView`.
-    #[pyo3(signature = (stream, sim, camera = None))]
-    fn encode_render_volume(
-        &mut self,
-        stream: &mut PyGpuStream,
-        sim: &Bound<'_, PyAny>,
-        camera: Option<&PyVolumeCamera>,
-    ) -> PyResult<PyImageReadback> {
-        let default_cfg = VolumeCameraConfig::default();
-        let cfg = camera.map_or(&default_cfg, |c| &c.inner);
-        let s_stream = stream.stream_mut()?;
-        let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
-            let s = sim_ref.sim_mut();
-            s.flush();
-            let view = s.field_view();
-            self.inner.encode_render_volume(s_stream, &view, cfg)
-        } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
-            self.inner
-                .encode_render_volume(s_stream, &view_ref.inner, cfg)
-        } else {
-            return Err(PyValueError::new_err(
-                "Expected a Simulation or FieldView instance",
-            ));
-        };
-        Ok(PyImageReadback {
-            pending: Some(pending),
-        })
+    /// Encodes a 3D volume render + GPU-to-CPU RGBA8 readback onto the shared stream.
+    ///
+    /// Returns an awaitable `ImageReadback` (`await renderer.render_volume()` or `.wait()`).
+    #[pyo3(signature = (camera = None))]
+    fn render_volume(&mut self, camera: Option<&PyVolumeCamera>) -> PyResult<PyImageReadback> {
+        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
+        let pending = self.inner.render_volume(&cfg);
+        Ok(PyImageReadback::new(pending))
     }
 
-    /// Encodes a 2D Z-slice render + readback onto an explicit `GpuStream`.
-    /// Accepts either a `Simulation` or a detached `FieldView`.
-    #[pyo3(signature = (stream, sim, camera = None))]
-    fn encode_render_slice(
-        &mut self,
-        stream: &mut PyGpuStream,
-        sim: &Bound<'_, PyAny>,
-        camera: Option<&PySliceCamera>,
-    ) -> PyResult<PyImageReadback> {
-        let default_cfg = SliceCameraConfig::default();
-        let cfg = camera.map_or(&default_cfg, |c| &c.inner);
-        let s_stream = stream.stream_mut()?;
-        let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
-            let s = sim_ref.sim_mut();
-            s.flush();
-            let view = s.field_view();
-            self.inner.encode_render_slice(s_stream, &view, cfg)
-        } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
-            self.inner
-                .encode_render_slice(s_stream, &view_ref.inner, cfg)
-        } else {
-            return Err(PyValueError::new_err(
-                "Expected a Simulation or FieldView instance",
-            ));
-        };
-        Ok(PyImageReadback {
-            pending: Some(pending),
-        })
-    }
-
-    /// Starts a non-blocking 3D ray-marched volume render and returns an `ImageReadback`.
-    /// Accepts either a `Simulation` or a detached `FieldView`.
-    #[pyo3(signature = (sim, camera = None))]
-    fn begin_render_volume(
-        &mut self,
-        sim: &Bound<'_, PyAny>,
-        camera: Option<&PyVolumeCamera>,
-    ) -> PyResult<PyImageReadback> {
-        let default_cfg = VolumeCameraConfig::default();
-        let cfg = camera.map_or(&default_cfg, |c| &c.inner);
-        let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
-            let s = sim_ref.sim_mut();
-            s.flush();
-            let view = s.field_view();
-            self.inner.begin_render_volume(&view, cfg)
-        } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
-            self.inner.begin_render_volume(&view_ref.inner, cfg)
-        } else {
-            return Err(PyValueError::new_err(
-                "Expected a Simulation or FieldView instance",
-            ));
-        };
-        Ok(PyImageReadback {
-            pending: Some(pending),
-        })
-    }
-
-    /// Starts a non-blocking 2D Z-slice render and returns an `ImageReadback`.
-    /// Accepts either a `Simulation` or a detached `FieldView`.
-    #[pyo3(signature = (sim, camera = None))]
-    fn begin_render_slice(
-        &mut self,
-        sim: &Bound<'_, PyAny>,
-        camera: Option<&PySliceCamera>,
-    ) -> PyResult<PyImageReadback> {
-        let default_cfg = SliceCameraConfig::default();
-        let cfg = camera.map_or(&default_cfg, |c| &c.inner);
-        let pending = if let Ok(mut sim_ref) = sim.extract::<PyRefMut<'_, PySimulation>>() {
-            let s = sim_ref.sim_mut();
-            s.flush();
-            let view = s.field_view();
-            self.inner.begin_render_slice(&view, cfg)
-        } else if let Ok(view_ref) = sim.extract::<PyRef<'_, PyFieldView>>() {
-            self.inner.begin_render_slice(&view_ref.inner, cfg)
-        } else {
-            return Err(PyValueError::new_err(
-                "Expected a Simulation or FieldView instance",
-            ));
-        };
-        Ok(PyImageReadback {
-            pending: Some(pending),
-        })
-    }
-
-    /// Synchronously renders one 3D volume frame to an `(height, width, 4)` `uint8` RGBA array.
-    /// Accepts either a `Simulation` or a detached `FieldView`.
-    #[pyo3(signature = (sim, camera = None))]
-    fn render_volume<'py>(
-        &mut self,
-        py: Python<'py>,
-        sim: &Bound<'_, PyAny>,
-        camera: Option<&PyVolumeCamera>,
-    ) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let mut pending = self.begin_render_volume(sim, camera)?;
-        pending.wait(py)
-    }
-
-    /// Synchronously renders one 2D Z-slice frame to an `(height, width, 4)` `uint8` RGBA array.
-    /// Accepts either a `Simulation` or a detached `FieldView`.
-    #[pyo3(signature = (sim, camera = None))]
-    fn render_slice<'py>(
-        &mut self,
-        py: Python<'py>,
-        sim: &Bound<'_, PyAny>,
-        camera: Option<&PySliceCamera>,
-    ) -> PyResult<Bound<'py, PyArray3<u8>>> {
-        let mut pending = self.begin_render_slice(sim, camera)?;
-        pending.wait(py)
+    /// Encodes a 2D Z-slice render + GPU-to-CPU RGBA8 readback onto the shared stream.
+    ///
+    /// Returns an awaitable `ImageReadback` (`await renderer.render_slice()` or `.wait()`).
+    #[pyo3(signature = (camera = None))]
+    fn render_slice(&mut self, camera: Option<&PySliceCamera>) -> PyResult<PyImageReadback> {
+        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
+        let pending = self.inner.render_slice(&cfg);
+        Ok(PyImageReadback::new(pending))
     }
 }

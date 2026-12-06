@@ -4,22 +4,21 @@ mod parse;
 mod streamer;
 mod window;
 
-use std::sync::OnceLock;
-
+use cgmath::Vector3;
 use ec_fdtd_3d::{
-    field_component::HasFieldComponents, grid::{
-        AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, FieldView, VACUUM_MU_R,
-    }, lumped::{LumpedElement, PecSheet}, probes::{MicrostripPortSpec, PortProbe, ProbeSpec}, runner::{CurrentSource, GpuCurrentSource, Setup}, simulation::{
-        DecayStepOutcome, DecayStopConfig, DecayStopResult, DecayStopTracker, Simulation,
-        StopCondition,
-    },
+    AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, DEFAULT_PROBE_BATCH_SIZE,
+    DEFAULT_PROBE_RING_SLOTS, FR4_EPSILON_R, FieldData, LumpedElement, MicrostripPortSpec,
+    PecSheet, PortProbe, ProbeHandle, ProbeSample, ProbeSpec, ProbeTicket, ReadSpec, Setup,
+    Simulation, SourceHandle, SourceSpec, VACUUM_MU_R, VectorProbeHandle, VectorProbeSpec,
+    WriteSpec,
 };
-use gpu_common::{GpuContext, GpuEvent, GpuReadback, GpuStream, primitives::{AsNdArrayShape, HasAxis3D}};
-use ndarray::s;
-use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3};
+use gpu_common::{GpuContext, GpuEvent, GpuStream, primitives::AsNdArrayShape};
+use ndarray::{Array1, Array2, s};
+use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
+    types::PyAny,
 };
 use visualise_running::LaunchOptions;
 
@@ -27,52 +26,115 @@ use crate::{
     driver::PyCallbackDriver,
     offscreen::{PyImageReadback, PyOffscreenRenderer, PySliceCamera, PyVolumeCamera},
     parse::{
-        extract_array1_f32, extract_array2_f32, extract_array3_f32, extract_matrix_f32,
-        parse_axis, parse_field_component, parse_pml_config, parse_reduction, parse_vec3_f32,
-        parse_vec3_u32, parse_vec3_usize, parse_viewer_kind,
+        extract_array1_f32, extract_array3_f32, parse_axis, parse_field_component,
+        parse_field_target, parse_field_vector, parse_pml_config, parse_reduction,
+        parse_stride_2d, parse_stride_3d, parse_vec3_u32, parse_viewer_kind,
     },
-    streamer::{
-        PyArrayReadback, PyFieldStreamer, PyStreamFrame, PyStreamFrameReadback, parse_stride_2d,
-        parse_stride_3d,
-    },
-    window::{PyProbeReadback, PyWindow},
+    streamer::{PyArrayReadback, PyFieldStreamer, PyStreamFrame, PyStreamFrameReadback},
+    window::PyWindow,
 };
 
-type PyPortViPair<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 type PyGridLinesTriple<'py> = (
     Bound<'py, PyArray1<f32>>,
     Bound<'py, PyArray1<f32>>,
     Bound<'py, PyArray1<f32>>,
 );
 
-static DEFAULT_CONTEXT: OnceLock<Result<GpuContext, String>> = OnceLock::new();
+type PyScalarSamples<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f32>>);
+type PyVectorSamples<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f32>>);
 
-/// Invokes a one-shot Python completion callback safely from any thread (including the native
-/// `gpu_common` background `PollDriver` thread), releasing the `Py<PyAny>` handle while attached.
-pub(crate) fn invoke_py_callback(callback: Py<PyAny>) {
-    Python::attach(|py| {
-        let _ = callback.call0(py);
-        drop(callback);
-    });
-}
-
-/// Delegates `__await__` on a Rust readback/event handle to the matching event-driven helper in
-/// `ec_fdtd.async_helpers`.
-pub(crate) fn await_via_helper<'py>(
+fn scalar_samples_to_py<'py>(
     py: Python<'py>,
-    slf: &Bound<'py, PyAny>,
-    helper_name: &str,
-) -> PyResult<Bound<'py, PyAny>> {
-    let helpers = py.import("ec_fdtd.async_helpers")?;
-    let coro = helpers.getattr(helper_name)?.call1((slf,))?;
-    coro.call_method0("__await__")
+    samples: &[ProbeSample<f32>],
+) -> PyScalarSamples<'py> {
+    let mut times = Vec::with_capacity(samples.len());
+    let mut vals = Vec::with_capacity(samples.len());
+    for s in samples {
+        times.push(s.time);
+        vals.push(s.value);
+    }
+    (
+        Array1::from_vec(times).into_pyarray(py),
+        Array1::from_vec(vals).into_pyarray(py),
+    )
 }
 
-/// Non-blocking GPU timeline completion event returned by `Simulation.record_event()`.
+fn vector_samples_to_py<'py>(
+    py: Python<'py>,
+    samples: &[ProbeSample<Vector3<f32>>],
+) -> PyVectorSamples<'py> {
+    let mut times = Vec::with_capacity(samples.len());
+    let mut flat = Vec::with_capacity(samples.len() * 3);
+    for s in samples {
+        times.push(s.time);
+        flat.push(s.value.x);
+        flat.push(s.value.y);
+        flat.push(s.value.z);
+    }
+    let arr = Array2::from_shape_vec((samples.len(), 3), flat)
+        .expect("vector probe shape matches flat len");
+    (Array1::from_vec(times).into_pyarray(py), arr.into_pyarray(py))
+}
+
+// ============================================================================
+// GpuContext, GpuStream, GpuEvent
+// ============================================================================
+
+/// Shared headless WebGPU context (`Instance`, `Adapter`, `Device`, `Queue`, and pooled staging
+/// buffers) that can be reused across multiple `GpuStream`s, `Simulation`s, and renderers.
+#[pyclass(name = "GpuContext", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyGpuContext {
+    pub(crate) inner: GpuContext,
+}
+
+#[pymethods]
+impl PyGpuContext {
+    #[new]
+    #[pyo3(signature = (strict_webgpu_limits = false))]
+    fn new(py: Python<'_>, strict_webgpu_limits: bool) -> PyResult<Self> {
+        let inner = py
+            .detach(|| {
+                if strict_webgpu_limits {
+                    pollster::block_on(GpuContext::new(
+                        Some(wgpu::Limits::default()),
+                        Some("ec_fdtd_strict_webgpu"),
+                    ))
+                } else {
+                    pollster::block_on(GpuContext::new_default())
+                }
+            })
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(Self { inner })
+    }
+
+    /// Creates a new persistent, cheaply cloneable `GpuStream` bound to this context.
+    #[pyo3(signature = (label = None))]
+    fn stream(&self, label: Option<&str>) -> PyGpuStream {
+        PyGpuStream::new(self.inner.stream(label))
+    }
+
+    /// Non-blockingly polls the GPU device to advance submitted readbacks and events.
+    fn poll(&self) {
+        self.inner.poll_once();
+    }
+
+    #[getter]
+    fn max_storage_buffers_per_shader_stage(&self) -> u32 {
+        self.inner.device.limits().max_storage_buffers_per_shader_stage
+    }
+
+    #[getter]
+    fn strict_webgpu_limits(&self) -> bool {
+        self.inner.device.limits().max_storage_buffers_per_shader_stage <= 8
+    }
+}
+
+/// Non-blocking completion handle for submitted GPU work on a `GpuStream`.
 ///
-/// Mirrors CUDA events: supports non-blocking `is_ready`, GIL-releasing `wait()`, event-driven
-/// `on_ready(callback)`, and direct `await event` in Python `asyncio`.
-#[pyclass(name = "GpuEvent")]
+/// Directly awaitable in `asyncio` (`await event`) and deadlock-free (waiting or awaiting
+/// automatically flushes the originating `GpuStream` if still encoded).
+#[pyclass(name = "GpuEvent", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone)]
 pub struct PyGpuEvent {
     inner: GpuEvent,
@@ -87,762 +149,285 @@ impl PyGpuEvent {
 #[pymethods]
 impl PyGpuEvent {
     #[getter]
-    fn is_ready(&self) -> bool {
-        self.inner.is_ready().unwrap_or(false)
+    fn is_ready(&self) -> PyResult<bool> {
+        self.inner
+            .is_ready()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// Registers a one-shot callback invoked when all GPU work before this event finishes (or
-    /// immediately if already complete).
-    fn on_ready(&self, callback: Py<PyAny>) {
-        self.inner.on_ready(move || invoke_py_callback(callback));
+    fn poll(&self) -> PyResult<bool> {
+        self.inner
+            .is_ready()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        await_via_helper(slf.py(), slf.as_any(), "_await_event")
-    }
-
-    /// Releases the GIL and waits until the GPU completes all work up to this event.
     fn wait(&self, py: Python<'_>) -> PyResult<()> {
         let ev = self.inner.clone();
         py.detach(move || ev.wait_blocking())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
+
+    fn on_ready(&self, callback: Py<PyAny>) {
+        self.inner.on_ready(move || {
+            Python::attach(|py| {
+                let _ = callback.call0(py);
+            });
+        });
+    }
+
+    fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_event", (slf,))?;
+        Ok(coro.call_method0("__await__")?.unbind())
+    }
 }
 
-/// Cheap, cloneable, detached zero-copy handle to a simulation's GPU field and material buffers
-/// plus 1D physical axis metadata.
+/// Persistent, cheaply cloneable ordered GPU command stream.
 ///
-/// Pass a `FieldView` (obtained via `sim.field_view()`) to `OffscreenRenderer` or `FieldStreamer`
-/// to render or stream directly from VRAM without borrowing `Simulation`.
-#[pyclass(name = "FieldView")]
+/// Multiple components (`Simulation`, `OffscreenRenderer`, `FieldStreamer`) can share clones of
+/// the same `GpuStream`; GPU execution order matches host call order automatically without
+/// manual barriers. Supports `with stream:` context-manager scoping that flushes on exit.
+#[pyclass(name = "GpuStream", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone)]
-pub struct PyFieldView {
-    pub(crate) inner: FieldView,
-}
-
-#[pymethods]
-impl PyFieldView {
-    #[getter]
-    fn size(&self) -> (usize, usize, usize) {
-        let s = self.inner.grid_size;
-        (s.x, s.y, s.z)
-    }
-
-    #[getter]
-    fn dt(&self) -> f32 {
-        self.inner.dt
-    }
-
-    #[getter]
-    fn physical_min(&self) -> (f32, f32) {
-        (self.inner.physical_min.x, self.inner.physical_min.y)
-    }
-
-    #[getter]
-    fn physical_extent(&self) -> (f32, f32) {
-        (self.inner.physical_extent.x, self.inner.physical_extent.y)
-    }
-
-    /// Returns the `(nz, ny, nx)` tensor shape of one field component (`'vx'`, `'vy'`, `'vz'`,
-    /// `'ix'`, `'iy'`, `'iz'`).
-    fn field_shape(&self, field: &str) -> PyResult<(usize, usize, usize)> {
-        let comp = parse_field_component(field)?;
-        let [nz, ny, nx] = self.inner.get_field_shape(comp).into_ndarray_shape();
-        Ok((nz, ny, nx))
-    }
-
-    fn __repr__(&self) -> String {
-        let s = self.inner.grid_size;
-        format!(
-            "FieldView(size=({}, {}, {}), dt={:.4e})",
-            s.x, s.y, s.z, self.inner.dt
-        )
-    }
-}
-
-/// Explicit ordered GPU command stream (CUDA stream equivalent).
-///
-/// Encode multiple simulation steps, source updates, probe recordings, readbacks, renders, and
-/// `FieldStreamer` captures onto a single `GpuStream` and commit them in one GPU submission via
-/// `submit()` / `submit_with_event()` (or automatically when exiting a `with sim.stream() as s:`
-/// block).
-#[pyclass(unsendable, name = "GpuStream")]
 pub struct PyGpuStream {
-    inner: Option<GpuStream>,
+    pub(crate) inner: GpuStream,
 }
 
 impl PyGpuStream {
-    pub(crate) fn new(stream: GpuStream) -> Self {
+    pub(crate) fn new(inner: GpuStream) -> Self {
+        Self { inner }
+    }
+}
+
+#[pymethods]
+impl PyGpuStream {
+    fn clone(&self) -> Self {
         Self {
-            inner: Some(stream),
+            inner: self.inner.clone(),
         }
     }
 
-    pub(crate) fn stream_mut(&mut self) -> PyResult<&mut GpuStream> {
-        self.inner
-            .as_mut()
-            .ok_or_else(|| PyRuntimeError::new_err("GpuStream has already been submitted"))
+    fn context(&self) -> PyGpuContext {
+        PyGpuContext {
+            inner: self.inner.context().clone(),
+        }
     }
-}
 
-#[pymethods]
-impl PyGpuStream {
+    fn flush(&self) {
+        self.inner.flush();
+    }
+
+    fn flush_with_event(&self) -> PyGpuEvent {
+        PyGpuEvent::new(self.inner.flush_with_event())
+    }
+
+    fn record_event(&self) -> PyGpuEvent {
+        PyGpuEvent::new(self.inner.flush_with_event())
+    }
+
+    fn sync(&self, py: Python<'_>) -> PyResult<()> {
+        let s = self.inner.clone();
+        py.detach(move || s.sync())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    #[pyo3(signature = (ops = None))]
+    fn set_auto_flush_threshold(&self, ops: Option<usize>) {
+        self.inner.set_auto_flush_threshold(ops);
+    }
+
     #[getter]
-    fn is_submitted(&self) -> bool {
-        self.inner.is_none()
+    fn auto_flush_threshold(&self) -> Option<usize> {
+        self.inner.auto_flush_threshold()
     }
 
-    /// Records a non-blocking `GpuEvent` at the current point in this stream.
-    fn record_event(&mut self) -> PyResult<PyGpuEvent> {
-        Ok(PyGpuEvent::new(self.stream_mut()?.record_event()))
-    }
-
-    /// Submits all encoded commands on this stream to the GPU queue.
-    fn submit(&mut self) -> PyResult<()> {
-        let stream = self
-            .inner
-            .take()
-            .ok_or_else(|| PyRuntimeError::new_err("GpuStream has already been submitted"))?;
-        stream.submit();
-        Ok(())
-    }
-
-    /// Submits all encoded commands on this stream and returns a `GpuEvent` tracking completion.
-    fn submit_with_event(&mut self) -> PyResult<PyGpuEvent> {
-        let stream = self
-            .inner
-            .take()
-            .ok_or_else(|| PyRuntimeError::new_err("GpuStream has already been submitted"))?;
-        Ok(PyGpuEvent::new(stream.submit_with_event()))
-    }
-
-    fn __enter__<'py>(slf: Bound<'py, Self>) -> Bound<'py, Self> {
+    fn __enter__(slf: Py<Self>) -> Py<Self> {
         slf
     }
 
     fn __exit__(
-        &mut self,
-        _exc_type: Option<&Bound<'_, PyAny>>,
-        _exc_value: Option<&Bound<'_, PyAny>>,
-        _traceback: Option<&Bound<'_, PyAny>>,
-    ) {
-        if let Some(stream) = self.inner.take() {
-            stream.submit();
-        }
-    }
-}
-
-/// Non-blocking `(electric_energy, magnetic_energy)` readback handle.
-#[pyclass(name = "EnergyReadback")]
-pub struct PyEnergyReadback {
-    pending: Option<GpuReadback<(f32, f32)>>,
-}
-
-impl PyEnergyReadback {
-    pub(crate) fn new(pending: GpuReadback<(f32, f32)>) -> Self {
-        Self {
-            pending: Some(pending),
-        }
-    }
-}
-
-#[pymethods]
-impl PyEnergyReadback {
-    #[getter]
-    fn is_consumed(&self) -> bool {
-        self.pending
-            .as_ref()
-            .is_none_or(GpuReadback::is_consumed)
-    }
-
-    fn try_take(&mut self) -> PyResult<Option<(f32, f32)>> {
-        let Some(pending) = self.pending.as_mut() else {
-            return Ok(None);
-        };
-        let Some(pair) = pending
-            .try_take()
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
-        else {
-            return Ok(None);
-        };
-        self.pending = None;
-        Ok(Some(pair))
-    }
-
-    fn on_ready(&self, callback: Py<PyAny>) {
-        match self.pending.as_ref() {
-            Some(pending) => {
-                pending.on_ready(move || invoke_py_callback(callback));
-            }
-            None => invoke_py_callback(callback),
-        }
-    }
-
-    fn __await__<'py>(slf: &Bound<'py, Self>) -> PyResult<Bound<'py, PyAny>> {
-        await_via_helper(slf.py(), slf.as_any(), "_await_readback")
-    }
-
-    fn wait(&mut self, py: Python<'_>) -> PyResult<(f32, f32)> {
-        let pending = self.pending.take().ok_or_else(|| {
-            PyRuntimeError::new_err("EnergyReadback has already been consumed")
-        })?;
-        py.detach(move || pending.wait_blocking())
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
-    }
-}
-
-fn default_gpu_context() -> PyResult<GpuContext> {
-    let res = DEFAULT_CONTEXT.get_or_init(|| {
-        pollster::block_on(GpuContext::new_default()).map_err(|e| e.to_string())
-    });
-    res.clone().map_err(PyRuntimeError::new_err)
-}
-
-/// Shared WebGPU device/queue context that can be reused across multiple `Simulation` objects,
-/// `OffscreenRenderer`, `FieldStreamer`, and the live native visualiser.
-#[pyclass(name = "GpuContext")]
-#[derive(Clone)]
-pub struct PyGpuContext {
-    inner: GpuContext,
-}
-
-#[pymethods]
-impl PyGpuContext {
-    #[new]
-    #[pyo3(signature = (strict_webgpu_limits = false))]
-    fn new(py: Python<'_>, strict_webgpu_limits: bool) -> PyResult<Self> {
-        let limits = if strict_webgpu_limits {
-            Some(wgpu::Limits::default())
-        } else {
-            None
-        };
-        let ctx = py
-            .detach(|| pollster::block_on(GpuContext::new(limits, Some("ec_fdtd_py_device"))))
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(Self { inner: ctx })
-    }
-
-    #[getter]
-    fn max_storage_buffers_per_shader_stage(&self) -> u32 {
-        self.inner
-            .device
-            .limits()
-            .max_storage_buffers_per_shader_stage
-    }
-
-    /// Opens a new explicit ordered `GpuStream` on this context.
-    #[pyo3(signature = (label = None))]
-    fn stream(&self, label: Option<&str>) -> PyGpuStream {
-        PyGpuStream::new(self.inner.stream(label))
-    }
-}
-
-fn resolve_context(context: Option<&PyGpuContext>) -> PyResult<GpuContext> {
-    match context {
-        Some(ctx) => Ok(ctx.inner.clone()),
-        None => default_gpu_context(),
-    }
-}
-
-/// Non-blocking state machine for energy-decay auto-stop loops (`Simulation.enqueue_decay_step`).
-#[pyclass(name = "DecayStopTracker")]
-pub struct PyDecayStopTracker {
-    inner: DecayStopTracker,
-}
-
-#[pymethods]
-impl PyDecayStopTracker {
-    #[new]
-    #[pyo3(signature = (
-        decay_db = -50.0,
-        min_steps = 64,
-        max_steps = 10_000,
-        check_every = 64,
-        batch_size = 64,
-        record_stride = None,
-        waveform_steps = None,
-    ))]
-    fn new(
-        decay_db: f32,
-        min_steps: usize,
-        max_steps: usize,
-        check_every: usize,
-        batch_size: usize,
-        record_stride: Option<usize>,
-        waveform_steps: Option<usize>,
-    ) -> PyResult<Self> {
-        let cfg = DecayStopConfig {
-            decay_db,
-            min_steps,
-            max_steps,
-            check_every,
-            batch_size,
-            record_stride,
-        };
-        let inner = DecayStopTracker::new(cfg, waveform_steps).map_err(PyValueError::new_err)?;
-        Ok(Self { inner })
-    }
-
-    #[getter]
-    fn steps_run(&self) -> usize {
-        self.inner.steps_run()
-    }
-
-    #[getter]
-    fn peak_energy(&self) -> f32 {
-        self.inner.current_result().peak_energy
-    }
-
-    #[getter]
-    fn latest_energy(&self) -> f32 {
-        self.inner.current_result().final_energy
-    }
-
-    #[getter]
-    fn decay_db(&self) -> f32 {
-        self.inner.current_result().final_decay_db
-    }
-
-    /// Feeds one completed `(electric_energy, magnetic_energy)` measurement back into the tracker.
-    /// Returns a `DecayStopResult` once converged or `max_steps` is reached, or `None` to continue.
-    fn record_energy(
-        &mut self,
-        steps_encoded: usize,
-        electric_energy: f32,
-        magnetic_energy: f32,
-    ) -> PyResult<Option<PyDecayStopResult>> {
-        let done = self
-            .inner
-            .observe_energy(steps_encoded, electric_energy, magnetic_energy)
-            .map_err(PyRuntimeError::new_err)?;
-        Ok(done.map(|inner| PyDecayStopResult { inner }))
-    }
-}
-
-/// Summary returned by `Simulation.run_until_decayed(...)`.
-#[pyclass(name = "DecayStopResult")]
-#[derive(Clone, Copy, Debug)]
-pub struct PyDecayStopResult {
-    inner: DecayStopResult,
-}
-
-#[pymethods]
-impl PyDecayStopResult {
-    #[getter]
-    fn steps_run(&self) -> usize {
-        self.inner.steps_run
-    }
-
-    #[getter]
-    fn converged(&self) -> bool {
-        self.inner.converged
-    }
-
-    #[getter]
-    fn peak_energy(&self) -> f32 {
-        self.inner.peak_energy
-    }
-
-    #[getter]
-    fn final_energy(&self) -> f32 {
-        self.inner.final_energy
-    }
-
-    #[getter]
-    fn final_decay_db(&self) -> f32 {
-        self.inner.final_decay_db
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "DecayStopResult(steps_run={}, converged={}, final_decay_db={:.2}, peak_energy={:.3e}, final_energy={:.3e})",
-            self.inner.steps_run,
-            self.inner.converged,
-            self.inner.final_decay_db,
-            self.inner.peak_energy,
-            self.inner.final_energy
-        )
-    }
-}
-
-/// Composable, physics-driven stop condition for [`Simulation::run_until_stop`].
-///
-/// Supports fixed step counts, physical wave transit / reflection counts
-/// (`pulse_duration_s + transits * path_length_m * sqrt(eps_eff) / c0`), GPU energy-decay
-/// thresholds, and combined `any_of` / `all_of` rules.
-#[pyclass(name = "StopCondition")]
-#[derive(Clone, Debug)]
-pub struct PyStopCondition {
-    inner: StopCondition,
-}
-
-#[pymethods]
-impl PyStopCondition {
-    #[staticmethod]
-    fn fixed_steps(steps: usize) -> Self {
-        Self {
-            inner: StopCondition::fixed_steps(steps),
-        }
-    }
-
-    #[staticmethod]
-    #[pyo3(signature = (path_length_m, eps_eff, transits, pulse_duration_s = 0.0))]
-    fn transits(
-        path_length_m: f64,
-        eps_eff: f64,
-        transits: f64,
-        pulse_duration_s: f64,
-    ) -> PyResult<Self> {
-        let cond = StopCondition::transits(path_length_m, eps_eff, transits, pulse_duration_s);
-        cond.validate().map_err(PyValueError::new_err)?;
-        Ok(Self { inner: cond })
-    }
-
-    #[staticmethod]
-    #[pyo3(signature = (line_length_m, eps_eff, max_reflections, pulse_duration_s = 0.0))]
-    fn reflections(
-        line_length_m: f64,
-        eps_eff: f64,
-        max_reflections: f64,
-        pulse_duration_s: f64,
-    ) -> PyResult<Self> {
-        let cond =
-            StopCondition::reflections(line_length_m, eps_eff, max_reflections, pulse_duration_s);
-        cond.validate().map_err(PyValueError::new_err)?;
-        Ok(Self { inner: cond })
-    }
-
-    #[staticmethod]
-    #[pyo3(signature = (decay_db = -50.0, min_steps = 128, max_steps = 4096, check_every = 64))]
-    fn energy_decay(
-        decay_db: f32,
-        min_steps: usize,
-        max_steps: usize,
-        check_every: usize,
-    ) -> PyResult<Self> {
-        let cond = StopCondition::energy_decay(decay_db, min_steps, max_steps, check_every);
-        cond.validate().map_err(PyValueError::new_err)?;
-        Ok(Self { inner: cond })
-    }
-
-    #[staticmethod]
-    #[pyo3(signature = (
-        path_length_m,
-        eps_eff,
-        min_transits,
-        max_transits,
-        dt,
-        pulse_duration_s = 0.0,
-        decay_db = -50.0
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn transits_or_decay(
-        path_length_m: f64,
-        eps_eff: f64,
-        min_transits: f64,
-        max_transits: f64,
-        dt: f64,
-        pulse_duration_s: f64,
-        decay_db: f32,
-    ) -> PyResult<Self> {
-        if !dt.is_finite() || dt <= 0.0 {
-            return Err(PyValueError::new_err("dt must be finite and positive"));
-        }
-        let cond = StopCondition::transits_or_decay(
-            path_length_m,
-            eps_eff,
-            min_transits,
-            max_transits,
-            pulse_duration_s,
-            decay_db,
-            dt,
-        );
-        cond.validate().map_err(PyValueError::new_err)?;
-        Ok(Self { inner: cond })
-    }
-
-    #[staticmethod]
-    fn any_of(conditions: Vec<PyRef<'_, PyStopCondition>>) -> PyResult<Self> {
-        let cond = StopCondition::AnyOf(conditions.into_iter().map(|c| c.inner.clone()).collect());
-        cond.validate().map_err(PyValueError::new_err)?;
-        Ok(Self { inner: cond })
-    }
-
-    #[staticmethod]
-    fn all_of(conditions: Vec<PyRef<'_, PyStopCondition>>) -> PyResult<Self> {
-        let cond = StopCondition::AllOf(conditions.into_iter().map(|c| c.inner.clone()).collect());
-        cond.validate().map_err(PyValueError::new_err)?;
-        Ok(Self { inner: cond })
-    }
-
-    fn max_steps(&self, dt: f64) -> PyResult<usize> {
-        if !dt.is_finite() || dt <= 0.0 {
-            return Err(PyValueError::new_err("dt must be finite and positive"));
-        }
-        Ok(self.inner.max_steps(dt))
-    }
-
-    fn describe(&self, dt: f64) -> PyResult<String> {
-        if !dt.is_finite() || dt <= 0.0 {
-            return Err(PyValueError::new_err("dt must be finite and positive"));
-        }
-        Ok(self.inner.describe(dt))
-    }
-
-    fn __repr__(&self) -> String {
-        format!("StopCondition({:?})", self.inner)
-    }
-}
-
-/// Handle to two GPU probe channels forming one spatially co-located `(V, I)` planar port plane
-/// (`Voltage(Z)` line integral + `EdgeCurrent(X)` cross-section sum).
-#[pyclass(name = "PortProbe")]
-#[derive(Clone, Debug)]
-pub struct PyPortProbe {
-    inner: PortProbe,
-}
-
-#[pymethods]
-impl PyPortProbe {
-    #[getter]
-    fn label(&self) -> &str {
-        &self.inner.label
-    }
-
-    #[getter]
-    fn x_index(&self) -> usize {
-        self.inner.x_index
-    }
-
-    #[getter]
-    fn v_probe_id(&self) -> usize {
-        self.inner.v_probe_id
-    }
-
-    #[getter]
-    fn i_probe_id(&self) -> usize {
-        self.inner.i_probe_id
-    }
-
-    #[getter]
-    fn spatial_average_x(&self) -> bool {
-        self.inner.spatial_average_x
-    }
-
-    /// Extracts `(V(t), I(t))` in Volts and Amperes from a 2D `(num_samples, num_probes)` matrix.
-    fn extract_vi<'py>(
         &self,
-        py: Python<'py>,
-        probe_matrix: &Bound<'_, PyAny>,
-    ) -> PyResult<PyPortViPair<'py>> {
-        let raw = extract_matrix_f32(probe_matrix)?;
-        let max_id = self.inner.v_probe_id.max(self.inner.i_probe_id);
-        if max_id >= raw.ncols() {
-            return Err(PyValueError::new_err(format!(
-                "PortProbe '{}' requires at least {} probe columns, got {}",
-                self.inner.label,
-                max_id + 1,
-                raw.ncols()
-            )));
-        }
-        let (v_t, i_t) = self.inner.extract_vi(&raw);
-        Ok((v_t.into_pyarray(py), i_t.into_pyarray(py)))
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "PortProbe(label={:?}, x_index={}, v_probe_id={}, spatial_average_x={})",
-            self.inner.label,
-            self.inner.x_index,
-            self.inner.v_probe_id,
-            self.inner.spatial_average_x
-        )
+        _exc_type: Option<&Bound<'_, PyAny>>,
+        _exc_val: Option<&Bound<'_, PyAny>>,
+        _exc_tb: Option<&Bound<'_, PyAny>>,
+    ) {
+        self.inner.flush();
     }
 }
 
-/// WebGPU-accelerated 3D Equivalent-Circuit FDTD simulation with NumPy interop, GPU probe
-/// recording, customisable update loops, and zero-copy live visualiser inspection.
-#[pyclass(unsendable, name = "Simulation")]
-pub struct PySimulation {
-    inner: Simulation,
-}
+// ============================================================================
+// FieldData (cheap cloneable GPU buffer handle)
+// ============================================================================
 
-impl PySimulation {
-    pub(crate) fn sim(&self) -> &Simulation {
-        &self.inner
-    }
-
-    pub(crate) fn sim_mut(&mut self) -> &mut Simulation {
-        &mut self.inner
-    }
-
-    pub(crate) fn gpu_context(&self) -> &GpuContext {
-        self.inner.context()
-    }
-
-    fn from_setup(ctx: GpuContext, setup: Setup, bake: bool) -> Self {
-        let sim = if bake {
-            Simulation::new_baked(ctx, setup)
-        } else {
-            Simulation::new(ctx, setup)
-        };
-        Self { inner: sim }
-    }
+/// Cheap, cloneable, zero-copy handle to a baked simulation's live GPU buffers and grid metadata.
+///
+/// Pass `(sim.field_data(), sim.stream())` to `OffscreenRenderer` or `FieldStreamer` (or pass
+/// `sim` directly as a convenience).
+#[pyclass(name = "FieldData", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyFieldData {
+    pub(crate) inner: FieldData,
 }
 
 #[pymethods]
-impl PySimulation {
-    /// Creates an empty free-space uniform grid of size `(nx, ny, nz)`.
-    ///
-    /// Defaults to `bake=False` so you can edit material arrays (`edit_materials()`, `epsilon_r`,
-    /// `sigma_k`, `mu_r`), add PEC sheets / lumped elements / sources, and call `bake_materials()`.
-    #[new]
-    #[pyo3(signature = (
-        size,
-        cell_spacing = (1.0, 1.0, 1.0),
-        pml = None,
-        dt = None,
-        bake = false,
-        context = None,
-        courant_number = DEFAULT_COURANT_NUMBER
-    ))]
-    fn new(
-        size: (usize, usize, usize),
-        cell_spacing: (f32, f32, f32),
-        pml: Option<&Bound<'_, PyAny>>,
-        dt: Option<f32>,
-        bake: bool,
-        context: Option<&PyGpuContext>,
-        courant_number: f32,
-    ) -> PyResult<Self> {
-        let size = parse_vec3_usize(size, "size")?;
-        let spacing = parse_vec3_f32(cell_spacing, "cell_spacing")?;
-        let pml_cfg = parse_pml_config(pml)?;
-        let ctx = resolve_context(context)?;
-
-        let mut setup = Setup::new(ctx.device.clone(), size);
-        setup
-            .grid
-            .set_courant_number(courant_number)
-            .map_err(PyValueError::new_err)?;
-        setup.grid.init_uniform_empty(spacing);
-        setup.grid.pml = pml_cfg;
-        if let Some(custom_dt) = dt {
-            if !custom_dt.is_finite() || custom_dt <= 0.0 {
-                return Err(PyValueError::new_err("dt must be finite and positive"));
-            }
-            setup.grid.dt = custom_dt;
-        }
-        Ok(Self::from_setup(ctx, setup, bake))
-    }
-
-    /// Alias for `Simulation(size, cell_spacing=..., pml=..., dt=..., bake=..., context=..., courant_number=...)`.
-    #[classmethod]
-    #[pyo3(signature = (
-        size,
-        cell_spacing = (1.0, 1.0, 1.0),
-        pml = None,
-        dt = None,
-        bake = false,
-        context = None,
-        courant_number = DEFAULT_COURANT_NUMBER
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn empty(
-        _cls: &Bound<'_, pyo3::types::PyType>,
-        size: (usize, usize, usize),
-        cell_spacing: (f32, f32, f32),
-        pml: Option<&Bound<'_, PyAny>>,
-        dt: Option<f32>,
-        bake: bool,
-        context: Option<&PyGpuContext>,
-        courant_number: f32,
-    ) -> PyResult<Self> {
-        Self::new(size, cell_spacing, pml, dt, bake, context, courant_number)
-    }
-
-    // --- Properties ---
-
+impl PyFieldData {
     #[getter]
     fn size(&self) -> (usize, usize, usize) {
-        let s = self.sim().setup().size;
+        let s = self.inner.grid_size;
         (s.x, s.y, s.z)
     }
 
     #[getter]
-    fn dt(&self) -> f32 {
-        self.sim().setup().grid.dt
+    fn dt(&self) -> f64 {
+        self.inner.dt
+    }
+
+    #[getter]
+    fn current_step(&self) -> usize {
+        self.inner.current_step()
+    }
+
+    #[getter]
+    fn current_time(&self) -> f64 {
+        self.inner.current_time()
+    }
+
+    #[getter]
+    fn pml_enabled(&self) -> bool {
+        self.inner.pml.is_enabled()
+    }
+
+    fn field_shape(&self, field: &str) -> PyResult<(usize, usize, usize)> {
+        let target = parse_field_target(field)?;
+        let [nz, ny, nx] = self.inner.target_shape(target).into_ndarray_shape();
+        Ok((nz, ny, nx))
+    }
+
+    fn grid_lines<'py>(&self, py: Python<'py>) -> PyGridLinesTriple<'py> {
+        (
+            self.inner.x_lines_cpu.clone().into_pyarray(py),
+            self.inner.y_lines_cpu.clone().into_pyarray(py),
+            self.inner.z_lines_cpu.clone().into_pyarray(py),
+        )
+    }
+}
+
+// ============================================================================
+// Pure-CPU Setup -> bake_simulation()
+// ============================================================================
+
+/// Pure-CPU geometry, grid spacing, CPML, material, PEC sheet, and lumped-element specification.
+///
+/// Holds no GPU resources and can be constructed, edited, and copied without a GPU. Its material
+/// properties (`epsilon_r`, `sigma_k`, `mu_r`) are live `(nz, ny, nx)` `float32` NumPy arrays
+/// that can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
+/// `setup.bake_simulation(stream=...)` to allocate GPU buffers and obtain a live `Simulation`.
+#[pyclass(name = "Setup", module = "ec_fdtd._ec_fdtd")]
+pub struct PySetup {
+    pub(crate) inner: Setup,
+    epsilon_r: Py<PyArray3<f32>>,
+    sigma_k: Py<PyArray3<f32>>,
+    mu_r: Py<PyArray3<f32>>,
+}
+
+#[pymethods]
+impl PySetup {
+    #[new]
+    #[pyo3(signature = (
+        size,
+        cell_spacing = (1.0, 1.0, 1.0),
+        pml = None,
+        dt = None,
+        courant_number = None
+    ))]
+    fn new(
+        py: Python<'_>,
+        size: (usize, usize, usize),
+        cell_spacing: (f32, f32, f32),
+        pml: Option<&Bound<'_, PyAny>>,
+        dt: Option<f64>,
+        courant_number: Option<f64>,
+    ) -> PyResult<Self> {
+        let mut inner = Setup::uniform(
+            Vector3::new(size.0, size.1, size.2),
+            Vector3::new(cell_spacing.0, cell_spacing.1, cell_spacing.2),
+        )
+        .map_err(PyValueError::new_err)?;
+        inner.pml = parse_pml_config(pml)?;
+        if let Some(c) = courant_number {
+            inner.set_courant_number(c).map_err(PyValueError::new_err)?;
+        }
+        if let Some(dt_val) = dt {
+            if !dt_val.is_finite() || dt_val <= 0.0 {
+                return Err(PyValueError::new_err(format!(
+                    "dt must be finite and positive (got {dt_val})"
+                )));
+            }
+            inner.dt = dt_val;
+        }
+        let epsilon_r = inner.epsilon_r.clone().into_pyarray(py).unbind();
+        let sigma_k = inner.sigma_k.clone().into_pyarray(py).unbind();
+        let mu_r = inner.mu_r.clone().into_pyarray(py).unbind();
+        Ok(Self {
+            inner,
+            epsilon_r,
+            sigma_k,
+            mu_r,
+        })
+    }
+
+    #[getter]
+    fn size(&self) -> (usize, usize, usize) {
+        let s = self.inner.size;
+        (s.x, s.y, s.z)
+    }
+
+    #[getter]
+    fn dt(&self) -> f64 {
+        self.inner.dt
     }
 
     #[setter]
-    fn set_dt(&mut self, value: f32) -> PyResult<()> {
+    fn set_dt(&mut self, value: f64) -> PyResult<()> {
         if !value.is_finite() || value <= 0.0 {
-            return Err(PyValueError::new_err("dt must be finite and positive"));
+            return Err(PyValueError::new_err(format!(
+                "dt must be finite and positive (got {value})"
+            )));
         }
-        self.sim_mut().setup_mut().grid.dt = value;
+        self.inner.dt = value;
         Ok(())
     }
 
     #[getter]
-    fn courant_number(&self) -> f32 {
-        self.sim().setup().grid.courant_number
+    fn courant_number(&self) -> f64 {
+        self.inner.courant_number
     }
 
     #[setter]
-    fn set_courant_number(&mut self, value: f32) -> PyResult<()> {
-        self.sim_mut()
-            .setup_mut()
-            .grid
+    fn set_courant_number(&mut self, value: f64) -> PyResult<()> {
+        self.inner
             .set_courant_number(value)
             .map_err(PyValueError::new_err)?;
         Ok(())
     }
 
     #[getter]
-    fn current_step(&self) -> usize {
-        self.sim().current_step()
-    }
-
-    #[getter]
-    fn num_sources(&self) -> usize {
-        self.sim().setup().sources.len()
+    fn pml_enabled(&self) -> bool {
+        self.inner.pml.is_enabled()
     }
 
     #[getter]
     fn num_pec_sheets(&self) -> usize {
-        self.sim().setup().pec_sheets.len()
+        self.inner.pec_sheets.len()
     }
 
     #[getter]
     fn num_lumped_elements(&self) -> usize {
-        self.sim().setup().lumped_elements.len()
-    }
-
-    #[getter]
-    fn num_probes(&self) -> usize {
-        self.sim().probes().len()
-    }
-
-    #[getter]
-    fn recorded_samples(&self) -> usize {
-        self.sim().probes().recorded_samples()
-    }
-
-    #[getter]
-    fn pml_enabled(&self) -> bool {
-        self.sim().setup().grid.pml.is_enabled()
-    }
-
-    /// Returns a detached zero-copy `FieldView` handle to this simulation's live GPU buffers.
-    fn field_view(&self) -> PyFieldView {
-        PyFieldView {
-            inner: self.sim().field_view(),
-        }
+        self.inner.lumped_elements.len()
     }
 
     #[pyo3(signature = (courant_number = None))]
-    fn calculate_minimum_timestep(&self, courant_number: Option<f32>) -> PyResult<f32> {
-        let grid = &self.sim().setup().grid;
+    fn calculate_minimum_timestep(&self, courant_number: Option<f64>) -> PyResult<f64> {
         match courant_number {
             Some(c) => {
                 if !c.is_finite() || c <= 0.0 || c > 1.0 {
@@ -850,111 +435,101 @@ impl PySimulation {
                         "courant_number must be finite and in (0, 1] (got {c})"
                     )));
                 }
-                Ok(grid.calculate_minimum_timestep_with_courant(c))
+                Ok(self.inner.calculate_minimum_timestep_with_courant(c))
             }
-            None => Ok(grid.calculate_minimum_timestep()),
+            None => Ok(self.inner.calculate_minimum_timestep()),
         }
     }
 
-    // --- Material & grid NumPy interop ---
+    // --- Materials (live in-place NumPy arrays of shape = (nz, ny, nx)) ---
 
     #[getter]
-    fn epsilon_r<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f32>> {
-        self.sim().setup().grid.epsilon_r.cpu.clone().into_pyarray(py)
+    fn epsilon_r(&self, py: Python<'_>) -> Py<PyArray3<f32>> {
+        self.epsilon_r.clone_ref(py)
     }
 
     #[setter]
-    fn set_epsilon_r(&mut self, arr: &Bound<'_, PyAny>) -> PyResult<()> {
-        let shape = self.sim().setup().grid.epsilon_r.gpu.shape;
-        let data = extract_array3_f32(arr, shape)?;
-        self.sim_mut().setup_mut().grid.epsilon_r.cpu = data;
+    fn set_epsilon_r(&mut self, py: Python<'_>, arr: &Bound<'_, PyAny>) -> PyResult<()> {
+        let s = self.inner.size;
+        let data = extract_array3_f32(arr, [s.z, s.y, s.x])?;
+        let mut dst = self.epsilon_r.bind(py).readwrite();
+        dst.as_array_mut().assign(&data);
         Ok(())
     }
 
     #[getter]
-    fn sigma_k<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f32>> {
-        self.sim().setup().grid.sigma_k.cpu.clone().into_pyarray(py)
+    fn sigma_k(&self, py: Python<'_>) -> Py<PyArray3<f32>> {
+        self.sigma_k.clone_ref(py)
     }
 
     #[setter]
-    fn set_sigma_k(&mut self, arr: &Bound<'_, PyAny>) -> PyResult<()> {
-        let shape = self.sim().setup().grid.sigma_k.gpu.shape;
-        let data = extract_array3_f32(arr, shape)?;
-        self.sim_mut().setup_mut().grid.sigma_k.cpu = data;
+    fn set_sigma_k(&mut self, py: Python<'_>, arr: &Bound<'_, PyAny>) -> PyResult<()> {
+        let s = self.inner.size;
+        let data = extract_array3_f32(arr, [s.z, s.y, s.x])?;
+        let mut dst = self.sigma_k.bind(py).readwrite();
+        dst.as_array_mut().assign(&data);
         Ok(())
     }
 
     #[getter]
-    fn mu_r<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray3<f32>> {
-        self.sim().setup().grid.mu_r.cpu.clone().into_pyarray(py)
+    fn mu_r(&self, py: Python<'_>) -> Py<PyArray3<f32>> {
+        self.mu_r.clone_ref(py)
     }
 
     #[setter]
-    fn set_mu_r(&mut self, arr: &Bound<'_, PyAny>) -> PyResult<()> {
-        let shape = self.sim().setup().grid.mu_r.gpu.shape;
-        let data = extract_array3_f32(arr, shape)?;
-        self.sim_mut().setup_mut().grid.mu_r.cpu = data;
+    fn set_mu_r(&mut self, py: Python<'_>, arr: &Bound<'_, PyAny>) -> PyResult<()> {
+        let s = self.inner.size;
+        let data = extract_array3_f32(arr, [s.z, s.y, s.x])?;
+        let mut dst = self.mu_r.bind(py).readwrite();
+        dst.as_array_mut().assign(&data);
         Ok(())
     }
 
-    /// Paints an axis-aligned material box `[offset .. offset + size)` (in `(x, y, z)` cell
-    /// indices) on CPU material arrays. Call `bake_materials()` afterwards to upload and re-bake.
     #[pyo3(signature = (offset, size, epsilon_r = None, sigma_k = None, mu_r = None))]
     fn fill_material_box(
         &mut self,
+        py: Python<'_>,
         offset: (usize, usize, usize),
         size: (usize, usize, usize),
         epsilon_r: Option<f32>,
         sigma_k: Option<f32>,
         mu_r: Option<f32>,
     ) -> PyResult<()> {
-        let grid_size = self.sim().setup().size;
+        let gs = self.inner.size;
         let (ox, oy, oz) = offset;
         let (sx, sy, sz) = size;
-        if ox + sx > grid_size.x || oy + sy > grid_size.y || oz + sz > grid_size.z {
+        if ox + sx > gs.x || oy + sy > gs.y || oz + sz > gs.z {
             return Err(PyValueError::new_err(format!(
                 "Material box ({ox}..{}, {oy}..{}, {oz}..{}) exceeds grid size ({}, {}, {})",
                 ox + sx,
                 oy + sy,
                 oz + sz,
-                grid_size.x,
-                grid_size.y,
-                grid_size.z
+                gs.x,
+                gs.y,
+                gs.z
             )));
         }
-        let grid = &mut self.sim_mut().setup_mut().grid;
         if let Some(val) = epsilon_r {
-            grid.epsilon_r
-                .cpu
+            let mut dst = self.epsilon_r.bind(py).readwrite();
+            dst.as_array_mut()
                 .slice_mut(s![oz..oz + sz, oy..oy + sy, ox..ox + sx])
                 .fill(val);
         }
         if let Some(val) = sigma_k {
-            grid.sigma_k
-                .cpu
+            let mut dst = self.sigma_k.bind(py).readwrite();
+            dst.as_array_mut()
                 .slice_mut(s![oz..oz + sz, oy..oy + sy, ox..ox + sx])
                 .fill(val);
         }
         if let Some(val) = mu_r {
-            grid.mu_r
-                .cpu
+            let mut dst = self.mu_r.bind(py).readwrite();
+            dst.as_array_mut()
                 .slice_mut(s![oz..oz + sz, oy..oy + sy, ox..ox + sx])
                 .fill(val);
         }
         Ok(())
     }
 
-    /// Returns a context manager for ergonomic in-place NumPy editing of `epsilon_r`, `sigma_k`,
-    /// and `mu_r` with automatic commit (and optional GPU re-baking) on clean exit.
-    #[pyo3(signature = (bake = true))]
-    fn edit_materials(slf: Py<Self>, py: Python<'_>, bake: bool) -> PyResult<Py<PyAny>> {
-        let cls = py.import("ec_fdtd.materials")?.getattr("MaterialEditor")?;
-        let editor = cls.call1((slf, bake))?;
-        Ok(editor.unbind())
-    }
-
-    /// Sets potentially non-uniform 1D cell spacings `dx`, `dy`, `dz` (lengths `nx`, `ny`, `nz`),
-    /// updates `grid_lines`, and recalculates the CFL timestep `dt`. Call `bake_materials()` after.
     fn set_grid_spacing(
         &mut self,
         dx: &Bound<'_, PyAny>,
@@ -964,33 +539,26 @@ impl PySimulation {
         let dx_arr = extract_array1_f32(dx)?;
         let dy_arr = extract_array1_f32(dy)?;
         let dz_arr = extract_array1_f32(dz)?;
-        self.sim_mut()
-            .setup_mut()
-            .grid
+        self.inner
             .set_spacing(dx_arr, dy_arr, dz_arr)
             .map_err(PyValueError::new_err)
     }
 
     fn get_grid_lines<'py>(&self, py: Python<'py>) -> PyGridLinesTriple<'py> {
-        let lines = &self.sim().setup().grid.grid_lines;
         (
-            lines.x.cpu.clone().into_pyarray(py),
-            lines.y.cpu.clone().into_pyarray(py),
-            lines.z.cpu.clone().into_pyarray(py),
+            self.inner.grid_lines.x.clone().into_pyarray(py),
+            self.inner.grid_lines.y.clone().into_pyarray(py),
+            self.inner.grid_lines.z.clone().into_pyarray(py),
         )
     }
 
     fn set_pml(&mut self, pml: Option<&Bound<'_, PyAny>>) -> PyResult<()> {
-        let cfg = parse_pml_config(pml)?;
-        self.sim_mut().setup_mut().grid.pml = cfg;
+        self.inner.pml = parse_pml_config(pml)?;
         Ok(())
     }
 
     // --- 2D PEC sheets & lumped circuit elements ---
 
-    /// Adds a zero-thickness 2D PEC sheet on grid plane `plane_index` normal to `normal`
-    /// (`'x'`, `'y'`, or `'z'`) spanning `[u_range[0]..u_range[1], v_range[0]..v_range[1])`.
-    /// Call `bake_materials()` afterwards to apply it to GPU coefficients.
     fn add_pec_sheet(
         &mut self,
         normal: &str,
@@ -998,24 +566,21 @@ impl PySimulation {
         u_range: (usize, usize),
         v_range: (usize, usize),
     ) -> PyResult<usize> {
-        let axis = parse_axis(normal)?;
         let sheet = PecSheet {
-            normal: axis,
+            normal: parse_axis(normal)?,
             plane_index,
             u_range: u_range.0..u_range.1,
             v_range: v_range.0..v_range.1,
         };
-        self.sim_mut()
+        self.inner
             .add_pec_sheet(sheet)
             .map_err(PyValueError::new_err)
     }
 
     fn clear_pec_sheets(&mut self) {
-        self.sim_mut().clear_pec_sheets();
+        self.inner.pec_sheets.clear();
     }
 
-    /// Adds a lumped resistor of total resistance `r_ohms` distributed across `[offset..offset+size)`
-    /// along `direction`. Call `bake_materials()` afterwards.
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", r_ohms = 50.0))]
     fn add_lumped_resistor(
         &mut self,
@@ -1030,13 +595,11 @@ impl PySimulation {
             parse_vec3_u32(size),
             r_ohms,
         );
-        self.sim_mut()
+        self.inner
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
 
-    /// Adds a lumped capacitor of total capacitance `c_farads` distributed across
-    /// `[offset..offset+size)` along `direction`. Call `bake_materials()` afterwards.
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", c_farads = 1e-12))]
     fn add_lumped_capacitor(
         &mut self,
@@ -1051,13 +614,11 @@ impl PySimulation {
             parse_vec3_u32(size),
             c_farads,
         );
-        self.sim_mut()
+        self.inner
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
 
-    /// Adds a lumped inductor of total inductance `l_henries` distributed across
-    /// `[offset..offset+size)` along `direction`. Call `bake_materials()` afterwards.
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", l_henries = 1e-9))]
     fn add_lumped_inductor(
         &mut self,
@@ -1072,13 +633,11 @@ impl PySimulation {
             parse_vec3_u32(size),
             l_henries,
         );
-        self.sim_mut()
+        self.inner
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
 
-    /// Adds a parallel lumped RLC combination distributed across `[offset..offset+size)` along
-    /// `direction`. Call `bake_materials()` afterwards.
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", r_ohms = None, c_farads = None, l_henries = None))]
     fn add_lumped_rlc(
         &mut self,
@@ -1097,13 +656,11 @@ impl PySimulation {
             c_farads,
             l_henries,
         );
-        self.sim_mut()
+        self.inner
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
 
-    /// Forces voltage edges in `[offset..offset+size)` along `direction` to PEC (`alpha=0, beta=0`).
-    /// Call `bake_materials()` afterwards.
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z"))]
     fn add_lumped_pec(
         &mut self,
@@ -1116,97 +673,806 @@ impl PySimulation {
             parse_vec3_u32(offset),
             parse_vec3_u32(size),
         );
-        self.sim_mut()
+        self.inner
             .add_lumped_element(elem)
             .map_err(PyValueError::new_err)
     }
 
     fn clear_lumped_elements(&mut self) {
-        self.sim_mut().clear_lumped_elements();
+        self.inner.lumped_elements.clear();
     }
 
-    /// Uploads raw materials and CPML profiles and executes the GPU bake kernels.
-    fn bake_materials(&mut self, py: Python<'_>) {
-        let sim = self.sim_mut();
-        py.detach(|| sim.bake_materials());
+    fn copy(&self, py: Python<'_>) -> Self {
+        let eps = self.epsilon_r.bind(py).readonly().as_array().to_owned();
+        let sig = self.sigma_k.bind(py).readonly().as_array().to_owned();
+        let mu = self.mu_r.bind(py).readonly().as_array().to_owned();
+        let mut inner = self.inner.clone();
+        inner.epsilon_r.assign(&eps);
+        inner.sigma_k.assign(&sig);
+        inner.mu_r.assign(&mu);
+        Self {
+            inner,
+            epsilon_r: eps.into_pyarray(py).unbind(),
+            sigma_k: sig.into_pyarray(py).unbind(),
+            mu_r: mu.into_pyarray(py).unbind(),
+        }
     }
 
-    /// Zeroes all GPU voltage, current, CPML auxiliary fields, and lumped inductor branch
-    /// currents via `clear_buffer`, clears probe samples, and resets `current_step` to 0.
-    fn reset_fields(&mut self) {
-        self.sim_mut().reset_fields();
+    /// Allocates GPU buffers, bakes equivalent-circuit coefficients onto `stream`, and returns a
+    /// live `Simulation` bound to `stream`.
+    ///
+    /// If neither `stream` nor `context` is provided, creates a fresh `GpuContext` and stream.
+    #[pyo3(signature = (stream = None, context = None))]
+    fn bake_simulation(
+        &self,
+        py: Python<'_>,
+        stream: Option<&PyGpuStream>,
+        context: Option<&PyGpuContext>,
+    ) -> PyResult<PySimulation> {
+        let mut snapshot = self.inner.clone();
+        snapshot
+            .epsilon_r
+            .assign(&self.epsilon_r.bind(py).readonly().as_array());
+        snapshot
+            .sigma_k
+            .assign(&self.sigma_k.bind(py).readonly().as_array());
+        snapshot
+            .mu_r
+            .assign(&self.mu_r.bind(py).readonly().as_array());
+
+        let gpu_stream = if let Some(s) = stream {
+            s.inner.clone()
+        } else if let Some(c) = context {
+            c.inner.stream(Some("simulation"))
+        } else {
+            let ctx = py
+                .detach(|| pollster::block_on(GpuContext::new_default()))
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            ctx.stream(Some("simulation"))
+        };
+        let sim = py
+            .detach(move || snapshot.bake_simulation(gpu_stream))
+            .map_err(PyValueError::new_err)?;
+        Ok(PySimulation { inner: sim })
+    }
+}
+
+// ============================================================================
+// Source, Probe, VectorProbe, PortProbe, ProbeTicket, WriteSpec, ReadSpec
+// ============================================================================
+
+/// Typed handle to a current source attached to a `Simulation`.
+#[pyclass(name = "SourceHandle", module = "ec_fdtd._ec_fdtd", from_py_object)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub struct PySourceHandle {
+    pub(crate) inner: SourceHandle,
+}
+
+#[pymethods]
+impl PySourceHandle {
+    #[getter]
+    fn index(&self) -> usize {
+        self.inner.index()
     }
 
-    // --- Sources ---
+    fn __repr__(&self) -> String {
+        format!("SourceHandle(index={})", self.inner.index())
+    }
 
-    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", value = 1.0, label = None))]
-    fn add_current_source(
+    fn __eq__(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+
+    fn __hash__(&self) -> isize {
+        self.inner.index() as isize
+    }
+}
+
+/// Typed, cheaply cloneable handle to a scalar GPU probe (`f32`) with its own circular-buffer
+/// history and drop diagnostics.
+#[pyclass(name = "ProbeHandle", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyProbeHandle {
+    pub(crate) inner: ProbeHandle,
+}
+
+#[pymethods]
+impl PyProbeHandle {
+    #[getter]
+    fn id(&self) -> usize {
+        self.inner.id()
+    }
+
+    #[getter]
+    fn label(&self) -> &str {
+        self.inner.label()
+    }
+
+    #[getter]
+    fn batch_size(&self) -> usize {
+        self.inner.spec().batch_size
+    }
+
+    #[getter]
+    fn ring_slots(&self) -> usize {
+        self.inner.spec().ring_slots
+    }
+
+    #[getter]
+    fn retain_history(&self) -> bool {
+        self.inner.spec().retain_history
+    }
+
+    #[getter]
+    fn allow_overwrite(&self) -> bool {
+        self.inner.spec().allow_overwrite
+    }
+
+    #[getter]
+    fn in_flight_batches(&self) -> usize {
+        self.inner.in_flight_batches()
+    }
+
+    #[getter]
+    fn dropped_samples(&self) -> usize {
+        self.inner.dropped_samples()
+    }
+
+    /// Non-blockingly drains completed batches and returns `(times_f64, values_f32)`.
+    fn history<'py>(&self, py: Python<'py>) -> PyScalarSamples<'py> {
+        scalar_samples_to_py(py, &self.inner.history())
+    }
+
+    /// Non-blockingly drains completed batches, clears CPU history, and returns `(times_f64, values_f32)`.
+    fn drain_history<'py>(&self, py: Python<'py>) -> PyScalarSamples<'py> {
+        scalar_samples_to_py(py, &self.inner.drain_history())
+    }
+
+    /// Waits for all currently in-flight GPU batches (auto-flushing if needed) and returns the
+    /// complete `(times_f64, values_f32)` history.
+    fn wait_history<'py>(&self, py: Python<'py>) -> PyResult<PyScalarSamples<'py>> {
+        let h = self.inner.clone();
+        let samples = py
+            .detach(move || pollster::block_on(h.read_history()))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(scalar_samples_to_py(py, &samples))
+    }
+
+    fn clear_history(&self) {
+        self.inner.clear_history();
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "ProbeHandle(id={}, label={:?}, batch_size={}, dropped={})",
+            self.inner.id(),
+            self.inner.label(),
+            self.inner.spec().batch_size,
+            self.inner.dropped_samples()
+        )
+    }
+
+    fn __eq__(&self, other: &Self) -> bool {
+        self.inner == other.inner
+    }
+}
+
+/// Composite handle to a 3-axis vector GPU probe (`Vector3<f32>`) backed by three `ProbeHandle`s.
+#[pyclass(name = "VectorProbeHandle", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyVectorProbeHandle {
+    pub(crate) inner: VectorProbeHandle,
+}
+
+#[pymethods]
+impl PyVectorProbeHandle {
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn x(&self) -> PyProbeHandle {
+        PyProbeHandle {
+            inner: self.inner.x.clone(),
+        }
+    }
+
+    #[getter]
+    fn y(&self) -> PyProbeHandle {
+        PyProbeHandle {
+            inner: self.inner.y.clone(),
+        }
+    }
+
+    #[getter]
+    fn z(&self) -> PyProbeHandle {
+        PyProbeHandle {
+            inner: self.inner.z.clone(),
+        }
+    }
+
+    #[getter]
+    fn dropped_samples(&self) -> usize {
+        self.inner.dropped_samples()
+    }
+
+    /// Non-blockingly drains completed batches and returns `(times_f64, values_nx3_f32)`.
+    fn history<'py>(&self, py: Python<'py>) -> PyVectorSamples<'py> {
+        vector_samples_to_py(py, &self.inner.history())
+    }
+
+    /// Waits for all in-flight GPU batches (auto-flushing if needed) and returns `(times_f64, values_nx3_f32)`.
+    fn wait_history<'py>(&self, py: Python<'py>) -> PyResult<PyVectorSamples<'py>> {
+        let h = self.inner.clone();
+        let samples = py
+            .detach(move || pollster::block_on(h.read_history()))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(vector_samples_to_py(py, &samples))
+    }
+
+    fn clear_history(&self) {
+        self.inner.clear_history();
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "VectorProbeHandle(label={:?}, dropped={})",
+            self.inner.label,
+            self.inner.dropped_samples()
+        )
+    }
+}
+
+/// Handle to the two GPU probes forming one spatially co-located `(V, I)` planar port plane.
+#[pyclass(name = "PortProbe", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyPortProbe {
+    pub(crate) inner: PortProbe,
+}
+
+#[pymethods]
+impl PyPortProbe {
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn x_index(&self) -> usize {
+        self.inner.x_index
+    }
+
+    #[getter]
+    fn spatial_average_x(&self) -> bool {
+        self.inner.spatial_average_x
+    }
+
+    #[getter]
+    fn v_probe(&self) -> PyProbeHandle {
+        PyProbeHandle {
+            inner: self.inner.v_probe.clone(),
+        }
+    }
+
+    #[getter]
+    fn i_probe(&self) -> PyProbeHandle {
+        PyProbeHandle {
+            inner: self.inner.i_probe.clone(),
+        }
+    }
+
+    fn handles(&self) -> Vec<PyProbeHandle> {
+        vec![self.v_probe(), self.i_probe()]
+    }
+
+    /// Extracts `(V(t), I(t))` as `float64` NumPy arrays from the probes' current CPU histories.
+    fn extract_vi<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>) {
+        let (v, i) = self.inner.extract_vi_from_history();
+        (
+            Array1::from_vec(v).into_pyarray(py),
+            Array1::from_vec(i).into_pyarray(py),
+        )
+    }
+
+    /// Waits for all in-flight batches on both port probes and returns `(V(t), I(t))` in `float64`.
+    fn wait_vi<'py>(
+        &self,
+        py: Python<'py>,
+    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+        let p = self.inner.clone();
+        let (v, i) = py
+            .detach(move || pollster::block_on(p.read_vi()))
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok((
+            Array1::from_vec(v).into_pyarray(py),
+            Array1::from_vec(i).into_pyarray(py),
+        ))
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "PortProbe(label={:?}, x_index={}, spatial_average_x={})",
+            self.inner.label, self.inner.x_index, self.inner.spatial_average_x
+        )
+    }
+}
+
+/// Ticket returned by `sim.sample_probes(...)` / `sim.sample_probe(...)` / `sim.flush_probes(...)`.
+///
+/// - When the probe's GPU batch buffer did not fill, `ticket.is_empty` is `True` and awaiting or
+///   calling `.wait()` resolves immediately to `None` with zero overhead.
+/// - When a batch readback was enqueued, awaiting (`await ticket` or `await ticket.get_async()`)
+///   or calling `.wait()` resolves to `(times_f64, values_f32)` (auto-flushing the stream if
+///   still encoded to prevent deadlocks).
+#[pyclass(name = "ProbeTicket", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyProbeTicket {
+    inner: Option<ProbeTicket<f32>>,
+}
+
+impl PyProbeTicket {
+    pub(crate) fn new(ticket: ProbeTicket<f32>) -> Self {
+        Self {
+            inner: Some(ticket),
+        }
+    }
+}
+
+#[pymethods]
+impl PyProbeTicket {
+    #[getter]
+    fn is_empty(&self) -> bool {
+        matches!(self.inner, Some(ProbeTicket::Empty))
+    }
+
+    #[getter]
+    fn is_consumed(&self) -> bool {
+        self.inner.is_none()
+    }
+
+    fn try_take<'py>(&mut self, py: Python<'py>) -> PyResult<Option<PyScalarSamples<'py>>> {
+        let Some(ticket) = self.inner.as_mut() else {
+            return Ok(None);
+        };
+        if ticket.is_empty() {
+            self.inner = None;
+            return Ok(None);
+        }
+        match ticket.try_take() {
+            Ok(Some(samples)) => {
+                self.inner = None;
+                Ok(Some(scalar_samples_to_py(py, &samples)))
+            }
+            Ok(None) => Ok(None),
+            Err(err) => {
+                self.inner = None;
+                Err(PyRuntimeError::new_err(err.to_string()))
+            }
+        }
+    }
+
+    fn on_ready(&self, callback: Py<PyAny>) -> PyResult<()> {
+        let Some(ticket) = self.inner.as_ref() else {
+            return Err(PyRuntimeError::new_err("ProbeTicket was already consumed"));
+        };
+        ticket.on_ready(move || {
+            Python::attach(|py| {
+                let _ = callback.call0(py);
+            });
+        });
+        Ok(())
+    }
+
+    fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Option<PyScalarSamples<'py>>> {
+        let Some(ticket) = self.inner.take() else {
+            return Err(PyRuntimeError::new_err("ProbeTicket was already consumed"));
+        };
+        if ticket.is_empty() {
+            return Ok(None);
+        }
+        let samples = py
+            .detach(move || ticket.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(samples.map(|s| scalar_samples_to_py(py, &s)))
+    }
+
+    fn get_async(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
+        Ok(coro.unbind())
+    }
+
+    fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
+        Ok(coro.call_method0("__await__")?.unbind())
+    }
+}
+
+/// Ticket returned by `sim.sample_vector_probe(...)` / `sim.flush_vector_probe(...)`.
+///
+/// Resolves immediately to `None` when `is_empty` is `True`, or to `(times_f64, values_nx3_f32)`.
+#[pyclass(name = "VectorProbeTicket", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyVectorProbeTicket {
+    inner: Option<ProbeTicket<Vector3<f32>>>,
+}
+
+impl PyVectorProbeTicket {
+    pub(crate) fn new(ticket: ProbeTicket<Vector3<f32>>) -> Self {
+        Self {
+            inner: Some(ticket),
+        }
+    }
+}
+
+#[pymethods]
+impl PyVectorProbeTicket {
+    #[getter]
+    fn is_empty(&self) -> bool {
+        matches!(self.inner, Some(ProbeTicket::Empty))
+    }
+
+    #[getter]
+    fn is_consumed(&self) -> bool {
+        self.inner.is_none()
+    }
+
+    fn try_take<'py>(&mut self, py: Python<'py>) -> PyResult<Option<PyVectorSamples<'py>>> {
+        let Some(ticket) = self.inner.as_mut() else {
+            return Ok(None);
+        };
+        if ticket.is_empty() {
+            self.inner = None;
+            return Ok(None);
+        }
+        match ticket.try_take() {
+            Ok(Some(samples)) => {
+                self.inner = None;
+                Ok(Some(vector_samples_to_py(py, &samples)))
+            }
+            Ok(None) => Ok(None),
+            Err(err) => {
+                self.inner = None;
+                Err(PyRuntimeError::new_err(err.to_string()))
+            }
+        }
+    }
+
+    fn on_ready(&self, callback: Py<PyAny>) -> PyResult<()> {
+        let Some(ticket) = self.inner.as_ref() else {
+            return Err(PyRuntimeError::new_err(
+                "VectorProbeTicket was already consumed",
+            ));
+        };
+        ticket.on_ready(move || {
+            Python::attach(|py| {
+                let _ = callback.call0(py);
+            });
+        });
+        Ok(())
+    }
+
+    fn wait<'py>(&mut self, py: Python<'py>) -> PyResult<Option<PyVectorSamples<'py>>> {
+        let Some(ticket) = self.inner.take() else {
+            return Err(PyRuntimeError::new_err(
+                "VectorProbeTicket was already consumed",
+            ));
+        };
+        if ticket.is_empty() {
+            return Ok(None);
+        }
+        let samples = py
+            .detach(move || ticket.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(samples.map(|s| vector_samples_to_py(py, &s)))
+    }
+
+    fn get_async(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
+        Ok(coro.unbind())
+    }
+
+    fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
+        Ok(coro.call_method0("__await__")?.unbind())
+    }
+}
+
+/// Specification for stream-ordered host-to-GPU writes via `sim.write_data(data, spec)`.
+///
+/// Supports dynamic fields (`"Vx".."Iz"`) and equivalent-circuit parameters (`"Rx".."Lz"`).
+/// Mutating `R` or `C` automatically re-bakes `alpha`/`beta` on that axis in stream order;
+/// mutating `L` automatically re-bakes `phi` in stream order.
+#[pyclass(name = "WriteSpec", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyWriteSpec {
+    pub(crate) inner: WriteSpec,
+}
+
+#[pymethods]
+impl PyWriteSpec {
+    #[new]
+    #[pyo3(signature = (field, offset = (0, 0, 0), size = None))]
+    fn new(
+        field: &str,
+        offset: (usize, usize, usize),
+        size: Option<(usize, usize, usize)>,
+    ) -> PyResult<Self> {
+        let target = parse_field_target(field)?;
+        Ok(Self {
+            inner: WriteSpec {
+                field: target,
+                offset: [offset.0, offset.1, offset.2],
+                size: size.map(|sz| [sz.0, sz.1, sz.2]),
+            },
+        })
+    }
+
+    #[getter]
+    fn offset(&self) -> (usize, usize, usize) {
+        (
+            self.inner.offset[0],
+            self.inner.offset[1],
+            self.inner.offset[2],
+        )
+    }
+
+    #[getter]
+    fn size(&self) -> Option<(usize, usize, usize)> {
+        self.inner.size.map(|s| (s[0], s[1], s[2]))
+    }
+}
+
+/// Specification for stream-ordered GPU-to-CPU field readbacks via `sim.read_data(spec)`.
+#[pyclass(name = "ReadSpec", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyReadSpec {
+    pub(crate) inner: ReadSpec,
+}
+
+#[pymethods]
+impl PyReadSpec {
+    #[new]
+    #[pyo3(signature = (
+        field,
+        offset = (0, 0, 0),
+        size = None,
+        stride = None,
+        axis = None,
+        index = None
+    ))]
+    fn new(
+        field: &str,
+        offset: (usize, usize, usize),
+        size: Option<(usize, usize, usize)>,
+        stride: Option<&Bound<'_, PyAny>>,
+        axis: Option<&str>,
+        index: Option<usize>,
+    ) -> PyResult<Self> {
+        let target = parse_field_target(field)?;
+        if let Some(ax_str) = axis {
+            let ax = parse_axis(ax_str)?;
+            let idx = index.unwrap_or(0);
+            let s2 = parse_stride_2d(stride)?;
+            return Ok(Self {
+                inner: ReadSpec::slice(target, ax, idx, s2),
+            });
+        }
+        let s3 = parse_stride_3d(stride)?;
+        Ok(Self {
+            inner: ReadSpec::subvolume(
+                target,
+                [offset.0, offset.1, offset.2],
+                size.map(|sz| [sz.0, sz.1, sz.2]),
+                s3,
+            ),
+        })
+    }
+
+    #[staticmethod]
+    fn full(field: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: ReadSpec::full(parse_field_target(field)?),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (field, axis = "z", index = 0, stride = None))]
+    fn slice(
+        field: &str,
+        axis: &str,
+        index: usize,
+        stride: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let target = parse_field_target(field)?;
+        let ax = parse_axis(axis)?;
+        let s2 = parse_stride_2d(stride)?;
+        Ok(Self {
+            inner: ReadSpec::slice(target, ax, index, s2),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (field, offset = (0, 0, 0), size = None, stride = None))]
+    fn subvolume(
+        field: &str,
+        offset: (usize, usize, usize),
+        size: Option<(usize, usize, usize)>,
+        stride: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let target = parse_field_target(field)?;
+        let s3 = parse_stride_3d(stride)?;
+        Ok(Self {
+            inner: ReadSpec::subvolume(
+                target,
+                [offset.0, offset.1, offset.2],
+                size.map(|sz| [sz.0, sz.1, sz.2]),
+                s3,
+            ),
+        })
+    }
+}
+
+// ============================================================================
+// Simulation
+// ============================================================================
+
+/// Stream-ordered 3D EC-FDTD runtime simulation created by `Setup.bake_simulation(...)`.
+///
+/// Owns the FDTD compute kernels, dynamic current sources, and batched circular-buffer probes,
+/// while sharing cheaply cloneable `FieldData` and `GpuStream` handles with external renderers
+/// (`OffscreenRenderer`), streamers (`FieldStreamer`), or native windows (`Window`).
+#[pyclass(name = "Simulation", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PySimulation {
+    inner: Simulation,
+}
+
+impl PySimulation {
+    pub(crate) fn sim(&self) -> &Simulation {
+        &self.inner
+    }
+
+    pub(crate) fn sim_mut(&mut self) -> &mut Simulation {
+        &mut self.inner
+    }
+}
+
+#[pymethods]
+impl PySimulation {
+    // --- Metadata & shared handles ---
+
+    #[getter]
+    fn size(&self) -> (usize, usize, usize) {
+        let s = self.inner.size();
+        (s.x, s.y, s.z)
+    }
+
+    #[getter]
+    fn dt(&self) -> f64 {
+        self.inner.dt()
+    }
+
+    #[getter]
+    fn current_step(&self) -> usize {
+        self.inner.current_step()
+    }
+
+    #[getter]
+    fn current_time(&self) -> f64 {
+        self.inner.current_time()
+    }
+
+    #[getter]
+    fn num_sources(&self) -> usize {
+        self.inner.num_sources()
+    }
+
+    #[getter]
+    fn num_probes(&self) -> usize {
+        self.inner.num_probes()
+    }
+
+    #[getter]
+    fn pml_enabled(&self) -> bool {
+        self.inner.pml().is_enabled()
+    }
+
+    fn context(&self) -> PyGpuContext {
+        PyGpuContext {
+            inner: self.inner.context().clone(),
+        }
+    }
+
+    /// Cheap, cloneable handle to the underlying persistent `GpuStream`.
+    fn stream(&self) -> PyGpuStream {
+        PyGpuStream::new(self.inner.stream())
+    }
+
+    /// Cheap, cloneable zero-copy handle to all baked GPU buffers and grid metadata.
+    fn field_data(&self) -> PyFieldData {
+        PyFieldData {
+            inner: self.inner.field_data(),
+        }
+    }
+
+    fn probes(&self) -> Vec<PyProbeHandle> {
+        self.inner
+            .probes()
+            .into_iter()
+            .map(|inner| PyProbeHandle { inner })
+            .collect()
+    }
+
+    // --- Dynamic sources ---
+
+    #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", value = 0.0, label = "source"))]
+    fn add_source(
         &mut self,
         offset: (u32, u32, u32),
         size: (u32, u32, u32),
         direction: &str,
         value: f32,
-        label: Option<&str>,
-    ) -> PyResult<usize> {
-        let axis = parse_axis(direction)?;
-        if size.0 == 0 || size.1 == 0 || size.2 == 0 {
-            return Err(PyValueError::new_err(
-                "Source size must be >= 1 on every axis",
-            ));
-        }
-        let shape = self.sim().setup().grid.voltage.get_axis(axis).shape;
-        let [nz, ny, nx] = shape;
-        if (offset.0 + size.0) as usize > nx
-            || (offset.1 + size.1) as usize > ny
-            || (offset.2 + size.2) as usize > nz
-        {
-            return Err(PyValueError::new_err(format!(
-                "Source box ({}..{}, {}..{}, {}..{}) exceeds {:?} voltage shape [{nz}, {ny}, {nx}]",
-                offset.0,
-                offset.0 + size.0,
-                offset.1,
-                offset.1 + size.1,
-                offset.2,
-                offset.2 + size.2,
-                axis
-            )));
-        }
-
-        let device = self.inner.device().clone();
-        let mut source = GpuCurrentSource::new(device, label);
-        source.cpu = CurrentSource {
-            offset: parse_vec3_u32(offset),
-            size: parse_vec3_u32(size),
-            direction: axis,
+        label: &str,
+    ) -> PyResult<PySourceHandle> {
+        let spec = SourceSpec::new(
+            label,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            parse_axis(direction)?,
             value,
-        };
-        let sources = &mut self.sim_mut().setup_mut().sources;
-        let idx = sources.len();
-        sources.push(source);
-        Ok(idx)
+        );
+        let handle = self
+            .inner
+            .add_source(spec)
+            .map_err(PyValueError::new_err)?;
+        Ok(PySourceHandle { inner: handle })
     }
 
-    fn clear_sources(&mut self) {
-        self.sim_mut().setup_mut().sources.clear();
-    }
-
-    fn set_source_value(&mut self, source_idx: usize, value: f32) -> PyResult<()> {
-        self.sim_mut()
-            .set_source_value(source_idx, value)
+    fn update_source(&mut self, handle: PySourceHandle, value: f32) -> PyResult<()> {
+        self.inner
+            .update_source(handle.inner, value)
             .map_err(PyValueError::new_err)
     }
 
-    fn set_source_values(&mut self, values: &Bound<'_, PyAny>) -> PyResult<()> {
-        let vals = extract_array1_f32(values)?;
-        let slice = vals
-            .as_slice()
-            .expect("extracted 1D array is contiguous");
-        self.sim_mut()
-            .set_source_values(slice)
+    fn update_sources(&mut self, updates: Vec<(PySourceHandle, f32)>) -> PyResult<()> {
+        let pairs: Vec<(SourceHandle, f32)> =
+            updates.into_iter().map(|(h, v)| (h.inner, v)).collect();
+        self.inner
+            .update_sources(&pairs)
             .map_err(PyValueError::new_err)
     }
 
-    // --- Probes ---
+    // --- Stepping ---
+
+    /// Enqueues one complete Yee FDTD step (`voltage -> sources -> current`) onto the stream.
+    fn step(&mut self) {
+        self.inner.step();
+    }
+
+    fn step_voltage(&mut self) {
+        self.inner.step_voltage();
+    }
+
+    fn apply_sources(&mut self) {
+        self.inner.apply_sources();
+    }
+
+    fn step_current(&mut self) {
+        self.inner.step_current();
+    }
+
+    /// Zeroes all GPU fields, CPML auxiliary buffers, lumped inductor branch currents, and probe
+    /// histories/cursors, and resets `current_step` to 0.
+    fn reset_fields(&mut self) {
+        self.inner.reset_fields();
+    }
+
+    // --- Dynamic probes ---
 
     #[pyo3(signature = (
         label,
@@ -1215,7 +1481,11 @@ impl PySimulation {
         size = (1, 1, 1),
         reduction = "sum",
         stride = None,
-        sample_stride = 1
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        history_capacity = 0,
+        allow_overwrite = false
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_probe(
@@ -1226,8 +1496,12 @@ impl PySimulation {
         size: (u32, u32, u32),
         reduction: &str,
         stride: Option<&Bound<'_, PyAny>>,
-        sample_stride: u32,
-    ) -> PyResult<usize> {
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        history_capacity: usize,
+        allow_overwrite: bool,
+    ) -> PyResult<PyProbeHandle> {
         let [sx, sy, sz] = parse_stride_3d(stride)?;
         let spec = ProbeSpec::box_probe(
             label,
@@ -1236,93 +1510,297 @@ impl PySimulation {
             parse_vec3_u32(size),
             parse_reduction(reduction)?,
         )
-        .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
-        .with_sample_stride(sample_stride);
-        self.sim_mut()
-            .add_probe(spec)
-            .map_err(PyValueError::new_err)
+        .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+        .with_batch_size(batch_size)
+        .with_ring_slots(ring_slots)
+        .with_retain_history(retain_history)
+        .with_history_capacity(history_capacity)
+        .with_allow_overwrite(allow_overwrite);
+        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        Ok(PyProbeHandle { inner: handle })
     }
 
+    #[pyo3(signature = (
+        label,
+        field,
+        pos,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        history_capacity = 0,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_point_probe(
         &mut self,
         label: &str,
         field: &str,
         pos: (u32, u32, u32),
-    ) -> PyResult<usize> {
-        let spec = ProbeSpec::point(label, parse_field_component(field)?, parse_vec3_u32(pos));
-        self.sim_mut()
-            .add_probe(spec)
-            .map_err(PyValueError::new_err)
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        history_capacity: usize,
+        allow_overwrite: bool,
+    ) -> PyResult<PyProbeHandle> {
+        let spec = ProbeSpec::point(label, parse_field_component(field)?, parse_vec3_u32(pos))
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_history_capacity(history_capacity)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        Ok(PyProbeHandle { inner: handle })
     }
 
+    #[pyo3(signature = (
+        label,
+        axis,
+        offset,
+        length,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        history_capacity = 0,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_line_voltage_probe(
         &mut self,
         label: &str,
         axis: &str,
         offset: (u32, u32, u32),
         length: u32,
-    ) -> PyResult<usize> {
-        let spec = ProbeSpec::line_voltage(label, parse_axis(axis)?, parse_vec3_u32(offset), length);
-        self.sim_mut()
-            .add_probe(spec)
-            .map_err(PyValueError::new_err)
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        history_capacity: usize,
+        allow_overwrite: bool,
+    ) -> PyResult<PyProbeHandle> {
+        let spec = ProbeSpec::line_voltage(label, parse_axis(axis)?, parse_vec3_u32(offset), length)
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_history_capacity(history_capacity)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        Ok(PyProbeHandle { inner: handle })
     }
 
-    #[pyo3(signature = (label, field, stride = None, sample_stride = 1))]
+    #[pyo3(signature = (
+        label,
+        field,
+        stride = None,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_domain_energy_probe(
         &mut self,
         label: &str,
         field: &str,
         stride: Option<&Bound<'_, PyAny>>,
-        sample_stride: u32,
-    ) -> PyResult<usize> {
-        let comp = parse_field_component(field)?;
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        allow_overwrite: bool,
+    ) -> PyResult<PyProbeHandle> {
         let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::domain_energy(label, comp, &self.sim().setup().grid)
-            .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_sample_stride(sample_stride);
-        self.sim_mut()
-            .add_probe(spec)
-            .map_err(PyValueError::new_err)
+        let fd = self.inner.field_data();
+        let spec = ProbeSpec::domain_energy(label, parse_field_component(field)?, &fd)
+            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        Ok(PyProbeHandle { inner: handle })
     }
 
-    #[pyo3(signature = (label, field, stride = None, sample_stride = 1))]
+    #[pyo3(signature = (
+        label,
+        field,
+        stride = None,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_interior_energy_probe(
         &mut self,
         label: &str,
         field: &str,
         stride: Option<&Bound<'_, PyAny>>,
-        sample_stride: u32,
-    ) -> PyResult<usize> {
-        let comp = parse_field_component(field)?;
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        allow_overwrite: bool,
+    ) -> PyResult<PyProbeHandle> {
         let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::interior_energy(label, comp, &self.sim().setup().grid)
-            .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_sample_stride(sample_stride);
-        self.sim_mut()
-            .add_probe(spec)
-            .map_err(PyValueError::new_err)
+        let fd = self.inner.field_data();
+        let spec = ProbeSpec::interior_energy(label, parse_field_component(field)?, &fd)
+            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        Ok(PyProbeHandle { inner: handle })
     }
 
-    #[pyo3(signature = (label, field, stride = None, sample_stride = 1))]
+    #[pyo3(signature = (
+        label,
+        field,
+        stride = None,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
     fn add_domain_max_abs_probe(
         &mut self,
         label: &str,
         field: &str,
         stride: Option<&Bound<'_, PyAny>>,
-        sample_stride: u32,
-    ) -> PyResult<usize> {
-        let comp = parse_field_component(field)?;
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        allow_overwrite: bool,
+    ) -> PyResult<PyProbeHandle> {
         let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::domain_max_abs(label, comp, &self.sim().setup().grid)
-            .with_stride(cgmath::Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_sample_stride(sample_stride);
-        self.sim_mut()
-            .add_probe(spec)
-            .map_err(PyValueError::new_err)
+        let fd = self.inner.field_data();
+        let spec = ProbeSpec::domain_max_abs(label, parse_field_component(field)?, &fd)
+            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        Ok(PyProbeHandle { inner: handle })
     }
 
-    /// Registers a spatially co-located `(V, I)` planar transmission-line port probe at `x = x_index`.
+    #[pyo3(signature = (
+        label,
+        field,
+        offset,
+        size = (1, 1, 1),
+        reduction = "sum",
+        stride = None,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        history_capacity = 0,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_vector_probe(
+        &mut self,
+        label: &str,
+        field: &str,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        reduction: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        history_capacity: usize,
+        allow_overwrite: bool,
+    ) -> PyResult<PyVectorProbeHandle> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let spec = VectorProbeSpec::box_probe(
+            label,
+            parse_field_vector(field)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            parse_reduction(reduction)?,
+        )
+        .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+        .with_batch_size(batch_size)
+        .with_ring_slots(ring_slots)
+        .with_retain_history(retain_history)
+        .with_history_capacity(history_capacity)
+        .with_allow_overwrite(allow_overwrite);
+        let handle = self
+            .inner
+            .add_vector_probe(spec)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyVectorProbeHandle { inner: handle })
+    }
+
+    #[pyo3(signature = (
+        label,
+        field = "v",
+        stride = None,
+        batch_size = 1,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = false,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_domain_energy_vector_probe(
+        &mut self,
+        label: &str,
+        field: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        allow_overwrite: bool,
+    ) -> PyResult<PyVectorProbeHandle> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let fd = self.inner.field_data();
+        let spec = VectorProbeSpec::domain_energy(label, parse_field_vector(field)?, &fd)
+            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self
+            .inner
+            .add_vector_probe(spec)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyVectorProbeHandle { inner: handle })
+    }
+
+    #[pyo3(signature = (
+        label,
+        field = "v",
+        stride = None,
+        batch_size = 1,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = false,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn add_interior_energy_vector_probe(
+        &mut self,
+        label: &str,
+        field: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        allow_overwrite: bool,
+    ) -> PyResult<PyVectorProbeHandle> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let fd = self.inner.field_data();
+        let spec = VectorProbeSpec::interior_energy(label, parse_field_vector(field)?, &fd)
+            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+            .with_batch_size(batch_size)
+            .with_ring_slots(ring_slots)
+            .with_retain_history(retain_history)
+            .with_allow_overwrite(allow_overwrite);
+        let handle = self
+            .inner
+            .add_vector_probe(spec)
+            .map_err(PyValueError::new_err)?;
+        Ok(PyVectorProbeHandle { inner: handle })
+    }
+
     #[pyo3(signature = (
         label,
         x_index,
@@ -1331,7 +1809,8 @@ impl PySimulation {
         trace_z_end,
         loop_margin_y = 0,
         loop_margin_z = 0,
-        spatial_average_x = true
+        spatial_average_x = true,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE
     ))]
     #[allow(clippy::too_many_arguments)]
     fn add_microstrip_port(
@@ -1344,6 +1823,7 @@ impl PySimulation {
         loop_margin_y: usize,
         loop_margin_z: usize,
         spatial_average_x: bool,
+        batch_size: usize,
     ) -> PyResult<PyPortProbe> {
         let spec = MicrostripPortSpec {
             label: label.to_owned(),
@@ -1354,435 +1834,187 @@ impl PySimulation {
             loop_margin_y,
             loop_margin_z,
             spatial_average_x,
+            batch_size,
         };
         let port = self
-            .sim_mut()
+            .inner
             .add_microstrip_port(&spec)
             .map_err(PyValueError::new_err)?;
         Ok(PyPortProbe { inner: port })
     }
 
-    fn probe_labels(&self) -> Vec<String> {
-        self.sim()
-            .probes()
-            .specs()
-            .iter()
-            .map(|s| s.label.clone())
-            .collect()
+    /// Enqueues GPU sampling of the requested scalar probes onto the stream and returns one
+    /// `ProbeTicket` per probe.
+    fn sample_probes(&mut self, handles: Vec<PyRef<'_, PyProbeHandle>>) -> PyResult<Vec<PyProbeTicket>> {
+        let refs: Vec<&ProbeHandle> = handles.iter().map(|h| &h.inner).collect();
+        let tickets = self
+            .inner
+            .sample_probes(&refs)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(tickets.into_iter().map(PyProbeTicket::new).collect())
     }
 
-    fn record_probes(&mut self) -> Option<usize> {
-        self.sim_mut().record_probes()
+    /// Single-probe sampling convenience returning a `ProbeTicket`.
+    fn sample_probe(&mut self, handle: &PyProbeHandle) -> PyResult<PyProbeTicket> {
+        let ticket = self
+            .inner
+            .sample_probe(&handle.inner)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyProbeTicket::new(ticket))
     }
 
-    fn clear_probe_samples(&mut self) {
-        self.sim_mut().clear_probe_samples();
-    }
-
-    fn clear_probes(&mut self) {
-        self.sim_mut().clear_probes();
-    }
-
-    fn reserve_probe_samples(&mut self, min_capacity: usize) {
-        self.sim_mut().reserve_probe_samples(min_capacity);
-    }
-
-    /// Opens a new explicit ordered `GpuStream` bound to this simulation's shared `GpuContext`.
-    /// Flushes any buffered single-step work first so stream ordering is preserved.
-    #[pyo3(signature = (label = None))]
-    fn stream(&mut self, label: Option<&str>) -> PyGpuStream {
-        PyGpuStream::new(self.sim_mut().stream(label))
-    }
-
-    /// Encodes a single Yee FDTD step onto an explicit `GpuStream`.
-    fn encode_step_once(&mut self, stream: &mut PyGpuStream) -> PyResult<()> {
-        let s = stream.stream_mut()?;
-        self.sim_mut().encode_step_once(s);
-        Ok(())
-    }
-
-    /// Encodes `steps` Yee FDTD steps (optionally recording probes every `record_stride` steps)
-    /// onto an explicit `GpuStream`.
-    #[pyo3(signature = (stream, steps, record_stride = None))]
-    fn encode_steps(
+    /// Enqueues GPU sampling of a 3-axis vector probe and returns a `VectorProbeTicket`.
+    fn sample_vector_probe(
         &mut self,
-        stream: &mut PyGpuStream,
-        steps: usize,
-        record_stride: Option<usize>,
-    ) -> PyResult<()> {
-        let s = stream.stream_mut()?;
-        self.sim_mut().encode_steps(s, steps, record_stride);
-        Ok(())
+        handle: &PyVectorProbeHandle,
+    ) -> PyResult<PyVectorProbeTicket> {
+        let ticket = self
+            .inner
+            .sample_vector_probe(&handle.inner)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyVectorProbeTicket::new(ticket))
     }
 
-    /// Encodes a stream-ordered source amplitude update onto an explicit `GpuStream`.
-    fn encode_set_source_value(
+    /// Forces partial GPU-to-CPU batch readbacks for any requested probes with buffered samples.
+    fn flush_probes(&mut self, handles: Vec<PyRef<'_, PyProbeHandle>>) -> PyResult<Vec<PyProbeTicket>> {
+        let refs: Vec<&ProbeHandle> = handles.iter().map(|h| &h.inner).collect();
+        let tickets = self
+            .inner
+            .flush_probes(&refs)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(tickets.into_iter().map(PyProbeTicket::new).collect())
+    }
+
+    /// Forces partial batch readbacks for all registered probes with buffered samples.
+    fn flush_all_probes(&mut self) -> PyResult<Vec<PyProbeTicket>> {
+        let tickets = self
+            .inner
+            .flush_all_probes()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(tickets.into_iter().map(PyProbeTicket::new).collect())
+    }
+
+    /// Forces partial batch readback for a 3-axis vector probe.
+    fn flush_vector_probe(
         &mut self,
-        stream: &mut PyGpuStream,
-        source_index: usize,
-        value: f32,
+        handle: &PyVectorProbeHandle,
+    ) -> PyResult<PyVectorProbeTicket> {
+        let ticket = self
+            .inner
+            .flush_vector_probe(&handle.inner)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyVectorProbeTicket::new(ticket))
+    }
+
+    // --- Stream-ordered runtime field & circuit I/O ---
+
+    /// Stream-ordered host-to-GPU write into a field (`Vx..Iz`) or equivalent-circuit parameter
+    /// (`Rx..Lz`), automatically re-baking `alpha`/`beta` or `phi` on GPU in stream order.
+    #[pyo3(signature = (data, spec = None, *, field = None, offset = (0, 0, 0), size = None))]
+    fn write_data(
+        &mut self,
+        data: &Bound<'_, PyAny>,
+        spec: Option<&PyWriteSpec>,
+        field: Option<&str>,
+        offset: (usize, usize, usize),
+        size: Option<(usize, usize, usize)>,
     ) -> PyResult<()> {
-        let s = stream.stream_mut()?;
-        self.sim_mut()
-            .encode_set_source_value(s, source_index, value)
+        let write_spec = match spec {
+            Some(s) => s.inner,
+            None => {
+                let f = field.ok_or_else(|| {
+                    PyValueError::new_err("Provide either `spec=WriteSpec(...)` or `field=...`")
+                })?;
+                WriteSpec {
+                    field: parse_field_target(f)?,
+                    offset: [offset.0, offset.1, offset.2],
+                    size: size.map(|sz| [sz.0, sz.1, sz.2]),
+                }
+            }
+        };
+        let expected_shape = match write_spec.size {
+            Some([sx, sy, sz]) => [sz, sy, sx],
+            None => {
+                let [nz, ny, nx] = self
+                    .inner
+                    .field_data()
+                    .target_shape(write_spec.field)
+                    .into_ndarray_shape();
+                [
+                    nz.saturating_sub(write_spec.offset[2]),
+                    ny.saturating_sub(write_spec.offset[1]),
+                    nx.saturating_sub(write_spec.offset[0]),
+                ]
+            }
+        };
+        let arr = extract_array3_f32(data, expected_shape)?;
+        self.inner
+            .write_data(&arr, write_spec)
             .map_err(PyValueError::new_err)
     }
 
-    /// Encodes one GPU probe reduction sample onto an explicit `GpuStream`, returning the sample
-    /// slot index (or `None` if no probes are registered).
-    fn encode_record_probes(&mut self, stream: &mut PyGpuStream) -> PyResult<Option<usize>> {
-        let s = stream.stream_mut()?;
-        Ok(self.sim_mut().encode_record_probes(s))
-    }
-
-    /// Encodes a probe readback onto an explicit `GpuStream`, returning a `ProbeReadback` (or
-    /// `None` if no probe samples have been recorded yet).
-    fn encode_read_probes(&mut self, stream: &mut PyGpuStream) -> PyResult<Option<PyProbeReadback>> {
-        let s = stream.stream_mut()?;
-        Ok(self
-            .sim_mut()
-            .encode_read_probes(s)
-            .map(PyProbeReadback::new))
-    }
-
-    /// Encodes a 2D slice extraction + readback onto an explicit `GpuStream`.
-    #[pyo3(signature = (stream, field, axis = "z", index = 0, stride = None))]
-    fn encode_read_slice(
+    /// Stream-ordered GPU-to-CPU readback of a full field, 3D ROI, or 2D slice, returning an
+    /// awaitable `ArrayReadback` ticket.
+    #[pyo3(signature = (spec = None, *, field = None, offset = (0, 0, 0), size = None, stride = None, axis = None, index = None))]
+    #[allow(clippy::too_many_arguments)]
+    fn read_data(
         &mut self,
-        stream: &mut PyGpuStream,
-        field: &str,
-        axis: &str,
-        index: usize,
-        stride: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<PyArrayReadback> {
-        let comp = parse_field_component(field)?;
-        let ax = parse_axis(axis)?;
-        let stride_2d = parse_stride_2d(stride)?;
-        let s = stream.stream_mut()?;
-        let pending = self
-            .sim_mut()
-            .encode_read_slice(s, comp, ax, index, stride_2d)
-            .map_err(PyValueError::new_err)?;
-        Ok(PyArrayReadback::new(pending))
-    }
-
-    /// Encodes a full 3D field readback onto an explicit `GpuStream`.
-    fn encode_read_field(
-        &mut self,
-        stream: &mut PyGpuStream,
-        field: &str,
-    ) -> PyResult<PyArrayReadback> {
-        let comp = parse_field_component(field)?;
-        let s = stream.stream_mut()?;
-        let pending = self
-            .sim_mut()
-            .encode_read_subvolume(s, comp, [0, 0, 0], None, [1, 1, 1])
-            .map_err(PyValueError::new_err)?;
-        Ok(PyArrayReadback::new(pending))
-    }
-
-    /// Encodes a full-domain `(electric_energy, magnetic_energy)` reduction onto an explicit
-    /// `GpuStream`.
-    fn encode_sample_energies(&mut self, stream: &mut PyGpuStream) -> PyResult<PyEnergyReadback> {
-        let s = stream.stream_mut()?;
-        Ok(PyEnergyReadback::new(
-            self.sim_mut().encode_sample_energies(s),
-        ))
-    }
-
-    /// Enqueues the next non-blocking energy-decay window using `tracker`.
-    ///
-    /// Returns either:
-    /// - `(steps_encoded, EnergyReadback)` while the simulation is still running (await the
-    ///   `EnergyReadback` and pass `(steps_encoded, e_v, e_i)` to `tracker.record_energy(...)`), or
-    /// - `DecayStopResult` if the tracker has already reached `max_steps`.
-    #[pyo3(signature = (tracker, waveforms = None))]
-    fn enqueue_decay_step(
-        &mut self,
-        py: Python<'_>,
-        tracker: &PyDecayStopTracker,
-        waveforms: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<Py<PyAny>> {
-        let wf = match waveforms {
-            Some(obj) => Some(extract_array2_f32(obj, self.sim().setup().sources.len())?),
-            None => None,
-        };
-        let outcome = self
-            .sim_mut()
-            .enqueue_decay_step(&tracker.inner, wf.as_ref())
-            .map_err(PyValueError::new_err)?;
-        match outcome {
-            DecayStepOutcome::Finished(res) => {
-                Ok(Py::new(py, PyDecayStopResult { inner: res })?.into_any())
-            }
-            DecayStepOutcome::PendingEnergy {
-                steps_encoded,
-                energy,
-            } => {
-                let rb = Py::new(py, PyEnergyReadback::new(energy))?;
-                Ok((steps_encoded, rb).into_pyobject(py)?.into_any().unbind())
-            }
-        }
-    }
-
-    /// Reads all GPU-recorded probe samples back as a 2D `float32` NumPy array of shape
-    /// `(recorded_samples, num_probes)`.
-    fn read_probes<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyArray2<f32>>> {
-        let num_probes = self.sim().probes().len();
-        let Some(pending) = self.sim_mut().begin_read_probes() else {
-            return Ok(ndarray::Array2::<f32>::zeros((0, num_probes)).into_pyarray(py));
-        };
-        let data = py
-            .detach(move || pending.wait_blocking())
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(data.into_pyarray(py))
-    }
-
-    /// Starts a non-blocking GPU-to-CPU probe readback, returning a `ProbeReadback` handle
-    /// (or `None` when no probe samples have been recorded yet).
-    ///
-    /// Directly awaitable in `asyncio` (`await sim.begin_read_probes()`) with zero-spin
-    /// event-driven completion.
-    fn begin_read_probes(&mut self) -> Option<PyProbeReadback> {
-        self.sim_mut()
-            .begin_read_probes()
-            .map(PyProbeReadback::new)
-    }
-
-    // --- Field read/write ---
-
-    /// Reads one full 3D field component (`'vx'`, `'vy'`, `'vz'`, `'ix'`, `'iy'`, `'iz'`) from GPU
-    /// as a 3D `float32` NumPy array of shape `(nz, ny, nx)`.
-    fn read_field<'py>(
-        &mut self,
-        py: Python<'py>,
-        field: &str,
-    ) -> PyResult<Bound<'py, PyArray3<f32>>> {
-        let comp = parse_field_component(field)?;
-        let pending = self
-            .sim_mut()
-            .begin_read_field(comp)
-            .map_err(PyValueError::new_err)?;
-        let arr_dyn = py
-            .detach(move || pending.wait_blocking())
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        let data = arr_dyn
-            .into_dimensionality::<ndarray::Ix3>()
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(data.into_pyarray(py))
-    }
-
-    /// Starts a non-blocking GPU-to-CPU readback of a 2D slice along `axis` (`"x"`, `"y"`, `"z"`).
-    #[pyo3(signature = (field, axis = "z", index = 0, stride = None))]
-    fn begin_read_slice(
-        &mut self,
-        field: &str,
-        axis: &str,
-        index: usize,
-        stride: Option<&Bound<'_, PyAny>>,
-    ) -> PyResult<PyArrayReadback> {
-        let comp = parse_field_component(field)?;
-        let ax = parse_axis(axis)?;
-        let stride_2d = parse_stride_2d(stride)?;
-        let pending = self
-            .sim_mut()
-            .begin_read_slice(comp, ax, index, stride_2d)
-            .map_err(PyValueError::new_err)?;
-        Ok(PyArrayReadback::new(pending))
-    }
-
-    /// Starts a non-blocking GPU-to-CPU readback of a 3D ROI / strided downsampled subvolume.
-    #[pyo3(signature = (field, offset = (0, 0, 0), size = None, stride = None))]
-    fn begin_read_subvolume(
-        &mut self,
-        field: &str,
+        spec: Option<&PyReadSpec>,
+        field: Option<&str>,
         offset: (usize, usize, usize),
         size: Option<(usize, usize, usize)>,
         stride: Option<&Bound<'_, PyAny>>,
+        axis: Option<&str>,
+        index: Option<usize>,
     ) -> PyResult<PyArrayReadback> {
-        let comp = parse_field_component(field)?;
-        let stride_3d = parse_stride_3d(stride)?;
+        let read_spec = match spec {
+            Some(s) => s.inner.clone(),
+            None => {
+                let f = field.ok_or_else(|| {
+                    PyValueError::new_err("Provide either `spec=ReadSpec(...)` or `field=...`")
+                })?;
+                let target = parse_field_target(f)?;
+                if let Some(ax_str) = axis {
+                    let ax = parse_axis(ax_str)?;
+                    let idx = index.unwrap_or(0);
+                    let s2 = parse_stride_2d(stride)?;
+                    ReadSpec::slice(target, ax, idx, s2)
+                } else {
+                    let s3 = parse_stride_3d(stride)?;
+                    ReadSpec::subvolume(
+                        target,
+                        [offset.0, offset.1, offset.2],
+                        size.map(|sz| [sz.0, sz.1, sz.2]),
+                        s3,
+                    )
+                }
+            }
+        };
         let pending = self
-            .sim_mut()
-            .begin_read_subvolume(
-                comp,
-                [offset.0, offset.1, offset.2],
-                size.map(|sz| [sz.0, sz.1, sz.2]),
-                stride_3d,
-            )
+            .inner
+            .read_data(read_spec)
             .map_err(PyValueError::new_err)?;
         Ok(PyArrayReadback::new(pending))
     }
 
-    /// Starts a non-blocking GPU-to-CPU readback of one full 3D field (`shape = (nz, ny, nx)`).
-    fn begin_read_field(&mut self, field: &str) -> PyResult<PyArrayReadback> {
-        let comp = parse_field_component(field)?;
-        let pending = self
-            .sim_mut()
-            .begin_read_field(comp)
-            .map_err(PyValueError::new_err)?;
-        Ok(PyArrayReadback::new(pending))
-    }
-
-    /// Writes a 3D `float32`/`float64` NumPy array directly into one GPU field buffer.
-    fn write_field(&mut self, field: &str, data: &Bound<'_, PyAny>) -> PyResult<()> {
-        let comp = parse_field_component(field)?;
-        let shape = self.sim().setup().grid.get_field_shape(comp);
-        let shape = [shape.z, shape.y, shape.x];
-        let arr = extract_array3_f32(data, shape)?;
-        self.sim_mut()
-            .write_field(comp, &arr)
-            .map_err(PyValueError::new_err)
-    }
-
-    // --- Execution: high-level max-rate batched & low-level custom loop ---
-
-    #[pyo3(signature = (steps, batch_size = 64, record_stride = None))]
-    fn run_steps(
-        &mut self,
-        py: Python<'_>,
-        steps: usize,
-        batch_size: usize,
-        record_stride: Option<usize>,
-    ) {
-        let sim = self.sim_mut();
-        py.detach(|| sim.run_steps(steps, batch_size, record_stride));
-    }
-
-    #[pyo3(signature = (waveforms, batch_size = 64, record_stride = None))]
-    fn run_with_waveforms(
-        &mut self,
-        py: Python<'_>,
-        waveforms: &Bound<'_, PyAny>,
-        batch_size: usize,
-        record_stride: Option<usize>,
-    ) -> PyResult<()> {
-        let num_sources = self.sim().setup().sources.len();
-        let wf = extract_array2_f32(waveforms, num_sources)?;
-        let sim = self.sim_mut();
-        py.detach(|| sim.run_with_waveforms(&wf, batch_size, record_stride))
-            .map_err(PyValueError::new_err)
-    }
-
-    /// Runs FDTD steps (optionally driving `waveforms` first, then zero-source ringdown) until
-    /// domain energy decays below `decay_db` relative to peak or `max_steps` is reached.
-    #[pyo3(signature = (
-        waveforms = None,
-        decay_db = -50.0,
-        check_every = 128,
-        min_steps = None,
-        max_steps = 4096,
-        batch_size = 64,
-        record_stride = Some(1)
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn run_until_decayed(
-        &mut self,
-        py: Python<'_>,
-        waveforms: Option<&Bound<'_, PyAny>>,
-        decay_db: f32,
-        check_every: usize,
-        min_steps: Option<usize>,
-        max_steps: usize,
-        batch_size: usize,
-        record_stride: Option<usize>,
-    ) -> PyResult<PyDecayStopResult> {
-        let num_sources = self.sim().setup().sources.len();
-        let wf = match waveforms {
-            Some(arr) => Some(extract_array2_f32(arr, num_sources)?),
-            None => None,
-        };
-        let resolved_min = min_steps.unwrap_or_else(|| {
-            wf.as_ref().map_or(check_every, |w| w.ncols())
-        });
-        let config = DecayStopConfig {
-            decay_db,
-            min_steps: resolved_min,
-            max_steps,
-            check_every,
-            batch_size,
-            record_stride,
-        };
-        let sim = self.sim_mut();
-        let res = py
-            .detach(|| {
-                pollster::block_on(async {
-                    match &wf {
-                        Some(w) => sim.run_with_waveforms_until_decayed(w, config).await,
-                        None => sim.run_until_decayed(config).await,
-                    }
-                })
-            })
-            .map_err(PyValueError::new_err)?;
-        Ok(PyDecayStopResult { inner: res })
-    }
-
-    /// Runs FDTD steps (optionally driving `waveforms` first, then zero-source ringdown) until
-    /// the composable `StopCondition` is satisfied.
-    #[pyo3(signature = (
-        condition,
-        waveforms = None,
-        batch_size = 64,
-        record_stride = Some(1)
-    ))]
-    fn run_until_stop(
-        &mut self,
-        py: Python<'_>,
-        condition: &PyStopCondition,
-        waveforms: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        record_stride: Option<usize>,
-    ) -> PyResult<PyDecayStopResult> {
-        let num_sources = self.sim().setup().sources.len();
-        let wf = match waveforms {
-            Some(arr) => Some(extract_array2_f32(arr, num_sources)?),
-            None => None,
-        };
-        let cond = condition.inner.clone();
-        let sim = self.sim_mut();
-        let res = py
-            .detach(|| {
-                pollster::block_on(sim.run_until_stop(&cond, wf.as_ref(), batch_size, record_stride))
-            })
-            .map_err(PyValueError::new_err)?;
-        Ok(PyDecayStopResult { inner: res })
-    }
-
-    fn apply_sources(&mut self) {
-        self.sim_mut().apply_sources();
-    }
-
-    fn step_voltage(&mut self) {
-        self.sim_mut().step_voltage();
-    }
-
-    fn step_current(&mut self) {
-        self.sim_mut().step_current();
-    }
-
-    fn step_once(&mut self) {
-        self.sim_mut().step_once();
-    }
+    // --- Stream control ---
 
     fn flush(&mut self) {
-        self.sim_mut().flush();
+        self.inner.flush();
     }
 
-    /// Submits any pending commands and returns a non-blocking `GpuEvent` that resolves once all
-    /// GPU work submitted so far has completed.
     fn record_event(&mut self) -> PyGpuEvent {
-        PyGpuEvent::new(self.sim_mut().record_event())
+        PyGpuEvent::new(self.inner.record_event())
     }
 
-    fn sync(&mut self, py: Python<'_>) {
-        let sim = self.sim_mut();
-        py.detach(|| sim.sync());
+    fn sync(&mut self, py: Python<'_>) -> PyResult<()> {
+        let sim = &mut self.inner;
+        py.detach(|| sim.sync())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
     // --- Visualiser integration ---
 
-    /// Opens the native 3D/2D visualiser directly on this simulation's live GPU buffers
-    /// (zero-copy). Returns when the window is closed, keeping the simulation usable.
     #[pyo3(signature = (
         title = "Python Simulation",
         read_only = false,
@@ -1809,18 +2041,18 @@ impl PySimulation {
         };
         let ctx = self.inner.context().clone();
         let title_owned = title.to_owned();
-        let sim = self.sim_mut();
+        let sim = &mut self.inner;
         py.detach(|| {
-            visualise_running::inspect_simulation(&ctx, sim, title_owned, read_only, options)
+            if read_only {
+                let fd = sim.field_data();
+                visualise_running::inspect_field_data(&ctx, fd, title_owned, options)
+            } else {
+                visualise_running::inspect_simulation(&ctx, sim, title_owned, false, options)
+            }
         })
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
-    /// Opens the native 3D/2D visualiser driven by a custom Python callback `on_step(sim, steps)`.
-    ///
-    /// On every `Step` or running frame, `on_step` receives this exact `Simulation` instance and
-    /// the requested step count. Any Python exception raised inside `on_step` pauses playback and
-    /// is shown in the visualiser UI without crashing.
     #[pyo3(signature = (
         on_step,
         title = "Python Simulation",
@@ -1859,13 +2091,16 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGpuContext>()?;
     m.add_class::<PyGpuStream>()?;
     m.add_class::<PyGpuEvent>()?;
-    m.add_class::<PyFieldView>()?;
-    m.add_class::<PyEnergyReadback>()?;
-    m.add_class::<PyDecayStopResult>()?;
-    m.add_class::<PyDecayStopTracker>()?;
-    m.add_class::<PyStopCondition>()?;
+    m.add_class::<PyFieldData>()?;
+    m.add_class::<PySetup>()?;
+    m.add_class::<PySourceHandle>()?;
+    m.add_class::<PyProbeHandle>()?;
+    m.add_class::<PyVectorProbeHandle>()?;
     m.add_class::<PyPortProbe>()?;
-    m.add_class::<PyProbeReadback>()?;
+    m.add_class::<PyProbeTicket>()?;
+    m.add_class::<PyVectorProbeTicket>()?;
+    m.add_class::<PyWriteSpec>()?;
+    m.add_class::<PyReadSpec>()?;
     m.add_class::<PyVolumeCamera>()?;
     m.add_class::<PySliceCamera>()?;
     m.add_class::<PyImageReadback>()?;
@@ -1881,5 +2116,7 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("VACUUM_MU_R", VACUUM_MU_R)?;
     m.add("COPPER_SIGMA", COPPER_SIGMA)?;
     m.add("DEFAULT_COURANT_NUMBER", DEFAULT_COURANT_NUMBER)?;
+    m.add("DEFAULT_PROBE_BATCH_SIZE", DEFAULT_PROBE_BATCH_SIZE)?;
+    m.add("DEFAULT_PROBE_RING_SLOTS", DEFAULT_PROBE_RING_SLOTS)?;
     Ok(())
 }

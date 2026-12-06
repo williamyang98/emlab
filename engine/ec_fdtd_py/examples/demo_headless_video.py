@@ -245,35 +245,34 @@ def write_ffmpeg_mp4(path: Path, frames: list[NDArray[np.uint8]], fps: int = 30)
 # ---------------------------------------------------------------------------
 
 
-def build_microstrip_sim(ctx: ec_fdtd.GpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
+def build_microstrip_sim(
+    ctx: ec_fdtd.GpuContext,
+) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32]]:
     """Builds a 3D FR-4 microstrip wave-propagation scene with rich 3D field structure."""
     nx, ny, nz = 128, 64, 24
-    pml = (8, 8, 6, 6, 4, 4)
+    pml = (8, 6, 4)
     dx = 0.2e-3
-    sim = ec_fdtd.Simulation(
+    setup = ec_fdtd.Setup(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=pml,
-        bake=False,
-        context=ctx,
     )
     z_gnd = 5
     z_sub_end = 9  # 4 cells FR-4
     y_trace_start = ny // 2 - 2
     y_trace_end = ny // 2 + 2
 
-    with sim.edit_materials(bake=False) as m:
-        # FR-4 dielectric substrate across full XY plane
-        m.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
+    # FR-4 dielectric substrate across full XY plane
+    setup.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
 
     # Infinitely thin PEC ground plane & signal trace
-    sim.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
-    sim.add_pec_sheet("z", z_sub_end, (0, nx), (y_trace_start, y_trace_end))
-    sim.bake_materials()
+    setup.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
+    setup.add_pec_sheet("z", z_sub_end, (0, nx), (y_trace_start, y_trace_end))
+    sim = setup.bake_simulation(context=ctx)
 
     # Launch a smooth wideband bipolar Gaussian pulse near the -X PML interface
     src_x = 12
-    sim.add_current_source(
+    src = sim.add_source(
         (src_x, y_trace_start, z_gnd),
         (1, y_trace_end - y_trace_start, z_sub_end - z_gnd),
         direction="z",
@@ -285,7 +284,7 @@ def build_microstrip_sim(ctx: ec_fdtd.GpuContext) -> tuple[ec_fdtd.Simulation, N
     t = np.arange(total_steps, dtype=np.float32)
     arg = (t - 28.0) / 7.0
     pulse = (-arg * np.exp(-0.5 * arg**2) * 3.0).astype(np.float32)
-    return sim, pulse
+    return sim, src, pulse
 
 
 def program_volume_camera(
@@ -348,67 +347,75 @@ def run_baseline_fdtd(
     total_frames: int,
     steps_per_frame: int,
 ) -> float:
-    sim, pulse = build_microstrip_sim(ctx)
+    sim, src, pulse = build_microstrip_sim(ctx)
     total_steps = total_frames * steps_per_frame
     wave = pulse[:total_steps]
     # Warm-up 1 step so pipelines are compiled
-    sim.run_steps(1, batch_size=1)
+    sim.step()
     sim.sync()
     sim.reset_fields()
 
     t0 = time.perf_counter()
     for f in range(total_frames):
         s0 = f * steps_per_frame
-        sim.run_with_waveforms(wave[s0 : s0 + steps_per_frame], batch_size=steps_per_frame)
+        for v in wave[s0 : s0 + steps_per_frame]:
+            sim.update_source(src, float(v))
+            sim.step()
     sim.sync()
     return time.perf_counter() - t0
 
 
 def run_sync_render(
     ctx: ec_fdtd.GpuContext,
-    renderer: ec_fdtd.OffscreenRenderer,
+    width: int,
+    height: int,
     view: str,
     total_frames: int,
     steps_per_frame: int,
 ) -> tuple[float, list[NDArray[np.uint8]]]:
-    sim, pulse = build_microstrip_sim(ctx)
+    sim, src, pulse = build_microstrip_sim(ctx)
+    renderer = ec_fdtd.OffscreenRenderer(sim, width=width, height=height)
     total_steps = total_frames * steps_per_frame
     wave = pulse[:total_steps]
 
     # Warm-up shaders & textures before timing
-    _ = renderer.render_volume(sim, camera=program_volume_camera(0, total_frames, sim.size))
+    _ = renderer.render_volume(camera=program_volume_camera(0, total_frames, sim.size)).wait()
     sim.reset_fields()
 
     frames: list[NDArray[np.uint8]] = []
     t0 = time.perf_counter()
     for f in range(total_frames):
         s0 = f * steps_per_frame
-        sim.run_with_waveforms(wave[s0 : s0 + steps_per_frame], batch_size=steps_per_frame)
+        for v in wave[s0 : s0 + steps_per_frame]:
+            sim.update_source(src, float(v))
+            sim.step()
         if view == "volume":
             cam = program_volume_camera(f, total_frames, sim.size)
-            frames.append(renderer.render_volume(sim, camera=cam))
+            frames.append(renderer.render_volume(camera=cam).wait())
         else:
             scam = program_slice_camera(f, total_frames, sim.size[2])
-            frames.append(renderer.render_slice(sim, camera=scam))
+            frames.append(renderer.render_slice(camera=scam).wait())
     elapsed = time.perf_counter() - t0
     return elapsed, frames
 
 
 async def run_async_pipelined_render(
     ctx: ec_fdtd.GpuContext,
-    renderer: ec_fdtd.OffscreenRenderer,
+    width: int,
+    height: int,
     view: str,
     total_frames: int,
     steps_per_frame: int,
     max_in_flight: int = 3,
 ) -> tuple[float, list[NDArray[np.uint8]], int]:
     """Overlaps GPU FDTD steps with non-blocking pooled offscreen frame readbacks in asyncio."""
-    sim, pulse = build_microstrip_sim(ctx)
+    sim, src, pulse = build_microstrip_sim(ctx)
+    renderer = ec_fdtd.OffscreenRenderer(sim, width=width, height=height)
     total_steps = total_frames * steps_per_frame
     wave = pulse[:total_steps]
 
     # Warm-up
-    _ = renderer.render_volume(sim, camera=program_volume_camera(0, total_frames, sim.size))
+    _ = renderer.render_volume(camera=program_volume_camera(0, total_frames, sim.size)).wait()
     sim.reset_fields()
 
     ticks = 0
@@ -427,13 +434,16 @@ async def run_async_pipelined_render(
     t0 = time.perf_counter()
     for f in range(total_frames):
         s0 = f * steps_per_frame
-        sim.run_with_waveforms(wave[s0 : s0 + steps_per_frame], batch_size=steps_per_frame)
+        for v in wave[s0 : s0 + steps_per_frame]:
+            sim.update_source(src, float(v))
+            sim.step()
         if view == "volume":
             cam = program_volume_camera(f, total_frames, sim.size)
-            in_flight.append(renderer.begin_render_volume(sim, camera=cam))
+            in_flight.append(renderer.render_volume(camera=cam))
         else:
             scam = program_slice_camera(f, total_frames, sim.size[2])
-            in_flight.append(renderer.begin_render_slice(sim, camera=scam))
+            in_flight.append(renderer.render_slice(camera=scam))
+        sim.flush()
 
         # Drain any completed frames opportunistically without stalling
         while in_flight:
@@ -443,7 +453,7 @@ async def run_async_pipelined_render(
             in_flight.popleft()
             frames.append(maybe)
 
-    # Backpressure bound: keep at most `max_in_flight` staged frames in flight
+        # Backpressure bound: keep at most `max_in_flight` staged frames in flight
         if len(in_flight) >= max_in_flight:
             oldest = in_flight.popleft()
             frames.append(await oldest)
@@ -481,7 +491,6 @@ def main() -> None:
     )
 
     ctx = ec_fdtd.GpuContext()
-    renderer = ec_fdtd.OffscreenRenderer(width=args.width, height=args.height, context=ctx)
     total_steps = args.frames * args.steps_per_frame
 
     print(
@@ -490,10 +499,12 @@ def main() -> None:
     )
 
     t_fdtd = run_baseline_fdtd(ctx, args.frames, args.steps_per_frame)
-    t_sync, _sync_frames = run_sync_render(ctx, renderer, args.view, args.frames, args.steps_per_frame)
+    t_sync, _sync_frames = run_sync_render(
+        ctx, args.width, args.height, args.view, args.frames, args.steps_per_frame
+    )
     t_async, async_frames, ticks = asyncio.run(
         run_async_pipelined_render(
-            ctx, renderer, args.view, args.frames, args.steps_per_frame, max_in_flight=3
+            ctx, args.width, args.height, args.view, args.frames, args.steps_per_frame, max_in_flight=3
         )
     )
 

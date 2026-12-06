@@ -1,17 +1,16 @@
-"""Event-driven asyncio helpers for non-blocking GPU events, readbacks, offscreen rendering, field streaming, and native Window pumping."""
+"""Event-driven asyncio helpers for non-blocking GPU events, probe tickets, readbacks, offscreen rendering, field streaming, and native Window pumping."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Protocol, TypeVar
 
 import numpy as np
 from numpy.typing import NDArray
 
 from ._ec_fdtd import (
     FieldStreamer,
-    FieldView,
     GpuEvent,
     OffscreenRenderer,
     Simulation,
@@ -22,12 +21,21 @@ from ._ec_fdtd import (
 )
 
 if TYPE_CHECKING:
-    from ._ec_fdtd import Axis, FieldName
+    from ._ec_fdtd import Axis, FieldTargetName
 
 _T_co = TypeVar("_T_co", covariant=True)
 
 
 class _ReadbackHandle(Protocol[_T_co]):
+    @property
+    def is_consumed(self) -> bool: ...
+    def try_take(self) -> _T_co | None: ...
+    def on_ready(self, callback: Callable[[], None]) -> None: ...
+
+
+class _ProbeTicketHandle(Protocol[_T_co]):
+    @property
+    def is_empty(self) -> bool: ...
     @property
     def is_consumed(self) -> bool: ...
     def try_take(self) -> _T_co | None: ...
@@ -72,49 +80,56 @@ async def _await_readback(pending: _ReadbackHandle[_T_co]) -> _T_co:
         await _wait_for_on_ready(pending.on_ready)
 
 
-async def read_probes_async(sim: Simulation) -> NDArray[np.float32]:
-    """Asynchronously read all GPU-recorded probe samples without blocking ``asyncio``."""
-    pending = sim.begin_read_probes()
-    if pending is None:
-        return np.zeros((0, sim.num_probes), dtype=np.float32)
-    return await pending
+async def _await_probe_ticket(ticket: _ProbeTicketHandle[Any]) -> Any:
+    """Powers ``await ticket`` and ``await ticket.get_async()`` on probe tickets.
+
+    Resolves immediately to ``None`` with zero overhead when ``ticket.is_empty`` is ``True``.
+    """
+    if ticket.is_empty:
+        ticket.try_take()
+        return None
+    while True:
+        data = ticket.try_take()
+        if data is not None:
+            return data
+        if ticket.is_consumed:
+            return None
+        await _wait_for_on_ready(ticket.on_ready)
 
 
 async def render_volume_async(
     renderer: OffscreenRenderer,
-    sim: Simulation | FieldView,
     camera: VolumeCamera | None = None,
 ) -> NDArray[np.uint8]:
     """Asynchronously render one 3D volume RGBA frame without blocking ``asyncio``."""
-    return await renderer.begin_render_volume(sim, camera=camera)
+    return await renderer.render_volume(camera=camera)
 
 
 async def render_slice_async(
     renderer: OffscreenRenderer,
-    sim: Simulation | FieldView,
     camera: SliceCamera | None = None,
 ) -> NDArray[np.uint8]:
     """Asynchronously render one 2D Z-slice RGBA frame without blocking ``asyncio``."""
-    return await renderer.begin_render_slice(sim, camera=camera)
+    return await renderer.render_slice(camera=camera)
 
 
 async def read_slice_async(
     sim: Simulation,
-    field: FieldName,
+    field: FieldTargetName,
     axis: Axis = "z",
     index: int = 0,
     stride: int | tuple[int, int] | None = None,
 ) -> NDArray[np.float32]:
     """Asynchronously read a 2D field slice without blocking ``asyncio``."""
-    return await sim.begin_read_slice(field, axis=axis, index=index, stride=stride)
+    return await sim.read_data(field=field, axis=axis, index=index, stride=stride)
 
 
 async def read_field_async(
     sim: Simulation,
-    field: FieldName,
+    field: FieldTargetName,
 ) -> NDArray[np.float32]:
     """Asynchronously read a full 3D field without blocking ``asyncio``."""
-    return await sim.begin_read_field(field)
+    return await sim.read_data(field=field)
 
 
 async def stream_frames_async(streamer: FieldStreamer) -> AsyncIterator[StreamFrame]:

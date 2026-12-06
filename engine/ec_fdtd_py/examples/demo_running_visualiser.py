@@ -29,17 +29,21 @@ import ec_fdtd
 
 def build_microstrip_setup(
     ctx: ec_fdtd.GpuContext,
-) -> tuple[ec_fdtd.Simulation, NDArray[np.float32], int]:
+) -> tuple[
+    ec_fdtd.Simulation,
+    ec_fdtd.SourceHandle,
+    list[ec_fdtd.ProbeHandle],
+    NDArray[np.float32],
+    int,
+]:
     """Builds a 50-ohm FR-4 microstrip PCB trace with PEC sheets, lumped load, and field probes."""
     nx, ny, nz = 112, 56, 20
-    pml = (6, 6, 6, 6, 4, 4)
+    pml = (6, 6, 4)
     dx = 0.2e-3
-    sim = ec_fdtd.Simulation(
+    setup = ec_fdtd.Setup(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=pml,
-        bake=False,
-        context=ctx,
     )
 
     z_gnd = 5
@@ -47,19 +51,18 @@ def build_microstrip_setup(
     y0 = ny // 2 - 2
     y1 = ny // 2 + 2
 
-    with sim.edit_materials(bake=False) as m:
-        m.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
+    setup.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
 
     # Zero-thickness PEC ground plane and microstrip signal trace
-    sim.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
-    sim.add_pec_sheet("z", z_sub_end, (8, nx - 8), (y0, y1))
+    setup.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
+    setup.add_pec_sheet("z", z_sub_end, (8, nx - 8), (y0, y1))
 
     # Matched 50-ohm lumped load at the far end of the trace
-    sim.add_lumped_resistor((nx - 10, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), "z", 50.0)
-    sim.bake_materials()
+    setup.add_lumped_resistor((nx - 10, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), "z", 50.0)
+    sim = setup.bake_simulation(context=ctx)
 
     # Launch current source near -X end
-    sim.add_current_source(
+    src = sim.add_source(
         (10, y0, z_gnd),
         (1, y1 - y0, z_sub_end - z_gnd),
         direction="z",
@@ -68,59 +71,32 @@ def build_microstrip_setup(
     )
 
     # Register several field probes of different sizes so their 3D/2D boxes are visible
-    sim.add_line_voltage_probe("port1_v", "z", (24, ny // 2, z_gnd), z_sub_end - z_gnd)
-    sim.add_line_voltage_probe("mid_v", "z", (nx // 2, ny // 2, z_gnd), z_sub_end - z_gnd)
-    sim.add_line_voltage_probe("port2_v", "z", (nx - 20, ny // 2, z_gnd), z_sub_end - z_gnd)
-    sim.add_point_probe("near_field_vz", "vz", (nx // 2, y1 + 5, z_sub_end))
-    sim.add_probe(
-        "substrate_box",
-        "vz",
-        offset=(36, y0 - 2, z_gnd),
-        size=(16, (y1 - y0) + 4, z_sub_end - z_gnd),
-        reduction="max_abs",
-    )
+    probes = [
+        sim.add_line_voltage_probe("port1_v", "z", (24, ny // 2, z_gnd), z_sub_end - z_gnd, batch_size=16),
+        sim.add_line_voltage_probe("mid_v", "z", (nx // 2, ny // 2, z_gnd), z_sub_end - z_gnd, batch_size=16),
+        sim.add_line_voltage_probe("port2_v", "z", (nx - 20, ny // 2, z_gnd), z_sub_end - z_gnd, batch_size=16),
+        sim.add_point_probe("near_field_vz", "vz", (nx // 2, y1 + 5, z_sub_end), batch_size=16),
+        sim.add_probe(
+            "substrate_box",
+            "vz",
+            offset=(36, y0 - 2, z_gnd),
+            size=(16, (y1 - y0) + 4, z_sub_end - z_gnd),
+            reduction="max_abs",
+            batch_size=16,
+        ),
+    ]
 
     total_steps = 320
     t = np.arange(total_steps, dtype=np.float32)
     arg = (t - 28.0) / 6.5
     pulse = (-arg * np.exp(-0.5 * arg**2) * 2.5).astype(np.float32)
-    return sim, pulse, z_gnd + 2
-
-
-def push_live_probe_plots(win: ec_fdtd.Window, sim: ec_fdtd.Simulation, samples: NDArray[np.float32]) -> None:
-    if samples.shape[0] < 2:
-        return
-    t_ns = (np.arange(samples.shape[0], dtype=np.float32) * float(sim.dt) * 1e9)
-    win.set_report(
-        summary=f"Async probe readback active ({samples.shape[0]} samples across {samples.shape[1]} probes).",
-        plots=[
-            (
-                "Port Voltages V(t)",
-                "Time (ns)",
-                "Voltage (V)",
-                [
-                    ("port1_v", t_ns, samples[:, 0]),
-                    ("mid_v", t_ns, samples[:, 1]),
-                    ("port2_v", t_ns, samples[:, 2]),
-                ],
-            ),
-            (
-                "Near-Field & Substrate Box",
-                "Time (ns)",
-                "Field (V)",
-                [
-                    ("near_field_vz", t_ns, samples[:, 3]),
-                    ("substrate_box (max|Vz|)", t_ns, samples[:, 4], True),
-                ],
-            ),
-        ],
-    )
+    return sim, src, probes, pulse, z_gnd + 2
 
 
 async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
     ctx = ec_fdtd.GpuContext()
-    sim, pulse, suggested_z = build_microstrip_setup(ctx)
-    renderer = ec_fdtd.OffscreenRenderer(width=320, height=180, context=ctx)
+    sim, src, probes, pulse, suggested_z = build_microstrip_setup(ctx)
+    renderer = ec_fdtd.OffscreenRenderer(sim, width=320, height=180)
 
     win: ec_fdtd.Window | None = None
     if not headless:
@@ -129,14 +105,6 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
             title="EC-FDTD Running Simulation (Microstrip + Probes)",
             viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=suggested_z,
-        )
-        win.set_overlays(
-            probes=True,
-            sources=True,
-            pec_sheets=True,
-            lumped_elements=True,
-            pml_bounds=True,
-            labels=True,
         )
 
     ticks = 0
@@ -151,37 +119,28 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
     hb = asyncio.create_task(background_app_heartbeat())
     t0 = time.perf_counter()
     chunk = 8
-    in_flight_probes: ec_fdtd.ProbeReadback | None = None
     offscreen_frames = 0
 
     try:
         for start in range(0, len(pulse), chunk):
-            sim.run_with_waveforms(pulse[start : start + chunk], batch_size=chunk, record_stride=1)
+            for v in pulse[start : start + chunk]:
+                sim.update_source(src, float(v))
+                sim.step()
+                sim.sample_probes(probes)
 
-            # Kick off non-blocking GPU probe readback without stalling the solver
-            if in_flight_probes is None:
-                in_flight_probes = sim.begin_read_probes()
-            else:
-                ready = in_flight_probes.try_take()
-                if ready is not None:
-                    if win is not None:
-                        push_live_probe_plots(win, sim, ready)
-                    in_flight_probes = sim.begin_read_probes()
-
-            # Demonstrate OffscreenRenderer working seamlessly whether Window is active or headless
             if start % 64 == 0:
-                img = await ec_fdtd.render_volume_async(renderer, sim)
+                img = await ec_fdtd.render_volume_async(renderer)
                 assert img.shape == (180, 320, 4)
                 offscreen_frames += 1
 
+            sim.flush()
             if win is not None and not win.poll(sim, timeout_ms=0.0, redraw=True):
                 break
             await asyncio.sleep(0.0)
 
-        final_samples = await ec_fdtd.read_probes_async(sim)
-        if win is not None and win.is_open:
-            push_live_probe_plots(win, sim, final_samples)
-            win.poll(sim, timeout_ms=0.0, redraw=True)
+        sim.flush_probes(probes)
+        sim.flush()
+        histories = [p.wait_history()[1] for p in probes]
     finally:
         done = True
         await hb
@@ -189,7 +148,7 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
     elapsed = time.perf_counter() - t0
     print(
         f"Completed {sim.current_step} steps in {elapsed:.2f}s | "
-        f"probes={final_samples.shape} | offscreen_snapshots={offscreen_frames} | "
+        f"probes=({len(histories[0])}, {len(histories)}) | offscreen_snapshots={offscreen_frames} | "
         f"concurrent asyncio ticks={ticks}"
     )
 

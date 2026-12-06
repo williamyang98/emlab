@@ -25,44 +25,48 @@ import ec_fdtd
 
 TEST_SIZE: tuple[int, int, int] = (128, 64, 24)
 
-def build_microstrip_sim(ctx: ec_fdtd.GpuContext) -> tuple[ec_fdtd.Simulation, NDArray[np.float32]]:
+def build_microstrip_sim(
+    ctx: ec_fdtd.GpuContext,
+) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32]]:
     nx, ny, nz = TEST_SIZE
-    pml = (8, 8, 6, 6, 4, 4)
+    pml = (8, 6, 4)
     dx = 0.2e-3
-    sim = ec_fdtd.Simulation(
+    setup = ec_fdtd.Setup(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=pml,
-        bake=False,
-        context=ctx,
     )
     z_gnd = 5
     z_sub_end = 9
     y0, y1 = ny // 2 - 2, ny // 2 + 2
-    with sim.edit_materials(bake=False) as m:
-        m.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
-    sim.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
-    sim.add_pec_sheet("z", z_sub_end, (0, nx), (y0, y1))
-    sim.bake_materials()
-    sim.add_current_source((12, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), direction="z", value=1.0)
+    setup.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
+    setup.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
+    setup.add_pec_sheet("z", z_sub_end, (0, nx), (y0, y1))
+
+    sim = setup.bake_simulation(context=ctx)
+    src = sim.add_source(
+        (12, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), direction="z", value=1.0
+    )
 
     t = np.arange(512, dtype=np.float32)
     arg = (t - 28.0) / 7.0
     pulse = (-arg * np.exp(-0.5 * arg**2) * 3.0).astype(np.float32)
-    return sim, pulse
+    return sim, src, pulse
 
 
 def bench_baseline_fdtd(ctx: ec_fdtd.GpuContext, captures: int, steps_per_capture: int) -> float:
-    sim, pulse = build_microstrip_sim(ctx)
+    sim, src, pulse = build_microstrip_sim(ctx)
     wave = pulse[: captures * steps_per_capture]
-    sim.run_steps(1, batch_size=1)
+    sim.step()
     sim.sync()
     sim.reset_fields()
 
     t0 = time.perf_counter()
     for i in range(captures):
         s0 = i * steps_per_capture
-        sim.run_with_waveforms(wave[s0 : s0 + steps_per_capture], batch_size=steps_per_capture)
+        for v in wave[s0 : s0 + steps_per_capture]:
+            sim.update_source(src, float(v))
+            sim.step()
     sim.sync()
     return time.perf_counter() - t0
 
@@ -72,17 +76,19 @@ def bench_naive_sync_full_field(
     captures: int,
     steps_per_capture: int,
 ) -> tuple[float, float]:
-    sim, pulse = build_microstrip_sim(ctx)
+    sim, src, pulse = build_microstrip_sim(ctx)
     wave = pulse[: captures * steps_per_capture]
-    _ = sim.read_field("vz")
+    _ = sim.read_data(field="Vz").wait()
     sim.reset_fields()
 
     peak_v = 0.0
     t0 = time.perf_counter()
     for i in range(captures):
         s0 = i * steps_per_capture
-        sim.run_with_waveforms(wave[s0 : s0 + steps_per_capture], batch_size=steps_per_capture)
-        vz = sim.read_field("vz")
+        for v in wave[s0 : s0 + steps_per_capture]:
+            sim.update_source(src, float(v))
+            sim.step()
+        vz = sim.read_data(field="Vz").wait()
         peak_v = max(peak_v, float(np.max(np.abs(vz))))
     elapsed = time.perf_counter() - t0
     return elapsed, peak_v
@@ -96,21 +102,21 @@ async def bench_async_streamer(
     max_in_flight: int = 8,
 ) -> tuple[float, float, int, int, float, int]:
     """Returns (producer_elapsed_s, total_elapsed_s, consumed_frames, dropped_frames, peak_v, bg_ticks)."""
-    sim, pulse = build_microstrip_sim(ctx)
+    sim, src, pulse = build_microstrip_sim(ctx)
     wave = pulse[: captures * steps_per_capture]
 
     streamer = ec_fdtd.FieldStreamer(
+        sim,
         max_in_flight=max_in_flight,
         overflow="drop_oldest",
-        context=ctx,
     )
     # Stream 2 orthogonal 2D slices + 2x downsampled 3D volume in ONE packed GPU submission per frame
-    streamer.add_slice(sim, "xy_sub", "vz", axis="z", index=7)
-    streamer.add_slice(sim, "xz_center", "vz", axis="y", index=32)
-    streamer.add_subvolume(sim, "vol_2x", "vz", stride=2)
+    streamer.add_slice("xy_sub", "Vz", axis="z", index=7)
+    streamer.add_slice("xz_center", "Vz", axis="y", index=32)
+    streamer.add_subvolume("vol_2x", "Vz", stride=2)
 
     # Warm-up shader & staging pool
-    streamer.capture(sim)
+    streamer.capture()
     _ = streamer.drain()
     streamer.reset_stream()
     sim.reset_fields()
@@ -126,8 +132,11 @@ async def bench_async_streamer(
         t_p0 = time.perf_counter()
         for i in range(captures):
             s0 = i * steps_per_capture
-            sim.run_with_waveforms(wave[s0 : s0 + steps_per_capture], batch_size=steps_per_capture)
-            streamer.capture(sim)
+            for v in wave[s0 : s0 + steps_per_capture]:
+                sim.update_source(src, float(v))
+                sim.step()
+            streamer.capture()
+            sim.flush()
             await asyncio.sleep(0.0)
         sim.sync()
         producer_elapsed = time.perf_counter() - t_p0

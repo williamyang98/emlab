@@ -9,12 +9,12 @@ pub mod window;
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use ec_fdtd_3d::{runner::Setup, simulation::Simulation};
+use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 pub use gpu_common::GpuContext;
 pub use visualiser_ui;
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
-    driver::{CustomSimulationDriver, SetupInspector, SimulationDriver, StepAction},
+    driver::{CustomSimulationDriver, FieldDataInspector, SimulationDriver, StepAction},
     offscreen::{SliceCameraConfig, VolumeCameraConfig},
     overlays::OverlayVisibility,
     plot_panel::UiReport,
@@ -165,7 +165,7 @@ pub fn inspect_simulation(
         StepAction::ReadOnly
     } else {
         StepAction::ConstantSources {
-            record_stride: None,
+            sample_stride: None,
         }
     };
     let driver = CustomSimulationDriver::from_borrowed(title, sim, action);
@@ -195,14 +195,14 @@ where
     Ok(())
 }
 
-/// Opens the native desktop visualiser in read-only mode to inspect any baked [`Setup`].
-pub fn inspect_setup(
+/// Opens the native desktop visualiser in read-only mode to inspect any baked [`FieldData`].
+pub fn inspect_field_data(
     ctx: &GpuContext,
-    setup: &Setup,
+    field_data: FieldData,
     title: impl Into<String>,
     options: LaunchOptions,
 ) -> anyhow::Result<()> {
-    let driver = SetupInspector::new(title, setup);
+    let driver = FieldDataInspector::new(title, field_data);
     let _ = launch_driver(ctx, driver, options)?;
     Ok(())
 }

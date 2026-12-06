@@ -1,7 +1,7 @@
 use cgmath::Vector3;
-use ec_fdtd_3d::grid::FieldView;
+use ec_fdtd_3d::FieldData;
 use pyo3::prelude::*;
-use visualiser_ui::{
+use visualise_running::visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
     overlays::{OverlayVisibility, SceneOverlay},
 };
@@ -10,14 +10,14 @@ use crate::PySimulation;
 
 /// Visualiser driver for `Simulation.run_visualiser(on_step)`.
 ///
-/// Holds a detached zero-copy [`FieldView`] for GPU rendering plus a `Py<PySimulation>` reference
+/// Holds a detached zero-copy [`FieldData`] for GPU rendering plus a `Py<PySimulation>` reference
 /// so Python's `on_step(sim, steps)` callback operates directly on the caller's `Simulation`
 /// object without moving ownership out of [`PySimulation`].
-pub struct PyCallbackDriver {
+pub(crate) struct PyCallbackDriver {
     title: String,
     py_sim: Py<PySimulation>,
     on_step: Py<PyAny>,
-    field_view: FieldView,
+    field_data: FieldData,
     grid_size: Vector3<usize>,
     current_step: usize,
     pml_enabled: bool,
@@ -29,22 +29,21 @@ pub struct PyCallbackDriver {
 }
 
 impl PyCallbackDriver {
-    pub fn new(
+    pub(crate) fn new(
         py: Python<'_>,
         title: String,
         py_sim: Py<PySimulation>,
         on_step: Py<PyAny>,
     ) -> Self {
-        let (field_view, grid_size, current_step, pml_enabled, overlay) = {
+        let (field_data, grid_size, current_step, pml_enabled, overlay) = {
             let mut sim_ref = py_sim.borrow_mut(py);
             let sim = sim_ref.sim_mut();
             sim.flush();
-            let setup = sim.setup();
             (
-                sim.field_view(),
-                setup.size,
+                sim.field_data(),
+                sim.size(),
                 sim.current_step(),
-                setup.grid.pml.is_enabled(),
+                sim.pml().is_enabled(),
                 SceneOverlay::from_simulation(sim),
             )
         };
@@ -53,7 +52,7 @@ impl PyCallbackDriver {
             title,
             py_sim,
             on_step,
-            field_view,
+            field_data,
             grid_size,
             current_step,
             pml_enabled,
@@ -69,18 +68,17 @@ impl PyCallbackDriver {
         let mut sim_ref = self.py_sim.borrow_mut(py);
         let sim = sim_ref.sim_mut();
         sim.flush();
-        let setup = sim.setup();
-        self.field_view = sim.field_view();
-        self.grid_size = setup.size;
+        self.field_data = sim.field_data();
+        self.grid_size = sim.size();
         self.current_step = sim.current_step();
-        self.pml_enabled = setup.grid.pml.is_enabled();
+        self.pml_enabled = sim.pml().is_enabled();
         self.overlay = SceneOverlay::from_simulation(sim);
     }
 }
 
 impl SimulationDriver for PyCallbackDriver {
-    fn field_view(&self) -> FieldView {
-        self.field_view.clone()
+    fn field_data(&self) -> FieldData {
+        self.field_data.clone()
     }
 
     fn status(&self) -> DriverStatus {
@@ -169,8 +167,7 @@ impl SimulationDriver for PyCallbackDriver {
         Python::attach(|py| {
             let sim_ref = self.py_sim.borrow(py);
             let sim = sim_ref.sim();
-            let setup = sim.setup();
-            let grid = &setup.grid;
+            let size = sim.size();
             egui::ScrollArea::vertical().show(ui, |ui| {
                 ui.heading(&self.title);
                 ui.separator();
@@ -180,14 +177,11 @@ impl SimulationDriver for PyCallbackDriver {
                     .spacing([8.0, 4.0])
                     .show(ui, |ui| {
                         ui.label("Grid size:");
-                        ui.label(format!(
-                            "{} × {} × {}",
-                            setup.size.x, setup.size.y, setup.size.z
-                        ));
+                        ui.label(format!("{} × {} × {}", size.x, size.y, size.z));
                         ui.end_row();
 
                         ui.label("Timestep dt:");
-                        ui.label(format!("{:.4e} s", grid.dt));
+                        ui.label(format!("{:.4e} s", sim.dt()));
                         ui.end_row();
 
                         ui.label("Current step:");
@@ -196,33 +190,31 @@ impl SimulationDriver for PyCallbackDriver {
                     });
 
                 ui.add_space(8.0);
-                ui.strong(format!("Sources ({})", setup.sources.len()));
-                for (idx, src) in setup.sources.iter().enumerate() {
-                    let c = src.cpu;
+                let sources = sim.source_specs();
+                ui.strong(format!("Sources ({})", sources.len()));
+                for (idx, src) in sources.iter().enumerate() {
                     ui.label(format!(
-                        "#{idx}: {:?} @ ({},{},{}) size ({},{},{}) I={:.3e}",
-                        c.direction,
-                        c.offset.x,
-                        c.offset.y,
-                        c.offset.z,
-                        c.size.x,
-                        c.size.y,
-                        c.size.z,
-                        c.value
+                        "#{idx}: {} ({:?}) @ ({},{},{}) size ({},{},{}) I={:.3e}",
+                        src.label,
+                        src.direction,
+                        src.offset.x,
+                        src.offset.y,
+                        src.offset.z,
+                        src.size.x,
+                        src.size.y,
+                        src.size.z,
+                        src.value
                     ));
                 }
 
                 ui.add_space(8.0);
                 let probes = sim.probes();
-                ui.strong(format!(
-                    "Probes ({} · {} samples)",
-                    probes.len(),
-                    probes.recorded_samples()
-                ));
-                for (idx, spec) in probes.specs().iter().enumerate() {
+                ui.strong(format!("Probes ({})", probes.len()));
+                for (idx, p) in probes.iter().enumerate() {
+                    let spec = p.spec();
                     ui.label(format!(
-                        "#{idx}: {} ({:?}, {:?})",
-                        spec.label, spec.field, spec.reduction
+                        "#{idx}: {} ({:?}, {:?}, batch={})",
+                        spec.label, spec.field, spec.reduction, spec.batch_size
                     ));
                 }
             });

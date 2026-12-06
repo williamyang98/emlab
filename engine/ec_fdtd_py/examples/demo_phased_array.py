@@ -251,15 +251,20 @@ def exact_finite_distance_pattern_db(
 def build_phased_array_setup(
     cfg: PhasedArrayConfig,
     ctx: ec_fdtd.GpuContext,
-) -> tuple[ec_fdtd.Simulation, NDArray[np.float32], ArrayGeometry]:
+) -> tuple[
+    ec_fdtd.Simulation,
+    list[ec_fdtd.SourceHandle],
+    list[ec_fdtd.ProbeHandle],
+    NDArray[np.float32],
+    ArrayGeometry,
+]:
     """Construct the 3D free-space phased array simulation, multi-element waveforms, and probe arc."""
-    sim = ec_fdtd.Simulation(
+    setup = ec_fdtd.Setup(
         size=(NX, NY, NZ),
         cell_spacing=(DX_M, DX_M, DX_M),
         pml=(PML_XY, PML_XY, PML_Z),
-        bake=True,
-        context=ctx,
     )
+    sim = setup.bake_simulation(context=ctx)
 
     z0 = Z_MID - DIPOLE_LEN_CELLS // 2
     d_cells = cfg.spacing_cells
@@ -267,15 +272,18 @@ def build_phased_array_setup(
     y_start = Y_CENTER - total_span // 2
 
     element_xy: list[tuple[int, int]] = []
+    sources: list[ec_fdtd.SourceHandle] = []
     for m in range(cfg.num_elements):
         ym = y_start + m * d_cells
         element_xy.append((X_ARRAY, ym))
-        sim.add_current_source(
-            offset=(X_ARRAY, ym, z0),
-            size=(1, 1, DIPOLE_LEN_CELLS),
-            direction="z",
-            value=1.0,
-            label=f"elem_{m}",
+        sources.append(
+            sim.add_source(
+                offset=(X_ARRAY, ym, z0),
+                size=(1, 1, DIPOLE_LEN_CELLS),
+                direction="z",
+                value=1.0,
+                label=f"elem_{m}",
+            )
         )
 
     # Semicircular H-plane probe arc in +X half-space from -90 deg to +90 deg
@@ -283,6 +291,7 @@ def build_phased_array_setup(
     probe_xy: list[tuple[int, int]] = []
     actual_angles: list[float] = []
     actual_radii: list[float] = []
+    probes: list[ec_fdtd.ProbeHandle] = []
     for ang_deg in nominal_angles:
         rad = math.radians(float(ang_deg))
         px = int(round(X_ARRAY + ARC_RADIUS_CELLS * math.cos(rad)))
@@ -290,7 +299,7 @@ def build_phased_array_setup(
         probe_xy.append((px, py))
         actual_angles.append(math.degrees(math.atan2(py - Y_CENTER, px - X_ARRAY)))
         actual_radii.append(math.hypot(px - X_ARRAY, py - Y_CENTER) * DX_M)
-        sim.add_point_probe(f"arc_{int(round(ang_deg)):+03d}deg", "vz", (px, py, Z_MID))
+        probes.append(sim.add_point_probe(f"arc_{int(round(ang_deg)):+03d}deg", "vz", (px, py, Z_MID)))
 
     # Generate smoothly ramped CW sinusoidal waveforms of shape (num_elements, num_steps)
     dt = float(sim.dt)
@@ -316,7 +325,7 @@ def build_phased_array_setup(
         probe_angles_deg=np.asarray(actual_angles, dtype=np.float64),
         probe_radii_m=np.asarray(actual_radii, dtype=np.float64),
     )
-    return sim, waveforms, geom
+    return sim, sources, probes, waveforms, geom
 
 
 def extract_probe_pattern_db(
@@ -621,7 +630,7 @@ async def run_single_config(
     viewer: str,
 ) -> tuple[ValidationResult, ec_fdtd.Window | None]:
     """Run one phased-array configuration with non-blocking async probe streaming."""
-    sim, waveforms, geom = build_phased_array_setup(cfg, ctx)
+    sim, sources, probes, waveforms, geom = build_phased_array_setup(cfg, ctx)
     total_steps = waveforms.shape[1]
 
     if win is None and viewer != "none":
@@ -631,40 +640,25 @@ async def run_single_config(
             viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=Z_MID,
         )
-        win.set_overlays(
-            probes=True,
-            sources=True,
-            pec_sheets=False,
-            lumped_elements=False,
-            pml_bounds=True,
-            labels=False,
-        )
-    elif win is not None and win.is_open:
-        win.set_simulation(sim, title=f"EC-FDTD Phased Array — {cfg.title}", suggested_z_slice=Z_MID)
 
     t0 = time.perf_counter()
     chunk = 8
-    in_flight_probes: ec_fdtd.ProbeReadback | None = None
 
     for start in range(0, total_steps, chunk):
         end = min(start + chunk, total_steps)
-        sim.run_with_waveforms(waveforms[:, start:end], batch_size=end - start, record_stride=1)
+        for step in range(start, end):
+            sim.update_sources([(sources[m], float(waveforms[m, step])) for m in range(len(sources))])
+            sim.step()
+            sim.sample_probes(probes)
 
-        # Non-blocking GPU probe readback without stalling the solver (same pattern as demo_running_visualiser)
-        if in_flight_probes is None:
-            in_flight_probes = sim.begin_read_probes()
-        else:
-            ready = in_flight_probes.try_take()
-            if ready is not None:
-                if win is not None and win.is_open:
-                    push_live_report(win, cfg, sim, geom, ready)
-                in_flight_probes = sim.begin_read_probes()
-
+        sim.flush()
         if win is not None and not win.poll(sim, timeout_ms=0.0, redraw=True):
             break
         await asyncio.sleep(0.0)
 
-    final_samples = await ec_fdtd.read_probes_async(sim)
+    sim.flush_probes(probes)
+    sim.flush()
+    final_samples = np.column_stack([p.wait_history()[1] for p in probes])
     elapsed = time.perf_counter() - t0
 
     sim_db = extract_probe_pattern_db(final_samples, float(sim.dt), geom)
@@ -672,10 +666,6 @@ async def run_single_config(
         raise RuntimeError(f"Insufficient probe samples ({final_samples.shape}) to extract pattern for {cfg.key}")
 
     result = evaluate_validation(cfg, geom, sim_db, elapsed_s=elapsed, steps=sim.current_step)
-    if win is not None and win.is_open:
-        push_live_report(win, cfg, sim, geom, final_samples, final_result=result)
-        win.poll(sim, timeout_ms=0.0, redraw=True)
-
     return result, win
 
 
