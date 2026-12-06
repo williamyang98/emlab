@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::Vector2;
 use ec_fdtd_3d::{
-    grid::{FieldView, Grid},
+    grid::FieldData,
     shaders::{
         shader_render_component::{
             ColourMode, Params as ParamsComponents, PreparedDraw, ShaderRenderComponent,
@@ -64,21 +64,21 @@ impl Quantity {
         !matches!(self, Self::EdgeCurrent)
     }
 
-    pub fn cell_array(self, view: &FieldView) -> Option<&NdGpuArray<f32, 3>> {
+    pub fn cell_array(self, data: &FieldData) -> Option<&NdGpuArray<f32, 3>> {
         match self {
-            Self::EpsilonR => Some(&view.cell.epsilon_r),
-            Self::SigmaK => Some(&view.cell.sigma_k),
-            Self::MuR => Some(&view.cell.mu_r),
+            Self::EpsilonR => Some(&data.epsilon_r),
+            Self::SigmaK => Some(&data.sigma_k),
+            Self::MuR => Some(&data.mu_r),
             _ => None,
         }
     }
 
     /// Buffer for quantities that can be read directly by a topology shader.
-    pub fn direct_data(self, view: &FieldView, axis: Axis3D) -> Option<&NdGpuArray<f32, 3>> {
+    pub fn direct_data(self, data: &FieldData, axis: Axis3D) -> Option<&NdGpuArray<f32, 3>> {
         match self {
-            Self::Voltage => Some(view.voltage.get_axis(axis)),
-            Self::FaceCurrent => Some(view.current.get_axis(axis)),
-            Self::EpsilonR | Self::SigmaK | Self::MuR => self.cell_array(view),
+            Self::Voltage => Some(data.voltage.get_axis(axis)),
+            Self::FaceCurrent => Some(data.current.get_axis(axis)),
+            Self::EpsilonR | Self::SigmaK | Self::MuR => self.cell_array(data),
             Self::EdgeCurrent => None,
         }
     }
@@ -90,7 +90,7 @@ struct GridSliceResourceEntry {
     params_components: GpuBufferBinding<ParamsComponents>,
     params_edge_current: GpuBufferBinding<ParamsEdgeCurrent>,
     camera_2d: Camera2D,
-    components: Option<FieldView>,
+    components: Option<FieldData>,
     prepared: Option<PreparedDraw>,
 }
 
@@ -264,7 +264,7 @@ pub struct GridViewer {
     mask_colour: wgpu::Color,
     quantity: Quantity,
     axis_mode: Axis3D,
-    components: Option<FieldView>,
+    components: Option<FieldData>,
     components_dirty: bool,
     scene_overlay: Option<SceneOverlay>,
     overlay_visibility: OverlayVisibility,
@@ -302,26 +302,22 @@ impl GridViewer {
         self.overlay_visibility = visibility;
     }
 
-    pub fn set_field_view(&mut self, view: FieldView) {
-        self.fit_camera_to_view(&view);
-        self.z_slice = self.z_slice.min(view.grid_size.z.saturating_sub(1));
-        self.components = Some(view);
+    pub fn set_field_data(&mut self, data: FieldData) {
+        self.fit_camera_to_field_data(&data);
+        self.z_slice = self.z_slice.min(data.grid_size.z.saturating_sub(1));
+        self.components = Some(data);
         self.components_dirty = true;
     }
 
-    pub fn set_view_to_grid(&mut self, grid: &Grid) {
-        self.set_field_view(grid.field_view());
-    }
-
-    fn fit_camera_to_view(&mut self, view: &FieldView) {
-        let max_extent = view
+    fn fit_camera_to_field_data(&mut self, data: &FieldData) {
+        let max_extent = data
             .physical_extent
             .x
-            .max(view.physical_extent.y)
+            .max(data.physical_extent.y)
             .max(1e-9);
         self.camera_zoom = 2.0 / max_extent;
-        self.camera_offset.x = -(view.physical_min.x + 0.5 * view.physical_extent.x);
-        self.camera_offset.y = -(view.physical_min.y + 0.5 * view.physical_extent.y);
+        self.camera_offset.x = -(data.physical_min.x + 0.5 * data.physical_extent.x);
+        self.camera_offset.y = -(data.physical_min.y + 0.5 * data.physical_extent.y);
     }
 
     pub fn set_quantity(&mut self, quantity: Quantity) {
@@ -544,7 +540,7 @@ impl GridViewer {
         if ui.button("Reset view").clicked()
             && let Some(components) = self.components.clone()
         {
-            self.fit_camera_to_view(&components);
+            self.fit_camera_to_field_data(&components);
             ui.ctx().request_repaint();
         }
     }

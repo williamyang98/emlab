@@ -1,5 +1,7 @@
+use std::sync::{Arc, atomic::AtomicUsize};
+
 use cgmath::Vector3;
-use ec_fdtd_3d::grid::Grid;
+use ec_fdtd_3d::grid::{FieldData, Grid};
 use gpu_common::{
     primitives::{Axis3D, RGBA},
     tests::get_test_harness,
@@ -198,7 +200,7 @@ async fn dda_samples_nonzero_volume() {
     let mut data = Array3::<f32>::zeros(shape);
     data.fill(1.0);
     grid.voltage.z.write(&queue, &data);
-    viewer.set_view_to_grid(&grid);
+    viewer.set_field_data(FieldData::from_grid(&grid, Arc::new(AtomicUsize::new(0))));
 
     let pixels = render_volume_viewer_into_egui_target(&device, &queue, &mut viewer, &mut renderer).await;
     assert_non_background_in_viewport_bgra(
@@ -232,7 +234,7 @@ async fn cell_topology_samples_nonzero_volume() {
     data.fill(1.0);
     grid.epsilon_r.cpu = data;
     grid.epsilon_r.write(&queue);
-    viewer.set_view_to_grid(&grid);
+    viewer.set_field_data(FieldData::from_grid(&grid, Arc::new(AtomicUsize::new(0))));
 
     let pixels = render_volume_viewer_into_egui_target(&device, &queue, &mut viewer, &mut renderer).await;
     assert_non_background_in_viewport_bgra(
@@ -262,7 +264,7 @@ async fn edge_current_topology_samples_reconstructed_field() {
         if k % 2 == 0 { 1.0 } else { -1.0 }
     });
     grid.current.y.write(&queue, &data);
-    viewer.set_view_to_grid(&grid);
+    viewer.set_field_data(FieldData::from_grid(&grid, Arc::new(AtomicUsize::new(0))));
 
     let pixels = render_volume_viewer_into_egui_target(&device, &queue, &mut viewer, &mut renderer).await;
     assert_non_background_in_viewport_bgra(

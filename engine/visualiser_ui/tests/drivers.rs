@@ -4,18 +4,14 @@ use ec_fdtd_3d::{
     field_component::FieldComponent,
     lumped::{LumpedElement, PecSheet},
     probes::ProbeSpec,
-    runner::Engine,
     simulation::Simulation,
 };
 use ec_fdtd_scenarios::setups::{DipoleConfig, create_dipole};
-use gpu_common::{
-    primitives::Axis3D,
-    tests::{get_test_context, get_test_harness},
-};
+use gpu_common::{GpuContext, primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
     driver::{
-        CustomSimulationDriver, SetupInspector, SimulationDriver, SimulationRef, StepAction,
+        CustomSimulationDriver, FieldDataInspector, SimulationDriver, SimulationRef, StepAction,
     },
     overlays::{OverlayHighlight, OverlayVisibility},
     plot_panel::{UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport},
@@ -29,6 +25,17 @@ fn compact_dipole_cfg() -> DipoleConfig {
         source_length: 4,
         ..DipoleConfig::default()
     }
+}
+
+fn build_dipole_sim(ctx: GpuContext, cfg: &DipoleConfig) -> Simulation {
+    let (setup, sources) = create_dipole(cfg).unwrap();
+    let mut sim = setup
+        .bake_simulation(ctx.stream(Some("driver_test")))
+        .unwrap();
+    for s in sources {
+        sim.add_source(s).unwrap();
+    }
+    sim
 }
 
 fn run_headless_ui_frame<D: SimulationDriver>(
@@ -60,17 +67,22 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let queue = ctx.queue.clone();
-    let setup = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim = Simulation::new_baked(ctx, setup);
-    sim.add_probe(ProbeSpec::domain_max_abs(
-        "vz_max",
-        FieldComponent::Voltage(Axis3D::Z),
-        &sim.setup().grid,
-    ))
-    .unwrap();
+    let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
+    let field_data = sim.field_data();
+    let probe = sim
+        .add_probe(ProbeSpec::domain_max_abs(
+            "vz_max",
+            FieldComponent::Voltage(Axis3D::Z),
+            &field_data,
+        ))
+        .unwrap();
 
     // Advance 4 steps headless before opening the visualiser.
-    sim.run_steps(4, 4, Some(1));
+    for _ in 0..4 {
+        sim.step();
+        let _ = sim.sample_probe(&probe).unwrap();
+    }
+    sim.flush();
     assert_eq!(sim.current_step(), 4);
 
     let egui_ctx = egui::Context::default();
@@ -80,17 +92,21 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
         egui_wgpu::RendererOptions::default(),
     );
 
+    let probe_for_cb = probe.clone();
     let mut callback_calls = 0usize;
     {
         let driver = CustomSimulationDriver::with_callback(
             "Python Callback Debug",
             SimulationRef::Borrowed(&mut sim),
-            |s, steps| {
+            move |s, steps| {
                 callback_calls += 1;
                 if callback_calls >= 2 {
                     return Err("simulated python callback error".to_owned());
                 }
-                s.run_steps(steps, steps, Some(1));
+                for _ in 0..steps {
+                    s.step();
+                    s.sample_probe(&probe_for_cb).map_err(|e| e.to_string())?;
+                }
                 Ok(())
             },
         );
@@ -135,22 +151,24 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
 
     // Original Simulation remains usable after VisualiserUi drops, with all 7 probe samples intact.
     assert_eq!(sim.current_step(), 7);
-    let probes = sim.read_probes().await;
-    assert_eq!(probes.shape(), &[7, 1]);
-    assert!(probes[[6, 0]] > 0.0 && probes[[6, 0]].is_finite());
+    let _ = sim.flush_probes(&[&probe]).unwrap();
+    let samples = probe.read_history().await.unwrap();
+    assert_eq!(samples.len(), 7);
+    assert!(samples[6].value > 0.0 && samples[6].value.is_finite());
 }
 
 #[pollster::test]
 async fn custom_driver_constant_sources_and_read_only_modes() {
     let ctx = get_test_context().await;
-    let setup = create_dipole(ctx.device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim = Simulation::new_baked(ctx, setup);
-    sim.add_probe(ProbeSpec::domain_max_abs(
-        "vz_max",
-        FieldComponent::Voltage(Axis3D::Z),
-        &sim.setup().grid,
-    ))
-    .unwrap();
+    let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
+    let field_data = sim.field_data();
+    let probe = sim
+        .add_probe(ProbeSpec::domain_max_abs(
+            "vz_max",
+            FieldComponent::Voltage(Axis3D::Z),
+            &field_data,
+        ))
+        .unwrap();
 
     // ConstantSources mode steps, records probes, and resets cleanly.
     {
@@ -158,7 +176,7 @@ async fn custom_driver_constant_sources_and_read_only_modes() {
             "Constant Sources",
             &mut sim,
             StepAction::ConstantSources {
-                record_stride: Some(1),
+                sample_stride: Some(1),
             },
         );
         driver.step(5);
@@ -167,9 +185,10 @@ async fn custom_driver_constant_sources_and_read_only_modes() {
         assert_eq!(driver.status().current_step, 0);
         driver.step(3);
     }
-    let samples = sim.read_probes().await;
-    assert_eq!(samples.shape(), &[3, 1]);
-    assert!(samples[[2, 0]] > 0.0);
+    let _ = sim.flush_probes(&[&probe]).unwrap();
+    let samples = probe.read_history().await.unwrap();
+    assert_eq!(samples.len(), 3);
+    assert!(samples[2].value > 0.0);
 
     // ReadOnly mode disables stepping and reset completely.
     {
@@ -186,15 +205,14 @@ async fn custom_driver_constant_sources_and_read_only_modes() {
 }
 
 #[pollster::test]
-async fn setup_inspector_renders_both_viewer_modes() {
-    let (device, queue) = get_test_harness().await;
-    let cfg = compact_dipole_cfg();
-
-    // SetupInspector on a raw baked Setup
-    let mut raw_setup = create_dipole(device.clone(), &cfg).unwrap();
-    let mut engine = Engine::new(device.clone());
-    engine.bake_materials_to_gpu(&queue, &mut raw_setup);
-    engine.step_fdtd(&queue, &mut raw_setup);
+async fn field_data_inspector_renders_both_viewer_modes() {
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let queue = ctx.queue.clone();
+    let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
+    sim.step();
+    sim.flush();
+    let field_data = sim.field_data();
 
     let egui_ctx = egui::Context::default();
     let mut renderer = egui_wgpu::Renderer::new(
@@ -203,10 +221,11 @@ async fn setup_inspector_renders_both_viewer_modes() {
         egui_wgpu::RendererOptions::default(),
     );
 
-    let inspector = SetupInspector::new("Raw Baked Setup", &raw_setup);
+    let inspector = FieldDataInspector::new("Detached FieldData", field_data);
     let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), inspector);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
     assert!(!ui_app.driver().status().can_step);
+    assert_eq!(ui_app.driver().status().current_step, 1);
 
     ui_app.set_viewer_kind(ViewerKind::Volume3D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
@@ -220,10 +239,12 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let queue = ctx.queue.clone();
-    let setup_a = create_dipole(device.clone(), &compact_dipole_cfg()).unwrap();
-    let mut sim_a = Simulation::new(ctx.clone(), setup_a);
-    sim_a.add_pec_sheet(PecSheet::xy(5, 4..20, 4..20)).unwrap();
-    sim_a
+
+    let (mut setup_a, sources_a) = create_dipole(&compact_dipole_cfg()).unwrap();
+    setup_a
+        .add_pec_sheet(PecSheet::xy(5, 4..20, 4..20))
+        .unwrap();
+    setup_a
         .add_lumped_element(LumpedElement::resistor(
             Axis3D::Z,
             Vector3::new(16, 12, 8),
@@ -231,15 +252,20 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
             50.0,
         ))
         .unwrap();
-    sim_a.bake_materials();
-    sim_a
+    let mut sim_a = setup_a
+        .bake_simulation(ctx.stream(Some("sim_a")))
+        .unwrap();
+    for s in sources_a {
+        sim_a.add_source(s).unwrap();
+    }
+    let p0 = sim_a
         .add_probe(ProbeSpec::point(
             "near_vz",
             FieldComponent::Voltage(Axis3D::Z),
             Vector3::new(14, 12, 9),
         ))
         .unwrap();
-    sim_a
+    let p1 = sim_a
         .add_probe(ProbeSpec::line_voltage(
             "port_v",
             Axis3D::Z,
@@ -247,13 +273,21 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
             4,
         ))
         .unwrap();
-    sim_a.run_steps(4, 4, Some(1));
+    for _ in 0..4 {
+        sim_a.step();
+        let _ = sim_a.sample_probes(&[&p0, &p1]).unwrap();
+    }
+    let _ = sim_a.flush_probes(&[&p0, &p1]).unwrap();
+    let _ = p0.read_history().await.unwrap();
+    let _ = p1.read_history().await.unwrap();
 
     let mut cfg_b = compact_dipole_cfg();
     cfg_b.size = Vector3::new(20, 20, 14);
-    let setup_b = create_dipole(device.clone(), &cfg_b).unwrap();
-    let mut sim_b = Simulation::new_baked(ctx, setup_b);
-    sim_b.run_steps(6, 6, None);
+    let mut sim_b = build_dipole_sim(ctx, &cfg_b);
+    for _ in 0..6 {
+        sim_b.step();
+    }
+    sim_b.flush();
 
     let mut driver = RunningSimDriver::from_simulation("Running Dipole", &sim_a, Some(9));
     assert_eq!(driver.overlay().probes.len(), 2);

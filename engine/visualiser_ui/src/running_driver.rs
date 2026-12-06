@@ -6,7 +6,7 @@
 //! field probe locations/extents, current sources, PEC sheets, and lumped RLC elements, plus
 //! optional user-supplied plots/metrics.
 
-use ec_fdtd_3d::{grid::FieldView, simulation::Simulation};
+use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::{
     driver::{DriverStatus, SimulationDriver},
@@ -18,12 +18,12 @@ use crate::{
 
 /// Live running-simulation inspector backend for `visualise_running`.
 ///
-/// Shares GPU field buffers zero-copy ([`FieldView`]) without borrowing or owning the
+/// Shares GPU field buffers zero-copy ([`FieldData`]) without borrowing or owning the
 /// [`Simulation`], so Python scripts or Rust loops remain in full control of stepping,
 /// async probe readbacks, and streaming while optionally inspecting setup geometry and fields.
 pub struct RunningSimDriver {
     title: String,
-    field_view: FieldView,
+    field_data: FieldData,
     overlay: SceneOverlay,
     visibility: OverlayVisibility,
     suggested_z: usize,
@@ -39,15 +39,15 @@ impl RunningSimDriver {
         sim: &Simulation,
         suggested_z: Option<usize>,
     ) -> Self {
-        let field_view = sim.field_view();
+        let field_data = sim.field_data();
         let overlay = SceneOverlay::from_simulation(sim);
-        let max_z = field_view.grid_size.z.saturating_sub(1);
+        let max_z = field_data.grid_size.z.saturating_sub(1);
         let z = suggested_z
-            .unwrap_or(field_view.grid_size.z / 2)
+            .unwrap_or(field_data.grid_size.z / 2)
             .min(max_z);
         Self {
             title: title.into(),
-            field_view,
+            field_data,
             overlay,
             visibility: OverlayVisibility::default(),
             suggested_z: z,
@@ -63,11 +63,11 @@ impl RunningSimDriver {
     pub fn sync_from_simulation(&mut self, sim: &Simulation) {
         self.current_step = sim.current_step();
         let new_overlay = SceneOverlay::from_simulation(sim);
-        if new_overlay.metadata.grid_size != self.field_view.grid_size {
-            self.field_view = sim.field_view();
+        if new_overlay.metadata.grid_size != self.field_data.grid_size {
+            self.field_data = sim.field_data();
             self.suggested_z = self
                 .suggested_z
-                .min(self.field_view.grid_size.z.saturating_sub(1));
+                .min(self.field_data.grid_size.z.saturating_sub(1));
             self.grid_rebind_needed = true;
         }
         self.visibility.clamp_highlight(&new_overlay);
@@ -81,12 +81,12 @@ impl RunningSimDriver {
         title: Option<String>,
         suggested_z: Option<usize>,
     ) {
-        let field_view = sim.field_view();
-        let max_z = field_view.grid_size.z.saturating_sub(1);
+        let field_data = sim.field_data();
+        let max_z = field_data.grid_size.z.saturating_sub(1);
         self.suggested_z = suggested_z
-            .unwrap_or(field_view.grid_size.z / 2)
+            .unwrap_or(field_data.grid_size.z / 2)
             .min(max_z);
-        self.field_view = field_view;
+        self.field_data = field_data;
         self.overlay = SceneOverlay::from_simulation(sim);
         self.visibility.highlighted = None;
         self.current_step = sim.current_step();
@@ -134,8 +134,8 @@ impl RunningSimDriver {
 }
 
 impl SimulationDriver for RunningSimDriver {
-    fn field_view(&self) -> FieldView {
-        self.field_view.clone()
+    fn field_data(&self) -> FieldData {
+        self.field_data.clone()
     }
 
     fn status(&self) -> DriverStatus {
@@ -144,7 +144,7 @@ impl SimulationDriver for RunningSimDriver {
             current_step: self.current_step,
             is_running: false,
             pml_enabled: self.overlay.pml.enabled,
-            grid_size: self.field_view.grid_size,
+            grid_size: self.field_data.grid_size,
             can_step: false,
             can_reset: false,
             last_error: None,
@@ -201,7 +201,7 @@ impl SimulationDriver for RunningSimDriver {
 
     fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, _show_side_panel: &mut bool) {
         ui.separator();
-        let t_sim = (self.current_step as f64) * (self.overlay.metadata.dt as f64);
+        let t_sim = (self.current_step as f64) * self.overlay.metadata.dt;
         ui.monospace(format!("t = {}", format_time_si(t_sim)));
         if !self.overlay.probes.is_empty() {
             ui.separator();
@@ -223,7 +223,7 @@ impl SimulationDriver for RunningSimDriver {
             ui.heading(&self.title);
             let meta = &self.overlay.metadata;
             let sz = meta.grid_size;
-            let sim_time = (self.current_step as f64) * (meta.dt as f64);
+            let sim_time = (self.current_step as f64) * meta.dt;
 
             // 1. Setup Summary
             ui.separator();
@@ -242,7 +242,7 @@ impl SimulationDriver for RunningSimDriver {
                     ui.end_row();
 
                     ui.label("Timestep dt");
-                    ui.monospace(format_time_si(meta.dt as f64));
+                    ui.monospace(format_time_si(meta.dt));
                     ui.end_row();
 
                     ui.label("Grid Cells");

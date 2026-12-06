@@ -11,6 +11,7 @@ use std::ops::Range;
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ec_fdtd_3d::{
     field_component::FieldComponent,
+    grid::FieldData,
     lumped::LumpedKind,
     probes::ProbeReduction,
     runner::Setup,
@@ -107,7 +108,7 @@ pub struct SimulationMetadata {
     pub is_uniform: bool,
     pub cell_spacing_min: [f32; 3],
     pub cell_spacing_max: [f32; 3],
-    pub dt: f32,
+    pub dt: f64,
     pub recorded_probe_samples: usize,
 }
 
@@ -242,49 +243,73 @@ fn axis_spacing_stats(lines: &[f32]) -> (f32, f32, f32, f32) {
 }
 
 impl SceneOverlay {
-    pub fn from_setup(setup: &Setup) -> Self {
-        let g = &setup.grid;
-        let (x0, lx, dx_min, dx_max) = axis_spacing_stats(g.grid_lines.x.cpu.as_slice().unwrap_or(&[]));
-        let (y0, ly, dy_min, dy_max) = axis_spacing_stats(g.grid_lines.y.cpu.as_slice().unwrap_or(&[]));
-        let (z0, lz, dz_min, dz_max) = axis_spacing_stats(g.grid_lines.z.cpu.as_slice().unwrap_or(&[]));
+    fn from_lines_and_pml(
+        grid_size: Vector3<usize>,
+        x_lines: &[f32],
+        y_lines: &[f32],
+        z_lines: &[f32],
+        dt: f64,
+        pml_cfg: &ec_fdtd_3d::cpml::PmlConfig,
+    ) -> Self {
+        let (x0, lx, dx_min, dx_max) = axis_spacing_stats(x_lines);
+        let (y0, ly, dy_min, dy_max) = axis_spacing_stats(y_lines);
+        let (z0, lz, dz_min, dz_max) = axis_spacing_stats(z_lines);
         let is_uniform = (dx_max - dx_min) <= dx_max.max(1e-12) * 1e-4
             && (dy_max - dy_min) <= dy_max.max(1e-12) * 1e-4
             && (dz_max - dz_min) <= dz_max.max(1e-12) * 1e-4;
 
         let pml = PmlOverlay {
-            enabled: g.pml.is_enabled(),
-            x_neg: g.pml.thickness.x.neg,
-            x_pos: g.pml.thickness.x.pos,
-            y_neg: g.pml.thickness.y.neg,
-            y_pos: g.pml.thickness.y.pos,
-            z_neg: g.pml.thickness.z.neg,
-            z_pos: g.pml.thickness.z.pos,
-            kappa_max: g.pml.kappa_max,
-            epsilon_r_eff: g.pml.epsilon_r_eff,
+            enabled: pml_cfg.is_enabled(),
+            x_neg: pml_cfg.thickness.x.neg,
+            x_pos: pml_cfg.thickness.x.pos,
+            y_neg: pml_cfg.thickness.y.neg,
+            y_pos: pml_cfg.thickness.y.pos,
+            z_neg: pml_cfg.thickness.z.neg,
+            z_pos: pml_cfg.thickness.z.pos,
+            kappa_max: pml_cfg.kappa_max,
+            epsilon_r_eff: pml_cfg.epsilon_r_eff,
         };
 
-        let sources = setup
-            .sources
-            .iter()
-            .enumerate()
-            .map(|(index, s)| SourceOverlay {
-                index,
-                direction: s.cpu.direction,
-                offset: [
-                    s.cpu.offset.x as usize,
-                    s.cpu.offset.y as usize,
-                    s.cpu.offset.z as usize,
-                ],
-                size: [
-                    s.cpu.size.x as usize,
-                    s.cpu.size.y as usize,
-                    s.cpu.size.z as usize,
-                ],
-                value: s.cpu.value,
-            })
-            .collect();
+        Self {
+            metadata: SimulationMetadata {
+                grid_size,
+                physical_min: [x0, y0, z0],
+                physical_extent: [lx, ly, lz],
+                is_uniform,
+                cell_spacing_min: [dx_min, dy_min, dz_min],
+                cell_spacing_max: [dx_max, dy_max, dz_max],
+                dt,
+                recorded_probe_samples: 0,
+            },
+            pml,
+            probes: Vec::new(),
+            sources: Vec::new(),
+            pec_sheets: Vec::new(),
+            lumped_elements: Vec::new(),
+        }
+    }
 
-        let pec_sheets = setup
+    pub fn from_field_data(data: &FieldData) -> Self {
+        Self::from_lines_and_pml(
+            data.grid_size,
+            &data.x_lines_cpu,
+            &data.y_lines_cpu,
+            &data.z_lines_cpu,
+            data.dt,
+            &data.pml,
+        )
+    }
+
+    pub fn from_setup(setup: &Setup) -> Self {
+        let mut overlay = Self::from_lines_and_pml(
+            setup.size,
+            setup.grid_lines.x.as_slice().unwrap_or(&[]),
+            setup.grid_lines.y.as_slice().unwrap_or(&[]),
+            setup.grid_lines.z.as_slice().unwrap_or(&[]),
+            setup.dt,
+            &setup.pml,
+        );
+        overlay.pec_sheets = setup
             .pec_sheets
             .iter()
             .enumerate()
@@ -296,8 +321,7 @@ impl SceneOverlay {
                 v_range: p.v_range.clone(),
             })
             .collect();
-
-        let lumped_elements = setup
+        overlay.lumped_elements = setup
             .lumped_elements
             .iter()
             .enumerate()
@@ -309,51 +333,78 @@ impl SceneOverlay {
                 kind_label: format_lumped_kind(l.kind),
             })
             .collect();
-
-        Self {
-            metadata: SimulationMetadata {
-                grid_size: setup.size,
-                physical_min: [x0, y0, z0],
-                physical_extent: [lx, ly, lz],
-                is_uniform,
-                cell_spacing_min: [dx_min, dy_min, dz_min],
-                cell_spacing_max: [dx_max, dy_max, dz_max],
-                dt: g.dt,
-                recorded_probe_samples: 0,
-            },
-            pml,
-            probes: Vec::new(),
-            sources,
-            pec_sheets,
-            lumped_elements,
-        }
+        overlay
     }
 
     pub fn from_simulation(sim: &Simulation) -> Self {
-        let mut overlay = Self::from_setup(sim.setup());
-        overlay.metadata.recorded_probe_samples = sim.probes().recorded_samples();
-        overlay.probes = sim
-            .probes()
-            .specs()
-            .iter()
+        let field_data = sim.field_data();
+        let mut overlay = Self::from_field_data(&field_data);
+
+        overlay.sources = sim
+            .source_specs()
+            .into_iter()
             .enumerate()
-            .map(|(id, spec)| ProbeOverlay {
-                id,
-                label: spec.label.clone(),
-                field: spec.field,
-                offset: [
-                    spec.offset.x as usize,
-                    spec.offset.y as usize,
-                    spec.offset.z as usize,
-                ],
-                size: [
-                    spec.size.x as usize,
-                    spec.size.y as usize,
-                    spec.size.z as usize,
-                ],
-                reduction: spec.reduction,
+            .map(|(index, s)| SourceOverlay {
+                index,
+                direction: s.direction,
+                offset: [s.offset.x as usize, s.offset.y as usize, s.offset.z as usize],
+                size: [s.size.x as usize, s.size.y as usize, s.size.z as usize],
+                value: s.value,
             })
             .collect();
+
+        overlay.pec_sheets = sim
+            .pec_sheets()
+            .iter()
+            .enumerate()
+            .map(|(index, p)| PecOverlay {
+                index,
+                normal: p.normal,
+                plane_index: p.plane_index,
+                u_range: p.u_range.clone(),
+                v_range: p.v_range.clone(),
+            })
+            .collect();
+
+        overlay.lumped_elements = sim
+            .lumped_elements()
+            .iter()
+            .enumerate()
+            .map(|(index, l)| LumpedOverlay {
+                index,
+                direction: l.direction,
+                offset: [l.offset.x as usize, l.offset.y as usize, l.offset.z as usize],
+                size: [l.size.x as usize, l.size.y as usize, l.size.z as usize],
+                kind_label: format_lumped_kind(l.kind),
+            })
+            .collect();
+
+        let probe_handles = sim.probes();
+        let mut max_samples = 0usize;
+        overlay.probes = probe_handles
+            .iter()
+            .map(|handle| {
+                max_samples = max_samples.max(handle.history().len());
+                let spec = handle.spec();
+                ProbeOverlay {
+                    id: handle.id(),
+                    label: spec.label.clone(),
+                    field: spec.field,
+                    offset: [
+                        spec.offset.x as usize,
+                        spec.offset.y as usize,
+                        spec.offset.z as usize,
+                    ],
+                    size: [
+                        spec.size.x as usize,
+                        spec.size.y as usize,
+                        spec.size.z as usize,
+                    ],
+                    reduction: spec.reduction,
+                }
+            })
+            .collect();
+        overlay.metadata.recorded_probe_samples = max_samples;
         overlay
     }
 }

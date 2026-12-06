@@ -391,6 +391,8 @@ impl Setup {
             grid,
             lumped_inductors,
             step_bind_groups,
+            self.pec_sheets.clone(),
+            self.lumped_elements.clone(),
         ))
     }
 }

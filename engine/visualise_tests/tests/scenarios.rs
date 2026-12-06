@@ -4,7 +4,7 @@ use ec_fdtd_scenarios::{
     ScenarioId,
     setups::{DipoleConfig, SingleEndedPairConfig, create_dipole, create_single_ended_pair},
 };
-use gpu_common::tests::get_test_harness;
+use gpu_common::tests::{get_test_context, get_test_harness};
 use visualise_tests::scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState};
 use visualiser_ui::{
     app::VisualiserUi,
@@ -30,7 +30,14 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
     // Reset zeroes step counter and clears probe samples.
     driver.reset();
     assert_eq!(driver.status().current_step, 0);
-    assert_eq!(driver.built().sim.probes().recorded_samples(), 0);
+    assert!(
+        driver
+            .built()
+            .sim
+            .probes()
+            .iter()
+            .all(|p| p.history().is_empty())
+    );
 
     // Switch through representative scenarios from every category.
     for id in [
@@ -51,11 +58,14 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
         let overlay = driver
             .scene_overlay()
             .expect("ScenarioDriver should expose SceneOverlay for 3D/2D viewers");
-        assert_eq!(overlay.probes.len(), driver.built().sim.probes().len());
-        assert_eq!(overlay.pec_sheets.len(), driver.built().sim.setup().pec_sheets.len());
+        assert_eq!(overlay.probes.len(), driver.built().sim.num_probes());
+        assert_eq!(
+            overlay.pec_sheets.len(),
+            driver.built().sim.pec_sheets().len()
+        );
         assert_eq!(
             overlay.lumped_elements.len(),
-            driver.built().sim.setup().lumped_elements.len()
+            driver.built().sim.lumped_elements().len()
         );
         driver.step(8);
         assert_eq!(driver.status().current_step, 8);
@@ -98,7 +108,7 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
     }
     assert!(
         got_samples,
-        "non-blocking PendingProbeReadback should populate egui_plot series"
+        "non-blocking ProbeTicket readback should populate egui_plot series"
     );
 }
 
@@ -124,7 +134,7 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     assert_eq!(ui_app.driver().suite_summary().total, ScenarioId::ALL.len());
     assert_eq!(ui_app.driver().suite_summary().completed(), 0);
 
-    // Trigger one-click Run All Tests and pump frames until the entire 16-test suite finishes.
+    // Trigger one-click Run All Tests and pump frames until the entire suite finishes.
     ui_app.driver_mut().start_run_all();
     assert!(ui_app.driver().is_suite_running());
 
@@ -162,7 +172,9 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
                     let failed_m: Vec<String> = r
                         .failed_metrics()
                         .iter()
-                        .map(|m| format!("{}={} (exp {}, {})", m.name, m.measured, m.expected, m.error))
+                        .map(|m| {
+                            format!("{}={} (exp {}, {})", m.name, m.measured, m.expected, m.error)
+                        })
                         .collect();
                     format!("{} | failed: [{}]", r.summary, failed_m.join("; "))
                 })
@@ -201,45 +213,45 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
 
 #[pollster::test]
 async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
-    let (device, _queue) = get_test_harness().await;
-    let mut viewer = GridViewer::new(device.clone());
+    let ctx = get_test_context().await;
+    let mut viewer = GridViewer::new(ctx.device.clone());
 
-    let dipole_setup = create_dipole(
-        device.clone(),
-        &DipoleConfig {
-            size: Vector3::new(32, 32, 24),
-            cell_spacing: Vector3::new(1.0, 1.0, 1.0),
-            pml: PmlConfig::uniform(4),
-            source_length: 6,
-            ..DipoleConfig::default()
-        },
-    )
+    let (dipole_setup, _) = create_dipole(&DipoleConfig {
+        size: Vector3::new(32, 32, 24),
+        cell_spacing: Vector3::new(1.0, 1.0, 1.0),
+        pml: PmlConfig::uniform(4),
+        source_length: 6,
+        ..DipoleConfig::default()
+    })
     .unwrap();
+    let dipole_sim = dipole_setup
+        .bake_simulation(ctx.stream(Some("dipole_viewer")))
+        .unwrap();
 
-    viewer.set_view_to_grid(&dipole_setup.grid);
+    viewer.set_field_data(dipole_sim.field_data());
     viewer.set_z_slice(20);
     assert_eq!(viewer.z_slice(), 20);
     let dipole_zoom = viewer.camera_zoom();
     assert!((dipole_zoom - (2.0 / 32.0)).abs() < 1e-5);
 
     // Switching to a shorter, millimeter-scale microstrip grid clamps z_slice and rescales zoom.
-    let pcb_setup = create_single_ended_pair(
-        device,
-        &SingleEndedPairConfig {
-            size: Vector3::new(40, 24, 16),
-            cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
-            pml: PmlConfig::uniform(4),
-            bottom_air_cells: 1,
-            metal_thickness: 1,
-            substrate_thickness: 3,
-            trace_width: 2,
-            port_margin_x: 2,
-            ..SingleEndedPairConfig::default()
-        },
-    )
+    let (pcb_setup, _) = create_single_ended_pair(&SingleEndedPairConfig {
+        size: Vector3::new(40, 24, 16),
+        cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
+        pml: PmlConfig::uniform(4),
+        bottom_air_cells: 1,
+        metal_thickness: 1,
+        substrate_thickness: 3,
+        trace_width: 2,
+        port_margin_x: 2,
+        ..SingleEndedPairConfig::default()
+    })
     .unwrap();
+    let pcb_sim = pcb_setup
+        .bake_simulation(ctx.stream(Some("pcb_viewer")))
+        .unwrap();
 
-    viewer.set_view_to_grid(&pcb_setup.grid);
+    viewer.set_field_data(pcb_sim.field_data());
     assert_eq!(viewer.z_slice(), 15);
     let expected_pcb_zoom = 2.0 / (40.0 * 0.2e-3);
     assert!(

@@ -3,7 +3,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{InnerSpace, Vector3};
 use ec_fdtd_3d::{
-    grid::{FieldView, Grid},
+    grid::FieldData,
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,
@@ -73,7 +73,7 @@ struct VolumeResourceEntry {
     shader_copy_volume: ComputeCopyToTexture3DVolume,
     shader_copy_edge: ComputeCopyToTexture3DEdge,
     shader_render_volume: ShaderVolumeRender,
-    components: Option<FieldView>,
+    components: Option<FieldData>,
     prepared: Option<PreparedVolumeDraw>,
 }
 
@@ -308,7 +308,7 @@ pub struct VolumeViewer {
     clip_max: Vector3<f32>,
     show_bounds: bool,
     background: RGBA<f32>,
-    components: Option<FieldView>,
+    components: Option<FieldData>,
     components_dirty: bool,
     scene_overlay: Option<SceneOverlay>,
     overlay_visibility: OverlayVisibility,
@@ -360,9 +360,9 @@ impl VolumeViewer {
         self.overlay_visibility = visibility;
     }
 
-    pub fn set_field_view(&mut self, view: FieldView) {
-        let size = view.grid_size;
-        self.components = Some(view);
+    pub fn set_field_data(&mut self, data: FieldData) {
+        let size = data.grid_size;
+        self.components = Some(data);
         self.components_dirty = true;
         let extent = Vector3::new(size.x as f32, size.y as f32, size.z as f32);
         self.camera.fit_to_extent(extent);
@@ -372,10 +372,6 @@ impl VolumeViewer {
         // corner ties and clipped entry faces.
         self.max_steps = (size.x + size.y + size.z + 8).clamp(64, 4096);
         self.volume_shape = size;
-    }
-
-    pub fn set_view_to_grid(&mut self, grid: &Grid) {
-        self.set_field_view(grid.field_view());
     }
 
     pub fn set_quantity(&mut self, quantity: Quantity) {

@@ -1,5 +1,7 @@
+use std::sync::{Arc, atomic::AtomicUsize};
+
 use cgmath::Vector3;
-use ec_fdtd_3d::grid::Grid;
+use ec_fdtd_3d::grid::{FieldData, Grid};
 use gpu_common::{primitives::Axis3D, tests::get_test_harness};
 use ndarray::Array3;
 use visualiser_ui::ec_fdtd_3d_viewer::{GridViewer, Quantity};
@@ -10,7 +12,15 @@ const VIEWPORT_H: u32 = 256;
 
 fn test_grid(device: &wgpu::Device, queue: &wgpu::Queue) -> Grid {
     let mut grid = Grid::new(device.clone(), Vector3::new(16, 12, 4));
-    grid.init_unit_empty();
+    for (i, v) in grid.grid_lines.x.cpu.iter_mut().enumerate() {
+        *v = i as f32;
+    }
+    for (i, v) in grid.grid_lines.y.cpu.iter_mut().enumerate() {
+        *v = i as f32;
+    }
+    for (i, v) in grid.grid_lines.z.cpu.iter_mut().enumerate() {
+        *v = i as f32;
+    }
     grid.grid_lines.x.write(queue);
     grid.grid_lines.y.write(queue);
     grid.grid_lines.z.write(queue);
@@ -195,7 +205,7 @@ async fn grid_viewer_renders_directly_into_egui_pass_for_voltage_cell_and_edge_c
     });
     grid.current.y.write(&queue, &iy_data);
 
-    viewer.set_view_to_grid(&grid);
+    viewer.set_field_data(FieldData::from_grid(&grid, Arc::new(AtomicUsize::new(0))));
     viewer.set_z_slice(1);
 
     // 1. Voltage (EdgeX)

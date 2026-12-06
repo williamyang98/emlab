@@ -59,7 +59,7 @@ impl Camera2D {
     }
 
     /// Stream-ordered uniform upload into `stream` (no `queue.write_buffer` ordering hazards).
-    pub fn stage_write(&mut self, stream: &mut GpuStream) -> Result<(), GpuError> {
+    pub fn stage_write(&mut self, stream: &GpuStream) -> Result<(), GpuError> {
         self.update_matrix();
         stream.stage_pod(&self.gpu.data, 0, &self.data)
     }

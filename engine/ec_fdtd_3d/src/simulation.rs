@@ -12,9 +12,10 @@ use gpu_common::{
 use ndarray::{Array3, ArrayD};
 
 use crate::{
+    cpml::PmlConfig,
     field_component::FieldTarget,
     grid::{FieldData, Grid},
-    lumped::LumpedInductorGpuState,
+    lumped::{LumpedElement, LumpedInductorGpuState, PecSheet},
     probes::{
         MicrostripPortSpec, PortProbe, ProbeBank, ProbeHandle, ProbeSpec, ProbeTicket,
         VectorProbeHandle, VectorProbeSpec,
@@ -39,6 +40,8 @@ pub struct Simulation {
     step_bind_groups: StepBindGroups,
     sources: Vec<GpuCurrentSource>,
     probes: ProbeBank,
+    pec_sheets: Vec<PecSheet>,
+    lumped_elements: Vec<LumpedElement>,
     current_step: Arc<AtomicUsize>,
 }
 
@@ -49,6 +52,8 @@ impl Simulation {
         grid: Grid,
         lumped_inductors: LumpedInductorGpuState,
         step_bind_groups: StepBindGroups,
+        pec_sheets: Vec<PecSheet>,
+        lumped_elements: Vec<LumpedElement>,
     ) -> Self {
         let current_step = Arc::new(AtomicUsize::new(0));
         let field_data = FieldData::from_grid(&grid, Arc::clone(&current_step));
@@ -62,6 +67,8 @@ impl Simulation {
             step_bind_groups,
             sources: Vec::new(),
             probes,
+            pec_sheets,
+            lumped_elements,
             current_step,
         }
     }
@@ -87,6 +94,22 @@ impl Simulation {
 
     pub fn dt(&self) -> f64 {
         self.grid.dt
+    }
+
+    pub fn pml(&self) -> &PmlConfig {
+        &self.grid.pml
+    }
+
+    pub fn pec_sheets(&self) -> &[PecSheet] {
+        &self.pec_sheets
+    }
+
+    pub fn lumped_elements(&self) -> &[LumpedElement] {
+        &self.lumped_elements
+    }
+
+    pub fn source_specs(&self) -> Vec<SourceSpec> {
+        self.sources.iter().map(|s| s.spec.clone()).collect()
     }
 
     pub fn current_step(&self) -> usize {

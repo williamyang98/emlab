@@ -1,7 +1,7 @@
 use std::ops::{Deref, DerefMut};
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{grid::FieldView, runner::Setup, simulation::Simulation};
+use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::overlays::{OverlayVisibility, SceneOverlay};
 
@@ -21,18 +21,18 @@ pub struct DriverStatus {
 /// Pluggable backend for [`crate::app::VisualiserUi`].
 ///
 /// Decouples the 2D/3D visualiser UI from any specific simulation source so the same UI can drive:
-/// - [`crate::scenario_ui::ScenarioDriver`]: built-in RF/physics validation scenarios with live
-///   `egui_plot` charts, error metrics, setup info, and parameter editing (desktop and WASM).
+/// - `visualise_tests::scenario_ui::ScenarioDriver`: built-in RF/physics validation scenarios with
+///   live `egui_plot` charts, error metrics, setup info, and parameter editing (desktop and WASM).
 /// - [`CustomSimulationDriver`]: any externally constructed [`Simulation`] (e.g. Rust tests,
 ///   headless scripts, or Python/NumPy bindings) with constant sources, a custom step callback,
 ///   or read-only inspection.
-/// - [`SetupInspector`]: lightweight read-only inspection of any [`Setup`] / [`Grid`].
+/// - [`FieldDataInspector`]: lightweight zero-copy read-only inspection of any [`FieldData`].
 pub trait SimulationDriver {
-    fn field_view(&self) -> FieldView;
+    fn field_data(&self) -> FieldData;
     fn status(&self) -> DriverStatus;
 
     fn suggested_z_slice(&self) -> usize {
-        self.field_view().grid_size.z / 2
+        self.field_data().grid_size.z / 2
     }
 
     /// Optional setup/probe/source/PEC/lumped overlay rendered on top of the 3D and 2D viewers.
@@ -55,7 +55,7 @@ pub trait SimulationDriver {
         false
     }
 
-    /// Returns `true` if a menu or external action replaced the active [`Setup`] / [`Grid`] and
+    /// Returns `true` if a menu or external action replaced the active [`FieldData`] and
     /// the 2D/3D viewers must rebind their GPU buffers.
     fn take_grid_rebind(&mut self) -> bool {
         false
@@ -83,7 +83,7 @@ pub trait SimulationDriver {
     /// suite pass/fail pill) directly in the main toolbar.
     fn render_toolbar_actions(&mut self, _ui: &mut egui::Ui, _show_side_panel: &mut bool) {}
 
-    /// Renders optional side-panel controls. Returns `true` when the active [`Setup`] / [`Grid`]
+    /// Renders optional side-panel controls. Returns `true` when the active [`FieldData`]
     /// was replaced and the 2D/3D viewers must rebind their GPU buffers.
     fn render_side_panel(&mut self, _ui: &mut egui::Ui) -> bool {
         false
@@ -125,8 +125,9 @@ pub type StepCallback<'a> = Box<dyn FnMut(&mut Simulation, usize) -> Result<(), 
 
 /// Stepping policy for [`CustomSimulationDriver`].
 pub enum StepAction<'a> {
-    /// Step the simulation using constant current sources (`Simulation::run_steps`).
-    ConstantSources { record_stride: Option<usize> },
+    /// Step the simulation using constant current sources, optionally sampling all attached probes
+    /// every `sample_stride` steps (`Some(1)` samples every step, `None` disables probe sampling).
+    ConstantSources { sample_stride: Option<usize> },
     /// Invoke a custom Rust or Python callback `(sim, steps) -> Result<(), String>`.
     ///
     /// Returning `Err(message)` pauses playback and displays the message in the UI.
@@ -153,7 +154,7 @@ impl<'a> CustomSimulationDriver<'a> {
         sim: SimulationRef<'a>,
         action: StepAction<'a>,
     ) -> Self {
-        let suggested_z = sim.setup().size.z / 2;
+        let suggested_z = sim.size().z / 2;
         let overlay = SceneOverlay::from_simulation(&sim);
         Self {
             title: title.into(),
@@ -195,7 +196,7 @@ impl<'a> CustomSimulationDriver<'a> {
     }
 
     pub fn with_suggested_z_slice(mut self, z: usize) -> Self {
-        self.suggested_z = z.min(self.sim.setup().size.z.saturating_sub(1));
+        self.suggested_z = z.min(self.sim.size().z.saturating_sub(1));
         self
     }
 
@@ -216,19 +217,18 @@ impl<'a> CustomSimulationDriver<'a> {
 }
 
 impl SimulationDriver for CustomSimulationDriver<'_> {
-    fn field_view(&self) -> FieldView {
-        self.sim.field_view()
+    fn field_data(&self) -> FieldData {
+        self.sim.field_data()
     }
 
     fn status(&self) -> DriverStatus {
-        let setup = self.sim.setup();
         let can_mutate = !matches!(self.action, StepAction::ReadOnly);
         DriverStatus {
             title: self.title.clone(),
             current_step: self.sim.current_step(),
             is_running: self.is_running && can_mutate,
-            pml_enabled: setup.grid.pml.is_enabled(),
-            grid_size: setup.size,
+            pml_enabled: self.sim.pml().is_enabled(),
+            grid_size: self.sim.size(),
             can_step: can_mutate,
             can_reset: can_mutate,
             last_error: self.last_error.clone(),
@@ -263,9 +263,27 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
             return;
         }
         match &mut self.action {
-            StepAction::ConstantSources { record_stride } => {
-                self.sim.run_steps(steps, steps, *record_stride);
-                self.last_error = None;
+            StepAction::ConstantSources { sample_stride } => {
+                let probes = self.sim.probes();
+                let probe_refs: Vec<_> = probes.iter().collect();
+                let stride = sample_stride.filter(|&s| s > 0);
+                for _ in 0..steps {
+                    self.sim.step();
+                    if let Some(s) = stride
+                        && !probe_refs.is_empty()
+                        && (self.sim.current_step() - 1) % s == 0
+                    {
+                        if let Err(err) = self.sim.sample_probes(&probe_refs) {
+                            self.is_running = false;
+                            self.last_error = Some(err.to_string());
+                            break;
+                        }
+                    }
+                }
+                self.sim.flush();
+                if self.last_error.is_none() {
+                    self.last_error = None;
+                }
             }
             StepAction::Callback(cb) => {
                 if let Err(err) = cb(&mut self.sim, steps) {
@@ -306,8 +324,11 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
     }
 
     fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let setup = self.sim.setup();
-        let grid = &setup.grid;
+        let size = self.sim.size();
+        let pml = self.sim.pml().clone();
+        let sources = self.sim.source_specs();
+        let probes = self.sim.probes();
+
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(&self.title);
             ui.separator();
@@ -317,19 +338,16 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
                 .spacing([8.0, 4.0])
                 .show(ui, |ui| {
                     ui.label("Grid size:");
-                    ui.label(format!(
-                        "{} × {} × {}",
-                        setup.size.x, setup.size.y, setup.size.z
-                    ));
+                    ui.label(format!("{} × {} × {}", size.x, size.y, size.z));
                     ui.end_row();
 
                     ui.label("Timestep dt:");
-                    ui.label(format!("{:.4e} s", grid.dt));
+                    ui.label(format!("{:.4e} s", self.sim.dt()));
                     ui.end_row();
 
                     ui.label("CPML:");
-                    if grid.pml.is_enabled() {
-                        let t = grid.pml.thickness;
+                    if pml.is_enabled() {
+                        let t = pml.thickness;
                         ui.label(format!(
                             "X({}/{}) Y({}/{}) Z({}/{})",
                             t.x.neg, t.x.pos, t.y.neg, t.y.pos, t.z.neg, t.z.pos
@@ -345,11 +363,11 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
                 });
 
             ui.add_space(8.0);
-            ui.strong(format!("Sources ({})", setup.sources.len()));
-            for (idx, src) in setup.sources.iter().enumerate() {
-                let c = src.cpu;
+            ui.strong(format!("Sources ({})", sources.len()));
+            for (idx, c) in sources.iter().enumerate() {
                 ui.label(format!(
-                    "#{idx}: {:?} @ ({},{},{}) size ({},{},{}) I={:.3e}",
+                    "#{idx}: {} {:?} @ ({},{},{}) size ({},{},{}) I={:.3e}",
+                    c.label,
                     c.direction,
                     c.offset.x,
                     c.offset.y,
@@ -362,16 +380,21 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
             }
 
             ui.add_space(8.0);
-            let probes = self.sim.probes();
-            ui.strong(format!(
-                "Probes ({} · {} samples)",
-                probes.len(),
-                probes.recorded_samples()
-            ));
-            for (idx, spec) in probes.specs().iter().enumerate() {
+            let max_samples = probes
+                .iter()
+                .map(|p| p.history().len())
+                .max()
+                .unwrap_or(0);
+            ui.strong(format!("Probes ({} · {} samples)", probes.len(), max_samples));
+            for handle in &probes {
+                let spec = handle.spec();
                 ui.label(format!(
-                    "#{idx}: {} ({:?}, {:?})",
-                    spec.label, spec.field, spec.reduction
+                    "#{}: {} ({:?}, {:?}, {} samples)",
+                    handle.id(),
+                    spec.label,
+                    spec.field,
+                    spec.reduction,
+                    handle.history().len(),
                 ));
             }
         });
@@ -379,40 +402,50 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
     }
 }
 
-/// Lightweight read-only driver for inspecting any baked [`Setup`] without a [`Simulation`].
-pub struct SetupInspector<'a> {
+/// Lightweight zero-copy read-only driver for inspecting any baked [`FieldData`] without a
+/// [`Simulation`].
+pub struct FieldDataInspector {
     title: String,
-    setup: &'a Setup,
+    field_data: FieldData,
+    overlay: SceneOverlay,
     suggested_z: usize,
 }
 
-impl<'a> SetupInspector<'a> {
-    pub fn new(title: impl Into<String>, setup: &'a Setup) -> Self {
+impl FieldDataInspector {
+    pub fn new(title: impl Into<String>, field_data: FieldData) -> Self {
+        let suggested_z = field_data.grid_size.z / 2;
+        let overlay = SceneOverlay::from_field_data(&field_data);
         Self {
             title: title.into(),
-            setup,
-            suggested_z: setup.size.z / 2,
+            field_data,
+            overlay,
+            suggested_z,
         }
     }
 
     pub fn with_suggested_z_slice(mut self, z: usize) -> Self {
-        self.suggested_z = z.min(self.setup.size.z.saturating_sub(1));
+        self.suggested_z = z.min(self.field_data.grid_size.z.saturating_sub(1));
+        self
+    }
+
+    pub fn with_overlay(mut self, overlay: SceneOverlay) -> Self {
+        self.overlay = overlay;
         self
     }
 }
 
-impl SimulationDriver for SetupInspector<'_> {
-    fn field_view(&self) -> FieldView {
-        self.setup.grid.field_view()
+impl SimulationDriver for FieldDataInspector {
+    fn field_data(&self) -> FieldData {
+        self.field_data.clone()
     }
 
     fn status(&self) -> DriverStatus {
         DriverStatus {
             title: self.title.clone(),
-            current_step: 0,
+            current_step: self.field_data.current_step(),
             is_running: false,
-            pml_enabled: self.setup.grid.pml.is_enabled(),
-            grid_size: self.setup.size,
+            pml_enabled: self.field_data.pml.is_enabled(),
+            grid_size: self.field_data.grid_size,
             can_step: false,
             can_reset: false,
             last_error: None,
@@ -421,6 +454,10 @@ impl SimulationDriver for SetupInspector<'_> {
 
     fn suggested_z_slice(&self) -> usize {
         self.suggested_z
+    }
+
+    fn scene_overlay(&self) -> Option<&SceneOverlay> {
+        Some(&self.overlay)
     }
 
     fn set_running(&mut self, _running: bool) {}

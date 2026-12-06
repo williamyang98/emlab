@@ -5,8 +5,8 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
-    grid::FieldView,
-    probes::PendingProbeReadback,
+    grid::FieldData,
+    probes::ProbeTicket,
 };
 use ec_fdtd_scenarios::{
     BuiltScenario, LoadTerminationKind, ScenarioConfig, ScenarioId,
@@ -24,14 +24,12 @@ use ec_fdtd_scenarios::{
 };
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
-use ndarray::Array2;
 
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
     overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
 };
 
-const LIVE_READBACK_INTERVAL_STEPS: usize = 16;
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
 
 /// Execution state for one scenario inside the validation suite dashboard.
@@ -146,9 +144,10 @@ pub struct ScenarioDriver {
     is_running: bool,
     auto_stop_at_target: bool,
     last_error: Option<String>,
-    pending_readback: Option<PendingProbeReadback>,
+    pending_flush_tickets: Vec<ProbeTicket<f32>>,
     last_report: ScenarioReport,
     last_readback_step: usize,
+    last_readback_samples: usize,
     selected_plot_idx: usize,
     grid_rebind_needed: bool,
     records: Vec<ScenarioRunRecord>,
@@ -178,8 +177,7 @@ impl ScenarioDriver {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
         let built = config.build(ctx.clone())?;
         let target_steps = built.target_steps();
-        let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
-        let last_report = built.evaluate_probes(&empty);
+        let last_report = built.evaluate();
         let overlay = SceneOverlay::from_simulation(&built.sim);
         let mut records: Vec<ScenarioRunRecord> = ScenarioId::ALL
             .iter()
@@ -196,9 +194,10 @@ impl ScenarioDriver {
             is_running: false,
             auto_stop_at_target: true,
             last_error: None,
-            pending_readback: None,
+            pending_flush_tickets: Vec::new(),
             last_report,
             last_readback_step: 0,
+            last_readback_samples: 0,
             selected_plot_idx: 0,
             grid_rebind_needed: false,
             records,
@@ -459,10 +458,7 @@ impl ScenarioDriver {
         };
         self.last_report = match cached {
             Some(report) => report,
-            None => {
-                let empty = Array2::<f32>::zeros((0, built.sim.probes().len()));
-                built.evaluate_probes(&empty)
-            }
+            None => built.evaluate(),
         };
         self.selected_id = scenario_id;
         self.draft_config = config.clone();
@@ -472,32 +468,52 @@ impl ScenarioDriver {
         self.built = built;
         self.is_running = false;
         self.last_error = None;
-        self.pending_readback = None;
+        self.pending_flush_tickets.clear();
         self.last_readback_step = 0;
+        self.last_readback_samples = 0;
         self.selected_plot_idx = 0;
         self.grid_rebind_needed = true;
         self.records[scenario_index(scenario_id)].target_steps = target;
         Ok(())
     }
 
-    /// Asynchronously reads GPU probes and refreshes [`ScenarioReport`].
+    fn recorded_samples(&self) -> usize {
+        self.built
+            .scenario
+            .probes()
+            .into_iter()
+            .map(|p| p.history().len())
+            .max()
+            .unwrap_or(0)
+    }
+
+    fn has_in_flight_batches(&self) -> bool {
+        self.built
+            .scenario
+            .probes()
+            .into_iter()
+            .any(|p| p.in_flight_batches() > 0)
+    }
+
+    /// Asynchronously flushes and reads GPU probes, refreshing [`ScenarioReport`].
     pub async fn refresh_report(&mut self) -> &ScenarioReport {
-        self.pending_readback = None;
-        let raw = self.built.sim.read_probes().await;
-        self.apply_probe_report(&raw, true);
+        self.pending_flush_tickets.clear();
+        let report = self.built.flush_and_evaluate().await;
+        self.apply_evaluated_report(report, true);
         &self.last_report
     }
 
-    fn apply_probe_report(&mut self, raw: &Array2<f32>, allow_finalize: bool) {
-        let samples = raw.nrows();
-        self.last_readback_step = samples;
-        self.last_report = self.built.evaluate_probes(raw);
+    fn apply_evaluated_report(&mut self, report: ScenarioReport, allow_finalize: bool) {
+        let samples = self.recorded_samples();
+        let cur_step = self.built.sim.current_step();
+        self.last_readback_samples = samples;
+        self.last_readback_step = cur_step;
+        self.last_report = report;
         if self.selected_plot_idx >= self.last_report.plots.len() {
             self.selected_plot_idx = 0;
         }
 
         let target = self.built.target_steps();
-        let cur_step = self.built.sim.current_step();
         let rec = &mut self.records[scenario_index(self.selected_id)];
         rec.steps_completed = cur_step;
         rec.target_steps = target;
@@ -525,57 +541,74 @@ impl ScenarioDriver {
         }
     }
 
-    fn maybe_start_readback(&mut self, force: bool) {
-        if self.pending_readback.is_some() {
+    fn flush_probes_nonblocking(&mut self) {
+        let probes: Vec<_> = self.built.scenario.probes().into_iter().cloned().collect();
+        let refs: Vec<_> = probes.iter().collect();
+        if refs.is_empty() {
             return;
         }
-        let samples = self.built.sim.probes().recorded_samples();
-        if samples == 0 {
-            return;
+        if let Ok(tickets) = self.built.sim.flush_probes(&refs) {
+            for t in tickets {
+                if !t.is_empty() {
+                    self.pending_flush_tickets.push(t);
+                }
+            }
         }
-        if !force && samples.saturating_sub(self.last_readback_step) < LIVE_READBACK_INTERVAL_STEPS
-        {
-            return;
-        }
-        if samples == self.last_readback_step && !force {
-            return;
-        }
-        self.pending_readback = self.built.sim.begin_read_probes();
+        self.built.sim.flush();
     }
 
     fn poll_readback(&mut self) -> bool {
-        let Some(pending) = self.pending_readback.as_mut() else {
-            return false;
-        };
-        if let Ok(Some(raw)) = pending.try_take() {
-            self.pending_readback = None;
-            let finalize_suite_item = self
+        self.ctx.poll_once();
+
+        let mut remaining = Vec::new();
+        for mut ticket in self.pending_flush_tickets.drain(..) {
+            match ticket.try_take() {
+                Ok(None) => remaining.push(ticket),
+                Ok(Some(_)) | Err(_) => {}
+            }
+        }
+        self.pending_flush_tickets = remaining;
+
+        let samples = self.recorded_samples();
+        let all_drained = self.pending_flush_tickets.is_empty() && !self.has_in_flight_batches();
+        let cur_step = self.built.sim.current_step();
+        let mut updated = false;
+
+        if samples > self.last_readback_samples || (all_drained && cur_step > self.last_readback_step)
+        {
+            let report = self.built.evaluate();
+            self.apply_evaluated_report(report, all_drained);
+            updated = true;
+        }
+
+        if all_drained
+            && self
                 .suite_runner
                 .as_ref()
-                .is_some_and(|r| r.awaiting_final_readback);
-            self.apply_probe_report(&raw, true);
-
-            if finalize_suite_item {
-                if let Some(runner) = self.suite_runner.as_mut() {
-                    runner.current_pos += 1;
-                    runner.awaiting_final_readback = false;
-                }
-                self.launch_current_suite_item();
+                .is_some_and(|r| r.awaiting_final_readback)
+        {
+            if !updated {
+                let report = self.built.evaluate();
+                self.apply_evaluated_report(report, true);
             }
+            if let Some(runner) = self.suite_runner.as_mut() {
+                runner.current_pos += 1;
+                runner.awaiting_final_readback = false;
+            }
+            self.launch_current_suite_item();
             return true;
         }
-        // Readback still in flight on GPU; keep repainting so it resolves promptly.
-        true
+
+        updated || !all_drained
     }
 }
 
 impl SimulationDriver for ScenarioDriver {
-    fn field_view(&self) -> FieldView {
-        self.built.sim.field_view()
+    fn field_data(&self) -> FieldData {
+        self.built.sim.field_data()
     }
 
     fn status(&self) -> DriverStatus {
-        let setup = self.built.sim.setup();
         let title = if let Some((idx, total, _)) = self.suite_progress() {
             format!("[Suite {idx}/{total}] {}", self.built.scenario.title())
         } else {
@@ -585,8 +618,8 @@ impl SimulationDriver for ScenarioDriver {
             title,
             current_step: self.built.sim.current_step(),
             is_running: self.is_running,
-            pml_enabled: setup.grid.pml.is_enabled(),
-            grid_size: setup.size,
+            pml_enabled: self.built.sim.pml().is_enabled(),
+            grid_size: self.built.sim.size(),
             can_step: true,
             can_reset: true,
             last_error: self.last_error.clone(),
@@ -597,7 +630,7 @@ impl SimulationDriver for ScenarioDriver {
         self.built
             .scenario
             .suggested_z_slice()
-            .min(self.built.sim.setup().size.z.saturating_sub(1))
+            .min(self.built.sim.size().z.saturating_sub(1))
     }
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
@@ -611,7 +644,7 @@ impl SimulationDriver for ScenarioDriver {
     fn set_running(&mut self, running: bool) {
         if !running && self.suite_runner.is_some() {
             self.stop_suite();
-            self.maybe_start_readback(true);
+            self.flush_probes_nonblocking();
             return;
         }
         if running {
@@ -623,7 +656,7 @@ impl SimulationDriver for ScenarioDriver {
         }
         self.is_running = running;
         if !running {
-            self.maybe_start_readback(true);
+            self.flush_probes_nonblocking();
         }
     }
 
@@ -637,9 +670,6 @@ impl SimulationDriver for ScenarioDriver {
         if let Some(runner) = self.suite_runner.as_ref()
             && runner.awaiting_final_readback
         {
-            if self.pending_readback.is_none() {
-                self.maybe_start_readback(true);
-            }
             let _ = self.poll_readback();
             return;
         }
@@ -661,8 +691,7 @@ impl SimulationDriver for ScenarioDriver {
                     } else {
                         self.is_running = false;
                     }
-                    self.pending_readback = None;
-                    self.maybe_start_readback(true);
+                    self.flush_probes_nonblocking();
                     return;
                 }
                 let remaining = target - cur;
@@ -693,13 +722,12 @@ impl SimulationDriver for ScenarioDriver {
             } else {
                 self.is_running = false;
             }
-            // Discard any stale mid-run readback BEFORE polling so poll_readback() never
-            // finalizes the suite item using an earlier partial-step buffer.
-            self.pending_readback = None;
-            self.maybe_start_readback(true);
+            self.flush_probes_nonblocking();
         } else {
+            if !self.is_running {
+                self.flush_probes_nonblocking();
+            }
             let _ = self.poll_readback();
-            self.maybe_start_readback(!self.is_running);
         }
     }
 
@@ -707,12 +735,12 @@ impl SimulationDriver for ScenarioDriver {
         self.stop_suite();
         self.is_running = false;
         self.last_error = None;
-        self.pending_readback = None;
+        self.pending_flush_tickets.clear();
         self.last_readback_step = 0;
+        self.last_readback_samples = 0;
         self.built.reset();
         self.overlay = SceneOverlay::from_simulation(&self.built.sim);
-        let empty = Array2::<f32>::zeros((0, self.built.sim.probes().len()));
-        self.last_report = self.built.evaluate_probes(&empty);
+        self.last_report = self.built.evaluate();
     }
 
     fn poll_async(&mut self) -> bool {
@@ -722,16 +750,6 @@ impl SimulationDriver for ScenarioDriver {
             .as_ref()
             .is_some_and(|r| r.awaiting_final_readback)
         {
-            if self.pending_readback.is_none() {
-                self.maybe_start_readback(true);
-            }
-            return true;
-        }
-        if !self.is_running
-            && self.pending_readback.is_none()
-            && self.built.sim.probes().recorded_samples() > self.last_readback_step
-        {
-            self.maybe_start_readback(true);
             return true;
         }
         updated
@@ -908,10 +926,7 @@ impl SimulationDriver for ScenarioDriver {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 render_overall_badge(ui, &self.last_report);
-                ui.weak(format!(
-                    "{} samples",
-                    self.built.sim.probes().recorded_samples()
-                ));
+                ui.weak(format!("{} samples", self.recorded_samples()));
             });
         });
         ui.separator();
@@ -1288,16 +1303,19 @@ impl ScenarioDriver {
         ui.add_space(4.0);
 
         let cur = self.built.sim.current_step();
-        let dt = self.built.sim.setup().grid.dt as f64;
-        let stop_cond = self.built.scenario.stop_condition(dt);
-        let target = stop_cond.max_steps(dt).max(1);
+        let dt = self.built.sim.dt();
+        let target = self.built.target_steps().max(1);
         let frac = (cur as f32 / target as f32).clamp(0.0, 1.0);
         ui.add(
             egui::ProgressBar::new(frac)
                 .text(format!("Step {cur} / {target} (target)"))
                 .animate(self.is_running),
         );
-        ui.small(format!("Stop: {}", stop_cond.describe(dt)));
+        ui.small(format!(
+            "Target: {target} steps ({:.3} ns, dt={:.2} ps)",
+            (target as f64) * dt * 1e9,
+            dt * 1e12,
+        ));
 
         ui.horizontal(|ui| {
             if ui.button("Run to Target").clicked() {

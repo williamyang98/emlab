@@ -1,13 +1,17 @@
-//! Headless offscreen GPU renderer for 3D volume ray-marching and 2D Z-slice inspection.
+//! Stream-ordered headless GPU renderer for 3D volume ray-marching and 2D Z-slice inspection.
 //!
-//! Reuses the exact `ec_fdtd_3d` WGSL shaders used by [`crate::volume_viewer::VolumeViewer`]
-//! and [`crate::ec_fdtd_3d_viewer::GridViewer`], rendering into a cached `Rgba8Unorm` offscreen
-//! texture with a reusable `MAP_READ` staging buffer pool for zero-allocation, non-blocking
-//! (`PendingImageReadback`) frame streaming and headless video export.
+//! Shares cheap, cloneable `(FieldData, GpuStream)` handles directly with [`ec_fdtd_3d::simulation::Simulation`].
+//! Synchronization with FDTD stepping is purely call order on the shared [`GpuStream`]:
+//!
+//! ```ignore
+//! let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 640, 480)?;
+//! sim.step();
+//! let frame_ticket = renderer.render_volume(&cfg); // auto-flushes on .await / wait_blocking
+//! ```
 
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ec_fdtd_3d::{
-    grid::FieldView,
+    grid::FieldData,
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,
@@ -176,21 +180,20 @@ impl ReadbackDecoder for RgbaImageDecoder {
     }
 }
 
-/// Non-blocking in-flight GPU-to-CPU RGBA frame readback started by [`OffscreenRenderer`].
+/// Non-blocking in-flight GPU-to-CPU RGBA frame readback ticket returned by [`OffscreenRenderer`].
 ///
-/// Backed by [`GpuReadback`] and [`gpu_common::StagingPool`], supporting non-blocking
-/// [`GpuReadback::try_take`], zero-spin `.await`, [`GpuReadback::on_ready`], and native
-/// `SubmissionIndex`-scoped [`GpuReadback::wait_blocking`].
+/// Backed by [`GpuReadback`] and [`gpu_common::StagingPool`]. Automatically flushes its
+/// originating [`GpuStream`] if awaited or waited on while still encoded so deadlocks cannot occur.
 pub type PendingImageReadback = GpuReadback<Array3<u8>>;
 
-/// Reusable headless GPU renderer for 3D volume ray-marching and 2D slice visualization.
+/// Stream-ordered headless GPU renderer for 3D volume ray-marching and 2D slice visualization.
 ///
-/// Supports both zero-copy rendering directly into any caller-supplied `wgpu::TextureView`
-/// ([`Self::encode_volume_to_texture`], [`Self::encode_slice_to_texture`]) and stream-composable
-/// offscreen rendering with pooled CPU readbacks ([`Self::encode_render_volume`],
-/// [`Self::encode_render_slice`]).
+/// Owns its render shaders/targets and holds cheap clones of `(FieldData, GpuStream)`.
+/// All render operations enqueue onto `self.stream`, reading directly from `self.field_data`
+/// in strict stream order with simulation stepping.
 pub struct OffscreenRenderer {
-    ctx: GpuContext,
+    field_data: FieldData,
+    stream: GpuStream,
     target_format: wgpu::TextureFormat,
     width: u32,
     height: u32,
@@ -248,10 +251,11 @@ fn create_color_target(
 }
 
 impl OffscreenRenderer {
-    /// Creates an `OffscreenRenderer` sharing `ctx`'s pooled staging buffers and completion poller,
-    /// targeting a custom `target_format` (e.g. `Rgba8Unorm` or a canvas `Bgra8Unorm`).
+    /// Creates an `OffscreenRenderer` bound to `(field_data, stream)` with a custom `target_format`
+    /// (e.g. `Rgba8Unorm` or a canvas `Bgra8Unorm`).
     pub fn with_format(
-        ctx: GpuContext,
+        field_data: FieldData,
+        stream: GpuStream,
         width: u32,
         height: u32,
         target_format: wgpu::TextureFormat,
@@ -261,7 +265,7 @@ impl OffscreenRenderer {
                 "OffscreenRenderer dimensions must be > 0 (got {width}x{height})"
             ));
         }
-        let device = ctx.device.clone();
+        let device = stream.device().clone();
         let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let (color_texture, color_view) = create_color_target(&device, width, height, target_format);
 
@@ -302,7 +306,8 @@ impl OffscreenRenderer {
             shader_render_component: ShaderRenderComponent::new(device.clone(), target_format),
             shader_render_edge_current: ShaderRenderEdgeCurrent::new(device.clone(), target_format),
             camera_2d: Camera2D::new(device),
-            ctx,
+            field_data,
+            stream,
             target_format,
             width,
             height,
@@ -315,13 +320,34 @@ impl OffscreenRenderer {
         })
     }
 
-    /// Creates an `Rgba8Unorm` `OffscreenRenderer` sharing `ctx`'s pooled staging buffers.
-    pub fn new(ctx: GpuContext, width: u32, height: u32) -> Result<Self, String> {
-        Self::with_format(ctx, width, height, TARGET_FORMAT)
+    /// Creates an `Rgba8Unorm` `OffscreenRenderer` bound to `(field_data, stream)`.
+    pub fn new(
+        field_data: FieldData,
+        stream: GpuStream,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        Self::with_format(field_data, stream, width, height, TARGET_FORMAT)
+    }
+
+    pub fn field_data(&self) -> &FieldData {
+        &self.field_data
+    }
+
+    pub fn set_field_data(&mut self, field_data: FieldData) {
+        self.field_data = field_data;
+    }
+
+    pub fn stream(&self) -> GpuStream {
+        self.stream.clone()
     }
 
     pub fn context(&self) -> &GpuContext {
-        &self.ctx
+        self.stream.context()
+    }
+
+    pub fn flush(&self) {
+        self.stream.flush();
     }
 
     pub fn width(&self) -> u32 {
@@ -337,7 +363,7 @@ impl OffscreenRenderer {
     }
 
     pub fn device(&self) -> &wgpu::Device {
-        &self.ctx.device
+        self.stream.device()
     }
 
     pub fn color_texture(&self) -> &wgpu::Texture {
@@ -357,7 +383,8 @@ impl OffscreenRenderer {
         if width == self.width && height == self.height {
             return Ok(());
         }
-        let (tex, view) = create_color_target(&self.ctx.device, width, height, self.target_format);
+        let (tex, view) =
+            create_color_target(self.stream.device(), width, height, self.target_format);
         self.width = width;
         self.height = height;
         self.padded_bytes_per_row = padded_bpr(width);
@@ -370,7 +397,7 @@ impl OffscreenRenderer {
         if shape == self.volume_shape && self.volume_texture.is_some() {
             return;
         }
-        let texture = self.ctx.device.create_texture(&wgpu::TextureDescriptor {
+        let texture = self.stream.device().create_texture(&wgpu::TextureDescriptor {
             label: Some("offscreen:volume_texture"),
             size: wgpu::Extent3d {
                 width: shape.x as u32,
@@ -394,20 +421,16 @@ impl OffscreenRenderer {
         self.volume_shape = shape;
     }
 
-    /// Encodes a zero-copy 3D volume ray-march render from a detached [`FieldView`] directly into
-    /// `target` (e.g. a browser `<canvas>` swapchain texture or offscreen texture) on `stream`
-    /// without borrowing `Grid` or `Simulation` and without CPU readback.
-    ///
-    /// Uniforms are staged in stream order so multiple cameras can be encoded onto one [`GpuStream`].
-    pub fn encode_volume_to_texture(
+    /// Encodes a zero-copy 3D volume ray-march render from `self.field_data` directly into
+    /// `target` (e.g. a browser `<canvas>` swapchain texture or offscreen texture) onto
+    /// `self.stream`, without CPU readback.
+    pub fn render_volume_to_texture(
         &mut self,
-        stream: &mut GpuStream,
-        view: &FieldView,
         cfg: &VolumeCameraConfig,
         target: &wgpu::TextureView,
         viewport: (u32, u32),
     ) {
-        let shape = view.grid_size;
+        let shape = self.field_data.grid_size;
         self.ensure_volume_texture(shape);
 
         let volume_view = self.volume_texture_view.as_ref().unwrap();
@@ -418,10 +441,10 @@ impl OffscreenRenderer {
         if cfg.quantity.is_direct() {
             let data = cfg
                 .quantity
-                .direct_data(view, cfg.axis)
+                .direct_data(&self.field_data, cfg.axis)
                 .expect("direct quantity has buffer");
             self.shader_copy_volume.encode_pass(
-                stream,
+                &self.stream,
                 volume_view,
                 topology,
                 &mut self.compute_volume_params,
@@ -431,12 +454,12 @@ impl OffscreenRenderer {
             );
         } else {
             self.shader_copy_edge.encode_pass(
-                stream,
+                &self.stream,
                 volume_view,
                 topology,
                 &mut self.compute_edge_params,
                 grid_size,
-                &view.current.as_vec_ref(),
+                &self.field_data.current.as_vec_ref(),
                 scale,
             );
         }
@@ -468,59 +491,56 @@ impl OffscreenRenderer {
             background: bg,
         };
         let prepared = self.shader_render_volume.prepare_draw_stream(
-            stream,
+            &self.stream,
             volume_view,
             &mut self.volume_render_params,
             settings,
         );
 
-        {
-            let mut render_pass = stream
-                .encoder()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("offscreen:volume_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color {
-                                r: cfg.background[0] as f64,
-                                g: cfg.background[1] as f64,
-                                b: cfg.background[2] as f64,
-                                a: cfg.background[3] as f64,
-                            }),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+        self.stream.with_encoder(|encoder| {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offscreen:volume_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: cfg.background[0] as f64,
+                            g: cfg.background[1] as f64,
+                            b: cfg.background[2] as f64,
+                            a: cfg.background[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
             prepared.draw(&mut render_pass);
-        }
+        });
     }
 
-    /// Encodes a zero-copy 2D Z-slice render from a detached [`FieldView`] directly into `target`
-    /// on `stream` without borrowing `Grid` or `Simulation` and without CPU readback.
-    pub fn encode_slice_to_texture(
+    /// Encodes a zero-copy 2D Z-slice render from `self.field_data` directly into `target` onto
+    /// `self.stream`, without CPU readback.
+    pub fn render_slice_to_texture(
         &mut self,
-        stream: &mut GpuStream,
-        view: &FieldView,
         cfg: &SliceCameraConfig,
         target: &wgpu::TextureView,
         viewport: (u32, u32),
     ) {
-        let max_extent = view
+        let max_extent = self
+            .field_data
             .physical_extent
             .x
-            .max(view.physical_extent.y)
+            .max(self.field_data.physical_extent.y)
             .max(1e-9);
         let zoom = cfg.zoom.unwrap_or(2.0 / max_extent);
         let default_offset = [
-            -(view.physical_min.x + 0.5 * view.physical_extent.x),
-            -(view.physical_min.y + 0.5 * view.physical_extent.y),
+            -(self.field_data.physical_min.x + 0.5 * self.field_data.physical_extent.x),
+            -(self.field_data.physical_min.y + 0.5 * self.field_data.physical_extent.y),
         ];
         let offset = cfg.offset.unwrap_or(default_offset);
 
@@ -529,7 +549,9 @@ impl OffscreenRenderer {
         self.camera_2d.offset = Vector2::new(offset[0], offset[1]);
         self.camera_2d.aspect_ratio = (vp_w as f32) / (vp_h as f32);
 
-        let z_slice = cfg.z_slice.min(view.grid_size.z.saturating_sub(1));
+        let z_slice = cfg
+            .z_slice
+            .min(self.field_data.grid_size.z.saturating_sub(1));
         let scale = 10.0_f32.powf(cfg.scale_db / 20.0);
         let topology = cfg.quantity.topology(cfg.axis);
         let clear_colour = wgpu::Color {
@@ -549,48 +571,48 @@ impl OffscreenRenderer {
             Quantity::Voltage | Quantity::FaceCurrent => {
                 let data = cfg
                     .quantity
-                    .direct_data(view, cfg.axis)
+                    .direct_data(&self.field_data, cfg.axis)
                     .expect("voltage and face current have direct data");
                 self.shader_render_component.prepare_draw_stream(
-                    stream,
+                    &self.stream,
                     clear_colour,
                     mask_colour,
                     topology,
                     ColourMode::PositiveNegative,
                     &mut self.params_components,
                     &mut self.camera_2d,
-                    &view.grid_lines.as_vec_ref(),
+                    &self.field_data.grid_lines.as_vec_ref(),
                     data,
                     z_slice,
                     scale,
                 )
             }
             Quantity::EdgeCurrent => self.shader_render_edge_current.prepare_draw_stream(
-                stream,
+                &self.stream,
                 clear_colour,
                 mask_colour,
                 topology,
                 &mut self.params_edge_current,
                 &mut self.camera_2d,
-                &view.grid_lines.as_vec_ref(),
-                &view.current.as_vec_ref(),
+                &self.field_data.grid_lines.as_vec_ref(),
+                &self.field_data.current.as_vec_ref(),
                 z_slice,
                 scale,
             ),
             Quantity::EpsilonR | Quantity::SigmaK | Quantity::MuR => {
                 let data = cfg
                     .quantity
-                    .cell_array(view)
+                    .cell_array(&self.field_data)
                     .expect("cell quantities have cell buffer");
                 self.shader_render_component.prepare_draw_stream(
-                    stream,
+                    &self.stream,
                     clear_colour,
                     mask_colour,
                     topology,
                     ColourMode::PositiveNegative,
                     &mut self.params_components,
                     &mut self.camera_2d,
-                    &view.grid_lines.as_vec_ref(),
+                    &self.field_data.grid_lines.as_vec_ref(),
                     data,
                     z_slice,
                     scale,
@@ -598,31 +620,29 @@ impl OffscreenRenderer {
             }
         };
 
-        {
-            let mut render_pass = stream
-                .encoder()
-                .begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("offscreen:slice_pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: target,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(clear_colour),
-                            store: wgpu::StoreOp::Store,
-                        },
-                        depth_slice: None,
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
+        self.stream.with_encoder(|encoder| {
+            let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("offscreen:slice_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(clear_colour),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
             prepared.draw(&mut render_pass);
-        }
+        });
     }
 
-    fn enqueue_color_readback(&self, stream: &mut GpuStream) -> PendingImageReadback {
-        stream
+    fn enqueue_color_readback(&self) -> PendingImageReadback {
+        self.stream
             .read_texture_2d(
                 &self.color_texture,
                 self.width,
@@ -637,75 +657,24 @@ impl OffscreenRenderer {
             .expect("OffscreenRenderer color texture readback must be valid")
     }
 
-    /// Encodes a 3D volume render from a detached [`FieldView`] into the internal offscreen RGBA
-    /// target and queues a pooled [`PendingImageReadback`] on `stream` without submitting.
-    pub fn encode_render_volume(
-        &mut self,
-        stream: &mut GpuStream,
-        view: &FieldView,
-        cfg: &VolumeCameraConfig,
-    ) -> PendingImageReadback {
+    /// Enqueues a 3D volume render into the internal offscreen RGBA target on `self.stream` and
+    /// returns a pooled [`PendingImageReadback`] ticket.
+    ///
+    /// Awaiting or calling `wait_blocking()` on the returned ticket automatically flushes
+    /// `self.stream` if needed so it can never deadlock.
+    pub fn render_volume(&mut self, cfg: &VolumeCameraConfig) -> PendingImageReadback {
         let target = self.color_view.clone();
         let vp = (self.width, self.height);
-        self.encode_volume_to_texture(stream, view, cfg, &target, vp);
-        self.enqueue_color_readback(stream)
+        self.render_volume_to_texture(cfg, &target, vp);
+        self.enqueue_color_readback()
     }
 
-    /// Encodes a 2D Z-slice render from a detached [`FieldView`] into the internal offscreen RGBA
-    /// target and queues a pooled [`PendingImageReadback`] on `stream` without submitting.
-    pub fn encode_render_slice(
-        &mut self,
-        stream: &mut GpuStream,
-        view: &FieldView,
-        cfg: &SliceCameraConfig,
-    ) -> PendingImageReadback {
+    /// Enqueues a 2D Z-slice render into the internal offscreen RGBA target on `self.stream` and
+    /// returns a pooled [`PendingImageReadback`] ticket.
+    pub fn render_slice(&mut self, cfg: &SliceCameraConfig) -> PendingImageReadback {
         let target = self.color_view.clone();
         let vp = (self.width, self.height);
-        self.encode_slice_to_texture(stream, view, cfg, &target, vp);
-        self.enqueue_color_readback(stream)
-    }
-
-    /// Starts a non-blocking 3D volume ray-march render from a detached [`FieldView`].
-    pub fn begin_render_volume(
-        &mut self,
-        view: &FieldView,
-        cfg: &VolumeCameraConfig,
-    ) -> PendingImageReadback {
-        let mut stream = self.ctx.stream(Some("offscreen:render_volume"));
-        let rb = self.encode_render_volume(&mut stream, view, cfg);
-        stream.submit();
-        rb
-    }
-
-    /// Starts a non-blocking 2D Z-slice render from a detached [`FieldView`].
-    pub fn begin_render_slice(
-        &mut self,
-        view: &FieldView,
-        cfg: &SliceCameraConfig,
-    ) -> PendingImageReadback {
-        let mut stream = self.ctx.stream(Some("offscreen:render_slice"));
-        let rb = self.encode_render_slice(&mut stream, view, cfg);
-        stream.submit();
-        rb
-    }
-
-    /// Synchronously renders one 3D volume frame to an `(height, width, 4)` `u8` RGBA array.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_volume(
-        &mut self,
-        view: &FieldView,
-        cfg: &VolumeCameraConfig,
-    ) -> Result<Array3<u8>, GpuError> {
-        self.begin_render_volume(view, cfg).wait_blocking()
-    }
-
-    /// Synchronously renders one 2D Z-slice frame to an `(height, width, 4)` `u8` RGBA array.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn render_slice(
-        &mut self,
-        view: &FieldView,
-        cfg: &SliceCameraConfig,
-    ) -> Result<Array3<u8>, GpuError> {
-        self.begin_render_slice(view, cfg).wait_blocking()
+        self.render_slice_to_texture(cfg, &target, vp);
+        self.enqueue_color_readback()
     }
 }

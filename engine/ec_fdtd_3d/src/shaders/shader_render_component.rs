@@ -284,7 +284,7 @@ impl ShaderRenderComponent {
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_draw_stream(
         &mut self,
-        stream: &mut gpu_common::GpuStream,
+        stream: &gpu_common::GpuStream,
         clear_colour: wgpu::Color,
         mask_colour: wgpu::Color,
         topology: Topology3D,

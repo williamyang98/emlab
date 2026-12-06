@@ -17,10 +17,15 @@ fn make_excited_sim(ctx: GpuContext) -> Simulation {
         source_direction: Axis3D::Z,
         source_amplitude: 2.0,
     };
-    let setup = create_dipole(ctx.device.clone(), &cfg).unwrap();
-    let mut sim = Simulation::new_baked(ctx, setup);
+    let (setup, sources) = create_dipole(&cfg).unwrap();
+    let mut sim = setup
+        .bake_simulation(ctx.stream(Some("offscreen_sim")))
+        .unwrap();
+    for s in sources {
+        sim.add_source(s).unwrap();
+    }
     for _ in 0..8 {
-        sim.step_once();
+        sim.step();
     }
     sim.flush();
     sim
@@ -29,9 +34,8 @@ fn make_excited_sim(ctx: GpuContext) -> Simulation {
 #[pollster::test]
 async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
     let ctx = get_test_context().await;
-    let sim = make_excited_sim(ctx.clone());
-    let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(ctx, 160, 120).unwrap();
+    let sim = make_excited_sim(ctx);
+    let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 160, 120).unwrap();
 
     let cfg_a = VolumeCameraConfig {
         quantity: Quantity::Voltage,
@@ -42,7 +46,7 @@ async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
         pitch: 0.3,
         ..Default::default()
     };
-    let frame_a = renderer.render_volume(&view, &cfg_a).unwrap();
+    let frame_a = renderer.render_volume(&cfg_a).await.unwrap();
     assert_eq!(frame_a.shape(), &[120, 160, 4]);
 
     let bg = [frame_a[[0, 0, 0]], frame_a[[0, 0, 1]], frame_a[[0, 0, 2]]];
@@ -68,7 +72,7 @@ async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
         clip_max: [0.55, 1.0, 1.0],
         ..cfg_a.clone()
     };
-    let frame_b = renderer.render_volume(&view, &cfg_b).unwrap();
+    let frame_b = renderer.render_volume(&cfg_b).await.unwrap();
     assert_eq!(frame_b.shape(), &[120, 160, 4]);
     let diff_count = frame_a
         .iter()
@@ -84,11 +88,10 @@ async fn offscreen_volume_and_camera_orbit_produce_distinct_frames() {
 #[pollster::test]
 async fn offscreen_slice_and_resize_and_async_pipeline() {
     let ctx = get_test_context().await;
-    let mut sim = make_excited_sim(ctx.clone());
-    let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(ctx, 128, 96).unwrap();
+    let mut sim = make_excited_sim(ctx);
+    let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 128, 96).unwrap();
 
-    // Test pipelined async readbacks overlapped with simulation stepping.
+    // Test pipelined async readbacks overlapped with simulation stepping on the shared stream.
     let mut pending = Vec::new();
     for i in 0..4 {
         let slice_cfg = SliceCameraConfig {
@@ -102,8 +105,8 @@ async fn offscreen_slice_and_resize_and_async_pipeline() {
             scale_db: 12.0,
             ..Default::default()
         };
-        pending.push(renderer.begin_render_slice(&view, &slice_cfg));
-        sim.step_once();
+        pending.push(renderer.render_slice(&slice_cfg));
+        sim.step();
         sim.flush();
     }
 
@@ -124,7 +127,8 @@ async fn offscreen_slice_and_resize_and_async_pipeline() {
     renderer.resize(137, 83).unwrap();
     assert_eq!((renderer.width(), renderer.height()), (137, 83));
     let resized = renderer
-        .render_volume(&view, &VolumeCameraConfig::default())
+        .render_volume(&VolumeCameraConfig::default())
+        .await
         .unwrap();
     assert_eq!(resized.shape(), &[83, 137, 4]);
 }
@@ -132,15 +136,16 @@ async fn offscreen_slice_and_resize_and_async_pipeline() {
 #[pollster::test]
 async fn offscreen_renderer_respects_webgpu_default_limits() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
-    let sim = make_excited_sim(ctx.clone());
-    let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(ctx, 64, 64).unwrap();
+    let sim = make_excited_sim(ctx);
+    let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 64, 64).unwrap();
     let vol = renderer
-        .render_volume(&view, &VolumeCameraConfig::default())
+        .render_volume(&VolumeCameraConfig::default())
+        .await
         .unwrap();
     assert_eq!(vol.shape(), &[64, 64, 4]);
     let slice = renderer
-        .render_slice(&view, &SliceCameraConfig::default())
+        .render_slice(&SliceCameraConfig::default())
+        .await
         .unwrap();
     assert_eq!(slice.shape(), &[64, 64, 4]);
 }
@@ -149,8 +154,7 @@ async fn offscreen_renderer_respects_webgpu_default_limits() {
 async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() {
     let ctx = get_test_context().await;
     let sim = make_excited_sim(ctx.clone());
-    let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(ctx.clone(), 96, 72).unwrap();
+    let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 96, 72).unwrap();
 
     let cfg_a = VolumeCameraConfig {
         quantity: Quantity::Voltage,
@@ -175,12 +179,11 @@ async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() 
         ..Default::default()
     };
 
-    // Encode TWO distinct 3D volume cameras + ONE 2D slice render into a SINGLE `GpuStream`
-    // and ONE `queue.submit` — stream-ordered uniform staging prevents clobbering.
-    let mut stream = ctx.stream(Some("multi_camera_single_submit"));
-    let rb_a = renderer.encode_render_volume(&mut stream, &view, &cfg_a);
-    let rb_b = renderer.encode_render_volume(&mut stream, &view, &cfg_b);
-    let rb_s = renderer.encode_render_slice(&mut stream, &view, &slice_cfg);
+    // Encode TWO distinct 3D volume cameras + ONE 2D slice render onto the shared persistent stream
+    // and submit in ONE flush — stream-ordered uniform staging prevents clobbering.
+    let rb_a = renderer.render_volume(&cfg_a);
+    let rb_b = renderer.render_volume(&cfg_b);
+    let rb_s = renderer.render_slice(&slice_cfg);
 
     // Also render zero-copy into an external caller-owned texture without CPU readback.
     let external_tex = ctx.device.create_texture(&wgpu::TextureDescriptor {
@@ -198,9 +201,9 @@ async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() 
         view_formats: &[],
     });
     let external_view = external_tex.create_view(&wgpu::TextureViewDescriptor::default());
-    renderer.encode_volume_to_texture(&mut stream, &view, &cfg_a, &external_view, (80, 60));
+    renderer.render_volume_to_texture(&cfg_a, &external_view, (80, 60));
 
-    let done = stream.submit_with_event();
+    let done = renderer.stream().flush_with_event();
     done.await.unwrap();
 
     let frame_a = rb_a.await.unwrap();
@@ -222,11 +225,10 @@ async fn offscreen_multiple_cameras_in_single_gpu_stream_and_external_texture() 
 }
 
 #[pollster::test]
-async fn offscreen_renders_via_detached_field_view_alongside_stepping_stream() {
+async fn offscreen_renders_via_shared_field_data_and_stream_alongside_stepping() {
     let ctx = get_test_context().await;
-    let mut sim = make_excited_sim(ctx.clone());
-    let view = sim.field_view();
-    let mut renderer = OffscreenRenderer::new(ctx, 96, 72).unwrap();
+    let mut sim = make_excited_sim(ctx);
+    let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 96, 72).unwrap();
 
     let vol_cfg = VolumeCameraConfig {
         quantity: Quantity::Voltage,
@@ -243,14 +245,15 @@ async fn offscreen_renders_via_detached_field_view_alongside_stepping_stream() {
         ..Default::default()
     };
 
-    // Compose stepping (`&mut sim`) and offscreen rendering (`&view`) on a single GpuStream!
-    let mut stream = sim.stream(Some("step_and_render_view"));
-    let frame_before_rb = renderer.encode_render_volume(&mut stream, &view, &vol_cfg);
-    sim.encode_steps(&mut stream, 6, None);
-    let frame_after_rb = renderer.encode_render_volume(&mut stream, &view, &vol_cfg);
-    let slice_after_rb = renderer.encode_render_slice(&mut stream, &view, &slice_cfg);
-    stream.submit();
-
+    // Compose stepping (`sim.step()`) and offscreen rendering (`renderer.render_*`) seamlessly on
+    // the shared persistent GpuStream — call order IS synchronization!
+    let frame_before_rb = renderer.render_volume(&vol_cfg);
+    for _ in 0..6 {
+        sim.step();
+    }
+    let frame_after_rb = renderer.render_volume(&vol_cfg);
+    let slice_after_rb = renderer.render_slice(&slice_cfg);
+    // Deliberately await without explicit flush() to verify deadlock-free auto-flushing!
     let frame_before = frame_before_rb.await.unwrap();
     let frame_after = frame_after_rb.await.unwrap();
     let slice_after = slice_after_rb.await.unwrap();
@@ -259,6 +262,6 @@ async fn offscreen_renders_via_detached_field_view_alongside_stepping_stream() {
     assert_eq!(slice_after.shape(), &[72, 96, 4]);
     assert_ne!(
         frame_before, frame_after,
-        "volume render via detached FieldView must observe field evolution across steps"
+        "volume render via shared FieldData + GpuStream must observe field evolution across steps"
     );
 }

@@ -306,7 +306,7 @@ impl ShaderVolumeRender {
     /// Stream-ordered variant of [`Self::prepare_draw`] staging camera/transfer uniforms onto `stream`.
     pub fn prepare_draw_stream(
         &self,
-        stream: &mut gpu_common::GpuStream,
+        stream: &gpu_common::GpuStream,
         volume_view: &wgpu::TextureView,
         params: &mut GpuBufferBinding<Params>,
         settings: RenderSettings,
