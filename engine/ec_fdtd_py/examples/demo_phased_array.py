@@ -640,6 +640,16 @@ async def run_single_config(
             viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=Z_MID,
         )
+        win.set_overlays(
+            probes=True,
+            sources=True,
+            pec_sheets=False,
+            lumped_elements=False,
+            pml_bounds=True,
+            labels=False,
+        )
+    elif win is not None and win.is_open:
+        win.set_simulation(sim, title=f"EC-FDTD Phased Array — {cfg.title}", suggested_z_slice=Z_MID)
 
     t0 = time.perf_counter()
     chunk = 8
@@ -652,8 +662,15 @@ async def run_single_config(
             sim.sample_probes(probes)
 
         sim.flush()
-        if win is not None and not win.poll(sim, timeout_ms=0.0, redraw=True):
-            break
+        if win is not None and win.is_open:
+            # Non-blocking snapshot from probes' accumulated circular-buffer histories
+            histories = [p.history()[1] for p in probes]
+            min_len = min(len(h) for h in histories)
+            if min_len >= 2:
+                live_samples = np.column_stack([h[:min_len] for h in histories])
+                push_live_report(win, cfg, sim, geom, live_samples)
+            if not win.poll(sim, timeout_ms=0.0, redraw=True):
+                break
         await asyncio.sleep(0.0)
 
     sim.flush_probes(probes)
@@ -666,6 +683,9 @@ async def run_single_config(
         raise RuntimeError(f"Insufficient probe samples ({final_samples.shape}) to extract pattern for {cfg.key}")
 
     result = evaluate_validation(cfg, geom, sim_db, elapsed_s=elapsed, steps=sim.current_step)
+    if win is not None and win.is_open:
+        push_live_report(win, cfg, sim, geom, final_samples, final_result=result)
+        win.poll(sim, timeout_ms=0.0, redraw=True)
     return result, win
 
 
@@ -727,7 +747,7 @@ def main() -> None:
     )
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
-    parser.add_argument("--viewer", choices=["volume", "slice"], default="slice")
+    parser.add_argument("--viewer", choices=["volume", "slice"], default="volume")
     args = parser.parse_args()
 
     results = asyncio.run(

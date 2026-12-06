@@ -1,15 +1,21 @@
 use std::time::Duration;
 
 use pyo3::{
-    exceptions::PyRuntimeError,
+    exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
+    types::PySequence,
 };
-use visualise_running::{LaunchOptions, RunningWindow};
+use visualise_running::{
+    LaunchOptions, RunningWindow,
+    visualiser_ui::plot_panel::{
+        UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport,
+    },
+};
 
 use crate::{
     PySimulation,
     offscreen::{PySliceCamera, PyVolumeCamera},
-    parse::parse_viewer_kind,
+    parse::{extract_array1_f32, parse_viewer_kind},
 };
 
 /// Non-blocking native 3D/2D visualiser window bound zero-copy to a live `Simulation`.
@@ -73,6 +79,151 @@ impl PyWindow {
 
     fn sync(&mut self, sim: &mut PySimulation) -> PyResult<()> {
         self.win_mut()?.sync_from_simulation(sim.sim_mut());
+        Ok(())
+    }
+
+    #[pyo3(signature = (sim, title = None, suggested_z_slice = None))]
+    fn set_simulation(
+        &mut self,
+        sim: &mut PySimulation,
+        title: Option<String>,
+        suggested_z_slice: Option<usize>,
+    ) -> PyResult<()> {
+        self.win_mut()?
+            .set_simulation(sim.sim_mut(), title, suggested_z_slice);
+        Ok(())
+    }
+
+    #[pyo3(signature = (
+        probes = None,
+        sources = None,
+        pec_sheets = None,
+        lumped_elements = None,
+        pml_bounds = None,
+        labels = None
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_overlays(
+        &mut self,
+        probes: Option<bool>,
+        sources: Option<bool>,
+        pec_sheets: Option<bool>,
+        lumped_elements: Option<bool>,
+        pml_bounds: Option<bool>,
+        labels: Option<bool>,
+    ) -> PyResult<()> {
+        let win = self.win_mut()?;
+        let mut vis = win.overlay_visibility();
+        if let Some(v) = probes {
+            vis.probes = v;
+        }
+        if let Some(v) = sources {
+            vis.sources = v;
+        }
+        if let Some(v) = pec_sheets {
+            vis.pec_sheets = v;
+        }
+        if let Some(v) = lumped_elements {
+            vis.lumped_elements = v;
+        }
+        if let Some(v) = pml_bounds {
+            vis.pml_bounds = v;
+        }
+        if let Some(v) = labels {
+            vis.labels = v;
+        }
+        win.set_overlay_visibility(vis);
+        Ok(())
+    }
+
+    #[pyo3(signature = (summary = "", info = None, metrics = None, plots = None))]
+    fn set_report(
+        &mut self,
+        summary: &str,
+        info: Option<Vec<(String, String)>>,
+        metrics: Option<Vec<(String, String, String, String, Option<bool>)>>,
+        plots: Option<&Bound<'_, PySequence>>,
+    ) -> PyResult<()> {
+        let mut report = UiReport {
+            summary: summary.to_owned(),
+            info: info
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(label, value)| UiInfoRow { label, value })
+                .collect(),
+            metrics: metrics
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(name, measured, expected, error, passed)| UiMetricCheck {
+                    name,
+                    measured,
+                    expected,
+                    error,
+                    status: match passed {
+                        Some(true) => UiMetricStatus::Pass,
+                        Some(false) => UiMetricStatus::Fail,
+                        None => UiMetricStatus::Pending,
+                    },
+                })
+                .collect(),
+            plots: Vec::new(),
+        };
+
+        if let Some(plots_seq) = plots {
+            for idx in 0..plots_seq.len()? {
+                let item = plots_seq.get_item(idx)?;
+                let (title, x_label, y_label, series_obj): (
+                    String,
+                    String,
+                    String,
+                    Bound<'_, PySequence>,
+                ) = item.extract()?;
+                let mut series = Vec::with_capacity(series_obj.len()?);
+                for s_idx in 0..series_obj.len()? {
+                    let s_item = series_obj.get_item(s_idx)?;
+                    let s_seq = s_item.cast::<PySequence>().map_err(|_| {
+                        PyValueError::new_err("Each plot series must be a (name, xs, ys[, dashed]) tuple")
+                    })?;
+                    let len = s_seq.len()?;
+                    if len != 3 && len != 4 {
+                        return Err(PyValueError::new_err(
+                            "Each plot series must be a 3-tuple (name, xs, ys) or 4-tuple (name, xs, ys, dashed)",
+                        ));
+                    }
+                    let name: String = s_seq.get_item(0)?.extract()?;
+                    let xs = extract_array1_f32(&s_seq.get_item(1)?)?;
+                    let ys = extract_array1_f32(&s_seq.get_item(2)?)?;
+                    let dashed = if len == 4 {
+                        s_seq.get_item(3)?.extract::<bool>()?
+                    } else {
+                        false
+                    };
+                    let n = xs.len().min(ys.len());
+                    let mut points = Vec::with_capacity(n);
+                    for k in 0..n {
+                        points.push([xs[k] as f64, ys[k] as f64]);
+                    }
+                    series.push(UiPlotSeries {
+                        name,
+                        points,
+                        dashed,
+                    });
+                }
+                report.plots.push(UiPlotData {
+                    title,
+                    x_label,
+                    y_label,
+                    series,
+                });
+            }
+        }
+
+        self.win_mut()?.set_report(report);
+        Ok(())
+    }
+
+    fn clear_report(&mut self) -> PyResult<()> {
+        self.win_mut()?.clear_report();
         Ok(())
     }
 
