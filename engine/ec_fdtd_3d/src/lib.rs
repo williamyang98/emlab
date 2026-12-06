@@ -1,4 +1,5 @@
 pub mod cpml;
+pub mod error;
 pub mod field_component;
 pub mod grid;
 pub mod lumped;
@@ -8,6 +9,8 @@ pub mod runner;
 pub mod shaders;
 pub mod simulation;
 pub mod streamer;
+
+pub use error::{FdtdError, FdtdResult};
 
 pub use field_component::{FieldComponent, FieldTarget, FieldVector, HasFieldComponents};
 pub use grid::{

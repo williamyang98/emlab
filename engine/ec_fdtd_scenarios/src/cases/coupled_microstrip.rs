@@ -461,7 +461,7 @@ impl CoupledMicrostripScenario {
             let mut ps = MicrostripPortSpec::new(label, x_idx, y_range, sub_z.clone(), tr_z.end);
             ps.loop_margin_y = loop_y;
             ps.loop_margin_z = spec.loop_margin_z;
-            sim.add_microstrip_port(&ps)
+            Ok(sim.add_microstrip_port(&ps)?)
         };
 
         let port_a1 = make_port(&mut sim, "A1", spec.port1_x(), tr_a_y.clone())?;

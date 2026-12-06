@@ -8,6 +8,7 @@ use ndarray::{Array1, Array3};
 
 use crate::{
     cpml::PmlConfig,
+    error::{FdtdError, FdtdResult},
     grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, VACUUM_MU_R},
     lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet, voltage_edge_shape},
     shaders::{
@@ -57,23 +58,23 @@ impl SourceSpec {
         }
     }
 
-    pub fn validate(&self, grid_size: Vector3<usize>) -> Result<(), String> {
+    pub fn validate(&self, grid_size: Vector3<usize>) -> FdtdResult<()> {
         if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidSource(format!(
                 "Source '{}' size must be >= 1 on every axis (got {:?})",
                 self.label, self.size
-            ));
+            )));
         }
         if !self.value.is_finite() {
-            return Err(format!(
+            return Err(FdtdError::InvalidSource(format!(
                 "Source '{}' initial value must be finite (got {})",
                 self.label, self.value
-            ));
+            )));
         }
         let field_size = voltage_edge_shape(grid_size, self.direction);
         let end = (self.offset + self.size).map(|v| v as usize);
         if end.x > field_size.x || end.y > field_size.y || end.z > field_size.z {
-            return Err(format!(
+            return Err(FdtdError::InvalidSource(format!(
                 "Source '{}' range ({}..{}, {}..{}, {}..{}) exceeds {:?} voltage shape {:?}",
                 self.label,
                 self.offset.x,
@@ -84,7 +85,7 @@ impl SourceSpec {
                 end.z,
                 self.direction,
                 field_size
-            ));
+            )));
         }
         Ok(())
     }
@@ -114,7 +115,7 @@ impl GpuCurrentSource {
         grid: &Grid,
         stream: &GpuStream,
         spec: SourceSpec,
-    ) -> Result<Self, String> {
+    ) -> FdtdResult<Self> {
         spec.validate(grid.size)?;
         let buffer_usages = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         let mut binding = GpuBufferBinding::<ParamsCurrentSource>::new(
@@ -136,7 +137,7 @@ impl GpuCurrentSource {
         binding.cpu.source_offset_y = spec.offset.y;
         binding.cpu.source_offset_z = spec.offset.z;
         binding.cpu.i_source = spec.value;
-        binding.stage_write(stream).map_err(|e| e.to_string())?;
+        binding.stage_write(stream)?;
 
         let bind_group = engine
             .kernel_apply_current_source
@@ -213,9 +214,11 @@ impl Setup {
     }
 
     /// Creates a pure-CPU air-filled setup with uniform cell spacing `spacing` (meters).
-    pub fn uniform(size: Vector3<usize>, spacing: Vector3<f32>) -> Result<Self, String> {
+    pub fn uniform(size: Vector3<usize>, spacing: Vector3<f32>) -> FdtdResult<Self> {
         if size.x == 0 || size.y == 0 || size.z == 0 {
-            return Err(format!("Grid size must be >= 1 on every axis (got {size:?})"));
+            return Err(FdtdError::InvalidGrid(format!(
+                "Grid size must be >= 1 on every axis (got {size:?})"
+            )));
         }
         if !spacing.x.is_finite()
             || spacing.x <= 0.0
@@ -224,9 +227,9 @@ impl Setup {
             || !spacing.z.is_finite()
             || spacing.z <= 0.0
         {
-            return Err(format!(
+            return Err(FdtdError::InvalidGrid(format!(
                 "Cell spacing must be finite and positive (got {spacing:?})"
-            ));
+            )));
         }
         let mut setup = Self::new(size);
         setup.init_uniform_empty(spacing);
@@ -269,9 +272,9 @@ impl Setup {
         dx: Array1<f32>,
         dy: Array1<f32>,
         dz: Array1<f32>,
-    ) -> Result<(), String> {
+    ) -> FdtdResult<()> {
         if dx.len() != self.size.x || dy.len() != self.size.y || dz.len() != self.size.z {
-            return Err(format!(
+            return Err(FdtdError::InvalidGrid(format!(
                 "Grid spacing lengths ({}, {}, {}) must match grid size ({}, {}, {})",
                 dx.len(),
                 dy.len(),
@@ -279,7 +282,7 @@ impl Setup {
                 self.size.x,
                 self.size.y,
                 self.size.z
-            ));
+            )));
         }
         if dx
             .iter()
@@ -287,7 +290,9 @@ impl Setup {
             .chain(dz.iter())
             .any(|&v| !v.is_finite() || v <= 0.0)
         {
-            return Err("All grid spacing entries must be finite and positive".to_owned());
+            return Err(FdtdError::InvalidGrid(
+                "All grid spacing entries must be finite and positive".to_owned(),
+            ));
         }
         self.grid_spacing.x = dx;
         self.grid_spacing.y = dy;
@@ -308,14 +313,19 @@ impl Setup {
         }
     }
 
-    pub fn set_courant_number(&mut self, courant_number: f64) -> Result<f64, String> {
+    pub fn set_courant_number(&mut self, courant_number: f64) -> FdtdResult<f64> {
         if !courant_number.is_finite() || courant_number <= 0.0 || courant_number > 1.0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidGrid(format!(
                 "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
-            ));
+            )));
         }
         self.courant_number = courant_number;
-        self.dt = self.calculate_minimum_timestep_with_courant(courant_number);
+        self.dt = Grid::try_calculate_cfl_timestep(
+            &self.grid_spacing.x,
+            &self.grid_spacing.y,
+            &self.grid_spacing.z,
+            courant_number,
+        )?;
         Ok(self.dt)
     }
 
@@ -332,31 +342,83 @@ impl Setup {
         self.calculate_minimum_timestep_with_courant(self.courant_number)
     }
 
-    pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> Result<usize, String> {
+    pub fn add_pec_sheet(&mut self, sheet: PecSheet) -> FdtdResult<usize> {
         sheet.validate(self.size)?;
         let idx = self.pec_sheets.len();
         self.pec_sheets.push(sheet);
         Ok(idx)
     }
 
-    pub fn add_lumped_element(&mut self, element: LumpedElement) -> Result<usize, String> {
+    pub fn add_lumped_element(&mut self, element: LumpedElement) -> FdtdResult<usize> {
         element.validate(self.size)?;
         let idx = self.lumped_elements.len();
         self.lumped_elements.push(element);
         Ok(idx)
     }
 
+    /// Validates all CPU-side setup parameters (`size`, `dt`, spacing, materials, CPML, PEC
+    /// sheets, lumped elements) without allocating any GPU resources.
+    pub fn validate(&self) -> FdtdResult<()> {
+        if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
+            return Err(FdtdError::InvalidGrid(format!(
+                "Grid size must be >= 1 on every axis (got {:?})",
+                self.size
+            )));
+        }
+        if !self.dt.is_finite() || self.dt <= 0.0 {
+            return Err(FdtdError::InvalidGrid(format!(
+                "Setup::dt must be finite and positive before baking (got {})",
+                self.dt
+            )));
+        }
+        if self.epsilon_r.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+            return Err(FdtdError::InvalidMaterial(
+                "epsilon_r must contain only finite, strictly positive values".to_owned(),
+            ));
+        }
+        if self.mu_r.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+            return Err(FdtdError::InvalidMaterial(
+                "mu_r must contain only finite, strictly positive values".to_owned(),
+            ));
+        }
+        if self.sigma_k.iter().any(|&v| !v.is_finite() || v < 0.0) {
+            return Err(FdtdError::InvalidMaterial(
+                "sigma_k must contain only finite, non-negative values".to_owned(),
+            ));
+        }
+        for sheet in &self.pec_sheets {
+            sheet.validate(self.size)?;
+        }
+        for elem in &self.lumped_elements {
+            elem.validate(self.size)?;
+        }
+        Ok(())
+    }
+
     /// Allocates GPU grid & engine resources, uploads materials/CPML/PEC/lumped overrides, bakes
     /// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`) onto `stream`, and returns
     /// a live [`Simulation`] bound to `stream`.
-    pub fn bake_simulation(&self, stream: GpuStream) -> Result<Simulation, String> {
-        if !self.dt.is_finite() || self.dt <= 0.0 {
-            return Err(format!(
-                "Setup::dt must be finite and positive before baking (got {})",
-                self.dt
-            ));
-        }
+    pub fn bake_simulation(&self, stream: GpuStream) -> FdtdResult<Simulation> {
+        self.validate()?;
+
         let device = stream.device().clone();
+        // Pre-check largest per-field storage buffer size against WebGPU device limits so oversized
+        // grids return a clean `BufferTooLarge` error instead of panicking inside `wgpu`.
+        let max_elems = (self.size.x as u64 + 1)
+            .checked_mul(self.size.y as u64 + 1)
+            .and_then(|v| v.checked_mul(self.size.z as u64 + 1))
+            .ok_or_else(|| FdtdError::InvalidGrid("Grid element count overflowed u64".to_owned()))?;
+        let max_field_bytes = max_elems
+            .checked_mul(std::mem::size_of::<f32>() as u64)
+            .ok_or_else(|| FdtdError::InvalidGrid("Grid byte size overflowed u64".to_owned()))?;
+        let device_max = device.limits().max_buffer_size;
+        if max_field_bytes > device_max {
+            return Err(FdtdError::BufferTooLarge {
+                requested_bytes: max_field_bytes,
+                max_bytes: device_max,
+            });
+        }
+
         let mut grid = Grid::new(device.clone(), self.size);
         grid.dt = self.dt;
         grid.courant_number = self.courant_number;
@@ -380,9 +442,7 @@ impl Setup {
             &self.lumped_elements,
             &mut lumped_inductors,
         )?;
-        engine
-            .stage_field_uniforms(&stream, &grid)
-            .map_err(|e| e.to_string())?;
+        engine.stage_field_uniforms(&stream, &grid)?;
         let step_bind_groups = engine.create_step_bind_groups(&grid, &lumped_inductors);
 
         Ok(Simulation::from_baked(
@@ -505,9 +565,9 @@ impl Engine {
         pec_sheets: &[PecSheet],
         lumped_elements: &[LumpedElement],
         lumped_inductors: &mut LumpedInductorGpuState,
-    ) -> Result<(), String> {
+    ) -> FdtdResult<()> {
         let queue = stream.queue().clone();
-        grid.bake_cpml();
+        grid.bake_cpml()?;
         grid.grid_lines.x.write(&queue);
         grid.grid_lines.y.write(&queue);
         grid.grid_lines.z.write(&queue);
@@ -529,9 +589,7 @@ impl Engine {
         self.params_bake_rlc.cpu.size_z = grid.size.z as u32;
         self.params_bake_rlc.cpu.max_inductance = MAX_INDUCTANCE;
         self.params_bake_rlc.cpu.max_resistance = MAX_RESISTANCE;
-        self.params_bake_rlc
-            .stage_write(stream)
-            .map_err(|e| e.to_string())?;
+        self.params_bake_rlc.stage_write(stream)?;
 
         stream.with_encoder(|encoder| {
             self.kernel_bake_rlc.create_pass(
@@ -563,7 +621,7 @@ impl Engine {
                 let params = self.params_edge_overrides.get_axis_mut(axis);
                 params.cpu.count = overrides.len() as u32;
                 params.cpu.max_resistance = MAX_RESISTANCE;
-                params.stage_write(stream).map_err(|e| e.to_string())?;
+                params.stage_write(stream)?;
 
                 let bytes: &[u8] = bytemuck::cast_slice(overrides);
                 let overrides_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
@@ -596,9 +654,7 @@ impl Engine {
         self.params_bake_alpha_beta.cpu.size_z = grid.size.z as u32;
         self.params_bake_alpha_beta.cpu.dt = grid.dt_f32();
         self.params_bake_alpha_beta.cpu.max_resistance = MAX_RESISTANCE;
-        self.params_bake_alpha_beta
-            .stage_write(stream)
-            .map_err(|e| e.to_string())?;
+        self.params_bake_alpha_beta.stage_write(stream)?;
 
         // inductance -> phi
         self.params_bake_phi.cpu.size_x = grid.size.x as u32;
@@ -606,9 +662,7 @@ impl Engine {
         self.params_bake_phi.cpu.size_z = grid.size.z as u32;
         self.params_bake_phi.cpu.dt = grid.dt_f32();
         self.params_bake_phi.cpu.max_inductance = MAX_INDUCTANCE;
-        self.params_bake_phi
-            .stage_write(stream)
-            .map_err(|e| e.to_string())?;
+        self.params_bake_phi.stage_write(stream)?;
 
         stream.with_encoder(|encoder| {
             self.kernel_bake_alpha_beta.create_pass(

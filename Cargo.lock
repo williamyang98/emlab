@@ -586,6 +586,7 @@ dependencies = [
  "gpu_common",
  "ndarray",
  "pollster",
+ "thiserror 2.0.21",
  "wgpu",
 ]
 
@@ -1251,6 +1252,7 @@ dependencies = [
  "futures",
  "ndarray",
  "pollster",
+ "thiserror 2.0.21",
  "wgpu",
 ]
 

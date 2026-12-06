@@ -188,14 +188,14 @@ async fn cpml_disabled_and_enabled_profiles_bake_symmetrically() {
     grid.grid_lines.y.cpu.assign(&setup_disabled.grid_lines.y);
     grid.grid_lines.z.cpu.assign(&setup_disabled.grid_lines.z);
     grid.dt = setup_disabled.dt;
-    grid.bake_cpml();
+    grid.bake_cpml().unwrap();
     assert!(grid.cpml_e.x.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
     assert!(grid.cpml_m.x.cpu.iter().all(|&v| v == CpmlCoefficients::IDENTITY));
 
     let mut pml = PmlConfig::uniform(6);
     pml.kappa_max = 3.0;
     grid.pml = pml;
-    grid.bake_cpml();
+    grid.bake_cpml().unwrap();
 
     let cpml_ex = &grid.cpml_e.x.cpu;
     let cpml_mx = &grid.cpml_m.x.cpu;

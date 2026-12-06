@@ -19,6 +19,7 @@ use gpu_common::{
 };
 
 use crate::{
+    error::{FdtdError, FdtdResult},
     field_component::{FieldComponent, FieldVector, HasFieldComponents},
     grid::{FieldData, field_component_shape},
     shaders::{
@@ -250,35 +251,35 @@ impl ProbeSpec {
         self
     }
 
-    pub fn validate(&self, grid_size: Vector3<usize>) -> Result<(), String> {
+    pub fn validate(&self, grid_size: Vector3<usize>) -> FdtdResult<()> {
         if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidProbe(format!(
                 "Probe '{}' size must be >= 1 on every axis (got {:?})",
                 self.label, self.size
-            ));
+            )));
         }
         if self.stride.x == 0 || self.stride.y == 0 || self.stride.z == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidProbe(format!(
                 "Probe '{}' spatial stride must be >= 1 on every axis (got {:?})",
                 self.label, self.stride
-            ));
+            )));
         }
         if self.batch_size == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidProbe(format!(
                 "Probe '{}' batch_size must be >= 1 (got 0)",
                 self.label
-            ));
+            )));
         }
         if self.ring_slots == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidProbe(format!(
                 "Probe '{}' ring_slots must be >= 1 (got 0)",
                 self.label
-            ));
+            )));
         }
         let field_size = field_component_shape(grid_size, self.field);
         let end = (self.offset + self.size).map(|v| v as usize);
         if end.x > field_size.x || end.y > field_size.y || end.z > field_size.z {
-            return Err(format!(
+            return Err(FdtdError::InvalidProbe(format!(
                 "Probe '{}' range ({}..{}, {}..{}, {}..{}) exceeds {:?} shape {:?}",
                 self.label,
                 self.offset.x,
@@ -289,7 +290,7 @@ impl ProbeSpec {
                 end.z,
                 self.field,
                 field_size,
-            ));
+            )));
         }
         Ok(())
     }
@@ -1187,27 +1188,32 @@ impl MicrostripPortSpec {
         self
     }
 
-    pub fn build_probe_specs(&self, grid_size: Vector3<usize>) -> Result<(ProbeSpec, ProbeSpec), String> {
+    pub fn build_probe_specs(&self, grid_size: Vector3<usize>) -> FdtdResult<(ProbeSpec, ProbeSpec)> {
         let nx = grid_size.x;
         let ny = grid_size.y;
         let nz = grid_size.z;
         if self.spatial_average_x && self.x_index < 1 {
-            return Err("x_index must be >= 1 when spatial_average_x is true".to_owned());
+            return Err(FdtdError::InvalidPort(
+                "x_index must be >= 1 when spatial_average_x is true".to_owned(),
+            ));
         }
         if self.x_index >= nx {
-            return Err(format!("x_index ({}) must be < nx ({nx})", self.x_index));
+            return Err(FdtdError::InvalidPort(format!(
+                "x_index ({}) must be < nx ({nx})",
+                self.x_index
+            )));
         }
         if self.trace_y_range.is_empty() || self.trace_y_range.end > ny {
-            return Err(format!(
+            return Err(FdtdError::InvalidPort(format!(
                 "Invalid trace_y_range ({}..{}) for ny={ny}",
                 self.trace_y_range.start, self.trace_y_range.end
-            ));
+            )));
         }
         if self.sub_z_range.is_empty() || self.sub_z_range.end > nz {
-            return Err(format!(
+            return Err(FdtdError::InvalidPort(format!(
                 "Invalid sub_z_range ({}..{}) for nz={nz}",
                 self.sub_z_range.start, self.sub_z_range.end
-            ));
+            )));
         }
 
         let y_center = (self.trace_y_range.start + self.trace_y_range.end) / 2;
@@ -1221,14 +1227,14 @@ impl MicrostripPortSpec {
         let k0 = self.sub_z_range.end;
         let k1 = (self.trace_z_end + self.loop_margin_z).min(nz.saturating_sub(1));
         if k0 < 1 || k1 < k0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidPort(format!(
                 "Invalid vertical cross-section bounds k0={k0}, k1={k1} for nz={nz}"
-            ));
+            )));
         }
         if j1 < j0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidPort(format!(
                 "Invalid horizontal cross-section bounds j0={j0}, j1={j1} for ny={ny}"
-            ));
+            )));
         }
 
         let v_spec = ProbeSpec::line_voltage(
@@ -1418,7 +1424,7 @@ impl ProbeBank {
         stream: &GpuStream,
         field_data: &FieldData,
         spec: ProbeSpec,
-    ) -> Result<ProbeHandle, String> {
+    ) -> FdtdResult<ProbeHandle> {
         spec.validate(field_data.grid_size)?;
         let id = self.probes.len();
         let arena_offset = self.arena_len;

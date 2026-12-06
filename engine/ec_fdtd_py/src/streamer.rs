@@ -9,7 +9,7 @@ use pyo3::{
 };
 
 use crate::{
-    PyGpuStream,
+    PyGpuStream, fdtd_err_to_py,
     offscreen::extract_field_data_and_stream,
     parse::{
         parse_axis, parse_field_target, parse_overflow_policy, parse_stride_2d, parse_stride_3d,
@@ -300,8 +300,8 @@ impl PyFieldStreamer {
             .target_shape(target)
             .into_ndarray_shape();
         let spec =
-            StreamChannelSpec::slice(name, target, ax, index, s2, shape).map_err(PyValueError::new_err)?;
-        self.inner.add_channel(spec).map_err(PyValueError::new_err)
+            StreamChannelSpec::slice(name, target, ax, index, s2, shape).map_err(fdtd_err_to_py)?;
+        self.inner.add_channel(spec).map_err(fdtd_err_to_py)
     }
 
     #[pyo3(signature = (name, field, offset = (0, 0, 0), size = None, stride = None))]
@@ -328,8 +328,8 @@ impl PyFieldStreamer {
             s3,
             shape,
         )
-        .map_err(PyValueError::new_err)?;
-        self.inner.add_channel(spec).map_err(PyValueError::new_err)
+        .map_err(fdtd_err_to_py)?;
+        self.inner.add_channel(spec).map_err(fdtd_err_to_py)
     }
 
     fn add_field(&mut self, name: &str, field: &str) -> PyResult<usize> {
@@ -340,8 +340,8 @@ impl PyFieldStreamer {
             .target_shape(target)
             .into_ndarray_shape();
         let spec =
-            StreamChannelSpec::full_field(name, target, shape).map_err(PyValueError::new_err)?;
-        self.inner.add_channel(spec).map_err(PyValueError::new_err)
+            StreamChannelSpec::full_field(name, target, shape).map_err(fdtd_err_to_py)?;
+        self.inner.add_channel(spec).map_err(fdtd_err_to_py)
     }
 
     fn clear_channels(&mut self) {
@@ -350,13 +350,13 @@ impl PyFieldStreamer {
 
     /// Captures all registered channels into the bounded ring queue on the shared `GpuStream`.
     fn capture(&mut self) -> PyResult<bool> {
-        self.inner.capture().map_err(PyValueError::new_err)
+        self.inner.capture().map_err(fdtd_err_to_py)
     }
 
     /// Captures all registered channels as a standalone awaitable `StreamFrameReadback` ticket
     /// (bypassing the internal ring queue).
     fn capture_ticket(&mut self) -> PyResult<Option<PyStreamFrameReadback>> {
-        let opt = self.inner.capture_ticket().map_err(PyValueError::new_err)?;
+        let opt = self.inner.capture_ticket().map_err(fdtd_err_to_py)?;
         Ok(opt.map(PyStreamFrameReadback::new))
     }
 

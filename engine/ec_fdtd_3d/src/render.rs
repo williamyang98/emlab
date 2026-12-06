@@ -3,7 +3,11 @@
 
 use gpu_common::{GpuError, GpuReadback, GpuStream, ReadbackDecoder, primitives::Axis3D};
 
-use crate::{field_component::FieldTarget, grid::FieldData};
+use crate::{
+    error::{FdtdError, FdtdResult},
+    field_component::FieldTarget,
+    grid::FieldData,
+};
 
 /// Specification for stream-ordered GPU-to-CPU field extraction via [`crate::simulation::Simulation::read_data`].
 ///
@@ -187,7 +191,7 @@ pub trait FieldRenderShader {
         field_data: &FieldData,
         target_view: &wgpu::TextureView,
         spec: TextureSpec,
-    ) -> Result<(), String>;
+    ) -> FdtdResult<()>;
 }
 
 /// Encodes `shader` into an offscreen 2D texture on `stream` and enqueues a pooled GPU-to-CPU
@@ -197,12 +201,12 @@ pub fn encode_render_to_texture<S: FieldRenderShader>(
     stream: &GpuStream,
     shader: &mut S,
     spec: TextureSpec,
-) -> Result<GpuReadback<RgbaImage>, String> {
+) -> FdtdResult<GpuReadback<RgbaImage>> {
     if spec.width == 0 || spec.height == 0 {
-        return Err(format!(
+        return Err(FdtdError::Render(format!(
             "TextureSpec dimensions must be > 0 (got {}x{})",
             spec.width, spec.height
-        ));
+        )));
     }
     let device = stream.device().clone();
     let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -231,17 +235,15 @@ pub fn encode_render_to_texture<S: FieldRenderShader>(
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bpr = unpadded_bpr.div_ceil(align) * align;
 
-    stream
-        .read_texture_2d(
-            &texture,
-            spec.width,
-            spec.height,
-            padded_bpr,
-            RgbaImageDecoder {
-                width: spec.width,
-                height: spec.height,
-                padded_bytes_per_row: padded_bpr,
-            },
-        )
-        .map_err(|e| e.to_string())
+    Ok(stream.read_texture_2d(
+        &texture,
+        spec.width,
+        spec.height,
+        padded_bpr,
+        RgbaImageDecoder {
+            width: spec.width,
+            height: spec.height,
+            padded_bytes_per_row: padded_bpr,
+        },
+    )?)
 }

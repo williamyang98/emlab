@@ -335,3 +335,34 @@ def test_port_probe_multi_source_and_strict_webgpu_limits() -> None:
     assert v_t.shape == (20,) and v_t.dtype == np.float64
     assert i_t.shape == (20,) and i_t.dtype == np.float64
     assert np.all(np.isfinite(v_t)) and np.all(np.isfinite(i_t))
+
+
+def test_invalid_inputs_return_python_exceptions_without_panicking() -> None:
+    ctx = ec_fdtd.GpuContext()
+
+    # 1. PML thickness exceeding grid size used to panic inside bake_cpml_axis
+    bad_pml = ec_fdtd.Setup(size=(10, 10, 10), pml=6)
+    with pytest.raises(ValueError, match="CPML"):
+        bad_pml.bake_simulation(context=ctx)
+
+    # 2. Non-positive or NaN material properties rejected cleanly at bake time
+    bad_eps = ec_fdtd.Setup(size=(8, 8, 8))
+    bad_eps.epsilon_r[2, 2, 2] = -1.0
+    with pytest.raises(ValueError, match="epsilon_r"):
+        bad_eps.bake_simulation(context=ctx)
+
+    bad_nan = ec_fdtd.Setup(size=(8, 8, 8))
+    bad_nan.sigma_k[2, 2, 2] = float("nan")
+    with pytest.raises(ValueError, match="sigma_k"):
+        bad_nan.bake_simulation(context=ctx)
+
+    # 3. Read-only FieldTarget rejected cleanly on write_data
+    sim = ec_fdtd.Setup(size=(8, 8, 8)).bake_simulation(context=ctx)
+    with pytest.raises(ValueError, match="read-only"):
+        sim.write_data(np.ones((1, 1, 1), dtype=np.float32), field="alpha_z", offset=(1, 1, 1), size=(1, 1, 1))
+
+    # 4. Out-of-bounds source / probe rejected cleanly
+    with pytest.raises(ValueError):
+        sim.add_source((100, 0, 0), (1, 1, 1), direction="z")
+    with pytest.raises(ValueError):
+        sim.add_point_probe("oob", "vz", (100, 0, 0))

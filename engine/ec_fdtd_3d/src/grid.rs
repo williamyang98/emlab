@@ -13,6 +13,7 @@ use ndarray::Array1;
 
 use crate::{
     cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
+    error::{FdtdError, FdtdResult},
     field_component::{FieldComponent, FieldTarget, HasFieldComponents},
     render::{FieldRenderShader, RgbaImage, TextureSpec, encode_render_to_texture},
 };
@@ -154,7 +155,7 @@ impl FieldData {
         stream: &GpuStream,
         shader: &mut S,
         spec: TextureSpec,
-    ) -> Result<GpuReadback<RgbaImage>, String> {
+    ) -> FdtdResult<GpuReadback<RgbaImage>> {
         encode_render_to_texture(self, stream, shader, spec)
     }
 }
@@ -453,73 +454,57 @@ impl Grid {
         self.dt as f32
     }
 
-    pub fn bake_cpml(&mut self) {
-        assert!(
-            self.dt.is_finite() && self.dt > 0.0,
-            "Grid::dt must be finite and positive before baking CPML/materials (got {})",
-            self.dt
-        );
+    pub fn bake_cpml(&mut self) -> FdtdResult<()> {
+        if !self.dt.is_finite() || self.dt <= 0.0 {
+            return Err(FdtdError::InvalidGrid(format!(
+                "Grid::dt must be finite and positive before baking CPML/materials (got {})",
+                self.dt
+            )));
+        }
         let dt = self.dt as f32;
         bake_cpml_axis(
-            self.grid_lines
-                .x
-                .cpu
-                .as_slice()
-                .expect("grid_lines.x must be contiguous"),
+            self.grid_lines.x.cpu.as_slice().ok_or_else(|| {
+                FdtdError::InvalidGrid("grid_lines.x must be contiguous".to_owned())
+            })?,
             self.pml.thickness.x,
             dt,
             &self.pml,
-            self.cpml_e
-                .x
-                .cpu
-                .as_slice_mut()
-                .expect("cpml_e.x must be contiguous"),
-            self.cpml_m
-                .x
-                .cpu
-                .as_slice_mut()
-                .expect("cpml_m.x must be contiguous"),
-        );
+            self.cpml_e.x.cpu.as_slice_mut().ok_or_else(|| {
+                FdtdError::InvalidGrid("cpml_e.x must be contiguous".to_owned())
+            })?,
+            self.cpml_m.x.cpu.as_slice_mut().ok_or_else(|| {
+                FdtdError::InvalidGrid("cpml_m.x must be contiguous".to_owned())
+            })?,
+        )?;
         bake_cpml_axis(
-            self.grid_lines
-                .y
-                .cpu
-                .as_slice()
-                .expect("grid_lines.y must be contiguous"),
+            self.grid_lines.y.cpu.as_slice().ok_or_else(|| {
+                FdtdError::InvalidGrid("grid_lines.y must be contiguous".to_owned())
+            })?,
             self.pml.thickness.y,
             dt,
             &self.pml,
-            self.cpml_e
-                .y
-                .cpu
-                .as_slice_mut()
-                .expect("cpml_e.y must be contiguous"),
-            self.cpml_m
-                .y
-                .cpu
-                .as_slice_mut()
-                .expect("cpml_m.y must be contiguous"),
-        );
+            self.cpml_e.y.cpu.as_slice_mut().ok_or_else(|| {
+                FdtdError::InvalidGrid("cpml_e.y must be contiguous".to_owned())
+            })?,
+            self.cpml_m.y.cpu.as_slice_mut().ok_or_else(|| {
+                FdtdError::InvalidGrid("cpml_m.y must be contiguous".to_owned())
+            })?,
+        )?;
         bake_cpml_axis(
-            self.grid_lines
-                .z
-                .cpu
-                .as_slice()
-                .expect("grid_lines.z must be contiguous"),
+            self.grid_lines.z.cpu.as_slice().ok_or_else(|| {
+                FdtdError::InvalidGrid("grid_lines.z must be contiguous".to_owned())
+            })?,
             self.pml.thickness.z,
             dt,
             &self.pml,
-            self.cpml_e
-                .z
-                .cpu
-                .as_slice_mut()
-                .expect("cpml_e.z must be contiguous"),
-            self.cpml_m
-                .z
-                .cpu
-                .as_slice_mut()
-                .expect("cpml_m.z must be contiguous"),
-        );
+            self.cpml_e.z.cpu.as_slice_mut().ok_or_else(|| {
+                FdtdError::InvalidGrid("cpml_e.z must be contiguous".to_owned())
+            })?,
+            self.cpml_m.z.cpu.as_slice_mut().ok_or_else(|| {
+                FdtdError::InvalidGrid("cpml_m.z must be contiguous".to_owned())
+            })?,
+        )?;
+        Ok(())
     }
 
     /// Encodes zero-copy GPU buffer clears (`encoder.clear_buffer`) for all dynamic electromagnetic
@@ -555,35 +540,49 @@ impl Grid {
         }
     }
 
+    pub fn try_calculate_cfl_timestep(
+        dx: &Array1<f32>,
+        dy: &Array1<f32>,
+        dz: &Array1<f32>,
+        courant_number: f64,
+    ) -> FdtdResult<f64> {
+        if !courant_number.is_finite() || courant_number <= 0.0 || courant_number > 1.0 {
+            return Err(FdtdError::InvalidGrid(format!(
+                "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
+            )));
+        }
+        let min_fold = |acc: f64, &x: &f32| acc.min(x as f64);
+        let dx_min = dx.fold(f64::INFINITY, min_fold);
+        let dy_min = dy.fold(f64::INFINITY, min_fold);
+        let dz_min = dz.fold(f64::INFINITY, min_fold);
+        if !dx_min.is_finite() || dx_min <= 0.0 {
+            return Err(FdtdError::InvalidGrid(
+                "min(dx) must be finite and positive".to_owned(),
+            ));
+        }
+        if !dy_min.is_finite() || dy_min <= 0.0 {
+            return Err(FdtdError::InvalidGrid(
+                "min(dy) must be finite and positive".to_owned(),
+            ));
+        }
+        if !dz_min.is_finite() || dz_min <= 0.0 {
+            return Err(FdtdError::InvalidGrid(
+                "min(dz) must be finite and positive".to_owned(),
+            ));
+        }
+        const SPEED_OF_LIGHT: f64 = 299_792_458.0;
+        let k_max = 1.0 / dx_min + 1.0 / dy_min + 1.0 / dz_min;
+        Ok(courant_number / (SPEED_OF_LIGHT * k_max))
+    }
+
     pub fn calculate_cfl_timestep(
         dx: &Array1<f32>,
         dy: &Array1<f32>,
         dz: &Array1<f32>,
         courant_number: f64,
     ) -> f64 {
-        assert!(
-            courant_number.is_finite() && courant_number > 0.0 && courant_number <= 1.0,
-            "courant_number must be finite and in (0.0, 1.0] (got {courant_number})"
-        );
-        let min_fold = |acc: f64, &x: &f32| acc.min(x as f64);
-        let dx_min = dx.fold(f64::INFINITY, min_fold);
-        let dy_min = dy.fold(f64::INFINITY, min_fold);
-        let dz_min = dz.fold(f64::INFINITY, min_fold);
-        assert!(
-            dx_min > 0.0 && dx_min.is_finite(),
-            "min(dx) must be finite and positive"
-        );
-        assert!(
-            dy_min > 0.0 && dy_min.is_finite(),
-            "min(dy) must be finite and positive"
-        );
-        assert!(
-            dz_min > 0.0 && dz_min.is_finite(),
-            "min(dz) must be finite and positive"
-        );
-        const SPEED_OF_LIGHT: f64 = 299_792_458.0;
-        let k_max = 1.0 / dx_min + 1.0 / dy_min + 1.0 / dz_min;
-        courant_number / (SPEED_OF_LIGHT * k_max)
+        Self::try_calculate_cfl_timestep(dx, dy, dz, courant_number)
+            .expect("valid grid spacing and courant_number for CFL timestep")
     }
 }
 

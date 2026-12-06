@@ -8,6 +8,7 @@ bytemuck = { workspace = true, features = ["derive"] }
 cgmath = { workspace = true }
 enum-map = { workspace = true }
 ndarray = { workspace = true }
+thiserror = { workspace = true }
 wgpu = { workspace = true }
 pollster = { workspace = true, optional = true }
 

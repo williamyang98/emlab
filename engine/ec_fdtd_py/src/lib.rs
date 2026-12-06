@@ -7,19 +7,27 @@ mod window;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, DEFAULT_PROBE_BATCH_SIZE,
-    DEFAULT_PROBE_RING_SLOTS, FR4_EPSILON_R, FieldData, LumpedElement, MicrostripPortSpec,
-    PecSheet, PortProbe, ProbeHandle, ProbeSample, ProbeSpec, ProbeTicket, ReadSpec, Setup,
-    Simulation, SourceHandle, SourceSpec, VACUUM_MU_R, VectorProbeHandle, VectorProbeSpec,
-    WriteSpec,
+    DEFAULT_PROBE_RING_SLOTS, FR4_EPSILON_R, FdtdError, FieldData, LumpedElement,
+    MicrostripPortSpec, PecSheet, PortProbe, ProbeHandle, ProbeSample, ProbeSpec, ProbeTicket,
+    ReadSpec, Setup, Simulation, SourceHandle, SourceSpec, VACUUM_MU_R, VectorProbeHandle,
+    VectorProbeSpec, WriteSpec,
 };
 use gpu_common::{GpuContext, GpuEvent, GpuStream, primitives::AsNdArrayShape};
 use ndarray::{Array1, Array2, s};
 use numpy::{IntoPyArray, PyArray1, PyArray2, PyArray3, PyArrayMethods};
 use pyo3::{
-    exceptions::{PyRuntimeError, PyValueError},
+    exceptions::{PyMemoryError, PyRuntimeError, PyValueError},
     prelude::*,
     types::PyAny,
 };
+
+pub(crate) fn fdtd_err_to_py(err: FdtdError) -> PyErr {
+    match err {
+        FdtdError::BufferTooLarge { .. } => PyMemoryError::new_err(err.to_string()),
+        FdtdError::Gpu(_) => PyRuntimeError::new_err(err.to_string()),
+        other => PyValueError::new_err(other.to_string()),
+    }
+}
 use visualise_running::LaunchOptions;
 
 use crate::{
@@ -352,10 +360,10 @@ impl PySetup {
             Vector3::new(size.0, size.1, size.2),
             Vector3::new(cell_spacing.0, cell_spacing.1, cell_spacing.2),
         )
-        .map_err(PyValueError::new_err)?;
+        .map_err(fdtd_err_to_py)?;
         inner.pml = parse_pml_config(pml)?;
         if let Some(c) = courant_number {
-            inner.set_courant_number(c).map_err(PyValueError::new_err)?;
+            inner.set_courant_number(c).map_err(fdtd_err_to_py)?;
         }
         if let Some(dt_val) = dt {
             if !dt_val.is_finite() || dt_val <= 0.0 {
@@ -407,7 +415,7 @@ impl PySetup {
     fn set_courant_number(&mut self, value: f64) -> PyResult<()> {
         self.inner
             .set_courant_number(value)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(())
     }
 
@@ -541,7 +549,7 @@ impl PySetup {
         let dz_arr = extract_array1_f32(dz)?;
         self.inner
             .set_spacing(dx_arr, dy_arr, dz_arr)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     fn get_grid_lines<'py>(&self, py: Python<'py>) -> PyGridLinesTriple<'py> {
@@ -574,7 +582,7 @@ impl PySetup {
         };
         self.inner
             .add_pec_sheet(sheet)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     fn clear_pec_sheets(&mut self) {
@@ -597,7 +605,7 @@ impl PySetup {
         );
         self.inner
             .add_lumped_element(elem)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", c_farads = 1e-12))]
@@ -616,7 +624,7 @@ impl PySetup {
         );
         self.inner
             .add_lumped_element(elem)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", l_henries = 1e-9))]
@@ -635,7 +643,7 @@ impl PySetup {
         );
         self.inner
             .add_lumped_element(elem)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z", r_ohms = None, c_farads = None, l_henries = None))]
@@ -658,7 +666,7 @@ impl PySetup {
         );
         self.inner
             .add_lumped_element(elem)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     #[pyo3(signature = (offset, size = (1, 1, 1), direction = "z"))]
@@ -675,7 +683,7 @@ impl PySetup {
         );
         self.inner
             .add_lumped_element(elem)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     fn clear_lumped_elements(&mut self) {
@@ -732,7 +740,7 @@ impl PySetup {
         };
         let sim = py
             .detach(move || snapshot.bake_simulation(gpu_stream))
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PySimulation { inner: sim })
     }
 }
@@ -1429,14 +1437,14 @@ impl PySimulation {
         let handle = self
             .inner
             .add_source(spec)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PySourceHandle { inner: handle })
     }
 
     fn update_source(&mut self, handle: PySourceHandle, value: f32) -> PyResult<()> {
         self.inner
             .update_source(handle.inner, value)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     fn update_sources(&mut self, updates: Vec<(PySourceHandle, f32)>) -> PyResult<()> {
@@ -1444,7 +1452,7 @@ impl PySimulation {
             updates.into_iter().map(|(h, v)| (h.inner, v)).collect();
         self.inner
             .update_sources(&pairs)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     // --- Stepping ---
@@ -1516,7 +1524,7 @@ impl PySimulation {
         .with_retain_history(retain_history)
         .with_history_capacity(history_capacity)
         .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyProbeHandle { inner: handle })
     }
 
@@ -1548,7 +1556,7 @@ impl PySimulation {
             .with_retain_history(retain_history)
             .with_history_capacity(history_capacity)
             .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyProbeHandle { inner: handle })
     }
 
@@ -1582,7 +1590,7 @@ impl PySimulation {
             .with_retain_history(retain_history)
             .with_history_capacity(history_capacity)
             .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyProbeHandle { inner: handle })
     }
 
@@ -1614,7 +1622,7 @@ impl PySimulation {
             .with_ring_slots(ring_slots)
             .with_retain_history(retain_history)
             .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyProbeHandle { inner: handle })
     }
 
@@ -1646,7 +1654,7 @@ impl PySimulation {
             .with_ring_slots(ring_slots)
             .with_retain_history(retain_history)
             .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyProbeHandle { inner: handle })
     }
 
@@ -1678,7 +1686,7 @@ impl PySimulation {
             .with_ring_slots(ring_slots)
             .with_retain_history(retain_history)
             .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(PyValueError::new_err)?;
+        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyProbeHandle { inner: handle })
     }
 
@@ -1727,7 +1735,7 @@ impl PySimulation {
         let handle = self
             .inner
             .add_vector_probe(spec)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PyVectorProbeHandle { inner: handle })
     }
 
@@ -1762,7 +1770,7 @@ impl PySimulation {
         let handle = self
             .inner
             .add_vector_probe(spec)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PyVectorProbeHandle { inner: handle })
     }
 
@@ -1797,7 +1805,7 @@ impl PySimulation {
         let handle = self
             .inner
             .add_vector_probe(spec)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PyVectorProbeHandle { inner: handle })
     }
 
@@ -1839,7 +1847,7 @@ impl PySimulation {
         let port = self
             .inner
             .add_microstrip_port(&spec)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PyPortProbe { inner: port })
     }
 
@@ -1950,7 +1958,7 @@ impl PySimulation {
         let arr = extract_array3_f32(data, expected_shape)?;
         self.inner
             .write_data(&arr, write_spec)
-            .map_err(PyValueError::new_err)
+            .map_err(fdtd_err_to_py)
     }
 
     /// Stream-ordered GPU-to-CPU readback of a full field, 3D ROI, or 2D slice, returning an
@@ -1993,7 +2001,7 @@ impl PySimulation {
         let pending = self
             .inner
             .read_data(read_spec)
-            .map_err(PyValueError::new_err)?;
+            .map_err(fdtd_err_to_py)?;
         Ok(PyArrayReadback::new(pending))
     }
 

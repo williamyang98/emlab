@@ -7,9 +7,12 @@ use gpu_common::{
     primitives::{Axis3D, HasAxis3D},
 };
 
-use crate::shaders::{
-    kernel_apply_edge_overrides::EdgeOverride,
-    kernel_lumped_inductor::{LumpedInductorEdge, Params as ParamsLumpedInductor},
+use crate::{
+    error::{FdtdError, FdtdResult},
+    shaders::{
+        kernel_apply_edge_overrides::EdgeOverride,
+        kernel_lumped_inductor::{LumpedInductorEdge, Params as ParamsLumpedInductor},
+    },
 };
 
 /// Zero-thickness 2D Perfect Electric Conductor (PEC) sheet lying on a Yee grid plane.
@@ -60,29 +63,29 @@ impl PecSheet {
         }
     }
 
-    pub fn validate(&self, size: Vector3<usize>) -> Result<(), String> {
+    pub fn validate(&self, size: Vector3<usize>) -> FdtdResult<()> {
         let (max_plane, max_u, max_v, u_name, v_name) = match self.normal {
             Axis3D::X => (size.x, size.y, size.z, "y", "z"),
             Axis3D::Y => (size.y, size.x, size.z, "x", "z"),
             Axis3D::Z => (size.z, size.x, size.y, "x", "y"),
         };
         if self.plane_index > max_plane {
-            return Err(format!(
+            return Err(FdtdError::InvalidGeometry(format!(
                 "PEC sheet plane index {} exceeds {:?} bound ({max_plane})",
                 self.plane_index, self.normal
-            ));
+            )));
         }
         if self.u_range.is_empty() || self.u_range.end > max_u {
-            return Err(format!(
+            return Err(FdtdError::InvalidGeometry(format!(
                 "PEC sheet {u_name} range ({}..{}) must be non-empty and within 0..={max_u}",
                 self.u_range.start, self.u_range.end
-            ));
+            )));
         }
         if self.v_range.is_empty() || self.v_range.end > max_v {
-            return Err(format!(
+            return Err(FdtdError::InvalidGeometry(format!(
                 "PEC sheet {v_name} range ({}..{}) must be non-empty and within 0..={max_v}",
                 self.v_range.start, self.v_range.end
-            ));
+            )));
         }
         Ok(())
     }
@@ -108,10 +111,12 @@ pub enum LumpedKind {
 }
 
 impl LumpedKind {
-    pub fn validate(&self) -> Result<(), String> {
-        let check_pos = |name: &str, v: f32| -> Result<(), String> {
+    pub fn validate(&self) -> FdtdResult<()> {
+        let check_pos = |name: &str, v: f32| -> FdtdResult<()> {
             if !v.is_finite() || v <= 0.0 {
-                return Err(format!("{name} must be finite and > 0 (got {v})"));
+                return Err(FdtdError::InvalidGeometry(format!(
+                    "{name} must be finite and > 0 (got {v})"
+                )));
             }
             Ok(())
         };
@@ -125,7 +130,9 @@ impl LumpedKind {
                 l_henries,
             } => {
                 if r_ohms.is_none() && c_farads.is_none() && l_henries.is_none() {
-                    return Err("ParallelRlc must specify at least one of R, C, or L".to_owned());
+                    return Err(FdtdError::InvalidGeometry(
+                        "ParallelRlc must specify at least one of R, C, or L".to_owned(),
+                    ));
                 }
                 if let Some(r) = r_ohms {
                     check_pos("Lumped resistance", r)?;
@@ -233,18 +240,18 @@ impl LumpedElement {
         }
     }
 
-    pub fn validate(&self, grid_size: Vector3<usize>) -> Result<(), String> {
+    pub fn validate(&self, grid_size: Vector3<usize>) -> FdtdResult<()> {
         self.kind.validate()?;
         if self.size.x == 0 || self.size.y == 0 || self.size.z == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidGeometry(format!(
                 "LumpedElement size must be >= 1 on every axis (got {:?})",
                 self.size
-            ));
+            )));
         }
         let voltage_size = voltage_edge_shape(grid_size, self.direction);
         let end = (self.offset + self.size).map(|v| v as usize);
         if end.x > voltage_size.x || end.y > voltage_size.y || end.z > voltage_size.z {
-            return Err(format!(
+            return Err(FdtdError::InvalidGeometry(format!(
                 "LumpedElement box ({}..{}, {}..{}, {}..{}) exceeds {:?} voltage shape {:?}",
                 self.offset.x,
                 end.x,
@@ -254,7 +261,7 @@ impl LumpedElement {
                 end.z,
                 self.direction,
                 voltage_size,
-            ));
+            )));
         }
         Ok(())
     }
@@ -268,12 +275,17 @@ pub fn voltage_edge_shape(grid_size: Vector3<usize>, axis: Axis3D) -> Vector3<us
     }
 }
 
-fn flat_edge_index(shape: Vector3<usize>, i: usize, j: usize, k: usize) -> u32 {
+fn flat_edge_index(shape: Vector3<usize>, i: usize, j: usize, k: usize) -> FdtdResult<u32> {
     let nx = shape.x;
     let ny = shape.y;
-    let _nz = shape.z;
-    let index = k*(ny*nx) + j*nx + i;
-    index.try_into().expect("Index could not be cast to u32")
+    let index = k
+        .checked_mul(ny)
+        .and_then(|v| v.checked_mul(nx))
+        .and_then(|v| v.checked_add(j * nx + i))
+        .ok_or_else(|| FdtdError::InvalidGeometry("Edge index overflowed usize".to_owned()))?;
+    u32::try_from(index).map_err(|_| {
+        FdtdError::InvalidGeometry(format!("Edge index {index} exceeds u32::MAX"))
+    })
 }
 
 /// CPU-compiled, deduplicated per-axis edge overrides (PEC + R + C) and lumped inductors (L).
@@ -288,7 +300,7 @@ impl CompiledLumpedData {
         dt: f32,
         pec_sheets: &[PecSheet],
         lumped_elements: &[LumpedElement],
-    ) -> Result<Self, String> {
+    ) -> FdtdResult<Self> {
         let mut ov_maps: Vector3<BTreeMap<u32, EdgeOverride>> = Vector3 {
             x: BTreeMap::new(),
             y: BTreeMap::new(),
@@ -322,12 +334,12 @@ impl CompiledLumpedData {
                     let k = sheet.plane_index;
                     for j in sheet.v_range.start..=sheet.v_range.end {
                         for i in sheet.u_range.clone() {
-                            mark_pec(&mut ov_maps.x, flat_edge_index(shapes.x, i, j, k));
+                            mark_pec(&mut ov_maps.x, flat_edge_index(shapes.x, i, j, k)?);
                         }
                     }
                     for j in sheet.v_range.clone() {
                         for i in sheet.u_range.start..=sheet.u_range.end {
-                            mark_pec(&mut ov_maps.y, flat_edge_index(shapes.y, i, j, k));
+                            mark_pec(&mut ov_maps.y, flat_edge_index(shapes.y, i, j, k)?);
                         }
                     }
                 }
@@ -335,12 +347,12 @@ impl CompiledLumpedData {
                     let j = sheet.plane_index;
                     for k in sheet.v_range.start..=sheet.v_range.end {
                         for i in sheet.u_range.clone() {
-                            mark_pec(&mut ov_maps.x, flat_edge_index(shapes.x, i, j, k));
+                            mark_pec(&mut ov_maps.x, flat_edge_index(shapes.x, i, j, k)?);
                         }
                     }
                     for k in sheet.v_range.clone() {
                         for i in sheet.u_range.start..=sheet.u_range.end {
-                            mark_pec(&mut ov_maps.z, flat_edge_index(shapes.z, i, j, k));
+                            mark_pec(&mut ov_maps.z, flat_edge_index(shapes.z, i, j, k)?);
                         }
                     }
                 }
@@ -348,12 +360,12 @@ impl CompiledLumpedData {
                     let i = sheet.plane_index;
                     for k in sheet.v_range.start..=sheet.v_range.end {
                         for j in sheet.u_range.clone() {
-                            mark_pec(&mut ov_maps.y, flat_edge_index(shapes.y, i, j, k));
+                            mark_pec(&mut ov_maps.y, flat_edge_index(shapes.y, i, j, k)?);
                         }
                     }
                     for k in sheet.v_range.clone() {
                         for j in sheet.u_range.start..=sheet.u_range.end {
-                            mark_pec(&mut ov_maps.z, flat_edge_index(shapes.z, i, j, k));
+                            mark_pec(&mut ov_maps.z, flat_edge_index(shapes.z, i, j, k)?);
                         }
                     }
                 }
@@ -398,7 +410,7 @@ impl CompiledLumpedData {
             for k in oz..oz + sz {
                 for j in oy..oy + sy {
                     for i in ox..ox + sx {
-                        let idx = flat_edge_index(shape, i, j, k);
+                        let idx = flat_edge_index(shape, i, j, k)?;
                         if is_pec || g_edge.is_some() || c_edge.is_some() {
                             let entry = ov_map.entry(idx).or_insert(EdgeOverride {
                                 edge_idx: idx,
@@ -523,12 +535,11 @@ impl LumpedInductorGpuState {
     }
 
     /// Stream-ordered reset of all lumped inductor branch currents back to zero on GPU.
-    pub fn stage_reset_currents(&self, stream: &gpu_common::GpuStream) {
+    pub fn stage_reset_currents(&self, stream: &gpu_common::GpuStream) -> FdtdResult<()> {
         for axis in [&self.x, &self.y, &self.z].into_iter().flatten() {
-            stream
-                .stage_write(&axis.buffer, 0, bytemuck::cast_slice(&axis.initial_edges))
-                .expect("lumped inductor reset staging must succeed");
+            stream.stage_write(&axis.buffer, 0, bytemuck::cast_slice(&axis.initial_edges))?;
         }
+        Ok(())
     }
 
     /// Resets all lumped inductor branch currents back to zero on GPU immediately via `queue`.

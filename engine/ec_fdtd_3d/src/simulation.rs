@@ -13,6 +13,7 @@ use ndarray::{Array3, ArrayD};
 
 use crate::{
     cpml::PmlConfig,
+    error::{FdtdError, FdtdResult},
     field_component::FieldTarget,
     grid::{FieldData, Grid},
     lumped::{LumpedElement, LumpedInductorGpuState, PecSheet},
@@ -133,7 +134,7 @@ impl Simulation {
     }
 
     /// Dynamically attaches a current source to this baked simulation.
-    pub fn add_source(&mut self, spec: SourceSpec) -> Result<SourceHandle, String> {
+    pub fn add_source(&mut self, spec: SourceSpec) -> FdtdResult<SourceHandle> {
         let gpu_src = GpuCurrentSource::new(
             self.stream.device(),
             &self.engine,
@@ -147,13 +148,13 @@ impl Simulation {
     }
 
     /// Dynamically attaches a scalar GPU probe (`f32`) at any time during simulation execution.
-    pub fn add_probe(&mut self, spec: ProbeSpec) -> Result<ProbeHandle, String> {
+    pub fn add_probe(&mut self, spec: ProbeSpec) -> FdtdResult<ProbeHandle> {
         self.probes.add_probe(&self.stream, &self.field_data, spec)
     }
 
     /// Dynamically attaches a 3-axis vector GPU probe (`Vector3<f32>`) composed of three scalar
     /// axis probes.
-    pub fn add_vector_probe(&mut self, spec: VectorProbeSpec) -> Result<VectorProbeHandle, String> {
+    pub fn add_vector_probe(&mut self, spec: VectorProbeSpec) -> FdtdResult<VectorProbeHandle> {
         let x = self.add_probe(spec.x)?;
         let y = self.add_probe(spec.y)?;
         let z = self.add_probe(spec.z)?;
@@ -166,7 +167,7 @@ impl Simulation {
     }
 
     /// Dynamically attaches a spatially co-located `(V, I)` planar transmission-line port plane.
-    pub fn add_microstrip_port(&mut self, spec: &MicrostripPortSpec) -> Result<PortProbe, String> {
+    pub fn add_microstrip_port(&mut self, spec: &MicrostripPortSpec) -> FdtdResult<PortProbe> {
         let (v_spec, i_spec) = spec.build_probe_specs(self.grid.size)?;
         let v_probe = self.add_probe(v_spec)?;
         let i_probe = self.add_probe(i_spec)?;
@@ -180,24 +181,23 @@ impl Simulation {
     }
 
     /// Stream-ordered sparse amplitude update for one or more sources.
-    pub fn update_sources(&mut self, updates: &[(SourceHandle, f32)]) -> Result<(), String> {
+    pub fn update_sources(&mut self, updates: &[(SourceHandle, f32)]) -> FdtdResult<()> {
+        let num_sources = self.sources.len();
         for &(handle, value) in updates {
             let idx = handle.0;
             let Some(source) = self.sources.get_mut(idx) else {
-                return Err(format!(
-                    "SourceHandle({idx}) out of bounds (num_sources={})",
-                    self.sources.len()
-                ));
+                return Err(FdtdError::InvalidSourceHandle {
+                    index: idx,
+                    num_sources,
+                });
             };
-            source
-                .stage_value(&self.stream, value)
-                .map_err(|e| e.to_string())?;
+            source.stage_value(&self.stream, value)?;
         }
         Ok(())
     }
 
     /// Stream-ordered amplitude update for a single source.
-    pub fn update_source(&mut self, handle: SourceHandle, value: f32) -> Result<(), String> {
+    pub fn update_source(&mut self, handle: SourceHandle, value: f32) -> FdtdResult<()> {
         self.update_sources(&[(handle, value)])
     }
 
@@ -304,62 +304,56 @@ impl Simulation {
     /// Mutating `Resistance(axis)` or `Capacitance(axis)` automatically enqueues a stream-ordered
     /// re-bake of `alpha`/`beta` on `axis`; mutating `Inductance(_)` automatically enqueues a
     /// stream-ordered re-bake of `phi`.
-    pub fn write_data(&mut self, data: &Array3<f32>, spec: WriteSpec) -> Result<(), String> {
+    pub fn write_data(&mut self, data: &Array3<f32>, spec: WriteSpec) -> FdtdResult<()> {
         if !spec.field.is_writable() {
-            return Err(format!(
-                "FieldTarget {:?} is read-only and cannot be mutated via write_data",
-                spec.field
-            ));
+            return Err(FdtdError::ReadOnlyField(spec.field));
         }
         let target = self.grid.target_array(spec.field);
         let [dst_z, dst_y, dst_x] = target.shape;
         let [ox, oy, oz] = spec.offset;
         if ox >= dst_x || oy >= dst_y || oz >= dst_z {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "WriteSpec offset {:?} out of bounds for {:?} shape ({dst_x}, {dst_y}, {dst_z})",
                 spec.offset, spec.field
-            ));
+            )));
         }
         let box_size = spec
             .size
             .unwrap_or([dst_x - ox, dst_y - oy, dst_z - oz]);
         let [bx, by, bz] = box_size;
         if bx == 0 || by == 0 || bz == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "WriteSpec size must be > 0 on every axis (got {box_size:?})"
-            ));
+            )));
         }
         if ox + bx > dst_x || oy + by > dst_y || oz + bz > dst_z {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "WriteSpec range ({ox}..{}, {oy}..{}, {oz}..{}) exceeds {:?} shape ({dst_x}, {dst_y}, {dst_z})",
                 ox + bx,
                 oy + by,
                 oz + bz,
                 spec.field
-            ));
+            )));
         }
         let expected_shape = [bz, by, bx];
         if data.shape() != expected_shape {
-            return Err(format!(
-                "write_data input shape {:?} does not match WriteSpec shape {:?} (z, y, x)",
-                data.shape(),
-                expected_shape
-            ));
+            return Err(FdtdError::ShapeMismatch {
+                expected: expected_shape.to_vec(),
+                actual: data.shape().to_vec(),
+            });
         }
 
         let contiguous = data.as_standard_layout();
         let slice = contiguous
             .as_slice()
-            .expect("standard-layout Array3 is contiguous");
+            .ok_or_else(|| FdtdError::InvalidRange("write_data array is not contiguous".to_owned()))?;
         let bytes: &[u8] = bytemuck::cast_slice(slice);
 
         let is_full_contiguous =
             ox == 0 && oy == 0 && oz == 0 && bx == dst_x && by == dst_y && bz == dst_z;
 
         if is_full_contiguous {
-            self.stream
-                .stage_write(&target.data, 0, bytes)
-                .map_err(|e| e.to_string())?;
+            self.stream.stage_write(&target.data, 0, bytes)?;
         } else {
             let device = self.stream.device().clone();
             let src_buf = device.create_buffer(&wgpu::BufferDescriptor {
@@ -368,9 +362,7 @@ impl Simulation {
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });
-            self.stream
-                .stage_write(&src_buf, 0, bytes)
-                .map_err(|e| e.to_string())?;
+            self.stream.stage_write(&src_buf, 0, bytes)?;
 
             let mut params = GpuBufferBinding::new(
                 device,
@@ -392,7 +384,7 @@ impl Simulation {
                 box_size_z: bz as u32,
                 _pad1: 0,
             };
-            params.stage_write(&self.stream).map_err(|e| e.to_string())?;
+            params.stage_write(&self.stream)?;
 
             let total_elems = (bx * by * bz) as u32;
             let bind_group =
@@ -427,7 +419,7 @@ impl Simulation {
 
     /// Stream-ordered GPU-to-CPU field extraction returning a standalone [`GpuReadback<ArrayD<f32>>`]
     /// ticket (supports full 3D fields, 2D slices, and strided 3D subvolumes on any [`FieldTarget`]).
-    pub fn read_data(&self, spec: ReadSpec) -> Result<GpuReadback<ArrayD<f32>>, String> {
+    pub fn read_data(&self, spec: ReadSpec) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
         let field_shape = self
             .field_data
             .target_shape(spec.field)
@@ -463,7 +455,7 @@ impl Simulation {
         &self,
         shader: &mut S,
         spec: TextureSpec,
-    ) -> Result<GpuReadback<RgbaImage>, String> {
+    ) -> FdtdResult<GpuReadback<RgbaImage>> {
         self.field_data
             .render_to_texture(&self.stream, shader, spec)
     }
@@ -475,7 +467,7 @@ impl Simulation {
         self.stream.with_encoder(|encoder| {
             self.grid.encode_clear_fields(encoder);
         });
-        self.lumped_inductors.stage_reset_currents(&self.stream);
+        let _ = self.lumped_inductors.stage_reset_currents(&self.stream);
         self.probes.reset();
         self.current_step.store(0, Ordering::Release);
     }

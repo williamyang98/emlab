@@ -19,6 +19,7 @@ use gpu_common::{
 use ndarray::{ArrayD, IxDyn};
 
 use crate::{
+    error::{FdtdError, FdtdResult},
     field_component::FieldTarget,
     grid::FieldData,
     shaders::kernel_extract_subvolume::{ExtractParams, KernelExtractSubvolume},
@@ -62,18 +63,20 @@ impl StreamChannelSpec {
         index: usize,
         stride_2d: [usize; 2],
         field_shape: [usize; 3],
-    ) -> Result<Self, String> {
+    ) -> FdtdResult<Self> {
         let [nz, ny, nx] = field_shape;
         let [s0, s1] = stride_2d;
         if s0 == 0 || s1 == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Slice stride must be >= 1 on both axes (got {stride_2d:?})"
-            ));
+            )));
         }
         let (offset, out_size, stride, output_shape) = match axis {
             Axis3D::Z => {
                 if index >= nz {
-                    return Err(format!("Z slice index {index} out of bounds for nz={nz}"));
+                    return Err(FdtdError::InvalidRange(format!(
+                        "Z slice index {index} out of bounds for nz={nz}"
+                    )));
                 }
                 let ox = nx.div_ceil(s1);
                 let oy = ny.div_ceil(s0);
@@ -81,7 +84,9 @@ impl StreamChannelSpec {
             }
             Axis3D::Y => {
                 if index >= ny {
-                    return Err(format!("Y slice index {index} out of bounds for ny={ny}"));
+                    return Err(FdtdError::InvalidRange(format!(
+                        "Y slice index {index} out of bounds for ny={ny}"
+                    )));
                 }
                 let ox = nx.div_ceil(s1);
                 let oz = nz.div_ceil(s0);
@@ -89,7 +94,9 @@ impl StreamChannelSpec {
             }
             Axis3D::X => {
                 if index >= nx {
-                    return Err(format!("X slice index {index} out of bounds for nx={nx}"));
+                    return Err(FdtdError::InvalidRange(format!(
+                        "X slice index {index} out of bounds for nx={nx}"
+                    )));
                 }
                 let oy = ny.div_ceil(s1);
                 let oz = nz.div_ceil(s0);
@@ -115,29 +122,29 @@ impl StreamChannelSpec {
         box_size: Option<[usize; 3]>,
         stride: [usize; 3],
         field_shape: [usize; 3],
-    ) -> Result<Self, String> {
+    ) -> FdtdResult<Self> {
         let [nz, ny, nx] = field_shape;
         if stride[0] == 0 || stride[1] == 0 || stride[2] == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Subvolume stride must be >= 1 on every axis (got {stride:?})"
-            ));
+            )));
         }
         if offset[0] >= nx || offset[1] >= ny || offset[2] >= nz {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Subvolume offset {offset:?} out of bounds for field size ({nx}, {ny}, {nz})"
-            ));
+            )));
         }
         let avail = [nx - offset[0], ny - offset[1], nz - offset[2]];
         let span = box_size.unwrap_or(avail);
         if span[0] == 0 || span[1] == 0 || span[2] == 0 {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Subvolume size must be > 0 on every axis (got {span:?})"
-            ));
+            )));
         }
         if span[0] > avail[0] || span[1] > avail[1] || span[2] > avail[2] {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Subvolume offset {offset:?} + size {span:?} exceeds field size ({nx}, {ny}, {nz})"
-            ));
+            )));
         }
         let ox = span[0].div_ceil(stride[0]);
         let oy = span[1].div_ceil(stride[1]);
@@ -158,7 +165,7 @@ impl StreamChannelSpec {
         name: impl Into<String>,
         field: FieldTarget,
         field_shape: [usize; 3],
-    ) -> Result<Self, String> {
+    ) -> FdtdResult<Self> {
         Self::subvolume(name, field, [0, 0, 0], None, [1, 1, 1], field_shape)
     }
 
@@ -166,33 +173,39 @@ impl StreamChannelSpec {
         self.out_size[0] * self.out_size[1] * self.out_size[2]
     }
 
-    pub fn validate(&self, field_shape: [usize; 3]) -> Result<(), String> {
+    pub fn validate(&self, field_shape: [usize; 3]) -> FdtdResult<()> {
         let [nz, ny, nx] = field_shape;
         for ax in 0..3 {
             if self.out_size[ax] == 0 {
-                return Err(format!("Channel '{}' out_size must be > 0", self.name));
+                return Err(FdtdError::InvalidRange(format!(
+                    "Channel '{}' out_size must be > 0",
+                    self.name
+                )));
             }
             if self.stride[ax] == 0 {
-                return Err(format!("Channel '{}' stride must be >= 1", self.name));
+                return Err(FdtdError::InvalidRange(format!(
+                    "Channel '{}' stride must be >= 1",
+                    self.name
+                )));
             }
         }
         let max_x = self.offset[0] + (self.out_size[0] - 1) * self.stride[0];
         let max_y = self.offset[1] + (self.out_size[1] - 1) * self.stride[1];
         let max_z = self.offset[2] + (self.out_size[2] - 1) * self.stride[2];
         if max_x >= nx || max_y >= ny || max_z >= nz {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Channel '{}' max sample ({max_x}, {max_y}, {max_z}) exceeds field bounds ({nx}, {ny}, {nz})",
                 self.name
-            ));
+            )));
         }
         let expected_elems: usize = self.output_shape.iter().product();
         if expected_elems != self.num_elements() {
-            return Err(format!(
+            return Err(FdtdError::InvalidRange(format!(
                 "Channel '{}' output_shape {:?} product ({expected_elems}) != out_size product ({})",
                 self.name,
                 self.output_shape,
                 self.num_elements()
-            ));
+            )));
         }
         Ok(())
     }
@@ -298,7 +311,7 @@ pub fn encode_read_channel(
     kernel: &KernelExtractSubvolume,
     field_data: &FieldData,
     spec: &StreamChannelSpec,
-) -> Result<GpuReadback<ArrayD<f32>>, String> {
+) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
     let src = field_data.target_array(spec.field);
     let field_shape = src.shape;
     spec.validate(field_shape)?;
@@ -310,9 +323,7 @@ pub fn encode_read_channel(
     };
 
     if spec.is_full_contiguous(field_shape) {
-        stream
-            .read_buffer(&src.data, 0, byte_len, decoder)
-            .map_err(|e| e.to_string())
+        Ok(stream.read_buffer(&src.data, 0, byte_len, decoder)?)
     } else {
         let device = stream.device().clone();
         let gpu_dst = device.create_buffer(&wgpu::BufferDescriptor {
@@ -328,7 +339,7 @@ pub fn encode_read_channel(
             None,
         );
         params.cpu = spec.to_extract_params(field_shape, 0);
-        params.stage_write(stream).map_err(|e| e.to_string())?;
+        params.stage_write(stream)?;
 
         let bind_group = kernel.create_bind_group(&params, src, &gpu_dst);
         stream.with_encoder(|encoder| {
@@ -338,9 +349,7 @@ pub fn encode_read_channel(
             });
             kernel.dispatch_in_pass(&mut pass, &bind_group, num_elements as u32);
         });
-        stream
-            .read_buffer(&gpu_dst, 0, byte_len, decoder)
-            .map_err(|e| e.to_string())
+        Ok(stream.read_buffer(&gpu_dst, 0, byte_len, decoder)?)
     }
 }
 
@@ -460,14 +469,17 @@ impl FieldStreamer {
         self.finished = false;
     }
 
-    pub fn add_channel(&mut self, spec: StreamChannelSpec) -> Result<usize, String> {
+    pub fn add_channel(&mut self, spec: StreamChannelSpec) -> FdtdResult<usize> {
         let field_shape = self
             .field_data
             .target_shape(spec.field)
             .into_ndarray_shape();
         spec.validate(field_shape)?;
         if self.channels.iter().any(|c| c.spec.name == spec.name) {
-            return Err(format!("Duplicate stream channel name '{}'", spec.name));
+            return Err(FdtdError::InvalidRange(format!(
+                "Duplicate stream channel name '{}'",
+                spec.name
+            )));
         }
 
         let dst_offset = self.total_elems;
@@ -479,9 +491,7 @@ impl FieldStreamer {
             None,
         );
         params.cpu = spec.to_extract_params(field_shape, dst_offset as u32);
-        params
-            .stage_write(&self.stream)
-            .map_err(|e| e.to_string())?;
+        params.stage_write(&self.stream)?;
 
         self.channels.push(RegisteredChannel {
             spec,
@@ -535,7 +545,7 @@ impl FieldStreamer {
 
     /// Encodes extraction + pooled readback of all registered channels onto `self.stream` and
     /// returns the standalone [`GpuReadback<StreamFrame>`] ticket directly (bypassing the ring).
-    pub fn capture_ticket(&mut self) -> Result<Option<GpuReadback<StreamFrame>>, String> {
+    pub fn capture_ticket(&mut self) -> FdtdResult<Option<GpuReadback<StreamFrame>>> {
         if self.channels.is_empty() || self.total_elems == 0 {
             return Ok(None);
         }
@@ -549,9 +559,7 @@ impl FieldStreamer {
             let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
             if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
                 ch.params.cpu = desired;
-                ch.params
-                    .stage_write(&self.stream)
-                    .map_err(|e| e.to_string())?;
+                ch.params.stage_write(&self.stream)?;
             }
         }
 
@@ -577,9 +585,7 @@ impl FieldStreamer {
 
         let readback = if single_full {
             let src = self.field_data.target_array(self.channels[0].spec.field);
-            self.stream
-                .read_buffer(&src.data, 0, byte_len, decoder)
-                .map_err(|e| e.to_string())?
+            self.stream.read_buffer(&src.data, 0, byte_len, decoder)?
         } else {
             self.ensure_gpu_scratch(byte_len);
             let gpu_scratch = self.gpu_scratch.as_ref().unwrap();
@@ -603,16 +609,14 @@ impl FieldStreamer {
                 }
             });
 
-            self.stream
-                .read_buffer(gpu_scratch, 0, byte_len, decoder)
-                .map_err(|e| e.to_string())?
+            self.stream.read_buffer(gpu_scratch, 0, byte_len, decoder)?
         };
 
         Ok(Some(readback))
     }
 
     /// Captures all registered channels into the bounded ring queue on `self.stream`.
-    pub fn capture(&mut self) -> Result<bool, String> {
+    pub fn capture(&mut self) -> FdtdResult<bool> {
         if self.channels.is_empty() || self.total_elems == 0 {
             return Ok(false);
         }
@@ -640,10 +644,10 @@ impl FieldStreamer {
                                     break;
                                 }
                             } else {
-                                return Err(
+                                return Err(FdtdError::InvalidRange(
                                     "FieldStreamer ready queue is full in 'block' mode; consume frames before capturing more"
                                         .to_owned(),
-                                );
+                                ));
                             }
                         }
                     }

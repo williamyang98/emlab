@@ -1,4 +1,4 @@
-use std::fmt;
+use thiserror::Error;
 
 /// Marker trait equal to `Send` on native targets and unconstrained on `wasm32` (where WebGPU
 /// JS handles are `!Send`).
@@ -28,26 +28,35 @@ pub trait MaybeSync {}
 impl<T> MaybeSync for T {}
 
 /// Structured error type for asynchronous GPU execution, staging, and readback operations.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Error)]
 pub enum GpuError {
     /// Failed to create an adapter or device.
+    #[error("GPU initialization error: {0}")]
     Init(String),
     /// `wgpu::BufferSlice::map_async` failed.
+    #[error("GPU buffer map_async error: {0}")]
     BufferAsync(String),
     /// Failed to obtain a mapped byte range after `map_async` succeeded.
+    #[error("GPU get_mapped_range error: {0}")]
     MapRange(String),
     /// `wgpu::Device::poll` returned an error.
+    #[error("GPU device poll error: {0}")]
     Poll(String),
     /// Caller attempted to wait on an event or readback whose originating `GpuStream` has not been
     /// submitted yet.
+    #[error("GPU event/readback has not been submitted yet; call stream.flush() first")]
     NotSubmitted,
     /// Originating `GpuStream` was aborted before submission, or the handle was cancelled.
+    #[error("GPU operation was cancelled before completion")]
     Cancelled,
     /// `GpuReadback` was already consumed by an earlier `try_take`, `.await`, or `wait_blocking`.
+    #[error("GPU readback has already been consumed")]
     AlreadyConsumed,
     /// Invalid buffer size, offset alignment, or decoder shape mismatch.
+    #[error("GPU validation error: {0}")]
     Validation(String),
     /// A bounded circular GPU-to-CPU readback ring is full and overwrite is disabled (e.g. WASM).
+    #[error("GPU readback ring full: {0}")]
     RingFull(String),
 }
 
@@ -62,24 +71,3 @@ impl From<wgpu::PollError> for GpuError {
         Self::Poll(err.to_string())
     }
 }
-
-impl fmt::Display for GpuError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Init(msg) => write!(f, "GPU initialization error: {msg}"),
-            Self::BufferAsync(msg) => write!(f, "GPU buffer map_async error: {msg}"),
-            Self::MapRange(msg) => write!(f, "GPU get_mapped_range error: {msg}"),
-            Self::Poll(msg) => write!(f, "GPU device poll error: {msg}"),
-            Self::NotSubmitted => write!(
-                f,
-                "GPU event/readback has not been submitted yet; call stream.submit() first"
-            ),
-            Self::Cancelled => write!(f, "GPU operation was cancelled before completion"),
-            Self::AlreadyConsumed => write!(f, "GPU readback has already been consumed"),
-            Self::Validation(msg) => write!(f, "GPU validation error: {msg}"),
-            Self::RingFull(msg) => write!(f, "GPU readback ring full: {msg}"),
-        }
-    }
-}
-
-impl std::error::Error for GpuError {}

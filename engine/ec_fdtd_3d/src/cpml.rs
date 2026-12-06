@@ -1,6 +1,8 @@
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 
+use crate::error::{FdtdError, FdtdResult};
+
 pub const EPSILON_0: f32 = 8.854_188e-12;
 pub const MU_0: f32 = 1.256_637_1e-6;
 /// Default dimensionless CFS pole-shift ratio `alpha_max / sigma_max`.
@@ -185,19 +187,46 @@ pub fn bake_cpml_axis(
     config: &PmlConfig,
     cpml_e_out: &mut [CpmlCoefficients],
     cpml_m_out: &mut [CpmlCoefficients],
-) {
-    let n = grid_lines.len().checked_sub(1).expect("grid_lines must have at least 1 cell");
-    assert_eq!(cpml_e_out.len(), n + 1);
-    assert_eq!(cpml_m_out.len(), n);
-    assert!(
-        thickness.neg + thickness.pos <= n,
-        "CPML thickness ({} + {}) exceeds grid size {}",
-        thickness.neg,
-        thickness.pos,
-        n
-    );
-    assert!(config.kappa_max >= 1.0, "kappa_max must be >= 1.0");
-    assert!(config.epsilon_r_eff > 0.0, "epsilon_r_eff must be > 0.0");
+) -> FdtdResult<()> {
+    let n = grid_lines.len().checked_sub(1).ok_or_else(|| {
+        FdtdError::InvalidPml("grid_lines must have at least 1 cell".to_owned())
+    })?;
+    if n == 0 {
+        return Err(FdtdError::InvalidPml(
+            "grid_lines must have at least 1 cell".to_owned(),
+        ));
+    }
+    if cpml_e_out.len() != n + 1 {
+        return Err(FdtdError::InvalidPml(format!(
+            "cpml_e_out length {} does not match n + 1 ({})",
+            cpml_e_out.len(),
+            n + 1
+        )));
+    }
+    if cpml_m_out.len() != n {
+        return Err(FdtdError::InvalidPml(format!(
+            "cpml_m_out length {} does not match n ({n})",
+            cpml_m_out.len()
+        )));
+    }
+    if thickness.neg + thickness.pos > n {
+        return Err(FdtdError::InvalidPml(format!(
+            "CPML thickness ({} + {}) exceeds grid size {n}",
+            thickness.neg, thickness.pos
+        )));
+    }
+    if !config.kappa_max.is_finite() || config.kappa_max < 1.0 {
+        return Err(FdtdError::InvalidPml(format!(
+            "kappa_max must be finite and >= 1.0 (got {})",
+            config.kappa_max
+        )));
+    }
+    if !config.epsilon_r_eff.is_finite() || config.epsilon_r_eff <= 0.0 {
+        return Err(FdtdError::InvalidPml(format!(
+            "epsilon_r_eff must be finite and > 0.0 (got {})",
+            config.epsilon_r_eff
+        )));
+    }
 
     let eta_eff = (MU_0 / EPSILON_0).sqrt() / config.epsilon_r_eff.sqrt();
 
@@ -205,7 +234,11 @@ pub fn bake_cpml_axis(
         let u0 = grid_lines[0];
         let u_iface = grid_lines[thickness.neg];
         let d = u_iface - u0;
-        assert!(d > 0.0, "negative PML physical thickness must be > 0");
+        if !d.is_finite() || d <= 0.0 {
+            return Err(FdtdError::InvalidPml(format!(
+                "negative PML physical thickness must be finite and > 0 (got {d})"
+            )));
+        }
         let du = d / (thickness.neg as f32);
         let sigma_opt = 0.8 * (config.polynomial_order + 1.0) / (eta_eff * du);
         (u_iface, d, config.sigma_factor * sigma_opt)
@@ -217,7 +250,11 @@ pub fn bake_cpml_axis(
         let u_end = grid_lines[n];
         let u_iface = grid_lines[n - thickness.pos];
         let d = u_end - u_iface;
-        assert!(d > 0.0, "positive PML physical thickness must be > 0");
+        if !d.is_finite() || d <= 0.0 {
+            return Err(FdtdError::InvalidPml(format!(
+                "positive PML physical thickness must be finite and > 0 (got {d})"
+            )));
+        }
         let du = d / (thickness.pos as f32);
         let sigma_opt = 0.8 * (config.polynomial_order + 1.0) / (eta_eff * du);
         (u_iface, d, config.sigma_factor * sigma_opt)
@@ -244,4 +281,5 @@ pub fn bake_cpml_axis(
         let center = 0.5 * (grid_lines[i] + grid_lines[i + 1]);
         *out = sample(center);
     }
+    Ok(())
 }

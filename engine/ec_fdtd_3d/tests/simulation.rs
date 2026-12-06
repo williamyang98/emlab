@@ -559,7 +559,7 @@ async fn render_to_texture_returns_ticket_on_shared_stream() {
             field_data: &FieldData,
             target_view: &wgpu::TextureView,
             _spec: TextureSpec,
-        ) -> Result<(), String> {
+        ) -> ec_fdtd_3d::FdtdResult<()> {
             // Confirm shader observes live `FieldData` step count!
             let _ = field_data.current_step();
             let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
