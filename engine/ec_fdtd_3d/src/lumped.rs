@@ -268,11 +268,7 @@ impl LumpedElement {
 }
 
 pub fn voltage_edge_shape(grid_size: Vector3<usize>, axis: Axis3D) -> Vector3<usize> {
-    match axis {
-        Axis3D::X => Vector3::new(grid_size.x, grid_size.y+1, grid_size.z+1),
-        Axis3D::Y => Vector3::new(grid_size.x+1, grid_size.y, grid_size.z+1),
-        Axis3D::Z => Vector3::new(grid_size.x+1, grid_size.y+1, grid_size.z),
-    }
+    axis.edge_shape(grid_size)
 }
 
 fn flat_edge_index(shape: Vector3<usize>, i: usize, j: usize, k: usize) -> FdtdResult<u32> {
@@ -301,16 +297,9 @@ impl CompiledLumpedData {
         pec_sheets: &[PecSheet],
         lumped_elements: &[LumpedElement],
     ) -> FdtdResult<Self> {
-        let mut ov_maps: Vector3<BTreeMap<u32, EdgeOverride>> = Vector3 {
-            x: BTreeMap::new(),
-            y: BTreeMap::new(),
-            z: BTreeMap::new(),
-        };
-        let mut ind_maps: Vector3<BTreeMap<u32, f32>> = Vector3 {
-            x: BTreeMap::new(),
-            y: BTreeMap::new(),
-            z: BTreeMap::new(),
-        };
+        let mut ov_maps: Vector3<BTreeMap<u32, EdgeOverride>> =
+            Vector3::from_axes(|_| BTreeMap::new());
+        let mut ind_maps: Vector3<BTreeMap<u32, f32>> = Vector3::from_axes(|_| BTreeMap::new());
 
         let shapes = Vector3::from_axes(|axis| {
             voltage_edge_shape(grid_size, axis)

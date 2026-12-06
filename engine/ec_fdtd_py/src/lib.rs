@@ -1215,8 +1215,8 @@ impl PyWriteSpec {
         Ok(Self {
             inner: WriteSpec {
                 field: target,
-                offset: [offset.0, offset.1, offset.2],
-                size: size.map(|sz| [sz.0, sz.1, sz.2]),
+                offset: Vector3::new(offset.0, offset.1, offset.2),
+                size: size.map(|sz| Vector3::new(sz.0, sz.1, sz.2)),
             },
         })
     }
@@ -1224,15 +1224,15 @@ impl PyWriteSpec {
     #[getter]
     fn offset(&self) -> (usize, usize, usize) {
         (
-            self.inner.offset[0],
-            self.inner.offset[1],
-            self.inner.offset[2],
+            self.inner.offset.x,
+            self.inner.offset.y,
+            self.inner.offset.z,
         )
     }
 
     #[getter]
     fn size(&self) -> Option<(usize, usize, usize)> {
-        self.inner.size.map(|s| (s[0], s[1], s[2]))
+        self.inner.size.map(|s| (s.x, s.y, s.z))
     }
 }
 
@@ -1275,9 +1275,9 @@ impl PyReadSpec {
         Ok(Self {
             inner: ReadSpec::subvolume(
                 target,
-                [offset.0, offset.1, offset.2],
-                size.map(|sz| [sz.0, sz.1, sz.2]),
-                s3,
+                Vector3::new(offset.0, offset.1, offset.2),
+                size.map(|sz| Vector3::new(sz.0, sz.1, sz.2)),
+                Vector3::new(s3[0], s3[1], s3[2]),
             ),
         })
     }
@@ -1318,9 +1318,9 @@ impl PyReadSpec {
         Ok(Self {
             inner: ReadSpec::subvolume(
                 target,
-                [offset.0, offset.1, offset.2],
-                size.map(|sz| [sz.0, sz.1, sz.2]),
-                s3,
+                Vector3::new(offset.0, offset.1, offset.2),
+                size.map(|sz| Vector3::new(sz.0, sz.1, sz.2)),
+                Vector3::new(s3[0], s3[1], s3[2]),
             ),
         })
     }
@@ -1935,24 +1935,21 @@ impl PySimulation {
                 })?;
                 WriteSpec {
                     field: parse_field_target(f)?,
-                    offset: [offset.0, offset.1, offset.2],
-                    size: size.map(|sz| [sz.0, sz.1, sz.2]),
+                    offset: Vector3::new(offset.0, offset.1, offset.2),
+                    size: size.map(|sz| Vector3::new(sz.0, sz.1, sz.2)),
                 }
             }
         };
         let expected_shape = match write_spec.size {
-            Some([sx, sy, sz]) => [sz, sy, sx],
+            Some(sz) => sz.into_ndarray_shape(),
             None => {
-                let [nz, ny, nx] = self
-                    .inner
-                    .field_data()
-                    .target_shape(write_spec.field)
-                    .into_ndarray_shape();
-                [
-                    nz.saturating_sub(write_spec.offset[2]),
-                    ny.saturating_sub(write_spec.offset[1]),
-                    nx.saturating_sub(write_spec.offset[0]),
-                ]
+                let dst = self.inner.field_data().target_shape(write_spec.field);
+                Vector3::new(
+                    dst.x.saturating_sub(write_spec.offset.x),
+                    dst.y.saturating_sub(write_spec.offset.y),
+                    dst.z.saturating_sub(write_spec.offset.z),
+                )
+                .into_ndarray_shape()
             }
         };
         let arr = extract_array3_f32(data, expected_shape)?;
@@ -1991,9 +1988,9 @@ impl PySimulation {
                     let s3 = parse_stride_3d(stride)?;
                     ReadSpec::subvolume(
                         target,
-                        [offset.0, offset.1, offset.2],
-                        size.map(|sz| [sz.0, sz.1, sz.2]),
-                        s3,
+                        Vector3::new(offset.0, offset.1, offset.2),
+                        size.map(|sz| Vector3::new(sz.0, sz.1, sz.2)),
+                        Vector3::new(s3[0], s3[1], s3[2]),
                     )
                 }
             }

@@ -67,6 +67,39 @@ pub enum Topology3D {
 impl Axis3D {
     pub const ALL: [Self; 3] = [Self::X, Self::Y, Self::Z];
 
+    /// Lowercase single-character axis name (`"x"`, `"y"`, or `"z"`).
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::X => "x",
+            Self::Y => "y",
+            Self::Z => "z",
+        }
+    }
+
+    /// Yee staggered edge-field `(nx, ny, nz)` dimensions for a grid of `grid_size` cells.
+    ///
+    /// Edges along `axis` have `grid_size[axis]` samples along `axis` and `grid_size[other] + 1`
+    /// along the two transverse axes.
+    pub fn edge_shape(self, grid_size: Vector3<usize>) -> Vector3<usize> {
+        match self {
+            Self::X => Vector3::new(grid_size.x, grid_size.y + 1, grid_size.z + 1),
+            Self::Y => Vector3::new(grid_size.x + 1, grid_size.y, grid_size.z + 1),
+            Self::Z => Vector3::new(grid_size.x + 1, grid_size.y + 1, grid_size.z),
+        }
+    }
+
+    /// Yee staggered face-field `(nx, ny, nz)` dimensions for a grid of `grid_size` cells.
+    ///
+    /// Faces normal to `axis` have `grid_size[axis] + 1` samples along `axis` and
+    /// `grid_size[other]` along the two transverse axes.
+    pub fn face_shape(self, grid_size: Vector3<usize>) -> Vector3<usize> {
+        match self {
+            Self::X => Vector3::new(grid_size.x + 1, grid_size.y, grid_size.z),
+            Self::Y => Vector3::new(grid_size.x, grid_size.y + 1, grid_size.z),
+            Self::Z => Vector3::new(grid_size.x, grid_size.y, grid_size.z + 1),
+        }
+    }
+
     /// Returns the cyclic `(next, prev)` axes perpendicular to `self` in right-handed order.
     pub const fn curl_axes(self) -> (Self, Self) {
         match self {
@@ -133,6 +166,22 @@ pub trait HasAxis3D {
     fn get_axis(&self, axis: Axis3D) -> &Self::Output;
     fn get_axis_mut(&mut self, axis: Axis3D) -> &mut Self::Output;
     fn from_axes(callback: impl FnMut(Axis3D) -> Self::Output) -> Vector3<Self::Output>;
+    fn try_from_axes<E>(
+        mut callback: impl FnMut(Axis3D) -> Result<Self::Output, E>,
+    ) -> Result<Vector3<Self::Output>, E> {
+        Ok(Vector3::new(
+            callback(Axis3D::X)?,
+            callback(Axis3D::Y)?,
+            callback(Axis3D::Z)?,
+        ))
+    }
+    fn map_axes<U>(&self, mut callback: impl FnMut(Axis3D, &Self::Output) -> U) -> Vector3<U> {
+        Vector3::new(
+            callback(Axis3D::X, self.get_axis(Axis3D::X)),
+            callback(Axis3D::Y, self.get_axis(Axis3D::Y)),
+            callback(Axis3D::Z, self.get_axis(Axis3D::Z)),
+        )
+    }
 }
 
 impl<T> HasAxis3D for Vector3<T> {

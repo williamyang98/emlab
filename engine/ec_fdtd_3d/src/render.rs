@@ -1,6 +1,7 @@
 //! Stream-ordered field I/O specifications (`ReadSpec`, `WriteSpec`) and GPU texture rendering
 //! primitives (`TextureSpec`, `RgbaImage`, `FieldRenderShader`) returning [`GpuReadback`] tickets.
 
+use cgmath::Vector3;
 use gpu_common::{GpuError, GpuReadback, GpuStream, ReadbackDecoder, primitives::Axis3D};
 
 use crate::{
@@ -11,17 +12,17 @@ use crate::{
 
 /// Specification for stream-ordered GPU-to-CPU field extraction via [`crate::simulation::Simulation::read_data`].
 ///
-/// Coordinates `offset`, `size`, and `stride` use `(x, y, z)` axis order; extracted `ArrayD<f32>`
-/// outputs use `(z, y, x)` C-order (with the sliced axis squeezed for 2D slices).
+/// All 3D coordinates (`offset`, `size`, `stride`) use [`Vector3<usize>`] in `(x, y, z)` order;
+/// extracted `ArrayD<f32>` outputs use C-order `(z, y, x)` (with the sliced axis squeezed for 2D slices).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReadSpec {
     pub field: FieldTarget,
-    /// Start index `[x, y, z]` inside the target field.
-    pub offset: [usize; 3],
-    /// Source box extent `[size_x, size_y, size_z]` (`None` spans from `offset` to the end of the field).
-    pub size: Option<[usize; 3]>,
-    /// Sampling stride `[stride_x, stride_y, stride_z]` (each >= 1).
-    pub stride: [usize; 3],
+    /// Start index `(x, y, z)` inside the target field.
+    pub offset: Vector3<usize>,
+    /// Source box extent `(size_x, size_y, size_z)` (`None` spans from `offset` to the end of the field).
+    pub size: Option<Vector3<usize>>,
+    /// Sampling stride `(stride_x, stride_y, stride_z)` (each >= 1).
+    pub stride: Vector3<usize>,
     /// Optional 2D slice axis to squeeze out of the returned `ArrayD<f32>` shape.
     pub squeeze_axis: Option<Axis3D>,
 }
@@ -31,9 +32,9 @@ impl ReadSpec {
     pub fn full(field: FieldTarget) -> Self {
         Self {
             field,
-            offset: [0, 0, 0],
+            offset: Vector3::new(0, 0, 0),
             size: None,
-            stride: [1, 1, 1],
+            stride: Vector3::new(1, 1, 1),
             squeeze_axis: None,
         }
     }
@@ -41,9 +42,9 @@ impl ReadSpec {
     /// Reads an axis-aligned 3D subvolume `[offset .. offset + size)` with optional downsampling `stride`.
     pub fn subvolume(
         field: FieldTarget,
-        offset: [usize; 3],
-        size: Option<[usize; 3]>,
-        stride: [usize; 3],
+        offset: Vector3<usize>,
+        size: Option<Vector3<usize>>,
+        stride: Vector3<usize>,
     ) -> Self {
         Self {
             field,
@@ -61,9 +62,9 @@ impl ReadSpec {
     pub fn slice(field: FieldTarget, axis: Axis3D, index: usize, stride_2d: [usize; 2]) -> Self {
         let [s0, s1] = stride_2d;
         let (offset, size, stride) = match axis {
-            Axis3D::Z => ([0, 0, index], None, [s1, s0, 1]),
-            Axis3D::Y => ([0, index, 0], None, [s1, 1, s0]),
-            Axis3D::X => ([index, 0, 0], None, [1, s1, s0]),
+            Axis3D::Z => (Vector3::new(0, 0, index), None, Vector3::new(s1, s0, 1)),
+            Axis3D::Y => (Vector3::new(0, index, 0), None, Vector3::new(s1, 1, s0)),
+            Axis3D::X => (Vector3::new(index, 0, 0), None, Vector3::new(1, s1, s0)),
         };
         Self {
             field,
@@ -77,8 +78,9 @@ impl ReadSpec {
 
 /// Specification for stream-ordered runtime host-to-GPU writes via [`crate::simulation::Simulation::write_data`].
 ///
-/// Coordinates `offset` and `size` use `(x, y, z)` axis order; the input `Array3<f32>` must have
-/// shape `[size_z, size_y, size_x]` (or full field shape when `size` is `None`).
+/// Coordinates `offset` and `size` use [`Vector3<usize>`] in `(x, y, z)` order; the input
+/// `Array3<f32>` must have C-order shape `[size.z, size.y, size.x]` (or full field shape when
+/// `size` is `None`).
 ///
 /// Supports dynamic fields (`Vx..Iz`) and equivalent-circuit parameters (`Rx..Lz`). Mutating `R`
 /// or `C` automatically re-bakes `alpha`/`beta` on that axis in stream order; mutating `L`
@@ -86,24 +88,24 @@ impl ReadSpec {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct WriteSpec {
     pub field: FieldTarget,
-    /// Start index `[x, y, z]` inside the target field.
-    pub offset: [usize; 3],
-    /// Box extent `[size_x, size_y, size_z]` (`None` writes the full field starting at `offset`).
-    pub size: Option<[usize; 3]>,
+    /// Start index `(x, y, z)` inside the target field.
+    pub offset: Vector3<usize>,
+    /// Box extent `(size_x, size_y, size_z)` (`None` writes the full field starting at `offset`).
+    pub size: Option<Vector3<usize>>,
 }
 
 impl WriteSpec {
-    /// Overwrites the entire 3D field buffer (`offset = [0, 0, 0]`, full field shape).
+    /// Overwrites the entire 3D field buffer (`offset = (0, 0, 0)`, full field shape).
     pub fn full(field: FieldTarget) -> Self {
         Self {
             field,
-            offset: [0, 0, 0],
+            offset: Vector3::new(0, 0, 0),
             size: None,
         }
     }
 
     /// Overwrites an axis-aligned 3D sub-box `[offset .. offset + size)` inside `field`.
-    pub fn subvolume(field: FieldTarget, offset: [usize; 3], size: [usize; 3]) -> Self {
+    pub fn subvolume(field: FieldTarget, offset: Vector3<usize>, size: Vector3<usize>) -> Self {
         Self {
             field,
             offset,

@@ -232,197 +232,93 @@ impl Grid {
         let create_cell_array = |label: String| {
             NdGpuArrayBinding::<f32, 3>::new(
                 device.clone(),
-                [size.z, size.y, size.x],
+                size.into_ndarray_shape(),
                 Some(&label),
                 None,
                 None,
             )
         };
-        let create_edge_gpu_arrays = |label: String| Vector3 {
-            x: NdGpuArray::<f32, 3>::new(
-                device.clone(),
-                [size.z + 1, size.y + 1, size.x],
-                Some(&format!("{label}_x")),
-                None,
-                None,
-            ),
-            y: NdGpuArray::<f32, 3>::new(
-                device.clone(),
-                [size.z + 1, size.y, size.x + 1],
-                Some(&format!("{label}_y")),
-                None,
-                None,
-            ),
-            z: NdGpuArray::<f32, 3>::new(
-                device.clone(),
-                [size.z, size.y + 1, size.x + 1],
-                Some(&format!("{label}_z")),
-                None,
-                None,
-            ),
+        let create_edge_gpu_arrays = |label: String| {
+            Vector3::from_axes(|axis| {
+                NdGpuArray::<f32, 3>::new(
+                    device.clone(),
+                    axis.edge_shape(size).into_ndarray_shape(),
+                    Some(&format!("{label}_{}", axis.label())),
+                    None,
+                    None,
+                )
+            })
         };
-        let create_face_gpu_arrays = |label: String| Vector3 {
-            x: NdGpuArray::<f32, 3>::new(
-                device.clone(),
-                [size.z, size.y, size.x + 1],
-                Some(&format!("{label}_x")),
-                None,
-                None,
-            ),
-            y: NdGpuArray::<f32, 3>::new(
-                device.clone(),
-                [size.z, size.y + 1, size.x],
-                Some(&format!("{label}_y")),
-                None,
-                None,
-            ),
-            z: NdGpuArray::<f32, 3>::new(
-                device.clone(),
-                [size.z + 1, size.y, size.x],
-                Some(&format!("{label}_z")),
-                None,
-                None,
-            ),
+        let create_face_gpu_arrays = |label: String| {
+            Vector3::from_axes(|axis| {
+                NdGpuArray::<f32, 3>::new(
+                    device.clone(),
+                    axis.face_shape(size).into_ndarray_shape(),
+                    Some(&format!("{label}_{}", axis.label())),
+                    None,
+                    None,
+                )
+            })
         };
-        let create_edge_psi_arrays = |label: String| Vector3 {
-            x: NdGpuArray::<CpmlPsi, 3>::new(
-                device.clone(),
-                [size.z + 1, size.y + 1, size.x],
-                Some(&format!("{label}_x")),
-                None,
-                None,
-            ),
-            y: NdGpuArray::<CpmlPsi, 3>::new(
-                device.clone(),
-                [size.z + 1, size.y, size.x + 1],
-                Some(&format!("{label}_y")),
-                None,
-                None,
-            ),
-            z: NdGpuArray::<CpmlPsi, 3>::new(
-                device.clone(),
-                [size.z, size.y + 1, size.x + 1],
-                Some(&format!("{label}_z")),
-                None,
-                None,
-            ),
+        let create_edge_psi_arrays = |label: String| {
+            Vector3::from_axes(|axis| {
+                NdGpuArray::<CpmlPsi, 3>::new(
+                    device.clone(),
+                    axis.edge_shape(size).into_ndarray_shape(),
+                    Some(&format!("{label}_{}", axis.label())),
+                    None,
+                    None,
+                )
+            })
         };
-        let create_face_psi_arrays = |label: String| Vector3 {
-            x: NdGpuArray::<CpmlPsi, 3>::new(
-                device.clone(),
-                [size.z, size.y, size.x + 1],
-                Some(&format!("{label}_x")),
-                None,
-                None,
-            ),
-            y: NdGpuArray::<CpmlPsi, 3>::new(
-                device.clone(),
-                [size.z, size.y + 1, size.x],
-                Some(&format!("{label}_y")),
-                None,
-                None,
-            ),
-            z: NdGpuArray::<CpmlPsi, 3>::new(
-                device.clone(),
-                [size.z + 1, size.y, size.x],
-                Some(&format!("{label}_z")),
-                None,
-                None,
-            ),
+        let create_face_psi_arrays = |label: String| {
+            Vector3::from_axes(|axis| {
+                NdGpuArray::<CpmlPsi, 3>::new(
+                    device.clone(),
+                    axis.face_shape(size).into_ndarray_shape(),
+                    Some(&format!("{label}_{}", axis.label())),
+                    None,
+                    None,
+                )
+            })
         };
 
-        let grid_spacing = Vector3 {
-            x: NdGpuArrayBinding::<f32, 1>::new(
+        let grid_spacing = Vector3::from_axes(|axis| {
+            NdGpuArrayBinding::<f32, 1>::new(
                 device.clone(),
-                [size.x],
-                Some("grid_spacing_x"),
+                [*size.get_axis(axis)],
+                Some(&format!("grid_spacing_{}", axis.label())),
                 None,
                 None,
-            ),
-            y: NdGpuArrayBinding::<f32, 1>::new(
+            )
+        });
+        let grid_lines = Vector3::from_axes(|axis| {
+            NdGpuArrayBinding::<f32, 1>::new(
                 device.clone(),
-                [size.y],
-                Some("grid_spacing_y"),
+                [*size.get_axis(axis) + 1],
+                Some(&format!("grid_lines_{}", axis.label())),
                 None,
                 None,
-            ),
-            z: NdGpuArrayBinding::<f32, 1>::new(
+            )
+        });
+        let cpml_e = Vector3::from_axes(|axis| {
+            NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
                 device.clone(),
-                [size.z],
-                Some("grid_spacing_z"),
+                [*size.get_axis(axis) + 1],
+                Some(&format!("cpml_e_{}", axis.label())),
                 None,
                 None,
-            ),
-        };
-        let grid_lines = Vector3 {
-            x: NdGpuArrayBinding::<f32, 1>::new(
+            )
+        });
+        let cpml_m = Vector3::from_axes(|axis| {
+            NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
                 device.clone(),
-                [size.x + 1],
-                Some("grid_lines_x"),
+                [*size.get_axis(axis)],
+                Some(&format!("cpml_m_{}", axis.label())),
                 None,
                 None,
-            ),
-            y: NdGpuArrayBinding::<f32, 1>::new(
-                device.clone(),
-                [size.y + 1],
-                Some("grid_lines_y"),
-                None,
-                None,
-            ),
-            z: NdGpuArrayBinding::<f32, 1>::new(
-                device.clone(),
-                [size.z + 1],
-                Some("grid_lines_z"),
-                None,
-                None,
-            ),
-        };
-        let cpml_e = Vector3 {
-            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
-                device.clone(),
-                [size.x + 1],
-                Some("cpml_e_x"),
-                None,
-                None,
-            ),
-            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
-                device.clone(),
-                [size.y + 1],
-                Some("cpml_e_y"),
-                None,
-                None,
-            ),
-            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
-                device.clone(),
-                [size.z + 1],
-                Some("cpml_e_z"),
-                None,
-                None,
-            ),
-        };
-        let cpml_m = Vector3 {
-            x: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
-                device.clone(),
-                [size.x],
-                Some("cpml_m_x"),
-                None,
-                None,
-            ),
-            y: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
-                device.clone(),
-                [size.y],
-                Some("cpml_m_y"),
-                None,
-                None,
-            ),
-            z: NdGpuArrayBinding::<CpmlCoefficients, 1>::new(
-                device.clone(),
-                [size.z],
-                Some("cpml_m_z"),
-                None,
-                None,
-            ),
-        };
+            )
+        });
 
         Self {
             size,
@@ -462,66 +358,48 @@ impl Grid {
             )));
         }
         let dt = self.dt as f32;
-        bake_cpml_axis(
-            self.grid_lines.x.cpu.as_slice().ok_or_else(|| {
-                FdtdError::InvalidGrid("grid_lines.x must be contiguous".to_owned())
-            })?,
-            self.pml.thickness.x,
-            dt,
-            &self.pml,
-            self.cpml_e.x.cpu.as_slice_mut().ok_or_else(|| {
-                FdtdError::InvalidGrid("cpml_e.x must be contiguous".to_owned())
-            })?,
-            self.cpml_m.x.cpu.as_slice_mut().ok_or_else(|| {
-                FdtdError::InvalidGrid("cpml_m.x must be contiguous".to_owned())
-            })?,
-        )?;
-        bake_cpml_axis(
-            self.grid_lines.y.cpu.as_slice().ok_or_else(|| {
-                FdtdError::InvalidGrid("grid_lines.y must be contiguous".to_owned())
-            })?,
-            self.pml.thickness.y,
-            dt,
-            &self.pml,
-            self.cpml_e.y.cpu.as_slice_mut().ok_or_else(|| {
-                FdtdError::InvalidGrid("cpml_e.y must be contiguous".to_owned())
-            })?,
-            self.cpml_m.y.cpu.as_slice_mut().ok_or_else(|| {
-                FdtdError::InvalidGrid("cpml_m.y must be contiguous".to_owned())
-            })?,
-        )?;
-        bake_cpml_axis(
-            self.grid_lines.z.cpu.as_slice().ok_or_else(|| {
-                FdtdError::InvalidGrid("grid_lines.z must be contiguous".to_owned())
-            })?,
-            self.pml.thickness.z,
-            dt,
-            &self.pml,
-            self.cpml_e.z.cpu.as_slice_mut().ok_or_else(|| {
-                FdtdError::InvalidGrid("cpml_e.z must be contiguous".to_owned())
-            })?,
-            self.cpml_m.z.cpu.as_slice_mut().ok_or_else(|| {
-                FdtdError::InvalidGrid("cpml_m.z must be contiguous".to_owned())
-            })?,
-        )?;
+        for axis in Axis3D::ALL {
+            let name = axis.label();
+            let lines = self.grid_lines.get_axis(axis).cpu.as_slice().ok_or_else(|| {
+                FdtdError::InvalidGrid(format!("grid_lines.{name} must be contiguous"))
+            })?;
+            let cpml_e = self
+                .cpml_e
+                .get_axis_mut(axis)
+                .cpu
+                .as_slice_mut()
+                .ok_or_else(|| {
+                    FdtdError::InvalidGrid(format!("cpml_e.{name} must be contiguous"))
+                })?;
+            let cpml_m = self
+                .cpml_m
+                .get_axis_mut(axis)
+                .cpu
+                .as_slice_mut()
+                .ok_or_else(|| {
+                    FdtdError::InvalidGrid(format!("cpml_m.{name} must be contiguous"))
+                })?;
+            bake_cpml_axis(
+                lines,
+                *self.pml.thickness.get_axis(axis),
+                dt,
+                &self.pml,
+                cpml_e,
+                cpml_m,
+            )?;
+        }
         Ok(())
     }
 
     /// Encodes zero-copy GPU buffer clears (`encoder.clear_buffer`) for all dynamic electromagnetic
     /// and CPML auxiliary fields (`voltage`, `current`, `psi_v`, `psi_i`).
     pub fn encode_clear_fields(&self, encoder: &mut wgpu::CommandEncoder) {
-        encoder.clear_buffer(&self.voltage.x.data, 0, None);
-        encoder.clear_buffer(&self.voltage.y.data, 0, None);
-        encoder.clear_buffer(&self.voltage.z.data, 0, None);
-        encoder.clear_buffer(&self.current.x.data, 0, None);
-        encoder.clear_buffer(&self.current.y.data, 0, None);
-        encoder.clear_buffer(&self.current.z.data, 0, None);
-        encoder.clear_buffer(&self.psi_v.x.data, 0, None);
-        encoder.clear_buffer(&self.psi_v.y.data, 0, None);
-        encoder.clear_buffer(&self.psi_v.z.data, 0, None);
-        encoder.clear_buffer(&self.psi_i.x.data, 0, None);
-        encoder.clear_buffer(&self.psi_i.y.data, 0, None);
-        encoder.clear_buffer(&self.psi_i.z.data, 0, None);
+        for axis in Axis3D::ALL {
+            encoder.clear_buffer(&self.voltage.get_axis(axis).data, 0, None);
+            encoder.clear_buffer(&self.current.get_axis(axis).data, 0, None);
+            encoder.clear_buffer(&self.psi_v.get_axis(axis).data, 0, None);
+            encoder.clear_buffer(&self.psi_i.get_axis(axis).data, 0, None);
+        }
     }
 
     pub fn target_array(&self, target: FieldTarget) -> &NdGpuArray<f32, 3> {
@@ -618,23 +496,9 @@ impl HasFieldComponents for Grid {
 /// Helper for computing element dimensions of any Yee edge/face/cell field from grid dimensions.
 pub fn field_component_shape(grid_size: Vector3<usize>, field: FieldComponent) -> Vector3<usize> {
     match field {
-        FieldComponent::Voltage(Axis3D::X) | FieldComponent::EdgeCurrent(Axis3D::X) => {
-            Vector3::new(grid_size.x, grid_size.y + 1, grid_size.z + 1)
+        FieldComponent::Voltage(axis) | FieldComponent::EdgeCurrent(axis) => {
+            axis.edge_shape(grid_size)
         }
-        FieldComponent::Voltage(Axis3D::Y) | FieldComponent::EdgeCurrent(Axis3D::Y) => {
-            Vector3::new(grid_size.x + 1, grid_size.y, grid_size.z + 1)
-        }
-        FieldComponent::Voltage(Axis3D::Z) | FieldComponent::EdgeCurrent(Axis3D::Z) => {
-            Vector3::new(grid_size.x + 1, grid_size.y + 1, grid_size.z)
-        }
-        FieldComponent::Current(Axis3D::X) => {
-            Vector3::new(grid_size.x + 1, grid_size.y, grid_size.z)
-        }
-        FieldComponent::Current(Axis3D::Y) => {
-            Vector3::new(grid_size.x, grid_size.y + 1, grid_size.z)
-        }
-        FieldComponent::Current(Axis3D::Z) => {
-            Vector3::new(grid_size.x, grid_size.y, grid_size.z + 1)
-        }
+        FieldComponent::Current(axis) => axis.face_shape(grid_size),
     }
 }

@@ -7,7 +7,7 @@ use cgmath::Vector3;
 use gpu_common::{
     GpuContext, GpuError, GpuEvent, GpuReadback, GpuStream,
     ndgpuarray::GpuBufferBinding,
-    primitives::AsNdArrayShape,
+    primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
 use ndarray::{Array3, ArrayD};
 
@@ -309,33 +309,34 @@ impl Simulation {
             return Err(FdtdError::ReadOnlyField(spec.field));
         }
         let target = self.grid.target_array(spec.field);
-        let [dst_z, dst_y, dst_x] = target.shape;
-        let [ox, oy, oz] = spec.offset;
-        if ox >= dst_x || oy >= dst_y || oz >= dst_z {
-            return Err(FdtdError::InvalidRange(format!(
-                "WriteSpec offset {:?} out of bounds for {:?} shape ({dst_x}, {dst_y}, {dst_z})",
-                spec.offset, spec.field
-            )));
+        let dst = Vector3::from_ndarray_shape(&target.shape);
+        let offset = spec.offset;
+        for axis in Axis3D::ALL {
+            if *offset.get_axis(axis) >= *dst.get_axis(axis) {
+                return Err(FdtdError::InvalidRange(format!(
+                    "WriteSpec offset {offset:?} out of bounds for {:?} shape {dst:?}",
+                    spec.field
+                )));
+            }
         }
         let box_size = spec
             .size
-            .unwrap_or([dst_x - ox, dst_y - oy, dst_z - oz]);
-        let [bx, by, bz] = box_size;
-        if bx == 0 || by == 0 || bz == 0 {
-            return Err(FdtdError::InvalidRange(format!(
-                "WriteSpec size must be > 0 on every axis (got {box_size:?})"
-            )));
+            .unwrap_or_else(|| Vector3::from_axes(|a| *dst.get_axis(a) - *offset.get_axis(a)));
+        for axis in Axis3D::ALL {
+            let b = *box_size.get_axis(axis);
+            if b == 0 {
+                return Err(FdtdError::InvalidRange(format!(
+                    "WriteSpec size must be > 0 on every axis (got {box_size:?})"
+                )));
+            }
+            if *offset.get_axis(axis) + b > *dst.get_axis(axis) {
+                return Err(FdtdError::InvalidRange(format!(
+                    "WriteSpec range ({offset:?} + {box_size:?}) exceeds {:?} shape {dst:?}",
+                    spec.field
+                )));
+            }
         }
-        if ox + bx > dst_x || oy + by > dst_y || oz + bz > dst_z {
-            return Err(FdtdError::InvalidRange(format!(
-                "WriteSpec range ({ox}..{}, {oy}..{}, {oz}..{}) exceeds {:?} shape ({dst_x}, {dst_y}, {dst_z})",
-                ox + bx,
-                oy + by,
-                oz + bz,
-                spec.field
-            )));
-        }
-        let expected_shape = [bz, by, bx];
+        let expected_shape = box_size.into_ndarray_shape();
         if data.shape() != expected_shape {
             return Err(FdtdError::ShapeMismatch {
                 expected: expected_shape.to_vec(),
@@ -349,8 +350,7 @@ impl Simulation {
             .ok_or_else(|| FdtdError::InvalidRange("write_data array is not contiguous".to_owned()))?;
         let bytes: &[u8] = bytemuck::cast_slice(slice);
 
-        let is_full_contiguous =
-            ox == 0 && oy == 0 && oz == 0 && bx == dst_x && by == dst_y && bz == dst_z;
+        let is_full_contiguous = offset == Vector3::new(0, 0, 0) && box_size == dst;
 
         if is_full_contiguous {
             self.stream.stage_write(&target.data, 0, bytes)?;
@@ -371,22 +371,22 @@ impl Simulation {
                 None,
             );
             params.cpu = WriteParams {
-                dst_size_x: dst_x as u32,
-                dst_size_y: dst_y as u32,
-                dst_size_z: dst_z as u32,
+                dst_size_x: dst.x as u32,
+                dst_size_y: dst.y as u32,
+                dst_size_z: dst.z as u32,
                 src_offset: 0,
-                offset_x: ox as u32,
-                offset_y: oy as u32,
-                offset_z: oz as u32,
+                offset_x: offset.x as u32,
+                offset_y: offset.y as u32,
+                offset_z: offset.z as u32,
                 _pad0: 0,
-                box_size_x: bx as u32,
-                box_size_y: by as u32,
-                box_size_z: bz as u32,
+                box_size_x: box_size.x as u32,
+                box_size_y: box_size.y as u32,
+                box_size_z: box_size.z as u32,
                 _pad1: 0,
             };
             params.stage_write(&self.stream)?;
 
-            let total_elems = (bx * by * bz) as u32;
+            let total_elems = (box_size.x * box_size.y * box_size.z) as u32;
             let bind_group =
                 self.engine
                     .kernel_write_subvolume
@@ -420,15 +420,12 @@ impl Simulation {
     /// Stream-ordered GPU-to-CPU field extraction returning a standalone [`GpuReadback<ArrayD<f32>>`]
     /// ticket (supports full 3D fields, 2D slices, and strided 3D subvolumes on any [`FieldTarget`]).
     pub fn read_data(&self, spec: ReadSpec) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
-        let field_shape = self
-            .field_data
-            .target_shape(spec.field)
-            .into_ndarray_shape();
+        let field_shape = self.field_data.target_shape(spec.field);
         let channel = if let Some(axis) = spec.squeeze_axis {
             let (index, stride_2d) = match axis {
-                gpu_common::primitives::Axis3D::Z => (spec.offset[2], [spec.stride[1], spec.stride[0]]),
-                gpu_common::primitives::Axis3D::Y => (spec.offset[1], [spec.stride[2], spec.stride[0]]),
-                gpu_common::primitives::Axis3D::X => (spec.offset[0], [spec.stride[2], spec.stride[1]]),
+                Axis3D::Z => (spec.offset.z, [spec.stride.y, spec.stride.x]),
+                Axis3D::Y => (spec.offset.y, [spec.stride.z, spec.stride.x]),
+                Axis3D::X => (spec.offset.x, [spec.stride.z, spec.stride.y]),
             };
             StreamChannelSpec::slice("read_data", spec.field, axis, index, stride_2d, field_shape)?
         } else {

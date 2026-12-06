@@ -5,7 +5,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{
     GpuContext,
-    primitives::{AsNdArrayShape, Axis3D},
+    primitives::Axis3D,
     tests::{get_test_context, get_test_context_with_limits},
 };
 use ndarray::{Array3, Ix3, s};
@@ -73,9 +73,9 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
     let sub = sim
         .read_data(ReadSpec::subvolume(
             target,
-            [3, 2, 1],
-            Some([10, 7, 6]),
-            [2, 3, 2],
+            Vector3::new(3, 2, 1),
+            Some(Vector3::new(10, 7, 6)),
+            Vector3::new(2, 3, 2),
         ))
         .unwrap()
         .wait_blocking()
@@ -93,7 +93,7 @@ async fn field_streamer_multichannel_and_overflow_policies() {
     let field_data = sim.field_data();
     let stream = sim.stream();
     let target = FieldTarget::Voltage(Axis3D::Z);
-    let vz_shape = field_data.target_shape(target).into_ndarray_shape();
+    let vz_shape = field_data.target_shape(target);
 
     let mut streamer = FieldStreamer::new(
         field_data.clone(),
@@ -109,7 +109,14 @@ async fn field_streamer_multichannel_and_overflow_policies() {
         .unwrap();
     streamer
         .add_channel(
-            StreamChannelSpec::subvolume("coarse_3d", target, [0, 0, 0], None, [2, 2, 2], vz_shape)
+            StreamChannelSpec::subvolume(
+                "coarse_3d",
+                target,
+                Vector3::new(0, 0, 0),
+                None,
+                Vector3::new(2, 2, 2),
+                vz_shape,
+            )
                 .unwrap(),
         )
         .unwrap();
@@ -144,7 +151,7 @@ async fn field_streamer_respects_webgpu_default_limits() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
     let sim = make_patterned_sim(&ctx);
     let target = FieldTarget::Voltage(Axis3D::Z);
-    let vz_shape = sim.field_data().target_shape(target).into_ndarray_shape();
+    let vz_shape = sim.field_data().target_shape(target);
 
     let mut streamer = FieldStreamer::new(
         sim.field_data(),
@@ -165,7 +172,7 @@ async fn field_streamer_synchronizes_with_simulation_via_shared_field_data_and_s
     let ctx = get_test_context().await;
     let mut sim = make_patterned_sim(&ctx);
     let target = FieldTarget::Voltage(Axis3D::Z);
-    let vz_shape = sim.field_data().target_shape(target).into_ndarray_shape();
+    let vz_shape = sim.field_data().target_shape(target);
 
     // Share the exact same (FieldData, GpuStream) handles — ordering is purely call order!
     let mut streamer = FieldStreamer::new(

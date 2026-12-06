@@ -1,5 +1,6 @@
+use cgmath::Vector3;
 use ec_fdtd_3d::{FieldStreamer, StreamChannelSpec, StreamFrame};
-use gpu_common::{GpuReadback, primitives::AsNdArrayShape};
+use gpu_common::GpuReadback;
 use ndarray::ArrayD;
 use numpy::{IntoPyArray, PyArrayDyn};
 use pyo3::{
@@ -294,11 +295,7 @@ impl PyFieldStreamer {
         let target = parse_field_target(field)?;
         let ax = parse_axis(axis)?;
         let s2 = parse_stride_2d(stride)?;
-        let shape = self
-            .inner
-            .field_data()
-            .target_shape(target)
-            .into_ndarray_shape();
+        let shape = self.inner.field_data().target_shape(target);
         let spec =
             StreamChannelSpec::slice(name, target, ax, index, s2, shape).map_err(fdtd_err_to_py)?;
         self.inner.add_channel(spec).map_err(fdtd_err_to_py)
@@ -315,17 +312,13 @@ impl PyFieldStreamer {
     ) -> PyResult<usize> {
         let target = parse_field_target(field)?;
         let s3 = parse_stride_3d(stride)?;
-        let shape = self
-            .inner
-            .field_data()
-            .target_shape(target)
-            .into_ndarray_shape();
+        let shape = self.inner.field_data().target_shape(target);
         let spec = StreamChannelSpec::subvolume(
             name,
             target,
-            [offset.0, offset.1, offset.2],
-            size.map(|sz| [sz.0, sz.1, sz.2]),
-            s3,
+            Vector3::new(offset.0, offset.1, offset.2),
+            size.map(|sz| Vector3::new(sz.0, sz.1, sz.2)),
+            Vector3::new(s3[0], s3[1], s3[2]),
             shape,
         )
         .map_err(fdtd_err_to_py)?;
@@ -334,11 +327,7 @@ impl PyFieldStreamer {
 
     fn add_field(&mut self, name: &str, field: &str) -> PyResult<usize> {
         let target = parse_field_target(field)?;
-        let shape = self
-            .inner
-            .field_data()
-            .target_shape(target)
-            .into_ndarray_shape();
+        let shape = self.inner.field_data().target_shape(target);
         let spec =
             StreamChannelSpec::full_field(name, target, shape).map_err(fdtd_err_to_py)?;
         self.inner.add_channel(spec).map_err(fdtd_err_to_py)

@@ -190,19 +190,11 @@ impl Setup {
     pub fn new(size: Vector3<usize>) -> Self {
         let mut setup = Self {
             size,
-            grid_spacing: Vector3 {
-                x: Array1::from_elem(size.x, 1.0),
-                y: Array1::from_elem(size.y, 1.0),
-                z: Array1::from_elem(size.z, 1.0),
-            },
-            grid_lines: Vector3 {
-                x: Array1::zeros(size.x + 1),
-                y: Array1::zeros(size.y + 1),
-                z: Array1::zeros(size.z + 1),
-            },
-            epsilon_r: Array3::from_elem([size.z, size.y, size.x], AIR_EPSILON_R),
-            sigma_k: Array3::zeros([size.z, size.y, size.x]),
-            mu_r: Array3::from_elem([size.z, size.y, size.x], VACUUM_MU_R),
+            grid_spacing: Vector3::from_axes(|a| Array1::from_elem(*size.get_axis(a), 1.0)),
+            grid_lines: Vector3::from_axes(|a| Array1::zeros(*size.get_axis(a) + 1)),
+            epsilon_r: Array3::from_elem(size.into_ndarray_shape(), AIR_EPSILON_R),
+            sigma_k: Array3::zeros(size.into_ndarray_shape()),
+            mu_r: Array3::from_elem(size.into_ndarray_shape(), VACUUM_MU_R),
             pml: PmlConfig::disabled(),
             courant_number: DEFAULT_COURANT_NUMBER,
             dt: 0.0,
@@ -237,24 +229,19 @@ impl Setup {
     }
 
     pub fn init_uniform_empty(&mut self, spacing: Vector3<f32>) {
-        assert!(
-            spacing.x > 0.0 && spacing.x.is_finite(),
-            "spacing.x must be finite and positive"
-        );
-        assert!(
-            spacing.y > 0.0 && spacing.y.is_finite(),
-            "spacing.y must be finite and positive"
-        );
-        assert!(
-            spacing.z > 0.0 && spacing.z.is_finite(),
-            "spacing.z must be finite and positive"
-        );
-        self.grid_spacing.x.fill(spacing.x);
-        self.grid_spacing.y.fill(spacing.y);
-        self.grid_spacing.z.fill(spacing.z);
-        Self::rebuild_grid_lines(&self.grid_spacing.x, &mut self.grid_lines.x);
-        Self::rebuild_grid_lines(&self.grid_spacing.y, &mut self.grid_lines.y);
-        Self::rebuild_grid_lines(&self.grid_spacing.z, &mut self.grid_lines.z);
+        for axis in Axis3D::ALL {
+            let s = *spacing.get_axis(axis);
+            assert!(
+                s > 0.0 && s.is_finite(),
+                "spacing.{} must be finite and positive",
+                axis.label()
+            );
+            self.grid_spacing.get_axis_mut(axis).fill(s);
+            Self::rebuild_grid_lines(
+                self.grid_spacing.get_axis(axis),
+                self.grid_lines.get_axis_mut(axis),
+            );
+        }
         self.epsilon_r.fill(AIR_EPSILON_R);
         self.mu_r.fill(VACUUM_MU_R);
         self.sigma_k.fill(0.0);
@@ -423,12 +410,16 @@ impl Setup {
         grid.dt = self.dt;
         grid.courant_number = self.courant_number;
         grid.pml = self.pml.clone();
-        grid.grid_spacing.x.cpu.assign(&self.grid_spacing.x);
-        grid.grid_spacing.y.cpu.assign(&self.grid_spacing.y);
-        grid.grid_spacing.z.cpu.assign(&self.grid_spacing.z);
-        grid.grid_lines.x.cpu.assign(&self.grid_lines.x);
-        grid.grid_lines.y.cpu.assign(&self.grid_lines.y);
-        grid.grid_lines.z.cpu.assign(&self.grid_lines.z);
+        for axis in Axis3D::ALL {
+            grid.grid_spacing
+                .get_axis_mut(axis)
+                .cpu
+                .assign(self.grid_spacing.get_axis(axis));
+            grid.grid_lines
+                .get_axis_mut(axis)
+                .cpu
+                .assign(self.grid_lines.get_axis(axis));
+        }
         grid.epsilon_r.cpu.assign(&self.epsilon_r);
         grid.sigma_k.cpu.assign(&self.sigma_k);
         grid.mu_r.cpu.assign(&self.mu_r);
@@ -523,26 +514,14 @@ impl Engine {
                 uniform_usage,
                 None,
             ),
-            params_edge_overrides: Vector3 {
-                x: GpuBufferBinding::new(
+            params_edge_overrides: Vector3::from_axes(|axis| {
+                GpuBufferBinding::new(
                     device.clone(),
-                    Some("params_edge_overrides_x:uniform"),
+                    Some(&format!("params_edge_overrides_{}:uniform", axis.label())),
                     uniform_usage,
                     None,
-                ),
-                y: GpuBufferBinding::new(
-                    device.clone(),
-                    Some("params_edge_overrides_y:uniform"),
-                    uniform_usage,
-                    None,
-                ),
-                z: GpuBufferBinding::new(
-                    device.clone(),
-                    Some("params_edge_overrides_z:uniform"),
-                    uniform_usage,
-                    None,
-                ),
-            },
+                )
+            }),
             params_update_voltage: GpuBufferBinding::new(
                 device.clone(),
                 Some("params_update_voltage:uniform"),
@@ -568,18 +547,12 @@ impl Engine {
     ) -> FdtdResult<()> {
         let queue = stream.queue().clone();
         grid.bake_cpml()?;
-        grid.grid_lines.x.write(&queue);
-        grid.grid_lines.y.write(&queue);
-        grid.grid_lines.z.write(&queue);
-        grid.grid_spacing.x.write(&queue);
-        grid.grid_spacing.y.write(&queue);
-        grid.grid_spacing.z.write(&queue);
-        grid.cpml_e.x.write(&queue);
-        grid.cpml_e.y.write(&queue);
-        grid.cpml_e.z.write(&queue);
-        grid.cpml_m.x.write(&queue);
-        grid.cpml_m.y.write(&queue);
-        grid.cpml_m.z.write(&queue);
+        for axis in Axis3D::ALL {
+            grid.grid_lines.get_axis(axis).write(&queue);
+            grid.grid_spacing.get_axis(axis).write(&queue);
+            grid.cpml_e.get_axis(axis).write(&queue);
+            grid.cpml_m.get_axis(axis).write(&queue);
+        }
         grid.epsilon_r.write(&queue);
         grid.sigma_k.write(&queue);
         grid.mu_r.write(&queue);

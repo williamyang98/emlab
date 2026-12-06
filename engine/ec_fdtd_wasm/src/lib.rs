@@ -1193,9 +1193,9 @@ impl WasmSimulation {
         sz: Option<usize>,
     ) -> Result<(), JsValue> {
         let target = parse_field_target(field)?;
-        let offset = [ox.unwrap_or(0), oy.unwrap_or(0), oz.unwrap_or(0)];
+        let offset = Vector3::new(ox.unwrap_or(0), oy.unwrap_or(0), oz.unwrap_or(0));
         let size = match (sx, sy, sz) {
-            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+            (Some(x), Some(y), Some(z)) => Some(Vector3::new(x, y, z)),
             (None, None, None) => None,
             _ => {
                 return Err(js_err(
@@ -1204,18 +1204,15 @@ impl WasmSimulation {
             }
         };
         let expected_shape = match size {
-            Some([x, y, z]) => [z, y, x],
+            Some(sz) => sz.into_ndarray_shape(),
             None => {
-                let [nz, ny, nx] = self
-                    .inner
-                    .field_data()
-                    .target_shape(target)
-                    .into_ndarray_shape();
-                [
-                    nz.saturating_sub(offset[2]),
-                    ny.saturating_sub(offset[1]),
-                    nx.saturating_sub(offset[0]),
-                ]
+                let dst = self.inner.field_data().target_shape(target);
+                Vector3::new(
+                    dst.x.saturating_sub(offset.x),
+                    dst.y.saturating_sub(offset.y),
+                    dst.z.saturating_sub(offset.z),
+                )
+                .into_ndarray_shape()
             }
         };
         let arr = Array3::from_shape_vec(expected_shape, values.to_vec()).map_err(js_err)?;
@@ -1250,7 +1247,7 @@ impl WasmSimulation {
     ) -> Result<Promise, JsValue> {
         let target = parse_field_target(field)?;
         let size = match (sx, sy, sz) {
-            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+            (Some(x), Some(y), Some(z)) => Some(Vector3::new(x, y, z)),
             (None, None, None) => None,
             _ => {
                 return Err(js_err(
@@ -1260,9 +1257,13 @@ impl WasmSimulation {
         };
         let spec = ReadSpec::subvolume(
             target,
-            [ox.unwrap_or(0), oy.unwrap_or(0), oz.unwrap_or(0)],
+            Vector3::new(ox.unwrap_or(0), oy.unwrap_or(0), oz.unwrap_or(0)),
             size,
-            [stride_x.unwrap_or(1), stride_y.unwrap_or(1), stride_z.unwrap_or(1)],
+            Vector3::new(
+                stride_x.unwrap_or(1),
+                stride_y.unwrap_or(1),
+                stride_z.unwrap_or(1),
+            ),
         );
         let step = self.inner.current_step();
         let pending = self.inner.read_data(spec).map_err(js_err)?;
@@ -1808,11 +1809,7 @@ impl WasmFieldStreamer {
     ) -> Result<usize, JsValue> {
         let target = parse_field_target(field)?;
         let ax = parse_axis(axis)?;
-        let shape = self
-            .inner
-            .field_data()
-            .target_shape(target)
-            .into_ndarray_shape();
+        let shape = self.inner.field_data().target_shape(target);
         let spec = StreamChannelSpec::slice(
             name,
             target,
@@ -1843,7 +1840,7 @@ impl WasmFieldStreamer {
     ) -> Result<usize, JsValue> {
         let target = parse_field_target(field)?;
         let size = match (sx, sy, sz) {
-            (Some(x), Some(y), Some(z)) => Some([x, y, z]),
+            (Some(x), Some(y), Some(z)) => Some(Vector3::new(x, y, z)),
             (None, None, None) => None,
             _ => {
                 return Err(js_err(
@@ -1851,21 +1848,17 @@ impl WasmFieldStreamer {
                 ));
             }
         };
-        let shape = self
-            .inner
-            .field_data()
-            .target_shape(target)
-            .into_ndarray_shape();
+        let shape = self.inner.field_data().target_shape(target);
         let spec = StreamChannelSpec::subvolume(
             name,
             target,
-            [ox, oy, oz],
+            Vector3::new(ox, oy, oz),
             size,
-            [
+            Vector3::new(
                 stride_x.unwrap_or(1),
                 stride_y.unwrap_or(1),
                 stride_z.unwrap_or(1),
-            ],
+            ),
             shape,
         )
         .map_err(js_err)?;
@@ -1875,11 +1868,7 @@ impl WasmFieldStreamer {
     #[wasm_bindgen(js_name = addField)]
     pub fn add_field(&mut self, name: &str, field: &str) -> Result<usize, JsValue> {
         let target = parse_field_target(field)?;
-        let shape = self
-            .inner
-            .field_data()
-            .target_shape(target)
-            .into_ndarray_shape();
+        let shape = self.inner.field_data().target_shape(target);
         let spec = StreamChannelSpec::full_field(name, target, shape).map_err(js_err)?;
         self.inner.add_channel(spec).map_err(js_err)
     }

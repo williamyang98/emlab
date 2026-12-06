@@ -407,15 +407,19 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
     let patch_vz = Array3::from_shape_fn((2, 3, 4), |(k, j, i)| (k * 100 + j * 10 + i + 1) as f32);
     sim.write_data(
         &patch_vz,
-        WriteSpec::subvolume(FieldTarget::Voltage(Axis3D::Z), [5, 6, 7], [4, 3, 2]),
+        WriteSpec::subvolume(
+            FieldTarget::Voltage(Axis3D::Z),
+            Vector3::new(5, 6, 7),
+            Vector3::new(4, 3, 2),
+        ),
     )
     .unwrap();
     let read_patch = into_3d(
         sim.read_data(ReadSpec::subvolume(
             FieldTarget::Voltage(Axis3D::Z),
-            [5, 6, 7],
-            Some([4, 3, 2]),
-            [1, 1, 1],
+            Vector3::new(5, 6, 7),
+            Some(Vector3::new(4, 3, 2)),
+            Vector3::new(1, 1, 1),
         ))
         .unwrap()
         .await
@@ -432,8 +436,8 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
         &zeros_rx,
         WriteSpec::subvolume(
             FieldTarget::Resistance(Axis3D::X),
-            [0, 0, sheet_z],
-            [size.x, size.y + 1, 1],
+            Vector3::new(0, 0, sheet_z),
+            Vector3::new(size.x, size.y + 1, 1),
         ),
     )
     .unwrap();
@@ -441,8 +445,8 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
         &zeros_ry,
         WriteSpec::subvolume(
             FieldTarget::Resistance(Axis3D::Y),
-            [0, 0, sheet_z],
-            [size.x + 1, size.y, 1],
+            Vector3::new(0, 0, sheet_z),
+            Vector3::new(size.x + 1, size.y, 1),
         ),
     )
     .unwrap();
@@ -490,8 +494,8 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
         &open_rx,
         WriteSpec::subvolume(
             FieldTarget::Resistance(Axis3D::X),
-            [0, 0, sheet_z],
-            [size.x, size.y + 1, 1],
+            Vector3::new(0, 0, sheet_z),
+            Vector3::new(size.x, size.y + 1, 1),
         ),
     )
     .unwrap();
@@ -499,8 +503,8 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
         &open_ry,
         WriteSpec::subvolume(
             FieldTarget::Resistance(Axis3D::Y),
-            [0, 0, sheet_z],
-            [size.x + 1, size.y, 1],
+            Vector3::new(0, 0, sheet_z),
+            Vector3::new(size.x + 1, size.y, 1),
         ),
     )
     .unwrap();
@@ -529,15 +533,19 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
     let l_patch = Array3::<f32>::from_elem((1, 1, 1), custom_l);
     sim.write_data(
         &l_patch,
-        WriteSpec::subvolume(FieldTarget::Inductance(Axis3D::X), [8, 8, 8], [1, 1, 1]),
+        WriteSpec::subvolume(
+            FieldTarget::Inductance(Axis3D::X),
+            Vector3::new(8, 8, 8),
+            Vector3::new(1, 1, 1),
+        ),
     )
     .unwrap();
     let phi_got = sim
         .read_data(ReadSpec::subvolume(
             FieldTarget::Phi(Axis3D::X),
-            [8, 8, 8],
-            Some([1, 1, 1]),
-            [1, 1, 1],
+            Vector3::new(8, 8, 8),
+            Some(Vector3::new(1, 1, 1)),
+            Vector3::new(1, 1, 1),
         ))
         .unwrap()
         .await

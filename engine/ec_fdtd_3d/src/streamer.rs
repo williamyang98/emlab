@@ -11,10 +11,11 @@ use std::{
     task::{Context, Poll},
 };
 
+use cgmath::Vector3;
 use gpu_common::{
     GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
     ndgpuarray::GpuBufferBinding,
-    primitives::{AsNdArrayShape, Axis3D},
+    primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
 use ndarray::{ArrayD, IxDyn};
 
@@ -39,19 +40,20 @@ pub enum OverflowPolicy {
 
 /// Specification of one 2D slice, 3D ROI, or full 3D field channel to extract from [`FieldData`].
 ///
-/// Coordinates `offset`, `out_size`, and `stride` use `(x, y, z)` axis order. Extracted outputs
-/// use `(z, y, x)` C-order (with the sliced axis squeezed for 2D slices).
+/// All 3D coordinates (`offset`, `out_size`, `stride`, `field_shape`) use [`Vector3<usize>`] in
+/// `(x, y, z)` order. Extracted outputs use C-order `(z, y, x)` (with the sliced axis squeezed
+/// for 2D slices).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StreamChannelSpec {
     pub name: String,
     pub field: FieldTarget,
-    /// Start index `[x, y, z]` inside the source field.
-    pub offset: [usize; 3],
-    /// Number of sampled elements `[out_x, out_y, out_z]`.
-    pub out_size: [usize; 3],
-    /// Sampling stride `[stride_x, stride_y, stride_z]` (each >= 1).
-    pub stride: [usize; 3],
-    /// Output ndarray shape (2D for slices, 3D for subvolumes / full fields).
+    /// Start index `(x, y, z)` inside the source field.
+    pub offset: Vector3<usize>,
+    /// Number of sampled elements `(out_x, out_y, out_z)`.
+    pub out_size: Vector3<usize>,
+    /// Sampling stride `(stride_x, stride_y, stride_z)` (each >= 1).
+    pub stride: Vector3<usize>,
+    /// Output ndarray C-order shape (2D for slices, 3D `[out_z, out_y, out_x]` for subvolumes).
     pub output_shape: Vec<usize>,
 }
 
@@ -62,9 +64,8 @@ impl StreamChannelSpec {
         axis: Axis3D,
         index: usize,
         stride_2d: [usize; 2],
-        field_shape: [usize; 3],
+        field_shape: Vector3<usize>,
     ) -> FdtdResult<Self> {
-        let [nz, ny, nx] = field_shape;
         let [s0, s1] = stride_2d;
         if s0 == 0 || s1 == 0 {
             return Err(FdtdError::InvalidRange(format!(
@@ -73,34 +74,52 @@ impl StreamChannelSpec {
         }
         let (offset, out_size, stride, output_shape) = match axis {
             Axis3D::Z => {
-                if index >= nz {
+                if index >= field_shape.z {
                     return Err(FdtdError::InvalidRange(format!(
-                        "Z slice index {index} out of bounds for nz={nz}"
+                        "Z slice index {index} out of bounds for nz={}",
+                        field_shape.z
                     )));
                 }
-                let ox = nx.div_ceil(s1);
-                let oy = ny.div_ceil(s0);
-                ([0, 0, index], [ox, oy, 1], [s1, s0, 1], vec![oy, ox])
+                let ox = field_shape.x.div_ceil(s1);
+                let oy = field_shape.y.div_ceil(s0);
+                (
+                    Vector3::new(0, 0, index),
+                    Vector3::new(ox, oy, 1),
+                    Vector3::new(s1, s0, 1),
+                    vec![oy, ox],
+                )
             }
             Axis3D::Y => {
-                if index >= ny {
+                if index >= field_shape.y {
                     return Err(FdtdError::InvalidRange(format!(
-                        "Y slice index {index} out of bounds for ny={ny}"
+                        "Y slice index {index} out of bounds for ny={}",
+                        field_shape.y
                     )));
                 }
-                let ox = nx.div_ceil(s1);
-                let oz = nz.div_ceil(s0);
-                ([0, index, 0], [ox, 1, oz], [s1, 1, s0], vec![oz, ox])
+                let ox = field_shape.x.div_ceil(s1);
+                let oz = field_shape.z.div_ceil(s0);
+                (
+                    Vector3::new(0, index, 0),
+                    Vector3::new(ox, 1, oz),
+                    Vector3::new(s1, 1, s0),
+                    vec![oz, ox],
+                )
             }
             Axis3D::X => {
-                if index >= nx {
+                if index >= field_shape.x {
                     return Err(FdtdError::InvalidRange(format!(
-                        "X slice index {index} out of bounds for nx={nx}"
+                        "X slice index {index} out of bounds for nx={}",
+                        field_shape.x
                     )));
                 }
-                let oy = ny.div_ceil(s1);
-                let oz = nz.div_ceil(s0);
-                ([index, 0, 0], [1, oy, oz], [1, s1, s0], vec![oz, oy])
+                let oy = field_shape.y.div_ceil(s1);
+                let oz = field_shape.z.div_ceil(s0);
+                (
+                    Vector3::new(index, 0, 0),
+                    Vector3::new(1, oy, oz),
+                    Vector3::new(1, s1, s0),
+                    vec![oz, oy],
+                )
             }
         };
         let spec = Self {
@@ -118,44 +137,46 @@ impl StreamChannelSpec {
     pub fn subvolume(
         name: impl Into<String>,
         field: FieldTarget,
-        offset: [usize; 3],
-        box_size: Option<[usize; 3]>,
-        stride: [usize; 3],
-        field_shape: [usize; 3],
+        offset: Vector3<usize>,
+        box_size: Option<Vector3<usize>>,
+        stride: Vector3<usize>,
+        field_shape: Vector3<usize>,
     ) -> FdtdResult<Self> {
-        let [nz, ny, nx] = field_shape;
-        if stride[0] == 0 || stride[1] == 0 || stride[2] == 0 {
-            return Err(FdtdError::InvalidRange(format!(
-                "Subvolume stride must be >= 1 on every axis (got {stride:?})"
-            )));
+        for axis in Axis3D::ALL {
+            if *stride.get_axis(axis) == 0 {
+                return Err(FdtdError::InvalidRange(format!(
+                    "Subvolume stride must be >= 1 on every axis (got {stride:?})"
+                )));
+            }
+            if *offset.get_axis(axis) >= *field_shape.get_axis(axis) {
+                return Err(FdtdError::InvalidRange(format!(
+                    "Subvolume offset {offset:?} out of bounds for field size {field_shape:?}"
+                )));
+            }
         }
-        if offset[0] >= nx || offset[1] >= ny || offset[2] >= nz {
-            return Err(FdtdError::InvalidRange(format!(
-                "Subvolume offset {offset:?} out of bounds for field size ({nx}, {ny}, {nz})"
-            )));
-        }
-        let avail = [nx - offset[0], ny - offset[1], nz - offset[2]];
+        let avail = Vector3::from_axes(|a| *field_shape.get_axis(a) - *offset.get_axis(a));
         let span = box_size.unwrap_or(avail);
-        if span[0] == 0 || span[1] == 0 || span[2] == 0 {
-            return Err(FdtdError::InvalidRange(format!(
-                "Subvolume size must be > 0 on every axis (got {span:?})"
-            )));
+        for axis in Axis3D::ALL {
+            let s = *span.get_axis(axis);
+            if s == 0 {
+                return Err(FdtdError::InvalidRange(format!(
+                    "Subvolume size must be > 0 on every axis (got {span:?})"
+                )));
+            }
+            if s > *avail.get_axis(axis) {
+                return Err(FdtdError::InvalidRange(format!(
+                    "Subvolume offset {offset:?} + size {span:?} exceeds field size {field_shape:?}"
+                )));
+            }
         }
-        if span[0] > avail[0] || span[1] > avail[1] || span[2] > avail[2] {
-            return Err(FdtdError::InvalidRange(format!(
-                "Subvolume offset {offset:?} + size {span:?} exceeds field size ({nx}, {ny}, {nz})"
-            )));
-        }
-        let ox = span[0].div_ceil(stride[0]);
-        let oy = span[1].div_ceil(stride[1]);
-        let oz = span[2].div_ceil(stride[2]);
+        let out_size = Vector3::from_axes(|a| span.get_axis(a).div_ceil(*stride.get_axis(a)));
         let spec = Self {
             name: name.into(),
             field,
             offset,
-            out_size: [ox, oy, oz],
+            out_size,
             stride,
-            output_shape: vec![oz, oy, ox],
+            output_shape: out_size.into_ndarray_shape().to_vec(),
         };
         spec.validate(field_shape)?;
         Ok(spec)
@@ -164,39 +185,47 @@ impl StreamChannelSpec {
     pub fn full_field(
         name: impl Into<String>,
         field: FieldTarget,
-        field_shape: [usize; 3],
+        field_shape: Vector3<usize>,
     ) -> FdtdResult<Self> {
-        Self::subvolume(name, field, [0, 0, 0], None, [1, 1, 1], field_shape)
+        Self::subvolume(
+            name,
+            field,
+            Vector3::new(0, 0, 0),
+            None,
+            Vector3::new(1, 1, 1),
+            field_shape,
+        )
     }
 
     pub fn num_elements(&self) -> usize {
-        self.out_size[0] * self.out_size[1] * self.out_size[2]
+        self.out_size.x * self.out_size.y * self.out_size.z
     }
 
-    pub fn validate(&self, field_shape: [usize; 3]) -> FdtdResult<()> {
-        let [nz, ny, nx] = field_shape;
-        for ax in 0..3 {
-            if self.out_size[ax] == 0 {
+    pub fn validate(&self, field_shape: Vector3<usize>) -> FdtdResult<()> {
+        for axis in Axis3D::ALL {
+            let out = *self.out_size.get_axis(axis);
+            let st = *self.stride.get_axis(axis);
+            if out == 0 {
                 return Err(FdtdError::InvalidRange(format!(
                     "Channel '{}' out_size must be > 0",
                     self.name
                 )));
             }
-            if self.stride[ax] == 0 {
+            if st == 0 {
                 return Err(FdtdError::InvalidRange(format!(
                     "Channel '{}' stride must be >= 1",
                     self.name
                 )));
             }
-        }
-        let max_x = self.offset[0] + (self.out_size[0] - 1) * self.stride[0];
-        let max_y = self.offset[1] + (self.out_size[1] - 1) * self.stride[1];
-        let max_z = self.offset[2] + (self.out_size[2] - 1) * self.stride[2];
-        if max_x >= nx || max_y >= ny || max_z >= nz {
-            return Err(FdtdError::InvalidRange(format!(
-                "Channel '{}' max sample ({max_x}, {max_y}, {max_z}) exceeds field bounds ({nx}, {ny}, {nz})",
-                self.name
-            )));
+            let max_idx = *self.offset.get_axis(axis) + (out - 1) * st;
+            if max_idx >= *field_shape.get_axis(axis) {
+                return Err(FdtdError::InvalidRange(format!(
+                    "Channel '{}' max sample along {} ({max_idx}) exceeds field bound ({})",
+                    self.name,
+                    axis.label(),
+                    field_shape.get_axis(axis)
+                )));
+            }
         }
         let expected_elems: usize = self.output_shape.iter().product();
         if expected_elems != self.num_elements() {
@@ -210,31 +239,29 @@ impl StreamChannelSpec {
         Ok(())
     }
 
-    pub(crate) fn is_full_contiguous(&self, field_shape: [usize; 3]) -> bool {
-        let [nz, ny, nx] = field_shape;
-        self.offset == [0, 0, 0]
-            && self.stride == [1, 1, 1]
-            && self.out_size == [nx, ny, nz]
+    pub(crate) fn is_full_contiguous(&self, field_shape: Vector3<usize>) -> bool {
+        self.offset == Vector3::new(0, 0, 0)
+            && self.stride == Vector3::new(1, 1, 1)
+            && self.out_size == field_shape
     }
 
-    pub(crate) fn to_extract_params(&self, field_shape: [usize; 3], dst_offset: u32) -> ExtractParams {
-        let [nz, ny, nx] = field_shape;
+    pub(crate) fn to_extract_params(&self, field_shape: Vector3<usize>, dst_offset: u32) -> ExtractParams {
         ExtractParams {
-            src_size_x: nx as u32,
-            src_size_y: ny as u32,
-            src_size_z: nz as u32,
+            src_size_x: field_shape.x as u32,
+            src_size_y: field_shape.y as u32,
+            src_size_z: field_shape.z as u32,
             dst_offset,
-            offset_x: self.offset[0] as u32,
-            offset_y: self.offset[1] as u32,
-            offset_z: self.offset[2] as u32,
+            offset_x: self.offset.x as u32,
+            offset_y: self.offset.y as u32,
+            offset_z: self.offset.z as u32,
             _pad0: 0,
-            out_size_x: self.out_size[0] as u32,
-            out_size_y: self.out_size[1] as u32,
-            out_size_z: self.out_size[2] as u32,
+            out_size_x: self.out_size.x as u32,
+            out_size_y: self.out_size.y as u32,
+            out_size_z: self.out_size.z as u32,
             _pad1: 0,
-            stride_x: self.stride[0] as u32,
-            stride_y: self.stride[1] as u32,
-            stride_z: self.stride[2] as u32,
+            stride_x: self.stride.x as u32,
+            stride_y: self.stride.y as u32,
+            stride_z: self.stride.z as u32,
             _pad2: 0,
         }
     }
@@ -313,7 +340,7 @@ pub fn encode_read_channel(
     spec: &StreamChannelSpec,
 ) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
     let src = field_data.target_array(spec.field);
-    let field_shape = src.shape;
+    let field_shape = Vector3::from_ndarray_shape(&src.shape);
     spec.validate(field_shape)?;
     let num_elements = spec.num_elements();
     let byte_len = (num_elements * std::mem::size_of::<f32>()) as u64;
@@ -470,10 +497,7 @@ impl FieldStreamer {
     }
 
     pub fn add_channel(&mut self, spec: StreamChannelSpec) -> FdtdResult<usize> {
-        let field_shape = self
-            .field_data
-            .target_shape(spec.field)
-            .into_ndarray_shape();
+        let field_shape = self.field_data.target_shape(spec.field);
         spec.validate(field_shape)?;
         if self.channels.iter().any(|c| c.spec.name == spec.name) {
             return Err(FdtdError::InvalidRange(format!(
@@ -551,10 +575,7 @@ impl FieldStreamer {
         }
 
         for ch in &mut self.channels {
-            let field_shape = self
-                .field_data
-                .target_shape(ch.spec.field)
-                .into_ndarray_shape();
+            let field_shape = self.field_data.target_shape(ch.spec.field);
             ch.spec.validate(field_shape)?;
             let desired = ch.spec.to_extract_params(field_shape, ch.dst_offset as u32);
             if bytemuck::bytes_of(&ch.params.cpu) != bytemuck::bytes_of(&desired) {
@@ -577,11 +598,9 @@ impl FieldStreamer {
         };
 
         let single_full = self.channels.len() == 1
-            && self.channels[0].spec.is_full_contiguous(
-                self.field_data
-                    .target_shape(self.channels[0].spec.field)
-                    .into_ndarray_shape(),
-            );
+            && self.channels[0]
+                .spec
+                .is_full_contiguous(self.field_data.target_shape(self.channels[0].spec.field));
 
         let readback = if single_full {
             let src = self.field_data.target_array(self.channels[0].spec.field);
