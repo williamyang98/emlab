@@ -2060,7 +2060,7 @@ impl PySimulation {
                 .inner
                 .sample_probes(&scalar_refs)
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            for (idx, ticket) in scalar_indices.into_iter().zip(tickets.into_iter()) {
+            for (idx, ticket) in scalar_indices.into_iter().zip(tickets) {
                 out[idx] = Some(Py::new(py, PyProbeTicket::new(ticket))?.into_any());
             }
         }
@@ -2168,7 +2168,7 @@ impl PySimulation {
                 .inner
                 .flush_probes(&scalar_refs)
                 .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-            for (idx, ticket) in scalar_indices.into_iter().zip(tickets.into_iter()) {
+            for (idx, ticket) in scalar_indices.into_iter().zip(tickets) {
                 out[idx] = Some(Py::new(py, PyProbeTicket::new(ticket))?.into_any());
             }
         }

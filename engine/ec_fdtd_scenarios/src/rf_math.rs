@@ -76,7 +76,7 @@ pub fn irfft_real(spectrum: &[Complex64], nfft: usize) -> Vec<f64> {
     );
     let mut buf = vec![Complex64::ZERO; nfft];
     buf[..expected_bins].copy_from_slice(&spectrum[..expected_bins]);
-    for k in 1..((nfft + 1) / 2) {
+    for k in 1..nfft.div_ceil(2) {
         buf[nfft - k] = spectrum[k].conj();
     }
     ifft_inplace(&mut buf);
@@ -436,8 +436,8 @@ pub fn cascaded_line_sparams(
         if feed_length_m > 0.0 {
             let beta_feed = 2.0 * PI * f * eps_f.sqrt() / C0_SI;
             let phase = Complex64::cis(-beta_feed * feed_length_m);
-            s11_val = s11_val * phase;
-            s21_val = s21_val * phase;
+            s11_val *= phase;
+            s21_val *= phase;
         }
         s11.push(s11_val);
         s21.push(s21_val);

@@ -267,8 +267,7 @@ impl SlotAntennaScenario {
 
         // Broadband Gaussian pulse (amplitude 1.0 A; zero DC tail after ~120 steps)
         let n_wf = spec.recommended_steps.max(400);
-        let base_gauss = recommended_gaussian_pulse(dt, spec.f_max_hz, n_wf, 1.0, 20.0, 4.5);
-        let waveform: Vec<f32> = base_gauss.iter().map(|&v| v as f32).collect();
+        let waveform: Vec<f32> = recommended_gaussian_pulse(dt, spec.f_max_hz, n_wf, 1.0, 20.0, 4.5);
 
         Ok((
             sim,

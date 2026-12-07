@@ -1753,7 +1753,7 @@ impl WasmSimulation {
         &mut self,
         handle: &WasmNtffProbeHandle,
     ) -> Result<Promise, JsValue> {
-        let _ = self.inner.sample_probe(&handle.inner).map_err(js_err)?;
+        drop(self.inner.sample_probe(&handle.inner).map_err(js_err)?);
         Ok(Promise::resolve(&JsValue::UNDEFINED))
     }
 

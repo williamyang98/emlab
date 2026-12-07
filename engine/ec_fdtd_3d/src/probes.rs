@@ -594,6 +594,7 @@ struct InFlightBatch {
 }
 
 impl InFlightBatch {
+    #[allow(clippy::arc_with_non_send_sync)]
     fn new(readback: GpuReadback<Vec<ProbeSample<f32>>>, batch_len: usize) -> Arc<Mutex<Self>> {
         Arc::new(Mutex::new(Self {
             readback: Some(readback),
@@ -724,6 +725,7 @@ pub(crate) struct ProbeShared {
 }
 
 impl ProbeShared {
+    #[allow(clippy::arc_with_non_send_sync)]
     fn new(bank_id: u64, id: usize, spec: ProbeSpec) -> Arc<Self> {
         let history = Vec::with_capacity(spec.history_capacity);
         Arc::new(Self {

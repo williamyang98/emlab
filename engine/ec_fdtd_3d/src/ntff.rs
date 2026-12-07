@@ -496,7 +496,7 @@ impl NtffSurfaceData {
         for fp in &self.faces {
             let s = fp.face.sign();
             let n_cells = fp.u_len * fp.v_len;
-            for f in 0..nf {
+            for (f, p_slot) in p_rad.iter_mut().enumerate() {
                 let base = f * n_cells;
                 let mut face_sum = 0.0f64;
                 for c in 0..n_cells {
@@ -508,7 +508,7 @@ impl NtffSurfaceData {
                     let cross_re = (e1 * h2.conj() - e2 * h1.conj()).re;
                     face_sum += s * cross_re * fp.areas_m2[c];
                 }
-                p_rad[f] += 0.5 * face_sum;
+                *p_slot += 0.5 * face_sum;
             }
         }
         p_rad
@@ -553,12 +553,8 @@ impl NtffSurfaceData {
 
         for f in 0..nf {
             let k0 = 2.0 * PI * self.freqs_hz[f] / C0_SI;
-            for item in &mut n_vec {
-                *item = [Complex64::ZERO; 3];
-            }
-            for item in &mut l_vec {
-                *item = [Complex64::ZERO; 3];
-            }
+            n_vec.fill([Complex64::ZERO; 3]);
+            l_vec.fill([Complex64::ZERO; 3]);
 
             for fp in &self.faces {
                 let s = fp.face.sign();
@@ -736,8 +732,7 @@ impl ReadbackDecoder for FarFieldGpuDecoder {
         let mut directivity = Vec::with_capacity(nf * na);
         let mut directivity_dbi = Vec::with_capacity(nf * na);
 
-        for f in 0..nf {
-            let pr = radiated_power[f];
+        for (f, &pr) in radiated_power.iter().enumerate() {
             for a in 0..na {
                 let idx = f * na + a;
                 let base = idx * 4;
@@ -807,8 +802,7 @@ impl ReadbackDecoder for NtffSurfaceDecoder {
             let mut h1 = Vec::with_capacity(total);
             let mut h2 = Vec::with_capacity(total);
 
-            for f in 0..nf {
-                let h_scale = h_phase_and_sign[f];
+            for (f, &h_scale) in h_phase_and_sign.iter().enumerate() {
                 for c in 0..n_cells {
                     let base = lay.accum_base_f32 + (f * n_cells + c) * 8;
                     let v1 = Complex64::new(raw[base] as f64, raw[base + 1] as f64);

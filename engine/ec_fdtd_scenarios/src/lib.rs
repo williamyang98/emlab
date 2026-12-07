@@ -486,9 +486,10 @@ pub fn encode_scenario_steps<S: Scenario + ?Sized>(sim: &mut Simulation, scenari
                     .expect("scenario probe handles are valid");
             }
             for ntff in &ntff_probes {
-                let _ = sim
-                    .sample_probe(ntff)
-                    .expect("scenario NTFF probe handle is valid");
+                drop(
+                    sim.sample_probe(ntff)
+                        .expect("scenario NTFF probe handle is valid"),
+                );
             }
         }
         if after_step.is_multiple_of(64) {
