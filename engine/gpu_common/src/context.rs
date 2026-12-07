@@ -132,6 +132,11 @@ impl GpuContext {
         &self.staging_pool
     }
 
+    /// Updates the idle `MAP_READ` staging buffer cache budget (in bytes) for this context.
+    pub fn set_staging_pool_budget_bytes(&self, max_bytes: u64) {
+        self.staging_pool.set_max_cached_bytes(max_bytes);
+    }
+
     pub fn upload_pool(&self) -> &Arc<UploadArenaPool> {
         &self.upload_pool
     }

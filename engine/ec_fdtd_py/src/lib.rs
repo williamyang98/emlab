@@ -102,8 +102,12 @@ pub struct PyGpuContext {
 #[pymethods]
 impl PyGpuContext {
     #[new]
-    #[pyo3(signature = (strict_webgpu_limits = false))]
-    fn new(py: Python<'_>, strict_webgpu_limits: bool) -> PyResult<Self> {
+    #[pyo3(signature = (strict_webgpu_limits = false, staging_pool_mb = None))]
+    fn new(
+        py: Python<'_>,
+        strict_webgpu_limits: bool,
+        staging_pool_mb: Option<u64>,
+    ) -> PyResult<Self> {
         let inner = py
             .detach(|| {
                 if strict_webgpu_limits {
@@ -116,6 +120,9 @@ impl PyGpuContext {
                 }
             })
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        if let Some(mb) = staging_pool_mb {
+            inner.set_staging_pool_budget_bytes(mb.saturating_mul(1024 * 1024));
+        }
         Ok(Self { inner })
     }
 

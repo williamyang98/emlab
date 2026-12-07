@@ -1,9 +1,21 @@
-"""Option 2 demo: headless GPU offscreen rendering, dynamic camera programming,
-profiling (FDTD-only vs sync vs pipelined async), and zero-dependency video export.
+"""Headless GPU offscreen rendering, dynamic camera programming, and O(1)-RAM streaming video export.
+
+Demonstrates a 3-stage bounded streaming pipeline that overlaps GPU FDTD stepping/rendering,
+pooled GPU->CPU texture readbacks, and video encoding in constant memory even for 1024+ frames
+at 1080p/4K:
+
+  [Stage 1: GPU Producer (asyncio)]
+     sim.step() x K -> sim.render(renderer, target) -> target.read_to_cpu(stream) -> sim.flush()
+           |  asyncio.Queue(maxsize=max_in_flight)   (bounds GPU staging buffers)
+  [Stage 2: Readback Drainer (asyncio)]
+     frame = await ticket                            (releases GPU StagingLease immediately)
+           |  queue.Queue(maxsize=encode_queue)      (bounds CPU frames in RAM + backpressure)
+  [Stage 3: Streaming Encoder (OS Thread / ffmpeg subprocess)]
+     writer.append_rgba(frame) -> disk / ffmpeg stdin (O(1) RAM)
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_headless_video.py
-    python engine/ec_fdtd_py/examples/demo_headless_video.py --width 640 --height 360 --frames 90 --out video.avi
+    python engine/ec_fdtd_py/examples/demo_headless_video.py --width 1920 --height 1080 --frames 1024 --out video.mp4 --skip-benchmark
     python engine/ec_fdtd_py/examples/demo_headless_video.py --view slice --out slice.apng
 """
 
@@ -11,14 +23,17 @@ from __future__ import annotations
 
 import argparse
 import asyncio
-from collections import deque
+from io import BufferedWriter
 import math
 from pathlib import Path
+import queue
 import shutil
 import struct
 import subprocess
 import tempfile
+import threading
 import time
+from typing import Protocol
 import zlib
 
 import numpy as np
@@ -28,12 +43,24 @@ import ec_fdtd
 
 
 # ---------------------------------------------------------------------------
-# Zero-dependency video exporters (.avi, .apng, plus optional ffmpeg .mp4)
+# O(1)-RAM streaming video writers (.avi, .apng, and ffmpeg .mp4/.mkv/.webm)
 # ---------------------------------------------------------------------------
 
 
-class UncompressedAviWriter:
-    """Writes standard uncompressed 24-bit BGR RIFF AVI playable in VLC / Media Player / FFmpeg."""
+class StreamingFrameWriter(Protocol):
+    def append_rgba(self, rgba: NDArray[np.uint8]) -> None: ...
+    def close(self) -> int: ...
+
+
+class StreamingAviWriter:
+    """Streams uncompressed 24-bit BGR RIFF AVI directly to disk in O(1) RAM.
+
+    Writes placeholder RIFF/hdrl/movi headers on open, streams each `00db` frame chunk directly
+    to disk while keeping only the 16-byte `idx1` offset entry per frame, and seeks back on
+    `close()` to patch the final chunk sizes.
+    """
+
+    _MAX_RIFF_BYTES = 0xFFFF_FFFF
 
     def __init__(self, path: Path, width: int, height: int, fps: int = 30) -> None:
         self.path = path
@@ -42,35 +69,27 @@ class UncompressedAviWriter:
         self.fps = max(1, int(fps))
         self.row_stride = ((width * 3 + 3) // 4) * 4
         self.frame_size = self.row_stride * height
-        self._frames: list[bytes] = []
+        self._frame_count = 0
+        self._movi_payload_bytes = 4  # starts with b"movi"
+        self._idx1_entries = bytearray()
+        self._pad_buf = np.zeros((height, self.row_stride), dtype=np.uint8) if (self.row_stride > width * 3) else None
 
-    def append_rgba(self, rgba: NDArray[np.uint8]) -> None:
-        h, w, c = rgba.shape
-        if (w, h, c) != (self.width, self.height, 4):
-            raise ValueError(f"Expected frame shape {(self.height, self.width, 4)}, got {rgba.shape}")
-        # AVI BI_RGB bottom-up BGR24 rows padded to 4-byte boundary.
-        bgr = np.ascontiguousarray(rgba[::-1, :, 2::-1])
-        pad = self.row_stride - self.width * 3
-        if pad > 0:
-            padded = np.zeros((self.height, self.row_stride), dtype=np.uint8)
-            padded[:, : self.width * 3] = bgr.reshape(self.height, self.width * 3)
-            self._frames.append(padded.tobytes())
-        else:
-            self._frames.append(bgr.tobytes())
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._fp: BufferedWriter = self.path.open("wb")
+        self._header_bytes = self._build_header(frame_count=0, riff_size=0, movi_size=4)
+        self._fp.write(self._header_bytes)
 
-    def close(self) -> int:
-        n = len(self._frames)
+    def _build_header(self, frame_count: int, riff_size: int, movi_size: int) -> bytes:
         us_per_frame = int(round(1_000_000 / self.fps))
         max_bytes_per_sec = self.frame_size * self.fps
 
-        # Main AVI header (avih, 56 bytes)
         avih = struct.pack(
             "<14I",
             us_per_frame,
             max_bytes_per_sec,
             0,
             0x10,  # AVIF_HASINDEX
-            n,
+            frame_count,
             0,
             1,  # 1 stream
             self.frame_size,
@@ -81,7 +100,6 @@ class UncompressedAviWriter:
             0,
             0,
         )
-        # Stream header (strh, 56 bytes)
         strh = struct.pack(
             "<4s4sIHHIIIIIIII4h",
             b"vids",
@@ -93,7 +111,7 @@ class UncompressedAviWriter:
             1,
             self.fps,
             0,
-            n,
+            frame_count,
             self.frame_size,
             0xFFFFFFFF,
             0,
@@ -102,7 +120,6 @@ class UncompressedAviWriter:
             self.width,
             self.height,
         )
-        # BITMAPINFOHEADER (strf, 40 bytes)
         strf = struct.pack(
             "<IiiHHIIiiII",
             40,
@@ -127,117 +144,207 @@ class UncompressedAviWriter:
 
         strl = riff_list(b"strl", chunk(b"strh", strh) + chunk(b"strf", strf))
         hdrl = riff_list(b"hdrl", chunk(b"avih", avih) + strl)
+        return (
+            b"RIFF"
+            + struct.pack("<I", riff_size)
+            + b"AVI "
+            + hdrl
+            + b"LIST"
+            + struct.pack("<I", movi_size)
+            + b"movi"
+        )
 
-        movi_chunks = bytearray()
-        idx1_entries = bytearray()
-        offset = 4  # relative to 'movi'
-        for raw in self._frames:
-            frame_chunk = chunk(b"00db", raw)
-            movi_chunks.extend(frame_chunk)
-            idx1_entries.extend(struct.pack("<4sIII", b"00db", 0x10, offset, len(raw)))
-            offset += len(frame_chunk)
+    def append_rgba(self, rgba: NDArray[np.uint8]) -> None:
+        h, w, c = rgba.shape
+        if (w, h, c) != (self.width, self.height, 4):
+            raise ValueError(f"Expected frame shape {(self.height, self.width, 4)}, got {rgba.shape}")
+        bgr = np.ascontiguousarray(rgba[::-1, :, 2::-1])
+        pad_byte = b"\x00" if (self.frame_size & 1) else b""
+        chunk_total = 8 + self.frame_size + len(pad_byte)
+        projected = len(self._header_bytes) + self._movi_payload_bytes + chunk_total + len(self._idx1_entries) + 24
+        if projected > self._MAX_RIFF_BYTES:
+            raise RuntimeError(
+                "Uncompressed RIFF AVI exceeded its 4 GiB container limit; "
+                "use .mp4 (ffmpeg) or .apng for high-resolution / long recordings."
+            )
 
-        movi = riff_list(b"movi", bytes(movi_chunks))
-        idx1 = chunk(b"idx1", bytes(idx1_entries))
-        body = b"AVI " + hdrl + movi + idx1
-        riff = b"RIFF" + struct.pack("<I", len(body)) + body
+        offset = self._movi_payload_bytes
+        self._fp.write(b"00db")
+        self._fp.write(struct.pack("<I", self.frame_size))
+        if self._pad_buf is not None:
+            self._pad_buf[:, : self.width * 3] = bgr.reshape(self.height, self.width * 3)
+            self._fp.write(memoryview(self._pad_buf))
+        else:
+            self._fp.write(memoryview(bgr))
+        if pad_byte:
+            self._fp.write(pad_byte)
+
+        self._idx1_entries.extend(struct.pack("<4sIII", b"00db", 0x10, offset, self.frame_size))
+        self._movi_payload_bytes += chunk_total
+        self._frame_count += 1
+
+    def close(self) -> int:
+        try:
+            self._fp.write(b"idx1")
+            self._fp.write(struct.pack("<I", len(self._idx1_entries)))
+            self._fp.write(self._idx1_entries)
+            if len(self._idx1_entries) & 1:
+                self._fp.write(b"\x00")
+
+            total_size = self._fp.tell()
+            riff_size = total_size - 8
+            if riff_size > self._MAX_RIFF_BYTES:
+                raise RuntimeError("RIFF AVI exceeded 4 GiB container limit")
+            patched = self._build_header(
+                frame_count=self._frame_count,
+                riff_size=riff_size,
+                movi_size=self._movi_payload_bytes,
+            )
+            self._fp.seek(0)
+            self._fp.write(patched)
+            return total_size
+        finally:
+            self._fp.close()
+
+
+class StreamingApngWriter:
+    """Streams an animated PNG (.apng) directly to disk in O(1) RAM using stdlib zlib."""
+
+    def __init__(self, path: Path, width: int, height: int, fps: int = 30) -> None:
+        self.path = path
+        self.width = width
+        self.height = height
+        self.delay_num = 1
+        self.delay_den = max(1, int(fps))
+        self._frame_count = 0
+        self._seq = 0
+        self._scanline_buf = np.empty((height, width * 4 + 1), dtype=np.uint8)
+        self._scanline_buf[:, 0] = 0
 
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_bytes(riff)
-        return len(riff)
+        self._fp: BufferedWriter = self.path.open("wb")
+        self._fp.write(b"\x89PNG\r\n\x1a\n")
+        ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)  # 8-bit RGBA
+        self._fp.write(self._png_chunk(b"IHDR", ihdr))
+        self._actl_offset = self._fp.tell()
+        self._fp.write(self._png_chunk(b"acTL", struct.pack(">II", 0, 0)))
 
-
-def write_apng(path: Path, frames: list[NDArray[np.uint8]], fps: int = 30) -> int:
-    """Writes a standard animated PNG (.apng) using only stdlib zlib + struct."""
-    if not frames:
-        raise ValueError("Cannot write APNG with 0 frames")
-    height, width, _ = frames[0].shape
-    delay_num = 1
-    delay_den = max(1, int(fps))
-
-    def png_chunk(tag: bytes, data: bytes) -> bytes:
+    @staticmethod
+    def _png_chunk(tag: bytes, data: bytes) -> bytes:
         crc = zlib.crc32(tag + data) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
-    def encode_scanlines(rgba: NDArray[np.uint8]) -> bytes:
-        # Filter byte 0 (None) per scanline.
-        h, w, _ = rgba.shape
-        buf = np.empty((h, w * 4 + 1), dtype=np.uint8)
-        buf[:, 0] = 0
-        buf[:, 1:] = np.ascontiguousarray(rgba).reshape(h, w * 4)
-        return zlib.compress(buf.tobytes(), level=3)
-
-    out = bytearray(b"\x89PNG\r\n\x1a\n")
-    ihdr = struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)  # 8-bit RGBA
-    out.extend(png_chunk(b"IHDR", ihdr))
-    out.extend(png_chunk(b"acTL", struct.pack(">II", len(frames), 0)))
-
-    seq = 0
-    for idx, frame in enumerate(frames):
+    def append_rgba(self, rgba: NDArray[np.uint8]) -> None:
+        h, w, c = rgba.shape
+        if (w, h, c) != (self.width, self.height, 4):
+            raise ValueError(f"Expected frame shape {(self.height, self.width, 4)}, got {rgba.shape}")
         fctl = struct.pack(
             ">IIIIIHHBB",
-            seq,
-            width,
-            height,
+            self._seq,
+            self.width,
+            self.height,
             0,
             0,
-            delay_num,
-            delay_den,
+            self.delay_num,
+            self.delay_den,
             0,  # APNG_DISPOSE_OP_NONE
             0,  # APNG_BLEND_OP_SOURCE
         )
-        seq += 1
-        out.extend(png_chunk(b"fcTL", fctl))
-        compressed = encode_scanlines(frame)
-        if idx == 0:
-            out.extend(png_chunk(b"IDAT", compressed))
+        self._seq += 1
+        self._fp.write(self._png_chunk(b"fcTL", fctl))
+
+        self._scanline_buf[:, 1:] = np.ascontiguousarray(rgba).reshape(h, w * 4)
+        compressed = zlib.compress(memoryview(self._scanline_buf), level=3)
+        if self._frame_count == 0:
+            self._fp.write(self._png_chunk(b"IDAT", compressed))
         else:
-            out.extend(png_chunk(b"fdAT", struct.pack(">I", seq) + compressed))
-            seq += 1
+            self._fp.write(self._png_chunk(b"fdAT", struct.pack(">I", self._seq) + compressed))
+            self._seq += 1
+        self._frame_count += 1
 
-    out.extend(png_chunk(b"IEND", b""))
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_bytes(bytes(out))
-    return len(out)
+    def close(self) -> int:
+        try:
+            self._fp.write(self._png_chunk(b"IEND", b""))
+            total_size = self._fp.tell()
+            self._fp.seek(self._actl_offset)
+            self._fp.write(self._png_chunk(b"acTL", struct.pack(">II", self._frame_count, 0)))
+            return total_size
+        finally:
+            self._fp.close()
 
 
-def write_ffmpeg_mp4(path: Path, frames: list[NDArray[np.uint8]], fps: int = 30) -> int:
-    ffmpeg = shutil.which("ffmpeg")
-    if ffmpeg is None:
-        raise RuntimeError("ffmpeg not found on PATH; use .avi or .apng output instead.")
-    height, width, _ = frames[0].shape
-    path.parent.mkdir(parents=True, exist_ok=True)
-    cmd = [
-        ffmpeg,
-        "-y",
-        "-f",
-        "rawvideo",
-        "-vcodec",
-        "rawvideo",
-        "-pix_fmt",
-        "rgba",
-        "-s",
-        f"{width}x{height}",
-        "-r",
-        str(fps),
-        "-i",
-        "-",
-        "-c:v",
-        "libx264",
-        "-pix_fmt",
-        "yuv420p",
-        str(path),
-    ]
-    proc = subprocess.run(
-        cmd,
-        input=b"".join(np.ascontiguousarray(f).tobytes() for f in frames),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.PIPE,
-        check=False,
-    )
-    if proc.returncode != 0:
-        raise RuntimeError(f"ffmpeg failed ({proc.returncode}): {proc.stderr.decode(errors='replace')}")
-    return path.stat().st_size
+class StreamingFfmpegMp4Writer:
+    """Streams raw RGBA frames directly into an `ffmpeg` subprocess stdin pipe in O(1) RAM."""
+
+    def __init__(self, path: Path, width: int, height: int, fps: int = 30) -> None:
+        ffmpeg = shutil.which("ffmpeg")
+        if ffmpeg is None:
+            raise RuntimeError("ffmpeg not found on PATH; use .avi or .apng output instead.")
+        self.path = path
+        self.width = width
+        self.height = height
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [
+            ffmpeg,
+            "-y",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-vcodec",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            f"{width}x{height}",
+            "-r",
+            str(max(1, int(fps))),
+            "-i",
+            "-",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            str(path),
+        ]
+        self._proc = subprocess.Popen(
+            cmd,
+            stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.PIPE,
+        )
+
+    def append_rgba(self, rgba: NDArray[np.uint8]) -> None:
+        h, w, c = rgba.shape
+        if (w, h, c) != (self.width, self.height, 4):
+            raise ValueError(f"Expected frame shape {(self.height, self.width, 4)}, got {rgba.shape}")
+        assert self._proc.stdin is not None
+        contig = np.ascontiguousarray(rgba)
+        try:
+            self._proc.stdin.write(memoryview(contig))
+        except BrokenPipeError as exc:
+            stderr = self._proc.stderr.read().decode(errors="replace") if self._proc.stderr else ""
+            raise RuntimeError(f"ffmpeg pipe closed early: {stderr}") from exc
+
+    def close(self) -> int:
+        if self._proc.stdin is not None:
+            self._proc.stdin.close()
+        stderr = self._proc.stderr.read().decode(errors="replace") if self._proc.stderr else ""
+        rc = self._proc.wait()
+        if rc != 0:
+            raise RuntimeError(f"ffmpeg failed ({rc}): {stderr}")
+        return self.path.stat().st_size
+
+
+def open_streaming_writer(path: Path, width: int, height: int, fps: int) -> StreamingFrameWriter:
+    ext = path.suffix.lower()
+    if ext == ".avi":
+        return StreamingAviWriter(path, width, height, fps=fps)
+    if ext in {".apng", ".png"}:
+        return StreamingApngWriter(path, width, height, fps=fps)
+    if ext in {".mp4", ".mkv", ".webm", ".mov"}:
+        return StreamingFfmpegMp4Writer(path, width, height, fps=fps)
+    raise ValueError(f"Unsupported output extension '{ext}'; use .mp4, .avi, or .apng")
 
 
 # ---------------------------------------------------------------------------
@@ -247,6 +354,7 @@ def write_ffmpeg_mp4(path: Path, frames: list[NDArray[np.uint8]], fps: int = 30)
 
 def build_microstrip_sim(
     ctx: ec_fdtd.GpuContext,
+    total_steps: int,
 ) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32]]:
     """Builds a 3D FR-4 microstrip wave-propagation scene with rich 3D field structure."""
     nx, ny, nz = 128, 64, 24
@@ -280,9 +388,12 @@ def build_microstrip_sim(
         label="launch",
     )
 
-    total_steps = 360
-    t = np.arange(total_steps, dtype=np.float32)
-    arg = (t - 28.0) / 7.0
+    n_steps = max(1, int(total_steps))
+    t = np.arange(n_steps, dtype=np.float32)
+    # Repeat pulses gently on long recordings so the microstrip stays visually active past 360 steps.
+    period = 240.0
+    t_mod = np.mod(t, period)
+    arg = (t_mod - 28.0) / 7.0
     pulse = (-arg * np.exp(-0.5 * arg**2) * 3.0).astype(np.float32)
     return sim, src, pulse
 
@@ -338,7 +449,7 @@ def program_slice_camera(frame_idx: int, total_frames: int, nz: int) -> ec_fdtd.
 
 
 # ---------------------------------------------------------------------------
-# Profiling runs: baseline FDTD vs sync render vs pipelined async render
+# Profiling runs: baseline FDTD vs sync render vs 3-stage streaming pipeline
 # ---------------------------------------------------------------------------
 
 
@@ -347,9 +458,8 @@ def run_baseline_fdtd(
     total_frames: int,
     steps_per_frame: int,
 ) -> float:
-    sim, src, pulse = build_microstrip_sim(ctx)
     total_steps = total_frames * steps_per_frame
-    wave = pulse[:total_steps]
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
     # Warm-up 1 step so pipelines are compiled
     sim.step()
     sim.sync()
@@ -372,21 +482,20 @@ def run_sync_render(
     view: str,
     total_frames: int,
     steps_per_frame: int,
-) -> tuple[float, list[NDArray[np.uint8]]]:
-    sim, src, pulse = build_microstrip_sim(ctx)
+) -> float:
+    """Synchronous `.wait()` baseline (discards each frame immediately to stay O(1) RAM)."""
+    total_steps = total_frames * steps_per_frame
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
     vol_renderer = ec_fdtd.VolumeRenderer(program_volume_camera(0, total_frames, sim.size))
     slice_renderer = ec_fdtd.SliceRenderer(program_slice_camera(0, total_frames, sim.size[2]))
-    total_steps = total_frames * steps_per_frame
-    wave = pulse[:total_steps]
 
     # Warm-up shaders & textures before timing
     sim.render(vol_renderer, target)
     _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
 
-    frames: list[NDArray[np.uint8]] = []
     t0 = time.perf_counter()
     for f in range(total_frames):
         s0 = f * steps_per_frame
@@ -399,33 +508,72 @@ def run_sync_render(
         else:
             slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
             sim.render(slice_renderer, target)
-        frames.append(target.read_to_cpu(stream).wait())
-    elapsed = time.perf_counter() - t0
-    return elapsed, frames
+        _frame = target.read_to_cpu(stream).wait()
+    return time.perf_counter() - t0
 
 
-async def run_async_pipelined_render(
+async def run_async_streaming_render(
     ctx: ec_fdtd.GpuContext,
     width: int,
     height: int,
     view: str,
     total_frames: int,
     steps_per_frame: int,
+    out_path: Path,
+    fps: int,
     max_in_flight: int = 3,
-) -> tuple[float, list[NDArray[np.uint8]], int]:
-    """Overlaps GPU FDTD steps with non-blocking pooled offscreen frame readbacks in asyncio."""
-    sim, src, pulse = build_microstrip_sim(ctx)
+    encode_queue_size: int = 4,
+) -> tuple[float, int, int]:
+    """3-stage bounded streaming pipeline: GPU producer -> async readback drainer -> encoder thread."""
+    total_steps = total_frames * steps_per_frame
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
     vol_renderer = ec_fdtd.VolumeRenderer(program_volume_camera(0, total_frames, sim.size))
     slice_renderer = ec_fdtd.SliceRenderer(program_slice_camera(0, total_frames, sim.size[2]))
-    total_steps = total_frames * steps_per_frame
-    wave = pulse[:total_steps]
 
-    # Warm-up
+    # Warm-up pipelines before timing
     sim.render(vol_renderer, target)
     _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
+
+    writer = open_streaming_writer(out_path, width, height, fps=fps)
+
+    # Bounded queues enforce O(1) GPU staging RAM and O(1) CPU frame RAM end-to-end.
+    readback_q: asyncio.Queue[ec_fdtd.ImageReadback | None] = asyncio.Queue(
+        maxsize=max(1, max_in_flight)
+    )
+    encode_q: queue.Queue[NDArray[np.uint8] | None] = queue.Queue(
+        maxsize=max(1, encode_queue_size)
+    )
+    encoder_error: list[BaseException] = []
+    exported_bytes = 0
+
+    def encoder_worker() -> None:
+        nonlocal exported_bytes
+        try:
+            while True:
+                frame = encode_q.get()
+                if frame is None:
+                    break
+                writer.append_rgba(frame)
+                del frame
+        except BaseException as exc:  # noqa: BLE001
+            encoder_error.append(exc)
+            # Drain queue so producer/drainer cannot deadlock on encode_q.put().
+            while True:
+                try:
+                    item = encode_q.get_nowait()
+                    if item is None:
+                        break
+                except queue.Empty:
+                    break
+        finally:
+            try:
+                exported_bytes = writer.close()
+            except BaseException as exc:  # noqa: BLE001
+                if not encoder_error:
+                    encoder_error.append(exc)
 
     ticks = 0
     done_flag = False
@@ -436,52 +584,66 @@ async def run_async_pipelined_render(
             ticks += 1
             await asyncio.sleep(0.002)
 
+    async def gpu_producer() -> None:
+        try:
+            for f in range(total_frames):
+                if encoder_error:
+                    break
+                s0 = f * steps_per_frame
+                for v in wave[s0 : s0 + steps_per_frame]:
+                    sim.update_source(src, float(v))
+                    sim.step()
+                if view == "volume":
+                    vol_renderer.camera = program_volume_camera(f, total_frames, sim.size)
+                    sim.render(vol_renderer, target)
+                else:
+                    slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
+                    sim.render(slice_renderer, target)
+                ticket = target.read_to_cpu(stream)
+                sim.flush()
+                # Backpressure: pauses GPU submission if `max_in_flight` readbacks are queued.
+                await readback_q.put(ticket)
+        finally:
+            await readback_q.put(None)
+
+    async def readback_drainer() -> None:
+        try:
+            while True:
+                ticket = await readback_q.get()
+                if ticket is None:
+                    break
+                # Event-driven await releases the GPU StagingLease immediately on completion.
+                frame = await ticket
+                if encoder_error:
+                    break
+                # Push to bounded encode_q off the event loop so backpressure never stalls asyncio.
+                await asyncio.to_thread(encode_q.put, frame)
+        finally:
+            await asyncio.to_thread(encode_q.put, None)
+
+    enc_thread = threading.Thread(target=encoder_worker, name="ec_fdtd_video_encoder", daemon=True)
+    enc_thread.start()
     bg_task = asyncio.create_task(background_app_task())
-    in_flight: deque[ec_fdtd.ImageReadback] = deque()
-    frames: list[NDArray[np.uint8]] = []
 
     t0 = time.perf_counter()
-    for f in range(total_frames):
-        s0 = f * steps_per_frame
-        for v in wave[s0 : s0 + steps_per_frame]:
-            sim.update_source(src, float(v))
-            sim.step()
-        if view == "volume":
-            vol_renderer.camera = program_volume_camera(f, total_frames, sim.size)
-            sim.render(vol_renderer, target)
-        else:
-            slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
-            sim.render(slice_renderer, target)
-        in_flight.append(target.read_to_cpu(stream))
-        sim.flush()
+    try:
+        await asyncio.gather(gpu_producer(), readback_drainer())
+        await asyncio.to_thread(enc_thread.join)
+    finally:
+        done_flag = True
+        await bg_task
 
-        # Drain any completed frames opportunistically without stalling
-        while in_flight:
-            maybe = in_flight[0].try_take()
-            if maybe is None:
-                break
-            in_flight.popleft()
-            frames.append(maybe)
-
-        # Backpressure bound: keep at most `max_in_flight` staged frames in flight
-        if len(in_flight) >= max_in_flight:
-            oldest = in_flight.popleft()
-            frames.append(await oldest)
-        else:
-            await asyncio.sleep(0.0)
-
-    while in_flight:
-        oldest = in_flight.popleft()
-        frames.append(await oldest)
+    if encoder_error:
+        raise encoder_error[0]
 
     elapsed = time.perf_counter() - t0
-    done_flag = True
-    await bg_task
-    return elapsed, frames, ticks
+    return elapsed, exported_bytes, ticks
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Headless Option 2 profiling & video export demo")
+    parser = argparse.ArgumentParser(
+        description="Headless O(1)-RAM streaming GPU render & video export demo"
+    )
     parser.add_argument("--width", type=int, default=640, help="Frame width in pixels")
     parser.add_argument("--height", type=int, default=360, help="Frame height in pixels")
     parser.add_argument("--frames", type=int, default=72, help="Number of frames to render")
@@ -489,10 +651,27 @@ def main() -> None:
     parser.add_argument("--fps", type=int, default=24, help="Exported video FPS")
     parser.add_argument("--view", choices=["volume", "slice"], default="volume")
     parser.add_argument(
+        "--max-in-flight",
+        type=int,
+        default=3,
+        help="Max concurrent in-flight GPU->CPU texture readbacks (staging buffers)",
+    )
+    parser.add_argument(
+        "--encode-queue",
+        type=int,
+        default=4,
+        help="Max decoded CPU frames buffered ahead of the streaming video encoder thread",
+    )
+    parser.add_argument(
+        "--skip-benchmark",
+        action="store_true",
+        help="Skip baseline FDTD and synchronous .wait() benchmark passes; run only streaming export",
+    )
+    parser.add_argument(
         "--out",
         type=Path,
         default=None,
-        help="Output video path (.avi, .apng, or .mp4 if ffmpeg is installed). Defaults to temp dir.",
+        help="Output video path (.mp4 if ffmpeg is installed, .avi, or .apng). Defaults to temp dir.",
     )
     args = parser.parse_args()
 
@@ -500,58 +679,57 @@ def main() -> None:
         Path(tempfile.gettempdir()) / f"ec_fdtd_headless_{args.view}_{args.width}x{args.height}.avi"
     )
 
-    ctx = ec_fdtd.GpuContext()
+    # Auto-size the GPU staging pool budget so large frames (e.g. 1080p/4K) reuse buffers cleanly.
+    frame_mb = math.ceil((args.width * args.height * 4) / (1024 * 1024))
+    staging_pool_mb = max(64, frame_mb * (args.max_in_flight + 1))
+    ctx = ec_fdtd.GpuContext(staging_pool_mb=staging_pool_mb)
     total_steps = args.frames * args.steps_per_frame
 
     print(
-        f"Profiling offscreen rendering to video stream ({args.view}, {args.width}x{args.height}, "
-        f"{args.frames} frames x {args.steps_per_frame} steps = {total_steps} steps)..."
+        f"Streaming offscreen render ({args.view}, {args.width}x{args.height}, "
+        f"{args.frames} frames x {args.steps_per_frame} steps = {total_steps} steps, "
+        f"max_in_flight={args.max_in_flight}, encode_queue={args.encode_queue}, "
+        f"staging_pool={staging_pool_mb} MiB)..."
     )
 
-    t_fdtd = run_baseline_fdtd(ctx, args.frames, args.steps_per_frame)
-    t_sync, _sync_frames = run_sync_render(
-        ctx, args.width, args.height, args.view, args.frames, args.steps_per_frame
-    )
-    t_async, async_frames, ticks = asyncio.run(
-        run_async_pipelined_render(
-            ctx, args.width, args.height, args.view, args.frames, args.steps_per_frame, max_in_flight=3
+    t_fdtd: float | None = None
+    t_sync: float | None = None
+    if not args.skip_benchmark:
+        t_fdtd = run_baseline_fdtd(ctx, args.frames, args.steps_per_frame)
+        t_sync = run_sync_render(
+            ctx, args.width, args.height, args.view, args.frames, args.steps_per_frame
+        )
+
+    t_async, nbytes, ticks = asyncio.run(
+        run_async_streaming_render(
+            ctx,
+            args.width,
+            args.height,
+            args.view,
+            args.frames,
+            args.steps_per_frame,
+            out_path=out_path,
+            fps=args.fps,
+            max_in_flight=args.max_in_flight,
+            encode_queue_size=args.encode_queue,
         )
     )
 
-    print("\n--- Profiling offscreen rendering to video stream results ---")
+    print("\n--- Results ---")
+    if t_fdtd is not None and t_sync is not None:
+        print(
+            f"  Baseline FDTD only          : {t_fdtd*1e3:7.1f} ms "
+            f"({total_steps / t_fdtd:7.1f} steps/s, {t_fdtd*1e3/total_steps:.3f} ms/step)"
+        )
+        print(
+            f"  Sync FDTD + render (no enc) : {t_sync*1e3:7.1f} ms "
+            f"({args.frames / t_sync:7.1f} FPS, overhead = {(t_sync - t_fdtd)*1e3/args.frames:.2f} ms/frame)"
+        )
     print(
-        f"  Baseline FDTD only       : {t_fdtd*1e3:7.1f} ms "
-        f"({total_steps / t_fdtd:7.1f} steps/s, {t_fdtd*1e3/total_steps:.3f} ms/step)"
+        f"  Async 3-stage stream + enc  : {t_async*1e3:7.1f} ms "
+        f"({args.frames / t_async:7.1f} FPS, asyncio ticks = {ticks})"
     )
-    print(
-        f"  Sync FDTD + render       : {t_sync*1e3:7.1f} ms "
-        f"({args.frames / t_sync:7.1f} FPS, render+readback overhead = {(t_sync - t_fdtd)*1e3/args.frames:.2f} ms/frame)"
-    )
-    print(
-        f"  Async pipelined (3-slot) : {t_async*1e3:7.1f} ms "
-        f"({args.frames / t_async:7.1f} FPS, overhead = {(t_async - t_fdtd)*1e3/args.frames:.2f} ms/frame, "
-        f"asyncio ticks = {ticks})"
-    )
-
-    t_enc0 = time.perf_counter()
-    ext = out_path.suffix.lower()
-    if ext == ".avi":
-        writer = UncompressedAviWriter(out_path, args.width, args.height, fps=args.fps)
-        for frame in async_frames:
-            writer.append_rgba(frame)
-        nbytes = writer.close()
-    elif ext in {".apng", ".png"}:
-        nbytes = write_apng(out_path, async_frames, fps=args.fps)
-    elif ext == ".mp4":
-        nbytes = write_ffmpeg_mp4(out_path, async_frames, fps=args.fps)
-    else:
-        raise ValueError(f"Unsupported output extension '{ext}'; use .avi, .apng, or .mp4")
-    t_enc = time.perf_counter() - t_enc0
-
-    print(
-        f"\nExported {len(async_frames)} frames -> {out_path} "
-        f"({nbytes / (1024 * 1024):.2f} MiB in {t_enc*1e3:.1f} ms)"
-    )
+    print(f"\nExported {args.frames} frames -> {out_path} ({nbytes / (1024 * 1024):.2f} MiB)")
 
 
 if __name__ == "__main__":

@@ -117,6 +117,28 @@ impl StagingPool {
         }
     }
 
+    /// Updates the maximum idle cache budget (in bytes) retained by this pool.
+    ///
+    /// Useful when pipelining large readbacks (e.g. 4K frames) so staging buffers reuse cleanly
+    /// instead of being dropped and reallocated each frame.
+    pub fn set_max_cached_bytes(&self, max_cached_bytes: u64) {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.max_cached_bytes = max_cached_bytes;
+        while inner.cached_bytes > inner.max_cached_bytes {
+            let (evicted, remove_key) = {
+                let Some((&size, bufs)) = inner.buckets.iter_mut().next_back() else {
+                    break;
+                };
+                let evicted = bufs.pop().map(|b| b.size()).unwrap_or(0);
+                (evicted, bufs.is_empty().then_some(size))
+            };
+            inner.cached_bytes = inner.cached_bytes.saturating_sub(evicted);
+            if let Some(size) = remove_key {
+                inner.buckets.remove(&size);
+            }
+        }
+    }
+
     /// Returns an already-unmapped staging buffer to the pool (or drops it if over budget).
     pub(crate) fn return_unmapped(&self, buffer: wgpu::Buffer) {
         let size = buffer.size();
