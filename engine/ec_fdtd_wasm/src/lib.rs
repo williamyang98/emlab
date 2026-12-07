@@ -175,22 +175,32 @@ pub struct WasmGpuContext {
     inner: GpuContext,
 }
 
+impl WasmGpuContext {
+    /// Rust-callable async constructor used by `#[wasm_bindgen_test]` integration tests
+    /// (JS callers use the `Promise`-returning `GpuContext.create()`).
+    #[doc(hidden)]
+    pub async fn create_async(strict_webgpu_limits: Option<bool>) -> Result<Self, JsValue> {
+        let strict = strict_webgpu_limits.unwrap_or(false);
+        let limits = if strict {
+            Some(wgpu::Limits::default())
+        } else {
+            None
+        };
+        let inner = GpuContext::new(limits, Some("ec_fdtd_wasm_device"))
+            .await
+            .map_err(js_err)?;
+        Ok(Self { inner })
+    }
+}
+
 #[wasm_bindgen(js_class = GpuContext)]
 impl WasmGpuContext {
     /// Asynchronously requests a browser WebGPU adapter and device.
     #[wasm_bindgen(js_name = create)]
     pub fn create(strict_webgpu_limits: Option<bool>) -> Promise {
-        let strict = strict_webgpu_limits.unwrap_or(false);
         future_to_promise(async move {
-            let limits = if strict {
-                Some(wgpu::Limits::default())
-            } else {
-                None
-            };
-            let inner = GpuContext::new(limits, Some("ec_fdtd_wasm_device"))
-                .await
-                .map_err(js_err)?;
-            Ok(JsValue::from(Self { inner }))
+            let ctx = Self::create_async(strict_webgpu_limits).await?;
+            Ok(JsValue::from(ctx))
         })
     }
 

@@ -129,6 +129,9 @@ To type-check/lint the `wasm32` targets or build the `ec_fdtd_wasm` TypeScript/J
 cargo clippy -p ec_fdtd_wasm --target wasm32-unknown-unknown -- -D warnings
 cargo clippy -p visualise_tests --target wasm32-unknown-unknown -- -D warnings
 
+# Run ec_fdtd_wasm WebGPU integration tests in headless Chrome (uses engine/ec_fdtd_wasm/webdriver.json)
+wasm-pack test --headless --chrome engine/ec_fdtd_wasm
+
 # Build the ec_fdtd_wasm ES module + TypeScript declarations into engine/ec_fdtd_wasm/pkg/
 wasm-pack build engine/ec_fdtd_wasm --target web --release
 ```
