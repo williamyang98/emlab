@@ -30,8 +30,8 @@ A single source of truth (32 built-in scenarios) shared between headless Rust in
 
 ### Portability, Documentation & Mathematical Verification
 - **Portable WebGPU Backend**: Runs across Vulkan, DirectX 12, Metal, OpenGL, and browser WebGPU within WebGPU's strict 8-storage-buffer-per-stage limit, sharing one solver core across native desktop apps, Python/NumPy workflows (`ec_fdtd_py`), TypeScript/JavaScript WASM apps (`ec_fdtd_wasm`, with zero-copy `<canvas>` `CanvasRenderer`), and the browser `eframe` workbench (`visualise_tests`).
-- **Symbolically Verified Equations & VitePress Docs**: Core 3D FDTD, EC-FDTD, and CFS-CPML discrete update equations are symbolically derived and verified to zero residual using SymPy (`proofs/equations.tex`), documented with step-by-step MathJax derivations in VitePress (`docs/`), and automatically cross-checked against both `\tag{X.Y.Z}` doc tags and `@equation(X.Y.Z)` Rust/WGSL shader annotations via `python -m proofs.run_tests`.
+- **Symbolically Verified Equations & Web Docs**: Core 3D FDTD, EC-FDTD, and CFS-CPML discrete update equations are symbolically derived and verified to zero residual using SymPy (`proofs/equations.tex`), documented with step-by-step MathJax derivations in VitePress (`web_app/docs/`), and automatically cross-checked against both `\tag{X.Y.Z}` doc tags and `@equation(X.Y.Z)` Rust/WGSL shader annotations via `python -m proofs.run_tests`.
 
 ## Development, Building & Testing
 
-For environment setup, Rust/WASM/Python build commands, VitePress docs (`npm run docs:dev` / `docs:build`), running tests, type-checking, and regenerating the symbolic proofs, see [CONTRIBUTING.md](CONTRIBUTING.md).
+For environment setup, Rust/WASM/Python build commands, the Vue + VitePress static site (`web_app/`), running tests, type-checking, and regenerating the symbolic proofs, see [CONTRIBUTING.md](CONTRIBUTING.md).

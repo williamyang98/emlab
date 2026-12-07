@@ -263,14 +263,14 @@ dist/
 dist-ssr/
 .vite/
 *.local
-public/tests/
+web_app/public/tests/
 
 # VitePress cache & build outputs
 .vitepress/cache/
 .vitepress/dist/
 # If VitePress is nested inside a /docs folder:
-docs/.vitepress/cache/
-docs/.vitepress/dist/
+web_app/docs/.vitepress/cache/
+web_app/docs/.vitepress/dist/
 
 # Vite config timestamps
 vite.config.js.timestamp-*

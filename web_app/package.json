@@ -18,7 +18,7 @@
     "docs:dev": "vitepress dev docs --port 5174",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "tests:build": "cd engine/visualise_tests && trunk build --release --public-url ./ --dist ../../public/tests",
+    "tests:build": "cd ../engine/visualise_tests && trunk build --release --no-sri --public-url ./ --dist ../../web_app/public/tests",
     "build:site": "run-s tests:build build docs:build"
   },
   "dependencies": {

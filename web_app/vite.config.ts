@@ -19,7 +19,7 @@ export default defineConfig(({ mode }) => {
     ],
     server: {
       watch: {
-        ignored: ["test/**", "engine/**", "target/**", "venv/**", "public/tests/**"],
+        ignored: ["test/**", "public/tests/**"],
       },
       proxy: {
         [`${base}docs`]: {

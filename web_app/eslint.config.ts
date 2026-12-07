@@ -16,24 +16,6 @@ export default defineConfigWithVueTs(
     'docs/.vitepress/cache/**',
     // trunk wasm build output
     'public/tests/**',
-    // rust
-    'engine/',
-    'target/',
-    'Cargo.lock',
-    'Cargo.toml',
-    // python virtual environments and proofs
-    'venv/',
-    '.venv/',
-    'env/',
-    '.env/',
-    '.mypy_cache/',
-    'proofs/',
-    // pdfs
-    'pdfs/',
-    // readme files
-    'README.md',
-    'CONTRIBUTING.md',
-    'LICENSE.txt',
   ]),
   vueTsConfigs.strictTypeChecked,
   pluginVue.configs['flat/essential'],

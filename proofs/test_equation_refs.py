@@ -1,5 +1,5 @@
 """
-Verify that all equation tags and references in `docs/` (`\\tag{X.Y.Z}`, `(X.Y.Z)`)
+Verify that all equation tags and references in `web_app/docs/` (`\\tag{X.Y.Z}`, `(X.Y.Z)`)
 and `engine/` (`@equation(X.Y.Z)`) match generated equation numbers in `proofs/equations.tex`.
 """
 
@@ -27,7 +27,7 @@ def load_equation_numbers(tex_path: Path) -> tuple[set[str], int]:
 
 
 def check_docs(repo_root: Path, valid_ids: set[str]) -> tuple[int, int]:
-    docs_dir = repo_root / "docs"
+    docs_dir = repo_root / "web_app" / "docs"
     if not docs_dir.is_dir():
         return 0, 0
 
