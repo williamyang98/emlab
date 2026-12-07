@@ -34,7 +34,10 @@ import argparse
 import asyncio
 from dataclasses import dataclass
 import math
+from pathlib import Path
+import struct
 import time
+import zlib
 
 import numpy as np
 from numpy.typing import NDArray
@@ -70,6 +73,25 @@ NUM_PROBES: int = 37  # -90 deg to +90 deg in 5 deg increments
 RAMP_CYCLES: float = 2.0
 TOTAL_CYCLES: float = 12.0
 STEADY_CYCLES: float = 4.0
+SPHERE_N_THETA: int = 49
+SPHERE_N_PHI: int = 97
+LIVE_NTFF_STEP_INTERVAL: int = 64
+
+
+def _write_rgba_png(path: Path, rgba: NDArray[np.uint8]) -> None:
+    """Minimal dependency-free RGBA8 PNG writer for headless scene captures."""
+    h, w, c = rgba.shape
+    assert c == 4
+    raw = b"".join(b"\x00" + rgba[y].tobytes() for y in range(h))
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFF_FFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    data = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b"")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
 
 
 @dataclass(frozen=True)
@@ -255,6 +277,7 @@ def build_phased_array_setup(
     ec_fdtd.Simulation,
     list[ec_fdtd.SourceHandle],
     list[ec_fdtd.ProbeHandle],
+    ec_fdtd.NtffProbeHandle,
     NDArray[np.float32],
     ArrayGeometry,
 ]:
@@ -319,13 +342,30 @@ def build_phased_array_setup(
         phase_m = (m - 0.5 * (cfg.num_elements - 1)) * beta
         waveforms[m, :] = (w_norm[m] * ramp * np.sin(omega * t + phase_m)).astype(np.float32)
 
+    # Closed NTFF Huygens surface tightly enclosing all array elements inside the PML
+    y_end = y_start + total_span
+    ntff_x0 = max(PML_XY + 2, X_ARRAY - 8)
+    ntff_x1 = min(NX - PML_XY - 2, X_ARRAY + 8)
+    ntff_y0 = max(PML_XY + 2, y_start - 8)
+    ntff_y1 = min(NY - PML_XY - 2, y_end + 8)
+    ntff_z0 = min(PML_Z + 2, max(PML_Z + 1, z0 - 1))
+    ntff_z1 = max(NZ - PML_Z - 2, z0 + DIPOLE_LEN_CELLS + 1)
+    ntff_probe = sim.add_probe(
+        ec_fdtd.NtffProbeSpec(
+            label="phased_array_ntff",
+            offset=(ntff_x0, ntff_y0, ntff_z0),
+            size=(ntff_x1 - ntff_x0, ntff_y1 - ntff_y0, ntff_z1 - ntff_z0),
+            freqs_hz=[FREQ_HZ],
+        )
+    )
+
     geom = ArrayGeometry(
         element_xy=element_xy,
         probe_xy=probe_xy,
         probe_angles_deg=np.asarray(actual_angles, dtype=np.float64),
         probe_radii_m=np.asarray(actual_radii, dtype=np.float64),
     )
-    return sim, sources, probes, waveforms, geom
+    return sim, sources, probes, ntff_probe, waveforms, geom
 
 
 def extract_probe_pattern_db(
@@ -623,14 +663,46 @@ def push_live_report(
     )
 
 
+def push_live_ntff(
+    win: ec_fdtd.Window,
+    cfg: PhasedArrayConfig,
+    sphere_res: ec_fdtd.FarFieldResult,
+    origin: tuple[float, float, float],
+) -> None:
+    """Push 3D radiation lobe and 360-degree H-plane polar directivity plot into `Window`."""
+    win.set_radiation_pattern(
+        sphere_res,
+        n_theta=SPHERE_N_THETA,
+        n_phi=SPHERE_N_PHI,
+        freq_idx=0,
+        title=f"{cfg.title} — 3D Lobe @ {FREQ_HZ * 1e-9:.1f} GHz",
+        origin=origin,
+    )
+    eq_row = (SPHERE_N_THETA - 1) // 2
+    row_start = eq_row * SPHERE_N_PHI
+    h_plane_dbi = sphere_res.directivity_dbi[0, row_start : row_start + SPHERE_N_PHI]
+    phi_deg = np.linspace(0.0, 360.0, SPHERE_N_PHI, dtype=np.float64)
+    win.set_polar_plots(
+        [
+            (
+                f"H-Plane (XY) Polar Directivity @ {FREQ_HZ * 1e-9:.1f} GHz (dBi)",
+                [("H-plane (theta=90 deg, NTFF)", phi_deg, h_plane_dbi, False)],
+            )
+        ],
+        floor_db=-30.0,
+    )
+
+
 async def run_single_config(
     cfg: PhasedArrayConfig,
     ctx: ec_fdtd.GpuContext,
     win: ec_fdtd.Window | None,
     viewer: str,
+    save_scene_png: Path | None = None,
 ) -> tuple[ValidationResult, ec_fdtd.Window | None]:
-    """Run one phased-array configuration with non-blocking async probe streaming."""
-    sim, sources, probes, waveforms, geom = build_phased_array_setup(cfg, ctx)
+    """Run one phased-array configuration with non-blocking async probe streaming & live 3D lobe."""
+    sim, sources, probes, ntff_probe, waveforms, geom = build_phased_array_setup(cfg, ctx)
+    step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [*probes, ntff_probe]
     total_steps = waveforms.shape[1]
 
     if win is None and viewer != "none":
@@ -650,16 +722,35 @@ async def run_single_config(
         )
     elif win is not None and win.is_open:
         win.set_simulation(sim, title=f"EC-FDTD Phased Array — {cfg.title}", suggested_z_slice=Z_MID)
+        win.set_radiation_pattern(None, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI)
 
     t0 = time.perf_counter()
     chunk = 8
+    last_ntff_step = 0
+    pending_ntff: ec_fdtd.FarFieldTicket | None = None
 
     for start in range(0, total_steps, chunk):
         end = min(start + chunk, total_steps)
         for step in range(start, end):
             sim.update_sources([(sources[m], float(waveforms[m, step])) for m in range(len(sources))])
             sim.step()
-            sim.sample_probes(probes)
+            sim.sample_probes(step_probes)
+
+        if win is not None and win.is_open:
+            if pending_ntff is not None:
+                ready = pending_ntff.try_take()
+                if ready is not None:
+                    push_live_ntff(win, cfg, ready, ntff_probe.center_cells)
+                    pending_ntff = None
+            if (
+                pending_ntff is None
+                and sim.current_step >= LIVE_NTFF_STEP_INTERVAL
+                and sim.current_step >= last_ntff_step + LIVE_NTFF_STEP_INTERVAL
+            ):
+                pending_ntff = sim.eval_ntff_sphere(
+                    ntff_probe, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI, freq_indices=[0]
+                )
+                last_ntff_step = sim.current_step
 
         sim.flush()
         if win is not None and win.is_open:
@@ -674,9 +765,48 @@ async def run_single_config(
         await asyncio.sleep(0.0)
 
     sim.flush_probes(probes)
+    sphere_ticket = sim.eval_ntff_sphere(
+        ntff_probe, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI, freq_indices=[0]
+    )
     sim.flush()
     final_samples = np.column_stack([p.wait_history()[1] for p in probes])
+    final_sphere = await sphere_ticket
     elapsed = time.perf_counter() - t0
+
+    if save_scene_png is not None:
+        render_target = ec_fdtd.RenderTarget(ctx, width=960, height=720)
+        cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
+        vol = ec_fdtd.VolumeRenderer(camera=cam, quantity="voltage", axis="z", scale_db=14.0)
+        slc = ec_fdtd.SliceRenderer(
+            camera=cam,
+            slice_axis="z",
+            slice_index=Z_MID,
+            scale_db=14.0,
+            opacity=0.65,
+            xray_transparency=True,
+        )
+        lobe = ec_fdtd.LobeRenderer(camera=cam, opacity=0.65)
+        lobe.set_pattern(
+            final_sphere,
+            n_theta=SPHERE_N_THETA,
+            n_phi=SPHERE_N_PHI,
+            freq_idx=0,
+            title=f"{cfg.title} — 3D Lobe @ {FREQ_HZ * 1e-9:.1f} GHz",
+            origin=ntff_probe.center_cells,
+        )
+        overlay = ec_fdtd.OverlayRenderer(camera=cam, labels=False)
+        overlay.sync_from_simulation(sim)
+        overlay.lobe_colorbar = lobe.colorbar_range
+
+        render_target.clear(sim.stream())
+        sim.render(vol, render_target)
+        sim.render(slc, render_target)
+        sim.render(lobe, render_target)
+        sim.render(overlay, render_target)
+        sim.flush()
+        rgba = await render_target.read_to_cpu(sim.stream())
+        _write_rgba_png(save_scene_png, rgba)
+        print(f"Saved headless 4-layer phased-array render -> {save_scene_png}")
 
     sim_db = extract_probe_pattern_db(final_samples, float(sim.dt), geom)
     if sim_db is None:
@@ -684,6 +814,7 @@ async def run_single_config(
 
     result = evaluate_validation(cfg, geom, sim_db, elapsed_s=elapsed, steps=sim.current_step)
     if win is not None and win.is_open:
+        push_live_ntff(win, cfg, final_sphere, ntff_probe.center_cells)
         push_live_report(win, cfg, sim, geom, final_samples, final_result=result)
         win.poll(sim, timeout_ms=0.0, redraw=True)
     return result, win
@@ -705,6 +836,7 @@ async def run_phased_array_demo(
     headless: bool,
     no_wait: bool,
     viewer: str,
+    save_scene_png: Path | None = None,
 ) -> list[ValidationResult]:
     """Run one or all phased-array configurations and optionally keep the visualiser open."""
     ctx = ec_fdtd.GpuContext()
@@ -712,12 +844,14 @@ async def run_phased_array_demo(
     win: ec_fdtd.Window | None = None
     results: list[ValidationResult] = []
 
-    for cfg in selected:
+    for idx, cfg in enumerate(selected):
+        out_png = save_scene_png if (save_scene_png is not None and idx == len(selected) - 1) else None
         res, win = await run_single_config(
             cfg=cfg,
             ctx=ctx,
             win=win,
             viewer="none" if headless else viewer,
+            save_scene_png=out_png,
         )
         results.append(res)
         print_result(res)
@@ -747,7 +881,13 @@ def main() -> None:
     )
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
-    parser.add_argument("--viewer", choices=["volume", "slice"], default="volume")
+    parser.add_argument("--viewer", choices=["volume", "scene", "slice", "lobe"], default="volume")
+    parser.add_argument(
+        "--save-scene-png",
+        type=Path,
+        default=None,
+        help="Optional output PNG path for a headless 4-layer composed render (volume + slice + 3D lobe + overlays)",
+    )
     args = parser.parse_args()
 
     results = asyncio.run(
@@ -756,6 +896,7 @@ def main() -> None:
             headless=args.headless,
             no_wait=args.no_wait,
             viewer=args.viewer,
+            save_scene_png=args.save_scene_png,
         )
     )
     if not all(r.passed for r in results):

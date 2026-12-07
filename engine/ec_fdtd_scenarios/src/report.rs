@@ -136,6 +136,8 @@ pub struct RadiationPattern3D {
     pub directivity_dbi: Vec<f64>,
     /// Total radiated power in Watts.
     pub radiated_power_w: f64,
+    /// Optional 3D origin in grid-cell coordinates (e.g. NTFF Huygens box center) for scene overlay.
+    pub origin: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Debug)]

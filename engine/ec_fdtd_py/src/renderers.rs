@@ -264,6 +264,7 @@ pub(crate) fn far_field_to_pattern_3d(
     n_phi: usize,
     freq_idx: usize,
     title: Option<String>,
+    origin: Option<(f32, f32, f32)>,
 ) -> PyResult<RadiationPattern3DData> {
     if n_theta < 2 || n_phi < 3 {
         return Err(PyValueError::new_err(
@@ -306,6 +307,7 @@ pub(crate) fn far_field_to_pattern_3d(
         phi_rad,
         directivity_dbi: ff.directivity_dbi[start..end].to_vec(),
         radiated_power_w: ff.radiated_power.get(freq_idx).copied().unwrap_or(0.0),
+        origin: origin.map(|o| check_vec3_finite(o, "origin")).transpose()?,
     })
 }
 
@@ -855,7 +857,7 @@ impl PyLobeRenderer {
         Ok(Self { camera: cam, inner })
     }
 
-    #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None))]
+    #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None, origin = None))]
     fn set_pattern(
         &mut self,
         far_field: Option<&PyFarFieldResult>,
@@ -863,10 +865,11 @@ impl PyLobeRenderer {
         n_phi: usize,
         freq_idx: usize,
         title: Option<String>,
+        origin: Option<(f32, f32, f32)>,
     ) -> PyResult<()> {
         let pat = match far_field {
             Some(ff) => Some(far_field_to_pattern_3d(
-                &ff.inner, n_theta, n_phi, freq_idx, title,
+                &ff.inner, n_theta, n_phi, freq_idx, title, origin,
             )?),
             None => None,
         };
@@ -983,10 +986,12 @@ impl PyOverlayRenderer {
         opacity = 1.0,
         labels = true,
         probes = true,
+        ntff_boxes = true,
         sources = true,
         pec_sheets = true,
         lumped_elements = true,
         pml_bounds = true,
+        axes = true,
         clear_color = None,
     ))]
     #[allow(clippy::too_many_arguments)]
@@ -997,10 +1002,12 @@ impl PyOverlayRenderer {
         opacity: f32,
         labels: bool,
         probes: bool,
+        ntff_boxes: bool,
         sources: bool,
         pec_sheets: bool,
         lumped_elements: bool,
         pml_bounds: bool,
+        axes: bool,
         clear_color: Option<(f32, f32, f32, f32)>,
     ) -> PyResult<Self> {
         let cam = resolve_camera(py, camera)?;
@@ -1009,10 +1016,12 @@ impl PyOverlayRenderer {
         inner.opacity = check_finite_f32(opacity, "opacity")?.clamp(0.0, 1.0);
         inner.visibility.labels = labels;
         inner.visibility.probes = probes;
+        inner.visibility.ntff_boxes = ntff_boxes;
         inner.visibility.sources = sources;
         inner.visibility.pec_sheets = pec_sheets;
         inner.visibility.lumped_elements = lumped_elements;
         inner.visibility.pml_bounds = pml_bounds;
+        inner.visibility.axes = axes;
         inner.clear_color = clear_color
             .map(|c| check_rgba(c, "clear_color"))
             .transpose()?;
@@ -1076,6 +1085,24 @@ impl PyOverlayRenderer {
     #[setter]
     fn set_probes(&mut self, v: bool) {
         self.inner.visibility.probes = v;
+    }
+
+    #[getter]
+    fn ntff_boxes(&self) -> bool {
+        self.inner.visibility.ntff_boxes
+    }
+    #[setter]
+    fn set_ntff_boxes(&mut self, v: bool) {
+        self.inner.visibility.ntff_boxes = v;
+    }
+
+    #[getter]
+    fn axes(&self) -> bool {
+        self.inner.visibility.axes
+    }
+    #[setter]
+    fn set_axes(&mut self, v: bool) {
+        self.inner.visibility.axes = v;
     }
 
     #[getter]

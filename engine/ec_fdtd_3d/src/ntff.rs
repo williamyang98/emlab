@@ -309,6 +309,15 @@ impl NtffProbeHandle {
     pub fn spec(&self) -> &NtffProbeSpec {
         &self.spec
     }
+
+    /// Center of this NTFF Huygens box in grid-cell coordinates (`offset + 0.5 * size`).
+    pub fn center_cells(&self) -> [f32; 3] {
+        [
+            self.spec.offset.x as f32 + 0.5 * self.spec.size.x as f32,
+            self.spec.offset.y as f32 + 0.5 * self.spec.size.y as f32,
+            self.spec.offset.z as f32 + 0.5 * self.spec.size.z as f32,
+        ]
+    }
 }
 
 /// Async ticket returned by `sim.sample_probe(&ntff)` (`Empty`) and `sim.flush_probe(&ntff)`
@@ -869,6 +878,11 @@ impl NtffBank {
 
     pub fn is_empty(&self) -> bool {
         self.probes.is_empty()
+    }
+
+    /// Returns resolved [`NtffProbeSpec`] metadata for every registered NTFF Huygens box.
+    pub fn probe_specs(&self) -> Vec<NtffProbeSpec> {
+        self.probes.iter().map(|p| (*p.spec).clone()).collect()
     }
 
     pub fn add_probe(

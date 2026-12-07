@@ -36,6 +36,12 @@ use visualiser_ui::{
 };
 
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
+/// Minimum FDTD step before live periodic NTFF lobe/polar refreshes begin.
+const LIVE_NTFF_MIN_STEP: usize = 64;
+/// Re-evaluate NTFF radiation patterns at least every N FDTD steps during interactive playback.
+const LIVE_NTFF_STEP_INTERVAL: usize = 64;
+/// Throttle live NTFF re-evaluations to at most once every N UI frames so fast grids stay smooth.
+const LIVE_NTFF_FRAME_INTERVAL: usize = 12;
 
 /// Execution state for one scenario inside the validation suite dashboard.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -163,6 +169,8 @@ pub struct ScenarioDriver {
     polar_plot_state: PolarPlotState,
     last_readback_step: usize,
     last_readback_samples: usize,
+    last_ntff_eval_step: usize,
+    live_ntff_frame_counter: usize,
     selected_plot_idx: usize,
     grid_rebind_needed: bool,
     records: Vec<ScenarioRunRecord>,
@@ -221,6 +229,8 @@ impl ScenarioDriver {
             polar_plot_state: PolarPlotState::default(),
             last_readback_step: 0,
             last_readback_samples: 0,
+            last_ntff_eval_step: 0,
+            live_ntff_frame_counter: 0,
             selected_plot_idx: 0,
             grid_rebind_needed: false,
             records,
@@ -508,6 +518,8 @@ impl ScenarioDriver {
         self.needs_final_flush = false;
         self.last_readback_step = 0;
         self.last_readback_samples = 0;
+        self.last_ntff_eval_step = 0;
+        self.live_ntff_frame_counter = 0;
         self.selected_plot_idx = 0;
         self.grid_rebind_needed = true;
         self.records[scenario_index(scenario_id)].target_steps = target;
@@ -766,6 +778,7 @@ impl SimulationDriver for ScenarioDriver {
             phi_rad: p.phi_rad.clone(),
             directivity_dbi: p.directivity_dbi.clone(),
             radiated_power_w: p.radiated_power_w,
+            origin: p.origin,
         })
     }
 
@@ -869,6 +882,27 @@ impl SimulationDriver for ScenarioDriver {
             if !self.is_running {
                 self.needs_final_flush = true;
                 let _ = self.flush_probes_nonblocking();
+            } else if !in_suite {
+                self.live_ntff_frame_counter += 1;
+                if self.pending_ntff_tickets.is_empty()
+                    && new_step >= LIVE_NTFF_MIN_STEP
+                    && new_step >= self.last_ntff_eval_step + LIVE_NTFF_STEP_INTERVAL
+                    && self.live_ntff_frame_counter >= LIVE_NTFF_FRAME_INTERVAL
+                {
+                    let ntff_tickets = self
+                        .built
+                        .scenario
+                        .enqueue_ntff_eval(&mut self.built.sim);
+                    if !ntff_tickets.is_empty() {
+                        self.pending_ntff_results =
+                            (0..ntff_tickets.len()).map(|_| None).collect();
+                        self.pending_ntff_tickets =
+                            ntff_tickets.into_iter().map(Some).collect();
+                        self.last_ntff_eval_step = new_step;
+                        self.live_ntff_frame_counter = 0;
+                        self.built.sim.flush();
+                    }
+                }
             }
             let _ = self.poll_readback();
         }
@@ -884,6 +918,8 @@ impl SimulationDriver for ScenarioDriver {
         self.needs_final_flush = false;
         self.last_readback_step = 0;
         self.last_readback_samples = 0;
+        self.last_ntff_eval_step = 0;
+        self.live_ntff_frame_counter = 0;
         self.built.reset();
         self.overlay = SceneOverlay::from_simulation(&self.built.sim);
         self.last_report = self.built.evaluate();

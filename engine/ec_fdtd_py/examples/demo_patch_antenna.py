@@ -732,6 +732,7 @@ async def run_patch_antenna_demo(
             n_phi=sphere_shape[1],
             freq_idx=0,
             title=f"Patch 3D Lobe @ {ntff_freqs_ghz[ntff_res_idx]:.2f} GHz",
+            origin=ntff_probe.center_cells,
         )
         overlay = ec_fdtd.OverlayRenderer(camera=cam, labels=True)
         overlay.sync_from_simulation(sim)

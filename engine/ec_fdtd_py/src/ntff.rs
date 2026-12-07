@@ -191,6 +191,12 @@ impl PyNtffProbeHandle {
     }
 
     #[getter]
+    fn center_cells(&self) -> (f32, f32, f32) {
+        let c = self.inner.center_cells();
+        (c[0], c[1], c[2])
+    }
+
+    #[getter]
     fn offset(&self) -> (u32, u32, u32) {
         let o = self.inner.spec().offset;
         (o.x, o.y, o.z)

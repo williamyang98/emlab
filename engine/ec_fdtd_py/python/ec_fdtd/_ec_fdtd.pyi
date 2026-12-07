@@ -474,6 +474,8 @@ class NtffProbeHandle:
     @property
     def label(self) -> str: ...
     @property
+    def center_cells(self) -> tuple[float, float, float]: ...
+    @property
     def offset(self) -> tuple[int, int, int]: ...
     @property
     def size(self) -> tuple[int, int, int]: ...
@@ -744,6 +746,7 @@ class LobeRenderer:
         n_phi: int,
         freq_idx: int = 0,
         title: str | None = None,
+        origin: tuple[float, float, float] | None = None,
     ) -> None: ...
     @property
     def colorbar_range(self) -> tuple[float, float, float] | None: ...
@@ -766,10 +769,12 @@ class OverlayRenderer:
         opacity: float = 1.0,
         labels: bool = True,
         probes: bool = True,
+        ntff_boxes: bool = True,
         sources: bool = True,
         pec_sheets: bool = True,
         lumped_elements: bool = True,
         pml_bounds: bool = True,
+        axes: bool = True,
         clear_color: tuple[float, float, float, float] | None = None,
     ) -> None: ...
     def sync_from_simulation(self, sim: Simulation) -> None: ...
@@ -779,10 +784,12 @@ class OverlayRenderer:
     lobe_colorbar: tuple[float, float, float] | None
     labels: bool
     probes: bool
+    ntff_boxes: bool
     sources: bool
     pec_sheets: bool
     lumped_elements: bool
     pml_bounds: bool
+    axes: bool
     clear_color: tuple[float, float, float, float] | None
 
 
@@ -918,6 +925,8 @@ class Window:
         lumped_elements: bool | None = None,
         pml_bounds: bool | None = None,
         labels: bool | None = None,
+        ntff_boxes: bool | None = None,
+        axes: bool | None = None,
     ) -> None: ...
     def set_report(
         self,
@@ -938,6 +947,7 @@ class Window:
         n_phi: int,
         freq_idx: int = 0,
         title: str | None = None,
+        origin: tuple[float, float, float] | None = None,
     ) -> None: ...
     def clear_report(self) -> None: ...
     def set_viewer(self, viewer: ViewerName) -> None: ...

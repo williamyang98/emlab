@@ -2274,6 +2274,7 @@ fn wasm_far_field_to_pattern(
         phi_rad,
         directivity_dbi: ff.directivity_dbi[start..end].to_vec(),
         radiated_power_w: ff.radiated_power.get(freq_idx).copied().unwrap_or(0.0),
+        origin: None,
     })
 }
 

@@ -167,13 +167,18 @@ impl FieldRenderShader for Lobe3DLayer {
         gpu.upload_mesh(&self.mesh_vertices, &self.mesh_indices, self.mesh_version);
 
         let shape = field_data.grid_size;
-        let center = Vector3::new(
-            shape.x as f32 * 0.5,
-            shape.y as f32 * 0.5,
-            shape.z as f32 * 0.5,
-        );
-        let min_dim = (shape.x.min(shape.y).min(shape.z) as f32).max(1.0);
-        let radius = (self.size_scale * 0.5 * min_dim).max(1e-3);
+        let center = match self.pattern.as_ref().and_then(|p| p.origin) {
+            Some([ox, oy, oz]) => Vector3::new(ox, oy, oz),
+            None => Vector3::new(
+                shape.x as f32 * 0.5,
+                shape.y as f32 * 0.5,
+                shape.z as f32 * 0.5,
+            ),
+        };
+        let ref_dim = ((shape.x as f32) * (shape.y as f32) * (shape.z as f32))
+            .cbrt()
+            .max(1.0);
+        let radius = (self.size_scale * 0.42 * ref_dim).max(1e-3);
 
         let (cam_pos, _, _, _) = self.camera.basis();
         let dist = (cam_pos - center).magnitude().max(radius);

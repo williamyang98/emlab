@@ -137,6 +137,11 @@ impl Simulation {
         self.ntff.len()
     }
 
+    /// Returns resolved [`NtffProbeSpec`] metadata for every registered NTFF Huygens box.
+    pub fn ntff_probe_specs(&self) -> Vec<NtffProbeSpec> {
+        self.ntff.probe_specs()
+    }
+
     pub fn probes(&self) -> Vec<ProbeHandle> {
         self.probes.handles()
     }

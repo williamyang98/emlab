@@ -856,6 +856,7 @@ impl Scenario for SlotAntennaScenario {
             phi_rad,
             directivity_dbi: sphere.directivity_dbi,
             radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
+            origin: Some(self.ntff_probe.center_cells()),
         })
     }
 }

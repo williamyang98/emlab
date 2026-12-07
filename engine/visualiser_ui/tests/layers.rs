@@ -37,6 +37,7 @@ fn synthetic_pattern() -> RadiationPattern3DData {
         phi_rad,
         directivity_dbi,
         radiated_power_w: 1.0e-3,
+        origin: None,
     }
 }
 

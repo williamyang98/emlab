@@ -531,7 +531,9 @@ impl SceneViewport {
                     ui.checkbox(&mut o.visibility.lumped_elements, "Lumped RLC");
                     ui.checkbox(&mut o.visibility.sources, "Sources");
                     ui.checkbox(&mut o.visibility.probes, "Probes");
+                    ui.checkbox(&mut o.visibility.ntff_boxes, "NTFF Huygens boxes");
                     ui.checkbox(&mut o.visibility.pml_bounds, "CPML bounds");
+                    ui.checkbox(&mut o.visibility.axes, "X/Y/Z axis triad");
                     ui.checkbox(&mut o.visibility.labels, "Text labels");
                 }
             }

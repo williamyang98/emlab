@@ -4,10 +4,11 @@
 //! catalog so all 5 canonical phased-array benchmarks run in both headless Rust E2E tests and the
 //! interactive `visualise_tests` workbench (desktop and browser WebGPU).
 
-use std::f64::consts::PI;
+use std::{f64::consts::PI, sync::Mutex};
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
+    FarFieldResult, FarFieldTicket, NtffProbeHandle, NtffProbeSpec,
     cpml::{PmlConfig, PmlFaceThickness},
     field_component::FieldComponent,
     probes::{ProbeHandle, ProbeSample, ProbeSpec},
@@ -19,7 +20,10 @@ use ndarray::Array2;
 
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{
+        InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
+        RadiationPattern3D, ScenarioReport,
+    },
     rf_math::{C0_SI, Complex64},
 };
 
@@ -34,6 +38,8 @@ pub const RAMP_CYCLES: f64 = 2.0;
 pub const TOTAL_CYCLES: f64 = 12.0;
 pub const STEADY_CYCLES: f64 = 4.0;
 const PATTERN_FLOOR_DB: f64 = -40.0;
+const ARRAY_SPHERE_N_THETA: usize = 49;
+const ARRAY_SPHERE_N_PHI: usize = 97;
 
 /// Amplitude taper preset for editing in the visualiser UI.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,6 +443,8 @@ pub struct PhasedArrayScenario {
     geom: ArrayGeometry,
     sources: Vec<SourceHandle>,
     arc_probes: Vec<ProbeHandle>,
+    ntff_probe: NtffProbeHandle,
+    cached_sphere: Mutex<Option<FarFieldResult>>,
     z_mid: usize,
     total_steps: usize,
     waveforms: Array2<f32>,
@@ -528,6 +536,25 @@ impl PhasedArrayScenario {
             }
         }
 
+        // Closed NTFF Huygens surface tightly enclosing all array elements inside the PML.
+        let y_end = y_start + total_span;
+        let ntff_x0 = x_array.saturating_sub(8).max(DEFAULT_PML_XY + 2);
+        let ntff_x1 = (x_array + 8).min(size.x - DEFAULT_PML_XY - 2);
+        let ntff_y0 = y_start.saturating_sub(8).max(DEFAULT_PML_XY + 2);
+        let ntff_y1 = (y_end + 8).min(size.y - DEFAULT_PML_XY - 2);
+        let ntff_z0 = (DEFAULT_PML_Z + 2).min(z0.saturating_sub(1));
+        let ntff_z1 = (size.z - DEFAULT_PML_Z - 2).max(z0 + DIPOLE_LEN_CELLS + 1);
+        let ntff_probe = sim.add_probe(NtffProbeSpec::box_region(
+            "phased_array_ntff",
+            Vector3::new(ntff_x0 as u32, ntff_y0 as u32, ntff_z0 as u32),
+            Vector3::new(
+                (ntff_x1 - ntff_x0) as u32,
+                (ntff_y1 - ntff_y0) as u32,
+                (ntff_z1 - ntff_z0) as u32,
+            ),
+            vec![spec.freq_hz],
+        ))?;
+
         let geom = ArrayGeometry {
             element_xy,
             probe_xy,
@@ -542,6 +569,8 @@ impl PhasedArrayScenario {
                 geom,
                 sources,
                 arc_probes,
+                ntff_probe,
+                cached_sphere: Mutex::new(None),
                 z_mid,
                 total_steps,
                 waveforms,
@@ -585,6 +614,110 @@ impl Scenario for PhasedArrayScenario {
 
     fn probes(&self) -> Vec<&ProbeHandle> {
         self.arc_probes.iter().collect()
+    }
+
+    fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
+        vec![&self.ntff_probe]
+    }
+
+    fn enqueue_ntff_eval(&self, sim: &mut Simulation) -> Vec<FarFieldTicket> {
+        if sim.current_step() == 0 {
+            return Vec::new();
+        }
+        match sim.eval_ntff_sphere(
+            &self.ntff_probe,
+            ARRAY_SPHERE_N_THETA,
+            ARRAY_SPHERE_N_PHI,
+            Some(&[0]),
+        ) {
+            Ok(ticket) => vec![ticket],
+            Err(_) => Vec::new(),
+        }
+    }
+
+    fn on_ntff_eval_ready(&self, results: Vec<FarFieldResult>) {
+        if let Some(sphere) = results.into_iter().next() {
+            *self
+                .cached_sphere
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(sphere);
+        }
+    }
+
+    fn on_reset(&self) {
+        *self
+            .cached_sphere
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn polar_plots(&self) -> Vec<PolarPlotData> {
+        let guard = self
+            .cached_sphere
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let Some(ref sphere) = *guard else {
+            return Vec::new();
+        };
+        if sphere.directivity_dbi.len() < ARRAY_SPHERE_N_THETA * ARRAY_SPHERE_N_PHI {
+            return Vec::new();
+        }
+        // Extract the equatorial H-plane (theta = 90 deg, XY azimuth phi in [0, 360 deg]).
+        let eq_row = (ARRAY_SPHERE_N_THETA - 1) / 2;
+        let row_start = eq_row * ARRAY_SPHERE_N_PHI;
+        let row = &sphere.directivity_dbi[row_start..row_start + ARRAY_SPHERE_N_PHI];
+        let points_deg_dbi: Vec<[f64; 2]> = (0..ARRAY_SPHERE_N_PHI)
+            .map(|ip| {
+                let phi_deg = 360.0 * (ip as f64) / ((ARRAY_SPHERE_N_PHI - 1) as f64);
+                [phi_deg, row[ip]]
+            })
+            .collect();
+        vec![PolarPlotData {
+            title: format!(
+                "H-Plane (XY) Polar Directivity @ {:.1} GHz (dBi)",
+                self.spec.freq_hz * 1e-9
+            ),
+            series: vec![PolarPlotSeries::solid(
+                "H-plane (θ = 90°, NTFF)",
+                points_deg_dbi,
+            )],
+            floor_db: -30.0,
+            ceil_db: None,
+            unit_label: "dBi".to_owned(),
+        }]
+    }
+
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        let guard = self
+            .cached_sphere
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let sphere = guard.as_ref()?;
+        let na = ARRAY_SPHERE_N_THETA * ARRAY_SPHERE_N_PHI;
+        if sphere.directivity_dbi.len() < na {
+            return None;
+        }
+        let theta_rad: Vec<f64> = (0..ARRAY_SPHERE_N_THETA)
+            .map(|it| PI * (it as f64) / ((ARRAY_SPHERE_N_THETA - 1) as f64))
+            .collect();
+        let phi_rad: Vec<f64> = (0..ARRAY_SPHERE_N_PHI)
+            .map(|ip| 2.0 * PI * (ip as f64) / ((ARRAY_SPHERE_N_PHI - 1) as f64))
+            .collect();
+        Some(RadiationPattern3D {
+            title: format!(
+                "{} — 3D Lobe @ {:.1} GHz",
+                self.spec.label,
+                self.spec.freq_hz * 1e-9
+            ),
+            freq_hz: self.spec.freq_hz,
+            n_theta: ARRAY_SPHERE_N_THETA,
+            n_phi: ARRAY_SPHERE_N_PHI,
+            theta_rad,
+            phi_rad,
+            directivity_dbi: sphere.directivity_dbi[..na].to_vec(),
+            radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
+            origin: Some(self.ntff_probe.center_cells()),
+        })
     }
 
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {

@@ -27,6 +27,9 @@ pub struct RadiationPattern3DData {
     /// Row-major `[it * n_phi + ip]` directivity in dBi.
     pub directivity_dbi: Vec<f64>,
     pub radiated_power_w: f64,
+    /// Optional 3D origin in grid-cell coordinates (e.g. NTFF Huygens box center).
+    /// When `None`, `Lobe3DLayer` falls back to the FDTD grid center (`0.5 * grid_size`).
+    pub origin: Option<[f32; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -734,6 +737,7 @@ mod tests {
             phi_rad,
             directivity_dbi,
             radiated_power_w: 1.0e-3,
+            origin: None,
         }
     }
 

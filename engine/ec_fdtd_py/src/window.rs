@@ -104,7 +104,9 @@ impl PyWindow {
         pec_sheets = None,
         lumped_elements = None,
         pml_bounds = None,
-        labels = None
+        labels = None,
+        ntff_boxes = None,
+        axes = None,
     ))]
     #[allow(clippy::too_many_arguments)]
     fn set_overlays(
@@ -115,6 +117,8 @@ impl PyWindow {
         lumped_elements: Option<bool>,
         pml_bounds: Option<bool>,
         labels: Option<bool>,
+        ntff_boxes: Option<bool>,
+        axes: Option<bool>,
     ) -> PyResult<()> {
         let win = self.win_mut()?;
         let mut vis = win.overlay_visibility();
@@ -135,6 +139,12 @@ impl PyWindow {
         }
         if let Some(v) = labels {
             vis.labels = v;
+        }
+        if let Some(v) = ntff_boxes {
+            vis.ntff_boxes = v;
+        }
+        if let Some(v) = axes {
+            vis.axes = v;
         }
         win.set_overlay_visibility(vis);
         Ok(())
@@ -288,7 +298,7 @@ impl PyWindow {
     /// Updates the live 3D radiation lobe (displayed in both the `3D scene` layer stack and the
     /// standalone `3D lobe` tab) from a full-sphere `FarFieldResult` returned by
     /// `sim.eval_ntff_sphere(...)`.
-    #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None))]
+    #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None, origin = None))]
     fn set_radiation_pattern(
         &mut self,
         far_field: Option<&PyFarFieldResult>,
@@ -296,10 +306,11 @@ impl PyWindow {
         n_phi: usize,
         freq_idx: usize,
         title: Option<String>,
+        origin: Option<(f32, f32, f32)>,
     ) -> PyResult<()> {
         let pat = match far_field {
             Some(ff) => Some(far_field_to_pattern_3d(
-                &ff.inner, n_theta, n_phi, freq_idx, title,
+                &ff.inner, n_theta, n_phi, freq_idx, title, origin,
             )?),
             None => None,
         };

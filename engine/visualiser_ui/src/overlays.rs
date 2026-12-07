@@ -112,12 +112,23 @@ pub struct SimulationMetadata {
     pub recorded_probe_samples: usize,
 }
 
+/// Visual metadata for one closed NTFF Huygens surface probe box.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NtffOverlay {
+    pub index: usize,
+    pub label: String,
+    pub offset: [usize; 3],
+    pub size: [usize; 3],
+    pub num_freqs: usize,
+}
+
 /// Complete setup & probe overlay snapshot rendered on top of the 3D/2D viewers.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SceneOverlay {
     pub metadata: SimulationMetadata,
     pub pml: PmlOverlay,
     pub probes: Vec<ProbeOverlay>,
+    pub ntff_probes: Vec<NtffOverlay>,
     pub sources: Vec<SourceOverlay>,
     pub pec_sheets: Vec<PecOverlay>,
     pub lumped_elements: Vec<LumpedOverlay>,
@@ -127,6 +138,7 @@ pub struct SceneOverlay {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OverlayHighlight {
     Probe(usize),
+    Ntff(usize),
     Source(usize),
     PecSheet(usize),
     Lumped(usize),
@@ -136,10 +148,12 @@ pub enum OverlayHighlight {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct OverlayVisibility {
     pub probes: bool,
+    pub ntff_boxes: bool,
     pub sources: bool,
     pub pec_sheets: bool,
     pub lumped_elements: bool,
     pub pml_bounds: bool,
+    pub axes: bool,
     pub labels: bool,
     pub highlighted: Option<OverlayHighlight>,
 }
@@ -148,10 +162,12 @@ impl Default for OverlayVisibility {
     fn default() -> Self {
         Self {
             probes: true,
+            ntff_boxes: true,
             sources: true,
             pec_sheets: true,
             lumped_elements: true,
             pml_bounds: true,
+            axes: true,
             labels: true,
             highlighted: None,
         }
@@ -164,6 +180,7 @@ impl OverlayVisibility {
         let valid = match self.highlighted {
             None => true,
             Some(OverlayHighlight::Probe(i)) => i < overlay.probes.len(),
+            Some(OverlayHighlight::Ntff(i)) => i < overlay.ntff_probes.len(),
             Some(OverlayHighlight::Source(i)) => i < overlay.sources.len(),
             Some(OverlayHighlight::PecSheet(i)) => i < overlay.pec_sheets.len(),
             Some(OverlayHighlight::Lumped(i)) => i < overlay.lumped_elements.len(),
@@ -283,6 +300,7 @@ impl SceneOverlay {
             },
             pml,
             probes: Vec::new(),
+            ntff_probes: Vec::new(),
             sources: Vec::new(),
             pec_sheets: Vec::new(),
             lumped_elements: Vec::new(),
@@ -404,6 +422,27 @@ impl SceneOverlay {
                 }
             })
             .collect();
+        overlay.ntff_probes = sim
+            .ntff_probe_specs()
+            .into_iter()
+            .enumerate()
+            .map(|(index, spec)| NtffOverlay {
+                index,
+                label: spec.label,
+                offset: [
+                    spec.offset.x as usize,
+                    spec.offset.y as usize,
+                    spec.offset.z as usize,
+                ],
+                size: [
+                    spec.size.x as usize,
+                    spec.size.y as usize,
+                    spec.size.z as usize,
+                ],
+                num_freqs: spec.freqs_hz.len(),
+            })
+            .collect();
+
         overlay.metadata.recorded_probe_samples = max_samples;
         overlay
     }
@@ -762,6 +801,85 @@ pub fn paint_3d_overlays(
             draw_compact_center_dot_3d(&clipped, proj, min, max, probe.size, col, is_hl);
         }
     }
+
+    // 6. NTFF Huygens-box surfaces (distinct cyan 3D wireframe + label + highlight)
+    if vis.ntff_boxes {
+        for ntff in &overlay.ntff_probes {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Ntff(ntff.index));
+            let col = if is_hl { HIGHLIGHT_COLOR } else { NTFF_COLOR };
+            let width = if is_hl { 2.8 } else { 1.8 };
+            let (min, max) = box_bounds_cells(ntff.offset, ntff.size);
+            let tag = format!("NTFF: {}", ntff.label);
+            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+            draw_wire_box_3d(
+                &clipped,
+                proj,
+                min,
+                max,
+                egui::Stroke::new(width, col),
+                lbl,
+                col,
+            );
+        }
+    }
+
+    // 7. Screen-anchored 3D X/Y/Z orientation triad (bottom-left)
+    if vis.axes {
+        paint_axis_triad_3d(&clipped, proj);
+    }
+}
+
+const NTFF_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 229, 255);
+
+/// Paints a screen-anchored 3D orientation triad (`+X` red, `+Y` green, `+Z` blue) in the
+/// bottom-left corner of `proj.rect` using the camera's exact `(right, up, forward)` basis.
+fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
+    if proj.rect.width() < 96.0 || proj.rect.height() < 96.0 {
+        return;
+    }
+    let center = egui::pos2(proj.rect.left() + 44.0, proj.rect.bottom() - 44.0);
+    let bg_radius = 34.0;
+    painter.circle(
+        center,
+        bg_radius,
+        egui::Color32::from_rgba_unmultiplied(12, 16, 24, 185),
+        egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(110, 125, 150, 90)),
+    );
+
+    let arm_len = 24.0_f32;
+    let mut axes = [
+        ("X", Vector3::unit_x(), egui::Color32::from_rgb(245, 92, 92)),
+        ("Y", Vector3::unit_y(), egui::Color32::from_rgb(92, 232, 125)),
+        ("Z", Vector3::unit_z(), egui::Color32::from_rgb(92, 168, 255)),
+    ];
+    // Sort back-to-front by camera-forward depth so nearer axes draw on top.
+    axes.sort_by(|a, b| {
+        b.1.dot(proj.forward)
+            .partial_cmp(&a.1.dot(proj.forward))
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
+
+    for (label, dir, color) in axes {
+        let sx = dir.dot(proj.right) * arm_len;
+        let sy = -dir.dot(proj.up) * arm_len;
+        let tip = center + egui::vec2(sx, sy);
+        let len2d = sx.hypot(sy);
+        painter.line_segment([center, tip], egui::Stroke::new(2.0, color));
+        painter.circle_filled(tip, 2.5, color);
+        let label_pos = if len2d > 4.0 {
+            tip + egui::vec2(sx / len2d, sy / len2d) * 7.5
+        } else {
+            tip + egui::vec2(6.0, -6.0)
+        };
+        painter.text(
+            label_pos,
+            egui::Align2::CENTER_CENTER,
+            label,
+            egui::FontId::monospace(10.5),
+            color,
+        );
+    }
+    painter.circle_filled(center, 2.2, egui::Color32::from_gray(210));
 }
 
 // ---------------------------------------------------------------------------
@@ -1023,6 +1141,31 @@ pub fn paint_2d_overlays(
             );
         }
     }
+
+    // 6. NTFF Huygens-box surfaces
+    if vis.ntff_boxes {
+        for ntff in &overlay.ntff_probes {
+            let is_hl = vis.highlighted == Some(OverlayHighlight::Ntff(ntff.index));
+            let on_tag = format!("NTFF: {}", ntff.label);
+            let off_tag = format!(
+                "NTFF: {} [z={}..{}]",
+                ntff.label,
+                ntff.offset[2],
+                ntff.offset[2] + ntff.size[2].max(1),
+            );
+            paint_2d_box_overlay(
+                &clipped,
+                proj,
+                ntff.offset,
+                ntff.size,
+                NTFF_COLOR,
+                is_hl,
+                vis.labels,
+                &on_tag,
+                &off_tag,
+            );
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1050,6 +1193,12 @@ pub fn render_overlays_widget(
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.checkbox(&mut vis.probes, format!("Probes ({})", overlay.probes.len()));
+        if !overlay.ntff_probes.is_empty() {
+            ui.checkbox(
+                &mut vis.ntff_boxes,
+                format!("NTFF ({})", overlay.ntff_probes.len()),
+            );
+        }
         ui.checkbox(&mut vis.sources, format!("Sources ({})", overlay.sources.len()));
         ui.checkbox(&mut vis.pec_sheets, format!("PEC ({})", overlay.pec_sheets.len()));
         ui.checkbox(
@@ -1057,6 +1206,7 @@ pub fn render_overlays_widget(
             format!("Lumped ({})", overlay.lumped_elements.len()),
         );
         ui.checkbox(&mut vis.pml_bounds, "CPML");
+        ui.checkbox(&mut vis.axes, "Axes");
         ui.checkbox(&mut vis.labels, "Labels");
     });
 
