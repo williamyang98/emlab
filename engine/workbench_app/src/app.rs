@@ -4,23 +4,23 @@ use std::sync::{Arc, Mutex};
 
 use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-use page_demo::DemoPage;
+use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageId {
     Tests,
-    Demo,
+    PhasedArray2d,
 }
 
 impl PageId {
-    pub const ALL: &'static [PageId] = &[PageId::Tests, PageId::Demo];
+    pub const ALL: &'static [PageId] = &[PageId::Tests, PageId::PhasedArray2d];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug {
             "tests" => Some(Self::Tests),
-            "demo" => Some(Self::Demo),
+            "phased-array-2d" => Some(Self::PhasedArray2d),
             _ => None,
         }
     }
@@ -28,14 +28,14 @@ impl PageId {
     pub fn slug(self) -> &'static str {
         match self {
             Self::Tests => "tests",
-            Self::Demo => "demo",
+            Self::PhasedArray2d => "phased-array-2d",
         }
     }
 
     pub fn title(self) -> &'static str {
         match self {
-            Self::Tests => "Tests Workbench",
-            Self::Demo => "Demo",
+            Self::Tests => "Tests",
+            Self::PhasedArray2d => "Phased Array 2D",
         }
     }
 }
@@ -86,13 +86,13 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
     }
 }
 
-/// Standalone multi-page `eframe::App` hosting `page_tests`, `page_demo`, and future `page_*` crates.
+/// Standalone multi-page `eframe::App` hosting `page_tests`, `page_phased_array_2d`, and future `page_*` crates.
 pub struct WorkbenchApp {
     active_page: PageId,
     route_handle: RouteHandle,
     show_native_tabs: bool,
     tests_page: Option<Result<TestsPage, String>>,
-    demo_page: DemoPage,
+    phased_array_2d_page: Option<Result<PhasedArray2dPage, String>>,
 }
 
 impl WorkbenchApp {
@@ -102,7 +102,7 @@ impl WorkbenchApp {
             route_handle,
             show_native_tabs,
             tests_page: None,
-            demo_page: DemoPage::new(),
+            phased_array_2d_page: None,
         }
     }
 
@@ -115,6 +115,20 @@ impl WorkbenchApp {
             None => Err("eframe was not initialized with a WebGPU/wgpu render state".to_owned()),
         };
         self.tests_page = Some(result);
+    }
+
+    fn ensure_phased_array_2d_page(
+        &mut self,
+        render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) {
+        if self.phased_array_2d_page.is_some() {
+            return;
+        }
+        let result = match render_state {
+            Some(rs) => PhasedArray2dPage::new(rs),
+            None => Err("eframe was not initialized with a WebGPU/wgpu render state".to_owned()),
+        };
+        self.phased_array_2d_page = Some(result);
     }
 }
 
@@ -139,9 +153,9 @@ impl eframe::App for WorkbenchApp {
             });
         }
 
+        let render_state = frame.wgpu_render_state();
         match self.active_page {
             PageId::Tests => {
-                let render_state = frame.wgpu_render_state();
                 self.ensure_tests_page(render_state);
                 match self.tests_page.as_mut() {
                     Some(Ok(page)) => page.ui(ui, render_state),
@@ -155,8 +169,19 @@ impl eframe::App for WorkbenchApp {
                     None => {}
                 }
             }
-            PageId::Demo => {
-                self.demo_page.ui(ui);
+            PageId::PhasedArray2d => {
+                self.ensure_phased_array_2d_page(render_state);
+                match self.phased_array_2d_page.as_mut() {
+                    Some(Ok(page)) => page.ui(ui, render_state),
+                    Some(Err(err)) => {
+                        let msg = err.clone();
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            ui.heading("Failed to initialize 2D Phased Array");
+                            ui.label(msg);
+                        });
+                    }
+                    None => {}
+                }
             }
         }
     }

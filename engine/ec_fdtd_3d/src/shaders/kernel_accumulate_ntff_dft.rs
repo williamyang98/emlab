@@ -21,7 +21,7 @@ pub struct NtffFaceParams {
     pub v_len: u32,
     pub num_freqs: u32,
     pub accum_base_f32: u32,
-    pub _pad: u32,
+    pub decay: f32,
 }
 
 const _: () = {

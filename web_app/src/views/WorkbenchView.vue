@@ -5,10 +5,10 @@ import { THEME_MESSAGE_TYPE, useTheme } from "../composables/useTheme";
 
 const ROUTE_MESSAGE_TYPE = "impedance-lab:route";
 
-type AppPageSlug = "tests" | "demo";
+type AppPageSlug = "tests" | "phased-array-2d";
 
 function resolvePageSlug(param: unknown): AppPageSlug {
-  return param === "demo" ? "demo" : "tests";
+  return param === "phased-array-2d" ? "phased-array-2d" : "tests";
 }
 
 const route = useRoute();

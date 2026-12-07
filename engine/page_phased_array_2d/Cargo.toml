@@ -1,0 +1,17 @@
+[package]
+name = "page_phased_array_2d"
+version = "0.1.0"
+edition = "2024"
+description = "Interactive real-time steerable 2D planar microstrip patch phased array page for Impedance Lab"
+
+[dependencies]
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui-wgpu = { workspace = true }
+ndarray = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+gpu_common = { path = "../gpu_common" }
+visualiser_ui = { path = "../visualiser_ui" }

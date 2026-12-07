@@ -3,7 +3,7 @@ import { defineComponent, h, watch, type PropType } from "vue";
 import { RouterLink } from "vue-router";
 import { useTheme, type ThemePreference } from "../composables/useTheme";
 
-export type SiteSection = "home" | "tests" | "demo" | "docs";
+export type SiteSection = "home" | "tests" | "phased-array-2d" | "docs";
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> = [
   { value: "system", label: "System" },
@@ -46,10 +46,10 @@ export default defineComponent({
       { immediate: true },
     );
 
-    const renderAppTab = (section: "tests" | "demo", label: string) => {
+    const renderAppTab = (section: "tests" | "phased-array-2d", label: string) => {
       const isActive = props.activeSection === section;
       const classes = ["site-header__link", { "is-active": isActive }];
-      const routePath = section === "tests" ? "/app/tests" : "/app/demo";
+      const routePath = section === "tests" ? "/app/tests" : "/app/phased-array-2d";
 
       if (props.mode === "spa") {
         return h(RouterLink, { to: routePath, class: classes }, () => label);
@@ -100,7 +100,7 @@ export default defineComponent({
           h("span", { class: "site-header__divider", "aria-hidden": "true" }),
           h("nav", { class: "site-header__nav", "aria-label": "Workbench pages" }, [
             renderAppTab("tests", "Tests"),
-            renderAppTab("demo", "Demo"),
+            renderAppTab("phased-array-2d", "Phased Array 2D"),
           ]),
         ]),
         h("div", { class: "site-header__right" }, [

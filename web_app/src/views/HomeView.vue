@@ -32,17 +32,17 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
-        to="/app/demo"
+        to="/app/phased-array-2d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >
         <div class="card-body">
-          <h2 class="card-title">Counter Demo</h2>
+          <h2 class="card-title">2D Phased Array Simulator</h2>
           <p class="text-sm text-base-content/75">
-            Lightweight <code>page_demo</code> crate running inside the shared multi-page
-            <code>workbench_app</code> WASM host with instant tab switching.
+            Steer a 2D planar microstrip patch array in real time without rebaking the grid, with
+            live leaky-NTFF 3D radiation lobes and theoretical Balanis pattern error tracking.
           </p>
           <div class="card-actions justify-end pt-2">
-            <span class="btn btn-outline btn-sm">Open Demo</span>
+            <span class="btn btn-outline btn-sm">Open Phased Array</span>
           </div>
         </div>
       </RouterLink>

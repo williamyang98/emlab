@@ -2335,10 +2335,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "page_demo"
+name = "page_phased_array_2d"
 version = "0.1.0"
 dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "ec_fdtd_scenarios",
  "egui",
+ "egui-wgpu",
+ "gpu_common",
+ "ndarray",
+ "visualiser_ui",
+ "wgpu",
 ]
 
 [[package]]
@@ -4295,7 +4303,7 @@ dependencies = [
  "env_logger",
  "js-sys",
  "log",
- "page_demo",
+ "page_phased_array_2d",
  "page_tests",
  "wasm-bindgen",
  "wasm-bindgen-futures",

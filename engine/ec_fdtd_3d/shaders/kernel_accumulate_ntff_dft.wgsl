@@ -21,7 +21,7 @@ struct NtffFaceParams {
     v_len: u32,
     num_freqs: u32,
     accum_base_f32: u32,
-    _pad: u32,
+    decay: f32,
 }
 
 @group(0) @binding(0) var<uniform> params: NtffFaceParams;
@@ -142,18 +142,19 @@ fn main(@builtin(global_invocation_id) gid: vec3<u32>) {
     let cell_idx = lv * params.u_len + lu;
     let face_cells = params.u_len * params.v_len;
 
+    let d = params.decay;
     for (var f: u32 = 0u; f < params.num_freqs; f = f + 1u) {
         let cs = trig[f];
         let c = cs.x;
         let s = cs.y;
         let base = params.accum_base_f32 + (f * face_cells + cell_idx) * 8u;
-        accum[base + 0u] = accum[base + 0u] + v1 * c;
-        accum[base + 1u] = accum[base + 1u] + v1 * s;
-        accum[base + 2u] = accum[base + 2u] + v2 * c;
-        accum[base + 3u] = accum[base + 3u] + v2 * s;
-        accum[base + 4u] = accum[base + 4u] + h1 * c;
-        accum[base + 5u] = accum[base + 5u] + h1 * s;
-        accum[base + 6u] = accum[base + 6u] + h2 * c;
-        accum[base + 7u] = accum[base + 7u] + h2 * s;
+        accum[base + 0u] = accum[base + 0u] * d + v1 * c;
+        accum[base + 1u] = accum[base + 1u] * d + v1 * s;
+        accum[base + 2u] = accum[base + 2u] * d + v2 * c;
+        accum[base + 3u] = accum[base + 3u] * d + v2 * s;
+        accum[base + 4u] = accum[base + 4u] * d + h1 * c;
+        accum[base + 5u] = accum[base + 5u] * d + h1 * s;
+        accum[base + 6u] = accum[base + 6u] * d + h2 * c;
+        accum[base + 7u] = accum[base + 7u] * d + h2 * s;
     }
 }

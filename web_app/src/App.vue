@@ -8,7 +8,7 @@ const siteBase = import.meta.env.BASE_URL;
 const isWorkbenchRoute = computed(() => route.name === "workbench");
 const activeSection = computed<SiteSection>(() => {
   if (route.name === "workbench") {
-    return route.params.page === "demo" ? "demo" : "tests";
+    return route.params.page === "phased-array-2d" ? "phased-array-2d" : "tests";
   }
   return "home";
 });

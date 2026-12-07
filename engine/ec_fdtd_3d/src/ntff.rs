@@ -149,6 +149,10 @@ pub struct NtffProbeSpec {
     pub faces: [bool; 6],
     /// Temporal sampling stride (in FDTD timesteps) between consecutive `sample_probe` calls.
     pub sample_stride: usize,
+    /// Per-sample exponential decay factor `d` in `(0, 1]` applied to the running DFT accumulator
+    /// (`accum = accum * d + sample * e^{-j w t}`). Default `1.0` gives an exact un-decayed DFT;
+    /// values `< 1.0` implement a leaky moving-window DFT suitable for live beam steering.
+    pub decay: f32,
 }
 
 impl NtffProbeSpec {
@@ -167,6 +171,7 @@ impl NtffProbeSpec {
             freqs_hz: freqs_hz.into(),
             faces: [true; 6],
             sample_stride: 1,
+            decay: 1.0,
         }
     }
 
@@ -185,6 +190,7 @@ impl NtffProbeSpec {
             freqs_hz: freqs_hz.into(),
             faces: [true; 6],
             sample_stride: 1,
+            decay: 1.0,
         }
     }
 
@@ -197,6 +203,12 @@ impl NtffProbeSpec {
     /// Set the temporal stride (in timesteps) between consecutive `sample_probe` calls.
     pub fn with_sample_stride(mut self, sample_stride: usize) -> Self {
         self.sample_stride = sample_stride;
+        self
+    }
+
+    /// Set the per-sample exponential decay factor `d` in `(0, 1]` for a leaky DFT accumulator.
+    pub fn with_decay(mut self, decay: f32) -> Self {
+        self.decay = decay.clamp(1.0e-6, 1.0);
         self
     }
 
@@ -1070,7 +1082,7 @@ impl NtffBank {
                 v_len: layout.v_len as u32,
                 num_freqs: nf as u32,
                 accum_base_f32: layout.accum_base_f32 as u32,
-                _pad: 0,
+                decay: spec.decay,
             };
             let params_buffer = self
                 .device

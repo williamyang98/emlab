@@ -15,7 +15,7 @@ export const router = createRouter({
       redirect: "/app/tests",
     },
     {
-      path: "/app/:page(tests|demo)",
+      path: "/app/:page(tests|phased-array-2d)",
       name: "workbench",
       component: WorkbenchView,
     },
