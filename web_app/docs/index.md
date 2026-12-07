@@ -1,17 +1,49 @@
 ---
-layout: home
-
-hero:
-  name: Impedance Lab
-  tagline: Derivations, Contributing Guide & Engineering Pitfalls
-  actions:
-    - theme: brand
-      text: Mathematical Derivations
-      link: /derivations/3d_ec_fdtd
-    - theme: alt
-      text: Contributing Guide
-      link: /guide/contributing
-    - theme: alt
-      text: Pitfalls & Invariants
-      link: /pitfalls/
+layout: page
+title: Documentation
 ---
+
+<section class="docs-home">
+  <header class="docs-home__header">
+    <h1 class="docs-home__title">Documentation</h1>
+    <p class="docs-home__subtitle">Symbolically verified electromagnetic derivations, contributor workflows, and engineering invariants for Impedance Lab (EC-FDTD 3D).</p>
+  </header>
+  <div class="docs-home__grid">
+    <a class="docs-card" href="./derivations/3d_ec_fdtd">
+      <div class="docs-card__body">
+        <h2 class="docs-card__title">Mathematical Derivations</h2>
+        <p class="docs-card__desc">Step-by-step derivations for 3D FDTD, 3D EC-FDTD, CFS-CPML, and 3D Electrostatics, cross-referenced against SymPy-verified equations in <code>proofs/equations.tex</code>.</p>
+      </div>
+      <div class="docs-card__footer">
+        <span class="docs-btn docs-btn--primary">Open Derivations</span>
+      </div>
+    </a>
+    <a class="docs-card" href="./guide/contributing">
+      <div class="docs-card__body">
+        <h2 class="docs-card__title">Contributing Guide</h2>
+        <p class="docs-card__desc">Workspace layout, environment setup, and build/test workflows across Rust, WebGPU/WASM, Python bindings, SymPy proofs, and the web app.</p>
+      </div>
+      <div class="docs-card__footer">
+        <span class="docs-btn">Read Guide</span>
+      </div>
+    </a>
+    <a class="docs-card" href="./pitfalls/">
+      <div class="docs-card__body">
+        <h2 class="docs-card__title">Pitfalls &amp; Invariants</h2>
+        <p class="docs-card__desc">Hard-won solver, WebGPU, WASM, and build constraints (<code>PIT-NNN</code>) linked directly from inline <code>@pitfall(...)</code> annotations in source code.</p>
+      </div>
+      <div class="docs-card__footer">
+        <span class="docs-btn">Browse Pitfalls</span>
+      </div>
+    </a>
+  </div>
+  <div class="docs-home__quick">
+    <h3 class="docs-home__quick-title">Quick Links — Derivations</h3>
+    <div class="docs-home__quick-links">
+      <a class="docs-chip" href="./derivations/3d_fdtd">3D FDTD</a>
+      <a class="docs-chip" href="./derivations/3d_ec_fdtd">3D EC-FDTD</a>
+      <a class="docs-chip" href="./derivations/3d_ec_fdtd_cpml">3D EC-FDTD CPML</a>
+      <a class="docs-chip" href="./derivations/3d_electrostatic">3D Electrostatic</a>
+    </div>
+  </div>
+</section>
