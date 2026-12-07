@@ -1,0 +1,55 @@
+{
+  "name": "impedance_lab",
+  "version": "0.0.1",
+  "private": true,
+  "engines": {
+    "node": "26.7.0",
+    "npm": ">=10.0.0"
+  },
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5173",
+    "build": "run-p type-check \"build-only {@}\" --",
+    "preview": "vite preview",
+    "build-only": "vite build",
+    "test": "vitest run --reporter=tree",
+    "type-check": "vue-tsc --build",
+    "lint": "eslint . --fix",
+    "docs:dev": "vitepress dev docs --port 5174",
+    "docs:build": "vitepress build docs",
+    "docs:preview": "vitepress preview docs"
+  },
+  "dependencies": {
+    "@vueuse/core": "14.4.0",
+    "chart.js": "4.5.1",
+    "daisyui": "5.7.19",
+    "fuzzysort": "4.0.2",
+    "@lucide/vue": "1.32.0",
+    "vue": "3.5.41",
+    "vue-router": "5.2.0"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.3",
+    "@tsconfig/node22": "22.0.6",
+    "@types/node": "26.2.0",
+    "@vitejs/plugin-vue": "6.0.8",
+    "@vitest/ui": "4.1.11",
+    "@vue/eslint-config-typescript": "14.9.0",
+    "@vue/tsconfig": "0.9.1",
+    "@webgpu/types": "0.1.72",
+    "eslint": "10.8.1",
+    "eslint-plugin-vue": "10.10.0",
+    "jiti": "2.7.0",
+    "markdown-it-mathjax3": "4.3.2",
+    "npm-run-all2": "9.0.3",
+    "tailwindcss": "4.3.3",
+    "typescript": "5.9.3",
+    "vite": "8.2.1",
+    "vite-plugin-vue-devtools": "8.2.1",
+    "vite-svg-loader": "5.1.1",
+    "vitepress": "2.0.0-alpha.19",
+    "vitest": "4.1.11",
+    "vue-tsc": "3.3.10",
+    "webgpu": "0.4.0"
+  }
+}

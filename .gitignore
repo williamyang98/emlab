@@ -250,3 +250,60 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+## Typescript, javascript, vite, vue
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+.pnpm-store/
+
+# Vite & Vue build outputs
+dist/
+dist-ssr/
+.vite/
+*.local
+
+# VitePress cache & build outputs
+.vitepress/cache/
+.vitepress/dist/
+# If VitePress is nested inside a /docs folder:
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+
+# Vite config timestamps
+vite.config.js.timestamp-*
+vite.config.ts.timestamp-*
+vite.config.mts.timestamp-*
+
+# TypeScript build info
+*.tsbuildinfo
+
+# Logs
+logs/
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+# Environment variables
+.env
+.env.local
+.env.*.local
+
+# Testing & Coverage
+coverage/
+.nyc_output/
+
+# Editor & OS files
+.vscode/*
+!.vscode/extensions.json
+.idea/
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
