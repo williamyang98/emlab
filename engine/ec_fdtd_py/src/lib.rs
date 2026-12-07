@@ -32,7 +32,10 @@ use visualise_running::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
-    offscreen::{PyImageReadback, PyOffscreenRenderer, PySliceCamera, PyVolumeCamera},
+    offscreen::{
+        PyImageReadback, PyRenderTarget, PySliceCamera, PySliceRenderer, PyVolumeCamera,
+        PyVolumeRenderer, render_field_data_to_target,
+    },
     parse::{
         extract_array1_f32, extract_array3_f32, parse_axis, parse_field_component,
         parse_field_target, parse_field_vector, parse_pml_config, parse_reduction,
@@ -192,7 +195,7 @@ impl PyGpuEvent {
 
 /// Persistent, cheaply cloneable ordered GPU command stream.
 ///
-/// Multiple components (`Simulation`, `OffscreenRenderer`, `FieldStreamer`) can share clones of
+/// Multiple components (`Simulation`, `RenderTarget`, `FieldStreamer`) can share clones of
 /// the same `GpuStream`; GPU execution order matches host call order automatically without
 /// manual barriers. Supports `with stream:` context-manager scoping that flushes on exit.
 #[pyclass(name = "GpuStream", module = "ec_fdtd._ec_fdtd")]
@@ -269,7 +272,7 @@ impl PyGpuStream {
 
 /// Cheap, cloneable, zero-copy handle to a baked simulation's live GPU buffers and grid metadata.
 ///
-/// Pass `(sim.field_data(), sim.stream())` to `OffscreenRenderer` or `FieldStreamer` (or pass
+/// Pass `(sim.field_data(), sim.stream())` to `field_data.render(...)` or `FieldStreamer` (or pass
 /// `sim` directly as a convenience).
 #[pyclass(name = "FieldData", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone)]
@@ -317,6 +320,17 @@ impl PyFieldData {
             self.inner.y_lines_cpu.clone().into_pyarray(py),
             self.inner.z_lines_cpu.clone().into_pyarray(py),
         )
+    }
+
+    /// Renders this `FieldData`'s live GPU fields into `target` on `stream` (100% GPU, no CPU
+    /// readback). Chain `target.read_to_cpu(stream)` to copy the image back to CPU.
+    fn render(
+        &self,
+        stream: &PyGpuStream,
+        renderer: &Bound<'_, PyAny>,
+        target: &PyRenderTarget,
+    ) -> PyResult<()> {
+        render_field_data_to_target(&self.inner, &stream.inner, renderer, target)
     }
 }
 
@@ -1334,7 +1348,7 @@ impl PyReadSpec {
 ///
 /// Owns the FDTD compute kernels, dynamic current sources, and batched circular-buffer probes,
 /// while sharing cheaply cloneable `FieldData` and `GpuStream` handles with external renderers
-/// (`OffscreenRenderer`), streamers (`FieldStreamer`), or native windows (`Window`).
+/// (`VolumeRenderer`/`SliceRenderer` + `RenderTarget`), streamers (`FieldStreamer`), or native windows (`Window`).
 #[pyclass(name = "Simulation", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PySimulation {
     inner: Simulation,
@@ -2058,6 +2072,14 @@ impl PySimulation {
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
     }
 
+    /// Renders this simulation's live GPU fields into `target` on its stream (100% GPU, no CPU
+    /// readback). Chain `target.read_to_cpu(sim.stream())` to copy the image back to CPU.
+    fn render(&self, renderer: &Bound<'_, PyAny>, target: &PyRenderTarget) -> PyResult<()> {
+        let fd = self.inner.field_data();
+        let st = self.inner.stream();
+        render_field_data_to_target(&fd, &st, renderer, target)
+    }
+
     #[pyo3(signature = (
         on_step,
         title = "Python Simulation",
@@ -2108,8 +2130,10 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyReadSpec>()?;
     m.add_class::<PyVolumeCamera>()?;
     m.add_class::<PySliceCamera>()?;
+    m.add_class::<PyVolumeRenderer>()?;
+    m.add_class::<PySliceRenderer>()?;
+    m.add_class::<PyRenderTarget>()?;
     m.add_class::<PyImageReadback>()?;
-    m.add_class::<PyOffscreenRenderer>()?;
     m.add_class::<PyArrayReadback>()?;
     m.add_class::<PyStreamFrame>()?;
     m.add_class::<PyStreamFrameReadback>()?;

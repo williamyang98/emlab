@@ -1,7 +1,6 @@
 use cgmath::Vector3;
-use ec_fdtd_3d::FieldData;
+use ec_fdtd_3d::{FieldData, RenderTarget, RgbaImage};
 use gpu_common::{GpuReadback, GpuStream, primitives::Axis3D};
-use ndarray::Array3;
 use numpy::{IntoPyArray, PyArray3};
 use pyo3::{
     exceptions::{PyRuntimeError, PyTypeError, PyValueError},
@@ -9,10 +8,10 @@ use pyo3::{
 };
 use visualise_running::visualiser_ui::{
     ec_fdtd_3d_viewer::Quantity,
-    offscreen::{OffscreenRenderer, SliceCameraConfig, VolumeCameraConfig},
+    offscreen::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
 };
 
-use crate::{PyFieldData, PyGpuStream, PySimulation, parse::parse_axis};
+use crate::{PyFieldData, PyGpuContext, PyGpuStream, PySimulation, parse::parse_axis};
 
 pub(crate) fn parse_quantity(s: &str) -> PyResult<Quantity> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -473,15 +472,15 @@ impl PySliceCamera {
 
 /// Non-blocking GPU-to-CPU handle for an offscreen RGBA8 frame (`(height, width, 4)` `uint8`).
 ///
-/// Directly awaitable in `asyncio` (`await renderer.render_volume()`) and deadlock-free (waiting
-/// or awaiting automatically flushes the originating `GpuStream` if still encoded).
+/// Directly awaitable in `asyncio` (`await target.read_to_cpu(stream)`) and deadlock-free
+/// (waiting or awaiting automatically flushes the originating `GpuStream` if still encoded).
 #[pyclass(name = "ImageReadback", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PyImageReadback {
-    pending: Option<GpuReadback<Array3<u8>>>,
+    pending: Option<GpuReadback<RgbaImage>>,
 }
 
 impl PyImageReadback {
-    pub(crate) fn new(pending: GpuReadback<Array3<u8>>) -> Self {
+    pub(crate) fn new(pending: GpuReadback<RgbaImage>) -> Self {
         Self {
             pending: Some(pending),
         }
@@ -502,7 +501,7 @@ impl PyImageReadback {
         match p.try_take() {
             Ok(Some(img)) => {
                 self.pending = None;
-                Ok(Some(img.into_pyarray(py)))
+                Ok(Some(img.into_array3().into_pyarray(py)))
             }
             Ok(None) => Ok(None),
             Err(err) => {
@@ -531,7 +530,7 @@ impl PyImageReadback {
         let img = py
             .detach(move || p.wait_blocking())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(img.into_pyarray(py))
+        Ok(img.into_array3().into_pyarray(py))
     }
 
     fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -566,28 +565,87 @@ pub(crate) fn extract_field_data_and_stream(
     ))
 }
 
-/// Stream-ordered headless GPU offscreen renderer bound to `(FieldData, GpuStream)`.
+/// 3D ray-marched volume renderer passed to `sim.render(renderer, target)`
+/// or `field_data.render(stream, renderer, target)`.
 ///
-/// Shares the simulation's GPU buffers zero-copy and synchronizes with `sim.step()` purely
-/// through call order on the shared `GpuStream`.
-#[pyclass(name = "OffscreenRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
-pub struct PyOffscreenRenderer {
-    inner: OffscreenRenderer,
+/// Lazily caches its GPU pipelines, uniform buffers, and 3D volume texture across frames.
+#[pyclass(name = "VolumeRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyVolumeRenderer {
+    pub(crate) inner: VolumeRenderer,
 }
 
 #[pymethods]
-impl PyOffscreenRenderer {
+impl PyVolumeRenderer {
     #[new]
-    #[pyo3(signature = (target, width = 640, height = 480, stream = None))]
-    fn new(
-        target: &Bound<'_, PyAny>,
-        width: u32,
-        height: u32,
-        stream: Option<&PyGpuStream>,
-    ) -> PyResult<Self> {
-        let (field_data, gpu_stream) = extract_field_data_and_stream(target, stream)?;
-        let inner = OffscreenRenderer::new(field_data, gpu_stream, width, height)
-            .map_err(PyValueError::new_err)?;
+    #[pyo3(signature = (camera = None))]
+    fn new(camera: Option<&PyVolumeCamera>) -> Self {
+        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
+        Self {
+            inner: VolumeRenderer::new(cfg),
+        }
+    }
+
+    #[getter]
+    fn camera(&self) -> PyVolumeCamera {
+        PyVolumeCamera {
+            inner: self.inner.config.clone(),
+        }
+    }
+
+    #[setter]
+    fn set_camera(&mut self, camera: &PyVolumeCamera) {
+        self.inner.config = camera.inner.clone();
+    }
+}
+
+/// 2D Z-slice field renderer passed to `sim.render(renderer, target)`
+/// or `field_data.render(stream, renderer, target)`.
+///
+/// Lazily caches its GPU pipelines and uniform buffers across frames.
+#[pyclass(name = "SliceRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PySliceRenderer {
+    pub(crate) inner: SliceRenderer,
+}
+
+#[pymethods]
+impl PySliceRenderer {
+    #[new]
+    #[pyo3(signature = (camera = None))]
+    fn new(camera: Option<&PySliceCamera>) -> Self {
+        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
+        Self {
+            inner: SliceRenderer::new(cfg),
+        }
+    }
+
+    #[getter]
+    fn camera(&self) -> PySliceCamera {
+        PySliceCamera {
+            inner: self.inner.config.clone(),
+        }
+    }
+
+    #[setter]
+    fn set_camera(&mut self, camera: &PySliceCamera) {
+        self.inner.config = camera.inner.clone();
+    }
+}
+
+/// Reusable GPU 2D RGBA8 render target that composes with `sim.render(renderer, target)` /
+/// `field_data.render(stream, renderer, target)` and explicit CPU readback via
+/// `target.read_to_cpu(stream)`.
+#[pyclass(name = "RenderTarget", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyRenderTarget {
+    pub(crate) inner: RenderTarget,
+}
+
+#[pymethods]
+impl PyRenderTarget {
+    #[new]
+    #[pyo3(signature = (context, width = 640, height = 480))]
+    fn new(context: &PyGpuContext, width: u32, height: u32) -> PyResult<Self> {
+        let inner =
+            RenderTarget::rgba8(&context.inner, width, height).map_err(crate::fdtd_err_to_py)?;
         Ok(Self { inner })
     }
 
@@ -596,31 +654,50 @@ impl PyOffscreenRenderer {
         (self.inner.width(), self.inner.height())
     }
 
-    fn stream(&self) -> PyGpuStream {
-        PyGpuStream::new(self.inner.stream().clone())
+    #[getter]
+    fn width(&self) -> u32 {
+        self.inner.width()
+    }
+
+    #[getter]
+    fn height(&self) -> u32 {
+        self.inner.height()
     }
 
     fn resize(&mut self, width: u32, height: u32) -> PyResult<()> {
-        self.inner.resize(width, height).map_err(PyValueError::new_err)
+        self.inner
+            .resize(width, height)
+            .map_err(crate::fdtd_err_to_py)
     }
 
-    /// Encodes a 3D volume render + GPU-to-CPU RGBA8 readback onto the shared stream.
-    ///
-    /// Returns an awaitable `ImageReadback` (`await renderer.render_volume()` or `.wait()`).
-    #[pyo3(signature = (camera = None))]
-    fn render_volume(&mut self, camera: Option<&PyVolumeCamera>) -> PyResult<PyImageReadback> {
-        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
-        let pending = self.inner.render_volume(&cfg);
-        Ok(PyImageReadback::new(pending))
+    /// Enqueues a stream-ordered GPU-to-CPU RGBA8 readback onto `stream`, returning an awaitable
+    /// `ImageReadback` (`await target.read_to_cpu(stream)` or `.wait()`).
+    fn read_to_cpu(&self, stream: &PyGpuStream) -> PyResult<PyImageReadback> {
+        let rb = self
+            .inner
+            .read_to_cpu(&stream.inner)
+            .map_err(crate::fdtd_err_to_py)?;
+        Ok(PyImageReadback::new(rb))
     }
+}
 
-    /// Encodes a 2D Z-slice render + GPU-to-CPU RGBA8 readback onto the shared stream.
-    ///
-    /// Returns an awaitable `ImageReadback` (`await renderer.render_slice()` or `.wait()`).
-    #[pyo3(signature = (camera = None))]
-    fn render_slice(&mut self, camera: Option<&PySliceCamera>) -> PyResult<PyImageReadback> {
-        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
-        let pending = self.inner.render_slice(&cfg);
-        Ok(PyImageReadback::new(pending))
+pub(crate) fn render_field_data_to_target(
+    field_data: &FieldData,
+    stream: &GpuStream,
+    renderer: &Bound<'_, PyAny>,
+    target: &PyRenderTarget,
+) -> PyResult<()> {
+    if let Ok(mut vol) = renderer.extract::<PyRefMut<'_, PyVolumeRenderer>>() {
+        return field_data
+            .render(stream, &mut vol.inner, &target.inner)
+            .map_err(crate::fdtd_err_to_py);
     }
+    if let Ok(mut slc) = renderer.extract::<PyRefMut<'_, PySliceRenderer>>() {
+        return field_data
+            .render(stream, &mut slc.inner, &target.inner)
+            .map_err(crate::fdtd_err_to_py);
+    }
+    Err(PyTypeError::new_err(
+        "Expected a VolumeRenderer or SliceRenderer instance",
+    ))
 }

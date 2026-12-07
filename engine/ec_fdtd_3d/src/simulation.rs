@@ -21,7 +21,7 @@ use crate::{
         MicrostripPortSpec, PortProbe, ProbeBank, ProbeHandle, ProbeSpec, ProbeTicket,
         VectorProbeHandle, VectorProbeSpec,
     },
-    render::{FieldRenderShader, ReadSpec, RgbaImage, TextureSpec, WriteSpec},
+    render::{FieldRenderShader, ReadSpec, RenderView, WriteSpec},
     runner::{Engine, GpuCurrentSource, SourceHandle, SourceSpec, StepBindGroups},
     shaders::kernel_write_subvolume::WriteParams,
     streamer::{StreamChannelSpec, encode_read_channel},
@@ -84,7 +84,7 @@ impl Simulation {
     }
 
     /// Cheap, cloneable, `'static` zero-copy handle to all baked GPU buffers, grid metadata, and
-    /// live step counter. Pass to `OffscreenRenderer`, `FieldStreamer`, `Window`, or custom shaders.
+    /// live step counter. Pass to `FieldRenderShader` renderers, `FieldStreamer`, `Window`, or custom shaders.
     pub fn field_data(&self) -> FieldData {
         self.field_data.clone()
     }
@@ -446,15 +446,15 @@ impl Simulation {
         )
     }
 
-    /// Stream-ordered offscreen GPU shader render returning a [`GpuReadback<RgbaImage>`] ticket
-    /// with identical semantics to [`Self::read_data`] and [`Self::sample_probes`].
-    pub fn render_to_texture<S: FieldRenderShader>(
+    /// Stream-ordered GPU render into `target` (`&RenderTarget` or
+    /// `(&wgpu::TextureView, TextureSpec)`), staying 100% on the GPU with no CPU readback.
+    /// Chain `target.read_to_cpu(&sim.stream())` on a `RenderTarget` to copy pixels to CPU.
+    pub fn render<'a, S: FieldRenderShader>(
         &self,
         shader: &mut S,
-        spec: TextureSpec,
-    ) -> FdtdResult<GpuReadback<RgbaImage>> {
-        self.field_data
-            .render_to_texture(&self.stream, shader, spec)
+        target: impl Into<RenderView<'a>>,
+    ) -> FdtdResult<()> {
+        self.field_data.render(&self.stream, shader, target)
     }
 
     /// Zeroes all dynamic GPU fields (`voltage`, `current`, `psi_v`, `psi_i`) and lumped inductor

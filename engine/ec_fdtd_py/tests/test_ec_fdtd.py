@@ -259,22 +259,28 @@ def test_shared_stream_offscreen_renderer_and_field_streamer() -> None:
         sim = setup.bake_simulation(stream=stream)
         src = sim.add_source((10, 10, 6), (1, 1, 4), direction="z", value=1.0)
 
-        # Construct renderer and streamer from detached (FieldData, GpuStream)
+        # Render via detached (FieldData, GpuStream) and stream via FieldStreamer on the same stream
         fd = sim.field_data()
-        renderer = ec_fdtd.OffscreenRenderer(fd, width=128, height=96, stream=stream)
+        target = ec_fdtd.RenderTarget(ctx, width=128, height=96)
         streamer = ec_fdtd.FieldStreamer(fd, max_in_flight=8, overflow="block", stream=stream)
         streamer.add_slice("vz_mid", "Vz", axis="z", index=8)
         streamer.add_subvolume("vz_roi", "Vz", offset=(4, 4, 4), size=(8, 8, 6), stride=2)
 
-        vol_cam = ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=20.0)
-        slice_cam = ec_fdtd.SliceCamera(quantity="voltage", axis="z", z_slice=8, scale_db=20.0)
+        vol_renderer = ec_fdtd.VolumeRenderer(
+            ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=20.0)
+        )
+        slice_renderer = ec_fdtd.SliceRenderer(
+            ec_fdtd.SliceCamera(quantity="voltage", axis="z", z_slice=8, scale_db=20.0)
+        )
 
         img_tickets: list[ec_fdtd.ImageReadback] = []
         for _ in range(6):
             sim.step()
             streamer.capture()
-        img_tickets.append(renderer.render_volume(vol_cam))
-        img_tickets.append(renderer.render_slice(slice_cam))
+        fd.render(stream, vol_renderer, target)
+        img_tickets.append(target.read_to_cpu(stream))
+        sim.render(slice_renderer, target)
+        img_tickets.append(target.read_to_cpu(stream))
         streamer.finish()
 
         # Await images and stream frames concurrently without manual flush

@@ -3,22 +3,23 @@
 //! Built around the persistent, cloneable `(FieldData, GpuStream)` async command-stream model:
 //! - Pure-CPU [`Setup`] holds geometry, spacing, CPML, materials, PEC sheets, and lumped elements
 //!   and bakes onto a [`GpuStream`] via `setup.bakeSimulation(stream)`.
-//! - All readbacks (`sampleProbe`, `sampleVectorProbe`, `readData`, `readSlice`, `renderVolume`,
-//!   `renderSlice`, `sync`) return `Promise`s backed by standalone `'static` [`gpu_common::GpuReadback`]
+//! - All readbacks (`sampleProbe`, `sampleVectorProbe`, `readData`, `readSlice`,
+//!   `RenderTarget.readToCpu`, `sync`) return `Promise`s backed by standalone `'static` [`gpu_common::GpuReadback`]
 //!   / [`gpu_common::GpuEvent`] handles via `wasm_bindgen_futures::future_to_promise` (auto-flushing
 //!   if still encoded so deadlocks cannot occur, and immediately releasing `&mut Simulation`).
 //! - `sampleProbe` / `sampleVectorProbe` return an already-resolved `Promise<undefined>` with zero
 //!   async task allocation when the probe's GPU batch buffer did not fill (`ProbeTicket::Empty`).
-//! - Zero-copy `<canvas>` rendering ([`CanvasRenderer`]) renders 3D volume ray-marching and 2D
-//!   Z-slices directly from `(FieldData, GpuStream)` into a browser WebGPU swapchain texture.
+//! - Zero-copy `<canvas>` rendering ([`CanvasRenderer`]) renders [`FieldRenderer`] (3D volume
+//!   ray-marching or 2D Z-slices) directly from `(FieldData, GpuStream)` into a browser WebGPU
+//!   swapchain texture.
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, FieldComponent, FieldData, FieldStreamer,
-    FieldTarget, FieldVector, LumpedElement, MicrostripPortSpec, OverflowPolicy, PecSheet,
-    PortProbe, ProbeHandle, ProbeReduction, ProbeSample, ProbeSpec, ProbeTicket, ReadSpec, Setup,
-    Simulation, SourceHandle, SourceSpec, StreamChannelSpec, StreamFrame, VectorProbeHandle,
-    VectorProbeSpec, WriteSpec,
+    DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, FieldComponent, FieldData,
+    FieldRenderShader, FieldStreamer, FieldTarget, FieldVector, LumpedElement, MicrostripPortSpec,
+    OverflowPolicy, PecSheet, PortProbe, ProbeHandle, ProbeReduction, ProbeSample, ProbeSpec,
+    ProbeTicket, ReadSpec, RenderTarget, Setup, Simulation, SourceHandle, SourceSpec,
+    StreamChannelSpec, StreamFrame, TextureSpec, VectorProbeHandle, VectorProbeSpec, WriteSpec,
     cpml::PmlConfig,
 };
 use gpu_common::{
@@ -29,7 +30,7 @@ use js_sys::{Array, Float32Array, Float64Array, Promise, Uint8ClampedArray, Uint
 use ndarray::{Array1, Array3, s};
 use visualiser_ui::{
     ec_fdtd_3d_viewer::Quantity,
-    offscreen::{OffscreenRenderer, SliceCameraConfig, VolumeCameraConfig},
+    offscreen::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -260,8 +261,8 @@ impl WasmGpuStream {
 
 /// Cheap, cloneable zero-copy handle to a baked simulation's live GPU buffers and grid metadata.
 ///
-/// Pass `(sim.fieldData(), sim.stream())` to [`CanvasRenderer`], [`OffscreenRenderer`], or
-/// [`FieldStreamer`] without borrowing [`Simulation`].
+/// Pass `(sim.fieldData(), sim.stream())` to [`CanvasRenderer`], `fieldData.render(...)`,
+/// or [`FieldStreamer`] without borrowing [`Simulation`].
 #[wasm_bindgen(js_name = FieldData)]
 #[derive(Clone)]
 pub struct WasmFieldData {
@@ -301,6 +302,17 @@ impl WasmFieldData {
         let target = parse_field_target(field)?;
         let [nz, ny, nx] = self.inner.target_shape(target).into_ndarray_shape();
         Ok(Uint32Array::from([nz as u32, ny as u32, nx as u32].as_slice()))
+    }
+
+    pub fn render(
+        &self,
+        stream: &WasmGpuStream,
+        renderer: &mut WasmFieldRenderer,
+        target: &WasmRenderTarget,
+    ) -> Result<(), JsValue> {
+        self.inner
+            .render(&stream.inner, &mut renderer.inner, &target.inner)
+            .map_err(js_err)
     }
 }
 
@@ -1307,6 +1319,16 @@ impl WasmSimulation {
         }))
     }
 
+    pub fn render(
+        &self,
+        renderer: &mut WasmFieldRenderer,
+        target: &WasmRenderTarget,
+    ) -> Result<(), JsValue> {
+        self.inner
+            .render(&mut renderer.inner, &target.inner)
+            .map_err(js_err)
+    }
+
     // --- Stream control ---
 
     pub fn flush(&mut self) {
@@ -1328,7 +1350,7 @@ impl WasmSimulation {
 }
 
 // ============================================================================
-// Cameras, CanvasRenderer, OffscreenRenderer, FieldStreamer
+// Cameras, FieldRenderer, CanvasRenderer, FieldStreamer
 // ============================================================================
 
 /// Camera and rendering configuration for 3D ray-marched volume renders.
@@ -1537,14 +1559,130 @@ impl Default for WasmSliceCamera {
 
 /// Zero-copy WebGPU `<canvas>` renderer bound to `(FieldData, GpuStream)`.
 ///
-/// Renders 3D ray-marched volumes and 2D Z-slices directly into the canvas swapchain texture
-/// in stream order with `Simulation.step()`, with zero CPU readbacks.
+enum InnerFieldRenderer {
+    Volume(VolumeRenderer),
+    Slice(SliceRenderer),
+}
+
+impl FieldRenderShader for InnerFieldRenderer {
+    fn encode_render(
+        &mut self,
+        stream: &GpuStream,
+        field_data: &FieldData,
+        target_view: &wgpu::TextureView,
+        spec: TextureSpec,
+    ) -> ec_fdtd_3d::FdtdResult<()> {
+        match self {
+            Self::Volume(r) => r.encode_render(stream, field_data, target_view, spec),
+            Self::Slice(r) => r.encode_render(stream, field_data, target_view, spec),
+        }
+    }
+}
+
+/// Reusable GPU 2D RGBA8 render target that composes with `sim.render(renderer, target)` /
+/// `fieldData.render(stream, renderer, target)` and explicit CPU readback via
+/// `target.readToCpu(stream)`.
+#[wasm_bindgen(js_name = RenderTarget)]
+pub struct WasmRenderTarget {
+    inner: RenderTarget,
+}
+
+#[wasm_bindgen(js_class = RenderTarget)]
+impl WasmRenderTarget {
+    #[wasm_bindgen(constructor)]
+    pub fn new(context: &WasmGpuContext, width: u32, height: u32) -> Result<Self, JsValue> {
+        let inner = RenderTarget::rgba8(&context.inner, width, height).map_err(js_err)?;
+        Ok(Self { inner })
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn width(&self) -> u32 {
+        self.inner.width()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn height(&self) -> u32 {
+        self.inner.height()
+    }
+
+    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
+        self.inner.resize(width, height).map_err(js_err)
+    }
+
+    #[wasm_bindgen(js_name = readToCpu)]
+    pub fn read_to_cpu(&self, stream: &WasmGpuStream) -> Result<Promise, JsValue> {
+        let rb = self.inner.read_to_cpu(&stream.inner).map_err(js_err)?;
+        Ok(future_to_promise(async move {
+            let img = rb.await.map_err(js_err)?;
+            Ok(JsValue::from(Uint8ClampedArray::from(img.pixels.as_slice())))
+        }))
+    }
+}
+
+/// GPU field renderer (`FieldRenderer.volume(camera?)` or `FieldRenderer.slice(camera?)`)
+/// passed to `sim.render(renderer, target)`, `fieldData.render(stream, renderer, target)`,
+/// or `canvas.render(renderer)`.
+///
+/// Lazily caches its GPU pipelines, uniform buffers, and intermediate 3D textures across frames.
+#[wasm_bindgen(js_name = FieldRenderer)]
+pub struct WasmFieldRenderer {
+    inner: InnerFieldRenderer,
+}
+
+#[wasm_bindgen(js_class = FieldRenderer)]
+impl WasmFieldRenderer {
+    pub fn volume(camera: Option<WasmVolumeCamera>) -> Self {
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+        Self {
+            inner: InnerFieldRenderer::Volume(VolumeRenderer::new(cfg)),
+        }
+    }
+
+    pub fn slice(camera: Option<WasmSliceCamera>) -> Self {
+        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+        Self {
+            inner: InnerFieldRenderer::Slice(SliceRenderer::new(cfg)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = setVolumeCamera)]
+    pub fn set_volume_camera(&mut self, camera: WasmVolumeCamera) -> Result<(), JsValue> {
+        match &mut self.inner {
+            InnerFieldRenderer::Volume(r) => {
+                r.config = camera.inner;
+                Ok(())
+            }
+            InnerFieldRenderer::Slice(_) => Err(js_err(
+                "setVolumeCamera() can only be called on a volume FieldRenderer",
+            )),
+        }
+    }
+
+    #[wasm_bindgen(js_name = setSliceCamera)]
+    pub fn set_slice_camera(&mut self, camera: WasmSliceCamera) -> Result<(), JsValue> {
+        match &mut self.inner {
+            InnerFieldRenderer::Slice(r) => {
+                r.config = camera.inner;
+                Ok(())
+            }
+            InnerFieldRenderer::Volume(_) => Err(js_err(
+                "setSliceCamera() can only be called on a slice FieldRenderer",
+            )),
+        }
+    }
+}
+
+/// Zero-copy WebGPU `<canvas>` renderer bound to `(FieldData, GpuStream, HTMLCanvasElement)`.
+///
+/// Renders any [`FieldRenderer`] (3D ray-marched volume or 2D Z-slice) directly into the canvas
+/// swapchain texture in stream order with `Simulation.step()`, with zero CPU readbacks.
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = CanvasRenderer)]
 pub struct WasmCanvasRenderer {
+    field_data: FieldData,
+    stream: GpuStream,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
-    renderer: OffscreenRenderer,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -1584,18 +1722,11 @@ impl WasmCanvasRenderer {
         surface_config.format = format;
         surface_config.usage = wgpu::TextureUsages::RENDER_ATTACHMENT;
         surface.configure(&ctx.device, &surface_config);
-        let renderer = OffscreenRenderer::with_format(
-            field_data.inner.clone(),
-            stream.inner.clone(),
-            width,
-            height,
-            format,
-        )
-        .map_err(js_err)?;
         Ok(Self {
+            field_data: field_data.inner.clone(),
+            stream: stream.inner.clone(),
             surface,
             surface_config,
-            renderer,
         })
     }
 
@@ -1605,8 +1736,8 @@ impl WasmCanvasRenderer {
         self.surface_config.width = w;
         self.surface_config.height = h;
         self.surface
-            .configure(self.renderer.device(), &self.surface_config);
-        self.renderer.resize(w, h).map_err(js_err)
+            .configure(self.stream.device(), &self.surface_config);
+        Ok(())
     }
 
     fn acquire_surface_texture(&self) -> Result<Option<wgpu::SurfaceTexture>, JsValue> {
@@ -1617,7 +1748,7 @@ impl WasmCanvasRenderer {
             }
             CurrentSurfaceTexture::Outdated | CurrentSurfaceTexture::Lost => {
                 self.surface
-                    .configure(self.renderer.device(), &self.surface_config);
+                    .configure(self.stream.device(), &self.surface_config);
                 Ok(None)
             }
             CurrentSurfaceTexture::Timeout | CurrentSurfaceTexture::Occluded => Ok(None),
@@ -1627,89 +1758,24 @@ impl WasmCanvasRenderer {
         }
     }
 
-    #[wasm_bindgen(js_name = renderVolume)]
-    pub fn render_volume(&mut self, camera: Option<WasmVolumeCamera>) -> Result<(), JsValue> {
-        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+    pub fn render(&mut self, renderer: &mut WasmFieldRenderer) -> Result<(), JsValue> {
         let Some(frame) = self.acquire_surface_texture()? else {
             return Ok(());
         };
         let target = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let vp = (self.surface_config.width, self.surface_config.height);
-        self.renderer.render_volume_to_texture(&cfg, &target, vp);
-        self.renderer.stream().flush();
-        self.renderer.stream().context().queue.present(frame);
-        Ok(())
-    }
-
-    #[wasm_bindgen(js_name = renderSlice)]
-    pub fn render_slice(&mut self, camera: Option<WasmSliceCamera>) -> Result<(), JsValue> {
-        let cfg = camera.map(|c| c.inner).unwrap_or_default();
-        let Some(frame) = self.acquire_surface_texture()? else {
-            return Ok(());
+        let spec = TextureSpec {
+            width: self.surface_config.width,
+            height: self.surface_config.height,
+            format: self.surface_config.format,
         };
-        let target = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let vp = (self.surface_config.width, self.surface_config.height);
-        self.renderer.render_slice_to_texture(&cfg, &target, vp);
-        self.renderer.stream().flush();
-        self.renderer.stream().context().queue.present(frame);
+        self.field_data
+            .render(&self.stream, &mut renderer.inner, (&target, spec))
+            .map_err(js_err)?;
+        self.stream.flush();
+        self.stream.context().queue.present(frame);
         Ok(())
-    }
-}
-
-/// Stream-ordered offscreen RGBA renderer bound to `(FieldData, GpuStream)` returning
-/// `Promise<Uint8ClampedArray>`.
-#[wasm_bindgen(js_name = OffscreenRenderer)]
-pub struct WasmOffscreenRenderer {
-    inner: OffscreenRenderer,
-}
-
-#[wasm_bindgen(js_class = OffscreenRenderer)]
-impl WasmOffscreenRenderer {
-    #[wasm_bindgen(constructor)]
-    pub fn new(
-        field_data: &WasmFieldData,
-        stream: &WasmGpuStream,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, JsValue> {
-        let inner = OffscreenRenderer::new(
-            field_data.inner.clone(),
-            stream.inner.clone(),
-            width,
-            height,
-        )
-        .map_err(js_err)?;
-        Ok(Self { inner })
-    }
-
-    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
-        self.inner.resize(width, height).map_err(js_err)
-    }
-
-    #[wasm_bindgen(js_name = renderVolume)]
-    pub fn render_volume(&mut self, camera: Option<WasmVolumeCamera>) -> Promise {
-        let cfg = camera.map(|c| c.inner).unwrap_or_default();
-        let rb = self.inner.render_volume(&cfg);
-        future_to_promise(async move {
-            let img = rb.await.map_err(js_err)?;
-            let bytes = img.into_raw_vec_and_offset().0;
-            Ok(JsValue::from(Uint8ClampedArray::from(bytes.as_slice())))
-        })
-    }
-
-    #[wasm_bindgen(js_name = renderSlice)]
-    pub fn render_slice(&mut self, camera: Option<WasmSliceCamera>) -> Promise {
-        let cfg = camera.map(|c| c.inner).unwrap_or_default();
-        let rb = self.inner.render_slice(&cfg);
-        future_to_promise(async move {
-            let img = rb.await.map_err(js_err)?;
-            let bytes = img.into_raw_vec_and_offset().0;
-            Ok(JsValue::from(Uint8ClampedArray::from(bytes.as_slice())))
-        })
     }
 }
 

@@ -1,16 +1,21 @@
-//! Stream-ordered headless GPU renderer for 3D volume ray-marching and 2D Z-slice inspection.
+//! Stream-ordered GPU field renderers ([`VolumeRenderer`] and [`SliceRenderer`]) implementing
+//! [`ec_fdtd_3d::FieldRenderShader`].
 //!
-//! Shares cheap, cloneable `(FieldData, GpuStream)` handles directly with [`ec_fdtd_3d::simulation::Simulation`].
-//! Synchronization with FDTD stepping is purely call order on the shared [`GpuStream`]:
+//! Both renderers lazily allocate and cache their own GPU pipelines, uniform buffers, and
+//! intermediate 3D textures on first use, and compose directly with
+//! [`ec_fdtd_3d::simulation::Simulation::render`] and [`ec_fdtd_3d::grid::FieldData::render`]:
 //!
 //! ```ignore
-//! let mut renderer = OffscreenRenderer::new(sim.field_data(), sim.stream(), 640, 480)?;
+//! let target = RenderTarget::rgba8(&ctx, 640, 480)?;
+//! let mut volume = VolumeRenderer::new(VolumeCameraConfig::default());
 //! sim.step();
-//! let frame_ticket = renderer.render_volume(&cfg); // auto-flushes on .await / wait_blocking
+//! sim.render(&mut volume, &target)?;
+//! let img = target.read_to_cpu(&sim.stream())?.await?;
 //! ```
 
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ec_fdtd_3d::{
+    FdtdResult, FieldRenderShader, TextureSpec,
     grid::FieldData,
     shaders::{
         compute_copy_to_texture_3d_edge::{
@@ -27,16 +32,13 @@ use ec_fdtd_3d::{
     },
 };
 use gpu_common::{
-    GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder,
+    GpuStream,
     camera_2d::Camera2D,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
     primitives::{Axis3D, RGBA},
 };
-use ndarray::Array3;
 
 use crate::ec_fdtd_3d_viewer::Quantity;
-
-const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
 /// Full programmable configuration for 3D ray-marched volume rendering.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,59 +150,8 @@ impl Default for SliceCameraConfig {
     }
 }
 
-/// Decodes a row-padded 2D `Rgba8Unorm` staging buffer into a tight `(height, width, 4)` `u8` array.
-#[derive(Clone, Copy, Debug)]
-pub struct RgbaImageDecoder {
-    pub width: usize,
-    pub height: usize,
-    pub padded_bytes_per_row: usize,
-}
-
-impl ReadbackDecoder for RgbaImageDecoder {
-    type Output = Array3<u8>;
-
-    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
-        let unpadded_bpr = self.width * 4;
-        let expected_len = self.padded_bytes_per_row * self.height;
-        if mapped.len() < expected_len {
-            return Err(GpuError::Validation(format!(
-                "Mapped RGBA buffer length {} < expected padded size {expected_len}",
-                mapped.len()
-            )));
-        }
-        let mut rgba = vec![0u8; unpadded_bpr * self.height];
-        for row in 0..self.height {
-            let src_start = row * self.padded_bytes_per_row;
-            let dst_start = row * unpadded_bpr;
-            rgba[dst_start..dst_start + unpadded_bpr]
-                .copy_from_slice(&mapped[src_start..src_start + unpadded_bpr]);
-        }
-        Array3::from_shape_vec((self.height, self.width, 4), rgba)
-            .map_err(|err| GpuError::Validation(format!("RGBA frame shape mismatch: {err}")))
-    }
-}
-
-/// Non-blocking in-flight GPU-to-CPU RGBA frame readback ticket returned by [`OffscreenRenderer`].
-///
-/// Backed by [`GpuReadback`] and [`gpu_common::StagingPool`]. Automatically flushes its
-/// originating [`GpuStream`] if awaited or waited on while still encoded so deadlocks cannot occur.
-pub type PendingImageReadback = GpuReadback<Array3<u8>>;
-
-/// Stream-ordered headless GPU renderer for 3D volume ray-marching and 2D slice visualization.
-///
-/// Owns its render shaders/targets and holds cheap clones of `(FieldData, GpuStream)`.
-/// All render operations enqueue onto `self.stream`, reading directly from `self.field_data`
-/// in strict stream order with simulation stepping.
-pub struct OffscreenRenderer {
-    field_data: FieldData,
-    stream: GpuStream,
+struct VolumeGpuCache {
     target_format: wgpu::TextureFormat,
-    width: u32,
-    height: u32,
-    padded_bytes_per_row: u32,
-    color_texture: wgpu::Texture,
-    color_view: wgpu::TextureView,
-    // 3D volume resources
     volume_texture: Option<wgpu::Texture>,
     volume_texture_view: Option<wgpu::TextureView>,
     volume_shape: Vector3<usize>,
@@ -210,195 +161,53 @@ pub struct OffscreenRenderer {
     shader_copy_volume: ComputeCopyToTexture3DVolume,
     shader_copy_edge: ComputeCopyToTexture3DEdge,
     shader_render_volume: ShaderVolumeRender,
-    // 2D slice resources
-    params_components: GpuBufferBinding<ParamsComponents>,
-    params_edge_current: GpuBufferBinding<ParamsEdgeCurrent>,
-    shader_render_component: ShaderRenderComponent,
-    shader_render_edge_current: ShaderRenderEdgeCurrent,
-    camera_2d: Camera2D,
 }
 
-fn padded_bpr(width: u32) -> u32 {
-    let unpadded = width * 4;
-    let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
-    unpadded.div_ceil(align) * align
-}
-
-fn create_color_target(
-    device: &wgpu::Device,
-    width: u32,
-    height: u32,
-    format: wgpu::TextureFormat,
-) -> (wgpu::Texture, wgpu::TextureView) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("offscreen_renderer:color_target"),
-        size: wgpu::Extent3d {
-            width,
-            height,
-            depth_or_array_layers: 1,
-        },
-        mip_level_count: 1,
-        sample_count: 1,
-        dimension: wgpu::TextureDimension::D2,
-        format,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-            | wgpu::TextureUsages::COPY_SRC
-            | wgpu::TextureUsages::TEXTURE_BINDING,
-        view_formats: &[],
-    });
-    let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-    (texture, view)
-}
-
-impl OffscreenRenderer {
-    /// Creates an `OffscreenRenderer` bound to `(field_data, stream)` with a custom `target_format`
-    /// (e.g. `Rgba8Unorm` or a canvas `Bgra8Unorm`).
-    pub fn with_format(
-        field_data: FieldData,
-        stream: GpuStream,
-        width: u32,
-        height: u32,
-        target_format: wgpu::TextureFormat,
-    ) -> Result<Self, String> {
-        if width == 0 || height == 0 {
-            return Err(format!(
-                "OffscreenRenderer dimensions must be > 0 (got {width}x{height})"
-            ));
-        }
-        let device = stream.device().clone();
+impl VolumeGpuCache {
+    fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
         let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
-        let (color_texture, color_view) = create_color_target(&device, width, height, target_format);
-
-        Ok(Self {
+        Self {
+            target_format,
+            volume_texture: None,
+            volume_texture_view: None,
+            volume_shape: Vector3::new(0, 0, 0),
             compute_volume_params: GpuBufferBinding::new(
                 device.clone(),
-                Some("offscreen:compute_volume_params"),
+                Some("volume_renderer:compute_volume_params"),
                 Some(uniform_usage),
                 None,
             ),
             compute_edge_params: GpuBufferBinding::new(
                 device.clone(),
-                Some("offscreen:compute_edge_params"),
+                Some("volume_renderer:compute_edge_params"),
                 Some(uniform_usage),
                 None,
             ),
             volume_render_params: GpuBufferBinding::new(
                 device.clone(),
-                Some("offscreen:volume_render_params"),
+                Some("volume_renderer:volume_render_params"),
                 Some(uniform_usage),
                 None,
             ),
             shader_copy_volume: ComputeCopyToTexture3DVolume::new(device.clone()),
             shader_copy_edge: ComputeCopyToTexture3DEdge::new(device.clone()),
-            shader_render_volume: ShaderVolumeRender::new(device.clone(), target_format),
-            params_components: GpuBufferBinding::new(
-                device.clone(),
-                Some("offscreen:params_components"),
-                Some(uniform_usage),
-                None,
-            ),
-            params_edge_current: GpuBufferBinding::new(
-                device.clone(),
-                Some("offscreen:params_edge_current"),
-                Some(uniform_usage),
-                None,
-            ),
-            shader_render_component: ShaderRenderComponent::new(device.clone(), target_format),
-            shader_render_edge_current: ShaderRenderEdgeCurrent::new(device.clone(), target_format),
-            camera_2d: Camera2D::new(device),
-            field_data,
-            stream,
-            target_format,
-            width,
-            height,
-            padded_bytes_per_row: padded_bpr(width),
-            color_texture,
-            color_view,
-            volume_texture: None,
-            volume_texture_view: None,
-            volume_shape: Vector3::new(0, 0, 0),
-        })
-    }
-
-    /// Creates an `Rgba8Unorm` `OffscreenRenderer` bound to `(field_data, stream)`.
-    pub fn new(
-        field_data: FieldData,
-        stream: GpuStream,
-        width: u32,
-        height: u32,
-    ) -> Result<Self, String> {
-        Self::with_format(field_data, stream, width, height, TARGET_FORMAT)
-    }
-
-    pub fn field_data(&self) -> &FieldData {
-        &self.field_data
-    }
-
-    pub fn set_field_data(&mut self, field_data: FieldData) {
-        self.field_data = field_data;
-    }
-
-    pub fn stream(&self) -> GpuStream {
-        self.stream.clone()
-    }
-
-    pub fn context(&self) -> &GpuContext {
-        self.stream.context()
-    }
-
-    pub fn flush(&self) {
-        self.stream.flush();
-    }
-
-    pub fn width(&self) -> u32 {
-        self.width
-    }
-
-    pub fn height(&self) -> u32 {
-        self.height
-    }
-
-    pub fn target_format(&self) -> wgpu::TextureFormat {
-        self.target_format
-    }
-
-    pub fn device(&self) -> &wgpu::Device {
-        self.stream.device()
-    }
-
-    pub fn color_texture(&self) -> &wgpu::Texture {
-        &self.color_texture
-    }
-
-    pub fn color_view(&self) -> &wgpu::TextureView {
-        &self.color_view
-    }
-
-    pub fn resize(&mut self, width: u32, height: u32) -> Result<(), String> {
-        if width == 0 || height == 0 {
-            return Err(format!(
-                "OffscreenRenderer dimensions must be > 0 (got {width}x{height})"
-            ));
+            shader_render_volume: ShaderVolumeRender::new(device, target_format),
         }
-        if width == self.width && height == self.height {
-            return Ok(());
-        }
-        let (tex, view) =
-            create_color_target(self.stream.device(), width, height, self.target_format);
-        self.width = width;
-        self.height = height;
-        self.padded_bytes_per_row = padded_bpr(width);
-        self.color_texture = tex;
-        self.color_view = view;
-        Ok(())
     }
 
-    fn ensure_volume_texture(&mut self, shape: Vector3<usize>) {
+    fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
+        if self.target_format != format {
+            self.shader_render_volume.set_target_format(format);
+            self.target_format = format;
+        }
+    }
+
+    fn ensure_volume_texture(&mut self, device: &wgpu::Device, shape: Vector3<usize>) {
         if shape == self.volume_shape && self.volume_texture.is_some() {
             return;
         }
-        let texture = self.stream.device().create_texture(&wgpu::TextureDescriptor {
-            label: Some("offscreen:volume_texture"),
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("volume_renderer:volume_texture"),
             size: wgpu::Extent3d {
                 width: shape.x as u32,
                 height: shape.y as u32,
@@ -412,7 +221,7 @@ impl OffscreenRenderer {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("offscreen:volume_texture_view"),
+            label: Some("volume_renderer:volume_texture_view"),
             dimension: Some(wgpu::TextureViewDimension::D3),
             ..Default::default()
         });
@@ -420,46 +229,73 @@ impl OffscreenRenderer {
         self.volume_texture_view = Some(view);
         self.volume_shape = shape;
     }
+}
 
-    /// Encodes a zero-copy 3D volume ray-march render from `self.field_data` directly into
-    /// `target` (e.g. a browser `<canvas>` swapchain texture or offscreen texture) onto
-    /// `self.stream`, without CPU readback.
-    pub fn render_volume_to_texture(
+/// 3D ray-marched volume renderer implementing [`FieldRenderShader`].
+///
+/// Owns its [`VolumeCameraConfig`] and lazily caches its GPU compute/render pipelines, uniform
+/// buffers, and intermediate 3D `Rgba16Float` volume texture across frames.
+#[derive(Default)]
+pub struct VolumeRenderer {
+    pub config: VolumeCameraConfig,
+    gpu: Option<VolumeGpuCache>,
+}
+
+impl VolumeRenderer {
+    pub fn new(config: VolumeCameraConfig) -> Self {
+        Self { config, gpu: None }
+    }
+
+    pub fn with_config(&mut self, config: VolumeCameraConfig) -> &mut Self {
+        self.config = config;
+        self
+    }
+}
+
+impl FieldRenderShader for VolumeRenderer {
+    fn encode_render(
         &mut self,
-        cfg: &VolumeCameraConfig,
-        target: &wgpu::TextureView,
-        viewport: (u32, u32),
-    ) {
-        let shape = self.field_data.grid_size;
-        self.ensure_volume_texture(shape);
+        stream: &GpuStream,
+        field_data: &FieldData,
+        target_view: &wgpu::TextureView,
+        spec: TextureSpec,
+    ) -> FdtdResult<()> {
+        let gpu = self
+            .gpu
+            .get_or_insert_with(|| VolumeGpuCache::new(stream.device().clone(), spec.format));
+        gpu.ensure_target_format(spec.format);
 
-        let volume_view = self.volume_texture_view.as_ref().unwrap();
+        let shape = field_data.grid_size;
+        gpu.ensure_volume_texture(stream.device(), shape);
+
+        let volume_view = gpu.volume_texture_view.as_ref().unwrap();
         let grid_size = [shape.x, shape.y, shape.z];
+        let cfg = &self.config;
         let topology = cfg.quantity.topology(cfg.axis);
         let scale = 10.0_f32.powf(cfg.scale_db / 20.0);
 
         if cfg.quantity.is_direct() {
             let data = cfg
                 .quantity
-                .direct_data(&self.field_data, cfg.axis)
+                .direct_data(field_data, cfg.axis)
                 .expect("direct quantity has buffer");
-            self.shader_copy_volume.encode_pass(
-                &self.stream,
+            gpu.shader_copy_volume.encode_pass(
+                stream,
                 volume_view,
                 topology,
-                &mut self.compute_volume_params,
+                &mut gpu.compute_volume_params,
                 grid_size,
                 data,
                 scale,
             );
         } else {
-            self.shader_copy_edge.encode_pass(
-                &self.stream,
+            gpu.shader_copy_edge.encode_pass(
+                stream,
                 volume_view,
                 topology,
-                &mut self.compute_edge_params,
+                &mut gpu.compute_edge_params,
                 grid_size,
-                &self.field_data.current.as_vec_ref(),
+                &field_data.current.as_vec_ref(),
                 scale,
             );
         }
@@ -474,7 +310,7 @@ impl OffscreenRenderer {
             b: cfg.background[2],
             a: cfg.background[3],
         };
-        let (vp_w, vp_h) = (viewport.0.max(1), viewport.1.max(1));
+        let (vp_w, vp_h) = (spec.width.max(1), spec.height.max(1));
         let settings = RenderSettings {
             camera_position: position,
             camera_forward: forward,
@@ -490,26 +326,27 @@ impl OffscreenRenderer {
             show_bounds: cfg.show_bounds,
             background: bg,
         };
-        let prepared = self.shader_render_volume.prepare_draw_stream(
-            &self.stream,
+        let prepared = gpu.shader_render_volume.prepare_draw_stream(
+            stream,
             volume_view,
-            &mut self.volume_render_params,
+            &mut gpu.volume_render_params,
             settings,
         );
 
-        self.stream.with_encoder(|encoder| {
+        let clear = wgpu::Color {
+            r: cfg.background[0] as f64,
+            g: cfg.background[1] as f64,
+            b: cfg.background[2] as f64,
+            a: cfg.background[3] as f64,
+        };
+        stream.with_encoder(|encoder| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("offscreen:volume_pass"),
+                label: Some("volume_renderer:pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: target_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: cfg.background[0] as f64,
-                            g: cfg.background[1] as f64,
-                            b: cfg.background[2] as f64,
-                            a: cfg.background[3] as f64,
-                        }),
+                        load: wgpu::LoadOp::Clear(clear),
                         store: wgpu::StoreOp::Store,
                     },
                     depth_slice: None,
@@ -521,37 +358,106 @@ impl OffscreenRenderer {
             });
             prepared.draw(&mut render_pass);
         });
+        Ok(())
+    }
+}
+
+struct SliceGpuCache {
+    target_format: wgpu::TextureFormat,
+    params_components: GpuBufferBinding<ParamsComponents>,
+    params_edge_current: GpuBufferBinding<ParamsEdgeCurrent>,
+    shader_render_component: ShaderRenderComponent,
+    shader_render_edge_current: ShaderRenderEdgeCurrent,
+    camera_2d: Camera2D,
+}
+
+impl SliceGpuCache {
+    fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        Self {
+            target_format,
+            params_components: GpuBufferBinding::new(
+                device.clone(),
+                Some("slice_renderer:params_components"),
+                Some(uniform_usage),
+                None,
+            ),
+            params_edge_current: GpuBufferBinding::new(
+                device.clone(),
+                Some("slice_renderer:params_edge_current"),
+                Some(uniform_usage),
+                None,
+            ),
+            shader_render_component: ShaderRenderComponent::new(device.clone(), target_format),
+            shader_render_edge_current: ShaderRenderEdgeCurrent::new(device.clone(), target_format),
+            camera_2d: Camera2D::new(device),
+        }
     }
 
-    /// Encodes a zero-copy 2D Z-slice render from `self.field_data` directly into `target` onto
-    /// `self.stream`, without CPU readback.
-    pub fn render_slice_to_texture(
+    fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
+        if self.target_format != format {
+            self.shader_render_component.set_target_format(format);
+            self.shader_render_edge_current.set_target_format(format);
+            self.target_format = format;
+        }
+    }
+}
+
+/// 2D Z-slice field renderer implementing [`FieldRenderShader`].
+///
+/// Owns its [`SliceCameraConfig`] and lazily caches its GPU render pipelines, uniform buffers,
+/// and 2D camera buffer across frames.
+#[derive(Default)]
+pub struct SliceRenderer {
+    pub config: SliceCameraConfig,
+    gpu: Option<SliceGpuCache>,
+}
+
+impl SliceRenderer {
+    pub fn new(config: SliceCameraConfig) -> Self {
+        Self { config, gpu: None }
+    }
+
+    pub fn with_config(&mut self, config: SliceCameraConfig) -> &mut Self {
+        self.config = config;
+        self
+    }
+}
+
+impl FieldRenderShader for SliceRenderer {
+    fn encode_render(
         &mut self,
-        cfg: &SliceCameraConfig,
-        target: &wgpu::TextureView,
-        viewport: (u32, u32),
-    ) {
-        let max_extent = self
-            .field_data
+        stream: &GpuStream,
+        field_data: &FieldData,
+        target_view: &wgpu::TextureView,
+        spec: TextureSpec,
+    ) -> FdtdResult<()> {
+        let gpu = self
+            .gpu
+            .get_or_insert_with(|| SliceGpuCache::new(stream.device().clone(), spec.format));
+        gpu.ensure_target_format(spec.format);
+
+        let cfg = &self.config;
+        let max_extent = field_data
             .physical_extent
             .x
-            .max(self.field_data.physical_extent.y)
+            .max(field_data.physical_extent.y)
             .max(1e-9);
         let zoom = cfg.zoom.unwrap_or(2.0 / max_extent);
         let default_offset = [
-            -(self.field_data.physical_min.x + 0.5 * self.field_data.physical_extent.x),
-            -(self.field_data.physical_min.y + 0.5 * self.field_data.physical_extent.y),
+            -(field_data.physical_min.x + 0.5 * field_data.physical_extent.x),
+            -(field_data.physical_min.y + 0.5 * field_data.physical_extent.y),
         ];
         let offset = cfg.offset.unwrap_or(default_offset);
 
-        let (vp_w, vp_h) = (viewport.0.max(1), viewport.1.max(1));
-        self.camera_2d.zoom = zoom;
-        self.camera_2d.offset = Vector2::new(offset[0], offset[1]);
-        self.camera_2d.aspect_ratio = (vp_w as f32) / (vp_h as f32);
+        let (vp_w, vp_h) = (spec.width.max(1), spec.height.max(1));
+        gpu.camera_2d.zoom = zoom;
+        gpu.camera_2d.offset = Vector2::new(offset[0], offset[1]);
+        gpu.camera_2d.aspect_ratio = (vp_w as f32) / (vp_h as f32);
 
         let z_slice = cfg
             .z_slice
-            .min(self.field_data.grid_size.z.saturating_sub(1));
+            .min(field_data.grid_size.z.saturating_sub(1));
         let scale = 10.0_f32.powf(cfg.scale_db / 20.0);
         let topology = cfg.quantity.topology(cfg.axis);
         let clear_colour = wgpu::Color {
@@ -571,48 +477,48 @@ impl OffscreenRenderer {
             Quantity::Voltage | Quantity::FaceCurrent => {
                 let data = cfg
                     .quantity
-                    .direct_data(&self.field_data, cfg.axis)
+                    .direct_data(field_data, cfg.axis)
                     .expect("voltage and face current have direct data");
-                self.shader_render_component.prepare_draw_stream(
-                    &self.stream,
+                gpu.shader_render_component.prepare_draw_stream(
+                    stream,
                     clear_colour,
                     mask_colour,
                     topology,
                     ColourMode::PositiveNegative,
-                    &mut self.params_components,
-                    &mut self.camera_2d,
-                    &self.field_data.grid_lines.as_vec_ref(),
+                    &mut gpu.params_components,
+                    &mut gpu.camera_2d,
+                    &field_data.grid_lines.as_vec_ref(),
                     data,
                     z_slice,
                     scale,
                 )
             }
-            Quantity::EdgeCurrent => self.shader_render_edge_current.prepare_draw_stream(
-                &self.stream,
+            Quantity::EdgeCurrent => gpu.shader_render_edge_current.prepare_draw_stream(
+                stream,
                 clear_colour,
                 mask_colour,
                 topology,
-                &mut self.params_edge_current,
-                &mut self.camera_2d,
-                &self.field_data.grid_lines.as_vec_ref(),
-                &self.field_data.current.as_vec_ref(),
+                &mut gpu.params_edge_current,
+                &mut gpu.camera_2d,
+                &field_data.grid_lines.as_vec_ref(),
+                &field_data.current.as_vec_ref(),
                 z_slice,
                 scale,
             ),
             Quantity::EpsilonR | Quantity::SigmaK | Quantity::MuR => {
                 let data = cfg
                     .quantity
-                    .cell_array(&self.field_data)
+                    .cell_array(field_data)
                     .expect("cell quantities have cell buffer");
-                self.shader_render_component.prepare_draw_stream(
-                    &self.stream,
+                gpu.shader_render_component.prepare_draw_stream(
+                    stream,
                     clear_colour,
                     mask_colour,
                     topology,
                     ColourMode::PositiveNegative,
-                    &mut self.params_components,
-                    &mut self.camera_2d,
-                    &self.field_data.grid_lines.as_vec_ref(),
+                    &mut gpu.params_components,
+                    &mut gpu.camera_2d,
+                    &field_data.grid_lines.as_vec_ref(),
                     data,
                     z_slice,
                     scale,
@@ -620,11 +526,11 @@ impl OffscreenRenderer {
             }
         };
 
-        self.stream.with_encoder(|encoder| {
+        stream.with_encoder(|encoder| {
             let mut render_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("offscreen:slice_pass"),
+                label: Some("slice_renderer:pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target,
+                    view: target_view,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(clear_colour),
@@ -639,42 +545,6 @@ impl OffscreenRenderer {
             });
             prepared.draw(&mut render_pass);
         });
-    }
-
-    fn enqueue_color_readback(&self) -> PendingImageReadback {
-        self.stream
-            .read_texture_2d(
-                &self.color_texture,
-                self.width,
-                self.height,
-                self.padded_bytes_per_row,
-                RgbaImageDecoder {
-                    width: self.width as usize,
-                    height: self.height as usize,
-                    padded_bytes_per_row: self.padded_bytes_per_row as usize,
-                },
-            )
-            .expect("OffscreenRenderer color texture readback must be valid")
-    }
-
-    /// Enqueues a 3D volume render into the internal offscreen RGBA target on `self.stream` and
-    /// returns a pooled [`PendingImageReadback`] ticket.
-    ///
-    /// Awaiting or calling `wait_blocking()` on the returned ticket automatically flushes
-    /// `self.stream` if needed so it can never deadlock.
-    pub fn render_volume(&mut self, cfg: &VolumeCameraConfig) -> PendingImageReadback {
-        let target = self.color_view.clone();
-        let vp = (self.width, self.height);
-        self.render_volume_to_texture(cfg, &target, vp);
-        self.enqueue_color_readback()
-    }
-
-    /// Enqueues a 2D Z-slice render into the internal offscreen RGBA target on `self.stream` and
-    /// returns a pooled [`PendingImageReadback`] ticket.
-    pub fn render_slice(&mut self, cfg: &SliceCameraConfig) -> PendingImageReadback {
-        let target = self.color_view.clone();
-        let vp = (self.width, self.height);
-        self.render_slice_to_texture(cfg, &target, vp);
-        self.enqueue_color_readback()
+        Ok(())
     }
 }

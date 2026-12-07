@@ -5,7 +5,7 @@ use std::sync::{
 
 use cgmath::{Vector2, Vector3};
 use gpu_common::{
-    GpuReadback, GpuStream,
+    GpuStream,
     ndgpuarray::{GpuVector3Ref, NdGpuArray, NdGpuArrayBinding},
     primitives::{AsNdArrayShape, Axis3D, HasAxis3D},
 };
@@ -15,7 +15,7 @@ use crate::{
     cpml::{CpmlCoefficients, CpmlPsi, PmlConfig, bake_cpml_axis},
     error::{FdtdError, FdtdResult},
     field_component::{FieldComponent, FieldTarget, HasFieldComponents},
-    render::{FieldRenderShader, RgbaImage, TextureSpec, encode_render_to_texture},
+    render::{FieldRenderShader, RenderView, encode_render},
 };
 
 /// Standard reference electromagnetic material constants.
@@ -29,7 +29,7 @@ pub const DEFAULT_COURANT_NUMBER: f64 = 0.98;
 /// Cheap, `Clone`-able, `'static` zero-copy handle to all baked GPU buffers, physical axis lines,
 /// CPML configuration, and step counter of a running simulation.
 ///
-/// Shared between [`crate::simulation::Simulation`], `OffscreenRenderer`, `FieldStreamer`,
+/// Shared between [`crate::simulation::Simulation`], `FieldRenderShader` renderers, `FieldStreamer`,
 /// `Window`, and custom GPU shaders so independent subsystems synchronize purely through a shared
 /// [`GpuStream`] with zero ownership conflicts.
 #[derive(Clone, Debug)]
@@ -148,15 +148,16 @@ impl FieldData {
         Vector3::from_ndarray_shape(&self.target_array(target).shape)
     }
 
-    /// Renders this simulation's live GPU fields into an offscreen 2D texture on `stream` using
-    /// `shader` and returns a standalone [`GpuReadback<RgbaImage>`] ticket.
-    pub fn render_to_texture<S: FieldRenderShader>(
+    /// Renders this simulation's live GPU fields into `target` (`&RenderTarget` or
+    /// `(&wgpu::TextureView, TextureSpec)`) on `stream` (100% GPU, no CPU readback).
+    /// Chain `target.read_to_cpu(stream)` on a `RenderTarget` to copy pixels back to CPU.
+    pub fn render<'a, S: FieldRenderShader>(
         &self,
         stream: &GpuStream,
         shader: &mut S,
-        spec: TextureSpec,
-    ) -> FdtdResult<GpuReadback<RgbaImage>> {
-        encode_render_to_texture(self, stream, shader, spec)
+        target: impl Into<RenderView<'a>>,
+    ) -> FdtdResult<()> {
+        encode_render(self, stream, shader, target)
     }
 }
 

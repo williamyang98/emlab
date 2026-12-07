@@ -7,7 +7,7 @@ Demonstrates using the optional live running-simulation visualiser alongside a P
   - Visualizes 3D & 2D bounding-box overlays for all registered field probes (location + size),
     current sources, PEC sheets, lumped 50-ohm termination, and CPML inner boundaries.
   - Runs non-blocking `asyncio` probe readbacks concurrently with live rendering (and shows
-    how `OffscreenRenderer` works identically with or without an active `Window`).
+    how `VolumeRenderer` + `RenderTarget` work identically with or without an active `Window`).
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_running_visualiser.py
@@ -96,7 +96,8 @@ def build_microstrip_setup(
 async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
     ctx = ec_fdtd.GpuContext()
     sim, src, probes, pulse, suggested_z = build_microstrip_setup(ctx)
-    renderer = ec_fdtd.OffscreenRenderer(sim, width=320, height=180)
+    target = ec_fdtd.RenderTarget(ctx, width=320, height=180)
+    vol_renderer = ec_fdtd.VolumeRenderer()
 
     win: ec_fdtd.Window | None = None
     if not headless:
@@ -129,7 +130,8 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
                 sim.sample_probes(probes)
 
             if start % 64 == 0:
-                img = await ec_fdtd.render_volume_async(renderer)
+                sim.render(vol_renderer, target)
+                img = await target.read_to_cpu(sim.stream())
                 assert img.shape == (180, 320, 4)
                 offscreen_frames += 1
 

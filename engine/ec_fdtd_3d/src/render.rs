@@ -1,8 +1,9 @@
-//! Stream-ordered field I/O specifications (`ReadSpec`, `WriteSpec`) and GPU texture rendering
-//! primitives (`TextureSpec`, `RgbaImage`, `FieldRenderShader`) returning [`GpuReadback`] tickets.
+//! Stream-ordered field I/O specifications (`ReadSpec`, `WriteSpec`) and composable GPU texture
+//! rendering primitives (`TextureSpec`, `RenderTarget`, `RgbaImage`, `FieldRenderShader`).
 
 use cgmath::Vector3;
-use gpu_common::{GpuError, GpuReadback, GpuStream, ReadbackDecoder, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder, primitives::Axis3D};
+use ndarray::Array3;
 
 use crate::{
     error::{FdtdError, FdtdResult},
@@ -132,14 +133,21 @@ impl TextureSpec {
     }
 }
 
-/// Tightly packed 8-bit RGBA image returned by [`FieldData::render_to_texture`] and
-/// [`crate::simulation::Simulation::render_to_texture`].
+/// Tightly packed 8-bit RGBA image returned by [`RenderTarget::read_to_cpu`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RgbaImage {
     pub width: u32,
     pub height: u32,
     /// Tightly packed row-major RGBA8 bytes (`width * height * 4`).
     pub pixels: Vec<u8>,
+}
+
+impl RgbaImage {
+    /// Converts this image into an `(height, width, 4)` `u8` `ndarray::Array3`.
+    pub fn into_array3(self) -> Array3<u8> {
+        Array3::from_shape_vec((self.height as usize, self.width as usize, 4), self.pixels)
+            .expect("RgbaImage pixels length must equal height * width * 4")
+    }
 }
 
 /// Decodes a 256-byte-aligned GPU texture readback into a tightly packed [`RgbaImage`].
@@ -183,36 +191,75 @@ impl ReadbackDecoder for RgbaImageDecoder {
 /// Pluggable GPU render/compute shader that renders [`FieldData`] into a 2D texture view.
 ///
 /// Decouples `ec_fdtd_3d` from `visualiser_ui` so built-in volume/slice renderers and custom user
-/// WGSL shaders all compose onto the same [`GpuStream`] and return the exact same [`GpuReadback`]
-/// ticket semantics as `read_data` and `sample_probes`.
+/// WGSL shaders all compose onto the same [`GpuStream`] (including stream-ordered uniform staging
+/// and compute pre-passes) and return the exact same [`GpuReadback`] ticket semantics as
+/// `read_data` and `sample_probes`.
 pub trait FieldRenderShader {
     fn encode_render(
         &mut self,
-        device: &wgpu::Device,
-        encoder: &mut wgpu::CommandEncoder,
+        stream: &GpuStream,
         field_data: &FieldData,
         target_view: &wgpu::TextureView,
         spec: TextureSpec,
     ) -> FdtdResult<()>;
 }
 
-/// Encodes `shader` into an offscreen 2D texture on `stream` and enqueues a pooled GPU-to-CPU
-/// readback returning a standalone [`GpuReadback<RgbaImage>`] ticket.
-pub fn encode_render_to_texture<S: FieldRenderShader>(
+/// Borrowed GPU 2D texture view + dimensions/format passed to [`FieldData::render`] and
+/// [`crate::simulation::Simulation::render`].
+///
+/// Accepts either `&RenderTarget` or a raw `(&wgpu::TextureView, TextureSpec)` (e.g. a swapchain
+/// `<canvas>` frame or external texture).
+#[derive(Clone, Copy)]
+pub struct RenderView<'a> {
+    pub view: &'a wgpu::TextureView,
+    pub spec: TextureSpec,
+}
+
+impl<'a> RenderView<'a> {
+    pub fn new(view: &'a wgpu::TextureView, spec: TextureSpec) -> Self {
+        Self { view, spec }
+    }
+}
+
+impl<'a> From<&'a RenderTarget> for RenderView<'a> {
+    fn from(target: &'a RenderTarget) -> Self {
+        Self {
+            view: target.view(),
+            spec: target.spec(),
+        }
+    }
+}
+
+impl<'a> From<(&'a wgpu::TextureView, TextureSpec)> for RenderView<'a> {
+    fn from((view, spec): (&'a wgpu::TextureView, TextureSpec)) -> Self {
+        Self { view, spec }
+    }
+}
+
+/// Encodes `shader` zero-copy into `target` (`&RenderTarget` or `(&wgpu::TextureView, TextureSpec)`)
+/// onto `stream`, without allocating a target texture or enqueuing a CPU readback.
+pub fn encode_render<'a, S: FieldRenderShader>(
     field_data: &FieldData,
     stream: &GpuStream,
     shader: &mut S,
-    spec: TextureSpec,
-) -> FdtdResult<GpuReadback<RgbaImage>> {
-    if spec.width == 0 || spec.height == 0 {
+    target: impl Into<RenderView<'a>>,
+) -> FdtdResult<()> {
+    let target = target.into();
+    if target.spec.width == 0 || target.spec.height == 0 {
         return Err(FdtdError::Render(format!(
             "TextureSpec dimensions must be > 0 (got {}x{})",
-            spec.width, spec.height
+            target.spec.width, target.spec.height
         )));
     }
-    let device = stream.device().clone();
+    shader.encode_render(stream, field_data, target.view, target.spec)
+}
+
+fn create_render_target_texture(
+    device: &wgpu::Device,
+    spec: TextureSpec,
+) -> (wgpu::Texture, wgpu::TextureView, u32) {
     let texture = device.create_texture(&wgpu::TextureDescriptor {
-        label: Some("field_render:offscreen_target"),
+        label: Some("field_render:target"),
         size: wgpu::Extent3d {
             width: spec.width,
             height: spec.height,
@@ -224,28 +271,114 @@ pub fn encode_render_to_texture<S: FieldRenderShader>(
         format: spec.format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT
             | wgpu::TextureUsages::STORAGE_BINDING
+            | wgpu::TextureUsages::TEXTURE_BINDING
             | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-
-    stream.with_encoder(|encoder| {
-        shader.encode_render(&device, encoder, field_data, &view, spec)
-    })?;
-
     let unpadded_bpr = spec.width * 4;
     let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
     let padded_bpr = unpadded_bpr.div_ceil(align) * align;
+    (texture, view, padded_bpr)
+}
 
-    Ok(stream.read_texture_2d(
-        &texture,
-        spec.width,
-        spec.height,
-        padded_bpr,
-        RgbaImageDecoder {
-            width: spec.width,
-            height: spec.height,
-            padded_bytes_per_row: padded_bpr,
-        },
-    )?)
+/// Reusable GPU 2D texture render target that composes with [`FieldData::render`],
+/// [`crate::simulation::Simulation::render`], and stream-ordered GPU-to-CPU readback via
+/// [`Self::read_to_cpu`].
+pub struct RenderTarget {
+    device: wgpu::Device,
+    texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    spec: TextureSpec,
+    padded_bytes_per_row: u32,
+}
+
+impl RenderTarget {
+    /// Allocates a new GPU 2D render target with the given [`TextureSpec`].
+    pub fn new(ctx: &GpuContext, spec: TextureSpec) -> FdtdResult<Self> {
+        if spec.width == 0 || spec.height == 0 {
+            return Err(FdtdError::Render(format!(
+                "RenderTarget dimensions must be > 0 (got {}x{})",
+                spec.width, spec.height
+            )));
+        }
+        let (texture, view, padded_bytes_per_row) =
+            create_render_target_texture(&ctx.device, spec);
+        Ok(Self {
+            device: ctx.device.clone(),
+            texture,
+            view,
+            spec,
+            padded_bytes_per_row,
+        })
+    }
+
+    /// Allocates a new `Rgba8Unorm` GPU 2D render target of size `(width, height)`.
+    pub fn rgba8(ctx: &GpuContext, width: u32, height: u32) -> FdtdResult<Self> {
+        Self::new(ctx, TextureSpec::rgba8(width, height))
+    }
+
+    pub fn spec(&self) -> TextureSpec {
+        self.spec
+    }
+
+    pub fn width(&self) -> u32 {
+        self.spec.width
+    }
+
+    pub fn height(&self) -> u32 {
+        self.spec.height
+    }
+
+    pub fn format(&self) -> wgpu::TextureFormat {
+        self.spec.format
+    }
+
+    pub fn texture(&self) -> &wgpu::Texture {
+        &self.texture
+    }
+
+    pub fn view(&self) -> &wgpu::TextureView {
+        &self.view
+    }
+
+    /// Resizes this render target in place, reallocating its GPU texture only if dimensions changed.
+    pub fn resize(&mut self, width: u32, height: u32) -> FdtdResult<()> {
+        if width == 0 || height == 0 {
+            return Err(FdtdError::Render(format!(
+                "RenderTarget dimensions must be > 0 (got {width}x{height})"
+            )));
+        }
+        if width == self.spec.width && height == self.spec.height {
+            return Ok(());
+        }
+        let new_spec = TextureSpec {
+            width,
+            height,
+            format: self.spec.format,
+        };
+        let (texture, view, padded_bytes_per_row) =
+            create_render_target_texture(&self.device, new_spec);
+        self.texture = texture;
+        self.view = view;
+        self.spec = new_spec;
+        self.padded_bytes_per_row = padded_bytes_per_row;
+        Ok(())
+    }
+
+    /// Enqueues a stream-ordered, pooled GPU-to-CPU readback of this render target's contents
+    /// onto `stream`, returning a standalone [`GpuReadback<RgbaImage>`] ticket.
+    pub fn read_to_cpu(&self, stream: &GpuStream) -> FdtdResult<GpuReadback<RgbaImage>> {
+        Ok(stream.read_texture_2d(
+            &self.texture,
+            self.spec.width,
+            self.spec.height,
+            self.padded_bytes_per_row,
+            RgbaImageDecoder {
+                width: self.spec.width,
+                height: self.spec.height,
+                padded_bytes_per_row: self.padded_bytes_per_row,
+            },
+        )?)
+    }
 }

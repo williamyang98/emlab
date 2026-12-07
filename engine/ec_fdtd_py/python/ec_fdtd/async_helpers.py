@@ -12,11 +12,8 @@ from numpy.typing import NDArray
 from ._ec_fdtd import (
     FieldStreamer,
     GpuEvent,
-    OffscreenRenderer,
     Simulation,
-    SliceCamera,
     StreamFrame,
-    VolumeCamera,
     Window,
 )
 
@@ -95,22 +92,6 @@ async def _await_probe_ticket(ticket: _ProbeTicketHandle[Any]) -> Any:
         if ticket.is_consumed:
             return None
         await _wait_for_on_ready(ticket.on_ready)
-
-
-async def render_volume_async(
-    renderer: OffscreenRenderer,
-    camera: VolumeCamera | None = None,
-) -> NDArray[np.uint8]:
-    """Asynchronously render one 3D volume RGBA frame without blocking ``asyncio``."""
-    return await renderer.render_volume(camera=camera)
-
-
-async def render_slice_async(
-    renderer: OffscreenRenderer,
-    camera: SliceCamera | None = None,
-) -> NDArray[np.uint8]:
-    """Asynchronously render one 2D Z-slice RGBA frame without blocking ``asyncio``."""
-    return await renderer.render_slice(camera=camera)
 
 
 async def read_slice_async(

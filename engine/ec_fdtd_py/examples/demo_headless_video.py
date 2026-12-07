@@ -374,12 +374,16 @@ def run_sync_render(
     steps_per_frame: int,
 ) -> tuple[float, list[NDArray[np.uint8]]]:
     sim, src, pulse = build_microstrip_sim(ctx)
-    renderer = ec_fdtd.OffscreenRenderer(sim, width=width, height=height)
+    stream = sim.stream()
+    target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
+    vol_renderer = ec_fdtd.VolumeRenderer(program_volume_camera(0, total_frames, sim.size))
+    slice_renderer = ec_fdtd.SliceRenderer(program_slice_camera(0, total_frames, sim.size[2]))
     total_steps = total_frames * steps_per_frame
     wave = pulse[:total_steps]
 
     # Warm-up shaders & textures before timing
-    _ = renderer.render_volume(camera=program_volume_camera(0, total_frames, sim.size)).wait()
+    sim.render(vol_renderer, target)
+    _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
 
     frames: list[NDArray[np.uint8]] = []
@@ -390,11 +394,12 @@ def run_sync_render(
             sim.update_source(src, float(v))
             sim.step()
         if view == "volume":
-            cam = program_volume_camera(f, total_frames, sim.size)
-            frames.append(renderer.render_volume(camera=cam).wait())
+            vol_renderer.camera = program_volume_camera(f, total_frames, sim.size)
+            sim.render(vol_renderer, target)
         else:
-            scam = program_slice_camera(f, total_frames, sim.size[2])
-            frames.append(renderer.render_slice(camera=scam).wait())
+            slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
+            sim.render(slice_renderer, target)
+        frames.append(target.read_to_cpu(stream).wait())
     elapsed = time.perf_counter() - t0
     return elapsed, frames
 
@@ -410,12 +415,16 @@ async def run_async_pipelined_render(
 ) -> tuple[float, list[NDArray[np.uint8]], int]:
     """Overlaps GPU FDTD steps with non-blocking pooled offscreen frame readbacks in asyncio."""
     sim, src, pulse = build_microstrip_sim(ctx)
-    renderer = ec_fdtd.OffscreenRenderer(sim, width=width, height=height)
+    stream = sim.stream()
+    target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
+    vol_renderer = ec_fdtd.VolumeRenderer(program_volume_camera(0, total_frames, sim.size))
+    slice_renderer = ec_fdtd.SliceRenderer(program_slice_camera(0, total_frames, sim.size[2]))
     total_steps = total_frames * steps_per_frame
     wave = pulse[:total_steps]
 
     # Warm-up
-    _ = renderer.render_volume(camera=program_volume_camera(0, total_frames, sim.size)).wait()
+    sim.render(vol_renderer, target)
+    _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
 
     ticks = 0
@@ -438,11 +447,12 @@ async def run_async_pipelined_render(
             sim.update_source(src, float(v))
             sim.step()
         if view == "volume":
-            cam = program_volume_camera(f, total_frames, sim.size)
-            in_flight.append(renderer.render_volume(camera=cam))
+            vol_renderer.camera = program_volume_camera(f, total_frames, sim.size)
+            sim.render(vol_renderer, target)
         else:
-            scam = program_slice_camera(f, total_frames, sim.size[2])
-            in_flight.append(renderer.render_slice(camera=scam))
+            slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
+            sim.render(slice_renderer, target)
+        in_flight.append(target.read_to_cpu(stream))
         sim.flush()
 
         # Drain any completed frames opportunistically without stalling

@@ -649,7 +649,7 @@ impl Drop for StreamShared {
 /// over WebGPU's `wgpu::Queue`).
 ///
 /// All clones of a `GpuStream` share the same underlying command encoder and upload slabs, so
-/// independent subsystems (`Simulation`, `OffscreenRenderer`, `FieldStreamer`, custom shaders)
+/// independent subsystems (`Simulation`, `FieldRenderShader` renderers, `FieldStreamer`, custom shaders)
 /// synchronize simply by recording commands onto clones of the same stream in call order.
 ///
 /// Commands are submitted explicitly via [`Self::flush`], automatically when a [`StreamScope`]

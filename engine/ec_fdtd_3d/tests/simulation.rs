@@ -2,7 +2,7 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     COPPER_SIGMA, FR4_EPSILON_R, FieldComponent, FieldData, FieldRenderShader, FieldTarget,
     FieldVector, MAX_RESISTANCE, MicrostripPortSpec, PecSheet, ProbeReduction, ProbeSpec, ReadSpec,
-    Setup, SourceSpec, TextureSpec, VectorProbeSpec, WriteSpec, cpml::PmlConfig,
+    RenderTarget, Setup, SourceSpec, TextureSpec, VectorProbeSpec, WriteSpec, cpml::PmlConfig,
 };
 use gpu_common::{
     primitives::Axis3D,
@@ -555,36 +555,38 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
 }
 
 #[pollster::test]
-async fn render_to_texture_returns_ticket_on_shared_stream() {
+async fn render_target_read_to_cpu_returns_ticket_on_shared_stream() {
     struct SolidColorFieldShader {
         color: wgpu::Color,
     }
     impl FieldRenderShader for SolidColorFieldShader {
         fn encode_render(
             &mut self,
-            _device: &wgpu::Device,
-            encoder: &mut wgpu::CommandEncoder,
+            stream: &gpu_common::GpuStream,
             field_data: &FieldData,
             target_view: &wgpu::TextureView,
             _spec: TextureSpec,
         ) -> ec_fdtd_3d::FdtdResult<()> {
             // Confirm shader observes live `FieldData` step count!
             let _ = field_data.current_step();
-            let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("test_solid_color"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(self.color),
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
+            let color = self.color;
+            stream.with_encoder(|encoder| {
+                let _pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("test_solid_color"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: target_view,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(color),
+                            store: wgpu::StoreOp::Store,
+                        },
+                        depth_slice: None,
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
             });
             Ok(())
         }
@@ -605,20 +607,21 @@ async fn render_to_texture_returns_ticket_on_shared_stream() {
         },
     };
 
-    // Compose step + render_to_texture (via Simulation AND via decoupled FieldData) on ONE stream!
+    let target_a = RenderTarget::rgba8(&ctx, 17, 5).unwrap();
+    let target_b = RenderTarget::rgba8(&ctx, 8, 4).unwrap();
+
+    // Compose step + GPU render + explicit read_to_cpu (via Simulation AND via decoupled FieldData) on ONE stream!
     sim.step();
-    let ticket_sim = sim
-        .render_to_texture(&mut shader, TextureSpec::rgba8(17, 5))
-        .unwrap();
+    sim.render(&mut shader, &target_a).unwrap();
+    let ticket_sim = target_a.read_to_cpu(&stream).unwrap();
     shader.color = wgpu::Color {
         r: 0.0,
         g: 1.0,
         b: 0.0,
         a: 1.0,
     };
-    let ticket_decoupled = field_data
-        .render_to_texture(&stream, &mut shader, TextureSpec::rgba8(8, 4))
-        .unwrap();
+    field_data.render(&stream, &mut shader, &target_b).unwrap();
+    let ticket_decoupled = target_b.read_to_cpu(&stream).unwrap();
 
     // Auto-flushes cleanly when awaited without explicit `stream.flush()`.
     let img1 = ticket_sim.await.unwrap();
