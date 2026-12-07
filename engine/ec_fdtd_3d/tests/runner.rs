@@ -358,12 +358,8 @@ async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
         .unwrap();
     let max_vz = sim
         .add_probe(
-            ProbeSpec::domain_max_abs(
-                "max_vz",
-                FieldComponent::Voltage(Axis3D::Z),
-                &sim.field_data(),
-            )
-            .with_batch_size(1),
+            ProbeSpec::domain_max_abs("max_vz", FieldComponent::Voltage(Axis3D::Z))
+                .with_batch_size(1),
         )
         .unwrap();
 

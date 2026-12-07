@@ -68,12 +68,10 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
     let device = ctx.device.clone();
     let queue = ctx.queue.clone();
     let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
-    let field_data = sim.field_data();
     let probe = sim
         .add_probe(ProbeSpec::domain_max_abs(
             "vz_max",
             FieldComponent::Voltage(Axis3D::Z),
-            &field_data,
         ))
         .unwrap();
 
@@ -161,12 +159,10 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
 async fn custom_driver_constant_sources_and_read_only_modes() {
     let ctx = get_test_context().await;
     let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
-    let field_data = sim.field_data();
     let probe = sim
         .add_probe(ProbeSpec::domain_max_abs(
             "vz_max",
             FieldComponent::Voltage(Axis3D::Z),
-            &field_data,
         ))
         .unwrap();
 

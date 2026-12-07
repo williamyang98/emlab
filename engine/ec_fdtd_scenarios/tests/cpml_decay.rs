@@ -18,11 +18,10 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
 
     for (id, steps, min_final_db, min_late_max_db) in cases {
         let mut built = id.default_config().build(ctx.clone()).unwrap();
-        let field_data = built.sim.field_data();
         let int_e = built
             .sim
             .add_vector_probe(
-                VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage, &field_data)
+                VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage)
                     .with_uniform_stride(2),
             )
             .unwrap();

@@ -345,17 +345,16 @@ async fn composable_energy_decay_and_lumped_elements_fit_webgpu_8_storage_buffer
         )
         .unwrap();
     // Composable eager energy vector probes (batch_size = 1, retain_history = false)
-    let fd = sim.field_data();
     let e_energy = sim
         .add_vector_probe(
-            VectorProbeSpec::domain_energy("e_energy", FieldVector::Voltage, &fd)
+            VectorProbeSpec::domain_energy("e_energy", FieldVector::Voltage)
                 .with_batch_size(1)
                 .with_retain_history(false),
         )
         .unwrap();
     let h_energy = sim
         .add_vector_probe(
-            VectorProbeSpec::domain_energy("h_energy", FieldVector::Current, &fd)
+            VectorProbeSpec::domain_energy("h_energy", FieldVector::Current)
                 .with_batch_size(1)
                 .with_retain_history(false),
         )

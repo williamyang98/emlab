@@ -1,8 +1,8 @@
 #![cfg(target_arch = "wasm32")]
 
 use ec_fdtd_wasm::{
-    WasmCanvasRenderer, WasmFieldRenderer, WasmFieldStreamer, WasmGpuContext, WasmRenderTarget,
-    WasmSetup, WasmSliceCamera, WasmVolumeCamera,
+    WasmCanvasRenderer, WasmFieldRenderer, WasmFieldStreamer, WasmGpuContext, WasmProbeSpec,
+    WasmRenderTarget, WasmSetup, WasmSliceCamera, WasmVectorProbeSpec, WasmVolumeCamera,
 };
 use js_sys::{Array, Float32Array, Float64Array, Function, Reflect, Uint8ClampedArray, Uint32Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -170,11 +170,21 @@ async fn probes_vector_probes_and_microstrip_port() {
         .expect("add_source");
 
     let p_scalar = sim
-        .add_point_probe("vz_pt", "vz", 8, 7, 4, Some(4), Some(false))
-        .expect("add_point_probe");
+        .add_probe(
+            &WasmProbeSpec::point("vz_pt", "vz", 8, 7, 4)
+                .expect("point spec")
+                .with_batch_size(4)
+                .with_allow_overwrite(false),
+        )
+        .expect("add_probe");
     let p_energy = sim
-        .add_domain_energy_vector_probe("e_v", Some("v".to_owned()), Some(4))
-        .expect("add_domain_energy_vector_probe");
+        .add_vector_probe(
+            &WasmVectorProbeSpec::domain_energy("e_v", Some("v".to_owned()))
+                .expect("domain_energy spec")
+                .with_batch_size(4)
+                .with_retain_history(false),
+        )
+        .expect("add_vector_probe");
     let port = sim
         .add_microstrip_port("port1", 10, 6, 8, 3, 5, 5, None, None, Some(true), Some(4))
         .expect("add_microstrip_port");

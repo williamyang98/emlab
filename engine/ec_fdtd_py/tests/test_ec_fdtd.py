@@ -72,9 +72,9 @@ def test_pure_cpu_setup_materials_nonuniform_grid_and_bake() -> None:
     assert src.index == 0
     assert sim.num_sources == 1
 
-    p_v = sim.add_line_voltage_probe("port_v", axis="z", offset=(14, 9, 5), length=3, batch_size=10)
-    p_max = sim.add_domain_max_abs_probe("vz_peak", field="vz", batch_size=10)
-    p_e = sim.add_domain_energy_probe("vz_energy", field="vz", batch_size=10)
+    p_v = sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("port_v", "z", (14, 9, 5), 3).with_batch_size(10))
+    p_max = sim.add_probe(ec_fdtd.ProbeSpec.domain_max_abs("vz_peak", "vz").with_batch_size(10))
+    p_e = sim.add_probe(ec_fdtd.ProbeSpec.domain_energy("vz_energy", "vz").with_batch_size(10))
     assert sim.num_probes == 3
     assert [p.label for p in sim.probes()] == ["port_v", "vz_peak", "vz_energy"]
 
@@ -116,8 +116,8 @@ def test_step_matches_manual_substeps_and_midstep_probe() -> None:
     waveform = ec_fdtd.modulated_gaussian(num_steps=steps, period_steps=10.0, t0=6.0, spread=3.0)
 
     sim_a, src_a = _make_dipole()
-    p_max_a = sim_a.add_domain_max_abs_probe("vz_max", "vz", batch_size=8)
-    p_pt_a = sim_a.add_point_probe("vz_center", "vz", (12, 12, 9), batch_size=8)
+    p_max_a = sim_a.add_probe(ec_fdtd.ProbeSpec.domain_max_abs("vz_max", "vz").with_batch_size(8))
+    p_pt_a = sim_a.add_probe(ec_fdtd.ProbeSpec.point("vz_center", "vz", (12, 12, 9)).with_batch_size(8))
     with sim_a.stream():
         for n in range(steps):
             sim_a.update_source(src_a, float(waveform[n]))
@@ -127,8 +127,8 @@ def test_step_matches_manual_substeps_and_midstep_probe() -> None:
     vz_a = sim_a.read_data(field="Vz").wait()
 
     sim_b, src_b = _make_dipole()
-    p_max_b = sim_b.add_domain_max_abs_probe("vz_max", "vz", batch_size=8)
-    p_pt_b = sim_b.add_point_probe("vz_center", "vz", (12, 12, 9), batch_size=8)
+    p_max_b = sim_b.add_probe(ec_fdtd.ProbeSpec.domain_max_abs("vz_max", "vz").with_batch_size(8))
+    p_pt_b = sim_b.add_probe(ec_fdtd.ProbeSpec.point("vz_center", "vz", (12, 12, 9)).with_batch_size(8))
     with sim_b.stream():
         for n in range(steps):
             sim_b.update_source(src_b, float(waveform[n]))
@@ -177,8 +177,12 @@ def test_runtime_write_data_fields_and_circuit_parameters() -> None:
 def test_async_energy_decay_stop_loop_and_no_deadlock_auto_flush() -> None:
     async def run_async() -> None:
         sim, src = _make_dipole(size=(20, 20, 16), pml=4, source_length=2)
-        p_obs = sim.add_point_probe("obs", "vz", (10, 10, 8), batch_size=16)
-        energy_probe = sim.add_domain_energy_vector_probe("e_v", field="v", batch_size=1)
+        p_obs = sim.add_probe(ec_fdtd.ProbeSpec.point("obs", "vz", (10, 10, 8)).with_batch_size(16))
+        energy_probe = sim.add_vector_probe(
+            ec_fdtd.VectorProbeSpec.domain_energy("e_v", "v")
+            .with_batch_size(1)
+            .with_retain_history(False)
+        )
 
         stop_triggered = False
         peak_energy = 0.0
@@ -232,13 +236,11 @@ def test_async_energy_decay_stop_loop_and_no_deadlock_auto_flush() -> None:
 def test_probe_allow_overwrite_counts_dropped_samples() -> None:
     sim, src = _make_dipole(size=(16, 16, 14), pml=2, source_length=2)
     # Small batch_size=2 and ring_slots=2 with allow_overwrite=True
-    p = sim.add_point_probe(
-        "drop_test",
-        "vz",
-        (8, 8, 7),
-        batch_size=2,
-        ring_slots=2,
-        allow_overwrite=True,
+    p = sim.add_probe(
+        ec_fdtd.ProbeSpec.point("drop_test", "vz", (8, 8, 7))
+        .with_batch_size(2)
+        .with_ring_slots(2)
+        .with_allow_overwrite(True)
     )
     assert p.allow_overwrite is True
     # Enqueue many batches without flushing so the ring overflows
@@ -371,4 +373,4 @@ def test_invalid_inputs_return_python_exceptions_without_panicking() -> None:
     with pytest.raises(ValueError):
         sim.add_source((100, 0, 0), (1, 1, 1), direction="z")
     with pytest.raises(ValueError):
-        sim.add_point_probe("oob", "vz", (100, 0, 0))
+        sim.add_probe(ec_fdtd.ProbeSpec.point("oob", "vz", (100, 0, 0)))

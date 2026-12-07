@@ -483,10 +483,9 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     scenario: &S,
     cfg: DecayRunConfig,
 ) -> DecayRunResult {
-    let field_data = sim.field_data();
     let energy_probe = sim
         .add_vector_probe(
-            VectorProbeSpec::domain_energy("decay_energy", FieldVector::Voltage, &field_data)
+            VectorProbeSpec::domain_energy("decay_energy", FieldVector::Voltage)
                 .with_batch_size(1)
                 .with_retain_history(false),
         )

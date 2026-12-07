@@ -45,7 +45,6 @@ impl DipoleScenario {
         let (setup, source_specs) = create_dipole(&config)?;
         let mut sim = setup.bake_simulation(stream)?;
         let dt = sim.dt();
-        let field_data = sim.field_data();
 
         let mut sources = Vec::with_capacity(source_specs.len());
         for spec in source_specs {
@@ -65,7 +64,6 @@ impl DipoleScenario {
         let energy_probe = sim.add_vector_probe(VectorProbeSpec::interior_energy(
             "v_interior_energy",
             FieldVector::Voltage,
-            &field_data,
         ))?;
 
         Ok((

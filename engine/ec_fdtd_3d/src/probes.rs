@@ -62,11 +62,33 @@ pub struct ProbeSample<T> {
     pub value: T,
 }
 
-/// Descriptor for one scalar GPU probe evaluated over `[offset .. offset + size)` of a field.
+/// Spatial extent of a [`ProbeSpec`], either an explicit cell box or a domain-relative region
+/// resolved against [`FieldData`] when registered with [`Simulation::add_probe`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProbeRegion {
+    /// Explicit `[offset .. offset + size)` box on the target field component's Yee grid.
+    Box {
+        offset: Vector3<u32>,
+        size: Vector3<u32>,
+    },
+    /// Entire staggered grid of the target field component.
+    FullDomain,
+    /// Non-PML interior of the target field component (equivalent to `FullDomain` when PML is off).
+    Interior,
+}
+
+/// Descriptor for one scalar GPU probe evaluated over a [`ProbeRegion`] of a field.
+///
+/// Construct via the builder-pattern constructor [`ProbeSpec::new`] or one of the static recipe
+/// helpers ([`ProbeSpec::point`], [`ProbeSpec::box_probe`], [`ProbeSpec::line_voltage`],
+/// [`ProbeSpec::edge_current`], [`ProbeSpec::domain_energy`], [`ProbeSpec::interior_energy`],
+/// [`ProbeSpec::domain_max_abs`]), chain any `.with_*` modifiers, and register via
+/// `sim.add_probe(spec)`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeSpec {
     pub label: String,
     pub field: FieldComponent,
+    pub region: ProbeRegion,
     pub offset: Vector3<u32>,
     pub size: Vector3<u32>,
     pub reduction: ProbeReduction,
@@ -89,6 +111,21 @@ pub struct ProbeSpec {
 }
 
 impl ProbeSpec {
+    /// Builder-pattern constructor starting with a 1x1x1 `Sum` probe at `(0, 0, 0)`.
+    ///
+    /// Chain `.with_offset(...)`, `.with_size(...)`, `.with_box(...)`, `.with_full_domain()`,
+    /// `.with_interior()`, `.with_reduction(...)`, `.with_stride(...)`, `.with_batch_size(...)`,
+    /// etc. to build any custom probe setup.
+    pub fn new(label: impl Into<String>, field: FieldComponent) -> Self {
+        Self::box_probe(
+            label,
+            field,
+            Vector3::new(0, 0, 0),
+            Vector3::new(1, 1, 1),
+            ProbeReduction::Sum,
+        )
+    }
+
     pub fn point(label: impl Into<String>, field: FieldComponent, pos: Vector3<u32>) -> Self {
         Self::box_probe(label, field, pos, Vector3::new(1, 1, 1), ProbeReduction::Sum)
     }
@@ -103,6 +140,7 @@ impl ProbeSpec {
         Self {
             label: label.into(),
             field,
+            region: ProbeRegion::Box { offset, size },
             offset,
             size,
             reduction,
@@ -153,67 +191,77 @@ impl ProbeSpec {
     }
 
     /// Whole-domain sum-of-squares energy probe for one field component.
-    pub fn domain_energy(
-        label: impl Into<String>,
-        field: FieldComponent,
-        field_data: &FieldData,
-    ) -> Self {
-        let size = field_data.get_field_shape(field);
-        Self::box_probe(
-            label,
-            field,
-            Vector3::new(0, 0, 0),
-            size.map(|v| v as u32),
-            ProbeReduction::SumSquares,
-        )
+    ///
+    /// Bounds are resolved automatically against the simulation's [`FieldData`] on registration.
+    pub fn domain_energy(label: impl Into<String>, field: FieldComponent) -> Self {
+        Self::new(label, field)
+            .with_full_domain()
+            .with_reduction(ProbeReduction::SumSquares)
     }
 
     /// Non-PML interior sum-of-squares energy probe for one field component.
-    pub fn interior_energy(
-        label: impl Into<String>,
-        field: FieldComponent,
-        field_data: &FieldData,
-    ) -> Self {
-        let grid_size = field_data.get_field_shape(field);
-        if !field_data.pml.is_enabled() {
-            return Self::domain_energy(label, field, field_data);
-        }
-        let thickness = &field_data.pml.thickness;
-        let offset = Vector3::from_axes(|axis| {
-            let t = thickness.get_axis(axis).neg;
-            t.min(grid_size.get_axis(axis).saturating_sub(1))
-        });
-        let size = Vector3::from_axes(|axis| {
-            let gs = grid_size.get_axis(axis);
-            let t = thickness.get_axis(axis);
-            let shrink = t.neg + t.pos;
-            let sz = gs.saturating_sub(shrink);
-            let off = offset.get_axis(axis);
-            sz.max(1).min(gs.saturating_sub(*off))
-        });
-        Self::box_probe(
-            label,
-            field,
-            offset.map(|v| v as u32),
-            size.map(|v| v as u32),
-            ProbeReduction::SumSquares,
-        )
+    ///
+    /// Bounds are resolved automatically against the simulation's [`FieldData`] on registration.
+    pub fn interior_energy(label: impl Into<String>, field: FieldComponent) -> Self {
+        Self::new(label, field)
+            .with_interior()
+            .with_reduction(ProbeReduction::SumSquares)
     }
 
     /// Whole-domain `max(|v|)` probe for one field component.
-    pub fn domain_max_abs(
-        label: impl Into<String>,
-        field: FieldComponent,
-        field_data: &FieldData,
-    ) -> Self {
-        let size = field_data.get_field_shape(field);
-        Self::box_probe(
-            label,
-            field,
-            Vector3::new(0, 0, 0),
-            size.map(|v| v as u32),
-            ProbeReduction::MaxAbs,
-        )
+    ///
+    /// Bounds are resolved automatically against the simulation's [`FieldData`] on registration.
+    pub fn domain_max_abs(label: impl Into<String>, field: FieldComponent) -> Self {
+        Self::new(label, field)
+            .with_full_domain()
+            .with_reduction(ProbeReduction::MaxAbs)
+    }
+
+    pub fn with_offset(mut self, offset: Vector3<u32>) -> Self {
+        self.offset = offset;
+        self.region = ProbeRegion::Box {
+            offset: self.offset,
+            size: self.size,
+        };
+        self
+    }
+
+    pub fn with_size(mut self, size: Vector3<u32>) -> Self {
+        self.size = size;
+        self.region = ProbeRegion::Box {
+            offset: self.offset,
+            size: self.size,
+        };
+        self
+    }
+
+    pub fn with_box(mut self, offset: Vector3<u32>, size: Vector3<u32>) -> Self {
+        self.offset = offset;
+        self.size = size;
+        self.region = ProbeRegion::Box { offset, size };
+        self
+    }
+
+    pub fn with_region(mut self, region: ProbeRegion) -> Self {
+        self.region = region;
+        if let ProbeRegion::Box { offset, size } = region {
+            self.offset = offset;
+            self.size = size;
+        }
+        self
+    }
+
+    pub fn with_full_domain(self) -> Self {
+        self.with_region(ProbeRegion::FullDomain)
+    }
+
+    pub fn with_interior(self) -> Self {
+        self.with_region(ProbeRegion::Interior)
+    }
+
+    pub fn with_reduction(mut self, reduction: ProbeReduction) -> Self {
+        self.reduction = reduction;
+        self
     }
 
     pub fn with_stride(mut self, stride: Vector3<u32>) -> Self {
@@ -248,6 +296,46 @@ impl ProbeSpec {
 
     pub fn with_allow_overwrite(mut self, allow_overwrite: bool) -> Self {
         self.allow_overwrite = allow_overwrite;
+        self
+    }
+
+    /// Resolves any domain-relative [`ProbeRegion`] (`FullDomain` or `Interior`) into concrete
+    /// `offset` and `size` bounds for `field_data`.
+    pub fn resolve(mut self, field_data: &FieldData) -> Self {
+        match self.region {
+            ProbeRegion::Box { offset, size } => {
+                self.offset = offset;
+                self.size = size;
+            }
+            ProbeRegion::FullDomain => {
+                let grid_size = field_data.get_field_shape(self.field);
+                self.offset = Vector3::new(0, 0, 0);
+                self.size = grid_size.map(|v| v as u32);
+            }
+            ProbeRegion::Interior => {
+                let grid_size = field_data.get_field_shape(self.field);
+                if !field_data.pml.is_enabled() {
+                    self.offset = Vector3::new(0, 0, 0);
+                    self.size = grid_size.map(|v| v as u32);
+                } else {
+                    let thickness = &field_data.pml.thickness;
+                    let offset = Vector3::from_axes(|axis| {
+                        let t = thickness.get_axis(axis).neg;
+                        t.min(grid_size.get_axis(axis).saturating_sub(1))
+                    });
+                    let size = Vector3::from_axes(|axis| {
+                        let gs = grid_size.get_axis(axis);
+                        let t = thickness.get_axis(axis);
+                        let shrink = t.neg + t.pos;
+                        let sz = gs.saturating_sub(shrink);
+                        let off = offset.get_axis(axis);
+                        sz.max(1).min(gs.saturating_sub(*off))
+                    });
+                    self.offset = offset.map(|v| v as u32);
+                    self.size = size.map(|v| v as u32);
+                }
+            }
+        }
         self
     }
 
@@ -306,6 +394,17 @@ pub struct VectorProbeSpec {
 }
 
 impl VectorProbeSpec {
+    /// Builder-pattern constructor starting with a 1x1x1 `Sum` vector probe at `(0, 0, 0)`.
+    pub fn new(label: impl Into<String>, field: FieldVector) -> Self {
+        Self::box_probe(
+            label,
+            field,
+            Vector3::new(0, 0, 0),
+            Vector3::new(1, 1, 1),
+            ProbeReduction::Sum,
+        )
+    }
+
     pub fn point(label: impl Into<String>, field: FieldVector, pos: Vector3<u32>) -> Self {
         Self::box_probe(label, field, pos, Vector3::new(1, 1, 1), ProbeReduction::Sum)
     }
@@ -345,46 +444,69 @@ impl VectorProbeSpec {
     }
 
     /// Whole-domain sum-of-squares energy vector probe `(E_x, E_y, E_z)` using each axis's exact
-    /// staggered Yee field shape.
-    pub fn domain_energy(
-        label: impl Into<String>,
-        field: FieldVector,
-        field_data: &FieldData,
-    ) -> Self {
+    /// staggered Yee field shape (resolved on registration).
+    pub fn domain_energy(label: impl Into<String>, field: FieldVector) -> Self {
         let label = label.into();
         Self {
-            x: ProbeSpec::domain_energy(format!("{label}_x"), field.component(Axis3D::X), field_data),
-            y: ProbeSpec::domain_energy(format!("{label}_y"), field.component(Axis3D::Y), field_data),
-            z: ProbeSpec::domain_energy(format!("{label}_z"), field.component(Axis3D::Z), field_data),
+            x: ProbeSpec::domain_energy(format!("{label}_x"), field.component(Axis3D::X)),
+            y: ProbeSpec::domain_energy(format!("{label}_y"), field.component(Axis3D::Y)),
+            z: ProbeSpec::domain_energy(format!("{label}_z"), field.component(Axis3D::Z)),
             label,
         }
     }
 
-    /// Non-PML interior sum-of-squares energy vector probe `(E_x, E_y, E_z)`.
-    pub fn interior_energy(
-        label: impl Into<String>,
-        field: FieldVector,
-        field_data: &FieldData,
-    ) -> Self {
+    /// Non-PML interior sum-of-squares energy vector probe `(E_x, E_y, E_z)` (resolved on registration).
+    pub fn interior_energy(label: impl Into<String>, field: FieldVector) -> Self {
         let label = label.into();
         Self {
-            x: ProbeSpec::interior_energy(
-                format!("{label}_x"),
-                field.component(Axis3D::X),
-                field_data,
-            ),
-            y: ProbeSpec::interior_energy(
-                format!("{label}_y"),
-                field.component(Axis3D::Y),
-                field_data,
-            ),
-            z: ProbeSpec::interior_energy(
-                format!("{label}_z"),
-                field.component(Axis3D::Z),
-                field_data,
-            ),
+            x: ProbeSpec::interior_energy(format!("{label}_x"), field.component(Axis3D::X)),
+            y: ProbeSpec::interior_energy(format!("{label}_y"), field.component(Axis3D::Y)),
+            z: ProbeSpec::interior_energy(format!("{label}_z"), field.component(Axis3D::Z)),
             label,
         }
+    }
+
+    pub fn with_offset(mut self, offset: Vector3<u32>) -> Self {
+        self.x = self.x.with_offset(offset);
+        self.y = self.y.with_offset(offset);
+        self.z = self.z.with_offset(offset);
+        self
+    }
+
+    pub fn with_size(mut self, size: Vector3<u32>) -> Self {
+        self.x = self.x.with_size(size);
+        self.y = self.y.with_size(size);
+        self.z = self.z.with_size(size);
+        self
+    }
+
+    pub fn with_box(mut self, offset: Vector3<u32>, size: Vector3<u32>) -> Self {
+        self.x = self.x.with_box(offset, size);
+        self.y = self.y.with_box(offset, size);
+        self.z = self.z.with_box(offset, size);
+        self
+    }
+
+    pub fn with_region(mut self, region: ProbeRegion) -> Self {
+        self.x = self.x.with_region(region);
+        self.y = self.y.with_region(region);
+        self.z = self.z.with_region(region);
+        self
+    }
+
+    pub fn with_full_domain(self) -> Self {
+        self.with_region(ProbeRegion::FullDomain)
+    }
+
+    pub fn with_interior(self) -> Self {
+        self.with_region(ProbeRegion::Interior)
+    }
+
+    pub fn with_reduction(mut self, reduction: ProbeReduction) -> Self {
+        self.x = self.x.with_reduction(reduction);
+        self.y = self.y.with_reduction(reduction);
+        self.z = self.z.with_reduction(reduction);
+        self
     }
 
     pub fn with_stride(mut self, stride: Vector3<u32>) -> Self {
@@ -1436,6 +1558,7 @@ impl ProbeBank {
         field_data: &FieldData,
         spec: ProbeSpec,
     ) -> FdtdResult<ProbeHandle> {
+        let spec = spec.resolve(field_data);
         spec.validate(field_data.grid_size)?;
         let id = self.probes.len();
         let arena_offset = self.arena_len;

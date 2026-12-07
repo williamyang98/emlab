@@ -15,7 +15,7 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, FieldComponent, FieldData,
+    DEFAULT_PROBE_BATCH_SIZE, FieldComponent, FieldData,
     FieldRenderShader, FieldStreamer, FieldTarget, FieldVector, LumpedElement, MicrostripPortSpec,
     OverflowPolicy, PecSheet, PortProbe, ProbeHandle, ProbeReduction, ProbeSample, ProbeSpec,
     ProbeTicket, ReadSpec, RenderTarget, Setup, Simulation, SourceHandle, SourceSpec,
@@ -891,6 +891,450 @@ impl WasmPortProbe {
 }
 
 // ============================================================================
+// ProbeSpec & VectorProbeSpec
+// ============================================================================
+
+/// Declarative descriptor for a scalar GPU probe registered via `sim.addProbe(spec)`.
+///
+/// Construct via `new ProbeSpec(label, field)` and chain `.with*` modifiers, or start from a
+/// static recipe (`ProbeSpec.point`, `ProbeSpec.boxProbe`, `ProbeSpec.lineVoltage`,
+/// `ProbeSpec.edgeCurrent`, `ProbeSpec.domainEnergy`, `ProbeSpec.interiorEnergy`,
+/// `ProbeSpec.domainMaxAbs`).
+#[wasm_bindgen(js_name = ProbeSpec)]
+#[derive(Clone)]
+pub struct WasmProbeSpec {
+    inner: ProbeSpec,
+}
+
+#[wasm_bindgen(js_class = ProbeSpec)]
+impl WasmProbeSpec {
+    /// Builder-pattern constructor starting with a 1x1x1 `sum` probe at `(0, 0, 0)`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(label: &str, field: &str) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::new(label, parse_field_component(field)?),
+        })
+    }
+
+    pub fn point(label: &str, field: &str, x: u32, y: u32, z: u32) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::point(label, parse_field_component(field)?, Vector3::new(x, y, z)),
+        })
+    }
+
+    #[wasm_bindgen(js_name = boxProbe)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn box_probe(
+        label: &str,
+        field: &str,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        sx: u32,
+        sy: u32,
+        sz: u32,
+        reduction: Option<String>,
+    ) -> Result<WasmProbeSpec, JsValue> {
+        let red = match reduction.as_deref() {
+            Some(r) => parse_reduction(r)?,
+            None => ProbeReduction::Sum,
+        };
+        Ok(Self {
+            inner: ProbeSpec::box_probe(
+                label,
+                parse_field_component(field)?,
+                Vector3::new(ox, oy, oz),
+                Vector3::new(sx, sy, sz),
+                red,
+            ),
+        })
+    }
+
+    #[wasm_bindgen(js_name = lineVoltage)]
+    pub fn line_voltage(
+        label: &str,
+        axis: &str,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        length: u32,
+    ) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::line_voltage(
+                label,
+                parse_axis(axis)?,
+                Vector3::new(ox, oy, oz),
+                length,
+            ),
+        })
+    }
+
+    #[wasm_bindgen(js_name = edgeCurrent)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn edge_current(
+        label: &str,
+        axis: &str,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        sx: u32,
+        sy: u32,
+        sz: u32,
+    ) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::edge_current(
+                label,
+                parse_axis(axis)?,
+                Vector3::new(ox, oy, oz),
+                Vector3::new(sx, sy, sz),
+            ),
+        })
+    }
+
+    #[wasm_bindgen(js_name = domainEnergy)]
+    pub fn domain_energy(label: &str, field: &str) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::domain_energy(label, parse_field_component(field)?),
+        })
+    }
+
+    #[wasm_bindgen(js_name = interiorEnergy)]
+    pub fn interior_energy(label: &str, field: &str) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::interior_energy(label, parse_field_component(field)?),
+        })
+    }
+
+    #[wasm_bindgen(js_name = domainMaxAbs)]
+    pub fn domain_max_abs(label: &str, field: &str) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: ProbeSpec::domain_max_abs(label, parse_field_component(field)?),
+        })
+    }
+
+    #[wasm_bindgen(js_name = withOffset)]
+    pub fn with_offset(&self, ox: u32, oy: u32, oz: u32) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_offset(Vector3::new(ox, oy, oz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withSize)]
+    pub fn with_size(&self, sx: u32, sy: u32, sz: u32) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_size(Vector3::new(sx, sy, sz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withBox)]
+    pub fn with_box(
+        &self,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        sx: u32,
+        sy: u32,
+        sz: u32,
+    ) -> WasmProbeSpec {
+        Self {
+            inner: self
+                .inner
+                .clone()
+                .with_box(Vector3::new(ox, oy, oz), Vector3::new(sx, sy, sz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withFullDomain)]
+    pub fn with_full_domain(&self) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_full_domain(),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withInterior)]
+    pub fn with_interior(&self) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_interior(),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withReduction)]
+    pub fn with_reduction(&self, reduction: &str) -> Result<WasmProbeSpec, JsValue> {
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_reduction(parse_reduction(reduction)?),
+        })
+    }
+
+    #[wasm_bindgen(js_name = withStride)]
+    pub fn with_stride(&self, sx: u32, sy: u32, sz: u32) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_stride(Vector3::new(sx, sy, sz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withUniformStride)]
+    pub fn with_uniform_stride(&self, stride: u32) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_uniform_stride(stride),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withBatchSize)]
+    pub fn with_batch_size(&self, batch_size: usize) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_batch_size(batch_size),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withRingSlots)]
+    pub fn with_ring_slots(&self, ring_slots: usize) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_ring_slots(ring_slots),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withRetainHistory)]
+    pub fn with_retain_history(&self, retain_history: bool) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_retain_history(retain_history),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withHistoryCapacity)]
+    pub fn with_history_capacity(&self, capacity: usize) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_history_capacity(capacity),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withAllowOverwrite)]
+    pub fn with_allow_overwrite(&self, allow_overwrite: bool) -> WasmProbeSpec {
+        Self {
+            inner: self.inner.clone().with_allow_overwrite(allow_overwrite),
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn label(&self) -> String {
+        self.inner.label.clone()
+    }
+
+    #[wasm_bindgen(getter, js_name = batchSize)]
+    pub fn batch_size(&self) -> usize {
+        self.inner.batch_size
+    }
+
+    #[wasm_bindgen(getter, js_name = ringSlots)]
+    pub fn ring_slots(&self) -> usize {
+        self.inner.ring_slots
+    }
+
+    #[wasm_bindgen(getter, js_name = retainHistory)]
+    pub fn retain_history(&self) -> bool {
+        self.inner.retain_history
+    }
+
+    #[wasm_bindgen(getter, js_name = allowOverwrite)]
+    pub fn allow_overwrite(&self) -> bool {
+        self.inner.allow_overwrite
+    }
+}
+
+/// Declarative descriptor for a 3-axis vector GPU probe registered via `sim.addVectorProbe(spec)`.
+#[wasm_bindgen(js_name = VectorProbeSpec)]
+#[derive(Clone)]
+pub struct WasmVectorProbeSpec {
+    inner: VectorProbeSpec,
+}
+
+#[wasm_bindgen(js_class = VectorProbeSpec)]
+impl WasmVectorProbeSpec {
+    /// Builder-pattern constructor starting with a 1x1x1 `sum` vector probe at `(0, 0, 0)`.
+    #[wasm_bindgen(constructor)]
+    pub fn new(label: &str, field: Option<String>) -> Result<WasmVectorProbeSpec, JsValue> {
+        let vec_field = parse_field_vector(field.as_deref().unwrap_or("v"))?;
+        Ok(Self {
+            inner: VectorProbeSpec::new(label, vec_field),
+        })
+    }
+
+    pub fn point(
+        label: &str,
+        field: &str,
+        x: u32,
+        y: u32,
+        z: u32,
+    ) -> Result<WasmVectorProbeSpec, JsValue> {
+        Ok(Self {
+            inner: VectorProbeSpec::point(label, parse_field_vector(field)?, Vector3::new(x, y, z)),
+        })
+    }
+
+    #[wasm_bindgen(js_name = boxProbe)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn box_probe(
+        label: &str,
+        field: &str,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        sx: u32,
+        sy: u32,
+        sz: u32,
+        reduction: Option<String>,
+    ) -> Result<WasmVectorProbeSpec, JsValue> {
+        let red = match reduction.as_deref() {
+            Some(r) => parse_reduction(r)?,
+            None => ProbeReduction::Sum,
+        };
+        Ok(Self {
+            inner: VectorProbeSpec::box_probe(
+                label,
+                parse_field_vector(field)?,
+                Vector3::new(ox, oy, oz),
+                Vector3::new(sx, sy, sz),
+                red,
+            ),
+        })
+    }
+
+    #[wasm_bindgen(js_name = domainEnergy)]
+    pub fn domain_energy(
+        label: &str,
+        field: Option<String>,
+    ) -> Result<WasmVectorProbeSpec, JsValue> {
+        let vec_field = parse_field_vector(field.as_deref().unwrap_or("v"))?;
+        Ok(Self {
+            inner: VectorProbeSpec::domain_energy(label, vec_field),
+        })
+    }
+
+    #[wasm_bindgen(js_name = interiorEnergy)]
+    pub fn interior_energy(
+        label: &str,
+        field: Option<String>,
+    ) -> Result<WasmVectorProbeSpec, JsValue> {
+        let vec_field = parse_field_vector(field.as_deref().unwrap_or("v"))?;
+        Ok(Self {
+            inner: VectorProbeSpec::interior_energy(label, vec_field),
+        })
+    }
+
+    #[wasm_bindgen(js_name = withOffset)]
+    pub fn with_offset(&self, ox: u32, oy: u32, oz: u32) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_offset(Vector3::new(ox, oy, oz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withSize)]
+    pub fn with_size(&self, sx: u32, sy: u32, sz: u32) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_size(Vector3::new(sx, sy, sz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withBox)]
+    pub fn with_box(
+        &self,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        sx: u32,
+        sy: u32,
+        sz: u32,
+    ) -> WasmVectorProbeSpec {
+        Self {
+            inner: self
+                .inner
+                .clone()
+                .with_box(Vector3::new(ox, oy, oz), Vector3::new(sx, sy, sz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withFullDomain)]
+    pub fn with_full_domain(&self) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_full_domain(),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withInterior)]
+    pub fn with_interior(&self) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_interior(),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withReduction)]
+    pub fn with_reduction(&self, reduction: &str) -> Result<WasmVectorProbeSpec, JsValue> {
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_reduction(parse_reduction(reduction)?),
+        })
+    }
+
+    #[wasm_bindgen(js_name = withStride)]
+    pub fn with_stride(&self, sx: u32, sy: u32, sz: u32) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_stride(Vector3::new(sx, sy, sz)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withUniformStride)]
+    pub fn with_uniform_stride(&self, stride: u32) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_uniform_stride(stride),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withBatchSize)]
+    pub fn with_batch_size(&self, batch_size: usize) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_batch_size(batch_size),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withRingSlots)]
+    pub fn with_ring_slots(&self, ring_slots: usize) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_ring_slots(ring_slots),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withRetainHistory)]
+    pub fn with_retain_history(&self, retain_history: bool) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_retain_history(retain_history),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withHistoryCapacity)]
+    pub fn with_history_capacity(&self, capacity: usize) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_history_capacity(capacity),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withAllowOverwrite)]
+    pub fn with_allow_overwrite(&self, allow_overwrite: bool) -> WasmVectorProbeSpec {
+        Self {
+            inner: self.inner.clone().with_allow_overwrite(allow_overwrite),
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn label(&self) -> String {
+        self.inner.label.clone()
+    }
+}
+
+// ============================================================================
 // Simulation
 // ============================================================================
 
@@ -1014,108 +1458,23 @@ impl WasmSimulation {
     // --- Dynamic probes ---
 
     #[wasm_bindgen(js_name = addProbe)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        ox: u32,
-        oy: u32,
-        oz: u32,
-        sx: u32,
-        sy: u32,
-        sz: u32,
-        reduction: Option<String>,
-        batch_size: Option<usize>,
-        ring_slots: Option<usize>,
-        retain_history: Option<bool>,
-        allow_overwrite: Option<bool>,
-    ) -> Result<WasmProbeHandle, JsValue> {
-        let red = match reduction.as_deref() {
-            Some(r) => parse_reduction(r)?,
-            None => ProbeReduction::Sum,
-        };
-        let spec = ProbeSpec::box_probe(
-            label,
-            parse_field_component(field)?,
-            Vector3::new(ox, oy, oz),
-            Vector3::new(sx, sy, sz),
-            red,
-        )
-        .with_batch_size(batch_size.unwrap_or(DEFAULT_PROBE_BATCH_SIZE))
-        .with_ring_slots(ring_slots.unwrap_or(DEFAULT_PROBE_RING_SLOTS))
-        .with_retain_history(retain_history.unwrap_or(true))
-        .with_allow_overwrite(allow_overwrite.unwrap_or(false));
-        let handle = self.inner.add_probe(spec).map_err(js_err)?;
+    pub fn add_probe(&mut self, spec: &WasmProbeSpec) -> Result<WasmProbeHandle, JsValue> {
+        let handle = self
+            .inner
+            .add_probe(spec.inner.clone())
+            .map_err(js_err)?;
         Ok(WasmProbeHandle { inner: handle })
     }
 
-    #[wasm_bindgen(js_name = addPointProbe)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_point_probe(
+    #[wasm_bindgen(js_name = addVectorProbe)]
+    pub fn add_vector_probe(
         &mut self,
-        label: &str,
-        field: &str,
-        x: u32,
-        y: u32,
-        z: u32,
-        batch_size: Option<usize>,
-        allow_overwrite: Option<bool>,
-    ) -> Result<WasmProbeHandle, JsValue> {
-        let spec = ProbeSpec::point(label, parse_field_component(field)?, Vector3::new(x, y, z))
-            .with_batch_size(batch_size.unwrap_or(DEFAULT_PROBE_BATCH_SIZE))
-            .with_allow_overwrite(allow_overwrite.unwrap_or(false));
-        let handle = self.inner.add_probe(spec).map_err(js_err)?;
-        Ok(WasmProbeHandle { inner: handle })
-    }
-
-    #[wasm_bindgen(js_name = addLineVoltageProbe)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn add_line_voltage_probe(
-        &mut self,
-        label: &str,
-        axis: &str,
-        ox: u32,
-        oy: u32,
-        oz: u32,
-        length: u32,
-        batch_size: Option<usize>,
-    ) -> Result<WasmProbeHandle, JsValue> {
-        let spec =
-            ProbeSpec::line_voltage(label, parse_axis(axis)?, Vector3::new(ox, oy, oz), length)
-                .with_batch_size(batch_size.unwrap_or(DEFAULT_PROBE_BATCH_SIZE));
-        let handle = self.inner.add_probe(spec).map_err(js_err)?;
-        Ok(WasmProbeHandle { inner: handle })
-    }
-
-    #[wasm_bindgen(js_name = addDomainEnergyProbe)]
-    pub fn add_domain_energy_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        batch_size: Option<usize>,
-    ) -> Result<WasmProbeHandle, JsValue> {
-        let fd = self.inner.field_data();
-        let spec = ProbeSpec::domain_energy(label, parse_field_component(field)?, &fd)
-            .with_batch_size(batch_size.unwrap_or(1))
-            .with_retain_history(false);
-        let handle = self.inner.add_probe(spec).map_err(js_err)?;
-        Ok(WasmProbeHandle { inner: handle })
-    }
-
-    #[wasm_bindgen(js_name = addDomainEnergyVectorProbe)]
-    pub fn add_domain_energy_vector_probe(
-        &mut self,
-        label: &str,
-        field: Option<String>,
-        batch_size: Option<usize>,
+        spec: &WasmVectorProbeSpec,
     ) -> Result<WasmVectorProbeHandle, JsValue> {
-        let fd = self.inner.field_data();
-        let vec_field = parse_field_vector(field.as_deref().unwrap_or("v"))?;
-        let spec = VectorProbeSpec::domain_energy(label, vec_field, &fd)
-            .with_batch_size(batch_size.unwrap_or(1))
-            .with_retain_history(false);
-        let handle = self.inner.add_vector_probe(spec).map_err(js_err)?;
+        let handle = self
+            .inner
+            .add_vector_probe(spec.inner.clone())
+            .map_err(js_err)?;
         Ok(WasmVectorProbeHandle { inner: handle })
     }
 

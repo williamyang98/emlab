@@ -165,7 +165,6 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
         ))
         .unwrap();
 
-    let fd = sim.field_data();
     let z_sub_start = 6u32;
     let z_sub_len = 3u32;
     let x_probe = 9u32;
@@ -202,9 +201,9 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
             ProbeReduction::Sum,
         )
         .with_batch_size(5),
-        ProbeSpec::domain_max_abs("vz_domain_max", FieldComponent::Voltage(Axis3D::Z), &fd)
+        ProbeSpec::domain_max_abs("vz_domain_max", FieldComponent::Voltage(Axis3D::Z))
             .with_batch_size(5),
-        ProbeSpec::domain_energy("iy_domain_energy", FieldComponent::Current(Axis3D::Y), &fd)
+        ProbeSpec::domain_energy("iy_domain_energy", FieldComponent::Current(Axis3D::Y))
             .with_stride(Vector3::new(2, 3, 2))
             .with_batch_size(5),
     ];
@@ -236,7 +235,8 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
         drop(tickets);
 
         // Compute CPU ground truth at this exact step.
-        for (p_idx, spec) in specs.iter().enumerate() {
+        for (p_idx, handle) in handles.iter().enumerate() {
+            let spec = handle.spec();
             let target = FieldTarget::from_field_component(spec.field).unwrap();
             let field = into_3d(sim.read_data(ReadSpec::full(target)).unwrap().await.unwrap());
             expected[p_idx].push(eval_probe_cpu(&field, spec));
@@ -302,10 +302,9 @@ async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
         .unwrap();
 
     // Energy probe: eager batch_size = 1, retain_history = false!
-    let fd = sim.field_data();
     let energy = sim
         .add_vector_probe(
-            VectorProbeSpec::domain_energy("energy", FieldVector::Voltage, &fd)
+            VectorProbeSpec::domain_energy("energy", FieldVector::Voltage)
                 .with_batch_size(1)
                 .with_retain_history(false),
         )
@@ -655,12 +654,11 @@ async fn custom_substep_loop_and_webgpu_8_storage_buffer_limit() {
         ))
         .unwrap();
 
-    let fd = sim.field_data();
     let mut all_probes = Vec::new();
     for component in FieldComponent::ALL {
         all_probes.push(
             sim.add_probe(
-                ProbeSpec::domain_max_abs(format!("{component:?}_max"), component, &fd)
+                ProbeSpec::domain_max_abs(format!("{component:?}_max"), component)
                     .with_batch_size(1),
             )
             .unwrap(),

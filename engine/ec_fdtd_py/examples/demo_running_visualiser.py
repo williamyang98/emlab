@@ -72,17 +72,19 @@ def build_microstrip_setup(
 
     # Register several field probes of different sizes so their 3D/2D boxes are visible
     probes = [
-        sim.add_line_voltage_probe("port1_v", "z", (24, ny // 2, z_gnd), z_sub_end - z_gnd, batch_size=16),
-        sim.add_line_voltage_probe("mid_v", "z", (nx // 2, ny // 2, z_gnd), z_sub_end - z_gnd, batch_size=16),
-        sim.add_line_voltage_probe("port2_v", "z", (nx - 20, ny // 2, z_gnd), z_sub_end - z_gnd, batch_size=16),
-        sim.add_point_probe("near_field_vz", "vz", (nx // 2, y1 + 5, z_sub_end), batch_size=16),
+        sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("port1_v", "z", (24, ny // 2, z_gnd), z_sub_end - z_gnd).with_batch_size(16)),
+        sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("mid_v", "z", (nx // 2, ny // 2, z_gnd), z_sub_end - z_gnd).with_batch_size(16)),
+        sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("port2_v", "z", (nx - 20, ny // 2, z_gnd), z_sub_end - z_gnd).with_batch_size(16)),
+        sim.add_probe(ec_fdtd.ProbeSpec.point("near_field_vz", "vz", (nx // 2, y1 + 5, z_sub_end)).with_batch_size(16)),
         sim.add_probe(
-            "substrate_box",
-            "vz",
-            offset=(36, y0 - 2, z_gnd),
-            size=(16, (y1 - y0) + 4, z_sub_end - z_gnd),
-            reduction="max_abs",
-            batch_size=16,
+            ec_fdtd.ProbeSpec(
+                "substrate_box",
+                "vz",
+                offset=(36, y0 - 2, z_gnd),
+                size=(16, (y1 - y0) + 4, z_sub_end - z_gnd),
+                reduction="max_abs",
+                batch_size=16,
+            )
         ),
     ]
 

@@ -193,7 +193,6 @@ impl CpmlLineScenario {
 
         let mut sim = setup.bake_simulation(stream)?;
         let dt = sim.dt();
-        let field_data = sim.field_data();
 
         let src = sim.add_source(SourceSpec::new(
             "cpml_line_src",
@@ -204,15 +203,15 @@ impl CpmlLineScenario {
         ))?;
 
         let int_v = sim.add_vector_probe(
-            VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage, &field_data)
+            VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage)
                 .with_uniform_stride(spec.probe_spatial_stride),
         )?;
         let int_i = sim.add_vector_probe(
-            VectorProbeSpec::interior_energy("int_i", FieldVector::Current, &field_data)
+            VectorProbeSpec::interior_energy("int_i", FieldVector::Current)
                 .with_uniform_stride(spec.probe_spatial_stride),
         )?;
         let all_v = sim.add_vector_probe(
-            VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage, &field_data)
+            VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage)
                 .with_uniform_stride(spec.probe_spatial_stride),
         )?;
 

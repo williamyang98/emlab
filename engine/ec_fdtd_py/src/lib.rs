@@ -1197,6 +1197,484 @@ impl PyVectorProbeTicket {
     }
 }
 
+/// Declarative descriptor for a scalar GPU probe registered via `sim.add_probe(spec)`.
+///
+/// Construct directly (`ProbeSpec(label, field, ...)`) for custom setups, or use one of the
+/// static recipe helpers (`ProbeSpec.point`, `ProbeSpec.box`, `ProbeSpec.line_voltage`,
+/// `ProbeSpec.edge_current`, `ProbeSpec.domain_energy`, `ProbeSpec.interior_energy`,
+/// `ProbeSpec.domain_max_abs`) and chain `.with_*` modifiers.
+#[pyclass(name = "ProbeSpec", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyProbeSpec {
+    pub(crate) inner: ProbeSpec,
+}
+
+#[pymethods]
+impl PyProbeSpec {
+    #[new]
+    #[pyo3(signature = (
+        label,
+        field,
+        offset = (0, 0, 0),
+        size = (1, 1, 1),
+        reduction = "sum",
+        stride = None,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        history_capacity = 0,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        label: &str,
+        field: &str,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        reduction: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        history_capacity: usize,
+        allow_overwrite: bool,
+    ) -> PyResult<Self> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let inner = ProbeSpec::box_probe(
+            label,
+            parse_field_component(field)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            parse_reduction(reduction)?,
+        )
+        .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+        .with_batch_size(batch_size)
+        .with_ring_slots(ring_slots)
+        .with_retain_history(retain_history)
+        .with_history_capacity(history_capacity)
+        .with_allow_overwrite(allow_overwrite);
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    fn point(label: &str, field: &str, pos: (u32, u32, u32)) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::point(label, parse_field_component(field)?, parse_vec3_u32(pos)),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(name = "box", signature = (label, field, offset, size, reduction = "sum"))]
+    fn box_probe(
+        label: &str,
+        field: &str,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        reduction: &str,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::box_probe(
+                label,
+                parse_field_component(field)?,
+                parse_vec3_u32(offset),
+                parse_vec3_u32(size),
+                parse_reduction(reduction)?,
+            ),
+        })
+    }
+
+    #[staticmethod]
+    fn line_voltage(
+        label: &str,
+        axis: &str,
+        offset: (u32, u32, u32),
+        length: u32,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::line_voltage(label, parse_axis(axis)?, parse_vec3_u32(offset), length),
+        })
+    }
+
+    #[staticmethod]
+    fn edge_current(
+        label: &str,
+        axis: &str,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::edge_current(
+                label,
+                parse_axis(axis)?,
+                parse_vec3_u32(offset),
+                parse_vec3_u32(size),
+            ),
+        })
+    }
+
+    #[staticmethod]
+    fn domain_energy(label: &str, field: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::domain_energy(label, parse_field_component(field)?),
+        })
+    }
+
+    #[staticmethod]
+    fn interior_energy(label: &str, field: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::interior_energy(label, parse_field_component(field)?),
+        })
+    }
+
+    #[staticmethod]
+    fn domain_max_abs(label: &str, field: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: ProbeSpec::domain_max_abs(label, parse_field_component(field)?),
+        })
+    }
+
+    fn with_offset(&self, offset: (u32, u32, u32)) -> Self {
+        Self {
+            inner: self.inner.clone().with_offset(parse_vec3_u32(offset)),
+        }
+    }
+
+    fn with_size(&self, size: (u32, u32, u32)) -> Self {
+        Self {
+            inner: self.inner.clone().with_size(parse_vec3_u32(size)),
+        }
+    }
+
+    fn with_box(&self, offset: (u32, u32, u32), size: (u32, u32, u32)) -> Self {
+        Self {
+            inner: self
+                .inner
+                .clone()
+                .with_box(parse_vec3_u32(offset), parse_vec3_u32(size)),
+        }
+    }
+
+    fn with_full_domain(&self) -> Self {
+        Self {
+            inner: self.inner.clone().with_full_domain(),
+        }
+    }
+
+    fn with_interior(&self) -> Self {
+        Self {
+            inner: self.inner.clone().with_interior(),
+        }
+    }
+
+    fn with_reduction(&self, reduction: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_reduction(parse_reduction(reduction)?),
+        })
+    }
+
+    fn with_stride(&self, stride: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32)),
+        })
+    }
+
+    fn with_batch_size(&self, batch_size: usize) -> Self {
+        Self {
+            inner: self.inner.clone().with_batch_size(batch_size),
+        }
+    }
+
+    fn with_ring_slots(&self, ring_slots: usize) -> Self {
+        Self {
+            inner: self.inner.clone().with_ring_slots(ring_slots),
+        }
+    }
+
+    fn with_retain_history(&self, retain_history: bool) -> Self {
+        Self {
+            inner: self.inner.clone().with_retain_history(retain_history),
+        }
+    }
+
+    fn with_history_capacity(&self, capacity: usize) -> Self {
+        Self {
+            inner: self.inner.clone().with_history_capacity(capacity),
+        }
+    }
+
+    fn with_allow_overwrite(&self, allow_overwrite: bool) -> Self {
+        Self {
+            inner: self.inner.clone().with_allow_overwrite(allow_overwrite),
+        }
+    }
+
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn offset(&self) -> (u32, u32, u32) {
+        (
+            self.inner.offset.x,
+            self.inner.offset.y,
+            self.inner.offset.z,
+        )
+    }
+
+    #[getter]
+    fn size(&self) -> (u32, u32, u32) {
+        (self.inner.size.x, self.inner.size.y, self.inner.size.z)
+    }
+
+    #[getter]
+    fn stride(&self) -> (u32, u32, u32) {
+        (
+            self.inner.stride.x,
+            self.inner.stride.y,
+            self.inner.stride.z,
+        )
+    }
+
+    #[getter]
+    fn batch_size(&self) -> usize {
+        self.inner.batch_size
+    }
+
+    #[getter]
+    fn ring_slots(&self) -> usize {
+        self.inner.ring_slots
+    }
+
+    #[getter]
+    fn retain_history(&self) -> bool {
+        self.inner.retain_history
+    }
+
+    #[getter]
+    fn history_capacity(&self) -> usize {
+        self.inner.history_capacity
+    }
+
+    #[getter]
+    fn allow_overwrite(&self) -> bool {
+        self.inner.allow_overwrite
+    }
+}
+
+/// Declarative descriptor for a 3-axis vector GPU probe registered via `sim.add_vector_probe(spec)`.
+#[pyclass(name = "VectorProbeSpec", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyVectorProbeSpec {
+    pub(crate) inner: VectorProbeSpec,
+}
+
+#[pymethods]
+impl PyVectorProbeSpec {
+    #[new]
+    #[pyo3(signature = (
+        label,
+        field = "v",
+        offset = (0, 0, 0),
+        size = (1, 1, 1),
+        reduction = "sum",
+        stride = None,
+        batch_size = DEFAULT_PROBE_BATCH_SIZE,
+        ring_slots = DEFAULT_PROBE_RING_SLOTS,
+        retain_history = true,
+        history_capacity = 0,
+        allow_overwrite = false
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        label: &str,
+        field: &str,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        reduction: &str,
+        stride: Option<&Bound<'_, PyAny>>,
+        batch_size: usize,
+        ring_slots: usize,
+        retain_history: bool,
+        history_capacity: usize,
+        allow_overwrite: bool,
+    ) -> PyResult<Self> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        let inner = VectorProbeSpec::box_probe(
+            label,
+            parse_field_vector(field)?,
+            parse_vec3_u32(offset),
+            parse_vec3_u32(size),
+            parse_reduction(reduction)?,
+        )
+        .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
+        .with_batch_size(batch_size)
+        .with_ring_slots(ring_slots)
+        .with_retain_history(retain_history)
+        .with_history_capacity(history_capacity)
+        .with_allow_overwrite(allow_overwrite);
+        Ok(Self { inner })
+    }
+
+    #[staticmethod]
+    fn point(label: &str, field: &str, pos: (u32, u32, u32)) -> PyResult<Self> {
+        Ok(Self {
+            inner: VectorProbeSpec::point(label, parse_field_vector(field)?, parse_vec3_u32(pos)),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(name = "box", signature = (label, field, offset, size, reduction = "sum"))]
+    fn box_probe(
+        label: &str,
+        field: &str,
+        offset: (u32, u32, u32),
+        size: (u32, u32, u32),
+        reduction: &str,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: VectorProbeSpec::box_probe(
+                label,
+                parse_field_vector(field)?,
+                parse_vec3_u32(offset),
+                parse_vec3_u32(size),
+                parse_reduction(reduction)?,
+            ),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (label, field = "v"))]
+    fn domain_energy(label: &str, field: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: VectorProbeSpec::domain_energy(label, parse_field_vector(field)?),
+        })
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (label, field = "v"))]
+    fn interior_energy(label: &str, field: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: VectorProbeSpec::interior_energy(label, parse_field_vector(field)?),
+        })
+    }
+
+    fn with_offset(&self, offset: (u32, u32, u32)) -> Self {
+        Self {
+            inner: self.inner.clone().with_offset(parse_vec3_u32(offset)),
+        }
+    }
+
+    fn with_size(&self, size: (u32, u32, u32)) -> Self {
+        Self {
+            inner: self.inner.clone().with_size(parse_vec3_u32(size)),
+        }
+    }
+
+    fn with_box(&self, offset: (u32, u32, u32), size: (u32, u32, u32)) -> Self {
+        Self {
+            inner: self
+                .inner
+                .clone()
+                .with_box(parse_vec3_u32(offset), parse_vec3_u32(size)),
+        }
+    }
+
+    fn with_full_domain(&self) -> Self {
+        Self {
+            inner: self.inner.clone().with_full_domain(),
+        }
+    }
+
+    fn with_interior(&self) -> Self {
+        Self {
+            inner: self.inner.clone().with_interior(),
+        }
+    }
+
+    fn with_reduction(&self, reduction: &str) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_reduction(parse_reduction(reduction)?),
+        })
+    }
+
+    fn with_stride(&self, stride: Option<&Bound<'_, PyAny>>) -> PyResult<Self> {
+        let [sx, sy, sz] = parse_stride_3d(stride)?;
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32)),
+        })
+    }
+
+    fn with_batch_size(&self, batch_size: usize) -> Self {
+        Self {
+            inner: self.inner.clone().with_batch_size(batch_size),
+        }
+    }
+
+    fn with_ring_slots(&self, ring_slots: usize) -> Self {
+        Self {
+            inner: self.inner.clone().with_ring_slots(ring_slots),
+        }
+    }
+
+    fn with_retain_history(&self, retain_history: bool) -> Self {
+        Self {
+            inner: self.inner.clone().with_retain_history(retain_history),
+        }
+    }
+
+    fn with_history_capacity(&self, capacity: usize) -> Self {
+        Self {
+            inner: self.inner.clone().with_history_capacity(capacity),
+        }
+    }
+
+    fn with_allow_overwrite(&self, allow_overwrite: bool) -> Self {
+        Self {
+            inner: self.inner.clone().with_allow_overwrite(allow_overwrite),
+        }
+    }
+
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn x(&self) -> PyProbeSpec {
+        PyProbeSpec {
+            inner: self.inner.x.clone(),
+        }
+    }
+
+    #[getter]
+    fn y(&self) -> PyProbeSpec {
+        PyProbeSpec {
+            inner: self.inner.y.clone(),
+        }
+    }
+
+    #[getter]
+    fn z(&self) -> PyProbeSpec {
+        PyProbeSpec {
+            inner: self.inner.z.clone(),
+        }
+    }
+}
+
 /// Specification for stream-ordered host-to-GPU writes via `sim.write_data(data, spec)`.
 ///
 /// Supports dynamic fields (`"Vx".."Iz"`) and equivalent-circuit parameters (`"Rx".."Lz"`).
@@ -1488,329 +1966,18 @@ impl PySimulation {
 
     // --- Dynamic probes ---
 
-    #[pyo3(signature = (
-        label,
-        field,
-        offset,
-        size = (1, 1, 1),
-        reduction = "sum",
-        stride = None,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        history_capacity = 0,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        offset: (u32, u32, u32),
-        size: (u32, u32, u32),
-        reduction: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        history_capacity: usize,
-        allow_overwrite: bool,
-    ) -> PyResult<PyProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = ProbeSpec::box_probe(
-            label,
-            parse_field_component(field)?,
-            parse_vec3_u32(offset),
-            parse_vec3_u32(size),
-            parse_reduction(reduction)?,
-        )
-        .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-        .with_batch_size(batch_size)
-        .with_ring_slots(ring_slots)
-        .with_retain_history(retain_history)
-        .with_history_capacity(history_capacity)
-        .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        field,
-        pos,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        history_capacity = 0,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_point_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        pos: (u32, u32, u32),
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        history_capacity: usize,
-        allow_overwrite: bool,
-    ) -> PyResult<PyProbeHandle> {
-        let spec = ProbeSpec::point(label, parse_field_component(field)?, parse_vec3_u32(pos))
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_history_capacity(history_capacity)
-            .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        axis,
-        offset,
-        length,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        history_capacity = 0,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_line_voltage_probe(
-        &mut self,
-        label: &str,
-        axis: &str,
-        offset: (u32, u32, u32),
-        length: u32,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        history_capacity: usize,
-        allow_overwrite: bool,
-    ) -> PyResult<PyProbeHandle> {
-        let spec = ProbeSpec::line_voltage(label, parse_axis(axis)?, parse_vec3_u32(offset), length)
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_history_capacity(history_capacity)
-            .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        field,
-        stride = None,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_domain_energy_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        allow_overwrite: bool,
-    ) -> PyResult<PyProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let fd = self.inner.field_data();
-        let spec = ProbeSpec::domain_energy(label, parse_field_component(field)?, &fd)
-            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        field,
-        stride = None,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_interior_energy_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        allow_overwrite: bool,
-    ) -> PyResult<PyProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let fd = self.inner.field_data();
-        let spec = ProbeSpec::interior_energy(label, parse_field_component(field)?, &fd)
-            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        field,
-        stride = None,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_domain_max_abs_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        allow_overwrite: bool,
-    ) -> PyResult<PyProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let fd = self.inner.field_data();
-        let spec = ProbeSpec::domain_max_abs(label, parse_field_component(field)?, &fd)
-            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_allow_overwrite(allow_overwrite);
-        let handle = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        field,
-        offset,
-        size = (1, 1, 1),
-        reduction = "sum",
-        stride = None,
-        batch_size = DEFAULT_PROBE_BATCH_SIZE,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = true,
-        history_capacity = 0,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_vector_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        offset: (u32, u32, u32),
-        size: (u32, u32, u32),
-        reduction: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        history_capacity: usize,
-        allow_overwrite: bool,
-    ) -> PyResult<PyVectorProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let spec = VectorProbeSpec::box_probe(
-            label,
-            parse_field_vector(field)?,
-            parse_vec3_u32(offset),
-            parse_vec3_u32(size),
-            parse_reduction(reduction)?,
-        )
-        .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-        .with_batch_size(batch_size)
-        .with_ring_slots(ring_slots)
-        .with_retain_history(retain_history)
-        .with_history_capacity(history_capacity)
-        .with_allow_overwrite(allow_overwrite);
+    fn add_probe(&mut self, spec: &PyProbeSpec) -> PyResult<PyProbeHandle> {
         let handle = self
             .inner
-            .add_vector_probe(spec)
+            .add_probe(spec.inner.clone())
             .map_err(fdtd_err_to_py)?;
-        Ok(PyVectorProbeHandle { inner: handle })
+        Ok(PyProbeHandle { inner: handle })
     }
 
-    #[pyo3(signature = (
-        label,
-        field = "v",
-        stride = None,
-        batch_size = 1,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = false,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_domain_energy_vector_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        allow_overwrite: bool,
-    ) -> PyResult<PyVectorProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let fd = self.inner.field_data();
-        let spec = VectorProbeSpec::domain_energy(label, parse_field_vector(field)?, &fd)
-            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_allow_overwrite(allow_overwrite);
+    fn add_vector_probe(&mut self, spec: &PyVectorProbeSpec) -> PyResult<PyVectorProbeHandle> {
         let handle = self
             .inner
-            .add_vector_probe(spec)
-            .map_err(fdtd_err_to_py)?;
-        Ok(PyVectorProbeHandle { inner: handle })
-    }
-
-    #[pyo3(signature = (
-        label,
-        field = "v",
-        stride = None,
-        batch_size = 1,
-        ring_slots = DEFAULT_PROBE_RING_SLOTS,
-        retain_history = false,
-        allow_overwrite = false
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn add_interior_energy_vector_probe(
-        &mut self,
-        label: &str,
-        field: &str,
-        stride: Option<&Bound<'_, PyAny>>,
-        batch_size: usize,
-        ring_slots: usize,
-        retain_history: bool,
-        allow_overwrite: bool,
-    ) -> PyResult<PyVectorProbeHandle> {
-        let [sx, sy, sz] = parse_stride_3d(stride)?;
-        let fd = self.inner.field_data();
-        let spec = VectorProbeSpec::interior_energy(label, parse_field_vector(field)?, &fd)
-            .with_stride(Vector3::new(sx as u32, sy as u32, sz as u32))
-            .with_batch_size(batch_size)
-            .with_ring_slots(ring_slots)
-            .with_retain_history(retain_history)
-            .with_allow_overwrite(allow_overwrite);
-        let handle = self
-            .inner
-            .add_vector_probe(spec)
+            .add_vector_probe(spec.inner.clone())
             .map_err(fdtd_err_to_py)?;
         Ok(PyVectorProbeHandle { inner: handle })
     }
@@ -2115,6 +2282,8 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySourceHandle>()?;
     m.add_class::<PyProbeHandle>()?;
     m.add_class::<PyVectorProbeHandle>()?;
+    m.add_class::<PyProbeSpec>()?;
+    m.add_class::<PyVectorProbeSpec>()?;
     m.add_class::<PyPortProbe>()?;
     m.add_class::<PyProbeTicket>()?;
     m.add_class::<PyVectorProbeTicket>()?;

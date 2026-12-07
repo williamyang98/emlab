@@ -72,20 +72,19 @@ async fn run_line_along_axis(
         .add_source(SourceSpec::new("line_src", src_off, src_sz, src_dir, 0.0))
         .unwrap();
 
-    let fd = sim.field_data();
     let int_v = sim
         .add_vector_probe(
-            VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage, &fd).with_batch_size(64),
+            VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage).with_batch_size(64),
         )
         .unwrap();
     let int_i = sim
         .add_vector_probe(
-            VectorProbeSpec::interior_energy("int_i", FieldVector::Current, &fd).with_batch_size(64),
+            VectorProbeSpec::interior_energy("int_i", FieldVector::Current).with_batch_size(64),
         )
         .unwrap();
     let all_v = sim
         .add_vector_probe(
-            VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage, &fd).with_batch_size(64),
+            VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage).with_batch_size(64),
         )
         .unwrap();
 

@@ -44,7 +44,11 @@ async def _run_until_decayed(
     max_steps: int = 2800,
 ) -> tuple[bool, float]:
     """Composable async-stream energy-decay stop loop using a 3-axis domain energy vector probe."""
-    e_probe = sim.add_domain_energy_vector_probe("e_v", field="v", batch_size=1)
+    e_probe = sim.add_vector_probe(
+        ec_fdtd.VectorProbeSpec.domain_energy("e_v", "v")
+        .with_batch_size(1)
+        .with_retain_history(False)
+    )
     threshold_ratio = 10.0 ** (decay_db / 10.0)
     peak_energy = 0.0
     final_db = 0.0

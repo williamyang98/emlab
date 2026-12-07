@@ -288,6 +288,138 @@ class VectorProbeTicket:
     def __await__(self) -> Generator[Any, None, VectorSamples | None]: ...
 
 
+class ProbeSpec:
+    def __init__(
+        self,
+        label: str,
+        field: FieldName,
+        offset: tuple[int, int, int] = (0, 0, 0),
+        size: tuple[int, int, int] = (1, 1, 1),
+        reduction: ReductionName = "sum",
+        stride: int | tuple[int, int, int] | None = None,
+        batch_size: int = ...,
+        ring_slots: int = ...,
+        retain_history: bool = True,
+        history_capacity: int = 0,
+        allow_overwrite: bool = False,
+    ) -> None: ...
+    @staticmethod
+    def point(label: str, field: FieldName, pos: tuple[int, int, int]) -> ProbeSpec: ...
+    @staticmethod
+    def box(
+        label: str,
+        field: FieldName,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int],
+        reduction: ReductionName = "sum",
+    ) -> ProbeSpec: ...
+    @staticmethod
+    def line_voltage(
+        label: str,
+        axis: Axis,
+        offset: tuple[int, int, int],
+        length: int,
+    ) -> ProbeSpec: ...
+    @staticmethod
+    def edge_current(
+        label: str,
+        axis: Axis,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int],
+    ) -> ProbeSpec: ...
+    @staticmethod
+    def domain_energy(label: str, field: FieldName) -> ProbeSpec: ...
+    @staticmethod
+    def interior_energy(label: str, field: FieldName) -> ProbeSpec: ...
+    @staticmethod
+    def domain_max_abs(label: str, field: FieldName) -> ProbeSpec: ...
+    def with_offset(self, offset: tuple[int, int, int]) -> ProbeSpec: ...
+    def with_size(self, size: tuple[int, int, int]) -> ProbeSpec: ...
+    def with_box(
+        self, offset: tuple[int, int, int], size: tuple[int, int, int]
+    ) -> ProbeSpec: ...
+    def with_full_domain(self) -> ProbeSpec: ...
+    def with_interior(self) -> ProbeSpec: ...
+    def with_reduction(self, reduction: ReductionName) -> ProbeSpec: ...
+    def with_stride(self, stride: int | tuple[int, int, int] | None) -> ProbeSpec: ...
+    def with_batch_size(self, batch_size: int) -> ProbeSpec: ...
+    def with_ring_slots(self, ring_slots: int) -> ProbeSpec: ...
+    def with_retain_history(self, retain_history: bool) -> ProbeSpec: ...
+    def with_history_capacity(self, capacity: int) -> ProbeSpec: ...
+    def with_allow_overwrite(self, allow_overwrite: bool) -> ProbeSpec: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def offset(self) -> tuple[int, int, int]: ...
+    @property
+    def size(self) -> tuple[int, int, int]: ...
+    @property
+    def stride(self) -> tuple[int, int, int]: ...
+    @property
+    def batch_size(self) -> int: ...
+    @property
+    def ring_slots(self) -> int: ...
+    @property
+    def retain_history(self) -> bool: ...
+    @property
+    def history_capacity(self) -> int: ...
+    @property
+    def allow_overwrite(self) -> bool: ...
+
+
+class VectorProbeSpec:
+    def __init__(
+        self,
+        label: str,
+        field: FieldVectorName = "v",
+        offset: tuple[int, int, int] = (0, 0, 0),
+        size: tuple[int, int, int] = (1, 1, 1),
+        reduction: ReductionName = "sum",
+        stride: int | tuple[int, int, int] | None = None,
+        batch_size: int = ...,
+        ring_slots: int = ...,
+        retain_history: bool = True,
+        history_capacity: int = 0,
+        allow_overwrite: bool = False,
+    ) -> None: ...
+    @staticmethod
+    def point(label: str, field: FieldVectorName, pos: tuple[int, int, int]) -> VectorProbeSpec: ...
+    @staticmethod
+    def box(
+        label: str,
+        field: FieldVectorName,
+        offset: tuple[int, int, int],
+        size: tuple[int, int, int],
+        reduction: ReductionName = "sum",
+    ) -> VectorProbeSpec: ...
+    @staticmethod
+    def domain_energy(label: str, field: FieldVectorName = "v") -> VectorProbeSpec: ...
+    @staticmethod
+    def interior_energy(label: str, field: FieldVectorName = "v") -> VectorProbeSpec: ...
+    def with_offset(self, offset: tuple[int, int, int]) -> VectorProbeSpec: ...
+    def with_size(self, size: tuple[int, int, int]) -> VectorProbeSpec: ...
+    def with_box(
+        self, offset: tuple[int, int, int], size: tuple[int, int, int]
+    ) -> VectorProbeSpec: ...
+    def with_full_domain(self) -> VectorProbeSpec: ...
+    def with_interior(self) -> VectorProbeSpec: ...
+    def with_reduction(self, reduction: ReductionName) -> VectorProbeSpec: ...
+    def with_stride(self, stride: int | tuple[int, int, int] | None) -> VectorProbeSpec: ...
+    def with_batch_size(self, batch_size: int) -> VectorProbeSpec: ...
+    def with_ring_slots(self, ring_slots: int) -> VectorProbeSpec: ...
+    def with_retain_history(self, retain_history: bool) -> VectorProbeSpec: ...
+    def with_history_capacity(self, capacity: int) -> VectorProbeSpec: ...
+    def with_allow_overwrite(self, allow_overwrite: bool) -> VectorProbeSpec: ...
+    @property
+    def label(self) -> str: ...
+    @property
+    def x(self) -> ProbeSpec: ...
+    @property
+    def y(self) -> ProbeSpec: ...
+    @property
+    def z(self) -> ProbeSpec: ...
+
+
 class WriteSpec:
     def __init__(
         self,
@@ -611,107 +743,8 @@ class Simulation:
     def apply_sources(self) -> None: ...
     def step_current(self) -> None: ...
     def reset_fields(self) -> None: ...
-    def add_probe(
-        self,
-        label: str,
-        field: FieldName,
-        offset: tuple[int, int, int],
-        size: tuple[int, int, int] = (1, 1, 1),
-        reduction: ReductionName = "sum",
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        history_capacity: int = 0,
-        allow_overwrite: bool = False,
-    ) -> ProbeHandle: ...
-    def add_point_probe(
-        self,
-        label: str,
-        field: FieldName,
-        pos: tuple[int, int, int],
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        history_capacity: int = 0,
-        allow_overwrite: bool = False,
-    ) -> ProbeHandle: ...
-    def add_line_voltage_probe(
-        self,
-        label: str,
-        axis: Axis,
-        offset: tuple[int, int, int],
-        length: int,
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        history_capacity: int = 0,
-        allow_overwrite: bool = False,
-    ) -> ProbeHandle: ...
-    def add_domain_energy_probe(
-        self,
-        label: str,
-        field: FieldName,
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        allow_overwrite: bool = False,
-    ) -> ProbeHandle: ...
-    def add_interior_energy_probe(
-        self,
-        label: str,
-        field: FieldName,
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        allow_overwrite: bool = False,
-    ) -> ProbeHandle: ...
-    def add_domain_max_abs_probe(
-        self,
-        label: str,
-        field: FieldName,
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        allow_overwrite: bool = False,
-    ) -> ProbeHandle: ...
-    def add_vector_probe(
-        self,
-        label: str,
-        field: FieldVectorName,
-        offset: tuple[int, int, int],
-        size: tuple[int, int, int] = (1, 1, 1),
-        reduction: ReductionName = "sum",
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = ...,
-        ring_slots: int = ...,
-        retain_history: bool = True,
-        history_capacity: int = 0,
-        allow_overwrite: bool = False,
-    ) -> VectorProbeHandle: ...
-    def add_domain_energy_vector_probe(
-        self,
-        label: str,
-        field: FieldVectorName = "v",
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = 1,
-        ring_slots: int = ...,
-        retain_history: bool = False,
-        allow_overwrite: bool = False,
-    ) -> VectorProbeHandle: ...
-    def add_interior_energy_vector_probe(
-        self,
-        label: str,
-        field: FieldVectorName = "v",
-        stride: int | tuple[int, int, int] | None = None,
-        batch_size: int = 1,
-        ring_slots: int = ...,
-        retain_history: bool = False,
-        allow_overwrite: bool = False,
-    ) -> VectorProbeHandle: ...
+    def add_probe(self, spec: ProbeSpec) -> ProbeHandle: ...
+    def add_vector_probe(self, spec: VectorProbeSpec) -> VectorProbeHandle: ...
     def add_microstrip_port(
         self,
         label: str,

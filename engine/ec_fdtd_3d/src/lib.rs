@@ -20,8 +20,8 @@ pub use grid::{
 pub use lumped::{LumpedElement, LumpedKind, PecSheet};
 pub use probes::{
     DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, MicrostripPortSpec, PortProbe,
-    ProbeHandle, ProbeReduction, ProbeSample, ProbeSpec, ProbeTicket, VectorProbeHandle,
-    VectorProbeSpec,
+    ProbeHandle, ProbeReduction, ProbeRegion, ProbeSample, ProbeSpec, ProbeTicket,
+    VectorProbeHandle, VectorProbeSpec,
 };
 pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,

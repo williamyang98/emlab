@@ -299,7 +299,7 @@ def build_phased_array_setup(
         probe_xy.append((px, py))
         actual_angles.append(math.degrees(math.atan2(py - Y_CENTER, px - X_ARRAY)))
         actual_radii.append(math.hypot(px - X_ARRAY, py - Y_CENTER) * DX_M)
-        probes.append(sim.add_point_probe(f"arc_{int(round(ang_deg)):+03d}deg", "vz", (px, py, Z_MID)))
+        probes.append(sim.add_probe(ec_fdtd.ProbeSpec.point(f"arc_{int(round(ang_deg)):+03d}deg", "vz", (px, py, Z_MID))))
 
     # Generate smoothly ramped CW sinusoidal waveforms of shape (num_elements, num_steps)
     dt = float(sim.dt)
