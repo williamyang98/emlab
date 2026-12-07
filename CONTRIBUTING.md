@@ -9,14 +9,14 @@ This document explains how every part of the workspace is structured, built, run
 | Path | Language | Role |
 | --- | --- | --- |
 | `engine/gpu_common` | Rust | Shared WebGPU async execution & helpers: `GpuContext`, `GpuStream`, `GpuEvent`, `GpuReadback<T>`, `StagingPool`, `UploadArenaPool`, cross-platform `PollDriver` (`PollMode::Background` / `Browser` / `Manual`), `NdGpuArray`, `GpuBufferBinding`, `Camera2D`, and test harness |
-| `engine/ec_fdtd_3d` | Rust + WGSL | Core headless 3D Equivalent-Circuit FDTD solver with pure-CPU `Setup` -> VRAM-only `Grid`, detached `FieldData`, configurable CFL Courant number, CFS-CPML, 2D PEC sheets, lumped RLC elements, GPU probes (`EdgeCurrent`, `PortProbe`, `interior_energy`, spatial stride, circular ring buffers), `FieldRenderShader`/`RenderTarget`, `FieldStreamer`, and `GpuStream`-native `Simulation` facade |
-| `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (28 built-in cases, including differential pairs, phased arrays, and X/Y/Z CPML decay), analytical RF formulas (Hammerstad-Jensen, Wheeler, Kirschning-Jansen, ABCD), `ScenarioReport`, and full Rust E2E RF integration tests |
+| `engine/ec_fdtd_3d` | Rust + WGSL | Pure compute/physics headless 3D Equivalent-Circuit FDTD solver (`kernel_*.wgsl` only): pure-CPU `Setup` -> VRAM-only `Grid`, detached `FieldData`, configurable CFL Courant number, CFS-CPML, 2D PEC sheets, lumped RLC elements, GPU probes (`EdgeCurrent`, `PortProbe`, `interior_energy`, spatial stride, circular ring buffers), 6-face GPU NTFF Huygens-box probes & far-field reductions, `FieldRenderShader`/`RenderTarget`, `FieldStreamer`, and `GpuStream`-native `Simulation` facade |
+| `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (32 built-in cases, including differential pairs, 1D ULAs, 2D `4×4` planar patch phased arrays, inset-fed patch & Babinet slot antennas, and X/Y/Z CPML decay), analytical RF formulas (Hammerstad-Jensen, Wheeler, Kirschning-Jansen, ABCD, Balanis), `ScenarioReport`/`PolarPlotData`/`RadiationPattern3D`, and full Rust E2E RF integration tests |
 | `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
-| `engine/visualiser_ui` | Rust | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` UI building blocks: 2D slice & 3D volume viewers, 3D/2D setup & probe overlays (`SceneOverlay`), `VolumeRenderer` & `SliceRenderer` (`FieldRenderShader`), `VisualiserUi`, `SimulationDriver`, and `RunningSimDriver` (no `winit`, `eframe`, or `ec_fdtd_scenarios`) |
-| `engine/visualise_tests` | Rust + HTML (Trunk) | Standalone `eframe` workbench hosting `ScenarioDriver` to visually run and inspect all 28 built-in RF/physics validation tests — runs natively (`cargo run -p visualise_tests`) and in the browser via WebGPU/WASM (`trunk serve` in `engine/visualise_tests/`) |
-| `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, and 3D/2D field probe, source, PEC, lumped, and CPML overlays |
-| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `Setup`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`), `VolumeRenderer`, `SliceRenderer`, `RenderTarget`, `FieldStreamer`, and event-driven `asyncio` helpers |
-| `engine/ec_fdtd_wasm` | Rust (`wasm-bindgen`) | Browser WebGPU / TypeScript & JavaScript bindings exposing `GpuContext`, `GpuStream`, `FieldData`, `Setup`, `Simulation`, `VolumeCamera`/`SliceCamera`, `FieldRenderer`, `RenderTarget`, zero-copy `<canvas>` `CanvasRenderer`, and `FieldStreamer` |
+| `engine/visualiser_ui` | Rust + WGSL | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` visualization crate: owns all visualization WGSL shaders (`shaders/*.wgsl` with 1:1 `src/shaders/*.rs` bindings), shared `Camera3D`, composable `FieldRenderShader` layers (`VolumeLayer`, single-slice `Slice3DLayer`, `Lobe3DLayer`, headless `OverlayLayer`, `SceneComposer`), `SceneViewport`, `RadiationLobeViewer`, 2D polar plots, 3D/2D setup/NTFF/XYZ-triad overlays (`SceneOverlay`), `VisualiserUi`, `SimulationDriver`, and `RunningSimDriver` (no `winit`, `eframe`, or `ec_fdtd_scenarios`) |
+| `engine/visualise_tests` | Rust + HTML (Trunk) | Standalone `eframe` workbench hosting `ScenarioDriver` to visually run and inspect all 32 built-in RF/physics validation tests (with live periodic NTFF 3D lobe & polar plot updates) — runs natively (`cargo run -p visualise_tests`) and in the browser via WebGPU/WASM (`trunk serve` in `engine/visualise_tests/`) |
+| `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, polar plots, 3D lobes, and 3D/2D probe/NTFF/source/PEC/lumped/CPML overlays |
+| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `Setup`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, `NtffProbeSpec`/`eval_ntff_*`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`), shared `Camera3D`, composable `VolumeRenderer`/`SliceRenderer`/`LobeRenderer`/`OverlayRenderer`, `RenderTarget` (with `.clear`), `FieldStreamer`, and event-driven `asyncio` helpers |
+| `engine/ec_fdtd_wasm` | Rust (`wasm-bindgen`) | Browser WebGPU / TypeScript & JavaScript bindings exposing `GpuContext`, `GpuStream`, `FieldData`, `Setup`, `Simulation`, `NtffProbeSpec`/`evalNtff*`, shared `Camera3D`, composable `FieldRenderer` (`volume`/`slice`/`lobe`/`overlay`), `RenderTarget` (with `.clear`), multi-pass zero-copy `<canvas>` `CanvasRenderer` (`beginFrame`/`draw`/`present`), and `FieldStreamer` |
 | `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, and LaTeX equation generator (`proofs/equations.tex`) |
 
 ---
@@ -75,7 +75,7 @@ cargo run --release -p visualise_tests
 cargo run -p visualise_running
 ```
 
-`visualise_tests` opens directly into the `ScenarioDriver` workbench where you can run all 28 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves. `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
+`visualise_tests` opens directly into the `ScenarioDriver` workbench where you can run all 32 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves, 2D polar plots, and 3D radiation lobes. `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
 
 ### Run Rust Tests
 ```bash
@@ -101,11 +101,15 @@ cargo test -p ec_fdtd_scenarios --test microstrip_sparams
 cargo test -p ec_fdtd_scenarios --test lumped_and_pec
 cargo test -p ec_fdtd_scenarios --test cpml_decay
 cargo test -p ec_fdtd_scenarios --test phased_array
+cargo test -p ec_fdtd_scenarios --test planar_phased_array
+cargo test -p ec_fdtd_scenarios --test patch_antenna
+cargo test -p ec_fdtd_scenarios --test slot_antenna
 
-# Run headless visualiser_ui & visualise_tests widget, driver, renderer, and scenario tests
+# Run headless visualiser_ui & visualise_tests widget, driver, layer, renderer, and scenario tests
 cargo test -p visualiser_ui --test drivers
 cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
+cargo test -p visualiser_ui --test layers
 cargo test -p visualiser_ui --test renderers
 cargo test -p visualise_tests --test scenarios
 ```
@@ -168,10 +172,12 @@ python -m pytest -v engine/ec_fdtd_py/tests
 # Type-check Python wrapper, .pyi stubs, tests, and examples
 python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
 
-# Run interactive & headless Python demos (Options 1, 2, and 3)
+# Run interactive & headless Python demos
 python engine/ec_fdtd_py/examples/demo_running_visualiser.py
 python engine/ec_fdtd_py/examples/demo_headless_video.py
 python engine/ec_fdtd_py/examples/demo_async_stream.py
+python engine/ec_fdtd_py/examples/demo_patch_antenna.py
+python engine/ec_fdtd_py/examples/demo_phased_array.py
 ```
 
 ### Build a Distributable Wheel
@@ -207,7 +213,7 @@ python -m proofs.print_equations
 With `venv` activated from the repository root:
 
 ```bash
-# 1. Pure-Rust workspace tests & lint checks (gpu_common, solver, CPML, lumped/PEC, 23 RF scenarios, viewers, drivers)
+# 1. Pure-Rust workspace tests & lint checks (gpu_common, solver, CPML, lumped/PEC, 32 RF scenarios, viewers, drivers)
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 
@@ -231,6 +237,7 @@ python -m mypy
 
 - **WebGPU 8-storage-buffer limit:** Every WGSL shader stage must bind at most **8 storage buffers** (`wgpu::Limits::default().max_storage_buffers_per_shader_stage == 8`) so the solver remains portable to browsers/WASM. This is enforced by `engine_runs_within_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/runner.rs`), `simulation_and_probes_run_within_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/simulation.rs`), `decay_stop_and_lumped_elements_fit_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/lumped.rs`), and `test_port_probe_multi_source_and_strict_webgpu_limits` (`test_ec_fdtd.py`).
 - **Platform-agnostic `visualiser_ui`:** Keep `engine/visualiser_ui` free of `winit`, `eframe`, `ec_fdtd_scenarios`, `std::thread`, and blocking `device.poll` calls so it stays portable to native desktop, `eframe`, and `wasm32`. Live probe readbacks use non-blocking `ProbeTicket` / `GpuReadback::try_take`, and `wgpu` handles live inside `egui_wgpu::Renderer::callback_resources` (not inside `CallbackTrait` structs) so callbacks remain `Send + Sync` on `wasm32`.
-- **Shared `GpuContext` & CUDA-style async streams:** `GpuContext` owns the `wgpu::Device`/`Queue` (plus optional `Instance`/`Adapter` for swapchain surfaces), `StagingPool`, `UploadArenaPool`, and cross-platform `PollDriver` (`PollMode::Background` on native, `PollMode::Browser` on `wasm32`). `Simulation`, `VolumeRenderer`/`SliceRenderer`, `FieldStreamer`, and `visualise_running` share one `GpuContext` zero-copy, compose work via ordered `GpuStream`s and `GpuEvent`/`GpuReadback<T>` handles, and keep 3D dynamic/baked `Grid` fields VRAM-only (exposed zero-copy via detached `FieldData` handles). KiCad 9+ IPC plugins should target the Python `ec_fdtd` package rather than passing GPU handles across FFI.
+- **Compute vs. visualization shader separation:** `engine/ec_fdtd_3d` holds only headless physics/compute kernels (`shaders/kernel_*.wgsl`). All visualization shaders (`shaders/shader_*.wgsl` and `compute_copy_to_texture_3d_*.wgsl`) live in `engine/visualiser_ui/shaders/` with a 1:1 Rust binding module in `engine/visualiser_ui/src/shaders/` loaded via `include_str!` (no inline WGSL string constants), composing with the solver strictly through the `ec_fdtd_3d::FieldRenderShader` trait.
+- **Shared `GpuContext` & CUDA-style async streams:** `GpuContext` owns the `wgpu::Device`/`Queue` (plus optional `Instance`/`Adapter` for swapchain surfaces), `StagingPool`, `UploadArenaPool`, and cross-platform `PollDriver` (`PollMode::Background` on native, `PollMode::Browser` on `wasm32`). `Simulation`, the composable renderers (`VolumeRenderer`, `SliceRenderer`, `LobeRenderer`, `OverlayRenderer`), `FieldStreamer`, and `visualise_running` share one `GpuContext` zero-copy, compose work via ordered `GpuStream`s and `GpuEvent`/`GpuReadback<T>` handles, and keep 3D dynamic/baked `Grid` fields VRAM-only (exposed zero-copy via detached `FieldData` handles). KiCad 9+ IPC plugins should target the Python `ec_fdtd` package rather than passing GPU handles across FFI.
 - **CFS-CPML pole shift (`DEFAULT_CPML_ALPHA_FACTOR`):** Keep `alpha_factor` small (`0.0005`, placing $f_\alpha$ ~100× below the resolved passband) so low-frequency / DC waves do not stall inside the CPML and rebound off the outer PEC walls. `ec_fdtd_3d/tests/cpml_axis.rs` and `ec_fdtd_scenarios/tests/cpml_decay.rs` guard against regressions along X, Y, and Z.
 - **GPU buffer layouts:** Uniform and storage structs shared with WGSL must be `#[repr(C)]`, derive `bytemuck::Pod` / `Zeroable`, and include compile-time size/offset assertions matching WGSL alignment rules.
