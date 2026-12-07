@@ -49,6 +49,7 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
         ScenarioId::SteppedImpedanceSParams,
         ScenarioId::LumpedLoad50Ohm,
         ScenarioId::LumpedLcResonator,
+        ScenarioId::PatchAntenna10Ghz,
     ] {
         driver
             .select_scenario(id)

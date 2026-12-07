@@ -12,6 +12,7 @@ pub mod setups;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
+    FarFieldResult, FarFieldTicket, NtffProbeHandle,
     cpml::PmlConfig,
     field_component::FieldVector,
     probes::{ProbeHandle, VectorProbeSpec},
@@ -28,6 +29,7 @@ use crate::{
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
         lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
+        patch_antenna::{PatchAntennaScenario, PatchAntennaSpec},
         phased_array::{PhasedArrayScenario, PhasedArraySpec},
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     },
@@ -106,6 +108,18 @@ pub trait Scenario {
     fn sources(&self) -> &[SourceHandle];
     /// Scalar probe handles sampled on each cadence step and awaited on evaluation.
     fn probes(&self) -> Vec<&ProbeHandle>;
+    /// Optional NTFF Huygens-box probe handles sampled on each cadence step (zero CPU copy).
+    fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
+        Vec::new()
+    }
+    /// Optional hook called on flush/refresh to enqueue GPU far-field reductions.
+    fn enqueue_ntff_eval(&self, _sim: &mut Simulation) -> Vec<FarFieldTicket> {
+        Vec::new()
+    }
+    /// Receives completed GPU far-field results from [`Self::enqueue_ntff_eval`].
+    fn on_ntff_eval_ready(&self, _results: Vec<FarFieldResult>) {}
+    /// Clears any scenario-local cached readback state on [`BuiltScenario::reset`].
+    fn on_reset(&self) {}
     /// Temporal sampling cadence in FDTD steps (`1` = sample every step).
     fn sample_stride(&self) -> usize {
         1
@@ -145,10 +159,11 @@ pub enum ScenarioId {
     PhasedArrayEndFire,
     PhasedArrayBinomial,
     PhasedArrayGratingLobe,
+    PatchAntenna10Ghz,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 29] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -177,6 +192,7 @@ impl ScenarioId {
         Self::PhasedArrayEndFire,
         Self::PhasedArrayBinomial,
         Self::PhasedArrayGratingLobe,
+        Self::PatchAntenna10Ghz,
     ];
 
     pub fn category(self) -> &'static str {
@@ -209,6 +225,7 @@ impl ScenarioId {
             | Self::PhasedArrayEndFire
             | Self::PhasedArrayBinomial
             | Self::PhasedArrayGratingLobe => "6. Phased Array Antennas",
+            Self::PatchAntenna10Ghz => "7. Patch Antennas (NTFF)",
         }
     }
 
@@ -242,6 +259,7 @@ impl ScenarioId {
             Self::PhasedArrayEndFire => "Phased Array: End-Fire +90° (4-Elem, λ/4)",
             Self::PhasedArrayBinomial => "Phased Array: Binomial [1,3,3,1]",
             Self::PhasedArrayGratingLobe => "Phased Array: Grating Lobe (3-Elem, λ)",
+            Self::PatchAntenna10Ghz => "Patch Antenna: 10 GHz Inset-Fed (NTFF)",
         }
     }
 
@@ -337,6 +355,9 @@ impl ScenarioId {
             Self::PhasedArrayGratingLobe => {
                 ScenarioConfig::PhasedArray(PhasedArraySpec::grating_lobe())
             }
+            Self::PatchAntenna10Ghz => {
+                ScenarioConfig::PatchAntenna(PatchAntennaSpec::rogers_10ghz())
+            }
         }
     }
 }
@@ -355,6 +376,7 @@ pub enum ScenarioConfig {
     LumpedRc(LumpedRcSpec),
     LumpedLc(LumpedLcSpec),
     PhasedArray(PhasedArraySpec),
+    PatchAntenna(PatchAntennaSpec),
 }
 
 impl ScenarioConfig {
@@ -409,6 +431,10 @@ impl ScenarioConfig {
                 let (s, sc) = PhasedArrayScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
+            Self::PatchAntenna(c) => {
+                let (s, sc) = PatchAntennaScenario::build(c, stream)?;
+                (s, Box::new(sc))
+            }
         };
         Ok(BuiltScenario { sim, scenario })
     }
@@ -426,6 +452,7 @@ pub fn encode_scenario_steps<S: Scenario + ?Sized>(sim: &mut Simulation, scenari
     let sources: Vec<SourceHandle> = scenario.sources().to_vec();
     let probes: Vec<ProbeHandle> = scenario.probes().into_iter().cloned().collect();
     let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
+    let ntff_probes: Vec<NtffProbeHandle> = scenario.ntff_probes().into_iter().cloned().collect();
     let mut updates: Vec<(SourceHandle, f32)> = Vec::with_capacity(sources.len());
 
     for _ in 0..steps {
@@ -440,10 +467,17 @@ pub fn encode_scenario_steps<S: Scenario + ?Sized>(sim: &mut Simulation, scenari
         }
         sim.step();
         let after_step = sim.current_step();
-        if !probe_refs.is_empty() && (after_step - 1).is_multiple_of(stride) {
-            let _ = sim
-                .sample_probes(&probe_refs)
-                .expect("scenario probe handles are valid");
+        if (after_step - 1).is_multiple_of(stride) {
+            if !probe_refs.is_empty() {
+                let _ = sim
+                    .sample_probes(&probe_refs)
+                    .expect("scenario probe handles are valid");
+            }
+            for ntff in &ntff_probes {
+                let _ = sim
+                    .sample_probe(ntff)
+                    .expect("scenario NTFF probe handle is valid");
+            }
         }
         if after_step.is_multiple_of(64) {
             sim.flush();
@@ -472,6 +506,17 @@ pub async fn flush_scenario_probes<S: Scenario + ?Sized>(sim: &mut Simulation, s
         for p in &probes {
             let _ = p.read_history().await;
         }
+    }
+    let ntff_tickets = scenario.enqueue_ntff_eval(sim);
+    if !ntff_tickets.is_empty() {
+        sim.flush();
+        let mut results = Vec::with_capacity(ntff_tickets.len());
+        for ticket in ntff_tickets {
+            if let Ok(res) = ticket.await {
+                results.push(res);
+            }
+        }
+        scenario.on_ntff_eval_ready(results);
     }
 }
 
@@ -588,6 +633,7 @@ impl BuiltScenario {
 
     pub fn reset(&mut self) {
         self.sim.reset_fields();
+        self.scenario.on_reset();
         let sources: Vec<SourceHandle> = self.scenario.sources().to_vec();
         if !sources.is_empty() {
             let updates: Vec<(SourceHandle, f32)> = sources

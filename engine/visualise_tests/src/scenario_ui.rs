@@ -4,6 +4,7 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
+    FarFieldResult, FarFieldTicket,
     cpml::{PmlConfig, PmlFaceThickness},
     grid::FieldData,
     probes::ProbeTicket,
@@ -16,6 +17,7 @@ use ec_fdtd_scenarios::{
         lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
         lumped_load::LumpedLoadSpec,
         microstrip_z0::MicrostripSpec,
+        patch_antenna::PatchAntennaSpec,
         phased_array::{ArrayTaper, PhasedArraySpec},
         stepped_sparams::SteppedMicrostripSpec,
     },
@@ -145,6 +147,8 @@ pub struct ScenarioDriver {
     auto_stop_at_target: bool,
     last_error: Option<String>,
     pending_flush_tickets: Vec<ProbeTicket<f32>>,
+    pending_ntff_tickets: Vec<Option<FarFieldTicket>>,
+    pending_ntff_results: Vec<Option<FarFieldResult>>,
     needs_final_flush: bool,
     last_report: ScenarioReport,
     last_readback_step: usize,
@@ -196,6 +200,8 @@ impl ScenarioDriver {
             auto_stop_at_target: true,
             last_error: None,
             pending_flush_tickets: Vec::new(),
+            pending_ntff_tickets: Vec::new(),
+            pending_ntff_results: Vec::new(),
             needs_final_flush: false,
             last_report,
             last_readback_step: 0,
@@ -471,6 +477,8 @@ impl ScenarioDriver {
         self.is_running = false;
         self.last_error = None;
         self.pending_flush_tickets.clear();
+        self.pending_ntff_tickets.clear();
+        self.pending_ntff_results.clear();
         self.needs_final_flush = false;
         self.last_readback_step = 0;
         self.last_readback_samples = 0;
@@ -501,6 +509,8 @@ impl ScenarioDriver {
     /// Asynchronously flushes and reads GPU probes, refreshing [`ScenarioReport`].
     pub async fn refresh_report(&mut self) -> &ScenarioReport {
         self.pending_flush_tickets.clear();
+        self.pending_ntff_tickets.clear();
+        self.pending_ntff_results.clear();
         let report = self.built.flush_and_evaluate().await;
         self.apply_evaluated_report(report, true);
         &self.last_report
@@ -558,6 +568,16 @@ impl ScenarioDriver {
                         self.pending_flush_tickets.push(t);
                     }
                 }
+                if self.pending_ntff_tickets.is_empty() {
+                    let ntff_tickets = self
+                        .built
+                        .scenario
+                        .enqueue_ntff_eval(&mut self.built.sim);
+                    if !ntff_tickets.is_empty() {
+                        self.pending_ntff_results = (0..ntff_tickets.len()).map(|_| None).collect();
+                        self.pending_ntff_tickets = ntff_tickets.into_iter().map(Some).collect();
+                    }
+                }
                 self.built.sim.flush();
                 self.needs_final_flush = false;
                 true
@@ -588,6 +608,42 @@ impl ScenarioDriver {
         }
         self.pending_flush_tickets = remaining;
 
+        let mut ntff_completed = false;
+        if !self.pending_ntff_tickets.is_empty() {
+            let mut any_pending = false;
+            for (slot, res_slot) in self
+                .pending_ntff_tickets
+                .iter_mut()
+                .zip(self.pending_ntff_results.iter_mut())
+            {
+                if let Some(ticket) = slot.as_mut() {
+                    match ticket.try_take() {
+                        Ok(Some(res)) => {
+                            *res_slot = Some(res);
+                            *slot = None;
+                        }
+                        Ok(None) => {
+                            any_pending = true;
+                        }
+                        Err(err) => {
+                            self.last_error = Some(err.to_string());
+                            *slot = None;
+                        }
+                    }
+                }
+            }
+            if !any_pending {
+                let results: Vec<FarFieldResult> = self
+                    .pending_ntff_results
+                    .drain(..)
+                    .flatten()
+                    .collect();
+                self.pending_ntff_tickets.clear();
+                self.built.scenario.on_ntff_eval_ready(results);
+                ntff_completed = true;
+            }
+        }
+
         if self.needs_final_flush {
             let _ = self.flush_probes_nonblocking();
         }
@@ -595,11 +651,14 @@ impl ScenarioDriver {
         let samples = self.recorded_samples();
         let all_drained = !self.needs_final_flush
             && self.pending_flush_tickets.is_empty()
+            && self.pending_ntff_tickets.is_empty()
             && !self.has_in_flight_batches();
         let cur_step = self.built.sim.current_step();
         let mut updated = false;
 
-        if samples > self.last_readback_samples || (all_drained && cur_step > self.last_readback_step)
+        if ntff_completed
+            || samples > self.last_readback_samples
+            || (all_drained && cur_step > self.last_readback_step)
         {
             let report = self.built.evaluate();
             self.apply_evaluated_report(report, all_drained);
@@ -776,6 +835,8 @@ impl SimulationDriver for ScenarioDriver {
         self.is_running = false;
         self.last_error = None;
         self.pending_flush_tickets.clear();
+        self.pending_ntff_tickets.clear();
+        self.pending_ntff_results.clear();
         self.needs_final_flush = false;
         self.last_readback_step = 0;
         self.last_readback_samples = 0;
@@ -1495,6 +1556,7 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::PhasedArrayEndFire => "4-element ordinary end-fire ULA (d=λ/4, θ₀=+90°): FBR >= 15 dB",
         ScenarioId::PhasedArrayBinomial => "4-element binomial array ([1,3,3,1]): zero sidelobes, HPBW ~34.9°",
         ScenarioId::PhasedArrayGratingLobe => "3-element sparse array (d=λ, θ₀=+20°): grating lobe at -41.1°",
+        ScenarioId::PatchAntenna10Ghz => "10 GHz inset-fed patch (εr=2.2): S11 <= -10 dB & GPU NTFF directivity ~7.5 dBi",
     }
 }
 
@@ -1577,7 +1639,46 @@ fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
         ScenarioConfig::LumpedRc(c) => render_lumped_rc_editor(ui, c),
         ScenarioConfig::LumpedLc(c) => render_lumped_lc_editor(ui, c),
         ScenarioConfig::PhasedArray(c) => render_phased_array_editor(ui, c),
+        ScenarioConfig::PatchAntenna(c) => render_patch_antenna_editor(ui, c),
     }
+}
+
+fn render_patch_antenna_editor(ui: &mut egui::Ui, cfg: &mut PatchAntennaSpec) {
+    egui::Grid::new("cfg:patch_antenna")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Substrate εr");
+            ui.add(
+                egui::DragValue::new(&mut cfg.epsilon_r)
+                    .speed(0.05)
+                    .range(1.0..=12.0),
+            );
+            ui.end_row();
+
+            ui.label("Patch Length (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.patch_length_cells).range(10..=64));
+            ui.end_row();
+
+            ui.label("Patch Width (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.patch_width_cells).range(12..=80));
+            ui.end_row();
+
+            ui.label("Inset Depth (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.inset_length_cells).range(0..=20));
+            ui.end_row();
+
+            ui.label("Substrate Height (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.substrate_height_cells).range(2..=8));
+            ui.end_row();
+
+            ui.label("Target Steps");
+            ui.add(
+                egui::DragValue::new(&mut cfg.recommended_steps)
+                    .speed(50)
+                    .range(400..=6000),
+            );
+            ui.end_row();
+        });
 }
 
 fn render_phased_array_editor(ui: &mut egui::Ui, cfg: &mut PhasedArraySpec) {
