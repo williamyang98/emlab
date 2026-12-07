@@ -2,8 +2,9 @@ import { BookOpen, ExternalLink, Monitor, Moon, Sun } from "@lucide/vue";
 import { defineComponent, h, watch, type PropType } from "vue";
 import { RouterLink } from "vue-router";
 import { useTheme, type ThemePreference } from "../composables/useTheme";
+import { WORKBENCH_PAGES, type WorkbenchPageSlug } from "../workbenchPages";
 
-export type SiteSection = "home" | "tests" | "phased-array-2d" | "docs";
+export type SiteSection = "home" | "docs" | WorkbenchPageSlug;
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> = [
   { value: "system", label: "System" },
@@ -46,10 +47,10 @@ export default defineComponent({
       { immediate: true },
     );
 
-    const renderAppTab = (section: "tests" | "phased-array-2d", label: string) => {
-      const isActive = props.activeSection === section;
+    const renderAppTab = (slug: WorkbenchPageSlug, label: string) => {
+      const isActive = props.activeSection === slug;
       const classes = ["site-header__link", { "is-active": isActive }];
-      const routePath = section === "tests" ? "/app/tests" : "/app/phased-array-2d";
+      const routePath = `/app/${slug}`;
 
       if (props.mode === "spa") {
         return h(RouterLink, { to: routePath, class: classes }, () => label);
@@ -98,10 +99,11 @@ export default defineComponent({
                 "Impedance Lab",
               ),
           h("span", { class: "site-header__divider", "aria-hidden": "true" }),
-          h("nav", { class: "site-header__nav", "aria-label": "Workbench pages" }, [
-            renderAppTab("tests", "Tests"),
-            renderAppTab("phased-array-2d", "Phased Array 2D"),
-          ]),
+          h(
+            "nav",
+            { class: "site-header__nav", "aria-label": "Workbench pages" },
+            WORKBENCH_PAGES.map((page) => renderAppTab(page.slug, page.label)),
+          ),
         ]),
         h("div", { class: "site-header__right" }, [
           renderDocsButton(),

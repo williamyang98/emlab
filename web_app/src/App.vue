@@ -2,13 +2,14 @@
 import { computed } from "vue";
 import { useRoute } from "vue-router";
 import SiteHeader, { type SiteSection } from "./components/SiteHeader";
+import { resolvePageSlug } from "./workbenchPages";
 
 const route = useRoute();
 const siteBase = import.meta.env.BASE_URL;
 const isWorkbenchRoute = computed(() => route.name === "workbench");
 const activeSection = computed<SiteSection>(() => {
   if (route.name === "workbench") {
-    return route.params.page === "phased-array-2d" ? "phased-array-2d" : "tests";
+    return resolvePageSlug(route.params.page);
   }
   return "home";
 });

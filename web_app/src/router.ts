@@ -1,6 +1,7 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 import HomeView from "./views/HomeView.vue";
 import WorkbenchView from "./views/WorkbenchView.vue";
+import { DEFAULT_WORKBENCH_PAGE, workbenchRoutePattern } from "./workbenchPages";
 
 export const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
@@ -12,16 +13,16 @@ export const router = createRouter({
     },
     {
       path: "/app",
-      redirect: "/app/tests",
+      redirect: `/app/${DEFAULT_WORKBENCH_PAGE}`,
     },
     {
-      path: "/app/:page(tests|phased-array-2d)",
+      path: `/app/:page(${workbenchRoutePattern()})`,
       name: "workbench",
       component: WorkbenchView,
     },
     {
       path: "/tests",
-      redirect: "/app/tests",
+      redirect: `/app/${DEFAULT_WORKBENCH_PAGE}`,
     },
     {
       path: "/:pathMatch(.*)*",

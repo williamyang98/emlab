@@ -2,17 +2,12 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
 import { THEME_MESSAGE_TYPE, useTheme } from "../composables/useTheme";
+import { resolvePageSlug, type WorkbenchPageSlug } from "../workbenchPages";
 
 const ROUTE_MESSAGE_TYPE = "impedance-lab:route";
 
-type AppPageSlug = "tests" | "phased-array-2d";
-
-function resolvePageSlug(param: unknown): AppPageSlug {
-  return param === "phased-array-2d" ? "phased-array-2d" : "tests";
-}
-
 const route = useRoute();
-const currentPage = computed<AppPageSlug>(() => resolvePageSlug(route.params.page));
+const currentPage = computed<WorkbenchPageSlug>(() => resolvePageSlug(route.params.page));
 
 // Freeze the initial iframe src so switching between #/app/tests and #/app/demo
 // reuses the mounted WASM/WebGPU instance via postMessage instead of reloading.
