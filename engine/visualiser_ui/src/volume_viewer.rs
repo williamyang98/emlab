@@ -2,8 +2,16 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{InnerSpace, Vector3};
-use ec_fdtd_3d::{
-    grid::FieldData,
+use ec_fdtd_3d::grid::FieldData;
+use gpu_common::{
+    ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
+    primitives::{Axis3D, RGBA},
+};
+
+use crate::{
+    ec_fdtd_3d_viewer::Quantity,
+    overlays::{OverlayVisibility, SceneOverlay, VolumeProjection3D, paint_3d_overlays},
+    renderers::VolumeCameraConfig,
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,
@@ -15,17 +23,6 @@ use ec_fdtd_3d::{
             Params as RenderParams, PreparedVolumeDraw, RenderSettings, ShaderVolumeRender,
         },
     },
-};
-use gpu_common::{
-    ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
-    primitives::{Axis3D, RGBA},
-};
-
-use crate::{
-    ec_fdtd_3d_viewer::Quantity,
-    lobe_viewer::{LobeScaleMode, RadiationLobeViewer, RadiationPattern3DData},
-    overlays::{OverlayVisibility, SceneOverlay, VolumeProjection3D, paint_3d_overlays},
-    renderers::VolumeCameraConfig,
 };
 
 static NEXT_VOLUME_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
@@ -262,6 +259,8 @@ impl egui_wgpu::CallbackTrait for VolumePaintCallback {
             clip_max: Vector3::new(self.clip_max[0], self.clip_max[1], self.clip_max[2]),
             show_bounds: self.show_bounds,
             background: self.background,
+            opacity: 1.0,
+            transparent_background: false,
         };
         let prepared = entry.shader_render_volume.prepare_draw(
             queue,
@@ -313,15 +312,10 @@ pub struct VolumeViewer {
     components_dirty: bool,
     scene_overlay: Option<SceneOverlay>,
     overlay_visibility: OverlayVisibility,
-    lobe_overlay: RadiationLobeViewer,
-    show_lobe_overlay: bool,
-    lobe_opacity: f32,
-    lobe_scale: f32,
 }
 
 impl VolumeViewer {
     pub fn new(device: wgpu::Device) -> Self {
-        let lobe_overlay = RadiationLobeViewer::new(device.clone());
         Self {
             viewer_id: NEXT_VOLUME_VIEWER_ID.fetch_add(1, Ordering::Relaxed),
             label: "volume_viewer".to_owned(),
@@ -354,23 +348,7 @@ impl VolumeViewer {
             components_dirty: true,
             scene_overlay: None,
             overlay_visibility: OverlayVisibility::default(),
-            lobe_overlay,
-            show_lobe_overlay: true,
-            lobe_opacity: 0.55,
-            lobe_scale: 0.90,
         }
-    }
-
-    pub fn set_radiation_pattern(&mut self, pattern: Option<RadiationPattern3DData>) {
-        self.lobe_overlay.set_pattern(pattern);
-    }
-
-    pub fn set_show_lobe_overlay(&mut self, show: bool) {
-        self.show_lobe_overlay = show;
-    }
-
-    pub fn set_lobe_opacity(&mut self, opacity: f32) {
-        self.lobe_opacity = opacity.clamp(0.0, 1.0);
     }
 
     pub fn set_scene_overlay(
@@ -457,13 +435,11 @@ impl VolumeViewer {
         entry.components = self.components.clone();
         entry.prepared = None;
         self.components_dirty = false;
-        self.lobe_overlay.on_egui_init(renderer, target_format);
     }
 
     /// Synchronizes any updated grid buffers into `renderer.callback_resources` before
     /// `renderer.update_buffers(...)` invokes the volume compute & render callback.
     pub fn sync_renderer(&mut self, renderer: &mut egui_wgpu::Renderer) {
-        self.lobe_overlay.sync_renderer(renderer);
         if !self.components_dirty {
             return;
         }
@@ -604,57 +580,6 @@ impl VolumeViewer {
             self.camera.fit_to_extent(extent);
             ui.ctx().request_repaint();
         }
-
-        if self.lobe_overlay.has_pattern() {
-            ui.separator();
-            ui.strong("3D Radiation Lobe");
-            ui.checkbox(&mut self.show_lobe_overlay, "Show lobe overlay");
-            if self.show_lobe_overlay {
-                egui::Grid::new("volume_lobe_overlay_grid")
-                    .num_columns(2)
-                    .spacing([6.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label("Opacity");
-                        ui.add(egui::Slider::new(&mut self.lobe_opacity, 0.05..=1.0).fixed_decimals(2));
-                        ui.end_row();
-
-                        ui.label("Size");
-                        ui.add(egui::Slider::new(&mut self.lobe_scale, 0.25..=2.5).fixed_decimals(2));
-                        ui.end_row();
-
-                        ui.label("Scale");
-                        ui.horizontal(|ui| {
-                            let mut mode = self.lobe_overlay.scale_mode();
-                            let changed = ui
-                                .selectable_value(&mut mode, LobeScaleMode::Decibel, "dBi")
-                                .changed()
-                                | ui.selectable_value(&mut mode, LobeScaleMode::LinearPower, "Lin")
-                                    .changed();
-                            if changed {
-                                self.lobe_overlay.set_scale_mode(mode);
-                            }
-                        });
-                        ui.end_row();
-
-                        ui.label("Range");
-                        let mut dr = self.lobe_overlay.dynamic_range_db();
-                        if ui
-                            .add(egui::Slider::new(&mut dr, 15.0..=50.0).suffix(" dB").fixed_decimals(0))
-                            .changed()
-                        {
-                            self.lobe_overlay.set_dynamic_range_db(dr);
-                        }
-                        ui.end_row();
-
-                        ui.label("Iso-dB");
-                        let mut show_c = self.lobe_overlay.show_contours();
-                        if ui.checkbox(&mut show_c, "").changed() {
-                            self.lobe_overlay.set_show_contours(show_c);
-                        }
-                        ui.end_row();
-                    });
-            }
-        }
     }
 
     fn render_viewer(&mut self, ui: &mut egui::Ui) {
@@ -716,31 +641,6 @@ impl VolumeViewer {
                     background: self.background,
                 },
             ));
-            // Pass 2: depth-buffered translucent 3D radiation lobe composited over the volume.
-            if self.show_lobe_overlay && self.lobe_overlay.has_pattern() {
-                let center = Vector3::new(
-                    self.volume_shape.x as f32 * 0.5,
-                    self.volume_shape.y as f32 * 0.5,
-                    self.volume_shape.z as f32 * 0.5,
-                );
-                let min_dim = (self.volume_shape.x.min(self.volume_shape.y).min(self.volume_shape.z) as f32).max(1.0);
-                let radius = self.lobe_scale * 0.5 * min_dim;
-                self.lobe_overlay.paint_volume_overlay(
-                    ui,
-                    rect,
-                    position,
-                    forward,
-                    right,
-                    up,
-                    self.camera.field_of_view,
-                    self.camera.aspect_ratio,
-                    center,
-                    radius,
-                    self.lobe_opacity,
-                );
-            }
-
-            // Pass 3: PECs, lumped elements, sources, probes, CPML bounds, and axis labels.
             if let Some(overlay) = &self.scene_overlay {
                 let proj = VolumeProjection3D {
                     rect,
@@ -752,11 +652,6 @@ impl VolumeViewer {
                     tan_half_fov: (0.5 * self.camera.field_of_view).tan(),
                 };
                 paint_3d_overlays(ui.painter(), &proj, overlay, self.overlay_visibility);
-            }
-
-            if self.show_lobe_overlay && self.lobe_overlay.has_pattern() {
-                let painter = ui.painter_at(rect);
-                self.lobe_overlay.paint_overlay_legend(&painter, rect);
             }
         }
 

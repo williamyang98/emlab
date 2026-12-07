@@ -2,6 +2,7 @@ use crate::{
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
     lobe_viewer::RadiationLobeViewer,
+    scene_viewport::SceneViewport,
     volume_viewer::VolumeViewer,
 };
 
@@ -22,6 +23,7 @@ pub struct VisualiserUi<D: SimulationDriver> {
     driver: D,
     grid_viewer: GridViewer,
     volume_viewer: VolumeViewer,
+    scene_viewport: SceneViewport,
     lobe_viewer: RadiationLobeViewer,
     viewer_kind: ViewerKind,
     show_side_panel: bool,
@@ -33,12 +35,16 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     pub fn with_driver(device: wgpu::Device, driver: D) -> Self {
         let mut grid_viewer = GridViewer::new(device.clone());
         let mut volume_viewer = VolumeViewer::new(device.clone());
+        let mut scene_viewport = SceneViewport::new(device.clone());
         let lobe_viewer = RadiationLobeViewer::new(device);
 
         let data = driver.field_data();
+        let suggested_z = driver.suggested_z_slice();
         grid_viewer.set_field_data(data.clone());
-        grid_viewer.set_z_slice(driver.suggested_z_slice());
-        volume_viewer.set_field_data(data);
+        grid_viewer.set_z_slice(suggested_z);
+        volume_viewer.set_field_data(data.clone());
+        scene_viewport.set_field_data(data);
+        scene_viewport.set_suggested_z_slice(suggested_z);
 
         let show_side_panel = driver.has_side_panel();
 
@@ -46,6 +52,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             driver,
             grid_viewer,
             volume_viewer,
+            scene_viewport,
             lobe_viewer,
             viewer_kind: ViewerKind::Volume3D,
             show_side_panel,
@@ -112,7 +119,9 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         let suggested_z = self.driver.suggested_z_slice();
         self.grid_viewer.set_field_data(data.clone());
         self.grid_viewer.set_z_slice(suggested_z);
-        self.volume_viewer.set_field_data(data);
+        self.volume_viewer.set_field_data(data.clone());
+        self.scene_viewport.set_field_data(data);
+        self.scene_viewport.set_suggested_z_slice(suggested_z);
     }
 
     pub fn on_egui_init(
@@ -122,6 +131,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     ) {
         self.grid_viewer.on_egui_init(renderer, target_format);
         self.volume_viewer.on_egui_init(renderer, target_format);
+        self.scene_viewport.on_egui_init(renderer, target_format);
         self.lobe_viewer.on_egui_init(renderer, target_format);
     }
 
@@ -209,7 +219,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 if status.can_step || status.can_reset {
                     ui.separator();
                 }
-                ui.selectable_value(&mut self.viewer_kind, ViewerKind::Volume3D, "3D volume");
+                ui.selectable_value(&mut self.viewer_kind, ViewerKind::Volume3D, "3D scene");
                 ui.selectable_value(&mut self.viewer_kind, ViewerKind::Slice2D, "2D slice");
                 ui.selectable_value(
                     &mut self.viewer_kind,
@@ -242,12 +252,13 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 .overlay_visibility()
                 .unwrap_or_default();
             let pattern_3d = self.driver.radiation_pattern_3d();
+            self.scene_viewport.set_scene_overlay(overlay.clone(), vis);
+            self.scene_viewport.set_radiation_pattern(pattern_3d.clone());
             self.volume_viewer.set_scene_overlay(overlay.clone(), vis);
-            self.volume_viewer.set_radiation_pattern(pattern_3d.clone());
             self.grid_viewer.set_scene_overlay(overlay, vis);
             self.lobe_viewer.set_pattern(pattern_3d);
             match self.viewer_kind {
-                ViewerKind::Volume3D => self.volume_viewer.render(ui),
+                ViewerKind::Volume3D => self.scene_viewport.render(ui),
                 ViewerKind::Slice2D => self.grid_viewer.render(ui),
                 ViewerKind::RadiationLobe3D => self.lobe_viewer.render(ui),
             }
@@ -260,6 +271,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     /// `wgpu_render_state.renderer.write()` or before `renderer.update_buffers` in a custom host).
     pub fn sync_renderer(&mut self, renderer: &mut egui_wgpu::Renderer) {
         self.volume_viewer.sync_renderer(renderer);
+        self.scene_viewport.sync_renderer(renderer);
         self.grid_viewer.sync_renderer(renderer);
         self.lobe_viewer.sync_renderer(renderer);
     }

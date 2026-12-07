@@ -30,8 +30,9 @@ struct GridAndSteps {
 struct Density {
     _pad_x: f32,
     density: f32,
-    _pad_z: f32,
-    _pad_w: f32,
+    opacity: f32,
+    // 0.0 = opaque background fill, 1.0 = premultiplied transparent overlay
+    composite_mode: f32,
 }
 
 struct Params {
@@ -141,7 +142,12 @@ fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
     let lower = mix(xyz(params.bounds_min), xyz(params.bounds_max), clip_lower);
     let upper = mix(xyz(params.bounds_min), xyz(params.bounds_max), max(clip_lower, clip_upper));
     let hit = ray_box(origin, direction, lower, upper);
+    let opacity = clamp(params.volume.opacity, 0.0, 1.0);
+    let transparent_mode = params.volume.composite_mode > 0.5;
     if (hit.x > hit.y) {
+        if (transparent_mode) {
+            return vec4<f32>(0.0, 0.0, 0.0, 0.0);
+        }
         return vec4<f32>(rgb(params.background), 1.0);
     }
 
@@ -220,7 +226,10 @@ fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         t = next_boundary;
     }
 
-    let colour = rgb(params.background) * (1.0 - accumulated.a) + accumulated.rgb;
+    if (transparent_mode) {
+        return vec4<f32>(accumulated.rgb * opacity, accumulated.a * opacity);
+    }
+    let colour = rgb(params.background) * (1.0 - accumulated.a * opacity) + accumulated.rgb * opacity;
     return vec4<f32>(colour, 1.0);
 }
 
@@ -264,5 +273,5 @@ fn box_vertex(@builtin(vertex_index) index: u32) -> BoxOut {
 
 @fragment
 fn box_fragment(_input: BoxOut) -> @location(0) vec4<f32> {
-    return vec4<f32>(0.65, 0.7, 0.8, 0.45);
+    return vec4<f32>(0.65, 0.7, 0.8, 0.45 * clamp(params.volume.opacity, 0.0, 1.0));
 }

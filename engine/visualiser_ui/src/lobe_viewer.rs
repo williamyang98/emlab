@@ -87,38 +87,6 @@ fn perspective_wgpu_rh(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Matr
     )
 }
 
-/// Builds a WebGPU (`z` in `[0, 1]`) view-projection matrix matching `shader_volume_render.wgsl`'s
-/// exact `(position, forward, right, up, fov_y_rad, aspect)` ray camera.
-pub(crate) fn view_proj_from_volume_basis(
-    position: Vector3<f32>,
-    forward: Vector3<f32>,
-    right: Vector3<f32>,
-    up: Vector3<f32>,
-    fov_y_rad: f32,
-    aspect: f32,
-    near: f32,
-    far: f32,
-) -> Matrix4<f32> {
-    let view = Matrix4::new(
-        right.x, up.x, forward.x, 0.0,
-        right.y, up.y, forward.y, 0.0,
-        right.z, up.z, forward.z, 0.0,
-        -right.dot(position), -up.dot(position), -forward.dot(position), 1.0,
-    );
-    let inv_tan = 1.0 / (0.5 * fov_y_rad).tan();
-    let fx = inv_tan / aspect.max(1e-3);
-    let fy = inv_tan;
-    let a = far / (far - near);
-    let b = -(far * near) / (far - near);
-    let proj = Matrix4::new(
-        fx, 0.0, 0.0, 0.0,
-        0.0, fy, 0.0, 0.0,
-        0.0, 0.0, a, 1.0,
-        0.0, 0.0, b, 0.0,
-    );
-    proj * view
-}
-
 #[derive(Clone, Copy, Debug)]
 struct LobeOrbitCamera {
     azimuth: f32,
@@ -818,144 +786,6 @@ impl RadiationLobeViewer {
         self.contour_step_db = step;
     }
 
-    /// Emits a transparent, depth-buffered `egui_wgpu::Callback` that composites the 3D radiation
-    /// lobe directly inside [`crate::volume_viewer::VolumeViewer`] using its exact camera basis.
-    #[allow(clippy::too_many_arguments)]
-    pub(crate) fn paint_volume_overlay(
-        &mut self,
-        ui: &egui::Ui,
-        rect: egui::Rect,
-        camera_position: Vector3<f32>,
-        camera_forward: Vector3<f32>,
-        camera_right: Vector3<f32>,
-        camera_up: Vector3<f32>,
-        fov_y_rad: f32,
-        aspect: f32,
-        center: Vector3<f32>,
-        radius: f32,
-        opacity: f32,
-    ) {
-        self.rebuild_mesh_if_needed();
-        if self.pattern.is_none() || self.mesh_indices.is_empty() || opacity <= 1e-3 {
-            return;
-        }
-
-        let r = radius.max(1e-3);
-        let dist = (camera_position - center).magnitude().max(r);
-        let near = (dist * 0.01).max(0.05);
-        let far = (dist + r * 4.0).max(near + 10.0);
-
-        let vp = view_proj_from_volume_basis(
-            camera_position,
-            camera_forward,
-            camera_right,
-            camera_up,
-            fov_y_rad,
-            aspect,
-            near,
-            far,
-        );
-        let model = Matrix4::from_translation(center) * Matrix4::from_scale(r);
-        let mvp = vp * model;
-
-        // Express camera position in local lobe coordinates so lighting & Fresnel rim stay exact.
-        let cam_local = (camera_position - center) / r;
-        let light_dir = (cam_local + Vector3::new(0.8, 0.5, 1.5)).normalize();
-
-        let uniforms = LobeUniforms {
-            view_proj: mvp.into(),
-            camera_pos: [cam_local.x, cam_local.y, cam_local.z, 1.0],
-            light_dir: [light_dir.x, light_dir.y, light_dir.z, 0.0],
-            db_params: [
-                self.floor_db as f32,
-                self.ceil_db as f32,
-                self.contour_step_db,
-                if self.show_contours { 1.0 } else { 0.0 },
-            ],
-            light_params: [0.34, 0.72, 0.24, opacity.clamp(0.0, 1.0)],
-        };
-
-        let ppp = ui.ctx().pixels_per_point();
-        let pixel_width = (rect.width() * ppp).round().max(16.0) as u32;
-        let pixel_height = (rect.height() * ppp).round().max(16.0) as u32;
-
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            rect,
-            LobePaintCallback {
-                viewer_id: self.viewer_id,
-                uniforms,
-                clear_color: [0.0, 0.0, 0.0, 0.0],
-                pixel_width,
-                pixel_height,
-            },
-        ));
-    }
-
-    /// Paints a compact dBi colorbar & peak directivity badge for the volume-viewer overlay.
-    pub(crate) fn paint_overlay_legend(&self, painter: &egui::Painter, rect: egui::Rect) {
-        let Some(pat) = &self.pattern else {
-            return;
-        };
-        let bar_w = 12.0;
-        let bar_h = (rect.height() * 0.30).clamp(72.0, 150.0);
-        let bar_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - bar_w - 50.0, rect.bottom() - bar_h - 14.0),
-            egui::vec2(bar_w, bar_h),
-        );
-
-        // Subtle backing panel so text is crisp over bright field waves
-        let bg_rect = egui::Rect::from_min_max(
-            egui::pos2(bar_rect.left() - 8.0, bar_rect.top() - 24.0),
-            egui::pos2(rect.right() - 6.0, bar_rect.bottom() + 8.0),
-        );
-        painter.rect_filled(
-            bg_rect,
-            4.0,
-            egui::Color32::from_rgba_unmultiplied(14, 17, 24, 185),
-        );
-        painter.text(
-            egui::pos2(bg_rect.left() + 6.0, bg_rect.top() + 5.0),
-            egui::Align2::LEFT_TOP,
-            format!("Lobe {:+.1} dBi", self.peak_dbi),
-            egui::FontId::monospace(10.0),
-            egui::Color32::from_rgb(225, 232, 246),
-        );
-
-        let segments = 24usize;
-        for i in 0..segments {
-            let t0 = i as f32 / segments as f32;
-            let t1 = (i + 1) as f32 / segments as f32;
-            let val = 1.0 - 0.5 * (t0 + t1);
-            let [r, g, b] = turbo_rgb_u8(val);
-            let seg_rect = egui::Rect::from_min_max(
-                egui::pos2(bar_rect.left(), bar_rect.top() + t0 * bar_h),
-                egui::pos2(bar_rect.right(), bar_rect.top() + t1 * bar_h + 0.5),
-            );
-            painter.rect_filled(seg_rect, 0.0, egui::Color32::from_rgb(r, g, b));
-        }
-        painter.rect_stroke(
-            bar_rect,
-            1.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(130, 140, 160)),
-            egui::StrokeKind::Outside,
-        );
-
-        let ticks = 3usize;
-        for i in 0..ticks {
-            let frac = i as f64 / (ticks - 1) as f64;
-            let y = bar_rect.top() + (frac as f32) * bar_h;
-            let val_db = self.ceil_db - frac * (self.ceil_db - self.floor_db);
-            painter.text(
-                egui::pos2(bar_rect.right() + 5.0, y),
-                egui::Align2::LEFT_CENTER,
-                format!("{val_db:+.0}"),
-                egui::FontId::monospace(9.5),
-                egui::Color32::from_rgb(205, 215, 230),
-            );
-        }
-        let _ = pat;
-    }
-
     fn rebuild_mesh_if_needed(&mut self) {
         if !self.mesh_dirty {
             return;
@@ -1384,7 +1214,7 @@ mod tests {
         let fov = 50.0f32.to_radians();
         let aspect = 1.6f32;
 
-        let vp = view_proj_from_volume_basis(pos, forward, right, up, fov, aspect, 0.5, 500.0);
+        let vp = crate::camera::view_proj_from_basis(pos, forward, right, up, fov, aspect, 0.5, 500.0);
         let p = Vector3::new(26.0, 17.0, 21.0);
         let clip = vp * Vector4::new(p.x, p.y, p.z, 1.0);
         let ndc_x = clip.x / clip.w;

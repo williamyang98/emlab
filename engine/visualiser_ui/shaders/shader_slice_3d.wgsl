@@ -1,0 +1,97 @@
+// 3D axis-aligned X-ray slice quad shader for Slice3DLayer.
+//
+// Samples the 3D Rgba16Float field texture along a chosen X, Y, or Z plane inside the
+// [0..nx] x [0..ny] x [0..nz] grid and composites with premultiplied alpha.
+
+struct Slice3DUniforms {
+    view_proj: mat4x4<f32>,
+    // xyz = corner0 (origin of quad in grid coords), w = slice_norm (0..1 along slice axis)
+    origin_and_slice: vec4<f32>,
+    // xyz = u_axis vector (full span in grid coords), w = slice_axis (0=X, 1=Y, 2=Z)
+    u_vec_and_axis: vec4<f32>,
+    // xyz = v_axis vector (full span in grid coords), w = opacity (0..1)
+    v_vec_and_opacity: vec4<f32>,
+    // x = xray_mode (1.0 = near-zero transparent, 0.0 = solid plane),
+    // y = show_border (1.0 = thin frame outline),
+    // z = unsigned_material (1.0 = grayscale/teal for eps_r/mu_r/sigma),
+    // w = unused
+    flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> u: Slice3DUniforms;
+@group(0) @binding(1) var vol_sampler: sampler;
+@group(0) @binding(2) var vol_texture: texture_3d<f32>;
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+};
+
+@vertex
+fn vs_slice(@builtin(vertex_index) vid: u32) -> VsOut {
+    var quad = array<vec2<f32>, 6>(
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 0.0),
+        vec2<f32>(1.0, 1.0),
+        vec2<f32>(0.0, 1.0),
+    );
+    let uv = quad[vid];
+    let world = u.origin_and_slice.xyz + u.u_vec_and_axis.xyz * uv.x + u.v_vec_and_opacity.xyz * uv.y;
+    var out: VsOut;
+    out.clip_pos = u.view_proj * vec4<f32>(world, 1.0);
+    out.uv = uv;
+    return out;
+}
+
+@fragment
+fn fs_slice(in: VsOut) -> @location(0) vec4<f32> {
+    let slice_norm = u.origin_and_slice.w;
+    let axis = i32(round(u.u_vec_and_axis.w));
+    var tc: vec3<f32>;
+    if (axis == 0) {
+        tc = vec3<f32>(slice_norm, in.uv.x, in.uv.y);
+    } else if (axis == 1) {
+        tc = vec3<f32>(in.uv.x, slice_norm, in.uv.y);
+    } else {
+        tc = vec3<f32>(in.uv.x, in.uv.y, slice_norm);
+    }
+
+    let opacity = clamp(u.v_vec_and_opacity.w, 0.0, 1.0);
+    let xray = u.flags.x > 0.5;
+    let show_border = u.flags.y > 0.5;
+    let is_material = u.flags.z > 0.5;
+
+    // Optional crisp plane frame border
+    if (show_border) {
+        let edge_dist = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
+        if (edge_dist < 0.008) {
+            let border_col = vec3<f32>(0.55, 0.85, 1.0);
+            let a = clamp(opacity * 0.85 + 0.15, 0.0, 1.0);
+            return vec4<f32>(border_col * a, a);
+        }
+    }
+
+    let raw = textureSampleLevel(vol_texture, vol_sampler, tc, 0.0).r;
+    var color: vec3<f32>;
+    var local_alpha: f32;
+
+    if (is_material) {
+        let v = clamp(raw, 0.0, 1.0);
+        color = mix(vec3<f32>(0.08, 0.10, 0.15), vec3<f32>(0.25, 0.80, 0.95), v);
+        local_alpha = select(1.0, smoothstep(0.02, 0.25, v), xray);
+    } else {
+        let v = clamp(raw, -1.0, 1.0);
+        let mag = abs(v);
+        let pos_col = vec3<f32>(0.12, 1.0, 0.28);
+        let neg_col = vec3<f32>(1.0, 0.18, 0.14);
+        let neutral = vec3<f32>(0.06, 0.08, 0.13);
+        let signed_col = select(pos_col, neg_col, v < 0.0);
+        color = mix(neutral, signed_col, mag);
+        local_alpha = select(1.0, clamp(0.12 + 0.88 * pow(mag, 0.6), 0.0, 1.0), xray);
+    }
+
+    let a = clamp(local_alpha * opacity, 0.0, 1.0);
+    return vec4<f32>(color * a, a);
+}

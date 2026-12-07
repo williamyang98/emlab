@@ -14,9 +14,16 @@
 //! ```
 
 use cgmath::{InnerSpace, Vector2, Vector3};
-use ec_fdtd_3d::{
-    FdtdResult, FieldRenderShader, TextureSpec,
-    grid::FieldData,
+use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};
+use gpu_common::{
+    GpuStream,
+    camera_2d::Camera2D,
+    ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
+    primitives::{Axis3D, RGBA},
+};
+
+use crate::{
+    ec_fdtd_3d_viewer::Quantity,
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,
@@ -31,14 +38,6 @@ use ec_fdtd_3d::{
         shader_volume_render::{Params as VolumeRenderParams, RenderSettings, ShaderVolumeRender},
     },
 };
-use gpu_common::{
-    GpuStream,
-    camera_2d::Camera2D,
-    ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
-    primitives::{Axis3D, RGBA},
-};
-
-use crate::ec_fdtd_3d_viewer::Quantity;
 
 /// Full programmable configuration for 3D ray-marched volume rendering.
 #[derive(Clone, Debug, PartialEq)]
@@ -325,6 +324,8 @@ impl FieldRenderShader for VolumeRenderer {
             clip_max: Vector3::new(cfg.clip_max[0], cfg.clip_max[1], cfg.clip_max[2]),
             show_bounds: cfg.show_bounds,
             background: bg,
+            opacity: 1.0,
+            transparent_background: false,
         };
         let prepared = gpu.shader_render_volume.prepare_draw_stream(
             stream,

@@ -1,9 +1,13 @@
 pub mod app;
+pub mod camera;
 pub mod driver;
 pub mod ec_fdtd_3d_viewer;
+pub mod layers;
 pub mod lobe_viewer;
-pub mod renderers;
 pub mod overlays;
 pub mod plot_panel;
+pub mod renderers;
 pub mod running_driver;
+pub mod scene_viewport;
+pub mod shaders;
 pub mod volume_viewer;

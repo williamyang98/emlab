@@ -1,0 +1,171 @@
+//! Headless GPU compositing tests for the Photoshop-style `FieldRenderShader` layer stack
+//! (`VolumeLayer`, `Slice3DLayer`, `Lobe3DLayer`, `OverlayLayer`, and `SceneComposer`).
+
+use cgmath::Vector3;
+use ec_fdtd_3d::{PecSheet, RenderTarget, Setup, SourceSpec};
+use gpu_common::{primitives::Axis3D, tests::get_test_context};
+use visualiser_ui::{
+    camera::Camera3D,
+    layers::{Lobe3DLayer, OverlayLayer, SceneComposer, SceneLayer, Slice3DLayer, VolumeLayer},
+    lobe_viewer::RadiationPattern3DData,
+    overlays::{OverlayVisibility, SceneOverlay},
+};
+
+fn synthetic_pattern() -> RadiationPattern3DData {
+    let n_theta = 19;
+    let n_phi = 37;
+    let theta_rad: Vec<f64> = (0..n_theta)
+        .map(|it| std::f64::consts::PI * (it as f64) / ((n_theta - 1) as f64))
+        .collect();
+    let phi_rad: Vec<f64> = (0..n_phi)
+        .map(|ip| 2.0 * std::f64::consts::PI * (ip as f64) / ((n_phi - 1) as f64))
+        .collect();
+    let mut directivity_dbi = Vec::with_capacity(n_theta * n_phi);
+    for &th in &theta_rad {
+        let gain = (th.cos().max(0.0)).powi(2).max(1e-3);
+        let dbi = 7.0 + 10.0 * gain.log10();
+        for _ in &phi_rad {
+            directivity_dbi.push(dbi);
+        }
+    }
+    RadiationPattern3DData {
+        title: "Test Patch Lobe".to_owned(),
+        freq_hz: 10.0e9,
+        n_theta,
+        n_phi,
+        theta_rad,
+        phi_rad,
+        directivity_dbi,
+        radiated_power_w: 1.0e-3,
+    }
+}
+
+fn non_background_pixels(pixels: &[u8], bg: [u8; 3]) -> usize {
+    pixels
+        .chunks_exact(4)
+        .filter(|px| {
+            (px[0] as i32 - bg[0] as i32).abs() > 8
+                || (px[1] as i32 - bg[1] as i32).abs() > 8
+                || (px[2] as i32 - bg[2] as i32).abs() > 8
+        })
+        .count()
+}
+
+#[test]
+fn sequential_layers_compose_headlessly_via_simulation_render() {
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("layers_seq_test"));
+
+        let mut setup =
+            Setup::uniform(Vector3::new(16, 16, 12), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+        setup.add_pec_sheet(PecSheet::xy(4, 4..12, 4..12)).unwrap();
+        let mut sim = setup.bake_simulation(stream).unwrap();
+        let _src = sim
+            .add_source(SourceSpec::new(
+                "src",
+                Vector3::new(8, 8, 6),
+                Vector3::new(1, 1, 1),
+                Axis3D::Z,
+                1.0,
+            ))
+            .unwrap();
+        for _ in 0..8 {
+            sim.step();
+        }
+
+        let target = RenderTarget::rgba8(&ctx, 192, 144).unwrap();
+        let camera = Camera3D::fit_to_grid(sim.size());
+
+        let mut volume = VolumeLayer::default();
+        volume.visible = true;
+        volume.opacity = 1.0;
+        volume.clear_color = Some([0.02, 0.03, 0.06, 1.0]);
+        volume.camera = camera;
+
+        let mut slice = Slice3DLayer::default();
+        slice.visible = true;
+        slice.opacity = 0.65;
+        slice.clear_color = None;
+        slice.camera = camera;
+        slice.slice_axis = Axis3D::Z;
+        slice.slice_index = 6;
+
+        let mut lobe = Lobe3DLayer::default();
+        lobe.visible = true;
+        lobe.opacity = 0.60;
+        lobe.clear_color = None;
+        lobe.camera = camera;
+        lobe.set_pattern(Some(synthetic_pattern()));
+
+        let mut overlay = OverlayLayer::default();
+        overlay.visible = true;
+        overlay.opacity = 1.0;
+        overlay.clear_color = None;
+        overlay.camera = camera;
+        overlay.scene_overlay = Some(SceneOverlay::from_simulation(&sim));
+        overlay.visibility = OverlayVisibility::default();
+        overlay.lobe_colorbar = lobe.colorbar_range();
+
+        // Sequential Simulation::render calls compositing in painter's order without any window!
+        sim.render(&mut volume, &target).unwrap();
+        sim.render(&mut slice, &target).unwrap();
+        sim.render(&mut lobe, &target).unwrap();
+        sim.render(&mut overlay, &target).unwrap();
+
+        let img = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+        assert_eq!(img.width, 192);
+        assert_eq!(img.height, 144);
+        let lit = non_background_pixels(&img.pixels, [5, 8, 15]);
+        assert!(
+            lit > 200,
+            "expected composited 4-layer image to have >200 non-background pixels, got {lit}"
+        );
+    });
+}
+
+#[test]
+fn scene_composer_supports_layer_reordering_and_headless_render() {
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("composer_test"));
+
+        let setup =
+            Setup::uniform(Vector3::new(14, 14, 12), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+        let mut sim = setup.bake_simulation(stream).unwrap();
+        let _src = sim
+            .add_source(SourceSpec::new(
+                "src",
+                Vector3::new(7, 7, 6),
+                Vector3::new(1, 1, 1),
+                Axis3D::Z,
+                1.0,
+            ))
+            .unwrap();
+        for _ in 0..6 {
+            sim.step();
+        }
+
+        let target = RenderTarget::rgba8(&ctx, 160, 120).unwrap();
+        let mut composer = SceneComposer::default_3d();
+        composer.fit_camera_to_grid(sim.size());
+        composer.set_scene_overlay(Some(SceneOverlay::from_simulation(&sim)), OverlayVisibility::default());
+        composer.set_radiation_pattern(Some(synthetic_pattern()));
+        if let SceneLayer::Slice3D(s) = &mut composer.layers[1] {
+            s.visible = true;
+        }
+
+        sim.render(&mut composer, &target).unwrap();
+        let img1 = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+        assert!(non_background_pixels(&img1.pixels, [5, 8, 15]) > 150);
+
+        // Reorder: move Lobe3D (index 2) down below Volume (index 0) and render again.
+        assert_eq!(composer.move_layer_down(2), Some(1));
+        assert_eq!(composer.move_layer_down(1), Some(0));
+        assert!(matches!(composer.layers[0], SceneLayer::Lobe3D(_)));
+
+        sim.render(&mut composer, &target).unwrap();
+        let img2 = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+        assert!(non_background_pixels(&img2.pixels, [5, 8, 15]) > 150);
+    });
+}

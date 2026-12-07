@@ -33,8 +33,8 @@ pub struct GridAndSteps {
 pub struct Density {
     pub _pad_x: f32,
     pub density: f32,
-    pub _pad_z: f32,
-    pub _pad_w: f32,
+    pub opacity: f32,
+    pub composite_mode: f32,
 }
 
 #[repr(C)]
@@ -71,6 +71,11 @@ pub struct RenderSettings {
     pub clip_max: Vector3<f32>,
     pub show_bounds: bool,
     pub background: RGBA<f32>,
+    /// Premultiplied layer opacity in `[0.0, 1.0]`.
+    pub opacity: f32,
+    /// When `true`, ray misses and empty air output transparent `(0, 0, 0, 0)` so this volume
+    /// composites cleanly over lower layers; when `false`, fills background opaquely.
+    pub transparent_background: bool,
 }
 
 /// Pre-bound draw state for recording a 3D volume ray-march (and optional wireframe bounds)
@@ -241,8 +246,12 @@ impl ShaderVolumeRender {
         params.cpu.volume = Density {
             _pad_x: 0.0,
             density: settings.density,
-            _pad_z: 0.0,
-            _pad_w: 0.0,
+            opacity: settings.opacity.clamp(0.0, 1.0),
+            composite_mode: if settings.transparent_background {
+                1.0
+            } else {
+                0.0
+            },
         };
         params.cpu.clip_min = Vec4f {
             x: settings.clip_min.x,
@@ -344,7 +353,7 @@ fn create_pipelines(
             compilation_options: Default::default(),
             targets: &[Some(wgpu::ColorTargetState {
                 format: target_format,
-                blend: None,
+                blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                 write_mask: wgpu::ColorWrites::ALL,
             })],
         }),

@@ -2,15 +2,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::Vector2;
-use ec_fdtd_3d::{
-    grid::FieldData,
-    shaders::{
-        shader_render_component::{
-            ColourMode, Params as ParamsComponents, PreparedDraw, ShaderRenderComponent,
-        },
-        shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
-    },
-};
+use ec_fdtd_3d::grid::FieldData;
 use egui::Vec2;
 use egui_extras::Size;
 use gpu_common::{
@@ -20,8 +12,14 @@ use gpu_common::{
 };
 
 use crate::{
-    renderers::SliceCameraConfig,
     overlays::{OverlayVisibility, SceneOverlay, SliceProjection2D, paint_2d_overlays},
+    renderers::SliceCameraConfig,
+    shaders::{
+        shader_render_component::{
+            ColourMode, Params as ParamsComponents, PreparedDraw, ShaderRenderComponent,
+        },
+        shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
+    },
 };
 
 static NEXT_GRID_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
@@ -58,6 +56,17 @@ impl Quantity {
 
     pub fn uses_axis(self) -> bool {
         !matches!(self, Self::EpsilonR | Self::SigmaK | Self::MuR)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Voltage => "Voltage (E)",
+            Self::FaceCurrent => "Face Current (H)",
+            Self::EdgeCurrent => "Edge Current (J)",
+            Self::EpsilonR => "Permittivity (εr)",
+            Self::SigmaK => "Conductivity (σ)",
+            Self::MuR => "Permeability (μr)",
+        }
     }
 
     pub fn is_direct(self) -> bool {
