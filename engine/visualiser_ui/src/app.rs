@@ -1,6 +1,7 @@
 use crate::{
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
+    lobe_viewer::RadiationLobeViewer,
     volume_viewer::VolumeViewer,
 };
 
@@ -8,6 +9,7 @@ use crate::{
 pub enum ViewerKind {
     Volume3D,
     Slice2D,
+    RadiationLobe3D,
 }
 
 /// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
@@ -20,6 +22,7 @@ pub struct VisualiserUi<D: SimulationDriver> {
     driver: D,
     grid_viewer: GridViewer,
     volume_viewer: VolumeViewer,
+    lobe_viewer: RadiationLobeViewer,
     viewer_kind: ViewerKind,
     show_side_panel: bool,
     show_bottom_panel: bool,
@@ -29,7 +32,8 @@ pub struct VisualiserUi<D: SimulationDriver> {
 impl<D: SimulationDriver> VisualiserUi<D> {
     pub fn with_driver(device: wgpu::Device, driver: D) -> Self {
         let mut grid_viewer = GridViewer::new(device.clone());
-        let mut volume_viewer = VolumeViewer::new(device);
+        let mut volume_viewer = VolumeViewer::new(device.clone());
+        let lobe_viewer = RadiationLobeViewer::new(device);
 
         let data = driver.field_data();
         grid_viewer.set_field_data(data.clone());
@@ -42,6 +46,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             driver,
             grid_viewer,
             volume_viewer,
+            lobe_viewer,
             viewer_kind: ViewerKind::Volume3D,
             show_side_panel,
             show_bottom_panel: true,
@@ -117,6 +122,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     ) {
         self.grid_viewer.on_egui_init(renderer, target_format);
         self.volume_viewer.on_egui_init(renderer, target_format);
+        self.lobe_viewer.on_egui_init(renderer, target_format);
     }
 
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
@@ -205,6 +211,11 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 }
                 ui.selectable_value(&mut self.viewer_kind, ViewerKind::Volume3D, "3D volume");
                 ui.selectable_value(&mut self.viewer_kind, ViewerKind::Slice2D, "2D slice");
+                ui.selectable_value(
+                    &mut self.viewer_kind,
+                    ViewerKind::RadiationLobe3D,
+                    "3D lobe",
+                );
                 if self.driver.has_side_panel() {
                     ui.separator();
                     ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
@@ -232,9 +243,11 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 .unwrap_or_default();
             self.volume_viewer.set_scene_overlay(overlay.clone(), vis);
             self.grid_viewer.set_scene_overlay(overlay, vis);
+            self.lobe_viewer.set_pattern(self.driver.radiation_pattern_3d());
             match self.viewer_kind {
                 ViewerKind::Volume3D => self.volume_viewer.render(ui),
                 ViewerKind::Slice2D => self.grid_viewer.render(ui),
+                ViewerKind::RadiationLobe3D => self.lobe_viewer.render(ui),
             }
         });
     }
@@ -246,6 +259,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     pub fn sync_renderer(&mut self, renderer: &mut egui_wgpu::Renderer) {
         self.volume_viewer.sync_renderer(renderer);
         self.grid_viewer.sync_renderer(renderer);
+        self.lobe_viewer.sync_renderer(renderer);
     }
 
     pub fn on_command_encoder(
@@ -275,6 +289,16 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                         .clicked()
                     {
                         self.viewer_kind = ViewerKind::Slice2D;
+                        ui.close();
+                    }
+                    if ui
+                        .selectable_label(
+                            self.viewer_kind == ViewerKind::RadiationLobe3D,
+                            "3D Radiation Lobe",
+                        )
+                        .clicked()
+                    {
+                        self.viewer_kind = ViewerKind::RadiationLobe3D;
                         ui.close();
                     }
                     if self.driver.has_bottom_panel() {

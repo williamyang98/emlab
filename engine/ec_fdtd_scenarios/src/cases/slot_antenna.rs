@@ -23,7 +23,10 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{
+        InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
+        RadiationPattern3D, ScenarioReport,
+    },
     rf_math::{C0_SI, Complex64, ETA_0_SI, recommended_gaussian_pulse, rfft_real, rfftfreq},
 };
 
@@ -161,6 +164,10 @@ impl SlotAntennaSpec {
     }
 }
 
+const SLOT_SPHERE_N_THETA: usize = 49;
+const SLOT_SPHERE_N_PHI: usize = 97;
+const SLOT_CUT_HALF_SAMPLES: usize = 181;
+
 /// Live 10 GHz half-wave slot antenna scenario with Norton-fed `S11(f)`/`Z_in(f)` and GPU NTFF
 /// radiation cuts.
 pub struct SlotAntennaScenario {
@@ -171,8 +178,8 @@ pub struct SlotAntennaScenario {
     v_probe: ProbeHandle,
     ntff_probe: NtffProbeHandle,
     ntff_freqs_hz: Vec<f64>,
-    /// Cached `(h_plane_xz_phi0, e_plane_yz_phi90)` GPU far-field cuts from the latest NTFF eval.
-    cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult)>>,
+    /// Cached `(h_plane_xz_full, e_plane_yz_full, sphere_3d)` GPU far-field cuts from the latest NTFF eval.
+    cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult, Option<FarFieldResult>)>>,
 }
 
 impl SlotAntennaScenario {
@@ -482,29 +489,46 @@ impl Scenario for SlotAntennaScenario {
             return Vec::new();
         }
         let k_res = self.resonant_ntff_index(self.dt);
-        let mut tickets = Vec::with_capacity(2);
-        // H-plane (XZ, phi=0): along the slot axis X -> figure-8 with nulls at theta=90 deg
-        if let Ok(h_t) = sim.eval_ntff_phi_cut(&self.ntff_probe, 0.0, 181, Some(&[k_res])) {
+        let mut tickets = Vec::with_capacity(3);
+        // H-plane (XZ, phi=0/180): along the slot axis X -> figure-8 with nulls at theta=90 deg
+        if let Ok(h_t) = sim.eval_ntff_full_phi_cut(
+            &self.ntff_probe,
+            0.0,
+            SLOT_CUT_HALF_SAMPLES,
+            Some(&[k_res]),
+        ) {
             tickets.push(h_t);
         }
-        // E-plane (YZ, phi=90 deg): perpendicular to the slot axis -> broadside lobes in +/-Z
-        if let Ok(e_t) =
-            sim.eval_ntff_phi_cut(&self.ntff_probe, 0.5 * PI, 181, Some(&[k_res]))
-        {
+        // E-plane (YZ, phi=90/270): perpendicular to the slot axis -> broadside lobes in +/-Z
+        if let Ok(e_t) = sim.eval_ntff_full_phi_cut(
+            &self.ntff_probe,
+            0.5 * PI,
+            SLOT_CUT_HALF_SAMPLES,
+            Some(&[k_res]),
+        ) {
             tickets.push(e_t);
+        }
+        if let Ok(s_t) = sim.eval_ntff_sphere(
+            &self.ntff_probe,
+            SLOT_SPHERE_N_THETA,
+            SLOT_SPHERE_N_PHI,
+            Some(&[k_res]),
+        ) {
+            tickets.push(s_t);
         }
         tickets
     }
 
     fn on_ntff_eval_ready(&self, results: Vec<FarFieldResult>) {
-        if results.len() == 2 {
+        if results.len() >= 2 {
             let mut iter = results.into_iter();
             let h_cut = iter.next().unwrap();
             let e_cut = iter.next().unwrap();
+            let sphere = iter.next();
             *self
                 .cached_cuts
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some((h_cut, e_cut));
+                .unwrap_or_else(|e| e.into_inner()) = Some((h_cut, e_cut, sphere));
         }
     }
 
@@ -673,13 +697,19 @@ impl Scenario for SlotAntennaScenario {
             .clone();
         let mut ntff_summary = "NTFF pending".to_owned();
 
-        if let Some((h_cut, e_cut)) = cached
+        if let Some((h_cut, e_cut, _)) = cached
             && !h_cut.freqs_hz.is_empty()
             && !e_cut.freqs_hz.is_empty()
         {
-            let h_dbi = &h_cut.directivity_dbi;
-            let e_dbi = &e_cut.directivity_dbi;
-            let theta_deg: Vec<f64> = h_cut.theta_rad.iter().map(|t| t.to_degrees()).collect();
+            let n_half = SLOT_CUT_HALF_SAMPLES
+                .min(h_cut.directivity_dbi.len())
+                .min(e_cut.directivity_dbi.len());
+            let h_dbi = &h_cut.directivity_dbi[..n_half];
+            let e_dbi = &e_cut.directivity_dbi[..n_half];
+            let theta_deg: Vec<f64> = h_cut.theta_rad[..n_half]
+                .iter()
+                .map(|t| t.to_degrees())
+                .collect();
 
             if !h_dbi.is_empty() && !e_dbi.is_empty() {
                 let d_pos_z = h_dbi[0];
@@ -762,5 +792,70 @@ impl Scenario for SlotAntennaScenario {
             metrics,
             plots,
         }
+    }
+
+    fn polar_plots(&self) -> Vec<PolarPlotData> {
+        let cached = self
+            .cached_cuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some((h_cut, e_cut, _)) = cached else {
+            return Vec::new();
+        };
+        let f_ntff_ghz = h_cut.freqs_hz.first().copied().unwrap_or(0.0) * 1e-9;
+        let to_polar = |res: &FarFieldResult| -> Vec<[f64; 2]> {
+            let n = res.directivity_dbi.len();
+            if n < 2 {
+                return Vec::new();
+            }
+            let step = 360.0 / ((n - 1) as f64);
+            res.directivity_dbi
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| [(i as f64) * step, d])
+                .collect()
+        };
+        vec![PolarPlotData {
+            title: format!("Polar Radiation Pattern @ {f_ntff_ghz:.2} GHz"),
+            unit_label: "dBi".to_owned(),
+            floor_db: -30.0,
+            ceil_db: None,
+            series: vec![
+                PolarPlotSeries::solid("H-Plane (XZ, φ=0°/180°)", to_polar(&h_cut)),
+                PolarPlotSeries::dashed("E-Plane (YZ, φ=90°/270°)", to_polar(&e_cut)),
+            ],
+        }]
+    }
+
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        let cached = self
+            .cached_cuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (_, _, Some(sphere)) = cached? else {
+            return None;
+        };
+        if sphere.directivity_dbi.len() != SLOT_SPHERE_N_THETA * SLOT_SPHERE_N_PHI {
+            return None;
+        }
+        let freq_hz = sphere.freqs_hz.first().copied().unwrap_or(0.0);
+        let theta_rad: Vec<f64> = (0..SLOT_SPHERE_N_THETA)
+            .map(|it| PI * (it as f64) / ((SLOT_SPHERE_N_THETA - 1) as f64))
+            .collect();
+        let phi_rad: Vec<f64> = (0..SLOT_SPHERE_N_PHI)
+            .map(|ip| 2.0 * PI * (ip as f64) / ((SLOT_SPHERE_N_PHI - 1) as f64))
+            .collect();
+        Some(RadiationPattern3D {
+            title: format!("Slot Antenna 3D Lobe @ {:.2} GHz", freq_hz * 1e-9),
+            freq_hz,
+            n_theta: SLOT_SPHERE_N_THETA,
+            n_phi: SLOT_SPHERE_N_PHI,
+            theta_rad,
+            phi_rad,
+            directivity_dbi: sphere.directivity_dbi,
+            radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
+        })
     }
 }

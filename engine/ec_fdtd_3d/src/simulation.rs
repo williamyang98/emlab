@@ -312,6 +312,58 @@ impl Simulation {
         self.eval_ntff_far_field(handle, &theta, &phi, freq_indices)
     }
 
+    /// GPU-accelerated full 360° elevation plane cut at azimuth `phi_rad` (and opposite half-plane
+    /// `phi_rad + pi`), returning `2 * n_half - 1` angles in clockwise polar order:
+    /// `theta = 0..=pi` at `phi_rad` (indices `0..n_half`), followed by `theta = pi..=0` at
+    /// `phi_rad + pi` (indices `n_half..(2 * n_half - 1)`).
+    pub fn eval_ntff_full_phi_cut(
+        &mut self,
+        handle: &NtffProbeHandle,
+        phi_rad: f64,
+        n_half: usize,
+        freq_indices: Option<&[usize]>,
+    ) -> Result<FarFieldTicket, GpuError> {
+        let n = n_half.max(2);
+        let total = 2 * n - 1;
+        let mut theta = Vec::with_capacity(total);
+        let mut phi = Vec::with_capacity(total);
+        let opp_phi = (phi_rad + std::f64::consts::PI).rem_euclid(2.0 * std::f64::consts::PI);
+        for i in 0..n {
+            theta.push(std::f64::consts::PI * (i as f64) / ((n - 1) as f64));
+            phi.push(phi_rad);
+        }
+        for i in 1..n {
+            let rev = n - 1 - i;
+            theta.push(std::f64::consts::PI * (rev as f64) / ((n - 1) as f64));
+            phi.push(opp_phi);
+        }
+        self.eval_ntff_far_field(handle, &theta, &phi, freq_indices)
+    }
+
+    /// GPU-accelerated full-sphere `(n_theta × n_phi)` far-field grid spanning `theta in [0, pi]`
+    /// and `phi in [0, 2*pi]` in row-major `[it * n_phi + ip]` order.
+    pub fn eval_ntff_sphere(
+        &mut self,
+        handle: &NtffProbeHandle,
+        n_theta: usize,
+        n_phi: usize,
+        freq_indices: Option<&[usize]>,
+    ) -> Result<FarFieldTicket, GpuError> {
+        let nt = n_theta.max(3);
+        let np = n_phi.max(4);
+        let mut theta = Vec::with_capacity(nt * np);
+        let mut phi = Vec::with_capacity(nt * np);
+        for it in 0..nt {
+            let th = std::f64::consts::PI * (it as f64) / ((nt - 1) as f64);
+            for ip in 0..np {
+                let ph = 2.0 * std::f64::consts::PI * (ip as f64) / ((np - 1) as f64);
+                theta.push(th);
+                phi.push(ph);
+            }
+        }
+        self.eval_ntff_far_field(handle, &theta, &phi, freq_indices)
+    }
+
     /// Returns the maximum number of consecutive `sample_probes(handles)` calls that can be
     /// encoded before any probe's circular readback ring fills up (useful for non-blocking
     /// frame-loop backpressure on `wasm32`).

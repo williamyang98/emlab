@@ -3,7 +3,10 @@ use std::ops::{Deref, DerefMut};
 use cgmath::Vector3;
 use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
-use crate::overlays::{OverlayVisibility, SceneOverlay};
+use crate::{
+    lobe_viewer::RadiationPattern3DData,
+    overlays::{OverlayVisibility, SceneOverlay},
+};
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
 #[derive(Clone, Debug)]
@@ -42,6 +45,11 @@ pub trait SimulationDriver {
 
     /// Optional overlay visibility toggles corresponding to [`Self::scene_overlay`].
     fn overlay_visibility(&self) -> Option<OverlayVisibility> {
+        None
+    }
+
+    /// Optional full-sphere 3D far-field directivity pattern rendered by the dedicated 3D lobe viewer.
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
         None
     }
 

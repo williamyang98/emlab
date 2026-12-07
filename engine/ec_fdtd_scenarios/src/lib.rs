@@ -34,7 +34,7 @@ use crate::{
         slot_antenna::{SlotAntennaScenario, SlotAntennaSpec},
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     },
-    report::ScenarioReport,
+    report::{PolarPlotData, RadiationPattern3D, ScenarioReport},
     setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
 };
 
@@ -127,6 +127,14 @@ pub trait Scenario {
     }
     fn source_sample(&self, step: usize, source_idx: usize) -> f32;
     fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport;
+    /// Optional 2D polar radiation pattern plots (e.g., full-360° E/H-plane cuts).
+    fn polar_plots(&self) -> Vec<PolarPlotData> {
+        Vec::new()
+    }
+    /// Optional full-sphere 3D far-field directivity grid for the dedicated 3D lobe viewer.
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        None
+    }
 }
 
 /// Catalog identifier for every built-in scenario selectable in tests and the visualiser UI.
@@ -662,6 +670,16 @@ impl BuiltScenario {
     /// Non-blocking snapshot evaluation using whatever probe batches have already drained to CPU.
     pub fn evaluate(&self) -> ScenarioReport {
         self.scenario.evaluate(self.sim.current_step(), self.sim.dt())
+    }
+
+    /// Returns any 2D polar radiation pattern plots produced by the scenario.
+    pub fn polar_plots(&self) -> Vec<PolarPlotData> {
+        self.scenario.polar_plots()
+    }
+
+    /// Returns the latest full-sphere 3D far-field radiation pattern, if available.
+    pub fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        self.scenario.radiation_pattern_3d()
     }
 
     /// Flushes partial GPU probe batches, awaits all in-flight readbacks for the scenario's

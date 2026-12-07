@@ -24,7 +24,10 @@ use ndarray::s;
 
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{
+        InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
+        RadiationPattern3D, ScenarioReport,
+    },
     rf_math::{
         C0_SI, compute_port_spectrum, microstrip_hammerstad_jensen, recommended_gaussian_pulse,
     },
@@ -188,6 +191,10 @@ impl PatchAntennaSpec {
     }
 }
 
+const PATCH_SPHERE_N_THETA: usize = 49;
+const PATCH_SPHERE_N_PHI: usize = 97;
+const PATCH_CUT_HALF_SAMPLES: usize = 181;
+
 /// Live inset-fed microstrip patch antenna validation scenario.
 pub struct PatchAntennaScenario {
     spec: PatchAntennaSpec,
@@ -197,7 +204,7 @@ pub struct PatchAntennaScenario {
     ntff_probe: NtffProbeHandle,
     ntff_freqs_hz: Vec<f64>,
     waveform: Vec<f32>,
-    cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult)>>,
+    cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult, Option<FarFieldResult>)>>,
 }
 
 impl PatchAntennaScenario {
@@ -478,27 +485,44 @@ impl Scenario for PatchAntennaScenario {
             return Vec::new();
         }
         let k_res = self.resonant_ntff_index(self.dt);
-        let mut tickets = Vec::with_capacity(2);
-        if let Ok(e_t) = sim.eval_ntff_phi_cut(&self.ntff_probe, 0.0, 181, Some(&[k_res])) {
+        let mut tickets = Vec::with_capacity(3);
+        if let Ok(e_t) = sim.eval_ntff_full_phi_cut(
+            &self.ntff_probe,
+            0.0,
+            PATCH_CUT_HALF_SAMPLES,
+            Some(&[k_res]),
+        ) {
             tickets.push(e_t);
         }
-        if let Ok(h_t) =
-            sim.eval_ntff_phi_cut(&self.ntff_probe, 0.5 * PI, 181, Some(&[k_res]))
-        {
+        if let Ok(h_t) = sim.eval_ntff_full_phi_cut(
+            &self.ntff_probe,
+            0.5 * PI,
+            PATCH_CUT_HALF_SAMPLES,
+            Some(&[k_res]),
+        ) {
             tickets.push(h_t);
+        }
+        if let Ok(s_t) = sim.eval_ntff_sphere(
+            &self.ntff_probe,
+            PATCH_SPHERE_N_THETA,
+            PATCH_SPHERE_N_PHI,
+            Some(&[k_res]),
+        ) {
+            tickets.push(s_t);
         }
         tickets
     }
 
     fn on_ntff_eval_ready(&self, results: Vec<FarFieldResult>) {
-        if results.len() == 2 {
+        if results.len() >= 2 {
             let mut iter = results.into_iter();
             let e_cut = iter.next().unwrap();
             let h_cut = iter.next().unwrap();
+            let sphere = iter.next();
             *self
                 .cached_cuts
                 .lock()
-                .unwrap_or_else(|e| e.into_inner()) = Some((e_cut, h_cut));
+                .unwrap_or_else(|e| e.into_inner()) = Some((e_cut, h_cut, sphere));
         }
     }
 
@@ -628,11 +652,12 @@ impl Scenario for PatchAntennaScenario {
         }];
 
         let mut d_summary = String::new();
-        if let Some((e_cut, h_cut)) = cuts {
+        if let Some((e_cut, h_cut, _)) = cuts {
             let f_ntff_ghz = e_cut.freqs_hz.first().copied().unwrap_or(0.0) * 1e-9;
-            let th_deg: Vec<f64> = e_cut.theta_rad.iter().map(|&r| r.to_degrees()).collect();
-            let e_dbi = &e_cut.directivity_dbi;
-            let h_dbi = &h_cut.directivity_dbi;
+            let n_half = PATCH_CUT_HALF_SAMPLES.min(e_cut.directivity_dbi.len()).min(h_cut.directivity_dbi.len());
+            let th_deg: Vec<f64> = e_cut.theta_rad[..n_half].iter().map(|&r| r.to_degrees()).collect();
+            let e_dbi = &e_cut.directivity_dbi[..n_half];
+            let h_dbi = &h_cut.directivity_dbi[..n_half];
 
             let d_max = e_dbi
                 .iter()
@@ -733,5 +758,70 @@ impl Scenario for PatchAntennaScenario {
             metrics,
             plots,
         }
+    }
+
+    fn polar_plots(&self) -> Vec<PolarPlotData> {
+        let cuts = self
+            .cached_cuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some((e_cut, h_cut, _)) = cuts else {
+            return Vec::new();
+        };
+        let f_ntff_ghz = e_cut.freqs_hz.first().copied().unwrap_or(0.0) * 1e-9;
+        let to_polar = |res: &FarFieldResult| -> Vec<[f64; 2]> {
+            let n = res.directivity_dbi.len();
+            if n < 2 {
+                return Vec::new();
+            }
+            let step = 360.0 / ((n - 1) as f64);
+            res.directivity_dbi
+                .iter()
+                .enumerate()
+                .map(|(i, &d)| [(i as f64) * step, d])
+                .collect()
+        };
+        vec![PolarPlotData {
+            title: format!("Polar Radiation Pattern @ {f_ntff_ghz:.2} GHz"),
+            unit_label: "dBi".to_owned(),
+            floor_db: -30.0,
+            ceil_db: None,
+            series: vec![
+                PolarPlotSeries::solid("E-Plane (XZ, φ=0°/180°)", to_polar(&e_cut)),
+                PolarPlotSeries::dashed("H-Plane (YZ, φ=90°/270°)", to_polar(&h_cut)),
+            ],
+        }]
+    }
+
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        let cuts = self
+            .cached_cuts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let (_, _, Some(sphere)) = cuts? else {
+            return None;
+        };
+        if sphere.directivity_dbi.len() != PATCH_SPHERE_N_THETA * PATCH_SPHERE_N_PHI {
+            return None;
+        }
+        let freq_hz = sphere.freqs_hz.first().copied().unwrap_or(0.0);
+        let theta_rad: Vec<f64> = (0..PATCH_SPHERE_N_THETA)
+            .map(|it| PI * (it as f64) / ((PATCH_SPHERE_N_THETA - 1) as f64))
+            .collect();
+        let phi_rad: Vec<f64> = (0..PATCH_SPHERE_N_PHI)
+            .map(|ip| 2.0 * PI * (ip as f64) / ((PATCH_SPHERE_N_PHI - 1) as f64))
+            .collect();
+        Some(RadiationPattern3D {
+            title: format!("Patch Antenna 3D Lobe @ {:.2} GHz", freq_hz * 1e-9),
+            freq_hz,
+            n_theta: PATCH_SPHERE_N_THETA,
+            n_phi: PATCH_SPHERE_N_PHI,
+            theta_rad,
+            phi_rad,
+            directivity_dbi: sphere.directivity_dbi,
+            radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
+        })
     }
 }

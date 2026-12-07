@@ -1,6 +1,7 @@
 pub mod app;
 pub mod driver;
 pub mod ec_fdtd_3d_viewer;
+pub mod lobe_viewer;
 pub mod renderers;
 pub mod overlays;
 pub mod plot_panel;

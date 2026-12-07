@@ -83,6 +83,61 @@ pub struct PlotData {
     pub series: Vec<PlotSeries>,
 }
 
+/// One curve on a 2D polar radiation pattern plot (`[angle_deg, value_dbi]`).
+#[derive(Clone, Debug)]
+pub struct PolarPlotSeries {
+    pub name: String,
+    /// Ordered `(angle_deg, value_dbi)` samples where `0°` is `+Z` (top/broadside),
+    /// `+90°` is right, `180°` is `-Z` (bottom), and `-90°` / `270°` is left.
+    pub points_deg_dbi: Vec<[f64; 2]>,
+    pub dashed: bool,
+}
+
+impl PolarPlotSeries {
+    pub fn solid(name: impl Into<String>, points_deg_dbi: Vec<[f64; 2]>) -> Self {
+        Self {
+            name: name.into(),
+            points_deg_dbi,
+            dashed: false,
+        }
+    }
+
+    pub fn dashed(name: impl Into<String>, points_deg_dbi: Vec<[f64; 2]>) -> Self {
+        Self {
+            name: name.into(),
+            points_deg_dbi,
+            dashed: true,
+        }
+    }
+}
+
+/// 2D polar radiation pattern plot (e.g., E-plane and H-plane directivity cuts).
+#[derive(Clone, Debug)]
+pub struct PolarPlotData {
+    pub title: String,
+    pub unit_label: String,
+    pub floor_db: f64,
+    pub ceil_db: Option<f64>,
+    pub series: Vec<PolarPlotSeries>,
+}
+
+/// Full-sphere 3D far-field directivity grid (`n_theta × n_phi`) for dedicated 3D lobe rendering.
+#[derive(Clone, Debug)]
+pub struct RadiationPattern3D {
+    pub title: String,
+    pub freq_hz: f64,
+    pub n_theta: usize,
+    pub n_phi: usize,
+    /// Elevation angles `theta` in `[0, pi]` (length `n_theta`).
+    pub theta_rad: Vec<f64>,
+    /// Azimuth angles `phi` in `[0, 2*pi]` (length `n_phi`).
+    pub phi_rad: Vec<f64>,
+    /// Row-major `[it * n_phi + ip]` directivity in dBi (length `n_theta * n_phi`).
+    pub directivity_dbi: Vec<f64>,
+    /// Total radiated power in Watts.
+    pub radiated_power_w: f64,
+}
+
 #[derive(Clone, Debug)]
 pub struct InfoRow {
     pub label: String,

@@ -22,7 +22,7 @@ use ec_fdtd_scenarios::{
         phased_array::{ArrayTaper, PhasedArraySpec},
         stepped_sparams::SteppedMicrostripSpec,
     },
-    report::{MetricStatus, ScenarioReport},
+    report::{MetricStatus, PolarPlotData, RadiationPattern3D, ScenarioReport},
     setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
 };
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
@@ -30,7 +30,9 @@ use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
+    lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
+    plot_panel::{PolarPlotState, UiPolarPlotData, UiPolarSeries, render_polar_plot},
 };
 
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
@@ -58,6 +60,8 @@ pub struct ScenarioRunRecord {
     pub steps_completed: usize,
     pub target_steps: usize,
     pub report: Option<ScenarioReport>,
+    pub polar_plots: Vec<PolarPlotData>,
+    pub radiation_pattern: Option<RadiationPattern3D>,
 }
 
 impl ScenarioRunRecord {
@@ -68,6 +72,8 @@ impl ScenarioRunRecord {
             steps_completed: 0,
             target_steps: 0,
             report: None,
+            polar_plots: Vec::new(),
+            radiation_pattern: None,
         }
     }
 
@@ -152,6 +158,9 @@ pub struct ScenarioDriver {
     pending_ntff_results: Vec<Option<FarFieldResult>>,
     needs_final_flush: bool,
     last_report: ScenarioReport,
+    last_polar_plots: Vec<PolarPlotData>,
+    last_radiation_pattern: Option<RadiationPattern3D>,
+    polar_plot_state: PolarPlotState,
     last_readback_step: usize,
     last_readback_samples: usize,
     selected_plot_idx: usize,
@@ -184,6 +193,8 @@ impl ScenarioDriver {
         let built = config.build(ctx.clone())?;
         let target_steps = built.target_steps();
         let last_report = built.evaluate();
+        let last_polar_plots = built.polar_plots();
+        let last_radiation_pattern = built.radiation_pattern_3d();
         let overlay = SceneOverlay::from_simulation(&built.sim);
         let mut records: Vec<ScenarioRunRecord> = ScenarioId::ALL
             .iter()
@@ -205,6 +216,9 @@ impl ScenarioDriver {
             pending_ntff_results: Vec::new(),
             needs_final_flush: false,
             last_report,
+            last_polar_plots,
+            last_radiation_pattern,
+            polar_plot_state: PolarPlotState::default(),
             last_readback_step: 0,
             last_readback_samples: 0,
             selected_plot_idx: 0,
@@ -460,15 +474,26 @@ impl ScenarioDriver {
             }
         };
         let target = built.target_steps();
-        let cached = if restore_cached_report {
-            self.records[scenario_index(scenario_id)].report.clone()
+        let (cached_report, cached_polar, cached_3d) = if restore_cached_report {
+            let rec = &self.records[scenario_index(scenario_id)];
+            (
+                rec.report.clone(),
+                rec.polar_plots.clone(),
+                rec.radiation_pattern.clone(),
+            )
         } else {
-            None
+            (None, Vec::new(), None)
         };
-        self.last_report = match cached {
+        self.last_report = match cached_report {
             Some(report) => report,
             None => built.evaluate(),
         };
+        self.last_polar_plots = if !cached_polar.is_empty() {
+            cached_polar
+        } else {
+            built.polar_plots()
+        };
+        self.last_radiation_pattern = cached_3d.or_else(|| built.radiation_pattern_3d());
         self.selected_id = scenario_id;
         self.draft_config = config.clone();
         self.active_config = config;
@@ -523,7 +548,10 @@ impl ScenarioDriver {
         self.last_readback_samples = samples;
         self.last_readback_step = cur_step;
         self.last_report = report;
-        if self.selected_plot_idx >= self.last_report.plots.len() {
+        self.last_polar_plots = self.built.polar_plots();
+        self.last_radiation_pattern = self.built.radiation_pattern_3d();
+        let total_plots = self.last_report.plots.len() + self.last_polar_plots.len();
+        if self.selected_plot_idx >= total_plots {
             self.selected_plot_idx = 0;
         }
 
@@ -532,6 +560,8 @@ impl ScenarioDriver {
         rec.steps_completed = cur_step;
         rec.target_steps = target;
         rec.report = Some(self.last_report.clone());
+        rec.polar_plots = self.last_polar_plots.clone();
+        rec.radiation_pattern = self.last_radiation_pattern.clone();
 
         let reached_target = cur_step >= target;
         let all_evaluated = !self.last_report.metrics.is_empty()
@@ -726,6 +756,19 @@ impl SimulationDriver for ScenarioDriver {
         Some(self.overlay_visibility)
     }
 
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
+        self.last_radiation_pattern.as_ref().map(|p| RadiationPattern3DData {
+            title: p.title.clone(),
+            freq_hz: p.freq_hz,
+            n_theta: p.n_theta,
+            n_phi: p.n_phi,
+            theta_rad: p.theta_rad.clone(),
+            phi_rad: p.phi_rad.clone(),
+            directivity_dbi: p.directivity_dbi.clone(),
+            radiated_power_w: p.radiated_power_w,
+        })
+    }
+
     fn set_running(&mut self, running: bool) {
         if !running && self.suite_runner.is_some() {
             self.stop_suite();
@@ -844,6 +887,8 @@ impl SimulationDriver for ScenarioDriver {
         self.built.reset();
         self.overlay = SceneOverlay::from_simulation(&self.built.sim);
         self.last_report = self.built.evaluate();
+        self.last_polar_plots = self.built.polar_plots();
+        self.last_radiation_pattern = self.built.radiation_pattern_3d();
     }
 
     fn poll_async(&mut self) -> bool {
@@ -1021,11 +1066,24 @@ impl SimulationDriver for ScenarioDriver {
     }
 
     fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
+        let n_cartesian = self.last_report.plots.len();
+        let total_plots = n_cartesian + self.last_polar_plots.len();
+        if self.selected_plot_idx >= total_plots {
+            self.selected_plot_idx = 0;
+        }
+
         ui.horizontal(|ui| {
             ui.strong(format!("Live Plots — {}", self.selected_id.label()));
             ui.separator();
             for (idx, plot) in self.last_report.plots.iter().enumerate() {
                 ui.selectable_value(&mut self.selected_plot_idx, idx, &plot.title);
+            }
+            for (p_idx, polar) in self.last_polar_plots.iter().enumerate() {
+                ui.selectable_value(
+                    &mut self.selected_plot_idx,
+                    n_cartesian + p_idx,
+                    &polar.title,
+                );
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 render_overall_badge(ui, &self.last_report);
@@ -1053,6 +1111,27 @@ impl SimulationDriver for ScenarioDriver {
                         plot_ui.line(line);
                     }
                 });
+        } else if let Some(polar_data) = self
+            .selected_plot_idx
+            .checked_sub(n_cartesian)
+            .and_then(|i| self.last_polar_plots.get(i))
+        {
+            let ui_polar = UiPolarPlotData {
+                title: polar_data.title.clone(),
+                unit_label: polar_data.unit_label.clone(),
+                floor_db: polar_data.floor_db,
+                ceil_db: polar_data.ceil_db,
+                series: polar_data
+                    .series
+                    .iter()
+                    .map(|s| UiPolarSeries {
+                        name: s.name.clone(),
+                        points_deg_dbi: s.points_deg_dbi.clone(),
+                        dashed: s.dashed,
+                    })
+                    .collect(),
+            };
+            render_polar_plot(ui, &ui_polar, &mut self.polar_plot_state);
         } else {
             ui.centered_and_justified(|ui| {
                 ui.weak(
