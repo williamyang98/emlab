@@ -131,8 +131,13 @@ fn vs_blit(@builtin(vertex_index) vid: u32) -> BlitOut {
 var blit_tex: texture_2d<f32>;
 @group(0) @binding(1)
 var blit_sampler: sampler;
+@group(0) @binding(2)
+var<uniform> blit_uniforms: LobeUniforms;
 
 @fragment
 fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
-    return textureSample(blit_tex, blit_sampler, in.uv);
+    let tex = textureSample(blit_tex, blit_sampler, in.uv);
+    let opacity = clamp(blit_uniforms.light_params.w, 0.0, 1.0);
+    // Premultiplied output avoids dark fringe halos along the silhouette when composited over the volume.
+    return vec4<f32>(tex.rgb * opacity, tex.a * opacity);
 }

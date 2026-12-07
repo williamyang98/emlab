@@ -241,9 +241,11 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 .driver
                 .overlay_visibility()
                 .unwrap_or_default();
+            let pattern_3d = self.driver.radiation_pattern_3d();
             self.volume_viewer.set_scene_overlay(overlay.clone(), vis);
+            self.volume_viewer.set_radiation_pattern(pattern_3d.clone());
             self.grid_viewer.set_scene_overlay(overlay, vis);
-            self.lobe_viewer.set_pattern(self.driver.radiation_pattern_3d());
+            self.lobe_viewer.set_pattern(pattern_3d);
             match self.viewer_kind {
                 ViewerKind::Volume3D => self.volume_viewer.render(ui),
                 ViewerKind::Slice2D => self.grid_viewer.render(ui),

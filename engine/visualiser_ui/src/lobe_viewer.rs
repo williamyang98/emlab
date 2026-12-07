@@ -87,6 +87,38 @@ fn perspective_wgpu_rh(fov_y_rad: f32, aspect: f32, near: f32, far: f32) -> Matr
     )
 }
 
+/// Builds a WebGPU (`z` in `[0, 1]`) view-projection matrix matching `shader_volume_render.wgsl`'s
+/// exact `(position, forward, right, up, fov_y_rad, aspect)` ray camera.
+pub(crate) fn view_proj_from_volume_basis(
+    position: Vector3<f32>,
+    forward: Vector3<f32>,
+    right: Vector3<f32>,
+    up: Vector3<f32>,
+    fov_y_rad: f32,
+    aspect: f32,
+    near: f32,
+    far: f32,
+) -> Matrix4<f32> {
+    let view = Matrix4::new(
+        right.x, up.x, forward.x, 0.0,
+        right.y, up.y, forward.y, 0.0,
+        right.z, up.z, forward.z, 0.0,
+        -right.dot(position), -up.dot(position), -forward.dot(position), 1.0,
+    );
+    let inv_tan = 1.0 / (0.5 * fov_y_rad).tan();
+    let fx = inv_tan / aspect.max(1e-3);
+    let fy = inv_tan;
+    let a = far / (far - near);
+    let b = -(far * near) / (far - near);
+    let proj = Matrix4::new(
+        fx, 0.0, 0.0, 0.0,
+        0.0, fy, 0.0, 0.0,
+        0.0, 0.0, a, 1.0,
+        0.0, 0.0, b, 0.0,
+    );
+    proj * view
+}
+
 #[derive(Clone, Copy, Debug)]
 struct LobeOrbitCamera {
     azimuth: f32,
@@ -386,6 +418,16 @@ impl LobeResourceEntry {
                         ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 2,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    },
                 ],
             });
 
@@ -410,7 +452,7 @@ impl LobeResourceEntry {
                 entry_point: Some("fs_blit"),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
                 compilation_options: Default::default(),
@@ -517,6 +559,10 @@ impl LobeResourceEntry {
                     binding: 1,
                     resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: self.uniform_buffer.as_entire_binding(),
+                },
             ],
         });
 
@@ -567,6 +613,7 @@ struct LobeRenderResources {
 struct LobePaintCallback {
     viewer_id: u64,
     uniforms: LobeUniforms,
+    clear_color: [f64; 4],
     pixel_width: u32,
     pixel_height: u32,
 }
@@ -602,10 +649,10 @@ impl egui_wgpu::CallbackTrait for LobePaintCallback {
                 resolve_target: None,
                 ops: wgpu::Operations {
                     load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: 0.065,
-                        g: 0.075,
-                        b: 0.100,
-                        a: 1.0,
+                        r: self.clear_color[0],
+                        g: self.clear_color[1],
+                        b: self.clear_color[2],
+                        a: self.clear_color[3],
                     }),
                     store: wgpu::StoreOp::Store,
                 },
@@ -727,6 +774,186 @@ impl RadiationLobeViewer {
             self.pattern = pattern;
             self.mesh_dirty = true;
         }
+    }
+
+    pub fn has_pattern(&self) -> bool {
+        self.pattern.is_some()
+    }
+
+    pub fn scale_mode(&self) -> LobeScaleMode {
+        self.scale_mode
+    }
+
+    pub fn set_scale_mode(&mut self, mode: LobeScaleMode) {
+        if self.scale_mode != mode {
+            self.scale_mode = mode;
+            self.mesh_dirty = true;
+        }
+    }
+
+    pub fn dynamic_range_db(&self) -> f64 {
+        self.dynamic_range_db
+    }
+
+    pub fn set_dynamic_range_db(&mut self, dr: f64) {
+        if (self.dynamic_range_db - dr).abs() > 1e-6 {
+            self.dynamic_range_db = dr;
+            self.mesh_dirty = true;
+        }
+    }
+
+    pub fn show_contours(&self) -> bool {
+        self.show_contours
+    }
+
+    pub fn set_show_contours(&mut self, show: bool) {
+        self.show_contours = show;
+    }
+
+    pub fn contour_step_db(&self) -> f32 {
+        self.contour_step_db
+    }
+
+    pub fn set_contour_step_db(&mut self, step: f32) {
+        self.contour_step_db = step;
+    }
+
+    /// Emits a transparent, depth-buffered `egui_wgpu::Callback` that composites the 3D radiation
+    /// lobe directly inside [`crate::volume_viewer::VolumeViewer`] using its exact camera basis.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn paint_volume_overlay(
+        &mut self,
+        ui: &egui::Ui,
+        rect: egui::Rect,
+        camera_position: Vector3<f32>,
+        camera_forward: Vector3<f32>,
+        camera_right: Vector3<f32>,
+        camera_up: Vector3<f32>,
+        fov_y_rad: f32,
+        aspect: f32,
+        center: Vector3<f32>,
+        radius: f32,
+        opacity: f32,
+    ) {
+        self.rebuild_mesh_if_needed();
+        if self.pattern.is_none() || self.mesh_indices.is_empty() || opacity <= 1e-3 {
+            return;
+        }
+
+        let r = radius.max(1e-3);
+        let dist = (camera_position - center).magnitude().max(r);
+        let near = (dist * 0.01).max(0.05);
+        let far = (dist + r * 4.0).max(near + 10.0);
+
+        let vp = view_proj_from_volume_basis(
+            camera_position,
+            camera_forward,
+            camera_right,
+            camera_up,
+            fov_y_rad,
+            aspect,
+            near,
+            far,
+        );
+        let model = Matrix4::from_translation(center) * Matrix4::from_scale(r);
+        let mvp = vp * model;
+
+        // Express camera position in local lobe coordinates so lighting & Fresnel rim stay exact.
+        let cam_local = (camera_position - center) / r;
+        let light_dir = (cam_local + Vector3::new(0.8, 0.5, 1.5)).normalize();
+
+        let uniforms = LobeUniforms {
+            view_proj: mvp.into(),
+            camera_pos: [cam_local.x, cam_local.y, cam_local.z, 1.0],
+            light_dir: [light_dir.x, light_dir.y, light_dir.z, 0.0],
+            db_params: [
+                self.floor_db as f32,
+                self.ceil_db as f32,
+                self.contour_step_db,
+                if self.show_contours { 1.0 } else { 0.0 },
+            ],
+            light_params: [0.34, 0.72, 0.24, opacity.clamp(0.0, 1.0)],
+        };
+
+        let ppp = ui.ctx().pixels_per_point();
+        let pixel_width = (rect.width() * ppp).round().max(16.0) as u32;
+        let pixel_height = (rect.height() * ppp).round().max(16.0) as u32;
+
+        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+            rect,
+            LobePaintCallback {
+                viewer_id: self.viewer_id,
+                uniforms,
+                clear_color: [0.0, 0.0, 0.0, 0.0],
+                pixel_width,
+                pixel_height,
+            },
+        ));
+    }
+
+    /// Paints a compact dBi colorbar & peak directivity badge for the volume-viewer overlay.
+    pub(crate) fn paint_overlay_legend(&self, painter: &egui::Painter, rect: egui::Rect) {
+        let Some(pat) = &self.pattern else {
+            return;
+        };
+        let bar_w = 12.0;
+        let bar_h = (rect.height() * 0.30).clamp(72.0, 150.0);
+        let bar_rect = egui::Rect::from_min_size(
+            egui::pos2(rect.right() - bar_w - 50.0, rect.bottom() - bar_h - 14.0),
+            egui::vec2(bar_w, bar_h),
+        );
+
+        // Subtle backing panel so text is crisp over bright field waves
+        let bg_rect = egui::Rect::from_min_max(
+            egui::pos2(bar_rect.left() - 8.0, bar_rect.top() - 24.0),
+            egui::pos2(rect.right() - 6.0, bar_rect.bottom() + 8.0),
+        );
+        painter.rect_filled(
+            bg_rect,
+            4.0,
+            egui::Color32::from_rgba_unmultiplied(14, 17, 24, 185),
+        );
+        painter.text(
+            egui::pos2(bg_rect.left() + 6.0, bg_rect.top() + 5.0),
+            egui::Align2::LEFT_TOP,
+            format!("Lobe {:+.1} dBi", self.peak_dbi),
+            egui::FontId::monospace(10.0),
+            egui::Color32::from_rgb(225, 232, 246),
+        );
+
+        let segments = 24usize;
+        for i in 0..segments {
+            let t0 = i as f32 / segments as f32;
+            let t1 = (i + 1) as f32 / segments as f32;
+            let val = 1.0 - 0.5 * (t0 + t1);
+            let [r, g, b] = turbo_rgb_u8(val);
+            let seg_rect = egui::Rect::from_min_max(
+                egui::pos2(bar_rect.left(), bar_rect.top() + t0 * bar_h),
+                egui::pos2(bar_rect.right(), bar_rect.top() + t1 * bar_h + 0.5),
+            );
+            painter.rect_filled(seg_rect, 0.0, egui::Color32::from_rgb(r, g, b));
+        }
+        painter.rect_stroke(
+            bar_rect,
+            1.0,
+            egui::Stroke::new(1.0, egui::Color32::from_rgb(130, 140, 160)),
+            egui::StrokeKind::Outside,
+        );
+
+        let ticks = 3usize;
+        for i in 0..ticks {
+            let frac = i as f64 / (ticks - 1) as f64;
+            let y = bar_rect.top() + (frac as f32) * bar_h;
+            let val_db = self.ceil_db - frac * (self.ceil_db - self.floor_db);
+            painter.text(
+                egui::pos2(bar_rect.right() + 5.0, y),
+                egui::Align2::LEFT_CENTER,
+                format!("{val_db:+.0}"),
+                egui::FontId::monospace(9.5),
+                egui::Color32::from_rgb(205, 215, 230),
+            );
+        }
+        let _ = pat;
     }
 
     fn rebuild_mesh_if_needed(&mut self) {
@@ -857,7 +1084,7 @@ impl RadiationLobeViewer {
                 self.contour_step_db,
                 if self.show_contours { 1.0 } else { 0.0 },
             ],
-            light_params: [0.34, 0.72, 0.24, 0.0],
+            light_params: [0.34, 0.72, 0.24, 1.0],
         };
 
         let ppp = ui.ctx().pixels_per_point();
@@ -869,6 +1096,7 @@ impl RadiationLobeViewer {
             LobePaintCallback {
                 viewer_id: self.viewer_id,
                 uniforms,
+                clear_color: [0.065, 0.075, 0.100, 1.0],
                 pixel_width,
                 pixel_height,
             },
@@ -1144,5 +1372,33 @@ mod tests {
         }
         queue.submit([encoder.finish()]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
+    }
+
+    #[test]
+    fn volume_basis_projection_matches_raymarcher_ndc() {
+        let pos = Vector3::new(40.0, 25.0, 60.0);
+        let target = Vector3::new(20.0, 20.0, 15.0);
+        let forward = (target - pos).normalize();
+        let right = forward.cross(Vector3::unit_y()).normalize();
+        let up = right.cross(forward).normalize();
+        let fov = 50.0f32.to_radians();
+        let aspect = 1.6f32;
+
+        let vp = view_proj_from_volume_basis(pos, forward, right, up, fov, aspect, 0.5, 500.0);
+        let p = Vector3::new(26.0, 17.0, 21.0);
+        let clip = vp * Vector4::new(p.x, p.y, p.z, 1.0);
+        let ndc_x = clip.x / clip.w;
+        let ndc_y = clip.y / clip.w;
+        let ndc_z = clip.z / clip.w;
+
+        let d = p - pos;
+        let z_cam = d.dot(forward);
+        let tan_half = (0.5 * fov).tan();
+        let expected_x = d.dot(right) / (z_cam * aspect * tan_half);
+        let expected_y = d.dot(up) / (z_cam * tan_half);
+
+        assert!((ndc_x - expected_x).abs() < 1e-5);
+        assert!((ndc_y - expected_y).abs() < 1e-5);
+        assert!((0.0..=1.0).contains(&ndc_z));
     }
 }
