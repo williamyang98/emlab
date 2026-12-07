@@ -1,8 +1,12 @@
-//! Analytical RF transmission-line formulas, pure-Rust radix-2 FFT, and 2-port S-parameter
-//! extraction shared by Rust integration tests and the interactive visualiser (native & WASM).
+//! Analytical RF transmission-line formulas, SIMD-accelerated `rustfft` FFT/IFFT helpers, and
+//! 2-port S-parameter extraction shared by Rust integration tests and the interactive visualiser
+//! (native & WASM).
 
+use std::cell::RefCell;
 use std::f64::consts::{E, PI};
-use std::ops::{Add, Div, Mul, Neg, Sub};
+
+use rustfft::FftPlanner;
+pub use rustfft::num_complex::Complex64;
 
 /// Exact SI electromagnetic constants matching `kernel_bake_rlc.wgsl` and `cpml.rs` in `f32`.
 pub const EPSILON_0_SI: f64 = 8.854_187_812_8e-12;
@@ -10,143 +14,34 @@ pub const MU_0_SI: f64 = 4.0 * PI * 1.0e-7;
 pub const C0_SI: f64 = 299_792_458.0;
 pub const ETA_0_SI: f64 = 376.730_313_668;
 
-/// Lightweight complex number type (`f64`) keeping `ec_fdtd_scenarios` dependency-free and WASM-safe.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Complex64 {
-    pub re: f64,
-    pub im: f64,
+thread_local! {
+    static FFT_PLANNER: RefCell<FftPlanner<f64>> = RefCell::new(FftPlanner::new());
 }
 
-impl Complex64 {
-    pub const ZERO: Self = Self { re: 0.0, im: 0.0 };
-    pub const ONE: Self = Self { re: 1.0, im: 0.0 };
-    pub const I: Self = Self { re: 0.0, im: 1.0 };
-
-    pub const fn new(re: f64, im: f64) -> Self {
-        Self { re, im }
-    }
-
-    pub fn from_polar(r: f64, theta: f64) -> Self {
-        Self {
-            re: r * theta.cos(),
-            im: r * theta.sin(),
-        }
-    }
-
-    pub fn exp_j(theta: f64) -> Self {
-        Self {
-            re: theta.cos(),
-            im: theta.sin(),
-        }
-    }
-
-    pub fn norm_sqr(self) -> f64 {
-        self.re * self.re + self.im * self.im
-    }
-
-    pub fn norm(self) -> f64 {
-        self.re.hypot(self.im)
-    }
-
-    pub fn arg(self) -> f64 {
-        self.im.atan2(self.re)
-    }
-
-    pub fn conj(self) -> Self {
-        Self {
-            re: self.re,
-            im: -self.im,
-        }
-    }
-
-    pub fn scale(self, s: f64) -> Self {
-        Self {
-            re: self.re * s,
-            im: self.im * s,
-        }
-    }
-}
-
-impl Add for Complex64 {
-    type Output = Self;
-    fn add(self, rhs: Self) -> Self {
-        Self::new(self.re + rhs.re, self.im + rhs.im)
-    }
-}
-
-impl Sub for Complex64 {
-    type Output = Self;
-    fn sub(self, rhs: Self) -> Self {
-        Self::new(self.re - rhs.re, self.im - rhs.im)
-    }
-}
-
-impl Neg for Complex64 {
-    type Output = Self;
-    fn neg(self) -> Self {
-        Self::new(-self.re, -self.im)
-    }
-}
-
-impl Mul for Complex64 {
-    type Output = Self;
-    fn mul(self, rhs: Self) -> Self {
-        Self::new(
-            self.re * rhs.re - self.im * rhs.im,
-            self.re * rhs.im + self.im * rhs.re,
-        )
-    }
-}
-
-impl Div for Complex64 {
-    type Output = Self;
-    fn div(self, rhs: Self) -> Self {
-        let denom = rhs.norm_sqr();
-        Self::new(
-            (self.re * rhs.re + self.im * rhs.im) / denom,
-            (self.im * rhs.re - self.re * rhs.im) / denom,
-        )
-    }
-}
-
-/// In-place iterative radix-2 Cooley-Tukey forward FFT (`len` must be a power of 2).
-pub fn fft_radix2_inplace(buf: &mut [Complex64]) {
+/// In-place SIMD-accelerated forward FFT of arbitrary length backed by [`rustfft`].
+pub fn fft_inplace(buf: &mut [Complex64]) {
     let n = buf.len();
-    assert!(n.is_power_of_two(), "FFT length must be a power of two (got {n})");
     if n <= 1 {
         return;
     }
+    let fft = FFT_PLANNER.with(|planner| planner.borrow_mut().plan_fft_forward(n));
+    let mut scratch = vec![Complex64::ZERO; fft.get_inplace_scratch_len()];
+    fft.process_with_scratch(buf, &mut scratch);
+}
 
-    // Bit-reversal permutation.
-    let mut j = 0usize;
-    for i in 1..n {
-        let mut bit = n >> 1;
-        while j & bit != 0 {
-            j ^= bit;
-            bit >>= 1;
-        }
-        j ^= bit;
-        if i < j {
-            buf.swap(i, j);
-        }
+/// In-place SIMD-accelerated inverse FFT of arbitrary length backed by [`rustfft`], normalized by
+/// `1 / buf.len()` so `ifft_inplace(&mut fft_inplace(x)) == x`.
+pub fn ifft_inplace(buf: &mut [Complex64]) {
+    let n = buf.len();
+    if n <= 1 {
+        return;
     }
-
-    let mut len = 2usize;
-    while len <= n {
-        let half = len / 2;
-        let angle = -2.0 * PI / (len as f64);
-        let wlen = Complex64::exp_j(angle);
-        for chunk_start in (0..n).step_by(len) {
-            let mut w = Complex64::ONE;
-            for k in 0..half {
-                let u = buf[chunk_start + k];
-                let v = buf[chunk_start + k + half] * w;
-                buf[chunk_start + k] = u + v;
-                buf[chunk_start + k + half] = u - v;
-                w = w * wlen;
-            }
-        }
-        len <<= 1;
+    let ifft = FFT_PLANNER.with(|planner| planner.borrow_mut().plan_fft_inverse(n));
+    let mut scratch = vec![Complex64::ZERO; ifft.get_inplace_scratch_len()];
+    ifft.process_with_scratch(buf, &mut scratch);
+    let inv_n = 1.0 / (n as f64);
+    for c in buf.iter_mut() {
+        *c = c.scale(inv_n);
     }
 }
 
@@ -158,9 +53,34 @@ pub fn rfft_real(x: &[f64], min_nfft: usize) -> (usize, Vec<Complex64>) {
     for (dst, &val) in buf.iter_mut().zip(x.iter()) {
         dst.re = val;
     }
-    fft_radix2_inplace(&mut buf);
+    fft_inplace(&mut buf);
     buf.truncate(nfft / 2 + 1);
     (nfft, buf)
+}
+
+/// Inverse single-sided real FFT matching `numpy.fft.irfft(spectrum, n=nfft)`.
+///
+/// Reconstructs the Hermitian-symmetric full spectrum of length `nfft` from the `nfft / 2 + 1`
+/// non-negative frequency bins and returns the real time-domain samples.
+pub fn irfft_real(spectrum: &[Complex64], nfft: usize) -> Vec<f64> {
+    if nfft == 0 {
+        return Vec::new();
+    }
+    let expected_bins = nfft / 2 + 1;
+    assert!(
+        spectrum.len() >= expected_bins,
+        "irfft_real expects at least {} bins for nfft={} (got {})",
+        expected_bins,
+        nfft,
+        spectrum.len()
+    );
+    let mut buf = vec![Complex64::ZERO; nfft];
+    buf[..expected_bins].copy_from_slice(&spectrum[..expected_bins]);
+    for k in 1..((nfft + 1) / 2) {
+        buf[nfft - k] = spectrum[k].conj();
+    }
+    ifft_inplace(&mut buf);
+    buf.into_iter().map(|c| c.re).collect()
 }
 
 /// Positive frequency axis for `rfft_real` (`0 ..= 1/(2*dt)`).
@@ -515,7 +435,7 @@ pub fn cascaded_line_sparams(
 
         if feed_length_m > 0.0 {
             let beta_feed = 2.0 * PI * f * eps_f.sqrt() / C0_SI;
-            let phase = Complex64::exp_j(-beta_feed * feed_length_m);
+            let phase = Complex64::cis(-beta_feed * feed_length_m);
             s11_val = s11_val * phase;
             s21_val = s21_val * phase;
         }
@@ -621,7 +541,7 @@ pub fn compute_port_spectrum(
     let freqs = rfftfreq(nfft, sample_dt);
 
     for (k, &f) in freqs.iter().enumerate() {
-        i_f[k] = i_f[k] * Complex64::exp_j(-PI * f * dt);
+        i_f[k] *= Complex64::cis(-PI * f * dt);
     }
     (freqs, v_f, i_f)
 }

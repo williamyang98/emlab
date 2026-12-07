@@ -6,6 +6,7 @@ edition = "2024"
 [dependencies]
 cgmath = { workspace = true }
 ndarray = { workspace = true }
+rustfft = { workspace = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }

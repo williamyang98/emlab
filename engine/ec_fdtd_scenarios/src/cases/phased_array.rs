@@ -308,7 +308,7 @@ pub fn exact_finite_distance_pattern_db(
             let kr = k0 * r;
             let radial =
                 Complex64::new(1.0 / r - 1.0 / (k0 * k0 * r * r * r), -1.0 / (k0 * r * r));
-            let green = radial * Complex64::exp_j(-kr);
+            let green = radial * Complex64::cis(-kr);
             field = field + exc[m] * green;
         }
         mag_comp.push(field.norm_sqr().sqrt() * geom.probe_radii_m[p_idx]);

@@ -40,6 +40,7 @@ ndarray = { version = "0.17.2" }
 numpy = { version = "0.30.0" }
 pollster = { version = "1.0.3", features = ["macro"] }
 pyo3 = { version = "0.30.1" }
+rustfft = { version = "6.4" }
 thiserror = { version = "2.0.21" }
 wasm-bindgen = { version = "0.2.130" }
 wasm-bindgen-futures = { version = "0.4.80" }

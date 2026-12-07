@@ -2,8 +2,9 @@
 //! `test_rf_formulas.py`).
 
 use ec_fdtd_scenarios::rf_math::{
-    C0_SI, ETA_0_SI, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
-    microstrip_hammerstad_jensen, microstrip_wheeler, parallel_plate_impedance,
+    C0_SI, Complex64, ETA_0_SI, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
+    fft_inplace, ifft_inplace, irfft_real, microstrip_hammerstad_jensen, microstrip_wheeler,
+    parallel_plate_impedance, rfft_real,
 };
 
 #[test]
@@ -107,5 +108,50 @@ fn kirschning_jensen_coupled_microstrip_limits_and_trends() {
         assert!(m.modal_velocity_skew > 0.0);
         assert!((m.z_diff_ohms - 2.0 * m.z0_odd_ohms).abs() < 1e-12);
         assert!((m.z_common_ohms - 0.5 * m.z0_even_ohms).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn rustfft_forward_inverse_and_real_roundtrip() {
+    // Test both power-of-two and non-power-of-two arbitrary lengths
+    for n in [17usize, 64, 100] {
+        let orig: Vec<Complex64> = (0..n)
+            .map(|k| Complex64::new((0.37 * k as f64).sin(), (0.21 * k as f64).cos()))
+            .collect();
+        let time_energy: f64 = orig.iter().map(|c| c.norm_sqr()).sum();
+
+        let mut buf = orig.clone();
+        fft_inplace(&mut buf);
+
+        // Parseval's theorem: sum |X[k]|^2 == N * sum |x[n]|^2
+        let freq_energy: f64 = buf.iter().map(|c| c.norm_sqr()).sum();
+        assert!(
+            (freq_energy / (n as f64) - time_energy).abs() < 1e-10,
+            "Parseval mismatch for n={n}"
+        );
+
+        ifft_inplace(&mut buf);
+        for (k, (a, b)) in orig.iter().zip(buf.iter()).enumerate() {
+            assert!(
+                (*a - *b).norm() < 1e-12,
+                "roundtrip mismatch at n={n}, k={k}: {a:?} vs {b:?}"
+            );
+        }
+    }
+
+    // Real single-sided rfft -> irfft round-trip (with zero-padding)
+    let signal: Vec<f64> = (0..37)
+        .map(|k| (2.0 * std::f64::consts::PI * 3.0 * (k as f64) / 64.0).cos() + 0.5)
+        .collect();
+    let (nfft, spec) = rfft_real(&signal, 64);
+    assert_eq!(nfft, 64);
+    assert_eq!(spec.len(), 33);
+    let recovered = irfft_real(&spec, nfft);
+    assert_eq!(recovered.len(), nfft);
+    for (k, &orig_v) in signal.iter().enumerate() {
+        assert!((recovered[k] - orig_v).abs() < 1e-12, "rfft/irfft mismatch at {k}");
+    }
+    for &pad_v in &recovered[signal.len()..] {
+        assert!(pad_v.abs() < 1e-12, "zero-padded tail non-zero: {pad_v}");
     }
 }
