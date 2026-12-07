@@ -145,6 +145,7 @@ pub struct ScenarioDriver {
     auto_stop_at_target: bool,
     last_error: Option<String>,
     pending_flush_tickets: Vec<ProbeTicket<f32>>,
+    needs_final_flush: bool,
     last_report: ScenarioReport,
     last_readback_step: usize,
     last_readback_samples: usize,
@@ -195,6 +196,7 @@ impl ScenarioDriver {
             auto_stop_at_target: true,
             last_error: None,
             pending_flush_tickets: Vec::new(),
+            needs_final_flush: false,
             last_report,
             last_readback_step: 0,
             last_readback_samples: 0,
@@ -469,6 +471,7 @@ impl ScenarioDriver {
         self.is_running = false;
         self.last_error = None;
         self.pending_flush_tickets.clear();
+        self.needs_final_flush = false;
         self.last_readback_step = 0;
         self.last_readback_samples = 0;
         self.selected_plot_idx = 0;
@@ -541,20 +544,37 @@ impl ScenarioDriver {
         }
     }
 
-    fn flush_probes_nonblocking(&mut self) {
+    fn flush_probes_nonblocking(&mut self) -> bool {
         let probes: Vec<_> = self.built.scenario.probes().into_iter().cloned().collect();
         let refs: Vec<_> = probes.iter().collect();
         if refs.is_empty() {
-            return;
+            self.needs_final_flush = false;
+            return true;
         }
-        if let Ok(tickets) = self.built.sim.flush_probes(&refs) {
-            for t in tickets {
-                if !t.is_empty() {
-                    self.pending_flush_tickets.push(t);
+        match self.built.sim.flush_probes(&refs) {
+            Ok(tickets) => {
+                for t in tickets {
+                    if !t.is_empty() {
+                        self.pending_flush_tickets.push(t);
+                    }
                 }
+                self.built.sim.flush();
+                self.needs_final_flush = false;
+                true
+            }
+            Err(gpu_common::GpuError::RingFull(_)) => {
+                // On wasm32, browser mapAsync resolves on the next microtask/frame; flush any
+                // pending work and retry on the next poll_readback() without losing samples.
+                self.built.sim.flush();
+                self.needs_final_flush = true;
+                false
+            }
+            Err(err) => {
+                self.last_error = Some(err.to_string());
+                self.needs_final_flush = false;
+                false
             }
         }
-        self.built.sim.flush();
     }
 
     fn poll_readback(&mut self) -> bool {
@@ -569,8 +589,14 @@ impl ScenarioDriver {
         }
         self.pending_flush_tickets = remaining;
 
+        if self.needs_final_flush {
+            let _ = self.flush_probes_nonblocking();
+        }
+
         let samples = self.recorded_samples();
-        let all_drained = self.pending_flush_tickets.is_empty() && !self.has_in_flight_batches();
+        let all_drained = !self.needs_final_flush
+            && self.pending_flush_tickets.is_empty()
+            && !self.has_in_flight_batches();
         let cur_step = self.built.sim.current_step();
         let mut updated = false;
 
@@ -644,7 +670,8 @@ impl SimulationDriver for ScenarioDriver {
     fn set_running(&mut self, running: bool) {
         if !running && self.suite_runner.is_some() {
             self.stop_suite();
-            self.flush_probes_nonblocking();
+            self.needs_final_flush = true;
+            let _ = self.flush_probes_nonblocking();
             return;
         }
         if running {
@@ -656,7 +683,8 @@ impl SimulationDriver for ScenarioDriver {
         }
         self.is_running = running;
         if !running {
-            self.flush_probes_nonblocking();
+            self.needs_final_flush = true;
+            let _ = self.flush_probes_nonblocking();
         }
     }
 
@@ -683,27 +711,38 @@ impl SimulationDriver for ScenarioDriver {
 
         let target = self.built.target_steps();
         let cur = self.built.sim.current_step();
-        let (actual_steps, hit_target) =
-            if self.is_running && (self.auto_stop_at_target || in_suite) {
-                if cur >= target {
-                    if let Some(runner) = self.suite_runner.as_mut() {
-                        runner.awaiting_final_readback = true;
-                    } else {
-                        self.is_running = false;
-                    }
-                    self.flush_probes_nonblocking();
-                    return;
+        let actual_steps = if self.is_running && (self.auto_stop_at_target || in_suite) {
+            if cur >= target {
+                if let Some(runner) = self.suite_runner.as_mut() {
+                    runner.awaiting_final_readback = true;
+                } else {
+                    self.is_running = false;
                 }
-                let remaining = target - cur;
-                let run = effective_steps.min(remaining);
-                (run, run == remaining)
-            } else {
-                (effective_steps, false)
-            };
+                self.needs_final_flush = true;
+                let _ = self.flush_probes_nonblocking();
+                return;
+            }
+            effective_steps.min(target - cur)
+        } else {
+            effective_steps
+        };
 
-        self.built.step(actual_steps);
+        // Backpressure-aware step during interactive playback (and always on wasm32): if all
+        // circular probe ring slots are currently in flight, yield cleanly this frame and let
+        // `mapAsync` drain a slot. When paused on native (e.g. a synchronous `driver.step(N)`
+        // call in tests), execute all requested steps directly.
+        if self.is_running || cfg!(target_arch = "wasm32") {
+            let stepped = self.built.step_nonblocking(actual_steps);
+            if stepped == 0 {
+                let _ = self.poll_readback();
+                return;
+            }
+        } else {
+            self.built.step(actual_steps);
+        }
 
         let new_step = self.built.sim.current_step();
+        let hit_target = self.is_running && (self.auto_stop_at_target || in_suite) && new_step >= target;
         {
             let rec = &mut self.records[scenario_index(self.selected_id)];
             rec.steps_completed = new_step;
@@ -722,10 +761,12 @@ impl SimulationDriver for ScenarioDriver {
             } else {
                 self.is_running = false;
             }
-            self.flush_probes_nonblocking();
+            self.needs_final_flush = true;
+            let _ = self.flush_probes_nonblocking();
         } else {
             if !self.is_running {
-                self.flush_probes_nonblocking();
+                self.needs_final_flush = true;
+                let _ = self.flush_probes_nonblocking();
             }
             let _ = self.poll_readback();
         }
@@ -736,6 +777,7 @@ impl SimulationDriver for ScenarioDriver {
         self.is_running = false;
         self.last_error = None;
         self.pending_flush_tickets.clear();
+        self.needs_final_flush = false;
         self.last_readback_step = 0;
         self.last_readback_samples = 0;
         self.built.reset();

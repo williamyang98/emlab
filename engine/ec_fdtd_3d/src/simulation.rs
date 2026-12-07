@@ -298,6 +298,13 @@ impl Simulation {
         self.probes.flush_vector_probe(&self.stream, handle)
     }
 
+    /// Returns the maximum number of consecutive `sample_probes(handles)` calls that can be
+    /// encoded before any probe's circular readback ring fills up (useful for non-blocking
+    /// frame-loop backpressure on `wasm32`).
+    pub fn max_probe_samples_before_ring_full(&self, handles: &[&ProbeHandle]) -> usize {
+        self.probes.max_samples_before_ring_full(handles)
+    }
+
     /// Stream-ordered runtime host-to-GPU write into any writable field (`Vx..Iz`) or
     /// equivalent-circuit parameter (`Rx..Lz`).
     ///

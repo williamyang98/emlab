@@ -558,6 +558,35 @@ impl BuiltScenario {
         step_scenario(&mut self.sim, self.scenario.as_ref(), steps);
     }
 
+    /// Non-blocking, backpressure-aware step for interactive / `wasm32` frame loops.
+    ///
+    /// Caps the number of FDTD steps encoded this frame so no scenario probe overflows its
+    /// circular GPU-to-CPU readback ring (`GpuError::RingFull` on `wasm32`), returning the actual
+    /// number of steps executed (`0` when waiting for an in-flight probe readback to drain).
+    pub fn step_nonblocking(&mut self, max_steps: usize) -> usize {
+        if max_steps == 0 {
+            return 0;
+        }
+        let probes: Vec<ProbeHandle> = self.scenario.probes().into_iter().cloned().collect();
+        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
+        let allowed_steps = if probe_refs.is_empty() {
+            max_steps
+        } else {
+            let safe_samples = self.sim.max_probe_samples_before_ring_full(&probe_refs);
+            let stride = self.scenario.sample_stride().max(1);
+            let cur = self.sim.current_step();
+            let rem_before_sample = (stride - (cur % stride)) % stride;
+            let cap = rem_before_sample.saturating_add(safe_samples.saturating_mul(stride));
+            max_steps.min(cap)
+        };
+        if allowed_steps == 0 {
+            self.sim.flush();
+            return 0;
+        }
+        step_scenario(&mut self.sim, self.scenario.as_ref(), allowed_steps);
+        allowed_steps
+    }
+
     pub fn reset(&mut self) {
         self.sim.reset_fields();
         let sources: Vec<SourceHandle> = self.scenario.sources().to_vec();

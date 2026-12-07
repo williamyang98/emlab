@@ -807,6 +807,17 @@ impl ProbeHandle {
         state.in_flight.len()
     }
 
+    /// Number of free circular readback ring slots currently available before backpressure applies.
+    pub fn ring_available(&self) -> usize {
+        if self.shared.spec.allow_overwrite {
+            return usize::MAX;
+        }
+        self.shared
+            .spec
+            .ring_slots
+            .saturating_sub(self.in_flight_batches())
+    }
+
     /// Total number of samples dropped because `allow_overwrite` was enabled and the circular ring
     /// filled before the CPU/GPU retired the oldest slot.
     pub fn dropped_samples(&self) -> usize {
@@ -1493,6 +1504,16 @@ impl ProbeBank {
             ids.push(id);
         }
 
+        // Pre-validate circular ring capacity BEFORE advancing any write_cursor or dispatching
+        // GPU passes, so `Err(GpuError::RingFull)` on wasm32 leaves all probe state completely
+        // untouched and retryable on the next frame.
+        for &id in &ids {
+            let p = &self.probes[id];
+            if p.write_cursor + 1 >= p.shared.spec.batch_size {
+                p.shared.ensure_ring_capacity()?;
+            }
+        }
+
         // Group requested probes by FieldComponent while assigning each its exact `output_index`.
         let mut grouped: EnumMap<FieldComponent, Vec<ProbeDesc>> = EnumMap::from_fn(|_| Vec::new());
         for &id in &ids {
@@ -1629,6 +1650,30 @@ impl ProbeBank {
         Ok(tickets)
     }
 
+    /// Returns the maximum number of consecutive `sample_probes(handles)` calls that can be
+    /// encoded without hitting `GpuError::RingFull` (or blocking on native).
+    pub fn max_samples_before_ring_full(&self, handles: &[&ProbeHandle]) -> usize {
+        let mut limit = usize::MAX;
+        for h in handles {
+            let Ok(id) = self.validate_handle(h) else {
+                continue;
+            };
+            let p = &self.probes[id];
+            let spec = &p.shared.spec;
+            if spec.allow_overwrite {
+                continue;
+            }
+            let avail = h.ring_available();
+            let batch_size = spec.batch_size.max(1);
+            let before_next_flush = (batch_size - 1).saturating_sub(p.write_cursor);
+            let cap = avail
+                .saturating_mul(batch_size)
+                .saturating_add(before_next_flush);
+            limit = limit.min(cap);
+        }
+        limit
+    }
+
     /// Forces a partial GPU-to-CPU batch readback for any requested probes that currently have
     /// buffered samples (`0 < write_cursor < batch_size`). Returns [`ProbeTicket::Empty`] for
     /// probes with zero buffered samples.
@@ -1637,9 +1682,18 @@ impl ProbeBank {
         stream: &GpuStream,
         handles: &[&ProbeHandle],
     ) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
-        let mut tickets = Vec::with_capacity(handles.len());
+        let mut ids = Vec::with_capacity(handles.len());
         for h in handles {
-            let id = self.validate_handle(h)?;
+            ids.push(self.validate_handle(h)?);
+        }
+        // Pre-validate ring capacity atomically so wasm32 `RingFull` never half-flushes a set.
+        for &id in &ids {
+            if self.probes[id].write_cursor > 0 {
+                self.probes[id].shared.ensure_ring_capacity()?;
+            }
+        }
+        let mut tickets = Vec::with_capacity(ids.len());
+        for id in ids {
             if self.probes[id].write_cursor > 0 {
                 tickets.push(self.enqueue_batch_readback(stream, id)?);
             } else {
@@ -1650,6 +1704,11 @@ impl ProbeBank {
     }
 
     pub fn flush_all(&mut self, stream: &GpuStream) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        for id in 0..self.probes.len() {
+            if self.probes[id].write_cursor > 0 {
+                self.probes[id].shared.ensure_ring_capacity()?;
+            }
+        }
         let mut tickets = Vec::with_capacity(self.probes.len());
         for id in 0..self.probes.len() {
             if self.probes[id].write_cursor > 0 {
