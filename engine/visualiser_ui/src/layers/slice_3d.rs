@@ -148,9 +148,51 @@ impl FieldRenderShader for Slice3DLayer {
         gpu.shader_slice.set_target_format(spec.format);
 
         let shape = field_data.grid_size;
-        gpu.ensure_volume_texture(&device, shape);
-        let volume_view = gpu.volume_texture_view.as_ref().unwrap();
         let grid_size = [shape.x, shape.y, shape.z];
+        let (nx, ny, nz) = (shape.x as f32, shape.y as f32, shape.z as f32);
+        let (tex_shape, offset, origin, u_vec, v_vec, axis_id) = match self.slice_axis {
+            Axis3D::X => {
+                let idx = self.slice_index.min(shape.x.saturating_sub(1));
+                let s = (idx as f32) + 0.5;
+                (
+                    Vector3::new(1, shape.y, shape.z),
+                    [idx, 0, 0],
+                    [s, 0.0, 0.0],
+                    [0.0, ny, 0.0],
+                    [0.0, 0.0, nz],
+                    0.0,
+                )
+            }
+            Axis3D::Y => {
+                let idx = self.slice_index.min(shape.y.saturating_sub(1));
+                let s = (idx as f32) + 0.5;
+                (
+                    Vector3::new(shape.x, 1, shape.z),
+                    [0, idx, 0],
+                    [0.0, s, 0.0],
+                    [nx, 0.0, 0.0],
+                    [0.0, 0.0, nz],
+                    1.0,
+                )
+            }
+            Axis3D::Z => {
+                let idx = self.slice_index.min(shape.z.saturating_sub(1));
+                let s = (idx as f32) + 0.5;
+                (
+                    Vector3::new(shape.x, shape.y, 1),
+                    [0, 0, idx],
+                    [0.0, 0.0, s],
+                    [nx, 0.0, 0.0],
+                    [0.0, ny, 0.0],
+                    2.0,
+                )
+            }
+        };
+
+        // Only allocate and copy the single 1-voxel-thick active slice (N× less VRAM & bandwidth).
+        gpu.ensure_volume_texture(&device, tex_shape);
+        let volume_view = gpu.volume_texture_view.as_ref().unwrap();
+        let dispatch_size = [tex_shape.x, tex_shape.y, tex_shape.z];
         let topology = self.quantity.topology(self.field_axis);
         let scale = 10.0_f32.powf(self.scale_db / 20.0);
 
@@ -159,45 +201,32 @@ impl FieldRenderShader for Slice3DLayer {
                 .quantity
                 .direct_data(field_data, self.field_axis)
                 .expect("quantity should use direct component copy");
-            gpu.shader_copy_volume.encode_pass(
+            gpu.shader_copy_volume.encode_pass_subvolume(
                 stream,
                 volume_view,
                 topology,
                 &mut gpu.compute_volume_params,
                 grid_size,
+                offset,
+                dispatch_size,
                 data,
                 scale,
             );
         } else {
-            gpu.shader_copy_edge.encode_pass(
+            gpu.shader_copy_edge.encode_pass_subvolume(
                 stream,
                 volume_view,
                 topology,
                 &mut gpu.compute_edge_params,
                 grid_size,
+                offset,
+                dispatch_size,
                 &field_data.current.as_vec_ref(),
                 scale,
             );
         }
 
-        let (nx, ny, nz) = (shape.x as f32, shape.y as f32, shape.z as f32);
-        let (origin, u_vec, v_vec, slice_norm, axis_id) = match self.slice_axis {
-            Axis3D::X => {
-                let idx = self.slice_index.min(shape.x.saturating_sub(1)) as f32;
-                let s = idx + 0.5;
-                ([s, 0.0, 0.0], [0.0, ny, 0.0], [0.0, 0.0, nz], s / nx.max(1.0), 0.0)
-            }
-            Axis3D::Y => {
-                let idx = self.slice_index.min(shape.y.saturating_sub(1)) as f32;
-                let s = idx + 0.5;
-                ([0.0, s, 0.0], [nx, 0.0, 0.0], [0.0, 0.0, nz], s / ny.max(1.0), 1.0)
-            }
-            Axis3D::Z => {
-                let idx = self.slice_index.min(shape.z.saturating_sub(1)) as f32;
-                let s = idx + 0.5;
-                ([0.0, 0.0, s], [nx, 0.0, 0.0], [0.0, ny, 0.0], s / nz.max(1.0), 2.0)
-            }
-        };
+        let slice_norm = 0.5_f32;
 
         let aspect = (spec.width.max(1) as f32) / (spec.height.max(1) as f32);
         let extent = (nx * nx + ny * ny + nz * nz).sqrt().max(1.0);

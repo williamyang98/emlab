@@ -1,5 +1,5 @@
 use cgmath::Vector3;
-use ec_fdtd_3d::{FieldData, RenderTarget, RgbaImage};
+use ec_fdtd_3d::{FarFieldResult, FieldData, RenderTarget, RgbaImage};
 use gpu_common::{GpuReadback, GpuStream, primitives::Axis3D};
 use numpy::{IntoPyArray, PyArray3};
 use pyo3::{
@@ -7,11 +7,16 @@ use pyo3::{
     prelude::*,
 };
 use visualise_running::visualiser_ui::{
+    camera::Camera3D,
     ec_fdtd_3d_viewer::Quantity,
-    renderers::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
+    layers::{Lobe3DLayer, OverlayLayer, Slice3DLayer, VolumeLayer},
+    lobe_viewer::{LobeScaleMode, RadiationPattern3DData},
+    overlays::SceneOverlay,
 };
 
-use crate::{PyFieldData, PyGpuContext, PyGpuStream, PySimulation, parse::parse_axis};
+use crate::{
+    PyFieldData, PyGpuContext, PyGpuStream, PySimulation, ntff::PyFarFieldResult, parse::parse_axis,
+};
 
 pub(crate) fn parse_quantity(s: &str) -> PyResult<Quantity> {
     match s.trim().to_ascii_lowercase().as_str() {
@@ -71,402 +76,32 @@ fn check_rgba(v: (f32, f32, f32, f32), name: &str) -> PyResult<[f32; 4]> {
     Ok([v.0, v.1, v.2, v.3])
 }
 
-/// Programmable 3D ray-marched volume camera & transfer-function configuration.
-#[pyclass(name = "VolumeCamera", module = "ec_fdtd._ec_fdtd")]
-#[derive(Clone, Debug)]
-pub struct PyVolumeCamera {
-    pub(crate) inner: VolumeCameraConfig,
-}
-
-#[pymethods]
-impl PyVolumeCamera {
-    #[new]
-    #[pyo3(signature = (
-        quantity = "voltage",
-        axis = "z",
-        scale_db = 0.0,
-        density = 0.08,
-        max_steps = None,
-        yaw = 0.7,
-        pitch = 0.45,
-        distance = None,
-        target = None,
-        fov_deg = 45.0,
-        clip_min = (0.0, 0.0, 0.0),
-        clip_max = (1.0, 1.0, 1.0),
-        show_bounds = true,
-        background = (0.02, 0.03, 0.06, 1.0),
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        quantity: &str,
-        axis: &str,
-        scale_db: f32,
-        density: f32,
-        max_steps: Option<usize>,
-        yaw: f32,
-        pitch: f32,
-        distance: Option<f32>,
-        target: Option<(f32, f32, f32)>,
-        fov_deg: f32,
-        clip_min: (f32, f32, f32),
-        clip_max: (f32, f32, f32),
-        show_bounds: bool,
-        background: (f32, f32, f32, f32),
-    ) -> PyResult<Self> {
-        let cfg = VolumeCameraConfig {
-            quantity: parse_quantity(quantity)?,
-            axis: parse_axis(axis)?,
-            scale_db: check_finite_f32(scale_db, "scale_db")?,
-            density: check_finite_f32(density, "density")?,
-            max_steps,
-            yaw: check_finite_f32(yaw, "yaw")?,
-            pitch: check_finite_f32(pitch, "pitch")?,
-            distance: distance
-                .map(|d| check_finite_f32(d, "distance"))
-                .transpose()?,
-            target: target
-                .map(|t| check_vec3_finite(t, "target"))
-                .transpose()?,
-            fov_deg: check_finite_f32(fov_deg, "fov_deg")?,
-            clip_min: check_vec3_finite(clip_min, "clip_min")?,
-            clip_max: check_vec3_finite(clip_max, "clip_max")?,
-            show_bounds,
-            background: check_rgba(background, "background")?,
-        };
-        Ok(Self { inner: cfg })
-    }
-
-    #[staticmethod]
-    fn fit_to_size(size: (usize, usize, usize)) -> ((f32, f32, f32), f32) {
-        let (t, dist) = VolumeCameraConfig::default_fit(Vector3::new(size.0, size.1, size.2));
-        ((t[0], t[1], t[2]), dist)
-    }
-
-    fn look_at(&mut self, position: (f32, f32, f32), target: (f32, f32, f32)) -> PyResult<()> {
-        let p = check_vec3_finite(position, "position")?;
-        let t = check_vec3_finite(target, "target")?;
-        let dx = p[0] - t[0];
-        let dy = p[1] - t[1];
-        let dz = p[2] - t[2];
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
-        if dist < 1e-6 {
-            return Err(PyValueError::new_err(
-                "position and target must not be identical",
-            ));
-        }
-        let pitch = (dy / dist).clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
-        let yaw = dx.atan2(dz);
-        self.inner.target = Some(t);
-        self.inner.distance = Some(dist);
-        self.inner.yaw = yaw;
-        self.inner.pitch = pitch;
-        Ok(())
-    }
-
-    fn copy(&self) -> Self {
-        self.clone()
-    }
-
-    #[getter]
-    fn quantity(&self) -> &'static str {
-        quantity_name(self.inner.quantity)
-    }
-    #[setter]
-    fn set_quantity(&mut self, val: &str) -> PyResult<()> {
-        self.inner.quantity = parse_quantity(val)?;
-        Ok(())
-    }
-
-    #[getter]
-    fn axis(&self) -> &'static str {
-        axis_name(self.inner.axis)
-    }
-    #[setter]
-    fn set_axis(&mut self, val: &str) -> PyResult<()> {
-        self.inner.axis = parse_axis(val)?;
-        Ok(())
-    }
-
-    #[getter]
-    fn scale_db(&self) -> f32 {
-        self.inner.scale_db
-    }
-    #[setter]
-    fn set_scale_db(&mut self, val: f32) -> PyResult<()> {
-        self.inner.scale_db = check_finite_f32(val, "scale_db")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn density(&self) -> f32 {
-        self.inner.density
-    }
-    #[setter]
-    fn set_density(&mut self, val: f32) -> PyResult<()> {
-        self.inner.density = check_finite_f32(val, "density")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn max_steps(&self) -> Option<usize> {
-        self.inner.max_steps
-    }
-    #[setter]
-    fn set_max_steps(&mut self, val: Option<usize>) {
-        self.inner.max_steps = val;
-    }
-
-    #[getter]
-    fn yaw(&self) -> f32 {
-        self.inner.yaw
-    }
-    #[setter]
-    fn set_yaw(&mut self, val: f32) -> PyResult<()> {
-        self.inner.yaw = check_finite_f32(val, "yaw")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn pitch(&self) -> f32 {
-        self.inner.pitch
-    }
-    #[setter]
-    fn set_pitch(&mut self, val: f32) -> PyResult<()> {
-        self.inner.pitch = check_finite_f32(val, "pitch")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn distance(&self) -> Option<f32> {
-        self.inner.distance
-    }
-    #[setter]
-    fn set_distance(&mut self, val: Option<f32>) -> PyResult<()> {
-        self.inner.distance = val.map(|d| check_finite_f32(d, "distance")).transpose()?;
-        Ok(())
-    }
-
-    #[getter]
-    fn target(&self) -> Option<(f32, f32, f32)> {
-        self.inner.target.map(|t| (t[0], t[1], t[2]))
-    }
-    #[setter]
-    fn set_target(&mut self, val: Option<(f32, f32, f32)>) -> PyResult<()> {
-        self.inner.target = val.map(|t| check_vec3_finite(t, "target")).transpose()?;
-        Ok(())
-    }
-
-    #[getter]
-    fn fov_deg(&self) -> f32 {
-        self.inner.fov_deg
-    }
-    #[setter]
-    fn set_fov_deg(&mut self, val: f32) -> PyResult<()> {
-        self.inner.fov_deg = check_finite_f32(val, "fov_deg")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn clip_min(&self) -> (f32, f32, f32) {
-        let c = self.inner.clip_min;
-        (c[0], c[1], c[2])
-    }
-    #[setter]
-    fn set_clip_min(&mut self, val: (f32, f32, f32)) -> PyResult<()> {
-        self.inner.clip_min = check_vec3_finite(val, "clip_min")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn clip_max(&self) -> (f32, f32, f32) {
-        let c = self.inner.clip_max;
-        (c[0], c[1], c[2])
-    }
-    #[setter]
-    fn set_clip_max(&mut self, val: (f32, f32, f32)) -> PyResult<()> {
-        self.inner.clip_max = check_vec3_finite(val, "clip_max")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn show_bounds(&self) -> bool {
-        self.inner.show_bounds
-    }
-    #[setter]
-    fn set_show_bounds(&mut self, val: bool) {
-        self.inner.show_bounds = val;
-    }
-
-    #[getter]
-    fn background(&self) -> (f32, f32, f32, f32) {
-        let b = self.inner.background;
-        (b[0], b[1], b[2], b[3])
-    }
-    #[setter]
-    fn set_background(&mut self, val: (f32, f32, f32, f32)) -> PyResult<()> {
-        self.inner.background = check_rgba(val, "background")?;
-        Ok(())
-    }
-
-    fn __repr__(&self) -> String {
-        format!(
-            "VolumeCamera(quantity='{}', axis='{}', scale_db={:.1}, density={:.3}, yaw={:.3}, pitch={:.3}, distance={:?})",
-            quantity_name(self.inner.quantity),
-            axis_name(self.inner.axis),
-            self.inner.scale_db,
-            self.inner.density,
-            self.inner.yaw,
-            self.inner.pitch,
-            self.inner.distance,
-        )
+fn parse_lobe_scale_mode(s: &str) -> PyResult<LobeScaleMode> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "db" | "dbi" | "decibel" => Ok(LobeScaleMode::Decibel),
+        "lin" | "linear" | "linear_power" => Ok(LobeScaleMode::LinearPower),
+        other => Err(PyValueError::new_err(format!(
+            "Invalid lobe scale mode '{other}'; expected 'dbi' or 'linear'"
+        ))),
     }
 }
 
-/// Programmable 2D Z-slice camera & colormap configuration.
-#[pyclass(name = "SliceCamera", module = "ec_fdtd._ec_fdtd")]
-#[derive(Clone, Debug)]
-pub struct PySliceCamera {
-    pub(crate) inner: SliceCameraConfig,
+fn lobe_scale_mode_name(m: LobeScaleMode) -> &'static str {
+    match m {
+        LobeScaleMode::Decibel => "dbi",
+        LobeScaleMode::LinearPower => "linear",
+    }
 }
 
-#[pymethods]
-impl PySliceCamera {
-    #[new]
-    #[pyo3(signature = (
-        quantity = "voltage",
-        axis = "z",
-        z_slice = 0,
-        scale_db = 0.0,
-        zoom = None,
-        offset = None,
-        background = (0.02, 0.03, 0.06, 1.0),
-        mask_colour = (0.18, 0.2, 0.24, 1.0),
-    ))]
-    #[allow(clippy::too_many_arguments)]
-    fn new(
-        quantity: &str,
-        axis: &str,
-        z_slice: usize,
-        scale_db: f32,
-        zoom: Option<f32>,
-        offset: Option<(f32, f32)>,
-        background: (f32, f32, f32, f32),
-        mask_colour: (f32, f32, f32, f32),
-    ) -> PyResult<Self> {
-        let offset_arr = match offset {
-            Some((ox, oy)) => {
-                if !ox.is_finite() || !oy.is_finite() {
-                    return Err(PyValueError::new_err("offset entries must be finite"));
-                }
-                Some([ox, oy])
-            }
-            None => None,
-        };
-        let cfg = SliceCameraConfig {
-            quantity: parse_quantity(quantity)?,
-            axis: parse_axis(axis)?,
-            z_slice,
-            scale_db: check_finite_f32(scale_db, "scale_db")?,
-            zoom: zoom.map(|z| check_finite_f32(z, "zoom")).transpose()?,
-            offset: offset_arr,
-            background: check_rgba(background, "background")?,
-            mask_colour: check_rgba(mask_colour, "mask_colour")?,
-        };
-        Ok(Self { inner: cfg })
-    }
-
-    fn copy(&self) -> Self {
-        self.clone()
-    }
-
-    #[getter]
-    fn quantity(&self) -> &'static str {
-        quantity_name(self.inner.quantity)
-    }
-    #[setter]
-    fn set_quantity(&mut self, val: &str) -> PyResult<()> {
-        self.inner.quantity = parse_quantity(val)?;
-        Ok(())
-    }
-
-    #[getter]
-    fn axis(&self) -> &'static str {
-        axis_name(self.inner.axis)
-    }
-    #[setter]
-    fn set_axis(&mut self, val: &str) -> PyResult<()> {
-        self.inner.axis = parse_axis(val)?;
-        Ok(())
-    }
-
-    #[getter]
-    fn z_slice(&self) -> usize {
-        self.inner.z_slice
-    }
-    #[setter]
-    fn set_z_slice(&mut self, val: usize) {
-        self.inner.z_slice = val;
-    }
-
-    #[getter]
-    fn scale_db(&self) -> f32 {
-        self.inner.scale_db
-    }
-    #[setter]
-    fn set_scale_db(&mut self, val: f32) -> PyResult<()> {
-        self.inner.scale_db = check_finite_f32(val, "scale_db")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn zoom(&self) -> Option<f32> {
-        self.inner.zoom
-    }
-    #[setter]
-    fn set_zoom(&mut self, val: Option<f32>) -> PyResult<()> {
-        self.inner.zoom = val.map(|z| check_finite_f32(z, "zoom")).transpose()?;
-        Ok(())
-    }
-
-    #[getter]
-    fn offset(&self) -> Option<(f32, f32)> {
-        self.inner.offset.map(|o| (o[0], o[1]))
-    }
-    #[setter]
-    fn set_offset(&mut self, val: Option<(f32, f32)>) -> PyResult<()> {
-        self.inner.offset = match val {
-            Some((ox, oy)) => {
-                if !ox.is_finite() || !oy.is_finite() {
-                    return Err(PyValueError::new_err("offset entries must be finite"));
-                }
-                Some([ox, oy])
-            }
-            None => None,
-        };
-        Ok(())
-    }
-
-    #[getter]
-    fn background(&self) -> (f32, f32, f32, f32) {
-        let b = self.inner.background;
-        (b[0], b[1], b[2], b[3])
-    }
-    #[setter]
-    fn set_background(&mut self, val: (f32, f32, f32, f32)) -> PyResult<()> {
-        self.inner.background = check_rgba(val, "background")?;
-        Ok(())
-    }
-
-    #[getter]
-    fn mask_colour(&self) -> (f32, f32, f32, f32) {
-        let m = self.inner.mask_colour;
-        (m[0], m[1], m[2], m[3])
-    }
-    #[setter]
-    fn set_mask_colour(&mut self, val: (f32, f32, f32, f32)) -> PyResult<()> {
-        self.inner.mask_colour = check_rgba(val, "mask_colour")?;
-        Ok(())
+fn resolve_camera(py: Python<'_>, camera: Option<Py<PyCamera3D>>) -> PyResult<Py<PyCamera3D>> {
+    match camera {
+        Some(cam) => Ok(cam),
+        None => Py::new(
+            py,
+            PyCamera3D {
+                inner: Camera3D::default(),
+            },
+        ),
     }
 }
 
@@ -565,75 +200,9 @@ pub(crate) fn extract_field_data_and_stream(
     ))
 }
 
-/// 3D ray-marched volume renderer passed to `sim.render(renderer, target)`
-/// or `field_data.render(stream, renderer, target)`.
-///
-/// Lazily caches its GPU pipelines, uniform buffers, and 3D volume texture across frames.
-#[pyclass(name = "VolumeRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
-pub struct PyVolumeRenderer {
-    pub(crate) inner: VolumeRenderer,
-}
-
-#[pymethods]
-impl PyVolumeRenderer {
-    #[new]
-    #[pyo3(signature = (camera = None))]
-    fn new(camera: Option<&PyVolumeCamera>) -> Self {
-        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
-        Self {
-            inner: VolumeRenderer::new(cfg),
-        }
-    }
-
-    #[getter]
-    fn camera(&self) -> PyVolumeCamera {
-        PyVolumeCamera {
-            inner: self.inner.config.clone(),
-        }
-    }
-
-    #[setter]
-    fn set_camera(&mut self, camera: &PyVolumeCamera) {
-        self.inner.config = camera.inner.clone();
-    }
-}
-
-/// 2D Z-slice field renderer passed to `sim.render(renderer, target)`
-/// or `field_data.render(stream, renderer, target)`.
-///
-/// Lazily caches its GPU pipelines and uniform buffers across frames.
-#[pyclass(name = "SliceRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
-pub struct PySliceRenderer {
-    pub(crate) inner: SliceRenderer,
-}
-
-#[pymethods]
-impl PySliceRenderer {
-    #[new]
-    #[pyo3(signature = (camera = None))]
-    fn new(camera: Option<&PySliceCamera>) -> Self {
-        let cfg = camera.map(|c| c.inner.clone()).unwrap_or_default();
-        Self {
-            inner: SliceRenderer::new(cfg),
-        }
-    }
-
-    #[getter]
-    fn camera(&self) -> PySliceCamera {
-        PySliceCamera {
-            inner: self.inner.config.clone(),
-        }
-    }
-
-    #[setter]
-    fn set_camera(&mut self, camera: &PySliceCamera) {
-        self.inner.config = camera.inner.clone();
-    }
-}
-
 /// Reusable GPU 2D RGBA8 render target that composes with `sim.render(renderer, target)` /
-/// `field_data.render(stream, renderer, target)` and explicit CPU readback via
-/// `target.read_to_cpu(stream)`.
+/// `field_data.render(stream, renderer, target)`, explicit `target.clear(stream, color)`, and
+/// stream-ordered CPU readback via `target.read_to_cpu(stream)`.
 #[pyclass(name = "RenderTarget", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PyRenderTarget {
     pub(crate) inner: RenderTarget,
@@ -670,6 +239,14 @@ impl PyRenderTarget {
             .map_err(crate::fdtd_err_to_py)
     }
 
+    /// Enqueues a stream-ordered clear of this render target to `color` (`(r, g, b, a)` in `0..1`).
+    #[pyo3(signature = (stream, color = (0.02, 0.03, 0.06, 1.0)))]
+    fn clear(&self, stream: &PyGpuStream, color: (f32, f32, f32, f32)) -> PyResult<()> {
+        let rgba = check_rgba(color, "color")?;
+        self.inner.clear(&stream.inner, rgba);
+        Ok(())
+    }
+
     /// Enqueues a stream-ordered GPU-to-CPU RGBA8 readback onto `stream`, returning an awaitable
     /// `ImageReadback` (`await target.read_to_cpu(stream)` or `.wait()`).
     fn read_to_cpu(&self, stream: &PyGpuStream) -> PyResult<PyImageReadback> {
@@ -681,23 +258,909 @@ impl PyRenderTarget {
     }
 }
 
+pub(crate) fn far_field_to_pattern_3d(
+    ff: &FarFieldResult,
+    n_theta: usize,
+    n_phi: usize,
+    freq_idx: usize,
+    title: Option<String>,
+) -> PyResult<RadiationPattern3DData> {
+    if n_theta < 2 || n_phi < 3 {
+        return Err(PyValueError::new_err(
+            "n_theta must be >= 2 and n_phi must be >= 3",
+        ));
+    }
+    if freq_idx >= ff.freqs_hz.len() {
+        return Err(PyValueError::new_err(format!(
+            "freq_idx {freq_idx} out of bounds for {} frequencies",
+            ff.freqs_hz.len()
+        )));
+    }
+    let na = n_theta * n_phi;
+    let total_angles = ff.theta_rad.len();
+    if total_angles != na {
+        return Err(PyValueError::new_err(format!(
+            "FarFieldResult has {total_angles} angles, expected n_theta * n_phi = {na}"
+        )));
+    }
+    let start = freq_idx * na;
+    let end = start + na;
+    if end > ff.directivity_dbi.len() {
+        return Err(PyValueError::new_err(
+            "FarFieldResult directivity_dbi buffer shorter than expected",
+        ));
+    }
+    let freq_hz = ff.freqs_hz[freq_idx];
+    let theta_rad: Vec<f64> = (0..n_theta)
+        .map(|it| std::f64::consts::PI * (it as f64) / ((n_theta - 1) as f64))
+        .collect();
+    let phi_rad: Vec<f64> = (0..n_phi)
+        .map(|ip| 2.0 * std::f64::consts::PI * (ip as f64) / ((n_phi - 1) as f64))
+        .collect();
+    Ok(RadiationPattern3DData {
+        title: title.unwrap_or_else(|| format!("3D Radiation Lobe @ {:.2} GHz", freq_hz * 1e-9)),
+        freq_hz,
+        n_theta,
+        n_phi,
+        theta_rad,
+        phi_rad,
+        directivity_dbi: ff.directivity_dbi[start..end].to_vec(),
+        radiated_power_w: ff.radiated_power.get(freq_idx).copied().unwrap_or(0.0),
+    })
+}
+
+/// Shared 3D orbit camera passed by reference to `VolumeRenderer`, `SliceRenderer`,
+/// `LobeRenderer`, and `OverlayRenderer`.
+///
+/// Mutating a `Camera3D` instance (e.g. `cam.yaw += 0.02`) automatically updates every renderer
+/// holding a reference to it; call `cam.copy()` to create an independent camera.
+#[pyclass(name = "Camera3D", module = "ec_fdtd._ec_fdtd")]
+#[derive(Clone)]
+pub struct PyCamera3D {
+    pub(crate) inner: Camera3D,
+}
+
+#[pymethods]
+impl PyCamera3D {
+    #[new]
+    #[pyo3(signature = (
+        target = (0.0, 0.0, 0.0),
+        yaw = 0.7,
+        pitch = 0.45,
+        distance = 50.0,
+        fov_deg = 45.0,
+    ))]
+    fn new(
+        target: (f32, f32, f32),
+        yaw: f32,
+        pitch: f32,
+        distance: f32,
+        fov_deg: f32,
+    ) -> PyResult<Self> {
+        Ok(Self {
+            inner: Camera3D {
+                target: check_vec3_finite(target, "target")?,
+                yaw: check_finite_f32(yaw, "yaw")?,
+                pitch: check_finite_f32(pitch, "pitch")?,
+                distance: check_finite_f32(distance, "distance")?,
+                fov_deg: check_finite_f32(fov_deg, "fov_deg")?,
+            },
+        })
+    }
+
+    #[staticmethod]
+    fn fit_to_grid(grid_size: (usize, usize, usize)) -> Self {
+        Self {
+            inner: Camera3D::fit_to_grid(Vector3::new(grid_size.0, grid_size.1, grid_size.2)),
+        }
+    }
+
+    #[staticmethod]
+    #[pyo3(signature = (grid_size, slice_axis = "z", slice_index = 0, aspect = 1.0, fov_deg = 45.0))]
+    fn fit_slice(
+        grid_size: (usize, usize, usize),
+        slice_axis: &str,
+        slice_index: usize,
+        aspect: f32,
+        fov_deg: f32,
+    ) -> PyResult<Self> {
+        let ax = parse_axis(slice_axis)?;
+        Ok(Self {
+            inner: Camera3D::fit_slice(
+                Vector3::new(grid_size.0, grid_size.1, grid_size.2),
+                ax,
+                slice_index,
+                check_finite_f32(aspect, "aspect")?,
+                check_finite_f32(fov_deg, "fov_deg")?,
+            ),
+        })
+    }
+
+    fn fit_in_place(&mut self, grid_size: (usize, usize, usize)) {
+        self.inner
+            .fit_in_place(Vector3::new(grid_size.0, grid_size.1, grid_size.2));
+    }
+
+    fn look_at(&mut self, position: (f32, f32, f32), target: (f32, f32, f32)) -> PyResult<()> {
+        let p = check_vec3_finite(position, "position")?;
+        let t = check_vec3_finite(target, "target")?;
+        if !self.inner.look_at(p, t) {
+            return Err(PyValueError::new_err(
+                "position and target must not be identical",
+            ));
+        }
+        Ok(())
+    }
+
+    fn copy(&self) -> Self {
+        self.clone()
+    }
+
+    #[getter]
+    fn target(&self) -> (f32, f32, f32) {
+        (
+            self.inner.target[0],
+            self.inner.target[1],
+            self.inner.target[2],
+        )
+    }
+    #[setter]
+    fn set_target(&mut self, v: (f32, f32, f32)) -> PyResult<()> {
+        self.inner.target = check_vec3_finite(v, "target")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn yaw(&self) -> f32 {
+        self.inner.yaw
+    }
+    #[setter]
+    fn set_yaw(&mut self, v: f32) -> PyResult<()> {
+        self.inner.yaw = check_finite_f32(v, "yaw")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn pitch(&self) -> f32 {
+        self.inner.pitch
+    }
+    #[setter]
+    fn set_pitch(&mut self, v: f32) -> PyResult<()> {
+        self.inner.pitch = check_finite_f32(v, "pitch")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn distance(&self) -> f32 {
+        self.inner.distance
+    }
+    #[setter]
+    fn set_distance(&mut self, v: f32) -> PyResult<()> {
+        self.inner.distance = check_finite_f32(v, "distance")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn fov_deg(&self) -> f32 {
+        self.inner.fov_deg
+    }
+    #[setter]
+    fn set_fov_deg(&mut self, v: f32) -> PyResult<()> {
+        self.inner.fov_deg = check_finite_f32(v, "fov_deg")?;
+        Ok(())
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "Camera3D(target=({:.2}, {:.2}, {:.2}), yaw={:.3}, pitch={:.3}, distance={:.2}, fov_deg={:.1})",
+            self.inner.target[0],
+            self.inner.target[1],
+            self.inner.target[2],
+            self.inner.yaw,
+            self.inner.pitch,
+            self.inner.distance,
+            self.inner.fov_deg,
+        )
+    }
+}
+
+/// Composable 3D ray-marched field volume renderer (`sim.render(renderer, target)`).
+#[pyclass(name = "VolumeRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyVolumeRenderer {
+    pub(crate) camera: Py<PyCamera3D>,
+    pub(crate) inner: VolumeLayer,
+}
+
+#[pymethods]
+impl PyVolumeRenderer {
+    #[new]
+    #[pyo3(signature = (
+        camera = None,
+        quantity = "voltage",
+        axis = "z",
+        scale_db = 0.0,
+        density = 0.1,
+        max_steps = None,
+        clip_min = (0.0, 0.0, 0.0),
+        clip_max = (1.0, 1.0, 1.0),
+        show_bounds = true,
+        opacity = 1.0,
+        visible = true,
+        clear_color = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        camera: Option<Py<PyCamera3D>>,
+        quantity: &str,
+        axis: &str,
+        scale_db: f32,
+        density: f32,
+        max_steps: Option<usize>,
+        clip_min: (f32, f32, f32),
+        clip_max: (f32, f32, f32),
+        show_bounds: bool,
+        opacity: f32,
+        visible: bool,
+        clear_color: Option<(f32, f32, f32, f32)>,
+    ) -> PyResult<Self> {
+        let cam = resolve_camera(py, camera)?;
+        let mut inner = VolumeLayer::default();
+        inner.quantity = parse_quantity(quantity)?;
+        inner.axis = parse_axis(axis)?;
+        inner.scale_db = check_finite_f32(scale_db, "scale_db")?;
+        inner.density = check_finite_f32(density, "density")?;
+        inner.max_steps = max_steps;
+        inner.clip_min = check_vec3_finite(clip_min, "clip_min")?;
+        inner.clip_max = check_vec3_finite(clip_max, "clip_max")?;
+        inner.show_bounds = show_bounds;
+        inner.opacity = check_finite_f32(opacity, "opacity")?.clamp(0.0, 1.0);
+        inner.visible = visible;
+        inner.clear_color = clear_color
+            .map(|c| check_rgba(c, "clear_color"))
+            .transpose()?;
+        Ok(Self { camera: cam, inner })
+    }
+
+    #[getter]
+    fn camera(&self, py: Python<'_>) -> Py<PyCamera3D> {
+        self.camera.clone_ref(py)
+    }
+    #[setter]
+    fn set_camera(&mut self, c: Py<PyCamera3D>) {
+        self.camera = c;
+    }
+
+    #[getter]
+    fn visible(&self) -> bool {
+        self.inner.visible
+    }
+    #[setter]
+    fn set_visible(&mut self, v: bool) {
+        self.inner.visible = v;
+    }
+
+    #[getter]
+    fn opacity(&self) -> f32 {
+        self.inner.opacity
+    }
+    #[setter]
+    fn set_opacity(&mut self, v: f32) -> PyResult<()> {
+        self.inner.opacity = check_finite_f32(v, "opacity")?.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    #[getter]
+    fn quantity(&self) -> &'static str {
+        quantity_name(self.inner.quantity)
+    }
+    #[setter]
+    fn set_quantity(&mut self, val: &str) -> PyResult<()> {
+        self.inner.quantity = parse_quantity(val)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn axis(&self) -> &'static str {
+        axis_name(self.inner.axis)
+    }
+    #[setter]
+    fn set_axis(&mut self, val: &str) -> PyResult<()> {
+        self.inner.axis = parse_axis(val)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn scale_db(&self) -> f32 {
+        self.inner.scale_db
+    }
+    #[setter]
+    fn set_scale_db(&mut self, val: f32) -> PyResult<()> {
+        self.inner.scale_db = check_finite_f32(val, "scale_db")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn density(&self) -> f32 {
+        self.inner.density
+    }
+    #[setter]
+    fn set_density(&mut self, val: f32) -> PyResult<()> {
+        self.inner.density = check_finite_f32(val, "density")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn max_steps(&self) -> Option<usize> {
+        self.inner.max_steps
+    }
+    #[setter]
+    fn set_max_steps(&mut self, val: Option<usize>) {
+        self.inner.max_steps = val;
+    }
+
+    #[getter]
+    fn clip_min(&self) -> (f32, f32, f32) {
+        let c = self.inner.clip_min;
+        (c[0], c[1], c[2])
+    }
+    #[setter]
+    fn set_clip_min(&mut self, val: (f32, f32, f32)) -> PyResult<()> {
+        self.inner.clip_min = check_vec3_finite(val, "clip_min")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn clip_max(&self) -> (f32, f32, f32) {
+        let c = self.inner.clip_max;
+        (c[0], c[1], c[2])
+    }
+    #[setter]
+    fn set_clip_max(&mut self, val: (f32, f32, f32)) -> PyResult<()> {
+        self.inner.clip_max = check_vec3_finite(val, "clip_max")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn show_bounds(&self) -> bool {
+        self.inner.show_bounds
+    }
+    #[setter]
+    fn set_show_bounds(&mut self, val: bool) {
+        self.inner.show_bounds = val;
+    }
+
+    #[getter]
+    fn clear_color(&self) -> Option<(f32, f32, f32, f32)> {
+        self.inner.clear_color.map(|c| (c[0], c[1], c[2], c[3]))
+    }
+    #[setter]
+    fn set_clear_color(&mut self, c: Option<(f32, f32, f32, f32)>) -> PyResult<()> {
+        self.inner.clear_color = c.map(|v| check_rgba(v, "clear_color")).transpose()?;
+        Ok(())
+    }
+}
+
+/// Composable 3D / head-on 2D axis-aligned field slice renderer (`sim.render(renderer, target)`).
+///
+/// Copies only the single active 2D slice plane along X, Y, or Z. Use `xray_transparency=True`
+/// to composite over a 3D volume, or `xray_transparency=False` with `Camera3D.fit_slice(...)`
+/// for a flat head-on 2D slice view.
+#[pyclass(name = "SliceRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PySliceRenderer {
+    pub(crate) camera: Py<PyCamera3D>,
+    pub(crate) inner: Slice3DLayer,
+}
+
+#[pymethods]
+impl PySliceRenderer {
+    #[new]
+    #[pyo3(signature = (
+        camera = None,
+        slice_axis = "z",
+        slice_index = 0,
+        quantity = "voltage",
+        field_axis = "z",
+        scale_db = 0.0,
+        opacity = 0.75,
+        visible = true,
+        xray_transparency = true,
+        show_border = true,
+        clear_color = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        camera: Option<Py<PyCamera3D>>,
+        slice_axis: &str,
+        slice_index: usize,
+        quantity: &str,
+        field_axis: &str,
+        scale_db: f32,
+        opacity: f32,
+        visible: bool,
+        xray_transparency: bool,
+        show_border: bool,
+        clear_color: Option<(f32, f32, f32, f32)>,
+    ) -> PyResult<Self> {
+        let cam = resolve_camera(py, camera)?;
+        let mut inner = Slice3DLayer::default();
+        inner.slice_axis = parse_axis(slice_axis)?;
+        inner.slice_index = slice_index;
+        inner.quantity = parse_quantity(quantity)?;
+        inner.field_axis = parse_axis(field_axis)?;
+        inner.scale_db = check_finite_f32(scale_db, "scale_db")?;
+        inner.opacity = check_finite_f32(opacity, "opacity")?.clamp(0.0, 1.0);
+        inner.visible = visible;
+        inner.xray_transparency = xray_transparency;
+        inner.show_border = show_border;
+        inner.clear_color = clear_color
+            .map(|c| check_rgba(c, "clear_color"))
+            .transpose()?;
+        Ok(Self { camera: cam, inner })
+    }
+
+    #[getter]
+    fn camera(&self, py: Python<'_>) -> Py<PyCamera3D> {
+        self.camera.clone_ref(py)
+    }
+    #[setter]
+    fn set_camera(&mut self, c: Py<PyCamera3D>) {
+        self.camera = c;
+    }
+
+    #[getter]
+    fn visible(&self) -> bool {
+        self.inner.visible
+    }
+    #[setter]
+    fn set_visible(&mut self, v: bool) {
+        self.inner.visible = v;
+    }
+
+    #[getter]
+    fn opacity(&self) -> f32 {
+        self.inner.opacity
+    }
+    #[setter]
+    fn set_opacity(&mut self, v: f32) -> PyResult<()> {
+        self.inner.opacity = check_finite_f32(v, "opacity")?.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    #[getter]
+    fn slice_axis(&self) -> &'static str {
+        axis_name(self.inner.slice_axis)
+    }
+    #[setter]
+    fn set_slice_axis(&mut self, val: &str) -> PyResult<()> {
+        self.inner.slice_axis = parse_axis(val)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn slice_index(&self) -> usize {
+        self.inner.slice_index
+    }
+    #[setter]
+    fn set_slice_index(&mut self, idx: usize) {
+        self.inner.slice_index = idx;
+    }
+
+    #[getter]
+    fn quantity(&self) -> &'static str {
+        quantity_name(self.inner.quantity)
+    }
+    #[setter]
+    fn set_quantity(&mut self, val: &str) -> PyResult<()> {
+        self.inner.quantity = parse_quantity(val)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn field_axis(&self) -> &'static str {
+        axis_name(self.inner.field_axis)
+    }
+    #[setter]
+    fn set_field_axis(&mut self, val: &str) -> PyResult<()> {
+        self.inner.field_axis = parse_axis(val)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn scale_db(&self) -> f32 {
+        self.inner.scale_db
+    }
+    #[setter]
+    fn set_scale_db(&mut self, val: f32) -> PyResult<()> {
+        self.inner.scale_db = check_finite_f32(val, "scale_db")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn xray_transparency(&self) -> bool {
+        self.inner.xray_transparency
+    }
+    #[setter]
+    fn set_xray_transparency(&mut self, val: bool) {
+        self.inner.xray_transparency = val;
+    }
+
+    #[getter]
+    fn show_border(&self) -> bool {
+        self.inner.show_border
+    }
+    #[setter]
+    fn set_show_border(&mut self, val: bool) {
+        self.inner.show_border = val;
+    }
+
+    #[getter]
+    fn clear_color(&self) -> Option<(f32, f32, f32, f32)> {
+        self.inner.clear_color.map(|c| (c[0], c[1], c[2], c[3]))
+    }
+    #[setter]
+    fn set_clear_color(&mut self, c: Option<(f32, f32, f32, f32)>) -> PyResult<()> {
+        self.inner.clear_color = c.map(|v| check_rgba(v, "clear_color")).transpose()?;
+        Ok(())
+    }
+}
+
+/// Composable hardware-depth-buffered 3D radiation lobe renderer (`sim.render(renderer, target)`).
+#[pyclass(name = "LobeRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyLobeRenderer {
+    pub(crate) camera: Py<PyCamera3D>,
+    pub(crate) inner: Lobe3DLayer,
+}
+
+#[pymethods]
+impl PyLobeRenderer {
+    #[new]
+    #[pyo3(signature = (
+        camera = None,
+        opacity = 0.60,
+        size_scale = 0.90,
+        scale_mode = "dbi",
+        dynamic_range_db = 35.0,
+        show_contours = true,
+        contour_step_db = 3.0,
+        visible = true,
+        clear_color = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        camera: Option<Py<PyCamera3D>>,
+        opacity: f32,
+        size_scale: f32,
+        scale_mode: &str,
+        dynamic_range_db: f64,
+        show_contours: bool,
+        contour_step_db: f32,
+        visible: bool,
+        clear_color: Option<(f32, f32, f32, f32)>,
+    ) -> PyResult<Self> {
+        let cam = resolve_camera(py, camera)?;
+        let mut inner = Lobe3DLayer::default();
+        inner.opacity = check_finite_f32(opacity, "opacity")?.clamp(0.0, 1.0);
+        inner.size_scale = check_finite_f32(size_scale, "size_scale")?;
+        inner.scale_mode = parse_lobe_scale_mode(scale_mode)?;
+        inner.dynamic_range_db = dynamic_range_db;
+        inner.show_contours = show_contours;
+        inner.contour_step_db = check_finite_f32(contour_step_db, "contour_step_db")?;
+        inner.visible = visible;
+        inner.clear_color = clear_color
+            .map(|c| check_rgba(c, "clear_color"))
+            .transpose()?;
+        Ok(Self { camera: cam, inner })
+    }
+
+    #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None))]
+    fn set_pattern(
+        &mut self,
+        far_field: Option<&PyFarFieldResult>,
+        n_theta: usize,
+        n_phi: usize,
+        freq_idx: usize,
+        title: Option<String>,
+    ) -> PyResult<()> {
+        let pat = match far_field {
+            Some(ff) => Some(far_field_to_pattern_3d(
+                &ff.inner, n_theta, n_phi, freq_idx, title,
+            )?),
+            None => None,
+        };
+        self.inner.set_pattern(pat);
+        Ok(())
+    }
+
+    #[getter]
+    fn colorbar_range(&self) -> Option<(f64, f64, f64)> {
+        self.inner.colorbar_range()
+    }
+
+    #[getter]
+    fn camera(&self, py: Python<'_>) -> Py<PyCamera3D> {
+        self.camera.clone_ref(py)
+    }
+    #[setter]
+    fn set_camera(&mut self, c: Py<PyCamera3D>) {
+        self.camera = c;
+    }
+
+    #[getter]
+    fn visible(&self) -> bool {
+        self.inner.visible
+    }
+    #[setter]
+    fn set_visible(&mut self, v: bool) {
+        self.inner.visible = v;
+    }
+
+    #[getter]
+    fn opacity(&self) -> f32 {
+        self.inner.opacity
+    }
+    #[setter]
+    fn set_opacity(&mut self, v: f32) -> PyResult<()> {
+        self.inner.opacity = check_finite_f32(v, "opacity")?.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    #[getter]
+    fn size_scale(&self) -> f32 {
+        self.inner.size_scale
+    }
+    #[setter]
+    fn set_size_scale(&mut self, v: f32) -> PyResult<()> {
+        self.inner.size_scale = check_finite_f32(v, "size_scale")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn scale_mode(&self) -> &'static str {
+        lobe_scale_mode_name(self.inner.scale_mode)
+    }
+    #[setter]
+    fn set_scale_mode(&mut self, v: &str) -> PyResult<()> {
+        self.inner.scale_mode = parse_lobe_scale_mode(v)?;
+        Ok(())
+    }
+
+    #[getter]
+    fn dynamic_range_db(&self) -> f64 {
+        self.inner.dynamic_range_db
+    }
+    #[setter]
+    fn set_dynamic_range_db(&mut self, v: f64) {
+        self.inner.dynamic_range_db = v;
+    }
+
+    #[getter]
+    fn show_contours(&self) -> bool {
+        self.inner.show_contours
+    }
+    #[setter]
+    fn set_show_contours(&mut self, v: bool) {
+        self.inner.show_contours = v;
+    }
+
+    #[getter]
+    fn contour_step_db(&self) -> f32 {
+        self.inner.contour_step_db
+    }
+    #[setter]
+    fn set_contour_step_db(&mut self, v: f32) -> PyResult<()> {
+        self.inner.contour_step_db = check_finite_f32(v, "contour_step_db")?;
+        Ok(())
+    }
+
+    #[getter]
+    fn clear_color(&self) -> Option<(f32, f32, f32, f32)> {
+        self.inner.clear_color.map(|c| (c[0], c[1], c[2], c[3]))
+    }
+    #[setter]
+    fn set_clear_color(&mut self, c: Option<(f32, f32, f32, f32)>) -> PyResult<()> {
+        self.inner.clear_color = c.map(|v| check_rgba(v, "clear_color")).transpose()?;
+        Ok(())
+    }
+}
+
+/// Composable headless `egui` overlay renderer (PECs, lumped RLC, sources, probes, CPML,
+/// labels, and optional dBi colorbar legend).
+#[pyclass(name = "OverlayRenderer", module = "ec_fdtd._ec_fdtd", unsendable)]
+pub struct PyOverlayRenderer {
+    pub(crate) camera: Py<PyCamera3D>,
+    pub(crate) inner: OverlayLayer,
+}
+
+#[pymethods]
+impl PyOverlayRenderer {
+    #[new]
+    #[pyo3(signature = (
+        camera = None,
+        visible = true,
+        opacity = 1.0,
+        labels = true,
+        probes = true,
+        sources = true,
+        pec_sheets = true,
+        lumped_elements = true,
+        pml_bounds = true,
+        clear_color = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        py: Python<'_>,
+        camera: Option<Py<PyCamera3D>>,
+        visible: bool,
+        opacity: f32,
+        labels: bool,
+        probes: bool,
+        sources: bool,
+        pec_sheets: bool,
+        lumped_elements: bool,
+        pml_bounds: bool,
+        clear_color: Option<(f32, f32, f32, f32)>,
+    ) -> PyResult<Self> {
+        let cam = resolve_camera(py, camera)?;
+        let mut inner = OverlayLayer::default();
+        inner.visible = visible;
+        inner.opacity = check_finite_f32(opacity, "opacity")?.clamp(0.0, 1.0);
+        inner.visibility.labels = labels;
+        inner.visibility.probes = probes;
+        inner.visibility.sources = sources;
+        inner.visibility.pec_sheets = pec_sheets;
+        inner.visibility.lumped_elements = lumped_elements;
+        inner.visibility.pml_bounds = pml_bounds;
+        inner.clear_color = clear_color
+            .map(|c| check_rgba(c, "clear_color"))
+            .transpose()?;
+        Ok(Self { camera: cam, inner })
+    }
+
+    fn sync_from_simulation(&mut self, sim: &PySimulation) {
+        self.inner.scene_overlay = Some(SceneOverlay::from_simulation(sim.sim()));
+    }
+
+    #[getter]
+    fn camera(&self, py: Python<'_>) -> Py<PyCamera3D> {
+        self.camera.clone_ref(py)
+    }
+    #[setter]
+    fn set_camera(&mut self, c: Py<PyCamera3D>) {
+        self.camera = c;
+    }
+
+    #[getter]
+    fn visible(&self) -> bool {
+        self.inner.visible
+    }
+    #[setter]
+    fn set_visible(&mut self, v: bool) {
+        self.inner.visible = v;
+    }
+
+    #[getter]
+    fn opacity(&self) -> f32 {
+        self.inner.opacity
+    }
+    #[setter]
+    fn set_opacity(&mut self, v: f32) -> PyResult<()> {
+        self.inner.opacity = check_finite_f32(v, "opacity")?.clamp(0.0, 1.0);
+        Ok(())
+    }
+
+    #[getter]
+    fn lobe_colorbar(&self) -> Option<(f64, f64, f64)> {
+        self.inner.lobe_colorbar
+    }
+    #[setter]
+    fn set_lobe_colorbar(&mut self, v: Option<(f64, f64, f64)>) {
+        self.inner.lobe_colorbar = v;
+    }
+
+    #[getter]
+    fn labels(&self) -> bool {
+        self.inner.visibility.labels
+    }
+    #[setter]
+    fn set_labels(&mut self, v: bool) {
+        self.inner.visibility.labels = v;
+    }
+
+    #[getter]
+    fn probes(&self) -> bool {
+        self.inner.visibility.probes
+    }
+    #[setter]
+    fn set_probes(&mut self, v: bool) {
+        self.inner.visibility.probes = v;
+    }
+
+    #[getter]
+    fn sources(&self) -> bool {
+        self.inner.visibility.sources
+    }
+    #[setter]
+    fn set_sources(&mut self, v: bool) {
+        self.inner.visibility.sources = v;
+    }
+
+    #[getter]
+    fn pec_sheets(&self) -> bool {
+        self.inner.visibility.pec_sheets
+    }
+    #[setter]
+    fn set_pec_sheets(&mut self, v: bool) {
+        self.inner.visibility.pec_sheets = v;
+    }
+
+    #[getter]
+    fn lumped_elements(&self) -> bool {
+        self.inner.visibility.lumped_elements
+    }
+    #[setter]
+    fn set_lumped_elements(&mut self, v: bool) {
+        self.inner.visibility.lumped_elements = v;
+    }
+
+    #[getter]
+    fn pml_bounds(&self) -> bool {
+        self.inner.visibility.pml_bounds
+    }
+    #[setter]
+    fn set_pml_bounds(&mut self, v: bool) {
+        self.inner.visibility.pml_bounds = v;
+    }
+
+    #[getter]
+    fn clear_color(&self) -> Option<(f32, f32, f32, f32)> {
+        self.inner.clear_color.map(|c| (c[0], c[1], c[2], c[3]))
+    }
+    #[setter]
+    fn set_clear_color(&mut self, c: Option<(f32, f32, f32, f32)>) -> PyResult<()> {
+        self.inner.clear_color = c.map(|v| check_rgba(v, "clear_color")).transpose()?;
+        Ok(())
+    }
+}
+
 pub(crate) fn render_field_data_to_target(
     field_data: &FieldData,
     stream: &GpuStream,
     renderer: &Bound<'_, PyAny>,
     target: &PyRenderTarget,
 ) -> PyResult<()> {
+    let py = renderer.py();
     if let Ok(mut vol) = renderer.extract::<PyRefMut<'_, PyVolumeRenderer>>() {
+        let cam = vol.camera.borrow(py).inner;
+        vol.inner.camera = cam;
         return field_data
             .render(stream, &mut vol.inner, &target.inner)
             .map_err(crate::fdtd_err_to_py);
     }
     if let Ok(mut slc) = renderer.extract::<PyRefMut<'_, PySliceRenderer>>() {
+        let cam = slc.camera.borrow(py).inner;
+        slc.inner.camera = cam;
         return field_data
             .render(stream, &mut slc.inner, &target.inner)
             .map_err(crate::fdtd_err_to_py);
     }
+    if let Ok(mut lobe) = renderer.extract::<PyRefMut<'_, PyLobeRenderer>>() {
+        let cam = lobe.camera.borrow(py).inner;
+        lobe.inner.camera = cam;
+        return field_data
+            .render(stream, &mut lobe.inner, &target.inner)
+            .map_err(crate::fdtd_err_to_py);
+    }
+    if let Ok(mut ov) = renderer.extract::<PyRefMut<'_, PyOverlayRenderer>>() {
+        let cam = ov.camera.borrow(py).inner;
+        ov.inner.camera = cam;
+        return field_data
+            .render(stream, &mut ov.inner, &target.inner)
+            .map_err(crate::fdtd_err_to_py);
+    }
     Err(PyTypeError::new_err(
-        "Expected a VolumeRenderer or SliceRenderer instance",
+        "Expected a VolumeRenderer, SliceRenderer, LobeRenderer, or OverlayRenderer instance",
     ))
 }

@@ -77,6 +77,10 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.viewer_kind
     }
 
+    pub fn scene_viewport_mut(&mut self) -> &mut SceneViewport {
+        &mut self.scene_viewport
+    }
+
     pub fn set_viewer_kind(&mut self, kind: ViewerKind) {
         self.viewer_kind = kind;
     }

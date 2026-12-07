@@ -2,6 +2,7 @@
 //! `Slice3DLayer`, `Lobe3DLayer`, `OverlayLayer`) and the interactive `SceneViewport`.
 
 use cgmath::{InnerSpace, Matrix4, Vector3};
+use gpu_common::primitives::Axis3D;
 
 /// Shared 3D orbit camera in grid-cell coordinates (`[0..nx] × [0..ny] × [0..nz]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -41,6 +42,65 @@ impl Camera3D {
         self.distance = (extent.magnitude() * 1.4).max(1.0);
     }
 
+    /// Positions the camera head-on perpendicular to an axis-aligned slice plane so the slice
+    /// fills the viewport (orthographic-equivalent projection for a flat quad).
+    pub fn fit_slice(
+        grid_size: Vector3<usize>,
+        slice_axis: Axis3D,
+        slice_index: usize,
+        aspect: f32,
+        fov_deg: f32,
+    ) -> Self {
+        let (nx, ny, nz) = (grid_size.x as f32, grid_size.y as f32, grid_size.z as f32);
+        let (target, span_u, span_v, yaw, pitch) = match slice_axis {
+            Axis3D::X => {
+                let s = (slice_index.min(grid_size.x.saturating_sub(1)) as f32) + 0.5;
+                ([s, ny * 0.5, nz * 0.5], nz, ny, std::f32::consts::FRAC_PI_2, 0.0)
+            }
+            Axis3D::Y => {
+                let s = (slice_index.min(grid_size.y.saturating_sub(1)) as f32) + 0.5;
+                ([nx * 0.5, s, nz * 0.5], nx, nz, 0.0, std::f32::consts::FRAC_PI_2)
+            }
+            Axis3D::Z => {
+                let s = (slice_index.min(grid_size.z.saturating_sub(1)) as f32) + 0.5;
+                ([nx * 0.5, ny * 0.5, s], nx, ny, 0.0, 0.0)
+            }
+        };
+        let fov_rad = fov_deg.clamp(10.0, 140.0).to_radians();
+        let tan_half = (0.5 * fov_rad).tan().max(1e-4);
+        let aspect = aspect.max(1e-3);
+        let dist_v = (0.5 * span_v) / tan_half;
+        let dist_u = (0.5 * span_u) / (tan_half * aspect);
+        let distance = dist_v.max(dist_u).max(0.5) * 1.04;
+        Self {
+            target,
+            yaw,
+            pitch,
+            distance,
+            fov_deg,
+        }
+    }
+
+    /// Sets `target`, `distance`, `yaw`, and `pitch` so the camera sits at `position` looking at
+    /// `target`. Returns `false` if `position` and `target` coincide.
+    pub fn look_at(&mut self, position: [f32; 3], target: [f32; 3]) -> bool {
+        let dx = position[0] - target[0];
+        let dy = position[1] - target[1];
+        let dz = position[2] - target[2];
+        let dist = (dx * dx + dy * dy + dz * dz).sqrt();
+        if dist < 1e-6 {
+            return false;
+        }
+        self.target = target;
+        self.distance = dist;
+        self.pitch = (dy / dist)
+            .clamp(-1.0, 1.0)
+            .asin()
+            .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
+        self.yaw = dx.atan2(dz);
+        true
+    }
+
     pub fn fov_rad(&self) -> f32 {
         self.fov_deg.clamp(10.0, 140.0).to_radians()
     }
@@ -50,11 +110,13 @@ impl Camera3D {
     }
 
     /// Returns `(position, forward, right, up)` matching `shader_volume_render.wgsl` and
-    /// `VolumeProjection3D` exactly.
+    /// `VolumeProjection3D` exactly, including pole-safe `±Y` views (`|pitch| == π/2`).
     pub fn basis(&self) -> (Vector3<f32>, Vector3<f32>, Vector3<f32>, Vector3<f32>) {
         let target = self.target_vec();
         let distance = self.distance.clamp(0.1, 1e5);
-        let pitch = self.pitch.clamp(-1.55, 1.55);
+        let pitch = self
+            .pitch
+            .clamp(-std::f32::consts::FRAC_PI_2, std::f32::consts::FRAC_PI_2);
         let horizontal = pitch.cos();
         let offset = Vector3::new(
             distance * horizontal * self.yaw.sin(),
@@ -63,7 +125,13 @@ impl Camera3D {
         );
         let position = target + offset;
         let forward = (target - position).normalize();
-        let world_up = Vector3::unit_y();
+        // Smooth pole handling when looking straight along ±Y (e.g., head-on XZ slice),
+        // matching the continuous limit as |pitch| -> π/2 without a 180° roll flip.
+        let world_up = if forward.y.abs() > 0.999 {
+            Vector3::new(self.yaw.sin(), 0.0, self.yaw.cos()) * forward.y.signum()
+        } else {
+            Vector3::unit_y()
+        };
         let right = forward.cross(world_up).normalize();
         let up = right.cross(forward).normalize();
         (position, forward, right, up)
@@ -104,7 +172,7 @@ impl Camera3D {
 
     pub fn set_preset_xz(&mut self) {
         self.yaw = 0.0;
-        self.pitch = 1.52;
+        self.pitch = std::f32::consts::FRAC_PI_2;
     }
 
     pub fn set_preset_yz(&mut self) {

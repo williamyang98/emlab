@@ -192,6 +192,12 @@ impl SceneViewport {
         }
     }
 
+    pub fn set_camera(&mut self, camera: crate::camera::Camera3D) {
+        if let Ok(mut c) = self.composer.lock() {
+            c.camera = camera;
+        }
+    }
+
     pub fn set_suggested_z_slice(&mut self, z: usize) {
         if let Ok(mut c) = self.composer.lock() {
             c.set_suggested_z_slice(z);

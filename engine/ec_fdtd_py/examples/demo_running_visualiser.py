@@ -99,7 +99,7 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
     ctx = ec_fdtd.GpuContext()
     sim, src, probes, pulse, suggested_z = build_microstrip_setup(ctx)
     target = ec_fdtd.RenderTarget(ctx, width=320, height=180)
-    vol_renderer = ec_fdtd.VolumeRenderer()
+    vol_renderer = ec_fdtd.VolumeRenderer(camera=ec_fdtd.Camera3D.fit_to_grid(sim.size))
 
     win: ec_fdtd.Window | None = None
     if not headless:
@@ -132,6 +132,7 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
                 sim.sample_probes(probes)
 
             if start % 64 == 0:
+                target.clear(sim.stream())
                 sim.render(vol_renderer, target)
                 img = await target.read_to_cpu(sim.stream())
                 assert img.shape == (180, 320, 4)

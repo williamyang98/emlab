@@ -112,10 +112,11 @@ pub(crate) fn parse_overflow_policy(s: &str) -> PyResult<OverflowPolicy> {
 
 pub(crate) fn parse_viewer_kind(s: &str) -> PyResult<ViewerKind> {
     match s.to_ascii_lowercase().as_str() {
-        "volume" | "volume3d" | "3d" => Ok(ViewerKind::Volume3D),
+        "volume" | "volume3d" | "3d" | "scene" => Ok(ViewerKind::Volume3D),
         "slice" | "slice2d" | "2d" => Ok(ViewerKind::Slice2D),
+        "lobe" | "lobe3d" | "3d_lobe" | "radiation" => Ok(ViewerKind::RadiationLobe3D),
         _ => Err(PyValueError::new_err(format!(
-            "Invalid viewer '{s}': expected 'volume' or 'slice'"
+            "Invalid viewer '{s}': expected 'volume' (or 'scene'), 'slice', or 'lobe'"
         ))),
     }
 }

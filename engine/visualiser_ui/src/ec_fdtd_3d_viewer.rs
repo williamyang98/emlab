@@ -13,7 +13,6 @@ use gpu_common::{
 
 use crate::{
     overlays::{OverlayVisibility, SceneOverlay, SliceProjection2D, paint_2d_overlays},
-    renderers::SliceCameraConfig,
     shaders::{
         shader_render_component::{
             ColourMode, Params as ParamsComponents, PreparedDraw, ShaderRenderComponent,
@@ -335,40 +334,6 @@ impl GridViewer {
 
     pub fn set_axis_mode(&mut self, axis_mode: Axis3D) {
         self.axis_mode = axis_mode;
-    }
-
-    /// Applies a programmatic [`SliceCameraConfig`] directly to this live 2D viewer.
-    pub fn apply_camera_config(&mut self, cfg: &SliceCameraConfig) {
-        self.quantity = cfg.quantity;
-        self.axis_mode = cfg.axis;
-        self.scale_db = cfg.scale_db;
-        self.set_z_slice(cfg.z_slice);
-        if let Some(zoom) = cfg.zoom {
-            self.camera_zoom = zoom.max(1e-6);
-        } else if let Some(c) = &self.components {
-            let max_extent = c.physical_extent.x.max(c.physical_extent.y).max(1e-9);
-            self.camera_zoom = 2.0 / max_extent;
-        }
-        if let Some(off) = cfg.offset {
-            self.camera_offset = Vector2::new(off[0], off[1]);
-        } else if let Some(c) = &self.components {
-            self.camera_offset = Vector2::new(
-                -(c.physical_min.x + 0.5 * c.physical_extent.x),
-                -(c.physical_min.y + 0.5 * c.physical_extent.y),
-            );
-        }
-        self.clear_colour = wgpu::Color {
-            r: cfg.background[0] as f64,
-            g: cfg.background[1] as f64,
-            b: cfg.background[2] as f64,
-            a: cfg.background[3] as f64,
-        };
-        self.mask_colour = wgpu::Color {
-            r: cfg.mask_colour[0] as f64,
-            g: cfg.mask_colour[1] as f64,
-            b: cfg.mask_colour[2] as f64,
-            a: cfg.mask_colour[3] as f64,
-        };
     }
 
     pub fn set_z_slice(&mut self, z_slice: usize) {

@@ -366,6 +366,33 @@ impl RenderTarget {
         Ok(())
     }
 
+    /// Enqueues a stream-ordered clear of this render target to `rgba` (`[r, g, b, a]` in `0..=1`).
+    pub fn clear(&self, stream: &GpuStream, rgba: [f32; 4]) {
+        stream.with_encoder(|encoder| {
+            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("render_target:clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &self.view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: rgba[0] as f64,
+                            g: rgba[1] as f64,
+                            b: rgba[2] as f64,
+                            a: rgba[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        });
+    }
+
     /// Enqueues a stream-ordered, pooled GPU-to-CPU readback of this render target's contents
     /// onto `stream`, returning a standalone [`GpuReadback<RgbaImage>`] ticket.
     pub fn read_to_cpu(&self, stream: &GpuStream) -> FdtdResult<GpuReadback<RgbaImage>> {

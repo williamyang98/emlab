@@ -268,19 +268,33 @@ def test_shared_stream_offscreen_renderer_and_field_streamer() -> None:
         streamer.add_slice("vz_mid", "Vz", axis="z", index=8)
         streamer.add_subvolume("vz_roi", "Vz", offset=(4, 4, 4), size=(8, 8, 6), stride=2)
 
+        cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
         vol_renderer = ec_fdtd.VolumeRenderer(
-            ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=20.0)
+            camera=cam, quantity="voltage", axis="z", scale_db=20.0
+        )
+        slice_cam = ec_fdtd.Camera3D.fit_slice(
+            sim.size, slice_axis="z", slice_index=8, aspect=128.0 / 96.0
         )
         slice_renderer = ec_fdtd.SliceRenderer(
-            ec_fdtd.SliceCamera(quantity="voltage", axis="z", z_slice=8, scale_db=20.0)
+            camera=slice_cam,
+            slice_axis="z",
+            slice_index=8,
+            quantity="voltage",
+            field_axis="z",
+            scale_db=20.0,
+            opacity=1.0,
+            xray_transparency=False,
         )
+        assert vol_renderer.camera is cam
 
         img_tickets: list[ec_fdtd.ImageReadback] = []
         for _ in range(6):
             sim.step()
             streamer.capture()
+        target.clear(stream)
         fd.render(stream, vol_renderer, target)
         img_tickets.append(target.read_to_cpu(stream))
+        target.clear(stream)
         sim.render(slice_renderer, target)
         img_tickets.append(target.read_to_cpu(stream))
         streamer.finish()

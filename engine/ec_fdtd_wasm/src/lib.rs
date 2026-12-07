@@ -13,6 +13,8 @@
 //!   ray-marching or 2D Z-slices) directly from `(FieldData, GpuStream)` into a browser WebGPU
 //!   swapchain texture.
 
+use std::{cell::RefCell, rc::Rc};
+
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     DEFAULT_PROBE_BATCH_SIZE, FarFieldResult, FieldComponent, FieldData, FieldRenderShader,
@@ -29,8 +31,11 @@ use gpu_common::{
 use js_sys::{Array, Float32Array, Float64Array, Promise, Uint8ClampedArray, Uint32Array};
 use ndarray::{Array1, Array3, s};
 use visualiser_ui::{
+    camera::Camera3D,
     ec_fdtd_3d_viewer::Quantity,
-    renderers::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
+    layers::{Lobe3DLayer, OverlayLayer, Slice3DLayer, VolumeLayer},
+    lobe_viewer::RadiationPattern3DData,
+    overlays::{OverlayVisibility, SceneOverlay},
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -1849,6 +1854,55 @@ impl WasmSimulation {
         }))
     }
 
+    /// GPU-accelerated full 360° elevation plane cut at `phi_rad` (and opposite half `phi_rad + pi`).
+    #[wasm_bindgen(js_name = evalNtffFullPhiCut)]
+    pub fn eval_ntff_full_phi_cut(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+        phi_rad: f64,
+        n_half: Option<usize>,
+        freq_indices: Option<Vec<usize>>,
+    ) -> Result<Promise, JsValue> {
+        let ticket = self
+            .inner
+            .eval_ntff_full_phi_cut(
+                &handle.inner,
+                phi_rad,
+                n_half.unwrap_or(181),
+                freq_indices.as_deref(),
+            )
+            .map_err(js_err)?;
+        Ok(future_to_promise(async move {
+            let res = ticket.await.map_err(js_err)?;
+            Ok(JsValue::from(WasmFarFieldResult { inner: res }))
+        }))
+    }
+
+    /// GPU-accelerated full-sphere `(n_theta × n_phi)` far-field grid spanning `theta in [0, pi]`
+    /// and `phi in [0, 2*pi]` in row-major `[it * n_phi + ip]` order.
+    #[wasm_bindgen(js_name = evalNtffSphere)]
+    pub fn eval_ntff_sphere(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+        n_theta: Option<usize>,
+        n_phi: Option<usize>,
+        freq_indices: Option<Vec<usize>>,
+    ) -> Result<Promise, JsValue> {
+        let ticket = self
+            .inner
+            .eval_ntff_sphere(
+                &handle.inner,
+                n_theta.unwrap_or(49),
+                n_phi.unwrap_or(97),
+                freq_indices.as_deref(),
+            )
+            .map_err(js_err)?;
+        Ok(future_to_promise(async move {
+            let res = ticket.await.map_err(js_err)?;
+            Ok(JsValue::from(WasmFarFieldResult { inner: res }))
+        }))
+    }
+
     /// Forces a partial batch readback for one scalar probe if it has buffered samples.
     #[wasm_bindgen(js_name = flushProbe)]
     pub fn flush_probe(&mut self, handle: &WasmProbeHandle) -> Result<Promise, JsValue> {
@@ -2042,219 +2096,200 @@ impl WasmSimulation {
 }
 
 // ============================================================================
-// Cameras, FieldRenderer, CanvasRenderer, FieldStreamer
+// Camera3D, RenderTarget, FieldRenderer, CanvasRenderer, FieldStreamer
 // ============================================================================
 
-/// Camera and rendering configuration for 3D ray-marched volume renders.
-#[wasm_bindgen(js_name = VolumeCamera)]
+/// Shared 3D orbit camera passed by reference to `FieldRenderer.volume`, `FieldRenderer.slice`,
+/// `FieldRenderer.lobe`, and `FieldRenderer.overlay`.
+///
+/// Mutating a `Camera3D` instance automatically updates every renderer sharing it; call `.copy()`
+/// to create an independent camera.
+#[wasm_bindgen(js_name = Camera3D)]
 #[derive(Clone)]
-pub struct WasmVolumeCamera {
-    inner: VolumeCameraConfig,
+pub struct WasmCamera3D {
+    inner: Rc<RefCell<Camera3D>>,
 }
 
-#[wasm_bindgen(js_class = VolumeCamera)]
-impl WasmVolumeCamera {
+#[wasm_bindgen(js_class = Camera3D)]
+impl WasmCamera3D {
     #[wasm_bindgen(constructor)]
     pub fn new() -> Self {
         Self {
-            inner: VolumeCameraConfig::default(),
+            inner: Rc::new(RefCell::new(Camera3D::default())),
         }
     }
 
-    #[wasm_bindgen(setter)]
-    pub fn set_quantity(&mut self, value: &str) -> Result<(), JsValue> {
-        self.inner.quantity = parse_quantity(value)?;
-        Ok(())
+    #[wasm_bindgen(js_name = fitToGrid)]
+    pub fn fit_to_grid(nx: usize, ny: usize, nz: usize) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(Camera3D::fit_to_grid(Vector3::new(nx, ny, nz)))),
+        }
     }
 
-    #[wasm_bindgen(setter)]
-    pub fn set_axis(&mut self, value: &str) -> Result<(), JsValue> {
-        self.inner.axis = parse_axis(value)?;
-        Ok(())
+    #[wasm_bindgen(js_name = fitSlice)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn fit_slice(
+        nx: usize,
+        ny: usize,
+        nz: usize,
+        slice_axis: Option<String>,
+        slice_index: Option<usize>,
+        aspect: Option<f32>,
+        fov_deg: Option<f32>,
+    ) -> Result<Self, JsValue> {
+        let ax = match slice_axis.as_deref() {
+            Some(s) => parse_axis(s)?,
+            None => Axis3D::Z,
+        };
+        Ok(Self {
+            inner: Rc::new(RefCell::new(Camera3D::fit_slice(
+                Vector3::new(nx, ny, nz),
+                ax,
+                slice_index.unwrap_or(0),
+                aspect.unwrap_or(1.0),
+                fov_deg.unwrap_or(45.0),
+            ))),
+        })
     }
 
-    #[wasm_bindgen(getter, js_name = scaleDb)]
-    pub fn scale_db(&self) -> f32 {
-        self.inner.scale_db
-    }
-
-    #[wasm_bindgen(setter, js_name = scaleDb)]
-    pub fn set_scale_db(&mut self, value: f32) {
-        self.inner.scale_db = value;
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn density(&self) -> f32 {
-        self.inner.density
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_density(&mut self, value: f32) {
-        self.inner.density = value;
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn yaw(&self) -> f32 {
-        self.inner.yaw
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_yaw(&mut self, value: f32) {
-        self.inner.yaw = value;
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn pitch(&self) -> f32 {
-        self.inner.pitch
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_pitch(&mut self, value: f32) {
-        self.inner.pitch = value;
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn distance(&self) -> Option<f32> {
-        self.inner.distance
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_distance(&mut self, value: Option<f32>) {
-        self.inner.distance = value;
-    }
-
-    #[wasm_bindgen(getter, js_name = fovDeg)]
-    pub fn fov_deg(&self) -> f32 {
-        self.inner.fov_deg
-    }
-
-    #[wasm_bindgen(setter, js_name = fovDeg)]
-    pub fn set_fov_deg(&mut self, value: f32) {
-        self.inner.fov_deg = value;
-    }
-
-    #[wasm_bindgen(getter, js_name = showBounds)]
-    pub fn show_bounds(&self) -> bool {
-        self.inner.show_bounds
-    }
-
-    #[wasm_bindgen(setter, js_name = showBounds)]
-    pub fn set_show_bounds(&mut self, value: bool) {
-        self.inner.show_bounds = value;
-    }
-
-    #[wasm_bindgen(js_name = setClipBounds)]
-    pub fn set_clip_bounds(
-        &mut self,
-        min_x: f32,
-        min_y: f32,
-        min_z: f32,
-        max_x: f32,
-        max_y: f32,
-        max_z: f32,
-    ) {
-        self.inner.clip_min = [min_x, min_y, min_z];
-        self.inner.clip_max = [max_x, max_y, max_z];
+    #[wasm_bindgen(js_name = fitInPlace)]
+    pub fn fit_in_place(&self, nx: usize, ny: usize, nz: usize) {
+        self.inner
+            .borrow_mut()
+            .fit_in_place(Vector3::new(nx, ny, nz));
     }
 
     #[wasm_bindgen(js_name = lookAt)]
     pub fn look_at(
-        &mut self,
+        &self,
         pos_x: f32,
         pos_y: f32,
         pos_z: f32,
         tgt_x: f32,
         tgt_y: f32,
         tgt_z: f32,
-    ) {
-        let dx = pos_x - tgt_x;
-        let dy = pos_y - tgt_y;
-        let dz = pos_z - tgt_z;
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.1);
-        self.inner.target = Some([tgt_x, tgt_y, tgt_z]);
-        self.inner.distance = Some(dist);
-        self.inner.pitch = (dy / dist).clamp(-1.0, 1.0).asin().clamp(-1.55, 1.55);
-        self.inner.yaw = dx.atan2(dz);
+    ) -> Result<(), JsValue> {
+        if !self
+            .inner
+            .borrow_mut()
+            .look_at([pos_x, pos_y, pos_z], [tgt_x, tgt_y, tgt_z])
+        {
+            return Err(js_err("position and target must not be identical"));
+        }
+        Ok(())
     }
-}
 
-impl Default for WasmVolumeCamera {
-    fn default() -> Self {
-        Self::new()
+    #[wasm_bindgen(js_name = setTarget)]
+    pub fn set_target(&self, x: f32, y: f32, z: f32) {
+        self.inner.borrow_mut().target = [x, y, z];
     }
-}
 
-/// Camera and rendering configuration for 2D Z-slice renders.
-#[wasm_bindgen(js_name = SliceCamera)]
-#[derive(Clone)]
-pub struct WasmSliceCamera {
-    inner: SliceCameraConfig,
-}
-
-#[wasm_bindgen(js_class = SliceCamera)]
-impl WasmSliceCamera {
-    #[wasm_bindgen(constructor)]
-    pub fn new() -> Self {
+    pub fn copy(&self) -> Self {
         Self {
-            inner: SliceCameraConfig::default(),
+            inner: Rc::new(RefCell::new(*self.inner.borrow())),
         }
     }
 
+    #[wasm_bindgen(getter)]
+    pub fn yaw(&self) -> f32 {
+        self.inner.borrow().yaw
+    }
     #[wasm_bindgen(setter)]
-    pub fn set_quantity(&mut self, value: &str) -> Result<(), JsValue> {
-        self.inner.quantity = parse_quantity(value)?;
-        Ok(())
-    }
-
-    #[wasm_bindgen(setter)]
-    pub fn set_axis(&mut self, value: &str) -> Result<(), JsValue> {
-        self.inner.axis = parse_axis(value)?;
-        Ok(())
-    }
-
-    #[wasm_bindgen(getter, js_name = zSlice)]
-    pub fn z_slice(&self) -> usize {
-        self.inner.z_slice
-    }
-
-    #[wasm_bindgen(setter, js_name = zSlice)]
-    pub fn set_z_slice(&mut self, value: usize) {
-        self.inner.z_slice = value;
-    }
-
-    #[wasm_bindgen(getter, js_name = scaleDb)]
-    pub fn scale_db(&self) -> f32 {
-        self.inner.scale_db
-    }
-
-    #[wasm_bindgen(setter, js_name = scaleDb)]
-    pub fn set_scale_db(&mut self, value: f32) {
-        self.inner.scale_db = value;
+    pub fn set_yaw(&self, v: f32) {
+        self.inner.borrow_mut().yaw = v;
     }
 
     #[wasm_bindgen(getter)]
-    pub fn zoom(&self) -> Option<f32> {
-        self.inner.zoom
+    pub fn pitch(&self) -> f32 {
+        self.inner.borrow().pitch
+    }
+    #[wasm_bindgen(setter)]
+    pub fn set_pitch(&self, v: f32) {
+        self.inner.borrow_mut().pitch = v;
     }
 
+    #[wasm_bindgen(getter)]
+    pub fn distance(&self) -> f32 {
+        self.inner.borrow().distance
+    }
     #[wasm_bindgen(setter)]
-    pub fn set_zoom(&mut self, value: Option<f32>) {
-        self.inner.zoom = value;
+    pub fn set_distance(&self, v: f32) {
+        self.inner.borrow_mut().distance = v;
+    }
+
+    #[wasm_bindgen(getter, js_name = fovDeg)]
+    pub fn fov_deg(&self) -> f32 {
+        self.inner.borrow().fov_deg
+    }
+    #[wasm_bindgen(setter, js_name = fovDeg)]
+    pub fn set_fov_deg(&self, v: f32) {
+        self.inner.borrow_mut().fov_deg = v;
     }
 }
 
-impl Default for WasmSliceCamera {
+impl Default for WasmCamera3D {
     fn default() -> Self {
         Self::new()
     }
 }
 
-enum InnerFieldRenderer {
-    Volume(VolumeRenderer),
-    Slice(SliceRenderer),
+fn wasm_far_field_to_pattern(
+    ff: &FarFieldResult,
+    n_theta: usize,
+    n_phi: usize,
+    freq_idx: usize,
+    title: Option<String>,
+) -> Result<RadiationPattern3DData, JsValue> {
+    if n_theta < 2 || n_phi < 3 {
+        return Err(js_err("nTheta must be >= 2 and nPhi must be >= 3"));
+    }
+    if freq_idx >= ff.freqs_hz.len() {
+        return Err(js_err(format!("freqIdx {freq_idx} out of bounds")));
+    }
+    let na = n_theta * n_phi;
+    if ff.theta_rad.len() != na {
+        return Err(js_err(format!(
+            "FarFieldResult has {} angles, expected nTheta * nPhi = {na}",
+            ff.theta_rad.len()
+        )));
+    }
+    let start = freq_idx * na;
+    let end = start + na;
+    if end > ff.directivity_dbi.len() {
+        return Err(js_err("FarFieldResult directivity buffer shorter than expected"));
+    }
+    let freq_hz = ff.freqs_hz[freq_idx];
+    let theta_rad: Vec<f64> = (0..n_theta)
+        .map(|it| std::f64::consts::PI * (it as f64) / ((n_theta - 1) as f64))
+        .collect();
+    let phi_rad: Vec<f64> = (0..n_phi)
+        .map(|ip| 2.0 * std::f64::consts::PI * (ip as f64) / ((n_phi - 1) as f64))
+        .collect();
+    Ok(RadiationPattern3DData {
+        title: title.unwrap_or_else(|| format!("3D Radiation Lobe @ {:.2} GHz", freq_hz * 1e-9)),
+        freq_hz,
+        n_theta,
+        n_phi,
+        theta_rad,
+        phi_rad,
+        directivity_dbi: ff.directivity_dbi[start..end].to_vec(),
+        radiated_power_w: ff.radiated_power.get(freq_idx).copied().unwrap_or(0.0),
+    })
 }
 
-impl FieldRenderShader for InnerFieldRenderer {
+enum InnerFieldRenderer {
+    Volume(VolumeLayer),
+    Slice(Slice3DLayer),
+    Lobe(Lobe3DLayer),
+    Overlay(OverlayLayer),
+}
+
+struct SharedFieldRenderer {
+    camera: Rc<RefCell<Camera3D>>,
+    layer: InnerFieldRenderer,
+}
+
+impl FieldRenderShader for SharedFieldRenderer {
     fn encode_render(
         &mut self,
         stream: &GpuStream,
@@ -2262,16 +2297,31 @@ impl FieldRenderShader for InnerFieldRenderer {
         target_view: &wgpu::TextureView,
         spec: TextureSpec,
     ) -> ec_fdtd_3d::FdtdResult<()> {
-        match self {
-            Self::Volume(r) => r.encode_render(stream, field_data, target_view, spec),
-            Self::Slice(r) => r.encode_render(stream, field_data, target_view, spec),
+        let cam = *self.camera.borrow();
+        match &mut self.layer {
+            InnerFieldRenderer::Volume(r) => {
+                r.camera = cam;
+                r.encode_render(stream, field_data, target_view, spec)
+            }
+            InnerFieldRenderer::Slice(r) => {
+                r.camera = cam;
+                r.encode_render(stream, field_data, target_view, spec)
+            }
+            InnerFieldRenderer::Lobe(r) => {
+                r.camera = cam;
+                r.encode_render(stream, field_data, target_view, spec)
+            }
+            InnerFieldRenderer::Overlay(r) => {
+                r.camera = cam;
+                r.encode_render(stream, field_data, target_view, spec)
+            }
         }
     }
 }
 
-/// Reusable GPU 2D RGBA8 render target that composes with `sim.render(renderer, target)` /
-/// `fieldData.render(stream, renderer, target)` and explicit CPU readback via
-/// `target.readToCpu(stream)`.
+/// Reusable GPU 2D RGBA8 render target that composes with `sim.render(renderer, target)`,
+/// `fieldData.render(stream, renderer, target)`, explicit `target.clear(stream, ...)`, and
+/// stream-ordered CPU readback via `target.readToCpu(stream)`.
 #[wasm_bindgen(js_name = RenderTarget)]
 pub struct WasmRenderTarget {
     inner: RenderTarget,
@@ -2299,6 +2349,25 @@ impl WasmRenderTarget {
         self.inner.resize(width, height).map_err(js_err)
     }
 
+    pub fn clear(
+        &self,
+        stream: &WasmGpuStream,
+        r: Option<f32>,
+        g: Option<f32>,
+        b: Option<f32>,
+        a: Option<f32>,
+    ) {
+        self.inner.clear(
+            &stream.inner,
+            [
+                r.unwrap_or(0.02),
+                g.unwrap_or(0.03),
+                b.unwrap_or(0.06),
+                a.unwrap_or(1.0),
+            ],
+        );
+    }
+
     #[wasm_bindgen(js_name = readToCpu)]
     pub fn read_to_cpu(&self, stream: &WasmGpuStream) -> Result<Promise, JsValue> {
         let rb = self.inner.read_to_cpu(&stream.inner).map_err(js_err)?;
@@ -2309,63 +2378,285 @@ impl WasmRenderTarget {
     }
 }
 
-/// GPU field renderer (`FieldRenderer.volume(camera?)` or `FieldRenderer.slice(camera?)`)
-/// passed to `sim.render(renderer, target)`, `fieldData.render(stream, renderer, target)`,
-/// or `canvas.render(renderer)`.
-///
-/// Lazily caches its GPU pipelines, uniform buffers, and intermediate 3D textures across frames.
+/// Composable GPU field renderer (`FieldRenderer.volume(camera?)`, `FieldRenderer.slice(camera?)`,
+/// `FieldRenderer.lobe(camera?)`, `FieldRenderer.overlay(camera?)`) passed to
+/// `sim.render(renderer, target)`, `fieldData.render(stream, renderer, target)`, or
+/// `canvas.draw(renderer)`.
 #[wasm_bindgen(js_name = FieldRenderer)]
 pub struct WasmFieldRenderer {
-    inner: InnerFieldRenderer,
+    inner: SharedFieldRenderer,
 }
 
 #[wasm_bindgen(js_class = FieldRenderer)]
 impl WasmFieldRenderer {
-    pub fn volume(camera: Option<WasmVolumeCamera>) -> Self {
-        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+    pub fn volume(camera: Option<WasmCamera3D>, opacity: Option<f32>) -> Self {
+        let cam = camera.unwrap_or_default().inner;
+        let mut layer = VolumeLayer::default();
+        if let Some(op) = opacity {
+            layer.opacity = op.clamp(0.0, 1.0);
+        }
         Self {
-            inner: InnerFieldRenderer::Volume(VolumeRenderer::new(cfg)),
+            inner: SharedFieldRenderer {
+                camera: cam,
+                layer: InnerFieldRenderer::Volume(layer),
+            },
         }
     }
 
-    pub fn slice(camera: Option<WasmSliceCamera>) -> Self {
-        let cfg = camera.map(|c| c.inner).unwrap_or_default();
+    pub fn slice(
+        camera: Option<WasmCamera3D>,
+        slice_axis: Option<String>,
+        slice_index: Option<usize>,
+        opacity: Option<f32>,
+    ) -> Result<Self, JsValue> {
+        let cam = camera.unwrap_or_default().inner;
+        let mut layer = Slice3DLayer::default();
+        layer.visible = true;
+        if let Some(ax) = slice_axis {
+            layer.slice_axis = parse_axis(&ax)?;
+        }
+        if let Some(idx) = slice_index {
+            layer.slice_index = idx;
+        }
+        if let Some(op) = opacity {
+            layer.opacity = op.clamp(0.0, 1.0);
+        }
+        Ok(Self {
+            inner: SharedFieldRenderer {
+                camera: cam,
+                layer: InnerFieldRenderer::Slice(layer),
+            },
+        })
+    }
+
+    pub fn lobe(camera: Option<WasmCamera3D>, opacity: Option<f32>) -> Self {
+        let cam = camera.unwrap_or_default().inner;
+        let mut layer = Lobe3DLayer::default();
+        if let Some(op) = opacity {
+            layer.opacity = op.clamp(0.0, 1.0);
+        }
         Self {
-            inner: InnerFieldRenderer::Slice(SliceRenderer::new(cfg)),
+            inner: SharedFieldRenderer {
+                camera: cam,
+                layer: InnerFieldRenderer::Lobe(layer),
+            },
         }
     }
 
-    #[wasm_bindgen(js_name = setVolumeCamera)]
-    pub fn set_volume_camera(&mut self, camera: WasmVolumeCamera) -> Result<(), JsValue> {
-        match &mut self.inner {
-            InnerFieldRenderer::Volume(r) => {
-                r.config = camera.inner;
-                Ok(())
-            }
-            InnerFieldRenderer::Slice(_) => Err(js_err(
-                "setVolumeCamera() can only be called on a volume FieldRenderer",
-            )),
+    pub fn overlay(camera: Option<WasmCamera3D>) -> Self {
+        let cam = camera.unwrap_or_default().inner;
+        Self {
+            inner: SharedFieldRenderer {
+                camera: cam,
+                layer: InnerFieldRenderer::Overlay(OverlayLayer::default()),
+            },
         }
     }
 
-    #[wasm_bindgen(js_name = setSliceCamera)]
-    pub fn set_slice_camera(&mut self, camera: WasmSliceCamera) -> Result<(), JsValue> {
-        match &mut self.inner {
-            InnerFieldRenderer::Slice(r) => {
-                r.config = camera.inner;
-                Ok(())
-            }
-            InnerFieldRenderer::Volume(_) => Err(js_err(
-                "setSliceCamera() can only be called on a slice FieldRenderer",
-            )),
+    #[wasm_bindgen(getter)]
+    pub fn camera(&self) -> WasmCamera3D {
+        WasmCamera3D {
+            inner: Rc::clone(&self.inner.camera),
         }
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_camera(&mut self, camera: WasmCamera3D) {
+        self.inner.camera = camera.inner;
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn visible(&self) -> bool {
+        match &self.inner.layer {
+            InnerFieldRenderer::Volume(r) => r.visible,
+            InnerFieldRenderer::Slice(r) => r.visible,
+            InnerFieldRenderer::Lobe(r) => r.visible,
+            InnerFieldRenderer::Overlay(r) => r.visible,
+        }
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_visible(&mut self, visible: bool) {
+        match &mut self.inner.layer {
+            InnerFieldRenderer::Volume(r) => r.visible = visible,
+            InnerFieldRenderer::Slice(r) => r.visible = visible,
+            InnerFieldRenderer::Lobe(r) => r.visible = visible,
+            InnerFieldRenderer::Overlay(r) => r.visible = visible,
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn opacity(&self) -> f32 {
+        match &self.inner.layer {
+            InnerFieldRenderer::Volume(r) => r.opacity,
+            InnerFieldRenderer::Slice(r) => r.opacity,
+            InnerFieldRenderer::Lobe(r) => r.opacity,
+            InnerFieldRenderer::Overlay(r) => r.opacity,
+        }
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_opacity(&mut self, opacity: f32) {
+        let op = opacity.clamp(0.0, 1.0);
+        match &mut self.inner.layer {
+            InnerFieldRenderer::Volume(r) => r.opacity = op,
+            InnerFieldRenderer::Slice(r) => r.opacity = op,
+            InnerFieldRenderer::Lobe(r) => r.opacity = op,
+            InnerFieldRenderer::Overlay(r) => r.opacity = op,
+        }
+    }
+
+    #[wasm_bindgen(js_name = configureVolume)]
+    pub fn configure_volume(
+        &mut self,
+        quantity: Option<String>,
+        axis: Option<String>,
+        scale_db: Option<f32>,
+        density: Option<f32>,
+        show_bounds: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let InnerFieldRenderer::Volume(v) = &mut self.inner.layer else {
+            return Err(js_err("configureVolume() requires a volume FieldRenderer"));
+        };
+        if let Some(q) = quantity {
+            v.quantity = parse_quantity(&q)?;
+        }
+        if let Some(ax) = axis {
+            v.axis = parse_axis(&ax)?;
+        }
+        if let Some(db) = scale_db {
+            v.scale_db = db;
+        }
+        if let Some(d) = density {
+            v.density = d;
+        }
+        if let Some(sb) = show_bounds {
+            v.show_bounds = sb;
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = configureSlice)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn configure_slice(
+        &mut self,
+        slice_axis: Option<String>,
+        slice_index: Option<usize>,
+        quantity: Option<String>,
+        field_axis: Option<String>,
+        scale_db: Option<f32>,
+        xray: Option<bool>,
+        show_border: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let InnerFieldRenderer::Slice(s) = &mut self.inner.layer else {
+            return Err(js_err("configureSlice() requires a slice FieldRenderer"));
+        };
+        if let Some(ax) = slice_axis {
+            s.slice_axis = parse_axis(&ax)?;
+        }
+        if let Some(idx) = slice_index {
+            s.slice_index = idx;
+        }
+        if let Some(q) = quantity {
+            s.quantity = parse_quantity(&q)?;
+        }
+        if let Some(fax) = field_axis {
+            s.field_axis = parse_axis(&fax)?;
+        }
+        if let Some(db) = scale_db {
+            s.scale_db = db;
+        }
+        if let Some(x) = xray {
+            s.xray_transparency = x;
+        }
+        if let Some(b) = show_border {
+            s.show_border = b;
+        }
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = setRadiationPattern)]
+    pub fn set_radiation_pattern(
+        &mut self,
+        far_field: Option<WasmFarFieldResult>,
+        n_theta: usize,
+        n_phi: usize,
+        freq_idx: Option<usize>,
+        title: Option<String>,
+    ) -> Result<(), JsValue> {
+        let InnerFieldRenderer::Lobe(l) = &mut self.inner.layer else {
+            return Err(js_err("setRadiationPattern() requires a lobe FieldRenderer"));
+        };
+        let pat = match far_field {
+            Some(ff) => Some(wasm_far_field_to_pattern(
+                &ff.inner,
+                n_theta,
+                n_phi,
+                freq_idx.unwrap_or(0),
+                title,
+            )?),
+            None => None,
+        };
+        l.set_pattern(pat);
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = colorbarRange)]
+    pub fn colorbar_range(&self) -> Result<Option<Float64Array>, JsValue> {
+        let InnerFieldRenderer::Lobe(l) = &self.inner.layer else {
+            return Err(js_err("colorbarRange() requires a lobe FieldRenderer"));
+        };
+        Ok(l.colorbar_range()
+            .map(|(lo, hi, dyn_db)| Float64Array::from([lo, hi, dyn_db].as_slice())))
+    }
+
+    #[wasm_bindgen(js_name = setLobeColorbar)]
+    pub fn set_lobe_colorbar(
+        &mut self,
+        min_db: Option<f64>,
+        max_db: Option<f64>,
+        dynamic_range_db: Option<f64>,
+    ) -> Result<(), JsValue> {
+        let InnerFieldRenderer::Overlay(o) = &mut self.inner.layer else {
+            return Err(js_err("setLobeColorbar() requires an overlay FieldRenderer"));
+        };
+        o.lobe_colorbar = match (min_db, max_db, dynamic_range_db) {
+            (Some(lo), Some(hi), Some(dyn_db)) => Some((lo, hi, dyn_db)),
+            _ => None,
+        };
+        Ok(())
+    }
+
+    #[wasm_bindgen(js_name = syncOverlays)]
+    pub fn sync_overlays(
+        &mut self,
+        sim: &WasmSimulation,
+        labels: Option<bool>,
+    ) -> Result<(), JsValue> {
+        let InnerFieldRenderer::Overlay(o) = &mut self.inner.layer else {
+            return Err(js_err("syncOverlays() requires an overlay FieldRenderer"));
+        };
+        let mut vis = OverlayVisibility::default();
+        if let Some(l) = labels {
+            vis.labels = l;
+        }
+        o.scene_overlay = Some(SceneOverlay::from_simulation(&sim.inner));
+        o.visibility = vis;
+        Ok(())
     }
 }
 
 /// Zero-copy WebGPU `<canvas>` renderer bound to `(FieldData, GpuStream, HTMLCanvasElement)`.
 ///
-/// Renders any [`FieldRenderer`] (3D ray-marched volume or 2D Z-slice) directly into the canvas
-/// swapchain texture in stream order with `Simulation.step()`, with zero CPU readbacks.
+/// Supports both single-layer `canvas.render(renderer)` and multi-layer compositing:
+/// ```js
+/// if (canvas.beginFrame(0.02, 0.03, 0.06, 1.0)) {
+///     canvas.draw(volume);
+///     if (showSlice) canvas.draw(slice);
+///     if (showOverlay) canvas.draw(overlay);
+///     canvas.present();
+/// }
+/// ```
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen(js_name = CanvasRenderer)]
 pub struct WasmCanvasRenderer {
@@ -2373,6 +2664,7 @@ pub struct WasmCanvasRenderer {
     stream: GpuStream,
     surface: wgpu::Surface<'static>,
     surface_config: wgpu::SurfaceConfiguration,
+    active_frame: Option<(wgpu::SurfaceTexture, wgpu::TextureView)>,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -2417,10 +2709,12 @@ impl WasmCanvasRenderer {
             stream: stream.inner.clone(),
             surface,
             surface_config,
+            active_frame: None,
         })
     }
 
     pub fn resize(&mut self, width: u32, height: u32) -> Result<(), JsValue> {
+        self.active_frame = None;
         let w = width.max(1);
         let h = height.max(1);
         self.surface_config.width = w;
@@ -2448,23 +2742,87 @@ impl WasmCanvasRenderer {
         }
     }
 
-    pub fn render(&mut self, renderer: &mut WasmFieldRenderer) -> Result<(), JsValue> {
+    /// Acquires the next swapchain frame and clears it to `(r, g, b, a)`. Returns `false` if the
+    /// canvas was temporarily occluded/outdated.
+    #[wasm_bindgen(js_name = beginFrame)]
+    pub fn begin_frame(
+        &mut self,
+        r: Option<f32>,
+        g: Option<f32>,
+        b: Option<f32>,
+        a: Option<f32>,
+    ) -> Result<bool, JsValue> {
+        self.active_frame = None;
         let Some(frame) = self.acquire_surface_texture()? else {
-            return Ok(());
+            return Ok(false);
         };
-        let target = frame
+        let view = frame
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
+        let rgba = [
+            r.unwrap_or(0.02),
+            g.unwrap_or(0.03),
+            b.unwrap_or(0.06),
+            a.unwrap_or(1.0),
+        ];
+        self.stream.with_encoder(|encoder| {
+            let _ = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("canvas_renderer:clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color {
+                            r: rgba[0] as f64,
+                            g: rgba[1] as f64,
+                            b: rgba[2] as f64,
+                            a: rgba[3] as f64,
+                        }),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+        });
+        self.active_frame = Some((frame, view));
+        Ok(true)
+    }
+
+    /// Composites `renderer` into the active swapchain frame opened by `beginFrame()`.
+    pub fn draw(&mut self, renderer: &mut WasmFieldRenderer) -> Result<(), JsValue> {
+        let Some((_, view)) = self.active_frame.as_ref() else {
+            return Err(js_err("draw() requires an active frame from beginFrame()"));
+        };
         let spec = TextureSpec {
             width: self.surface_config.width,
             height: self.surface_config.height,
             format: self.surface_config.format,
         };
         self.field_data
-            .render(&self.stream, &mut renderer.inner, (&target, spec))
-            .map_err(js_err)?;
+            .render(&self.stream, &mut renderer.inner, (view, spec))
+            .map_err(js_err)
+    }
+
+    /// Flushes the GPU stream and presents the active swapchain frame opened by `beginFrame()`.
+    pub fn present(&mut self) -> Result<(), JsValue> {
+        let Some((frame, _)) = self.active_frame.take() else {
+            return Ok(());
+        };
         self.stream.flush();
         self.stream.context().queue.present(frame);
+        Ok(())
+    }
+
+    /// Convenience single-layer render: `beginFrame()`, `draw(renderer)`, `present()`.
+    pub fn render(&mut self, renderer: &mut WasmFieldRenderer) -> Result<(), JsValue> {
+        if self.begin_frame(None, None, None, None)? {
+            self.draw(renderer)?;
+            self.present()?;
+        }
         Ok(())
     }
 }

@@ -24,9 +24,9 @@ pub struct GridSize {
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Scale {
     pub linear: f32,
-    pub _pad_y: f32,
-    pub _pad_z: f32,
-    pub _pad_w: f32,
+    pub offset_x: u32,
+    pub offset_y: u32,
+    pub offset_z: u32,
 }
 
 #[repr(C)]
@@ -123,6 +123,34 @@ impl ComputeCopyToTexture3DEdge {
         current: &Vector3<&NdGpuArray<f32, 3>>,
         scale: f32,
     ) {
+        self.encode_pass_subvolume(
+            stream,
+            volume_view,
+            topology,
+            params,
+            grid_size,
+            [0, 0, 0],
+            grid_size,
+            current,
+            scale,
+        );
+    }
+
+    /// Stream-ordered copy of a subvolume (e.g. a single 1-voxel-thick slice) starting at
+    /// `offset` with extent `dispatch_size` into `volume_view`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn encode_pass_subvolume(
+        &mut self,
+        stream: &gpu_common::GpuStream,
+        volume_view: &wgpu::TextureView,
+        topology: Topology3D,
+        params: &mut GpuBufferBinding<Params>,
+        grid_size: [usize; 3],
+        offset: [usize; 3],
+        dispatch_size: [usize; 3],
+        current: &Vector3<&NdGpuArray<f32, 3>>,
+        scale: f32,
+    ) {
         assert!(topology.is_edge(), "edge-current shader only supports edge topology");
         let [nx, ny, nz] = grid_size;
         params.cpu.grid_size = GridSize {
@@ -133,9 +161,9 @@ impl ComputeCopyToTexture3DEdge {
         };
         params.cpu.scale = Scale {
             linear: scale,
-            _pad_y: 0.0,
-            _pad_z: 0.0,
-            _pad_w: 0.0,
+            offset_x: offset[0] as u32,
+            offset_y: offset[1] as u32,
+            offset_z: offset[2] as u32,
         };
         params
             .stage_write(stream)
@@ -161,6 +189,7 @@ impl ComputeCopyToTexture3DEdge {
             ],
         });
 
+        let [dx, dy, dz] = dispatch_size;
         stream.with_encoder(|encoder| {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(&format!("{}:compute_pass", self.label)),
@@ -169,9 +198,9 @@ impl ComputeCopyToTexture3DEdge {
             pass.set_pipeline(&pipeline);
             pass.set_bind_group(0, &bind_group, &[]);
             pass.dispatch_workgroups(
-                nx.div_ceil(4) as u32,
-                ny.div_ceil(4) as u32,
-                nz.div_ceil(4) as u32,
+                dx.div_ceil(4) as u32,
+                dy.div_ceil(4) as u32,
+                dz.div_ceil(4) as u32,
             );
         });
     }
@@ -199,9 +228,9 @@ impl ComputeCopyToTexture3DEdge {
         };
         params.cpu.scale = Scale {
             linear: scale,
-            _pad_y: 0.0,
-            _pad_z: 0.0,
-            _pad_w: 0.0,
+            offset_x: 0,
+            offset_y: 0,
+            offset_z: 0,
         };
         params.write(queue);
 

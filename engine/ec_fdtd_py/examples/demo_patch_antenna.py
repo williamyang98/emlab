@@ -26,7 +26,10 @@ import argparse
 import asyncio
 from dataclasses import dataclass
 import math
+from pathlib import Path
+import struct
 import time
+import zlib
 
 import numpy as np
 from numpy.typing import NDArray
@@ -381,8 +384,9 @@ def evaluate_patch_result(
 
     ntff_freqs_ghz = ntff_freqs_hz * 1e-9
     theta_deg = np.degrees(e_cut.theta_rad)
-    e_plane_dbi = e_cut.directivity_dbi[0]
-    h_plane_dbi = h_cut.directivity_dbi[0]
+    e_plane_dbi = e_cut.directivity_dbi[0][:181]
+    h_plane_dbi = h_cut.directivity_dbi[0][:181]
+    theta_deg = np.degrees(e_cut.theta_rad[:181])
 
     directivity_max_dbi = float(max(np.max(e_plane_dbi[:91]), np.max(h_plane_dbi[:91])))
     fbr_db = float(e_plane_dbi[0] - e_plane_dbi[-1])
@@ -470,9 +474,11 @@ def push_live_report(
     v_t: NDArray[np.float64],
     i_t: NDArray[np.float64],
     far_field_cuts: tuple[ec_fdtd.FarFieldResult, ec_fdtd.FarFieldResult] | None = None,
+    far_field_sphere: ec_fdtd.FarFieldResult | None = None,
+    sphere_shape: tuple[int, int] = (49, 97),
     final_result: PatchAntennaResult | None = None,
 ) -> None:
-    """Update the visualiser report panel with live |S11(f)|, GPU far-field patterns, and V1(t)."""
+    """Update the visualiser report panel with live |S11(f)|, 2D polar & 3D NTFF lobes, and V1(t)."""
     if len(v_t) < 32:
         return
 
@@ -494,17 +500,42 @@ def push_live_report(
     if far_field_cuts is not None:
         e_cut, h_cut = far_field_cuts
         f_plot_ghz = float(e_cut.freqs_hz[0]) * 1e-9
-        th_deg = np.degrees(e_cut.theta_rad)
+        n_half = min(181, len(e_cut.theta_rad))
+        th_deg = np.degrees(e_cut.theta_rad[:n_half])
         plots.append(
             (
                 f"Far-Field Directivity @ {f_plot_ghz:.2f} GHz (GPU NTFF)",
                 "Elevation Angle theta (deg)",
                 "Directivity (dBi)",
                 [
-                    ("E-Plane (phi=0 deg)", th_deg, e_cut.directivity_dbi[0]),
-                    ("H-Plane (phi=90 deg)", th_deg, h_cut.directivity_dbi[0], True),
+                    ("E-Plane (phi=0 deg)", th_deg, e_cut.directivity_dbi[0][:n_half]),
+                    ("H-Plane (phi=90 deg)", th_deg, h_cut.directivity_dbi[0][:n_half], True),
                 ],
             )
+        )
+        n_full = len(e_cut.directivity_dbi[0])
+        ang_360 = np.linspace(0.0, 360.0, n_full, dtype=np.float32)
+        win.set_polar_plots(
+            [
+                (
+                    f"Polar Radiation Pattern @ {f_plot_ghz:.2f} GHz",
+                    [
+                        ("E-Plane (XZ, phi=0/180)", ang_360, e_cut.directivity_dbi[0].astype(np.float32)),
+                        ("H-Plane (YZ, phi=90/270)", ang_360, h_cut.directivity_dbi[0].astype(np.float32), True),
+                    ],
+                )
+            ]
+        )
+
+    if far_field_sphere is not None:
+        n_th, n_ph = sphere_shape
+        f_sph_ghz = float(far_field_sphere.freqs_hz[0]) * 1e-9
+        win.set_radiation_pattern(
+            far_field_sphere,
+            n_theta=n_th,
+            n_phi=n_ph,
+            freq_idx=0,
+            title=f"Patch Antenna 3D Lobe @ {f_sph_ghz:.2f} GHz",
         )
 
     plots.append(
@@ -538,10 +569,31 @@ def push_live_report(
     win.set_report(summary=summary, info=info, metrics=metrics, plots=plots)
 
 
+def _write_rgba_png(path: Path, rgba: NDArray[np.uint8]) -> None:
+    """Minimal pure-Python RGBA PNG writer (zero external image library dependencies)."""
+    h, w, _ = rgba.shape
+    raw = b"".join(b"\x00" + rgba[y].tobytes() for y in range(h))
+
+    def chunk(tag: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(tag + payload) & 0xFFFF_FFFF
+        return struct.pack(">I", len(payload)) + tag + payload + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", zlib.compress(raw, level=6))
+        + chunk(b"IEND", b"")
+    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png)
+
+
 async def run_patch_antenna_demo(
     headless: bool,
     no_wait: bool,
     viewer: str,
+    save_scene_png: Path | None = None,
 ) -> PatchAntennaResult:
     """Run the 10 GHz inset-fed patch antenna simulation with live NTFF & S11 streaming."""
     spec = PatchAntennaSpec()
@@ -552,7 +604,10 @@ async def run_patch_antenna_demo(
     sim, source, port1, energy_probe, ntff_probe, pulse = build_patch_antenna(
         spec, ctx, ntff_freqs_hz
     )
-    step_probes = [*port1.handles(), ntff_probe]
+    step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [
+        *port1.handles(),
+        ntff_probe,
+    ]
 
     win: ec_fdtd.Window | None = None
     if not headless:
@@ -577,6 +632,8 @@ async def run_patch_antenna_demo(
     ntff_freqs_ghz = ntff_freqs_hz * 1e-9
     k_balanis = int(np.argmin(np.abs(ntff_freqs_ghz - spec.balanis_fr_hz() * 1e-9)))
     latest_cuts: tuple[ec_fdtd.FarFieldResult, ec_fdtd.FarFieldResult] | None = None
+    latest_sphere: ec_fdtd.FarFieldResult | None = None
+    sphere_shape = (49, 97)
 
     for start in range(0, spec.total_steps, chunk):
         end = min(start + chunk, spec.total_steps)
@@ -606,14 +663,30 @@ async def run_patch_antenna_demo(
                     )
                     f_res_live = float(fg_live[int(np.argmin(s11_live))])
                     k_live = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_live)))
-                e_t = sim.eval_ntff_phi_cut(ntff_probe, 0.0, n_theta=181, freq_indices=[k_live])
-                h_t = sim.eval_ntff_phi_cut(
-                    ntff_probe, 0.5 * math.pi, n_theta=181, freq_indices=[k_live]
+                e_t = sim.eval_ntff_full_phi_cut(ntff_probe, 0.0, n_half=181, freq_indices=[k_live])
+                h_t = sim.eval_ntff_full_phi_cut(
+                    ntff_probe, 0.5 * math.pi, n_half=181, freq_indices=[k_live]
+                )
+                s_t = sim.eval_ntff_sphere(
+                    ntff_probe,
+                    n_theta=sphere_shape[0],
+                    n_phi=sphere_shape[1],
+                    freq_indices=[k_live],
                 )
                 sim.flush()
-                e_cut_live, h_cut_live = await asyncio.gather(e_t, h_t)
+                e_cut_live, h_cut_live, sphere_live = await asyncio.gather(e_t, h_t, s_t)
                 latest_cuts = (e_cut_live, h_cut_live)
-            push_live_report(win, spec, sim, v_live, i_live, far_field_cuts=latest_cuts)
+                latest_sphere = sphere_live
+            push_live_report(
+                win,
+                spec,
+                sim,
+                v_live,
+                i_live,
+                far_field_cuts=latest_cuts,
+                far_field_sphere=latest_sphere,
+                sphere_shape=sphere_shape,
+            )
             if not win.poll(sim, timeout_ms=0.0, redraw=True):
                 break
         await asyncio.sleep(0.0)
@@ -627,13 +700,52 @@ async def run_patch_antenna_demo(
     f_res_ghz = float(freqs_ghz[int(np.argmin(s11_db))])
     ntff_res_idx = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_ghz)))
 
-    e_ticket = sim.eval_ntff_phi_cut(ntff_probe, 0.0, n_theta=181, freq_indices=[ntff_res_idx])
-    h_ticket = sim.eval_ntff_phi_cut(
-        ntff_probe, 0.5 * math.pi, n_theta=181, freq_indices=[ntff_res_idx]
+    e_ticket = sim.eval_ntff_full_phi_cut(ntff_probe, 0.0, n_half=181, freq_indices=[ntff_res_idx])
+    h_ticket = sim.eval_ntff_full_phi_cut(
+        ntff_probe, 0.5 * math.pi, n_half=181, freq_indices=[ntff_res_idx]
+    )
+    s_ticket = sim.eval_ntff_sphere(
+        ntff_probe,
+        n_theta=sphere_shape[0],
+        n_phi=sphere_shape[1],
+        freq_indices=[ntff_res_idx],
     )
     sim.flush()
-    e_cut, h_cut = await asyncio.gather(e_ticket, h_ticket)
+    e_cut, h_cut, sphere_res = await asyncio.gather(e_ticket, h_ticket, s_ticket)
     elapsed = time.perf_counter() - t0
+
+    if save_scene_png is not None:
+        render_target = ec_fdtd.RenderTarget(ctx, width=960, height=720)
+        cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
+        vol = ec_fdtd.VolumeRenderer(camera=cam)
+        slc = ec_fdtd.SliceRenderer(
+            camera=cam,
+            slice_axis="z",
+            slice_index=spec.z_gnd + 1,
+            scale_db=12.0,
+            xray_transparency=True,
+        )
+        lobe = ec_fdtd.LobeRenderer(camera=cam)
+        lobe.set_pattern(
+            sphere_res,
+            n_theta=sphere_shape[0],
+            n_phi=sphere_shape[1],
+            freq_idx=0,
+            title=f"Patch 3D Lobe @ {ntff_freqs_ghz[ntff_res_idx]:.2f} GHz",
+        )
+        overlay = ec_fdtd.OverlayRenderer(camera=cam, labels=True)
+        overlay.sync_from_simulation(sim)
+        overlay.lobe_colorbar = lobe.colorbar_range
+
+        render_target.clear(sim.stream())
+        sim.render(vol, render_target)
+        sim.render(slc, render_target)
+        sim.render(lobe, render_target)
+        sim.render(overlay, render_target)
+        sim.flush()
+        rgba = await render_target.read_to_cpu(sim.stream())
+        _write_rgba_png(save_scene_png, rgba)
+        print(f"Saved headless 4-layer composed render -> {save_scene_png}")
 
     result = evaluate_patch_result(
         spec=spec,
@@ -650,7 +762,15 @@ async def run_patch_antenna_demo(
 
     if win is not None and win.is_open:
         push_live_report(
-            win, spec, sim, v_t, i_t, far_field_cuts=(e_cut, h_cut), final_result=result
+            win,
+            spec,
+            sim,
+            v_t,
+            i_t,
+            far_field_cuts=(e_cut, h_cut),
+            far_field_sphere=sphere_res,
+            sphere_shape=sphere_shape,
+            final_result=result,
         )
         win.poll(sim, timeout_ms=0.0, redraw=True)
 
@@ -677,7 +797,13 @@ def main() -> None:
     )
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
-    parser.add_argument("--viewer", choices=["volume", "slice"], default="volume")
+    parser.add_argument("--viewer", choices=["volume", "scene", "slice", "lobe"], default="volume")
+    parser.add_argument(
+        "--save-scene-png",
+        type=Path,
+        default=None,
+        help="Optional output PNG path for a headless 4-layer composed render (volume + slice + 3D lobe + overlays)",
+    )
     args = parser.parse_args()
 
     result = asyncio.run(
@@ -685,6 +811,7 @@ def main() -> None:
             headless=args.headless,
             no_wait=args.no_wait,
             viewer=args.viewer,
+            save_scene_png=args.save_scene_png,
         )
     )
     if not result.passed:

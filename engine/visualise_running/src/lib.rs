@@ -14,8 +14,8 @@ pub use gpu_common::GpuContext;
 pub use visualiser_ui;
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
+    camera::Camera3D,
     driver::{CustomSimulationDriver, FieldDataInspector, SimulationDriver, StepAction},
-    renderers::{SliceCameraConfig, VolumeCameraConfig},
     overlays::OverlayVisibility,
     plot_panel::UiReport,
     running_driver::RunningSimDriver,
@@ -360,14 +360,9 @@ impl RunningWindow {
         self.inner.with_ui_mut(|ui| ui.set_viewer_kind(kind));
     }
 
-    pub fn set_volume_camera(&mut self, cfg: &VolumeCameraConfig) {
+    pub fn set_camera_3d(&mut self, camera: Camera3D) {
         self.inner
-            .with_ui_mut(|ui| ui.volume_viewer_mut().apply_camera_config(cfg));
-    }
-
-    pub fn set_slice_camera(&mut self, cfg: &SliceCameraConfig) {
-        self.inner
-            .with_ui_mut(|ui| ui.grid_viewer_mut().apply_camera_config(cfg));
+            .with_ui_mut(|ui| ui.scene_viewport_mut().set_camera(camera));
     }
 
     pub fn overlay_visibility(&mut self) -> OverlayVisibility {
@@ -381,6 +376,22 @@ impl RunningWindow {
 
     pub fn set_report(&mut self, report: UiReport) {
         self.inner.with_driver_mut(|d| d.set_report(report));
+    }
+
+    pub fn set_polar_plots(
+        &mut self,
+        polar_plots: Vec<visualiser_ui::plot_panel::UiPolarPlotData>,
+    ) {
+        self.inner
+            .with_driver_mut(|d| d.set_polar_plots(polar_plots));
+    }
+
+    pub fn set_radiation_pattern_3d(
+        &mut self,
+        pattern: Option<visualiser_ui::lobe_viewer::RadiationPattern3DData>,
+    ) {
+        self.inner
+            .with_driver_mut(|d| d.set_radiation_pattern_3d(pattern));
     }
 
     pub fn clear_report(&mut self) {

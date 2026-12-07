@@ -398,19 +398,39 @@ def build_microstrip_sim(
     return sim, src, pulse
 
 
-def program_volume_camera(
+def update_scene_for_frame(
+    cam: ec_fdtd.Camera3D,
+    vol_renderer: ec_fdtd.VolumeRenderer,
+    slice_renderer: ec_fdtd.SliceRenderer,
+    view: str,
     frame_idx: int,
     total_frames: int,
     grid_size: tuple[int, int, int],
-) -> ec_fdtd.VolumeCamera:
-    """Computes a smooth cinematic 3D camera + dynamic clip sweep for frame `frame_idx`."""
+    aspect: float,
+) -> None:
+    """Mutates the shared `Camera3D` (and clip/slice state) for frame `frame_idx`."""
     u = frame_idx / max(total_frames - 1, 1)
-    target, default_dist = ec_fdtd.VolumeCamera.fit_to_size(grid_size)
+    if view == "slice":
+        z_slice = int(round(6 + 3.0 * math.sin(math.pi * u)))
+        z_slice = max(0, min(grid_size[2] - 1, z_slice))
+        fitted = ec_fdtd.Camera3D.fit_slice(
+            grid_size, slice_axis="z", slice_index=z_slice, aspect=aspect
+        )
+        cam.target = fitted.target
+        cam.yaw = fitted.yaw
+        cam.pitch = fitted.pitch
+        cam.distance = fitted.distance
+        cam.fov_deg = fitted.fov_deg
+        slice_renderer.slice_index = z_slice
+        return
 
+    base = ec_fdtd.Camera3D.fit_to_grid(grid_size)
     # Orbit azimuth 140 degrees around the microstrip while undulating pitch & zooming in
-    yaw = -0.75 + u * (math.pi * 0.85)
-    pitch = 0.52 + 0.22 * math.sin(2.0 * math.pi * u)
-    distance = default_dist * (0.92 - 0.18 * math.sin(math.pi * u))
+    cam.target = base.target
+    cam.yaw = -0.75 + u * (math.pi * 0.85)
+    cam.pitch = 0.52 + 0.22 * math.sin(2.0 * math.pi * u)
+    cam.distance = base.distance * (0.92 - 0.18 * math.sin(math.pi * u))
+    cam.fov_deg = 42.0
 
     # Smooth cross-section Y-clip sweep in the middle third of the animation
     if 0.35 <= u <= 0.70:
@@ -418,34 +438,7 @@ def program_volume_camera(
         clip_y_max = 1.0 - 0.45 * math.sin(math.pi * phase)
     else:
         clip_y_max = 1.0
-
-    return ec_fdtd.VolumeCamera(
-        quantity="voltage",
-        axis="z",
-        scale_db=14.0,
-        density=0.22,
-        yaw=yaw,
-        pitch=pitch,
-        distance=distance,
-        target=target,
-        fov_deg=42.0,
-        clip_min=(0.0, 0.0, 0.0),
-        clip_max=(1.0, float(clip_y_max), 1.0),
-        show_bounds=True,
-    )
-
-
-def program_slice_camera(frame_idx: int, total_frames: int, nz: int) -> ec_fdtd.SliceCamera:
-    """Animates a 2D slice camera gently sweeping Z around the substrate midplane."""
-    u = frame_idx / max(total_frames - 1, 1)
-    z_slice = int(round(6 + 3.0 * math.sin(math.pi * u)))
-    z_slice = max(0, min(nz - 1, z_slice))
-    return ec_fdtd.SliceCamera(
-        quantity="voltage",
-        axis="z",
-        z_slice=z_slice,
-        scale_db=14.0,
-    )
+    vol_renderer.clip_max = (1.0, float(clip_y_max), 1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -488,11 +481,36 @@ def run_sync_render(
     sim, src, wave = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
-    vol_renderer = ec_fdtd.VolumeRenderer(program_volume_camera(0, total_frames, sim.size))
-    slice_renderer = ec_fdtd.SliceRenderer(program_slice_camera(0, total_frames, sim.size[2]))
+    aspect = width / max(height, 1)
+    cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
+    vol_renderer = ec_fdtd.VolumeRenderer(
+        camera=cam, quantity="voltage", axis="z", scale_db=14.0, density=0.22
+    )
+    slice_renderer = ec_fdtd.SliceRenderer(
+        camera=cam,
+        slice_axis="z",
+        slice_index=sim.size[2] // 2,
+        scale_db=14.0,
+        opacity=0.75 if view == "scene" else 1.0,
+        xray_transparency=(view == "scene"),
+    )
+    overlay_renderer = ec_fdtd.OverlayRenderer(camera=cam, labels=False)
+    overlay_renderer.sync_from_simulation(sim)
+
+    def render_frame(frame_idx: int) -> None:
+        update_scene_for_frame(
+            cam, vol_renderer, slice_renderer, view, frame_idx, total_frames, sim.size, aspect
+        )
+        target.clear(stream)
+        if view in ("volume", "scene"):
+            sim.render(vol_renderer, target)
+        if view in ("slice", "scene"):
+            sim.render(slice_renderer, target)
+        if view == "scene":
+            sim.render(overlay_renderer, target)
 
     # Warm-up shaders & textures before timing
-    sim.render(vol_renderer, target)
+    render_frame(0)
     _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
 
@@ -502,12 +520,7 @@ def run_sync_render(
         for v in wave[s0 : s0 + steps_per_frame]:
             sim.update_source(src, float(v))
             sim.step()
-        if view == "volume":
-            vol_renderer.camera = program_volume_camera(f, total_frames, sim.size)
-            sim.render(vol_renderer, target)
-        else:
-            slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
-            sim.render(slice_renderer, target)
+        render_frame(f)
         _frame = target.read_to_cpu(stream).wait()
     return time.perf_counter() - t0
 
@@ -529,11 +542,36 @@ async def run_async_streaming_render(
     sim, src, wave = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
-    vol_renderer = ec_fdtd.VolumeRenderer(program_volume_camera(0, total_frames, sim.size))
-    slice_renderer = ec_fdtd.SliceRenderer(program_slice_camera(0, total_frames, sim.size[2]))
+    aspect = width / max(height, 1)
+    cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
+    vol_renderer = ec_fdtd.VolumeRenderer(
+        camera=cam, quantity="voltage", axis="z", scale_db=14.0, density=0.22
+    )
+    slice_renderer = ec_fdtd.SliceRenderer(
+        camera=cam,
+        slice_axis="z",
+        slice_index=sim.size[2] // 2,
+        scale_db=14.0,
+        opacity=0.75 if view == "scene" else 1.0,
+        xray_transparency=(view == "scene"),
+    )
+    overlay_renderer = ec_fdtd.OverlayRenderer(camera=cam, labels=False)
+    overlay_renderer.sync_from_simulation(sim)
+
+    def render_frame(frame_idx: int) -> None:
+        update_scene_for_frame(
+            cam, vol_renderer, slice_renderer, view, frame_idx, total_frames, sim.size, aspect
+        )
+        target.clear(stream)
+        if view in ("volume", "scene"):
+            sim.render(vol_renderer, target)
+        if view in ("slice", "scene"):
+            sim.render(slice_renderer, target)
+        if view == "scene":
+            sim.render(overlay_renderer, target)
 
     # Warm-up pipelines before timing
-    sim.render(vol_renderer, target)
+    render_frame(0)
     _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
 
@@ -623,12 +661,7 @@ async def run_async_streaming_render(
                 for v in wave[s0 : s0 + steps_per_frame]:
                     sim.update_source(src, float(v))
                     sim.step()
-                if view == "volume":
-                    vol_renderer.camera = program_volume_camera(f, total_frames, sim.size)
-                    sim.render(vol_renderer, target)
-                else:
-                    slice_renderer.camera = program_slice_camera(f, total_frames, sim.size[2])
-                    sim.render(slice_renderer, target)
+                render_frame(f)
                 ticket = target.read_to_cpu(stream)
                 sim.flush()
                 # Backpressure: pauses GPU submission if `max_in_flight` readbacks are queued,
@@ -697,7 +730,7 @@ def main() -> None:
     parser.add_argument("--frames", type=int, default=72, help="Number of frames to render")
     parser.add_argument("--steps-per-frame", type=int, default=4, help="FDTD steps per frame")
     parser.add_argument("--fps", type=int, default=24, help="Exported video FPS")
-    parser.add_argument("--view", choices=["volume", "slice"], default="volume")
+    parser.add_argument("--view", choices=["volume", "slice", "scene"], default="volume")
     parser.add_argument(
         "--max-in-flight",
         type=int,

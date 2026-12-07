@@ -131,7 +131,7 @@ impl Default for VolumeLayer {
         Self {
             visible: true,
             opacity: 1.0,
-            clear_color: Some([0.02, 0.03, 0.06, 1.0]),
+            clear_color: None,
             camera: Camera3D::default(),
             quantity: Quantity::Voltage,
             axis: Axis3D::Z,

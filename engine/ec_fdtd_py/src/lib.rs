@@ -43,8 +43,8 @@ use crate::{
         parse_stride_2d, parse_stride_3d, parse_vec3_u32, parse_viewer_kind,
     },
     renderers::{
-        PyImageReadback, PyRenderTarget, PySliceCamera, PySliceRenderer, PyVolumeCamera,
-        PyVolumeRenderer, render_field_data_to_target,
+        PyCamera3D, PyImageReadback, PyLobeRenderer, PyOverlayRenderer, PyRenderTarget,
+        PySliceRenderer, PyVolumeRenderer, render_field_data_to_target,
     },
     streamer::{PyArrayReadback, PyFieldStreamer, PyStreamFrame, PyStreamFrameReadback},
     window::PyWindow,
@@ -2254,6 +2254,39 @@ impl PySimulation {
         Ok(PyFarFieldTicket::new(ticket))
     }
 
+    /// GPU-accelerated full 360° elevation plane cut at `phi_rad` (and opposite half `phi_rad + pi`).
+    #[pyo3(signature = (handle, phi_rad, n_half = 181, freq_indices = None))]
+    fn eval_ntff_full_phi_cut(
+        &mut self,
+        handle: &PyNtffProbeHandle,
+        phi_rad: f64,
+        n_half: usize,
+        freq_indices: Option<Vec<usize>>,
+    ) -> PyResult<PyFarFieldTicket> {
+        let ticket = self
+            .inner
+            .eval_ntff_full_phi_cut(&handle.inner, phi_rad, n_half, freq_indices.as_deref())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyFarFieldTicket::new(ticket))
+    }
+
+    /// GPU-accelerated full-sphere `(n_theta × n_phi)` far-field grid spanning `theta in [0, pi]`
+    /// and `phi in [0, 2*pi]` in row-major `[it * n_phi + ip]` order.
+    #[pyo3(signature = (handle, n_theta = 49, n_phi = 97, freq_indices = None))]
+    fn eval_ntff_sphere(
+        &mut self,
+        handle: &PyNtffProbeHandle,
+        n_theta: usize,
+        n_phi: usize,
+        freq_indices: Option<Vec<usize>>,
+    ) -> PyResult<PyFarFieldTicket> {
+        let ticket = self
+            .inner
+            .eval_ntff_sphere(&handle.inner, n_theta, n_phi, freq_indices.as_deref())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyFarFieldTicket::new(ticket))
+    }
+
     // --- Stream-ordered runtime field & circuit I/O ---
 
     /// Stream-ordered host-to-GPU write into a field (`Vx..Iz`) or equivalent-circuit parameter
@@ -2477,10 +2510,11 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVectorProbeTicket>()?;
     m.add_class::<PyWriteSpec>()?;
     m.add_class::<PyReadSpec>()?;
-    m.add_class::<PyVolumeCamera>()?;
-    m.add_class::<PySliceCamera>()?;
+    m.add_class::<PyCamera3D>()?;
     m.add_class::<PyVolumeRenderer>()?;
     m.add_class::<PySliceRenderer>()?;
+    m.add_class::<PyLobeRenderer>()?;
+    m.add_class::<PyOverlayRenderer>()?;
     m.add_class::<PyRenderTarget>()?;
     m.add_class::<PyImageReadback>()?;
     m.add_class::<PyArrayReadback>()?;

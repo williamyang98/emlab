@@ -188,11 +188,13 @@ def bench_sync_volume_render(
     sim, src, wave = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
+    cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
     vol = ec_fdtd.VolumeRenderer(
-        ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=14.0, density=0.22)
+        camera=cam, quantity="voltage", axis="z", scale_db=14.0, density=0.22
     )
 
     # Warm-up shaders & staging pool
+    target.clear(stream)
     sim.render(vol, target)
     _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
@@ -204,6 +206,7 @@ def bench_sync_volume_render(
         for v in wave[s0 : s0 + steps_per_capture]:
             sim.update_source(src, float(v))
             sim.step()
+        target.clear(stream)
         sim.render(vol, target)
         frame = target.read_to_cpu(stream).wait()
         checksum ^= int(frame[0, 0, 0])
@@ -227,11 +230,13 @@ async def bench_async_3stage_render(
     sim, src, wave = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
+    cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
     vol = ec_fdtd.VolumeRenderer(
-        ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=14.0, density=0.22)
+        camera=cam, quantity="voltage", axis="z", scale_db=14.0, density=0.22
     )
 
     # Warm-up shaders & staging pool
+    target.clear(stream)
     sim.render(vol, target)
     _ = target.read_to_cpu(stream).wait()
     sim.reset_fields()
@@ -268,6 +273,7 @@ async def bench_async_3stage_render(
                 for v in wave[s0 : s0 + steps_per_capture]:
                     sim.update_source(src, float(v))
                     sim.step()
+                target.clear(stream)
                 sim.render(vol, target)
                 ticket = target.read_to_cpu(stream)
                 sim.flush()

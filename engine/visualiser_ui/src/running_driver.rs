@@ -10,10 +10,14 @@ use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::{
     driver::{DriverStatus, SimulationDriver},
+    lobe_viewer::RadiationPattern3DData,
     overlays::{
         OverlayVisibility, SceneOverlay, format_length_si, format_time_si, render_overlays_widget,
     },
-    plot_panel::{UiReport, render_metrics_table, render_overall_badge, render_plots_panel},
+    plot_panel::{
+        PolarPlotState, UiPolarPlotData, UiReport, render_metrics_table, render_overall_badge,
+        render_plots_panel, render_polar_plot,
+    },
 };
 
 /// Live running-simulation inspector backend for `visualise_running`.
@@ -29,6 +33,9 @@ pub struct RunningSimDriver {
     suggested_z: usize,
     current_step: usize,
     report: UiReport,
+    polar_plots: Vec<UiPolarPlotData>,
+    polar_state: PolarPlotState,
+    radiation_pattern: Option<RadiationPattern3DData>,
     selected_plot_idx: usize,
     grid_rebind_needed: bool,
 }
@@ -53,6 +60,9 @@ impl RunningSimDriver {
             suggested_z: z,
             current_step: sim.current_step(),
             report: UiReport::default(),
+            polar_plots: Vec::new(),
+            polar_state: PolarPlotState::default(),
+            radiation_pattern: None,
             selected_plot_idx: 0,
             grid_rebind_needed: false,
         }
@@ -122,13 +132,28 @@ impl RunningSimDriver {
 
     pub fn set_report(&mut self, report: UiReport) {
         self.report = report;
-        if self.selected_plot_idx >= self.report.plots.len() {
+        let total = self.report.plots.len() + self.polar_plots.len();
+        if self.selected_plot_idx >= total {
             self.selected_plot_idx = 0;
         }
     }
 
+    pub fn set_polar_plots(&mut self, polar_plots: Vec<UiPolarPlotData>) {
+        self.polar_plots = polar_plots;
+        let total = self.report.plots.len() + self.polar_plots.len();
+        if self.selected_plot_idx >= total {
+            self.selected_plot_idx = 0;
+        }
+    }
+
+    pub fn set_radiation_pattern_3d(&mut self, pattern: Option<RadiationPattern3DData>) {
+        self.radiation_pattern = pattern;
+    }
+
     pub fn clear_report(&mut self) {
         self.report = UiReport::default();
+        self.polar_plots.clear();
+        self.radiation_pattern = None;
         self.selected_plot_idx = 0;
     }
 }
@@ -163,6 +188,10 @@ impl SimulationDriver for RunningSimDriver {
         Some(self.visibility)
     }
 
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
+        self.radiation_pattern.clone()
+    }
+
     fn set_running(&mut self, _running: bool) {}
     fn step(&mut self, _steps: usize) {}
     fn reset(&mut self) {}
@@ -180,7 +209,7 @@ impl SimulationDriver for RunningSimDriver {
     }
 
     fn has_bottom_panel(&self) -> bool {
-        !self.report.plots.is_empty()
+        !self.report.plots.is_empty() || !self.polar_plots.is_empty()
     }
 
     fn bottom_panel_title(&self) -> &str {
@@ -342,11 +371,38 @@ impl SimulationDriver for RunningSimDriver {
     }
 
     fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
-        render_plots_panel(
-            ui,
-            "running_sim:plot",
-            &self.report.plots,
-            &mut self.selected_plot_idx,
-        );
+        if self.polar_plots.is_empty() {
+            render_plots_panel(
+                ui,
+                "running_sim:plot",
+                &self.report.plots,
+                &mut self.selected_plot_idx,
+            );
+            return;
+        }
+        let n_cart = self.report.plots.len();
+        let total = n_cart + self.polar_plots.len();
+        if self.selected_plot_idx >= total {
+            self.selected_plot_idx = 0;
+        }
+        ui.horizontal(|ui| {
+            for (idx, plot) in self.report.plots.iter().enumerate() {
+                ui.selectable_value(&mut self.selected_plot_idx, idx, &plot.title);
+            }
+            for (p_idx, polar) in self.polar_plots.iter().enumerate() {
+                ui.selectable_value(&mut self.selected_plot_idx, n_cart + p_idx, &polar.title);
+            }
+        });
+        if self.selected_plot_idx < n_cart {
+            let mut single = 0usize;
+            render_plots_panel(
+                ui,
+                "running_sim:plot",
+                &self.report.plots[self.selected_plot_idx..=self.selected_plot_idx],
+                &mut single,
+            );
+        } else if let Some(polar) = self.polar_plots.get(self.selected_plot_idx - n_cart) {
+            render_polar_plot(ui, polar, &mut self.polar_state);
+        }
     }
 }

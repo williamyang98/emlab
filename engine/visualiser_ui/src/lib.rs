@@ -6,7 +6,6 @@ pub mod layers;
 pub mod lobe_viewer;
 pub mod overlays;
 pub mod plot_panel;
-pub mod renderers;
 pub mod running_driver;
 pub mod scene_viewport;
 pub mod shaders;

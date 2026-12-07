@@ -205,17 +205,17 @@ fn paint_lobe_colorbar(
         egui::vec2(bar_w, bar_h),
     );
     let bg_rect = egui::Rect::from_min_max(
-        egui::pos2(bar_rect.left() - 8.0, bar_rect.top() - 24.0),
+        egui::pos2((bar_rect.left() - 36.0).max(rect.left() + 4.0), bar_rect.top() - 24.0),
         egui::pos2(rect.right() - 6.0, bar_rect.bottom() + 8.0),
     );
     painter.rect_filled(
         bg_rect,
         4.0,
-        egui::Color32::from_rgba_unmultiplied(14, 17, 24, 185),
+        egui::Color32::from_rgba_unmultiplied(14, 17, 24, 195),
     );
     painter.text(
-        egui::pos2(bg_rect.left() + 6.0, bg_rect.top() + 5.0),
-        egui::Align2::LEFT_TOP,
+        egui::pos2(bg_rect.right() - 6.0, bg_rect.top() + 5.0),
+        egui::Align2::RIGHT_TOP,
         format!("Lobe {:+.1} dBi", peak_dbi),
         egui::FontId::monospace(10.0),
         egui::Color32::from_rgb(225, 232, 246),

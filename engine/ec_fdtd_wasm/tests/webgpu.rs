@@ -1,8 +1,8 @@
 #![cfg(target_arch = "wasm32")]
 
 use ec_fdtd_wasm::{
-    WasmCanvasRenderer, WasmFieldRenderer, WasmFieldStreamer, WasmGpuContext, WasmProbeSpec,
-    WasmRenderTarget, WasmSetup, WasmSliceCamera, WasmVectorProbeSpec, WasmVolumeCamera,
+    WasmCamera3D, WasmCanvasRenderer, WasmFieldRenderer, WasmFieldStreamer, WasmGpuContext,
+    WasmProbeSpec, WasmRenderTarget, WasmSetup, WasmVectorProbeSpec,
 };
 use js_sys::{Array, Float32Array, Float64Array, Function, Reflect, Uint8ClampedArray, Uint32Array};
 use wasm_bindgen::{JsCast, JsValue};
@@ -313,9 +313,11 @@ async fn render_target_volume_and_slice_read_to_cpu() {
     }
 
     let mut target = WasmRenderTarget::new(&ctx, 64, 48).expect("RenderTarget::new");
-    let mut vol_cam = WasmVolumeCamera::new();
-    vol_cam.set_scale_db(40.0);
-    let mut vol = WasmFieldRenderer::volume(Some(vol_cam));
+    let cam = WasmCamera3D::fit_to_grid(12, 12, 8);
+    let mut vol = WasmFieldRenderer::volume(Some(cam.clone()), None);
+    vol.configure_volume(None, None, Some(40.0), None, None)
+        .expect("configure_volume");
+    target.clear(&sim.stream(), None, None, None, None);
     sim.render(&mut vol, &target).expect("sim.render volume");
 
     let vol_pixels: Uint8ClampedArray = JsFuture::from(
@@ -333,15 +335,19 @@ async fn render_target_volume_and_slice_read_to_cpu() {
         "volume render produced all-zero pixels"
     );
 
-    // Resize target and render a 2D slice via FieldData::render.
+    // Resize target and render a head-on 2D slice via FieldData::render.
     target.resize(80, 40).expect("target.resize");
     assert_eq!(target.width(), 80);
     assert_eq!(target.height(), 40);
 
-    let mut slc_cam = WasmSliceCamera::new();
-    slc_cam.set_z_slice(4);
-    slc_cam.set_scale_db(40.0);
-    let mut slc = WasmFieldRenderer::slice(Some(slc_cam));
+    let slc_cam =
+        WasmCamera3D::fit_slice(12, 12, 8, Some("z".to_owned()), Some(4), Some(2.0), None)
+            .expect("fit_slice");
+    let mut slc = WasmFieldRenderer::slice(Some(slc_cam), Some("z".to_owned()), Some(4), Some(1.0))
+        .expect("slice renderer");
+    slc.configure_slice(None, None, None, None, Some(40.0), Some(false), None)
+        .expect("configure_slice");
+    target.clear(&sim.stream(), None, None, None, None);
     sim.field_data()
         .render(&sim.stream(), &mut slc, &target)
         .expect("field_data.render slice");
@@ -396,12 +402,19 @@ async fn canvas_renderer_renders_volume_and_slice_to_dom_canvas() {
     let mut canvas_renderer =
         WasmCanvasRenderer::new(&sim.field_data(), &sim.stream(), canvas)
             .expect("WasmCanvasRenderer::new");
-    let mut vol = WasmFieldRenderer::volume(None);
-    let mut slc = WasmFieldRenderer::slice(None);
+    let cam = WasmCamera3D::fit_to_grid(10, 10, 8);
+    let mut vol = WasmFieldRenderer::volume(Some(cam.clone()), None);
+    let mut slc = WasmFieldRenderer::slice(Some(cam), Some("z".to_owned()), Some(4), Some(0.75))
+        .expect("slice renderer");
 
-    canvas_renderer
-        .render(&mut vol)
-        .expect("canvas_renderer.render(volume)");
+    if canvas_renderer
+        .begin_frame(None, None, None, None)
+        .expect("begin_frame")
+    {
+        canvas_renderer.draw(&mut vol).expect("draw volume");
+        canvas_renderer.draw(&mut slc).expect("draw slice");
+        canvas_renderer.present().expect("present");
+    }
     canvas_renderer.resize(80, 40).expect("canvas_renderer.resize");
     canvas_renderer
         .render(&mut slc)

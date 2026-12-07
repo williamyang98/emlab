@@ -309,7 +309,7 @@ impl PyFacePhasors {
 #[pyclass(name = "FarFieldResult", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone)]
 pub struct PyFarFieldResult {
-    inner: FarFieldResult,
+    pub(crate) inner: FarFieldResult,
 }
 
 #[pymethods]

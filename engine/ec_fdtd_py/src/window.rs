@@ -8,14 +8,16 @@ use pyo3::{
 use visualise_running::{
     LaunchOptions, RunningWindow,
     visualiser_ui::plot_panel::{
-        UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport,
+        UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiPolarPlotData,
+        UiPolarSeries, UiReport,
     },
 };
 
 use crate::{
     PySimulation,
-    renderers::{PySliceCamera, PyVolumeCamera},
+    ntff::PyFarFieldResult,
     parse::{extract_array1_f32, parse_viewer_kind},
+    renderers::{PyCamera3D, far_field_to_pattern_3d},
 };
 
 type PyMetricRow = (String, String, String, String, Option<bool>);
@@ -224,6 +226,87 @@ impl PyWindow {
         Ok(())
     }
 
+    /// Updates the 2D polar radiation pattern tabs in the bottom plots panel.
+    ///
+    /// Each entry in `polar_plots` is a tuple `(title, series_list)` where each series is
+    /// `(name, angles_deg, values_dbi[, dashed])`.
+    #[pyo3(signature = (polar_plots, floor_db = -30.0))]
+    fn set_polar_plots(
+        &mut self,
+        polar_plots: &Bound<'_, PySequence>,
+        floor_db: f64,
+    ) -> PyResult<()> {
+        let mut out = Vec::with_capacity(polar_plots.len()?);
+        for idx in 0..polar_plots.len()? {
+            let item = polar_plots.get_item(idx)?;
+            let (title, series_obj): (String, Bound<'_, PySequence>) = item.extract()?;
+            let mut series = Vec::with_capacity(series_obj.len()?);
+            for s_idx in 0..series_obj.len()? {
+                let s_item = series_obj.get_item(s_idx)?;
+                let s_seq = s_item.cast::<PySequence>().map_err(|_| {
+                    PyValueError::new_err(
+                        "Each polar series must be (name, angles_deg, values_dbi[, dashed])",
+                    )
+                })?;
+                let len = s_seq.len()?;
+                if len != 3 && len != 4 {
+                    return Err(PyValueError::new_err(
+                        "Each polar series must be a 3-tuple or 4-tuple",
+                    ));
+                }
+                let name: String = s_seq.get_item(0)?.extract()?;
+                let angs = extract_array1_f32(&s_seq.get_item(1)?)?;
+                let vals = extract_array1_f32(&s_seq.get_item(2)?)?;
+                let dashed = if len == 4 {
+                    s_seq.get_item(3)?.extract::<bool>()?
+                } else {
+                    false
+                };
+                let n = angs.len().min(vals.len());
+                let mut pts = Vec::with_capacity(n);
+                for k in 0..n {
+                    pts.push([angs[k] as f64, vals[k] as f64]);
+                }
+                series.push(UiPolarSeries {
+                    name,
+                    points_deg_dbi: pts,
+                    dashed,
+                });
+            }
+            out.push(UiPolarPlotData {
+                title,
+                unit_label: "dBi".to_owned(),
+                floor_db,
+                ceil_db: None,
+                series,
+            });
+        }
+        self.win_mut()?.set_polar_plots(out);
+        Ok(())
+    }
+
+    /// Updates the live 3D radiation lobe (displayed in both the `3D scene` layer stack and the
+    /// standalone `3D lobe` tab) from a full-sphere `FarFieldResult` returned by
+    /// `sim.eval_ntff_sphere(...)`.
+    #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None))]
+    fn set_radiation_pattern(
+        &mut self,
+        far_field: Option<&PyFarFieldResult>,
+        n_theta: usize,
+        n_phi: usize,
+        freq_idx: usize,
+        title: Option<String>,
+    ) -> PyResult<()> {
+        let pat = match far_field {
+            Some(ff) => Some(far_field_to_pattern_3d(
+                &ff.inner, n_theta, n_phi, freq_idx, title,
+            )?),
+            None => None,
+        };
+        self.win_mut()?.set_radiation_pattern_3d(pat);
+        Ok(())
+    }
+
     fn clear_report(&mut self) -> PyResult<()> {
         self.win_mut()?.clear_report();
         Ok(())
@@ -240,13 +323,8 @@ impl PyWindow {
         Ok(())
     }
 
-    fn set_volume_camera(&mut self, camera: &PyVolumeCamera) -> PyResult<()> {
-        self.win_mut()?.set_volume_camera(&camera.inner);
-        Ok(())
-    }
-
-    fn set_slice_camera(&mut self, camera: &PySliceCamera) -> PyResult<()> {
-        self.win_mut()?.set_slice_camera(&camera.inner);
+    fn set_camera_3d(&mut self, camera: &PyCamera3D) -> PyResult<()> {
+        self.win_mut()?.set_camera_3d(camera.inner);
         Ok(())
     }
 

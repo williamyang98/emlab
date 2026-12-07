@@ -9,9 +9,9 @@ struct GridSize {
 
 struct Scale {
     linear: f32,
-    _pad_y: f32,
-    _pad_z: f32,
-    _pad_w: f32,
+    offset_x: u32,
+    offset_y: u32,
+    offset_z: u32,
 }
 
 struct Params {
@@ -79,12 +79,15 @@ fn load_edge_current(i: i32, j: i32, k: i32, n: vec3<i32>) -> f32 {
 
 @compute @workgroup_size(4, 4, 4)
 fn main(@builtin(global_invocation_id) invocation: vec3<u32>) {
-    let n = grid_size_i32(params.grid_size);
-    if (any(invocation >= vec3<u32>(n))) { return; }
+    let out_dim = textureDimensions(volume);
+    if (any(invocation >= out_dim)) { return; }
 
-    let i = i32(invocation.x);
-    let j = i32(invocation.y);
-    let k = i32(invocation.z);
+    let n = grid_size_i32(params.grid_size);
+    let i = i32(invocation.x + params.scale.offset_x);
+    let j = i32(invocation.y + params.scale.offset_y);
+    let k = i32(invocation.z + params.scale.offset_z);
+    if (i >= n.x || j >= n.y || k >= n.z) { return; }
+
     let value = load_edge_current(i, j, k, n);
 
     textureStore(volume, vec3<i32>(invocation), vec4<f32>(value * params.scale.linear, 0.0, 0.0, 1.0));

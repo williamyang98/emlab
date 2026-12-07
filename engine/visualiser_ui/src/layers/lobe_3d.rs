@@ -70,6 +70,7 @@ impl Lobe3DLayer {
         if self.pattern != pattern {
             self.pattern = pattern;
             self.mesh_dirty = true;
+            self.rebuild_mesh_if_needed();
         }
     }
 

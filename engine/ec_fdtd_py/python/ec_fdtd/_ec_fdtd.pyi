@@ -21,7 +21,8 @@ FieldTargetName: TypeAlias = Literal[
     "phi_x", "phi_y", "phi_z", "epsilon_r", "sigma_k", "mu_r",
 ]
 ReductionName: TypeAlias = Literal["sum", "mean", "max_abs", "sum_squares"]
-ViewerName: TypeAlias = Literal["volume", "slice"]
+ViewerName: TypeAlias = Literal["volume", "scene", "slice", "lobe"]
+LobeScaleModeName: TypeAlias = Literal["dbi", "linear"]
 OverflowPolicyName: TypeAlias = Literal["drop_oldest", "drop_newest", "block"]
 QuantityName: TypeAlias = Literal[
     "voltage", "face_current", "edge_current", "epsilon_r", "sigma_k", "mu_r"
@@ -634,83 +635,160 @@ class ImageReadback:
     def __await__(self) -> Generator[Any, None, NDArray[np.uint8]]: ...
 
 
-class VolumeCamera:
+class Camera3D:
     def __init__(
         self,
-        quantity: QuantityName = "voltage",
-        axis: Axis = "z",
-        scale_db: float = 0.0,
-        density: float = 0.08,
-        max_steps: int | None = None,
+        target: tuple[float, float, float] = (0.0, 0.0, 0.0),
         yaw: float = 0.7,
         pitch: float = 0.45,
-        distance: float | None = None,
-        target: tuple[float, float, float] | None = None,
+        distance: float = 50.0,
         fov_deg: float = 45.0,
-        clip_min: tuple[float, float, float] = (0.0, 0.0, 0.0),
-        clip_max: tuple[float, float, float] = (1.0, 1.0, 1.0),
-        show_bounds: bool = True,
-        background: tuple[float, float, float, float] = (0.02, 0.03, 0.06, 1.0),
     ) -> None: ...
     @staticmethod
-    def fit_to_size(size: tuple[int, int, int]) -> tuple[tuple[float, float, float], float]: ...
+    def fit_to_grid(grid_size: tuple[int, int, int]) -> Camera3D: ...
+    @staticmethod
+    def fit_slice(
+        grid_size: tuple[int, int, int],
+        slice_axis: Axis = "z",
+        slice_index: int = 0,
+        aspect: float = 1.0,
+        fov_deg: float = 45.0,
+    ) -> Camera3D: ...
+    def fit_in_place(self, grid_size: tuple[int, int, int]) -> None: ...
     def look_at(
         self, position: tuple[float, float, float], target: tuple[float, float, float]
     ) -> None: ...
-    def copy(self) -> VolumeCamera: ...
+    def copy(self) -> Camera3D: ...
+    target: tuple[float, float, float]
+    yaw: float
+    pitch: float
+    distance: float
+    fov_deg: float
+
+
+class VolumeRenderer:
+    def __init__(
+        self,
+        camera: Camera3D | None = None,
+        quantity: QuantityName = "voltage",
+        axis: Axis = "z",
+        scale_db: float = 0.0,
+        density: float = 0.1,
+        max_steps: int | None = None,
+        clip_min: tuple[float, float, float] = (0.0, 0.0, 0.0),
+        clip_max: tuple[float, float, float] = (1.0, 1.0, 1.0),
+        show_bounds: bool = True,
+        opacity: float = 1.0,
+        visible: bool = True,
+        clear_color: tuple[float, float, float, float] | None = None,
+    ) -> None: ...
+    camera: Camera3D
+    visible: bool
+    opacity: float
     quantity: QuantityName
     axis: Axis
     scale_db: float
     density: float
     max_steps: int | None
-    yaw: float
-    pitch: float
-    distance: float | None
-    target: tuple[float, float, float] | None
-    fov_deg: float
     clip_min: tuple[float, float, float]
     clip_max: tuple[float, float, float]
     show_bounds: bool
-    background: tuple[float, float, float, float]
-
-
-class SliceCamera:
-    def __init__(
-        self,
-        quantity: QuantityName = "voltage",
-        axis: Axis = "z",
-        z_slice: int = 0,
-        scale_db: float = 0.0,
-        zoom: float | None = None,
-        offset: tuple[float, float] | None = None,
-        background: tuple[float, float, float, float] = (0.02, 0.03, 0.06, 1.0),
-        mask_colour: tuple[float, float, float, float] = (0.18, 0.2, 0.24, 1.0),
-    ) -> None: ...
-    def copy(self) -> SliceCamera: ...
-    quantity: QuantityName
-    axis: Axis
-    z_slice: int
-    scale_db: float
-    zoom: float | None
-    offset: tuple[float, float] | None
-    background: tuple[float, float, float, float]
-    mask_colour: tuple[float, float, float, float]
-
-
-class VolumeRenderer:
-    def __init__(self, camera: VolumeCamera | None = None) -> None: ...
-    @property
-    def camera(self) -> VolumeCamera: ...
-    @camera.setter
-    def camera(self, value: VolumeCamera) -> None: ...
+    clear_color: tuple[float, float, float, float] | None
 
 
 class SliceRenderer:
-    def __init__(self, camera: SliceCamera | None = None) -> None: ...
+    def __init__(
+        self,
+        camera: Camera3D | None = None,
+        slice_axis: Axis = "z",
+        slice_index: int = 0,
+        quantity: QuantityName = "voltage",
+        field_axis: Axis = "z",
+        scale_db: float = 0.0,
+        opacity: float = 0.75,
+        visible: bool = True,
+        xray_transparency: bool = True,
+        show_border: bool = True,
+        clear_color: tuple[float, float, float, float] | None = None,
+    ) -> None: ...
+    camera: Camera3D
+    visible: bool
+    opacity: float
+    slice_axis: Axis
+    slice_index: int
+    quantity: QuantityName
+    field_axis: Axis
+    scale_db: float
+    xray_transparency: bool
+    show_border: bool
+    clear_color: tuple[float, float, float, float] | None
+
+
+class LobeRenderer:
+    def __init__(
+        self,
+        camera: Camera3D | None = None,
+        opacity: float = 0.60,
+        size_scale: float = 0.90,
+        scale_mode: LobeScaleModeName = "dbi",
+        dynamic_range_db: float = 35.0,
+        show_contours: bool = True,
+        contour_step_db: float = 3.0,
+        visible: bool = True,
+        clear_color: tuple[float, float, float, float] | None = None,
+    ) -> None: ...
+    def set_pattern(
+        self,
+        far_field: FarFieldResult | None,
+        n_theta: int,
+        n_phi: int,
+        freq_idx: int = 0,
+        title: str | None = None,
+    ) -> None: ...
     @property
-    def camera(self) -> SliceCamera: ...
-    @camera.setter
-    def camera(self, value: SliceCamera) -> None: ...
+    def colorbar_range(self) -> tuple[float, float, float] | None: ...
+    camera: Camera3D
+    visible: bool
+    opacity: float
+    size_scale: float
+    scale_mode: LobeScaleModeName
+    dynamic_range_db: float
+    show_contours: bool
+    contour_step_db: float
+    clear_color: tuple[float, float, float, float] | None
+
+
+class OverlayRenderer:
+    def __init__(
+        self,
+        camera: Camera3D | None = None,
+        visible: bool = True,
+        opacity: float = 1.0,
+        labels: bool = True,
+        probes: bool = True,
+        sources: bool = True,
+        pec_sheets: bool = True,
+        lumped_elements: bool = True,
+        pml_bounds: bool = True,
+        clear_color: tuple[float, float, float, float] | None = None,
+    ) -> None: ...
+    def sync_from_simulation(self, sim: Simulation) -> None: ...
+    camera: Camera3D
+    visible: bool
+    opacity: float
+    lobe_colorbar: tuple[float, float, float] | None
+    labels: bool
+    probes: bool
+    sources: bool
+    pec_sheets: bool
+    lumped_elements: bool
+    pml_bounds: bool
+    clear_color: tuple[float, float, float, float] | None
+
+
+RenderableShader: TypeAlias = (
+    VolumeRenderer | SliceRenderer | LobeRenderer | OverlayRenderer
+)
 
 
 class RenderTarget:
@@ -727,6 +805,11 @@ class RenderTarget:
     @property
     def height(self) -> int: ...
     def resize(self, width: int, height: int) -> None: ...
+    def clear(
+        self,
+        stream: GpuStream,
+        color: tuple[float, float, float, float] = (0.02, 0.03, 0.06, 1.0),
+    ) -> None: ...
     def read_to_cpu(self, stream: GpuStream) -> ImageReadback: ...
 
 
@@ -843,10 +926,22 @@ class Window:
         metrics: Sequence[tuple[str, str, str, str, bool | None]] | None = None,
         plots: Sequence[Any] | None = None,
     ) -> None: ...
+    def set_polar_plots(
+        self,
+        polar_plots: Sequence[Any],
+        floor_db: float = -30.0,
+    ) -> None: ...
+    def set_radiation_pattern(
+        self,
+        far_field: FarFieldResult | None,
+        n_theta: int,
+        n_phi: int,
+        freq_idx: int = 0,
+        title: str | None = None,
+    ) -> None: ...
     def clear_report(self) -> None: ...
     def set_viewer(self, viewer: ViewerName) -> None: ...
-    def set_volume_camera(self, camera: VolumeCamera) -> None: ...
-    def set_slice_camera(self, camera: SliceCamera) -> None: ...
+    def set_camera_3d(self, camera: Camera3D) -> None: ...
     def poll(
         self,
         sim: Simulation | None = None,
@@ -956,6 +1051,20 @@ class Simulation:
         n_phi: int = 181,
         freq_indices: Sequence[int] | None = None,
     ) -> FarFieldTicket: ...
+    def eval_ntff_full_phi_cut(
+        self,
+        handle: NtffProbeHandle,
+        phi_rad: float,
+        n_half: int = 181,
+        freq_indices: Sequence[int] | None = None,
+    ) -> FarFieldTicket: ...
+    def eval_ntff_sphere(
+        self,
+        handle: NtffProbeHandle,
+        n_theta: int = 49,
+        n_phi: int = 97,
+        freq_indices: Sequence[int] | None = None,
+    ) -> FarFieldTicket: ...
     def write_data(
         self,
         data: ArrayLike,
@@ -978,7 +1087,7 @@ class Simulation:
     ) -> ArrayReadback: ...
     def render(
         self,
-        renderer: VolumeRenderer | SliceRenderer,
+        renderer: RenderableShader,
         target: RenderTarget,
     ) -> None: ...
     def flush(self) -> None: ...
