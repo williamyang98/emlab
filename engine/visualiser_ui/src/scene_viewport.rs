@@ -19,49 +19,15 @@ use crate::{
     layers::{SceneComposer, SceneLayer},
     lobe_viewer::{LobeScaleMode, RadiationPattern3DData},
     overlays::{OverlayVisibility, SceneOverlay},
+    shaders::shader_scene_blit::ShaderSceneBlit,
 };
 
 static NEXT_SCENE_VIEWPORT_ID: AtomicU64 = AtomicU64::new(1);
 
-const SCENE_BLIT_WGSL: &str = r#"
-struct BlitOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
-
-@vertex
-fn vs_blit(@builtin(vertex_index) vid: u32) -> BlitOut {
-    var positions = array<vec2<f32>, 3>(
-        vec2<f32>(-1.0, -1.0),
-        vec2<f32>(3.0, -1.0),
-        vec2<f32>(-1.0, 3.0),
-    );
-    var uvs = array<vec2<f32>, 3>(
-        vec2<f32>(0.0, 1.0),
-        vec2<f32>(2.0, 1.0),
-        vec2<f32>(0.0, -1.0),
-    );
-    var out: BlitOut;
-    out.pos = vec4<f32>(positions[vid], 0.0, 1.0);
-    out.uv = uvs[vid];
-    return out;
-}
-
-@group(0) @binding(0) var scene_tex: texture_2d<f32>;
-@group(0) @binding(1) var scene_sampler: sampler;
-
-@fragment
-fn fs_blit(in: BlitOut) -> @location(0) vec4<f32> {
-    return textureSample(scene_tex, scene_sampler, in.uv);
-}
-"#;
-
 struct SceneViewportEntry {
     device: wgpu::Device,
     target_format: wgpu::TextureFormat,
-    blit_pipeline: wgpu::RenderPipeline,
-    blit_bgl: wgpu::BindGroupLayout,
-    blit_sampler: wgpu::Sampler,
+    blit_shader: ShaderSceneBlit,
     offscreen_size: [u32; 2],
     offscreen_texture: Option<wgpu::Texture>,
     offscreen_view: Option<wgpu::TextureView>,
@@ -76,73 +42,11 @@ impl SceneViewportEntry {
         target_format: wgpu::TextureFormat,
         composer: Arc<Mutex<SceneComposer>>,
     ) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("scene_viewport:blit_shader"),
-            source: wgpu::ShaderSource::Wgsl(SCENE_BLIT_WGSL.into()),
-        });
-        let blit_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("scene_viewport:blit_bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("scene_viewport:blit_layout"),
-            bind_group_layouts: &[Some(&blit_bgl)],
-            immediate_size: 0,
-        });
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("scene_viewport:blit_pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_blit"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_blit"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("scene_viewport:blit_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
+        let blit_shader = ShaderSceneBlit::new(device.clone(), target_format);
         Self {
             device,
             target_format,
-            blit_pipeline,
-            blit_bgl,
-            blit_sampler,
+            blit_shader,
             offscreen_size: [0, 0],
             offscreen_texture: None,
             offscreen_view: None,
@@ -173,20 +77,7 @@ impl SceneViewportEntry {
             view_formats: &[],
         });
         let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-        let bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("scene_viewport:blit_bg"),
-            layout: &self.blit_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
-                },
-            ],
-        });
+        let bg = self.blit_shader.create_bind_group(&view);
         self.offscreen_texture = Some(tex);
         self.offscreen_view = Some(view);
         self.blit_bind_group = Some(bg);
@@ -261,9 +152,7 @@ impl egui_wgpu::CallbackTrait for SceneViewportCallback {
         let Some(blit_bg) = entry.blit_bind_group.as_ref() else {
             return;
         };
-        render_pass.set_pipeline(&entry.blit_pipeline);
-        render_pass.set_bind_group(0, blit_bg, &[]);
-        render_pass.draw(0..3, 0..1);
+        entry.blit_shader.draw(render_pass, blit_bg);
     }
 }
 

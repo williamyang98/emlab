@@ -1,6 +1,5 @@
 //! Composable 3D X-ray slice layer implementing [`ec_fdtd_3d::FieldRenderShader`].
 
-use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};
 use gpu_common::{
@@ -19,26 +18,12 @@ use crate::{
         compute_copy_to_texture_3d_volume::{
             ComputeCopyToTexture3DVolume, Params as ComputeVolumeParams,
         },
+        shader_slice_3d::{ShaderSlice3D, Slice3DUniforms},
     },
 };
 
-const SLICE_3D_WGSL: &str = include_str!("../../shaders/shader_slice_3d.wgsl");
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct Slice3DUniforms {
-    view_proj: [[f32; 4]; 4],
-    origin_and_slice: [f32; 4],
-    u_vec_and_axis: [f32; 4],
-    v_vec_and_opacity: [f32; 4],
-    flags: [f32; 4],
-}
-
 struct Slice3DGpu {
-    target_format: wgpu::TextureFormat,
-    pipeline: wgpu::RenderPipeline,
-    bind_group_layout: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
+    shader_slice: ShaderSlice3D,
     uniforms: GpuBufferBinding<Slice3DUniforms>,
     volume_texture: Option<wgpu::Texture>,
     volume_texture_view: Option<wgpu::TextureView>,
@@ -51,60 +36,12 @@ struct Slice3DGpu {
 
 impl Slice3DGpu {
     fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shader_slice_3d"),
-            source: wgpu::ShaderSource::Wgsl(SLICE_3D_WGSL.into()),
-        });
-        let bind_group_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("slice_3d:bgl"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: None,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 2,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D3,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-            ],
-        });
-        let pipeline = Self::create_pipeline(&device, &shader, &bind_group_layout, target_format);
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("slice_3d:sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
-            ..Default::default()
-        });
         let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         Self {
-            target_format,
-            pipeline,
-            bind_group_layout,
-            sampler,
+            shader_slice: ShaderSlice3D::new(device.clone(), target_format),
             uniforms: GpuBufferBinding::new(
                 device.clone(),
-                Some("slice_3d:uniforms"),
+                Some("slice_3d_layer:uniforms"),
                 Some(uniform_usage),
                 None,
             ),
@@ -113,13 +50,13 @@ impl Slice3DGpu {
             volume_shape: Vector3::new(0, 0, 0),
             compute_volume_params: GpuBufferBinding::new(
                 device.clone(),
-                Some("slice_3d:compute_volume_params"),
+                Some("slice_3d_layer:compute_volume_params"),
                 Some(uniform_usage),
                 None,
             ),
             compute_edge_params: GpuBufferBinding::new(
                 device.clone(),
-                Some("slice_3d:compute_edge_params"),
+                Some("slice_3d_layer:compute_edge_params"),
                 Some(uniform_usage),
                 None,
             ),
@@ -128,65 +65,12 @@ impl Slice3DGpu {
         }
     }
 
-    fn create_pipeline(
-        device: &wgpu::Device,
-        shader: &wgpu::ShaderModule,
-        bgl: &wgpu::BindGroupLayout,
-        target_format: wgpu::TextureFormat,
-    ) -> wgpu::RenderPipeline {
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("slice_3d:layout"),
-            bind_group_layouts: &[Some(bgl)],
-            immediate_size: 0,
-        });
-        device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("slice_3d:pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: shader,
-                entry_point: Some("vs_slice"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: shader,
-                entry_point: Some("fs_slice"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: None,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        })
-    }
-
-    fn ensure_target_format(&mut self, device: &wgpu::Device, format: wgpu::TextureFormat) {
-        if self.target_format != format {
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("shader_slice_3d"),
-                source: wgpu::ShaderSource::Wgsl(SLICE_3D_WGSL.into()),
-            });
-            self.pipeline = Self::create_pipeline(device, &shader, &self.bind_group_layout, format);
-            self.target_format = format;
-        }
-    }
-
     fn ensure_volume_texture(&mut self, device: &wgpu::Device, shape: Vector3<usize>) {
         if shape == self.volume_shape && self.volume_texture.is_some() {
             return;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("slice_3d:volume_texture"),
+            label: Some("slice_3d_layer:volume_texture"),
             size: wgpu::Extent3d {
                 width: shape.x as u32,
                 height: shape.y as u32,
@@ -200,7 +84,7 @@ impl Slice3DGpu {
             view_formats: &[],
         });
         let view = texture.create_view(&wgpu::TextureViewDescriptor {
-            label: Some("slice_3d:volume_texture_view"),
+            label: Some("slice_3d_layer:volume_texture_view"),
             dimension: Some(wgpu::TextureViewDimension::D3),
             ..Default::default()
         });
@@ -261,7 +145,7 @@ impl FieldRenderShader for Slice3DLayer {
         let gpu = self
             .gpu
             .get_or_insert_with(|| Slice3DGpu::new(device.clone(), spec.format));
-        gpu.ensure_target_format(&device, spec.format);
+        gpu.shader_slice.set_target_format(spec.format);
 
         let shape = field_data.grid_size;
         gpu.ensure_volume_texture(&device, shape);
@@ -338,28 +222,6 @@ impl FieldRenderShader for Slice3DLayer {
                 0.0,
             ],
         };
-        gpu.uniforms
-            .stage_write(stream)
-            .expect("Slice3DLayer uniform staging must succeed");
-
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("slice_3d:bg"),
-            layout: &gpu.bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: gpu.uniforms.gpu.data.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&gpu.sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: wgpu::BindingResource::TextureView(volume_view),
-                },
-            ],
-        });
 
         let load_op = match self.clear_color {
             Some(c) => wgpu::LoadOp::Clear(wgpu::Color {
@@ -371,27 +233,13 @@ impl FieldRenderShader for Slice3DLayer {
             None => wgpu::LoadOp::Load,
         };
 
-        stream.with_encoder(|encoder| {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("slice_3d_layer:pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: target_view,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: load_op,
-                        store: wgpu::StoreOp::Store,
-                    },
-                    depth_slice: None,
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&gpu.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.draw(0..6, 0..1);
-        });
+        gpu.shader_slice.encode_pass_stream(
+            stream,
+            &mut gpu.uniforms,
+            volume_view,
+            target_view,
+            load_op,
+        );
         Ok(())
     }
 }

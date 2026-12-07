@@ -9,13 +9,11 @@ use std::collections::HashMap;
 use std::f32::consts::PI;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use bytemuck::{Pod, Zeroable};
 use cgmath::{InnerSpace, Matrix4, Point3, Vector3, Vector4};
-use wgpu::util::DeviceExt;
+
+use crate::shaders::shader_radiation_lobe::{LobeUniforms, LobeVertex, ShaderRadiationLobe};
 
 static NEXT_LOBE_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
-
-const LOBE_SHADER_WGSL: &str = include_str!("../shaders/shader_radiation_lobe.wgsl");
 
 /// Full-sphere 3D far-field directivity grid passed into [`RadiationLobeViewer`].
 #[derive(Clone, Debug, PartialEq)]
@@ -37,42 +35,6 @@ pub enum LobeScaleMode {
     Decibel,
     /// Radial distance proportional to normalized linear power `10^((dBi - d_max)/10)`.
     LinearPower,
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct LobeVertex {
-    position: [f32; 3],
-    normal: [f32; 3],
-    dbi: f32,
-    norm_val: f32,
-}
-
-impl LobeVertex {
-    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
-        0 => Float32x3,
-        1 => Float32x3,
-        2 => Float32,
-        3 => Float32,
-    ];
-
-    fn layout() -> wgpu::VertexBufferLayout<'static> {
-        wgpu::VertexBufferLayout {
-            array_stride: std::mem::size_of::<Self>() as wgpu::BufferAddress,
-            step_mode: wgpu::VertexStepMode::Vertex,
-            attributes: &Self::ATTRS,
-        }
-    }
-}
-
-#[repr(C)]
-#[derive(Clone, Copy, Debug, Pod, Zeroable)]
-struct LobeUniforms {
-    view_proj: [[f32; 4]; 4],
-    camera_pos: [f32; 4],
-    light_dir: [f32; 4],
-    db_params: [f32; 4],
-    light_params: [f32; 4],
 }
 
 /// Right-handed WebGPU perspective projection (`z` in `[0, 1]`).
@@ -145,7 +107,7 @@ impl LobeOrbitCamera {
 
 /// Builds a smooth triangle mesh with averaged seam/pole normals from a `(n_theta × n_phi)`
 /// directivity grid. Returns `(vertices, indices, floor_db, ceil_db, d_max)`.
-fn build_lobe_mesh(
+pub(crate) fn build_lobe_mesh(
     pattern: &RadiationPattern3DData,
     scale_mode: LobeScaleMode,
     dynamic_range_db: f64,
@@ -277,304 +239,9 @@ fn build_lobe_mesh(
     (vertices, indices, floor_db, ceil_db, d_max)
 }
 
-struct LobeResourceEntry {
-    device: wgpu::Device,
-    target_format: wgpu::TextureFormat,
-    lobe_pipeline: wgpu::RenderPipeline,
-    blit_pipeline: wgpu::RenderPipeline,
-    uniform_buffer: wgpu::Buffer,
-    uniform_bind_group: wgpu::BindGroup,
-    blit_bind_group_layout: wgpu::BindGroupLayout,
-    blit_sampler: wgpu::Sampler,
-    offscreen_size: [u32; 2],
-    color_texture: Option<wgpu::Texture>,
-    color_view: Option<wgpu::TextureView>,
-    depth_texture: Option<wgpu::Texture>,
-    depth_view: Option<wgpu::TextureView>,
-    blit_bind_group: Option<wgpu::BindGroup>,
-    vertex_buffer: Option<wgpu::Buffer>,
-    index_buffer: Option<wgpu::Buffer>,
-    index_count: u32,
-    uploaded_version: u64,
-}
-
-impl LobeResourceEntry {
-    fn new(device: wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("shader_radiation_lobe"),
-            source: wgpu::ShaderSource::Wgsl(LOBE_SHADER_WGSL.into()),
-        });
-
-        let uniform_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("lobe_uniform_bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
-                },
-                count: None,
-            }],
-        });
-
-        let lobe_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("lobe_pipeline_layout"),
-                bind_group_layouts: &[Some(&uniform_bgl)],
-                immediate_size: 0,
-            });
-
-        let lobe_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lobe_mesh_pipeline"),
-            layout: Some(&lobe_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_lobe"),
-                buffers: &[Some(LobeVertex::layout())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_lobe"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                strip_index_format: None,
-                front_face: wgpu::FrontFace::Ccw,
-                cull_mode: None, // Two-sided shading for open/concave cuts
-                polygon_mode: wgpu::PolygonMode::Fill,
-                unclipped_depth: false,
-                conservative: false,
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let blit_bind_group_layout =
-            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-                label: Some("lobe_blit_bgl"),
-                entries: &[
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 0,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Texture {
-                            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                            view_dimension: wgpu::TextureViewDimension::D2,
-                            multisampled: false,
-                        },
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 1,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                        count: None,
-                    },
-                    wgpu::BindGroupLayoutEntry {
-                        binding: 2,
-                        visibility: wgpu::ShaderStages::FRAGMENT,
-                        ty: wgpu::BindingType::Buffer {
-                            ty: wgpu::BufferBindingType::Uniform,
-                            has_dynamic_offset: false,
-                            min_binding_size: None,
-                        },
-                        count: None,
-                    },
-                ],
-            });
-
-        let blit_pipeline_layout =
-            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("lobe_blit_pipeline_layout"),
-                bind_group_layouts: &[Some(&blit_bind_group_layout)],
-                immediate_size: 0,
-            });
-
-        let blit_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("lobe_blit_pipeline"),
-            layout: Some(&blit_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_blit"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_blit"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: target_format,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
-        let init_uniforms = LobeUniforms::zeroed();
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("lobe_uniforms"),
-            contents: bytemuck::bytes_of(&init_uniforms),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let uniform_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lobe_uniform_bg"),
-            layout: &uniform_bgl,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
-
-        let blit_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("lobe_blit_sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-
-        Self {
-            device,
-            target_format,
-            lobe_pipeline,
-            blit_pipeline,
-            uniform_buffer,
-            uniform_bind_group,
-            blit_bind_group_layout,
-            blit_sampler,
-            offscreen_size: [0, 0],
-            color_texture: None,
-            color_view: None,
-            depth_texture: None,
-            depth_view: None,
-            blit_bind_group: None,
-            vertex_buffer: None,
-            index_buffer: None,
-            index_count: 0,
-            uploaded_version: 0,
-        }
-    }
-
-    fn ensure_offscreen_targets(&mut self, width: u32, height: u32) {
-        let w = width.clamp(16, 4096);
-        let h = height.clamp(16, 4096);
-        if self.offscreen_size == [w, h] && self.color_view.is_some() && self.depth_view.is_some() {
-            return;
-        }
-
-        let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lobe_offscreen_color"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: self.target_format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-        });
-        let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let depth_tex = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("lobe_offscreen_depth"),
-            size: wgpu::Extent3d {
-                width: w,
-                height: h,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Depth32Float,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            view_formats: &[],
-        });
-        let depth_view = depth_tex.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let blit_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("lobe_blit_bg"),
-            layout: &self.blit_bind_group_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&color_view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.blit_sampler),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.uniform_buffer.as_entire_binding(),
-                },
-            ],
-        });
-
-        self.color_texture = Some(color_tex);
-        self.color_view = Some(color_view);
-        self.depth_texture = Some(depth_tex);
-        self.depth_view = Some(depth_view);
-        self.blit_bind_group = Some(blit_bg);
-        self.offscreen_size = [w, h];
-    }
-
-    fn upload_mesh(&mut self, vertices: &[LobeVertex], indices: &[u32], version: u64) {
-        if self.uploaded_version == version {
-            return;
-        }
-        if vertices.is_empty() || indices.is_empty() {
-            self.vertex_buffer = None;
-            self.index_buffer = None;
-            self.index_count = 0;
-            self.uploaded_version = version;
-            return;
-        }
-        self.vertex_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("lobe_vertex_buffer"),
-                contents: bytemuck::cast_slice(vertices),
-                usage: wgpu::BufferUsages::VERTEX,
-            },
-        ));
-        self.index_buffer = Some(self.device.create_buffer_init(
-            &wgpu::util::BufferInitDescriptor {
-                label: Some("lobe_index_buffer"),
-                contents: bytemuck::cast_slice(indices),
-                usage: wgpu::BufferUsages::INDEX,
-            },
-        ));
-        self.index_count = indices.len() as u32;
-        self.uploaded_version = version;
-    }
-}
-
 #[derive(Default)]
 struct LobeRenderResources {
-    entries: HashMap<u64, LobeResourceEntry>,
+    entries: HashMap<u64, ShaderRadiationLobe>,
 }
 
 #[derive(Clone, Copy)]
@@ -603,51 +270,16 @@ impl egui_wgpu::CallbackTrait for LobePaintCallback {
         };
 
         entry.ensure_offscreen_targets(self.pixel_width, self.pixel_height);
-        queue.write_buffer(&entry.uniform_buffer, 0, bytemuck::bytes_of(&self.uniforms));
-
-        let (Some(color_view), Some(depth_view)) = (&entry.color_view, &entry.depth_view) else {
-            return Vec::new();
-        };
-
-        let mut pass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            label: Some("radiation_lobe_offscreen_pass"),
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: color_view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color {
-                        r: self.clear_color[0],
-                        g: self.clear_color[1],
-                        b: self.clear_color[2],
-                        a: self.clear_color[3],
-                    }),
-                    store: wgpu::StoreOp::Store,
-                },
-            })],
-            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: depth_view,
-                depth_ops: Some(wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(1.0),
-                    store: wgpu::StoreOp::Discard,
-                }),
-                stencil_ops: None,
-            }),
-            timestamp_writes: None,
-            occlusion_query_set: None,
-            multiview_mask: None,
-        });
-
-        if entry.index_count > 0
-            && let (Some(vb), Some(ib)) = (&entry.vertex_buffer, &entry.index_buffer)
-        {
-            pass.set_pipeline(&entry.lobe_pipeline);
-            pass.set_bind_group(0, &entry.uniform_bind_group, &[]);
-            pass.set_vertex_buffer(0, vb.slice(..));
-            pass.set_index_buffer(ib.slice(..), wgpu::IndexFormat::Uint32);
-            pass.draw_indexed(0..entry.index_count, 0, 0..1);
-        }
-
+        entry.write_uniforms(queue, &self.uniforms);
+        entry.encode_offscreen_pass(
+            egui_encoder,
+            wgpu::Color {
+                r: self.clear_color[0],
+                g: self.clear_color[1],
+                b: self.clear_color[2],
+                a: self.clear_color[3],
+            },
+        );
         Vec::new()
     }
 
@@ -663,12 +295,7 @@ impl egui_wgpu::CallbackTrait for LobePaintCallback {
         let Some(entry) = resources.entries.get(&self.viewer_id) else {
             return;
         };
-        let Some(blit_bg) = &entry.blit_bind_group else {
-            return;
-        };
-        render_pass.set_pipeline(&entry.blit_pipeline);
-        render_pass.set_bind_group(0, blit_bg, &[]);
-        render_pass.draw(0..3, 0..1);
+        entry.draw_blit(render_pass);
     }
 }
 
@@ -732,7 +359,7 @@ impl RadiationLobeViewer {
             .callback_resources
             .get_mut::<LobeRenderResources>()
             .unwrap();
-        let entry = LobeResourceEntry::new(self.device.clone(), target_format);
+        let entry = ShaderRadiationLobe::new(self.device.clone(), target_format);
         resources.entries.insert(self.viewer_id, entry);
         self.sync_renderer(renderer);
     }
@@ -1148,7 +775,7 @@ mod tests {
         let (verts, idxs, floor_db, ceil_db, _) =
             build_lobe_mesh(&pat, LobeScaleMode::Decibel, 35.0);
 
-        let mut entry = LobeResourceEntry::new(device.clone(), wgpu::TextureFormat::Rgba8Unorm);
+        let mut entry = ShaderRadiationLobe::new(device.clone(), wgpu::TextureFormat::Rgba8Unorm);
         entry.ensure_offscreen_targets(128, 128);
         entry.upload_mesh(&verts, &idxs, 1);
 
@@ -1160,46 +787,14 @@ mod tests {
             camera_pos: [eye.x, eye.y, eye.z, 1.0],
             light_dir: [0.5, 0.5, 0.7, 0.0],
             db_params: [floor_db as f32, ceil_db as f32, 3.0, 1.0],
-            light_params: [0.34, 0.72, 0.24, 0.0],
+            light_params: [0.34, 0.72, 0.24, 1.0],
         };
-        queue.write_buffer(&entry.uniform_buffer, 0, bytemuck::bytes_of(&uniforms));
+        entry.write_uniforms(&queue, &uniforms);
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("lobe_test_encoder"),
         });
-        {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("lobe_test_pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: entry.color_view.as_ref().unwrap(),
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: entry.depth_view.as_ref().unwrap(),
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Discard,
-                    }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&entry.lobe_pipeline);
-            pass.set_bind_group(0, &entry.uniform_bind_group, &[]);
-            pass.set_vertex_buffer(0, entry.vertex_buffer.as_ref().unwrap().slice(..));
-            pass.set_index_buffer(
-                entry.index_buffer.as_ref().unwrap().slice(..),
-                wgpu::IndexFormat::Uint32,
-            );
-            pass.draw_indexed(0..entry.index_count, 0, 0..1);
-        }
+        entry.encode_offscreen_pass(&mut encoder, wgpu::Color::BLACK);
         queue.submit([encoder.finish()]);
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
     }
