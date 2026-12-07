@@ -1,4 +1,4 @@
-import { Monitor, Moon, Sun } from "@lucide/vue";
+import { BookOpen, ExternalLink, Monitor, Moon, Sun } from "@lucide/vue";
 import { defineComponent, h, watch, type PropType } from "vue";
 import { RouterLink } from "vue-router";
 import { useTheme, type ThemePreference } from "../composables/useTheme";
@@ -46,48 +46,65 @@ export default defineComponent({
       { immediate: true },
     );
 
-    const renderNavLink = (section: SiteSection, label: string) => {
+    const renderAppTab = (section: "tests" | "demo", label: string) => {
       const isActive = props.activeSection === section;
       const classes = ["site-header__link", { "is-active": isActive }];
+      const routePath = section === "tests" ? "/app/tests" : "/app/demo";
 
-      if (section === "docs") {
-        return h(
-          "a",
-          {
-            href: `${props.siteBase}docs/`,
-            target: props.mode === "docs" ? undefined : "_self",
-            class: classes,
-          },
-          label,
-        );
-      }
-
-      const routePath =
-        section === "home" ? "/" : section === "tests" ? "/app/tests" : "/app/demo";
       if (props.mode === "spa") {
         return h(RouterLink, { to: routePath, class: classes }, () => label);
       }
 
-      const href = section === "home" ? props.siteBase : `${props.siteBase}#${routePath}`;
-      return h("a", { href, target: "_self", class: classes }, label);
+      return h(
+        "a",
+        { href: `${props.siteBase}#${routePath}`, target: "_self", class: classes },
+        label,
+      );
+    };
+
+    const renderDocsButton = () => {
+      const isDocs = props.activeSection === "docs";
+      const attrs =
+        props.mode === "docs"
+          ? {
+              href: `${props.siteBase}docs/`,
+              class: ["site-header__docs-btn", { "is-active": isDocs }],
+            }
+          : {
+              href: `${props.siteBase}docs/`,
+              target: "_blank",
+              rel: "noopener noreferrer",
+              class: ["site-header__docs-btn", { "is-active": isDocs }],
+              title: "Open Documentation in a new tab",
+            };
+
+      return h("a", attrs, [
+        h(BookOpen, { class: "site-theme-toggle__icon" }),
+        h("span", "Docs"),
+        ...(props.mode === "spa"
+          ? [h(ExternalLink, { class: "site-header__external-icon" })]
+          : []),
+      ]);
     };
 
     return () =>
       h("header", { class: ["site-header", { "site-header--fixed": props.fixed }] }, [
-        props.mode === "spa"
-          ? h(RouterLink, { to: "/", class: "site-header__brand" }, () => "Impedance Lab")
-          : h(
-              "a",
-              { href: props.siteBase, target: "_self", class: "site-header__brand" },
-              "Impedance Lab",
-            ),
-        h("div", { class: "site-header__right" }, [
-          h("nav", { class: "site-header__nav", "aria-label": "Main navigation" }, [
-            renderNavLink("home", "Home"),
-            renderNavLink("tests", "Tests Workbench"),
-            renderNavLink("demo", "Demo"),
-            renderNavLink("docs", "Docs"),
+        h("div", { class: "site-header__left" }, [
+          props.mode === "spa"
+            ? h(RouterLink, { to: "/", class: "site-header__brand" }, () => "Impedance Lab")
+            : h(
+                "a",
+                { href: props.siteBase, target: "_self", class: "site-header__brand" },
+                "Impedance Lab",
+              ),
+          h("span", { class: "site-header__divider", "aria-hidden": "true" }),
+          h("nav", { class: "site-header__nav", "aria-label": "Workbench pages" }, [
+            renderAppTab("tests", "Tests"),
+            renderAppTab("demo", "Demo"),
           ]),
+        ]),
+        h("div", { class: "site-header__right" }, [
+          renderDocsButton(),
           h("span", { class: "site-header__divider", "aria-hidden": "true" }),
           h(
             "div",
