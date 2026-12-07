@@ -540,14 +540,27 @@ async def run_async_streaming_render(
     writer = open_streaming_writer(out_path, width, height, fps=fps)
 
     # Bounded queues enforce O(1) GPU staging RAM and O(1) CPU frame RAM end-to-end.
+    loop = asyncio.get_running_loop()
     readback_q: asyncio.Queue[ec_fdtd.ImageReadback | None] = asyncio.Queue(
         maxsize=max(1, max_in_flight)
     )
     encode_q: queue.Queue[NDArray[np.uint8] | None] = queue.Queue(
         maxsize=max(1, encode_queue_size)
     )
+    stop_encode = threading.Event()
+    abort_event = asyncio.Event()
     encoder_error: list[BaseException] = []
     exported_bytes = 0
+
+    def put_encode_cancellable(item: NDArray[np.uint8] | None) -> bool:
+        """Pushes to `encode_q` without hanging forever if the encoder thread aborted."""
+        while not stop_encode.is_set():
+            try:
+                encode_q.put(item, timeout=0.05)
+                return True
+            except queue.Full:
+                continue
+        return False
 
     def encoder_worker() -> None:
         nonlocal exported_bytes
@@ -560,12 +573,12 @@ async def run_async_streaming_render(
                 del frame
         except BaseException as exc:  # noqa: BLE001
             encoder_error.append(exc)
-            # Drain queue so producer/drainer cannot deadlock on encode_q.put().
+            stop_encode.set()
+            loop.call_soon_threadsafe(abort_event.set)
+            # Drain any queued frames so references are released immediately.
             while True:
                 try:
-                    item = encode_q.get_nowait()
-                    if item is None:
-                        break
+                    encode_q.get_nowait()
                 except queue.Empty:
                     break
         finally:
@@ -574,6 +587,8 @@ async def run_async_streaming_render(
             except BaseException as exc:  # noqa: BLE001
                 if not encoder_error:
                     encoder_error.append(exc)
+                    stop_encode.set()
+                    loop.call_soon_threadsafe(abort_event.set)
 
     ticks = 0
     done_flag = False
@@ -584,10 +599,25 @@ async def run_async_streaming_render(
             ticks += 1
             await asyncio.sleep(0.002)
 
+    async def put_readback_cancellable(item: ec_fdtd.ImageReadback | None) -> bool:
+        """Pushes to `readback_q`, aborting immediately if `abort_event` fires."""
+        if abort_event.is_set():
+            return False
+        put_task = asyncio.create_task(readback_q.put(item))
+        abort_task = asyncio.create_task(abort_event.wait())
+        done, pending = await asyncio.wait(
+            {put_task, abort_task}, return_when=asyncio.FIRST_COMPLETED
+        )
+        for p in pending:
+            p.cancel()
+        if abort_task in done and put_task not in done:
+            return False
+        return True
+
     async def gpu_producer() -> None:
         try:
             for f in range(total_frames):
-                if encoder_error:
+                if abort_event.is_set():
                     break
                 s0 = f * steps_per_frame
                 for v in wave[s0 : s0 + steps_per_frame]:
@@ -601,25 +631,43 @@ async def run_async_streaming_render(
                     sim.render(slice_renderer, target)
                 ticket = target.read_to_cpu(stream)
                 sim.flush()
-                # Backpressure: pauses GPU submission if `max_in_flight` readbacks are queued.
-                await readback_q.put(ticket)
+                # Backpressure: pauses GPU submission if `max_in_flight` readbacks are queued,
+                # but wakes immediately if the encoder aborts so it can never deadlock.
+                if not await put_readback_cancellable(ticket):
+                    break
         finally:
-            await readback_q.put(None)
+            await put_readback_cancellable(None)
 
     async def readback_drainer() -> None:
         try:
-            while True:
-                ticket = await readback_q.get()
+            while not abort_event.is_set():
+                get_task = asyncio.create_task(readback_q.get())
+                abort_task = asyncio.create_task(abort_event.wait())
+                done, pending = await asyncio.wait(
+                    {get_task, abort_task}, return_when=asyncio.FIRST_COMPLETED
+                )
+                for p in pending:
+                    p.cancel()
+                if abort_task in done and get_task not in done:
+                    break
+                ticket = get_task.result()
                 if ticket is None:
                     break
                 # Event-driven await releases the GPU StagingLease immediately on completion.
                 frame = await ticket
-                if encoder_error:
+                if abort_event.is_set():
                     break
                 # Push to bounded encode_q off the event loop so backpressure never stalls asyncio.
-                await asyncio.to_thread(encode_q.put, frame)
+                if not await asyncio.to_thread(put_encode_cancellable, frame):
+                    break
         finally:
-            await asyncio.to_thread(encode_q.put, None)
+            # Drain any remaining queued tickets so gpu_producer can never stall on readback_q.
+            while True:
+                try:
+                    readback_q.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            await asyncio.to_thread(put_encode_cancellable, None)
 
     enc_thread = threading.Thread(target=encoder_worker, name="ec_fdtd_video_encoder", daemon=True)
     enc_thread.start()
