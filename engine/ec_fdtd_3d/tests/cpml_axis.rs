@@ -73,17 +73,17 @@ async fn run_line_along_axis(
         .unwrap();
 
     let int_v = sim
-        .add_vector_probe(
+        .add_probe(
             VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage).with_batch_size(64),
         )
         .unwrap();
     let int_i = sim
-        .add_vector_probe(
+        .add_probe(
             VectorProbeSpec::interior_energy("int_i", FieldVector::Current).with_batch_size(64),
         )
         .unwrap();
     let all_v = sim
-        .add_vector_probe(
+        .add_probe(
             VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage).with_batch_size(64),
         )
         .unwrap();

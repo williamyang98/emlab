@@ -290,9 +290,7 @@ impl PatchAntennaScenario {
             z_patch,
         )
         .with_batch_size(32);
-        let port1 = sim
-            .add_microstrip_port(&port_spec)
-            .map_err(|e| e.to_string())?;
+        let port1 = sim.add_probe(port_spec).map_err(|e| e.to_string())?;
 
         // 17 NTFF frequencies spanning +/- 25% around Balanis f_r
         let f_center = spec.balanis_fr_hz();

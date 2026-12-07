@@ -178,7 +178,7 @@ def test_async_energy_decay_stop_loop_and_no_deadlock_auto_flush() -> None:
     async def run_async() -> None:
         sim, src = _make_dipole(size=(20, 20, 16), pml=4, source_length=2)
         p_obs = sim.add_probe(ec_fdtd.ProbeSpec.point("obs", "vz", (10, 10, 8)).with_batch_size(16))
-        energy_probe = sim.add_vector_probe(
+        energy_probe = sim.add_probe(
             ec_fdtd.VectorProbeSpec.domain_energy("e_v", "v")
             .with_batch_size(1)
             .with_retain_history(False)
@@ -213,7 +213,7 @@ def test_async_energy_decay_stop_loop_and_no_deadlock_auto_flush() -> None:
             if t_obs.is_empty:
                 assert await t_obs is None
             if step % 20 == 19:
-                e_ticket = sim.sample_vector_probe(energy_probe)
+                e_ticket = sim.sample_probe(energy_probe)
                 tasks.append(asyncio.create_task(listen_stop_event(e_ticket)))
                 # Yield to event loop so auto-flush + GPU callback can fire
                 await asyncio.sleep(0)

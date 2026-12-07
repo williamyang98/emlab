@@ -1117,7 +1117,7 @@ impl PyProbeTicket {
     }
 }
 
-/// Ticket returned by `sim.sample_vector_probe(...)` / `sim.flush_vector_probe(...)`.
+/// Ticket returned by `sim.sample_probe(vector_handle)` / `sim.flush_probe(vector_handle)`.
 ///
 /// Resolves immediately to `None` when `is_empty` is `True`, or to `(times_f64, values_nx3_f32)`.
 #[pyclass(name = "VectorProbeTicket", module = "ec_fdtd._ec_fdtd", unsendable)]
@@ -1474,7 +1474,7 @@ impl PyProbeSpec {
     }
 }
 
-/// Declarative descriptor for a 3-axis vector GPU probe registered via `sim.add_vector_probe(spec)`.
+/// Declarative descriptor for a 3-axis vector GPU probe registered via `sim.add_probe(spec)`.
 #[pyclass(name = "VectorProbeSpec", module = "ec_fdtd._ec_fdtd")]
 #[derive(Clone)]
 pub struct PyVectorProbeSpec {
@@ -1997,14 +1997,6 @@ impl PySimulation {
         }
     }
 
-    fn add_vector_probe(&mut self, spec: &PyVectorProbeSpec) -> PyResult<PyVectorProbeHandle> {
-        let handle = self
-            .inner
-            .add_probe(spec.inner.clone())
-            .map_err(fdtd_err_to_py)?;
-        Ok(PyVectorProbeHandle { inner: handle })
-    }
-
     #[pyo3(signature = (
         label,
         x_index,
@@ -2040,10 +2032,7 @@ impl PySimulation {
             spatial_average_x,
             batch_size,
         };
-        let port = self
-            .inner
-            .add_microstrip_port(&spec)
-            .map_err(fdtd_err_to_py)?;
+        let port = self.inner.add_probe(spec).map_err(fdtd_err_to_py)?;
         Ok(PyPortProbe { inner: port })
     }
 
@@ -2126,18 +2115,6 @@ impl PySimulation {
                 Ok(Py::new(py, PyNtffTicket::new(ticket))?.into_any())
             }
         }
-    }
-
-    /// Enqueues GPU sampling of a 3-axis vector probe and returns a `VectorProbeTicket`.
-    fn sample_vector_probe(
-        &mut self,
-        handle: &PyVectorProbeHandle,
-    ) -> PyResult<PyVectorProbeTicket> {
-        let ticket = self
-            .inner
-            .sample_probe(&handle.inner)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(PyVectorProbeTicket::new(ticket))
     }
 
     /// Forces a flush / snapshot readback for a single scalar, vector, or NTFF probe handle.
@@ -2224,18 +2201,6 @@ impl PySimulation {
             .flush_all_probes()
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(tickets.into_iter().map(PyProbeTicket::new).collect())
-    }
-
-    /// Forces partial batch readback for a 3-axis vector probe.
-    fn flush_vector_probe(
-        &mut self,
-        handle: &PyVectorProbeHandle,
-    ) -> PyResult<PyVectorProbeTicket> {
-        let ticket = self
-            .inner
-            .flush_vector_probe(&handle.inner)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(PyVectorProbeTicket::new(ticket))
     }
 
     /// Evaluates the NTFF Huygens far-field integral directly on the GPU from the VRAM DFT

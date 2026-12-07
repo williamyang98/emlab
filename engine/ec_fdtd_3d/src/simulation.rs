@@ -156,29 +156,9 @@ impl Simulation {
     }
 
     /// Dynamically attaches any probe specification implementing [`ProbeRegistration`]
-    /// ([`ProbeSpec`], [`VectorProbeSpec`], or [`NtffProbeSpec`]).
+    /// ([`ProbeSpec`], [`VectorProbeSpec`], [`NtffProbeSpec`], or [`MicrostripPortSpec`]).
     pub fn add_probe<S: ProbeRegistration>(&mut self, spec: S) -> FdtdResult<S::Handle> {
         spec.register(self)
-    }
-
-    /// Dynamically attaches a 3-axis vector GPU probe (`Vector3<f32>`) composed of three scalar
-    /// axis probes (convenience alias for [`Self::add_probe`]).
-    pub fn add_vector_probe(&mut self, spec: VectorProbeSpec) -> FdtdResult<VectorProbeHandle> {
-        self.add_probe(spec)
-    }
-
-    /// Dynamically attaches a spatially co-located `(V, I)` planar transmission-line port plane.
-    pub fn add_microstrip_port(&mut self, spec: &MicrostripPortSpec) -> FdtdResult<PortProbe> {
-        let (v_spec, i_spec) = spec.build_probe_specs(self.grid.size)?;
-        let v_probe = self.add_probe(v_spec)?;
-        let i_probe = self.add_probe(i_spec)?;
-        Ok(PortProbe {
-            label: spec.label.clone(),
-            x_index: spec.x_index,
-            v_probe,
-            i_probe,
-            spatial_average_x: spec.spatial_average_x,
-        })
     }
 
     /// Stream-ordered sparse amplitude update for one or more sources.
@@ -261,22 +241,13 @@ impl Simulation {
     }
 
     /// Enqueues GPU sampling for any probe handle implementing [`Probe`]
-    /// ([`ProbeHandle`], [`VectorProbeHandle`], or [`NtffProbeHandle`]).
+    /// ([`ProbeHandle`], [`VectorProbeHandle`], [`NtffProbeHandle`], or [`PortProbe`]).
     pub fn sample_probe<P: Probe>(&mut self, handle: &P) -> Result<P::Ticket, GpuError> {
         handle.sample(self)
     }
 
-    /// Enqueues GPU sampling of a 3-axis vector probe (`Vector3<f32>`) onto the stream
-    /// (convenience alias for [`Self::sample_probe`]).
-    pub fn sample_vector_probe(
-        &mut self,
-        handle: &VectorProbeHandle,
-    ) -> Result<ProbeTicket<Vector3<f32>>, GpuError> {
-        self.sample_probe(handle)
-    }
-
     /// Forces a flush / snapshot readback for any probe handle implementing [`Probe`]
-    /// ([`ProbeHandle`], [`VectorProbeHandle`], or [`NtffProbeHandle`]).
+    /// ([`ProbeHandle`], [`VectorProbeHandle`], [`NtffProbeHandle`], or [`PortProbe`]).
     pub fn flush_probe<P: Probe>(&mut self, handle: &P) -> Result<P::Ticket, GpuError> {
         handle.flush(self)
     }
@@ -294,15 +265,6 @@ impl Simulation {
     /// Forces partial batch readbacks for all registered scalar probes with buffered samples.
     pub fn flush_all_probes(&mut self) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
         self.probes.flush_all(&self.stream)
-    }
-
-    /// Forces partial batch readback for a 3-axis vector probe (convenience alias for
-    /// [`Self::flush_probe`]).
-    pub fn flush_vector_probe(
-        &mut self,
-        handle: &VectorProbeHandle,
-    ) -> Result<ProbeTicket<Vector3<f32>>, GpuError> {
-        self.flush_probe(handle)
     }
 
     /// Evaluates the far-field Huygens integral directly on the GPU from the probe's VRAM DFT
@@ -546,15 +508,16 @@ impl Simulation {
 }
 
 /// Trait implemented by declarative probe specifications ([`ProbeSpec`], [`VectorProbeSpec`],
-/// [`NtffProbeSpec`]) so all probe types register uniformly via [`Simulation::add_probe`].
+/// [`NtffProbeSpec`], [`MicrostripPortSpec`], or custom external specs) so all probe types
+/// register uniformly via [`Simulation::add_probe`].
 pub trait ProbeRegistration {
     type Handle;
     fn register(self, sim: &mut Simulation) -> FdtdResult<Self::Handle>;
 }
 
 /// Trait implemented by registered probe handles ([`ProbeHandle`], [`VectorProbeHandle`],
-/// [`NtffProbeHandle`]) so all probe types sample and flush uniformly via
-/// [`Simulation::sample_probe`] and [`Simulation::flush_probe`].
+/// [`NtffProbeHandle`], [`PortProbe`], or custom external probes) so all probe types sample and
+/// flush uniformly via [`Simulation::sample_probe`] and [`Simulation::flush_probe`].
 pub trait Probe {
     type Ticket;
     fn sample(&self, sim: &mut Simulation) -> Result<Self::Ticket, GpuError>;
@@ -590,6 +553,23 @@ impl ProbeRegistration for NtffProbeSpec {
 
     fn register(self, sim: &mut Simulation) -> FdtdResult<Self::Handle> {
         sim.ntff.add_probe(&sim.field_data, self)
+    }
+}
+
+impl ProbeRegistration for MicrostripPortSpec {
+    type Handle = PortProbe;
+
+    fn register(self, sim: &mut Simulation) -> FdtdResult<Self::Handle> {
+        let (v_spec, i_spec) = self.build_probe_specs(sim.grid.size)?;
+        let v_probe = sim.add_probe(v_spec)?;
+        let i_probe = sim.add_probe(i_spec)?;
+        Ok(PortProbe {
+            label: self.label,
+            x_index: self.x_index,
+            v_probe,
+            i_probe,
+            spatial_average_x: self.spatial_average_x,
+        })
     }
 }
 
@@ -631,5 +611,23 @@ impl Probe for NtffProbeHandle {
 
     fn flush(&self, sim: &mut Simulation) -> Result<Self::Ticket, GpuError> {
         sim.ntff.flush_probe(&sim.stream, self)
+    }
+}
+
+impl Probe for PortProbe {
+    type Ticket = (ProbeTicket<f32>, ProbeTicket<f32>);
+
+    fn sample(&self, sim: &mut Simulation) -> Result<Self::Ticket, GpuError> {
+        let mut tickets = sim.sample_probes(&[&self.v_probe, &self.i_probe])?;
+        let i_ticket = tickets.pop().unwrap_or(ProbeTicket::Empty);
+        let v_ticket = tickets.pop().unwrap_or(ProbeTicket::Empty);
+        Ok((v_ticket, i_ticket))
+    }
+
+    fn flush(&self, sim: &mut Simulation) -> Result<Self::Ticket, GpuError> {
+        let mut tickets = sim.flush_probes(&[&self.v_probe, &self.i_probe])?;
+        let i_ticket = tickets.pop().unwrap_or(ProbeTicket::Empty);
+        let v_ticket = tickets.pop().unwrap_or(ProbeTicket::Empty);
+        Ok((v_ticket, i_ticket))
     }
 }

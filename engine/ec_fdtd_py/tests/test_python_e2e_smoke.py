@@ -44,7 +44,7 @@ async def _run_until_decayed(
     max_steps: int = 2800,
 ) -> tuple[bool, float]:
     """Composable async-stream energy-decay stop loop using a 3-axis domain energy vector probe."""
-    e_probe = sim.add_vector_probe(
+    e_probe = sim.add_probe(
         ec_fdtd.VectorProbeSpec.domain_energy("e_v", "v")
         .with_batch_size(1)
         .with_retain_history(False)
@@ -62,7 +62,7 @@ async def _run_until_decayed(
         sim.sample_probes(probe_handles)
 
         if step >= n_wf and (step - n_wf) % check_every == check_every - 1:
-            res = await sim.sample_vector_probe(e_probe)
+            res = await sim.sample_probe(e_probe)
             assert res is not None
             _, vec = res
             e_now = float(np.sum(vec[0]))
@@ -75,7 +75,7 @@ async def _run_until_decayed(
                     converged = True
                     break
         elif step < n_wf and step % check_every == check_every - 1:
-            res = await sim.sample_vector_probe(e_probe)
+            res = await sim.sample_probe(e_probe)
             if res is not None:
                 e_now = float(np.sum(res[1][0]))
                 if e_now > peak_energy:

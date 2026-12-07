@@ -303,7 +303,7 @@ async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
 
     // Energy probe: eager batch_size = 1, retain_history = false!
     let energy = sim
-        .add_vector_probe(
+        .add_probe(
             VectorProbeSpec::domain_energy("energy", FieldVector::Voltage)
                 .with_batch_size(1)
                 .with_retain_history(false),
@@ -322,7 +322,7 @@ async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
             assert!(t0.await.unwrap().is_none());
         }
         if (step + 1) % 10 == 0 {
-            let te = sim.sample_vector_probe(&energy).unwrap();
+            let te = sim.sample_probe(&energy).unwrap();
             assert!(!te.is_empty());
             let batch = te.await.unwrap().unwrap();
             assert_eq!(batch.len(), 1);
@@ -718,14 +718,14 @@ async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop
         .unwrap();
 
     let port = sim
-        .add_microstrip_port(
-            &MicrostripPortSpec::new("port1", 10, 7..11, 5..8, 8).with_batch_size(1),
+        .add_probe(
+            MicrostripPortSpec::new("port1", 10, 7..11, 5..8, 8).with_batch_size(1),
         )
         .unwrap();
 
     for _ in 0..10 {
         sim.step();
-        let _ = sim.sample_probes(&port.handles()).unwrap();
+        let _ = sim.sample_probe(&port).unwrap();
     }
 
     let (v_hist, i_hist) = port.read_vi().await.unwrap();

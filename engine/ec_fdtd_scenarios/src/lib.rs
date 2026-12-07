@@ -529,7 +529,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     cfg: DecayRunConfig,
 ) -> DecayRunResult {
     let energy_probe = sim
-        .add_vector_probe(
+        .add_probe(
             VectorProbeSpec::domain_energy("decay_energy", FieldVector::Voltage)
                 .with_batch_size(1)
                 .with_retain_history(false),
@@ -550,7 +550,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
         steps_run += chunk;
 
         let ticket = sim
-            .sample_vector_probe(&energy_probe)
+            .sample_probe(&energy_probe)
             .expect("valid energy probe sample");
         sim.flush();
         if let Ok(Some(batch)) = ticket.await

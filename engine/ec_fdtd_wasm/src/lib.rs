@@ -1725,7 +1725,7 @@ impl WasmSimulation {
             spatial_average_x: spatial_average_x.unwrap_or(true),
             batch_size: batch_size.unwrap_or(DEFAULT_PROBE_BATCH_SIZE),
         };
-        let port = self.inner.add_microstrip_port(&spec).map_err(js_err)?;
+        let port = self.inner.add_probe(spec).map_err(js_err)?;
         Ok(WasmPortProbe { inner: port })
     }
 
@@ -1863,7 +1863,7 @@ impl WasmSimulation {
         &mut self,
         handle: &WasmVectorProbeHandle,
     ) -> Result<Promise, JsValue> {
-        let ticket = self.inner.flush_vector_probe(&handle.inner).map_err(js_err)?;
+        let ticket = self.inner.flush_probe(&handle.inner).map_err(js_err)?;
         Ok(vector_ticket_to_promise(ticket))
     }
 

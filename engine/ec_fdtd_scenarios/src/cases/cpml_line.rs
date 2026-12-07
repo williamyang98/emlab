@@ -202,15 +202,15 @@ impl CpmlLineScenario {
             0.0,
         ))?;
 
-        let int_v = sim.add_vector_probe(
+        let int_v = sim.add_probe(
             VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage)
                 .with_uniform_stride(spec.probe_spatial_stride),
         )?;
-        let int_i = sim.add_vector_probe(
+        let int_i = sim.add_probe(
             VectorProbeSpec::interior_energy("int_i", FieldVector::Current)
                 .with_uniform_stride(spec.probe_spatial_stride),
         )?;
-        let all_v = sim.add_vector_probe(
+        let all_v = sim.add_probe(
             VectorProbeSpec::domain_energy("all_v", FieldVector::Voltage)
                 .with_uniform_stride(spec.probe_spatial_stride),
         )?;

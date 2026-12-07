@@ -342,13 +342,13 @@ impl MicrostripZ0Scenario {
         );
         p1_spec.loop_margin_y = spec.loop_margin_y;
         p1_spec.loop_margin_z = spec.loop_margin_z;
-        let port1 = sim.add_microstrip_port(&p1_spec)?;
+        let port1 = sim.add_probe(p1_spec)?;
 
         let mut p2_spec =
             MicrostripPortSpec::new("port2", spec.port2_x(), tr_y, sub_z, tr_z.end);
         p2_spec.loop_margin_y = spec.loop_margin_y;
         p2_spec.loop_margin_z = spec.loop_margin_z;
-        let port2 = sim.add_microstrip_port(&p2_spec)?;
+        let port2 = sim.add_probe(p2_spec)?;
 
         let pulse = if spec.use_pec_sheets {
             bipolar_gaussian_pulse(dt, f_max_hz, 260)

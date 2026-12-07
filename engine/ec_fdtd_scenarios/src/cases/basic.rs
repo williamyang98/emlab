@@ -61,7 +61,7 @@ impl DipoleScenario {
             FieldComponent::Voltage(config.source_direction),
             Vector3::new(obs_x, cy, cz),
         ))?;
-        let energy_probe = sim.add_vector_probe(VectorProbeSpec::interior_energy(
+        let energy_probe = sim.add_probe(VectorProbeSpec::interior_energy(
             "v_interior_energy",
             FieldVector::Voltage,
         ))?;

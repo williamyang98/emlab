@@ -20,7 +20,7 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
         let mut built = id.default_config().build(ctx.clone()).unwrap();
         let int_e = built
             .sim
-            .add_vector_probe(
+            .add_probe(
                 VectorProbeSpec::interior_energy("int_v", FieldVector::Voltage)
                     .with_uniform_stride(2),
             )
@@ -32,9 +32,9 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
             let chunk = stride.min(steps - done);
             built.encode_steps(chunk);
             done += chunk;
-            drop(built.sim.sample_vector_probe(&int_e).unwrap());
+            drop(built.sim.sample_probe(&int_e).unwrap());
         }
-        drop(built.sim.flush_vector_probe(&int_e).unwrap());
+        drop(built.sim.flush_probe(&int_e).unwrap());
         built.sim.flush();
 
         let hist = int_e.read_history().await.unwrap();

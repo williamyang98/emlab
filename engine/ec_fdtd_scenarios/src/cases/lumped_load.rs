@@ -200,7 +200,7 @@ impl LumpedLoadScenario {
         let pulse = bipolar_gaussian_pulse(dt, f_max_hz, 260);
 
         let p1_spec = MicrostripPortSpec::new("port1", port1_x, y0..y1, gnd_z..trace_z, trace_z);
-        let port1 = sim.add_microstrip_port(&p1_spec)?;
+        let port1 = sim.add_probe(p1_spec)?;
 
         let z0_hj = microstrip_hammerstad_jensen(
             (spec.trace_width_cells as f64) * (dx as f64),
