@@ -1,6 +1,6 @@
 # Contributing & Development Guide
 
-This document explains how every part of the workspace is structured, built, run, and tested, including cross-language build dependencies between the Rust crates, Python/NumPy bindings, and symbolic mathematical proofs.
+This document explains how every part of the workspace is structured, built, run, and tested, including cross-language build dependencies between the Rust crates, WASM targets, Python/NumPy bindings, symbolic mathematical proofs, and the VitePress documentation site.
 
 ---
 
@@ -17,7 +17,9 @@ This document explains how every part of the workspace is structured, built, run
 | `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, polar plots, 3D lobes, and 3D/2D probe/NTFF/source/PEC/lumped/CPML overlays |
 | `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `Setup`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, `NtffProbeSpec`/`eval_ntff_*`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`), shared `Camera3D`, composable `VolumeRenderer`/`SliceRenderer`/`LobeRenderer`/`OverlayRenderer`, `RenderTarget` (with `.clear`), `FieldStreamer`, and event-driven `asyncio` helpers |
 | `engine/ec_fdtd_wasm` | Rust (`wasm-bindgen`) | Browser WebGPU / TypeScript & JavaScript bindings exposing `GpuContext`, `GpuStream`, `FieldData`, `Setup`, `Simulation`, `NtffProbeSpec`/`evalNtff*`, shared `Camera3D`, composable `FieldRenderer` (`volume`/`slice`/`lobe`/`overlay`), `RenderTarget` (with `.clear`), multi-pass zero-copy `<canvas>` `CanvasRenderer` (`beginFrame`/`draw`/`present`), and `FieldStreamer` |
-| `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, and LaTeX equation generator (`proofs/equations.tex`) |
+| `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, LaTeX equation generator (`proofs/equations.tex`), and cross-repo equation-reference verification (`test_equation_refs.py`) |
+| `docs/` | Markdown + MathJax (VitePress) | Mathematical documentation site (3D FDTD, 3D EC-FDTD, 3D EC-FDTD CFS-CPML, and 3D Electrostatic reference) with `\tag{X.Y.Z}` equations cross-checked against `proofs/equations.tex` |
+| `pdfs/` | PDF | Reference papers and lecture notes (EC-FDTD, PML, geometric/algebraic multigrid) |
 
 ---
 
@@ -58,6 +60,15 @@ python -m pip install -r requirements.txt
 ```
 
 > **Tip (`python -m ...`):** Always activate `venv` and invoke Python tools as `python -m pytest`, `python -m mypy`, `python -m maturin`, etc., rather than calling `.exe` shims directly. This works identically across Windows, macOS, and Linux and guarantees tools run against the active virtual environment instead of a global interpreter on `PATH`.
+
+### Node.js & npm (VitePress Docs & Web Tooling)
+Required for building/serving the VitePress documentation site (`docs/`), running TypeScript type-checks (`vue-tsc`), and running ESLint:
+- Node.js (see `engines` in `package.json`) and `npm >= 10.0.0`.
+- Install JavaScript/TypeScript dependencies from the repository root:
+
+```bash
+npm install
+```
 
 ---
 
@@ -189,13 +200,16 @@ python -m maturin build --release --manifest-path engine/ec_fdtd_py/Cargo.toml
 
 ## 5. Symbolic Proofs & Equation Generation (`proofs/`)
 
-The `proofs/` package uses SymPy to derive the continuous and discretized Equivalent-Circuit FDTD + CFS-CPML update equations and verify their discretization residuals equal zero.
+The `proofs/` package uses SymPy as the **single source of truth** to derive the continuous and discretized 3D FDTD, Equivalent-Circuit FDTD, and CFS-CPML update equations, verify their discretization residuals equal zero, and generate `proofs/equations.tex`.
 
 With `venv` activated, run from the repository root:
 
 ```bash
-# Run all symbolic & numerical proof checks (FDTD + CPML)
+# Run all symbolic, numerical, and cross-repo equation-reference checks (fdtd, cpml, equations)
 python -m proofs.run_tests
+
+# Run only the equation-tag cross-reference check (docs/*.md + engine/**/*.{rs,wgsl} vs proofs/equations.tex)
+python -m proofs.run_tests -n equations
 
 # Type-check proofs (uses root mypy.ini)
 python -m mypy
@@ -204,11 +218,40 @@ python -m mypy
 python -m proofs.print_equations
 ```
 
-`proofs/print_equations.py` also supports `-o -` (write to stdout) and `-n <namespace...>` to print individual sections. When updating equations, keep `@equation(X.Y.Z)` comments in Rust/WGSL code aligned with the generated labels in `proofs/equations.tex`.
+`proofs/print_equations.py` also supports `-o -` (write to stdout) and `-n <namespace...>` to print individual sections. When updating equations, regenerate `proofs/equations.tex` and run `python -m proofs.run_tests` to confirm that all `@equation(X.Y.Z)` comments in Rust/WGSL (`engine/`) and all `\tag{X.Y.Z}` / `` `(X.Y.Z)` `` references in VitePress (`docs/`) stay aligned with `proofs/equations.tex`.
 
 ---
 
-## 6. Full Verification Checklist
+## 6. VitePress Documentation (`docs/`)
+
+The `docs/` directory hosts the VitePress + MathJax (`markdown-it-mathjax3`) mathematical documentation site. While `proofs/equations.tex` is the machine-generated canonical registry of verified equations, `docs/*.md` contains the curated human-readable derivations, diagrams (`docs/svgs/`), and intuition referencing those exact `X.Y.Z` equation numbers.
+
+Run from the repository root (after `npm install`):
+
+```bash
+# Start local VitePress dev server with hot reload at http://localhost:5174
+npm run docs:dev
+
+# Production static build into docs/.vitepress/dist/
+npm run docs:build
+
+# Preview the production docs build locally
+npm run docs:preview
+
+# TypeScript type-check & ESLint across config/theme/web files
+npm run type-check
+npm run lint
+```
+
+### Equation-Reference Workflow Across Languages
+1. Derive or modify equations symbolically in `proofs/` (`fdtd.py`, `ec_fdtd.py`, `cpml.py`) and verify zero residual.
+2. Regenerate `proofs/equations.tex` via `python -m proofs.print_equations`.
+3. Update the corresponding WGSL/Rust kernels with `@equation(X.Y.Z)` comments and the VitePress derivations in `docs/*.md` with `\tag{X.Y.Z}` and `` `(X.Y.Z)` `` inline references.
+4. Run `python -m proofs.run_tests` and `npm run docs:build` to verify zero residual, zero broken/duplicate equation tags across `docs/` and `engine/`, and clean MathJax rendering.
+
+---
+
+## 7. Full Verification Checklist
 
 With `venv` activated from the repository root:
 
@@ -217,23 +260,29 @@ With `venv` activated from the repository root:
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 
-# 2. WASM / browser WebGPU lint checks
+# 2. WASM / browser WebGPU lint checks (and optional headless Chrome tests)
 cargo clippy -p ec_fdtd_wasm --target wasm32-unknown-unknown -- -D warnings
 cargo clippy -p visualise_tests --target wasm32-unknown-unknown -- -D warnings
+# wasm-pack test --headless --chrome engine/ec_fdtd_wasm
 
 # 3. Rebuild & test Python/NumPy bindings
 python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml
 python -m pytest -v engine/ec_fdtd_py/tests
 python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
 
-# 4. Symbolic proofs & type checks
+# 4. Symbolic proofs, cross-repo equation-tag verification & type checks
 python -m proofs.run_tests
 python -m mypy
+
+# 5. VitePress docs build, TypeScript type-check & ESLint
+npm run type-check
+npm run lint
+npm run docs:build
 ```
 
 ---
 
-## 7. Key Architectural Constraints
+## 8. Key Architectural Constraints
 
 - **WebGPU 8-storage-buffer limit:** Every WGSL shader stage must bind at most **8 storage buffers** (`wgpu::Limits::default().max_storage_buffers_per_shader_stage == 8`) so the solver remains portable to browsers/WASM. This is enforced by `engine_runs_within_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/runner.rs`), `simulation_and_probes_run_within_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/simulation.rs`), `decay_stop_and_lumped_elements_fit_webgpu_8_storage_buffer_limit` (`ec_fdtd_3d/tests/lumped.rs`), and `test_port_probe_multi_source_and_strict_webgpu_limits` (`test_ec_fdtd.py`).
 - **Platform-agnostic `visualiser_ui`:** Keep `engine/visualiser_ui` free of `winit`, `eframe`, `ec_fdtd_scenarios`, `std::thread`, and blocking `device.poll` calls so it stays portable to native desktop, `eframe`, and `wasm32`. Live probe readbacks use non-blocking `ProbeTicket` / `GpuReadback::try_take`, and `wgpu` handles live inside `egui_wgpu::Renderer::callback_resources` (not inside `CallbackTrait` structs) so callbacks remain `Send + Sync` on `wasm32`.

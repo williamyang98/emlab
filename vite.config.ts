@@ -8,6 +8,8 @@ import svgLoader from 'vite-svg-loader';
 // https://vite.dev/config/
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd()) as Partial<Record<string, string>>;
+  const rawBase = env.VITE_BASE_URL ?? "/";
+  const base = rawBase.endsWith("/") ? rawBase : `${rawBase}/`;
   return {
     plugins: [
       vue(),
@@ -17,12 +19,21 @@ export default defineConfig(({ mode }) => {
     ],
     server: {
       watch: {
-        ignored: ["test/**"],
+        ignored: ["test/**", "engine/**", "target/**", "venv/**", "public/tests/**"],
       },
+      proxy: {
+        [`${base}docs`]: {
+          target: "http://localhost:5174",
+          changeOrigin: true,
+        },
+      },
+    },
+    preview: {
+      proxy: {},
     },
     test: {
       include: ["test/**/*.test.ts"],
     },
-    base: env.VITE_BASE_URL,
+    base,
   }
 })

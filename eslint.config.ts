@@ -14,6 +14,8 @@ export default defineConfigWithVueTs(
     '**/coverage/**',
     // vitepress
     'docs/.vitepress/cache/**',
+    // trunk wasm build output
+    'public/tests/**',
     // rust
     'engine/',
     'target/',

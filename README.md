@@ -28,10 +28,10 @@ A single source of truth (32 built-in scenarios) shared between headless Rust in
 - **Validation Workbench (`visualise_tests`) — Desktop & Browser WebGPU**: Run all 32 validation scenarios with one click, edit scenario parameters live, and inspect non-blocking `egui_plot` waveforms, $Z_0(f)$, $|S_{11}|/|S_{21}|$, $|\Gamma(f)|$, 2D polar radiation plots (dBi / Linear Power), and live periodic 3D radiation lobe updates against analytical references with real-time PASS/FAIL metrics — either natively (`cargo run -p visualise_tests`) or directly in a WebGPU browser (`trunk serve` in `engine/visualise_tests/`).
 - **Live Scripted Visualiser (`visualise_running`)**: Attach a dedicated native window (`ec_fdtd.Window` / `sim.inspect()`) zero-copy to any running Rust or Python/NumPy `Simulation` to inspect geometry, overlays, polar plots, and live 3D radiation lobes alongside async probe readbacks.
 
-### Portability & Mathematical Verification
+### Portability, Documentation & Mathematical Verification
 - **Portable WebGPU Backend**: Runs across Vulkan, DirectX 12, Metal, OpenGL, and browser WebGPU within WebGPU's strict 8-storage-buffer-per-stage limit, sharing one solver core across native desktop apps, Python/NumPy workflows (`ec_fdtd_py`), TypeScript/JavaScript WASM apps (`ec_fdtd_wasm`, with zero-copy `<canvas>` `CanvasRenderer`), and the browser `eframe` workbench (`visualise_tests`).
-- **Symbolically Verified Equations**: Core EC-FDTD and CFS-CPML discrete update equations are symbolically derived and verified to zero residual using SymPy (`proofs/`), with direct `@equation(...)` cross-references between the generated LaTeX document and the GPU shader code.
+- **Symbolically Verified Equations & VitePress Docs**: Core 3D FDTD, EC-FDTD, and CFS-CPML discrete update equations are symbolically derived and verified to zero residual using SymPy (`proofs/equations.tex`), documented with step-by-step MathJax derivations in VitePress (`docs/`), and automatically cross-checked against both `\tag{X.Y.Z}` doc tags and `@equation(X.Y.Z)` Rust/WGSL shader annotations via `python -m proofs.run_tests`.
 
 ## Development, Building & Testing
 
-For environment setup, Rust/Python build commands, running tests, type-checking, and regenerating the symbolic proofs, see [CONTRIBUTING.md](CONTRIBUTING.md).
+For environment setup, Rust/WASM/Python build commands, VitePress docs (`npm run docs:dev` / `docs:build`), running tests, type-checking, and regenerating the symbolic proofs, see [CONTRIBUTING.md](CONTRIBUTING.md).

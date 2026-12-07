@@ -17,7 +17,9 @@
     "lint": "eslint . --fix",
     "docs:dev": "vitepress dev docs --port 5174",
     "docs:build": "vitepress build docs",
-    "docs:preview": "vitepress preview docs"
+    "docs:preview": "vitepress preview docs",
+    "tests:build": "cd engine/visualise_tests && trunk build --release --public-url ./ --dist ../../public/tests",
+    "build:site": "run-s tests:build build docs:build"
   },
   "dependencies": {
     "@vueuse/core": "14.4.0",

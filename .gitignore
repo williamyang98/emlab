@@ -263,6 +263,7 @@ dist/
 dist-ssr/
 .vite/
 *.local
+public/tests/
 
 # VitePress cache & build outputs
 .vitepress/cache/
