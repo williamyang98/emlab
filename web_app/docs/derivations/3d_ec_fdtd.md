@@ -6,11 +6,11 @@
 
 Instead of solving Maxwell's equations directly in terms of electric fields $\vec{E}$ and magnetic fields $\vec{H}$, we can reformulate the Yee grid in terms of **edge voltages** $V$, **face currents** $I$, and **lumped per-cell circuit elements** $(C, R, L)$. This eliminates explicit cell spacings $\Delta x, \Delta y, \Delta z$ from the time-stepping loop and makes adding lumped RLC components, resistive ports, and zero-thickness PEC sheets completely natural.
 
-![Yee Grid](./svgs/yee_cell.svg)
+![Yee Grid](../svgs/yee_cell.svg)
 
 Electric fields along the cell edges map to edge voltages, and magnetic fields normal to the cell faces map to circulating face currents:
 
-![Equivalent circuit Yee grid](./svgs/equivalent_circuit_yee_cell.svg)
+![Equivalent circuit Yee grid](../svgs/equivalent_circuit_yee_cell.svg)
 
 ### Field-to-Circuit Substitutions
 
@@ -213,10 +213,10 @@ $$
 L \frac{dI}{dt} - \sum V_{\text{edge}} = 0
 $$
 
-![Equivalent circuit Yee diagram](./svgs/equivalent_circuit_yee_diagram.svg)
+![Equivalent circuit Yee diagram](../svgs/equivalent_circuit_yee_diagram.svg)
 
 ### 3D Equivalent Circuit Yee Cell
 
 This circuit connects across all six faces of every cell in the 3D mesh:
 
-![Equivalent circuit Yee cell diagram](./svgs/equivalent_circuit_yee_diagram_cell.svg)
+![Equivalent circuit Yee cell diagram](../svgs/equivalent_circuit_yee_diagram_cell.svg)

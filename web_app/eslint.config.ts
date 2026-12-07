@@ -14,7 +14,7 @@ export default defineConfigWithVueTs(
     '**/coverage/**',
     // vitepress
     'docs/.vitepress/cache/**',
-    // trunk wasm build output
+    // @pitfall(PIT-006): trunk wasm build output (avoid mutating generated JS / breaking SRI)
     'public/tests/**',
   ]),
   vueTsConfigs.strictTypeChecked,

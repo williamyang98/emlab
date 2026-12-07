@@ -56,7 +56,7 @@ $$\nabla^2 V = 0$$
 ## Electrostatic cell
 The colocated electrostatic cell has the electric fields along the edges of the cells, and voltage scalar potential on the corners of the cells.
 
-![Electrostatic cell](./svgs/electrostatic_cell.svg)
+![Electrostatic cell](../svgs/electrostatic_cell.svg)
 
 ## Deriving field equations
 ### Expanding continuous form

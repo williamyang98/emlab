@@ -5,15 +5,10 @@ use crate::error::{FdtdError, FdtdResult};
 
 pub const EPSILON_0: f32 = 8.854_188e-12;
 pub const MU_0: f32 = 1.256_637_1e-6;
-/// Default dimensionless CFS pole-shift ratio `alpha_max / sigma_max`.
-///
-/// Keeping this around `5e-4` places the CFS cutoff frequency `f_alpha = alpha_max / (2*pi*eps_0)`
-/// roughly two orders of magnitude below the resolved FDTD passband (~4000 cells/wavelength),
-/// preventing low-frequency / DC waves from stalling inside the CPML and rebounding off the outer
-/// PEC walls while still damping evanescent late-time tails.
+/// Default dimensionless CFS pole-shift ratio `alpha_max / sigma_max` (@pitfall(PIT-002)).
 pub const DEFAULT_CPML_ALPHA_FACTOR: f32 = 0.0005;
 
-/// Per-sample 1D CPML coefficients packed to match WGSL `CpmlCoefficients` (16 bytes).
+/// Per-sample 1D CPML coefficients packed to match WGSL `CpmlCoefficients` (16 bytes, @pitfall(PIT-003)).
 ///
 /// Stores `(1 / kappa, b, a)` from the partial-fraction and recursive-convolution
 /// derivation in `proofs/cpml.py`:

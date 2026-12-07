@@ -1,0 +1,16 @@
+# Engineering Pitfalls & Invariants
+
+Hard-won constraints and non-obvious failure modes across the solver, WebGPU shaders, WASM targets, and build tooling.
+
+In source code, enforcement points carry a concise inline annotation such as `// @pitfall(PIT-002)` (automatically verified by `python -m proofs.run_tests -n pitfalls`). Read the linked `PIT-NNN` entry whenever you modify code near that constraint.
+
+## Index
+
+| ID | Category | Summary |
+| --- | --- | --- |
+| [PIT-001](./PIT-001) | WebGPU / WGSL | Keep every shader stage within WebGPU's 8-storage-buffer limit |
+| [PIT-002](./PIT-002) | Physics / CPML | Keep `DEFAULT_CPML_ALPHA_FACTOR` small (`0.0005`) to avoid low-frequency stalling & rebound |
+| [PIT-003](./PIT-003) | WebGPU / WGSL | Enforce `#[repr(C)]`, `bytemuck::Pod`/`Zeroable`, and compile-time size assertions on GPU structs |
+| [PIT-004](./PIT-004) | Build / Rust | Optimize `naga` (`opt-level = 2`) in dev profile to prevent Windows 1 MiB stack overflow |
+| [PIT-005](./PIT-005) | WASM / UI | Keep `visualiser_ui` platform-agnostic and store `wgpu` handles in `callback_resources` |
+| [PIT-006](./PIT-006) | Build / Web | Build Trunk with `--no-sri` and ignore `public/tests/**` in ESLint to prevent SRI failures |

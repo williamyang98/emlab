@@ -44,7 +44,7 @@ The Yee grid places electric field components along the **edges** of each cell a
 
 This spatial staggering lets every curl component be evaluated with centered second-order finite differences while automatically preserving discrete divergence-free fields. In time, electric fields are sampled at integer steps $n$ and magnetic fields at half-integer steps $n \pm \frac{1}{2}$ (leapfrog integration).
 
-![Yee Grid](./svgs/yee_cell.svg)
+![Yee Grid](../svgs/yee_cell.svg)
 
 ## Discrete Curl Operators
 

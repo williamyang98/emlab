@@ -4,13 +4,6 @@ import markdown_it_mathjax3 from "markdown-it-mathjax3";
 const rawSiteBase = process.env.VITE_BASE_URL ?? "/";
 const siteBase = rawSiteBase.endsWith("/") ? rawSiteBase : `${rawSiteBase}/`;
 
-const links = [
-  { text: "3D FDTD", link: "/3d_fdtd" },
-  { text: "3D EC-FDTD", link: "/3d_ec_fdtd" },
-  { text: "3D EC-FDTD CPML", link: "/3d_ec_fdtd_cpml" },
-  { text: "3D Electrostatic", link: "/3d_electrostatic" },
-];
-
 export default defineConfig({
   // site-level options
   base: `${siteBase}docs/`,
@@ -25,12 +18,37 @@ export default defineConfig({
   },
   themeConfig: {
     nav: [
-      { text: "Home", link: "../", target: "_self" },
-      { text: "Tests Workbench", link: "../#/tests", target: "_self" },
+      { text: "Derivations", link: "/derivations/3d_ec_fdtd" },
+      { text: "Contributing", link: "/guide/contributing" },
+      { text: "Pitfalls", link: "/pitfalls/" },
     ],
     sidebar: [
       {
-        items: links,
+        text: "Derivations",
+        items: [
+          { text: "3D FDTD", link: "/derivations/3d_fdtd" },
+          { text: "3D EC-FDTD", link: "/derivations/3d_ec_fdtd" },
+          { text: "3D EC-FDTD CPML", link: "/derivations/3d_ec_fdtd_cpml" },
+          { text: "3D Electrostatic", link: "/derivations/3d_electrostatic" },
+        ],
+      },
+      {
+        text: "Guide",
+        items: [
+          { text: "Contributing", link: "/guide/contributing" },
+        ],
+      },
+      {
+        text: "Pitfalls",
+        items: [
+          { text: "Overview", link: "/pitfalls/" },
+          { text: "PIT-001: WebGPU 8-Buffer Limit", link: "/pitfalls/PIT-001" },
+          { text: "PIT-002: CPML Alpha Pole Shift", link: "/pitfalls/PIT-002" },
+          { text: "PIT-003: WGSL Struct Alignment", link: "/pitfalls/PIT-003" },
+          { text: "PIT-004: Windows Naga Stack Overflow", link: "/pitfalls/PIT-004" },
+          { text: "PIT-005: WASM UI Portability", link: "/pitfalls/PIT-005" },
+          { text: "PIT-006: Trunk SRI & Linters", link: "/pitfalls/PIT-006" },
+        ],
       },
     ],
     search: {

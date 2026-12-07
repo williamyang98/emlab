@@ -35,7 +35,7 @@ def check_docs(repo_root: Path, valid_ids: set[str]) -> tuple[int, int]:
     errors = 0
     seen_tags: dict[str, Path] = {}
 
-    for md_path in sorted(docs_dir.glob("*.md")):
+    for md_path in sorted(docs_dir.rglob("*.md")):
         rel = md_path.relative_to(repo_root)
         lines = md_path.read_text(encoding="utf-8").splitlines()
         for line_no, line in enumerate(lines, start=1):

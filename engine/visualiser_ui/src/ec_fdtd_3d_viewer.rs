@@ -138,7 +138,7 @@ struct GridSliceResources {
     entries: HashMap<u64, GridSliceResourceEntry>,
 }
 
-/// Plain `Send + Sync` paint payload passed to `egui_wgpu::Callback`.
+/// Plain `Send + Sync` paint payload passed to `egui_wgpu::Callback` (@pitfall(PIT-005)).
 ///
 /// All `wgpu` handles live inside `egui_wgpu::Renderer::callback_resources` so this callback
 /// stays `Send + Sync` on both native and `wasm32`.

@@ -400,6 +400,7 @@ async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
     );
 }
 
+// @pitfall(PIT-001)
 #[pollster::test]
 async fn engine_runs_within_webgpu_8_storage_buffer_limit() {
     let limits = wgpu::Limits::default();
