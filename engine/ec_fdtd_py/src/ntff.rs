@@ -2,8 +2,8 @@
 //! `NtffTicket`, `NtffSurfaceData`, `FacePhasors`, `FarFieldResult`).
 
 use ec_fdtd_3d::{
-    FacePhasors, FarFieldResult, NtffFace, NtffProbeHandle, NtffProbeSpec, NtffSurfaceData,
-    NtffTicket,
+    FacePhasors, FarFieldResult, FarFieldTicket, NtffFace, NtffProbeHandle, NtffProbeSpec,
+    NtffSurfaceData, NtffTicket,
 };
 use ndarray::{Array1, Array2, Array3};
 use num_complex::Complex64;
@@ -29,7 +29,7 @@ fn parse_face_name(name: &str) -> PyResult<NtffFace> {
     }
 }
 
-fn extract_freqs(freqs: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
+pub(crate) fn extract_freqs(freqs: &Bound<'_, PyAny>) -> PyResult<Vec<f64>> {
     if let Ok(arr) = freqs.extract::<PyReadonlyArray1<'_, f64>>() {
         return Ok(arr.as_slice()?.to_vec());
     }
@@ -567,6 +567,78 @@ impl PyNtffTicket {
     fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
         let helpers = py.import("ec_fdtd.async_helpers")?;
         let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
+        Ok(coro.call_method0("__await__")?.unbind())
+    }
+}
+
+/// Async ticket for a full-GPU NTFF far-field reduction (`await` / `.wait()` / `.try_take()`).
+#[pyclass(name = "FarFieldTicket", module = "ec_fdtd._ec_fdtd")]
+pub struct PyFarFieldTicket {
+    inner: Option<FarFieldTicket>,
+}
+
+impl PyFarFieldTicket {
+    pub(crate) fn new(ticket: FarFieldTicket) -> Self {
+        Self {
+            inner: Some(ticket),
+        }
+    }
+}
+
+#[pymethods]
+impl PyFarFieldTicket {
+    #[getter]
+    fn is_consumed(&self) -> bool {
+        self.inner.as_ref().is_none_or(FarFieldTicket::is_consumed)
+    }
+
+    fn try_take(&mut self) -> PyResult<Option<PyFarFieldResult>> {
+        let Some(ticket) = self.inner.as_mut() else {
+            return Err(PyRuntimeError::new_err(
+                "FarFieldTicket was already consumed",
+            ));
+        };
+        match ticket
+            .try_take()
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?
+        {
+            Some(res) => {
+                self.inner = None;
+                Ok(Some(PyFarFieldResult { inner: res }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    fn on_ready(&self, callback: Py<PyAny>) -> PyResult<()> {
+        let Some(ticket) = self.inner.as_ref() else {
+            return Err(PyRuntimeError::new_err(
+                "FarFieldTicket was already consumed",
+            ));
+        };
+        ticket.on_ready(move || {
+            Python::attach(|py| {
+                let _ = callback.call0(py);
+            });
+        });
+        Ok(())
+    }
+
+    fn wait(&mut self, py: Python<'_>) -> PyResult<PyFarFieldResult> {
+        let Some(ticket) = self.inner.take() else {
+            return Err(PyRuntimeError::new_err(
+                "FarFieldTicket was already consumed",
+            ));
+        };
+        let res = py
+            .detach(move || ticket.wait_blocking())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyFarFieldResult { inner: res })
+    }
+
+    fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let helpers = py.import("ec_fdtd.async_helpers")?;
+        let coro = helpers.call_method1("_await_readback", (slf,))?;
         Ok(coro.call_method0("__await__")?.unbind())
     }
 }

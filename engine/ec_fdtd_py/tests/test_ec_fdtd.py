@@ -422,4 +422,8 @@ def test_unified_ntff_probe_async_ticket_raw_phasors_and_far_field() -> None:
         d_max_dbi = float(e_plane.directivity_dbi[0, 90])
         assert d_max_dbi == pytest.approx(10.0 * np.log10(1.5), abs=0.25)
 
+        # 3. Full-GPU far-field path: must match CPU f64 reference to < 0.01 dB
+        gpu_e_plane = await sim.eval_ntff_phi_cut(ntff, 0.0, n_theta=181, freq_indices=[0])
+        np.testing.assert_allclose(gpu_e_plane.directivity_dbi, e_plane.directivity_dbi, atol=1e-2)
+
     asyncio.run(run_async())

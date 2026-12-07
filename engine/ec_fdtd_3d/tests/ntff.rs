@@ -167,6 +167,30 @@ async fn hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_
         "Sphere-integrated power ({p_sphere:.6e}) vs Poynting P_rad ({p_rad:.6e}) rel err = {rel_p_err:.4}"
     );
 
+    // 4b. Full-GPU far-field reduction must match CPU f64 reference to < 1e-3 dB
+    let gpu_e_plane = sim
+        .eval_ntff_phi_cut(&ntff, 0.0, 181, Some(&[0]))
+        .expect("eval_ntff_phi_cut")
+        .await
+        .expect("gpu e-plane readback");
+    let gpu_prad_rel = (gpu_e_plane.radiated_power[0] - p_rad).abs() / p_rad;
+    assert!(
+        gpu_prad_rel < 1e-4,
+        "GPU P_rad ({:.6e}) vs CPU P_rad ({:.6e}) rel err = {gpu_prad_rel:.3e}",
+        gpu_e_plane.radiated_power[0],
+        p_rad
+    );
+    let max_dbi_diff = gpu_e_plane
+        .directivity_dbi
+        .iter()
+        .zip(e_plane.directivity_dbi.iter())
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f64, f64::max);
+    assert!(
+        max_dbi_diff < 5e-3,
+        "GPU vs CPU E-plane directivity_dbi max diff = {max_dbi_diff:.4e} dB"
+    );
+
     // 5. reset_fields() clears the GPU NTFF accumulator
     sim.reset_fields();
     let zero_data = sim

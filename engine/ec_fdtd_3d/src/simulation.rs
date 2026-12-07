@@ -17,7 +17,7 @@ use crate::{
     field_component::FieldTarget,
     grid::{FieldData, Grid},
     lumped::{LumpedElement, LumpedInductorGpuState, PecSheet},
-    ntff::{NtffBank, NtffProbeHandle, NtffProbeSpec, NtffTicket},
+    ntff::{FarFieldTicket, NtffBank, NtffProbeHandle, NtffProbeSpec, NtffTicket},
     probes::{
         MicrostripPortSpec, PortProbe, ProbeBank, ProbeHandle, ProbeSpec, ProbeTicket,
         VectorProbeHandle, VectorProbeSpec,
@@ -303,6 +303,51 @@ impl Simulation {
         handle: &VectorProbeHandle,
     ) -> Result<ProbeTicket<Vector3<f32>>, GpuError> {
         self.flush_probe(handle)
+    }
+
+    /// Evaluates the far-field Huygens integral directly on the GPU from the probe's VRAM DFT
+    /// accumulator, returning an async [`FarFieldTicket`] without copying surface phasors to CPU.
+    pub fn eval_ntff_far_field(
+        &mut self,
+        handle: &NtffProbeHandle,
+        theta_rad: &[f64],
+        phi_rad: &[f64],
+        freq_indices: Option<&[usize]>,
+    ) -> Result<FarFieldTicket, GpuError> {
+        self.ntff
+            .eval_far_field(&self.stream, handle, theta_rad, phi_rad, freq_indices)
+    }
+
+    /// GPU-accelerated elevation cut at fixed azimuth `phi_rad` spanning `theta in [0, pi]`.
+    pub fn eval_ntff_phi_cut(
+        &mut self,
+        handle: &NtffProbeHandle,
+        phi_rad: f64,
+        n_theta: usize,
+        freq_indices: Option<&[usize]>,
+    ) -> Result<FarFieldTicket, GpuError> {
+        let n = n_theta.max(2);
+        let theta: Vec<f64> = (0..n)
+            .map(|i| std::f64::consts::PI * (i as f64) / ((n - 1) as f64))
+            .collect();
+        let phi = vec![phi_rad; n];
+        self.eval_ntff_far_field(handle, &theta, &phi, freq_indices)
+    }
+
+    /// GPU-accelerated azimuth cut at fixed elevation `theta_rad` spanning `phi in [0, 2*pi]`.
+    pub fn eval_ntff_theta_cut(
+        &mut self,
+        handle: &NtffProbeHandle,
+        theta_rad: f64,
+        n_phi: usize,
+        freq_indices: Option<&[usize]>,
+    ) -> Result<FarFieldTicket, GpuError> {
+        let n = n_phi.max(2);
+        let theta = vec![theta_rad; n];
+        let phi: Vec<f64> = (0..n)
+            .map(|i| 2.0 * std::f64::consts::PI * (i as f64) / ((n - 1) as f64))
+            .collect();
+        self.eval_ntff_far_field(handle, &theta, &phi, freq_indices)
     }
 
     /// Returns the maximum number of consecutive `sample_probes(handles)` calls that can be

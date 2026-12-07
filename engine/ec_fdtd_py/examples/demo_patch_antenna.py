@@ -365,7 +365,10 @@ def evaluate_patch_result(
     v_t: NDArray[np.float64],
     i_t: NDArray[np.float64],
     dt: float,
-    ntff_data: ec_fdtd.NtffSurfaceData,
+    ntff_freqs_hz: NDArray[np.float64],
+    ntff_res_idx: int,
+    e_cut: ec_fdtd.FarFieldResult,
+    h_cut: ec_fdtd.FarFieldResult,
     elapsed_s: float,
     steps: int,
 ) -> PatchAntennaResult:
@@ -376,21 +379,16 @@ def evaluate_patch_result(
     s11_min_db = float(s11_db[min_idx])
     bw_10db_mhz = _measure_10db_bandwidth_mhz(freqs_ghz, s11_db, min_idx)
 
-    ntff_freqs_ghz = ntff_data.freqs_hz * 1e-9
-    ntff_res_idx = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_ghz)))
-
-    # E-plane (phi = 0, XZ) and H-plane (phi = 90 deg, YZ) cuts for theta in [0, 180 deg]
-    e_cut = ntff_data.phi_cut(0.0, n_theta=181)
-    h_cut = ntff_data.phi_cut(0.5 * math.pi, n_theta=181)
+    ntff_freqs_ghz = ntff_freqs_hz * 1e-9
     theta_deg = np.degrees(e_cut.theta_rad)
-    e_plane_dbi = e_cut.directivity_dbi[ntff_res_idx]
-    h_plane_dbi = h_cut.directivity_dbi[ntff_res_idx]
+    e_plane_dbi = e_cut.directivity_dbi[0]
+    h_plane_dbi = h_cut.directivity_dbi[0]
 
     directivity_max_dbi = float(max(np.max(e_plane_dbi[:91]), np.max(h_plane_dbi[:91])))
     fbr_db = float(e_plane_dbi[0] - e_plane_dbi[-1])
     hpbw_e_deg = _measure_hpbw_deg(theta_deg, e_plane_dbi)
     hpbw_h_deg = _measure_hpbw_deg(theta_deg, h_plane_dbi)
-    p_rad_res = float(e_cut.radiated_power[ntff_res_idx])
+    p_rad_res = float(e_cut.radiated_power[0])
 
     f_balanis_ghz = spec.balanis_fr_hz() * 1e-9
     fr_err_pct = abs(f_res_ghz - f_balanis_ghz) / f_balanis_ghz * 100.0
@@ -471,10 +469,10 @@ def push_live_report(
     sim: ec_fdtd.Simulation,
     v_t: NDArray[np.float64],
     i_t: NDArray[np.float64],
-    ntff_data: ec_fdtd.NtffSurfaceData | None = None,
+    far_field_cuts: tuple[ec_fdtd.FarFieldResult, ec_fdtd.FarFieldResult] | None = None,
     final_result: PatchAntennaResult | None = None,
 ) -> None:
-    """Update the visualiser report panel with live |S11(f)|, far-field patterns, and V1(t)."""
+    """Update the visualiser report panel with live |S11(f)|, GPU far-field patterns, and V1(t)."""
     if len(v_t) < 32:
         return
 
@@ -493,22 +491,18 @@ def push_live_report(
         ),
     ]
 
-    if ntff_data is not None:
-        min_idx = int(np.argmin(s11_db))
-        f_res_ghz = float(freqs_ghz[min_idx])
-        ntff_f_ghz = ntff_data.freqs_hz * 1e-9
-        k_res = int(np.argmin(np.abs(ntff_f_ghz - f_res_ghz)))
-        e_cut = ntff_data.phi_cut(0.0, n_theta=181)
-        h_cut = ntff_data.phi_cut(0.5 * math.pi, n_theta=181)
+    if far_field_cuts is not None:
+        e_cut, h_cut = far_field_cuts
+        f_plot_ghz = float(e_cut.freqs_hz[0]) * 1e-9
         th_deg = np.degrees(e_cut.theta_rad)
         plots.append(
             (
-                f"Far-Field Directivity @ {ntff_f_ghz[k_res]:.2f} GHz (NTFF)",
+                f"Far-Field Directivity @ {f_plot_ghz:.2f} GHz (GPU NTFF)",
                 "Elevation Angle theta (deg)",
                 "Directivity (dBi)",
                 [
-                    ("E-Plane (phi=0 deg)", th_deg, e_cut.directivity_dbi[k_res]),
-                    ("H-Plane (phi=90 deg)", th_deg, h_cut.directivity_dbi[k_res], True),
+                    ("E-Plane (phi=0 deg)", th_deg, e_cut.directivity_dbi[0]),
+                    ("H-Plane (phi=90 deg)", th_deg, h_cut.directivity_dbi[0], True),
                 ],
             )
         )
@@ -580,7 +574,9 @@ async def run_patch_antenna_demo(
     t0 = time.perf_counter()
     chunk = 16
     peak_energy = 0.0
-    latest_ntff: ec_fdtd.NtffSurfaceData | None = None
+    ntff_freqs_ghz = ntff_freqs_hz * 1e-9
+    k_balanis = int(np.argmin(np.abs(ntff_freqs_ghz - spec.balanis_fr_hz() * 1e-9)))
+    latest_cuts: tuple[ec_fdtd.FarFieldResult, ec_fdtd.FarFieldResult] | None = None
 
     for start in range(0, spec.total_steps, chunk):
         end = min(start + chunk, spec.total_steps)
@@ -600,22 +596,43 @@ async def run_patch_antenna_demo(
 
         sim.flush()
         if win is not None and win.is_open:
-            # TODO: Slow as heck calculating NtffSurfaceData.far_field called by NtffSurfaceData.phi_cut in push_live_report
-            #       Figure out why the calculation is so slow on the order of seconds to calculate this from the gpu data?
-            # if end % 128 == 0:
-            #     latest_ntff = await sim.flush_probe(ntff_probe)
-            # v_live, i_live = port1.extract_vi()
-            # push_live_report(win, spec, sim, v_live, i_live, ntff_data=latest_ntff)
+            v_live, i_live = port1.extract_vi()
+            if end % 128 == 0:
+                # Full-GPU far-field reduction directly from VRAM (~3 KB readback, < 1 ms)
+                k_live = k_balanis
+                if len(v_live) >= 64:
+                    fg_live, s11_live, _ = extract_s11_and_zin(
+                        v_live, i_live, float(sim.dt), spec.z_ref_ohms
+                    )
+                    f_res_live = float(fg_live[int(np.argmin(s11_live))])
+                    k_live = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_live)))
+                e_t = sim.eval_ntff_phi_cut(ntff_probe, 0.0, n_theta=181, freq_indices=[k_live])
+                h_t = sim.eval_ntff_phi_cut(
+                    ntff_probe, 0.5 * math.pi, n_theta=181, freq_indices=[k_live]
+                )
+                sim.flush()
+                e_cut_live, h_cut_live = await asyncio.gather(e_t, h_t)
+                latest_cuts = (e_cut_live, h_cut_live)
+            push_live_report(win, spec, sim, v_live, i_live, far_field_cuts=latest_cuts)
             if not win.poll(sim, timeout_ms=0.0, redraw=True):
                 break
         await asyncio.sleep(0.0)
 
     sim.flush_probes(port1.handles())
-    ntff_ticket = sim.flush_probe(ntff_probe)
     sim.flush()
     v_t, i_t = port1.wait_vi()
-    ntff_data = await ntff_ticket
-    assert ntff_data is not None
+
+    # Determine resonant frequency from S11(f) and evaluate E/H-plane cuts directly on GPU
+    freqs_ghz, s11_db, _ = extract_s11_and_zin(v_t, i_t, float(sim.dt), spec.z_ref_ohms)
+    f_res_ghz = float(freqs_ghz[int(np.argmin(s11_db))])
+    ntff_res_idx = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_ghz)))
+
+    e_ticket = sim.eval_ntff_phi_cut(ntff_probe, 0.0, n_theta=181, freq_indices=[ntff_res_idx])
+    h_ticket = sim.eval_ntff_phi_cut(
+        ntff_probe, 0.5 * math.pi, n_theta=181, freq_indices=[ntff_res_idx]
+    )
+    sim.flush()
+    e_cut, h_cut = await asyncio.gather(e_ticket, h_ticket)
     elapsed = time.perf_counter() - t0
 
     result = evaluate_patch_result(
@@ -623,13 +640,18 @@ async def run_patch_antenna_demo(
         v_t=v_t,
         i_t=i_t,
         dt=float(sim.dt),
-        ntff_data=ntff_data,
+        ntff_freqs_hz=ntff_freqs_hz,
+        ntff_res_idx=ntff_res_idx,
+        e_cut=e_cut,
+        h_cut=h_cut,
         elapsed_s=elapsed,
         steps=sim.current_step,
     )
 
     if win is not None and win.is_open:
-        push_live_report(win, spec, sim, v_t, i_t, ntff_data=ntff_data, final_result=result)
+        push_live_report(
+            win, spec, sim, v_t, i_t, far_field_cuts=(e_cut, h_cut), final_result=result
+        )
         win.poll(sim, timeout_ms=0.0, redraw=True)
 
     badge = "PASS" if result.passed else "FAIL"

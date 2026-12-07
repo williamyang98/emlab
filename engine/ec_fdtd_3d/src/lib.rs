@@ -20,8 +20,8 @@ pub use grid::{
 };
 pub use lumped::{LumpedElement, LumpedKind, PecSheet};
 pub use ntff::{
-    FacePhasors, FarFieldResult, NtffFace, NtffProbeHandle, NtffProbeSpec, NtffRegion,
-    NtffSurfaceData, NtffTicket,
+    FacePhasors, FarFieldResult, FarFieldTicket, NtffFace, NtffProbeHandle, NtffProbeSpec,
+    NtffRegion, NtffSurfaceData, NtffTicket,
 };
 pub use probes::{
     DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, MicrostripPortSpec, PortProbe,

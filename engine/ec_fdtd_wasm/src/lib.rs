@@ -1776,6 +1776,79 @@ impl WasmSimulation {
         }))
     }
 
+    /// Evaluates the NTFF far-field integral directly on the GPU from the VRAM DFT accumulator,
+    /// returning a `Promise<FarFieldResult>` without copying surface phasors to CPU.
+    #[wasm_bindgen(js_name = evalNtffFarField)]
+    pub fn eval_ntff_far_field(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+        theta_rad: &[f64],
+        phi_rad: &[f64],
+        freq_indices: Option<Vec<usize>>,
+    ) -> Result<Promise, JsValue> {
+        let ticket = self
+            .inner
+            .eval_ntff_far_field(
+                &handle.inner,
+                theta_rad,
+                phi_rad,
+                freq_indices.as_deref(),
+            )
+            .map_err(js_err)?;
+        Ok(future_to_promise(async move {
+            let res = ticket.await.map_err(js_err)?;
+            Ok(JsValue::from(WasmFarFieldResult { inner: res }))
+        }))
+    }
+
+    /// GPU-accelerated elevation cut at fixed azimuth `phi_rad` spanning `theta in [0, pi]`.
+    #[wasm_bindgen(js_name = evalNtffPhiCut)]
+    pub fn eval_ntff_phi_cut(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+        phi_rad: f64,
+        n_theta: Option<usize>,
+        freq_indices: Option<Vec<usize>>,
+    ) -> Result<Promise, JsValue> {
+        let ticket = self
+            .inner
+            .eval_ntff_phi_cut(
+                &handle.inner,
+                phi_rad,
+                n_theta.unwrap_or(181),
+                freq_indices.as_deref(),
+            )
+            .map_err(js_err)?;
+        Ok(future_to_promise(async move {
+            let res = ticket.await.map_err(js_err)?;
+            Ok(JsValue::from(WasmFarFieldResult { inner: res }))
+        }))
+    }
+
+    /// GPU-accelerated azimuth cut at fixed elevation `theta_rad` spanning `phi in [0, 2*pi]`.
+    #[wasm_bindgen(js_name = evalNtffThetaCut)]
+    pub fn eval_ntff_theta_cut(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+        theta_rad: f64,
+        n_phi: Option<usize>,
+        freq_indices: Option<Vec<usize>>,
+    ) -> Result<Promise, JsValue> {
+        let ticket = self
+            .inner
+            .eval_ntff_theta_cut(
+                &handle.inner,
+                theta_rad,
+                n_phi.unwrap_or(181),
+                freq_indices.as_deref(),
+            )
+            .map_err(js_err)?;
+        Ok(future_to_promise(async move {
+            let res = ticket.await.map_err(js_err)?;
+            Ok(JsValue::from(WasmFarFieldResult { inner: res }))
+        }))
+    }
+
     /// Forces a partial batch readback for one scalar probe if it has buffered samples.
     #[wasm_bindgen(js_name = flushProbe)]
     pub fn flush_probe(&mut self, handle: &WasmProbeHandle) -> Result<Promise, JsValue> {

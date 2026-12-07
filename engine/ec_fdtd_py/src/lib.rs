@@ -34,8 +34,8 @@ use visualise_running::LaunchOptions;
 use crate::{
     driver::PyCallbackDriver,
     ntff::{
-        PyFacePhasors, PyFarFieldResult, PyNtffProbeHandle, PyNtffProbeSpec, PyNtffSurfaceData,
-        PyNtffTicket,
+        PyFacePhasors, PyFarFieldResult, PyFarFieldTicket, PyNtffProbeHandle, PyNtffProbeSpec,
+        PyNtffSurfaceData, PyNtffTicket, extract_freqs,
     },
     parse::{
         extract_array1_f32, extract_array3_f32, parse_axis, parse_field_component,
@@ -2238,6 +2238,57 @@ impl PySimulation {
         Ok(PyVectorProbeTicket::new(ticket))
     }
 
+    /// Evaluates the NTFF Huygens far-field integral directly on the GPU from the VRAM DFT
+    /// accumulator, returning an async `FarFieldTicket`.
+    #[pyo3(signature = (handle, theta_rad, phi_rad, freq_indices = None))]
+    fn eval_ntff_far_field(
+        &mut self,
+        handle: &PyNtffProbeHandle,
+        theta_rad: &Bound<'_, PyAny>,
+        phi_rad: &Bound<'_, PyAny>,
+        freq_indices: Option<Vec<usize>>,
+    ) -> PyResult<PyFarFieldTicket> {
+        let th = extract_freqs(theta_rad)?;
+        let ph = extract_freqs(phi_rad)?;
+        let ticket = self
+            .inner
+            .eval_ntff_far_field(&handle.inner, &th, &ph, freq_indices.as_deref())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyFarFieldTicket::new(ticket))
+    }
+
+    /// GPU-accelerated elevation cut at fixed azimuth `phi_rad` spanning `theta in [0, pi]`.
+    #[pyo3(signature = (handle, phi_rad, n_theta = 181, freq_indices = None))]
+    fn eval_ntff_phi_cut(
+        &mut self,
+        handle: &PyNtffProbeHandle,
+        phi_rad: f64,
+        n_theta: usize,
+        freq_indices: Option<Vec<usize>>,
+    ) -> PyResult<PyFarFieldTicket> {
+        let ticket = self
+            .inner
+            .eval_ntff_phi_cut(&handle.inner, phi_rad, n_theta, freq_indices.as_deref())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyFarFieldTicket::new(ticket))
+    }
+
+    /// GPU-accelerated azimuth cut at fixed elevation `theta_rad` spanning `phi in [0, 2*pi]`.
+    #[pyo3(signature = (handle, theta_rad, n_phi = 181, freq_indices = None))]
+    fn eval_ntff_theta_cut(
+        &mut self,
+        handle: &PyNtffProbeHandle,
+        theta_rad: f64,
+        n_phi: usize,
+        freq_indices: Option<Vec<usize>>,
+    ) -> PyResult<PyFarFieldTicket> {
+        let ticket = self
+            .inner
+            .eval_ntff_theta_cut(&handle.inner, theta_rad, n_phi, freq_indices.as_deref())
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        Ok(PyFarFieldTicket::new(ticket))
+    }
+
     // --- Stream-ordered runtime field & circuit I/O ---
 
     /// Stream-ordered host-to-GPU write into a field (`Vx..Iz`) or equivalent-circuit parameter
@@ -2455,6 +2506,7 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyNtffSurfaceData>()?;
     m.add_class::<PyFacePhasors>()?;
     m.add_class::<PyFarFieldResult>()?;
+    m.add_class::<PyFarFieldTicket>()?;
     m.add_class::<PyPortProbe>()?;
     m.add_class::<PyProbeTicket>()?;
     m.add_class::<PyVectorProbeTicket>()?;

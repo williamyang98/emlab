@@ -566,6 +566,15 @@ class NtffTicket:
     def __await__(self) -> Generator[Any, None, NtffSurfaceData | None]: ...
 
 
+class FarFieldTicket:
+    @property
+    def is_consumed(self) -> bool: ...
+    def try_take(self) -> FarFieldResult | None: ...
+    def on_ready(self, callback: Callable[[], None]) -> None: ...
+    def wait(self) -> FarFieldResult: ...
+    def __await__(self) -> Generator[Any, None, FarFieldResult]: ...
+
+
 class WriteSpec:
     def __init__(
         self,
@@ -929,6 +938,27 @@ class Simulation:
     ) -> list[Any]: ...
     def flush_all_probes(self) -> list[ProbeTicket]: ...
     def flush_vector_probe(self, handle: VectorProbeHandle) -> VectorProbeTicket: ...
+    def eval_ntff_far_field(
+        self,
+        handle: NtffProbeHandle,
+        theta_rad: Sequence[float] | NDArray[np.float64],
+        phi_rad: Sequence[float] | NDArray[np.float64],
+        freq_indices: Sequence[int] | None = None,
+    ) -> FarFieldTicket: ...
+    def eval_ntff_phi_cut(
+        self,
+        handle: NtffProbeHandle,
+        phi_rad: float,
+        n_theta: int = 181,
+        freq_indices: Sequence[int] | None = None,
+    ) -> FarFieldTicket: ...
+    def eval_ntff_theta_cut(
+        self,
+        handle: NtffProbeHandle,
+        theta_rad: float,
+        n_phi: int = 181,
+        freq_indices: Sequence[int] | None = None,
+    ) -> FarFieldTicket: ...
     def write_data(
         self,
         data: ArrayLike,

@@ -6,6 +6,7 @@ pub mod kernel_apply_edge_overrides;
 pub mod kernel_bake_alpha_beta;
 pub mod kernel_bake_phi;
 pub mod kernel_bake_rlc;
+pub mod kernel_eval_ntff_far_field;
 pub mod kernel_extract_subvolume;
 pub mod kernel_lumped_inductor;
 pub mod kernel_sample_edge_current_probe;

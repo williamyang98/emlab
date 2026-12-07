@@ -36,7 +36,12 @@ use wgpu::util::DeviceExt;
 use crate::{
     error::{FdtdError, FdtdResult},
     grid::FieldData,
-    shaders::kernel_accumulate_ntff_dft::{KernelAccumulateNtffDft, NtffFaceParams},
+    shaders::{
+        kernel_accumulate_ntff_dft::{KernelAccumulateNtffDft, NtffFaceParams},
+        kernel_eval_ntff_far_field::{
+            KernelEvalNtffFarField, NtffAngleDesc, NtffCellGeom, NtffEvalParams, NtffFreqDesc,
+        },
+    },
 };
 
 const EPSILON_0_SI: f64 = 8.854_187_812_8e-12;
@@ -359,6 +364,39 @@ impl Future for NtffTicket {
     }
 }
 
+/// Async ticket returned by `Simulation::eval_ntff_far_field` / `eval_ntff_phi_cut` /
+/// `eval_ntff_theta_cut` backed directly by a GPU reduction readback (`GpuReadback<FarFieldResult>`).
+pub struct FarFieldTicket {
+    readback: GpuReadback<FarFieldResult>,
+}
+
+impl FarFieldTicket {
+    pub fn is_consumed(&self) -> bool {
+        self.readback.is_consumed()
+    }
+
+    pub fn try_take(&mut self) -> Result<Option<FarFieldResult>, GpuError> {
+        self.readback.try_take()
+    }
+
+    pub fn on_ready(&self, f: impl FnOnce() + Send + 'static) {
+        self.readback.on_ready(f);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn wait_blocking(self) -> Result<FarFieldResult, GpuError> {
+        self.readback.wait_blocking()
+    }
+}
+
+impl Future for FarFieldTicket {
+    type Output = Result<FarFieldResult, GpuError>;
+
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        Pin::new(&mut self.readback).poll(cx)
+    }
+}
+
 /// Decoded SI tangential field phasors on one face of a Huygens box.
 ///
 /// Arrays `e1`, `e2`, `h1`, `h2` have shape `(num_freqs, v_len, u_len)` flattened in row-major
@@ -659,10 +697,79 @@ struct RegisteredNtffProbe {
     faces: Vec<RegisteredFaceGpu>,
     trig_buffer: wgpu::Buffer,
     accum_buffer: wgpu::Buffer,
+    cells_buffer: wgpu::Buffer,
+    total_cells: usize,
     total_f32: usize,
     box_center_m: [f64; 3],
     dt: f64,
     num_samples: usize,
+}
+
+struct FarFieldGpuDecoder {
+    freqs_hz: Vec<f64>,
+    theta_rad: Vec<f64>,
+    phi_rad: Vec<f64>,
+}
+
+impl ReadbackDecoder for FarFieldGpuDecoder {
+    type Output = FarFieldResult;
+
+    fn decode(self, mapped: &[u8]) -> Result<Self::Output, GpuError> {
+        let raw: &[f32] = bytemuck::try_cast_slice(mapped)
+            .map_err(|err| GpuError::Validation(format!("NTFF far-field cast failed: {err}")))?;
+        let nf = self.freqs_hz.len();
+        let na = self.theta_rad.len();
+        let expected_f32 = nf + 4 * nf * na;
+        if raw.len() != expected_f32 {
+            return Err(GpuError::Validation(format!(
+                "NTFF far-field readback length mismatch: expected {expected_f32} f32s, got {}",
+                raw.len()
+            )));
+        }
+
+        let radiated_power: Vec<f64> = raw[..nf].iter().map(|&v| v as f64).collect();
+        let ff_raw = &raw[nf..];
+
+        let mut e_theta = Vec::with_capacity(nf * na);
+        let mut e_phi = Vec::with_capacity(nf * na);
+        let mut u_intensity = Vec::with_capacity(nf * na);
+        let mut directivity = Vec::with_capacity(nf * na);
+        let mut directivity_dbi = Vec::with_capacity(nf * na);
+
+        for f in 0..nf {
+            let pr = radiated_power[f];
+            for a in 0..na {
+                let idx = f * na + a;
+                let base = idx * 4;
+                let eth = Complex64::new(ff_raw[base] as f64, ff_raw[base + 1] as f64);
+                let eph = Complex64::new(ff_raw[base + 2] as f64, ff_raw[base + 3] as f64);
+                let u = (eth.norm_sqr() + eph.norm_sqr()) / (2.0 * ETA_0_SI);
+                e_theta.push(eth);
+                e_phi.push(eph);
+                u_intensity.push(u);
+                if pr > 0.0 && pr.is_finite() {
+                    let d = (4.0 * PI * u) / pr;
+                    directivity.push(d);
+                    directivity_dbi.push(if d > 1e-6 { 10.0 * d.log10() } else { -60.0 });
+                } else {
+                    directivity.push(0.0);
+                    directivity_dbi.push(-60.0);
+                }
+            }
+        }
+
+        Ok(FarFieldResult {
+            freqs_hz: self.freqs_hz,
+            theta_rad: self.theta_rad,
+            phi_rad: self.phi_rad,
+            e_theta,
+            e_phi,
+            u_intensity,
+            directivity,
+            directivity_dbi,
+            radiated_power,
+        })
+    }
 }
 
 struct NtffSurfaceDecoder {
@@ -747,6 +854,7 @@ pub struct NtffBank {
     bank_id: u64,
     device: wgpu::Device,
     kernel: Option<KernelAccumulateNtffDft>,
+    eval_kernel: Option<KernelEvalNtffFarField>,
     probes: Vec<RegisteredNtffProbe>,
 }
 
@@ -756,6 +864,7 @@ impl NtffBank {
             bank_id: NEXT_NTFF_BANK_ID.fetch_add(1, Ordering::Relaxed),
             device,
             kernel: None,
+            eval_kernel: None,
             probes: Vec::new(),
         }
     }
@@ -833,6 +942,47 @@ impl NtffBank {
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
+
+        // Precompute static per-cell geometry buffer in VRAM once for GPU far-field reductions
+        let mut cell_geoms = Vec::new();
+        for lay in &layouts {
+            let (t1_ax, t2_ax) = lay.face.tangent_axes();
+            let t1_axis = axis_index(t1_ax) as u32;
+            let t2_axis = axis_index(t2_ax) as u32;
+            let face_sign = lay.face.sign() as f32;
+            let face_cells = (lay.u_len * lay.v_len) as u32;
+            let face_accum_base = lay.accum_base_f32 as u32;
+            for c in 0..(lay.u_len * lay.v_len) {
+                cell_geoms.push(NtffCellGeom {
+                    rel_pos: [
+                        (lay.centers_m[c][0] - box_center_m[0]) as f32,
+                        (lay.centers_m[c][1] - box_center_m[1]) as f32,
+                        (lay.centers_m[c][2] - box_center_m[2]) as f32,
+                    ],
+                    area_m2: lay.areas_m2[c] as f32,
+                    inv_du: lay.inv_du[c] as f32,
+                    inv_dv: lay.inv_dv[c] as f32,
+                    inv_dual_du: lay.inv_dual_du[c] as f32,
+                    inv_dual_dv: lay.inv_dual_dv[c] as f32,
+                    t1_axis,
+                    t2_axis,
+                    face_sign,
+                    face_accum_base,
+                    face_cells,
+                    local_cell: c as u32,
+                    _pad0: 0,
+                    _pad1: 0,
+                });
+            }
+        }
+        let total_cells = cell_geoms.len();
+        let cells_buffer = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(&format!("ntff_cells:{}", spec.label)),
+                contents: bytemuck::cast_slice(&cell_geoms),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
 
         let gs = field_data.grid_size;
         let mut faces_gpu = Vec::with_capacity(layouts.len());
@@ -945,6 +1095,8 @@ impl NtffBank {
             faces: faces_gpu,
             trig_buffer,
             accum_buffer,
+            cells_buffer,
+            total_cells,
             total_f32,
             box_center_m,
             dt: field_data.dt,
@@ -1030,6 +1182,173 @@ impl NtffBank {
         };
         let rb = stream.read_buffer(&probe.accum_buffer, 0, byte_len, decoder)?;
         Ok(NtffTicket::Pending(rb))
+    }
+
+    /// Enqueues a full-GPU far-field reduction directly from the VRAM DFT accumulator buffer,
+    /// returning an async [`FarFieldTicket`] that copies only `(P_rad, E_theta, E_phi)` to CPU.
+    pub fn eval_far_field(
+        &mut self,
+        stream: &GpuStream,
+        handle: &NtffProbeHandle,
+        theta_rad: &[f64],
+        phi_rad: &[f64],
+        freq_indices: Option<&[usize]>,
+    ) -> Result<FarFieldTicket, GpuError> {
+        let id = self.validate_handle(handle)?;
+        if theta_rad.is_empty() || theta_rad.len() != phi_rad.len() {
+            return Err(GpuError::Validation(format!(
+                "theta_rad ({}) and phi_rad ({}) must be non-empty and have identical length",
+                theta_rad.len(),
+                phi_rad.len()
+            )));
+        }
+
+        let probe = &self.probes[id];
+        let total_freqs = probe.spec.freqs_hz.len();
+        let selected_indices: Vec<usize> = match freq_indices {
+            Some(indices) => {
+                if indices.is_empty() {
+                    return Err(GpuError::Validation(
+                        "freq_indices must be non-empty when specified".to_owned(),
+                    ));
+                }
+                for &fi in indices {
+                    if fi >= total_freqs {
+                        return Err(GpuError::Validation(format!(
+                            "freq_index {fi} out of bounds for NTFF probe '{}' ({total_freqs} frequencies)",
+                            probe.spec.label
+                        )));
+                    }
+                }
+                indices.to_vec()
+            }
+            None => (0..total_freqs).collect(),
+        };
+
+        let nf = selected_indices.len();
+        let na = theta_rad.len();
+        if na > 65535 || nf > 65535 {
+            return Err(GpuError::Validation(format!(
+                "GPU far-field query ({na} angles, {nf} freqs) exceeds WebGPU workgroup dimension limit (65535)"
+            )));
+        }
+
+        let eval_kernel = self
+            .eval_kernel
+            .get_or_insert_with(|| KernelEvalNtffFarField::new(self.device.clone()));
+
+        let dt_eff = probe.dt * (probe.spec.sample_stride as f64);
+        let mut selected_freqs_hz = Vec::with_capacity(nf);
+        let mut freq_descs = Vec::with_capacity(nf);
+        for &fi in &selected_indices {
+            let f_hz = probe.spec.freqs_hz[fi];
+            selected_freqs_hz.push(f_hz);
+            let h_scale = Complex64::cis(-PI * f_hz * probe.dt).scale(-dt_eff);
+            freq_descs.push(NtffFreqDesc {
+                orig_freq_idx: fi as u32,
+                k0: (2.0 * PI * f_hz / C0_SI) as f32,
+                dt_eff: dt_eff as f32,
+                h_cos: h_scale.re as f32,
+                h_sin: h_scale.im as f32,
+                _pad0: 0.0,
+                _pad1: 0.0,
+                _pad2: 0.0,
+            });
+        }
+
+        let mut angle_descs = Vec::with_capacity(na);
+        for a in 0..na {
+            let (st, ct) = theta_rad[a].sin_cos();
+            let (sp, cp) = phi_rad[a].sin_cos();
+            angle_descs.push(NtffAngleDesc {
+                r_hat: [(st * cp) as f32, (st * sp) as f32, ct as f32],
+                _pad0: 0.0,
+                th_hat: [(ct * cp) as f32, (ct * sp) as f32, (-st) as f32],
+                _pad1: 0.0,
+                ph_hat: [(-sp) as f32, cp as f32, 0.0],
+                _pad2: 0.0,
+            });
+        }
+
+        let params = NtffEvalParams {
+            total_cells: probe.total_cells as u32,
+            num_angles: na as u32,
+            num_eval_freqs: nf as u32,
+            _pad: 0,
+        };
+        let params_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ntff_eval_params"),
+                contents: bytemuck::bytes_of(&params),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+        let freqs_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ntff_eval_freqs"),
+                contents: bytemuck::cast_slice(&freq_descs),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+        let angles_buf = self
+            .device
+            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("ntff_eval_angles"),
+                contents: bytemuck::cast_slice(&angle_descs),
+                usage: wgpu::BufferUsages::STORAGE,
+            });
+
+        let p_rad_bytes = (nf * std::mem::size_of::<f32>()) as u64;
+        let ff_bytes = (nf * na * 4 * std::mem::size_of::<f32>()) as u64;
+        let p_rad_out = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ntff_eval_p_rad_out"),
+            size: p_rad_bytes.max(4),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let ff_out = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ntff_eval_ff_out"),
+            size: ff_bytes.max(16),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let packed_bytes = p_rad_bytes + ff_bytes;
+        let packed_out = self.device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ntff_eval_packed_out"),
+            size: packed_bytes,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+
+        let bind_group = eval_kernel.create_bind_group(
+            &params_buf,
+            &probe.accum_buffer,
+            &probe.cells_buffer,
+            &freqs_buf,
+            &angles_buf,
+            &p_rad_out,
+            &ff_out,
+        );
+
+        stream.with_encoder(|encoder| {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("ntff_eval_far_field"),
+                    timestamp_writes: None,
+                });
+                eval_kernel.dispatch_all(&mut pass, &bind_group, na as u32, nf as u32);
+            }
+            encoder.copy_buffer_to_buffer(&p_rad_out, 0, &packed_out, 0, p_rad_bytes);
+            encoder.copy_buffer_to_buffer(&ff_out, 0, &packed_out, p_rad_bytes, ff_bytes);
+        });
+
+        let decoder = FarFieldGpuDecoder {
+            freqs_hz: selected_freqs_hz,
+            theta_rad: theta_rad.to_vec(),
+            phi_rad: phi_rad.to_vec(),
+        };
+        let readback = stream.read_buffer(&packed_out, 0, packed_bytes, decoder)?;
+        Ok(FarFieldTicket { readback })
     }
 
     /// Zeroes all GPU DFT accumulators in stream order (called by `Simulation::reset_fields`).
