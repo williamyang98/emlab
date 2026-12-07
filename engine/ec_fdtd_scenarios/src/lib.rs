@@ -31,6 +31,7 @@ use crate::{
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
         patch_antenna::{PatchAntennaScenario, PatchAntennaSpec},
         phased_array::{PhasedArrayScenario, PhasedArraySpec},
+        slot_antenna::{SlotAntennaScenario, SlotAntennaSpec},
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     },
     report::ScenarioReport,
@@ -160,10 +161,11 @@ pub enum ScenarioId {
     PhasedArrayBinomial,
     PhasedArrayGratingLobe,
     PatchAntenna10Ghz,
+    SlotAntenna10Ghz,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 29] = [
+    pub const ALL: [Self; 30] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -193,6 +195,7 @@ impl ScenarioId {
         Self::PhasedArrayBinomial,
         Self::PhasedArrayGratingLobe,
         Self::PatchAntenna10Ghz,
+        Self::SlotAntenna10Ghz,
     ];
 
     pub fn category(self) -> &'static str {
@@ -225,7 +228,7 @@ impl ScenarioId {
             | Self::PhasedArrayEndFire
             | Self::PhasedArrayBinomial
             | Self::PhasedArrayGratingLobe => "6. Phased Array Antennas",
-            Self::PatchAntenna10Ghz => "7. Patch Antennas (NTFF)",
+            Self::PatchAntenna10Ghz | Self::SlotAntenna10Ghz => "7. Antennas (NTFF)",
         }
     }
 
@@ -260,6 +263,7 @@ impl ScenarioId {
             Self::PhasedArrayBinomial => "Phased Array: Binomial [1,3,3,1]",
             Self::PhasedArrayGratingLobe => "Phased Array: Grating Lobe (3-Elem, λ)",
             Self::PatchAntenna10Ghz => "Patch Antenna: 10 GHz Inset-Fed (NTFF)",
+            Self::SlotAntenna10Ghz => "Slot Antenna: 10 GHz Half-Wave (NTFF)",
         }
     }
 
@@ -358,6 +362,9 @@ impl ScenarioId {
             Self::PatchAntenna10Ghz => {
                 ScenarioConfig::PatchAntenna(PatchAntennaSpec::rogers_10ghz())
             }
+            Self::SlotAntenna10Ghz => {
+                ScenarioConfig::SlotAntenna(SlotAntennaSpec::free_space_10ghz())
+            }
         }
     }
 }
@@ -377,6 +384,7 @@ pub enum ScenarioConfig {
     LumpedLc(LumpedLcSpec),
     PhasedArray(PhasedArraySpec),
     PatchAntenna(PatchAntennaSpec),
+    SlotAntenna(SlotAntennaSpec),
 }
 
 impl ScenarioConfig {
@@ -433,6 +441,10 @@ impl ScenarioConfig {
             }
             Self::PatchAntenna(c) => {
                 let (s, sc) = PatchAntennaScenario::build(c, stream)?;
+                (s, Box::new(sc))
+            }
+            Self::SlotAntenna(c) => {
+                let (s, sc) = SlotAntennaScenario::build(c, stream)?;
                 (s, Box::new(sc))
             }
         };

@@ -18,6 +18,7 @@ use ec_fdtd_scenarios::{
         lumped_load::LumpedLoadSpec,
         microstrip_z0::MicrostripSpec,
         patch_antenna::PatchAntennaSpec,
+        slot_antenna::SlotAntennaSpec,
         phased_array::{ArrayTaper, PhasedArraySpec},
         stepped_sparams::SteppedMicrostripSpec,
     },
@@ -1557,6 +1558,7 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::PhasedArrayBinomial => "4-element binomial array ([1,3,3,1]): zero sidelobes, HPBW ~34.9°",
         ScenarioId::PhasedArrayGratingLobe => "3-element sparse array (d=λ, θ₀=+20°): grating lobe at -41.1°",
         ScenarioId::PatchAntenna10Ghz => "10 GHz inset-fed patch (εr=2.2): S11 <= -10 dB & GPU NTFF directivity ~7.5 dBi",
+        ScenarioId::SlotAntenna10Ghz => "10 GHz half-wave slot (Babinet dual): Booker Z_in ~485 Ω, bidirectional ±Z NTFF",
     }
 }
 
@@ -1640,7 +1642,46 @@ fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
         ScenarioConfig::LumpedLc(c) => render_lumped_lc_editor(ui, c),
         ScenarioConfig::PhasedArray(c) => render_phased_array_editor(ui, c),
         ScenarioConfig::PatchAntenna(c) => render_patch_antenna_editor(ui, c),
+        ScenarioConfig::SlotAntenna(c) => render_slot_antenna_editor(ui, c),
     }
+}
+
+fn render_slot_antenna_editor(ui: &mut egui::Ui, cfg: &mut SlotAntennaSpec) {
+    egui::Grid::new("cfg:slot_antenna")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Slot Length (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.slot_length_cells).range(10..=64));
+            ui.end_row();
+
+            ui.label("Slot Width (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.slot_width_cells).range(1..=6));
+            ui.end_row();
+
+            ui.label("Plate Margin X (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.plate_margin_x).range(6..=32));
+            ui.end_row();
+
+            ui.label("Plate Margin Y (cells)");
+            ui.add(egui::DragValue::new(&mut cfg.plate_margin_y).range(6..=32));
+            ui.end_row();
+
+            ui.label("Feed Z_ref (Ω)");
+            ui.add(
+                egui::DragValue::new(&mut cfg.z_ref_ohms)
+                    .speed(10.0)
+                    .range(50.0..=1000.0),
+            );
+            ui.end_row();
+
+            ui.label("Target Steps");
+            ui.add(
+                egui::DragValue::new(&mut cfg.recommended_steps)
+                    .speed(50)
+                    .range(400..=4000),
+            );
+            ui.end_row();
+        });
 }
 
 fn render_patch_antenna_editor(ui: &mut egui::Ui, cfg: &mut PatchAntennaSpec) {
