@@ -116,7 +116,7 @@ async def read_field_async(
 async def stream_frames_async(streamer: FieldStreamer) -> AsyncIterator[StreamFrame]:
     """Yields completed :class:`StreamFrame`s from a :class:`FieldStreamer` inside ``asyncio``.
 
-    Uses event-driven wakeups (``FieldStreamer.on_next_ready``) with zero polling sleep loops,
+    Uses event-driven wakeups (``FieldStreamer.on_next_ready``) whenever frames are in flight,
     yielding frames until ``streamer.finish()`` has been called and all remaining in-flight and
     ready frames have been drained.
     """
@@ -127,7 +127,25 @@ async def stream_frames_async(streamer: FieldStreamer) -> AsyncIterator[StreamFr
             continue
         if streamer.is_finished and streamer.in_flight == 0 and streamer.ready_count == 0:
             break
-        await _wait_for_on_ready(streamer.on_next_ready)
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[None] = loop.create_future()
+
+        def _resolve() -> None:
+            if not fut.done():
+                fut.set_result(None)
+
+        def _on_gpu_ready() -> None:
+            try:
+                loop.call_soon_threadsafe(_resolve)
+            except RuntimeError:
+                pass
+
+        if streamer.on_next_ready(_on_gpu_ready):
+            await fut
+        else:
+            # No frames are currently ready or in flight, and finish() has not been called yet.
+            # Yield briefly so the producer coroutine can enqueue the next capture() or finish().
+            await asyncio.sleep(0.001)
 
 
 async def pump_window_until_closed(

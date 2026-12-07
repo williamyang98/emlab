@@ -1,21 +1,27 @@
-"""Option 3 demo: ring-buffered zero-stall GPU field streaming to decoupled asyncio consumers.
+"""Async streaming & offscreen rendering benchmark comparing 6 GPU-to-CPU strategies:
 
-Profiles GPU FDTD throughput across four modes:
   1. Baseline headless FDTD only
-  2. Naive synchronous full-field readback (`sim.read_field("vz")`) every K steps
+  2. Naive synchronous full-field readback (`sim.read_data(field="Vz").wait()`) every K steps
   3. Ring-buffered `FieldStreamer` (2D Z-slice + 2D Y-slice + 2x downsampled 3D volume)
      with a fast concurrent `asyncio` consumer (lossless)
   4. Ring-buffered `FieldStreamer` with a *slow* 15 ms/frame downstream visualiser (`overflow="drop_oldest"`),
-     demonstrating that GPU FDTD execution is NOT delayed by slow Python plotting/UI consumers.
+     demonstrating that GPU FDTD execution is NOT delayed by slow Python plotting/UI consumers
+  5. Synchronous GPU volume render (`sim.render(vol, target)` + `target.read_to_cpu(stream).wait()`)
+  6. 3-stage bounded async GPU volume render pipeline (`gpu_producer` -> `asyncio.Queue` ->
+     `readback_drainer` -> bounded `queue.Queue` -> consumer thread, lossless, O(1) RAM)
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_async_stream.py
+    python engine/ec_fdtd_py/examples/demo_async_stream.py --captures 120 --width 640 --height 360
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import math
+import queue
+import threading
 import time
 
 import numpy as np
@@ -25,8 +31,10 @@ import ec_fdtd
 
 TEST_SIZE: tuple[int, int, int] = (128, 64, 24)
 
+
 def build_microstrip_sim(
     ctx: ec_fdtd.GpuContext,
+    total_steps: int,
 ) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32]]:
     nx, ny, nz = TEST_SIZE
     pml = (8, 6, 4)
@@ -48,15 +56,16 @@ def build_microstrip_sim(
         (12, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), direction="z", value=1.0
     )
 
-    t = np.arange(512, dtype=np.float32)
+    n_steps = max(1, int(total_steps))
+    t = np.mod(np.arange(n_steps, dtype=np.float32), 240.0)
     arg = (t - 28.0) / 7.0
     pulse = (-arg * np.exp(-0.5 * arg**2) * 3.0).astype(np.float32)
     return sim, src, pulse
 
 
 def bench_baseline_fdtd(ctx: ec_fdtd.GpuContext, captures: int, steps_per_capture: int) -> float:
-    sim, src, pulse = build_microstrip_sim(ctx)
-    wave = pulse[: captures * steps_per_capture]
+    total_steps = captures * steps_per_capture
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
     sim.step()
     sim.sync()
     sim.reset_fields()
@@ -76,8 +85,8 @@ def bench_naive_sync_full_field(
     captures: int,
     steps_per_capture: int,
 ) -> tuple[float, float]:
-    sim, src, pulse = build_microstrip_sim(ctx)
-    wave = pulse[: captures * steps_per_capture]
+    total_steps = captures * steps_per_capture
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
     _ = sim.read_data(field="Vz").wait()
     sim.reset_fields()
 
@@ -102,8 +111,8 @@ async def bench_async_streamer(
     max_in_flight: int = 8,
 ) -> tuple[float, float, int, int, float, int]:
     """Returns (producer_elapsed_s, total_elapsed_s, consumed_frames, dropped_frames, peak_v, bg_ticks)."""
-    sim, src, pulse = build_microstrip_sim(ctx)
-    wave = pulse[: captures * steps_per_capture]
+    total_steps = captures * steps_per_capture
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
 
     streamer = ec_fdtd.FieldStreamer(
         sim,
@@ -167,17 +176,155 @@ async def bench_async_streamer(
     return producer_elapsed, total_elapsed, consumed, streamer.dropped_frames, peak_v, bg_ticks
 
 
+def bench_sync_volume_render(
+    ctx: ec_fdtd.GpuContext,
+    captures: int,
+    steps_per_capture: int,
+    width: int,
+    height: int,
+) -> tuple[float, int]:
+    """Synchronous `sim.render(vol, target)` + `target.read_to_cpu(stream).wait()` every K steps."""
+    total_steps = captures * steps_per_capture
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    stream = sim.stream()
+    target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
+    vol = ec_fdtd.VolumeRenderer(
+        ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=14.0, density=0.22)
+    )
+
+    # Warm-up shaders & staging pool
+    sim.render(vol, target)
+    _ = target.read_to_cpu(stream).wait()
+    sim.reset_fields()
+
+    checksum = 0
+    t0 = time.perf_counter()
+    for i in range(captures):
+        s0 = i * steps_per_capture
+        for v in wave[s0 : s0 + steps_per_capture]:
+            sim.update_source(src, float(v))
+            sim.step()
+        sim.render(vol, target)
+        frame = target.read_to_cpu(stream).wait()
+        checksum ^= int(frame[0, 0, 0])
+    return time.perf_counter() - t0, checksum
+
+
+async def bench_async_3stage_render(
+    ctx: ec_fdtd.GpuContext,
+    captures: int,
+    steps_per_capture: int,
+    width: int,
+    height: int,
+    max_in_flight: int = 3,
+    encode_queue_size: int = 4,
+) -> tuple[float, float, int, int, int]:
+    """3-stage bounded async RenderTarget pipeline (GPU producer -> readback drainer -> consumer thread).
+
+    Returns (producer_elapsed_s, total_elapsed_s, consumed_frames, checksum, bg_ticks).
+    """
+    total_steps = captures * steps_per_capture
+    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    stream = sim.stream()
+    target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
+    vol = ec_fdtd.VolumeRenderer(
+        ec_fdtd.VolumeCamera(quantity="voltage", axis="z", scale_db=14.0, density=0.22)
+    )
+
+    # Warm-up shaders & staging pool
+    sim.render(vol, target)
+    _ = target.read_to_cpu(stream).wait()
+    sim.reset_fields()
+
+    readback_q: asyncio.Queue[ec_fdtd.ImageReadback | None] = asyncio.Queue(
+        maxsize=max(1, max_in_flight)
+    )
+    encode_q: queue.Queue[NDArray[np.uint8] | None] = queue.Queue(
+        maxsize=max(1, encode_queue_size)
+    )
+
+    consumed = 0
+    checksum = 0
+    producer_elapsed = 0.0
+    bg_ticks = 0
+    done = False
+
+    def consumer_worker() -> None:
+        nonlocal consumed, checksum
+        while True:
+            frame = encode_q.get()
+            if frame is None:
+                break
+            checksum ^= int(frame[0, 0, 0])
+            consumed += 1
+            del frame
+
+    async def gpu_producer() -> None:
+        nonlocal producer_elapsed
+        t_p0 = time.perf_counter()
+        try:
+            for i in range(captures):
+                s0 = i * steps_per_capture
+                for v in wave[s0 : s0 + steps_per_capture]:
+                    sim.update_source(src, float(v))
+                    sim.step()
+                sim.render(vol, target)
+                ticket = target.read_to_cpu(stream)
+                sim.flush()
+                await readback_q.put(ticket)
+        finally:
+            producer_elapsed = time.perf_counter() - t_p0
+            await readback_q.put(None)
+
+    async def readback_drainer() -> None:
+        try:
+            while True:
+                ticket = await readback_q.get()
+                if ticket is None:
+                    break
+                frame = await ticket
+                await asyncio.to_thread(encode_q.put, frame)
+        finally:
+            await asyncio.to_thread(encode_q.put, None)
+
+    async def concurrent_app_heartbeat() -> None:
+        nonlocal bg_ticks
+        while not done:
+            bg_ticks += 1
+            await asyncio.sleep(0.002)
+
+    worker = threading.Thread(target=consumer_worker, name="render_consumer", daemon=True)
+    worker.start()
+
+    t0 = time.perf_counter()
+    hb = asyncio.create_task(concurrent_app_heartbeat())
+    try:
+        await asyncio.gather(gpu_producer(), readback_drainer())
+        await asyncio.to_thread(worker.join)
+    finally:
+        done = True
+        await hb
+    total_elapsed = time.perf_counter() - t0
+    return producer_elapsed, total_elapsed, consumed, checksum, bg_ticks
+
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Zero stall async FieldStreamer benchmark")
+    parser = argparse.ArgumentParser(description="Async FieldStreamer & RenderTarget benchmark")
     parser.add_argument("--captures", type=int, default=72, help="Number of streamed frame snapshots")
     parser.add_argument("--steps-per-capture", type=int, default=4, help="FDTD steps between captures")
+    parser.add_argument("--width", type=int, default=640, help="Offscreen render width")
+    parser.add_argument("--height", type=int, default=360, help="Offscreen render height")
+    parser.add_argument("--max-in-flight", type=int, default=3, help="Max in-flight render readbacks")
     args = parser.parse_args()
 
-    ctx = ec_fdtd.GpuContext()
+    frame_mb = math.ceil((args.width * args.height * 4) / (1024 * 1024))
+    staging_pool_mb = max(64, frame_mb * (args.max_in_flight + 1))
+    ctx = ec_fdtd.GpuContext(staging_pool_mb=staging_pool_mb)
     total_steps = args.captures * args.steps_per_capture
     print(
-        f"Profiling async FieldStreamer ({TEST_SIZE[0]}x{TEST_SIZE[1]}x{TEST_SIZE[2]} microstrip, "
-        f"{args.captures} captures x {args.steps_per_capture} steps = {total_steps} steps)..."
+        f"Profiling async streaming & rendering ({TEST_SIZE[0]}x{TEST_SIZE[1]}x{TEST_SIZE[2]} microstrip, "
+        f"{args.captures} captures x {args.steps_per_capture} steps = {total_steps} steps, "
+        f"render={args.width}x{args.height}, staging_pool={staging_pool_mb} MiB)..."
     )
 
     t_base = bench_baseline_fdtd(ctx, args.captures, args.steps_per_capture)
@@ -188,25 +335,47 @@ def main() -> None:
     t_prod_slow, t_tot_slow, n_slow, drop_slow, peak_slow, ticks_slow = asyncio.run(
         bench_async_streamer(ctx, args.captures, args.steps_per_capture, consumer_delay_s=0.015)
     )
+    t_sync_ren, _ = bench_sync_volume_render(
+        ctx, args.captures, args.steps_per_capture, args.width, args.height
+    )
+    t_prod_ren, t_tot_ren, n_ren, _, ticks_ren = asyncio.run(
+        bench_async_3stage_render(
+            ctx,
+            args.captures,
+            args.steps_per_capture,
+            args.width,
+            args.height,
+            max_in_flight=args.max_in_flight,
+        )
+    )
 
-    print("\n--- Async streaming results ---")
+    print("\n--- Async streaming & rendering results ---")
     print(
-        f"  1. Baseline FDTD only                 : {t_base*1e3:7.1f} ms "
+        f"  1. Baseline FDTD only                      : {t_base*1e3:7.1f} ms "
         f"({total_steps / t_base:7.1f} steps/s)"
     )
     print(
-        f"  2. Naive sync read_field('vz')        : {t_naive*1e3:7.1f} ms "
-        f"({total_steps / t_naive:7.1f} steps/s, overhead = {(t_naive - t_base)*1e3/args.captures:.2f} ms/frame, peak={peak_naive:.3f} V)"
+        f"  2. Naive sync read_data('Vz').wait()       : {t_naive*1e3:7.1f} ms "
+        f"({total_steps / t_naive:7.1f} steps/s, overhead = {(t_naive - t_base)*1e3/args.captures:5.2f} ms/frame, peak={peak_naive:.3f} V)"
     )
     print(
-        f"  3. Async FieldStreamer (fast consumer): FDTD={t_prod_fast*1e3:6.1f} ms / total={t_tot_fast*1e3:6.1f} ms "
-        f"({total_steps / t_prod_fast:7.1f} steps/s, overhead = {(t_prod_fast - t_base)*1e3/args.captures:.2f} ms/frame, "
+        f"  3. Async FieldStreamer (fast consumer)     : FDTD={t_prod_fast*1e3:6.1f} ms / total={t_tot_fast*1e3:6.1f} ms "
+        f"({total_steps / t_prod_fast:7.1f} steps/s, overhead = {(t_prod_fast - t_base)*1e3/args.captures:5.2f} ms/frame, "
         f"received={n_fast}/{args.captures}, dropped={drop_fast}, peak={peak_fast:.3f} V, ticks={ticks_fast})"
     )
     print(
-        f"  4. Async FieldStreamer (slow 15ms UI) : FDTD={t_prod_slow*1e3:6.1f} ms / total={t_tot_slow*1e3:6.1f} ms "
-        f"({total_steps / t_prod_slow:7.1f} steps/s, FDTD overhead = {(t_prod_slow - t_base)*1e3/args.captures:.2f} ms/frame, "
+        f"  4. Async FieldStreamer (slow 15ms UI)      : FDTD={t_prod_slow*1e3:6.1f} ms / total={t_tot_slow*1e3:6.1f} ms "
+        f"({total_steps / t_prod_slow:7.1f} steps/s, overhead = {(t_prod_slow - t_base)*1e3/args.captures:5.2f} ms/frame, "
         f"received={n_slow}/{args.captures}, dropped={drop_slow}, peak={peak_slow:.3f} V, ticks={ticks_slow})"
+    )
+    print(
+        f"  5. Sync VolumeRenderer + read_to_cpu.wait(): {t_sync_ren*1e3:7.1f} ms "
+        f"({args.captures / t_sync_ren:6.1f} FPS, overhead = {(t_sync_ren - t_base)*1e3/args.captures:5.2f} ms/frame)"
+    )
+    print(
+        f"  6. Async 3-stage RenderTarget ({args.max_in_flight}-slot)     : prod={t_prod_ren*1e3:6.1f} ms / total={t_tot_ren*1e3:6.1f} ms "
+        f"({args.captures / t_tot_ren:6.1f} FPS, overhead = {(t_tot_ren - t_base)*1e3/args.captures:5.2f} ms/frame, "
+        f"received={n_ren}/{args.captures}, ticks={ticks_ren})"
     )
 
 
