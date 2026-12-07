@@ -14,9 +14,9 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </p>
     </div>
 
-    <div class="grid gap-6 md:grid-cols-2">
+    <div class="grid gap-6 md:grid-cols-3">
       <RouterLink
-        to="/tests"
+        to="/app/tests"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >
         <div class="card-body">
@@ -27,6 +27,22 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
           </p>
           <div class="card-actions justify-end pt-2">
             <span class="btn btn-primary btn-sm">Launch Workbench</span>
+          </div>
+        </div>
+      </RouterLink>
+
+      <RouterLink
+        to="/app/demo"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">Counter Demo</h2>
+          <p class="text-sm text-base-content/75">
+            Lightweight <code>page_demo</code> crate running inside the shared multi-page
+            <code>workbench_app</code> WASM host with instant tab switching.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open Demo</span>
           </div>
         </div>
       </RouterLink>

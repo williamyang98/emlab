@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
-  <title>EC-FDTD 3D Validation Tests (WebGPU)</title>
-  <link data-trunk rel="rust" href="Cargo.toml" data-bin="visualise_tests" />
+  <title>Impedance Lab Workbench (WebGPU)</title>
+  <link data-trunk rel="rust" href="Cargo.toml" data-bin="workbench_app" />
   <script>
     (function () {
       var raw = localStorage.getItem("vitepress-theme-appearance");
@@ -18,12 +18,12 @@
   </script>
   <style>
     :root {
-      --bg: #0b1020;
-      --fg: #e5e7eb;
+      --bg: #0f172a;
+      --fg: #f1f5f9;
       --spinner-track: rgba(255, 255, 255, 0.15);
     }
     :root[data-theme="light"] {
-      --bg: #f8fafc;
+      --bg: #ffffff;
       --fg: #0f172a;
       --spinner-track: rgba(15, 23, 42, 0.15);
     }
@@ -71,7 +71,7 @@
 <body>
   <div id="loading_overlay">
     <div class="spinner"></div>
-    <div>Loading EC-FDTD 3D WebGPU Workbench…</div>
+    <div>Loading Impedance Lab WebGPU Workbench…</div>
   </div>
   <canvas id="ec_fdtd_canvas"></canvas>
 </body>

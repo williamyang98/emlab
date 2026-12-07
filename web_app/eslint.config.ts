@@ -15,7 +15,7 @@ export default defineConfigWithVueTs(
     // vitepress
     'docs/.vitepress/cache/**',
     // @pitfall(PIT-006): trunk wasm build output (avoid mutating generated JS / breaking SRI)
-    'public/tests/**',
+    'public/app/**',
   ]),
   vueTsConfigs.strictTypeChecked,
   pluginVue.configs['flat/essential'],

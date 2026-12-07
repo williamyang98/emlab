@@ -18,8 +18,8 @@
     "docs:dev": "vitepress dev docs --port 5174",
     "docs:build": "vitepress build docs",
     "docs:preview": "vitepress preview docs",
-    "tests:build": "cd ../engine/visualise_tests && trunk build --release --no-sri --public-url ./ --dist ../../web_app/public/tests",
-    "build:site": "run-s tests:build build docs:build"
+    "app:build": "cd ../engine/workbench_app && trunk build --release --no-sri --public-url ./ --dist ../../web_app/public/app",
+    "build:site": "run-s app:build build docs:build"
   },
   "dependencies": {
     "@vueuse/core": "14.4.0",

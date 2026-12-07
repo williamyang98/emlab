@@ -1,0 +1,51 @@
+//! Interactive validation test page (`page_tests`) complementing headless
+//! `cargo test -p ec_fdtd_scenarios`.
+//!
+//! Built on top of [`visualiser_ui`]'s reusable 3D/2D `egui` + `wgpu` widgets.
+
+pub mod scenario_ui;
+
+use ec_fdtd_scenarios::ScenarioId;
+use visualiser_ui::app::VisualiserUi;
+
+use crate::scenario_ui::ScenarioDriver;
+
+/// Host-agnostic validation tests page wrapping [`VisualiserUi<ScenarioDriver>`].
+pub struct TestsPage {
+    ui_app: VisualiserUi<ScenarioDriver>,
+}
+
+impl TestsPage {
+    pub fn new(
+        render_state: &egui_wgpu::RenderState,
+        initial_scenario: ScenarioId,
+    ) -> Result<Self, String> {
+        let driver = ScenarioDriver::new(
+            render_state.device.clone(),
+            render_state.queue.clone(),
+            initial_scenario,
+        )?;
+        let mut ui_app = VisualiserUi::with_driver(render_state.device.clone(), driver);
+        ui_app.on_egui_init(
+            &mut render_state.renderer.write(),
+            render_state.target_format,
+        );
+        Ok(Self { ui_app })
+    }
+
+    pub fn ui_app(&self) -> &VisualiserUi<ScenarioDriver> {
+        &self.ui_app
+    }
+
+    pub fn ui_app_mut(&mut self) -> &mut VisualiserUi<ScenarioDriver> {
+        &mut self.ui_app
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        self.ui_app.render_ui(ui);
+        if let Some(render_state) = render_state {
+            self.ui_app
+                .sync_renderer(&mut render_state.renderer.write());
+        }
+    }
+}

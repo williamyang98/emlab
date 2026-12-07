@@ -1,0 +1,8 @@
+[package]
+name = "page_demo"
+version = "0.1.0"
+edition = "2024"
+description = "Minimal Hello World + counter egui page for Impedance Lab workbench"
+
+[dependencies]
+egui = { workspace = true }

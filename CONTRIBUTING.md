@@ -13,7 +13,9 @@ This document explains how every part of the workspace is structured, built, run
 | `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (32 built-in cases, including differential pairs, 1D ULAs, 2D `4×4` planar patch phased arrays, inset-fed patch & Babinet slot antennas, and X/Y/Z CPML decay), analytical RF formulas (Hammerstad-Jensen, Wheeler, Kirschning-Jansen, ABCD, Balanis), `ScenarioReport`/`PolarPlotData`/`RadiationPattern3D`, and full Rust E2E RF integration tests |
 | `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
 | `engine/visualiser_ui` | Rust + WGSL | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` visualization crate: owns all visualization WGSL shaders (`shaders/*.wgsl` with 1:1 `src/shaders/*.rs` bindings), shared `Camera3D`, composable `FieldRenderShader` layers (`VolumeLayer`, single-slice `Slice3DLayer`, `Lobe3DLayer`, headless `OverlayLayer`, `SceneComposer`), `SceneViewport`, `RadiationLobeViewer`, 2D polar plots, 3D/2D setup/NTFF/XYZ-triad overlays (`SceneOverlay`), `VisualiserUi`, `SimulationDriver`, and `RunningSimDriver` (no `winit`, `eframe`, or `ec_fdtd_scenarios`) |
-| `engine/visualise_tests` | Rust + HTML (Trunk) | Standalone `eframe` workbench hosting `ScenarioDriver` to visually run and inspect all 32 built-in RF/physics validation tests (with live periodic NTFF 3D lobe & polar plot updates) — runs natively (`cargo run -p visualise_tests`) and in the browser via WebGPU/WASM (`trunk serve` in `engine/visualise_tests/`) |
+| `engine/workbench_app` | Rust + HTML (Trunk) | Thin multi-page `eframe` host binary consolidating `page_*` crates (`cargo run -p workbench_app` with native top tabs on desktop; `trunk build` for browser WebGPU/WASM driven by Vue hash routes `#/app/*`) |
+| `engine/page_tests` | Rust | Interactive RF & physics validation tests page (`TestsPage` wrapping `VisualiserUi<ScenarioDriver>`) for all 32 built-in scenarios |
+| `engine/page_demo` | Rust | Minimal `egui`-only Hello World + counter page demonstrating lightweight `page_*` crates |
 | `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, polar plots, 3D lobes, and 3D/2D probe/NTFF/source/PEC/lumped/CPML overlays |
 | `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `Setup`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, `NtffProbeSpec`/`eval_ntff_*`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`), shared `Camera3D`, composable `VolumeRenderer`/`SliceRenderer`/`LobeRenderer`/`OverlayRenderer`, `RenderTarget` (with `.clear`), `FieldStreamer`, and event-driven `asyncio` helpers |
 | `engine/ec_fdtd_wasm` | Rust (`wasm-bindgen`) | Browser WebGPU / TypeScript & JavaScript bindings exposing `GpuContext`, `GpuStream`, `FieldData`, `Setup`, `Simulation`, `NtffProbeSpec`/`evalNtff*`, shared `Camera3D`, composable `FieldRenderer` (`volume`/`slice`/`lobe`/`overlay`), `RenderTarget` (with `.clear`), multi-pass zero-copy `<canvas>` `CanvasRenderer` (`beginFrame`/`draw`/`present`), and `FieldStreamer` |
@@ -79,9 +81,9 @@ Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, 
 
 ### Build & Run the Visualiser Binaries
 ```bash
-# Built-in RF & physics validation test workbench (debug / release)
-cargo run -p visualise_tests
-cargo run --release -p visualise_tests
+# Built-in multi-page workbench (native desktop tabs: Tests, Demo, ...)
+cargo run -p workbench_app
+cargo run --release -p workbench_app
 
 # Standalone live running-simulation visualiser demo (setup + 3D/2D probe overlays)
 cargo run -p visualise_running
@@ -123,7 +125,8 @@ cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
 cargo test -p visualiser_ui --test layers
 cargo test -p visualiser_ui --test renderers
-cargo test -p visualise_tests --test scenarios
+cargo test -p page_tests --test scenarios
+cargo test -p page_demo
 ```
 
 ### Browser / WebGPU (`wasm32`) — `visualise_tests` & `ec_fdtd_wasm`
@@ -244,7 +247,7 @@ npm run dev
 npm run docs:dev
 
 # Individual build & check commands
-npm run tests:build   # Builds engine/visualise_tests via Trunk into web_app/public/tests/
+npm run app:build     # Builds engine/workbench_app via Trunk into web_app/public/app/
 npm run build         # Type-check + Vue SPA build into web_app/dist/
 npm run docs:build    # VitePress build into web_app/dist/docs/
 npm run type-check

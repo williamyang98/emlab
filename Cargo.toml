@@ -7,18 +7,22 @@ members = [
     "engine/ec_fdtd_wasm",
     "engine/electrostatic_3d",
     "engine/gpu_common",
+    "engine/page_demo",
+    "engine/page_tests",
     "engine/visualise_running",
-    "engine/visualise_tests",
     "engine/visualiser_ui",
+    "engine/workbench_app",
 ]
 default-members = [
     "engine/ec_fdtd_3d",
     "engine/ec_fdtd_scenarios",
     "engine/electrostatic_3d",
     "engine/gpu_common",
+    "engine/page_demo",
+    "engine/page_tests",
     "engine/visualise_running",
-    "engine/visualise_tests",
     "engine/visualiser_ui",
+    "engine/workbench_app",
 ]
 
 [workspace.dependencies]

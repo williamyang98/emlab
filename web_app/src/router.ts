@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory } from "vue-router";
 import HomeView from "./views/HomeView.vue";
-import TestsView from "./views/TestsView.vue";
+import WorkbenchView from "./views/WorkbenchView.vue";
 
 export const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),
@@ -11,9 +11,17 @@ export const router = createRouter({
       component: HomeView,
     },
     {
+      path: "/app",
+      redirect: "/app/tests",
+    },
+    {
+      path: "/app/:page(tests|demo)",
+      name: "workbench",
+      component: WorkbenchView,
+    },
+    {
       path: "/tests",
-      name: "tests",
-      component: TestsView,
+      redirect: "/app/tests",
     },
     {
       path: "/:pathMatch(.*)*",

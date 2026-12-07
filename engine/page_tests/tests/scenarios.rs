@@ -5,7 +5,7 @@ use ec_fdtd_scenarios::{
     setups::{DipoleConfig, SingleEndedPairConfig, create_dipole, create_single_ended_pair},
 };
 use gpu_common::tests::{get_test_context, get_test_harness};
-use visualise_tests::scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState};
+use page_tests::scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::SimulationDriver,

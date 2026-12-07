@@ -3,7 +3,7 @@ import { defineComponent, h, watch, type PropType } from "vue";
 import { RouterLink } from "vue-router";
 import { useTheme, type ThemePreference } from "../composables/useTheme";
 
-export type SiteSection = "home" | "tests" | "docs";
+export type SiteSection = "home" | "tests" | "demo" | "docs";
 
 const THEME_OPTIONS: ReadonlyArray<{ value: ThemePreference; label: string }> = [
   { value: "system", label: "System" },
@@ -62,12 +62,13 @@ export default defineComponent({
         );
       }
 
-      const routePath = section === "home" ? "/" : "/tests";
+      const routePath =
+        section === "home" ? "/" : section === "tests" ? "/app/tests" : "/app/demo";
       if (props.mode === "spa") {
         return h(RouterLink, { to: routePath, class: classes }, () => label);
       }
 
-      const href = section === "home" ? props.siteBase : `${props.siteBase}#/tests`;
+      const href = section === "home" ? props.siteBase : `${props.siteBase}#${routePath}`;
       return h("a", { href, target: "_self", class: classes }, label);
     };
 
@@ -84,6 +85,7 @@ export default defineComponent({
           h("nav", { class: "site-header__nav", "aria-label": "Main navigation" }, [
             renderNavLink("home", "Home"),
             renderNavLink("tests", "Tests Workbench"),
+            renderNavLink("demo", "Demo"),
             renderNavLink("docs", "Docs"),
           ]),
           h("span", { class: "site-header__divider", "aria-hidden": "true" }),
