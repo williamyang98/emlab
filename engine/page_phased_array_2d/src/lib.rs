@@ -44,6 +44,7 @@ const SPHERE_N_THETA: usize = 37;
 const SPHERE_N_PHI: usize = 73;
 const RAMP_CYCLES: f64 = 1.5;
 const DEFAULT_NTFF_DECAY_CYCLES: f64 = 3.0;
+const AUTO_STOP_SETTLE_CYCLES: f64 = 10.0;
 const NTFF_EVAL_STEP_INTERVAL: usize = 24;
 const PATTERN_FLOOR_DB: f64 = -35.0;
 
@@ -276,6 +277,9 @@ pub struct PhasedArray2dDriver {
     ntff_probe: NtffProbeHandle,
     z_patch: usize,
     is_running: bool,
+    auto_stop_on_settle: bool,
+    manually_paused: bool,
+    steps_until_auto_stop: usize,
     last_error: Option<String>,
     overlay: SceneOverlay,
     visibility: OverlayVisibility,
@@ -301,6 +305,8 @@ impl PhasedArray2dDriver {
         let pending_nx = spec.nx_elements;
         let pending_ny = spec.ny_elements;
 
+        let settle_steps = Self::compute_settle_steps(spec.freq_hz, sim.dt());
+
         Ok(Self {
             ctx,
             spec,
@@ -312,6 +318,9 @@ impl PhasedArray2dDriver {
             ntff_probe,
             z_patch,
             is_running: true,
+            auto_stop_on_settle: true,
+            manually_paused: false,
+            steps_until_auto_stop: settle_steps,
             last_error: None,
             overlay,
             visibility: OverlayVisibility::default(),
@@ -321,6 +330,22 @@ impl PhasedArray2dDriver {
             elev_plot_state: PolarPlotState::default(),
             azim_plot_state: PolarPlotState::default(),
         })
+    }
+
+    fn compute_settle_steps(freq_hz: f64, dt: f64) -> usize {
+        ((AUTO_STOP_SETTLE_CYCLES / (freq_hz * dt)).ceil() as usize).max(NTFF_EVAL_STEP_INTERVAL)
+    }
+
+    fn settle_steps(&self) -> usize {
+        Self::compute_settle_steps(self.spec.freq_hz, self.sim.dt())
+    }
+
+    fn mark_dirty(&mut self) {
+        self.steps_until_auto_stop = self.settle_steps();
+        if self.auto_stop_on_settle && !self.manually_paused {
+            self.is_running = true;
+            self.last_error = None;
+        }
     }
 
     fn rebake_array(&mut self, nx: usize, ny: usize) -> bool {
@@ -353,6 +378,7 @@ impl PhasedArray2dDriver {
                 self.last_ntff_eval_step = 0;
                 self.cached_ntff = None;
                 self.last_error = None;
+                self.mark_dirty();
                 true
             }
             Err(err) => {
@@ -478,10 +504,11 @@ impl PhasedArray2dDriver {
             });
         }
         elev_series.push(UiPolarSeries {
-            name: "Theoretical (Balanis AF×EF)".to_owned(),
+            name: "Theoretical (Balanis, |θ| ≤ 90°)".to_owned(),
             points_deg_dbi: elev_angles_deg
                 .iter()
                 .zip(elev_theory.iter())
+                .filter(|&(&a, _)| (-90.0..=90.0).contains(&a))
                 .map(|(&a, &v)| [a, v])
                 .collect(),
             dashed: true,
@@ -622,10 +649,25 @@ impl PhasedArray2dDriver {
                 },
             });
 
+            let back_lobe_max = elev_angles_deg
+                .iter()
+                .zip(elev_live.iter())
+                .filter(|&(&a, _)| a.abs() > 90.0)
+                .map(|(_, &v)| v)
+                .fold(PATTERN_FLOOR_DB, f64::max);
+            let fbr_db = (peak_val_live - back_lobe_max).max(0.0);
+
             metrics.push(UiMetricCheck {
                 name: "Peak Directivity".to_owned(),
                 measured: format!("{peak_ref_dbi:.2} dBi"),
                 expected: "—".to_owned(),
+                error: "—".to_owned(),
+                status: UiMetricStatus::Pass,
+            });
+            metrics.push(UiMetricCheck {
+                name: "Front-to-Back (FBR)".to_owned(),
+                measured: format!("{fbr_db:.1} dB"),
+                expected: "Finite GND".to_owned(),
                 error: "—".to_owned(),
                 status: UiMetricStatus::Pass,
             });
@@ -719,6 +761,12 @@ impl SimulationDriver for PhasedArray2dDriver {
     fn set_running(&mut self, running: bool) {
         if running {
             self.last_error = None;
+            self.manually_paused = false;
+            if self.auto_stop_on_settle && self.steps_until_auto_stop == 0 {
+                self.steps_until_auto_stop = self.settle_steps();
+            }
+        } else {
+            self.manually_paused = true;
         }
         self.is_running = running;
     }
@@ -765,7 +813,21 @@ impl SimulationDriver for PhasedArray2dDriver {
         }
         self.sim.flush();
 
-        if self.sim.current_step().saturating_sub(self.last_ntff_eval_step) >= NTFF_EVAL_STEP_INTERVAL
+        let mut settled_now = false;
+        if self.auto_stop_on_settle {
+            self.steps_until_auto_stop = self.steps_until_auto_stop.saturating_sub(steps);
+            if self.steps_until_auto_stop == 0 {
+                self.is_running = false;
+                settled_now = true;
+            }
+        }
+
+        if settled_now
+            || self
+                .sim
+                .current_step()
+                .saturating_sub(self.last_ntff_eval_step)
+                >= NTFF_EVAL_STEP_INTERVAL
         {
             self.enqueue_ntff_eval();
         }
@@ -777,6 +839,8 @@ impl SimulationDriver for PhasedArray2dDriver {
         self.last_ntff_eval_step = 0;
         self.cached_ntff = None;
         self.last_error = None;
+        self.manually_paused = false;
+        self.mark_dirty();
     }
 
     fn poll_async(&mut self) -> bool {
@@ -847,35 +911,68 @@ impl SimulationDriver for PhasedArray2dDriver {
             ui.horizontal(|ui| {
                 let label = if self.is_running { "Pause" } else { "Play" };
                 if ui.button(label).clicked() {
-                    self.is_running = !self.is_running;
+                    self.set_running(!self.is_running);
                 }
                 if ui.button("Reset").clicked() {
                     self.reset();
                 }
             });
+            if ui
+                .checkbox(&mut self.auto_stop_on_settle, "Auto-pause when settled")
+                .changed()
+                && self.auto_stop_on_settle
+                && self.is_running
+                && self.steps_until_auto_stop == 0
+            {
+                self.steps_until_auto_stop = self.settle_steps();
+            }
+            let status_hint = if self.is_running {
+                if self.auto_stop_on_settle {
+                    format!("Settling ({} steps left)", self.steps_until_auto_stop)
+                } else {
+                    "Running continuously".to_owned()
+                }
+            } else if self.auto_stop_on_settle
+                && !self.manually_paused
+                && self.steps_until_auto_stop == 0
+            {
+                "Settled (auto-paused)".to_owned()
+            } else {
+                "Paused".to_owned()
+            };
             ui.label(format!(
-                "Step: {}  |  dt = {:.3} ps",
+                "Step: {}  |  dt = {:.3} ps  |  {}",
                 self.sim.current_step(),
-                self.sim.dt() * 1e12
+                self.sim.dt() * 1e12,
+                status_hint
             ));
 
             ui.separator();
             ui.heading("Live Beam Steering (No Rebake)");
-            ui.add(
-                egui::Slider::new(&mut self.spec.steer_theta_deg, 0.0..=60.0)
-                    .text("Elevation θ₀ (°)")
-                    .step_by(1.0),
-            );
-            ui.add(
-                egui::Slider::new(&mut self.spec.steer_phi_deg, -180.0..=180.0)
-                    .text("Azimuth φ₀ (°)")
-                    .step_by(1.0),
-            );
+            let mut steering_changed = false;
+            steering_changed |= ui
+                .add(
+                    egui::Slider::new(&mut self.spec.steer_theta_deg, 0.0..=60.0)
+                        .text("Elevation θ₀ (°)")
+                        .step_by(1.0),
+                )
+                .changed();
+            steering_changed |= ui
+                .add(
+                    egui::Slider::new(&mut self.spec.steer_phi_deg, -180.0..=180.0)
+                        .text("Azimuth φ₀ (°)")
+                        .step_by(1.0),
+                )
+                .changed();
 
             ui.horizontal(|ui| {
                 ui.label("Taper:");
-                ui.selectable_value(&mut self.spec.taper, ArrayTaper::Uniform, "Uniform");
-                ui.selectable_value(&mut self.spec.taper, ArrayTaper::Binomial, "Binomial");
+                steering_changed |= ui
+                    .selectable_value(&mut self.spec.taper, ArrayTaper::Uniform, "Uniform")
+                    .changed();
+                steering_changed |= ui
+                    .selectable_value(&mut self.spec.taper, ArrayTaper::Binomial, "Binomial")
+                    .changed();
             });
 
             let (bx, by) = self.spec.progressive_phases_rad();
@@ -889,12 +986,17 @@ impl SimulationDriver for PhasedArray2dDriver {
                 if ui.button("Broadside (0°, 0°)").clicked() {
                     self.spec.steer_theta_deg = 0.0;
                     self.spec.steer_phi_deg = 0.0;
+                    steering_changed = true;
                 }
                 if ui.button("30°, 45°").clicked() {
                     self.spec.steer_theta_deg = 30.0;
                     self.spec.steer_phi_deg = 45.0;
+                    steering_changed = true;
                 }
             });
+            if steering_changed {
+                self.mark_dirty();
+            }
 
             ui.separator();
             ui.heading("Array Geometry (Rebakes Grid)");
@@ -953,7 +1055,7 @@ impl SimulationDriver for PhasedArray2dDriver {
                 render_metrics_table(ui, "phased_array_2d_metrics", &metrics);
                 ui.add_space(8.0);
                 ui.small(
-                    "Solid: live leaky-NTFF far-field pattern. Dashed: analytical Balanis planar AF × patch EF.",
+                    "Solid: live leaky-NTFF (finite ground plane, includes back-lobe edge diffraction). Dashed: analytical Balanis AF × patch EF (infinite ground plane, |θ| ≤ 90°).",
                 );
             });
         });
