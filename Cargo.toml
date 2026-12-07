@@ -37,6 +37,7 @@ futures = { version = "0.3.34" }
 js-sys = { version = "0.3.107" }
 log = { version = "0.4.35" }
 ndarray = { version = "0.17.2" }
+num-complex = { version = "0.4.6" }
 numpy = { version = "0.30.0" }
 pollster = { version = "1.0.3", features = ["macro"] }
 pyo3 = { version = "0.30.1" }

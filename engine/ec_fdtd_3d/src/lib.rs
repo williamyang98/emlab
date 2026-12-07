@@ -3,6 +3,7 @@ pub mod error;
 pub mod field_component;
 pub mod grid;
 pub mod lumped;
+pub mod ntff;
 pub mod probes;
 pub mod render;
 pub mod runner;
@@ -18,6 +19,10 @@ pub use grid::{
     VACUUM_MU_R,
 };
 pub use lumped::{LumpedElement, LumpedKind, PecSheet};
+pub use ntff::{
+    FacePhasors, FarFieldResult, NtffFace, NtffProbeHandle, NtffProbeSpec, NtffRegion,
+    NtffSurfaceData, NtffTicket,
+};
 pub use probes::{
     DEFAULT_PROBE_BATCH_SIZE, DEFAULT_PROBE_RING_SLOTS, MicrostripPortSpec, PortProbe,
     ProbeHandle, ProbeReduction, ProbeRegion, ProbeSample, ProbeSpec, ProbeTicket,
@@ -27,5 +32,5 @@ pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,
 };
 pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, Setup, SourceHandle, SourceSpec};
-pub use simulation::Simulation;
+pub use simulation::{Probe, ProbeRegistration, Simulation};
 pub use streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame};

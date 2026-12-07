@@ -15,12 +15,12 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    DEFAULT_PROBE_BATCH_SIZE, FieldComponent, FieldData,
-    FieldRenderShader, FieldStreamer, FieldTarget, FieldVector, LumpedElement, MicrostripPortSpec,
-    OverflowPolicy, PecSheet, PortProbe, ProbeHandle, ProbeReduction, ProbeSample, ProbeSpec,
-    ProbeTicket, ReadSpec, RenderTarget, Setup, Simulation, SourceHandle, SourceSpec,
-    StreamChannelSpec, StreamFrame, TextureSpec, VectorProbeHandle, VectorProbeSpec, WriteSpec,
-    cpml::PmlConfig,
+    DEFAULT_PROBE_BATCH_SIZE, FarFieldResult, FieldComponent, FieldData, FieldRenderShader,
+    FieldStreamer, FieldTarget, FieldVector, LumpedElement, MicrostripPortSpec, NtffProbeHandle,
+    NtffProbeSpec, NtffSurfaceData, OverflowPolicy, PecSheet, PortProbe, ProbeHandle,
+    ProbeReduction, ProbeSample, ProbeSpec, ProbeTicket, ReadSpec, RenderTarget, Setup, Simulation,
+    SourceHandle, SourceSpec, StreamChannelSpec, StreamFrame, TextureSpec, VectorProbeHandle,
+    VectorProbeSpec, WriteSpec, cpml::PmlConfig,
 };
 use gpu_common::{
     GpuContext, GpuStream,
@@ -1335,6 +1335,214 @@ impl WasmVectorProbeSpec {
 }
 
 // ============================================================================
+// NTFF Huygens-Box Probe
+// ============================================================================
+
+/// Declarative descriptor for a 6-face Huygens-box GPU running-DFT probe.
+#[wasm_bindgen(js_name = NtffProbeSpec)]
+#[derive(Clone)]
+pub struct WasmNtffProbeSpec {
+    inner: NtffProbeSpec,
+}
+
+#[wasm_bindgen(js_class = NtffProbeSpec)]
+impl WasmNtffProbeSpec {
+    #[wasm_bindgen(js_name = boxRegion)]
+    #[allow(clippy::too_many_arguments)]
+    pub fn box_region(
+        label: &str,
+        ox: u32,
+        oy: u32,
+        oz: u32,
+        sx: u32,
+        sy: u32,
+        sz: u32,
+        freqs_hz: &[f64],
+    ) -> WasmNtffProbeSpec {
+        Self {
+            inner: NtffProbeSpec::box_region(
+                label,
+                Vector3::new(ox, oy, oz),
+                Vector3::new(sx, sy, sz),
+                freqs_hz.to_vec(),
+            ),
+        }
+    }
+
+    #[wasm_bindgen(js_name = insetFromPml)]
+    pub fn inset_from_pml(label: &str, margin: u32, freqs_hz: &[f64]) -> WasmNtffProbeSpec {
+        Self {
+            inner: NtffProbeSpec::inset_from_pml(label, margin, freqs_hz.to_vec()),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withFaces)]
+    pub fn with_faces(
+        &self,
+        neg_x: bool,
+        pos_x: bool,
+        neg_y: bool,
+        pos_y: bool,
+        neg_z: bool,
+        pos_z: bool,
+    ) -> WasmNtffProbeSpec {
+        Self {
+            inner: self
+                .inner
+                .clone()
+                .with_faces([neg_x, pos_x, neg_y, pos_y, neg_z, pos_z]),
+        }
+    }
+
+    #[wasm_bindgen(js_name = withSampleStride)]
+    pub fn with_sample_stride(&self, sample_stride: usize) -> WasmNtffProbeSpec {
+        Self {
+            inner: self.inner.clone().with_sample_stride(sample_stride),
+        }
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn label(&self) -> String {
+        self.inner.label.clone()
+    }
+}
+
+/// Handle to a registered GPU NTFF Huygens-box DFT accumulator probe.
+#[wasm_bindgen(js_name = NtffProbeHandle)]
+#[derive(Clone)]
+pub struct WasmNtffProbeHandle {
+    inner: NtffProbeHandle,
+}
+
+#[wasm_bindgen(js_class = NtffProbeHandle)]
+impl WasmNtffProbeHandle {
+    #[wasm_bindgen(getter)]
+    pub fn id(&self) -> usize {
+        self.inner.id()
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn label(&self) -> String {
+        self.inner.label().to_owned()
+    }
+}
+
+/// Far-field radiation pattern evaluated from an `NtffSurfaceData` snapshot.
+#[wasm_bindgen(js_name = FarFieldResult)]
+pub struct WasmFarFieldResult {
+    inner: FarFieldResult,
+}
+
+#[wasm_bindgen(js_class = FarFieldResult)]
+impl WasmFarFieldResult {
+    #[wasm_bindgen(getter, js_name = freqsHz)]
+    pub fn freqs_hz(&self) -> Float64Array {
+        Float64Array::from(self.inner.freqs_hz.as_slice())
+    }
+
+    #[wasm_bindgen(getter, js_name = thetaRad)]
+    pub fn theta_rad(&self) -> Float64Array {
+        Float64Array::from(self.inner.theta_rad.as_slice())
+    }
+
+    #[wasm_bindgen(getter, js_name = phiRad)]
+    pub fn phi_rad(&self) -> Float64Array {
+        Float64Array::from(self.inner.phi_rad.as_slice())
+    }
+
+    #[wasm_bindgen(getter, js_name = uIntensity)]
+    pub fn u_intensity(&self) -> Float64Array {
+        Float64Array::from(self.inner.u_intensity.as_slice())
+    }
+
+    #[wasm_bindgen(getter)]
+    pub fn directivity(&self) -> Float64Array {
+        Float64Array::from(self.inner.directivity.as_slice())
+    }
+
+    #[wasm_bindgen(getter, js_name = directivityDbi)]
+    pub fn directivity_dbi(&self) -> Float64Array {
+        Float64Array::from(self.inner.directivity_dbi.as_slice())
+    }
+
+    #[wasm_bindgen(getter, js_name = radiatedPower)]
+    pub fn radiated_power(&self) -> Float64Array {
+        Float64Array::from(self.inner.radiated_power.as_slice())
+    }
+
+    #[wasm_bindgen(js_name = realizedGainDbi)]
+    pub fn realized_gain_dbi(&self, p_inc: &[f64]) -> Result<Float64Array, JsValue> {
+        if p_inc.len() != self.inner.freqs_hz.len() {
+            return Err(js_err(format!(
+                "p_inc length ({}) must match freqs_hz length ({})",
+                p_inc.len(),
+                self.inner.freqs_hz.len()
+            )));
+        }
+        Ok(Float64Array::from(
+            self.inner.realized_gain_dbi(p_inc).as_slice(),
+        ))
+    }
+}
+
+/// Decoded 6-face Huygens-surface DFT phasor snapshot resolved from `flushNtffProbe`.
+#[wasm_bindgen(js_name = NtffSurfaceData)]
+pub struct WasmNtffSurfaceData {
+    inner: NtffSurfaceData,
+}
+
+#[wasm_bindgen(js_class = NtffSurfaceData)]
+impl WasmNtffSurfaceData {
+    #[wasm_bindgen(getter)]
+    pub fn label(&self) -> String {
+        self.inner.label.clone()
+    }
+
+    #[wasm_bindgen(getter, js_name = freqsHz)]
+    pub fn freqs_hz(&self) -> Float64Array {
+        Float64Array::from(self.inner.freqs_hz.as_slice())
+    }
+
+    #[wasm_bindgen(getter, js_name = numSamples)]
+    pub fn num_samples(&self) -> usize {
+        self.inner.num_samples
+    }
+
+    #[wasm_bindgen(js_name = radiatedPower)]
+    pub fn radiated_power(&self) -> Float64Array {
+        Float64Array::from(self.inner.radiated_power().as_slice())
+    }
+
+    #[wasm_bindgen(js_name = farField)]
+    pub fn far_field(
+        &self,
+        theta_rad: &[f64],
+        phi_rad: &[f64],
+    ) -> Result<WasmFarFieldResult, JsValue> {
+        if theta_rad.len() != phi_rad.len() {
+            return Err(js_err("theta_rad and phi_rad must have identical length"));
+        }
+        Ok(WasmFarFieldResult {
+            inner: self.inner.far_field(theta_rad, phi_rad),
+        })
+    }
+
+    #[wasm_bindgen(js_name = phiCut)]
+    pub fn phi_cut(&self, phi_rad: f64, n_theta: Option<usize>) -> WasmFarFieldResult {
+        WasmFarFieldResult {
+            inner: self.inner.phi_cut(phi_rad, n_theta.unwrap_or(181)),
+        }
+    }
+
+    #[wasm_bindgen(js_name = thetaCut)]
+    pub fn theta_cut(&self, theta_rad: f64, n_phi: Option<usize>) -> WasmFarFieldResult {
+        WasmFarFieldResult {
+            inner: self.inner.theta_cut(theta_rad, n_phi.unwrap_or(181)),
+        }
+    }
+}
+
+// ============================================================================
 // Simulation
 // ============================================================================
 
@@ -1473,9 +1681,21 @@ impl WasmSimulation {
     ) -> Result<WasmVectorProbeHandle, JsValue> {
         let handle = self
             .inner
-            .add_vector_probe(spec.inner.clone())
+            .add_probe(spec.inner.clone())
             .map_err(js_err)?;
         Ok(WasmVectorProbeHandle { inner: handle })
+    }
+
+    #[wasm_bindgen(js_name = addNtffProbe)]
+    pub fn add_ntff_probe(
+        &mut self,
+        spec: &WasmNtffProbeSpec,
+    ) -> Result<WasmNtffProbeHandle, JsValue> {
+        let handle = self
+            .inner
+            .add_probe(spec.inner.clone())
+            .map_err(js_err)?;
+        Ok(WasmNtffProbeHandle { inner: handle })
     }
 
     #[wasm_bindgen(js_name = addMicrostripPort)]
@@ -1523,8 +1743,37 @@ impl WasmSimulation {
         &mut self,
         handle: &WasmVectorProbeHandle,
     ) -> Result<Promise, JsValue> {
-        let ticket = self.inner.sample_vector_probe(&handle.inner).map_err(js_err)?;
+        let ticket = self.inner.sample_probe(&handle.inner).map_err(js_err)?;
         Ok(vector_ticket_to_promise(ticket))
+    }
+
+    /// Accumulates one running-DFT timestep for an NTFF Huygens-box probe on the GPU stream.
+    #[wasm_bindgen(js_name = sampleNtffProbe)]
+    pub fn sample_ntff_probe(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+    ) -> Result<Promise, JsValue> {
+        let _ = self.inner.sample_probe(&handle.inner).map_err(js_err)?;
+        Ok(Promise::resolve(&JsValue::UNDEFINED))
+    }
+
+    /// Enqueues a non-destructive async snapshot readback of an NTFF Huygens-box probe, resolving
+    /// to [`NtffSurfaceData`].
+    #[wasm_bindgen(js_name = flushNtffProbe)]
+    pub fn flush_ntff_probe(
+        &mut self,
+        handle: &WasmNtffProbeHandle,
+    ) -> Result<Promise, JsValue> {
+        let ticket = self.inner.flush_probe(&handle.inner).map_err(js_err)?;
+        if ticket.is_empty() {
+            return Ok(Promise::resolve(&JsValue::UNDEFINED));
+        }
+        Ok(future_to_promise(async move {
+            match ticket.await.map_err(js_err)? {
+                Some(data) => Ok(JsValue::from(WasmNtffSurfaceData { inner: data })),
+                None => Ok(JsValue::UNDEFINED),
+            }
+        }))
     }
 
     /// Forces a partial batch readback for one scalar probe if it has buffered samples.

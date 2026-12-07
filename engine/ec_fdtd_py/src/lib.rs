@@ -1,4 +1,5 @@
 mod driver;
+mod ntff;
 mod parse;
 mod renderers;
 mod streamer;
@@ -32,6 +33,10 @@ use visualise_running::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
+    ntff::{
+        PyFacePhasors, PyFarFieldResult, PyNtffProbeHandle, PyNtffProbeSpec, PyNtffSurfaceData,
+        PyNtffTicket,
+    },
     parse::{
         extract_array1_f32, extract_array3_f32, parse_axis, parse_field_component,
         parse_field_target, parse_field_vector, parse_pml_config, parse_reduction,
@@ -1966,18 +1971,36 @@ impl PySimulation {
 
     // --- Dynamic probes ---
 
-    fn add_probe(&mut self, spec: &PyProbeSpec) -> PyResult<PyProbeHandle> {
-        let handle = self
-            .inner
-            .add_probe(spec.inner.clone())
-            .map_err(fdtd_err_to_py)?;
-        Ok(PyProbeHandle { inner: handle })
+    fn add_probe(&mut self, py: Python<'_>, spec: PyAnyProbeSpec<'_>) -> PyResult<Py<PyAny>> {
+        match spec {
+            PyAnyProbeSpec::Scalar(s) => {
+                let handle = self
+                    .inner
+                    .add_probe(s.inner.clone())
+                    .map_err(fdtd_err_to_py)?;
+                Ok(Py::new(py, PyProbeHandle { inner: handle })?.into_any())
+            }
+            PyAnyProbeSpec::Vector(s) => {
+                let handle = self
+                    .inner
+                    .add_probe(s.inner.clone())
+                    .map_err(fdtd_err_to_py)?;
+                Ok(Py::new(py, PyVectorProbeHandle { inner: handle })?.into_any())
+            }
+            PyAnyProbeSpec::Ntff(s) => {
+                let handle = self
+                    .inner
+                    .add_probe(s.inner.clone())
+                    .map_err(fdtd_err_to_py)?;
+                Ok(Py::new(py, PyNtffProbeHandle { inner: handle })?.into_any())
+            }
+        }
     }
 
     fn add_vector_probe(&mut self, spec: &PyVectorProbeSpec) -> PyResult<PyVectorProbeHandle> {
         let handle = self
             .inner
-            .add_vector_probe(spec.inner.clone())
+            .add_probe(spec.inner.clone())
             .map_err(fdtd_err_to_py)?;
         Ok(PyVectorProbeHandle { inner: handle })
     }
@@ -2024,24 +2047,85 @@ impl PySimulation {
         Ok(PyPortProbe { inner: port })
     }
 
-    /// Enqueues GPU sampling of the requested scalar probes onto the stream and returns one
-    /// `ProbeTicket` per probe.
-    fn sample_probes(&mut self, handles: Vec<PyRef<'_, PyProbeHandle>>) -> PyResult<Vec<PyProbeTicket>> {
-        let refs: Vec<&ProbeHandle> = handles.iter().map(|h| &h.inner).collect();
-        let tickets = self
-            .inner
-            .sample_probes(&refs)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(tickets.into_iter().map(PyProbeTicket::new).collect())
+    /// Enqueues GPU sampling for any mix of scalar, vector, and NTFF probe handles onto the
+    /// stream and returns one matching ticket per handle in input order.
+    ///
+    /// All scalar `ProbeHandle` entries are automatically grouped into a single batched GPU pass
+    /// per touched field component.
+    fn sample_probes(
+        &mut self,
+        py: Python<'_>,
+        handles: Vec<PyAnyProbeHandle<'_>>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let mut out: Vec<Option<Py<PyAny>>> = (0..handles.len()).map(|_| None).collect();
+        let mut scalar_indices = Vec::new();
+        let mut scalar_refs: Vec<&ProbeHandle> = Vec::new();
+        for (idx, h) in handles.iter().enumerate() {
+            if let PyAnyProbeHandle::Scalar(s) = h {
+                scalar_indices.push(idx);
+                scalar_refs.push(&s.inner);
+            }
+        }
+        if !scalar_refs.is_empty() {
+            let tickets = self
+                .inner
+                .sample_probes(&scalar_refs)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            for (idx, ticket) in scalar_indices.into_iter().zip(tickets.into_iter()) {
+                out[idx] = Some(Py::new(py, PyProbeTicket::new(ticket))?.into_any());
+            }
+        }
+        for (idx, h) in handles.iter().enumerate() {
+            match h {
+                PyAnyProbeHandle::Scalar(_) => {}
+                PyAnyProbeHandle::Vector(v) => {
+                    let ticket = self
+                        .inner
+                        .sample_probe(&v.inner)
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                    out[idx] = Some(Py::new(py, PyVectorProbeTicket::new(ticket))?.into_any());
+                }
+                PyAnyProbeHandle::Ntff(n) => {
+                    let ticket = self
+                        .inner
+                        .sample_probe(&n.inner)
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                    out[idx] = Some(Py::new(py, PyNtffTicket::new(ticket))?.into_any());
+                }
+            }
+        }
+        Ok(out.into_iter().map(Option::unwrap).collect())
     }
 
-    /// Single-probe sampling convenience returning a `ProbeTicket`.
-    fn sample_probe(&mut self, handle: &PyProbeHandle) -> PyResult<PyProbeTicket> {
-        let ticket = self
-            .inner
-            .sample_probe(&handle.inner)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(PyProbeTicket::new(ticket))
+    /// Single-probe sampling for scalar, vector, or NTFF handles returning the matching ticket.
+    fn sample_probe(
+        &mut self,
+        py: Python<'_>,
+        handle: PyAnyProbeHandle<'_>,
+    ) -> PyResult<Py<PyAny>> {
+        match handle {
+            PyAnyProbeHandle::Scalar(s) => {
+                let ticket = self
+                    .inner
+                    .sample_probe(&s.inner)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                Ok(Py::new(py, PyProbeTicket::new(ticket))?.into_any())
+            }
+            PyAnyProbeHandle::Vector(v) => {
+                let ticket = self
+                    .inner
+                    .sample_probe(&v.inner)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                Ok(Py::new(py, PyVectorProbeTicket::new(ticket))?.into_any())
+            }
+            PyAnyProbeHandle::Ntff(n) => {
+                let ticket = self
+                    .inner
+                    .sample_probe(&n.inner)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                Ok(Py::new(py, PyNtffTicket::new(ticket))?.into_any())
+            }
+        }
     }
 
     /// Enqueues GPU sampling of a 3-axis vector probe and returns a `VectorProbeTicket`.
@@ -2051,19 +2135,86 @@ impl PySimulation {
     ) -> PyResult<PyVectorProbeTicket> {
         let ticket = self
             .inner
-            .sample_vector_probe(&handle.inner)
+            .sample_probe(&handle.inner)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(PyVectorProbeTicket::new(ticket))
     }
 
-    /// Forces partial GPU-to-CPU batch readbacks for any requested probes with buffered samples.
-    fn flush_probes(&mut self, handles: Vec<PyRef<'_, PyProbeHandle>>) -> PyResult<Vec<PyProbeTicket>> {
-        let refs: Vec<&ProbeHandle> = handles.iter().map(|h| &h.inner).collect();
-        let tickets = self
-            .inner
-            .flush_probes(&refs)
-            .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
-        Ok(tickets.into_iter().map(PyProbeTicket::new).collect())
+    /// Forces a flush / snapshot readback for a single scalar, vector, or NTFF probe handle.
+    fn flush_probe(
+        &mut self,
+        py: Python<'_>,
+        handle: PyAnyProbeHandle<'_>,
+    ) -> PyResult<Py<PyAny>> {
+        match handle {
+            PyAnyProbeHandle::Scalar(s) => {
+                let ticket = self
+                    .inner
+                    .flush_probe(&s.inner)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                Ok(Py::new(py, PyProbeTicket::new(ticket))?.into_any())
+            }
+            PyAnyProbeHandle::Vector(v) => {
+                let ticket = self
+                    .inner
+                    .flush_probe(&v.inner)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                Ok(Py::new(py, PyVectorProbeTicket::new(ticket))?.into_any())
+            }
+            PyAnyProbeHandle::Ntff(n) => {
+                let ticket = self
+                    .inner
+                    .flush_probe(&n.inner)
+                    .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                Ok(Py::new(py, PyNtffTicket::new(ticket))?.into_any())
+            }
+        }
+    }
+
+    /// Forces flushes / snapshot readbacks for any mix of scalar, vector, and NTFF probe handles.
+    fn flush_probes(
+        &mut self,
+        py: Python<'_>,
+        handles: Vec<PyAnyProbeHandle<'_>>,
+    ) -> PyResult<Vec<Py<PyAny>>> {
+        let mut out: Vec<Option<Py<PyAny>>> = (0..handles.len()).map(|_| None).collect();
+        let mut scalar_indices = Vec::new();
+        let mut scalar_refs: Vec<&ProbeHandle> = Vec::new();
+        for (idx, h) in handles.iter().enumerate() {
+            if let PyAnyProbeHandle::Scalar(s) = h {
+                scalar_indices.push(idx);
+                scalar_refs.push(&s.inner);
+            }
+        }
+        if !scalar_refs.is_empty() {
+            let tickets = self
+                .inner
+                .flush_probes(&scalar_refs)
+                .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+            for (idx, ticket) in scalar_indices.into_iter().zip(tickets.into_iter()) {
+                out[idx] = Some(Py::new(py, PyProbeTicket::new(ticket))?.into_any());
+            }
+        }
+        for (idx, h) in handles.iter().enumerate() {
+            match h {
+                PyAnyProbeHandle::Scalar(_) => {}
+                PyAnyProbeHandle::Vector(v) => {
+                    let ticket = self
+                        .inner
+                        .flush_probe(&v.inner)
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                    out[idx] = Some(Py::new(py, PyVectorProbeTicket::new(ticket))?.into_any());
+                }
+                PyAnyProbeHandle::Ntff(n) => {
+                    let ticket = self
+                        .inner
+                        .flush_probe(&n.inner)
+                        .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+                    out[idx] = Some(Py::new(py, PyNtffTicket::new(ticket))?.into_any());
+                }
+            }
+        }
+        Ok(out.into_iter().map(Option::unwrap).collect())
     }
 
     /// Forces partial batch readbacks for all registered probes with buffered samples.
@@ -2272,6 +2423,20 @@ impl PySimulation {
     }
 }
 
+#[derive(FromPyObject)]
+enum PyAnyProbeSpec<'py> {
+    Scalar(PyRef<'py, PyProbeSpec>),
+    Vector(PyRef<'py, PyVectorProbeSpec>),
+    Ntff(PyRef<'py, PyNtffProbeSpec>),
+}
+
+#[derive(FromPyObject)]
+enum PyAnyProbeHandle<'py> {
+    Scalar(PyRef<'py, PyProbeHandle>),
+    Vector(PyRef<'py, PyVectorProbeHandle>),
+    Ntff(PyRef<'py, PyNtffProbeHandle>),
+}
+
 #[pymodule]
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGpuContext>()?;
@@ -2284,6 +2449,12 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyVectorProbeHandle>()?;
     m.add_class::<PyProbeSpec>()?;
     m.add_class::<PyVectorProbeSpec>()?;
+    m.add_class::<PyNtffProbeSpec>()?;
+    m.add_class::<PyNtffProbeHandle>()?;
+    m.add_class::<PyNtffTicket>()?;
+    m.add_class::<PyNtffSurfaceData>()?;
+    m.add_class::<PyFacePhasors>()?;
+    m.add_class::<PyFarFieldResult>()?;
     m.add_class::<PyPortProbe>()?;
     m.add_class::<PyProbeTicket>()?;
     m.add_class::<PyVectorProbeTicket>()?;

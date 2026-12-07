@@ -374,3 +374,52 @@ def test_invalid_inputs_return_python_exceptions_without_panicking() -> None:
         sim.add_source((100, 0, 0), (1, 1, 1), direction="z")
     with pytest.raises(ValueError):
         sim.add_probe(ec_fdtd.ProbeSpec.point("oob", "vz", (100, 0, 0)))
+
+
+def test_unified_ntff_probe_async_ticket_raw_phasors_and_far_field() -> None:
+    async def run_async() -> None:
+        freq_hz = 10.0e9
+        dx = ec_fdtd.rf.C0_SI / freq_hz / 18.0
+        pml = 6
+        n = 16 + 2 * pml
+        mid = n // 2
+
+        setup = ec_fdtd.Setup(size=(n, n, n), cell_spacing=(dx, dx, dx), pml=pml)
+        sim = setup.bake_simulation()
+        src = sim.add_source((mid, mid, mid - 1), (1, 1, 2), direction="z", value=0.0)
+
+        # Register both a scalar probe and an NTFF Huygens box through the unified add_probe()
+        p_obs = sim.add_probe(ec_fdtd.ProbeSpec.point("obs", "vz", (mid + 3, mid, mid)).with_batch_size(32))
+        ntff = sim.add_probe(ec_fdtd.NtffProbeSpec.inset_from_pml("huygens", 2, [freq_hz]))
+
+        sigma_t = 0.25 / freq_hz
+        t0 = 5.0 * sigma_t
+        for step in range(280):
+            arg = (step * sim.dt - t0) / sigma_t
+            sim.update_source(src, float(-arg * np.exp(-0.5 * arg * arg)))
+            sim.step()
+            tickets = sim.sample_probes([p_obs, ntff])
+            assert tickets[1].is_empty
+
+        # Await NTFF ticket directly (no manual sim.flush() needed thanks to auto-flush)
+        ntff_ticket = sim.flush_probe(ntff)
+        data = await ntff_ticket
+        assert data is not None
+        assert data.num_samples == 280
+        assert len(data.faces) == 6
+
+        # 1. Roll-your-own path: inspect raw SI FacePhasors NumPy arrays directly
+        pos_x = data.face("pos_x")
+        assert pos_x is not None
+        assert pos_x.e1.dtype == np.complex128
+        assert pos_x.e1.shape == (1, pos_x.v_len, pos_x.u_len)
+        assert pos_x.centers_m.shape == (pos_x.v_len, pos_x.u_len, 3)
+
+        # 2. Built-in Rust far-field path: z-dipole peak directivity ~ 1.76 dBi at theta = 90 deg
+        p_rad = data.radiated_power()
+        assert p_rad.shape == (1,) and float(p_rad[0]) > 0.0
+        e_plane = data.phi_cut(0.0, n_theta=181)
+        d_max_dbi = float(e_plane.directivity_dbi[0, 90])
+        assert d_max_dbi == pytest.approx(10.0 * np.log10(1.5), abs=0.25)
+
+    asyncio.run(run_async())
