@@ -1,2 +1,21 @@
 @import "tailwindcss";
 @plugin "daisyui";
+@import "./styles/site-tokens.css";
+@import "./styles/site-header.css";
+
+:root,
+:root[data-theme="light"],
+:root[data-theme="dark"] {
+  --color-base-100: var(--site-bg);
+  --color-base-200: var(--site-bg-elevated);
+  --color-base-300: var(--site-border);
+  --color-base-content: var(--site-text);
+  --color-primary: var(--site-accent);
+  --color-primary-content: var(--site-accent-fg);
+}
+
+body {
+  font-family: var(--site-font-sans);
+  background: var(--site-bg);
+  color: var(--site-text);
+}

@@ -1,9 +1,21 @@
 <!doctype html>
-<html lang="en" data-theme="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Impedance Lab — EC-FDTD 3D</title>
+    <script>
+      (function () {
+        var raw = localStorage.getItem("vitepress-theme-appearance");
+        var isDark =
+          raw === "dark" ||
+          (raw !== "light" &&
+            window.matchMedia &&
+            window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = isDark ? "dark" : "light";
+        document.documentElement.classList.toggle("dark", isDark);
+      })();
+    </script>
   </head>
   <body class="bg-base-100 text-base-content antialiased">
     <div id="app"></div>

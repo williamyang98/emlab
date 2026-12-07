@@ -1,34 +1,54 @@
-/* Widen the main content container */
-.VPDoc.has-aside .content-container {
-  max-width: 100% !important;
-}
+@import "../../../src/styles/site-tokens.css";
+@import "../../../src/styles/site-header.css";
 
-.VPDoc .container {
-  max-width: 100% !important;
-}
+/* Unify VitePress theme tokens with the Vue SPA */
+:root,
+.dark {
+  --vp-nav-height: var(--site-nav-height);
+  --vp-font-family-base: var(--site-font-sans);
 
-/* Widen the overall page width variable used across the theme */
-:root {
+  --vp-c-bg: var(--site-bg);
+  --vp-c-bg-alt: var(--site-bg-elevated);
+  --vp-c-bg-elv: var(--site-bg-elevated);
+  --vp-c-bg-soft: var(--site-bg-subtle);
+
+  --vp-c-divider: var(--site-border);
+  --vp-c-gutter: var(--site-border);
+
+  --vp-c-text-1: var(--site-text);
+  --vp-c-text-2: var(--site-text-muted);
+
+  --vp-c-brand-1: var(--site-accent);
+  --vp-c-brand-2: var(--site-accent-hover);
+  --vp-c-brand-3: var(--site-accent);
+  --vp-c-brand-soft: var(--site-accent-soft);
+
   --vp-layout-max-width: 100%;
 }
 
-/* If you don't use the sidebar/aside, this widens content too */
-.VPDoc:not(.has-sidebar) .content {
-  max-width: 100% !important;
+/* Replace VitePress default top navbar with shared SiteHeader */
+.VPNav {
+  display: none !important;
 }
 
-/* Nav bar width */
-.VPNav .container,
-.VPNavBar .container {
-  max-width: 100% !important;
+/* Keep content & local mobile nav positioned cleanly below fixed SiteHeader */
+.VPContent {
+  padding-top: var(--site-nav-height) !important;
 }
 
-/* Footer */
+.VPLocalNav {
+  top: var(--site-nav-height) !important;
+}
+
+/* Widen the main content container */
+.VPDoc.has-aside .content-container,
+.VPDoc .container,
+.VPDoc:not(.has-sidebar) .content,
 .VPFooter .container {
   max-width: 100% !important;
 }
 
-/* Mathjax fixes */
+/* MathJax overflow fixes */
 mjx-container.MathJax {
   overflow-y: hidden;
   overflow-x: auto;

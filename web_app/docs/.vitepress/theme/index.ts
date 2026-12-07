@@ -1,22 +1,35 @@
-import { h } from "vue";
-import type { Theme } from "vitepress";
+import { useData, type Theme } from "vitepress";
 import DefaultTheme from "vitepress/theme";
+import { defineComponent, h } from "vue";
+import SiteHeader from "../../../src/components/SiteHeader";
 import "./index.css";
 
-const docsBase = import.meta.env.BASE_URL;
-const siteBase = docsBase.endsWith("docs/") ? docsBase.slice(0, -5) : "/";
+const DocsLayout = defineComponent({
+  name: "DocsLayout",
+  setup() {
+    const { isDark } = useData();
+    const docsBase = import.meta.env.BASE_URL;
+    const siteBase = docsBase.endsWith("docs/") ? docsBase.slice(0, -5) : "/";
+
+    return () =>
+      h(DefaultTheme.Layout, null, {
+        "layout-top": () =>
+          h(SiteHeader, {
+            mode: "docs",
+            activeSection: "docs",
+            siteBase,
+            fixed: true,
+            onResolvedThemeChange: (dark: boolean) => {
+              isDark.value = dark;
+            },
+          }),
+      });
+  },
+});
 
 const theme: Theme = {
   extends: DefaultTheme,
-  Layout() {
-    return h(DefaultTheme.Layout, null, {
-      "nav-bar-content-after": () =>
-        h("div", { class: "flex items-center gap-3 pl-4 text-sm font-medium" }, [
-          h("a", { href: siteBase, class: "vp-app-nav-link" }, "Home"),
-          h("a", { href: `${siteBase}#/tests`, class: "vp-app-nav-link" }, "Tests Workbench"),
-        ]),
-    });
-  },
+  Layout: DocsLayout,
 };
 
 export default theme;

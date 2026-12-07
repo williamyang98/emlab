@@ -6,6 +6,7 @@
     "src/**/*.vue",
     "test/**/*",
     "docs/.vitepress/theme/*",
+    "docs/.vitepress/theme/*.vue",
   ],
   "exclude": [
     "src/**/__tests__/*",

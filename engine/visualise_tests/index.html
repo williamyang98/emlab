@@ -5,15 +5,36 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
   <title>EC-FDTD 3D Validation Tests (WebGPU)</title>
   <link data-trunk rel="rust" href="Cargo.toml" data-bin="visualise_tests" />
+  <script>
+    (function () {
+      var raw = localStorage.getItem("vitepress-theme-appearance");
+      var isDark =
+        raw === "dark" ||
+        (raw !== "light" &&
+          window.matchMedia &&
+          window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.dataset.theme = isDark ? "dark" : "light";
+    })();
+  </script>
   <style>
+    :root {
+      --bg: #0b1020;
+      --fg: #e5e7eb;
+      --spinner-track: rgba(255, 255, 255, 0.15);
+    }
+    :root[data-theme="light"] {
+      --bg: #f8fafc;
+      --fg: #0f172a;
+      --spinner-track: rgba(15, 23, 42, 0.15);
+    }
     html, body {
       margin: 0;
       padding: 0;
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #0b1020;
-      color: #e5e7eb;
+      background: var(--bg);
+      color: var(--fg);
       font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
     }
     #ec_fdtd_canvas {
@@ -29,7 +50,7 @@
       align-items: center;
       justify-content: center;
       gap: 12px;
-      background: #0b1020;
+      background: var(--bg);
       z-index: 10;
       text-align: center;
       padding: 24px;
@@ -37,7 +58,7 @@
     .spinner {
       width: 36px;
       height: 36px;
-      border: 3px solid rgba(255, 255, 255, 0.15);
+      border: 3px solid var(--spinner-track);
       border-top-color: #38bdf8;
       border-radius: 50%;
       animation: spin 0.9s linear infinite;
