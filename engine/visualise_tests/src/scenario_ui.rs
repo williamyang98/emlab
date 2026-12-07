@@ -20,6 +20,7 @@ use ec_fdtd_scenarios::{
         patch_antenna::PatchAntennaSpec,
         slot_antenna::SlotAntennaSpec,
         phased_array::{ArrayTaper, PhasedArraySpec},
+        planar_phased_array::PlanarPhasedArraySpec,
         stepped_sparams::SteppedMicrostripSpec,
     },
     report::{MetricStatus, PolarPlotData, RadiationPattern3D, ScenarioReport},
@@ -1672,6 +1673,8 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::PhasedArrayEndFire => "4-element ordinary end-fire ULA (d=λ/4, θ₀=+90°): FBR >= 15 dB",
         ScenarioId::PhasedArrayBinomial => "4-element binomial array ([1,3,3,1]): zero sidelobes, HPBW ~34.9°",
         ScenarioId::PhasedArrayGratingLobe => "3-element sparse array (d=λ, θ₀=+20°): grating lobe at -41.1°",
+        ScenarioId::PlanarArrayBroadside => "4×4 horizontal microstrip patch array on Rogers RO4350B + ground plane: broadside +Z pencil beam",
+        ScenarioId::PlanarArraySteered30x45 => "4×4 horizontal microstrip patch array on Rogers RO4350B + ground plane: 2D steered (θ₀=30°, φ₀=45°)",
         ScenarioId::PatchAntenna10Ghz => "10 GHz inset-fed patch (εr=2.2): S11 <= -10 dB & GPU NTFF directivity ~7.5 dBi",
         ScenarioId::SlotAntenna10Ghz => "10 GHz half-wave slot (Babinet dual): Booker Z_in ~485 Ω, bidirectional ±Z NTFF",
     }
@@ -1756,6 +1759,7 @@ fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
         ScenarioConfig::LumpedRc(c) => render_lumped_rc_editor(ui, c),
         ScenarioConfig::LumpedLc(c) => render_lumped_lc_editor(ui, c),
         ScenarioConfig::PhasedArray(c) => render_phased_array_editor(ui, c),
+        ScenarioConfig::PlanarPhasedArray(c) => render_planar_phased_array_editor(ui, c),
         ScenarioConfig::PatchAntenna(c) => render_patch_antenna_editor(ui, c),
         ScenarioConfig::SlotAntenna(c) => render_slot_antenna_editor(ui, c),
     }
@@ -2255,6 +2259,50 @@ fn render_lumped_rc_editor(ui: &mut egui::Ui, spec: &mut LumpedRcSpec) {
         );
         ui.end_row();
     });
+}
+
+fn render_planar_phased_array_editor(ui: &mut egui::Ui, spec: &mut PlanarPhasedArraySpec) {
+    egui::Grid::new("cfg:planar_array")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Array (Nx × Ny)");
+            ui.horizontal(|ui| {
+                ui.add(egui::DragValue::new(&mut spec.nx_elements).range(2..=6).prefix("x:"));
+                ui.add(egui::DragValue::new(&mut spec.ny_elements).range(2..=6).prefix("y:"));
+            });
+            ui.end_row();
+
+            ui.label("Steer θ₀ (deg)");
+            ui.add(egui::Slider::new(&mut spec.steer_theta_deg, 0.0..=55.0).fixed_decimals(1));
+            ui.end_row();
+
+            ui.label("Steer φ₀ (deg)");
+            ui.add(egui::Slider::new(&mut spec.steer_phi_deg, -180.0..=180.0).fixed_decimals(1));
+            ui.end_row();
+
+            ui.label("Pitch d (λ)");
+            ui.add(
+                egui::DragValue::new(&mut spec.spacing_wavelengths)
+                    .speed(0.05)
+                    .range(0.35..=1.0),
+            );
+            ui.end_row();
+
+            ui.label("Dielectric ε_r");
+            ui.add(
+                egui::DragValue::new(&mut spec.epsilon_r)
+                    .speed(0.05)
+                    .range(1.0..=12.0),
+            );
+            ui.end_row();
+
+            ui.label("Taper");
+            ui.horizontal(|ui| {
+                ui.selectable_value(&mut spec.taper, ArrayTaper::Uniform, "Uniform");
+                ui.selectable_value(&mut spec.taper, ArrayTaper::Binomial, "Binomial");
+            });
+            ui.end_row();
+        });
 }
 
 fn render_lumped_lc_editor(ui: &mut egui::Ui, spec: &mut LumpedLcSpec) {

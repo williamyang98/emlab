@@ -31,6 +31,7 @@ use crate::{
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
         patch_antenna::{PatchAntennaScenario, PatchAntennaSpec},
         phased_array::{PhasedArrayScenario, PhasedArraySpec},
+        planar_phased_array::{PlanarPhasedArrayScenario, PlanarPhasedArraySpec},
         slot_antenna::{SlotAntennaScenario, SlotAntennaSpec},
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     },
@@ -168,12 +169,14 @@ pub enum ScenarioId {
     PhasedArrayEndFire,
     PhasedArrayBinomial,
     PhasedArrayGratingLobe,
+    PlanarArrayBroadside,
+    PlanarArraySteered30x45,
     PatchAntenna10Ghz,
     SlotAntenna10Ghz,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 30] = [
+    pub const ALL: [Self; 32] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -202,6 +205,8 @@ impl ScenarioId {
         Self::PhasedArrayEndFire,
         Self::PhasedArrayBinomial,
         Self::PhasedArrayGratingLobe,
+        Self::PlanarArrayBroadside,
+        Self::PlanarArraySteered30x45,
         Self::PatchAntenna10Ghz,
         Self::SlotAntenna10Ghz,
     ];
@@ -235,7 +240,9 @@ impl ScenarioId {
             | Self::PhasedArraySteered30
             | Self::PhasedArrayEndFire
             | Self::PhasedArrayBinomial
-            | Self::PhasedArrayGratingLobe => "6. Phased Array Antennas",
+            | Self::PhasedArrayGratingLobe
+            | Self::PlanarArrayBroadside
+            | Self::PlanarArraySteered30x45 => "6. Phased Array Antennas",
             Self::PatchAntenna10Ghz | Self::SlotAntenna10Ghz => "7. Antennas (NTFF)",
         }
     }
@@ -270,6 +277,8 @@ impl ScenarioId {
             Self::PhasedArrayEndFire => "Phased Array: End-Fire +90° (4-Elem, λ/4)",
             Self::PhasedArrayBinomial => "Phased Array: Binomial [1,3,3,1]",
             Self::PhasedArrayGratingLobe => "Phased Array: Grating Lobe (3-Elem, λ)",
+            Self::PlanarArrayBroadside => "2D Planar Patch Array: Broadside (4×4)",
+            Self::PlanarArraySteered30x45 => "2D Planar Patch Array: Steered (30°, 45°)",
             Self::PatchAntenna10Ghz => "Patch Antenna: 10 GHz Inset-Fed (NTFF)",
             Self::SlotAntenna10Ghz => "Slot Antenna: 10 GHz Half-Wave (NTFF)",
         }
@@ -367,6 +376,12 @@ impl ScenarioId {
             Self::PhasedArrayGratingLobe => {
                 ScenarioConfig::PhasedArray(PhasedArraySpec::grating_lobe())
             }
+            Self::PlanarArrayBroadside => {
+                ScenarioConfig::PlanarPhasedArray(PlanarPhasedArraySpec::broadside_4x4())
+            }
+            Self::PlanarArraySteered30x45 => {
+                ScenarioConfig::PlanarPhasedArray(PlanarPhasedArraySpec::steered_30_45_4x4())
+            }
             Self::PatchAntenna10Ghz => {
                 ScenarioConfig::PatchAntenna(PatchAntennaSpec::rogers_10ghz())
             }
@@ -391,6 +406,7 @@ pub enum ScenarioConfig {
     LumpedRc(LumpedRcSpec),
     LumpedLc(LumpedLcSpec),
     PhasedArray(PhasedArraySpec),
+    PlanarPhasedArray(PlanarPhasedArraySpec),
     PatchAntenna(PatchAntennaSpec),
     SlotAntenna(SlotAntennaSpec),
 }
@@ -445,6 +461,10 @@ impl ScenarioConfig {
             }
             Self::PhasedArray(c) => {
                 let (s, sc) = PhasedArrayScenario::build(stream, c)?;
+                (s, Box::new(sc))
+            }
+            Self::PlanarPhasedArray(c) => {
+                let (s, sc) = PlanarPhasedArrayScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::PatchAntenna(c) => {
