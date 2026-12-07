@@ -23,7 +23,7 @@ use gpu_common::{
 
 use crate::{
     ec_fdtd_3d_viewer::Quantity,
-    offscreen::VolumeCameraConfig,
+    renderers::VolumeCameraConfig,
     overlays::{OverlayVisibility, SceneOverlay, VolumeProjection3D, paint_3d_overlays},
 };
 

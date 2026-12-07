@@ -271,13 +271,12 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
                     self.sim.step();
                     if let Some(s) = stride
                         && !probe_refs.is_empty()
-                        && (self.sim.current_step() - 1) % s == 0
+                        && (self.sim.current_step() - 1).is_multiple_of(s)
+                        && let Err(err) = self.sim.sample_probes(&probe_refs)
                     {
-                        if let Err(err) = self.sim.sample_probes(&probe_refs) {
-                            self.is_running = false;
-                            self.last_error = Some(err.to_string());
-                            break;
-                        }
+                        self.is_running = false;
+                        self.last_error = Some(err.to_string());
+                        break;
                     }
                 }
                 self.sim.flush();

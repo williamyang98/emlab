@@ -530,11 +530,4 @@ impl LumpedInductorGpuState {
         }
         Ok(())
     }
-
-    /// Resets all lumped inductor branch currents back to zero on GPU immediately via `queue`.
-    pub fn reset_currents(&self, queue: &wgpu::Queue) {
-        for axis in [&self.x, &self.y, &self.z].into_iter().flatten() {
-            queue.write_buffer(&axis.buffer, 0, bytemuck::cast_slice(&axis.initial_edges));
-        }
-    }
 }

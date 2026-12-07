@@ -582,9 +582,8 @@ impl ScenarioDriver {
 
         let mut remaining = Vec::new();
         for mut ticket in self.pending_flush_tickets.drain(..) {
-            match ticket.try_take() {
-                Ok(None) => remaining.push(ticket),
-                Ok(Some(_)) | Err(_) => {}
+            if let Ok(None) = ticket.try_take() {
+                remaining.push(ticket);
             }
         }
         self.pending_flush_tickets = remaining;

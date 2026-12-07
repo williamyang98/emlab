@@ -1,6 +1,6 @@
 mod driver;
-mod offscreen;
 mod parse;
+mod renderers;
 mod streamer;
 mod window;
 
@@ -32,14 +32,14 @@ use visualise_running::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
-    offscreen::{
-        PyImageReadback, PyRenderTarget, PySliceCamera, PySliceRenderer, PyVolumeCamera,
-        PyVolumeRenderer, render_field_data_to_target,
-    },
     parse::{
         extract_array1_f32, extract_array3_f32, parse_axis, parse_field_component,
         parse_field_target, parse_field_vector, parse_pml_config, parse_reduction,
         parse_stride_2d, parse_stride_3d, parse_vec3_u32, parse_viewer_kind,
+    },
+    renderers::{
+        PyImageReadback, PyRenderTarget, PySliceCamera, PySliceRenderer, PyVolumeCamera,
+        PyVolumeRenderer, render_field_data_to_target,
     },
     streamer::{PyArrayReadback, PyFieldStreamer, PyStreamFrame, PyStreamFrameReadback},
     window::PyWindow,
@@ -50,6 +50,7 @@ type PyGridLinesTriple<'py> = (
     Bound<'py, PyArray1<f32>>,
     Bound<'py, PyArray1<f32>>,
 );
+type PyPortVi<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>);
 
 type PyScalarSamples<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f32>>);
 type PyVectorSamples<'py> = (Bound<'py, PyArray1<f64>>, Bound<'py, PyArray2<f32>>);
@@ -240,7 +241,7 @@ impl PyGpuStream {
     }
 
     fn record_event(&self) -> PyGpuEvent {
-        PyGpuEvent::new(self.inner.flush_with_event())
+        PyGpuEvent::new(self.inner.record_event())
     }
 
     fn sync(&self, py: Python<'_>) -> PyResult<()> {
@@ -1008,10 +1009,7 @@ impl PyPortProbe {
     }
 
     /// Waits for all in-flight batches on both port probes and returns `(V(t), I(t))` in `float64`.
-    fn wait_vi<'py>(
-        &self,
-        py: Python<'py>,
-    ) -> PyResult<(Bound<'py, PyArray1<f64>>, Bound<'py, PyArray1<f64>>)> {
+    fn wait_vi<'py>(&self, py: Python<'py>) -> PyResult<PyPortVi<'py>> {
         let p = self.inner.clone();
         let (v, i) = py
             .detach(move || pollster::block_on(p.read_vi()))
@@ -1034,9 +1032,8 @@ impl PyPortProbe {
 ///
 /// - When the probe's GPU batch buffer did not fill, `ticket.is_empty` is `True` and awaiting or
 ///   calling `.wait()` resolves immediately to `None` with zero overhead.
-/// - When a batch readback was enqueued, awaiting (`await ticket` or `await ticket.get_async()`)
-///   or calling `.wait()` resolves to `(times_f64, values_f32)` (auto-flushing the stream if
-///   still encoded to prevent deadlocks).
+/// - When a batch readback was enqueued, awaiting (`await ticket`) or calling `.wait()` resolves to
+///   `(times_f64, values_f32)` (auto-flushing the stream if still encoded to prevent deadlocks).
 #[pyclass(name = "ProbeTicket", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PyProbeTicket {
     inner: Option<ProbeTicket<f32>>,
@@ -1106,12 +1103,6 @@ impl PyProbeTicket {
             .detach(move || ticket.wait_blocking())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(samples.map(|s| scalar_samples_to_py(py, &s)))
-    }
-
-    fn get_async(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let helpers = py.import("ec_fdtd.async_helpers")?;
-        let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
-        Ok(coro.unbind())
     }
 
     fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
@@ -1197,12 +1188,6 @@ impl PyVectorProbeTicket {
             .detach(move || ticket.wait_blocking())
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         Ok(samples.map(|s| vector_samples_to_py(py, &s)))
-    }
-
-    fn get_async(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        let helpers = py.import("ec_fdtd.async_helpers")?;
-        let coro = helpers.call_method1("_await_probe_ticket", (slf,))?;
-        Ok(coro.unbind())
     }
 
     fn __await__(slf: Py<Self>, py: Python<'_>) -> PyResult<Py<PyAny>> {

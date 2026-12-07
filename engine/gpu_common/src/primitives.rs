@@ -166,22 +166,6 @@ pub trait HasAxis3D {
     fn get_axis(&self, axis: Axis3D) -> &Self::Output;
     fn get_axis_mut(&mut self, axis: Axis3D) -> &mut Self::Output;
     fn from_axes(callback: impl FnMut(Axis3D) -> Self::Output) -> Vector3<Self::Output>;
-    fn try_from_axes<E>(
-        mut callback: impl FnMut(Axis3D) -> Result<Self::Output, E>,
-    ) -> Result<Vector3<Self::Output>, E> {
-        Ok(Vector3::new(
-            callback(Axis3D::X)?,
-            callback(Axis3D::Y)?,
-            callback(Axis3D::Z)?,
-        ))
-    }
-    fn map_axes<U>(&self, mut callback: impl FnMut(Axis3D, &Self::Output) -> U) -> Vector3<U> {
-        Vector3::new(
-            callback(Axis3D::X, self.get_axis(Axis3D::X)),
-            callback(Axis3D::Y, self.get_axis(Axis3D::Y)),
-            callback(Axis3D::Z, self.get_axis(Axis3D::Z)),
-        )
-    }
 }
 
 impl<T> HasAxis3D for Vector3<T> {
@@ -213,13 +197,13 @@ impl<T> HasAxis3D for Vector3<T> {
 
 pub trait AsNdArrayShape {
     type Output;
-    fn into_ndarray_shape(&self) -> [Self::Output; 3];
+    fn into_ndarray_shape(self) -> [Self::Output; 3];
     fn from_ndarray_shape(shape: &[Self::Output; 3]) -> Vector3<Self::Output>;
 }
 
-impl<T: Copy> AsNdArrayShape  for Vector3<T> {
+impl<T: Copy> AsNdArrayShape for Vector3<T> {
     type Output = T;
-    fn into_ndarray_shape(&self) -> [Self::Output; 3] {
+    fn into_ndarray_shape(self) -> [Self::Output; 3] {
         [self.z, self.y, self.x]
     }
 

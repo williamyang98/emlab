@@ -33,9 +33,9 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
             let chunk = stride.min(steps - done);
             built.encode_steps(chunk);
             done += chunk;
-            let _ = built.sim.sample_vector_probe(&int_e).unwrap();
+            drop(built.sim.sample_vector_probe(&int_e).unwrap());
         }
-        let _ = built.sim.flush_vector_probe(&int_e).unwrap();
+        drop(built.sim.flush_vector_probe(&int_e).unwrap());
         built.sim.flush();
 
         let hist = int_e.read_history().await.unwrap();

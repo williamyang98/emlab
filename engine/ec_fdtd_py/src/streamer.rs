@@ -11,7 +11,7 @@ use pyo3::{
 
 use crate::{
     PyGpuStream, fdtd_err_to_py,
-    offscreen::extract_field_data_and_stream,
+    renderers::extract_field_data_and_stream,
     parse::{
         parse_axis, parse_field_target, parse_overflow_policy, parse_stride_2d, parse_stride_3d,
     },

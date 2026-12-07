@@ -186,7 +186,7 @@ def test_async_energy_decay_stop_loop_and_no_deadlock_auto_flush() -> None:
 
         async def listen_stop_event(ticket: ec_fdtd.VectorProbeTicket) -> None:
             nonlocal stop_triggered, peak_energy, checks
-            res = await ticket.get_async()
+            res = await ticket
             assert res is not None
             _, vals = res
             total_energy = float(np.sum(vals[0]))

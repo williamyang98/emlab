@@ -172,14 +172,6 @@ impl HasFieldComponents for FieldData {
         }
     }
 
-    fn try_get_field_array_mut(&mut self, field: FieldComponent) -> Option<&mut Self::Output> {
-        match field {
-            FieldComponent::Voltage(axis) => Some(self.voltage.get_axis_mut(axis)),
-            FieldComponent::Current(axis) => Some(self.current.get_axis_mut(axis)),
-            FieldComponent::EdgeCurrent(_) => None,
-        }
-    }
-
     fn get_field_shape(&self, field: FieldComponent) -> Vector3<usize> {
         let shape = match field {
             FieldComponent::Voltage(axis) => self.voltage.get_axis(axis).shape,
@@ -472,14 +464,6 @@ impl HasFieldComponents for Grid {
         match field {
             FieldComponent::Voltage(axis) => Some(self.voltage.get_axis(axis)),
             FieldComponent::Current(axis) => Some(self.current.get_axis(axis)),
-            FieldComponent::EdgeCurrent(_) => None,
-        }
-    }
-
-    fn try_get_field_array_mut(&mut self, field: FieldComponent) -> Option<&mut Self::Output> {
-        match field {
-            FieldComponent::Voltage(axis) => Some(self.voltage.get_axis_mut(axis)),
-            FieldComponent::Current(axis) => Some(self.current.get_axis_mut(axis)),
             FieldComponent::EdgeCurrent(_) => None,
         }
     }

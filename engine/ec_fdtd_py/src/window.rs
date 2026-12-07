@@ -14,9 +14,11 @@ use visualise_running::{
 
 use crate::{
     PySimulation,
-    offscreen::{PySliceCamera, PyVolumeCamera},
+    renderers::{PySliceCamera, PyVolumeCamera},
     parse::{extract_array1_f32, parse_viewer_kind},
 };
+
+type PyMetricRow = (String, String, String, String, Option<bool>);
 
 /// Non-blocking native 3D/2D visualiser window bound zero-copy to a live `Simulation`.
 ///
@@ -141,7 +143,7 @@ impl PyWindow {
         &mut self,
         summary: &str,
         info: Option<Vec<(String, String)>>,
-        metrics: Option<Vec<(String, String, String, String, Option<bool>)>>,
+        metrics: Option<Vec<PyMetricRow>>,
         plots: Option<&Bound<'_, PySequence>>,
     ) -> PyResult<()> {
         let mut report = UiReport {

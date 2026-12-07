@@ -135,8 +135,8 @@ async fn run_line_along_axis(
 
     let late_start = n / 2;
     let mut late_max_int_v = 1e-30f64;
-    for r in late_start..n {
-        late_max_int_v = late_max_int_v.max(sum_vec(hv[r].value));
+    for sample in &hv[late_start..n] {
+        late_max_int_v = late_max_int_v.max(sum_vec(sample.value));
     }
 
     let end = n - 1;

@@ -1704,9 +1704,9 @@ impl ProbeBank {
     }
 
     pub fn flush_all(&mut self, stream: &GpuStream) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
-        for id in 0..self.probes.len() {
-            if self.probes[id].write_cursor > 0 {
-                self.probes[id].shared.ensure_ring_capacity()?;
+        for probe in &self.probes {
+            if probe.write_cursor > 0 {
+                probe.shared.ensure_ring_capacity()?;
             }
         }
         let mut tickets = Vec::with_capacity(self.probes.len());

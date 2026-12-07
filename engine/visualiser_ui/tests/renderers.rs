@@ -7,7 +7,7 @@ use gpu_common::GpuContext;
 use gpu_common::primitives::Axis3D;
 use gpu_common::tests::{get_test_context, get_test_context_with_limits};
 use visualiser_ui::ec_fdtd_3d_viewer::Quantity;
-use visualiser_ui::offscreen::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer};
+use visualiser_ui::renderers::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer};
 
 fn make_excited_sim(ctx: GpuContext) -> Simulation {
     let cfg = DipoleConfig {

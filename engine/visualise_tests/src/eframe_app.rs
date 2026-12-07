@@ -57,11 +57,7 @@ impl WorkbenchApp {
             render_state.queue.clone(),
             initial_scenario,
         )?;
-        let mut ui_app = VisualiserUi::with_driver(
-            render_state.device.clone(),
-            render_state.queue.clone(),
-            driver,
-        );
+        let mut ui_app = VisualiserUi::with_driver(render_state.device.clone(), driver);
         ui_app.on_egui_init(
             &mut render_state.renderer.write(),
             render_state.target_format,

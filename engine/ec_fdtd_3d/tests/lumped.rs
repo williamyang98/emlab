@@ -195,7 +195,7 @@ async fn lumped_rc_matches_ohms_law_and_exponential_rise() {
     let steps = 400usize;
     for _ in 0..steps {
         sim.step();
-        let _ = sim.sample_probe(&probe).unwrap();
+        drop(sim.sample_probe(&probe).unwrap());
     }
     let _ = sim.flush_probes(&[&probe]).unwrap();
     let samples = probe.read_history().await.unwrap();
@@ -262,7 +262,7 @@ async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() 
             sim.update_source(src, 0.0).unwrap();
         }
         sim.step();
-        let _ = sim.sample_probe(&probe).unwrap();
+        drop(sim.sample_probe(&probe).unwrap());
     }
     let _ = sim.flush_probes(&[&probe]).unwrap();
     let samples = probe.read_history().await.unwrap();
@@ -289,7 +289,7 @@ async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() 
     sim.update_source(src, 0.0).unwrap();
     for _ in 0..20 {
         sim.step();
-        let _ = sim.sample_probe(&probe).unwrap();
+        drop(sim.sample_probe(&probe).unwrap());
     }
     let _ = sim.flush_probes(&[&probe]).unwrap();
     let after_reset = probe.read_history().await.unwrap();
@@ -390,10 +390,10 @@ async fn composable_energy_decay_and_lumped_elements_fit_webgpu_8_storage_buffer
         };
         sim.update_source(src, val).unwrap();
         sim.step();
-        let _ = sim.sample_probe(&obs).unwrap();
+        drop(sim.sample_probe(&obs).unwrap());
         steps_run += 1;
 
-        if steps_run % 32 == 0 {
+        if steps_run.is_multiple_of(32) {
             let te = sim.sample_vector_probe(&e_energy).unwrap();
             let th = sim.sample_vector_probe(&h_energy).unwrap();
             sim.flush();

@@ -27,7 +27,7 @@ pub struct VisualiserUi<D: SimulationDriver> {
 }
 
 impl<D: SimulationDriver> VisualiserUi<D> {
-    pub fn with_driver(device: wgpu::Device, _queue: wgpu::Queue, driver: D) -> Self {
+    pub fn with_driver(device: wgpu::Device, driver: D) -> Self {
         let mut grid_viewer = GridViewer::new(device.clone());
         let mut volume_viewer = VolumeViewer::new(device);
 

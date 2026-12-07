@@ -15,7 +15,7 @@ pub use visualiser_ui;
 use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
     driver::{CustomSimulationDriver, FieldDataInspector, SimulationDriver, StepAction},
-    offscreen::{SliceCameraConfig, VolumeCameraConfig},
+    renderers::{SliceCameraConfig, VolumeCameraConfig},
     overlays::OverlayVisibility,
     plot_panel::UiReport,
     running_driver::RunningSimDriver,
@@ -93,7 +93,7 @@ fn require_surface_handles(ctx: &GpuContext) -> anyhow::Result<(wgpu::Instance, 
 /// Runs a native desktop window hosting `ui_app`, returning `ui_app` once the window closes.
 ///
 /// Reuses a thread-local `winit::EventLoop` via `run_app_on_demand`, allowing repeated
-/// `inspect_simulation` / `run_simulation_visualiser` calls within one Rust or Python process.
+/// `inspect_simulation` / `launch_driver` calls within one Rust or Python process.
 pub fn launch_ui<'a, D: SimulationDriver + 'a>(
     ctx: &GpuContext,
     mut ui_app: VisualiserUi<D>,
@@ -146,7 +146,7 @@ pub fn launch_driver<'a, D: SimulationDriver + 'a>(
     driver: D,
     options: LaunchOptions,
 ) -> anyhow::Result<D> {
-    let ui_app = VisualiserUi::with_driver(ctx.device.clone(), ctx.queue.clone(), driver);
+    let ui_app = VisualiserUi::with_driver(ctx.device.clone(), driver);
     let ui_app = launch_ui(ctx, ui_app, options)?;
     Ok(ui_app.into_driver())
 }
@@ -169,28 +169,6 @@ pub fn inspect_simulation(
         }
     };
     let driver = CustomSimulationDriver::from_borrowed(title, sim, action);
-    let _ = launch_driver(ctx, driver, options)?;
-    Ok(())
-}
-
-/// Opens the native desktop visualiser on an existing [`Simulation`] zero-copy with a custom
-/// stepping callback invoked on every `Step` / `Start` frame.
-pub fn run_simulation_visualiser<'a, F>(
-    ctx: &GpuContext,
-    sim: &'a mut Simulation,
-    title: impl Into<String>,
-    options: LaunchOptions,
-    on_step: F,
-) -> anyhow::Result<()>
-where
-    F: FnMut(&mut Simulation, usize) -> Result<(), String> + 'a,
-{
-    sim.flush();
-    let driver = CustomSimulationDriver::with_callback(
-        title,
-        visualiser_ui::driver::SimulationRef::Borrowed(sim),
-        on_step,
-    );
     let _ = launch_driver(ctx, driver, options)?;
     Ok(())
 }
@@ -221,7 +199,7 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
         options: LaunchOptions,
     ) -> anyhow::Result<Self> {
         let (instance, adapter) = require_surface_handles(ctx)?;
-        let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), ctx.queue.clone(), driver);
+        let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), driver);
         ui_app.set_viewer_kind(options.viewer_kind);
         ui_app.set_steps_per_frame(options.steps_per_frame);
 

@@ -8,7 +8,7 @@ use pyo3::{
 };
 use visualise_running::visualiser_ui::{
     ec_fdtd_3d_viewer::Quantity,
-    offscreen::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
+    renderers::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
 };
 
 use crate::{PyFieldData, PyGpuContext, PyGpuStream, PySimulation, parse::parse_axis};

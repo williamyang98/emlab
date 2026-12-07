@@ -80,7 +80,7 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
     let (device, queue) = get_test_harness().await;
     let driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedLcResonator)
         .expect("LC scenario driver");
-    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
     let egui_ctx = egui::Context::default();
     let mut renderer = egui_wgpu::Renderer::new(
         &device,
@@ -118,7 +118,7 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     let driver =
         ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
             .expect("scenario workbench driver");
-    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
     ui_app.set_steps_per_frame(256);
 
     let egui_ctx = egui::Context::default();

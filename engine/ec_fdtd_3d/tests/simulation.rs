@@ -171,7 +171,7 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
     let x_probe = 9u32;
     let y_mid = 12u32;
 
-    let specs = vec![
+    let specs = [
         ProbeSpec::point(
             "vz_point",
             FieldComponent::Voltage(Axis3D::Z),
@@ -216,7 +216,7 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
     let handle_refs: Vec<_> = handles.iter().collect();
 
     let steps = 13usize; // not divisible by batch_size=5 -> tests 2 full batches + 3-sample tail flush!
-    let mut expected = vec![vec![0.0f32; steps]; specs.len()];
+    let mut expected: Vec<Vec<f32>> = vec![Vec::with_capacity(steps); specs.len()];
     let dt = sim.dt();
 
     for t in 0..steps {
@@ -239,7 +239,7 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
         for (p_idx, spec) in specs.iter().enumerate() {
             let target = FieldTarget::from_field_component(spec.field).unwrap();
             let field = into_3d(sim.read_data(ReadSpec::full(target)).unwrap().await.unwrap());
-            expected[p_idx][t] = eval_probe_cpu(&field, spec);
+            expected[p_idx].push(eval_probe_cpu(&field, spec));
         }
     }
 
@@ -377,7 +377,7 @@ async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
         .unwrap();
     for _ in 0..12 {
         sim.step();
-        let _ = sim.sample_probe(&p_drop).unwrap();
+        drop(sim.sample_probe(&p_drop).unwrap());
     }
     // 6 batches queued without flushing, ring_slots=2 -> 4 batches (8 samples) dropped!
     assert_eq!(p_drop.dropped_samples(), 8);

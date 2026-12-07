@@ -1,6 +1,6 @@
 use std::sync::LazyLock;
-use ndarray::{Array, Array3, Dim, Dimension, Ix, ShapeBuilder};
-use crate::{GpuContext, PodVecDecoder, PollMode, ndgpuarray::NdGpuArray};
+use ndarray::Array3;
+use crate::{GpuContext, PollMode};
 
 static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
     let backends = wgpu::Backends::VULKAN
@@ -53,26 +53,6 @@ pub async fn get_test_harness_with_limits(limits: wgpu::Limits) -> (wgpu::Device
         .expect("Failed to request test wgpu device");
 
     (device, queue)
-}
-
-pub async fn read_array<T, const N: usize>(
-    device: &wgpu::Device,
-    queue: &wgpu::Queue,
-    gpu: &NdGpuArray<T, N>,
-) -> Array<T, Dim<[Ix; N]>>
-where
-    T: bytemuck::Pod + Send + 'static,
-    Dim<[Ix; N]>: Dimension,
-    [usize; N]: ShapeBuilder<Dim = Dim<[Ix; N]>>,
-{
-    let ctx = GpuContext::from_device_queue(device.clone(), queue.clone(), PollMode::Manual);
-    let stream = ctx.stream(Some("gpu_common_test_read_array"));
-    let rb = stream
-        .read_buffer(&gpu.data, 0, gpu.data.size(), PodVecDecoder::<T>::new())
-        .expect("test read_buffer must succeed");
-    stream.flush();
-    let values = rb.wait_blocking().expect("test readback must succeed");
-    Array::from_shape_vec(gpu.shape, values).expect("test readback shape mismatch")
 }
 
 pub fn fill_array3(cpu: &mut Array3<f32>, offset: f32) {

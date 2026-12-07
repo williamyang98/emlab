@@ -24,18 +24,6 @@ impl FieldComponent {
         Self::EdgeCurrent(Axis3D::Y),
         Self::EdgeCurrent(Axis3D::Z),
     ];
-
-    pub fn is_voltage(&self) -> bool {
-        matches!(self, Self::Voltage(_))
-    }
-
-    pub fn is_current(&self) -> bool {
-        matches!(self, Self::Current(_))
-    }
-
-    pub fn is_edge_current(&self) -> bool {
-        matches!(self, Self::EdgeCurrent(_))
-    }
 }
 
 /// Selects a 3-axis vector field family for vector probes (`Vector3<f32>`).
@@ -109,6 +97,5 @@ impl FieldTarget {
 pub trait HasFieldComponents {
     type Output;
     fn try_get_field_array(&self, field: FieldComponent) -> Option<&Self::Output>;
-    fn try_get_field_array_mut(&mut self, field: FieldComponent) -> Option<&mut Self::Output>;
     fn get_field_shape(&self, field: FieldComponent) -> Vector3<usize>;
 }

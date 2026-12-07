@@ -178,25 +178,4 @@ impl KernelUpdateCurrent {
             compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_pass(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        current: &Vector3<&NdGpuArray<f32, 3>>,
-        voltage: &Vector3<&NdGpuArray<f32, 3>>,
-        phi: &Vector3<&NdGpuArray<f32, 3>>,
-        psi_i: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
-        cpml_m: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
-        params: &GpuBufferBinding<Params>,
-    ) {
-        let bind_groups =
-            self.create_bind_groups(current, voltage, phi, psi_i, cpml_m, params);
-        let size = Vector3::new(
-            params.cpu.size_x as usize,
-            params.cpu.size_y as usize,
-            params.cpu.size_z as usize,
-        );
-        self.create_pass_with_bind_groups(command_encoder, size, &bind_groups);
-    }
 }

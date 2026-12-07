@@ -12,9 +12,6 @@ use gpu_common::{
     primitives::{RGBA, Topology3D},
 };
 
-/// Backwards-compatible name for the shared topology enum.
-pub type ComponentMode = Topology3D;
-
 #[repr(i32)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ColourMode {

@@ -18,7 +18,7 @@ Validates five canonical Uniform Linear Phased Array (ULA) configurations from a
 Each element is a z-directed short dipole centered in the XY H-plane (omnidirectional in azimuth),
 so the H-plane E_z radiation pattern directly measures the Array Factor without element-pattern
 distortion. A 37-probe semicircular arc (theta in [-90 deg, +90 deg], 5 deg spacing) streams
-time-domain voltages via non-blocking GPU probe readbacks (`begin_read_probes` / `try_take`)
+time-domain voltages via non-blocking GPU probe readbacks (`sample_probes` / `history`)
 and compares steady-state DFT patterns against both the closed-form far-field Balanis Array Factor
 and the exact finite-distance 3D Hertzian-dipole superposition.
 

@@ -30,7 +30,7 @@ use js_sys::{Array, Float32Array, Float64Array, Promise, Uint8ClampedArray, Uint
 use ndarray::{Array1, Array3, s};
 use visualiser_ui::{
     ec_fdtd_3d_viewer::Quantity,
-    offscreen::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
+    renderers::{SliceCameraConfig, SliceRenderer, VolumeCameraConfig, VolumeRenderer},
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::future_to_promise;
@@ -551,6 +551,7 @@ impl WasmSetup {
     }
 
     #[wasm_bindgen(js_name = addLumpedPec)]
+    #[allow(clippy::too_many_arguments)]
     pub fn add_lumped_pec(
         &mut self,
         ox: u32,
@@ -1557,8 +1558,6 @@ impl Default for WasmSliceCamera {
     }
 }
 
-/// Zero-copy WebGPU `<canvas>` renderer bound to `(FieldData, GpuStream)`.
-///
 enum InnerFieldRenderer {
     Volume(VolumeRenderer),
     Slice(SliceRenderer),

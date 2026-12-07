@@ -270,7 +270,7 @@ async fn run_pulse_probe(
         sim.update_source(src, -arg * (-0.5 * arg * arg).exp())
             .unwrap();
         sim.step();
-        let _ = sim.sample_probe(&probe).unwrap();
+        drop(sim.sample_probe(&probe).unwrap());
     }
     let _ = sim.flush_probes(&[&probe]).unwrap();
     probe

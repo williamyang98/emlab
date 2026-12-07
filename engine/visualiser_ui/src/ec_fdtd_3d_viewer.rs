@@ -20,7 +20,7 @@ use gpu_common::{
 };
 
 use crate::{
-    offscreen::SliceCameraConfig,
+    renderers::SliceCameraConfig,
     overlays::{OverlayVisibility, SceneOverlay, SliceProjection2D, paint_2d_overlays},
 };
 

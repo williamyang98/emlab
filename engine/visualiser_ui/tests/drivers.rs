@@ -80,7 +80,7 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
     // Advance 4 steps headless before opening the visualiser.
     for _ in 0..4 {
         sim.step();
-        let _ = sim.sample_probe(&probe).unwrap();
+        drop(sim.sample_probe(&probe).unwrap());
     }
     sim.flush();
     assert_eq!(sim.current_step(), 4);
@@ -110,7 +110,7 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
                 Ok(())
             },
         );
-        let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
+        let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
         ui_app.set_steps_per_frame(3);
         ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
@@ -222,7 +222,7 @@ async fn field_data_inspector_renders_both_viewer_modes() {
     );
 
     let inspector = FieldDataInspector::new("Detached FieldData", field_data);
-    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), inspector);
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), inspector);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
     assert!(!ui_app.driver().status().can_step);
     assert_eq!(ui_app.driver().status().current_step, 1);
@@ -336,7 +336,7 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
         wgpu::TextureFormat::Bgra8Unorm,
         egui_wgpu::RendererOptions::default(),
     );
-    let mut ui_app = VisualiserUi::with_driver(device.clone(), queue.clone(), driver);
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
     // Render 3D volume + 2D slice across every overlay highlight kind (Probe, Source, PecSheet, Lumped)

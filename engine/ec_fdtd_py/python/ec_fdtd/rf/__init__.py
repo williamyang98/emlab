@@ -25,7 +25,6 @@ from .network import (
     extract_two_port_network,
     recommended_gaussian_pulse,
 )
-from .probes import PortProbeGroup, add_microstrip_port_probes, extract_port_vi
 
 __all__ = [
     "C0_SI",
@@ -35,15 +34,12 @@ __all__ = [
     "MicrostripAnalytics",
     "MicrostripSpec",
     "MicrostripTestbench",
-    "PortProbeGroup",
     "SteppedMicrostripSpec",
     "TwoPortNetworkResult",
-    "add_microstrip_port_probes",
     "build_microstrip_testbench",
     "build_stepped_microstrip_testbench",
     "cascaded_line_sparams",
     "compute_port_spectrum",
-    "extract_port_vi",
     "extract_thru_deembedded_sparams",
     "extract_two_port_network",
     "microstrip_hammerstad_jensen",

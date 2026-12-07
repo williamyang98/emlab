@@ -139,20 +139,4 @@ impl KernelApplyCurrentSource {
         compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
     }
-
-    pub fn create_pass(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        voltage: &NdGpuArray<f32, 3>,
-        alpha: &NdGpuArray<f32, 3>,
-        params: &GpuBufferBinding<Params>,
-    ) {
-        let bind_group = self.create_bind_group(voltage, alpha, params);
-        let source_size = Vector3::new(
-            params.cpu.source_size_x,
-            params.cpu.source_size_y,
-            params.cpu.source_size_z,
-        );
-        self.create_pass_with_bind_group(command_encoder, source_size, &bind_group);
-    }
 }

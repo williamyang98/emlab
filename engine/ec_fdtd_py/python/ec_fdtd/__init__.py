@@ -8,8 +8,6 @@ from numpy.typing import NDArray
 from . import rf
 from .async_helpers import (
     pump_window_until_closed,
-    read_field_async,
-    read_slice_async,
     stream_frames_async,
 )
 from ._ec_fdtd import (
@@ -121,8 +119,6 @@ __all__ = [
     "gaussian_pulse",
     "modulated_gaussian",
     "pump_window_until_closed",
-    "read_field_async",
-    "read_slice_async",
     "rf",
     "sine_wave",
     "stream_frames_async",

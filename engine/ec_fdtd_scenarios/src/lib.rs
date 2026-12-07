@@ -440,12 +440,12 @@ pub fn encode_scenario_steps<S: Scenario + ?Sized>(sim: &mut Simulation, scenari
         }
         sim.step();
         let after_step = sim.current_step();
-        if !probe_refs.is_empty() && (after_step - 1) % stride == 0 {
+        if !probe_refs.is_empty() && (after_step - 1).is_multiple_of(stride) {
             let _ = sim
                 .sample_probes(&probe_refs)
                 .expect("scenario probe handles are valid");
         }
-        if after_step % 64 == 0 {
+        if after_step.is_multiple_of(64) {
             sim.flush();
         }
     }

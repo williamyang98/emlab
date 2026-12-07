@@ -4,13 +4,17 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
-import numpy as np
-from numpy.typing import NDArray
-
-from .._ec_fdtd import COPPER_SIGMA, FR4_EPSILON_R, GpuContext, Setup, Simulation, SourceHandle
+from .._ec_fdtd import (
+    COPPER_SIGMA,
+    FR4_EPSILON_R,
+    GpuContext,
+    PortProbe,
+    Setup,
+    Simulation,
+    SourceHandle,
+)
 from .formulas import MicrostripAnalytics, microstrip_hammerstad_jensen, microstrip_wheeler
 from .network import TwoPortNetworkResult, extract_two_port_network, recommended_gaussian_pulse
-from .probes import PortProbeGroup, add_microstrip_port_probes, extract_port_vi
 
 
 @dataclass(frozen=True)
@@ -33,8 +37,8 @@ class MicrostripSpec:
     port1_from_source_cells: int = 16
     port_separation_cells: int = 20
     port2_to_pml_cells: int = 10
-    loop_margin_y: int = 2
-    loop_margin_z: int = 2
+    loop_margin_y: int = 0
+    loop_margin_z: int = 0
 
     @property
     def width_m(self) -> float:
@@ -141,8 +145,8 @@ class SteppedMicrostripSpec:
     port1_to_step_cells: int = 10
     step_to_port2_cells: int = 10
     port2_to_pml_cells: int = 10
-    loop_margin_y: int = 2
-    loop_margin_z: int = 2
+    loop_margin_y: int = 0
+    loop_margin_z: int = 0
 
     @property
     def max_width_cells(self) -> int:
@@ -251,8 +255,8 @@ class MicrostripTestbench:
 
     sim: Simulation
     source: SourceHandle
-    port1: PortProbeGroup
-    port2: PortProbeGroup
+    port1: PortProbe
+    port2: PortProbe
     port_separation_m: float
 
     def run_gaussian(
@@ -279,8 +283,8 @@ class MicrostripTestbench:
                     self.sim.sample_probes(probes)
             self.sim.flush_probes(probes)
 
-        v1_t, i1_t = extract_port_vi(self.port1)
-        v2_t, i2_t = extract_port_vi(self.port2)
+        v1_t, i1_t = self.port1.wait_vi()
+        v2_t, i2_t = self.port2.wait_vi()
         return extract_two_port_network(
             v1_t=v1_t,
             i1_t=i1_t,
@@ -337,26 +341,20 @@ def build_microstrip_testbench(
         label="port1_launch",
     )
 
-    port1 = add_microstrip_port_probes(
-        sim,
+    port1 = sim.add_microstrip_port(
         label="port1",
         x_index=spec.port1_x,
-        trace_y_start=tr_y0,
-        trace_y_end=tr_y1,
-        sub_z_start=sub_z0,
-        sub_z_end=sub_z1,
+        trace_y_range=(tr_y0, tr_y1),
+        sub_z_range=(sub_z0, sub_z1),
         trace_z_end=tr_z1,
         loop_margin_y=spec.loop_margin_y,
         loop_margin_z=spec.loop_margin_z,
     )
-    port2 = add_microstrip_port_probes(
-        sim,
+    port2 = sim.add_microstrip_port(
         label="port2",
         x_index=spec.port2_x,
-        trace_y_start=tr_y0,
-        trace_y_end=tr_y1,
-        sub_z_start=sub_z0,
-        sub_z_end=sub_z1,
+        trace_y_range=(tr_y0, tr_y1),
+        sub_z_range=(sub_z0, sub_z1),
         trace_z_end=tr_z1,
         loop_margin_y=spec.loop_margin_y,
         loop_margin_z=spec.loop_margin_z,
@@ -427,26 +425,20 @@ def build_stepped_microstrip_testbench(
         label="port1_launch",
     )
 
-    port1 = add_microstrip_port_probes(
-        sim,
+    port1 = sim.add_microstrip_port(
         label="port1",
         x_index=spec.port1_x,
-        trace_y_start=feed_y0,
-        trace_y_end=feed_y1,
-        sub_z_start=sub_z0,
-        sub_z_end=sub_z1,
+        trace_y_range=(feed_y0, feed_y1),
+        sub_z_range=(sub_z0, sub_z1),
         trace_z_end=tr_z1,
         loop_margin_y=spec.loop_margin_y,
         loop_margin_z=spec.loop_margin_z,
     )
-    port2 = add_microstrip_port_probes(
-        sim,
+    port2 = sim.add_microstrip_port(
         label="port2",
         x_index=spec.port2_x,
-        trace_y_start=feed_y0,
-        trace_y_end=feed_y1,
-        sub_z_start=sub_z0,
-        sub_z_end=sub_z1,
+        trace_y_range=(feed_y0, feed_y1),
+        sub_z_range=(sub_z0, sub_z1),
         trace_z_end=tr_z1,
         loop_margin_y=spec.loop_margin_y,
         loop_margin_z=spec.loop_margin_z,

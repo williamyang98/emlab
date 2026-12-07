@@ -75,7 +75,7 @@ cargo run --release -p visualise_tests
 cargo run -p visualise_running
 ```
 
-`visualise_tests` opens directly into the `ScenarioDriver` workbench where you can run all 23 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves. `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
+`visualise_tests` opens directly into the `ScenarioDriver` workbench where you can run all 28 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves. `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
 
 ### Run Rust Tests
 ```bash
@@ -102,11 +102,11 @@ cargo test -p ec_fdtd_scenarios --test lumped_and_pec
 cargo test -p ec_fdtd_scenarios --test cpml_decay
 cargo test -p ec_fdtd_scenarios --test phased_array
 
-# Run headless visualiser_ui & visualise_tests widget, driver, offscreen, and scenario tests
+# Run headless visualiser_ui & visualise_tests widget, driver, renderer, and scenario tests
 cargo test -p visualiser_ui --test drivers
 cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
-cargo test -p visualiser_ui --test offscreen
+cargo test -p visualiser_ui --test renderers
 cargo test -p visualise_tests --test scenarios
 ```
 

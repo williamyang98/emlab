@@ -185,26 +185,4 @@ impl KernelUpdateVoltage {
             compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);
         }
     }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn create_pass(
-        &self,
-        command_encoder: &mut wgpu::CommandEncoder,
-        voltage: &Vector3<&NdGpuArray<f32, 3>>,
-        current: &Vector3<&NdGpuArray<f32, 3>>,
-        alpha: &Vector3<&NdGpuArray<f32, 3>>,
-        beta: &Vector3<&NdGpuArray<f32, 3>>,
-        psi_v: &Vector3<&NdGpuArray<CpmlPsi, 3>>,
-        cpml_e: &Vector3<&NdGpuArray<CpmlCoefficients, 1>>,
-        params: &GpuBufferBinding<Params>,
-    ) {
-        let bind_groups =
-            self.create_bind_groups(voltage, current, alpha, beta, psi_v, cpml_e, params);
-        let size = Vector3::new(
-            params.cpu.size_x as usize,
-            params.cpu.size_y as usize,
-            params.cpu.size_z as usize,
-        );
-        self.create_pass_with_bind_groups(command_encoder, size, &bind_groups);
-    }
 }

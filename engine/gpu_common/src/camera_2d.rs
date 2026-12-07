@@ -15,14 +15,11 @@ pub struct PaddedMatrix3x3 {
     pub col_z: Vec4f,
 }
 
-/// Backwards-compatible name for the padded shader matrix.
-pub type Matrix3x3f = PaddedMatrix3x3;
-
 #[derive(Clone)]
 pub struct Camera2D {
     pub device: wgpu::Device,
-    pub gpu: GpuBuffer<Matrix3x3f>,
-    pub data: Matrix3x3f,
+    pub gpu: GpuBuffer<PaddedMatrix3x3>,
+    pub data: PaddedMatrix3x3,
     pub aspect_ratio: f32,
     pub zoom: f32,
     pub offset: Vector2<f32>,
@@ -35,7 +32,7 @@ impl Camera2D {
         Self {
             device,
             gpu,
-            data: Matrix3x3f::default(),
+            data: PaddedMatrix3x3::default(),
             aspect_ratio: 1.0,
             zoom: 1.0,
             offset: Vector2::new(0.0, 0.0),

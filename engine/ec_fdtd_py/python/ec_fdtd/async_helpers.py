@@ -4,21 +4,14 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar
-
-import numpy as np
-from numpy.typing import NDArray
+from typing import Any, Protocol, TypeVar
 
 from ._ec_fdtd import (
     FieldStreamer,
     GpuEvent,
-    Simulation,
     StreamFrame,
     Window,
 )
-
-if TYPE_CHECKING:
-    from ._ec_fdtd import Axis, FieldTargetName
 
 _T_co = TypeVar("_T_co", covariant=True)
 
@@ -78,7 +71,7 @@ async def _await_readback(pending: _ReadbackHandle[_T_co]) -> _T_co:
 
 
 async def _await_probe_ticket(ticket: _ProbeTicketHandle[Any]) -> Any:
-    """Powers ``await ticket`` and ``await ticket.get_async()`` on probe tickets.
+    """Powers ``await ticket`` on probe tickets.
 
     Resolves immediately to ``None`` with zero overhead when ``ticket.is_empty`` is ``True``.
     """
@@ -92,25 +85,6 @@ async def _await_probe_ticket(ticket: _ProbeTicketHandle[Any]) -> Any:
         if ticket.is_consumed:
             return None
         await _wait_for_on_ready(ticket.on_ready)
-
-
-async def read_slice_async(
-    sim: Simulation,
-    field: FieldTargetName,
-    axis: Axis = "z",
-    index: int = 0,
-    stride: int | tuple[int, int] | None = None,
-) -> NDArray[np.float32]:
-    """Asynchronously read a 2D field slice without blocking ``asyncio``."""
-    return await sim.read_data(field=field, axis=axis, index=index, stride=stride)
-
-
-async def read_field_async(
-    sim: Simulation,
-    field: FieldTargetName,
-) -> NDArray[np.float32]:
-    """Asynchronously read a full 3D field without blocking ``asyncio``."""
-    return await sim.read_data(field=field)
 
 
 async def stream_frames_async(streamer: FieldStreamer) -> AsyncIterator[StreamFrame]:
