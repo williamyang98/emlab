@@ -15,6 +15,8 @@ pub enum GeomError {
     InvalidMeshConfig(String),
     #[error("Meshing failed on axis {axis}: {message}")]
     MeshingFailed { axis: &'static str, message: String },
+    #[error("Grid index error: {0}")]
+    Index(String),
     #[error("Rasterisation error: {0}")]
     Rasterise(String),
 }
