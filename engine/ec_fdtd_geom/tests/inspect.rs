@@ -2,12 +2,15 @@
 //! and DDA cell picking through the raster.
 
 use cgmath::Vector3;
-use ec_fdtd_geom::{CompileConfig, CompiledScene, ItemKind, SceneInspector, Stage, pick_cell};
-use em_geom::{
-    Coord, Extent, FaceSpec, GeometryScene, Locus, Material, MaterialId, MeshConfig, OpHandle,
-    Port, Primitive, Side,
+use ec_fdtd_geom::{
+    CompileConfig, CompiledScene, ItemKind, LineKind, SceneInspector, Stage, describe_source,
+    entity_anchors, mesh_lines, pick_cell,
 };
-use gpu_common::primitives::Axis3D;
+use em_geom::{
+    AnchorSource, Coord, Extent, FaceSpec, GeometryScene, Locus, Material, MaterialId, MeshConfig,
+    OpHandle, Port, Primitive, Side,
+};
+use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 const MM: f64 = 1e-3;
 
@@ -207,4 +210,58 @@ fn pick_cell_finds_first_solid_cell() {
 
     // Upwards from above the board: only air.
     assert!(pick_cell(raster, origin, Vector3::new(0.0, 0.0, 1.0)).is_none());
+}
+
+#[test]
+fn mesh_lines_classify_anchors_fill_and_boundary() {
+    let mut f = fixture();
+    let port = with_port(&mut f);
+    let c = CompiledScene::compile(&f.scene, &mesh(), &CompileConfig::default()).unwrap();
+    let grid = c.grid();
+    let max_ratio = mesh().grid.max_grading_ratio;
+
+    for axis in Axis3D::ALL {
+        let lines = mesh_lines(grid, axis);
+        assert_eq!(lines.len(), *grid.size.get_axis(axis) + 1);
+        let pml = 4;
+        let boundary = lines
+            .iter()
+            .filter(|l| l.kind == LineKind::Boundary)
+            .count();
+        assert_eq!(boundary, 2 * pml, "{axis:?}");
+        // Anchor lines are exactly the grid's anchors, and the domain ends are anchors.
+        let anchors: Vec<_> = lines
+            .iter()
+            .filter(|l| l.kind == LineKind::Anchor)
+            .collect();
+        assert_eq!(anchors.len(), grid.anchors.get_axis(axis).len(), "{axis:?}");
+        assert!(anchors[0].sources.contains(&AnchorSource::DomainBoundary));
+        assert_eq!(anchors[0].index, pml);
+        assert!(lines.iter().any(|l| l.kind == LineKind::Fill), "{axis:?}");
+        // Grading inside the domain respects the configured ratio.
+        for l in lines.iter().filter(|l| l.kind != LineKind::Boundary) {
+            assert!(
+                l.ratio() <= max_ratio + 1e-9,
+                "{axis:?} line {}: {}",
+                l.index,
+                l.ratio()
+            );
+        }
+        assert_eq!(lines[0].cell_below, None);
+        assert_eq!(lines.last().unwrap().cell_above, None);
+    }
+
+    // The trace's anchors: its z plane and its x/y edges.
+    let trace = entity_anchors(grid, f.trace.id());
+    let has = |axis: Axis3D, v: f64| {
+        trace
+            .iter()
+            .any(|(a, g)| *a == axis && (g.coord - v).abs() < 1e-9)
+    };
+    assert!(has(Axis3D::Z, 1.6 * MM));
+    assert!(has(Axis3D::X, 2.0 * MM) && has(Axis3D::X, 18.0 * MM));
+    assert!(has(Axis3D::Y, 4.2 * MM) && has(Axis3D::Y, 5.8 * MM));
+    // The port anchors its own faces too.
+    assert!(!entity_anchors(grid, port.id()).is_empty());
+    assert!(describe_source(&f.scene, AnchorSource::Op(f.trace.id())).contains('#'));
 }

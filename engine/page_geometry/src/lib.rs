@@ -9,16 +9,16 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
 use ec_fdtd_geom::{
-    CellHit, CompileConfig, CompiledScene, InspectItem, ItemKind, RasteriseConfig,
-    SceneInspector, Stage, pick_cell,
+    CellHit, CompileConfig, CompiledScene, InspectItem, ItemKind, LineKind, MeshLine,
+    RasteriseConfig, SceneInspector, Stage, describe_source, entity_anchors, mesh_lines, pick_cell,
 };
 use em_geom::{
-    Aabb, AxisIntervalOverride, Coord, CsgOp, EntityId, Extent, FaceSpec, FarFieldSurface,
+    Aabb, AnchorSource, AxisIntervalOverride, Coord, CsgOp, EntityId, Extent, FaceSpec, FarFieldSurface,
     GeometryScene, GpuMaterialVisual, Load, Locus, LumpedLoad, Material, MaterialId, MaterialKind,
     MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, Observable, Port, Primitive,
     PrimitiveMeshHint, RasterConfig, Side, ThirdsRuleConfig, pack_materials,
 };
-use gpu_common::primitives::Axis3D;
+use gpu_common::primitives::{Axis3D, HasAxis3D};
 use visualiser_ui::{
     camera::{Camera3D, PhysicalView, physical_extent_and_scale},
     gizmos::{GizmoList, GizmoStyle, Rgba, ShaderGizmoLines, ViewTarget},
@@ -241,6 +241,61 @@ fn feature_color(kind: ItemKind) -> Rgba {
     }
 }
 
+const AXIS_COLORS: [Rgba; 3] = [
+    [1.0, 0.35, 0.35, 0.7],
+    [0.4, 1.0, 0.45, 0.7],
+    [0.4, 0.6, 1.0, 0.7],
+];
+const PML_COLOR: Rgba = [0.7, 0.45, 1.0, 0.6];
+
+fn lerp_rgba(a: Rgba, b: Rgba, t: f32) -> Rgba {
+    let t = t.clamp(0.0, 1.0);
+    std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t)
+}
+
+/// Green at a ratio of 1, through yellow, to red at the configured maximum.
+fn grading_heat(ratio: f64, max_ratio: f64) -> Rgba {
+    let t = ((ratio - 1.0) / (max_ratio - 1.0).max(1e-6)) as f32;
+    let (green, yellow, red) = (
+        [0.3, 0.85, 0.4, 0.95],
+        [1.0, 0.85, 0.2, 0.95],
+        [1.0, 0.25, 0.2, 0.95],
+    );
+    if t < 0.5 {
+        lerp_rgba(green, yellow, t * 2.0)
+    } else {
+        lerp_rgba(yellow, red, t * 2.0 - 1.0)
+    }
+}
+
+/// Tick colour for a line: by its strongest source (feature, op, override, domain), grey fill.
+fn line_color(line: &MeshLine) -> Rgba {
+    match line.kind {
+        LineKind::Boundary => PML_COLOR,
+        LineKind::Fill => [0.6, 0.62, 0.66, 0.7],
+        LineKind::Anchor => {
+            let has = |f: fn(&AnchorSource) -> bool| line.sources.iter().any(f);
+            if has(|s| matches!(s, AnchorSource::Feature(_))) {
+                feature_color(ItemKind::Port)
+            } else if has(|s| matches!(s, AnchorSource::Op(_))) {
+                [1.0, 1.0, 1.0, 1.0]
+            } else if has(|s| matches!(s, AnchorSource::Override(_))) {
+                [0.95, 0.5, 1.0, 1.0]
+            } else {
+                [0.75, 0.75, 0.75, 1.0]
+            }
+        }
+    }
+}
+
+fn kind_label(line: &MeshLine) -> &'static str {
+    match line.kind {
+        LineKind::Anchor => "anchor",
+        LineKind::Fill => "fill",
+        LineKind::Boundary => "PML",
+    }
+}
+
 fn v32(v: Vector3<f64>) -> Vector3<f32> {
     Vector3::new(v.x as f32, v.y as f32, v.z as f32)
 }
@@ -341,6 +396,19 @@ pub struct GeometryPage {
     show_feature_gizmos: bool,
     show_lowered_gizmos: bool,
     xray_alpha: f32,
+    /// Grading rulers along the domain edges (cells coloured by grading ratio, ticks by source).
+    show_rulers: bool,
+    /// Outlines of the padded domain and the extruded PML.
+    show_domain_boxes: bool,
+    /// Text labels for features and the selection.
+    show_labels: bool,
+    /// Every grid line per axis, cached at rebuild.
+    mesh_lines: [Vec<MeshLine>; 3],
+    max_grading_ratio_cfg: f64,
+    /// Axis shown in the Inspector's mesh-line table.
+    mesh_axis: Axis3D,
+    /// A grid line picked in the mesh-line table, drawn as a plane.
+    selected_line: Option<(Axis3D, usize)>,
 }
 
 impl GeometryPage {
@@ -428,6 +496,13 @@ Self {
         show_feature_gizmos: true,
         show_lowered_gizmos: true,
         xray_alpha: 0.3,
+        show_rulers: true,
+        show_domain_boxes: true,
+        show_labels: true,
+        mesh_lines: [Vec::new(), Vec::new(), Vec::new()],
+        max_grading_ratio_cfg: 1.25,
+        mesh_axis: Axis3D::Z,
+        selected_line: None,
     }
     }
 
@@ -801,6 +876,14 @@ Self {
             }
         }
         self.inspector = SceneInspector::new(&scene, Some(&compiled));
+        self.mesh_lines = Axis3D::ALL.map(|axis| mesh_lines(compiled.grid(), axis));
+        self.max_grading_ratio_cfg = self.max_grading_ratio;
+        if self
+            .selected_line
+            .is_some_and(|(axis, i)| i >= self.mesh_lines[axis as usize].len())
+        {
+            self.selected_line = None;
+        }
         self.scene = Some(scene);
         self.compiled = Some(compiled);
     }
@@ -891,10 +974,134 @@ Self {
         (hit.t <= t_out).then_some(hit)
     }
 
+    /// Feature labels (and the selection's) projected onto the view; drawn on top, no depth.
+    fn draw_labels(&self, ui: &egui::Ui, view: &PhysicalView, rect: egui::Rect) {
+        let painter = ui.painter().with_clip_rect(rect);
+        let label = |item: &InspectItem, color: Rgba, strong: bool| {
+            let top = Vector3::new(
+                (item.aabb.min.x + item.aabb.max.x) * 0.5,
+                (item.aabb.min.y + item.aabb.max.y) * 0.5,
+                item.aabb.max.z,
+            );
+            let Some(pos) = view.project_to_rect(rect, v32(top)) else {
+                return;
+            };
+            if !rect.contains(pos) {
+                return;
+            }
+            let [r, g, b, _] = color.map(|c| (c * 255.0) as u8);
+            let text = item
+                .label
+                .split_once(' ')
+                .map_or(item.label.as_str(), |(_, rest)| rest);
+            let font = egui::FontId::proportional(if strong { 13.0 } else { 11.0 });
+            let galley = painter.layout_no_wrap(text.to_owned(), font, egui::Color32::from_rgb(r, g, b));
+            let at = pos + egui::vec2(6.0, -galley.size().y - 2.0);
+            painter.rect_filled(
+                egui::Rect::from_min_size(at, galley.size()).expand(2.0),
+                3.0,
+                egui::Color32::from_black_alpha(150),
+            );
+            painter.galley(at, galley, egui::Color32::WHITE);
+        };
+        if self.show_feature_gizmos {
+            for item in self.inspector.items.iter().filter(|i| i.stage == Stage::Feature) {
+                let strong = self.selected == Some(item.id);
+                label(item, feature_color(item.kind), strong);
+            }
+        }
+        if let Some(id) = self.selected
+            && let Some(item) = self.inspector.items_for(id).find(|i| i.stage == Stage::Csg)
+        {
+            label(item, GIZMO_SELECTED, true);
+        }
+    }
+
     /// This frame's gizmos: every feature (thin), the selection and what it lowered into
     /// (thick), and the op hovered in the painter's list.
+    /// Full grid box and the PML-free interior box, in metres.
+    fn domain_boxes(&self) -> Option<(Aabb, Aabb)> {
+        let grid = self.compiled.as_ref()?.grid();
+        let map = grid.map();
+        Some((grid.bounds(), map.aabb(&map.interior())))
+    }
+
+    /// The rectangle of grid line `coord` on `axis`, spanning `area` on the other two axes.
+    fn plane_gizmo(list: &mut GizmoList, axis: Axis3D, coord: f64, area: &Aabb, color: Rgba, width: f32) {
+        let (mut lo, mut hi) = (v32(area.min), v32(area.max));
+        *lo.get_axis_mut(axis) = coord as f32;
+        *hi.get_axis_mut(axis) = coord as f32;
+        list.aabb(lo, hi, color, width);
+    }
+
+    /// Grading rulers on the three domain edges through the grid's min corner: each cell a
+    /// segment coloured by its grading ratio (PML cells violet), each line a tick coloured by
+    /// what placed it (anchors long, fill short).
+    fn push_rulers(&self, list: &mut GizmoList, bounds: &Aabb) {
+        let origin = v32(bounds.min);
+        let diag = v32(bounds.max - bounds.min).magnitude();
+        for axis in Axis3D::ALL {
+            let lines = &self.mesh_lines[axis as usize];
+            // Ticks point away from the domain along the next axis.
+            let tick_axis = match axis {
+                Axis3D::X => Axis3D::Y,
+                Axis3D::Y => Axis3D::X,
+                Axis3D::Z => Axis3D::X,
+            };
+            let mut tick_dir = Vector3::new(0.0f32, 0.0, 0.0);
+            *tick_dir.get_axis_mut(tick_axis) = -1.0;
+            let at = |c: f64| {
+                let mut p = origin;
+                *p.get_axis_mut(axis) = c as f32;
+                p
+            };
+            for pair in lines.windows(2) {
+                let (a, b) = (&pair[0], &pair[1]);
+                let color = if a.kind == LineKind::Boundary || b.kind == LineKind::Boundary {
+                    PML_COLOR
+                } else {
+                    grading_heat(a.ratio().max(b.ratio()), self.max_grading_ratio_cfg)
+                };
+                list.line(at(a.coord), at(b.coord), color, 4.0);
+            }
+            for line in lines {
+                let len = match line.kind {
+                    LineKind::Anchor => 0.035,
+                    LineKind::Fill => 0.015,
+                    LineKind::Boundary => 0.01,
+                } * diag;
+                let p = at(line.coord);
+                list.line(p, p + tick_dir * len, line_color(line), 1.5);
+            }
+        }
+    }
+
     fn build_gizmos(&self) -> GizmoList {
         let mut list = GizmoList::default();
+        if let Some((full, interior)) = self.domain_boxes() {
+            if self.show_domain_boxes {
+                list.aabb(v32(interior.min), v32(interior.max), [0.75, 0.78, 0.85, 0.5], 1.0);
+                if full != interior {
+                    list.aabb(v32(full.min), v32(full.max), PML_COLOR, 1.0);
+                }
+            }
+            if self.show_rulers {
+                self.push_rulers(&mut list, &full);
+            }
+            // Anchor planes the selection placed, and a line picked in the mesh table.
+            if let (Some(id), Some(c)) = (self.selected, &self.compiled) {
+                for (axis, anchor) in entity_anchors(c.grid(), id) {
+                    Self::plane_gizmo(&mut list, axis, anchor.coord, &interior, AXIS_COLORS[axis as usize], 1.0);
+                }
+            }
+            if let Some((axis, i)) = self.selected_line
+                && let Some(line) = self.mesh_lines[axis as usize].get(i)
+            {
+                let mut color = AXIS_COLORS[axis as usize];
+                color[3] = 1.0;
+                Self::plane_gizmo(&mut list, axis, line.coord, &full, color, 2.5);
+            }
+        }
         if self.show_feature_gizmos {
             for item in self.inspector.items.iter().filter(|i| i.stage == Stage::Feature) {
                 push_item_gizmo(&mut list, item, feature_color(item.kind), 1.5);
@@ -939,16 +1146,117 @@ Self {
         list
     }
 
+    /// Per-axis table of grid lines: position, adjacent cell widths, grading ratio, and what
+    /// placed each line. Anchors of the selected entity are highlighted; clicking a row draws
+    /// that grid plane.
+    fn mesh_lines_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(scene) = &self.scene else {
+            return;
+        };
+        egui::CollapsingHeader::new("Mesh lines")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for axis in Axis3D::ALL {
+                        ui.selectable_value(&mut self.mesh_axis, axis, axis.label());
+                    }
+                    if self.selected_line.is_some() && ui.small_button("Clear plane").clicked() {
+                        self.selected_line = None;
+                    }
+                });
+                let axis = self.mesh_axis;
+                let lines = &self.mesh_lines[axis as usize];
+                let count = |k: LineKind| lines.iter().filter(|l| l.kind == k).count();
+                let max_ratio = lines
+                    .iter()
+                    .filter(|l| l.kind != LineKind::Boundary)
+                    .map(MeshLine::ratio)
+                    .fold(1.0, f64::max);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} lines: {} anchors, {} fill, {} PML; max ratio {max_ratio:.3} (limit {:.2})",
+                        lines.len(),
+                        count(LineKind::Anchor),
+                        count(LineKind::Fill),
+                        count(LineKind::Boundary),
+                        self.max_grading_ratio_cfg,
+                    ))
+                    .small(),
+                );
+                let selected_sources = self
+                    .selected
+                    .map(|id| [AnchorSource::Op(id), AnchorSource::Feature(id)]);
+                let from_selection = |l: &MeshLine| {
+                    selected_sources.is_some_and(|s| l.sources.iter().any(|x| s.contains(x)))
+                };
+                ui.label(
+                    egui::RichText::new("   #   pos (mm)  below/above (µm)  ratio  why")
+                        .monospace()
+                        .small()
+                        .weak(),
+                );
+                let row_h = ui.text_style_height(&egui::TextStyle::Small) + 2.0;
+                let mut clicked = None;
+                egui::ScrollArea::vertical()
+                    .id_salt("mesh_lines_table")
+                    .max_height(220.0)
+                    .show_rows(ui, row_h, lines.len(), |ui, range| {
+                        for line in &lines[range] {
+                            let um = |w: Option<f64>| {
+                                w.map_or("     -".to_owned(), |w| format!("{:>6.1}", w * 1e6))
+                            };
+                            let text = format!(
+                                "{:>4} {:>9.4} {}/{} {:>6.3} {}",
+                                line.index,
+                                line.coord * 1e3,
+                                um(line.cell_below),
+                                um(line.cell_above),
+                                line.ratio(),
+                                kind_label(line),
+                            );
+                            let [r, g, b, _] = if from_selection(line) {
+                                GIZMO_SELECTED
+                            } else {
+                                line_color(line)
+                            }
+                            .map(|c| (c * 255.0) as u8);
+                            let rich = egui::RichText::new(text)
+                                .monospace()
+                                .small()
+                                .color(egui::Color32::from_rgb(r, g, b));
+                            let selected = self.selected_line == Some((axis, line.index));
+                            let mut resp = ui.selectable_label(selected, rich);
+                            if !line.sources.is_empty() {
+                                let why: Vec<String> = line
+                                    .sources
+                                    .iter()
+                                    .map(|&src| describe_source(scene, src))
+                                    .collect();
+                                resp = resp.on_hover_text(why.join("\n"));
+                            }
+                            if resp.clicked() {
+                                clicked = Some((!selected).then_some((axis, line.index)));
+                            }
+                        }
+                    });
+                if let Some(line) = clicked {
+                    self.selected_line = line;
+                }
+            });
+        ui.separator();
+    }
+
     fn inspector_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Inspector");
         ui.label(
-            egui::RichText::new("Click in a view to select; hover the Yee view to inspect cells.")
+            egui::RichText::new("Click in a view to select; hover the Yee view to inspect a cell.")
                 .small()
                 .weak(),
         );
         ui.separator();
 
         let mut select: Option<Option<EntityId>> = None;
+        let mut clear_cell = false;
         if let Some(scene) = &self.scene {
             ui.strong("Features");
             if scene.feature_ids().is_empty() {
@@ -967,7 +1275,12 @@ Self {
         if let Some(cell) = self.hovered_cell
             && let (Some(scene), Some(c)) = (&self.scene, &self.compiled)
         {
-            ui.strong("Cell under cursor");
+            ui.horizontal(|ui| {
+                ui.strong("Cell (last hovered in Yee view)");
+                if ui.small_button("Clear").clicked() {
+                    clear_cell = true;
+                }
+            });
             let [i, j, k] = [cell.cell.x, cell.cell.y, cell.cell.z];
             let lines = &c.grid().lines;
             ui.monospace(format!("cell ({i}, {j}, {k})"));
@@ -996,8 +1309,46 @@ Self {
                     }
                 });
             }
+            // Why the cell has this size: its six bounding grid lines.
+            ui.label(egui::RichText::new("Bounded by").small().strong());
+            for axis in Axis3D::ALL {
+                let lo = *cell.cell.get_axis(axis);
+                for idx in [lo, lo + 1] {
+                    let Some(line) = self.mesh_lines[axis as usize].get(idx) else {
+                        continue;
+                    };
+                    let why = if line.sources.is_empty() {
+                        kind_label(line).to_owned()
+                    } else {
+                        line.sources
+                            .iter()
+                            .map(|&src| describe_source(scene, src))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    let text = format!(
+                        "{}[{idx}] {:.3} mm  {why}",
+                        axis.label(),
+                        line.coord * 1e3
+                    );
+                    if ui
+                        .add(egui::Label::new(egui::RichText::new(text).monospace().small())
+                            .sense(egui::Sense::click()))
+                        .on_hover_text("Click to show this grid plane")
+                        .clicked()
+                    {
+                        self.selected_line = Some((axis, idx));
+                        self.mesh_axis = axis;
+                    }
+                }
+            }
             ui.separator();
         }
+
+        if clear_cell {
+            self.hovered_cell = None;
+        }
+        self.mesh_lines_ui(ui);
 
         if let (Some(id), Some(c)) = (self.selected, &self.compiled) {
             ui.horizontal(|ui| {
@@ -1145,10 +1496,13 @@ Self {
             let id = self.pick_at(slot, &view, rect, pos);
             self.select(id);
         }
+        // The last cell hovered in the Yee view stays inspected (and outlined) until another is
+        // hovered, so the Inspector's links to it remain clickable.
         if slot == RenderSlot::Yee
             && let Some(pos) = response.hover_pos()
+            && let Some(cell) = self.cell_at(&view, rect, pos)
         {
-            self.hovered_cell = self.cell_at(&view, rect, pos);
+            self.hovered_cell = Some(cell);
         }
 
         let ppp = ui.ctx().pixels_per_point();
@@ -1166,6 +1520,10 @@ Self {
             },
         );
         ui.painter().add(cb);
+
+        if self.show_labels {
+            self.draw_labels(ui, &view, rect);
+        }
 
         // Subtle corner label overlay.
         let badge_pos = rect.left_top() + egui::vec2(10.0, 8.0);
@@ -1296,9 +1654,17 @@ Self {
                                 .fixed_decimals(2),
                         );
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.checkbox(&mut self.show_feature_gizmos, "Feature gizmos");
                         ui.checkbox(&mut self.show_lowered_gizmos, "Lowered items");
+                        ui.checkbox(&mut self.show_labels, "Labels");
+                        ui.checkbox(&mut self.show_rulers, "Grading rulers")
+                            .on_hover_text(
+                                "Cells along the domain edges coloured by grading ratio \
+                                 (green 1 → red at Max Ratio, violet PML); ticks per grid line, \
+                                 long for anchors (white op, cyan feature, pink override)",
+                            );
+                        ui.checkbox(&mut self.show_domain_boxes, "Domain / PML");
                     });
                     ui.add(
                         egui::Slider::new(&mut self.xray_alpha, 0.0..=1.0)
@@ -1478,7 +1844,6 @@ Self {
             .default_size(300.0)
             .show(ui, |ui| self.inspector_ui(ui));
 
-        self.hovered_cell = None;
         egui::CentralPanel::default().show(ui, |ui| {
             let avail = ui.available_size();
             match self.view_mode {
@@ -1538,6 +1903,9 @@ mod tests {
             let mut page = GeometryPage::unrendered(0);
             page.preset = preset;
             page.rebuild_scene(None);
+            // Only selection gizmos below.
+            page.show_rulers = false;
+            page.show_domain_boxes = false;
             let name = preset.label();
             assert!(page.last_error.is_none(), "{name}: {:?}", page.last_error);
             let scene = page.scene.as_ref().unwrap();
@@ -1566,6 +1934,39 @@ mod tests {
                 assert!(!page.build_gizmos().is_empty(), "{name}: no gizmos for {id}");
             }
         }
+    }
+
+    #[test]
+    fn rulers_cover_every_line_and_selection_adds_anchor_planes() {
+        let mut page = GeometryPage::unrendered(0);
+        page.preset = GeometryPreset::DifferentialMicrostrip;
+        page.rebuild_scene(None);
+        let c = page.compiled.as_ref().unwrap();
+        for axis in Axis3D::ALL {
+            assert_eq!(
+                page.mesh_lines[axis as usize].len(),
+                c.grid().lines.get_axis(axis).len()
+            );
+        }
+
+        page.show_domain_boxes = false;
+        page.show_feature_gizmos = false;
+        let rulers = page.build_gizmos().segments.len();
+        // One segment per cell plus one tick per line, on each axis.
+        let expected: usize = page.mesh_lines.iter().map(|l| 2 * l.len() - 1).sum();
+        assert_eq!(rulers, expected);
+
+        let trace = page.scene.as_ref().unwrap().op_ids()[2];
+        page.select(Some(trace));
+        page.show_lowered_gizmos = false;
+        let with_sel = page.build_gizmos().segments.len();
+        let planes = entity_anchors(page.compiled.as_ref().unwrap().grid(), trace).len();
+        assert!(planes >= 5, "a trace sheet anchors its plane and four edges: {planes}");
+        // Selection box (12 edges, flat in z: 4) + 4 edges per anchor plane.
+        assert!(with_sel >= rulers + 4 + 4 * planes, "{with_sel} vs {rulers} + planes {planes}");
+
+        page.selected_line = Some((Axis3D::Z, 3));
+        assert_eq!(page.build_gizmos().segments.len(), with_sel + 4);
     }
 
     #[test]

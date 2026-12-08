@@ -8,7 +8,8 @@
 
 use cgmath::{InnerSpace, Vector3};
 use em_geom::{
-    Aabb, CsgOp, EntityId, Feature, GeometryScene, GradedGrid3D, MaterialId, NodeBox, SceneRaster,
+    Aabb, AnchorSource, CsgOp, EntityId, Feature, GeometryScene, GradedGrid3D, GridAnchor,
+    MaterialId, NodeBox, SceneRaster,
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
@@ -374,4 +375,95 @@ fn edge_block_nodes(direction: Axis3D, offset: Vector3<u32>, size: Vector3<u32>)
         }
     }
     NodeBox { lo, hi }
+}
+
+/// Why a grid line is where it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum LineKind {
+    /// Forced by one or more [`AnchorSource`]s (op faces, feature faces, overrides, domain ends).
+    Anchor,
+    /// Placed by the grader between two anchors.
+    Fill,
+    /// Inside the extruded boundary cells (the PML for time-domain grids).
+    Boundary,
+}
+
+/// One grid line on one axis, with what placed it and the cells either side.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshLine {
+    pub axis: Axis3D,
+    /// Index into `grid.lines[axis]`.
+    pub index: usize,
+    pub coord: f64,
+    pub kind: LineKind,
+    /// Sources of the anchor at this line (empty unless `kind == Anchor`).
+    pub sources: Vec<AnchorSource>,
+    /// Width of the cell ending at this line.
+    pub cell_below: Option<f64>,
+    /// Width of the cell starting at this line.
+    pub cell_above: Option<f64>,
+}
+
+impl MeshLine {
+    /// Grading ratio across this line (`>= 1`; `1` at the ends of the grid).
+    pub fn ratio(&self) -> f64 {
+        match (self.cell_below, self.cell_above) {
+            (Some(a), Some(b)) => a.max(b) / a.min(b),
+            _ => 1.0,
+        }
+    }
+}
+
+/// Every grid line on `axis`, in order.
+pub fn mesh_lines(grid: &GradedGrid3D, axis: Axis3D) -> Vec<MeshLine> {
+    let lines = grid.lines.get_axis(axis);
+    let spacing = grid.spacing.get_axis(axis);
+    let n = *grid.size.get_axis(axis);
+    let (neg, pos) = (
+        *grid.boundary_cells.neg.get_axis(axis),
+        *grid.boundary_cells.pos.get_axis(axis),
+    );
+    lines
+        .iter()
+        .enumerate()
+        .map(|(index, &coord)| {
+            let anchor = grid.anchor_at_line(axis, index);
+            let kind = if index < neg || index > n - pos {
+                LineKind::Boundary
+            } else if anchor.is_some() {
+                LineKind::Anchor
+            } else {
+                LineKind::Fill
+            };
+            MeshLine {
+                axis,
+                index,
+                coord,
+                kind,
+                sources: anchor.map(|a| a.sources.clone()).unwrap_or_default(),
+                cell_below: index.checked_sub(1).map(|i| spacing[i]),
+                cell_above: spacing.get(index).copied(),
+            }
+        })
+        .collect()
+}
+
+/// Every anchor `id` (an op or a feature) placed, per axis.
+pub fn entity_anchors(grid: &GradedGrid3D, id: EntityId) -> Vec<(Axis3D, &GridAnchor)> {
+    let mut out = Vec::new();
+    for axis in Axis3D::ALL {
+        for source in [AnchorSource::Op(id), AnchorSource::Feature(id)] {
+            out.extend(grid.anchors_from(axis, source).map(|a| (axis, a)));
+        }
+    }
+    out
+}
+
+/// A short human-readable name for an anchor source.
+pub fn describe_source(scene: &GeometryScene, source: AnchorSource) -> String {
+    match source {
+        AnchorSource::DomainBoundary => "domain boundary".to_owned(),
+        AnchorSource::Op(id) | AnchorSource::Feature(id) => scene.describe(id),
+        AnchorSource::Override(i) => format!("mesh override [{i}]"),
+    }
 }
