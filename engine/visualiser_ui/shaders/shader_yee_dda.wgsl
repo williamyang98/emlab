@@ -288,7 +288,7 @@ fn dda_fragment(input: VertexOut) -> @location(0) vec4<f32> {
                 let flag_val = select(prev_cell_val, cell_val, step.z > 0);
                 hit_pec_face = (flag_val & PEC_FACE_NEG_Z) != 0u;
             }
-            if (hit_pec_face) {
+            if (hit_pec_face && params.pec_color.a > 0.01) {
                 let hit_pos = origin + direction * t_cur;
                 let gf = compute_gridline_factor(hit_pos, cell, last_axis);
                 let pec_rgb = vec3<f32>(params.pec_color.r, params.pec_color.g, params.pec_color.b);

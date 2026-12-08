@@ -7,14 +7,16 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cgmath::{Deg, Quaternion, Rotation3, Vector3};
+use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
 use ec_fdtd_geom::{
-    AxisIntervalOverride, FaceSpec, GeometryScene, Material, MeshConfig, MeshDiagnostics,
+    Aabb, AxisIntervalOverride, CsgOp, FaceSpec, GeometryScene, GpuMaterialVisual, Material,
+    MaterialId, MaterialKind, MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT,
     Primitive, PrimitiveMeshHint, RasteriseConfig, RasterisedScene, ThirdsRuleConfig,
+    pack_materials,
 };
 use gpu_common::primitives::Axis3D;
 use visualiser_ui::{
-    camera::Camera3D,
+    camera::{Camera3D, physical_extent_and_scale},
     layers::{CsgGeomLayer, YeeGridLayer},
     shaders::{shader_csg_raymarch::PreparedCsgDraw, shader_yee_dda::PreparedYeeDdaDraw},
 };
@@ -160,12 +162,40 @@ struct GridSummary {
     pec_sheet_count: usize,
 }
 
+#[derive(Clone, Debug)]
+struct PainterOpItem {
+    label: String,
+    is_add: bool,
+    color: [f32; 4],
+    aabb: Aabb,
+    visible: bool,
+    opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MaterialMeta {
+    is_air: bool,
+    is_conductor: bool,
+}
+
+fn prim_short_name(p: &Primitive) -> &'static str {
+    match p {
+        Primitive::Box { .. } => "Box",
+        Primitive::Sheet { .. } => "Sheet",
+        Primitive::Cylinder { .. } => "Cylinder",
+        Primitive::Sphere { .. } => "Sphere",
+        Primitive::Frustum { .. } => "Frustum",
+        Primitive::Transformed { .. } => "Transformed",
+    }
+}
+
 /// Host-agnostic interactive 3D geometry & Yee-grid mesher page.
 pub struct GeometryPage {
     viewport_id: u64,
     preset: GeometryPreset,
     view_mode: ViewMode,
     camera: Camera3D,
+    scene_bounds: (Vector3<f32>, Vector3<f32>),
     f_min_ghz: f64,
     f_max_ghz: f64,
     cells_per_wavelength: f64,
@@ -178,6 +208,15 @@ pub struct GeometryPage {
     thirds_rule_enabled: bool,
     show_gridlines: bool,
     gridline_width: f32,
+    show_dielectrics: bool,
+    show_conductors: bool,
+    dielectric_opacity: f32,
+    base_materials: Vec<GpuMaterialVisual>,
+    material_meta: Vec<MaterialMeta>,
+    painter_ops: Vec<PainterOpItem>,
+    selected_op: Option<usize>,
+    hovered_op: Option<usize>,
+    solo_op: Option<usize>,
     clip_min: [f32; 3],
     clip_max: [f32; 3],
     dirty: bool,
@@ -219,6 +258,7 @@ impl GeometryPage {
             preset: GeometryPreset::InsetPatchAntenna,
             view_mode: ViewMode::SideBySide,
             camera: Camera3D::default(),
+            scene_bounds: (Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 1.0, 1.0)),
             f_min_ghz: 5.0,
             f_max_ghz: 10.0,
             cells_per_wavelength: 15.0,
@@ -231,6 +271,15 @@ impl GeometryPage {
             thirds_rule_enabled: true,
             show_gridlines: true,
             gridline_width: 0.045,
+            show_dielectrics: true,
+            show_conductors: true,
+            dielectric_opacity: 0.45,
+            base_materials: Vec::new(),
+            material_meta: Vec::new(),
+            painter_ops: Vec::new(),
+            selected_op: None,
+            hovered_op: None,
+            solo_op: None,
             clip_min: [0.0, 0.0, 0.0],
             clip_max: [1.0, 1.0, 1.0],
             dirty: true,
@@ -446,6 +495,88 @@ impl GeometryPage {
         let bounds = raster.grid.bounds();
         let bmin = Vector3::new(bounds.min.x as f32, bounds.min.y as f32, bounds.min.z as f32);
         let bmax = Vector3::new(bounds.max.x as f32, bounds.max.y as f32, bounds.max.z as f32);
+        self.scene_bounds = (bmin, bmax);
+
+        // Refresh material metadata and painter's op list (preserving per-op toggles if same count).
+        self.base_materials = pack_materials(&scene);
+        self.material_meta = scene
+            .materials()
+            .iter()
+            .enumerate()
+            .map(|(idx, m)| {
+                let is_air = idx == MaterialId::AIR.index();
+                let is_conductor = match m.kind {
+                    MaterialKind::Pec => true,
+                    MaterialKind::Dielectric { sigma_k, .. } => sigma_k > 1e3,
+                };
+                MaterialMeta {
+                    is_air,
+                    is_conductor,
+                }
+            })
+            .collect();
+
+        let preserve_op_ui = self.painter_ops.len() == scene.ops().len();
+        let new_ops: Vec<PainterOpItem> = scene
+            .ops()
+            .iter()
+            .enumerate()
+            .map(|(i, op)| {
+                let (is_add, color, default_label) = match op {
+                    CsgOp::Add {
+                        label,
+                        primitive,
+                        material,
+                        ..
+                    } => {
+                        let mat = scene.material(*material);
+                        let col = mat.map_or([0.7, 0.7, 0.7, 1.0], |m| m.visual.color);
+                        let name = label.clone().unwrap_or_else(|| {
+                            format!(
+                                "{} ({})",
+                                prim_short_name(primitive),
+                                mat.map_or("Mat", |m| m.name.as_str())
+                            )
+                        });
+                        (true, col, name)
+                    }
+                    CsgOp::Subtract {
+                        label,
+                        primitive,
+                        target,
+                        ..
+                    } => {
+                        let name = label.clone().unwrap_or_else(|| {
+                            if let Some(t) = target {
+                                let t_name = scene.material(*t).map_or("Mat", |m| m.name.as_str());
+                                format!("{} (from {t_name})", prim_short_name(primitive))
+                            } else {
+                                format!("{} (all)", prim_short_name(primitive))
+                            }
+                        });
+                        (false, [0.95, 0.35, 0.35, 1.0], name)
+                    }
+                };
+                let (visible, opacity) = if preserve_op_ui {
+                    (self.painter_ops[i].visible, self.painter_ops[i].opacity)
+                } else {
+                    (true, 1.0)
+                };
+                PainterOpItem {
+                    label: default_label,
+                    is_add,
+                    color,
+                    aabb: op.primitive().aabb(),
+                    visible,
+                    opacity,
+                }
+            })
+            .collect();
+        self.painter_ops = new_ops;
+        if !preserve_op_ui {
+            self.selected_op = None;
+            self.solo_op = None;
+        }
 
         if self.fit_camera_next {
             self.camera = Camera3D::fit_to_physical_bounds(bmin, bmax);
@@ -463,7 +594,66 @@ impl GeometryPage {
         }
     }
 
+    fn focus_on_aabb(&mut self, aabb: Aabb) {
+        let (bmin, bmax) = self.scene_bounds;
+        let (_, scale) = physical_extent_and_scale(bmin, bmax);
+        let center_phys = aabb.center();
+        let size_phys = aabb.size();
+        let center_norm = (Vector3::new(
+            center_phys.x as f32,
+            center_phys.y as f32,
+            center_phys.z as f32,
+        ) - bmin)
+            * scale;
+        let extent_norm =
+            Vector3::new(size_phys.x as f32, size_phys.y as f32, size_phys.z as f32) * scale;
+        self.camera.target = [center_norm.x, center_norm.y, center_norm.z];
+        self.camera.distance = (extent_norm.magnitude() * 1.8).clamp(0.8, 30.0);
+    }
+
+    fn effective_material_visuals(&self) -> Vec<GpuMaterialVisual> {
+        self.base_materials
+            .iter()
+            .zip(self.material_meta.iter())
+            .map(|(base, meta)| {
+                let mut v = *base;
+                if meta.is_air {
+                    return v;
+                }
+                if meta.is_conductor {
+                    v.visible = u32::from(self.show_conductors);
+                } else {
+                    v.visible = u32::from(self.show_dielectrics);
+                    v.color[3] = self.dielectric_opacity.clamp(0.05, 1.0);
+                }
+                v
+            })
+            .collect()
+    }
+
+    fn effective_op_overrides(&self) -> Vec<(f32, u32)> {
+        self.painter_ops
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let hidden_by_solo = self.solo_op.is_some_and(|s| s != idx && item.is_add);
+                let mut flags = 0u32;
+                if !item.visible || hidden_by_solo {
+                    flags |= OP_FLAG_HIDDEN;
+                }
+                if self.hovered_op == Some(idx) || self.selected_op == Some(idx) {
+                    flags |= OP_FLAG_HIGHLIGHT;
+                }
+                (item.opacity, flags)
+            })
+            .collect()
+    }
+
     fn sync_layer_params(&self, render_state: Option<&egui_wgpu::RenderState>, bg: [f32; 4]) {
+        let mat_visuals = self.effective_material_visuals();
+        let op_overrides = self.effective_op_overrides();
+        let pec_alpha = if self.show_conductors { 1.0 } else { 0.0 };
+
         if let Some(rs) = render_state {
             let mut renderer = rs.renderer.write();
             if let Some(res) = renderer.callback_resources.get_mut::<GeometryViewportResources>()
@@ -474,6 +664,8 @@ impl GeometryPage {
                 entry.csg_layer.clip_max = self.clip_max;
                 entry.csg_layer.background = bg;
                 entry.csg_layer.clear_color = Some(bg);
+                entry.csg_layer.set_material_visuals(&mat_visuals);
+                entry.csg_layer.set_op_overrides(&op_overrides);
 
                 entry.yee_layer.camera = self.camera;
                 entry.yee_layer.clip_min = self.clip_min;
@@ -482,6 +674,8 @@ impl GeometryPage {
                 entry.yee_layer.gridline_width = self.gridline_width;
                 entry.yee_layer.background = bg;
                 entry.yee_layer.clear_color = Some(bg);
+                entry.yee_layer.pec_color[3] = pec_alpha;
+                entry.yee_layer.set_material_visuals(&mat_visuals);
             }
         }
     }
@@ -633,6 +827,17 @@ impl GeometryPage {
 
                     ui.separator();
                     ui.strong("Visualisation & Cutaway");
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.show_dielectrics, "Dielectrics");
+                        ui.checkbox(&mut self.show_conductors, "Conductors / PEC");
+                    });
+                    if self.show_dielectrics {
+                        ui.add(
+                            egui::Slider::new(&mut self.dielectric_opacity, 0.05..=1.0)
+                                .text("Dielectric opacity")
+                                .fixed_decimals(2),
+                        );
+                    }
                     ui.checkbox(&mut self.show_gridlines, "Show Yee Gridlines");
                     if self.show_gridlines {
                         ui.add(
@@ -680,6 +885,73 @@ impl GeometryPage {
                             self.dirty = true;
                         }
                     });
+
+                    ui.separator();
+                    ui.strong("Painter's List (CSG Ops)");
+                    self.hovered_op = None;
+                    let mut focus_target: Option<Aabb> = None;
+                    for idx in 0..self.painter_ops.len() {
+                        let is_selected = self.selected_op == Some(idx);
+                        let is_solo = self.solo_op == Some(idx);
+                        let item_color = self.painter_ops[idx].color;
+                        let is_add = self.painter_ops[idx].is_add;
+                        let item_aabb = self.painter_ops[idx].aabb;
+
+                        let row_resp = ui.horizontal(|ui| {
+                            ui.checkbox(&mut self.painter_ops[idx].visible, "");
+                            let badge = if is_add { "+" } else { "-" };
+                            let swatch = egui::Color32::from_rgb(
+                                (item_color[0] * 255.0) as u8,
+                                (item_color[1] * 255.0) as u8,
+                                (item_color[2] * 255.0) as u8,
+                            );
+                            ui.colored_label(swatch, badge);
+                            let lbl = ui.selectable_label(
+                                is_selected,
+                                format!("#{idx} {}", self.painter_ops[idx].label),
+                            );
+                            if lbl.clicked() {
+                                self.selected_op = if is_selected { None } else { Some(idx) };
+                            }
+                            if lbl.hovered() {
+                                self.hovered_op = Some(idx);
+                            }
+                            if ui
+                                .small_button("◎")
+                                .on_hover_text("Focus camera on this primitive")
+                                .clicked()
+                            {
+                                focus_target = Some(item_aabb);
+                                self.selected_op = Some(idx);
+                            }
+                            if is_add {
+                                let solo_btn = ui
+                                    .selectable_label(is_solo, "S")
+                                    .on_hover_text("Solo / isolate this primitive");
+                                if solo_btn.clicked() {
+                                    self.solo_op = if is_solo { None } else { Some(idx) };
+                                }
+                            }
+                        });
+                        if row_resp.response.hovered() {
+                            self.hovered_op = Some(idx);
+                        }
+                        if is_selected && is_add {
+                            ui.indent(format!("op_opacity_{idx}"), |ui| {
+                                ui.add(
+                                    egui::Slider::new(
+                                        &mut self.painter_ops[idx].opacity,
+                                        0.0..=1.0,
+                                    )
+                                    .text("Op opacity")
+                                    .fixed_decimals(2),
+                                );
+                            });
+                        }
+                    }
+                    if let Some(aabb) = focus_target {
+                        self.focus_on_aabb(aabb);
+                    }
 
                     ui.separator();
                     ui.strong("Generated Yee Grid");

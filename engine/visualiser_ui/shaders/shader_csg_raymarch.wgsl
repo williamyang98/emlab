@@ -1,5 +1,6 @@
 // Analytical CSG sphere-tracing raymarcher for `ec_fdtd_geom::GeometryScene`.
-// Uses 2 storage buffers (ops + materials), well within WebGPU's 8-buffer limit (@pitfall(PIT-001)).
+// Supports dual-SDF opaque + translucent dielectrics, per-material visibility/opacity, and
+// per-op hide/highlight flags. Uses 2 storage buffers (ops + materials, @pitfall(PIT-001)).
 
 struct Vec4f {
     x: f32,
@@ -38,8 +39,10 @@ struct GpuCsgOp {
     prim_kind: u32,
     material_id: u32,
     target_material_id: u32,
+    // xyz = world center, w = per-op opacity multiplier in [0, 1]
     origin: Vec4f,
     params: Vec4f,
+    // xyz = row 0 of R^T, w = OP_FLAG_* bits encoded as integer float
     inv_rot_row0: Vec4f,
     inv_rot_row1: Vec4f,
     inv_rot_row2: Vec4f,
@@ -55,6 +58,14 @@ struct GpuMaterialVisual {
 
 const OP_ADD: u32 = 0u;
 const OP_SUBTRACT: u32 = 1u;
+
+const OP_FLAG_HIDDEN: u32 = 1u;
+const OP_FLAG_HIGHLIGHT: u32 = 2u;
+
+const HL_NONE: u32 = 0u;
+const HL_ADD: u32 = 1u;
+const HL_SUB_WALL: u32 = 2u;
+const HL_SUB_GHOST: u32 = 3u;
 
 const PRIM_BOX: u32 = 0u;
 const PRIM_SHEET: u32 = 1u;
@@ -75,6 +86,10 @@ struct VertexOut {
 
 fn xyz(v: Vec4f) -> vec3<f32> {
     return vec3<f32>(v.x, v.y, v.z);
+}
+
+fn op_flags(op: GpuCsgOp) -> u32 {
+    return u32(max(op.inv_rot_row0.w, 0.0) + 0.5);
 }
 
 fn ray_box(origin: vec3<f32>, direction: vec3<f32>, lower: vec3<f32>, upper: vec3<f32>) -> vec2<f32> {
@@ -140,29 +155,83 @@ fn eval_prim_sdf(op: GpuCsgOp, p_world: vec3<f32>) -> f32 {
     }
 }
 
-struct SdfHit {
-    dist: f32,
-    mat_id: u32,
+struct DualSdfHit {
+    d_opaque: f32,
+    mat_opaque: u32,
+    hl_opaque: u32,
+    d_trans: f32,
+    mat_trans: u32,
+    hl_trans: u32,
+    alpha_trans: f32,
 }
 
-fn eval_scene_sdf(p: vec3<f32>, clip_lo: vec3<f32>, clip_hi: vec3<f32>) -> SdfHit {
+fn eval_dual_sdf(p: vec3<f32>, clip_lo: vec3<f32>, clip_hi: vec3<f32>) -> DualSdfHit {
     let op_count = params.counts.x;
+    let mat_count = params.counts.y;
     let eps = params.projection.z * 2.0;
-    var d: f32 = 1.0e30;
-    var mat_id: u32 = 0u;
+
+    var d_op: f32 = 1.0e30;
+    var mat_op: u32 = 0u;
+    var hl_op: u32 = 0u;
+
+    var d_tr: f32 = 1.0e30;
+    var mat_tr: u32 = 0u;
+    var hl_tr: u32 = 0u;
+    var alpha_tr: f32 = 0.0;
 
     for (var idx: u32 = 0u; idx < op_count; idx = idx + 1u) {
         let op = ops[idx];
+        let flags = op_flags(op);
+        if ((flags & OP_FLAG_HIDDEN) != 0u) {
+            continue;
+        }
         let dp = eval_prim_sdf(op, p);
         if (op.op_kind == OP_ADD) {
-            if (dp <= d + eps) {
-                mat_id = op.material_id;
+            let safe_mat = min(op.material_id, mat_count - 1u);
+            let mat = materials[safe_mat];
+            if (mat.visible == 0u) {
+                continue;
             }
-            d = min(d, dp);
+            let eff_alpha = clamp(mat.color.a * clamp(op.origin.w, 0.0, 1.0), 0.0, 1.0);
+            if (eff_alpha <= 0.005) {
+                continue;
+            }
+            let is_hl = select(HL_NONE, HL_ADD, (flags & OP_FLAG_HIGHLIGHT) != 0u);
+            if (eff_alpha >= 0.99) {
+                if (dp <= d_op + eps) {
+                    mat_op = safe_mat;
+                    hl_op = is_hl;
+                }
+                d_op = min(d_op, dp);
+            } else {
+                if (dp <= d_tr + eps) {
+                    mat_tr = safe_mat;
+                    hl_tr = is_hl;
+                    alpha_tr = eff_alpha;
+                }
+                d_tr = min(d_tr, dp);
+            }
         } else {
-            let matches_target = (op.target_material_id == TARGET_ALL) || (mat_id == op.target_material_id);
-            if (matches_target) {
-                d = max(d, -dp);
+            let is_hl = (flags & OP_FLAG_HIGHLIGHT) != 0u;
+            let neg_dp = -dp;
+            if (op.target_material_id == TARGET_ALL || mat_op == op.target_material_id) {
+                if (is_hl && d_op < 1.0e20 && neg_dp >= d_op - eps) {
+                    hl_op = HL_SUB_WALL;
+                }
+                d_op = max(d_op, neg_dp);
+            }
+            if (op.target_material_id == TARGET_ALL || mat_tr == op.target_material_id) {
+                if (is_hl && d_tr < 1.0e20 && neg_dp >= d_tr - eps) {
+                    hl_tr = HL_SUB_WALL;
+                }
+                d_tr = max(d_tr, neg_dp);
+            }
+            if (is_hl) {
+                if (dp <= d_tr + eps) {
+                    hl_tr = HL_SUB_GHOST;
+                    alpha_tr = 0.28;
+                }
+                d_tr = min(d_tr, dp);
             }
         }
     }
@@ -170,46 +239,81 @@ fn eval_scene_sdf(p: vec3<f32>, clip_lo: vec3<f32>, clip_hi: vec3<f32>) -> SdfHi
     let clip_center = 0.5 * (clip_lo + clip_hi);
     let clip_half = 0.5 * (clip_hi - clip_lo);
     let d_clip = sd_box(p - clip_center, clip_half);
-    d = max(d, d_clip);
-
-    return SdfHit(d, mat_id);
-}
-
-fn eval_painter_material(p: vec3<f32>) -> u32 {
-    let op_count = params.counts.x;
-    let eps = params.projection.z * 2.0;
-    var mat_id: u32 = 0u;
-    for (var idx: u32 = 0u; idx < op_count; idx = idx + 1u) {
-        let op = ops[idx];
-        let dp = eval_prim_sdf(op, p);
-        if (dp <= eps) {
-            if (op.op_kind == OP_ADD) {
-                mat_id = op.material_id;
-            } else {
-                let matches_target = (op.target_material_id == TARGET_ALL) || (mat_id == op.target_material_id);
-                if (matches_target) {
-                    mat_id = 0u;
-                }
-            }
-        }
+    if (d_op < 1.0e20) {
+        d_op = max(d_op, d_clip);
     }
-    return mat_id;
+    if (d_tr < 1.0e20) {
+        d_tr = max(d_tr, d_clip);
+    }
+
+    return DualSdfHit(d_op, mat_op, hl_op, d_tr, mat_tr, hl_tr, alpha_tr);
 }
 
-fn estimate_normal(p: vec3<f32>, clip_lo: vec3<f32>, clip_hi: vec3<f32>, h: f32) -> vec3<f32> {
+fn estimate_normal_opaque(p: vec3<f32>, clip_lo: vec3<f32>, clip_hi: vec3<f32>, h: f32) -> vec3<f32> {
     let k0 = vec3<f32>( 1.0, -1.0, -1.0);
     let k1 = vec3<f32>(-1.0, -1.0,  1.0);
     let k2 = vec3<f32>(-1.0,  1.0, -1.0);
     let k3 = vec3<f32>( 1.0,  1.0,  1.0);
-    let n = k0 * eval_scene_sdf(p + k0 * h, clip_lo, clip_hi).dist
-          + k1 * eval_scene_sdf(p + k1 * h, clip_lo, clip_hi).dist
-          + k2 * eval_scene_sdf(p + k2 * h, clip_lo, clip_hi).dist
-          + k3 * eval_scene_sdf(p + k3 * h, clip_lo, clip_hi).dist;
+    let n = k0 * eval_dual_sdf(p + k0 * h, clip_lo, clip_hi).d_opaque
+          + k1 * eval_dual_sdf(p + k1 * h, clip_lo, clip_hi).d_opaque
+          + k2 * eval_dual_sdf(p + k2 * h, clip_lo, clip_hi).d_opaque
+          + k3 * eval_dual_sdf(p + k3 * h, clip_lo, clip_hi).d_opaque;
     let len = length(n);
-    if (len < 1.0e-12) {
-        return vec3<f32>(0.0, 0.0, 1.0);
+    return select(vec3<f32>(0.0, 0.0, 1.0), n / len, len >= 1.0e-12);
+}
+
+fn estimate_normal_trans(p: vec3<f32>, clip_lo: vec3<f32>, clip_hi: vec3<f32>, h: f32) -> vec3<f32> {
+    let k0 = vec3<f32>( 1.0, -1.0, -1.0);
+    let k1 = vec3<f32>(-1.0, -1.0,  1.0);
+    let k2 = vec3<f32>(-1.0,  1.0, -1.0);
+    let k3 = vec3<f32>( 1.0,  1.0,  1.0);
+    let n = k0 * eval_dual_sdf(p + k0 * h, clip_lo, clip_hi).d_trans
+          + k1 * eval_dual_sdf(p + k1 * h, clip_lo, clip_hi).d_trans
+          + k2 * eval_dual_sdf(p + k2 * h, clip_lo, clip_hi).d_trans
+          + k3 * eval_dual_sdf(p + k3 * h, clip_lo, clip_hi).d_trans;
+    let len = length(n);
+    return select(vec3<f32>(0.0, 0.0, 1.0), n / len, len >= 1.0e-12);
+}
+
+fn shade_surface(
+    mat: GpuMaterialVisual,
+    normal: vec3<f32>,
+    view_dir: vec3<f32>,
+    hl_mode: u32,
+) -> vec3<f32> {
+    let rim = pow(1.0 - max(dot(normal, view_dir), 0.0), 2.0);
+    if (hl_mode == HL_SUB_GHOST) {
+        return mix(vec3<f32>(1.0, 0.26, 0.22), vec3<f32>(1.0, 0.72, 0.52), rim);
     }
-    return n / len;
+
+    let light_dir = normalize(
+        -xyz(params.camera_forward) * 0.65
+        + xyz(params.camera_right) * 0.45
+        + xyz(params.camera_up) * 0.60
+    );
+    let fill_dir = normalize(
+        -xyz(params.camera_forward) * 0.40
+        - xyz(params.camera_right) * 0.55
+        + xyz(params.camera_up) * 0.25
+    );
+    let ndotl = max(dot(normal, light_dir), 0.0);
+    let ndotf = max(dot(normal, fill_dir), 0.0);
+    let half_v = normalize(light_dir + view_dir);
+    let shininess = mix(24.0, 72.0, mat.metallic);
+    let spec = pow(max(dot(normal, half_v), 0.0), shininess) * mix(0.25, 0.85, mat.metallic);
+
+    let base_rgb = vec3<f32>(mat.color.r, mat.color.g, mat.color.b);
+    var lit_rgb = base_rgb * (params.lighting.y + params.lighting.z * (ndotl * 0.82 + ndotf * 0.28))
+        + vec3<f32>(1.0) * (params.lighting.w * spec);
+
+    if (hl_mode == HL_ADD) {
+        let hl_color = vec3<f32>(0.25, 0.85, 1.0);
+        lit_rgb = mix(lit_rgb, hl_color, 0.28 + 0.55 * rim);
+    } else if (hl_mode == HL_SUB_WALL) {
+        let sub_color = vec3<f32>(1.0, 0.32, 0.20);
+        lit_rgb = mix(lit_rgb, sub_color, 0.45 + 0.40 * rim);
+    }
+    return clamp(lit_rgb, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
 @vertex
@@ -244,6 +348,7 @@ fn csg_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         + xyz(params.camera_right) * (vc.x * aspect * tan_half_fov)
         + xyz(params.camera_up) * (vc.y * tan_half_fov)
     );
+    let view_dir = -direction;
 
     let bmin = xyz(params.bounds_min);
     let bmax = xyz(params.bounds_max);
@@ -258,74 +363,91 @@ fn csg_fragment(input: VertexOut) -> @location(0) vec4<f32> {
 
     let hit_eps = params.projection.z;
     let max_steps = params.counts.z;
-    var t: f32 = hit_box.x;
-    var hit_mat: u32 = 0u;
-    var did_hit: bool = false;
 
+    // Pass 1: Trace opaque SDF to find nearest opaque conductor / solid hit.
+    var t_opaque: f32 = hit_box.y;
+    var hit_opaque: bool = false;
+    var opaque_mat: u32 = 0u;
+    var opaque_hl: u32 = 0u;
+    var has_trans: bool = false;
+
+    var t: f32 = hit_box.x;
     for (var step: u32 = 0u; step < max_steps; step = step + 1u) {
         let p = origin + direction * t;
-        let res = eval_scene_sdf(p, clip_lo, clip_hi);
-        if (res.dist < hit_eps) {
-            hit_mat = res.mat_id;
-            did_hit = true;
+        let res = eval_dual_sdf(p, clip_lo, clip_hi);
+        if (res.d_trans < 1.0e20) {
+            has_trans = true;
+        }
+        if (res.d_opaque >= 1.0e20) {
             break;
         }
-        t = t + max(res.dist, hit_eps * 0.5);
+        if (res.d_opaque < hit_eps) {
+            t_opaque = t;
+            opaque_mat = res.mat_opaque;
+            opaque_hl = res.hl_opaque;
+            hit_opaque = true;
+            break;
+        }
+        t = t + max(res.d_opaque, hit_eps * 0.5);
         if (t > hit_box.y) {
             break;
         }
     }
 
-    if (!did_hit) {
-        return miss_color;
-    }
+    // Pass 2: Trace translucent shells (`abs(d_trans)`) from `hit_box.x` up to `t_opaque`.
+    var accum_rgb = vec3<f32>(0.0);
+    var accum_a: f32 = 0.0;
 
-    let hit_pos = origin + direction * t;
-    // If clipped on a cross-section face, resolve exact interior painter's material.
-    let clip_center = 0.5 * (clip_lo + clip_hi);
-    let clip_half = 0.5 * (clip_hi - clip_lo);
-    let d_clip = abs(sd_box(hit_pos - clip_center, clip_half));
-    if (d_clip < hit_eps * 4.0) {
-        let interior_mat = eval_painter_material(hit_pos);
-        if (interior_mat != 0u) {
-            hit_mat = interior_mat;
+    if (has_trans) {
+        t = hit_box.x;
+        var layers: u32 = 0u;
+        let max_trans_steps = max_steps;
+        for (var step: u32 = 0u; step < max_trans_steps; step = step + 1u) {
+            if (t >= t_opaque - hit_eps || accum_a >= 0.98 || layers >= 6u) {
+                break;
+            }
+            let p = origin + direction * t;
+            let res = eval_dual_sdf(p, clip_lo, clip_hi);
+            let ad = abs(res.d_trans);
+            if (ad < hit_eps) {
+                let raw_n = estimate_normal_trans(p, clip_lo, clip_hi, hit_eps * 2.0);
+                let front_facing = dot(raw_n, view_dir) >= 0.0;
+                let n = select(-raw_n, raw_n, front_facing);
+                let safe_mat = min(res.mat_trans, params.counts.y - 1u);
+                let mat = materials[safe_mat];
+                let shaded = shade_surface(mat, n, view_dir, res.hl_trans);
+                // Slightly softer alpha on back-facing exit shells so translucent substrates look crisp.
+                let shell_a = res.alpha_trans * select(0.45, 1.0, front_facing);
+                accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * shell_a;
+                accum_a = accum_a + (1.0 - accum_a) * shell_a;
+                layers = layers + 1u;
+                t = t + hit_eps * 8.0;
+            } else {
+                t = t + max(ad, hit_eps * 0.6);
+            }
         }
     }
 
-    let safe_mat = min(hit_mat, params.counts.y - 1u);
-    let mat = materials[safe_mat];
-    if (mat.visible == 0u) {
+    // Composite opaque surface behind accumulated translucent shells.
+    if (hit_opaque) {
+        let hit_pos = origin + direction * t_opaque;
+        let normal = estimate_normal_opaque(hit_pos, clip_lo, clip_hi, hit_eps * 2.0);
+        let safe_mat = min(opaque_mat, params.counts.y - 1u);
+        let mat = materials[safe_mat];
+        let opaque_rgb = shade_surface(mat, normal, view_dir, opaque_hl);
+        accum_rgb = accum_rgb + (1.0 - accum_a) * opaque_rgb;
+        accum_a = 1.0;
+    }
+
+    if (accum_a <= 1.0e-4) {
         return miss_color;
     }
 
-    let normal = estimate_normal(hit_pos, clip_lo, clip_hi, hit_eps * 2.0);
-    let view_dir = -direction;
-    // Key light aligned slightly off the camera for crisp 3D depth perception from any orbit angle.
-    let light_dir = normalize(
-        -xyz(params.camera_forward) * 0.65
-        + xyz(params.camera_right) * 0.45
-        + xyz(params.camera_up) * 0.60
-    );
-    let fill_dir = normalize(
-        -xyz(params.camera_forward) * 0.40
-        - xyz(params.camera_right) * 0.55
-        + xyz(params.camera_up) * 0.25
-    );
-
-    let ndotl = max(dot(normal, light_dir), 0.0);
-    let ndotf = max(dot(normal, fill_dir), 0.0);
-    let half_v = normalize(light_dir + view_dir);
-    let shininess = mix(24.0, 72.0, mat.metallic);
-    let spec = pow(max(dot(normal, half_v), 0.0), shininess) * mix(0.25, 0.85, mat.metallic);
-
-    let base_rgb = vec3<f32>(mat.color.r, mat.color.g, mat.color.b);
-    let lit_rgb = base_rgb * (params.lighting.y + params.lighting.z * (ndotl * 0.82 + ndotf * 0.28))
-        + vec3<f32>(1.0) * (params.lighting.w * spec);
-
-    let alpha = clamp(params.lighting.x, 0.0, 1.0);
+    let layer_alpha = clamp(params.lighting.x, 0.0, 1.0);
+    let out_rgb = clamp(accum_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * layer_alpha;
+    let out_a = clamp(accum_a * layer_alpha, 0.0, 1.0);
     if (transparent_bg) {
-        return vec4<f32>(clamp(lit_rgb, vec3<f32>(0.0), vec3<f32>(1.0)) * alpha, alpha);
+        return vec4<f32>(out_rgb, out_a);
     }
-    let final_rgb = mix(bg.rgb, clamp(lit_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
-    return vec4<f32>(final_rgb, 1.0);
+    return vec4<f32>(out_rgb + bg.rgb * (1.0 - out_a), 1.0);
 }

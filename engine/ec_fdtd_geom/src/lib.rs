@@ -11,8 +11,8 @@ pub mod scene;
 
 pub use error::{GeomError, GeomResult};
 pub use gpu_pack::{
-    GpuCsgOp, GpuMaterialVisual, OP_ADD, OP_SUBTRACT, PRIM_BOX, PRIM_CYLINDER, PRIM_FRUSTUM,
-    PRIM_SHEET, PRIM_SPHERE, TARGET_ALL, pack_csg_ops, pack_materials,
+    GpuCsgOp, GpuMaterialVisual, OP_ADD, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, OP_SUBTRACT, PRIM_BOX,
+    PRIM_CYLINDER, PRIM_FRUSTUM, PRIM_SHEET, PRIM_SPHERE, TARGET_ALL, pack_csg_ops, pack_materials,
 };
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
 pub use mesher::{

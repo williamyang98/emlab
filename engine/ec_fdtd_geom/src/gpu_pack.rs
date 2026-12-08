@@ -22,6 +22,10 @@ pub const PRIM_FRUSTUM: u32 = 4;
 
 pub const TARGET_ALL: u32 = u32::MAX;
 
+/// Per-op visual flag bits stored in `GpuCsgOp::inv_rot_row0[3]` (encoded as integer float).
+pub const OP_FLAG_HIDDEN: u32 = 1 << 0;
+pub const OP_FLAG_HIGHLIGHT: u32 = 1 << 1;
+
 /// Visual material entry uploaded to GPU storage buffers (32 bytes, 16-byte aligned).
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
@@ -62,7 +66,7 @@ pub struct GpuCsgOp {
     pub prim_kind: u32,
     pub material_id: u32,
     pub target_material_id: u32,
-    /// Primitive center in world coordinates (`w` unused).
+    /// Primitive center in world coordinates (`w` = per-op opacity multiplier in `[0.0, 1.0]`).
     pub origin: [f32; 4],
     /// Shape parameters:
     /// - `Box`: `(hx, hy, hz, 0)`
@@ -71,7 +75,7 @@ pub struct GpuCsgOp {
     /// - `Sphere`: `(radius, 0, 0, 0)`
     /// - `Frustum`: `(r_bottom, r_top, half_height, 0)` (axis is local Z)
     pub params: [f32; 4],
-    /// Rows of the inverse rotation matrix (`R^T`), padded to `vec4<f32>`.
+    /// Rows of the inverse rotation matrix (`R^T`); `inv_rot_row0[3]` stores `OP_FLAG_*` bits.
     pub inv_rot_row0: [f32; 4],
     pub inv_rot_row1: [f32; 4],
     pub inv_rot_row2: [f32; 4],
@@ -216,7 +220,7 @@ pub fn pack_csg_ops(scene: &GeometryScene) -> Vec<GpuCsgOp> {
                 prim_kind,
                 material_id,
                 target_material_id,
-                origin: [origin.x as f32, origin.y as f32, origin.z as f32, 0.0],
+                origin: [origin.x as f32, origin.y as f32, origin.z as f32, 1.0],
                 params,
                 inv_rot_row0: [inv_rot.x.x as f32, inv_rot.y.x as f32, inv_rot.z.x as f32, 0.0],
                 inv_rot_row1: [inv_rot.x.y as f32, inv_rot.y.y as f32, inv_rot.z.y as f32, 0.0],

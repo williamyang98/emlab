@@ -203,6 +203,16 @@ impl YeeGridLayer {
         (self.bounds_min, self.bounds_max)
     }
 
+    /// Updates the GPU material palette (e.g. toggling visibility or dielectric opacity)
+    /// without re-uploading the Yee grid buffers.
+    pub fn set_material_visuals(&mut self, visuals: &[GpuMaterialVisual]) {
+        if self.materials.as_slice() != visuals {
+            self.materials.clear();
+            self.materials.extend_from_slice(visuals);
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+    }
+
     fn build_settings(&self, aspect: f32) -> YeeDdaRenderSettings {
         let (position, forward, right, up) =
             self.camera.basis_physical(self.bounds_min, self.bounds_max);

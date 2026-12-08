@@ -175,6 +175,34 @@ impl CsgGeomLayer {
         (self.bounds_min, self.bounds_max)
     }
 
+    /// Updates the GPU material palette (e.g. toggling category visibility or dielectric opacity)
+    /// without re-packing geometry ops.
+    pub fn set_material_visuals(&mut self, visuals: &[GpuMaterialVisual]) {
+        if self.materials.as_slice() != visuals {
+            self.materials.clear();
+            self.materials.extend_from_slice(visuals);
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+    }
+
+    /// Updates per-op `(opacity, flags)` overrides (`origin[3]` and `inv_rot_row0[3]`) in place
+    /// without re-packing geometry transforms.
+    pub fn set_op_overrides(&mut self, overrides: &[(f32, u32)]) {
+        let mut changed = false;
+        for (op, &(opacity, flags)) in self.ops.iter_mut().zip(overrides.iter()) {
+            let a = opacity.clamp(0.0, 1.0);
+            let f = flags as f32;
+            if (op.origin[3] - a).abs() > 1e-5 || (op.inv_rot_row0[3] - f).abs() > 1e-5 {
+                op.origin[3] = a;
+                op.inv_rot_row0[3] = f;
+                changed = true;
+            }
+        }
+        if changed {
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+    }
+
     fn build_settings(&self, aspect: f32) -> CsgRenderSettings {
         let (position, forward, right, up) =
             self.camera.basis_physical(self.bounds_min, self.bounds_max);
