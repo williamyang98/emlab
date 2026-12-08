@@ -14,7 +14,7 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </p>
     </div>
 
-    <div class="grid gap-6 md:grid-cols-3">
+    <div class="grid gap-6 md:grid-cols-2">
       <RouterLink
         to="/app/tests"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
@@ -43,6 +43,22 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
           </p>
           <div class="card-actions justify-end pt-2">
             <span class="btn btn-outline btn-sm">Open Phased Array</span>
+          </div>
+        </div>
+      </RouterLink>
+
+      <RouterLink
+        to="/app/geometry"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">3D Geometry &amp; Yee Mesher</h2>
+          <p class="text-sm text-base-content/75">
+            Inspect analytical CSG raymarched geometry side-by-side with the smoothly graded
+            non-uniform Yee grid (DDA), 2D metal Thirds Rule, and Painter's List controls.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open Geometry Mesher</span>
           </div>
         </div>
       </RouterLink>
