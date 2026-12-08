@@ -5,10 +5,15 @@
 //! Everything that depends on `ec_fdtd_3d` types lives here; the geometry itself lives in
 //! `em_geom`.
 
+pub mod compile;
 pub mod error;
 pub mod pml;
 pub mod rasterize;
 
+pub use compile::{
+    Attached, AttachedFeature, CompileConfig, CompiledFeature, CompiledScene, ExcitationRuntime,
+    LoweredFeature, ObservableRuntime, PortRuntime, ScaledProbe, ScaledProbeSpec,
+};
 pub use error::{FdtdGeomError, FdtdGeomResult};
 pub use pml::pml_config;
 pub use rasterize::{

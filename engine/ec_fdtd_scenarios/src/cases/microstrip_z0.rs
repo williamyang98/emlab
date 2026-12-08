@@ -6,15 +6,17 @@ use std::ops::Range;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
-    lumped::PecSheet,
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::SourceHandle,
     simulation::Simulation,
 };
+use ec_fdtd_geom::{CompileConfig, CompiledScene, RasteriseConfig, RasterisedScene, pml_config};
+use em_geom::{
+    Coord, Excitation, ExcitationHandle, Extent, FaceSpec, GeometryScene, GradedGrid3D, Locus,
+    Material, OpHandle, Primitive, Round, Side, Snap,
+};
 use gpu_common::{GpuStream, primitives::Axis3D};
-use ndarray::s;
 
 use crate::{
     Scenario,
@@ -264,6 +266,177 @@ impl MicrostripSpec {
     }
 }
 
+/// A [`MicrostripSpec`] described as CSG geometry on its uniform grid.
+///
+/// Physical coordinates are `index * cell_size_m` from a grid origin at `0`, so every op face
+/// lands exactly on the grid line the hand-indexed ranges ([`MicrostripSpec::substrate_z_range`]
+/// etc.) refer to.
+pub struct MicrostripGeometry {
+    pub scene: GeometryScene,
+    pub grid: GradedGrid3D,
+    pub pml_cells: FaceSpec<usize>,
+    pub ground: OpHandle,
+    pub substrate: OpHandle,
+    pub trace: OpHandle,
+    /// The `Z`-directed launch source across the substrate under the trace.
+    pub launch: ExcitationHandle,
+    /// Reference-plane `x` coordinates of ports 1 and 2, in metres.
+    pub port_x_m: [f64; 2],
+}
+
+impl MicrostripSpec {
+    /// The microstrip as a [`GeometryScene`]: ground, substrate and trace spanning the whole grid
+    /// in `x` (PML included), plus the launch excitation.
+    pub fn geometry(&self) -> Result<MicrostripGeometry, String> {
+        self.validate()?;
+        let size = self.grid_size();
+        let dx = self.cell_size_m as f64;
+        let at = |i: usize| i as f64 * dx;
+        let (x_end, y_end) = (at(size.x), at(size.y));
+        let (gnd_z, sub_z, tr_z, tr_y) = (
+            self.ground_z_range(),
+            self.substrate_z_range(),
+            self.trace_z_range(),
+            self.trace_y_range(),
+        );
+        let err = |e: em_geom::GeomError| e.to_string();
+
+        let mut scene = GeometryScene::new();
+        let substrate_mat = scene
+            .add_material(Material::dielectric(
+                "Substrate",
+                self.epsilon_r,
+                0.0,
+                1.0,
+                [0.16, 0.45, 0.24, 0.45],
+            ))
+            .map_err(err)?;
+        let (ground, trace) = if self.use_pec_sheets {
+            let pec = scene.add_material(Material::pec()).map_err(err)?;
+            let ground = scene.add_labeled(
+                "ground",
+                Primitive::sheet_xy(at(sub_z.start), (0.0, x_end), (0.0, y_end)),
+                pec,
+                None,
+            );
+            let trace = scene.add_labeled(
+                "trace",
+                Primitive::sheet_xy(at(sub_z.end), (0.0, x_end), (at(tr_y.start), at(tr_y.end))),
+                pec,
+                None,
+            );
+            (ground, trace)
+        } else {
+            let copper = scene
+                .add_material(Material::dielectric(
+                    "Copper",
+                    1.0,
+                    self.conductor_sigma,
+                    1.0,
+                    [0.85, 0.55, 0.2, 1.0],
+                ))
+                .map_err(err)?;
+            let ground = scene.add_labeled(
+                "ground",
+                Primitive::cuboid([0.0, 0.0, at(gnd_z.start)], [x_end, y_end, at(gnd_z.end)]),
+                copper,
+                None,
+            );
+            let trace = scene.add_labeled(
+                "trace",
+                Primitive::cuboid(
+                    [0.0, at(tr_y.start), at(tr_z.start)],
+                    [x_end, at(tr_y.end), at(tr_z.end)],
+                ),
+                copper,
+                None,
+            );
+            (ground, trace)
+        };
+        let substrate = scene.add_labeled(
+            "substrate",
+            Primitive::cuboid([0.0, 0.0, at(sub_z.start)], [x_end, y_end, at(sub_z.end)]),
+            substrate_mat,
+            None,
+        );
+        let launch = scene.add_feature(Excitation::new(
+            "port1_launch",
+            Locus::new(
+                Extent::At(Coord::Abs(at(self.source_x()))),
+                Extent::Op(trace),
+                Extent::Between(
+                    Coord::face(substrate, Side::Neg),
+                    Coord::face(substrate, Side::Pos),
+                ),
+            ),
+            Axis3D::Z,
+        ));
+
+        let pml = Vector3::new(self.pml_x_cells, self.pml_y_cells, self.pml_z_cells);
+        let pml_cells = FaceSpec::new(pml, pml);
+        let grid = GradedGrid3D::uniform(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(dx, dx, dx),
+            size,
+            pml_cells,
+        )
+        .map_err(err)?;
+        Ok(MicrostripGeometry {
+            scene,
+            grid,
+            pml_cells,
+            ground,
+            substrate,
+            trace,
+            launch,
+            port_x_m: [at(self.port1_x()), at(self.port2_x())],
+        })
+    }
+
+    /// Rasterises and compiles [`geometry`](Self::geometry) into an `ec_fdtd_3d` setup.
+    pub fn compile(&self) -> Result<(MicrostripGeometry, CompiledScene), String> {
+        let geom = self.geometry()?;
+        let raster = RasterisedScene::rasterise_onto(
+            &geom.scene,
+            geom.grid.clone(),
+            pml_config(geom.pml_cells),
+            &RasteriseConfig::default(),
+        )
+        .map_err(|e| e.to_string())?;
+        let compiled = CompiledScene::from_raster(&geom.scene, raster, &CompileConfig::default())
+            .map_err(|e| e.to_string())?;
+        Ok((geom, compiled))
+    }
+
+    /// The two `(V, I)` port probes, located from the geometry: the reference planes at
+    /// `port_x_m`, the trace's `y` cells, the substrate's `z` cells, and the trace's top.
+    pub fn port_specs(
+        &self,
+        geom: &MicrostripGeometry,
+    ) -> Result<(MicrostripPortSpec, MicrostripPortSpec), String> {
+        let map = geom.grid.map();
+        let err = |e: em_geom::GeomError| e.to_string();
+        let trace = map.op_box(&geom.scene, geom.trace, Snap::Exact).map_err(err)?;
+        let sub = map
+            .op_box(&geom.scene, geom.substrate, Snap::Exact)
+            .map_err(err)?;
+        let port = |label: &str, x_m: f64| -> Result<MicrostripPortSpec, String> {
+            let x = map.node(Axis3D::X, x_m, Round::Exact).map_err(err)?;
+            let mut p = MicrostripPortSpec::new(
+                label,
+                x,
+                trace.cell_range(Axis3D::Y),
+                sub.cell_range(Axis3D::Z),
+                trace.hi.z,
+            );
+            p.loop_margin_y = self.loop_margin_y;
+            p.loop_margin_z = self.loop_margin_z;
+            Ok(p)
+        };
+        Ok((port("port1", geom.port_x_m[0])?, port("port2", geom.port_x_m[1])?))
+    }
+}
+
 /// Uniform microstrip impedance, dispersion, and matched 2-port S-parameter scenario.
 pub struct MicrostripZ0Scenario {
     pub spec: MicrostripSpec,
@@ -279,75 +452,18 @@ impl MicrostripZ0Scenario {
     pub fn build(stream: GpuStream, spec: MicrostripSpec) -> Result<(Simulation, Self), String> {
         spec.validate()?;
         let expected = spec.hammerstad_jensen()?;
-        let size = spec.grid_size();
-        let dx = spec.cell_size_m;
-
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
-        let mut pml = PmlConfig::uniform(spec.pml_x_cells);
-        pml.thickness.x = PmlFaceThickness::uniform(spec.pml_x_cells);
-        pml.thickness.y = PmlFaceThickness::uniform(spec.pml_y_cells);
-        pml.thickness.z = PmlFaceThickness::uniform(spec.pml_z_cells);
-        setup.pml = pml;
-
-        let gnd_z = spec.ground_z_range();
-        let sub_z = spec.substrate_z_range();
-        let tr_z = spec.trace_z_range();
-        let tr_y = spec.trace_y_range();
-
-        setup
-            .epsilon_r
-            .slice_mut(s![sub_z.clone(), .., ..])
-            .fill(spec.epsilon_r);
-
-        if spec.use_pec_sheets {
-            setup.add_pec_sheet(PecSheet::xy(sub_z.start, 0..size.x, 0..size.y))?;
-            setup.add_pec_sheet(PecSheet::xy(sub_z.end, 0..size.x, tr_y.clone()))?;
-        } else {
-            setup
-                .sigma_k
-                .slice_mut(s![gnd_z.clone(), .., ..])
-                .fill(spec.conductor_sigma);
-            setup
-                .sigma_k
-                .slice_mut(s![tr_z.clone(), tr_y.clone(), ..])
-                .fill(spec.conductor_sigma);
-        }
-
-        let mut sim = setup.bake_simulation(stream)?;
+        let (geom, compiled) = spec.compile()?;
+        let mut sim = compiled.setup.bake_simulation(stream)?;
         let dt = sim.dt();
-        let src = sim.add_source(SourceSpec::new(
-            "port1_launch",
-            Vector3::new(
-                spec.source_x() as u32,
-                tr_y.start as u32,
-                sub_z.start as u32,
-            ),
-            Vector3::new(
-                1,
-                (spec.trace_width_cells + 1) as u32,
-                spec.substrate_height_cells as u32,
-            ),
-            Axis3D::Z,
-            1.0,
-        ))?;
+        let attached = compiled.attach(&mut sim).map_err(|e| e.to_string())?;
+        let src = attached
+            .excitation(geom.launch)
+            .ok_or("launch excitation was not attached")?
+            .source;
 
         let f_max_hz = spec.quasi_static_fmax_hz();
-
-        let mut p1_spec = MicrostripPortSpec::new(
-            "port1",
-            spec.port1_x(),
-            tr_y.clone(),
-            sub_z.clone(),
-            tr_z.end,
-        );
-        p1_spec.loop_margin_y = spec.loop_margin_y;
-        p1_spec.loop_margin_z = spec.loop_margin_z;
+        let (p1_spec, p2_spec) = spec.port_specs(&geom)?;
         let port1 = sim.add_probe(p1_spec)?;
-
-        let mut p2_spec =
-            MicrostripPortSpec::new("port2", spec.port2_x(), tr_y, sub_z, tr_z.end);
-        p2_spec.loop_margin_y = spec.loop_margin_y;
-        p2_spec.loop_margin_z = spec.loop_margin_z;
         let port2 = sim.add_probe(p2_spec)?;
 
         let pulse = if spec.use_pec_sheets {

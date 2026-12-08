@@ -600,6 +600,7 @@ dependencies = [
  "em_geom",
  "gpu_common",
  "ndarray",
+ "pollster",
  "thiserror 2.0.21",
 ]
 
@@ -627,6 +628,8 @@ version = "0.1.0"
 dependencies = [
  "cgmath",
  "ec_fdtd_3d",
+ "ec_fdtd_geom",
+ "em_geom",
  "gpu_common",
  "ndarray",
  "pollster",

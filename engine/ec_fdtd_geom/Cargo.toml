@@ -12,3 +12,7 @@ thiserror = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 em_geom = { path = "../em_geom" }
 gpu_common = { path = "../gpu_common" }
+
+[dev-dependencies]
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }
