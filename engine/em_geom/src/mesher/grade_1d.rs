@@ -63,7 +63,7 @@ fn subdivide_interval(
             return Err(GeomError::MeshingFailed {
                 axis: axis_label,
                 message: format!(
-                    "Interval of length {l} exceeded maximum cell count ({MAX_CELLS_PER_INTERVAL}); check f_max, min_cell_size, or max_grading_ratio"
+                    "Interval of length {l} exceeded maximum cell count ({MAX_CELLS_PER_INTERVAL}); check the mesh policy's step limits (e.g. f_max), min_cell_size, or max_grading_ratio"
                 ),
             });
         }
@@ -117,16 +117,15 @@ fn max_reachable_step(s_start: f64, length: f64, r: f64) -> f64 {
     s_start * max_rn.max(r)
 }
 
-/// Generates exact 1D cell spacings `dx` and cumulative `grid_lines` (including uniform PML
-/// extrusions on both ends) from sorted `anchors` and per-interval constraints.
+/// Generates exact interior 1D cell widths spanning `anchors[0]..anchors[m]` from sorted
+/// `anchors` and per-interval constraints. Boundary extrusion is applied separately by
+/// [`extrude_and_build_lines`].
 pub(crate) fn generate_graded_1d(
     anchors: &[f64],
     intervals: &[IntervalSpec],
     max_grading_ratio: f64,
-    pml_neg: usize,
-    pml_pos: usize,
     axis_label: &'static str,
-) -> GeomResult<(Vec<f64>, Vec<f64>)> {
+) -> GeomResult<Vec<f64>> {
     let m = intervals.len();
     assert_eq!(anchors.len(), m + 1);
 
@@ -143,7 +142,7 @@ pub(crate) fn generate_graded_1d(
             let w = iv.length / (n as f64);
             dx.extend(std::iter::repeat_n(w, n));
         }
-        return append_pml_and_build_lines(anchors[0], dx, pml_neg, pml_pos);
+        return Ok(dx);
     }
 
     let r = max_grading_ratio;
@@ -242,24 +241,26 @@ pub(crate) fn generate_graded_1d(
         inner_dx.extend(cells);
     }
 
-    append_pml_and_build_lines(anchors[0], inner_dx, pml_neg, pml_pos)
+    Ok(inner_dx)
 }
 
-fn append_pml_and_build_lines(
+/// Extrudes `neg`/`pos` boundary cells (each as wide as the adjacent interior edge cell) outside
+/// the interior cells starting at `inner_start`, and builds the cumulative grid lines.
+pub(crate) fn extrude_and_build_lines(
     inner_start: f64,
     inner_dx: Vec<f64>,
-    pml_neg: usize,
-    pml_pos: usize,
-) -> GeomResult<(Vec<f64>, Vec<f64>)> {
+    neg: usize,
+    pos: usize,
+) -> (Vec<f64>, Vec<f64>) {
     let first_w = *inner_dx.first().expect("inner_dx is non-empty");
     let last_w = *inner_dx.last().expect("inner_dx is non-empty");
 
-    let mut dx = Vec::with_capacity(pml_neg + inner_dx.len() + pml_pos);
-    dx.extend(std::iter::repeat_n(first_w, pml_neg));
+    let mut dx = Vec::with_capacity(neg + inner_dx.len() + pos);
+    dx.extend(std::iter::repeat_n(first_w, neg));
     dx.extend(inner_dx);
-    dx.extend(std::iter::repeat_n(last_w, pml_pos));
+    dx.extend(std::iter::repeat_n(last_w, pos));
 
-    let origin = inner_start - (pml_neg as f64) * first_w;
+    let origin = inner_start - (neg as f64) * first_w;
     let mut lines = Vec::with_capacity(dx.len() + 1);
     let mut acc = origin;
     lines.push(acc);
@@ -268,5 +269,5 @@ fn append_pml_and_build_lines(
         lines.push(acc);
     }
 
-    Ok((dx, lines))
+    (dx, lines)
 }

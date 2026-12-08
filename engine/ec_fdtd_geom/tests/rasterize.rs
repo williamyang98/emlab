@@ -28,10 +28,10 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
     );
 
     let mut cfg = MeshConfig::for_max_frequency(15e9);
-    cfg.cells_per_wavelength = 15.0;
-    cfg.max_grading_ratio = 1.3;
-    cfg.padding = FaceSpec::uniform(2e-3);
-    cfg.pml_cells = FaceSpec::uniform(4);
+    cfg.policy.cells_per_wavelength = 15.0;
+    cfg.grid.max_grading_ratio = 1.3;
+    cfg.grid.padding = FaceSpec::uniform(2e-3);
+    cfg.policy.pml_cells = FaceSpec::uniform(4);
 
     let raster = RasterisedScene::build(&scene, &cfg, &RasteriseConfig::default()).unwrap();
 
@@ -121,9 +121,9 @@ fn curved_primitives_subcell_averaging_and_transformed_box() {
     );
 
     let mut cfg = MeshConfig::for_max_frequency(15e9);
-    cfg.cells_per_wavelength = 10.0;
-    cfg.max_grading_ratio = 1.3;
-    cfg.padding = FaceSpec::uniform(2e-3);
+    cfg.policy.cells_per_wavelength = 10.0;
+    cfg.grid.max_grading_ratio = 1.3;
+    cfg.grid.padding = FaceSpec::uniform(2e-3);
 
     let raster = RasterisedScene::build(
         &scene,
@@ -163,10 +163,10 @@ fn thirds_rule_places_grid_lines_one_third_inside_and_two_thirds_outside_2d_meta
 
     let delta_e = 0.6e-3;
     let mut cfg = MeshConfig::for_max_frequency(10e9);
-    cfg.cells_per_wavelength = 15.0;
-    cfg.max_grading_ratio = 1.3;
-    cfg.padding = FaceSpec::uniform(2e-3);
-    cfg.thirds_rule = ThirdsRuleConfig {
+    cfg.policy.cells_per_wavelength = 15.0;
+    cfg.grid.max_grading_ratio = 1.3;
+    cfg.grid.padding = FaceSpec::uniform(2e-3);
+    cfg.policy.thirds_rule = ThirdsRuleConfig {
         enabled: true,
         edge_resolution: Some(delta_e),
     };

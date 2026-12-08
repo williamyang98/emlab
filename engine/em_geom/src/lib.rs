@@ -21,7 +21,8 @@ pub use gpu_pack::{
 };
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
 pub use mesher::{
-    AxisIntervalOverride, FaceSpec, GradedGrid3D, MeshConfig, MeshDiagnostics, ThirdsRuleConfig,
+    AxisIntervalOverride, FaceSpec, GradedGrid3D, GridConfig, MeshConfig, MeshDiagnostics,
+    MeshPolicy, ThirdsRuleConfig, TimeDomainMeshPolicy,
 };
 pub use primitive::{Aabb, Primitive, sheet_point_to_3d, sheet_tangential_axes};
 pub use scene::{CsgOp, GeometryScene, PrimitiveMeshHint};

@@ -432,18 +432,18 @@ impl GeometryPage {
         let (scene, overrides) = self.build_preset_scene();
 
         let mut cfg = MeshConfig::for_max_frequency(self.f_max_ghz * 1e9);
-        cfg.f_min_hz = Some((self.f_min_ghz.min(self.f_max_ghz)) * 1e9);
-        cfg.cells_per_wavelength = self.cells_per_wavelength;
-        cfg.max_grading_ratio = self.max_grading_ratio;
-        cfg.padding = FaceSpec::uniform(self.padding_mm * 1e-3);
-        cfg.auto_pml_quarter_wave_padding = self.auto_pml_quarter_wave;
-        cfg.pml_cells = FaceSpec::uniform(self.pml_cells);
-        cfg.thirds_rule = ThirdsRuleConfig {
+        cfg.policy.f_min_hz = Some((self.f_min_ghz.min(self.f_max_ghz)) * 1e9);
+        cfg.policy.cells_per_wavelength = self.cells_per_wavelength;
+        cfg.grid.max_grading_ratio = self.max_grading_ratio;
+        cfg.grid.padding = FaceSpec::uniform(self.padding_mm * 1e-3);
+        cfg.policy.auto_pml_quarter_wave_padding = self.auto_pml_quarter_wave;
+        cfg.policy.pml_cells = FaceSpec::uniform(self.pml_cells);
+        cfg.policy.thirds_rule = ThirdsRuleConfig {
             enabled: self.thirds_rule_enabled,
             edge_resolution: None,
         };
-        cfg.overrides = overrides;
-        self.diagnostics = cfg.check_fdtd_guidelines();
+        cfg.grid.overrides = overrides;
+        self.diagnostics = cfg.diagnostics();
 
         let raster_cfg = RasteriseConfig {
             subcell_samples: self.subcell_samples,

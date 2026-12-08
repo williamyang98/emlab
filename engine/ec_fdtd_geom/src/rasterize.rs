@@ -74,7 +74,7 @@ pub struct RasterisedScene {
     pub pec_face_flags: Array3<u8>,
     /// Volumetric PEC edge overrides (populated when `solid_pec_as_lumped` is `true`).
     pub pec_lumped: Vec<LumpedElement>,
-    /// CPML boundary configuration matching `grid.pml_cells`.
+    /// CPML boundary configuration matching `grid.boundary_cells`.
     pub pml: PmlConfig,
 }
 
@@ -86,7 +86,7 @@ impl RasterisedScene {
         raster_config: &RasteriseConfig,
     ) -> FdtdGeomResult<Self> {
         let grid = GradedGrid3D::generate(scene, mesh_config)?;
-        let pml = pml_config(mesh_config);
+        let pml = pml_config(mesh_config.policy.pml_cells);
         Self::rasterise_onto(scene, grid, pml, raster_config)
     }
 

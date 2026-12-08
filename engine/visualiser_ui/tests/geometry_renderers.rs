@@ -48,9 +48,9 @@ fn build_sample_rf_scene() -> (GeometryScene, RasterisedScene) {
     );
 
     let mut cfg = MeshConfig::for_max_frequency(12e9);
-    cfg.cells_per_wavelength = 12.0;
-    cfg.max_grading_ratio = 1.25;
-    cfg.padding = FaceSpec::uniform(2e-3);
+    cfg.policy.cells_per_wavelength = 12.0;
+    cfg.grid.max_grading_ratio = 1.25;
+    cfg.grid.padding = FaceSpec::uniform(2e-3);
 
     let raster = RasterisedScene::build(&scene, &cfg, &RasteriseConfig::default()).unwrap();
     (scene, raster)

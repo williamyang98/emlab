@@ -1,7 +1,7 @@
 use cgmath::Vector3;
 use em_geom::{
-    AxisIntervalOverride, C0, FaceSpec, GeometryScene, GradedGrid3D, Material, MeshConfig,
-    Primitive, PrimitiveMeshHint,
+    AxisIntervalOverride, C0, FaceSpec, GeomResult, GeometryScene, GradedGrid3D, GridConfig,
+    Material, MeshConfig, MeshPolicy, Primitive, PrimitiveMeshHint,
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
@@ -26,14 +26,14 @@ fn cartesian_corners_and_edges_snap_to_yee_grid() {
     scene.add(Primitive::sheet_xy(1.6e-3, trace_x, trace_y), pec);
 
     let mut cfg = MeshConfig::for_max_frequency(10e9);
-    cfg.cells_per_wavelength = 15.0;
-    cfg.max_grading_ratio = 1.25;
-    cfg.padding = FaceSpec::new(
+    cfg.policy.cells_per_wavelength = 15.0;
+    cfg.grid.max_grading_ratio = 1.25;
+    cfg.grid.padding = FaceSpec::new(
         Vector3::new(5e-3, 0.0, 3e-3),
         Vector3::new(5e-3, 0.0, 8e-3),
     );
-    cfg.pml_cells = FaceSpec::uniform(6);
-    cfg.overrides
+    cfg.policy.pml_cells = FaceSpec::uniform(6);
+    cfg.grid.overrides
         .push(AxisIntervalOverride::min_cells(Axis3D::X, trace_x.0, trace_x.1, 6));
 
     let grid = GradedGrid3D::generate(&scene, &cfg).unwrap();
@@ -70,10 +70,10 @@ fn cartesian_corners_and_edges_snap_to_yee_grid() {
     for axis in Axis3D::ALL {
         let max_r = grid.max_ratio_on_axis(axis);
         assert!(
-            max_r <= cfg.max_grading_ratio * (1.0 + 1e-4),
+            max_r <= cfg.grid.max_grading_ratio * (1.0 + 1e-4),
             "Axis {} max ratio {max_r} exceeded {}",
             axis.label(),
-            cfg.max_grading_ratio
+            cfg.grid.max_grading_ratio
         );
         // Verify PML cells are strictly uniform at both ends.
         let ds = grid.spacing.get_axis(axis);
@@ -106,9 +106,9 @@ fn grading_ratio_holds_across_extreme_feature_scales() {
         );
 
         let mut cfg = MeshConfig::for_max_frequency(5e9);
-        cfg.cells_per_wavelength = 12.0;
-        cfg.max_grading_ratio = ratio;
-        cfg.padding = FaceSpec::uniform(30e-3);
+        cfg.policy.cells_per_wavelength = 12.0;
+        cfg.grid.max_grading_ratio = ratio;
+        cfg.grid.padding = FaceSpec::uniform(30e-3);
 
         let grid = GradedGrid3D::generate(&scene, &cfg).unwrap();
         for axis in Axis3D::ALL {
@@ -141,9 +141,9 @@ fn wavelength_rule_tightens_spacing_inside_high_er_dielectric() {
     let f_max = 10e9;
     let n_lambda = 15.0;
     let mut cfg = MeshConfig::for_max_frequency(f_max);
-    cfg.cells_per_wavelength = n_lambda;
-    cfg.max_grading_ratio = 1.3;
-    cfg.padding = FaceSpec::uniform(20e-3);
+    cfg.policy.cells_per_wavelength = n_lambda;
+    cfg.grid.max_grading_ratio = 1.3;
+    cfg.grid.padding = FaceSpec::uniform(20e-3);
 
     let grid = GradedGrid3D::generate(&scene, &cfg).unwrap();
     let max_diel_step = C0 / (f_max * 3.0 * n_lambda); // sqrt(9) = 3
@@ -168,17 +168,17 @@ fn rf_band_config_enforces_quarter_wave_pml_clearance_and_diagnostics() {
     let f_max = 10e9;
     let cfg = MeshConfig::for_rf_band(f_min, f_max);
     assert!(
-        cfg.check_fdtd_guidelines().is_clean(),
+        cfg.diagnostics().is_clean(),
         "for_rf_band defaults must satisfy all FDTD guidelines: {:?}",
-        cfg.check_fdtd_guidelines().warnings
+        cfg.diagnostics().warnings
     );
 
     let grid = GradedGrid3D::generate(&scene, &cfg).unwrap();
     let qwave = C0 / (4.0 * f_min); // 15 mm at 5 GHz
 
     // Distance from structure [0, 10mm] to inner PML interface must be >= lambda_max / 4.
-    let inner_x_lo = grid.lines.x[cfg.pml_cells.neg.x];
-    let inner_x_hi = grid.lines.x[grid.size.x - cfg.pml_cells.pos.x];
+    let inner_x_lo = grid.lines.x[cfg.policy.pml_cells.neg.x];
+    let inner_x_hi = grid.lines.x[grid.size.x - cfg.policy.pml_cells.pos.x];
     assert!(
         -inner_x_lo >= qwave * (1.0 - 1e-6),
         "-X PML clearance ({}) < lambda_max/4 ({qwave})",
@@ -192,14 +192,63 @@ fn rf_band_config_enforces_quarter_wave_pml_clearance_and_diagnostics() {
 
     // Violating guidelines should produce clear diagnostic warnings.
     let mut bad_cfg = MeshConfig::for_max_frequency(10e9);
-    bad_cfg.cells_per_wavelength = 8.0;
-    bad_cfg.max_grading_ratio = 2.5;
-    bad_cfg.pml_cells = FaceSpec::uniform(6);
-    bad_cfg.padding = FaceSpec::uniform(1e-3);
-    let diag = bad_cfg.check_fdtd_guidelines();
+    bad_cfg.policy.cells_per_wavelength = 8.0;
+    bad_cfg.grid.max_grading_ratio = 2.5;
+    bad_cfg.policy.pml_cells = FaceSpec::uniform(6);
+    bad_cfg.grid.padding = FaceSpec::uniform(1e-3);
+    let diag = bad_cfg.diagnostics();
     assert!(
         diag.warnings.len() >= 3,
         "Expected warnings for low cells/lambda, high grading ratio, and tight PML clearance; got {:?}",
         diag.warnings
     );
+}
+
+/// Minimal non-wave policy (as an electrostatic solver might use): a fixed step limit, no
+/// wavelength sizing, and a single boundary cell per face instead of a PML.
+struct FixedStepPolicy {
+    step: f64,
+}
+
+impl MeshPolicy for FixedStepPolicy {
+    fn validate(&self) -> GeomResult<()> {
+        Ok(())
+    }
+
+    fn max_step(&self, _: &GeometryScene, _: Axis3D, _: (f64, f64), _: &GridConfig) -> f64 {
+        self.step
+    }
+
+    fn boundary_cells(&self) -> FaceSpec<usize> {
+        FaceSpec::uniform(1)
+    }
+}
+
+#[test]
+fn custom_policy_drives_sizing_and_boundary_extrusion() {
+    let mut scene = GeometryScene::new();
+    // High-er material would force fine cells under the time-domain policy; this policy ignores
+    // wavelength entirely.
+    let alumina = scene
+        .add_material(Material::dielectric("Alumina", 9.0, 0.0, 1.0, [0.9, 0.9, 0.9, 0.6]))
+        .unwrap();
+    scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [10e-3, 10e-3, 10e-3]), alumina);
+
+    let grid_cfg = GridConfig {
+        max_grading_ratio: 1.0,
+        ..GridConfig::default()
+    };
+    let cfg = MeshConfig::new(grid_cfg, FixedStepPolicy { step: 2e-3 });
+    assert!(cfg.diagnostics().is_clean());
+
+    let grid = GradedGrid3D::generate(&scene, &cfg).unwrap();
+    assert_eq!(grid.boundary_cells, FaceSpec::uniform(1));
+    for axis in Axis3D::ALL {
+        // 5 interior cells of 2 mm plus one extruded boundary cell on each side.
+        assert_eq!(*grid.size.get_axis(axis), 7, "axis {}", axis.label());
+        let lines = grid.lines.get_axis(axis);
+        assert!((lines[0] + 2e-3).abs() < 1e-12);
+        assert!((lines[1]).abs() < 1e-12);
+        assert!((lines[6] - 10e-3).abs() < 1e-12);
+    }
 }

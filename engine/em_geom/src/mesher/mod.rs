@@ -1,38 +1,38 @@
+//! Automatic smoothly graded rectilinear grid generation.
+//!
+//! The mesher is split into a solver-neutral core and a per-solver [`MeshPolicy`]:
+//!
+//! - [`GridConfig`] holds the settings every solver shares (grading ratio, global cell-size
+//!   bounds, snapping, padding, explicit interval overrides).
+//! - A [`MeshPolicy`] adds the physics-specific rules (wavelength sizing, extra anchors, boundary
+//!   extrusion such as a PML, guideline diagnostics). [`TimeDomainMeshPolicy`] is the policy for
+//!   the time-domain EC-FDTD solver.
+//! - [`MeshConfig`] pairs the two, and [`GradedGrid3D::generate`] runs the core with the policy.
+
 mod anchors;
 mod grade_1d;
+mod policy;
+mod time_domain;
 
 use std::ops::Range;
 
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
+pub use policy::MeshPolicy;
+pub use time_domain::{ThirdsRuleConfig, TimeDomainMeshPolicy};
+
 use crate::{
-    constants::C0,
     error::{GeomError, GeomResult},
     mesher::{
         anchors::collect_axis_anchors,
-        grade_1d::{IntervalSpec, generate_graded_1d},
+        grade_1d::{IntervalSpec, extrude_and_build_lines, generate_graded_1d},
     },
     primitive::Aabb,
-    scene::{CsgOp, GeometryScene},
+    scene::GeometryScene,
 };
 
-/// Configuration for the FDTD Thirds Rule at 2D metal (`Primitive::Sheet` + `MaterialKind::Pec`)
-/// edges (@pitfall(PIT-007)).
-///
-/// At 2D metal edges, strong singular transverse electric fields cause naive on-edge grid lines
-/// to shift line impedance and effective permittivity. Placing a straddling cell `1/3` inside and
-/// `2/3` outside the metal edge significantly improves microstrip/patch accuracy.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct ThirdsRuleConfig {
-    /// Enables 1/3-inside / 2/3-outside straddling cells on interior 2D PEC sheet edges.
-    pub enabled: bool,
-    /// Optional explicit straddling cell width `delta_e` (meters). When `None`, derived
-    /// automatically from `min(sheet_span / 6.0, local_wavelength_step / 2.0)`.
-    pub edge_resolution: Option<f64>,
-}
-
-/// Non-fatal FDTD meshing guideline advisories produced by [`MeshConfig::check_fdtd_guidelines`].
+/// Non-fatal meshing guideline advisories produced by [`MeshConfig::diagnostics`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct MeshDiagnostics {
     pub warnings: Vec<String>,
@@ -128,108 +128,42 @@ impl AxisIntervalOverride {
     }
 }
 
-/// Parameters controlling automatic graded Yee-grid generation (@pitfall(PIT-007)).
+/// Solver-neutral settings for the rectilinear grid core.
 #[derive(Clone, Debug, PartialEq)]
-pub struct MeshConfig {
-    /// Maximum excited simulation frequency in Hz (defines shortest wavelength `lambda_min`).
-    pub f_max_hz: f64,
-    /// Optional lowest frequency of interest in Hz (defines `lambda_max = c0 / f_min` for
-    /// quarter-wave PML clearance checks and `auto_pml_quarter_wave_padding`).
-    pub f_min_hz: Option<f64>,
-    /// Target minimum number of cells per shortest local wavelength (`lambda_min / N`).
-    /// Must be `>= 10` for FDTD stability/dispersion; `>= 15` is recommended.
-    pub cells_per_wavelength: f64,
+pub struct GridConfig {
     /// Maximum allowed width ratio between any two adjacent cells (`>= 1.0`, keep `<= 2.0`).
+    /// Exactly `1.0` subdivides every interval uniformly at the finest required step.
     pub max_grading_ratio: f64,
     /// Optional global upper bound on cell width (meters).
     pub max_cell_size: Option<f64>,
-    /// Hard lower bound on target cell size (meters) to protect CFL timestep.
+    /// Hard lower bound on target cell size (meters), e.g. to protect an FDTD CFL timestep.
     pub min_cell_size: f64,
     /// Distance threshold below which nearby feature anchors merge into one grid line.
     pub snap_tolerance: f64,
-    /// Extra air padding (meters) added outside the scene's bounding box on each face.
+    /// Extra air padding (meters) added outside the scene's bounding box on each face. A policy
+    /// may raise this per face via [`MeshPolicy::min_padding`].
     pub padding: FaceSpec<f64>,
-    /// When `true` and `f_min_hz` is `Some(f_min)`, any face with `pml_cells > 0` automatically
-    /// receives at least `lambda_max / 4 = c0 / (4 * f_min)` air clearance to the PML.
-    pub auto_pml_quarter_wave_padding: bool,
-    /// Uniform CPML absorbing cells extruded outside the padded domain on each face.
-    pub pml_cells: FaceSpec<usize>,
-    /// Thirds Rule configuration for 2D metal (`Primitive::Sheet` + `Pec`) edges.
-    pub thirds_rule: ThirdsRuleConfig,
     /// Explicit per-axis interval overrides (`min_cells` / `max_step`).
     pub overrides: Vec<AxisIntervalOverride>,
 }
 
-impl MeshConfig {
-    /// Sensible defaults for a given maximum simulation frequency `f_max_hz`.
-    pub fn for_max_frequency(f_max_hz: f64) -> Self {
+impl Default for GridConfig {
+    /// `max_grading_ratio = 1.3`, no `max_cell_size`, `1 nm` minimum cell and snap tolerance,
+    /// no padding, no overrides.
+    fn default() -> Self {
         Self {
-            f_max_hz,
-            f_min_hz: None,
-            cells_per_wavelength: 15.0,
             max_grading_ratio: 1.3,
             max_cell_size: None,
             min_cell_size: 1e-9,
             snap_tolerance: 1e-9,
             padding: FaceSpec::uniform(0.0),
-            auto_pml_quarter_wave_padding: false,
-            pml_cells: FaceSpec::uniform(0),
-            thirds_rule: ThirdsRuleConfig::default(),
             overrides: Vec::new(),
         }
     }
+}
 
-    /// Precision RF band defaults (`f_min_hz..=f_max_hz`): `cells_per_wavelength = 15`,
-    /// `max_grading_ratio = 1.3`, automatic `lambda_max / 4` PML clearance, and the 2D metal
-    /// Thirds Rule enabled (@pitfall(PIT-007)).
-    pub fn for_rf_band(f_min_hz: f64, f_max_hz: f64) -> Self {
-        Self {
-            f_max_hz,
-            f_min_hz: Some(f_min_hz),
-            cells_per_wavelength: 15.0,
-            max_grading_ratio: 1.3,
-            max_cell_size: None,
-            min_cell_size: 1e-9,
-            snap_tolerance: 1e-9,
-            padding: FaceSpec::uniform(0.0),
-            auto_pml_quarter_wave_padding: true,
-            pml_cells: FaceSpec::uniform(8),
-            thirds_rule: ThirdsRuleConfig {
-                enabled: true,
-                edge_resolution: None,
-            },
-            overrides: Vec::new(),
-        }
-    }
-
+impl GridConfig {
     pub fn validate(&self) -> GeomResult<()> {
-        if !self.f_max_hz.is_finite() || self.f_max_hz <= 0.0 {
-            return Err(GeomError::InvalidMeshConfig(format!(
-                "f_max_hz must be finite and > 0 (got {})",
-                self.f_max_hz
-            )));
-        }
-        if let Some(f_min) = self.f_min_hz
-            && (!f_min.is_finite() || f_min <= 0.0 || f_min > self.f_max_hz)
-        {
-            return Err(GeomError::InvalidMeshConfig(format!(
-                "f_min_hz must be finite, > 0, and <= f_max_hz (got {f_min} vs {})",
-                self.f_max_hz
-            )));
-        }
-        if let Some(de) = self.thirds_rule.edge_resolution
-            && (!de.is_finite() || de <= 0.0)
-        {
-            return Err(GeomError::InvalidMeshConfig(format!(
-                "thirds_rule.edge_resolution must be finite and > 0 (got {de})"
-            )));
-        }
-        if !self.cells_per_wavelength.is_finite() || self.cells_per_wavelength <= 0.0 {
-            return Err(GeomError::InvalidMeshConfig(format!(
-                "cells_per_wavelength must be finite and > 0 (got {})",
-                self.cells_per_wavelength
-            )));
-        }
         if !self.max_grading_ratio.is_finite() || self.max_grading_ratio < 1.0 {
             return Err(GeomError::InvalidMeshConfig(format!(
                 "max_grading_ratio must be finite and >= 1.0 (got {})",
@@ -270,90 +204,73 @@ impl MeshConfig {
         Ok(())
     }
 
-    /// Effective per-face air padding (meters), incorporating `lambda_max / 4` PML clearance
-    /// when `auto_pml_quarter_wave_padding` and `f_min_hz` are set (@pitfall(PIT-007)).
-    pub fn effective_padding(&self) -> FaceSpec<f64> {
-        let qwave = if self.auto_pml_quarter_wave_padding {
-            self.f_min_hz.map_or(0.0, |f_min| C0 / (4.0 * f_min))
-        } else {
-            0.0
-        };
+    /// Per-face padding raised to at least `min` on each face.
+    pub fn padding_at_least(&self, min: FaceSpec<f64>) -> FaceSpec<f64> {
         let mut neg = self.padding.neg;
         let mut pos = self.padding.pos;
         for axis in Axis3D::ALL {
-            let (pml_n, pml_p) = self.pml_cells.axis(axis);
-            if pml_n > 0 {
-                let p = neg.get_axis_mut(axis);
-                *p = p.max(qwave);
-            }
-            if pml_p > 0 {
-                let p = pos.get_axis_mut(axis);
-                *p = p.max(qwave);
-            }
+            let (min_n, min_p) = min.axis(axis);
+            let n = neg.get_axis_mut(axis);
+            *n = n.max(min_n);
+            let p = pos.get_axis_mut(axis);
+            *p = p.max(min_p);
         }
         FaceSpec::new(neg, pos)
     }
+}
 
-    /// Checks this configuration against standard 3D FDTD meshing guidelines (@pitfall(PIT-007))
-    /// and returns any non-fatal advisories.
-    pub fn check_fdtd_guidelines(&self) -> MeshDiagnostics {
-        let mut warnings = Vec::new();
-        if self.cells_per_wavelength < 10.0 {
-            warnings.push(format!(
-                "cells_per_wavelength ({:.1}) is below the FDTD minimum of 10 (recommended >= 15); expect severe numerical dispersion",
-                self.cells_per_wavelength
-            ));
-        } else if self.cells_per_wavelength < 15.0 {
-            warnings.push(format!(
-                "cells_per_wavelength ({:.1}) is below the recommended 15 cells/lambda_min",
-                self.cells_per_wavelength
-            ));
-        }
-        if self.max_grading_ratio > 2.0 {
-            warnings.push(format!(
-                "max_grading_ratio ({:.2}) exceeds 2.0; neighboring cells should not differ by more than ~2x to avoid spurious reflections",
-                self.max_grading_ratio
-            ));
-        }
-        let eff_pad = self.effective_padding();
-        let ref_freq = self.f_min_hz.unwrap_or(self.f_max_hz);
-        let qwave = C0 / (4.0 * ref_freq);
-        for axis in Axis3D::ALL {
-            let (pml_n, pml_p) = self.pml_cells.axis(axis);
-            let (pad_n, pad_p) = eff_pad.axis(axis);
-            if pml_n > 0 && pad_n < qwave * (1.0 - 1e-6) {
-                warnings.push(format!(
-                    "-{} PML clearance ({:.2} mm) is below lambda/4 ({:.2} mm at {:.2} GHz)",
-                    axis.label(),
-                    pad_n * 1e3,
-                    qwave * 1e3,
-                    ref_freq * 1e-9
-                ));
-            }
-            if pml_p > 0 && pad_p < qwave * (1.0 - 1e-6) {
-                warnings.push(format!(
-                    "+{} PML clearance ({:.2} mm) is below lambda/4 ({:.2} mm at {:.2} GHz)",
-                    axis.label(),
-                    pad_p * 1e3,
-                    qwave * 1e3,
-                    ref_freq * 1e-9
-                ));
-            }
-        }
-        MeshDiagnostics { warnings }
+/// Grid generation settings: solver-neutral [`GridConfig`] plus a solver-specific
+/// [`MeshPolicy`] (time-domain FDTD by default) (@pitfall(PIT-007)).
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshConfig<P = TimeDomainMeshPolicy> {
+    pub grid: GridConfig,
+    pub policy: P,
+}
+
+impl<P: MeshPolicy> MeshConfig<P> {
+    pub fn new(grid: GridConfig, policy: P) -> Self {
+        Self { grid, policy }
     }
 
-    /// Maximum free-space cell spacing `c0 / (f_max * cells_per_wavelength)`.
-    pub fn free_space_max_step(&self) -> f64 {
-        let h = C0 / (self.f_max_hz * self.cells_per_wavelength);
-        match self.max_cell_size {
-            Some(cap) => h.min(cap),
-            None => h,
-        }
+    pub fn validate(&self) -> GeomResult<()> {
+        self.policy.validate()?;
+        self.grid.validate()
+    }
+
+    /// Effective per-face air padding (meters): [`GridConfig::padding`] raised to the policy's
+    /// [`MeshPolicy::min_padding`] (e.g. `lambda_max / 4` PML clearance, @pitfall(PIT-007)).
+    pub fn effective_padding(&self) -> FaceSpec<f64> {
+        self.grid.padding_at_least(self.policy.min_padding())
+    }
+
+    /// Non-fatal guideline advisories from the policy (for time-domain FDTD: cells per
+    /// wavelength, grading ratio, and PML clearance).
+    pub fn diagnostics(&self) -> MeshDiagnostics {
+        self.policy.diagnostics(&self.grid)
     }
 }
 
-/// Generated 3D rectilinear Yee grid in physical coordinates (meters).
+impl MeshConfig<TimeDomainMeshPolicy> {
+    /// Time-domain FDTD defaults for a maximum simulation frequency `f_max_hz`
+    /// ([`GridConfig::default`] + [`TimeDomainMeshPolicy::for_max_frequency`]).
+    pub fn for_max_frequency(f_max_hz: f64) -> Self {
+        Self::new(
+            GridConfig::default(),
+            TimeDomainMeshPolicy::for_max_frequency(f_max_hz),
+        )
+    }
+
+    /// Time-domain FDTD precision RF band defaults ([`GridConfig::default`] +
+    /// [`TimeDomainMeshPolicy::for_rf_band`]) (@pitfall(PIT-007)).
+    pub fn for_rf_band(f_min_hz: f64, f_max_hz: f64) -> Self {
+        Self::new(
+            GridConfig::default(),
+            TimeDomainMeshPolicy::for_rf_band(f_min_hz, f_max_hz),
+        )
+    }
+}
+
+/// Generated 3D rectilinear grid in physical coordinates (meters).
 #[derive(Clone, Debug, PartialEq)]
 pub struct GradedGrid3D {
     pub size: Vector3<usize>,
@@ -361,13 +278,16 @@ pub struct GradedGrid3D {
     pub spacing: Vector3<Vec<f64>>,
     /// Per-axis cumulative grid line coordinates (`len == size[axis] + 1`).
     pub lines: Vector3<Vec<f64>>,
-    /// PML cell counts extruded at the boundaries of each axis.
-    pub pml_cells: FaceSpec<usize>,
+    /// Cells the policy extruded outside the padded domain on each face (the PML for
+    /// time-domain grids). They are included in `size`, `spacing`, and `lines`, so index `0`
+    /// lies inside the `-` boundary layer.
+    pub boundary_cells: FaceSpec<usize>,
 }
 
 impl GradedGrid3D {
-    /// Generates a smoothly graded 3D Yee grid for `scene` according to `config`.
-    pub fn generate(scene: &GeometryScene, config: &MeshConfig) -> GeomResult<Self> {
+    /// Generates a smoothly graded 3D grid for `scene`: the generic core places anchors, sizes
+    /// and grades every interval, and `config.policy` supplies the physics-specific rules.
+    pub fn generate<P: MeshPolicy>(scene: &GeometryScene, config: &MeshConfig<P>) -> GeomResult<Self> {
         scene.validate()?;
         config.validate()?;
 
@@ -382,7 +302,8 @@ impl GradedGrid3D {
         let mut lines = Vector3::new(Vec::new(), Vec::new(), Vec::new());
 
         for axis in Axis3D::ALL {
-            let (dx, axis_lines) = generate_axis(scene, config, padded_domain, axis)?;
+            let (dx, axis_lines) =
+                generate_axis(scene, &config.grid, &config.policy, padded_domain, axis)?;
             *spacing.get_axis_mut(axis) = dx;
             *lines.get_axis_mut(axis) = axis_lines;
         }
@@ -392,11 +313,12 @@ impl GradedGrid3D {
             size,
             spacing,
             lines,
-            pml_cells: config.pml_cells,
+            boundary_cells: config.policy.boundary_cells(),
         })
     }
 
-    /// Physical domain AABB spanned by the generated grid (including any extruded PML).
+    /// Physical domain AABB spanned by the generated grid (including any extruded boundary
+    /// cells).
     pub fn bounds(&self) -> Aabb {
         Aabb::new(
             Vector3::new(
@@ -438,7 +360,7 @@ impl GradedGrid3D {
         }
     }
 
-    /// Maps a physical interval `[lo, hi]` along `axis` to the half-open Yee cell index range.
+    /// Maps a physical interval `[lo, hi]` along `axis` to the half-open cell index range.
     pub fn span_to_cell_range(&self, axis: Axis3D, lo: f64, hi: f64) -> Range<usize> {
         let (i0, _) = self.nearest_line(axis, lo);
         let (i1, _) = self.nearest_line(axis, hi);
@@ -455,23 +377,23 @@ impl GradedGrid3D {
     }
 }
 
-fn generate_axis(
+fn generate_axis<P: MeshPolicy + ?Sized>(
     scene: &GeometryScene,
-    config: &MeshConfig,
+    grid: &GridConfig,
+    policy: &P,
     padded_domain: Aabb,
     axis: Axis3D,
 ) -> GeomResult<(Vec<f64>, Vec<f64>)> {
     // Collect explicit override endpoints along this axis.
     let mut override_coords = Vec::new();
-    for ov in &config.overrides {
+    for ov in &grid.overrides {
         if ov.axis == axis {
             override_coords.push(ov.start);
             override_coords.push(ov.end);
         }
     }
 
-    let base_air_step = config.free_space_max_step();
-    let anchors = collect_axis_anchors(scene, axis, padded_domain, &override_coords, config)?;
+    let anchors = collect_axis_anchors(scene, axis, padded_domain, &override_coords, grid, policy)?;
 
     let m = anchors.len() - 1;
     let mut intervals = Vec::with_capacity(m);
@@ -482,56 +404,46 @@ fn generate_axis(
         let length = b - a;
         let mid = 0.5 * (a + b);
 
-        // 1. Local material wavelength limit: find max refractive index among primitives whose
-        //    AABB overlaps this interval on `axis`.
-        let mut max_n = 1.0f64;
-        let mut max_step = base_air_step;
+        let mut max_step = grid.max_cell_size.unwrap_or(f64::INFINITY);
         let mut min_cells = 1usize;
 
+        // 1. Per-primitive mesh hints across each overlapping primitive's full span on this axis.
         for op in scene.ops() {
+            let Some(hint) = op.mesh_hint() else {
+                continue;
+            };
             let (p_lo, p_hi) = op.primitive().aabb().axis_range(axis);
-            let overlaps = mid >= p_lo - config.snap_tolerance && mid <= p_hi + config.snap_tolerance;
-            if !overlaps {
+            let overlaps = mid >= p_lo - grid.snap_tolerance && mid <= p_hi + grid.snap_tolerance;
+            let span = p_hi - p_lo;
+            if !overlaps || span <= grid.snap_tolerance {
                 continue;
             }
-            if let CsgOp::Add { material, .. } = op
-                && let Some(mat) = scene.material(*material)
-            {
-                max_n = max_n.max(mat.kind.refractive_index());
-            }
-            // Apply per-primitive mesh hints across the primitive's full span on this axis.
-            if let Some(hint) = op.mesh_hint() {
-                let span = p_hi - p_lo;
-                if span > config.snap_tolerance {
-                    if let Some(n_cells) = *hint.min_cells.get_axis(axis) {
-                        max_step = max_step.min(span / (n_cells as f64));
-                        if (a - p_lo).abs() <= config.snap_tolerance
-                            && (b - p_hi).abs() <= config.snap_tolerance
-                        {
-                            min_cells = min_cells.max(n_cells);
-                        }
-                    }
-                    if let Some(step) = *hint.max_step.get_axis(axis) {
-                        max_step = max_step.min(step);
-                    }
+            if let Some(n_cells) = *hint.min_cells.get_axis(axis) {
+                max_step = max_step.min(span / (n_cells as f64));
+                if (a - p_lo).abs() <= grid.snap_tolerance && (b - p_hi).abs() <= grid.snap_tolerance
+                {
+                    min_cells = min_cells.max(n_cells);
                 }
+            }
+            if let Some(step) = *hint.max_step.get_axis(axis) {
+                max_step = max_step.min(step);
             }
         }
 
-        let wavelength_step = C0 / (config.f_max_hz * max_n * config.cells_per_wavelength);
-        max_step = max_step.min(wavelength_step);
+        // 2. Physics-driven limit from the solver policy (e.g. local wavelength).
+        max_step = max_step.min(policy.max_step(scene, axis, (a, b), grid));
 
-        // 2. Apply explicit AxisIntervalOverrides covering this interval.
-        for ov in &config.overrides {
+        // 3. Explicit AxisIntervalOverrides covering this interval.
+        for ov in &grid.overrides {
             if ov.axis != axis {
                 continue;
             }
-            if mid >= ov.start - config.snap_tolerance && mid <= ov.end + config.snap_tolerance {
+            if mid >= ov.start - grid.snap_tolerance && mid <= ov.end + grid.snap_tolerance {
                 let ov_span = ov.end - ov.start;
                 if let Some(n_cells) = ov.min_cells {
                     max_step = max_step.min(ov_span / (n_cells as f64));
-                    if (a - ov.start).abs() <= config.snap_tolerance
-                        && (b - ov.end).abs() <= config.snap_tolerance
+                    if (a - ov.start).abs() <= grid.snap_tolerance
+                        && (b - ov.end).abs() <= grid.snap_tolerance
                     {
                         min_cells = min_cells.max(n_cells);
                     }
@@ -542,7 +454,7 @@ fn generate_axis(
             }
         }
 
-        max_step = max_step.max(config.min_cell_size);
+        max_step = max_step.max(grid.min_cell_size);
         intervals.push(IntervalSpec {
             length,
             max_step,
@@ -550,13 +462,7 @@ fn generate_axis(
         });
     }
 
-    let (pml_neg, pml_pos) = config.pml_cells.axis(axis);
-    generate_graded_1d(
-        &anchors,
-        &intervals,
-        config.max_grading_ratio,
-        pml_neg,
-        pml_pos,
-        axis.label(),
-    )
+    let inner_dx = generate_graded_1d(&anchors, &intervals, grid.max_grading_ratio, axis.label())?;
+    let (neg, pos) = policy.boundary_cells().axis(axis);
+    Ok(extrude_and_build_lines(anchors[0], inner_dx, neg, pos))
 }
