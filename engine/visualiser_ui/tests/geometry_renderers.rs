@@ -67,7 +67,7 @@ fn csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
         let bg = [0.04, 0.05, 0.08, 1.0];
         let bg_u8 = [10, 13, 20];
 
-        let bounds = raster.grid.bounds();
+        let bounds = raster.grid().bounds();
         let bmin = Vector3::new(bounds.min.x as f32, bounds.min.y as f32, bounds.min.z as f32);
         let bmax = Vector3::new(bounds.max.x as f32, bounds.max.y as f32, bounds.max.z as f32);
 

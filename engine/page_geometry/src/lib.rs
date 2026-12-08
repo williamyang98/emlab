@@ -12,7 +12,7 @@ use ec_fdtd_geom::{RasteriseConfig, RasterisedScene};
 use em_geom::{
     Aabb, AxisIntervalOverride, CsgOp, FaceSpec, GeometryScene, GpuMaterialVisual, Material,
     MaterialId, MaterialKind, MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT,
-    Primitive, PrimitiveMeshHint, ThirdsRuleConfig, pack_materials,
+    Primitive, PrimitiveMeshHint, RasterConfig, ThirdsRuleConfig, pack_materials,
 };
 use gpu_common::primitives::Axis3D;
 use visualiser_ui::{
@@ -446,7 +446,10 @@ impl GeometryPage {
         self.diagnostics = cfg.diagnostics();
 
         let raster_cfg = RasteriseConfig {
-            subcell_samples: self.subcell_samples,
+            raster: RasterConfig {
+                subcell_samples: self.subcell_samples,
+                ..RasterConfig::default()
+            },
             ..RasteriseConfig::default()
         };
 
@@ -468,31 +471,31 @@ impl GeometryPage {
 
         let min_sp = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min) * 1e3;
         let max_sp = |v: &[f64]| v.iter().copied().fold(0.0f64, f64::max) * 1e3;
-        let sz = raster.grid.size;
+        let sz = raster.grid().size;
         self.summary = Some(GridSummary {
             size: sz,
             total_cells: sz.x * sz.y * sz.z,
             min_spacing_mm: Vector3::new(
-                min_sp(&raster.grid.spacing.x),
-                min_sp(&raster.grid.spacing.y),
-                min_sp(&raster.grid.spacing.z),
+                min_sp(&raster.grid().spacing.x),
+                min_sp(&raster.grid().spacing.y),
+                min_sp(&raster.grid().spacing.z),
             ),
             max_spacing_mm: Vector3::new(
-                max_sp(&raster.grid.spacing.x),
-                max_sp(&raster.grid.spacing.y),
-                max_sp(&raster.grid.spacing.z),
+                max_sp(&raster.grid().spacing.x),
+                max_sp(&raster.grid().spacing.y),
+                max_sp(&raster.grid().spacing.z),
             ),
             max_ratio: Vector3::new(
-                raster.grid.max_ratio_on_axis(Axis3D::X),
-                raster.grid.max_ratio_on_axis(Axis3D::Y),
-                raster.grid.max_ratio_on_axis(Axis3D::Z),
+                raster.grid().max_ratio_on_axis(Axis3D::X),
+                raster.grid().max_ratio_on_axis(Axis3D::Y),
+                raster.grid().max_ratio_on_axis(Axis3D::Z),
             ),
             dt_ps,
             pec_sheet_count: raster.pec_sheets.len(),
         });
         self.last_error = None;
 
-        let bounds = raster.grid.bounds();
+        let bounds = raster.grid().bounds();
         let bmin = Vector3::new(bounds.min.x as f32, bounds.min.y as f32, bounds.min.z as f32);
         let bmax = Vector3::new(bounds.max.x as f32, bounds.max.y as f32, bounds.max.z as f32);
         self.scene_bounds = (bmin, bmax);

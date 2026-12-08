@@ -7,6 +7,7 @@ description = "Solver-neutral 3D CSG geometry declaration, rectilinear grid mesh
 [dependencies]
 bytemuck = { workspace = true }
 cgmath = { workspace = true }
+ndarray = { workspace = true }
 thiserror = { workspace = true }
 # local workspace crates
 gpu_common = { path = "../gpu_common" }

@@ -1,9 +1,10 @@
 //! Solver-neutral, pure-CPU 3D CSG geometry declaration, automatic smoothly graded rectilinear
-//! grid meshing, and GPU-ready visualisation buffers.
+//! grid meshing, material rasterisation, and GPU-ready visualisation buffers.
 //!
-//! This crate deliberately depends on no solver. Each solver gets its own adapter crate that
-//! lowers a [`GeometryScene`] into that solver's setup (for the time-domain equivalent-circuit
-//! FDTD solver, see `ec_fdtd_geom`).
+//! This crate deliberately depends on no solver. The pipeline is
+//! [`GeometryScene`] → [`GradedGrid3D`] (via a [`MeshPolicy`]) → [`SceneRaster`], and each
+//! solver gets its own adapter crate that lowers a [`SceneRaster`] into that solver's setup (for
+//! the time-domain equivalent-circuit FDTD solver, see `ec_fdtd_geom`).
 
 pub mod constants;
 pub mod error;
@@ -11,6 +12,7 @@ pub mod gpu_pack;
 pub mod material;
 pub mod mesher;
 pub mod primitive;
+pub mod raster;
 pub mod scene;
 
 pub use constants::{AIR_EPSILON_R, C0, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R};
@@ -25,4 +27,5 @@ pub use mesher::{
     MeshPolicy, ThirdsRuleConfig, TimeDomainMeshPolicy,
 };
 pub use primitive::{Aabb, Primitive, sheet_point_to_3d, sheet_tangential_axes};
+pub use raster::{MixedCells, RasterConfig, SceneRaster, SheetPlane};
 pub use scene::{CsgOp, GeometryScene, PrimitiveMeshHint};

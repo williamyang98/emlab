@@ -802,6 +802,7 @@ dependencies = [
  "bytemuck",
  "cgmath",
  "gpu_common",
+ "ndarray",
  "thiserror 2.0.21",
 ]
 

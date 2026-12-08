@@ -1,4 +1,6 @@
-use std::collections::BTreeSet;
+//! Lowers a solver-neutral [`SceneRaster`] into equivalent-circuit FDTD inputs: subcell-averaged
+//! ε/σ/μ, zero-thickness `PecSheet` rectangles, volumetric PEC edge overrides, and the CPML
+//! config, then exports a validated [`ec_fdtd_3d::Setup`].
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
@@ -6,10 +8,9 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
 };
 use em_geom::{
-    CsgOp, GeomError, GeomResult, GeometryScene, GradedGrid3D, MaterialId, MaterialKind,
-    MeshConfig, Primitive, sheet_tangential_axes,
+    GeometryScene, GradedGrid3D, MaterialId, MaterialKind, MeshConfig, RasterConfig, SceneRaster,
 };
-use gpu_common::primitives::{AsNdArrayShape, Axis3D, HasAxis3D};
+use gpu_common::primitives::{AsNdArrayShape, Axis3D};
 use ndarray::{Array1, Array3};
 
 use crate::{error::FdtdGeomResult, pml::pml_config};
@@ -19,24 +20,21 @@ pub const PEC_FACE_NEG_X: u8 = 1 << 0;
 pub const PEC_FACE_NEG_Y: u8 = 1 << 1;
 pub const PEC_FACE_NEG_Z: u8 = 1 << 2;
 
-/// Controls how a [`GeometryScene`] is rasterised onto a [`GradedGrid3D`].
+/// Controls how a [`GeometryScene`] is rasterised and lowered onto a Yee grid.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RasteriseConfig {
-    /// Subcell midpoint quadrature samples per axis (`1` = cell center, `2` = 2×2×2, `4` = 4×4×4).
-    pub subcell_samples: usize,
+    /// Solver-neutral sampling settings (subcell samples, sheet snapping tolerance).
+    pub raster: RasterConfig,
     /// When `true`, volumetric `MaterialKind::Pec` cells emit exact `LumpedKind::Pec` edge
     /// overrides on `Setup`; when `false`, they fall back to `COPPER_SIGMA` conductivity.
     pub solid_pec_as_lumped: bool,
-    /// Coordinate tolerance for snapping `Primitive::Sheet` planes to grid lines.
-    pub sheet_tolerance: f64,
 }
 
 impl Default for RasteriseConfig {
     fn default() -> Self {
         Self {
-            subcell_samples: 1,
+            raster: RasterConfig::default(),
             solid_pec_as_lumped: true,
-            sheet_tolerance: 1e-7,
         }
     }
 }
@@ -56,12 +54,11 @@ pub struct PackedYeeGrid {
     pub cell_data: Vec<u32>,
 }
 
-/// Result of rasterising a [`GeometryScene`] onto a [`GradedGrid3D`].
+/// A [`SceneRaster`] lowered into FDTD inputs.
 #[derive(Clone, Debug)]
 pub struct RasterisedScene {
-    pub grid: GradedGrid3D,
-    /// Per-cell material ID (`shape = [nz, ny, nx]`).
-    pub cell_materials: Array3<u16>,
+    /// The solver-neutral raster this was lowered from (grid, cell materials, sheet planes).
+    pub raster: SceneRaster,
     /// Cell-centered relative permittivity (`shape = [nz, ny, nx]`).
     pub epsilon_r: Array3<f32>,
     /// Cell-centered conductivity in S/m (`shape = [nz, ny, nx]`).
@@ -79,112 +76,45 @@ pub struct RasterisedScene {
 }
 
 impl RasterisedScene {
-    /// Generates a graded grid via [`GradedGrid3D::generate`] and rasterises `scene` onto it.
+    /// Generates a graded grid with the time-domain `mesh_config`, rasterises `scene` onto it,
+    /// and lowers the result.
     pub fn build(
         scene: &GeometryScene,
         mesh_config: &MeshConfig,
-        raster_config: &RasteriseConfig,
+        config: &RasteriseConfig,
     ) -> FdtdGeomResult<Self> {
         let grid = GradedGrid3D::generate(scene, mesh_config)?;
         let pml = pml_config(mesh_config.policy.pml_cells);
-        Self::rasterise_onto(scene, grid, pml, raster_config)
+        Self::rasterise_onto(scene, grid, pml, config)
     }
 
-    /// Rasterises `scene` onto an already-generated [`GradedGrid3D`].
+    /// Rasterises `scene` onto an already-generated grid and lowers the result.
     pub fn rasterise_onto(
         scene: &GeometryScene,
         grid: GradedGrid3D,
         pml: PmlConfig,
         config: &RasteriseConfig,
     ) -> FdtdGeomResult<Self> {
-        scene.validate()?;
-        if config.subcell_samples == 0 {
-            return Err(GeomError::Rasterise("subcell_samples must be >= 1".to_owned()).into());
-        }
+        let raster = SceneRaster::rasterise_onto(scene, grid, &config.raster)?;
+        Ok(Self::lower(scene, raster, pml, config.solid_pec_as_lumped))
+    }
 
-        let shape = grid.size.into_ndarray_shape();
-        let mut cell_materials = Array3::<u16>::zeros(shape);
-        let mut epsilon_r = Array3::<f32>::from_elem(shape, AIR_EPSILON_R);
-        let mut sigma_k = Array3::<f32>::zeros(shape);
-        let mut mu_r = Array3::<f32>::from_elem(shape, VACUUM_MU_R);
-        let mut pec_face_flags = Array3::<u8>::zeros(shape);
-
-        let n_sub = config.subcell_samples;
-        let inv_n = 1.0 / (n_sub as f64);
-        let total_sub = (n_sub * n_sub * n_sub) as f64;
-
-        // 1. Rasterise volumetric cells.
-        for k in 0..grid.size.z {
-            let z0 = grid.lines.z[k];
-            let dz = grid.spacing.z[k];
-            for j in 0..grid.size.y {
-                let y0 = grid.lines.y[j];
-                let dy = grid.spacing.y[j];
-                for i in 0..grid.size.x {
-                    let x0 = grid.lines.x[i];
-                    let dx = grid.spacing.x[i];
-
-                    if n_sub == 1 {
-                        let p = Vector3::new(x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz);
-                        let mat_id = scene.eval_volume_material(p);
-                        cell_materials[[k, j, i]] = mat_id.0;
-                        let (er, sk, mr) = material_cell_props(scene, mat_id, config);
-                        epsilon_r[[k, j, i]] = er;
-                        sigma_k[[k, j, i]] = sk;
-                        mu_r[[k, j, i]] = mr;
-                    } else {
-                        let mut sum_er = 0.0f64;
-                        let mut sum_sk = 0.0f64;
-                        let mut sum_mr = 0.0f64;
-                        let mut counts: Vec<(u16, usize)> = Vec::new();
-
-                        for sz in 0..n_sub {
-                            let pz = z0 + ((sz as f64) + 0.5) * inv_n * dz;
-                            for sy in 0..n_sub {
-                                let py = y0 + ((sy as f64) + 0.5) * inv_n * dy;
-                                for sx in 0..n_sub {
-                                    let px = x0 + ((sx as f64) + 0.5) * inv_n * dx;
-                                    let mat_id = scene.eval_volume_material(Vector3::new(px, py, pz));
-                                    let (er, sk, mr) = material_cell_props(scene, mat_id, config);
-                                    sum_er += er as f64;
-                                    sum_sk += sk as f64;
-                                    sum_mr += mr as f64;
-                                    if let Some(entry) = counts.iter_mut().find(|(id, _)| *id == mat_id.0) {
-                                        entry.1 += 1;
-                                    } else {
-                                        counts.push((mat_id.0, 1));
-                                    }
-                                }
-                            }
-                        }
-
-                        // Majority material ID (ties broken toward higher/later material ID).
-                        let dominant = counts
-                            .into_iter()
-                            .max_by_key(|&(id, count)| (count, id))
-                            .map_or(0, |(id, _)| id);
-                        cell_materials[[k, j, i]] = dominant;
-                        epsilon_r[[k, j, i]] = (sum_er / total_sub) as f32;
-                        sigma_k[[k, j, i]] = (sum_sk / total_sub) as f32;
-                        mu_r[[k, j, i]] = (sum_mr / total_sub) as f32;
-                    }
-                }
-            }
-        }
-
-        // 2. Rasterise zero-thickness 2D PEC sheets onto exact Yee planes.
-        let pec_sheets = rasterise_pec_sheets(scene, &grid, config.sheet_tolerance, &mut pec_face_flags)?;
-
-        // 3. Emit run-length-merged volumetric PEC LumpedElements if requested.
-        let pec_lumped = if config.solid_pec_as_lumped {
-            build_solid_pec_lumped(scene, &cell_materials, grid.size)
+    /// Lowers an existing solver-neutral `raster` of `scene` into FDTD inputs.
+    pub fn lower(
+        scene: &GeometryScene,
+        raster: SceneRaster,
+        pml: PmlConfig,
+        solid_pec_as_lumped: bool,
+    ) -> Self {
+        let (epsilon_r, sigma_k, mu_r) = lower_cell_properties(scene, &raster, solid_pec_as_lumped);
+        let (pec_sheets, pec_face_flags) = lower_pec_sheets(scene, &raster);
+        let pec_lumped = if solid_pec_as_lumped {
+            build_solid_pec_lumped(scene, &raster.cell_materials, raster.grid.size)
         } else {
             Vec::new()
         };
-
-        Ok(Self {
-            grid,
-            cell_materials,
+        Self {
+            raster,
             epsilon_r,
             sigma_k,
             mu_r,
@@ -192,15 +122,26 @@ impl RasterisedScene {
             pec_face_flags,
             pec_lumped,
             pml,
-        })
+        }
+    }
+
+    /// The Yee grid (including extruded PML cells).
+    pub fn grid(&self) -> &GradedGrid3D {
+        &self.raster.grid
+    }
+
+    /// Dominant material ID per cell (`shape = [nz, ny, nx]`).
+    pub fn cell_materials(&self) -> &Array3<u16> {
+        &self.raster.cell_materials
     }
 
     /// Exports this rasterised scene into a validated pure-CPU [`ec_fdtd_3d::Setup`].
     pub fn to_setup(&self, courant_number: f64) -> FdtdGeomResult<Setup> {
-        let mut setup = Setup::new(self.grid.size);
-        let dx = Array1::from_vec(self.grid.spacing.x.iter().map(|&v| v as f32).collect());
-        let dy = Array1::from_vec(self.grid.spacing.y.iter().map(|&v| v as f32).collect());
-        let dz = Array1::from_vec(self.grid.spacing.z.iter().map(|&v| v as f32).collect());
+        let grid = self.grid();
+        let mut setup = Setup::new(grid.size);
+        let dx = Array1::from_vec(grid.spacing.x.iter().map(|&v| v as f32).collect());
+        let dy = Array1::from_vec(grid.spacing.y.iter().map(|&v| v as f32).collect());
+        let dz = Array1::from_vec(grid.spacing.z.iter().map(|&v| v as f32).collect());
         setup.set_spacing(dx, dy, dz)?;
         setup.set_courant_number(courant_number)?;
         setup.epsilon_r = self.epsilon_r.clone();
@@ -219,25 +160,27 @@ impl RasterisedScene {
 
     /// Packs the non-uniform Yee grid and cell material/PEC flags for GPU DDA raystepping.
     pub fn pack_for_gpu(&self) -> PackedYeeGrid {
-        let nx = self.grid.size.x;
-        let ny = self.grid.size.y;
-        let nz = self.grid.size.z;
+        let grid = self.grid();
+        let nx = grid.size.x;
+        let ny = grid.size.y;
+        let nz = grid.size.z;
 
         let x_offset = 0u32;
-        let y_offset = self.grid.lines.x.len() as u32;
-        let z_offset = y_offset + (self.grid.lines.y.len() as u32);
+        let y_offset = grid.lines.x.len() as u32;
+        let z_offset = y_offset + (grid.lines.y.len() as u32);
 
         let mut grid_lines =
-            Vec::with_capacity(self.grid.lines.x.len() + self.grid.lines.y.len() + self.grid.lines.z.len());
-        grid_lines.extend(self.grid.lines.x.iter().map(|&v| v as f32));
-        grid_lines.extend(self.grid.lines.y.iter().map(|&v| v as f32));
-        grid_lines.extend(self.grid.lines.z.iter().map(|&v| v as f32));
+            Vec::with_capacity(grid.lines.x.len() + grid.lines.y.len() + grid.lines.z.len());
+        grid_lines.extend(grid.lines.x.iter().map(|&v| v as f32));
+        grid_lines.extend(grid.lines.y.iter().map(|&v| v as f32));
+        grid_lines.extend(grid.lines.z.iter().map(|&v| v as f32));
 
+        let cell_materials = self.cell_materials();
         let mut cell_data = Vec::with_capacity(nx * ny * nz);
         for k in 0..nz {
             for j in 0..ny {
                 for i in 0..nx {
-                    let mat = self.cell_materials[[k, j, i]] as u32;
+                    let mat = cell_materials[[k, j, i]] as u32;
                     let flags = self.pec_face_flags[[k, j, i]] as u32;
                     cell_data.push(mat | (flags << 16));
                 }
@@ -255,10 +198,18 @@ impl RasterisedScene {
     }
 }
 
+fn is_pec(scene: &GeometryScene, id: MaterialId) -> bool {
+    scene
+        .material(id)
+        .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
+}
+
+/// FDTD `(epsilon_r, sigma_k, mu_r)` for one material. Volumetric PEC is either represented by
+/// edge overrides (zero conductivity here) or approximated as copper.
 fn material_cell_props(
     scene: &GeometryScene,
     mat_id: MaterialId,
-    config: &RasteriseConfig,
+    solid_pec_as_lumped: bool,
 ) -> (f32, f32, f32) {
     let mat = scene
         .material(mat_id)
@@ -270,85 +221,88 @@ fn material_cell_props(
             mu_r,
         } => (epsilon_r, sigma_k, mu_r),
         MaterialKind::Pec => {
-            let sigma = if config.solid_pec_as_lumped {
-                0.0
-            } else {
-                COPPER_SIGMA
-            };
+            let sigma = if solid_pec_as_lumped { 0.0 } else { COPPER_SIGMA };
             (AIR_EPSILON_R, sigma, VACUUM_MU_R)
         }
     }
 }
 
-fn rasterise_pec_sheets(
+/// Cell-centered ε/σ/μ: the cell's material when sampled once, otherwise the arithmetic mean
+/// over all subcell samples.
+fn lower_cell_properties(
     scene: &GeometryScene,
-    grid: &GradedGrid3D,
-    sheet_tol: f64,
-    pec_face_flags: &mut Array3<u8>,
-) -> GeomResult<Vec<PecSheet>> {
-    // Collect unique `(axis_id, plane_index)` planes touched by any Sheet op.
-    let mut touched_planes: BTreeSet<(u8, usize)> = BTreeSet::new();
-    for op in scene.ops() {
-        if let CsgOp::Add {
-            primitive: Primitive::Sheet { normal, coord, .. },
-            material,
-            ..
-        } = op
-        {
-            let is_pec = scene
-                .material(*material)
-                .is_some_and(|m| matches!(m.kind, MaterialKind::Pec));
-            if !is_pec {
-                continue;
+    raster: &SceneRaster,
+    solid_pec_as_lumped: bool,
+) -> (Array3<f32>, Array3<f32>, Array3<f32>) {
+    let grid = &raster.grid;
+    let shape = grid.size.into_ndarray_shape();
+    let mut epsilon_r = Array3::<f32>::from_elem(shape, AIR_EPSILON_R);
+    let mut sigma_k = Array3::<f32>::zeros(shape);
+    let mut mu_r = Array3::<f32>::from_elem(shape, VACUUM_MU_R);
+    let total_sub = raster.samples_per_cell() as f64;
+
+    for k in 0..grid.size.z {
+        for j in 0..grid.size.y {
+            for i in 0..grid.size.x {
+                let (er, sk, mr) = if raster.subcell_samples == 1 {
+                    let id = MaterialId(raster.cell_materials[[k, j, i]]);
+                    material_cell_props(scene, id, solid_pec_as_lumped)
+                } else {
+                    let mut sum = (0.0f64, 0.0f64, 0.0f64);
+                    for &(id, count) in raster.cell_samples(k, j, i).iter() {
+                        let (er, sk, mr) = material_cell_props(scene, id, solid_pec_as_lumped);
+                        let n = count as f64;
+                        sum.0 += er as f64 * n;
+                        sum.1 += sk as f64 * n;
+                        sum.2 += mr as f64 * n;
+                    }
+                    (
+                        (sum.0 / total_sub) as f32,
+                        (sum.1 / total_sub) as f32,
+                        (sum.2 / total_sub) as f32,
+                    )
+                };
+                epsilon_r[[k, j, i]] = er;
+                sigma_k[[k, j, i]] = sk;
+                mu_r[[k, j, i]] = mr;
             }
-            let (plane_idx, err) = grid.nearest_line(*normal, *coord);
-            if err.abs() > sheet_tol {
-                return Err(GeomError::Rasterise(format!(
-                    "Sheet plane on axis {} at {coord} did not snap within tolerance ({sheet_tol}); nearest grid line error is {err}",
-                    normal.label()
-                )));
-            }
-            touched_planes.insert((*normal as u8, plane_idx));
         }
     }
+    (epsilon_r, sigma_k, mu_r)
+}
 
+/// Decomposes the PEC cells of every sheet plane into maximal `PecSheet` rectangles and sets the
+/// matching low-face flags for the DDA shader.
+fn lower_pec_sheets(scene: &GeometryScene, raster: &SceneRaster) -> (Vec<PecSheet>, Array3<u8>) {
+    let grid = &raster.grid;
+    let mut pec_face_flags = Array3::<u8>::zeros(grid.size.into_ndarray_shape());
     let mut sheets = Vec::new();
-    for (axis_raw, plane_idx) in touched_planes {
-        let normal = match axis_raw {
-            0 => Axis3D::X,
-            1 => Axis3D::Y,
-            _ => Axis3D::Z,
-        };
-        let (u_ax, v_ax) = sheet_tangential_axes(normal);
-        let plane_coord = grid.lines.get_axis(normal)[plane_idx];
-        let nu = *grid.size.get_axis(u_ax);
-        let nv = *grid.size.get_axis(v_ax);
 
-        let mut mask = vec![false; nu * nv];
+    for plane in &raster.sheet_planes {
+        let (normal, plane_idx, nu, nv) = (plane.normal, plane.plane_index, plane.nu, plane.nv);
+        let mut mask: Vec<bool> = plane
+            .cells
+            .iter()
+            .map(|cell| cell.is_some_and(|id| is_pec(scene, id)))
+            .collect();
+
+        // Mark low-face PEC flags for the DDA shader when plane_idx < grid.size[normal].
         for iv in 0..nv {
-            let v_mid = grid.cell_center(v_ax, iv);
             for iu in 0..nu {
-                let u_mid = grid.cell_center(u_ax, iu);
-                if let Some(mat_id) =
-                    scene.eval_sheet_material(normal, plane_coord, u_mid, v_mid, sheet_tol)
-                    && scene
-                        .material(mat_id)
-                        .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
-                {
-                    mask[iv * nu + iu] = true;
-                    // Mark low-face PEC flag for the DDA shader when plane_idx < grid.size[normal].
-                    match normal {
-                        Axis3D::X if plane_idx < grid.size.x => {
-                            pec_face_flags[[iv, iu, plane_idx]] |= PEC_FACE_NEG_X;
-                        }
-                        Axis3D::Y if plane_idx < grid.size.y => {
-                            pec_face_flags[[iv, plane_idx, iu]] |= PEC_FACE_NEG_Y;
-                        }
-                        Axis3D::Z if plane_idx < grid.size.z => {
-                            pec_face_flags[[plane_idx, iv, iu]] |= PEC_FACE_NEG_Z;
-                        }
-                        _ => {}
+                if !mask[iv * nu + iu] {
+                    continue;
+                }
+                match normal {
+                    Axis3D::X if plane_idx < grid.size.x => {
+                        pec_face_flags[[iv, iu, plane_idx]] |= PEC_FACE_NEG_X;
                     }
+                    Axis3D::Y if plane_idx < grid.size.y => {
+                        pec_face_flags[[iv, plane_idx, iu]] |= PEC_FACE_NEG_Y;
+                    }
+                    Axis3D::Z if plane_idx < grid.size.z => {
+                        pec_face_flags[[plane_idx, iv, iu]] |= PEC_FACE_NEG_Z;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -393,7 +347,7 @@ fn rasterise_pec_sheets(
         }
     }
 
-    Ok(sheets)
+    (sheets, pec_face_flags)
 }
 
 fn build_solid_pec_lumped(
@@ -402,11 +356,7 @@ fn build_solid_pec_lumped(
     size: Vector3<usize>,
 ) -> Vec<LumpedElement> {
     let mut elements = Vec::new();
-    let is_pec_mat = |id: u16| -> bool {
-        scene
-            .material(MaterialId(id))
-            .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
-    };
+    let is_pec_mat = |id: u16| -> bool { is_pec(scene, MaterialId(id)) };
 
     // Run-length merge contiguous PEC cells along X to keep LumpedElement count compact.
     for k in 0..size.z {

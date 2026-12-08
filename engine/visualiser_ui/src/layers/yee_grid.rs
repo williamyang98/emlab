@@ -187,7 +187,7 @@ impl YeeGridLayer {
         raster: &RasterisedScene,
         fit_camera: bool,
     ) {
-        let aabb = raster.grid.bounds();
+        let aabb = raster.grid().bounds();
         self.bounds_min = Vector3::new(aabb.min.x as f32, aabb.min.y as f32, aabb.min.z as f32);
         self.bounds_max = Vector3::new(aabb.max.x as f32, aabb.max.y as f32, aabb.max.z as f32);
         self.packed = raster.pack_for_gpu();

@@ -5,7 +5,7 @@ use cgmath::{Deg, Quaternion, Rotation3};
 use ec_fdtd_geom::{PEC_FACE_NEG_Z, RasteriseConfig, RasterisedScene};
 use em_geom::{
     AIR_EPSILON_R, FR4_EPSILON_R, FaceSpec, GeometryScene, Material, MaterialId, MeshConfig,
-    OP_ADD, OP_SUBTRACT, Primitive, ThirdsRuleConfig, pack_csg_ops, pack_materials,
+    OP_ADD, OP_SUBTRACT, Primitive, RasterConfig, ThirdsRuleConfig, pack_csg_ops, pack_materials,
 };
 use gpu_common::primitives::Axis3D;
 
@@ -36,25 +36,25 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
     let raster = RasterisedScene::build(&scene, &cfg, &RasteriseConfig::default()).unwrap();
 
     // 1. Corner through-hole should be Air.
-    let hole_x = raster.grid.span_to_cell_range(Axis3D::X, 0.0, 2e-3);
-    let hole_y = raster.grid.span_to_cell_range(Axis3D::Y, 0.0, 2e-3);
-    let sub_z = raster.grid.span_to_cell_range(Axis3D::Z, 0.0, 2e-3);
+    let hole_x = raster.grid().span_to_cell_range(Axis3D::X, 0.0, 2e-3);
+    let hole_y = raster.grid().span_to_cell_range(Axis3D::Y, 0.0, 2e-3);
+    let sub_z = raster.grid().span_to_cell_range(Axis3D::Z, 0.0, 2e-3);
     for k in sub_z.clone() {
         for j in hole_y.clone() {
             for i in hole_x.clone() {
-                assert_eq!(raster.cell_materials[[k, j, i]], MaterialId::AIR.0);
+                assert_eq!(raster.cell_materials()[[k, j, i]], MaterialId::AIR.0);
                 assert!((raster.epsilon_r[[k, j, i]] - AIR_EPSILON_R).abs() < 1e-6);
             }
         }
     }
 
     // 2. FR-4 directly underneath the PEC inset slot must still be FR-4!
-    let slot_x = raster.grid.span_to_cell_range(Axis3D::X, 4e-3, 6e-3);
-    let slot_y = raster.grid.span_to_cell_range(Axis3D::Y, 2e-3, 5e-3);
+    let slot_x = raster.grid().span_to_cell_range(Axis3D::X, 4e-3, 6e-3);
+    let slot_y = raster.grid().span_to_cell_range(Axis3D::Y, 2e-3, 5e-3);
     for k in sub_z.clone() {
         for j in slot_y.clone() {
             for i in slot_x.clone() {
-                assert_eq!(raster.cell_materials[[k, j, i]], fr4.0);
+                assert_eq!(raster.cell_materials()[[k, j, i]], fr4.0);
                 assert!((raster.epsilon_r[[k, j, i]] - FR4_EPSILON_R).abs() < 1e-6);
             }
         }
@@ -67,13 +67,13 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
         "Notched PEC sheet should decompose into multiple rectangles, got {}",
         raster.pec_sheets.len()
     );
-    let (z_plane, _) = raster.grid.nearest_line(Axis3D::Z, 2e-3);
+    let (z_plane, _) = raster.grid().nearest_line(Axis3D::Z, 2e-3);
     for j in slot_y.clone() {
         for i in slot_x.clone() {
             assert_eq!(raster.pec_face_flags[[z_plane, j, i]] & PEC_FACE_NEG_Z, 0);
         }
     }
-    let patch_top_y = raster.grid.span_to_cell_range(Axis3D::Y, 5e-3, 8e-3);
+    let patch_top_y = raster.grid().span_to_cell_range(Axis3D::Y, 5e-3, 8e-3);
     for j in patch_top_y {
         for i in slot_x.clone() {
             assert_ne!(raster.pec_face_flags[[z_plane, j, i]] & PEC_FACE_NEG_Z, 0);
@@ -96,11 +96,11 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
     let packed = raster.pack_for_gpu();
     assert_eq!(
         packed.cell_data.len(),
-        raster.grid.size.x * raster.grid.size.y * raster.grid.size.z
+        raster.grid().size.x * raster.grid().size.y * raster.grid().size.z
     );
     assert_eq!(
         packed.grid_lines.len(),
-        (raster.grid.size.x + 1) + (raster.grid.size.y + 1) + (raster.grid.size.z + 1)
+        (raster.grid().size.x + 1) + (raster.grid().size.y + 1) + (raster.grid().size.z + 1)
     );
 }
 
@@ -129,7 +129,10 @@ fn curved_primitives_subcell_averaging_and_transformed_box() {
         &scene,
         &cfg,
         &RasteriseConfig {
-            subcell_samples: 3,
+            raster: RasterConfig {
+                subcell_samples: 3,
+                ..RasterConfig::default()
+            },
             ..RasteriseConfig::default()
         },
     )
@@ -181,7 +184,7 @@ fn thirds_rule_places_grid_lines_one_third_inside_and_two_thirds_outside_2d_meta
         x1 + (2.0 / 3.0) * delta_e,
     ];
     for &coord in &expected {
-        let (_, err) = raster.grid.nearest_line(Axis3D::X, coord);
+        let (_, err) = raster.grid().nearest_line(Axis3D::X, coord);
         assert!(
             err.abs() < 1e-11,
             "Thirds-rule anchor {coord} missed Yee grid line by {err}"
@@ -191,8 +194,8 @@ fn thirds_rule_places_grid_lines_one_third_inside_and_two_thirds_outside_2d_meta
     // Verify the rasterised 2D PecSheet starts at x0 + 1/3*delta_e and ends at x1 - 1/3*delta_e.
     assert_eq!(raster.pec_sheets.len(), 1);
     let sheet = &raster.pec_sheets[0];
-    let x_start_phys = raster.grid.lines.x[sheet.u_range.start];
-    let x_end_phys = raster.grid.lines.x[sheet.u_range.end];
+    let x_start_phys = raster.grid().lines.x[sheet.u_range.start];
+    let x_end_phys = raster.grid().lines.x[sheet.u_range.end];
     assert!(
         (x_start_phys - (x0 + (1.0 / 3.0) * delta_e)).abs() < 1e-11,
         "Expected PecSheet start at 1/3 inside ({}), got {x_start_phys}",
