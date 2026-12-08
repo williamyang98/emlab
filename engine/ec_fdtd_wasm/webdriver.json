@@ -1,8 +1,0 @@
-{
-  "goog:chromeOptions": {
-    "args": [
-      "--headless=new",
-      "--enable-unsafe-webgpu"
-    ]
-  }
-}

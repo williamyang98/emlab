@@ -324,8 +324,8 @@ type BoxedDecoder<T> = Box<dyn FnOnce(&[u8]) -> Result<T, GpuError> + 'static>;
 /// Standalone, `'static` handle to an in-flight GPU-to-CPU readback backed by
 /// [`crate::staging::StagingPool`].
 ///
-/// Holds no borrow of `GpuStream` or `Simulation`, making it safe to await across browser WASM
-/// `Promise` boundaries, Python `asyncio` coroutines, and native Rust tasks simultaneously.
+/// Holds no borrow of `GpuStream` or `Simulation`, making it safe to await across Python
+/// `asyncio` coroutines and native/WASM Rust tasks simultaneously.
 ///
 /// Querying, polling, registering callbacks, or waiting on an unsubmitted readback automatically
 /// flushes its originating [`GpuStream`] so callers can never accidentally deadlock.

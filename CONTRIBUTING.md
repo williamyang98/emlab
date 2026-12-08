@@ -18,7 +18,6 @@ This document explains how every part of the workspace is structured, built, run
 | `engine/page_phased_array_2d` | Rust | Interactive real-time steerable 2D planar microstrip patch phased array page (`PhasedArray2dPage`) with leaky NTFF lobes & Balanis error tracking |
 | `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, polar plots, 3D lobes, and 3D/2D probe/NTFF/source/PEC/lumped/CPML overlays |
 | `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `Setup`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, `NtffProbeSpec`/`eval_ntff_*`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`), shared `Camera3D`, composable `VolumeRenderer`/`SliceRenderer`/`LobeRenderer`/`OverlayRenderer`, `RenderTarget` (with `.clear`), `FieldStreamer`, and event-driven `asyncio` helpers |
-| `engine/ec_fdtd_wasm` | Rust (`wasm-bindgen`) | Browser WebGPU / TypeScript & JavaScript bindings exposing `GpuContext`, `GpuStream`, `FieldData`, `Setup`, `Simulation`, `NtffProbeSpec`/`evalNtff*`, shared `Camera3D`, composable `FieldRenderer` (`volume`/`slice`/`lobe`/`overlay`), `RenderTarget` (with `.clear`), multi-pass zero-copy `<canvas>` `CanvasRenderer` (`beginFrame`/`draw`/`present`), and `FieldStreamer` |
 | `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, LaTeX equation generator (`proofs/equations.tex`), and cross-repo equation-reference verification (`test_equation_refs.py`) |
 | `web_app/` | TypeScript + Vue 3 + VitePress | Static GitHub Pages web application (`#/` Home, `#/tests` embedded `visualise_tests` WebGPU workbench, `/docs/` VitePress MathJax documentation cross-checked against `proofs/equations.tex`) |
 | `pdfs/` | PDF | Reference papers and lecture notes (EC-FDTD, PML, geometric/algebraic multigrid) |
@@ -32,10 +31,9 @@ This document explains how every part of the workspace is structured, built, run
 - A WebGPU-capable graphics driver (Vulkan, DX12, Metal, or OpenGL) for GPU tests and the desktop visualiser.
 
 ### WebAssembly / Browser WebGPU (Optional)
-Required only for running `visualise_tests` in the browser or building `ec_fdtd_wasm`:
+Required only for running `visualise_tests` in the browser:
 - Install the `wasm32` Rust target: `rustup target add wasm32-unknown-unknown`
 - Install [Trunk](https://trunkrs.dev/) for serving/bundling the `eframe` web app: `cargo install trunk`
-- *(Optional)* Install [wasm-pack](https://rustwasm.github.io/wasm-pack/) for building the `ec_fdtd_wasm` JS/TS package: `cargo install wasm-pack`
 - A WebGPU-enabled browser (Chrome/Edge 113+, Firefox Nightly, or Safari 18+).
 
 ### Python Virtual Environment (`venv`)
@@ -128,7 +126,7 @@ cargo test -p visualiser_ui --test renderers
 cargo test -p page_tests --test scenarios
 ```
 
-### Browser / WebGPU (`wasm32`) — `visualise_tests` & `ec_fdtd_wasm`
+### Browser / WebGPU (`wasm32`) — `visualise_tests`
 `visualise_tests` mounts the exact same `WorkbenchApp` (`eframe` + `VisualiserUi<ScenarioDriver>`) onto an HTML `<canvas>` using WebGPU (`wgpu::Backends::BROWSER_WEBGPU`, no WebGL2 fallback):
 
 ```bash
@@ -140,18 +138,10 @@ trunk serve
 trunk build --release
 ```
 
-To type-check/lint the `wasm32` targets or build the `ec_fdtd_wasm` TypeScript/JavaScript package:
+To type-check/lint the `wasm32` target:
 
 ```bash
-# Clippy checks for both WASM crates
-cargo clippy -p ec_fdtd_wasm --target wasm32-unknown-unknown -- -D warnings
 cargo clippy -p visualise_tests --target wasm32-unknown-unknown -- -D warnings
-
-# Run ec_fdtd_wasm WebGPU integration tests in headless Chrome (uses engine/ec_fdtd_wasm/webdriver.json)
-wasm-pack test --headless --chrome engine/ec_fdtd_wasm
-
-# Build the ec_fdtd_wasm ES module + TypeScript declarations into engine/ec_fdtd_wasm/pkg/
-wasm-pack build engine/ec_fdtd_wasm --target web --release
 ```
 
 > **Note:** Browser execution requires WebGPU support (Chrome/Edge 113+, Firefox Nightly, or Safari 18+) on `localhost` or HTTPS. If WebGPU is unavailable, the loading overlay in `engine/visualise_tests/index.html` displays the initialization error directly.
@@ -270,10 +260,8 @@ With `venv` activated from the repository root:
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 
-# 2. WASM / browser WebGPU lint checks (and optional headless Chrome tests)
-cargo clippy -p ec_fdtd_wasm --target wasm32-unknown-unknown -- -D warnings
+# 2. WASM / browser WebGPU lint check
 cargo clippy -p visualise_tests --target wasm32-unknown-unknown -- -D warnings
-# wasm-pack test --headless --chrome engine/ec_fdtd_wasm
 
 # 3. Rebuild & test Python/NumPy bindings
 python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml

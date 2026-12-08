@@ -17,8 +17,7 @@ use crate::{
 /// background poller thread (when using [`PollMode::Background`] on native).
 ///
 /// Supports both standalone creation ([`GpuContext::new`]) and zero-copy adoption of an
-/// externally owned `Device`/`Queue` ([`GpuContext::from_device_queue`], e.g. from `eframe` or
-/// browser WebGPU JavaScript).
+/// externally owned `Device`/`Queue` ([`GpuContext::from_device_queue`], e.g. from `eframe`).
 #[derive(Clone)]
 pub struct GpuContext {
     pub instance: Option<wgpu::Instance>,
