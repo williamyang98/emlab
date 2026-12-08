@@ -6,10 +6,13 @@
 //! inputs (averaged permittivity, PEC edges, Dirichlet nodes, complex admittances, ...) is the
 //! job of each solver adapter, because the right averaging and conductor representation differ
 //! between solvers.
+//!
+//! Every cell and sheet cell also records its *owner*: the [`EntityId`] of the op that last
+//! changed it, so any solver input derived from the raster can be traced back to its source.
 
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
 };
 
 use cgmath::Vector3;
@@ -18,6 +21,7 @@ use ndarray::Array3;
 
 use crate::{
     error::{GeomError, GeomResult},
+    id::EntityId,
     material::MaterialId,
     mesher::{GradedGrid3D, MeshConfig, MeshPolicy},
     primitive::{Primitive, sheet_tangential_axes},
@@ -54,11 +58,18 @@ pub struct SheetPlane {
     /// Sheet material covering each tangential cell (index `iv * nu + iu`), sampled at the cell
     /// center after every painter's op, or `None` where no sheet remains.
     pub cells: Vec<Option<MaterialId>>,
+    /// Op that last changed each tangential cell: the `Add` that placed the sheet, or the
+    /// `Subtract` that carved it away. `None` where no op touched the cell.
+    pub owners: Vec<Option<EntityId>>,
 }
 
 impl SheetPlane {
     pub fn get(&self, iu: usize, iv: usize) -> Option<MaterialId> {
         self.cells[iv * self.nu + iu]
+    }
+
+    pub fn owner(&self, iu: usize, iv: usize) -> Option<EntityId> {
+        self.owners[iv * self.nu + iu]
     }
 }
 
@@ -70,6 +81,11 @@ pub struct SceneRaster {
     pub subcell_samples: usize,
     /// Dominant volumetric material per cell (`shape = [nz, ny, nx]`); ties go to the higher id.
     pub cell_materials: Array3<u16>,
+    /// Op that painted each cell's dominant material (`shape = [nz, ny, nx]`): the `Add` that
+    /// placed it, or the `Subtract` that carved it back to air. With subcell sampling, the op
+    /// owning the most samples of the dominant material (ties go to the later op). `None` where
+    /// no op touched the cell.
+    pub cell_owner: Array3<Option<EntityId>>,
     /// Per-material sample counts for cells whose subcell samples hit more than one material,
     /// keyed by `[k, j, i]`, in first-sampled order. Every other cell is entirely
     /// `cell_materials[[k, j, i]]`.
@@ -101,13 +117,14 @@ impl SceneRaster {
                 "subcell_samples must be >= 1".to_owned(),
             ));
         }
-        let (cell_materials, mixed_cells) = classify_volume(scene, &grid, config.subcell_samples);
+        let volume = classify_volume(scene, &grid, config.subcell_samples);
         let sheet_planes = classify_sheets(scene, &grid, config.sheet_tolerance)?;
         Ok(Self {
             grid,
             subcell_samples: config.subcell_samples,
-            cell_materials,
-            mixed_cells,
+            cell_materials: volume.materials,
+            cell_owner: volume.owners,
+            mixed_cells: volume.mixed,
             sheet_planes,
         })
     }
@@ -128,20 +145,59 @@ impl SceneRaster {
             )]),
         }
     }
+
+    /// Number of cells (volume) and sheet cells owned by each op. Ops that own nothing (fully
+    /// overpainted, or too small for the grid) are absent.
+    pub fn owned_cell_counts(&self) -> BTreeMap<EntityId, OwnedCells> {
+        let mut out: BTreeMap<EntityId, OwnedCells> = BTreeMap::new();
+        for id in self.cell_owner.iter().flatten() {
+            out.entry(*id).or_default().volume += 1;
+        }
+        for plane in &self.sheet_planes {
+            for id in plane.owners.iter().flatten() {
+                out.entry(*id).or_default().sheet += 1;
+            }
+        }
+        out
+    }
+}
+
+/// Cells owned by one op, see [`SceneRaster::owned_cell_counts`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OwnedCells {
+    pub volume: usize,
+    pub sheet: usize,
 }
 
 /// Per-material sample counts for mixed cells, keyed by `[k, j, i]`.
 pub type MixedCells = BTreeMap<[usize; 3], Vec<(MaterialId, u32)>>;
 
+struct VolumeClassification {
+    materials: Array3<u16>,
+    owners: Array3<Option<EntityId>>,
+    mixed: MixedCells,
+}
+
 fn classify_volume(
     scene: &GeometryScene,
     grid: &GradedGrid3D,
     n_sub: usize,
-) -> (Array3<u16>, MixedCells) {
-    let mut cell_materials = Array3::<u16>::zeros(grid.size.into_ndarray_shape());
+) -> VolumeClassification {
+    let shape = grid.size.into_ndarray_shape();
+    let mut materials = Array3::<u16>::zeros(shape);
+    let mut owners = Array3::<Option<EntityId>>::from_elem(shape, None);
     let mut mixed = MixedCells::new();
     let inv_n = 1.0 / (n_sub as f64);
+    // Painter's position of each op, for "later op wins" owner tie-breaks.
+    let order: HashMap<EntityId, usize> = scene
+        .op_ids()
+        .iter()
+        .enumerate()
+        .map(|(i, &id)| (id, i))
+        .collect();
+    let rank = |owner: Option<EntityId>| owner.map_or(0, |id| order[&id] + 1);
     let mut counts: Vec<(MaterialId, u32)> = Vec::new();
+    let mut owner_counts: Vec<(MaterialId, Option<EntityId>, u32)> = Vec::new();
 
     for k in 0..grid.size.z {
         let z0 = grid.lines.z[k];
@@ -155,22 +211,33 @@ fn classify_volume(
 
                 if n_sub == 1 {
                     let p = Vector3::new(x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz);
-                    cell_materials[[k, j, i]] = scene.eval_volume_material(p).0;
+                    let (mat, owner) = scene.eval_volume(p);
+                    materials[[k, j, i]] = mat.0;
+                    owners[[k, j, i]] = owner;
                     continue;
                 }
 
                 counts.clear();
+                owner_counts.clear();
                 for sz in 0..n_sub {
                     let pz = z0 + ((sz as f64) + 0.5) * inv_n * dz;
                     for sy in 0..n_sub {
                         let py = y0 + ((sy as f64) + 0.5) * inv_n * dy;
                         for sx in 0..n_sub {
                             let px = x0 + ((sx as f64) + 0.5) * inv_n * dx;
-                            let mat_id = scene.eval_volume_material(Vector3::new(px, py, pz));
+                            let (mat_id, owner) = scene.eval_volume(Vector3::new(px, py, pz));
                             if let Some(entry) = counts.iter_mut().find(|(id, _)| *id == mat_id) {
                                 entry.1 += 1;
                             } else {
                                 counts.push((mat_id, 1));
+                            }
+                            if let Some(entry) = owner_counts
+                                .iter_mut()
+                                .find(|(m, o, _)| *m == mat_id && *o == owner)
+                            {
+                                entry.2 += 1;
+                            } else {
+                                owner_counts.push((mat_id, owner, 1));
                             }
                         }
                     }
@@ -181,14 +248,23 @@ fn classify_volume(
                     .iter()
                     .max_by_key(|&&(id, count)| (count, id))
                     .map_or(MaterialId::AIR, |&(id, _)| id);
-                cell_materials[[k, j, i]] = dominant.0;
+                materials[[k, j, i]] = dominant.0;
+                owners[[k, j, i]] = owner_counts
+                    .iter()
+                    .filter(|(m, _, _)| *m == dominant)
+                    .max_by_key(|&&(_, o, n)| (n, rank(o)))
+                    .and_then(|&(_, o, _)| o);
                 if counts.len() > 1 {
                     mixed.insert([k, j, i], counts.clone());
                 }
             }
         }
     }
-    (cell_materials, mixed)
+    VolumeClassification {
+        materials,
+        owners,
+        mixed,
+    }
 }
 
 fn classify_sheets(
@@ -198,7 +274,7 @@ fn classify_sheets(
 ) -> GeomResult<Vec<SheetPlane>> {
     // Collect unique `(axis_id, plane_index)` planes touched by any `Add` sheet op.
     let mut touched_planes: BTreeSet<(u8, usize)> = BTreeSet::new();
-    for op in scene.ops() {
+    for (id, op) in scene.entries() {
         if let CsgOp::Add {
             primitive: Primitive::Sheet { normal, coord, .. },
             ..
@@ -207,7 +283,8 @@ fn classify_sheets(
             let (plane_idx, err) = grid.nearest_line(*normal, *coord);
             if err.abs() > sheet_tol {
                 return Err(GeomError::Rasterise(format!(
-                    "Sheet plane on axis {} at {coord} did not snap within tolerance ({sheet_tol}); nearest grid line error is {err}",
+                    "Sheet op {} on axis {} at {coord} did not snap within tolerance ({sheet_tol}); nearest grid line error is {err}",
+                    scene.describe(id),
                     normal.label()
                 )));
             }
@@ -228,12 +305,14 @@ fn classify_sheets(
         let nv = *grid.size.get_axis(v_ax);
 
         let mut cells = vec![None; nu * nv];
+        let mut owners = vec![None; nu * nv];
         for iv in 0..nv {
             let v_mid = grid.cell_center(v_ax, iv);
             for iu in 0..nu {
                 let u_mid = grid.cell_center(u_ax, iu);
-                cells[iv * nu + iu] =
-                    scene.eval_sheet_material(normal, plane_coord, u_mid, v_mid, sheet_tol);
+                let (mat, owner) = scene.eval_sheet(normal, plane_coord, u_mid, v_mid, sheet_tol);
+                cells[iv * nu + iu] = mat;
+                owners[iv * nu + iu] = owner;
             }
         }
         planes.push(SheetPlane {
@@ -242,6 +321,7 @@ fn classify_sheets(
             nu,
             nv,
             cells,
+            owners,
         });
     }
     Ok(planes)

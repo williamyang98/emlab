@@ -19,13 +19,14 @@ use std::ops::Range;
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
+pub use anchors::{AnchorSource, GridAnchor};
 pub use policy::MeshPolicy;
 pub use time_domain::{ThirdsRuleConfig, TimeDomainMeshPolicy};
 
 use crate::{
     error::{GeomError, GeomResult},
     mesher::{
-        anchors::collect_axis_anchors,
+        anchors::{AxisAnchors, collect_axis_anchors},
         grade_1d::{IntervalSpec, extrude_and_build_lines, generate_graded_1d},
     },
     primitive::Aabb,
@@ -282,12 +283,18 @@ pub struct GradedGrid3D {
     /// time-domain grids). They are included in `size`, `spacing`, and `lines`, so index `0`
     /// lies inside the `-` boundary layer.
     pub boundary_cells: FaceSpec<usize>,
+    /// Per-axis anchor lines, in increasing coordinate order, each tagged with the entities
+    /// (ops, overrides, domain ends) that forced it. Lines between anchors are grading fill.
+    pub anchors: Vector3<Vec<GridAnchor>>,
 }
 
 impl GradedGrid3D {
     /// Generates a smoothly graded 3D grid for `scene`: the generic core places anchors, sizes
     /// and grades every interval, and `config.policy` supplies the physics-specific rules.
-    pub fn generate<P: MeshPolicy>(scene: &GeometryScene, config: &MeshConfig<P>) -> GeomResult<Self> {
+    pub fn generate<P: MeshPolicy>(
+        scene: &GeometryScene,
+        config: &MeshConfig<P>,
+    ) -> GeomResult<Self> {
         scene.validate()?;
         config.validate()?;
 
@@ -300,12 +307,14 @@ impl GradedGrid3D {
 
         let mut spacing = Vector3::new(Vec::new(), Vec::new(), Vec::new());
         let mut lines = Vector3::new(Vec::new(), Vec::new(), Vec::new());
+        let mut anchors = Vector3::new(Vec::new(), Vec::new(), Vec::new());
 
         for axis in Axis3D::ALL {
-            let (dx, axis_lines) =
+            let (dx, axis_lines, axis_anchors) =
                 generate_axis(scene, &config.grid, &config.policy, padded_domain, axis)?;
             *spacing.get_axis_mut(axis) = dx;
             *lines.get_axis_mut(axis) = axis_lines;
+            *anchors.get_axis_mut(axis) = axis_anchors;
         }
 
         let size = Vector3::new(spacing.x.len(), spacing.y.len(), spacing.z.len());
@@ -314,7 +323,30 @@ impl GradedGrid3D {
             spacing,
             lines,
             boundary_cells: config.policy.boundary_cells(),
+            anchors,
         })
+    }
+
+    /// The anchor placed at grid line `line` on `axis`, if that line is an anchor rather than
+    /// grading fill.
+    pub fn anchor_at_line(&self, axis: Axis3D, line: usize) -> Option<&GridAnchor> {
+        let anchors = self.anchors.get_axis(axis);
+        anchors
+            .binary_search_by_key(&line, |a| a.line_index)
+            .ok()
+            .map(|i| &anchors[i])
+    }
+
+    /// Every anchor on `axis` that `source` contributed to.
+    pub fn anchors_from(
+        &self,
+        axis: Axis3D,
+        source: AnchorSource,
+    ) -> impl Iterator<Item = &GridAnchor> + '_ {
+        self.anchors
+            .get_axis(axis)
+            .iter()
+            .filter(move |a| a.sources.binary_search(&source).is_ok())
     }
 
     /// Physical domain AABB spanned by the generated grid (including any extruded boundary
@@ -383,17 +415,20 @@ fn generate_axis<P: MeshPolicy + ?Sized>(
     policy: &P,
     padded_domain: Aabb,
     axis: Axis3D,
-) -> GeomResult<(Vec<f64>, Vec<f64>)> {
+) -> GeomResult<(Vec<f64>, Vec<f64>, Vec<GridAnchor>)> {
     // Collect explicit override endpoints along this axis.
     let mut override_coords = Vec::new();
-    for ov in &grid.overrides {
+    for (i, ov) in grid.overrides.iter().enumerate() {
         if ov.axis == axis {
-            override_coords.push(ov.start);
-            override_coords.push(ov.end);
+            override_coords.push((ov.start, AnchorSource::Override(i)));
+            override_coords.push((ov.end, AnchorSource::Override(i)));
         }
     }
 
-    let anchors = collect_axis_anchors(scene, axis, padded_domain, &override_coords, grid, policy)?;
+    let AxisAnchors {
+        coords: anchors,
+        sources: anchor_sources,
+    } = collect_axis_anchors(scene, axis, padded_domain, &override_coords, grid, policy)?;
 
     let m = anchors.len() - 1;
     let mut intervals = Vec::with_capacity(m);
@@ -420,7 +455,8 @@ fn generate_axis<P: MeshPolicy + ?Sized>(
             }
             if let Some(n_cells) = *hint.min_cells.get_axis(axis) {
                 max_step = max_step.min(span / (n_cells as f64));
-                if (a - p_lo).abs() <= grid.snap_tolerance && (b - p_hi).abs() <= grid.snap_tolerance
+                if (a - p_lo).abs() <= grid.snap_tolerance
+                    && (b - p_hi).abs() <= grid.snap_tolerance
                 {
                     min_cells = min_cells.max(n_cells);
                 }
@@ -462,7 +498,21 @@ fn generate_axis<P: MeshPolicy + ?Sized>(
         });
     }
 
-    let inner_dx = generate_graded_1d(&anchors, &intervals, grid.max_grading_ratio, axis.label())?;
+    let (inner_dx, counts) =
+        generate_graded_1d(&anchors, &intervals, grid.max_grading_ratio, axis.label())?;
     let (neg, pos) = policy.boundary_cells().axis(axis);
-    Ok(extrude_and_build_lines(anchors[0], inner_dx, neg, pos))
+
+    let mut line_index = neg;
+    let mut grid_anchors = Vec::with_capacity(anchors.len());
+    for (k, (coord, sources)) in anchors.iter().copied().zip(anchor_sources).enumerate() {
+        grid_anchors.push(GridAnchor {
+            coord,
+            line_index,
+            sources,
+        });
+        line_index += counts.get(k).copied().unwrap_or(0);
+    }
+
+    let (dx, lines) = extrude_and_build_lines(anchors[0], inner_dx, neg, pos);
+    Ok((dx, lines, grid_anchors))
 }

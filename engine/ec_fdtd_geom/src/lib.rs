@@ -12,7 +12,7 @@ pub mod rasterize;
 pub use error::{FdtdGeomError, FdtdGeomResult};
 pub use pml::pml_config;
 pub use rasterize::{
-    PEC_FACE_NEG_X, PEC_FACE_NEG_Y, PEC_FACE_NEG_Z, PackedYeeGrid, RasteriseConfig,
+    DerivedItems, PEC_FACE_NEG_X, PEC_FACE_NEG_Y, PEC_FACE_NEG_Z, PackedYeeGrid, RasteriseConfig,
     RasterisedScene,
 };
 

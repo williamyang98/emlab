@@ -192,6 +192,10 @@ fn flatten_primitive(
 }
 
 /// Packs all [`CsgOp`]s in `scene` into GPU-ready [`GpuCsgOp`] records.
+///
+/// The output is index-aligned with [`GeometryScene::ops`] (and so with
+/// [`GeometryScene::op_ids`]): record `i` is the op at painter position `i`. The GPU layout has no
+/// id slot, so map a GPU op index back to its entity through `scene.op_ids()[i]`.
 pub fn pack_csg_ops(scene: &GeometryScene) -> Vec<GpuCsgOp> {
     let identity_q = Quaternion::new(1.0, 0.0, 0.0, 0.0);
     let zero_v = Vector3::new(0.0, 0.0, 0.0);

@@ -118,14 +118,14 @@ fn max_reachable_step(s_start: f64, length: f64, r: f64) -> f64 {
 }
 
 /// Generates exact interior 1D cell widths spanning `anchors[0]..anchors[m]` from sorted
-/// `anchors` and per-interval constraints. Boundary extrusion is applied separately by
-/// [`extrude_and_build_lines`].
+/// `anchors` and per-interval constraints, plus the number of cells in each interval. Boundary
+/// extrusion is applied separately by [`extrude_and_build_lines`].
 pub(crate) fn generate_graded_1d(
     anchors: &[f64],
     intervals: &[IntervalSpec],
     max_grading_ratio: f64,
     axis_label: &'static str,
-) -> GeomResult<Vec<f64>> {
+) -> GeomResult<(Vec<f64>, Vec<usize>)> {
     let m = intervals.len();
     assert_eq!(anchors.len(), m + 1);
 
@@ -137,12 +137,16 @@ pub(crate) fn generate_graded_1d(
             h_global = h_global.min(h);
         }
         let mut dx = Vec::new();
+        let mut counts = Vec::with_capacity(m);
         for iv in intervals {
-            let n = ((iv.length / h_global).ceil() as usize).max(iv.min_cells).max(1);
+            let n = ((iv.length / h_global).ceil() as usize)
+                .max(iv.min_cells)
+                .max(1);
             let w = iv.length / (n as f64);
             dx.extend(std::iter::repeat_n(w, n));
+            counts.push(n);
         }
-        return Ok(dx);
+        return Ok((dx, counts));
     }
 
     let r = max_grading_ratio;
@@ -236,12 +240,13 @@ pub(crate) fn generate_graded_1d(
     }
 
     // Flatten intervals and verify exact anchor placement.
+    let counts = interval_cells.iter().map(Vec::len).collect();
     let mut inner_dx = Vec::new();
     for cells in interval_cells {
         inner_dx.extend(cells);
     }
 
-    Ok(inner_dx)
+    Ok((inner_dx, counts))
 }
 
 /// Extrudes `neg`/`pos` boundary cells (each as wide as the adjacent interior edge cell) outside

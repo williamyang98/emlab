@@ -9,6 +9,7 @@
 pub mod constants;
 pub mod error;
 pub mod gpu_pack;
+pub mod id;
 pub mod material;
 pub mod mesher;
 pub mod primitive;
@@ -21,11 +22,12 @@ pub use gpu_pack::{
     GpuCsgOp, GpuMaterialVisual, OP_ADD, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, OP_SUBTRACT, PRIM_BOX,
     PRIM_CYLINDER, PRIM_FRUSTUM, PRIM_SHEET, PRIM_SPHERE, TARGET_ALL, pack_csg_ops, pack_materials,
 };
+pub use id::{EntityId, Handle, OpHandle};
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
 pub use mesher::{
-    AxisIntervalOverride, FaceSpec, GradedGrid3D, GridConfig, MeshConfig, MeshDiagnostics,
-    MeshPolicy, ThirdsRuleConfig, TimeDomainMeshPolicy,
+    AnchorSource, AxisIntervalOverride, FaceSpec, GradedGrid3D, GridAnchor, GridConfig, MeshConfig,
+    MeshDiagnostics, MeshPolicy, ThirdsRuleConfig, TimeDomainMeshPolicy,
 };
 pub use primitive::{Aabb, Primitive, sheet_point_to_3d, sheet_tangential_axes};
-pub use raster::{MixedCells, RasterConfig, SceneRaster, SheetPlane};
+pub use raster::{MixedCells, OwnedCells, RasterConfig, SceneRaster, SheetPlane};
 pub use scene::{CsgOp, GeometryScene, PrimitiveMeshHint};

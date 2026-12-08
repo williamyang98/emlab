@@ -3,6 +3,7 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 use crate::{
     error::{GeomError, GeomResult},
+    id::{EntityId, IdAllocator, OpHandle},
     material::{Material, MaterialId},
     primitive::{Aabb, Primitive, sheet_point_to_3d},
 };
@@ -83,10 +84,17 @@ impl CsgOp {
 }
 
 /// Pure-CPU 3D CSG scene defined as an ordered painter's stack of [`CsgOp`]s and a material table.
+///
+/// Every op gets a scene-wide [`EntityId`] when it is declared (returned as an [`OpHandle`]).
+/// Ids are independent of painter order: reordering or removing ops never changes another op's
+/// id, and ids are never reused. `ops()[i]` and `op_ids()[i]` always describe the same op, and
+/// GPU packing ([`crate::pack_csg_ops`]) keeps the same index order.
 #[derive(Clone, Debug)]
 pub struct GeometryScene {
     materials: Vec<Material>,
     ops: Vec<CsgOp>,
+    op_ids: Vec<EntityId>,
+    ids: IdAllocator,
     domain_bounds: Option<Aabb>,
 }
 
@@ -102,6 +110,8 @@ impl GeometryScene {
         Self {
             materials: vec![Material::air()],
             ops: Vec::new(),
+            op_ids: Vec::new(),
+            ids: IdAllocator::default(),
             domain_bounds: None,
         }
     }
@@ -127,8 +137,66 @@ impl GeometryScene {
         self.materials.get(id.index())
     }
 
+    /// Ops in painter's order.
     pub fn ops(&self) -> &[CsgOp] {
         &self.ops
+    }
+
+    /// Entity ids of the ops, index-aligned with [`ops`](Self::ops).
+    pub fn op_ids(&self) -> &[EntityId] {
+        &self.op_ids
+    }
+
+    /// `(id, op)` pairs in painter's order.
+    pub fn entries(&self) -> impl ExactSizeIterator<Item = (EntityId, &CsgOp)> + '_ {
+        self.op_ids.iter().copied().zip(self.ops.iter())
+    }
+
+    /// Current painter's-order index of the op with `id`, if it is in this scene.
+    pub fn op_index(&self, id: impl Into<EntityId>) -> Option<usize> {
+        let id = id.into();
+        self.op_ids.iter().position(|&x| x == id)
+    }
+
+    pub fn op(&self, handle: OpHandle) -> Option<&CsgOp> {
+        self.op_index(handle).map(|i| &self.ops[i])
+    }
+
+    /// Mutable access to an op, e.g. to tweak its primitive or material in place. Its id and
+    /// painter's position are unchanged.
+    pub fn op_mut(&mut self, handle: OpHandle) -> Option<&mut CsgOp> {
+        self.op_index(handle).map(|i| &mut self.ops[i])
+    }
+
+    /// Removes an op and returns it. Its id is retired and never reissued.
+    pub fn remove(&mut self, handle: OpHandle) -> Option<CsgOp> {
+        let i = self.op_index(handle)?;
+        self.op_ids.remove(i);
+        Some(self.ops.remove(i))
+    }
+
+    /// Moves an op to painter's position `index` (clamped to the end). Returns `false` if the
+    /// handle is not in this scene.
+    pub fn move_to(&mut self, handle: OpHandle, index: usize) -> bool {
+        let Some(i) = self.op_index(handle) else {
+            return false;
+        };
+        let op = self.ops.remove(i);
+        let id = self.op_ids.remove(i);
+        let index = index.min(self.ops.len());
+        self.ops.insert(index, op);
+        self.op_ids.insert(index, id);
+        true
+    }
+
+    /// Human-readable reference for logs and errors: `#12 "substrate"` when labeled, otherwise
+    /// `#12 Add Box` / `#12 Subtract Sphere`, or `#12 (not in scene)`.
+    pub fn describe(&self, id: impl Into<EntityId>) -> String {
+        let id = id.into();
+        match self.op_index(id) {
+            Some(i) => describe_op(id, &self.ops[i]),
+            None => format!("{id} (not in scene)"),
+        }
     }
 
     pub fn set_domain_bounds(&mut self, bounds: Aabb) -> GeomResult<()> {
@@ -141,14 +209,13 @@ impl GeometryScene {
         self.domain_bounds
     }
 
-    pub fn add(&mut self, primitive: Primitive, material: MaterialId) -> &mut Self {
-        self.ops.push(CsgOp::Add {
+    pub fn add(&mut self, primitive: Primitive, material: MaterialId) -> OpHandle {
+        self.push_op(CsgOp::Add {
             label: None,
             primitive,
             material,
             mesh_hint: None,
-        });
-        self
+        })
     }
 
     pub fn add_labeled(
@@ -157,39 +224,39 @@ impl GeometryScene {
         primitive: Primitive,
         material: MaterialId,
         mesh_hint: Option<PrimitiveMeshHint>,
-    ) -> &mut Self {
-        self.ops.push(CsgOp::Add {
+    ) -> OpHandle {
+        self.push_op(CsgOp::Add {
             label: Some(label.into()),
             primitive,
             material,
             mesh_hint,
-        });
-        self
+        })
     }
 
-    pub fn subtract(&mut self, primitive: Primitive) -> &mut Self {
-        self.ops.push(CsgOp::Subtract {
+    pub fn subtract(&mut self, primitive: Primitive) -> OpHandle {
+        self.push_op(CsgOp::Subtract {
             label: None,
             primitive,
             target: None,
             mesh_hint: None,
-        });
-        self
+        })
     }
 
-    pub fn subtract_from(&mut self, primitive: Primitive, target: MaterialId) -> &mut Self {
-        self.ops.push(CsgOp::Subtract {
+    pub fn subtract_from(&mut self, primitive: Primitive, target: MaterialId) -> OpHandle {
+        self.push_op(CsgOp::Subtract {
             label: None,
             primitive,
             target: Some(target),
             mesh_hint: None,
-        });
-        self
+        })
     }
 
-    pub fn push_op(&mut self, op: CsgOp) -> &mut Self {
+    /// Appends `op` to the end of the painter's stack and returns its handle.
+    pub fn push_op(&mut self, op: CsgOp) -> OpHandle {
+        let id = self.ids.alloc();
         self.ops.push(op);
-        self
+        self.op_ids.push(id);
+        OpHandle::new(id)
     }
 
     /// Returns the explicit `domain_bounds` if set, otherwise the union of all operations' AABBs.
@@ -219,13 +286,20 @@ impl GeometryScene {
         if let Some(bounds) = self.domain_bounds {
             bounds.validate()?;
         }
-        for (idx, op) in self.ops.iter().enumerate() {
-            op.primitive().validate()?;
+        for (id, op) in self.entries() {
+            let who = || describe_op(id, op);
+            op.primitive().validate().map_err(|e| match e {
+                GeomError::InvalidPrimitive(msg) => {
+                    GeomError::InvalidPrimitive(format!("Op {}: {msg}", who()))
+                }
+                other => other,
+            })?;
             match op {
                 CsgOp::Add { material, .. } => {
                     if self.material(*material).is_none() {
                         return Err(GeomError::InvalidScene(format!(
-                            "Op {idx} references unknown material {:?}",
+                            "Op {} references unknown material {:?}",
+                            who(),
                             material
                         )));
                     }
@@ -235,7 +309,8 @@ impl GeometryScene {
                 } => {
                     if self.material(*mat).is_none() {
                         return Err(GeomError::InvalidScene(format!(
-                            "Op {idx} subtract target references unknown material {:?}",
+                            "Op {} subtract target references unknown material {:?}",
+                            who(),
                             mat
                         )));
                     }
@@ -248,7 +323,8 @@ impl GeometryScene {
                         && n == 0
                     {
                         return Err(GeomError::InvalidMeshConfig(format!(
-                            "Op {idx} min_cells on axis {} must be >= 1",
+                            "Op {} min_cells on axis {} must be >= 1",
+                            who(),
                             axis.label()
                         )));
                     }
@@ -256,7 +332,8 @@ impl GeometryScene {
                         && (!s.is_finite() || s <= 0.0)
                     {
                         return Err(GeomError::InvalidMeshConfig(format!(
-                            "Op {idx} max_step on axis {} must be finite and > 0 (got {s})",
+                            "Op {} max_step on axis {} must be finite and > 0 (got {s})",
+                            who(),
                             axis.label()
                         )));
                     }
@@ -269,8 +346,16 @@ impl GeometryScene {
     /// Evaluates the painter's stack at a 3D point `p` for volumetric materials (`Sheet` ops are
     /// ignored for volumetric fill).
     pub fn eval_volume_material(&self, p: Vector3<f64>) -> MaterialId {
+        self.eval_volume(p).0
+    }
+
+    /// Like [`eval_volume_material`](Self::eval_volume_material), also returning the id of the
+    /// op that last changed the point (the `Add` that painted it, or the `Subtract` that carved
+    /// it back to air). `None` means no op ever touched the point.
+    pub fn eval_volume(&self, p: Vector3<f64>) -> (MaterialId, Option<EntityId>) {
         let mut current = MaterialId::AIR;
-        for op in &self.ops {
+        let mut owner = None;
+        for (id, op) in self.entries() {
             match op {
                 CsgOp::Add {
                     primitive,
@@ -279,6 +364,7 @@ impl GeometryScene {
                 } => {
                     if !primitive.is_sheet() && primitive.contains_volume(p) {
                         current = *material;
+                        owner = Some(id);
                     }
                 }
                 CsgOp::Subtract {
@@ -289,11 +375,12 @@ impl GeometryScene {
                         && primitive.contains_volume(p)
                     {
                         current = MaterialId::AIR;
+                        owner = Some(id);
                     }
                 }
             }
         }
-        current
+        (current, owner)
     }
 
     /// Evaluates zero-thickness sheets on plane `normal = plane_coord` at tangential coordinates
@@ -307,9 +394,24 @@ impl GeometryScene {
         v: f64,
         tol: f64,
     ) -> Option<MaterialId> {
+        self.eval_sheet(normal, plane_coord, u, v, tol).0
+    }
+
+    /// Like [`eval_sheet_material`](Self::eval_sheet_material), also returning the id of the op
+    /// that last changed the sheet state at that point (the `Add` that placed the sheet, or the
+    /// `Subtract` that carved it away).
+    pub fn eval_sheet(
+        &self,
+        normal: Axis3D,
+        plane_coord: f64,
+        u: f64,
+        v: f64,
+        tol: f64,
+    ) -> (Option<MaterialId>, Option<EntityId>) {
         let mut current: Option<MaterialId> = None;
+        let mut owner = None;
         let p3 = sheet_point_to_3d(normal, plane_coord, u, v);
-        for op in &self.ops {
+        for (id, op) in self.entries() {
             match op {
                 CsgOp::Add {
                     primitive,
@@ -318,6 +420,7 @@ impl GeometryScene {
                 } => {
                     if primitive.contains_sheet_point(normal, plane_coord, u, v, tol) {
                         current = Some(*material);
+                        owner = Some(id);
                     }
                 }
                 CsgOp::Subtract {
@@ -336,11 +439,36 @@ impl GeometryScene {
                         };
                         if hit {
                             current = None;
+                            owner = Some(id);
                         }
                     }
                 }
             }
         }
-        current
+        (current, owner)
+    }
+}
+
+fn prim_kind_name(p: &Primitive) -> &'static str {
+    match p {
+        Primitive::Box { .. } => "Box",
+        Primitive::Sheet { .. } => "Sheet",
+        Primitive::Cylinder { .. } => "Cylinder",
+        Primitive::Sphere { .. } => "Sphere",
+        Primitive::Frustum { .. } => "Frustum",
+        Primitive::Transformed { inner, .. } => prim_kind_name(inner),
+    }
+}
+
+fn describe_op(id: EntityId, op: &CsgOp) -> String {
+    match op.label() {
+        Some(label) => format!("{id} \"{label}\""),
+        None => {
+            let kind = match op {
+                CsgOp::Add { .. } => "Add",
+                CsgOp::Subtract { .. } => "Subtract",
+            };
+            format!("{id} {kind} {}", prim_kind_name(op.primitive()))
+        }
     }
 }

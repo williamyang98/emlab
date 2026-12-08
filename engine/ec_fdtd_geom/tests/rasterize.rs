@@ -16,7 +16,10 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
     let pec = scene.add_material(Material::pec()).unwrap();
 
     // FR-4 slab [0..10mm, 0..10mm, 0..2mm]
-    scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [10e-3, 10e-3, 2e-3]), fr4);
+    scene.add(
+        Primitive::cuboid([0.0, 0.0, 0.0], [10e-3, 10e-3, 2e-3]),
+        fr4,
+    );
     // Global subtract: carve a 2mm x 2mm through-hole in the corner [0..2mm, 0..2mm, 0..2mm]
     scene.subtract(Primitive::cuboid([0.0, 0.0, 0.0], [2e-3, 2e-3, 2e-3]));
     // 2D PEC patch on top at z = 2mm covering [2..8mm, 2..8mm]
@@ -108,7 +111,13 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
 fn curved_primitives_subcell_averaging_and_transformed_box() {
     let mut scene = GeometryScene::new();
     let diel = scene
-        .add_material(Material::dielectric("Ceramic", 5.0, 0.0, 1.0, [0.8, 0.3, 0.3, 1.0]))
+        .add_material(Material::dielectric(
+            "Ceramic",
+            5.0,
+            0.0,
+            1.0,
+            [0.8, 0.3, 0.3, 1.0],
+        ))
         .unwrap();
 
     // Sphere of radius 4 mm + rotated box.
@@ -159,7 +168,10 @@ fn thirds_rule_places_grid_lines_one_third_inside_and_two_thirds_outside_2d_meta
     let pec = scene.add_material(Material::pec()).unwrap();
 
     // 20 mm x 20 mm x 1.6 mm substrate with a 3 mm microstrip trace spanning X = [8.5mm, 11.5mm].
-    scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [20e-3, 20e-3, 1.6e-3]), fr4);
+    scene.add(
+        Primitive::cuboid([0.0, 0.0, 0.0], [20e-3, 20e-3, 1.6e-3]),
+        fr4,
+    );
     let x0 = 8.5e-3;
     let x1 = 11.5e-3;
     scene.add(Primitive::sheet_xy(1.6e-3, (x0, x1), (0.0, 20e-3)), pec);
@@ -206,4 +218,36 @@ fn thirds_rule_places_grid_lines_one_third_inside_and_two_thirds_outside_2d_meta
         "Expected PecSheet end at 1/3 inside ({}), got {x_end_phys}",
         x1 - (1.0 / 3.0) * delta_e
     );
+}
+
+#[test]
+fn derived_pec_items_trace_back_to_their_ops() {
+    let mut scene = GeometryScene::new();
+    let fr4 = scene.add_material(Material::fr4()).unwrap();
+    let pec = scene.add_material(Material::pec()).unwrap();
+    let slab = scene.add(Primitive::cuboid([0.0; 3], [10e-3, 10e-3, 2e-3]), fr4);
+    let patch = scene.add(Primitive::sheet_xy(2e-3, (2e-3, 8e-3), (2e-3, 8e-3)), pec);
+    let via = scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [1e-3, 1e-3, 2e-3]), pec);
+
+    let mut cfg = MeshConfig::for_max_frequency(15e9);
+    cfg.policy.cells_per_wavelength = 15.0;
+    cfg.grid.padding = FaceSpec::uniform(2e-3);
+    cfg.policy.pml_cells = FaceSpec::uniform(4);
+    let raster = RasterisedScene::build(&scene, &cfg, &RasteriseConfig::default()).unwrap();
+
+    assert_eq!(raster.pec_sheet_sources.len(), raster.pec_sheets.len());
+    assert_eq!(raster.pec_lumped_sources.len(), raster.pec_lumped.len());
+    assert!(!raster.pec_sheets.is_empty());
+    assert!(raster.pec_sheet_sources.iter().all(|s| s == &[patch.id()]));
+    assert!(!raster.pec_lumped.is_empty());
+    assert!(raster.pec_lumped_sources.iter().all(|s| s == &[via.id()]));
+
+    let from_patch = raster.derived_from(patch);
+    assert_eq!(from_patch.pec_sheets.len(), raster.pec_sheets.len());
+    assert!(from_patch.pec_lumped.is_empty());
+    let from_via = raster.derived_from(via);
+    assert_eq!(from_via.pec_lumped.len(), raster.pec_lumped.len());
+    assert!(from_via.pec_sheets.is_empty());
+    let from_slab = raster.derived_from(slab);
+    assert!(from_slab.pec_sheets.is_empty() && from_slab.pec_lumped.is_empty());
 }

@@ -8,7 +8,8 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
 };
 use em_geom::{
-    GeometryScene, GradedGrid3D, MaterialId, MaterialKind, MeshConfig, RasterConfig, SceneRaster,
+    EntityId, GeometryScene, GradedGrid3D, MaterialId, MaterialKind, MeshConfig, RasterConfig,
+    SceneRaster,
 };
 use gpu_common::primitives::{AsNdArrayShape, Axis3D};
 use ndarray::{Array1, Array3};
@@ -54,6 +55,15 @@ pub struct PackedYeeGrid {
     pub cell_data: Vec<u32>,
 }
 
+/// FDTD items derived from one entity, see [`RasterisedScene::derived_from`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DerivedItems {
+    /// Indices into `RasterisedScene::pec_sheets` / `Setup::pec_sheets`.
+    pub pec_sheets: Vec<usize>,
+    /// Indices into `RasterisedScene::pec_lumped` / `Setup::lumped_elements`.
+    pub pec_lumped: Vec<usize>,
+}
+
 /// A [`SceneRaster`] lowered into FDTD inputs.
 #[derive(Clone, Debug)]
 pub struct RasterisedScene {
@@ -67,10 +77,16 @@ pub struct RasterisedScene {
     pub mu_r: Array3<f32>,
     /// Zero-thickness 2D PEC sheets on Yee grid planes (decomposed from masked sheet planes).
     pub pec_sheets: Vec<PecSheet>,
+    /// Ops whose sheet cells make up each entry of `pec_sheets` (index-aligned, sorted, unique).
+    /// `to_setup` adds sheets in order, so index `i` also matches `setup.pec_sheets[i]`.
+    pub pec_sheet_sources: Vec<Vec<EntityId>>,
     /// Per-cell low-face PEC flags (`shape = [nz, ny, nx]`), using `PEC_FACE_NEG_{X,Y,Z}`.
     pub pec_face_flags: Array3<u8>,
     /// Volumetric PEC edge overrides (populated when `solid_pec_as_lumped` is `true`).
     pub pec_lumped: Vec<LumpedElement>,
+    /// Ops owning the cells behind each entry of `pec_lumped` (index-aligned, sorted, unique).
+    /// `to_setup` adds these first, so index `i` also matches `setup.lumped_elements[i]`.
+    pub pec_lumped_sources: Vec<Vec<EntityId>>,
     /// CPML boundary configuration matching `grid.boundary_cells`.
     pub pml: PmlConfig,
 }
@@ -107,11 +123,11 @@ impl RasterisedScene {
         solid_pec_as_lumped: bool,
     ) -> Self {
         let (epsilon_r, sigma_k, mu_r) = lower_cell_properties(scene, &raster, solid_pec_as_lumped);
-        let (pec_sheets, pec_face_flags) = lower_pec_sheets(scene, &raster);
-        let pec_lumped = if solid_pec_as_lumped {
-            build_solid_pec_lumped(scene, &raster.cell_materials, raster.grid.size)
+        let (pec_sheets, pec_sheet_sources, pec_face_flags) = lower_pec_sheets(scene, &raster);
+        let (pec_lumped, pec_lumped_sources) = if solid_pec_as_lumped {
+            build_solid_pec_lumped(scene, &raster)
         } else {
-            Vec::new()
+            (Vec::new(), Vec::new())
         };
         Self {
             raster,
@@ -119,9 +135,29 @@ impl RasterisedScene {
             sigma_k,
             mu_r,
             pec_sheets,
+            pec_sheet_sources,
             pec_face_flags,
             pec_lumped,
+            pec_lumped_sources,
             pml,
+        }
+    }
+
+    /// Indices into `pec_sheets` and `pec_lumped` (and therefore into the exported `Setup`'s
+    /// `pec_sheets` / `lumped_elements`) that `id` contributed to.
+    pub fn derived_from(&self, id: impl Into<EntityId>) -> DerivedItems {
+        let id = id.into();
+        let pick = |sources: &[Vec<EntityId>]| -> Vec<usize> {
+            sources
+                .iter()
+                .enumerate()
+                .filter(|(_, s)| s.binary_search(&id).is_ok())
+                .map(|(i, _)| i)
+                .collect()
+        };
+        DerivedItems {
+            pec_sheets: pick(&self.pec_sheet_sources),
+            pec_lumped: pick(&self.pec_lumped_sources),
         }
     }
 
@@ -221,7 +257,11 @@ fn material_cell_props(
             mu_r,
         } => (epsilon_r, sigma_k, mu_r),
         MaterialKind::Pec => {
-            let sigma = if solid_pec_as_lumped { 0.0 } else { COPPER_SIGMA };
+            let sigma = if solid_pec_as_lumped {
+                0.0
+            } else {
+                COPPER_SIGMA
+            };
             (AIR_EPSILON_R, sigma, VACUUM_MU_R)
         }
     }
@@ -271,12 +311,23 @@ fn lower_cell_properties(
     (epsilon_r, sigma_k, mu_r)
 }
 
-/// Decomposes the PEC cells of every sheet plane into maximal `PecSheet` rectangles and sets the
-/// matching low-face flags for the DDA shader.
-fn lower_pec_sheets(scene: &GeometryScene, raster: &SceneRaster) -> (Vec<PecSheet>, Array3<u8>) {
+/// Sorted, deduplicated owner ids.
+fn unique_sources(mut ids: Vec<EntityId>) -> Vec<EntityId> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Decomposes the PEC cells of every sheet plane into maximal `PecSheet` rectangles (with the
+/// ops owning each rectangle's cells) and sets the matching low-face flags for the DDA shader.
+fn lower_pec_sheets(
+    scene: &GeometryScene,
+    raster: &SceneRaster,
+) -> (Vec<PecSheet>, Vec<Vec<EntityId>>, Array3<u8>) {
     let grid = &raster.grid;
     let mut pec_face_flags = Array3::<u8>::zeros(grid.size.into_ndarray_shape());
     let mut sheets = Vec::new();
+    let mut sources = Vec::new();
 
     for plane in &raster.sheet_planes {
         let (normal, plane_idx, nu, nv) = (plane.normal, plane.plane_index, plane.nu, plane.nv);
@@ -331,9 +382,11 @@ fn lower_pec_sheets(scene: &GeometryScene, raster: &SceneRaster) -> (Vec<PecShee
                     v_end += 1;
                 }
 
+                let mut owners = Vec::new();
                 for v in iv..v_end {
                     for u in u_start..u_end {
                         mask[v * nu + u] = false;
+                        owners.extend(plane.owner(u, v));
                     }
                 }
 
@@ -343,19 +396,23 @@ fn lower_pec_sheets(scene: &GeometryScene, raster: &SceneRaster) -> (Vec<PecShee
                     u_range: u_start..u_end,
                     v_range: iv..v_end,
                 });
+                sources.push(unique_sources(owners));
             }
         }
     }
 
-    (sheets, pec_face_flags)
+    (sheets, sources, pec_face_flags)
 }
 
+/// Run-length merged volumetric PEC edge overrides, with the ops owning each run's cells.
 fn build_solid_pec_lumped(
     scene: &GeometryScene,
-    cell_materials: &Array3<u16>,
-    size: Vector3<usize>,
-) -> Vec<LumpedElement> {
+    raster: &SceneRaster,
+) -> (Vec<LumpedElement>, Vec<Vec<EntityId>>) {
+    let cell_materials = &raster.cell_materials;
+    let size = raster.grid.size;
     let mut elements = Vec::new();
+    let mut sources = Vec::new();
     let is_pec_mat = |id: u16| -> bool { is_pec(scene, MaterialId(id)) };
 
     // Run-length merge contiguous PEC cells along X to keep LumpedElement count compact.
@@ -373,6 +430,12 @@ fn build_solid_pec_lumped(
                 }
                 let run = (i - i_start) as u32;
                 let off = Vector3::new(i_start as u32, j as u32, k as u32);
+                let run_sources = unique_sources(
+                    (i_start..i)
+                        .filter_map(|ii| raster.cell_owner[[k, j, ii]])
+                        .collect(),
+                );
+                sources.extend(std::iter::repeat_n(run_sources, 3));
                 // Zero all X, Y, Z voltage edges bounding/inside cells [i_start..i, j, k].
                 elements.push(LumpedElement {
                     direction: Axis3D::X,
@@ -395,5 +458,5 @@ fn build_solid_pec_lumped(
             }
         }
     }
-    elements
+    (elements, sources)
 }

@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
 use ec_fdtd_geom::{RasteriseConfig, RasterisedScene};
 use em_geom::{
-    Aabb, AxisIntervalOverride, CsgOp, FaceSpec, GeometryScene, GpuMaterialVisual, Material,
+    Aabb, AxisIntervalOverride, CsgOp, EntityId, FaceSpec, GeometryScene, GpuMaterialVisual, Material,
     MaterialId, MaterialKind, MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT,
     Primitive, PrimitiveMeshHint, RasterConfig, ThirdsRuleConfig, pack_materials,
 };
@@ -164,6 +164,8 @@ struct GridSummary {
 
 #[derive(Clone, Debug)]
 struct PainterOpItem {
+    /// Scene entity id of the op; UI state follows the id across scene rebuilds.
+    id: EntityId,
     label: String,
     is_add: bool,
     color: [f32; 4],
@@ -519,12 +521,21 @@ impl GeometryPage {
             })
             .collect();
 
-        let preserve_op_ui = self.painter_ops.len() == scene.ops().len();
-        let new_ops: Vec<PainterOpItem> = scene
-            .ops()
+        // Index-based selection only survives if the painter's order is unchanged; per-op
+        // visibility and opacity follow the entity id.
+        let preserve_op_ui = self
+            .painter_ops
             .iter()
-            .enumerate()
-            .map(|(i, op)| {
+            .map(|o| o.id)
+            .eq(scene.op_ids().iter().copied());
+        let old_ui: std::collections::HashMap<EntityId, (bool, f32)> = self
+            .painter_ops
+            .iter()
+            .map(|o| (o.id, (o.visible, o.opacity)))
+            .collect();
+        let new_ops: Vec<PainterOpItem> = scene
+            .entries()
+            .map(|(id, op)| {
                 let (is_add, color, default_label) = match op {
                     CsgOp::Add {
                         label,
@@ -560,12 +571,9 @@ impl GeometryPage {
                         (false, [0.95, 0.35, 0.35, 1.0], name)
                     }
                 };
-                let (visible, opacity) = if preserve_op_ui {
-                    (self.painter_ops[i].visible, self.painter_ops[i].opacity)
-                } else {
-                    (true, 1.0)
-                };
+                let (visible, opacity) = old_ui.get(&id).copied().unwrap_or((true, 1.0));
                 PainterOpItem {
+                    id,
                     label: default_label,
                     is_add,
                     color,
@@ -909,10 +917,18 @@ impl GeometryPage {
                                 (item_color[2] * 255.0) as u8,
                             );
                             ui.colored_label(swatch, badge);
-                            let lbl = ui.selectable_label(
-                                is_selected,
-                                format!("#{idx} {}", self.painter_ops[idx].label),
-                            );
+                            let lbl = ui
+                                .selectable_label(
+                                    is_selected,
+                                    format!(
+                                        "{} {}",
+                                        self.painter_ops[idx].id, self.painter_ops[idx].label
+                                    ),
+                                )
+                                .on_hover_text(format!(
+                                    "Entity {}, painter position {idx}",
+                                    self.painter_ops[idx].id
+                                ));
                             if lbl.clicked() {
                                 self.selected_op = if is_selected { None } else { Some(idx) };
                             }
