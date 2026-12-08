@@ -201,9 +201,15 @@ impl CsgGeomLayer {
         }
     }
 
+    /// The layer's camera as a physical pinhole view (rays, projection, depth) for `aspect`.
+    pub fn physical_view(&self, aspect: f32) -> crate::camera::PhysicalView {
+        self.camera
+            .physical_view(self.bounds_min, self.bounds_max, aspect)
+    }
+
     fn build_settings(&self, aspect: f32) -> CsgRenderSettings {
-        let (position, forward, right, up) =
-            self.camera.basis_physical(self.bounds_min, self.bounds_max);
+        let view = self.physical_view(aspect);
+        let (position, forward, right, up) = (view.position, view.forward, view.right, view.up);
         CsgRenderSettings {
             camera_position: position,
             camera_forward: forward,
@@ -226,10 +232,25 @@ impl CsgGeomLayer {
             },
             opacity: self.opacity,
             transparent_background: self.clear_color.is_none(),
+            depth_near: view.near,
+            depth_far: view.far,
         }
     }
 
     /// Prepares a draw call suitable for recording inside an `egui_wgpu::Callback` render pass.
+    /// Like [`prepare_draw`](Self::prepare_draw), on the depth-writing pipeline: for passes with
+    /// a `VIEW_DEPTH_FORMAT` depth attachment that gizmos and other geometry then test against.
+    pub fn prepare_draw_depth(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+        aspect: f32,
+    ) -> Option<PreparedCsgDraw> {
+        let draw = self.prepare_draw(device, queue, target_format, aspect)?;
+        Some(self.gpu.as_mut()?.shader.with_depth(draw))
+    }
+
     pub fn prepare_draw(
         &mut self,
         device: &wgpu::Device,

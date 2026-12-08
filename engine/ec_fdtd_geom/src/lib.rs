@@ -7,6 +7,7 @@
 
 pub mod compile;
 pub mod error;
+pub mod inspect;
 pub mod pml;
 pub mod rasterize;
 
@@ -15,6 +16,7 @@ pub use compile::{
     LoweredFeature, ObservableRuntime, PortRuntime, ScaledProbe, ScaledProbeSpec,
 };
 pub use error::{FdtdGeomError, FdtdGeomResult};
+pub use inspect::{CellHit, InspectItem, ItemKind, PickHit, SceneInspector, Stage, pick_cell};
 pub use pml::pml_config;
 pub use rasterize::{
     DerivedItems, PEC_FACE_NEG_X, PEC_FACE_NEG_Y, PEC_FACE_NEG_Z, PackedYeeGrid, RasteriseConfig,

@@ -66,6 +66,33 @@ impl Camera3D {
         (pos_phys, forward, right, up)
     }
 
+    /// The camera as a pinhole in physical coordinates for a viewport of `aspect`, with a depth
+    /// range that encloses `[bounds_min, bounds_max]` from the current position.
+    pub fn physical_view(
+        &self,
+        bounds_min: Vector3<f32>,
+        bounds_max: Vector3<f32>,
+        aspect: f32,
+    ) -> PhysicalView {
+        let (position, forward, right, up) = self.basis_physical(bounds_min, bounds_max);
+        let center = (bounds_min + bounds_max) * 0.5;
+        let radius = (bounds_max - bounds_min).magnitude().max(1e-12);
+        // Generous margins so gizmos just outside the scene box (far-field arrows, labels) are
+        // not clipped; the depth precision cost is negligible at these ratios.
+        let far = (center - position).dot(forward).max(0.0) + 2.0 * radius;
+        let near = far * 1e-4;
+        PhysicalView {
+            position,
+            forward,
+            right,
+            up,
+            tan_half_fov: (0.5 * self.fov_rad()).tan(),
+            aspect: aspect.max(1e-3),
+            near,
+            far,
+        }
+    }
+
     /// Positions the camera head-on perpendicular to an axis-aligned slice plane so the slice
     /// fills the viewport (orthographic-equivalent projection for a flat quad).
     pub fn fit_slice(
@@ -205,6 +232,89 @@ impl Camera3D {
     }
 }
 
+/// A pinhole camera in physical coordinates (metres), shared by the raymarched views, the gizmo
+/// renderer, and CPU picking so rays, projections, and depth values agree exactly.
+///
+/// Rays follow the raymarch shaders: `dir = normalize(forward + right * ndc.x * aspect * tan +
+/// up * ndc.y * tan)` with `ndc` in `[-1, 1]` and `y` up. Depth is standard WebGPU perspective
+/// depth in `[0, 1]` of the view-space distance along `forward`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PhysicalView {
+    pub position: Vector3<f32>,
+    pub forward: Vector3<f32>,
+    pub right: Vector3<f32>,
+    pub up: Vector3<f32>,
+    pub tan_half_fov: f32,
+    pub aspect: f32,
+    pub near: f32,
+    pub far: f32,
+}
+
+impl PhysicalView {
+    /// The unit ray through normalised device coordinates `ndc` (`y` up).
+    pub fn ray(&self, ndc: [f32; 2]) -> (Vector3<f32>, Vector3<f32>) {
+        let dir = self.forward
+            + self.right * (ndc[0] * self.aspect * self.tan_half_fov)
+            + self.up * (ndc[1] * self.tan_half_fov);
+        (self.position, dir.normalize())
+    }
+
+    /// The ray through a point of the viewport `rect` (`y` down, as in egui).
+    pub fn ray_at(&self, rect: egui::Rect, pos: egui::Pos2) -> (Vector3<f32>, Vector3<f32>) {
+        let u = (pos.x - rect.left()) / rect.width().max(1.0);
+        let v = (pos.y - rect.top()) / rect.height().max(1.0);
+        self.ray([2.0 * u - 1.0, 1.0 - 2.0 * v])
+    }
+
+    /// View-space distance of `p` along `forward`.
+    pub fn view_z(&self, p: Vector3<f32>) -> f32 {
+        (p - self.position).dot(self.forward)
+    }
+
+    /// Perspective depth in `[0, 1]` for a view-space distance (`1` behind the camera).
+    pub fn depth(&self, view_z: f32) -> f32 {
+        if view_z <= 0.0 || self.far <= self.near {
+            return 1.0;
+        }
+        (self.far * (view_z - self.near) / (view_z * (self.far - self.near))).clamp(0.0, 1.0)
+    }
+
+    /// `(ndc, depth)` of `p`, or `None` if it is behind the near plane.
+    pub fn project(&self, p: Vector3<f32>) -> Option<([f32; 2], f32)> {
+        let d = p - self.position;
+        let vz = d.dot(self.forward);
+        if vz < self.near {
+            return None;
+        }
+        let x = d.dot(self.right) / (vz * self.aspect * self.tan_half_fov);
+        let y = d.dot(self.up) / (vz * self.tan_half_fov);
+        Some(([x, y], self.depth(vz)))
+    }
+
+    /// Screen position of `p` in `rect` (`y` down), or `None` if behind the camera.
+    pub fn project_to_rect(&self, rect: egui::Rect, p: Vector3<f32>) -> Option<egui::Pos2> {
+        let ([x, y], _) = self.project(p)?;
+        Some(egui::pos2(
+            rect.left() + (x + 1.0) * 0.5 * rect.width(),
+            rect.top() + (1.0 - y) * 0.5 * rect.height(),
+        ))
+    }
+
+    /// Clip-space view-projection matrix (WebGPU depth) equal to [`project`](Self::project).
+    pub fn view_proj(&self) -> Matrix4<f32> {
+        view_proj_from_basis(
+            self.position,
+            self.forward,
+            self.right,
+            self.up,
+            2.0 * self.tan_half_fov.atan(),
+            self.aspect,
+            self.near,
+            self.far,
+        )
+    }
+}
+
 /// Builds a WebGPU (`z` in `[0, 1]`) view-projection matrix matching `shader_volume_render.wgsl`'s
 /// exact `(position, forward, right, up, fov_y_rad, aspect)` ray camera.
 pub fn view_proj_from_basis(
@@ -248,4 +358,34 @@ pub fn physical_extent_and_scale(
     let max_dim = size.x.max(size.y).max(size.z).max(1e-12);
     let scale = 10.0 / max_dim;
     (size * scale, scale)
+}
+
+#[cfg(test)]
+mod physical_view_tests {
+    use super::*;
+
+    #[test]
+    fn ray_project_and_view_proj_agree() {
+        let cam = Camera3D {
+            yaw: 0.9,
+            pitch: 0.3,
+            ..Camera3D::fit_to_physical_bounds(Vector3::new(0.0, 0.0, 0.0), Vector3::new(0.02, 0.01, 0.005))
+        };
+        let view = cam.physical_view(Vector3::new(0.0, 0.0, 0.0), Vector3::new(0.02, 0.01, 0.005), 1.6);
+        assert!(view.near > 0.0 && view.near < view.far);
+        for ndc in [[0.0f32, 0.0], [0.7, -0.4], [-0.9, 0.8]] {
+            let (o, d) = view.ray(ndc);
+            let p = o + d * (0.6 * view.far);
+            let (back, depth) = view.project(p).unwrap();
+            assert!((back[0] - ndc[0]).abs() < 1e-4 && (back[1] - ndc[1]).abs() < 1e-4);
+            let clip = view.view_proj() * p.extend(1.0);
+            assert!((clip.x / clip.w - ndc[0]).abs() < 1e-4);
+            assert!((clip.y / clip.w - ndc[1]).abs() < 1e-4);
+            assert!((clip.z / clip.w - depth).abs() < 1e-5, "{} vs {depth}", clip.z / clip.w);
+        }
+        // Depth increases with distance and the far plane maps to 1.
+        assert!(view.depth(view.near * 2.0) < view.depth(view.far * 0.5));
+        assert!((view.depth(view.far) - 1.0).abs() < 1e-6);
+        assert!(view.project(view.position - view.forward).is_none());
+    }
 }

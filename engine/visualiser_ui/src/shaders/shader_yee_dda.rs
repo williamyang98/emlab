@@ -31,9 +31,11 @@ pub struct Params {
     /// `(opacity, material_count_as_f32, ambient, diffuse)`.
     pub render_opts: Vec4f,
     pub pec_color: RGBA<f32>,
+    /// `(near, far, 0, 0)` for the depth-writing entry point.
+    pub depth: Vec4f,
 }
 
-const _: () = assert!(std::mem::size_of::<Params>() == 224);
+const _: () = assert!(std::mem::size_of::<Params>() == 240);
 
 #[derive(Clone, Copy, Debug)]
 pub struct YeeDdaRenderSettings {
@@ -58,6 +60,9 @@ pub struct YeeDdaRenderSettings {
     pub pec_color: RGBA<f32>,
     pub opacity: f32,
     pub transparent_background: bool,
+    /// Depth range of the view (see `PhysicalView`); only used by the depth pipeline.
+    pub depth_near: f32,
+    pub depth_far: f32,
 }
 
 /// Pre-bound draw state for recording a Yee-grid DDA raystep inside any active `wgpu::RenderPass`.
@@ -81,6 +86,8 @@ pub struct ShaderYeeDda {
     pub bind_group_layout: wgpu::BindGroupLayout,
     pub pipeline_layout: wgpu::PipelineLayout,
     pub pipeline: Arc<wgpu::RenderPipeline>,
+    /// Lazily created variant writing `VIEW_DEPTH_FORMAT` depth (see [`Self::with_depth`]).
+    pub depth_pipeline: Option<Arc<wgpu::RenderPipeline>>,
     pub target_format: wgpu::TextureFormat,
 }
 
@@ -112,6 +119,7 @@ impl ShaderYeeDda {
             &shader_module,
             label,
             target_format,
+            false,
         ));
         Self {
             device,
@@ -120,6 +128,7 @@ impl ShaderYeeDda {
             bind_group_layout,
             pipeline_layout,
             pipeline,
+            depth_pipeline: None,
             target_format,
         }
     }
@@ -130,9 +139,10 @@ impl ShaderYeeDda {
         shader_module: &wgpu::ShaderModule,
         label: &str,
         target_format: wgpu::TextureFormat,
+        depth: bool,
     ) -> wgpu::RenderPipeline {
         device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some(&format!("{label}:pipeline")),
+            label: Some(&format!("{label}:pipeline{}", if depth { ":depth" } else { "" })),
             layout: Some(pipeline_layout),
             vertex: wgpu::VertexState {
                 module: shader_module,
@@ -149,11 +159,17 @@ impl ShaderYeeDda {
                 polygon_mode: wgpu::PolygonMode::Fill,
                 conservative: false,
             },
-            depth_stencil: None,
+            depth_stencil: depth.then(|| wgpu::DepthStencilState {
+                format: super::VIEW_DEPTH_FORMAT,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: shader_module,
-                entry_point: Some("dda_fragment"),
+                entry_point: Some(if depth { "dda_fragment_depth" } else { "dda_fragment" }),
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
@@ -174,7 +190,9 @@ impl ShaderYeeDda {
                 &self.shader_module,
                 &self.label,
                 target_format,
+                false,
             ));
+            self.depth_pipeline = None;
             self.target_format = target_format;
         }
     }
@@ -261,6 +279,12 @@ impl ShaderYeeDda {
                 w: 0.78,
             },
             pec_color: settings.pec_color,
+            depth: Vec4f {
+                x: settings.depth_near,
+                y: settings.depth_far,
+                z: 0.0,
+                w: 0.0,
+            },
         };
     }
 
@@ -290,6 +314,23 @@ impl ShaderYeeDda {
                 },
             ],
         })
+    }
+
+    /// Moves a prepared draw onto the depth-writing pipeline: same image, plus the view depth
+    /// of the shaded surface written (unconditionally) to a `VIEW_DEPTH_FORMAT` attachment.
+    pub fn with_depth(&mut self, mut draw: PreparedYeeDdaDraw) -> PreparedYeeDdaDraw {
+        let pipeline = self.depth_pipeline.get_or_insert_with(|| {
+            Arc::new(Self::create_pipeline(
+                &self.device,
+                &self.pipeline_layout,
+                &self.shader_module,
+                &self.label,
+                self.target_format,
+                true,
+            ))
+        });
+        draw.pipeline = pipeline.clone();
+        draw
     }
 
     pub fn prepare(

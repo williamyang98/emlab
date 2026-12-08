@@ -34,6 +34,8 @@ struct Params {
     // (opacity, material_count_f32, ambient, diffuse)
     render_opts: Vec4f,
     pec_color: RGBA,
+    // (near, far, 0, 0) for `dda_fragment_depth`
+    depth: Vec4f,
 }
 
 struct GpuMaterialVisual {
@@ -192,8 +194,14 @@ fn dda_vertex(@builtin(vertex_index) index: u32) -> VertexOut {
     return output;
 }
 
-@fragment
-fn dda_fragment(input: VertexOut) -> @location(0) vec4<f32> {
+// Records the view depth where accumulated opacity first reaches one half.
+fn mark_depth(accum_a: f32, t: f32, direction: vec3<f32>) {
+    if (g_view_z < 0.0 && accum_a >= 0.5) {
+        g_view_z = t * dot(direction, xyz(params.camera_forward));
+    }
+}
+
+fn dda_shade(input: VertexOut) -> vec4<f32> {
     let bg = vec4<f32>(params.background.r, params.background.g, params.background.b, params.background.a);
     let transparent_bg = params.line_offsets.w != 0u;
     let miss_color = select(bg, vec4<f32>(0.0, 0.0, 0.0, 0.0), transparent_bg);
@@ -296,6 +304,7 @@ fn dda_fragment(input: VertexOut) -> @location(0) vec4<f32> {
                 let a = clamp(params.pec_color.a, 0.0, 1.0);
                 accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
                 accum_a = accum_a + (1.0 - accum_a) * a;
+                mark_depth(accum_a, t_cur, direction);
                 if (accum_a >= 0.99) {
                     break;
                 }
@@ -315,6 +324,7 @@ fn dda_fragment(input: VertexOut) -> @location(0) vec4<f32> {
                 let a = clamp(mat.color.a, 0.0, 1.0);
                 accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
                 accum_a = accum_a + (1.0 - accum_a) * a;
+                mark_depth(accum_a, t_cur, direction);
                 if (accum_a >= 0.99) {
                     break;
                 }
@@ -365,4 +375,39 @@ fn dda_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb, out_a);
     }
     return vec4<f32>(out_rgb + bg.rgb * (1.0 - out_a), 1.0);
+}
+
+// ---- Depth output -------------------------------------------------------------------------------
+// `dda_fragment_depth` writes the view depth of the surface it shaded so gizmos and other geometry can
+// be depth-tested against the raymarched image. The mapping is the standard WebGPU perspective
+// depth for `params.depth = (near, far)`, matching `PhysicalView::depth` on the CPU.
+
+var<private> g_view_z: f32 = -1.0;
+
+fn view_z_to_depth(vz: f32) -> f32 {
+    let near = params.depth.x;
+    let far = params.depth.y;
+    if (vz <= 0.0 || far <= near) {
+        return 1.0;
+    }
+    return clamp(far * (vz - near) / (vz * (far - near)), 0.0, 1.0);
+}
+
+struct DepthOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn dda_fragment(input: VertexOut) -> @location(0) vec4<f32> {
+    return dda_shade(input);
+}
+
+@fragment
+fn dda_fragment_depth(input: VertexOut) -> DepthOut {
+    g_view_z = -1.0;
+    var out: DepthOut;
+    out.color = dda_shade(input);
+    out.depth = view_z_to_depth(g_view_z);
+    return out;
 }

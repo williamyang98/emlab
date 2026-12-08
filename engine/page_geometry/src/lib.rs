@@ -8,17 +8,22 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
-use ec_fdtd_geom::{RasteriseConfig, RasterisedScene};
+use ec_fdtd_geom::{
+    CellHit, CompileConfig, CompiledScene, InspectItem, ItemKind, RasteriseConfig,
+    SceneInspector, Stage, pick_cell,
+};
 use em_geom::{
-    Aabb, AxisIntervalOverride, CsgOp, EntityId, FaceSpec, GeometryScene, GpuMaterialVisual, Material,
-    MaterialId, MaterialKind, MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT,
-    Primitive, PrimitiveMeshHint, RasterConfig, ThirdsRuleConfig, pack_materials,
+    Aabb, AxisIntervalOverride, Coord, CsgOp, EntityId, Extent, FaceSpec, FarFieldSurface,
+    GeometryScene, GpuMaterialVisual, Load, Locus, LumpedLoad, Material, MaterialId, MaterialKind,
+    MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, Observable, Port, Primitive,
+    PrimitiveMeshHint, RasterConfig, Side, ThirdsRuleConfig, pack_materials,
 };
 use gpu_common::primitives::Axis3D;
 use visualiser_ui::{
-    camera::{Camera3D, physical_extent_and_scale},
+    camera::{Camera3D, PhysicalView, physical_extent_and_scale},
+    gizmos::{GizmoList, GizmoStyle, Rgba, ShaderGizmoLines, ViewTarget},
     layers::{CsgGeomLayer, YeeGridLayer},
-    shaders::{shader_csg_raymarch::PreparedCsgDraw, shader_yee_dda::PreparedYeeDdaDraw},
+    shaders::{shader_gizmo_lines::GizmoSegment, shader_scene_blit::ShaderSceneBlit},
 };
 
 static NEXT_GEOM_VIEWPORT_ID: AtomicU64 = AtomicU64::new(1);
@@ -72,12 +77,32 @@ enum RenderSlot {
     Yee,
 }
 
+impl RenderSlot {
+    const fn index(self) -> usize {
+        match self {
+            Self::Csg => 0,
+            Self::Yee => 1,
+        }
+    }
+}
+
+/// One slot's offscreen colour + depth target, its blit bind group, and its gizmo renderer.
+struct SlotTarget {
+    target: Option<ViewTarget>,
+    blit_group: Option<wgpu::BindGroup>,
+    gizmos: ShaderGizmoLines,
+}
+
 struct GeometryViewportEntry {
     csg_layer: CsgGeomLayer,
     yee_layer: YeeGridLayer,
-    prepared_csg: Option<PreparedCsgDraw>,
-    prepared_yee: Option<PreparedYeeDdaDraw>,
     target_format: wgpu::TextureFormat,
+    blit: ShaderSceneBlit,
+    slots: [SlotTarget; 2],
+    /// World-space gizmos drawn into both views this frame (set by the page each frame).
+    gizmo_segments: Vec<GizmoSegment>,
+    gizmo_style: GizmoStyle,
+    background: [f32; 4],
 }
 
 #[derive(Default)]
@@ -91,39 +116,70 @@ struct GeometryPaintCallback {
     viewport_id: u64,
     slot: RenderSlot,
     aspect: f32,
+    /// Physical pixel size of the viewport rect (offscreen target size).
+    size_px: [u32; 2],
 }
 
 impl egui_wgpu::CallbackTrait for GeometryPaintCallback {
+    /// Renders the slot offscreen: the raymarched layer writes colour and surface depth, then
+    /// gizmos are depth-tested against it (hidden parts drawn dimmed). `paint` blits the result.
     fn prepare(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         _screen_descriptor: &egui_wgpu::ScreenDescriptor,
-        _egui_encoder: &mut wgpu::CommandEncoder,
+        egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut egui_wgpu::CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
-        if let Some(res) = callback_resources.get_mut::<GeometryViewportResources>()
-            && let Some(entry) = res.entries.get_mut(&self.viewport_id)
-        {
-            match self.slot {
-                RenderSlot::Csg => {
-                    entry.prepared_csg = entry.csg_layer.prepare_draw(
-                        device,
-                        queue,
-                        entry.target_format,
-                        self.aspect,
-                    );
-                }
-                RenderSlot::Yee => {
-                    entry.prepared_yee = entry.yee_layer.prepare_draw(
-                        device,
-                        queue,
-                        entry.target_format,
-                        self.aspect,
-                    );
-                }
-            }
+        let Some(entry) = callback_resources
+            .get_mut::<GeometryViewportResources>()
+            .and_then(|res| res.entries.get_mut(&self.viewport_id))
+        else {
+            return Vec::new();
+        };
+        let format = entry.target_format;
+        let (draw_csg, draw_yee, view) = match self.slot {
+            RenderSlot::Csg => (
+                entry
+                    .csg_layer
+                    .prepare_draw_depth(device, queue, format, self.aspect),
+                None,
+                entry.csg_layer.physical_view(self.aspect),
+            ),
+            RenderSlot::Yee => (
+                None,
+                entry
+                    .yee_layer
+                    .prepare_draw_depth(device, queue, format, self.aspect),
+                entry.yee_layer.physical_view(self.aspect),
+            ),
+        };
+        let slot = &mut entry.slots[self.slot.index()];
+        if ViewTarget::ensure(&mut slot.target, device, self.size_px, format) {
+            slot.blit_group = slot
+                .target
+                .as_ref()
+                .map(|t| entry.blit.create_bind_group(&t.color_view));
         }
+        slot.gizmos.prepare(
+            queue,
+            &view,
+            self.size_px,
+            &entry.gizmo_segments,
+            entry.gizmo_style,
+        );
+        let Some(target) = slot.target.as_ref() else {
+            return Vec::new();
+        };
+        let [r, g, b, a] = entry.background.map(f64::from);
+        let mut pass = target.begin_pass(egui_encoder, wgpu::Color { r, g, b, a });
+        if let Some(draw) = &draw_csg {
+            draw.draw(&mut pass);
+        }
+        if let Some(draw) = &draw_yee {
+            draw.draw(&mut pass);
+        }
+        slot.gizmos.draw(&mut pass);
         Vec::new()
     }
 
@@ -135,19 +191,9 @@ impl egui_wgpu::CallbackTrait for GeometryPaintCallback {
     ) {
         if let Some(res) = callback_resources.get::<GeometryViewportResources>()
             && let Some(entry) = res.entries.get(&self.viewport_id)
+            && let Some(group) = &entry.slots[self.slot.index()].blit_group
         {
-            match self.slot {
-                RenderSlot::Csg => {
-                    if let Some(ref draw) = entry.prepared_csg {
-                        draw.draw(render_pass);
-                    }
-                }
-                RenderSlot::Yee => {
-                    if let Some(ref draw) = entry.prepared_yee {
-                        draw.draw(render_pass);
-                    }
-                }
-            }
+            entry.blit.draw(render_pass, group);
         }
     }
 }
@@ -178,6 +224,63 @@ struct PainterOpItem {
 struct MaterialMeta {
     is_air: bool,
     is_conductor: bool,
+}
+
+const GIZMO_SELECTED: Rgba = [1.0, 0.86, 0.2, 1.0];
+const GIZMO_HOVERED: Rgba = [1.0, 0.86, 0.2, 0.55];
+const GIZMO_FEATURE_SELECTED: Rgba = [1.0, 1.0, 1.0, 1.0];
+const GIZMO_PEC_SHEET: Rgba = [1.0, 0.55, 0.15, 0.95];
+const GIZMO_LUMPED: Rgba = [0.95, 0.3, 0.95, 1.0];
+
+fn feature_color(kind: ItemKind) -> Rgba {
+    match kind {
+        ItemKind::Port => [0.25, 0.9, 1.0, 0.95],
+        ItemKind::Load => [1.0, 0.62, 0.25, 0.95],
+        ItemKind::Excitation => [1.0, 0.35, 0.35, 0.95],
+        _ => [0.55, 1.0, 0.45, 0.8],
+    }
+}
+
+fn v32(v: Vector3<f64>) -> Vector3<f32> {
+    Vector3::new(v.x as f32, v.y as f32, v.z as f32)
+}
+
+fn v64(v: Vector3<f32>) -> Vector3<f64> {
+    Vector3::new(v.x as f64, v.y as f64, v.z as f64)
+}
+
+/// The item's box, plus an arrow along its acting direction (box centre of the low face to
+/// the high face) for two-terminal items.
+fn push_item_gizmo(list: &mut GizmoList, item: &InspectItem, color: Rgba, width: f32) {
+    let (lo, hi) = (v32(item.aabb.min), v32(item.aabb.max));
+    list.aabb(lo, hi, color, width);
+    if let Some(axis) = item.direction {
+        let c = (lo + hi) * 0.5;
+        let a = axis as usize;
+        let (mut from, mut to) = (c, c);
+        from[a] = lo[a];
+        to[a] = hi[a];
+        if to[a] > from[a] {
+            list.arrow(from, to, 0.3, color, width);
+        }
+    }
+}
+
+/// Entry and exit distances of a ray through a box (`None` if it misses).
+fn ray_box(o: Vector3<f64>, d: Vector3<f64>, lo: Vector3<f64>, hi: Vector3<f64>) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (0.0f64, f64::INFINITY);
+    for a in 0..3 {
+        if d[a].abs() < 1e-300 {
+            if o[a] < lo[a] || o[a] > hi[a] {
+                return None;
+            }
+            continue;
+        }
+        let (u, v) = ((lo[a] - o[a]) / d[a], (hi[a] - o[a]) / d[a]);
+        t0 = t0.max(u.min(v));
+        t1 = t1.min(u.max(v));
+    }
+    (t0 <= t1).then_some((t0, t1))
 }
 
 fn prim_short_name(p: &Primitive) -> &'static str {
@@ -226,6 +329,18 @@ pub struct GeometryPage {
     summary: Option<GridSummary>,
     diagnostics: MeshDiagnostics,
     last_error: Option<String>,
+    /// The built scene and its compilation, kept for picking and the inspector.
+    scene: Option<GeometryScene>,
+    compiled: Option<CompiledScene>,
+    inspector: SceneInspector,
+    /// The selected entity (op or feature), shared by both views, the painter's list, and the
+    /// inspector. `selected_op` mirrors it for ops.
+    selected: Option<EntityId>,
+    /// The raster cell under the cursor in the Yee view.
+    hovered_cell: Option<CellHit>,
+    show_feature_gizmos: bool,
+    show_lowered_gizmos: bool,
+    xray_alpha: f32,
 }
 
 impl GeometryPage {
@@ -243,55 +358,77 @@ impl GeometryPage {
             csg_layer.clear_color = None; // egui paints background; shader fills opaquely
             let mut yee_layer = YeeGridLayer::default();
             yee_layer.clear_color = None;
+            let device = &render_state.device;
+            let slot = || SlotTarget {
+                target: None,
+                blit_group: None,
+                gizmos: ShaderGizmoLines::new(device.clone(), target_format),
+            };
             resources.entries.insert(
                 viewport_id,
                 GeometryViewportEntry {
                     csg_layer,
                     yee_layer,
-                    prepared_csg: None,
-                    prepared_yee: None,
                     target_format,
+                    blit: ShaderSceneBlit::new(device.clone(), target_format),
+                    slots: [slot(), slot()],
+                    gizmo_segments: Vec::new(),
+                    gizmo_style: GizmoStyle::default(),
+                    background: [0.0, 0.0, 0.0, 1.0],
                 },
             );
         }
 
-        let mut page = Self {
-            viewport_id,
-            preset: GeometryPreset::InsetPatchAntenna,
-            view_mode: ViewMode::SideBySide,
-            camera: Camera3D::default(),
-            scene_bounds: (Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 1.0, 1.0)),
-            f_min_ghz: 5.0,
-            f_max_ghz: 10.0,
-            cells_per_wavelength: 15.0,
-            max_grading_ratio: 1.25,
-            feature_min_cells: 4,
-            subcell_samples: 1,
-            padding_mm: 3.0,
-            auto_pml_quarter_wave: false,
-            pml_cells: 4,
-            thirds_rule_enabled: true,
-            show_gridlines: true,
-            gridline_width: 0.045,
-            show_dielectrics: true,
-            show_conductors: true,
-            dielectric_opacity: 0.45,
-            base_materials: Vec::new(),
-            material_meta: Vec::new(),
-            painter_ops: Vec::new(),
-            selected_op: None,
-            hovered_op: None,
-            solo_op: None,
-            clip_min: [0.0, 0.0, 0.0],
-            clip_max: [1.0, 1.0, 1.0],
-            dirty: true,
-            fit_camera_next: true,
-            summary: None,
-            diagnostics: MeshDiagnostics::default(),
-            last_error: None,
-        };
+        let mut page = Self::unrendered(viewport_id);
         page.rebuild_scene(Some(render_state));
         Ok(page)
+    }
+
+    /// Page state with no GPU resources registered (the scene is built on first `ui`).
+    fn unrendered(viewport_id: u64) -> Self {
+Self {
+        viewport_id,
+        preset: GeometryPreset::InsetPatchAntenna,
+        view_mode: ViewMode::SideBySide,
+        camera: Camera3D::default(),
+        scene_bounds: (Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 1.0, 1.0)),
+        f_min_ghz: 5.0,
+        f_max_ghz: 10.0,
+        cells_per_wavelength: 15.0,
+        max_grading_ratio: 1.25,
+        feature_min_cells: 4,
+        subcell_samples: 1,
+        padding_mm: 3.0,
+        auto_pml_quarter_wave: false,
+        pml_cells: 4,
+        thirds_rule_enabled: true,
+        show_gridlines: true,
+        gridline_width: 0.045,
+        show_dielectrics: true,
+        show_conductors: true,
+        dielectric_opacity: 0.45,
+        base_materials: Vec::new(),
+        material_meta: Vec::new(),
+        painter_ops: Vec::new(),
+        selected_op: None,
+        hovered_op: None,
+        solo_op: None,
+        clip_min: [0.0, 0.0, 0.0],
+        clip_max: [1.0, 1.0, 1.0],
+        dirty: true,
+        fit_camera_next: true,
+        summary: None,
+        diagnostics: MeshDiagnostics::default(),
+        last_error: None,
+        scene: None,
+        compiled: None,
+        inspector: SceneInspector::default(),
+        selected: None,
+        hovered_cell: None,
+        show_feature_gizmos: true,
+        show_lowered_gizmos: true,
+        xray_alpha: 0.3,
+    }
     }
 
     fn build_preset_scene(&self) -> (GeometryScene, Vec<AxisIntervalOverride>) {
@@ -312,7 +449,7 @@ impl GeometryPage {
                     Some(PrimitiveMeshHint::new().with_min_cells(Axis3D::Z, n_feat)),
                 );
                 // Bottom ground plane
-                scene.add(Primitive::sheet_xy(0.0, (0.0, 20e-3), (0.0, 20e-3)), pec);
+                let ground = scene.add(Primitive::sheet_xy(0.0, (0.0, 20e-3), (0.0, 20e-3)), pec);
                 // Top patch [5..15mm, 6..16mm]
                 scene.add(Primitive::sheet_xy(0.8e-3, (5e-3, 15e-3), (6e-3, 16e-3)), pec);
                 // Scoped subtract: two inset notches on either side of the 1.8 mm feedline
@@ -325,7 +462,25 @@ impl GeometryPage {
                     pec,
                 );
                 // Microstrip feedline [9.1..10.9mm, 0..9.2mm]
-                scene.add(Primitive::sheet_xy(0.8e-3, (9.1e-3, 10.9e-3), (0.0, 9.2e-3)), pec);
+                let feed =
+                    scene.add(Primitive::sheet_xy(0.8e-3, (9.1e-3, 10.9e-3), (0.0, 9.2e-3)), pec);
+                // Excited 50 Ω port at the feedline's open end, ground to trace.
+                scene.add_feature(Port::new(
+                    "feed",
+                    Locus::new(
+                        Extent::Op(feed),
+                        Extent::At(Coord::face(feed, Side::Neg)),
+                        Extent::Between(Coord::face(ground, Side::Pos), Coord::face(feed, Side::Neg)),
+                    ),
+                    Axis3D::Z,
+                    50.0,
+                ));
+                // Radiation pattern from a Huygens box just inside the PML.
+                scene.add_feature(Observable::far_field(
+                    "pattern",
+                    FarFieldSurface::InsetFromBoundary { cells: 2 },
+                    vec![7.5e9],
+                ));
                 overrides.push(AxisIntervalOverride::min_cells(
                     Axis3D::X,
                     9.1e-3,
@@ -344,10 +499,45 @@ impl GeometryPage {
                     fr4,
                     Some(PrimitiveMeshHint::new().with_min_cells(Axis3D::Z, n_feat)),
                 );
-                scene.add(Primitive::sheet_xy(0.0, (0.0, 16e-3), (0.0, 24e-3)), pec);
+                let ground = scene.add(Primitive::sheet_xy(0.0, (0.0, 16e-3), (0.0, 24e-3)), pec);
                 // Two 1.6 mm traces separated by a 0.8 mm gap
-                scene.add(Primitive::sheet_xy(1.2e-3, (6.0e-3, 7.6e-3), (0.0, 24e-3)), pec);
-                scene.add(Primitive::sheet_xy(1.2e-3, (8.4e-3, 10.0e-3), (0.0, 24e-3)), pec);
+                let p = scene.add(Primitive::sheet_xy(1.2e-3, (6.0e-3, 7.6e-3), (0.0, 24e-3)), pec);
+                let n = scene.add(Primitive::sheet_xy(1.2e-3, (8.4e-3, 10.0e-3), (0.0, 24e-3)), pec);
+                // A port at the near end of each trace and a 50 Ω termination at the far end.
+                for (name, trace) in [("p", p), ("n", n)] {
+                    let gap = |side| {
+                        Locus::new(
+                            Extent::Op(trace),
+                            Extent::At(Coord::face(trace, side)),
+                            Extent::Between(
+                                Coord::face(ground, Side::Pos),
+                                Coord::face(trace, Side::Neg),
+                            ),
+                        )
+                    };
+                    scene.add_feature(Port::new(
+                        format!("port_{name}"),
+                        gap(Side::Neg),
+                        Axis3D::Z,
+                        50.0,
+                    ));
+                    scene.add_feature(LumpedLoad::new(
+                        format!("term_{name}"),
+                        gap(Side::Pos),
+                        Axis3D::Z,
+                        Load::resistor(50.0),
+                    ));
+                }
+                // Differential voltage across the gap, midway along the pair.
+                scene.add_feature(Observable::voltage(
+                    "v_diff",
+                    Locus::new(
+                        Extent::Between(Coord::face(p, Side::Pos), Coord::face(n, Side::Neg)),
+                        Extent::At(Coord::Abs(12e-3)),
+                        Extent::At(Coord::face(p, Side::Pos)),
+                    ),
+                    Axis3D::X,
+                ));
                 overrides.push(AxisIntervalOverride::min_cells(
                     Axis3D::X,
                     6.0e-3,
@@ -455,21 +645,20 @@ impl GeometryPage {
             ..RasteriseConfig::default()
         };
 
-        let raster = match RasterisedScene::build(&scene, &cfg, &raster_cfg) {
-            Ok(r) => r,
+        let compile_cfg = CompileConfig {
+            raster: raster_cfg,
+            courant_number: 0.98,
+            ..CompileConfig::default()
+        };
+        let compiled = match CompiledScene::compile(&scene, &cfg, &compile_cfg) {
+            Ok(c) => c,
             Err(err) => {
                 self.last_error = Some(err.to_string());
                 return;
             }
         };
-
-        let dt_ps = match raster.to_setup(0.98) {
-            Ok(setup) => setup.dt * 1e12,
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                return;
-            }
-        };
+        let raster = &compiled.raster;
+        let dt_ps = compiled.setup.dt * 1e12;
 
         let min_sp = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min) * 1e3;
         let max_sp = |v: &[f64]| v.iter().copied().fold(0.0f64, f64::max) * 1e3;
@@ -585,9 +774,17 @@ impl GeometryPage {
             .collect();
         self.painter_ops = new_ops;
         if !preserve_op_ui {
-            self.selected_op = None;
             self.solo_op = None;
         }
+        // Selection is by entity id: it survives rebuilds as long as the entity still exists.
+        if self
+            .selected
+            .is_some_and(|id| scene.op_index(id).is_none() && scene.feature(id).is_none())
+        {
+            self.selected = None;
+        }
+        self.selected_op = self.selected.and_then(|id| scene.op_index(id));
+        self.hovered_cell = None;
 
         if self.fit_camera_next {
             self.camera = Camera3D::fit_to_physical_bounds(bmin, bmax);
@@ -600,8 +797,227 @@ impl GeometryPage {
                 && let Some(entry) = res.entries.get_mut(&self.viewport_id)
             {
                 entry.csg_layer.set_scene(&scene, bmin, bmax, false);
-                entry.yee_layer.set_raster(&scene, &raster, false);
+                entry.yee_layer.set_raster(&scene, raster, false);
             }
+        }
+        self.inspector = SceneInspector::new(&scene, Some(&compiled));
+        self.scene = Some(scene);
+        self.compiled = Some(compiled);
+    }
+
+    /// Selects an entity (or clears the selection) everywhere.
+    fn select(&mut self, id: Option<EntityId>) {
+        self.selected = id;
+        self.selected_op = id.and_then(|id| self.scene.as_ref()?.op_index(id));
+    }
+
+    fn physical_view(&self, aspect: f32) -> PhysicalView {
+        self.camera
+            .physical_view(self.scene_bounds.0, self.scene_bounds.1, aspect)
+    }
+
+    /// The cutaway box in physical coordinates.
+    fn clip_box(&self) -> (Vector3<f64>, Vector3<f64>) {
+        let (bmin, bmax) = (v64(self.scene_bounds.0), v64(self.scene_bounds.1));
+        let size = bmax - bmin;
+        let at = |f: [f32; 3]| {
+            Vector3::new(
+                bmin.x + size.x * f[0] as f64,
+                bmin.y + size.y * f[1] as f64,
+                bmin.z + size.z * f[2] as f64,
+            )
+        };
+        (at(self.clip_min), at(self.clip_max))
+    }
+
+    fn op_drawn(&self, id: EntityId) -> bool {
+        self.painter_ops.iter().enumerate().any(|(idx, o)| {
+            o.id == id && o.visible && !self.solo_op.is_some_and(|s| s != idx && o.is_add)
+        })
+    }
+
+    /// The entity under `pos` in a view: the nearest drawn op or feature in the CSG view, the
+    /// nearest feature or raster cell owner in the Yee view; both restricted to the cutaway.
+    fn pick_at(&self, slot: RenderSlot, view: &PhysicalView, rect: egui::Rect, pos: egui::Pos2) -> Option<EntityId> {
+        let scene = self.scene.as_ref()?;
+        let (o, d) = view.ray_at(rect, pos);
+        let (o, d) = (v64(o), v64(d));
+        let (clip_lo, clip_hi) = self.clip_box();
+        let (t_in, t_out) = ray_box(o, d, clip_lo, clip_hi)?;
+        let diag = (clip_hi - clip_lo).magnitude();
+        let tol = diag * 1.5e-3;
+        let in_clip = |t: f64| t >= t_in - tol && t <= t_out + tol;
+        let hits = self.inspector.pick(scene, o, d, tol);
+        let feature = hits
+            .iter()
+            .find(|h| {
+                in_clip(h.t)
+                    && self.show_feature_gizmos
+                    && self.inspector.items_for(h.id).any(|i| i.stage == Stage::Feature)
+            })
+            .map(|h| (h.id, h.t));
+        let geometry = match slot {
+            RenderSlot::Csg => hits
+                .iter()
+                .find(|h| {
+                    in_clip(h.t) && matches!(h.kind, ItemKind::AddOp | ItemKind::SubtractOp) && self.op_drawn(h.id)
+                })
+                .map(|h| (h.id, h.t)),
+            RenderSlot::Yee => {
+                let raster = &self.compiled.as_ref()?.raster.raster;
+                let start = o + d * t_in;
+                pick_cell(raster, start, d)
+                    .filter(|c| in_clip(t_in + c.t))
+                    .and_then(|c| Some((c.owner?, t_in + c.t)))
+            }
+        };
+        // Features sit inside geometry (ports in substrate), so prefer them unless the
+        // geometry hit is clearly in front.
+        match (feature, geometry) {
+            (Some(f), Some(g)) if g.1 + 4.0 * tol < f.1 => Some(g.0),
+            (Some(f), _) => Some(f.0),
+            (None, g) => g.map(|g| g.0),
+        }
+    }
+
+    fn cell_at(&self, view: &PhysicalView, rect: egui::Rect, pos: egui::Pos2) -> Option<CellHit> {
+        let raster = &self.compiled.as_ref()?.raster.raster;
+        let (o, d) = view.ray_at(rect, pos);
+        let (o, d) = (v64(o), v64(d));
+        let (clip_lo, clip_hi) = self.clip_box();
+        let (t_in, t_out) = ray_box(o, d, clip_lo, clip_hi)?;
+        let mut hit = pick_cell(raster, o + d * t_in, d)?;
+        hit.t += t_in;
+        (hit.t <= t_out).then_some(hit)
+    }
+
+    /// This frame's gizmos: every feature (thin), the selection and what it lowered into
+    /// (thick), and the op hovered in the painter's list.
+    fn build_gizmos(&self) -> GizmoList {
+        let mut list = GizmoList::default();
+        if self.show_feature_gizmos {
+            for item in self.inspector.items.iter().filter(|i| i.stage == Stage::Feature) {
+                push_item_gizmo(&mut list, item, feature_color(item.kind), 1.5);
+            }
+        }
+        if let Some(id) = self.hovered_op.and_then(|i| self.painter_ops.get(i)).map(|o| o.id)
+            && Some(id) != self.selected
+        {
+            for item in self.inspector.items_for(id).filter(|i| i.stage == Stage::Csg) {
+                push_item_gizmo(&mut list, item, GIZMO_HOVERED, 1.5);
+            }
+        }
+        if let Some(id) = self.selected {
+            for item in self.inspector.items_for(id) {
+                match (item.stage, item.kind) {
+                    (Stage::Csg, _) => push_item_gizmo(&mut list, item, GIZMO_SELECTED, 2.5),
+                    (Stage::Feature, _) => {
+                        push_item_gizmo(&mut list, item, GIZMO_FEATURE_SELECTED, 3.0)
+                    }
+                    (Stage::Lowered, ItemKind::PecSheet { .. }) if self.show_lowered_gizmos => {
+                        push_item_gizmo(&mut list, item, GIZMO_PEC_SHEET, 2.0)
+                    }
+                    (Stage::Lowered, _) if self.show_lowered_gizmos => {
+                        push_item_gizmo(&mut list, item, GIZMO_LUMPED, 2.0)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if let Some(cell) = self.hovered_cell
+            && let Some(c) = self.compiled.as_ref()
+        {
+            let lines = &c.grid().lines;
+            let lo = Vector3::new(lines.x[cell.cell.x], lines.y[cell.cell.y], lines.z[cell.cell.z]);
+            let hi = Vector3::new(
+                lines.x[cell.cell.x + 1],
+                lines.y[cell.cell.y + 1],
+                lines.z[cell.cell.z + 1],
+            );
+            list.aabb(v32(lo), v32(hi), [1.0, 1.0, 1.0, 0.9], 1.5);
+        }
+        list
+    }
+
+    fn inspector_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Inspector");
+        ui.label(
+            egui::RichText::new("Click in a view to select; hover the Yee view to inspect cells.")
+                .small()
+                .weak(),
+        );
+        ui.separator();
+
+        let mut select: Option<Option<EntityId>> = None;
+        if let Some(scene) = &self.scene {
+            ui.strong("Features");
+            if scene.feature_ids().is_empty() {
+                ui.label(egui::RichText::new("(none in this preset)").weak());
+            }
+            for (id, feature) in scene.feature_entries() {
+                let selected = self.selected == Some(id);
+                let text = format!("{id} {} \"{}\"", feature.kind_name(), feature.label());
+                if ui.selectable_label(selected, text).clicked() {
+                    select = Some(if selected { None } else { Some(id) });
+                }
+            }
+            ui.separator();
+        }
+
+        if let Some(cell) = self.hovered_cell
+            && let (Some(scene), Some(c)) = (&self.scene, &self.compiled)
+        {
+            ui.strong("Cell under cursor");
+            let [i, j, k] = [cell.cell.x, cell.cell.y, cell.cell.z];
+            let lines = &c.grid().lines;
+            ui.monospace(format!("cell ({i}, {j}, {k})"));
+            ui.monospace(format!(
+                "x {:.3}..{:.3} mm\ny {:.3}..{:.3} mm\nz {:.3}..{:.3} mm",
+                lines.x[i] * 1e3,
+                lines.x[i + 1] * 1e3,
+                lines.y[j] * 1e3,
+                lines.y[j + 1] * 1e3,
+                lines.z[k] * 1e3,
+                lines.z[k + 1] * 1e3,
+            ));
+            let mat = scene.material(cell.material).map_or("?", |m| m.name.as_str());
+            ui.monospace(format!("material {mat}"));
+            ui.monospace(format!(
+                "eps_r {:.3}  sigma {:.3e}  mu_r {:.3}",
+                c.setup.epsilon_r[[k, j, i]],
+                c.setup.sigma_k[[k, j, i]],
+                c.setup.mu_r[[k, j, i]],
+            ));
+            if let Some(owner) = cell.owner {
+                ui.horizontal(|ui| {
+                    ui.monospace("owner");
+                    if ui.link(scene.describe(owner)).clicked() {
+                        select = Some(Some(owner));
+                    }
+                });
+            }
+            ui.separator();
+        }
+
+        if let (Some(id), Some(c)) = (self.selected, &self.compiled) {
+            ui.horizontal(|ui| {
+                ui.strong("Selection");
+                if ui.small_button("Clear").clicked() {
+                    select = Some(None);
+                }
+            });
+            egui::ScrollArea::vertical()
+                .id_salt("inspector_explain")
+                .show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(egui::RichText::new(c.explain(id)).monospace().small())
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    );
+                });
+        }
+
+        if let Some(sel) = select {
+            self.select(sel);
         }
     }
 
@@ -660,7 +1076,12 @@ impl GeometryPage {
             .collect()
     }
 
-    fn sync_layer_params(&self, render_state: Option<&egui_wgpu::RenderState>, bg: [f32; 4]) {
+    fn sync_layer_params(
+        &self,
+        render_state: Option<&egui_wgpu::RenderState>,
+        bg: [f32; 4],
+        gizmos: GizmoList,
+    ) {
         let mat_visuals = self.effective_material_visuals();
         let op_overrides = self.effective_op_overrides();
         let pec_alpha = if self.show_conductors { 1.0 } else { 0.0 };
@@ -687,6 +1108,13 @@ impl GeometryPage {
                 entry.yee_layer.clear_color = Some(bg);
                 entry.yee_layer.pec_color[3] = pec_alpha;
                 entry.yee_layer.set_material_visuals(&mat_visuals);
+
+                entry.background = bg;
+                entry.gizmo_segments = gizmos.segments;
+                entry.gizmo_style = GizmoStyle {
+                    xray_alpha: self.xray_alpha,
+                    ..GizmoStyle::default()
+                };
             }
         }
     }
@@ -710,12 +1138,31 @@ impl GeometryPage {
         }
 
         let aspect = (rect.width() / rect.height().max(1.0)).max(1e-3);
+        let view = self.physical_view(aspect);
+        if response.clicked()
+            && let Some(pos) = response.interact_pointer_pos()
+        {
+            let id = self.pick_at(slot, &view, rect, pos);
+            self.select(id);
+        }
+        if slot == RenderSlot::Yee
+            && let Some(pos) = response.hover_pos()
+        {
+            self.hovered_cell = self.cell_at(&view, rect, pos);
+        }
+
+        let ppp = ui.ctx().pixels_per_point();
+        let size_px = [
+            (rect.width() * ppp).round().max(1.0) as u32,
+            (rect.height() * ppp).round().max(1.0) as u32,
+        ];
         let cb = egui_wgpu::Callback::new_paint_callback(
             rect,
             GeometryPaintCallback {
                 viewport_id: self.viewport_id,
                 slot,
                 aspect,
+                size_px,
             },
         );
         ui.painter().add(cb);
@@ -849,6 +1296,16 @@ impl GeometryPage {
                                 .fixed_decimals(2),
                         );
                     }
+                    ui.horizontal(|ui| {
+                        ui.checkbox(&mut self.show_feature_gizmos, "Feature gizmos");
+                        ui.checkbox(&mut self.show_lowered_gizmos, "Lowered items");
+                    });
+                    ui.add(
+                        egui::Slider::new(&mut self.xray_alpha, 0.0..=1.0)
+                            .text("Gizmo X-ray")
+                            .fixed_decimals(2),
+                    )
+                    .on_hover_text("Opacity of gizmo parts hidden behind geometry");
                     ui.checkbox(&mut self.show_gridlines, "Show Yee Gridlines");
                     if self.show_gridlines {
                         ui.add(
@@ -930,7 +1387,8 @@ impl GeometryPage {
                                     self.painter_ops[idx].id
                                 ));
                             if lbl.clicked() {
-                                self.selected_op = if is_selected { None } else { Some(idx) };
+                                let id = self.painter_ops[idx].id;
+                                self.select((!is_selected).then_some(id));
                             }
                             if lbl.hovered() {
                                 self.hovered_op = Some(idx);
@@ -941,7 +1399,7 @@ impl GeometryPage {
                                 .clicked()
                             {
                                 focus_target = Some(item_aabb);
-                                self.selected_op = Some(idx);
+                                self.select(Some(self.painter_ops[idx].id));
                             }
                             if is_add {
                                 let solo_btn = ui
@@ -1015,6 +1473,12 @@ impl GeometryPage {
             [0.92, 0.94, 0.96, 1.0]
         };
 
+        egui::Panel::right("geometry_inspector_panel")
+            .resizable(true)
+            .default_size(300.0)
+            .show(ui, |ui| self.inspector_ui(ui));
+
+        self.hovered_cell = None;
         egui::CentralPanel::default().show(ui, |ui| {
             let avail = ui.available_size();
             match self.view_mode {
@@ -1057,7 +1521,64 @@ impl GeometryPage {
             }
         });
 
-        // Push updated camera/clip/gridline settings to GPU layer state before prepare() runs.
-        self.sync_layer_params(render_state, dark_bg);
+        // Push updated camera/clip/gridline settings and gizmos to GPU layer state before
+        // prepare() runs.
+        let gizmos = self.build_gizmos();
+        self.sync_layer_params(render_state, dark_bg, gizmos);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_preset_compiles_and_is_inspectable() {
+        for &preset in GeometryPreset::ALL {
+            let mut page = GeometryPage::unrendered(0);
+            page.preset = preset;
+            page.rebuild_scene(None);
+            let name = preset.label();
+            assert!(page.last_error.is_none(), "{name}: {:?}", page.last_error);
+            let scene = page.scene.as_ref().unwrap();
+            let n_features = scene.feature_ids().len();
+            let feature_items = page
+                .inspector
+                .items
+                .iter()
+                .filter(|i| i.stage == Stage::Feature)
+                .count();
+            assert_eq!(feature_items, n_features, "{name}");
+            if matches!(
+                preset,
+                GeometryPreset::InsetPatchAntenna | GeometryPreset::DifferentialMicrostrip
+            ) {
+                assert!(n_features > 0, "{name}: expected features");
+            }
+
+            // Every selectable entity has an explanation and gizmos.
+            let ids: Vec<EntityId> =
+                scene.op_ids().iter().chain(scene.feature_ids()).copied().collect();
+            for id in ids {
+                let c = page.compiled.as_ref().unwrap();
+                assert!(!c.explain(id).is_empty(), "{name}: {id}");
+                page.select(Some(id));
+                assert!(!page.build_gizmos().is_empty(), "{name}: no gizmos for {id}");
+            }
+        }
+    }
+
+    #[test]
+    fn clicking_the_view_centre_picks_something() {
+        let mut page = GeometryPage::unrendered(0);
+        page.rebuild_scene(None);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let view = page.physical_view(400.0 / 300.0);
+        for slot in [RenderSlot::Csg, RenderSlot::Yee] {
+            let id = page.pick_at(slot, &view, rect, rect.center());
+            assert!(id.is_some(), "{slot:?}: nothing under the view centre");
+        }
+        page.hovered_cell = page.cell_at(&view, rect, rect.center());
+        assert!(page.hovered_cell.is_some());
     }
 }

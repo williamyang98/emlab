@@ -32,6 +32,8 @@ struct Params {
     counts: vec4<u32>,
     // (opacity, ambient, diffuse, specular)
     lighting: Vec4f,
+    // (near, far, 0, 0) for `csg_fragment_depth`
+    depth: Vec4f,
 }
 
 struct GpuCsgOp {
@@ -329,8 +331,7 @@ fn csg_vertex(@builtin(vertex_index) index: u32) -> VertexOut {
     return output;
 }
 
-@fragment
-fn csg_fragment(input: VertexOut) -> @location(0) vec4<f32> {
+fn csg_shade(input: VertexOut) -> vec4<f32> {
     let bg = vec4<f32>(params.background.r, params.background.g, params.background.b, params.background.a);
     let transparent_bg = params.counts.w != 0u;
     let miss_color = select(bg, vec4<f32>(0.0, 0.0, 0.0, 0.0), transparent_bg);
@@ -386,6 +387,7 @@ fn csg_fragment(input: VertexOut) -> @location(0) vec4<f32> {
             opaque_mat = res.mat_opaque;
             opaque_hl = res.hl_opaque;
             hit_opaque = true;
+            g_view_z = t * dot(direction, xyz(params.camera_forward));
             break;
         }
         t = t + max(res.d_opaque, hit_eps * 0.5);
@@ -450,4 +452,39 @@ fn csg_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(out_rgb, out_a);
     }
     return vec4<f32>(out_rgb + bg.rgb * (1.0 - out_a), 1.0);
+}
+
+// ---- Depth output -------------------------------------------------------------------------------
+// `csg_fragment_depth` writes the view depth of the surface it shaded so gizmos and other geometry can
+// be depth-tested against the raymarched image. The mapping is the standard WebGPU perspective
+// depth for `params.depth = (near, far)`, matching `PhysicalView::depth` on the CPU.
+
+var<private> g_view_z: f32 = -1.0;
+
+fn view_z_to_depth(vz: f32) -> f32 {
+    let near = params.depth.x;
+    let far = params.depth.y;
+    if (vz <= 0.0 || far <= near) {
+        return 1.0;
+    }
+    return clamp(far * (vz - near) / (vz * (far - near)), 0.0, 1.0);
+}
+
+struct DepthOut {
+    @location(0) color: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+}
+
+@fragment
+fn csg_fragment(input: VertexOut) -> @location(0) vec4<f32> {
+    return csg_shade(input);
+}
+
+@fragment
+fn csg_fragment_depth(input: VertexOut) -> DepthOut {
+    g_view_z = -1.0;
+    var out: DepthOut;
+    out.color = csg_shade(input);
+    out.depth = view_z_to_depth(g_view_z);
+    return out;
 }

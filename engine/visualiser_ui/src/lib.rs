@@ -1,6 +1,7 @@
 pub mod app;
 pub mod camera;
 pub mod driver;
+pub mod gizmos;
 pub mod ec_fdtd_3d_viewer;
 pub mod layers;
 pub mod lobe_viewer;
