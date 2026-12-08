@@ -27,6 +27,7 @@ struct YeeGridLayerGpu {
     grid_lines_buffer: wgpu::Buffer,
     cell_data_buffer: wgpu::Buffer,
     materials_buffer: wgpu::Buffer,
+    cell_colors_buffer: wgpu::Buffer,
     shader: ShaderYeeDda,
     uploaded_generation: u64,
 }
@@ -66,6 +67,8 @@ impl YeeGridLayerGpu {
             Self::create_storage_buffer(&device, "yee_grid_layer:cell_data", &packed.cell_data);
         let materials_buffer =
             Self::create_storage_buffer(&device, "yee_grid_layer:materials", materials);
+        let cell_colors_buffer =
+            Self::create_storage_buffer::<u32>(&device, "yee_grid_layer:cell_colors", &[]);
         let shader = ShaderYeeDda::new(device, target_format);
         Self {
             target_format,
@@ -73,6 +76,7 @@ impl YeeGridLayerGpu {
             grid_lines_buffer,
             cell_data_buffer,
             materials_buffer,
+            cell_colors_buffer,
             shader,
             uploaded_generation: 0,
         }
@@ -91,6 +95,7 @@ impl YeeGridLayerGpu {
         queue: &wgpu::Queue,
         packed: &PackedYeeGrid,
         materials: &[GpuMaterialVisual],
+        cell_colors: &[u32],
         generation: u64,
     ) {
         if self.uploaded_generation == generation {
@@ -125,6 +130,15 @@ impl YeeGridLayerGpu {
         if !mat_bytes.is_empty() {
             queue.write_buffer(&self.materials_buffer, 0, mat_bytes);
         }
+
+        let color_bytes = bytemuck::cast_slice(cell_colors);
+        if color_bytes.len() as u64 > self.cell_colors_buffer.size() {
+            self.cell_colors_buffer =
+                Self::create_storage_buffer(device, "yee_grid_layer:cell_colors", cell_colors);
+        }
+        if !color_bytes.is_empty() {
+            queue.write_buffer(&self.cell_colors_buffer, 0, color_bytes);
+        }
         self.uploaded_generation = generation;
     }
 }
@@ -145,6 +159,8 @@ pub struct YeeGridLayer {
     bounds_max: Vector3<f32>,
     packed: PackedYeeGrid,
     materials: Vec<GpuMaterialVisual>,
+    /// Packed RGBA8 per cell (`[k, j, i]` order) overriding material colours; empty = off.
+    cell_colors: Vec<u32>,
     generation: u64,
     gpu: Option<YeeGridLayerGpu>,
 }
@@ -173,6 +189,7 @@ impl Default for YeeGridLayer {
                 cell_data: Vec::new(),
             },
             materials: Vec::new(),
+            cell_colors: Vec::new(),
             generation: 1,
             gpu: None,
         }
@@ -192,6 +209,7 @@ impl YeeGridLayer {
         self.bounds_max = Vector3::new(aabb.max.x as f32, aabb.max.y as f32, aabb.max.z as f32);
         self.packed = raster.pack_for_gpu();
         self.materials = pack_materials(scene);
+        self.cell_colors.clear();
         self.generation = self.generation.wrapping_add(1).max(1);
         if fit_camera {
             self.camera = Camera3D::fit_to_physical_bounds(self.bounds_min, self.bounds_max);
@@ -210,6 +228,25 @@ impl YeeGridLayer {
             self.materials.extend_from_slice(visuals);
             self.generation = self.generation.wrapping_add(1).max(1);
         }
+    }
+
+    /// Colours volume cells individually (packed RGBA8, `r` in the low byte, one per cell in
+    /// `[k, j, i]` order, as from [`pack_rgba8`]) instead of by material; `None` restores
+    /// material colours. Surfaces are drawn where the colour changes, and material visibility
+    /// toggles still apply. Ignored if the length does not match the current raster.
+    pub fn set_cell_colors(&mut self, colors: Option<&[u32]>) {
+        let n = (self.packed.size.x * self.packed.size.y * self.packed.size.z) as usize;
+        let colors = colors.filter(|c| c.len() == n).unwrap_or(&[]);
+        if self.cell_colors.as_slice() != colors {
+            self.cell_colors.clear();
+            self.cell_colors.extend_from_slice(colors);
+            self.generation = self.generation.wrapping_add(1).max(1);
+        }
+    }
+
+    /// Whether per-cell colours are active.
+    pub fn uses_cell_colors(&self) -> bool {
+        !self.cell_colors.is_empty()
     }
 
     /// The layer's camera as a physical pinhole view (rays, projection, depth) for `aspect`.
@@ -253,6 +290,7 @@ impl YeeGridLayer {
             },
             opacity: self.opacity,
             transparent_background: self.clear_color.is_none(),
+            use_cell_colors: !self.cell_colors.is_empty(),
             depth_near: view.near,
             depth_far: view.far,
         }
@@ -287,7 +325,14 @@ impl YeeGridLayer {
             YeeGridLayerGpu::new(device.clone(), target_format, &self.packed, &self.materials)
         });
         gpu.ensure_target_format(target_format);
-        gpu.sync_buffers(device, queue, &self.packed, &self.materials, self.generation);
+        gpu.sync_buffers(
+            device,
+            queue,
+            &self.packed,
+            &self.materials,
+            &self.cell_colors,
+            self.generation,
+        );
         ShaderYeeDda::write_params(&mut gpu.params, &settings);
         queue.write_buffer(&gpu.params.gpu.data, 0, bytemuck::bytes_of(&gpu.params.cpu));
         Some(gpu.shader.prepare(
@@ -295,6 +340,7 @@ impl YeeGridLayer {
             &gpu.grid_lines_buffer,
             &gpu.cell_data_buffer,
             &gpu.materials_buffer,
+            &gpu.cell_colors_buffer,
         ))
     }
 
@@ -316,7 +362,14 @@ impl YeeGridLayer {
             YeeGridLayerGpu::new(device.clone(), spec.format, &self.packed, &self.materials)
         });
         gpu.ensure_target_format(spec.format);
-        gpu.sync_buffers(&device, &queue, &self.packed, &self.materials, self.generation);
+        gpu.sync_buffers(
+            &device,
+            &queue,
+            &self.packed,
+            &self.materials,
+            &self.cell_colors,
+            self.generation,
+        );
         ShaderYeeDda::write_params(&mut gpu.params, &settings);
         gpu.params.stage_write(stream)?;
         let prepared = gpu.shader.prepare(
@@ -324,6 +377,7 @@ impl YeeGridLayer {
             &gpu.grid_lines_buffer,
             &gpu.cell_data_buffer,
             &gpu.materials_buffer,
+            &gpu.cell_colors_buffer,
         );
 
         let load = match self.clear_color {
@@ -377,4 +431,11 @@ impl FieldRenderShader for YeeGridLayer {
     ) -> FdtdResult<()> {
         self.render_standalone(stream, target_view, spec)
     }
+}
+
+/// Packs a straight RGBA colour in `[0, 1]` into the `u32` layout `YeeGridLayer::set_cell_colors`
+/// expects (`unpack4x8unorm` in WGSL).
+pub fn pack_rgba8(c: [f32; 4]) -> u32 {
+    let b = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u32;
+    b(c[0]) | (b(c[1]) << 8) | (b(c[2]) << 16) | (b(c[3]) << 24)
 }

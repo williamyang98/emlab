@@ -17,7 +17,7 @@ pub use lobe_3d::Lobe3DLayer;
 pub use overlay::OverlayLayer;
 pub use slice_3d::Slice3DLayer;
 pub use volume::VolumeLayer;
-pub use yee_grid::YeeGridLayer;
+pub use yee_grid::{YeeGridLayer, pack_rgba8};
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};

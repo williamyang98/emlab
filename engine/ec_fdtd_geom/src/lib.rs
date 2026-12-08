@@ -17,8 +17,9 @@ pub use compile::{
 };
 pub use error::{FdtdGeomError, FdtdGeomResult};
 pub use inspect::{
-    CellHit, InspectItem, ItemKind, LineKind, MeshLine, PickHit, SceneInspector, Stage,
-    describe_source, entity_anchors, mesh_lines, pick_cell,
+    CellHit, CellQuantity, InspectItem, ItemKind, LineKind, MeshLine, PickHit, SceneInspector, Stage,
+    cell_composition, cell_quantity, describe_source, entity_anchors, mesh_lines, pick_cell,
+    solid_range,
 };
 pub use pml::pml_config;
 pub use rasterize::{

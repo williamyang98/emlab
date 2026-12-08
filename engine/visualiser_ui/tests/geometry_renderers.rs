@@ -11,7 +11,7 @@ use em_geom::{
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
     gizmos::{GizmoList, GizmoStyle, ShaderGizmoLines},
-    layers::{CsgGeomLayer, YeeGridLayer},
+    layers::{CsgGeomLayer, YeeGridLayer, pack_rgba8},
     shaders::VIEW_DEPTH_FORMAT,
 };
 
@@ -158,6 +158,28 @@ fn csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
             yee_img_lines.pixels, yee_img_nolines.pixels,
             "Toggling Yee gridlines overlay must alter rendered pixels"
         );
+
+        // Per-cell colours override material colours; clearing them restores the image.
+        let n = (0..3).map(|a| raster.grid().size[a]).product::<usize>();
+        let magenta = pack_rgba8([1.0, 0.0, 1.0, 1.0]);
+        yee.set_cell_colors(Some(&vec![magenta; n]));
+        assert!(yee.uses_cell_colors());
+        yee.render_to_target(&stream, &target).unwrap();
+        let yee_img_colors = target.read_to_cpu(&stream).unwrap().await.unwrap();
+        let magenta_px = yee_img_colors
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] as i32 > p[1] as i32 + 40 && p[2] as i32 > p[1] as i32 + 40)
+            .count();
+        assert!(magenta_px > 500, "cell colours must show: {magenta_px} magenta pixels");
+        // A wrong-length buffer is ignored rather than misindexed.
+        yee.set_cell_colors(Some(&[magenta; 3]));
+        assert!(!yee.uses_cell_colors());
+        yee.render_to_target(&stream, &target).unwrap();
+        let yee_img_restored = target.read_to_cpu(&stream).unwrap().await.unwrap();
+        assert_eq!(yee_img_nolines.pixels, yee_img_restored.pixels);
 
         // Orbiting camera produces a distinct frame
         yee.camera.yaw += 0.8;

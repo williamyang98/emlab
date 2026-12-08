@@ -3,8 +3,9 @@
 
 use cgmath::Vector3;
 use ec_fdtd_geom::{
-    CompileConfig, CompiledScene, ItemKind, LineKind, SceneInspector, Stage, describe_source,
-    entity_anchors, mesh_lines, pick_cell,
+    CellQuantity, CompileConfig, CompiledScene, ItemKind, LineKind, SceneInspector, Stage,
+    cell_composition, cell_quantity, describe_source, entity_anchors, mesh_lines, pick_cell,
+    solid_range,
 };
 use em_geom::{
     AnchorSource, Coord, Extent, FaceSpec, GeometryScene, Locus, Material, MaterialId, MeshConfig,
@@ -264,4 +265,51 @@ fn mesh_lines_classify_anchors_fill_and_boundary() {
     // The port anchors its own faces too.
     assert!(!entity_anchors(grid, port.id()).is_empty());
     assert!(describe_source(&f.scene, AnchorSource::Op(f.trace.id())).contains('#'));
+}
+
+#[test]
+fn cell_quantities_and_composition_follow_the_raster() {
+    let mut scene = GeometryScene::new();
+    let fr4 = scene.add_material(Material::fr4()).unwrap();
+    let sphere = scene.add(
+        Primitive::sphere([5.0 * MM, 5.0 * MM, 5.0 * MM], 3.0 * MM),
+        fr4,
+    );
+    let mut cfg = CompileConfig::default();
+    cfg.raster.raster.subcell_samples = 3;
+    let c = CompiledScene::compile(&scene, &mesh(), &cfg).unwrap();
+    let raster = &c.raster.raster;
+
+    // Material quantities are the setup arrays.
+    let eps = cell_quantity(&c, CellQuantity::EpsilonR);
+    assert_eq!(eps, c.setup.epsilon_r);
+    let (lo, hi) = solid_range(raster, &eps).unwrap();
+    assert!(
+        lo >= 1.0 && hi <= em_geom::FR4_EPSILON_R + 1e-4,
+        "{lo}..{hi}"
+    );
+    assert!(hi > lo, "boundary cells average towards air");
+
+    // The sphere's surface cells are mixed; its centre is clean.
+    let frac = cell_quantity(&c, CellQuantity::DominantFraction);
+    assert!(!raster.mixed_cells.is_empty());
+    for &[k, j, i] in raster.mixed_cells.keys() {
+        assert!(frac[[k, j, i]] < 1.0 && frac[[k, j, i]] >= 0.5 - 1e-6);
+        let comp = cell_composition(raster, Vector3::new(i, j, k));
+        assert!(comp.len() >= 2);
+        assert!((comp.iter().map(|c| c.1).sum::<f32>() - 1.0).abs() < 1e-5);
+        assert!(comp.windows(2).all(|w| w[0].1 >= w[1].1));
+        assert!((comp[0].1 - frac[[k, j, i]]).abs() < 1e-6);
+    }
+    let centre = c
+        .grid()
+        .map()
+        .cell_at(Vector3::new(5.0 * MM, 5.0 * MM, 5.0 * MM))
+        .unwrap();
+    assert_eq!(frac[[centre.z, centre.y, centre.x]], 1.0);
+    assert_eq!(cell_composition(raster, centre), vec![(fr4, 1.0)]);
+    assert_eq!(
+        raster.cell_owner[[centre.z, centre.y, centre.x]],
+        Some(sphere.id())
+    );
 }

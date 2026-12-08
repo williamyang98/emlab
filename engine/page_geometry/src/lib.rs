@@ -9,8 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
 use ec_fdtd_geom::{
-    CellHit, CompileConfig, CompiledScene, InspectItem, ItemKind, LineKind, MeshLine,
-    RasteriseConfig, SceneInspector, Stage, describe_source, entity_anchors, mesh_lines, pick_cell,
+    CellHit, CellQuantity, CompileConfig, CompiledScene, InspectItem, ItemKind, LineKind, MeshLine,
+    RasteriseConfig, SceneInspector, Stage, cell_composition, cell_quantity, describe_source,
+    entity_anchors, mesh_lines, pick_cell, solid_range,
 };
 use em_geom::{
     Aabb, AnchorSource, AxisIntervalOverride, Coord, CsgOp, EntityId, Extent, FaceSpec, FarFieldSurface,
@@ -22,7 +23,7 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 use visualiser_ui::{
     camera::{Camera3D, PhysicalView, physical_extent_and_scale},
     gizmos::{GizmoList, GizmoStyle, Rgba, ShaderGizmoLines, ViewTarget},
-    layers::{CsgGeomLayer, YeeGridLayer},
+    layers::{CsgGeomLayer, YeeGridLayer, pack_rgba8},
     shaders::{shader_gizmo_lines::GizmoSegment, shader_scene_blit::ShaderSceneBlit},
 };
 
@@ -241,6 +242,96 @@ fn feature_color(kind: ItemKind) -> Rgba {
     }
 }
 
+/// What the Yee view colours cells by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ColorBy {
+    Material,
+    /// The op that painted each cell.
+    Owner,
+    /// A per-cell solver quantity on a colour scale.
+    Quantity(CellQuantity),
+}
+
+impl ColorBy {
+    const ALL: [Self; 6] = [
+        Self::Material,
+        Self::Owner,
+        Self::Quantity(CellQuantity::EpsilonR),
+        Self::Quantity(CellQuantity::SigmaK),
+        Self::Quantity(CellQuantity::MuR),
+        Self::Quantity(CellQuantity::DominantFraction),
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Material => "Material",
+            Self::Owner => "Owning op",
+            Self::Quantity(CellQuantity::DominantFraction) => "Mixed cells (dominant fraction)",
+            Self::Quantity(q) => q.label(),
+        }
+    }
+}
+
+/// Key for the legend shown over the Yee view in a colour-by mode.
+#[derive(Clone, Debug, PartialEq)]
+enum Legend {
+    /// A colour scale from `lo` to `hi` (in `log10` units when `log`).
+    Scale {
+        title: &'static str,
+        lo: f32,
+        hi: f32,
+        log: bool,
+    },
+    /// Discrete entries (owning ops).
+    Swatches(Vec<(String, Rgba)>),
+}
+
+/// A perceptually ordered scale (viridis stops), `t` in `[0, 1]`.
+fn colormap(t: f32) -> Rgba {
+    const STOPS: [[f32; 3]; 5] = [
+        [0.267, 0.005, 0.329],
+        [0.229, 0.322, 0.546],
+        [0.128, 0.567, 0.551],
+        [0.369, 0.789, 0.383],
+        [0.993, 0.906, 0.144],
+    ];
+    let x = t.clamp(0.0, 1.0) * (STOPS.len() - 1) as f32;
+    let i = (x.floor() as usize).min(STOPS.len() - 2);
+    let f = x - i as f32;
+    let (a, b) = (STOPS[i], STOPS[i + 1]);
+    [
+        a[0] + (b[0] - a[0]) * f,
+        a[1] + (b[1] - a[1]) * f,
+        a[2] + (b[2] - a[2]) * f,
+        1.0,
+    ]
+}
+
+/// A stable, well-spread colour per entity (golden-ratio hues).
+fn entity_color(id: EntityId) -> Rgba {
+    let h = (id.get() as f32 * 0.618_034).fract() * 6.0;
+    let (s, v) = (0.62, 0.95);
+    let c = v * s;
+    let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
+    let (r, g, b) = match h as u32 {
+        0 => (c, x, 0.0),
+        1 => (x, c, 0.0),
+        2 => (0.0, c, x),
+        3 => (0.0, x, c),
+        4 => (x, 0.0, c),
+        _ => (c, 0.0, x),
+    };
+    let m = v - c;
+    [r + m, g + m, b + m, 1.0]
+}
+
+fn rgba_to_color32(c: Rgba) -> egui::Color32 {
+    let [r, g, b, a] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8);
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
+const SIGMA_FLOOR: f32 = 1e-3;
+
 const AXIS_COLORS: [Rgba; 3] = [
     [1.0, 0.35, 0.35, 0.7],
     [0.4, 1.0, 0.45, 0.7],
@@ -409,6 +500,16 @@ pub struct GeometryPage {
     mesh_axis: Axis3D,
     /// A grid line picked in the mesh-line table, drawn as a plane.
     selected_line: Option<(Axis3D, usize)>,
+    color_by: ColorBy,
+    /// Per-cell colours for `color_by` (empty in material mode) and the legend.
+    cell_colors: Vec<u32>,
+    legend: Option<Legend>,
+    /// What `cell_colors` was computed for: mode, scene generation, material-visual hash.
+    cell_colors_key: Option<(ColorBy, u64, u64)>,
+    /// Whether `cell_colors` still has to be pushed to the Yee layer.
+    cell_colors_pending: bool,
+    /// Bumped on every rebuild.
+    scene_generation: u64,
 }
 
 impl GeometryPage {
@@ -503,6 +604,12 @@ Self {
         max_grading_ratio_cfg: 1.25,
         mesh_axis: Axis3D::Z,
         selected_line: None,
+        color_by: ColorBy::Material,
+        cell_colors: Vec::new(),
+        legend: None,
+        cell_colors_key: None,
+        cell_colors_pending: false,
+        scene_generation: 0,
     }
     }
 
@@ -877,6 +984,8 @@ Self {
         }
         self.inspector = SceneInspector::new(&scene, Some(&compiled));
         self.mesh_lines = Axis3D::ALL.map(|axis| mesh_lines(compiled.grid(), axis));
+        // `set_raster` dropped the layer's cell colours; recompute and push them.
+        self.scene_generation += 1;
         self.max_grading_ratio_cfg = self.max_grading_ratio;
         if self
             .selected_line
@@ -1293,8 +1402,18 @@ Self {
                 lines.z[k] * 1e3,
                 lines.z[k + 1] * 1e3,
             ));
-            let mat = scene.material(cell.material).map_or("?", |m| m.name.as_str());
-            ui.monospace(format!("material {mat}"));
+            let mat_name = |m: MaterialId| scene.material(m).map_or("?", |m| m.name.as_str());
+            let composition = cell_composition(&c.raster.raster, cell.cell);
+            if composition.len() > 1 {
+                let parts: Vec<String> = composition
+                    .iter()
+                    .map(|&(m, f)| format!("{} {:.0}%", mat_name(m), f * 100.0))
+                    .collect();
+                ui.monospace(format!("mixed: {}", parts.join(" · ")));
+                ui.monospace(format!("dominant {}", mat_name(cell.material)));
+            } else {
+                ui.monospace(format!("material {}", mat_name(cell.material)));
+            }
             ui.monospace(format!(
                 "eps_r {:.3}  sigma {:.3e}  mu_r {:.3}",
                 c.setup.epsilon_r[[k, j, i]],
@@ -1389,6 +1508,138 @@ Self {
         self.camera.distance = (extent_norm.magnitude() * 1.8).clamp(0.8, 30.0);
     }
 
+    /// Per-cell colours for the current `color_by` mode (alpha from the material, so the
+    /// dielectric opacity slider still applies), plus the legend. Empty in material mode.
+    fn compute_cell_colors(&self) -> (Vec<u32>, Option<Legend>) {
+        let (Some(c), Some(scene)) = (&self.compiled, &self.scene) else {
+            return (Vec::new(), None);
+        };
+        let raster = &c.raster.raster;
+        let visuals = self.effective_material_visuals();
+        let alpha = |m: u16| visuals.get(m as usize).map_or(1.0, |v| v.color[3]);
+        let pack = |m: u16, mut col: Rgba| {
+            if m == MaterialId::AIR.0 {
+                return 0;
+            }
+            col[3] = alpha(m).max(1.0 / 255.0);
+            pack_rgba8(col)
+        };
+        match self.color_by {
+            ColorBy::Material => (Vec::new(), None),
+            ColorBy::Owner => {
+                let colors = raster
+                    .cell_materials
+                    .iter()
+                    .zip(raster.cell_owner.iter())
+                    .map(|(&m, owner)| pack(m, owner.map_or([0.5, 0.5, 0.5, 1.0], entity_color)))
+                    .collect();
+                let swatches = raster
+                    .owned_cell_counts()
+                    .into_iter()
+                    .filter(|(_, n)| n.volume > 0)
+                    .map(|(id, n)| (format!("{} ({} cells)", scene.describe(id), n.volume), entity_color(id)))
+                    .collect();
+                (colors, Some(Legend::Swatches(swatches)))
+            }
+            ColorBy::Quantity(q) => {
+                let values = cell_quantity(c, q);
+                let log = q == CellQuantity::SigmaK;
+                let f = |v: f32| if log { v.max(SIGMA_FLOOR).log10() } else { v };
+                let (lo, hi) = solid_range(raster, &values).map_or((0.0, 1.0), |(a, b)| (f(a), f(b)));
+                let span = hi - lo;
+                let colors = raster
+                    .cell_materials
+                    .iter()
+                    .zip(values.iter())
+                    .map(|(&m, &v)| {
+                        let t = if span > 1e-9 { (f(v) - lo) / span } else { 0.5 };
+                        pack(m, colormap(t))
+                    })
+                    .collect();
+                let title = ColorBy::Quantity(q).label();
+                (colors, Some(Legend::Scale { title, lo, hi, log }))
+            }
+        }
+    }
+
+    /// Recomputes the cell colours if the mode, scene, or material visuals changed.
+    fn refresh_cell_colors(&mut self) {
+        use std::hash::{Hash, Hasher};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        for v in self.effective_material_visuals() {
+            v.color.map(f32::to_bits).hash(&mut h);
+            v.visible.hash(&mut h);
+        }
+        let key = (self.color_by, self.scene_generation, h.finish());
+        if self.cell_colors_key != Some(key) {
+            let (colors, legend) = self.compute_cell_colors();
+            self.cell_colors = colors;
+            self.legend = legend;
+            self.cell_colors_key = Some(key);
+            self.cell_colors_pending = true;
+        }
+    }
+
+    /// The legend for the active colour-by mode, bottom-left of the Yee view.
+    fn draw_legend(&self, ui: &egui::Ui, rect: egui::Rect) {
+        let Some(legend) = &self.legend else {
+            return;
+        };
+        let painter = ui.painter().with_clip_rect(rect);
+        let font = egui::FontId::proportional(11.0);
+        let text_color = egui::Color32::from_gray(235);
+        let pad = 8.0;
+        match legend {
+            Legend::Scale { title, lo, hi, log } => {
+                let (w, h) = (180.0, 12.0);
+                let bar = egui::Rect::from_min_size(
+                    rect.left_bottom() + egui::vec2(pad + 6.0, -pad - 6.0 - h - 14.0),
+                    egui::vec2(w, h),
+                );
+                painter.rect_filled(bar.expand2(egui::vec2(6.0, 22.0)).translate(egui::vec2(0.0, -4.0)), 4.0, egui::Color32::from_black_alpha(160));
+                let n = 48;
+                for s in 0..n {
+                    let x0 = bar.left() + w * s as f32 / n as f32;
+                    let strip = egui::Rect::from_min_max(
+                        egui::pos2(x0, bar.top()),
+                        egui::pos2(x0 + w / n as f32 + 0.5, bar.bottom()),
+                    );
+                    painter.rect_filled(strip, 0.0, rgba_to_color32(colormap((s as f32 + 0.5) / n as f32)));
+                }
+                let fmt = |v: f32| {
+                    if *log {
+                        format!("{:.1e}", 10f32.powf(v))
+                    } else {
+                        format!("{v:.3}")
+                    }
+                };
+                painter.text(bar.left_top() - egui::vec2(0.0, 3.0), egui::Align2::LEFT_BOTTOM, *title, font.clone(), text_color);
+                painter.text(bar.left_bottom() + egui::vec2(0.0, 2.0), egui::Align2::LEFT_TOP, fmt(*lo), font.clone(), text_color);
+                painter.text(bar.right_bottom() + egui::vec2(0.0, 2.0), egui::Align2::RIGHT_TOP, fmt(*hi), font, text_color);
+            }
+            Legend::Swatches(entries) => {
+                let row = 15.0;
+                let shown = entries.len().min(10);
+                let height = row * shown as f32 + 6.0;
+                let top_left = rect.left_bottom() + egui::vec2(pad, -pad - height);
+                painter.rect_filled(
+                    egui::Rect::from_min_size(top_left, egui::vec2(230.0, height)),
+                    4.0,
+                    egui::Color32::from_black_alpha(160),
+                );
+                for (r, (label, color)) in entries.iter().take(shown).enumerate() {
+                    let y = top_left.y + 3.0 + row * r as f32;
+                    painter.rect_filled(
+                        egui::Rect::from_min_size(egui::pos2(top_left.x + 6.0, y + 2.0), egui::vec2(10.0, 10.0)),
+                        2.0,
+                        rgba_to_color32(*color),
+                    );
+                    painter.text(egui::pos2(top_left.x + 22.0, y), egui::Align2::LEFT_TOP, label, font.clone(), text_color);
+                }
+            }
+        }
+    }
+
     fn effective_material_visuals(&self) -> Vec<GpuMaterialVisual> {
         self.base_materials
             .iter()
@@ -1432,6 +1683,7 @@ Self {
         render_state: Option<&egui_wgpu::RenderState>,
         bg: [f32; 4],
         gizmos: GizmoList,
+        push_cell_colors: bool,
     ) {
         let mat_visuals = self.effective_material_visuals();
         let op_overrides = self.effective_op_overrides();
@@ -1459,6 +1711,11 @@ Self {
                 entry.yee_layer.clear_color = Some(bg);
                 entry.yee_layer.pec_color[3] = pec_alpha;
                 entry.yee_layer.set_material_visuals(&mat_visuals);
+                if push_cell_colors {
+                    let colors = (self.color_by != ColorBy::Material)
+                        .then_some(self.cell_colors.as_slice());
+                    entry.yee_layer.set_cell_colors(colors);
+                }
 
                 entry.background = bg;
                 entry.gizmo_segments = gizmos.segments;
@@ -1523,6 +1780,9 @@ Self {
 
         if self.show_labels {
             self.draw_labels(ui, &view, rect);
+        }
+        if slot == RenderSlot::Yee {
+            self.draw_legend(ui, rect);
         }
 
         // Subtle corner label overlay.
@@ -1672,6 +1932,22 @@ Self {
                             .fixed_decimals(2),
                     )
                     .on_hover_text("Opacity of gizmo parts hidden behind geometry");
+                    ui.horizontal(|ui| {
+                        ui.label("Colour cells by");
+                        egui::ComboBox::from_id_salt("geom_color_by")
+                            .selected_text(self.color_by.label())
+                            .show_ui(ui, |ui| {
+                                for mode in ColorBy::ALL {
+                                    ui.selectable_value(&mut self.color_by, mode, mode.label());
+                                }
+                            });
+                    })
+                    .response
+                    .on_hover_text(
+                        "Yee view only. εr/σ/μr are the solver's subcell-averaged values (σ on a \
+                         log scale); mixed cells shows how much of each cell its dominant \
+                         material covers.",
+                    );
                     ui.checkbox(&mut self.show_gridlines, "Show Yee Gridlines");
                     if self.show_gridlines {
                         ui.add(
@@ -1889,7 +2165,9 @@ Self {
         // Push updated camera/clip/gridline settings and gizmos to GPU layer state before
         // prepare() runs.
         let gizmos = self.build_gizmos();
-        self.sync_layer_params(render_state, dark_bg, gizmos);
+        self.refresh_cell_colors();
+        let push_cell_colors = std::mem::take(&mut self.cell_colors_pending);
+        self.sync_layer_params(render_state, dark_bg, gizmos, push_cell_colors);
     }
 }
 
@@ -1967,6 +2245,53 @@ mod tests {
 
         page.selected_line = Some((Axis3D::Z, 3));
         assert_eq!(page.build_gizmos().segments.len(), with_sel + 4);
+    }
+
+    #[test]
+    fn colour_by_modes_cover_solid_cells_and_cache() {
+        let mut page = GeometryPage::unrendered(0);
+        page.preset = GeometryPreset::CoaxialViaTransition;
+        page.rebuild_scene(None);
+        let raster = &page.compiled.as_ref().unwrap().raster.raster;
+        let n = raster.cell_materials.len();
+        let solid: Vec<bool> = raster.cell_materials.iter().map(|&m| m != 0).collect();
+
+        page.refresh_cell_colors();
+        assert!(page.cell_colors.is_empty() && page.legend.is_none());
+        assert!(std::mem::take(&mut page.cell_colors_pending));
+
+        for mode in ColorBy::ALL.into_iter().skip(1) {
+            page.color_by = mode;
+            page.refresh_cell_colors();
+            assert!(std::mem::take(&mut page.cell_colors_pending), "{mode:?}");
+            assert_eq!(page.cell_colors.len(), n, "{mode:?}");
+            for (&c, &is_solid) in page.cell_colors.iter().zip(&solid) {
+                assert_eq!(c != 0, is_solid, "{mode:?}: air cells are uncoloured");
+            }
+            match (&page.legend, mode) {
+                (Some(Legend::Swatches(entries)), ColorBy::Owner) => {
+                    assert!(entries.iter().any(|(l, _)| l.contains("\"substrate\"")), "{entries:?}");
+                    assert!(entries.iter().any(|(l, _)| l.contains("\"via\"")), "{entries:?}");
+                }
+                (Some(Legend::Scale { lo, hi, log, .. }), ColorBy::Quantity(q)) => {
+                    assert!(lo <= hi, "{mode:?}");
+                    assert_eq!(*log, q == CellQuantity::SigmaK);
+                }
+                other => panic!("{mode:?}: unexpected legend {other:?}"),
+            }
+            // Unchanged inputs: no recompute, nothing to push.
+            page.refresh_cell_colors();
+            assert!(!page.cell_colors_pending, "{mode:?}");
+        }
+        // Changing dielectric opacity changes the colours' alpha.
+        page.dielectric_opacity = 0.9;
+        page.refresh_cell_colors();
+        assert!(page.cell_colors_pending);
+        // A rebuild invalidates them too.
+        page.cell_colors_pending = false;
+        page.rebuild_scene(None);
+        page.refresh_cell_colors();
+        assert!(page.cell_colors_pending);
     }
 
     #[test]

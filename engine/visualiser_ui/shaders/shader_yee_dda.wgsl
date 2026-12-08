@@ -36,6 +36,10 @@ struct Params {
     pec_color: RGBA,
     // (near, far, 0, 0) for `dda_fragment_depth`
     depth: Vec4f,
+    // (use_cell_colors, 0, 0, 0): when set, volume cells take their colour from `cell_colors`
+    // (packed RGBA8 per cell) instead of their material, and surfaces appear wherever that
+    // colour changes.
+    cell_colors_mode: vec4<u32>,
 }
 
 struct GpuMaterialVisual {
@@ -54,6 +58,7 @@ const PEC_FACE_NEG_Z: u32 = 1u << 18u;
 @group(0) @binding(1) var<storage, read> grid_lines: array<f32>;
 @group(0) @binding(2) var<storage, read> cell_data: array<u32>;
 @group(0) @binding(3) var<storage, read> materials: array<GpuMaterialVisual>;
+@group(0) @binding(4) var<storage, read> cell_colors: array<u32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -313,15 +318,27 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
 
         // 2. Check volumetric cell material boundary crossing.
         let mat_id = cell_val & 0xFFFFu;
-        if (mat_id != 0u && mat_id != prev_mat) {
+        let use_cell_colors = params.cell_colors_mode.x != 0u;
+        var key = mat_id;
+        if (use_cell_colors) {
+            key = cell_colors[cur_idx];
+        }
+        if (mat_id != 0u && key != prev_mat) {
             let safe_mat = min(mat_id, mat_count - 1u);
             let mat = materials[safe_mat];
             if (mat.visible != 0u) {
                 let hit_pos = origin + direction * t_cur;
                 let gf = compute_gridline_factor(hit_pos, cell, last_axis);
-                let base_rgb = vec3<f32>(mat.color.r, mat.color.g, mat.color.b);
-                let shaded = shade_face(base_rgb, mat.metallic, normal, view_dir, gf);
-                let a = clamp(mat.color.a, 0.0, 1.0);
+                var base_rgb = vec3<f32>(mat.color.r, mat.color.g, mat.color.b);
+                var metallic = mat.metallic;
+                var a = clamp(mat.color.a, 0.0, 1.0);
+                if (use_cell_colors) {
+                    let c = unpack4x8unorm(key);
+                    base_rgb = c.rgb;
+                    metallic = 0.0;
+                    a = c.a;
+                }
+                let shaded = shade_face(base_rgb, metallic, normal, view_dir, gf);
                 accum_rgb = accum_rgb + (1.0 - accum_a) * shaded * a;
                 accum_a = accum_a + (1.0 - accum_a) * a;
                 mark_depth(accum_a, t_cur, direction);
@@ -330,7 +347,8 @@ fn dda_shade(input: VertexOut) -> vec4<f32> {
                 }
             }
         }
-        prev_mat = mat_id;
+        // In cell-colour mode this tracks the colour key, so equal colours merge into one surface.
+        prev_mat = select(mat_id, key, use_cell_colors && mat_id != 0u);
         prev_cell_val = cell_val;
 
         // 3. Advance DDA to next non-uniform grid plane.

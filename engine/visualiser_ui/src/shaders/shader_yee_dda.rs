@@ -33,9 +33,11 @@ pub struct Params {
     pub pec_color: RGBA<f32>,
     /// `(near, far, 0, 0)` for the depth-writing entry point.
     pub depth: Vec4f,
+    /// `(use_cell_colors, 0, 0, 0)`.
+    pub cell_colors_mode: [u32; 4],
 }
 
-const _: () = assert!(std::mem::size_of::<Params>() == 240);
+const _: () = assert!(std::mem::size_of::<Params>() == 256);
 
 #[derive(Clone, Copy, Debug)]
 pub struct YeeDdaRenderSettings {
@@ -60,6 +62,8 @@ pub struct YeeDdaRenderSettings {
     pub pec_color: RGBA<f32>,
     pub opacity: f32,
     pub transparent_background: bool,
+    /// Colour volume cells from the per-cell `cell_colors` buffer instead of their materials.
+    pub use_cell_colors: bool,
     /// Depth range of the view (see `PhysicalView`); only used by the depth pipeline.
     pub depth_near: f32,
     pub depth_far: f32,
@@ -106,6 +110,7 @@ impl ShaderYeeDda {
                 layout_storage(1, wgpu::ShaderStages::FRAGMENT, true),
                 layout_storage(2, wgpu::ShaderStages::FRAGMENT, true),
                 layout_storage(3, wgpu::ShaderStages::FRAGMENT, true),
+                layout_storage(4, wgpu::ShaderStages::FRAGMENT, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -285,6 +290,7 @@ impl ShaderYeeDda {
                 z: 0.0,
                 w: 0.0,
             },
+            cell_colors_mode: [u32::from(settings.use_cell_colors), 0, 0, 0],
         };
     }
 
@@ -294,6 +300,7 @@ impl ShaderYeeDda {
         grid_lines_buffer: &wgpu::Buffer,
         cell_data_buffer: &wgpu::Buffer,
         materials_buffer: &wgpu::Buffer,
+        cell_colors_buffer: &wgpu::Buffer,
     ) -> wgpu::BindGroup {
         self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some(&format!("{}:bind_group", self.label)),
@@ -311,6 +318,10 @@ impl ShaderYeeDda {
                 wgpu::BindGroupEntry {
                     binding: 3,
                     resource: materials_buffer.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: cell_colors_buffer.as_entire_binding(),
                 },
             ],
         })
@@ -339,6 +350,7 @@ impl ShaderYeeDda {
         grid_lines_buffer: &wgpu::Buffer,
         cell_data_buffer: &wgpu::Buffer,
         materials_buffer: &wgpu::Buffer,
+        cell_colors_buffer: &wgpu::Buffer,
     ) -> PreparedYeeDdaDraw {
         PreparedYeeDdaDraw {
             pipeline: self.pipeline.clone(),
@@ -347,6 +359,7 @@ impl ShaderYeeDda {
                 grid_lines_buffer,
                 cell_data_buffer,
                 materials_buffer,
+                cell_colors_buffer,
             ),
         }
     }

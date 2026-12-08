@@ -12,6 +12,7 @@ use em_geom::{
     MaterialId, NodeBox, SceneRaster,
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
+use ndarray::Array3;
 
 use crate::compile::{CompiledScene, LoweredFeature};
 
@@ -466,4 +467,82 @@ pub fn describe_source(scene: &GeometryScene, source: AnchorSource) -> String {
         AnchorSource::Op(id) | AnchorSource::Feature(id) => scene.describe(id),
         AnchorSource::Override(i) => format!("mesh override [{i}]"),
     }
+}
+
+/// A per-cell scalar for colouring or reading out the raster as the solver sees it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CellQuantity {
+    /// Relative permittivity after subcell averaging (`setup.epsilon_r`).
+    EpsilonR,
+    /// Conductivity in S/m after subcell averaging (`setup.sigma_k`).
+    SigmaK,
+    /// Relative permeability after subcell averaging (`setup.mu_r`).
+    MuR,
+    /// Share of the cell's subcell samples that hit its dominant material: `1` for a clean
+    /// cell, lower where the cell straddles a material boundary.
+    DominantFraction,
+}
+
+impl CellQuantity {
+    pub const ALL: [Self; 4] = [
+        Self::EpsilonR,
+        Self::SigmaK,
+        Self::MuR,
+        Self::DominantFraction,
+    ];
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::EpsilonR => "εr",
+            Self::SigmaK => "σ (S/m)",
+            Self::MuR => "μr",
+            Self::DominantFraction => "dominant fraction",
+        }
+    }
+}
+
+/// `quantity` for every cell, shaped `[nz, ny, nx]` like the `Setup` arrays.
+pub fn cell_quantity(compiled: &CompiledScene, quantity: CellQuantity) -> Array3<f32> {
+    match quantity {
+        CellQuantity::EpsilonR => compiled.setup.epsilon_r.clone(),
+        CellQuantity::SigmaK => compiled.setup.sigma_k.clone(),
+        CellQuantity::MuR => compiled.setup.mu_r.clone(),
+        CellQuantity::DominantFraction => {
+            let raster = &compiled.raster.raster;
+            let total = raster.samples_per_cell() as f32;
+            let mut out = Array3::from_elem(raster.cell_materials.dim(), 1.0f32);
+            for (&[k, j, i], samples) in &raster.mixed_cells {
+                let max = samples.iter().map(|&(_, n)| n).max().unwrap_or(0);
+                out[[k, j, i]] = max as f32 / total;
+            }
+            out
+        }
+    }
+}
+
+/// `(min, max)` of `values` over the raster's non-air cells (the ones a view draws), or `None`
+/// if every cell is air.
+pub fn solid_range(raster: &SceneRaster, values: &Array3<f32>) -> Option<(f32, f32)> {
+    raster
+        .cell_materials
+        .iter()
+        .zip(values.iter())
+        .filter(|&(&m, _)| m != MaterialId::AIR.0)
+        .map(|(_, &v)| v)
+        .fold(None, |acc, v| match acc {
+            None => Some((v, v)),
+            Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
+        })
+}
+
+/// The materials in cell `cell` and the share of subcell samples each covers, largest first.
+pub fn cell_composition(raster: &SceneRaster, cell: Vector3<usize>) -> Vec<(MaterialId, f32)> {
+    let total = raster.samples_per_cell() as f32;
+    let mut out: Vec<(MaterialId, f32)> = raster
+        .cell_samples(cell.z, cell.y, cell.x)
+        .iter()
+        .map(|&(m, n)| (m, n as f32 / total))
+        .collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    out
 }
