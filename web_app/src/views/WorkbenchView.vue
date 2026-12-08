@@ -11,6 +11,7 @@ const currentPage = computed<WorkbenchPageSlug>(() => resolvePageSlug(route.para
 
 // Freeze the initial iframe src so switching between #/app/tests and #/app/demo
 // reuses the mounted WASM/WebGPU instance via postMessage instead of reloading.
+// Make sure npm run build:wasm has occurred so iframe points to the index.html with the wasm workbench app in it
 const initialPage = resolvePageSlug(route.params.page);
 const appFrameUrl = `${import.meta.env.BASE_URL}app/index.html?page=${initialPage}`;
 

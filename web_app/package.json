@@ -8,18 +8,15 @@
   },
   "type": "module",
   "scripts": {
-    "dev": "vite --port 5173",
-    "build": "run-p type-check \"build-only {@}\" --",
+    "dev": "run-p _dev:vite _dev:docs",
+    "build": "npm run build:wasm && npm run type-check && vite build && vitepress build docs",
     "preview": "vite preview",
-    "build-only": "vite build",
     "test": "vitest run --reporter=tree",
     "type-check": "vue-tsc --build",
     "lint": "eslint . --fix",
-    "docs:dev": "vitepress dev docs --port 5174",
-    "docs:build": "vitepress build docs",
-    "docs:preview": "vitepress preview docs",
-    "app:build": "cd ../engine/workbench_app && trunk build --release --no-sri --public-url ./ --dist ../../web_app/public/app",
-    "build:site": "run-s app:build build docs:build"
+    "build:wasm": "cd ../engine/workbench_app && trunk build --release --no-sri --public-url ./ --dist ../../web_app/public/app",
+    "_dev:vite": "vite --port 5173",
+    "_dev:docs": "vitepress dev docs --host 127.0.0.1 --port 5179 --strictPort"
   },
   "dependencies": {
     "@vueuse/core": "14.4.0",

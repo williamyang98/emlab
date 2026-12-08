@@ -23,8 +23,9 @@ export default defineConfig(({ mode }) => {
       },
       proxy: {
         [`${base}docs`]: {
-          target: "http://localhost:5174",
+          target: "http://127.0.0.1:5179",
           changeOrigin: true,
+          ws: true,
         },
       },
     },

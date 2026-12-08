@@ -224,30 +224,28 @@ Run from `web_app/` (after `npm install`):
 ```bash
 cd web_app
 
-# Build the full static GitHub Pages bundle (tests WASM -> Vue SPA -> VitePress docs) into web_app/dist/
-npm run build:site
-# For a GitHub Pages subpath (e.g. /<repo>/), set VITE_BASE_URL=/<repo>/ before running build:site
+# Build the full static GitHub Pages bundle (WASM workbench -> type-check -> Vue SPA -> VitePress docs) into web_app/dist/
+npm run build
+# For a GitHub Pages subpath (e.g. /<repo>/), set VITE_BASE_URL=/<repo>/ before running build
 
 # Preview the assembled static site locally at http://localhost:4173
 npm run preview
 
-# Local development servers (Vue SPA on :5173 proxies /docs to VitePress on :5174)
+# Local development server (starts Vue SPA on :5173 proxying /docs to VitePress on 127.0.0.1:5179)
 npm run dev
-npm run docs:dev
 
-# Individual build & check commands
-npm run app:build     # Builds engine/workbench_app via Trunk into web_app/public/app/
-npm run build         # Type-check + Vue SPA build into web_app/dist/
-npm run docs:build    # VitePress build into web_app/dist/docs/
+# Individual utility commands
+npm run build:wasm    # Rebuilds engine/workbench_app via Trunk into web_app/public/app/
 npm run type-check
 npm run lint
+npm run test
 ```
 
 ### Equation-Reference Workflow Across Languages
 1. Derive or modify equations symbolically in `proofs/` (`fdtd.py`, `ec_fdtd.py`, `cpml.py`) and verify zero residual.
 2. Regenerate `proofs/equations.tex` via `python -m proofs.print_equations`.
 3. Update the corresponding WGSL/Rust kernels with `@equation(X.Y.Z)` comments and the VitePress derivations in `web_app/docs/*.md` with `\tag{X.Y.Z}` and `` `(X.Y.Z)` `` inline references.
-4. Run `python -m proofs.run_tests` (from repo root) and `npm run docs:build` (from `web_app/`) to verify zero residual, zero broken/duplicate equation tags across `web_app/docs/` and `engine/`, and clean MathJax rendering.
+4. Run `python -m proofs.run_tests` (from repo root) and `npm run build` (from `web_app/`) to verify zero residual, zero broken/duplicate equation tags across `web_app/docs/` and `engine/`, and clean MathJax rendering.
 
 ---
 
@@ -276,7 +274,6 @@ python -m mypy
 npm --prefix web_app run type-check
 npm --prefix web_app run lint
 npm --prefix web_app run build
-npm --prefix web_app run docs:build
 ```
 
 ---
