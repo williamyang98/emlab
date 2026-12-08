@@ -4,10 +4,10 @@ mod grade_1d;
 use std::ops::Range;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::cpml::{PmlConfig, PmlFaceThickness};
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 use crate::{
+    constants::C0,
     error::{GeomError, GeomResult},
     mesher::{
         anchors::collect_axis_anchors,
@@ -16,9 +16,6 @@ use crate::{
     primitive::Aabb,
     scene::{CsgOp, GeometryScene},
 };
-
-/// Speed of light in vacuum (m/s).
-pub const C0: f64 = 299_792_458.0;
 
 /// Configuration for the FDTD Thirds Rule at 2D metal (`Primitive::Sheet` + `MaterialKind::Pec`)
 /// edges (@pitfall(PIT-007)).
@@ -353,26 +350,6 @@ impl MeshConfig {
             Some(cap) => h.min(cap),
             None => h,
         }
-    }
-
-    /// Builds a matching `ec_fdtd_3d::cpml::PmlConfig` for the configured `pml_cells`.
-    pub fn to_pml_config(&self) -> PmlConfig {
-        let mut pml = PmlConfig::disabled();
-        pml.thickness = Vector3::new(
-            PmlFaceThickness {
-                neg: self.pml_cells.neg.x,
-                pos: self.pml_cells.pos.x,
-            },
-            PmlFaceThickness {
-                neg: self.pml_cells.neg.y,
-                pos: self.pml_cells.pos.y,
-            },
-            PmlFaceThickness {
-                neg: self.pml_cells.neg.z,
-                pos: self.pml_cells.pos.z,
-            },
-        );
-        pml
     }
 }
 

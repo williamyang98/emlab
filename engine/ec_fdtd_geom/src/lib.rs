@@ -1,26 +1,30 @@
-//! Pure-CPU 3D CSG geometry declaration, automatic smoothly graded Yee-grid meshing, and
-//! rasterisation into [`ec_fdtd_3d::Setup`] + GPU-ready shader buffers.
+//! Time-domain equivalent-circuit FDTD adapter for [`em_geom`].
+//!
+//! Rasterises a solver-neutral [`em_geom::GeometryScene`] onto a graded Yee grid and lowers it
+//! into a validated [`ec_fdtd_3d::Setup`], plus GPU buffers for the Yee-grid DDA visualiser.
+//! Everything that depends on `ec_fdtd_3d` types lives here; the geometry itself lives in
+//! `em_geom`.
 
 pub mod error;
-pub mod gpu_pack;
-pub mod material;
-pub mod mesher;
-pub mod primitive;
+pub mod pml;
 pub mod rasterize;
-pub mod scene;
 
-pub use error::{GeomError, GeomResult};
-pub use gpu_pack::{
-    GpuCsgOp, GpuMaterialVisual, OP_ADD, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, OP_SUBTRACT, PRIM_BOX,
-    PRIM_CYLINDER, PRIM_FRUSTUM, PRIM_SHEET, PRIM_SPHERE, TARGET_ALL, pack_csg_ops, pack_materials,
-};
-pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
-pub use mesher::{
-    AxisIntervalOverride, C0, FaceSpec, GradedGrid3D, MeshConfig, MeshDiagnostics, ThirdsRuleConfig,
-};
-pub use primitive::{Aabb, Primitive, sheet_point_to_3d, sheet_tangential_axes};
+pub use error::{FdtdGeomError, FdtdGeomResult};
+pub use pml::pml_config;
 pub use rasterize::{
     PEC_FACE_NEG_X, PEC_FACE_NEG_Y, PEC_FACE_NEG_Z, PackedYeeGrid, RasteriseConfig,
     RasterisedScene,
 };
-pub use scene::{CsgOp, GeometryScene, PrimitiveMeshHint};
+
+#[cfg(test)]
+mod tests {
+    /// `em_geom` keeps its own copies of the reference constants so it does not depend on any
+    /// solver; they must stay identical to the values the FDTD solver uses.
+    #[test]
+    fn constants_match_ec_fdtd_3d() {
+        assert_eq!(em_geom::AIR_EPSILON_R, ec_fdtd_3d::AIR_EPSILON_R);
+        assert_eq!(em_geom::VACUUM_MU_R, ec_fdtd_3d::VACUUM_MU_R);
+        assert_eq!(em_geom::FR4_EPSILON_R, ec_fdtd_3d::FR4_EPSILON_R);
+        assert_eq!(em_geom::COPPER_SIGMA, ec_fdtd_3d::COPPER_SIGMA);
+    }
+}

@@ -3,9 +3,10 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::RenderTarget;
-use ec_fdtd_geom::{
+use ec_fdtd_geom::{RasteriseConfig, RasterisedScene};
+use em_geom::{
     FaceSpec, GeometryScene, Material, MeshConfig, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, Primitive,
-    PrimitiveMeshHint, RasteriseConfig, RasterisedScene, pack_materials,
+    PrimitiveMeshHint, pack_materials,
 };
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::layers::{CsgGeomLayer, YeeGridLayer};

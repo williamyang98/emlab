@@ -8,11 +8,11 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
-use ec_fdtd_geom::{
+use ec_fdtd_geom::{RasteriseConfig, RasterisedScene};
+use em_geom::{
     Aabb, AxisIntervalOverride, CsgOp, FaceSpec, GeometryScene, GpuMaterialVisual, Material,
     MaterialId, MaterialKind, MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT,
-    Primitive, PrimitiveMeshHint, RasteriseConfig, RasterisedScene, ThirdsRuleConfig,
-    pack_materials,
+    Primitive, PrimitiveMeshHint, ThirdsRuleConfig, pack_materials,
 };
 use gpu_common::primitives::Axis3D;
 use visualiser_ui::{

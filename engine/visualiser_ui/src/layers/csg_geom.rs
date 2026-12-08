@@ -1,15 +1,13 @@
 //! Composable analytical CSG raymarching layer (`CsgGeomLayer`).
 //!
-//! Renders an [`ec_fdtd_geom::GeometryScene`] directly on the GPU via sphere tracing, either:
+//! Renders an [`em_geom::GeometryScene`] directly on the GPU via sphere tracing, either:
 //! - Standalone onto any [`ec_fdtd_3d::RenderTarget`] (`render_to_target`),
 //! - Inside an `egui_wgpu::Callback` (`prepare_draw`), or
 //! - As an [`ec_fdtd_3d::FieldRenderShader`] (`sim.render(&mut layer, &target)`).
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData};
-use ec_fdtd_geom::{
-    GeometryScene, GpuCsgOp, GpuMaterialVisual, pack_csg_ops, pack_materials,
-};
+use em_geom::{GeometryScene, GpuCsgOp, GpuMaterialVisual, pack_csg_ops, pack_materials};
 use gpu_common::{
     GpuStream,
     ndgpuarray::GpuBufferBinding,

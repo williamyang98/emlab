@@ -10,7 +10,8 @@ This document explains how every part of the workspace is structured, built, run
 | --- | --- | --- |
 | `engine/gpu_common` | Rust | Shared WebGPU async execution & helpers: `GpuContext`, `GpuStream`, `GpuEvent`, `GpuReadback<T>`, `StagingPool`, `UploadArenaPool`, cross-platform `PollDriver` (`PollMode::Background` / `Browser` / `Manual`), `NdGpuArray`, `GpuBufferBinding`, `Camera2D`, and test harness |
 | `engine/ec_fdtd_3d` | Rust + WGSL | Pure compute/physics headless 3D Equivalent-Circuit FDTD solver (`kernel_*.wgsl` only): pure-CPU `Setup` -> VRAM-only `Grid`, detached `FieldData`, configurable CFL Courant number, CFS-CPML, 2D PEC sheets, lumped RLC elements, GPU probes (`EdgeCurrent`, `PortProbe`, `interior_energy`, spatial stride, circular ring buffers), 6-face GPU NTFF Huygens-box probes & far-field reductions, `FieldRenderShader`/`RenderTarget`, `FieldStreamer`, and `GpuStream`-native `Simulation` facade |
-| `engine/ec_fdtd_geom` | Rust | Pure-CPU 3D CSG geometry declaration (painter's `Add`/`Subtract`, boxes, 2D PEC sheets, cylinders, spheres, frustums, rigid transforms), automatic smoothly graded 1D Yee-grid mesher (material wavelength sizing, `max_grading_ratio`, $\lambda_{\max}/4$ PML clearance, 2D metal Thirds Rule, per-edge `min_cells` overrides), Yee-grid rasterisation (`Setup` export + 2D PEC sheet rectangle decomposition), and GPU buffer packing |
+| `engine/em_geom` | Rust | Solver-neutral pure-CPU 3D CSG geometry declaration (painter's `Add`/`Subtract`, boxes, 2D PEC sheets, cylinders, spheres, frustums, rigid transforms), material table, automatic smoothly graded 1D rectilinear-grid mesher (material wavelength sizing, `max_grading_ratio`, $\lambda_{\max}/4$ PML clearance, 2D metal Thirds Rule, per-edge `min_cells` overrides), and CSG GPU buffer packing. Depends on no solver crate; each solver gets its own adapter crate |
+| `engine/ec_fdtd_geom` | Rust | Equivalent-circuit FDTD adapter for `em_geom`: Yee-grid rasterisation (subcell ε/σ/μ averaging, 2D PEC sheet rectangle decomposition, volumetric PEC edge overrides), CPML config from `MeshConfig::pml_cells`, `ec_fdtd_3d::Setup` export, and Yee-grid DDA GPU packing |
 | `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (32 built-in cases, including differential pairs, 1D ULAs, 2D `4×4` planar patch phased arrays, inset-fed patch & Babinet slot antennas, and X/Y/Z CPML decay), analytical RF formulas (Hammerstad-Jensen, Wheeler, Kirschning-Jansen, ABCD, Balanis), `ScenarioReport`/`PolarPlotData`/`RadiationPattern3D`, and full Rust E2E RF integration tests |
 | `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
 | `engine/visualiser_ui` | Rust + WGSL | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` visualization crate: owns all visualization WGSL shaders (`shaders/*.wgsl` with 1:1 `src/shaders/*.rs` bindings), shared `Camera3D`, composable `FieldRenderShader` layers (`VolumeLayer`, single-slice `Slice3DLayer`, `Lobe3DLayer`, headless `OverlayLayer`, `CsgGeomLayer`, `YeeGridLayer`, `SceneComposer`), `SceneViewport`, `RadiationLobeViewer`, 2D polar plots, 3D/2D setup/NTFF/XYZ-triad overlays (`SceneOverlay`), `VisualiserUi`, `SimulationDriver`, and `RunningSimDriver` (no `winit`, `eframe`, or `ec_fdtd_scenarios`) |
@@ -77,7 +78,7 @@ npm install
 
 ## 3. Rust Workspace (Core Solver, Validation Suite & Desktop Visualiser)
 
-Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_geom`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `page_tests`, `page_phased_array_2d`, `page_geometry`, `workbench_app`, `visualise_running`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
+Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `em_geom`, `ec_fdtd_geom`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `page_tests`, `page_phased_array_2d`, `page_geometry`, `workbench_app`, `visualise_running`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
 
 ### Build & Run the Visualiser Binaries
 ```bash
@@ -119,7 +120,8 @@ cargo test -p ec_fdtd_scenarios --test planar_phased_array
 cargo test -p ec_fdtd_scenarios --test patch_antenna
 cargo test -p ec_fdtd_scenarios --test slot_antenna
 
-# Run headless visualiser_ui, ec_fdtd_geom & page_tests tests
+# Run headless visualiser_ui, em_geom, ec_fdtd_geom & page_tests tests
+cargo test -p em_geom
 cargo test -p ec_fdtd_geom
 cargo test -p visualiser_ui --test drivers
 cargo test -p visualiser_ui --test grid_viewer

@@ -6,9 +6,8 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData};
-use ec_fdtd_geom::{
-    GeometryScene, GpuMaterialVisual, PackedYeeGrid, RasterisedScene, pack_materials,
-};
+use ec_fdtd_geom::{PackedYeeGrid, RasterisedScene};
+use em_geom::{GeometryScene, GpuMaterialVisual, pack_materials};
 use gpu_common::{
     GpuStream,
     ndgpuarray::GpuBufferBinding,

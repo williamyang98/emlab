@@ -1,6 +1,7 @@
-use ec_fdtd_3d::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R};
-
-use crate::error::{GeomError, GeomResult};
+use crate::{
+    constants::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R},
+    error::{GeomError, GeomResult},
+};
 
 /// Compact handle into a [`crate::scene::GeometryScene`]'s material palette.
 ///

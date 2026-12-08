@@ -595,9 +595,9 @@ dependencies = [
 name = "ec_fdtd_geom"
 version = "0.1.0"
 dependencies = [
- "bytemuck",
  "cgmath",
  "ec_fdtd_3d",
+ "em_geom",
  "gpu_common",
  "ndarray",
  "thiserror 2.0.21",
@@ -794,6 +794,16 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "electrostatic_3d"
 version = "0.1.0"
+
+[[package]]
+name = "em_geom"
+version = "0.1.0"
+dependencies = [
+ "bytemuck",
+ "cgmath",
+ "gpu_common",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "emath"
@@ -2301,6 +2311,7 @@ dependencies = [
  "ec_fdtd_geom",
  "egui",
  "egui-wgpu",
+ "em_geom",
  "gpu_common",
  "visualiser_ui",
  "wgpu",
@@ -3493,6 +3504,7 @@ dependencies = [
  "egui-wgpu",
  "egui_extras",
  "egui_plot",
+ "em_geom",
  "futures",
  "gpu_common",
  "log",

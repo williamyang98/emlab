@@ -2,13 +2,13 @@
 name = "ec_fdtd_geom"
 version = "0.1.0"
 edition = "2024"
-description = "3D CSG geometry declaration, automatic graded Yee-grid meshing, and FDTD rasterisation"
+description = "Equivalent-circuit FDTD adapter: lowers em_geom CSG scenes onto graded Yee grids and exports ec_fdtd_3d::Setup"
 
 [dependencies]
-bytemuck = { workspace = true }
 cgmath = { workspace = true }
 ndarray = { workspace = true }
 thiserror = { workspace = true }
 # local workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+em_geom = { path = "../em_geom" }
 gpu_common = { path = "../gpu_common" }

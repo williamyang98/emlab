@@ -1,0 +1,12 @@
+[package]
+name = "em_geom"
+version = "0.1.0"
+edition = "2024"
+description = "Solver-neutral 3D CSG geometry declaration, rectilinear grid meshing, and GPU visualisation packing"
+
+[dependencies]
+bytemuck = { workspace = true }
+cgmath = { workspace = true }
+thiserror = { workspace = true }
+# local workspace crates
+gpu_common = { path = "../gpu_common" }

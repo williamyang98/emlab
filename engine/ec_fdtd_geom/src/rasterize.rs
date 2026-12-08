@@ -5,16 +5,14 @@ use ec_fdtd_3d::{
     AIR_EPSILON_R, COPPER_SIGMA, LumpedElement, LumpedKind, PecSheet, Setup, VACUUM_MU_R,
     cpml::PmlConfig,
 };
+use em_geom::{
+    CsgOp, GeomError, GeomResult, GeometryScene, GradedGrid3D, MaterialId, MaterialKind,
+    MeshConfig, Primitive, sheet_tangential_axes,
+};
 use gpu_common::primitives::{AsNdArrayShape, Axis3D, HasAxis3D};
 use ndarray::{Array1, Array3};
 
-use crate::{
-    error::{GeomError, GeomResult},
-    material::{MaterialId, MaterialKind},
-    mesher::{GradedGrid3D, MeshConfig},
-    primitive::{Primitive, sheet_tangential_axes},
-    scene::{CsgOp, GeometryScene},
-};
+use crate::{error::FdtdGeomResult, pml::pml_config};
 
 /// Bit flags stored in `pec_face_flags` (and bits `16..18` of packed GPU `cell_data`).
 pub const PEC_FACE_NEG_X: u8 = 1 << 0;
@@ -86,9 +84,9 @@ impl RasterisedScene {
         scene: &GeometryScene,
         mesh_config: &MeshConfig,
         raster_config: &RasteriseConfig,
-    ) -> GeomResult<Self> {
+    ) -> FdtdGeomResult<Self> {
         let grid = GradedGrid3D::generate(scene, mesh_config)?;
-        let pml = mesh_config.to_pml_config();
+        let pml = pml_config(mesh_config);
         Self::rasterise_onto(scene, grid, pml, raster_config)
     }
 
@@ -98,12 +96,10 @@ impl RasterisedScene {
         grid: GradedGrid3D,
         pml: PmlConfig,
         config: &RasteriseConfig,
-    ) -> GeomResult<Self> {
+    ) -> FdtdGeomResult<Self> {
         scene.validate()?;
         if config.subcell_samples == 0 {
-            return Err(GeomError::Rasterise(
-                "subcell_samples must be >= 1".to_owned(),
-            ));
+            return Err(GeomError::Rasterise("subcell_samples must be >= 1".to_owned()).into());
         }
 
         let shape = grid.size.into_ndarray_shape();
@@ -200,7 +196,7 @@ impl RasterisedScene {
     }
 
     /// Exports this rasterised scene into a validated pure-CPU [`ec_fdtd_3d::Setup`].
-    pub fn to_setup(&self, courant_number: f64) -> GeomResult<Setup> {
+    pub fn to_setup(&self, courant_number: f64) -> FdtdGeomResult<Setup> {
         let mut setup = Setup::new(self.grid.size);
         let dx = Array1::from_vec(self.grid.spacing.x.iter().map(|&v| v as f32).collect());
         let dy = Array1::from_vec(self.grid.spacing.y.iter().map(|&v| v as f32).collect());
