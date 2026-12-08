@@ -3,7 +3,7 @@ use ec_fdtd_3d::{AIR_EPSILON_R, FR4_EPSILON_R};
 use ec_fdtd_geom::{
     AxisIntervalOverride, C0, FaceSpec, GeometryScene, GradedGrid3D, Material, MaterialId,
     MeshConfig, OP_ADD, OP_SUBTRACT, PEC_FACE_NEG_Z, Primitive, PrimitiveMeshHint, RasteriseConfig,
-    RasterisedScene, pack_csg_ops, pack_materials,
+    RasterisedScene, ThirdsRuleConfig, pack_csg_ops, pack_materials,
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
@@ -298,4 +298,106 @@ fn curved_primitives_subcell_averaging_and_transformed_box() {
 
     let setup = raster.to_setup(0.98).unwrap();
     setup.validate().unwrap();
+}
+
+#[test]
+fn thirds_rule_places_grid_lines_one_third_inside_and_two_thirds_outside_2d_metal() {
+    let mut scene = GeometryScene::new();
+    let fr4 = scene.add_material(Material::fr4()).unwrap();
+    let pec = scene.add_material(Material::pec()).unwrap();
+
+    // 20 mm x 20 mm x 1.6 mm substrate with a 3 mm microstrip trace spanning X = [8.5mm, 11.5mm].
+    scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [20e-3, 20e-3, 1.6e-3]), fr4);
+    let x0 = 8.5e-3;
+    let x1 = 11.5e-3;
+    scene.add(Primitive::sheet_xy(1.6e-3, (x0, x1), (0.0, 20e-3)), pec);
+
+    let delta_e = 0.6e-3;
+    let mut cfg = MeshConfig::for_max_frequency(10e9);
+    cfg.cells_per_wavelength = 15.0;
+    cfg.max_grading_ratio = 1.3;
+    cfg.padding = FaceSpec::uniform(2e-3);
+    cfg.thirds_rule = ThirdsRuleConfig {
+        enabled: true,
+        edge_resolution: Some(delta_e),
+    };
+
+    let raster = RasterisedScene::build(&scene, &cfg, &RasteriseConfig::default()).unwrap();
+
+    // Verify grid lines sit at x0 - 2/3*delta_e, x0 + 1/3*delta_e, x1 - 1/3*delta_e, x1 + 2/3*delta_e.
+    let expected = [
+        x0 - (2.0 / 3.0) * delta_e,
+        x0 + (1.0 / 3.0) * delta_e,
+        x1 - (1.0 / 3.0) * delta_e,
+        x1 + (2.0 / 3.0) * delta_e,
+    ];
+    for &coord in &expected {
+        let (_, err) = raster.grid.nearest_line(Axis3D::X, coord);
+        assert!(
+            err.abs() < 1e-11,
+            "Thirds-rule anchor {coord} missed Yee grid line by {err}"
+        );
+    }
+
+    // Verify the rasterised 2D PecSheet starts at x0 + 1/3*delta_e and ends at x1 - 1/3*delta_e.
+    assert_eq!(raster.pec_sheets.len(), 1);
+    let sheet = &raster.pec_sheets[0];
+    let x_start_phys = raster.grid.lines.x[sheet.u_range.start];
+    let x_end_phys = raster.grid.lines.x[sheet.u_range.end];
+    assert!(
+        (x_start_phys - (x0 + (1.0 / 3.0) * delta_e)).abs() < 1e-11,
+        "Expected PecSheet start at 1/3 inside ({}), got {x_start_phys}",
+        x0 + (1.0 / 3.0) * delta_e
+    );
+    assert!(
+        (x_end_phys - (x1 - (1.0 / 3.0) * delta_e)).abs() < 1e-11,
+        "Expected PecSheet end at 1/3 inside ({}), got {x_end_phys}",
+        x1 - (1.0 / 3.0) * delta_e
+    );
+}
+
+#[test]
+fn rf_band_config_enforces_quarter_wave_pml_clearance_and_diagnostics() {
+    let mut scene = GeometryScene::new();
+    let fr4 = scene.add_material(Material::fr4()).unwrap();
+    scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [10e-3, 10e-3, 2e-3]), fr4);
+
+    let f_min = 5e9;
+    let f_max = 10e9;
+    let cfg = MeshConfig::for_rf_band(f_min, f_max);
+    assert!(
+        cfg.check_fdtd_guidelines().is_clean(),
+        "for_rf_band defaults must satisfy all FDTD guidelines: {:?}",
+        cfg.check_fdtd_guidelines().warnings
+    );
+
+    let grid = GradedGrid3D::generate(&scene, &cfg).unwrap();
+    let qwave = C0 / (4.0 * f_min); // 15 mm at 5 GHz
+
+    // Distance from structure [0, 10mm] to inner PML interface must be >= lambda_max / 4.
+    let inner_x_lo = grid.lines.x[cfg.pml_cells.neg.x];
+    let inner_x_hi = grid.lines.x[grid.size.x - cfg.pml_cells.pos.x];
+    assert!(
+        -inner_x_lo >= qwave * (1.0 - 1e-6),
+        "-X PML clearance ({}) < lambda_max/4 ({qwave})",
+        -inner_x_lo
+    );
+    assert!(
+        inner_x_hi - 10e-3 >= qwave * (1.0 - 1e-6),
+        "+X PML clearance ({}) < lambda_max/4 ({qwave})",
+        inner_x_hi - 10e-3
+    );
+
+    // Violating guidelines should produce clear diagnostic warnings.
+    let mut bad_cfg = MeshConfig::for_max_frequency(10e9);
+    bad_cfg.cells_per_wavelength = 8.0;
+    bad_cfg.max_grading_ratio = 2.5;
+    bad_cfg.pml_cells = FaceSpec::uniform(6);
+    bad_cfg.padding = FaceSpec::uniform(1e-3);
+    let diag = bad_cfg.check_fdtd_guidelines();
+    assert!(
+        diag.warnings.len() >= 3,
+        "Expected warnings for low cells/lambda, high grading ratio, and tight PML clearance; got {:?}",
+        diag.warnings
+    );
 }

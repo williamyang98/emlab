@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{Deg, Quaternion, Rotation3, Vector3};
 use ec_fdtd_geom::{
-    AxisIntervalOverride, FaceSpec, GeometryScene, Material, MeshConfig, Primitive,
-    PrimitiveMeshHint, RasteriseConfig, RasterisedScene,
+    AxisIntervalOverride, FaceSpec, GeometryScene, Material, MeshConfig, MeshDiagnostics,
+    Primitive, PrimitiveMeshHint, RasteriseConfig, RasterisedScene, ThirdsRuleConfig,
 };
 use gpu_common::primitives::Axis3D;
 use visualiser_ui::{
@@ -166,13 +166,16 @@ pub struct GeometryPage {
     preset: GeometryPreset,
     view_mode: ViewMode,
     camera: Camera3D,
+    f_min_ghz: f64,
     f_max_ghz: f64,
     cells_per_wavelength: f64,
     max_grading_ratio: f64,
     feature_min_cells: usize,
     subcell_samples: usize,
     padding_mm: f64,
+    auto_pml_quarter_wave: bool,
     pml_cells: usize,
+    thirds_rule_enabled: bool,
     show_gridlines: bool,
     gridline_width: f32,
     clip_min: [f32; 3],
@@ -180,6 +183,7 @@ pub struct GeometryPage {
     dirty: bool,
     fit_camera_next: bool,
     summary: Option<GridSummary>,
+    diagnostics: MeshDiagnostics,
     last_error: Option<String>,
 }
 
@@ -215,13 +219,16 @@ impl GeometryPage {
             preset: GeometryPreset::InsetPatchAntenna,
             view_mode: ViewMode::SideBySide,
             camera: Camera3D::default(),
+            f_min_ghz: 5.0,
             f_max_ghz: 10.0,
             cells_per_wavelength: 15.0,
             max_grading_ratio: 1.25,
             feature_min_cells: 4,
             subcell_samples: 1,
             padding_mm: 3.0,
+            auto_pml_quarter_wave: false,
             pml_cells: 4,
+            thirds_rule_enabled: true,
             show_gridlines: true,
             gridline_width: 0.045,
             clip_min: [0.0, 0.0, 0.0],
@@ -229,6 +236,7 @@ impl GeometryPage {
             dirty: true,
             fit_camera_next: true,
             summary: None,
+            diagnostics: MeshDiagnostics::default(),
             last_error: None,
         };
         page.rebuild_scene(Some(render_state));
@@ -375,11 +383,18 @@ impl GeometryPage {
         let (scene, overrides) = self.build_preset_scene();
 
         let mut cfg = MeshConfig::for_max_frequency(self.f_max_ghz * 1e9);
+        cfg.f_min_hz = Some((self.f_min_ghz.min(self.f_max_ghz)) * 1e9);
         cfg.cells_per_wavelength = self.cells_per_wavelength;
         cfg.max_grading_ratio = self.max_grading_ratio;
         cfg.padding = FaceSpec::uniform(self.padding_mm * 1e-3);
+        cfg.auto_pml_quarter_wave_padding = self.auto_pml_quarter_wave;
         cfg.pml_cells = FaceSpec::uniform(self.pml_cells);
+        cfg.thirds_rule = ThirdsRuleConfig {
+            enabled: self.thirds_rule_enabled,
+            edge_resolution: None,
+        };
         cfg.overrides = overrides;
+        self.diagnostics = cfg.check_fdtd_guidelines();
 
         let raster_cfg = RasteriseConfig {
             subcell_samples: self.subcell_samples,
@@ -596,6 +611,21 @@ impl GeometryPage {
                                 .text("Subcell N"),
                         )
                         .changed();
+                    changed |= ui
+                        .checkbox(&mut self.thirds_rule_enabled, "Thirds Rule (2D metal edges)")
+                        .changed();
+                    changed |= ui
+                        .checkbox(&mut self.auto_pml_quarter_wave, "Auto λ_max/4 PML clearance")
+                        .changed();
+                    if self.auto_pml_quarter_wave {
+                        changed |= ui
+                            .add(
+                                egui::Slider::new(&mut self.f_min_ghz, 0.5..=self.f_max_ghz)
+                                    .text("f_min (GHz)")
+                                    .fixed_decimals(1),
+                            )
+                            .changed();
+                    }
 
                     if changed {
                         self.dirty = true;
@@ -655,6 +685,9 @@ impl GeometryPage {
                     ui.strong("Generated Yee Grid");
                     if let Some(ref err) = self.last_error {
                         ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    }
+                    for warn in &self.diagnostics.warnings {
+                        ui.colored_label(egui::Color32::from_rgb(235, 185, 75), format!("⚠ {warn}"));
                     }
                     if let Some(ref s) = self.summary {
                         ui.label(format!(

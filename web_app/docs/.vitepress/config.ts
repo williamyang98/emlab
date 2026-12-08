@@ -48,6 +48,7 @@ export default defineConfig({
           { text: "PIT-004: Windows Naga Stack Overflow", link: "/pitfalls/PIT-004" },
           { text: "PIT-005: WASM UI Portability", link: "/pitfalls/PIT-005" },
           { text: "PIT-006: Trunk SRI & Linters", link: "/pitfalls/PIT-006" },
+          { text: "PIT-007: FDTD Meshing & Thirds Rule", link: "/pitfalls/PIT-007" },
         ],
       },
     ],

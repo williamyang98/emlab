@@ -14,3 +14,4 @@ In source code, enforcement points carry a concise inline annotation such as `//
 | [PIT-004](./PIT-004) | Build / Rust | Optimize `naga` (`opt-level = 2`) in dev profile to prevent Windows 1 MiB stack overflow |
 | [PIT-005](./PIT-005) | WASM / UI | Keep `visualiser_ui` platform-agnostic and store `wgpu` handles in `callback_resources` |
 | [PIT-006](./PIT-006) | Build / Web | Build Trunk with `--no-sri` and ignore `public/tests/**` in ESLint to prevent SRI failures |
+| [PIT-007](./PIT-007) | Physics / Meshing | Enforce $\lambda_{\min}/15$ sizing, $\le 2\times$ grading, $\lambda_{\max}/4$ PML clearance, and 2D metal Thirds Rule |

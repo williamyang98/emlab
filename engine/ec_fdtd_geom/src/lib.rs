@@ -15,7 +15,9 @@ pub use gpu_pack::{
     PRIM_SHEET, PRIM_SPHERE, TARGET_ALL, pack_csg_ops, pack_materials,
 };
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
-pub use mesher::{AxisIntervalOverride, C0, FaceSpec, GradedGrid3D, MeshConfig};
+pub use mesher::{
+    AxisIntervalOverride, C0, FaceSpec, GradedGrid3D, MeshConfig, MeshDiagnostics, ThirdsRuleConfig,
+};
 pub use primitive::{Aabb, Primitive, sheet_point_to_3d, sheet_tangential_axes};
 pub use rasterize::{
     PEC_FACE_NEG_X, PEC_FACE_NEG_Y, PEC_FACE_NEG_Z, PackedYeeGrid, RasteriseConfig,

@@ -20,6 +20,33 @@ use crate::{
 /// Speed of light in vacuum (m/s).
 pub const C0: f64 = 299_792_458.0;
 
+/// Configuration for the FDTD Thirds Rule at 2D metal (`Primitive::Sheet` + `MaterialKind::Pec`)
+/// edges (@pitfall(PIT-007)).
+///
+/// At 2D metal edges, strong singular transverse electric fields cause naive on-edge grid lines
+/// to shift line impedance and effective permittivity. Placing a straddling cell `1/3` inside and
+/// `2/3` outside the metal edge significantly improves microstrip/patch accuracy.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ThirdsRuleConfig {
+    /// Enables 1/3-inside / 2/3-outside straddling cells on interior 2D PEC sheet edges.
+    pub enabled: bool,
+    /// Optional explicit straddling cell width `delta_e` (meters). When `None`, derived
+    /// automatically from `min(sheet_span / 6.0, local_wavelength_step / 2.0)`.
+    pub edge_resolution: Option<f64>,
+}
+
+/// Non-fatal FDTD meshing guideline advisories produced by [`MeshConfig::check_fdtd_guidelines`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MeshDiagnostics {
+    pub warnings: Vec<String>,
+}
+
+impl MeshDiagnostics {
+    pub fn is_clean(&self) -> bool {
+        self.warnings.is_empty()
+    }
+}
+
 /// Per-face specification across the 6 domain faces (`-X/+X`, `-Y/+Y`, `-Z/+Z`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct FaceSpec<T> {
@@ -104,14 +131,18 @@ impl AxisIntervalOverride {
     }
 }
 
-/// Parameters controlling automatic graded Yee-grid generation.
+/// Parameters controlling automatic graded Yee-grid generation (@pitfall(PIT-007)).
 #[derive(Clone, Debug, PartialEq)]
 pub struct MeshConfig {
-    /// Maximum simulation frequency in Hz (used to bound cell spacing via local wavelength).
+    /// Maximum excited simulation frequency in Hz (defines shortest wavelength `lambda_min`).
     pub f_max_hz: f64,
+    /// Optional lowest frequency of interest in Hz (defines `lambda_max = c0 / f_min` for
+    /// quarter-wave PML clearance checks and `auto_pml_quarter_wave_padding`).
+    pub f_min_hz: Option<f64>,
     /// Target minimum number of cells per shortest local wavelength (`lambda_min / N`).
+    /// Must be `>= 10` for FDTD stability/dispersion; `>= 15` is recommended.
     pub cells_per_wavelength: f64,
-    /// Maximum allowed width ratio between any two adjacent cells (`>= 1.0`, typically `1.2..=1.5`).
+    /// Maximum allowed width ratio between any two adjacent cells (`>= 1.0`, keep `<= 2.0`).
     pub max_grading_ratio: f64,
     /// Optional global upper bound on cell width (meters).
     pub max_cell_size: Option<f64>,
@@ -121,8 +152,13 @@ pub struct MeshConfig {
     pub snap_tolerance: f64,
     /// Extra air padding (meters) added outside the scene's bounding box on each face.
     pub padding: FaceSpec<f64>,
+    /// When `true` and `f_min_hz` is `Some(f_min)`, any face with `pml_cells > 0` automatically
+    /// receives at least `lambda_max / 4 = c0 / (4 * f_min)` air clearance to the PML.
+    pub auto_pml_quarter_wave_padding: bool,
     /// Uniform CPML absorbing cells extruded outside the padded domain on each face.
     pub pml_cells: FaceSpec<usize>,
+    /// Thirds Rule configuration for 2D metal (`Primitive::Sheet` + `Pec`) edges.
+    pub thirds_rule: ThirdsRuleConfig,
     /// Explicit per-axis interval overrides (`min_cells` / `max_step`).
     pub overrides: Vec<AxisIntervalOverride>,
 }
@@ -132,13 +168,39 @@ impl MeshConfig {
     pub fn for_max_frequency(f_max_hz: f64) -> Self {
         Self {
             f_max_hz,
+            f_min_hz: None,
             cells_per_wavelength: 15.0,
             max_grading_ratio: 1.3,
             max_cell_size: None,
             min_cell_size: 1e-9,
             snap_tolerance: 1e-9,
             padding: FaceSpec::uniform(0.0),
+            auto_pml_quarter_wave_padding: false,
             pml_cells: FaceSpec::uniform(0),
+            thirds_rule: ThirdsRuleConfig::default(),
+            overrides: Vec::new(),
+        }
+    }
+
+    /// Precision RF band defaults (`f_min_hz..=f_max_hz`): `cells_per_wavelength = 15`,
+    /// `max_grading_ratio = 1.3`, automatic `lambda_max / 4` PML clearance, and the 2D metal
+    /// Thirds Rule enabled (@pitfall(PIT-007)).
+    pub fn for_rf_band(f_min_hz: f64, f_max_hz: f64) -> Self {
+        Self {
+            f_max_hz,
+            f_min_hz: Some(f_min_hz),
+            cells_per_wavelength: 15.0,
+            max_grading_ratio: 1.3,
+            max_cell_size: None,
+            min_cell_size: 1e-9,
+            snap_tolerance: 1e-9,
+            padding: FaceSpec::uniform(0.0),
+            auto_pml_quarter_wave_padding: true,
+            pml_cells: FaceSpec::uniform(8),
+            thirds_rule: ThirdsRuleConfig {
+                enabled: true,
+                edge_resolution: None,
+            },
             overrides: Vec::new(),
         }
     }
@@ -148,6 +210,21 @@ impl MeshConfig {
             return Err(GeomError::InvalidMeshConfig(format!(
                 "f_max_hz must be finite and > 0 (got {})",
                 self.f_max_hz
+            )));
+        }
+        if let Some(f_min) = self.f_min_hz
+            && (!f_min.is_finite() || f_min <= 0.0 || f_min > self.f_max_hz)
+        {
+            return Err(GeomError::InvalidMeshConfig(format!(
+                "f_min_hz must be finite, > 0, and <= f_max_hz (got {f_min} vs {})",
+                self.f_max_hz
+            )));
+        }
+        if let Some(de) = self.thirds_rule.edge_resolution
+            && (!de.is_finite() || de <= 0.0)
+        {
+            return Err(GeomError::InvalidMeshConfig(format!(
+                "thirds_rule.edge_resolution must be finite and > 0 (got {de})"
             )));
         }
         if !self.cells_per_wavelength.is_finite() || self.cells_per_wavelength <= 0.0 {
@@ -194,6 +271,79 @@ impl MeshConfig {
             ov.validate()?;
         }
         Ok(())
+    }
+
+    /// Effective per-face air padding (meters), incorporating `lambda_max / 4` PML clearance
+    /// when `auto_pml_quarter_wave_padding` and `f_min_hz` are set (@pitfall(PIT-007)).
+    pub fn effective_padding(&self) -> FaceSpec<f64> {
+        let qwave = if self.auto_pml_quarter_wave_padding {
+            self.f_min_hz.map_or(0.0, |f_min| C0 / (4.0 * f_min))
+        } else {
+            0.0
+        };
+        let mut neg = self.padding.neg;
+        let mut pos = self.padding.pos;
+        for axis in Axis3D::ALL {
+            let (pml_n, pml_p) = self.pml_cells.axis(axis);
+            if pml_n > 0 {
+                let p = neg.get_axis_mut(axis);
+                *p = p.max(qwave);
+            }
+            if pml_p > 0 {
+                let p = pos.get_axis_mut(axis);
+                *p = p.max(qwave);
+            }
+        }
+        FaceSpec::new(neg, pos)
+    }
+
+    /// Checks this configuration against standard 3D FDTD meshing guidelines (@pitfall(PIT-007))
+    /// and returns any non-fatal advisories.
+    pub fn check_fdtd_guidelines(&self) -> MeshDiagnostics {
+        let mut warnings = Vec::new();
+        if self.cells_per_wavelength < 10.0 {
+            warnings.push(format!(
+                "cells_per_wavelength ({:.1}) is below the FDTD minimum of 10 (recommended >= 15); expect severe numerical dispersion",
+                self.cells_per_wavelength
+            ));
+        } else if self.cells_per_wavelength < 15.0 {
+            warnings.push(format!(
+                "cells_per_wavelength ({:.1}) is below the recommended 15 cells/lambda_min",
+                self.cells_per_wavelength
+            ));
+        }
+        if self.max_grading_ratio > 2.0 {
+            warnings.push(format!(
+                "max_grading_ratio ({:.2}) exceeds 2.0; neighboring cells should not differ by more than ~2x to avoid spurious reflections",
+                self.max_grading_ratio
+            ));
+        }
+        let eff_pad = self.effective_padding();
+        let ref_freq = self.f_min_hz.unwrap_or(self.f_max_hz);
+        let qwave = C0 / (4.0 * ref_freq);
+        for axis in Axis3D::ALL {
+            let (pml_n, pml_p) = self.pml_cells.axis(axis);
+            let (pad_n, pad_p) = eff_pad.axis(axis);
+            if pml_n > 0 && pad_n < qwave * (1.0 - 1e-6) {
+                warnings.push(format!(
+                    "-{} PML clearance ({:.2} mm) is below lambda/4 ({:.2} mm at {:.2} GHz)",
+                    axis.label(),
+                    pad_n * 1e3,
+                    qwave * 1e3,
+                    ref_freq * 1e-9
+                ));
+            }
+            if pml_p > 0 && pad_p < qwave * (1.0 - 1e-6) {
+                warnings.push(format!(
+                    "+{} PML clearance ({:.2} mm) is below lambda/4 ({:.2} mm at {:.2} GHz)",
+                    axis.label(),
+                    pad_p * 1e3,
+                    qwave * 1e3,
+                    ref_freq * 1e-9
+                ));
+            }
+        }
+        MeshDiagnostics { warnings }
     }
 
     /// Maximum free-space cell spacing `c0 / (f_max * cells_per_wavelength)`.
@@ -245,9 +395,10 @@ impl GradedGrid3D {
         config.validate()?;
 
         let raw_bounds = scene.effective_bounds()?;
+        let eff_padding = config.effective_padding();
         let padded_domain = Aabb::new(
-            raw_bounds.min - config.padding.neg,
-            raw_bounds.max + config.padding.pos,
+            raw_bounds.min - eff_padding.neg,
+            raw_bounds.max + eff_padding.pos,
         );
 
         let mut spacing = Vector3::new(Vec::new(), Vec::new(), Vec::new());
@@ -342,16 +493,10 @@ fn generate_axis(
         }
     }
 
-    let anchors = collect_axis_anchors(
-        scene,
-        axis,
-        padded_domain,
-        &override_coords,
-        config.snap_tolerance,
-    )?;
+    let base_air_step = config.free_space_max_step();
+    let anchors = collect_axis_anchors(scene, axis, padded_domain, &override_coords, config)?;
 
     let m = anchors.len() - 1;
-    let base_air_step = config.free_space_max_step();
     let mut intervals = Vec::with_capacity(m);
 
     for k in 0..m {
