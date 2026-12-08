@@ -9,6 +9,7 @@
 
 pub mod constants;
 pub mod error;
+pub mod feature;
 pub mod gpu_pack;
 pub mod grid_map;
 pub mod id;
@@ -20,6 +21,11 @@ pub mod scene;
 
 pub use constants::{AIR_EPSILON_R, C0, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R};
 pub use error::{GeomError, GeomResult};
+pub use feature::{
+    Coord, Excitation, ExcitationHandle, Extent, FarFieldSurface, Feature, FeatureKind,
+    FieldQuantity, Load, Locus, LumpedLoad, LumpedLoadHandle, Observable, ObservableHandle,
+    Observe, Port, PortHandle, Reduction,
+};
 pub use gpu_pack::{
     GpuCsgOp, GpuMaterialVisual, OP_ADD, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, OP_SUBTRACT, PRIM_BOX,
     PRIM_CYLINDER, PRIM_FRUSTUM, PRIM_SHEET, PRIM_SPHERE, TARGET_ALL, pack_csg_ops, pack_materials,

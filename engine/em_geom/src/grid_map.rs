@@ -26,7 +26,8 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 use crate::{
     error::{GeomError, GeomResult},
-    id::OpHandle,
+    feature::{FarFieldSurface, Feature, Locus, Observe},
+    id::{EntityId, OpHandle},
     mesher::{AnchorSource, FaceSpec, GradedGrid3D, GridAnchor},
     primitive::Aabb,
     scene::GeometryScene,
@@ -404,6 +405,96 @@ impl<'g> GridMap<'g> {
         snap: Snap,
     ) -> GeomResult<NodeBox> {
         Ok(self.op_box(scene, op, snap)?.face(axis, side))
+    }
+
+    /// Snaps a [`Locus`] in `scene` to a node box.
+    pub fn locus_box(
+        &self,
+        scene: &GeometryScene,
+        locus: &Locus,
+        snap: Snap,
+    ) -> GeomResult<NodeBox> {
+        self.node_box(locus.resolve(scene)?, snap)
+    }
+
+    /// The node box a feature occupies, checked for the shape the feature needs once snapped:
+    /// two-terminal features and voltage paths need at least one edge along their direction,
+    /// current surfaces stay flat on their normal, and far-field boxes stay closed. An inset
+    /// far-field surface is [`interior`](Self::interior) shrunk by its cell count.
+    pub fn feature_box(
+        &self,
+        scene: &GeometryScene,
+        feature: impl Into<EntityId>,
+        snap: Snap,
+    ) -> GeomResult<NodeBox> {
+        let id = feature.into();
+        let who = || scene.describe(id);
+        let Some(f) = scene.feature(id) else {
+            return Err(GeomError::Index(format!(
+                "{} is not a feature in this scene",
+                who()
+            )));
+        };
+        let fail = |msg: String| GeomError::Index(format!("{}: {msg}", who()));
+        let b = match (f, f.locus()) {
+            (_, Some(locus)) => self
+                .locus_box(scene, locus, snap)
+                .map_err(|e| fail(e.to_string()))?,
+            (Feature::Observable(o), None) => {
+                let Observe::FarField {
+                    surface: FarFieldSurface::InsetFromBoundary { cells },
+                    ..
+                } = &o.observe
+                else {
+                    unreachable!("only inset far-field surfaces have no locus");
+                };
+                let inner = self.interior();
+                let c = Vector3::new(*cells, *cells, *cells);
+                let fits = Axis3D::ALL.into_iter().all(|a| inner.extent(a) > 2 * cells);
+                if !fits {
+                    return Err(fail(format!(
+                        "an inset of {cells} cells leaves no interior inside {:?}..{:?}",
+                        inner.lo, inner.hi
+                    )));
+                }
+                NodeBox {
+                    lo: inner.lo + c,
+                    hi: inner.hi - c,
+                }
+            }
+            (_, None) => unreachable!("only observables can lack a locus"),
+        };
+        let need_length = |axis: Axis3D| {
+            if b.is_flat(axis) {
+                Err(fail(format!(
+                    "snapped to zero length along {}; use a finer grid or another snap",
+                    axis.label()
+                )))
+            } else {
+                Ok(())
+            }
+        };
+        if let Some(dir) = f.direction() {
+            need_length(dir)?;
+        }
+        if let Feature::Observable(o) = f {
+            match &o.observe {
+                Observe::Voltage { direction, .. } => need_length(*direction)?,
+                Observe::Current { normal, .. } if !b.is_flat(*normal) => {
+                    return Err(fail(format!(
+                        "current surface is not flat on {}",
+                        normal.label()
+                    )));
+                }
+                Observe::FarField { .. } => {
+                    for axis in Axis3D::ALL {
+                        need_length(axis)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(b)
     }
 
     /// Grid lines on `axis` that `op` forced the mesher to place.

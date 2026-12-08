@@ -3,7 +3,8 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 use crate::{
     error::{GeomError, GeomResult},
-    id::{EntityId, IdAllocator, OpHandle},
+    feature::{Feature, FeatureKind, describe_feature},
+    id::{EntityId, Handle, IdAllocator, OpHandle},
     material::{Material, MaterialId},
     primitive::{Aabb, Primitive, sheet_point_to_3d},
 };
@@ -94,6 +95,8 @@ pub struct GeometryScene {
     materials: Vec<Material>,
     ops: Vec<CsgOp>,
     op_ids: Vec<EntityId>,
+    features: Vec<Feature>,
+    feature_ids: Vec<EntityId>,
     ids: IdAllocator,
     domain_bounds: Option<Aabb>,
 }
@@ -111,6 +114,8 @@ impl GeometryScene {
             materials: vec![Material::air()],
             ops: Vec::new(),
             op_ids: Vec::new(),
+            features: Vec::new(),
+            feature_ids: Vec::new(),
             ids: IdAllocator::default(),
             domain_bounds: None,
         }
@@ -190,13 +195,68 @@ impl GeometryScene {
     }
 
     /// Human-readable reference for logs and errors: `#12 "substrate"` when labeled, otherwise
-    /// `#12 Add Box` / `#12 Subtract Sphere`, or `#12 (not in scene)`.
+    /// `#12 Add Box` / `#12 Subtract Sphere`; `#14 Port "port1"` for features; or
+    /// `#12 (not in scene)`.
     pub fn describe(&self, id: impl Into<EntityId>) -> String {
         let id = id.into();
-        match self.op_index(id) {
-            Some(i) => describe_op(id, &self.ops[i]),
-            None => format!("{id} (not in scene)"),
+        if let Some(i) = self.op_index(id) {
+            describe_op(id, &self.ops[i])
+        } else if let Some(i) = self.feature_index(id) {
+            describe_feature(id, &self.features[i])
+        } else {
+            format!("{id} (not in scene)")
         }
+    }
+
+    /// Adds a semantic feature (port, load, excitation, or observable) and returns its typed
+    /// handle. Its id comes from the same allocator as the ops.
+    pub fn add_feature<T: FeatureKind>(&mut self, feature: T) -> Handle<T> {
+        let id = self.ids.alloc();
+        self.features.push(feature.wrap());
+        self.feature_ids.push(id);
+        Handle::new(id)
+    }
+
+    /// Features in declaration order.
+    pub fn features(&self) -> &[Feature] {
+        &self.features
+    }
+
+    /// Entity ids of the features, index-aligned with [`features`](Self::features).
+    pub fn feature_ids(&self) -> &[EntityId] {
+        &self.feature_ids
+    }
+
+    /// `(id, feature)` pairs in declaration order.
+    pub fn feature_entries(&self) -> impl ExactSizeIterator<Item = (EntityId, &Feature)> + '_ {
+        self.feature_ids.iter().copied().zip(self.features.iter())
+    }
+
+    fn feature_index(&self, id: EntityId) -> Option<usize> {
+        self.feature_ids.iter().position(|&f| f == id)
+    }
+
+    /// Any feature by id.
+    pub fn feature(&self, id: impl Into<EntityId>) -> Option<&Feature> {
+        self.feature_index(id.into()).map(|i| &self.features[i])
+    }
+
+    /// A feature by typed handle.
+    pub fn get<T: FeatureKind>(&self, handle: Handle<T>) -> Option<&T> {
+        self.feature(handle).and_then(T::get)
+    }
+
+    /// Mutable access to a feature by typed handle.
+    pub fn get_mut<T: FeatureKind>(&mut self, handle: Handle<T>) -> Option<&mut T> {
+        let i = self.feature_index(handle.id())?;
+        T::get_mut(&mut self.features[i])
+    }
+
+    /// Removes a feature. Its id is retired and never reissued.
+    pub fn remove_feature<T: FeatureKind>(&mut self, handle: Handle<T>) -> Option<Feature> {
+        let i = self.feature_index(handle.id())?;
+        self.feature_ids.remove(i);
+        Some(self.features.remove(i))
     }
 
     pub fn set_domain_bounds(&mut self, bounds: Aabb) -> GeomResult<()> {
@@ -339,6 +399,11 @@ impl GeometryScene {
                     }
                 }
             }
+        }
+        for (id, feature) in self.feature_entries() {
+            feature.validate(self).map_err(|msg| {
+                GeomError::InvalidScene(format!("Feature {}: {msg}", describe_feature(id, feature)))
+            })?;
         }
         Ok(())
     }

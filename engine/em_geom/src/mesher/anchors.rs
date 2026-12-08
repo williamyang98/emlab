@@ -17,6 +17,8 @@ pub enum AnchorSource {
     Op(EntityId),
     /// An endpoint of `GridConfig::overrides[index]`.
     Override(usize),
+    /// A face of a semantic feature's locus (port, load, excitation, or observable).
+    Feature(EntityId),
 }
 
 /// One anchor line on one axis of a [`crate::GradedGrid3D`], with every source that requested
@@ -77,6 +79,18 @@ pub(crate) fn collect_axis_anchors<P: MeshPolicy + ?Sized>(
             op.primitive().collect_anchors(axis, &mut coords);
         }
         tags.resize(coords.len(), AnchorSource::Op(id));
+    }
+    // Feature loci. `scene.validate()` has already checked that they resolve.
+    for (id, feature) in scene.feature_entries() {
+        if let Some(Ok(b)) = feature.locus().map(|l| l.resolve(scene)) {
+            let (lo, hi) = b.axis_range(axis);
+            coords.push(lo);
+            tags.push(AnchorSource::Feature(id));
+            if hi > lo {
+                coords.push(hi);
+                tags.push(AnchorSource::Feature(id));
+            }
+        }
     }
     for &(x, src) in overrides {
         coords.push(x);
