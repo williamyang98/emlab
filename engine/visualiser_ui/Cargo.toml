@@ -14,6 +14,7 @@ log = { workspace = true }
 ndarray = { workspace = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+ec_fdtd_geom = { path = "../ec_fdtd_geom" }
 gpu_common = { path = "../gpu_common" }
 
 [dev-dependencies]

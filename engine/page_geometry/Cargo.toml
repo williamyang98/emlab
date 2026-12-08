@@ -1,0 +1,16 @@
+[package]
+name = "page_geometry"
+version = "0.1.0"
+edition = "2024"
+description = "Interactive 3D CSG geometry, graded Yee-grid mesher, and DDA visualiser page for Impedance Lab"
+
+[dependencies]
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui-wgpu = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+ec_fdtd_geom = { path = "../ec_fdtd_geom" }
+gpu_common = { path = "../gpu_common" }
+visualiser_ui = { path = "../visualiser_ui" }

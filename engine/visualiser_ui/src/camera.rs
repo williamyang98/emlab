@@ -42,6 +42,30 @@ impl Camera3D {
         self.distance = (extent.magnitude() * 1.4).max(1.0);
     }
 
+    /// Fits the camera to a physical bounding box `[bounds_min, bounds_max]` using the canonical
+    /// normalized physical coordinate frame (longest axis scaled to `10.0`, origin at `bounds_min`).
+    pub fn fit_to_physical_bounds(bounds_min: Vector3<f32>, bounds_max: Vector3<f32>) -> Self {
+        let mut cam = Self::default();
+        let (extent, _) = physical_extent_and_scale(bounds_min, bounds_max);
+        let t = extent * 0.5;
+        cam.target = [t.x, t.y, t.z];
+        cam.distance = (extent.magnitude() * 1.4).max(1.0);
+        cam
+    }
+
+    /// Returns `(position_phys, forward, right, up)` in physical world coordinates (meters)
+    /// corresponding to this camera orbiting the normalized physical box `[bounds_min, bounds_max]`.
+    pub fn basis_physical(
+        &self,
+        bounds_min: Vector3<f32>,
+        bounds_max: Vector3<f32>,
+    ) -> (Vector3<f32>, Vector3<f32>, Vector3<f32>, Vector3<f32>) {
+        let (_, scale) = physical_extent_and_scale(bounds_min, bounds_max);
+        let (pos_norm, forward, right, up) = self.basis();
+        let pos_phys = bounds_min + pos_norm / scale;
+        (pos_phys, forward, right, up)
+    }
+
     /// Positions the camera head-on perpendicular to an axis-aligned slice plane so the slice
     /// fills the viewport (orthographic-equivalent projection for a flat quad).
     pub fn fit_slice(
@@ -211,4 +235,17 @@ pub fn view_proj_from_basis(
         0.0, 0.0, b, 0.0,
     );
     proj * view
+}
+
+/// Maps a physical bounding box `[bounds_min, bounds_max]` into a well-conditioned camera space
+/// where the longest physical axis has length `10.0`, preserving exact physical aspect ratios.
+/// Returns `(normalized_extent, scale)` where `pos_norm = (pos_phys - bounds_min) * scale`.
+pub fn physical_extent_and_scale(
+    bounds_min: Vector3<f32>,
+    bounds_max: Vector3<f32>,
+) -> (Vector3<f32>, f32) {
+    let size = bounds_max - bounds_min;
+    let max_dim = size.x.max(size.y).max(size.z).max(1e-12);
+    let scale = 10.0 / max_dim;
+    (size * scale, scale)
 }

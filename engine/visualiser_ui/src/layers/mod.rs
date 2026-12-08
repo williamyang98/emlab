@@ -5,15 +5,19 @@
 //! - Render layers sequentially via `sim.render(&mut layer1, &target)?; sim.render(&mut layer2, &target)?;`, or
 //! - Render an entire reorderable stack in one call via `sim.render(&mut composer, &target)?;`.
 
+pub mod csg_geom;
 pub mod lobe_3d;
 pub mod overlay;
 pub mod slice_3d;
 pub mod volume;
+pub mod yee_grid;
 
+pub use csg_geom::CsgGeomLayer;
 pub use lobe_3d::Lobe3DLayer;
 pub use overlay::OverlayLayer;
 pub use slice_3d::Slice3DLayer;
 pub use volume::VolumeLayer;
+pub use yee_grid::YeeGridLayer;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};

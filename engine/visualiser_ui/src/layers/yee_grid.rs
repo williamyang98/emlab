@@ -1,0 +1,350 @@
+//! Composable non-uniform Yee-grid DDA raystepping layer (`YeeGridLayer`).
+//!
+//! Renders an [`ec_fdtd_geom::RasterisedScene`] directly on the GPU via exact rectilinear 3D DDA
+//! traversal (showing exact variable `dx, dy, dz` cell boundaries, staircasing, translucent
+//! dielectrics, and zero-thickness 2D PEC sheets).
+
+use cgmath::Vector3;
+use ec_fdtd_3d::{FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData};
+use ec_fdtd_geom::{
+    GeometryScene, GpuMaterialVisual, PackedYeeGrid, RasterisedScene, pack_materials,
+};
+use gpu_common::{
+    GpuStream,
+    ndgpuarray::GpuBufferBinding,
+    primitives::RGBA,
+};
+
+use crate::{
+    camera::Camera3D,
+    shaders::shader_yee_dda::{
+        Params as YeeDdaParams, PreparedYeeDdaDraw, ShaderYeeDda, YeeDdaRenderSettings,
+    },
+};
+
+struct YeeGridLayerGpu {
+    target_format: wgpu::TextureFormat,
+    params: GpuBufferBinding<YeeDdaParams>,
+    grid_lines_buffer: wgpu::Buffer,
+    cell_data_buffer: wgpu::Buffer,
+    materials_buffer: wgpu::Buffer,
+    shader: ShaderYeeDda,
+    uploaded_generation: u64,
+}
+
+impl YeeGridLayerGpu {
+    fn create_storage_buffer<T: bytemuck::Pod>(
+        device: &wgpu::Device,
+        label: &str,
+        data: &[T],
+    ) -> wgpu::Buffer {
+        let bytes: &[u8] = bytemuck::cast_slice(data);
+        let size = (bytes.len().max(std::mem::size_of::<T>()).max(16)) as u64;
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some(label),
+            size,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    }
+
+    fn new(
+        device: wgpu::Device,
+        target_format: wgpu::TextureFormat,
+        packed: &PackedYeeGrid,
+        materials: &[GpuMaterialVisual],
+    ) -> Self {
+        let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
+        let params = GpuBufferBinding::new(
+            device.clone(),
+            Some("yee_grid_layer:params"),
+            Some(uniform_usage),
+            None,
+        );
+        let grid_lines_buffer =
+            Self::create_storage_buffer(&device, "yee_grid_layer:grid_lines", &packed.grid_lines);
+        let cell_data_buffer =
+            Self::create_storage_buffer(&device, "yee_grid_layer:cell_data", &packed.cell_data);
+        let materials_buffer =
+            Self::create_storage_buffer(&device, "yee_grid_layer:materials", materials);
+        let shader = ShaderYeeDda::new(device, target_format);
+        Self {
+            target_format,
+            params,
+            grid_lines_buffer,
+            cell_data_buffer,
+            materials_buffer,
+            shader,
+            uploaded_generation: 0,
+        }
+    }
+
+    fn ensure_target_format(&mut self, format: wgpu::TextureFormat) {
+        if self.target_format != format {
+            self.shader.set_target_format(format);
+            self.target_format = format;
+        }
+    }
+
+    fn sync_buffers(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        packed: &PackedYeeGrid,
+        materials: &[GpuMaterialVisual],
+        generation: u64,
+    ) {
+        if self.uploaded_generation == generation {
+            return;
+        }
+        let line_bytes = bytemuck::cast_slice(&packed.grid_lines);
+        if line_bytes.len() as u64 > self.grid_lines_buffer.size() {
+            self.grid_lines_buffer = Self::create_storage_buffer(
+                device,
+                "yee_grid_layer:grid_lines",
+                &packed.grid_lines,
+            );
+        }
+        if !line_bytes.is_empty() {
+            queue.write_buffer(&self.grid_lines_buffer, 0, line_bytes);
+        }
+
+        let cell_bytes = bytemuck::cast_slice(&packed.cell_data);
+        if cell_bytes.len() as u64 > self.cell_data_buffer.size() {
+            self.cell_data_buffer =
+                Self::create_storage_buffer(device, "yee_grid_layer:cell_data", &packed.cell_data);
+        }
+        if !cell_bytes.is_empty() {
+            queue.write_buffer(&self.cell_data_buffer, 0, cell_bytes);
+        }
+
+        let mat_bytes = bytemuck::cast_slice(materials);
+        if mat_bytes.len() as u64 > self.materials_buffer.size() {
+            self.materials_buffer =
+                Self::create_storage_buffer(device, "yee_grid_layer:materials", materials);
+        }
+        if !mat_bytes.is_empty() {
+            queue.write_buffer(&self.materials_buffer, 0, mat_bytes);
+        }
+        self.uploaded_generation = generation;
+    }
+}
+
+/// GPU non-uniform Yee-grid DDA raystepping layer.
+pub struct YeeGridLayer {
+    pub visible: bool,
+    pub opacity: f32,
+    pub clear_color: Option<[f32; 4]>,
+    pub camera: Camera3D,
+    pub clip_min: [f32; 3],
+    pub clip_max: [f32; 3],
+    pub show_gridlines: bool,
+    pub gridline_width: f32,
+    pub background: [f32; 4],
+    pub pec_color: [f32; 4],
+    bounds_min: Vector3<f32>,
+    bounds_max: Vector3<f32>,
+    packed: PackedYeeGrid,
+    materials: Vec<GpuMaterialVisual>,
+    generation: u64,
+    gpu: Option<YeeGridLayerGpu>,
+}
+
+impl Default for YeeGridLayer {
+    fn default() -> Self {
+        Self {
+            visible: true,
+            opacity: 1.0,
+            clear_color: None,
+            camera: Camera3D::default(),
+            clip_min: [0.0, 0.0, 0.0],
+            clip_max: [1.0, 1.0, 1.0],
+            show_gridlines: true,
+            gridline_width: 0.04,
+            background: [0.06, 0.08, 0.11, 1.0],
+            pec_color: [0.92, 0.64, 0.24, 1.0],
+            bounds_min: Vector3::new(0.0, 0.0, 0.0),
+            bounds_max: Vector3::new(1.0, 1.0, 1.0),
+            packed: PackedYeeGrid {
+                size: Vector3::new(0, 0, 0),
+                grid_lines: Vec::new(),
+                x_offset: 0,
+                y_offset: 0,
+                z_offset: 0,
+                cell_data: Vec::new(),
+            },
+            materials: Vec::new(),
+            generation: 1,
+            gpu: None,
+        }
+    }
+}
+
+impl YeeGridLayer {
+    /// Updates the rasterised Yee grid and material palette (and optionally fits `camera`).
+    pub fn set_raster(
+        &mut self,
+        scene: &GeometryScene,
+        raster: &RasterisedScene,
+        fit_camera: bool,
+    ) {
+        let aabb = raster.grid.bounds();
+        self.bounds_min = Vector3::new(aabb.min.x as f32, aabb.min.y as f32, aabb.min.z as f32);
+        self.bounds_max = Vector3::new(aabb.max.x as f32, aabb.max.y as f32, aabb.max.z as f32);
+        self.packed = raster.pack_for_gpu();
+        self.materials = pack_materials(scene);
+        self.generation = self.generation.wrapping_add(1).max(1);
+        if fit_camera {
+            self.camera = Camera3D::fit_to_physical_bounds(self.bounds_min, self.bounds_max);
+        }
+    }
+
+    pub fn bounds(&self) -> (Vector3<f32>, Vector3<f32>) {
+        (self.bounds_min, self.bounds_max)
+    }
+
+    fn build_settings(&self, aspect: f32) -> YeeDdaRenderSettings {
+        let (position, forward, right, up) =
+            self.camera.basis_physical(self.bounds_min, self.bounds_max);
+        YeeDdaRenderSettings {
+            camera_position: position,
+            camera_forward: forward,
+            camera_right: right,
+            camera_up: up,
+            field_of_view: self.camera.fov_rad(),
+            aspect_ratio: aspect.max(1e-3),
+            bounds_min: self.bounds_min,
+            bounds_max: self.bounds_max,
+            clip_min: Vector3::new(self.clip_min[0], self.clip_min[1], self.clip_min[2]),
+            clip_max: Vector3::new(self.clip_max[0], self.clip_max[1], self.clip_max[2]),
+            grid_size: self.packed.size,
+            x_offset: self.packed.x_offset,
+            y_offset: self.packed.y_offset,
+            z_offset: self.packed.z_offset,
+            material_count: self.materials.len() as u32,
+            show_gridlines: self.show_gridlines,
+            gridline_width: self.gridline_width,
+            background: RGBA {
+                r: self.background[0],
+                g: self.background[1],
+                b: self.background[2],
+                a: self.background[3],
+            },
+            pec_color: RGBA {
+                r: self.pec_color[0],
+                g: self.pec_color[1],
+                b: self.pec_color[2],
+                a: self.pec_color[3],
+            },
+            opacity: self.opacity,
+            transparent_background: self.clear_color.is_none(),
+        }
+    }
+
+    /// Prepares a draw call suitable for recording inside an `egui_wgpu::Callback` render pass.
+    pub fn prepare_draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target_format: wgpu::TextureFormat,
+        aspect: f32,
+    ) -> Option<PreparedYeeDdaDraw> {
+        if !self.visible || self.opacity <= 0.0 || self.packed.cell_data.is_empty() {
+            return None;
+        }
+        let settings = self.build_settings(aspect);
+        let gpu = self.gpu.get_or_insert_with(|| {
+            YeeGridLayerGpu::new(device.clone(), target_format, &self.packed, &self.materials)
+        });
+        gpu.ensure_target_format(target_format);
+        gpu.sync_buffers(device, queue, &self.packed, &self.materials, self.generation);
+        ShaderYeeDda::write_params(&mut gpu.params, &settings);
+        queue.write_buffer(&gpu.params.gpu.data, 0, bytemuck::bytes_of(&gpu.params.cpu));
+        Some(gpu.shader.prepare(
+            &gpu.params,
+            &gpu.grid_lines_buffer,
+            &gpu.cell_data_buffer,
+            &gpu.materials_buffer,
+        ))
+    }
+
+    /// Renders directly into `target_view` on `stream` without requiring an FDTD `Simulation`.
+    pub fn render_standalone(
+        &mut self,
+        stream: &GpuStream,
+        target_view: &wgpu::TextureView,
+        spec: TextureSpec,
+    ) -> FdtdResult<()> {
+        if !self.visible || self.opacity <= 0.0 {
+            return Ok(());
+        }
+        let aspect = (spec.width as f32) / (spec.height.max(1) as f32);
+        let settings = self.build_settings(aspect);
+        let device = stream.device().clone();
+        let queue = stream.queue().clone();
+        let gpu = self.gpu.get_or_insert_with(|| {
+            YeeGridLayerGpu::new(device.clone(), spec.format, &self.packed, &self.materials)
+        });
+        gpu.ensure_target_format(spec.format);
+        gpu.sync_buffers(&device, &queue, &self.packed, &self.materials, self.generation);
+        ShaderYeeDda::write_params(&mut gpu.params, &settings);
+        gpu.params.stage_write(stream)?;
+        let prepared = gpu.shader.prepare(
+            &gpu.params,
+            &gpu.grid_lines_buffer,
+            &gpu.cell_data_buffer,
+            &gpu.materials_buffer,
+        );
+
+        let load = match self.clear_color {
+            Some([r, g, b, a]) => wgpu::LoadOp::Clear(wgpu::Color {
+                r: r as f64,
+                g: g as f64,
+                b: b as f64,
+                a: a as f64,
+            }),
+            None => wgpu::LoadOp::Load,
+        };
+        stream.with_encoder(|encoder| {
+            let mut rp = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("yee_grid_layer:render_pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target_view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            prepared.draw(&mut rp);
+        });
+        Ok(())
+    }
+
+    /// Convenience wrapper rendering directly to an [`ec_fdtd_3d::RenderTarget`].
+    pub fn render_to_target(
+        &mut self,
+        stream: &GpuStream,
+        target: &RenderTarget,
+    ) -> FdtdResult<()> {
+        self.render_standalone(stream, target.view(), target.spec())
+    }
+}
+
+impl FieldRenderShader for YeeGridLayer {
+    fn encode_render(
+        &mut self,
+        stream: &GpuStream,
+        _field_data: &FieldData,
+        target_view: &wgpu::TextureView,
+        spec: TextureSpec,
+    ) -> FdtdResult<()> {
+        self.render_standalone(stream, target_view, spec)
+    }
+}

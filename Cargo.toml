@@ -2,10 +2,12 @@
 resolver = "3"
 members = [
     "engine/ec_fdtd_3d",
+    "engine/ec_fdtd_geom",
     "engine/ec_fdtd_py",
     "engine/ec_fdtd_scenarios",
     "engine/electrostatic_3d",
     "engine/gpu_common",
+    "engine/page_geometry",
     "engine/page_phased_array_2d",
     "engine/page_tests",
     "engine/visualise_running",
@@ -14,9 +16,11 @@ members = [
 ]
 default-members = [
     "engine/ec_fdtd_3d",
+    "engine/ec_fdtd_geom",
     "engine/ec_fdtd_scenarios",
     "engine/electrostatic_3d",
     "engine/gpu_common",
+    "engine/page_geometry",
     "engine/page_phased_array_2d",
     "engine/page_tests",
     "engine/visualise_running",
