@@ -2317,6 +2317,7 @@ dependencies = [
  "egui-wgpu",
  "em_geom",
  "gpu_common",
+ "ndarray",
  "visualiser_ui",
  "wgpu",
 ]

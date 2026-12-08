@@ -15,3 +15,6 @@ ec_fdtd_geom = { path = "../ec_fdtd_geom" }
 em_geom = { path = "../em_geom" }
 gpu_common = { path = "../gpu_common" }
 visualiser_ui = { path = "../visualiser_ui" }
+
+[dev-dependencies]
+ndarray = { workspace = true }

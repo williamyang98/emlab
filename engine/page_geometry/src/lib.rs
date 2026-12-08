@@ -8,8 +8,10 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
+use ec_fdtd_3d::Simulation;
 use ec_fdtd_geom::{
-    CellHit, CellQuantity, CompileConfig, CompiledScene, InspectItem, ItemKind, LineKind, MeshLine,
+    CellHit, CellQuantity, CircuitArrays, CircuitQuantity, CircuitSlice, CompileConfig,
+    CompiledScene, OPEN_RESISTANCE, PendingCircuit, format_circuit_value, InspectItem, ItemKind, LineKind, MeshLine,
     RasteriseConfig, SceneInspector, Stage, cell_composition, cell_quantity, describe_source,
     entity_anchors, mesh_lines, pick_cell, solid_range,
 };
@@ -19,7 +21,10 @@ use em_geom::{
     MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, Observable, Port, Primitive,
     PrimitiveMeshHint, RasterConfig, Side, ThirdsRuleConfig, pack_materials,
 };
-use gpu_common::primitives::{Axis3D, HasAxis3D};
+use gpu_common::{
+    GpuContext, PollMode,
+    primitives::{Axis3D, HasAxis3D},
+};
 use visualiser_ui::{
     camera::{Camera3D, PhysicalView, physical_extent_and_scale},
     gizmos::{GizmoList, GizmoStyle, Rgba, ShaderGizmoLines, ViewTarget},
@@ -272,6 +277,84 @@ impl ColorBy {
     }
 }
 
+/// Which equivalent-circuit elements to show, and where.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct CircuitView {
+    quantity: CircuitQuantity,
+    /// Edge direction (R, C) or face normal (L).
+    axis: Axis3D,
+    /// Slicing plane normal and index.
+    normal: Axis3D,
+    plane: usize,
+    /// Draw the slice's elements in 3D, coloured by value.
+    show_slice_glyphs: bool,
+    /// Draw the 12 edges and 6 faces of the inspected cell, coloured by value.
+    show_cell_glyphs: bool,
+}
+
+impl Default for CircuitView {
+    fn default() -> Self {
+        Self {
+            quantity: CircuitQuantity::Capacitance,
+            axis: Axis3D::Z,
+            normal: Axis3D::Y,
+            plane: 0,
+            show_slice_glyphs: true,
+            show_cell_glyphs: true,
+        }
+    }
+}
+
+/// Equivalent-circuit state: a bake in flight, or its arrays for one scene generation.
+#[derive(Default)]
+struct CircuitState {
+    /// The simulation is kept alive until its readbacks land.
+    pending: Option<(Simulation, PendingCircuit, u64)>,
+    arrays: Option<(CircuitArrays, u64)>,
+    error: Option<String>,
+    /// Cached heatmap texture and what it shows.
+    texture: Option<(egui::TextureHandle, CircuitView, u64)>,
+}
+
+/// Elements counted as "no value" on log colour scales: open or shorted resistors.
+fn circuit_scalable(q: CircuitQuantity, v: f32) -> bool {
+    v > 0.0 && !(q == CircuitQuantity::Resistance && v >= OPEN_RESISTANCE)
+}
+
+/// `(min, max)` of `log10` of the slice's scalable values.
+fn slice_log_range(slice: &CircuitSlice) -> Option<(f32, f32)> {
+    slice
+        .values
+        .iter()
+        .filter(|&&v| circuit_scalable(slice.quantity, v))
+        .map(|v| v.log10())
+        .fold(None, |acc, v| match acc {
+            None => Some((v, v)),
+            Some((lo, hi)) => Some((lo.min(v), hi.max(v))),
+        })
+}
+
+/// Colour of a circuit value on the slice's log scale; open resistors dark, shorts gold.
+fn circuit_color(q: CircuitQuantity, v: f32, range: Option<(f32, f32)>) -> Rgba {
+    if q == CircuitQuantity::Resistance {
+        if v >= OPEN_RESISTANCE {
+            return [0.18, 0.19, 0.22, 1.0];
+        }
+        if v <= 0.0 {
+            return [1.0, 0.82, 0.3, 1.0];
+        }
+    }
+    let Some((lo, hi)) = range else {
+        return colormap(0.5);
+    };
+    let t = if hi - lo > 1e-6 {
+        (v.max(1e-30).log10() - lo) / (hi - lo)
+    } else {
+        0.5
+    };
+    colormap(t)
+}
+
 /// Key for the legend shown over the Yee view in a colour-by mode.
 #[derive(Clone, Debug, PartialEq)]
 enum Legend {
@@ -510,6 +593,10 @@ pub struct GeometryPage {
     cell_colors_pending: bool,
     /// Bumped on every rebuild.
     scene_generation: u64,
+    circuit: CircuitState,
+    circuit_view: CircuitView,
+    /// Re-bake the equivalent circuit after every rebuild.
+    circuit_auto_bake: bool,
 }
 
 impl GeometryPage {
@@ -610,6 +697,9 @@ Self {
         cell_colors_key: None,
         cell_colors_pending: false,
         scene_generation: 0,
+        circuit: CircuitState::default(),
+        circuit_view: CircuitView::default(),
+        circuit_auto_bake: true,
     }
     }
 
@@ -1203,6 +1293,14 @@ Self {
                     Self::plane_gizmo(&mut list, axis, anchor.coord, &interior, AXIS_COLORS[axis as usize], 1.0);
                 }
             }
+            if self.circuit_arrays().is_some() {
+                if self.circuit_view.show_slice_glyphs {
+                    self.push_slice_glyphs(&mut list);
+                }
+                if self.circuit_view.show_cell_glyphs {
+                    self.push_cell_glyphs(&mut list);
+                }
+            }
             if let Some((axis, i)) = self.selected_line
                 && let Some(line) = self.mesh_lines[axis as usize].get(i)
             {
@@ -1355,7 +1453,7 @@ Self {
         ui.separator();
     }
 
-    fn inspector_ui(&mut self, ui: &mut egui::Ui) {
+    fn inspector_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         ui.heading("Inspector");
         ui.label(
             egui::RichText::new("Click in a view to select; hover the Yee view to inspect a cell.")
@@ -1468,6 +1566,7 @@ Self {
             self.hovered_cell = None;
         }
         self.mesh_lines_ui(ui);
+        self.circuit_ui(ui, render_state);
 
         if let (Some(id), Some(c)) = (self.selected, &self.compiled) {
             ui.horizontal(|ui| {
@@ -1506,6 +1605,292 @@ Self {
             Vector3::new(size_phys.x as f32, size_phys.y as f32, size_phys.z as f32) * scale;
         self.camera.target = [center_norm.x, center_norm.y, center_norm.z];
         self.camera.distance = (extent_norm.magnitude() * 1.8).clamp(0.8, 30.0);
+    }
+
+    /// Bakes the compiled setup on the UI's GPU and starts reading back every R, C, and L.
+    fn start_circuit_bake(&mut self, render_state: &egui_wgpu::RenderState) {
+        let Some(c) = &self.compiled else {
+            return;
+        };
+        let ctx = GpuContext::from_device_queue(
+            render_state.device.clone(),
+            render_state.queue.clone(),
+            PollMode::Manual,
+        );
+        let started = c
+            .setup
+            .bake_simulation(ctx.stream(Some("geometry_circuit_bake")))
+            .map_err(ec_fdtd_geom::FdtdGeomError::from)
+            .and_then(|sim| PendingCircuit::start(&sim).map(|p| (sim, p)));
+        match started {
+            Ok((sim, pending)) => {
+                self.circuit.pending = Some((sim, pending, self.scene_generation));
+                self.circuit.error = None;
+            }
+            Err(err) => self.circuit.error = Some(err.to_string()),
+        }
+    }
+
+    /// Polls an in-flight bake; requests a repaint while waiting.
+    fn poll_circuit(&mut self, ctx: &egui::Context) {
+        let Some((sim, pending, generation)) = &mut self.circuit.pending else {
+            return;
+        };
+        sim.context().poll_once();
+        match pending.try_take() {
+            Ok(Some(arrays)) => {
+                let generation = *generation;
+                self.circuit.pending = None;
+                self.circuit.arrays = Some((arrays, generation));
+                self.circuit.texture = None;
+            }
+            Ok(None) => ctx.request_repaint(),
+            Err(err) => {
+                self.circuit.pending = None;
+                self.circuit.error = Some(err.to_string());
+            }
+        }
+    }
+
+    /// The circuit arrays, if they belong to the current scene.
+    fn circuit_arrays(&self) -> Option<&CircuitArrays> {
+        self.circuit
+            .arrays
+            .as_ref()
+            .filter(|(_, g)| *g == self.scene_generation)
+            .map(|(a, _)| a)
+    }
+
+    fn circuit_slice(&self) -> Option<CircuitSlice> {
+        let v = self.circuit_view;
+        Some(self.circuit_arrays()?.slice(v.quantity, v.axis, v.normal, v.plane))
+    }
+
+    /// World-space glyph for an element: an edge's own segment, or a short segment through a
+    /// face centre along its normal (the face's magnetic current direction).
+    fn element_glyph(&self, faces: bool, axis: Axis3D, idx: Vector3<usize>) -> Option<(Vector3<f32>, Vector3<f32>)> {
+        let grid = self.compiled.as_ref()?.grid();
+        let lines = &grid.lines;
+        let node = |a: Axis3D| lines.get_axis(a).get(*idx.get_axis(a)).copied();
+        let mut p = Vector3::new(node(Axis3D::X)?, node(Axis3D::Y)?, node(Axis3D::Z)?);
+        if !faces {
+            let mut q = p;
+            *q.get_axis_mut(axis) = lines.get_axis(axis).get(*idx.get_axis(axis) + 1).copied()?;
+            return Some((v32(p), v32(q)));
+        }
+        let (u, w) = axis.curl_axes();
+        let mut half = f64::INFINITY;
+        for a in [u, w] {
+            let i = *idx.get_axis(a);
+            let (lo, hi) = (lines.get_axis(a)[i], *lines.get_axis(a).get(i + 1)?);
+            *p.get_axis_mut(a) = 0.5 * (lo + hi);
+            half = half.min(0.3 * (hi - lo));
+        }
+        let mut e = Vector3::new(0.0, 0.0, 0.0);
+        *e.get_axis_mut(axis) = half;
+        Some((v32(p - e), v32(p + e)))
+    }
+
+    /// The slice's elements in 3D, coloured by value (capped to keep the gizmo list small).
+    fn push_slice_glyphs(&self, list: &mut GizmoList) {
+        let Some(slice) = self.circuit_slice() else {
+            return;
+        };
+        let range = slice_log_range(&slice);
+        let faces = slice.quantity.on_faces();
+        let (rows, cols) = slice.values.dim();
+        let step = ((rows * cols) as f64 / 40_000.0).sqrt().ceil().max(1.0) as usize;
+        for r in (0..rows).step_by(step) {
+            for c in (0..cols).step_by(step) {
+                let mut idx = Vector3::new(0, 0, 0);
+                *idx.get_axis_mut(slice.normal) = slice.plane;
+                *idx.get_axis_mut(slice.row_axis) = r;
+                *idx.get_axis_mut(slice.col_axis) = c;
+                let v = slice.values[[r, c]];
+                if let Some((a, b)) = self.element_glyph(faces, slice.axis, idx) {
+                    list.line(a, b, circuit_color(slice.quantity, v, range), 2.0);
+                }
+            }
+        }
+    }
+
+    /// The inspected cell's 12 edges (R or C) or 6 faces (L), coloured on the slice's scale.
+    fn push_cell_glyphs(&self, list: &mut GizmoList) {
+        let (Some(cell), Some(arrays)) = (self.hovered_cell, self.circuit_arrays()) else {
+            return;
+        };
+        let q = self.circuit_view.quantity;
+        let range = self.circuit_slice().as_ref().and_then(slice_log_range);
+        let cc = arrays.cell(cell.cell);
+        let elements = if q.on_faces() { &cc.faces } else { &cc.edges };
+        for e in elements {
+            let v = match q {
+                CircuitQuantity::Resistance => e.resistance,
+                CircuitQuantity::Capacitance => e.capacitance,
+                CircuitQuantity::Inductance => e.inductance,
+            };
+            if let (Some(v), Some((a, b))) = (v, self.element_glyph(q.on_faces(), e.axis, e.index)) {
+                list.line(a, b, circuit_color(q, v, range), 4.0);
+            }
+        }
+    }
+
+    /// The circuit section of the Inspector: bake status, family and slice pickers, a heatmap
+    /// of the slice with hover readout, and the inspected cell's 18 element values.
+    fn circuit_ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
+        egui::CollapsingHeader::new("Equivalent circuit")
+            .default_open(true)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let busy = self.circuit.pending.is_some();
+                    let enabled = render_state.is_some() && self.compiled.is_some() && !busy;
+                    if ui
+                        .add_enabled(enabled, egui::Button::new("Bake & read back"))
+                        .on_hover_text(
+                            "Bakes the compiled Setup on the GPU and reads back every edge R/C \
+                             and face L the solver will use (PEC and lumped overrides included)",
+                        )
+                        .clicked()
+                        && let Some(rs) = render_state
+                    {
+                        self.start_circuit_bake(rs);
+                    }
+                    ui.checkbox(&mut self.circuit_auto_bake, "Auto");
+                    if busy {
+                        ui.spinner();
+                    }
+                });
+                if let Some(err) = &self.circuit.error {
+                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                }
+                if self.circuit.arrays.is_some() && self.circuit_arrays().is_none() {
+                    ui.label(egui::RichText::new("Stale: the scene changed since the bake.").small().weak());
+                }
+                let Some(size) = self.circuit_arrays().map(|a| a.size) else {
+                    return;
+                };
+
+                let v = &mut self.circuit_view;
+                ui.horizontal(|ui| {
+                    for q in CircuitQuantity::ALL {
+                        ui.selectable_value(&mut v.quantity, q, q.label());
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(if v.quantity.on_faces() { "normal" } else { "along" });
+                    for a in Axis3D::ALL {
+                        ui.selectable_value(&mut v.axis, a, a.label());
+                    }
+                    ui.separator();
+                    ui.label("slice ⊥");
+                    for a in Axis3D::ALL {
+                        ui.selectable_value(&mut v.normal, a, a.label());
+                    }
+                });
+                let extent = *v.quantity.shape(v.axis, size).get_axis(v.normal);
+                v.plane = v.plane.min(extent.saturating_sub(1));
+                ui.add(egui::Slider::new(&mut v.plane, 0..=extent.saturating_sub(1)).text("plane"));
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut v.show_slice_glyphs, "Slice in 3D");
+                    ui.checkbox(&mut v.show_cell_glyphs, "Cell glyphs");
+                });
+
+                let Some(slice) = self.circuit_slice() else {
+                    return;
+                };
+                let range = slice_log_range(&slice);
+                let view = self.circuit_view;
+                let stale = self
+                    .circuit
+                    .texture
+                    .as_ref()
+                    .is_none_or(|(_, v, g)| *v != view || *g != self.scene_generation);
+                if stale {
+                    let (rows, cols) = slice.values.dim();
+                    // Row 0 at the bottom, so +row points up like the 3D axes.
+                    let pixels = (0..rows)
+                        .rev()
+                        .flat_map(|r| (0..cols).map(move |c| (r, c)))
+                        .map(|(r, c)| rgba_to_color32(circuit_color(slice.quantity, slice.values[[r, c]], range)))
+                        .collect();
+                    let image = egui::ColorImage::new([cols, rows], pixels);
+                    let tex = ui.ctx().load_texture("geometry_circuit_slice", image, egui::TextureOptions::NEAREST);
+                    self.circuit.texture = Some((tex, view, self.scene_generation));
+                }
+                let Some((tex, _, _)) = &self.circuit.texture else {
+                    return;
+                };
+                let (rows, cols) = slice.values.dim();
+                let width = ui.available_width().min(280.0);
+                let height = (width * rows as f32 / cols.max(1) as f32).min(260.0);
+                let resp = ui.add(
+                    egui::Image::new((tex.id(), egui::vec2(width, height))).sense(egui::Sense::hover()),
+                );
+                if let Some(pos) = resp.hover_pos() {
+                    let u = ((pos.x - resp.rect.left()) / resp.rect.width() * cols as f32) as usize;
+                    let w = ((resp.rect.bottom() - pos.y) / resp.rect.height() * rows as f32) as usize;
+                    let (r, c) = (w.min(rows - 1), u.min(cols - 1));
+                    let value = slice.values[[r, c]];
+                    resp.on_hover_text(format!(
+                        "{}{}[{} = {r}, {} = {c}]: {}",
+                        match slice.quantity {
+                            CircuitQuantity::Resistance => "R",
+                            CircuitQuantity::Capacitance => "C",
+                            CircuitQuantity::Inductance => "L",
+                        },
+                        slice.axis.label().to_lowercase(),
+                        slice.row_axis.label(),
+                        slice.col_axis.label(),
+                        format_circuit_value(slice.quantity, value),
+                    ));
+                }
+                let fmt = |x: f32| format_circuit_value(slice.quantity, 10f32.powf(x));
+                ui.label(
+                    egui::RichText::new(match range {
+                        Some((lo, hi)) => format!(
+                            "{} x {} ({} down, {} across); log scale {} .. {}",
+                            rows, cols, slice.row_axis.label(), slice.col_axis.label(), fmt(lo), fmt(hi)
+                        ),
+                        None => format!("{rows} x {cols}: no finite values"),
+                    })
+                    .small(),
+                );
+
+                if let (Some(cell), Some(arrays)) = (self.hovered_cell, self.circuit_arrays()) {
+                    ui.label(egui::RichText::new("Inspected cell").small().strong());
+                    let cc = arrays.cell(cell.cell);
+                    for e in &cc.edges {
+                        let idx = e.index;
+                        ui.monospace(
+                            egui::RichText::new(format!(
+                                "{}-edge ({}, {}, {})  R {}  C {}",
+                                e.axis.label(),
+                                idx.x,
+                                idx.y,
+                                idx.z,
+                                format_circuit_value(CircuitQuantity::Resistance, e.resistance.unwrap_or(f32::NAN)),
+                                format_circuit_value(CircuitQuantity::Capacitance, e.capacitance.unwrap_or(f32::NAN)),
+                            ))
+                            .small(),
+                        );
+                    }
+                    for f in &cc.faces {
+                        let idx = f.index;
+                        ui.monospace(
+                            egui::RichText::new(format!(
+                                "{}-face ({}, {}, {})  L {}",
+                                f.axis.label(),
+                                idx.x,
+                                idx.y,
+                                idx.z,
+                                format_circuit_value(CircuitQuantity::Inductance, f.inductance.unwrap_or(f32::NAN)),
+                            ))
+                            .small(),
+                        );
+                    }
+                }
+            });
+        ui.separator();
     }
 
     /// Per-cell colours for the current `color_by` mode (alpha from the material, so the
@@ -2107,7 +2492,13 @@ Self {
 
         if self.dirty {
             self.rebuild_scene(render_state);
+            if self.circuit_auto_bake
+                && let Some(rs) = render_state
+            {
+                self.start_circuit_bake(rs);
+            }
         }
+        self.poll_circuit(ui.ctx());
 
         let dark_bg = if ui.visuals().dark_mode {
             [0.06, 0.08, 0.11, 1.0]
@@ -2118,7 +2509,11 @@ Self {
         egui::Panel::right("geometry_inspector_panel")
             .resizable(true)
             .default_size(300.0)
-            .show(ui, |ui| self.inspector_ui(ui));
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical()
+                    .id_salt("geometry_inspector_scroll")
+                    .show(ui, |ui| self.inspector_ui(ui, render_state));
+            });
 
         egui::CentralPanel::default().show(ui, |ui| {
             let avail = ui.available_size();
@@ -2306,5 +2701,92 @@ mod tests {
         }
         page.hovered_cell = page.cell_at(&view, rect, rect.center());
         assert!(page.hovered_cell.is_some());
+    }
+
+    /// Synthetic arrays: value = 1 + linear element index, so every element is distinct.
+    fn synthetic_circuit(size: Vector3<usize>) -> CircuitArrays {
+        let fam = |q: CircuitQuantity| {
+            Axis3D::ALL.map(|a| {
+                let s = q.shape(a, size);
+                ndarray::Array3::from_shape_fn((s.z, s.y, s.x), |(k, j, i)| {
+                    1.0 + (i + s.x * (j + s.y * k)) as f32
+                })
+            })
+        };
+        CircuitArrays {
+            size,
+            resistance: fam(CircuitQuantity::Resistance),
+            capacitance: fam(CircuitQuantity::Capacitance),
+            inductance: fam(CircuitQuantity::Inductance),
+        }
+    }
+
+    #[test]
+    fn circuit_colours_flag_open_and_shorted_resistors() {
+        let r = CircuitQuantity::Resistance;
+        let range = Some((0.0, 2.0));
+        assert_eq!(circuit_color(r, OPEN_RESISTANCE, range), [0.18, 0.19, 0.22, 1.0]);
+        assert_eq!(circuit_color(r, 0.0, range), [1.0, 0.82, 0.3, 1.0]);
+        assert_eq!(circuit_color(r, 1.0, range), colormap(0.0));
+        assert_eq!(circuit_color(r, 100.0, range), colormap(1.0));
+        assert_eq!(circuit_color(CircuitQuantity::Capacitance, 10.0, range), colormap(0.5));
+        assert!(!circuit_scalable(r, OPEN_RESISTANCE) && !circuit_scalable(r, 0.0));
+        assert!(circuit_scalable(CircuitQuantity::Inductance, 1e-12));
+    }
+
+    #[test]
+    fn circuit_glyphs_follow_the_slice_and_the_inspected_cell() {
+        let mut page = GeometryPage::unrendered(0);
+        page.rebuild_scene(None);
+        let size = page.compiled.as_ref().unwrap().setup.size;
+        page.circuit.arrays = Some((synthetic_circuit(size), page.scene_generation));
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let view = page.physical_view(400.0 / 300.0);
+        page.hovered_cell = page.cell_at(&view, rect, rect.center());
+        assert!(page.hovered_cell.is_some());
+        let lines = page.compiled.as_ref().unwrap().grid().lines.clone();
+        let on_line = |a: Axis3D, x: f32| {
+            lines.get_axis(a).iter().any(|&l| (l as f32 - x).abs() <= 1e-6 * (1.0 + x.abs()))
+        };
+
+        for (q, per_cell) in [(CircuitQuantity::Capacitance, 12), (CircuitQuantity::Inductance, 6)] {
+            page.circuit_view = CircuitView { quantity: q, ..CircuitView::default() };
+            let slice = page.circuit_slice().unwrap();
+            let (rows, cols) = slice.values.dim();
+            let step = ((rows * cols) as f64 / 40_000.0).sqrt().ceil().max(1.0) as usize;
+            let expected = rows.div_ceil(step) * cols.div_ceil(step);
+
+            let mut list = GizmoList::default();
+            page.push_slice_glyphs(&mut list);
+            assert_eq!(list.segments.len(), expected, "{q:?}");
+            // Edges run node to node along their axis; face glyphs are centred on their node
+            // plane along the normal and lie between nodes across it.
+            let a = slice.axis as usize;
+            for seg in &list.segments {
+                assert!(seg.b[a] > seg.a[a], "{q:?}: glyph not along {:?}", slice.axis);
+                for other in Axis3D::ALL.into_iter().filter(|&o| o != slice.axis) {
+                    let o = other as usize;
+                    assert_eq!(seg.a[o], seg.b[o]);
+                    assert_eq!(on_line(other, seg.a[o]), !q.on_faces(), "{q:?} {other:?}");
+                }
+                if q.on_faces() {
+                    assert!(on_line(slice.axis, 0.5 * (seg.a[a] + seg.b[a])));
+                } else {
+                    assert!(on_line(slice.axis, seg.a[a]) && on_line(slice.axis, seg.b[a]));
+                }
+            }
+
+            let mut list = GizmoList::default();
+            page.push_cell_glyphs(&mut list);
+            assert_eq!(list.segments.len(), per_cell, "{q:?}");
+        }
+
+        // A rebuild makes the arrays stale: no glyphs until the next bake.
+        page.rebuild_scene(None);
+        assert!(page.circuit_arrays().is_none() && page.circuit_slice().is_none());
+        let mut list = GizmoList::default();
+        page.push_slice_glyphs(&mut list);
+        page.push_cell_glyphs(&mut list);
+        assert!(list.is_empty());
     }
 }

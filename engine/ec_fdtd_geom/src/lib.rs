@@ -5,6 +5,7 @@
 //! Everything that depends on `ec_fdtd_3d` types lives here; the geometry itself lives in
 //! `em_geom`.
 
+pub mod circuit;
 pub mod compile;
 pub mod error;
 pub mod inspect;
@@ -14,6 +15,10 @@ pub mod rasterize;
 pub use compile::{
     Attached, AttachedFeature, CompileConfig, CompiledFeature, CompiledScene, ExcitationRuntime,
     LoweredFeature, ObservableRuntime, PortRuntime, ScaledProbe, ScaledProbeSpec,
+};
+pub use circuit::{
+    CellCircuit, CircuitArrays, CircuitElement, CircuitQuantity, CircuitSlice, OPEN_RESISTANCE,
+    PendingCircuit, format_circuit_value,
 };
 pub use error::{FdtdGeomError, FdtdGeomResult};
 pub use inspect::{

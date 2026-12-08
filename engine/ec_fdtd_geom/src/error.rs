@@ -8,6 +8,8 @@ pub enum FdtdGeomError {
     Geom(#[from] em_geom::GeomError),
     #[error("FDTD setup error: {0}")]
     Fdtd(#[from] ec_fdtd_3d::FdtdError),
+    #[error("GPU readback error: {0}")]
+    Gpu(gpu_common::GpuError),
 }
 
 pub type FdtdGeomResult<T> = Result<T, FdtdGeomError>;
