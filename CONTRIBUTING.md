@@ -19,7 +19,7 @@ This document explains how every part of the workspace is structured, built, run
 | `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, polar plots, 3D lobes, and 3D/2D probe/NTFF/source/PEC/lumped/CPML overlays |
 | `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `Setup`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, `NtffProbeSpec`/`eval_ntff_*`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`), shared `Camera3D`, composable `VolumeRenderer`/`SliceRenderer`/`LobeRenderer`/`OverlayRenderer`, `RenderTarget` (with `.clear`), `FieldStreamer`, and event-driven `asyncio` helpers |
 | `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, LaTeX equation generator (`proofs/equations.tex`), and cross-repo equation-reference verification (`test_equation_refs.py`) |
-| `web_app/` | TypeScript + Vue 3 + VitePress | Static GitHub Pages web application (`#/` Home, `#/tests` embedded `visualise_tests` WebGPU workbench, `/docs/` VitePress MathJax documentation cross-checked against `proofs/equations.tex`) |
+| `web_app/` | TypeScript + Vue 3 + VitePress | Static GitHub Pages web application (`#/` Home, `#/app/*` embedded `workbench_app` WebGPU workbench, `/docs/` VitePress MathJax documentation cross-checked against `proofs/equations.tex`) |
 | `pdfs/` | PDF | Reference papers and lecture notes (EC-FDTD, PML, geometric/algebraic multigrid) |
 
 ---
@@ -31,7 +31,7 @@ This document explains how every part of the workspace is structured, built, run
 - A WebGPU-capable graphics driver (Vulkan, DX12, Metal, or OpenGL) for GPU tests and the desktop visualiser.
 
 ### WebAssembly / Browser WebGPU (Optional)
-Required only for running `visualise_tests` in the browser:
+Required only for running `workbench_app` in the browser:
 - Install the `wasm32` Rust target: `rustup target add wasm32-unknown-unknown`
 - Install [Trunk](https://trunkrs.dev/) for serving/bundling the `eframe` web app: `cargo install trunk`
 - A WebGPU-enabled browser (Chrome/Edge 113+, Firefox Nightly, or Safari 18+).
@@ -75,7 +75,7 @@ npm install
 
 ## 3. Rust Workspace (Core Solver, Validation Suite & Desktop Visualiser)
 
-Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `visualise_tests`, `visualise_running`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
+Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `page_tests`, `page_phased_array_2d`, `workbench_app`, `visualise_running`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
 
 ### Build & Run the Visualiser Binaries
 ```bash
@@ -87,7 +87,7 @@ cargo run --release -p workbench_app
 cargo run -p visualise_running
 ```
 
-`visualise_tests` opens directly into the `ScenarioDriver` workbench where you can run all 32 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves, 2D polar plots, and 3D radiation lobes. `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
+`workbench_app` hosts the multi-page workbench (including `page_tests`'s `ScenarioDriver` where you can run all 32 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves, 2D polar plots, and 3D radiation lobes). `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
 
 ### Run Rust Tests
 ```bash
@@ -117,7 +117,7 @@ cargo test -p ec_fdtd_scenarios --test planar_phased_array
 cargo test -p ec_fdtd_scenarios --test patch_antenna
 cargo test -p ec_fdtd_scenarios --test slot_antenna
 
-# Run headless visualiser_ui & visualise_tests widget, driver, layer, renderer, and scenario tests
+# Run headless visualiser_ui & page_tests widget, driver, layer, renderer, and scenario tests
 cargo test -p visualiser_ui --test drivers
 cargo test -p visualiser_ui --test grid_viewer
 cargo test -p visualiser_ui --test volume_viewer
@@ -126,25 +126,25 @@ cargo test -p visualiser_ui --test renderers
 cargo test -p page_tests --test scenarios
 ```
 
-### Browser / WebGPU (`wasm32`) — `visualise_tests`
-`visualise_tests` mounts the exact same `WorkbenchApp` (`eframe` + `VisualiserUi<ScenarioDriver>`) onto an HTML `<canvas>` using WebGPU (`wgpu::Backends::BROWSER_WEBGPU`, no WebGL2 fallback):
+### Browser / WebGPU (`wasm32`) — `workbench_app`
+`workbench_app` mounts the exact same `WorkbenchApp` (`eframe` hosting `page_tests`, `page_phased_array_2d`, etc.) onto an HTML `<canvas>` using WebGPU (`wgpu::Backends::BROWSER_WEBGPU`, no WebGL2 fallback):
 
 ```bash
-# Serve the interactive validation workbench in the browser at http://127.0.0.1:8080
-cd engine/visualise_tests
+# Serve the interactive workbench in the browser at http://127.0.0.1:8080
+cd engine/workbench_app
 trunk serve
 
-# Or build a static release bundle into engine/visualise_tests/dist/
+# Or build a static release bundle into engine/workbench_app/dist/
 trunk build --release
 ```
 
 To type-check/lint the `wasm32` target:
 
 ```bash
-cargo clippy -p visualise_tests --target wasm32-unknown-unknown -- -D warnings
+cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 ```
 
-> **Note:** Browser execution requires WebGPU support (Chrome/Edge 113+, Firefox Nightly, or Safari 18+) on `localhost` or HTTPS. If WebGPU is unavailable, the loading overlay in `engine/visualise_tests/index.html` displays the initialization error directly.
+> **Note:** Browser execution requires WebGPU support (Chrome/Edge 113+, Firefox Nightly, or Safari 18+) on `localhost` or HTTPS. If WebGPU is unavailable, the loading overlay in `engine/workbench_app/index.html` displays the initialization error directly.
 
 ---
 
@@ -217,7 +217,7 @@ python -m proofs.print_equations
 
 ## 6. Web App & VitePress Documentation (`web_app/`)
 
-The `web_app/` directory contains all TypeScript, Vue 3 (hash router), Tailwind/DaisyUI, and VitePress + MathJax (`web_app/docs/`) files, assembling a single static `web_app/dist/` bundle ready for GitHub Pages (`#/` Home, `#/tests` embedded `visualise_tests` WebGPU workbench, and `/docs/` VitePress site).
+The `web_app/` directory contains all TypeScript, Vue 3 (hash router), Tailwind/DaisyUI, and VitePress + MathJax (`web_app/docs/`) files, assembling a single static `web_app/dist/` bundle ready for GitHub Pages (`#/` Home, `#/app/*` embedded `workbench_app` WebGPU workbench, and `/docs/` VitePress site).
 
 Run from `web_app/` (after `npm install`):
 
@@ -261,7 +261,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test
 
 # 2. WASM / browser WebGPU lint check
-cargo clippy -p visualise_tests --target wasm32-unknown-unknown -- -D warnings
+cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 
 # 3. Rebuild & test Python/NumPy bindings
 python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml

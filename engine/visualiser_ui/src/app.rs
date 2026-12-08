@@ -16,7 +16,7 @@ pub enum ViewerKind {
 /// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
 ///
 /// Generic over any [`SimulationDriver`] (e.g., [`crate::running_driver::RunningSimDriver`] for
-/// live Python/Rust simulations or `visualise_tests::ScenarioDriver` for the validation workbench).
+/// live Python/Rust simulations or `page_tests::scenario_ui::ScenarioDriver` for the validation workbench).
 /// Contains no windowing (`winit`), threading (`std::thread`), or async runtime dependencies, so
 /// the same struct works in a native desktop host, an `eframe` app, or a `wasm32` canvas.
 pub struct VisualiserUi<D: SimulationDriver> {

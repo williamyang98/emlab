@@ -1,5 +1,5 @@
 //! Reusable `egui` + `egui_plot` metric table, status badge, and 2D curve plotting widgets
-//! shared by both `visualise_tests` (validation suite workbench) and optional user reports
+//! shared by both `page_tests` (validation suite workbench) and optional user reports
 //! inside `visualise_running`.
 
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};

@@ -24,7 +24,7 @@ pub struct DriverStatus {
 /// Pluggable backend for [`crate::app::VisualiserUi`].
 ///
 /// Decouples the 2D/3D visualiser UI from any specific simulation source so the same UI can drive:
-/// - `visualise_tests::scenario_ui::ScenarioDriver`: built-in RF/physics validation scenarios with
+/// - `page_tests::scenario_ui::ScenarioDriver`: built-in RF/physics validation scenarios with
 ///   live `egui_plot` charts, error metrics, setup info, and parameter editing (desktop and WASM).
 /// - [`CustomSimulationDriver`]: any externally constructed [`Simulation`] (e.g. Rust tests,
 ///   headless scripts, or Python/NumPy bindings) with constant sources, a custom step callback,

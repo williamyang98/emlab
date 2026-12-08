@@ -2,7 +2,7 @@
 //!
 //! Ported from `engine/ec_fdtd_py/examples/demo_phased_array.py` into the unified `ec_fdtd_scenarios`
 //! catalog so all 5 canonical phased-array benchmarks run in both headless Rust E2E tests and the
-//! interactive `visualise_tests` workbench (desktop and browser WebGPU).
+//! interactive `workbench_app` (`page_tests`) workbench (desktop and browser WebGPU).
 
 use std::{f64::consts::PI, sync::Mutex};
 
