@@ -251,6 +251,18 @@ impl Mesher {
         rasterise::discretise(self, scene, grid)
     }
 
+    /// Discretises `scene` onto a given `grid` (for example [`MeshGrid::uniform`]) instead of
+    /// generating one: only the sampling settings, `courant_number` and the grid's own boundary
+    /// cells apply. Scenes that must reproduce a hand-indexed grid exactly use this.
+    pub fn mesh_onto(
+        &self,
+        scene: &ContinuousScene,
+        grid: MeshGrid,
+    ) -> FdtdResult<(DiscreteScene, MeshReport)> {
+        scene.validate()?;
+        rasterise::discretise(self, scene, grid)
+    }
+
     /// Generates only the grid for `scene`.
     pub fn grid(&self, scene: &ContinuousScene) -> FdtdResult<MeshGrid> {
         scene.validate()?;

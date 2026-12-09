@@ -1,3 +1,4 @@
+pub mod circuit;
 pub mod cpml;
 pub mod error;
 pub mod features;
@@ -14,6 +15,10 @@ pub mod shaders;
 pub mod simulation;
 pub mod streamer;
 
+pub use circuit::{
+    CellCircuit, CircuitArrays, CircuitElement, CircuitQuantity, CircuitSlice, OPEN_RESISTANCE,
+    PendingCircuit, format_circuit_value,
+};
 pub use error::{FdtdError, FdtdResult};
 
 pub use features::{

@@ -11,7 +11,6 @@ use ec_fdtd_3d::{
     probes::MicrostripPortSpec,
     runner::{DiscreteScene, SourceSpec},
 };
-use ec_fdtd_geom::LoweredFeature;
 use ec_fdtd_scenarios::cases::microstrip_z0::MicrostripSpec;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 use ndarray::s;
@@ -129,8 +128,8 @@ fn geometry_built_microstrip_matches_hand_indexed_setup() {
     for spec in presets() {
         let name = &spec.label;
         let (expected, expected_source, expected_p1, expected_p2) = hand_indexed(&spec);
-        let (geom, compiled) = spec.compile().unwrap();
-        let got = &compiled.setup;
+        let (geom, got, _) = spec.compile().unwrap();
+        let got = &got;
 
         assert_eq!(got.size, expected.size, "{name}: size");
         for axis in Axis3D::ALL {
@@ -166,11 +165,7 @@ fn geometry_built_microstrip_matches_hand_indexed_setup() {
 
         // The launch source: identical except for its initial value, which the scenario
         // overwrites before the first step.
-        let LoweredFeature::Excitation { source, .. } =
-            &compiled.excitation(geom.launch).unwrap().lowered
-        else {
-            panic!("{name}: launch did not lower to an excitation");
-        };
+        let source = &got.sources[geom.launch.index()];
         assert_eq!(
             SourceSpec {
                 value: expected_source.value,
@@ -187,14 +182,14 @@ fn geometry_built_microstrip_matches_hand_indexed_setup() {
 }
 
 #[test]
-fn compiled_microstrip_explains_its_parts() {
+fn meshed_microstrip_traces_its_parts() {
     let spec = MicrostripSpec::pec_sheet_50ohm_fr4();
-    let (geom, compiled) = spec.compile().unwrap();
-    let trace = compiled.explain(geom.trace);
-    assert!(trace.contains("\"trace\""), "{trace}");
-    assert!(trace.contains("setup.pec_sheets"), "{trace}");
-    let launch = compiled.explain(geom.launch);
-    assert!(launch.contains("port1_launch"), "{launch}");
-    let report = compiled.report();
-    assert!(report.contains("\"substrate\""), "{report}");
+    let (geom, discrete, report) = spec.compile().unwrap();
+    let trace = report.trace(geom.trace).unwrap();
+    assert!(trace.name.ends_with("\"trace\""), "{trace}");
+    assert_eq!(trace.elements.len(), 1, "{trace}");
+    assert_eq!(discrete.pec_sheets.len(), 2);
+    let launch = report.trace(geom.launch).unwrap();
+    assert!(launch.to_string().contains("port1_launch"), "{launch}");
+    assert!(report.trace(geom.substrate).unwrap().owned_cells > 0);
 }

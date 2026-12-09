@@ -8,13 +8,10 @@ description = "Interactive 3D CSG geometry, graded Yee-grid mesher, and DDA visu
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
 egui-wgpu = { workspace = true }
+ndarray = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
-ec_fdtd_geom = { path = "../ec_fdtd_geom" }
-em_geom = { path = "../em_geom" }
 gpu_common = { path = "../gpu_common" }
 visualiser_ui = { path = "../visualiser_ui" }
 
-[dev-dependencies]
-ndarray = { workspace = true }

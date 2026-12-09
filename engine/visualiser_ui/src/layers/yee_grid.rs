@@ -1,13 +1,14 @@
 //! Composable non-uniform Yee-grid DDA raystepping layer (`YeeGridLayer`).
 //!
-//! Renders an [`ec_fdtd_geom::RasterisedScene`] directly on the GPU via exact rectilinear 3D DDA
+//! Renders a meshed [`ec_fdtd_3d::DiscreteScene`] directly on the GPU via exact rectilinear 3D DDA
 //! traversal (showing exact variable `dx, dy, dz` cell boundaries, staircasing, translucent
 //! dielectrics, and zero-thickness 2D PEC sheets).
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData};
-use ec_fdtd_geom::{PackedYeeGrid, RasterisedScene};
-use em_geom::{GeometryScene, GpuMaterialVisual, pack_materials};
+use ec_fdtd_3d::{
+    ContinuousScene, DiscreteScene, FdtdResult, FieldRenderShader, MeshReport, RenderTarget,
+    TextureSpec, grid::FieldData,
+};
 use gpu_common::{
     GpuStream,
     ndgpuarray::GpuBufferBinding,
@@ -16,6 +17,7 @@ use gpu_common::{
 
 use crate::{
     camera::Camera3D,
+    scene_pack::{GpuMaterialVisual, PackedYeeGrid, grid_bounds_f32, pack_materials, pack_yee_grid},
     shaders::shader_yee_dda::{
         Params as YeeDdaParams, PreparedYeeDdaDraw, ShaderYeeDda, YeeDdaRenderSettings,
     },
@@ -180,14 +182,7 @@ impl Default for YeeGridLayer {
             pec_color: [0.92, 0.64, 0.24, 1.0],
             bounds_min: Vector3::new(0.0, 0.0, 0.0),
             bounds_max: Vector3::new(1.0, 1.0, 1.0),
-            packed: PackedYeeGrid {
-                size: Vector3::new(0, 0, 0),
-                grid_lines: Vec::new(),
-                x_offset: 0,
-                y_offset: 0,
-                z_offset: 0,
-                cell_data: Vec::new(),
-            },
+            packed: PackedYeeGrid::default(),
             materials: Vec::new(),
             cell_colors: Vec::new(),
             generation: 1,
@@ -197,17 +192,17 @@ impl Default for YeeGridLayer {
 }
 
 impl YeeGridLayer {
-    /// Updates the rasterised Yee grid and material palette (and optionally fits `camera`).
-    pub fn set_raster(
+    /// Updates the meshed Yee grid (from [`Mesher::mesh`](ec_fdtd_3d::Mesher::mesh)) and the
+    /// scene's material palette (and optionally fits `camera`).
+    pub fn set_mesh(
         &mut self,
-        scene: &GeometryScene,
-        raster: &RasterisedScene,
+        scene: &ContinuousScene,
+        discrete: &DiscreteScene,
+        report: &MeshReport,
         fit_camera: bool,
     ) {
-        let aabb = raster.grid().bounds();
-        self.bounds_min = Vector3::new(aabb.min.x as f32, aabb.min.y as f32, aabb.min.z as f32);
-        self.bounds_max = Vector3::new(aabb.max.x as f32, aabb.max.y as f32, aabb.max.z as f32);
-        self.packed = raster.pack_for_gpu();
+        (self.bounds_min, self.bounds_max) = grid_bounds_f32(report);
+        self.packed = pack_yee_grid(discrete, report);
         self.materials = pack_materials(scene);
         self.cell_colors.clear();
         self.generation = self.generation.wrapping_add(1).max(1);

@@ -2,7 +2,7 @@
 //! subcell-averaged ε/σ/μ, PEC sheets, volumetric PEC edges, and every feature snapped to the
 //! grid.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cgmath::Vector3;
 use gpu_common::primitives::{AsNdArrayShape, Axis3D, HasAxis3D};
@@ -37,6 +37,10 @@ pub(super) struct Volume {
     pub epsilon_r: Array3<f32>,
     pub sigma_k: Array3<f32>,
     pub mu_r: Array3<f32>,
+    /// Subcell samples per cell (`subcell_samples³`).
+    pub samples_per_cell: u32,
+    /// Sample counts per material, by material id, for every cell holding more than one.
+    pub mixed_cells: BTreeMap<[usize; 3], Vec<(MaterialId, u32)>>,
 }
 
 pub(super) fn discretise(
@@ -204,6 +208,8 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
         epsilon_r: Array3::from_elem(shape, AIR_EPSILON_R),
         sigma_k: Array3::zeros(shape),
         mu_r: Array3::from_elem(shape, VACUUM_MU_R),
+        samples_per_cell: (n_sub * n_sub * n_sub) as u32,
+        mixed_cells: BTreeMap::new(),
     };
     let inv_n = 1.0 / n_sub as f64;
     let total = (n_sub * n_sub * n_sub) as f64;
@@ -273,6 +279,11 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                 v.epsilon_r[idx] = (sum.0 / total) as f32;
                 v.sigma_k[idx] = (sum.1 / total) as f32;
                 v.mu_r[idx] = (sum.2 / total) as f32;
+                if counts.len() > 1 {
+                    let mut mix = counts.clone();
+                    mix.sort_by_key(|&(m, _)| m);
+                    v.mixed_cells.insert(idx, mix);
+                }
             }
         }
     }

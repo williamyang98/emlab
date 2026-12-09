@@ -7,15 +7,19 @@
 //! cells along `a` and nodes across it (shape [`Axis3D::edge_shape`]); faces normal to `n` have
 //! nodes along `n` and cells across it (shape [`Axis3D::face_shape`]). Arrays are `[z, y, x]`.
 
+use crate::{
+    error::{FdtdError, FdtdResult},
+    field_component::FieldTarget,
+    render::ReadSpec,
+    runner::MAX_RESISTANCE,
+    simulation::Simulation,
+};
 use cgmath::Vector3;
-use ec_fdtd_3d::{FieldTarget, MAX_RESISTANCE, ReadSpec, Simulation};
 use gpu_common::{
     GpuReadback,
     primitives::{Axis3D, HasAxis3D},
 };
 use ndarray::{Array2, Array3, ArrayD, Axis as NdAxis, Ix3};
-
-use crate::error::{FdtdGeomError, FdtdGeomResult};
 
 /// Edge resistances at or above this are open circuits (the bake clamps `d / σA` here).
 pub const OPEN_RESISTANCE: f32 = MAX_RESISTANCE;
@@ -248,7 +252,7 @@ fn families() -> impl Iterator<Item = (CircuitQuantity, Axis3D)> {
 
 impl PendingCircuit {
     /// Starts reading back every R, C, and L array of `sim` (stream-ordered after its bake).
-    pub fn start(sim: &Simulation) -> FdtdGeomResult<Self> {
+    pub fn start(sim: &Simulation) -> FdtdResult<Self> {
         let tickets = families()
             .map(|(q, a)| sim.read_data(ReadSpec::full(q.target(a))))
             .collect::<Result<Vec<_>, _>>()?;
@@ -261,21 +265,21 @@ impl PendingCircuit {
         })
     }
 
-    fn assemble(size: Vector3<usize>, arrays: Vec<ArrayD<f32>>) -> FdtdGeomResult<CircuitArrays> {
+    fn assemble(size: Vector3<usize>, arrays: Vec<ArrayD<f32>>) -> FdtdResult<CircuitArrays> {
         let mut it = arrays.into_iter().zip(families());
-        let mut take = || -> FdtdGeomResult<Array3<f32>> {
+        let mut take = || -> FdtdResult<Array3<f32>> {
             let (arr, (q, axis)) = it.next().expect("nine families");
             let s = q.shape(axis, size);
             arr.into_dimensionality::<Ix3>()
                 .ok()
                 .filter(|a| a.dim() == (s.z, s.y, s.x))
                 .ok_or_else(|| {
-                    FdtdGeomError::Fdtd(ec_fdtd_3d::FdtdError::InvalidGrid(format!(
+                    FdtdError::InvalidGrid(format!(
                         "{q:?} {axis:?} readback has an unexpected shape"
-                    )))
+                    ))
                 })
         };
-        let mut three = || -> FdtdGeomResult<[Array3<f32>; 3]> { Ok([take()?, take()?, take()?]) };
+        let mut three = || -> FdtdResult<[Array3<f32>; 3]> { Ok([take()?, take()?, take()?]) };
         Ok(CircuitArrays {
             size,
             resistance: three()?,
@@ -285,10 +289,10 @@ impl PendingCircuit {
     }
 
     /// Non-blocking: the arrays once every readback has landed, else `None`.
-    pub fn try_take(&mut self) -> FdtdGeomResult<Option<CircuitArrays>> {
+    pub fn try_take(&mut self) -> FdtdResult<Option<CircuitArrays>> {
         for (ticket, slot) in self.tickets.iter_mut().zip(&mut self.done) {
             if slot.is_none() {
-                *slot = ticket.try_take().map_err(FdtdGeomError::Gpu)?;
+                *slot = ticket.try_take().map_err(FdtdError::Gpu)?;
             }
         }
         if self.done.iter().all(Option::is_some) {
@@ -299,10 +303,10 @@ impl PendingCircuit {
     }
 
     /// Waits for every readback.
-    pub async fn wait(self) -> FdtdGeomResult<CircuitArrays> {
+    pub async fn wait(self) -> FdtdResult<CircuitArrays> {
         let mut arrays = Vec::with_capacity(self.tickets.len());
         for ticket in self.tickets {
-            arrays.push(ticket.await.map_err(FdtdGeomError::Gpu)?);
+            arrays.push(ticket.await.map_err(FdtdError::Gpu)?);
         }
         Self::assemble(self.size, arrays)
     }

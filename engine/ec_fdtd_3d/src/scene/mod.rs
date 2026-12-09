@@ -325,15 +325,35 @@ impl ContinuousScene {
         }
     }
 
-    /// Every feature id with a physical region, in declaration order.
-    pub(crate) fn feature_regions(&self) -> Vec<(SceneId, Aabb)> {
-        let ids = (0..self.ports.len())
+    /// Every shape id, in painter's order.
+    pub fn shape_ids(&self) -> impl Iterator<Item = ShapeId> + '_ {
+        (0..self.ops.len()).map(|i| ShapeId(i as u32))
+    }
+
+    /// Every feature id: ports, loads, sources, probes, then far fields, each in declaration
+    /// order.
+    pub fn feature_ids(&self) -> impl Iterator<Item = SceneId> + '_ {
+        (0..self.ports.len())
             .map(|i| SceneId::Port(PortId(i as u32)))
             .chain((0..self.loads.len()).map(|i| SceneId::Load(LoadId(i as u32))))
             .chain((0..self.sources.len()).map(|i| SceneId::Source(SourceId(i as u32))))
             .chain((0..self.probes.len()).map(|i| SceneId::Probe(ProbeId(i as u32))))
-            .chain((0..self.far_fields.len()).map(|i| SceneId::FarField(FarFieldId(i as u32))));
-        ids.filter_map(|id| Some((id, self.bounds_of(id)?)))
+            .chain((0..self.far_fields.len()).map(|i| SceneId::FarField(FarFieldId(i as u32))))
+    }
+
+    /// Whether `id` names a shape or feature of this scene.
+    pub fn contains(&self, id: impl Into<SceneId>) -> bool {
+        let id = id.into();
+        match id {
+            SceneId::Shape(s) => s.index() < self.ops.len(),
+            _ => self.feature_ids().any(|f| f == id),
+        }
+    }
+
+    /// Every feature id with a physical region, in declaration order.
+    pub(crate) fn feature_regions(&self) -> Vec<(SceneId, Aabb)> {
+        self.feature_ids()
+            .filter_map(|id| Some((id, self.bounds_of(id)?)))
             .collect()
     }
 

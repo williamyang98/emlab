@@ -1,13 +1,14 @@
 //! Composable analytical CSG raymarching layer (`CsgGeomLayer`).
 //!
-//! Renders an [`em_geom::GeometryScene`] directly on the GPU via sphere tracing, either:
+//! Renders an [`ec_fdtd_3d::ContinuousScene`] directly on the GPU via sphere tracing, either:
 //! - Standalone onto any [`ec_fdtd_3d::RenderTarget`] (`render_to_target`),
 //! - Inside an `egui_wgpu::Callback` (`prepare_draw`), or
 //! - As an [`ec_fdtd_3d::FieldRenderShader`] (`sim.render(&mut layer, &target)`).
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData};
-use em_geom::{GeometryScene, GpuCsgOp, GpuMaterialVisual, pack_csg_ops, pack_materials};
+use ec_fdtd_3d::{
+    ContinuousScene, FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData,
+};
 use gpu_common::{
     GpuStream,
     ndgpuarray::GpuBufferBinding,
@@ -16,6 +17,7 @@ use gpu_common::{
 
 use crate::{
     camera::Camera3D,
+    scene_pack::{GpuCsgOp, GpuMaterialVisual, pack_csg_ops, pack_materials},
     shaders::shader_csg_raymarch::{
         CsgRenderSettings, Params as CsgParams, PreparedCsgDraw, ShaderCsgRaymarch,
     },
@@ -154,7 +156,7 @@ impl CsgGeomLayer {
     /// Updates the GPU CSG scene data and physical bounding box (and optionally fits `camera`).
     pub fn set_scene(
         &mut self,
-        scene: &GeometryScene,
+        scene: &ContinuousScene,
         bounds_min: Vector3<f32>,
         bounds_max: Vector3<f32>,
         fit_camera: bool,

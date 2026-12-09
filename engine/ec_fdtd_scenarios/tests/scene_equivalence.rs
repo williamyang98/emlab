@@ -622,6 +622,51 @@ fn compare(
         assert_eq!(o, n, "{name}: PEC sheet sources");
     }
 
+    // The Yee view's low-face PEC flags, which the new pipeline derives from the PEC sheets.
+    let mut flags = ndarray::Array3::<u8>::zeros(old.raster.pec_face_flags.dim());
+    for sheet in &d.pec_sheets {
+        if sheet.plane_index >= *ng.size.get_axis(sheet.normal) {
+            continue;
+        }
+        let (u, v) = ec_fdtd_3d::scene::sheet_tangential_axes(sheet.normal);
+        for iv in sheet.v_range.clone() {
+            for iu in sheet.u_range.clone() {
+                let mut c = cgmath::Vector3::new(0, 0, 0);
+                *c.get_axis_mut(sheet.normal) = sheet.plane_index;
+                *c.get_axis_mut(u) = iu;
+                *c.get_axis_mut(v) = iv;
+                flags[[c.z, c.y, c.x]] |= 1 << sheet.normal as u8;
+            }
+        }
+    }
+    assert_eq!(old.raster.pec_face_flags, flags, "{name}: PEC face flags");
+
+    // Subcell composition (the inspector's per-cell readout), materials by name.
+    let old_raster = &old.raster.raster;
+    assert_eq!(
+        old_raster.mixed_cells.len(),
+        r.mixed_cells.len(),
+        "{name}: mixed cells"
+    );
+    for &[k, j, i] in old_raster.mixed_cells.keys() {
+        let cell = cgmath::Vector3::new(i, j, k);
+        let named = |v: Vec<(String, f32)>| {
+            let mut v = v;
+            v.sort_by(|a, b| a.0.cmp(&b.0));
+            v
+        };
+        let o = ec_fdtd_geom::cell_composition(old_raster, cell)
+            .into_iter()
+            .map(|(m, f)| (old_name(m.0), f))
+            .collect();
+        let n = r
+            .cell_composition(cell)
+            .into_iter()
+            .map(|(m, f)| (new_name(m.0), f))
+            .collect();
+        assert_eq!(named(o), named(n), "{name}: composition of {cell:?}");
+    }
+
     // Features, per kind in declaration order.
     let (mut ports, mut sources, mut probes, mut far) = (0, 0, 0, 0);
     for f in &old.features {

@@ -1,4 +1,4 @@
-// Non-uniform rectilinear Yee-grid 3D DDA raystepper for `ec_fdtd_geom::RasterisedScene`.
+// Non-uniform rectilinear Yee-grid 3D DDA raystepper for a meshed `ec_fdtd_3d::DiscreteScene`.
 // Uses 3 storage buffers (grid_lines + cell_data + materials), well within WebGPU's 8-buffer limit (@pitfall(PIT-001)).
 
 struct Vec4f {

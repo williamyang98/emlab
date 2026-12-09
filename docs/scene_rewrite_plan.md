@@ -1,6 +1,6 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
-Status: **in progress**. Phases 1–3 are done.
+Status: **in progress**. Phases 1–4 are done.
 
 ## Goal
 
@@ -179,10 +179,29 @@ warnings). Notes on what changed from the plan:
   - selection and gizmos use scene ids and `MeshReport::trace`;
   - the inspector, colour-by modes and circuit view are kept.
 
+**Done.** Notes on what changed from the plan:
+
+- `microstrip_z0` needs its exact hand-indexed uniform grid, so the mesher gained
+  `MeshGrid::uniform(origin, cell, size, pml)` and `Mesher::mesh_onto(&scene, grid)` (the
+  successor of `rasterise_onto`). Its equivalence test passes for all eight presets unchanged.
+- The GPU packing for the two geometry views lives in `visualiser_ui::scene_pack`, not in
+  `ec_fdtd_3d`: it is viewer code. `pack_yee_grid` derives the PEC face flags from
+  `DiscreteScene::pec_sheets`; `scene_equivalence` checks they equal the old raster's flags.
+- `MeshReport` gained `mixed_cells`, `cell_composition` and `dominant_fraction` for the
+  inspector (also checked against the old raster in `scene_equivalence`), and `ContinuousScene`
+  gained `shape_ids`, `feature_ids` and `contains`.
+- The page's inspector moved into `page_geometry::inspect` (it only serves that page), and its
+  presets into `page_geometry::presets`. The selection panel shows `MeshReport::trace` where it
+  showed `CompiledScene::explain`.
+- `circuit.rs` moved into `ec_fdtd_3d` now rather than in phase 5, since the page needs it.
+- After this phase only `ec_fdtd_scenarios`'s `scene_equivalence` test (a dev-dependency) still
+  uses `em_geom` and `ec_fdtd_geom`.
+
 ### 5. Delete `em_geom` and `ec_fdtd_geom`
 
 - Remove both crates from the workspace `members`/`default-members` and from dependents.
-- Move `circuit.rs` into `ec_fdtd_3d`.
+- ~~Move `circuit.rs` into `ec_fdtd_3d`.~~ Done in phase 4.
+- Delete `scene_equivalence` with them (it is the last user).
 - Keep the `@pitfall(PIT-003)` and `@pitfall(PIT-007)` references valid in their new homes.
 - Update CONTRIBUTING.md.
 

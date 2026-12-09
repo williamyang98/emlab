@@ -4,13 +4,10 @@
 use std::collections::BTreeSet;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{DiscreteScene, MAX_INDUCTANCE};
-use ec_fdtd_geom::{
-    CircuitArrays, CircuitQuantity, CompileConfig, CompiledScene, LoweredFeature, OPEN_RESISTANCE,
-    PendingCircuit, format_circuit_value,
-};
-use em_geom::{
-    Coord, Extent, FaceSpec, GeometryScene, Locus, Material, MeshConfig, Port, Primitive, Side,
+use ec_fdtd_3d::{
+    Aabb, CircuitArrays, CircuitQuantity, ContinuousScene, DiscreteScene, MAX_INDUCTANCE, Material,
+    Mesher, OPEN_RESISTANCE, PendingCircuit, PortId, Shape, format_circuit_value,
+    scene::sheet_tangential_axes,
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
@@ -18,40 +15,31 @@ const MM: f64 = 1e-3;
 const EPS0: f64 = 8.854_187_8e-12;
 const MU0: f64 = 1.256_637_1e-6;
 
-fn compiled_microstrip() -> (CompiledScene, em_geom::PortHandle) {
-    let mut scene = GeometryScene::new();
-    let fr4 = scene.add_material(Material::fr4()).unwrap();
-    let pec = scene.add_material(Material::pec()).unwrap();
-    let ground = scene.add(
-        Primitive::sheet_xy(0.0, (0.0, 12.0 * MM), (0.0, 8.0 * MM)),
-        pec,
+fn microstrip() -> (DiscreteScene, PortId) {
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 12.0 * MM), (0.0, 8.0 * MM)),
     );
     scene.add(
-        Primitive::cuboid([0.0, 0.0, 0.0], [12.0 * MM, 8.0 * MM, 1.6 * MM]),
-        fr4,
+        Material::fr4(),
+        Shape::cuboid([0.0, 0.0, 0.0], [12.0 * MM, 8.0 * MM, 1.6 * MM]),
     );
-    let trace = scene.add(
-        Primitive::sheet_xy(1.6 * MM, (2.0 * MM, 10.0 * MM), (3.2 * MM, 4.8 * MM)),
-        pec,
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(1.6 * MM, (2.0 * MM, 10.0 * MM), (3.2 * MM, 4.8 * MM)),
     );
-    let port = scene.add_feature(Port::new(
-        "p1",
-        Locus::new(
-            Extent::At(Coord::face(trace, Side::Neg)),
-            Extent::Op(trace),
-            Extent::Between(
-                Coord::face(ground, Side::Pos),
-                Coord::face(trace, Side::Neg),
-            ),
-        ),
-        Axis3D::Z,
-        50.0,
-    ));
-    let mut mesh = MeshConfig::for_max_frequency(10e9);
-    mesh.grid.padding = FaceSpec::uniform(2.0 * MM);
-    mesh.policy.pml_cells = FaceSpec::uniform(3);
-    let c = CompiledScene::compile(&scene, &mesh, &CompileConfig::default()).unwrap();
-    (c, port)
+    let gap = Aabb::new(
+        Vector3::new(2.0 * MM, 3.2 * MM, 0.0),
+        Vector3::new(2.0 * MM, 4.8 * MM, 1.6 * MM),
+    );
+    let port = scene.add_port(gap, Axis3D::Z, 50.0);
+    let (d, _) = Mesher::new(10e9)
+        .padding(2.0 * MM)
+        .pml(3)
+        .mesh(&scene)
+        .unwrap();
+    (d, port)
 }
 
 /// Cell value with the bake's out-of-range rule.
@@ -106,11 +94,10 @@ fn rel(a: f64, b: f64) -> f64 {
     (a - b).abs() / a.abs().max(b.abs()).max(1e-300)
 }
 
-fn read(c: &CompiledScene) -> CircuitArrays {
+fn read(setup: &DiscreteScene) -> CircuitArrays {
     pollster::block_on(async {
         let ctx = gpu_common::tests::get_test_context().await;
-        let sim = c
-            .setup
+        let sim = setup
             .bake_simulation(ctx.stream(Some("circuit_readback")))
             .unwrap();
         PendingCircuit::start(&sim).unwrap().wait().await.unwrap()
@@ -119,15 +106,15 @@ fn read(c: &CompiledScene) -> CircuitArrays {
 
 #[test]
 fn readback_matches_bake_formulas_and_overrides() {
-    let (c, port) = compiled_microstrip();
-    let setup = &c.setup;
-    let circuit = read(&c);
+    let (setup, port) = microstrip();
+    let setup = &setup;
+    let circuit = read(setup);
     assert_eq!(circuit.size, setup.size);
 
     // Edges the overrides touch: PEC sheet edges and the port's lumped edges.
     let mut pec_edges: BTreeSet<(u8, [usize; 3])> = BTreeSet::new();
     for sheet in &setup.pec_sheets {
-        let (u, v) = em_geom::sheet_tangential_axes(sheet.normal);
+        let (u, v) = sheet_tangential_axes(sheet.normal);
         for (along, across) in [(u, v), (v, u)] {
             let (ar, cr) = if along == u {
                 (sheet.u_range.clone(), sheet.v_range.clone())
@@ -145,14 +132,12 @@ fn readback_matches_bake_formulas_and_overrides() {
             }
         }
     }
-    let LoweredFeature::Port { edges, .. } = &c.port(port).unwrap().lowered else {
-        panic!("port did not lower to a port");
-    };
+    let edges = &setup.ports[port.index()];
     let mut port_edges = BTreeSet::new();
-    for k in 0..edges.size.z {
-        for j in 0..edges.size.y {
-            for i in 0..edges.size.x {
-                let o = edges.offset;
+    for k in 0..edges.size.z as usize {
+        for j in 0..edges.size.y as usize {
+            for i in 0..edges.size.x as usize {
+                let o = edges.offset.map(|v| v as usize);
                 port_edges.insert([o.x + i, o.y + j, o.z + k]);
             }
         }
@@ -200,7 +185,7 @@ fn readback_matches_bake_formulas_and_overrides() {
     assert!(!pec_edges.is_empty());
 
     // The port: identical edges, n_parallel columns of n_series in series, totalling 50 Ω.
-    let n_series = edges.size.z;
+    let n_series = edges.size.z as usize;
     let n_parallel = port_edges.len() / n_series;
     let rs: Vec<f32> = port_edges
         .iter()
@@ -224,8 +209,8 @@ fn readback_matches_bake_formulas_and_overrides() {
 
 #[test]
 fn cell_and_slice_views_index_the_arrays() {
-    let (c, _) = compiled_microstrip();
-    let circuit = read(&c);
+    let (setup, _) = microstrip();
+    let circuit = read(&setup);
     let s = circuit.size;
     let cell = Vector3::new(s.x / 2, s.y / 2, s.z / 2);
 

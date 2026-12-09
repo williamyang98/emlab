@@ -7,19 +7,13 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use cgmath::{Deg, InnerSpace, Quaternion, Rotation3, Vector3};
-use ec_fdtd_3d::Simulation;
-use ec_fdtd_geom::{
-    CellHit, CellQuantity, CircuitArrays, CircuitQuantity, CircuitSlice, CompileConfig,
-    CompiledScene, OPEN_RESISTANCE, PendingCircuit, format_circuit_value, InspectItem, ItemKind, LineKind, MeshLine,
-    RasteriseConfig, SceneInspector, Stage, cell_composition, cell_quantity, describe_source,
-    entity_anchors, mesh_lines, pick_cell, solid_range,
-};
-use em_geom::{
-    Aabb, AnchorSource, AxisIntervalOverride, Coord, CsgOp, EntityId, Extent, FaceSpec, FarFieldSurface,
-    GeometryScene, GpuMaterialVisual, Load, Locus, LumpedLoad, Material, MaterialId, MaterialKind,
-    MeshConfig, MeshDiagnostics, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, Observable, Port, Primitive,
-    PrimitiveMeshHint, RasterConfig, Side, ThirdsRuleConfig, pack_materials,
+use cgmath::{InnerSpace, Vector3};
+use ec_fdtd_3d::{
+    Aabb, CircuitArrays, CircuitQuantity, CircuitSlice, ContinuousScene, DiscreteScene,
+    MaterialKind, MeshReport, Mesher, OPEN_RESISTANCE, PendingCircuit, SceneId, Shape, ShapeId,
+    Simulation, format_circuit_value,
+    mesher::AnchorSource,
+    scene::{CsgOp, MaterialId},
 };
 use gpu_common::{
     GpuContext, PollMode,
@@ -29,36 +23,20 @@ use visualiser_ui::{
     camera::{Camera3D, PhysicalView, physical_extent_and_scale},
     gizmos::{GizmoList, GizmoStyle, Rgba, ShaderGizmoLines, ViewTarget},
     layers::{CsgGeomLayer, YeeGridLayer, pack_rgba8},
+    scene_pack::{GpuMaterialVisual, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, pack_materials},
     shaders::{shader_gizmo_lines::GizmoSegment, shader_scene_blit::ShaderSceneBlit},
 };
 
 static NEXT_GEOM_VIEWPORT_ID: AtomicU64 = AtomicU64::new(1);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum GeometryPreset {
-    InsetPatchAntenna,
-    DifferentialMicrostrip,
-    CoaxialViaTransition,
-    CsgBooleanShowcase,
-}
+mod inspect;
+mod presets;
 
-impl GeometryPreset {
-    pub const ALL: &'static [Self] = &[
-        Self::InsetPatchAntenna,
-        Self::DifferentialMicrostrip,
-        Self::CoaxialViaTransition,
-        Self::CsgBooleanShowcase,
-    ];
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::InsetPatchAntenna => "Inset-Fed Patch Antenna",
-            Self::DifferentialMicrostrip => "Differential Microstrip Pair",
-            Self::CoaxialViaTransition => "Coaxial Via Transition",
-            Self::CsgBooleanShowcase => "CSG Boolean Showcase",
-        }
-    }
-}
+use inspect::{
+    CellHit, CellQuantity, InspectItem, ItemKind, LineKind, MeshLine, SceneInspector, Stage,
+    cell_quantity, describe_source, entity_anchors, mesh_lines, pick_cell, solid_range,
+};
+pub use presets::GeometryPreset;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewMode {
@@ -216,8 +194,8 @@ struct GridSummary {
 
 #[derive(Clone, Debug)]
 struct PainterOpItem {
-    /// Scene entity id of the op; UI state follows the id across scene rebuilds.
-    id: EntityId,
+    /// Shape id; UI state follows the id across scene rebuilds.
+    id: ShapeId,
     label: String,
     is_add: bool,
     color: [f32; 4],
@@ -242,7 +220,7 @@ fn feature_color(kind: ItemKind) -> Rgba {
     match kind {
         ItemKind::Port => [0.25, 0.9, 1.0, 0.95],
         ItemKind::Load => [1.0, 0.62, 0.25, 0.95],
-        ItemKind::Excitation => [1.0, 0.35, 0.35, 0.95],
+        ItemKind::Source => [1.0, 0.35, 0.35, 0.95],
         _ => [0.55, 1.0, 0.45, 0.8],
     }
 }
@@ -390,9 +368,17 @@ fn colormap(t: f32) -> Rgba {
     ]
 }
 
-/// A stable, well-spread colour per entity (golden-ratio hues).
-fn entity_color(id: EntityId) -> Rgba {
-    let h = (id.get() as f32 * 0.618_034).fract() * 6.0;
+/// A stable, well-spread colour per declaration (golden-ratio hues).
+fn entity_color(id: impl Into<SceneId>) -> Rgba {
+    let n = match id.into() {
+        SceneId::Shape(i) => i.index(),
+        SceneId::Port(i) => 1000 + i.index(),
+        SceneId::Load(i) => 2000 + i.index(),
+        SceneId::Source(i) => 3000 + i.index(),
+        SceneId::Probe(i) => 4000 + i.index(),
+        SceneId::FarField(i) => 5000 + i.index(),
+    };
+    let h = ((n + 1) as f32 * 0.618_034).fract() * 6.0;
     let (s, v) = (0.62, 0.95);
     let c = v * s;
     let x = c * (1.0 - ((h % 2.0) - 1.0).abs());
@@ -449,11 +435,11 @@ fn line_color(line: &MeshLine) -> Rgba {
         LineKind::Fill => [0.6, 0.62, 0.66, 0.7],
         LineKind::Anchor => {
             let has = |f: fn(&AnchorSource) -> bool| line.sources.iter().any(f);
-            if has(|s| matches!(s, AnchorSource::Feature(_))) {
+            if has(|s| matches!(s, AnchorSource::Declared(id) if !matches!(id, SceneId::Shape(_)))) {
                 feature_color(ItemKind::Port)
-            } else if has(|s| matches!(s, AnchorSource::Op(_))) {
+            } else if has(|s| matches!(s, AnchorSource::Declared(SceneId::Shape(_)))) {
                 [1.0, 1.0, 1.0, 1.0]
-            } else if has(|s| matches!(s, AnchorSource::Override(_))) {
+            } else if has(|s| matches!(s, AnchorSource::Refinement(_))) {
                 [0.95, 0.5, 1.0, 1.0]
             } else {
                 [0.75, 0.75, 0.75, 1.0]
@@ -467,6 +453,14 @@ fn kind_label(line: &MeshLine) -> &'static str {
         LineKind::Anchor => "anchor",
         LineKind::Fill => "fill",
         LineKind::Boundary => "PML",
+    }
+}
+
+/// Painter's position of `id`, if it names a shape.
+fn shape_index(id: SceneId) -> Option<usize> {
+    match id {
+        SceneId::Shape(s) => Some(s.index()),
+        _ => None,
     }
 }
 
@@ -512,14 +506,14 @@ fn ray_box(o: Vector3<f64>, d: Vector3<f64>, lo: Vector3<f64>, hi: Vector3<f64>)
     (t0 <= t1).then_some((t0, t1))
 }
 
-fn prim_short_name(p: &Primitive) -> &'static str {
+fn prim_short_name(p: &Shape) -> &'static str {
     match p {
-        Primitive::Box { .. } => "Box",
-        Primitive::Sheet { .. } => "Sheet",
-        Primitive::Cylinder { .. } => "Cylinder",
-        Primitive::Sphere { .. } => "Sphere",
-        Primitive::Frustum { .. } => "Frustum",
-        Primitive::Transformed { .. } => "Transformed",
+        Shape::Box { .. } => "Box",
+        Shape::Sheet { .. } => "Sheet",
+        Shape::Cylinder { .. } => "Cylinder",
+        Shape::Sphere { .. } => "Sphere",
+        Shape::Frustum { .. } => "Frustum",
+        Shape::Transformed { .. } => "Transformed",
     }
 }
 
@@ -556,15 +550,16 @@ pub struct GeometryPage {
     dirty: bool,
     fit_camera_next: bool,
     summary: Option<GridSummary>,
-    diagnostics: MeshDiagnostics,
+    /// Mesher guideline warnings and meshing warnings of the last rebuild.
+    warnings: Vec<String>,
     last_error: Option<String>,
-    /// The built scene and its compilation, kept for picking and the inspector.
-    scene: Option<GeometryScene>,
-    compiled: Option<CompiledScene>,
+    /// The built scene and its meshing, kept for picking and the inspector.
+    scene: Option<ContinuousScene>,
+    meshed: Option<(DiscreteScene, MeshReport)>,
     inspector: SceneInspector,
     /// The selected entity (op or feature), shared by both views, the painter's list, and the
     /// inspector. `selected_op` mirrors it for ops.
-    selected: Option<EntityId>,
+    selected: Option<SceneId>,
     /// The raster cell under the cursor in the Yee view.
     hovered_cell: Option<CellHit>,
     show_feature_gizmos: bool,
@@ -674,10 +669,10 @@ Self {
         dirty: true,
         fit_camera_next: true,
         summary: None,
-        diagnostics: MeshDiagnostics::default(),
+        warnings: Vec::new(),
         last_error: None,
         scene: None,
-        compiled: None,
+        meshed: None,
         inspector: SceneInspector::default(),
         selected: None,
         hovered_cell: None,
@@ -703,262 +698,70 @@ Self {
     }
     }
 
-    fn build_preset_scene(&self) -> (GeometryScene, Vec<AxisIntervalOverride>) {
-        let mut scene = GeometryScene::new();
-        let mut overrides = Vec::new();
-        let n_feat = self.feature_min_cells.max(1);
+    /// The mesher for the page's settings, before the preset's refinements.
+    fn mesher(&self) -> Mesher {
+        Mesher::new(self.f_max_ghz * 1e9)
+            .min_frequency(self.f_min_ghz.min(self.f_max_ghz) * 1e9)
+            .cells_per_wavelength(self.cells_per_wavelength)
+            .max_ratio(self.max_grading_ratio)
+            .padding(self.padding_mm * 1e-3)
+            .quarter_wave_padding(self.auto_pml_quarter_wave)
+            .pml(self.pml_cells)
+            .thirds_rule(self.thirds_rule_enabled)
+            .subcell_samples(self.subcell_samples)
+            .courant_number(0.98)
+    }
 
-        match self.preset {
-            GeometryPreset::InsetPatchAntenna => {
-                let rogers = scene.add_material(Material::rogers_ro4350b()).unwrap();
-                let pec = scene.add_material(Material::pec()).unwrap();
+    fn report(&self) -> Option<&MeshReport> {
+        self.meshed.as_ref().map(|(_, r)| r)
+    }
 
-                // 20 mm x 20 mm x 0.8 mm substrate
-                scene.add_labeled(
-                    "substrate",
-                    Primitive::cuboid([0.0, 0.0, 0.0], [20e-3, 20e-3, 0.8e-3]),
-                    rogers,
-                    Some(PrimitiveMeshHint::new().with_min_cells(Axis3D::Z, n_feat)),
-                );
-                // Bottom ground plane
-                let ground = scene.add(Primitive::sheet_xy(0.0, (0.0, 20e-3), (0.0, 20e-3)), pec);
-                // Top patch [5..15mm, 6..16mm]
-                scene.add(Primitive::sheet_xy(0.8e-3, (5e-3, 15e-3), (6e-3, 16e-3)), pec);
-                // Scoped subtract: two inset notches on either side of the 1.8 mm feedline
-                scene.subtract_from(
-                    Primitive::cuboid([8.1e-3, 6e-3, 0.6e-3], [9.1e-3, 9.2e-3, 1.0e-3]),
-                    pec,
-                );
-                scene.subtract_from(
-                    Primitive::cuboid([10.9e-3, 6e-3, 0.6e-3], [11.9e-3, 9.2e-3, 1.0e-3]),
-                    pec,
-                );
-                // Microstrip feedline [9.1..10.9mm, 0..9.2mm]
-                let feed =
-                    scene.add(Primitive::sheet_xy(0.8e-3, (9.1e-3, 10.9e-3), (0.0, 9.2e-3)), pec);
-                // Excited 50 Ω port at the feedline's open end, ground to trace.
-                scene.add_feature(Port::new(
-                    "feed",
-                    Locus::new(
-                        Extent::Op(feed),
-                        Extent::At(Coord::face(feed, Side::Neg)),
-                        Extent::Between(Coord::face(ground, Side::Pos), Coord::face(feed, Side::Neg)),
-                    ),
-                    Axis3D::Z,
-                    50.0,
-                ));
-                // Radiation pattern from a Huygens box just inside the PML.
-                scene.add_feature(Observable::far_field(
-                    "pattern",
-                    FarFieldSurface::InsetFromBoundary { cells: 2 },
-                    vec![7.5e9],
-                ));
-                overrides.push(AxisIntervalOverride::min_cells(
-                    Axis3D::X,
-                    9.1e-3,
-                    10.9e-3,
-                    n_feat,
-                ));
-            }
-            GeometryPreset::DifferentialMicrostrip => {
-                let fr4 = scene.add_material(Material::fr4()).unwrap();
-                let pec = scene.add_material(Material::pec()).unwrap();
-
-                // 16 mm x 24 mm x 1.2 mm FR-4 board
-                scene.add_labeled(
-                    "substrate",
-                    Primitive::cuboid([0.0, 0.0, 0.0], [16e-3, 24e-3, 1.2e-3]),
-                    fr4,
-                    Some(PrimitiveMeshHint::new().with_min_cells(Axis3D::Z, n_feat)),
-                );
-                let ground = scene.add(Primitive::sheet_xy(0.0, (0.0, 16e-3), (0.0, 24e-3)), pec);
-                // Two 1.6 mm traces separated by a 0.8 mm gap
-                let p = scene.add(Primitive::sheet_xy(1.2e-3, (6.0e-3, 7.6e-3), (0.0, 24e-3)), pec);
-                let n = scene.add(Primitive::sheet_xy(1.2e-3, (8.4e-3, 10.0e-3), (0.0, 24e-3)), pec);
-                // A port at the near end of each trace and a 50 Ω termination at the far end.
-                for (name, trace) in [("p", p), ("n", n)] {
-                    let gap = |side| {
-                        Locus::new(
-                            Extent::Op(trace),
-                            Extent::At(Coord::face(trace, side)),
-                            Extent::Between(
-                                Coord::face(ground, Side::Pos),
-                                Coord::face(trace, Side::Neg),
-                            ),
-                        )
-                    };
-                    scene.add_feature(Port::new(
-                        format!("port_{name}"),
-                        gap(Side::Neg),
-                        Axis3D::Z,
-                        50.0,
-                    ));
-                    scene.add_feature(LumpedLoad::new(
-                        format!("term_{name}"),
-                        gap(Side::Pos),
-                        Axis3D::Z,
-                        Load::resistor(50.0),
-                    ));
-                }
-                // Differential voltage across the gap, midway along the pair.
-                scene.add_feature(Observable::voltage(
-                    "v_diff",
-                    Locus::new(
-                        Extent::Between(Coord::face(p, Side::Pos), Coord::face(n, Side::Neg)),
-                        Extent::At(Coord::Abs(12e-3)),
-                        Extent::At(Coord::face(p, Side::Pos)),
-                    ),
-                    Axis3D::X,
-                ));
-                overrides.push(AxisIntervalOverride::min_cells(
-                    Axis3D::X,
-                    6.0e-3,
-                    7.6e-3,
-                    n_feat,
-                ));
-                overrides.push(AxisIntervalOverride::min_cells(
-                    Axis3D::X,
-                    7.6e-3,
-                    8.4e-3,
-                    (n_feat / 2).max(2),
-                ));
-                overrides.push(AxisIntervalOverride::min_cells(
-                    Axis3D::X,
-                    8.4e-3,
-                    10.0e-3,
-                    n_feat,
-                ));
-            }
-            GeometryPreset::CoaxialViaTransition => {
-                let fr4 = scene.add_material(Material::fr4()).unwrap();
-                let copper = scene.add_material(Material::copper()).unwrap();
-                let pec = scene.add_material(Material::pec()).unwrap();
-
-                scene.add_labeled(
-                    "substrate",
-                    Primitive::cuboid([0.0, 0.0, 0.0], [12e-3, 12e-3, 1.6e-3]),
-                    fr4,
-                    Some(PrimitiveMeshHint::new().with_min_cells(Axis3D::Z, n_feat)),
-                );
-                // Ground plane at z = 0 with circular antipad cutout around via
-                scene.add(Primitive::sheet_xy(0.0, (0.0, 12e-3), (0.0, 12e-3)), pec);
-                scene.subtract_from(
-                    Primitive::cylinder(Axis3D::Z, [6e-3, 6e-3, 0.0], 1.8e-3, 0.6e-3),
-                    pec,
-                );
-                // Through-hole copper via barrel + top trace
-                scene.add_labeled(
-                    "via",
-                    Primitive::cylinder(Axis3D::Z, [6e-3, 6e-3, 0.8e-3], 0.7e-3, 2.2e-3),
-                    copper,
-                    Some(
-                        PrimitiveMeshHint::new()
-                            .with_min_cells(Axis3D::X, n_feat)
-                            .with_min_cells(Axis3D::Y, n_feat),
-                    ),
-                );
-                scene.add(Primitive::sheet_xy(1.6e-3, (5.2e-3, 6.8e-3), (6.0e-3, 12e-3)), pec);
-            }
-            GeometryPreset::CsgBooleanShowcase => {
-                let diel = scene
-                    .add_material(Material::dielectric(
-                        "Dielectric",
-                        4.2,
-                        0.0,
-                        1.0,
-                        [0.25, 0.62, 0.85, 0.55],
-                    ))
-                    .unwrap();
-                let copper = scene.add_material(Material::copper()).unwrap();
-
-                // Base dielectric block with a sphere carved out of one corner
-                scene.add(Primitive::cuboid([0.0, 0.0, 0.0], [12e-3, 12e-3, 12e-3]), diel);
-                scene.subtract(Primitive::sphere([12e-3, 12e-3, 12e-3], 6.5e-3));
-                // Rotated copper bar + conical frustum
-                let rot = Quaternion::from_angle_z(Deg(35.0));
-                scene.add(
-                    Primitive::cuboid([-4.5e-3, -1.2e-3, -1.2e-3], [4.5e-3, 1.2e-3, 1.2e-3])
-                        .transformed([6e-3, 6e-3, 6e-3], rot),
-                    copper,
-                );
-                scene.add(
-                    Primitive::frustum(Axis3D::Z, [3.5e-3, 3.5e-3, 13.5e-3], 2.2e-3, 0.6e-3, 3.0e-3),
-                    copper,
-                );
-            }
-        }
-
-        (scene, overrides)
+    fn discrete(&self) -> Option<&DiscreteScene> {
+        self.meshed.as_ref().map(|(d, _)| d)
     }
 
     fn rebuild_scene(&mut self, render_state: Option<&egui_wgpu::RenderState>) {
         self.dirty = false;
-        let (scene, overrides) = self.build_preset_scene();
-
-        let mut cfg = MeshConfig::for_max_frequency(self.f_max_ghz * 1e9);
-        cfg.policy.f_min_hz = Some((self.f_min_ghz.min(self.f_max_ghz)) * 1e9);
-        cfg.policy.cells_per_wavelength = self.cells_per_wavelength;
-        cfg.grid.max_grading_ratio = self.max_grading_ratio;
-        cfg.grid.padding = FaceSpec::uniform(self.padding_mm * 1e-3);
-        cfg.policy.auto_pml_quarter_wave_padding = self.auto_pml_quarter_wave;
-        cfg.policy.pml_cells = FaceSpec::uniform(self.pml_cells);
-        cfg.policy.thirds_rule = ThirdsRuleConfig {
-            enabled: self.thirds_rule_enabled,
-            edge_resolution: None,
-        };
-        cfg.grid.overrides = overrides;
-        self.diagnostics = cfg.diagnostics();
-
-        let raster_cfg = RasteriseConfig {
-            raster: RasterConfig {
-                subcell_samples: self.subcell_samples,
-                ..RasterConfig::default()
-            },
-            ..RasteriseConfig::default()
-        };
-
-        let compile_cfg = CompileConfig {
-            raster: raster_cfg,
-            courant_number: 0.98,
-            ..CompileConfig::default()
-        };
-        let compiled = match CompiledScene::compile(&scene, &cfg, &compile_cfg) {
-            Ok(c) => c,
+        let (scene, mesher) = self.preset.build(self.feature_min_cells, self.mesher());
+        self.warnings = mesher.guideline_warnings();
+        let (discrete, report) = match mesher.mesh(&scene) {
+            Ok(m) => m,
             Err(err) => {
                 self.last_error = Some(err.to_string());
                 return;
             }
         };
-        let raster = &compiled.raster;
-        let dt_ps = compiled.setup.dt * 1e12;
+        self.warnings = report.warnings.clone();
+        let grid = &report.grid;
+        let dt_ps = discrete.dt * 1e12;
 
         let min_sp = |v: &[f64]| v.iter().copied().fold(f64::INFINITY, f64::min) * 1e3;
         let max_sp = |v: &[f64]| v.iter().copied().fold(0.0f64, f64::max) * 1e3;
-        let sz = raster.grid().size;
+        let sz = grid.size;
         self.summary = Some(GridSummary {
             size: sz,
             total_cells: sz.x * sz.y * sz.z,
             min_spacing_mm: Vector3::new(
-                min_sp(&raster.grid().spacing.x),
-                min_sp(&raster.grid().spacing.y),
-                min_sp(&raster.grid().spacing.z),
+                min_sp(&grid.spacing.x),
+                min_sp(&grid.spacing.y),
+                min_sp(&grid.spacing.z),
             ),
             max_spacing_mm: Vector3::new(
-                max_sp(&raster.grid().spacing.x),
-                max_sp(&raster.grid().spacing.y),
-                max_sp(&raster.grid().spacing.z),
+                max_sp(&grid.spacing.x),
+                max_sp(&grid.spacing.y),
+                max_sp(&grid.spacing.z),
             ),
             max_ratio: Vector3::new(
-                raster.grid().max_ratio_on_axis(Axis3D::X),
-                raster.grid().max_ratio_on_axis(Axis3D::Y),
-                raster.grid().max_ratio_on_axis(Axis3D::Z),
+                grid.max_ratio_on_axis(Axis3D::X),
+                grid.max_ratio_on_axis(Axis3D::Y),
+                grid.max_ratio_on_axis(Axis3D::Z),
             ),
             dt_ps,
-            pec_sheet_count: raster.pec_sheets.len(),
+            pec_sheet_count: discrete.pec_sheets.len(),
         });
         self.last_error = None;
 
-        let bounds = raster.grid().bounds();
+        let bounds = grid.bounds();
         let bmin = Vector3::new(bounds.min.x as f32, bounds.min.y as f32, bounds.min.z as f32);
         let bmax = Vector3::new(bounds.max.x as f32, bounds.max.y as f32, bounds.max.z as f32);
         self.scene_bounds = (bmin, bmax);
@@ -970,7 +773,7 @@ Self {
             .iter()
             .enumerate()
             .map(|(idx, m)| {
-                let is_air = idx == MaterialId::AIR.index();
+                let is_air = idx == MaterialId::AIR.0 as usize;
                 let is_conductor = match m.kind {
                     MaterialKind::Pec => true,
                     MaterialKind::Dielectric { sigma_k, .. } => sigma_k > 1e3,
@@ -984,49 +787,37 @@ Self {
 
         // Index-based selection only survives if the painter's order is unchanged; per-op
         // visibility and opacity follow the entity id.
-        let preserve_op_ui = self
-            .painter_ops
-            .iter()
-            .map(|o| o.id)
-            .eq(scene.op_ids().iter().copied());
-        let old_ui: std::collections::HashMap<EntityId, (bool, f32)> = self
+        let preserve_op_ui = self.painter_ops.iter().map(|o| o.id).eq(scene.shape_ids());
+        let old_ui: HashMap<ShapeId, (bool, f32)> = self
             .painter_ops
             .iter()
             .map(|o| (o.id, (o.visible, o.opacity)))
             .collect();
         let new_ops: Vec<PainterOpItem> = scene
-            .entries()
+            .shape_ids()
+            .zip(scene.ops())
             .map(|(id, op)| {
+                let label = scene.label_of(id).map(str::to_owned);
                 let (is_add, color, default_label) = match op {
-                    CsgOp::Add {
-                        label,
-                        primitive,
-                        material,
-                        ..
-                    } => {
+                    CsgOp::Add { shape, material } => {
                         let mat = scene.material(*material);
                         let col = mat.map_or([0.7, 0.7, 0.7, 1.0], |m| m.visual.color);
-                        let name = label.clone().unwrap_or_else(|| {
+                        let name = label.unwrap_or_else(|| {
                             format!(
                                 "{} ({})",
-                                prim_short_name(primitive),
+                                prim_short_name(shape),
                                 mat.map_or("Mat", |m| m.name.as_str())
                             )
                         });
                         (true, col, name)
                     }
-                    CsgOp::Subtract {
-                        label,
-                        primitive,
-                        target,
-                        ..
-                    } => {
-                        let name = label.clone().unwrap_or_else(|| {
+                    CsgOp::Remove { shape, target } => {
+                        let name = label.unwrap_or_else(|| {
                             if let Some(t) = target {
                                 let t_name = scene.material(*t).map_or("Mat", |m| m.name.as_str());
-                                format!("{} (from {t_name})", prim_short_name(primitive))
+                                format!("{} (from {t_name})", prim_short_name(shape))
                             } else {
-                                format!("{} (all)", prim_short_name(primitive))
+                                format!("{} (all)", prim_short_name(shape))
                             }
                         });
                         (false, [0.95, 0.35, 0.35, 1.0], name)
@@ -1038,7 +829,7 @@ Self {
                     label: default_label,
                     is_add,
                     color,
-                    aabb: op.primitive().aabb(),
+                    aabb: op.shape().aabb(),
                     visible,
                     opacity,
                 }
@@ -1049,13 +840,10 @@ Self {
             self.solo_op = None;
         }
         // Selection is by entity id: it survives rebuilds as long as the entity still exists.
-        if self
-            .selected
-            .is_some_and(|id| scene.op_index(id).is_none() && scene.feature(id).is_none())
-        {
+        if self.selected.is_some_and(|id| !scene.contains(id)) {
             self.selected = None;
         }
-        self.selected_op = self.selected.and_then(|id| scene.op_index(id));
+        self.selected_op = self.selected.and_then(shape_index);
         self.hovered_cell = None;
 
         if self.fit_camera_next {
@@ -1069,12 +857,12 @@ Self {
                 && let Some(entry) = res.entries.get_mut(&self.viewport_id)
             {
                 entry.csg_layer.set_scene(&scene, bmin, bmax, false);
-                entry.yee_layer.set_raster(&scene, raster, false);
+                entry.yee_layer.set_mesh(&scene, &discrete, &report, false);
             }
         }
-        self.inspector = SceneInspector::new(&scene, Some(&compiled));
-        self.mesh_lines = Axis3D::ALL.map(|axis| mesh_lines(compiled.grid(), axis));
-        // `set_raster` dropped the layer's cell colours; recompute and push them.
+        self.inspector = SceneInspector::new(&scene, Some((&discrete, &report)));
+        self.mesh_lines = Axis3D::ALL.map(|axis| mesh_lines(&report.grid, axis));
+        // `set_mesh` dropped the layer's cell colours; recompute and push them.
         self.scene_generation += 1;
         self.max_grading_ratio_cfg = self.max_grading_ratio;
         if self
@@ -1084,13 +872,13 @@ Self {
             self.selected_line = None;
         }
         self.scene = Some(scene);
-        self.compiled = Some(compiled);
+        self.meshed = Some((discrete, report));
     }
 
     /// Selects an entity (or clears the selection) everywhere.
-    fn select(&mut self, id: Option<EntityId>) {
+    fn select(&mut self, id: Option<SceneId>) {
         self.selected = id;
-        self.selected_op = id.and_then(|id| self.scene.as_ref()?.op_index(id));
+        self.selected_op = id.and_then(shape_index);
     }
 
     fn physical_view(&self, aspect: f32) -> PhysicalView {
@@ -1112,15 +900,15 @@ Self {
         (at(self.clip_min), at(self.clip_max))
     }
 
-    fn op_drawn(&self, id: EntityId) -> bool {
+    fn op_drawn(&self, id: SceneId) -> bool {
         self.painter_ops.iter().enumerate().any(|(idx, o)| {
-            o.id == id && o.visible && !self.solo_op.is_some_and(|s| s != idx && o.is_add)
+            SceneId::from(o.id) == id && o.visible && !self.solo_op.is_some_and(|s| s != idx && o.is_add)
         })
     }
 
     /// The entity under `pos` in a view: the nearest drawn op or feature in the CSG view, the
     /// nearest feature or raster cell owner in the Yee view; both restricted to the cutaway.
-    fn pick_at(&self, slot: RenderSlot, view: &PhysicalView, rect: egui::Rect, pos: egui::Pos2) -> Option<EntityId> {
+    fn pick_at(&self, slot: RenderSlot, view: &PhysicalView, rect: egui::Rect, pos: egui::Pos2) -> Option<SceneId> {
         let scene = self.scene.as_ref()?;
         let (o, d) = view.ray_at(rect, pos);
         let (o, d) = (v64(o), v64(d));
@@ -1142,15 +930,14 @@ Self {
             RenderSlot::Csg => hits
                 .iter()
                 .find(|h| {
-                    in_clip(h.t) && matches!(h.kind, ItemKind::AddOp | ItemKind::SubtractOp) && self.op_drawn(h.id)
+                    in_clip(h.t) && matches!(h.kind, ItemKind::AddOp | ItemKind::RemoveOp) && self.op_drawn(h.id)
                 })
                 .map(|h| (h.id, h.t)),
             RenderSlot::Yee => {
-                let raster = &self.compiled.as_ref()?.raster.raster;
                 let start = o + d * t_in;
-                pick_cell(raster, start, d)
+                pick_cell(self.report()?, start, d)
                     .filter(|c| in_clip(t_in + c.t))
-                    .and_then(|c| Some((c.owner?, t_in + c.t)))
+                    .and_then(|c| Some((SceneId::from(c.owner?), t_in + c.t)))
             }
         };
         // Features sit inside geometry (ports in substrate), so prefer them unless the
@@ -1163,12 +950,12 @@ Self {
     }
 
     fn cell_at(&self, view: &PhysicalView, rect: egui::Rect, pos: egui::Pos2) -> Option<CellHit> {
-        let raster = &self.compiled.as_ref()?.raster.raster;
+        let report = self.report()?;
         let (o, d) = view.ray_at(rect, pos);
         let (o, d) = (v64(o), v64(d));
         let (clip_lo, clip_hi) = self.clip_box();
         let (t_in, t_out) = ray_box(o, d, clip_lo, clip_hi)?;
-        let mut hit = pick_cell(raster, o + d * t_in, d)?;
+        let mut hit = pick_cell(report, o + d * t_in, d)?;
         hit.t += t_in;
         (hit.t <= t_out).then_some(hit)
     }
@@ -1191,8 +978,8 @@ Self {
             let [r, g, b, _] = color.map(|c| (c * 255.0) as u8);
             let text = item
                 .label
-                .split_once(' ')
-                .map_or(item.label.as_str(), |(_, rest)| rest);
+                .split_once(" \"")
+                .map_or(item.label.as_str(), |(_, rest)| rest.trim_end_matches('"'));
             let font = egui::FontId::proportional(if strong { 13.0 } else { 11.0 });
             let galley = painter.layout_no_wrap(text.to_owned(), font, egui::Color32::from_rgb(r, g, b));
             let at = pos + egui::vec2(6.0, -galley.size().y - 2.0);
@@ -1220,9 +1007,8 @@ Self {
     /// (thick), and the op hovered in the painter's list.
     /// Full grid box and the PML-free interior box, in metres.
     fn domain_boxes(&self) -> Option<(Aabb, Aabb)> {
-        let grid = self.compiled.as_ref()?.grid();
-        let map = grid.map();
-        Some((grid.bounds(), map.aabb(&map.interior())))
+        let grid = &self.report()?.grid;
+        Some((grid.bounds(), grid.aabb(&grid.interior())))
     }
 
     /// The rectangle of grid line `coord` on `axis`, spanning `area` on the other two axes.
@@ -1288,8 +1074,8 @@ Self {
                 self.push_rulers(&mut list, &full);
             }
             // Anchor planes the selection placed, and a line picked in the mesh table.
-            if let (Some(id), Some(c)) = (self.selected, &self.compiled) {
-                for (axis, anchor) in entity_anchors(c.grid(), id) {
+            if let (Some(id), Some(r)) = (self.selected, self.report()) {
+                for (axis, anchor) in entity_anchors(&r.grid, id) {
                     Self::plane_gizmo(&mut list, axis, anchor.coord, &interior, AXIS_COLORS[axis as usize], 1.0);
                 }
             }
@@ -1314,7 +1100,7 @@ Self {
                 push_item_gizmo(&mut list, item, feature_color(item.kind), 1.5);
             }
         }
-        if let Some(id) = self.hovered_op.and_then(|i| self.painter_ops.get(i)).map(|o| o.id)
+        if let Some(id) = self.hovered_op.and_then(|i| self.painter_ops.get(i)).map(|o| SceneId::from(o.id))
             && Some(id) != self.selected
         {
             for item in self.inspector.items_for(id).filter(|i| i.stage == Stage::Csg) {
@@ -1339,9 +1125,9 @@ Self {
             }
         }
         if let Some(cell) = self.hovered_cell
-            && let Some(c) = self.compiled.as_ref()
+            && let Some(r) = self.report()
         {
-            let lines = &c.grid().lines;
+            let lines = &r.grid.lines;
             let lo = Vector3::new(lines.x[cell.cell.x], lines.y[cell.cell.y], lines.z[cell.cell.z]);
             let hi = Vector3::new(
                 lines.x[cell.cell.x + 1],
@@ -1390,12 +1176,9 @@ Self {
                     ))
                     .small(),
                 );
-                let selected_sources = self
-                    .selected
-                    .map(|id| [AnchorSource::Op(id), AnchorSource::Feature(id)]);
-                let from_selection = |l: &MeshLine| {
-                    selected_sources.is_some_and(|s| l.sources.iter().any(|x| s.contains(x)))
-                };
+                let selected_source = self.selected.map(AnchorSource::Declared);
+                let from_selection =
+                    |l: &MeshLine| selected_source.is_some_and(|s| l.sources.contains(&s));
                 ui.label(
                     egui::RichText::new("   #   pos (mm)  below/above (µm)  ratio  why")
                         .monospace()
@@ -1462,16 +1245,16 @@ Self {
         );
         ui.separator();
 
-        let mut select: Option<Option<EntityId>> = None;
+        let mut select: Option<Option<SceneId>> = None;
         let mut clear_cell = false;
         if let Some(scene) = &self.scene {
             ui.strong("Features");
-            if scene.feature_ids().is_empty() {
+            if scene.feature_ids().next().is_none() {
                 ui.label(egui::RichText::new("(none in this preset)").weak());
             }
-            for (id, feature) in scene.feature_entries() {
+            for id in scene.feature_ids() {
                 let selected = self.selected == Some(id);
-                let text = format!("{id} {} \"{}\"", feature.kind_name(), feature.label());
+                let text = scene.describe(id);
                 if ui.selectable_label(selected, text).clicked() {
                     select = Some(if selected { None } else { Some(id) });
                 }
@@ -1480,7 +1263,7 @@ Self {
         }
 
         if let Some(cell) = self.hovered_cell
-            && let (Some(scene), Some(c)) = (&self.scene, &self.compiled)
+            && let (Some(scene), Some((d, r))) = (&self.scene, &self.meshed)
         {
             ui.horizontal(|ui| {
                 ui.strong("Cell (last hovered in Yee view)");
@@ -1489,7 +1272,7 @@ Self {
                 }
             });
             let [i, j, k] = [cell.cell.x, cell.cell.y, cell.cell.z];
-            let lines = &c.grid().lines;
+            let lines = &r.grid.lines;
             ui.monospace(format!("cell ({i}, {j}, {k})"));
             ui.monospace(format!(
                 "x {:.3}..{:.3} mm\ny {:.3}..{:.3} mm\nz {:.3}..{:.3} mm",
@@ -1501,7 +1284,7 @@ Self {
                 lines.z[k + 1] * 1e3,
             ));
             let mat_name = |m: MaterialId| scene.material(m).map_or("?", |m| m.name.as_str());
-            let composition = cell_composition(&c.raster.raster, cell.cell);
+            let composition = r.cell_composition(cell.cell);
             if composition.len() > 1 {
                 let parts: Vec<String> = composition
                     .iter()
@@ -1514,15 +1297,15 @@ Self {
             }
             ui.monospace(format!(
                 "eps_r {:.3}  sigma {:.3e}  mu_r {:.3}",
-                c.setup.epsilon_r[[k, j, i]],
-                c.setup.sigma_k[[k, j, i]],
-                c.setup.mu_r[[k, j, i]],
+                d.epsilon_r[[k, j, i]],
+                d.sigma_k[[k, j, i]],
+                d.mu_r[[k, j, i]],
             ));
             if let Some(owner) = cell.owner {
                 ui.horizontal(|ui| {
                     ui.monospace("owner");
                     if ui.link(scene.describe(owner)).clicked() {
-                        select = Some(Some(owner));
+                        select = Some(Some(owner.into()));
                     }
                 });
             }
@@ -1568,7 +1351,7 @@ Self {
         self.mesh_lines_ui(ui);
         self.circuit_ui(ui, render_state);
 
-        if let (Some(id), Some(c)) = (self.selected, &self.compiled) {
+        if let (Some(id), Some(r)) = (self.selected, self.report()) {
             ui.horizontal(|ui| {
                 ui.strong("Selection");
                 if ui.small_button("Clear").clicked() {
@@ -1579,7 +1362,13 @@ Self {
                 .id_salt("inspector_explain")
                 .show(ui, |ui| {
                     ui.add(
-                        egui::Label::new(egui::RichText::new(c.explain(id)).monospace().small())
+                        egui::Label::new(
+                            egui::RichText::new(
+                                r.trace(id).map_or_else(|| format!("{id}: not meshed"), |t| t.to_string()),
+                            )
+                            .monospace()
+                            .small(),
+                        )
                             .wrap_mode(egui::TextWrapMode::Extend),
                     );
                 });
@@ -1609,7 +1398,7 @@ Self {
 
     /// Bakes the compiled setup on the UI's GPU and starts reading back every R, C, and L.
     fn start_circuit_bake(&mut self, render_state: &egui_wgpu::RenderState) {
-        let Some(c) = &self.compiled else {
+        let Some(discrete) = self.discrete() else {
             return;
         };
         let ctx = GpuContext::from_device_queue(
@@ -1617,10 +1406,8 @@ Self {
             render_state.queue.clone(),
             PollMode::Manual,
         );
-        let started = c
-            .setup
+        let started = discrete
             .bake_simulation(ctx.stream(Some("geometry_circuit_bake")))
-            .map_err(ec_fdtd_geom::FdtdGeomError::from)
             .and_then(|sim| PendingCircuit::start(&sim).map(|p| (sim, p)));
         match started {
             Ok((sim, pending)) => {
@@ -1669,8 +1456,7 @@ Self {
     /// World-space glyph for an element: an edge's own segment, or a short segment through a
     /// face centre along its normal (the face's magnetic current direction).
     fn element_glyph(&self, faces: bool, axis: Axis3D, idx: Vector3<usize>) -> Option<(Vector3<f32>, Vector3<f32>)> {
-        let grid = self.compiled.as_ref()?.grid();
-        let lines = &grid.lines;
+        let lines = &self.report()?.grid.lines;
         let node = |a: Axis3D| lines.get_axis(a).get(*idx.get_axis(a)).copied();
         let mut p = Vector3::new(node(Axis3D::X)?, node(Axis3D::Y)?, node(Axis3D::Z)?);
         if !faces {
@@ -1743,7 +1529,7 @@ Self {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let busy = self.circuit.pending.is_some();
-                    let enabled = render_state.is_some() && self.compiled.is_some() && !busy;
+                    let enabled = render_state.is_some() && self.meshed.is_some() && !busy;
                     if ui
                         .add_enabled(enabled, egui::Button::new("Bake & read back"))
                         .on_hover_text(
@@ -1896,10 +1682,9 @@ Self {
     /// Per-cell colours for the current `color_by` mode (alpha from the material, so the
     /// dielectric opacity slider still applies), plus the legend. Empty in material mode.
     fn compute_cell_colors(&self) -> (Vec<u32>, Option<Legend>) {
-        let (Some(c), Some(scene)) = (&self.compiled, &self.scene) else {
+        let (Some((d, raster)), Some(scene)) = (&self.meshed, &self.scene) else {
             return (Vec::new(), None);
         };
-        let raster = &c.raster.raster;
         let visuals = self.effective_material_visuals();
         let alpha = |m: u16| visuals.get(m as usize).map_or(1.0, |v| v.color[3]);
         let pack = |m: u16, mut col: Rgba| {
@@ -1918,16 +1703,20 @@ Self {
                     .zip(raster.cell_owner.iter())
                     .map(|(&m, owner)| pack(m, owner.map_or([0.5, 0.5, 0.5, 1.0], entity_color)))
                     .collect();
-                let swatches = raster
-                    .owned_cell_counts()
-                    .into_iter()
-                    .filter(|(_, n)| n.volume > 0)
-                    .map(|(id, n)| (format!("{} ({} cells)", scene.describe(id), n.volume), entity_color(id)))
+                let mut counts = vec![0usize; scene.ops().len()];
+                for id in raster.cell_owner.iter().flatten() {
+                    counts[id.index()] += 1;
+                }
+                let swatches = scene
+                    .shape_ids()
+                    .zip(counts)
+                    .filter(|&(_, n)| n > 0)
+                    .map(|(id, n)| (format!("{} ({n} cells)", scene.describe(id)), entity_color(id)))
                     .collect();
                 (colors, Some(Legend::Swatches(swatches)))
             }
             ColorBy::Quantity(q) => {
-                let values = cell_quantity(c, q);
+                let values = cell_quantity(d, raster, q);
                 let log = q == CellQuantity::SigmaK;
                 let f = |v: f32| if log { v.max(SIGMA_FLOOR).log10() } else { v };
                 let (lo, hi) = solid_range(raster, &values).map_or((0.0, 1.0), |(a, b)| (f(a), f(b)));
@@ -2406,15 +2195,16 @@ Self {
                                     is_selected,
                                     format!(
                                         "{} {}",
-                                        self.painter_ops[idx].id, self.painter_ops[idx].label
+                                        SceneId::from(self.painter_ops[idx].id),
+                                        self.painter_ops[idx].label
                                     ),
                                 )
                                 .on_hover_text(format!(
-                                    "Entity {}, painter position {idx}",
-                                    self.painter_ops[idx].id
+                                    "{}, painter position {idx}",
+                                    SceneId::from(self.painter_ops[idx].id)
                                 ));
                             if lbl.clicked() {
-                                let id = self.painter_ops[idx].id;
+                                let id = SceneId::from(self.painter_ops[idx].id);
                                 self.select((!is_selected).then_some(id));
                             }
                             if lbl.hovered() {
@@ -2426,7 +2216,7 @@ Self {
                                 .clicked()
                             {
                                 focus_target = Some(item_aabb);
-                                self.select(Some(self.painter_ops[idx].id));
+                                self.select(Some(self.painter_ops[idx].id.into()));
                             }
                             if is_add {
                                 let solo_btn = ui
@@ -2462,7 +2252,7 @@ Self {
                     if let Some(ref err) = self.last_error {
                         ui.colored_label(egui::Color32::LIGHT_RED, err);
                     }
-                    for warn in &self.diagnostics.warnings {
+                    for warn in &self.warnings {
                         ui.colored_label(egui::Color32::from_rgb(235, 185, 75), format!("⚠ {warn}"));
                     }
                     if let Some(ref s) = self.summary {
@@ -2582,7 +2372,7 @@ mod tests {
             let name = preset.label();
             assert!(page.last_error.is_none(), "{name}: {:?}", page.last_error);
             let scene = page.scene.as_ref().unwrap();
-            let n_features = scene.feature_ids().len();
+            let n_features = scene.feature_ids().count();
             let feature_items = page
                 .inspector
                 .items
@@ -2597,12 +2387,12 @@ mod tests {
                 assert!(n_features > 0, "{name}: expected features");
             }
 
-            // Every selectable entity has an explanation and gizmos.
-            let ids: Vec<EntityId> =
-                scene.op_ids().iter().chain(scene.feature_ids()).copied().collect();
+            // Every selectable declaration has a trace and gizmos.
+            let ids: Vec<SceneId> =
+                scene.shape_ids().map(SceneId::from).chain(scene.feature_ids()).collect();
             for id in ids {
-                let c = page.compiled.as_ref().unwrap();
-                assert!(!c.explain(id).is_empty(), "{name}: {id}");
+                let report = page.report().unwrap();
+                assert!(report.trace(id).is_some(), "{name}: {id}");
                 page.select(Some(id));
                 assert!(!page.build_gizmos().is_empty(), "{name}: no gizmos for {id}");
             }
@@ -2614,11 +2404,11 @@ mod tests {
         let mut page = GeometryPage::unrendered(0);
         page.preset = GeometryPreset::DifferentialMicrostrip;
         page.rebuild_scene(None);
-        let c = page.compiled.as_ref().unwrap();
+        let grid = &page.report().unwrap().grid;
         for axis in Axis3D::ALL {
             assert_eq!(
                 page.mesh_lines[axis as usize].len(),
-                c.grid().lines.get_axis(axis).len()
+                grid.lines.get_axis(axis).len()
             );
         }
 
@@ -2629,11 +2419,11 @@ mod tests {
         let expected: usize = page.mesh_lines.iter().map(|l| 2 * l.len() - 1).sum();
         assert_eq!(rulers, expected);
 
-        let trace = page.scene.as_ref().unwrap().op_ids()[2];
+        let trace = SceneId::from(page.scene.as_ref().unwrap().shape_ids().nth(2).unwrap());
         page.select(Some(trace));
         page.show_lowered_gizmos = false;
         let with_sel = page.build_gizmos().segments.len();
-        let planes = entity_anchors(page.compiled.as_ref().unwrap().grid(), trace).len();
+        let planes = entity_anchors(&page.report().unwrap().grid, trace).len();
         assert!(planes >= 5, "a trace sheet anchors its plane and four edges: {planes}");
         // Selection box (12 edges, flat in z: 4) + 4 edges per anchor plane.
         assert!(with_sel >= rulers + 4 + 4 * planes, "{with_sel} vs {rulers} + planes {planes}");
@@ -2647,7 +2437,7 @@ mod tests {
         let mut page = GeometryPage::unrendered(0);
         page.preset = GeometryPreset::CoaxialViaTransition;
         page.rebuild_scene(None);
-        let raster = &page.compiled.as_ref().unwrap().raster.raster;
+        let raster = page.report().unwrap();
         let n = raster.cell_materials.len();
         let solid: Vec<bool> = raster.cell_materials.iter().map(|&m| m != 0).collect();
 
@@ -2738,13 +2528,13 @@ mod tests {
     fn circuit_glyphs_follow_the_slice_and_the_inspected_cell() {
         let mut page = GeometryPage::unrendered(0);
         page.rebuild_scene(None);
-        let size = page.compiled.as_ref().unwrap().setup.size;
+        let size = page.discrete().unwrap().size;
         page.circuit.arrays = Some((synthetic_circuit(size), page.scene_generation));
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
         let view = page.physical_view(400.0 / 300.0);
         page.hovered_cell = page.cell_at(&view, rect, rect.center());
         assert!(page.hovered_cell.is_some());
-        let lines = page.compiled.as_ref().unwrap().grid().lines.clone();
+        let lines = page.report().unwrap().grid.lines.clone();
         let on_line = |a: Axis3D, x: f32| {
             lines.get_axis(a).iter().any(|&l| (l as f32 - x).abs() <= 1e-6 * (1.0 + x.abs()))
         };

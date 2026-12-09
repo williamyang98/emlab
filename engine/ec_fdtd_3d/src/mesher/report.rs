@@ -125,6 +125,10 @@ pub struct MeshReport {
     pub lumped_sources: Vec<Vec<SceneId>>,
     /// Guideline violations, large snaps and shapes that lost all their cells.
     pub warnings: Vec<String>,
+    /// Subcell samples per cell (`subcell_samples³`).
+    pub samples_per_cell: u32,
+    /// Sample counts per material, by material id, for every cell that straddles materials.
+    pub mixed_cells: BTreeMap<[usize; 3], Vec<(MaterialId, u32)>>,
     traces: BTreeMap<SceneId, Trace>,
 }
 
@@ -246,6 +250,8 @@ impl MeshReport {
             grid,
             cell_materials: volume.materials,
             cell_owner: volume.owners,
+            samples_per_cell: volume.samples_per_cell,
+            mixed_cells: volume.mixed_cells,
             sheet_planes,
             pec_sheet_sources,
             lumped_sources,
@@ -270,6 +276,33 @@ impl MeshReport {
             .get([cell.z, cell.y, cell.x])
             .copied()
             .flatten()
+    }
+
+    /// The materials in `cell` and the share of its subcell samples each covers, largest first.
+    pub fn cell_composition(&self, cell: Vector3<usize>) -> Vec<(MaterialId, f32)> {
+        let total = self.samples_per_cell as f32;
+        let mut out: Vec<(MaterialId, f32)> = match self.mixed_cells.get(&[cell.z, cell.y, cell.x])
+        {
+            Some(mix) => mix.iter().map(|&(m, n)| (m, n as f32 / total)).collect(),
+            None => self
+                .cell_materials
+                .get([cell.z, cell.y, cell.x])
+                .map(|&m| vec![(MaterialId(m), 1.0)])
+                .unwrap_or_default(),
+        };
+        out.sort_by(|a, b| b.1.total_cmp(&a.1));
+        out
+    }
+
+    /// Share of each cell's subcell samples that hit its dominant material (`[nz, ny, nx]`): `1`
+    /// for a clean cell, lower where it straddles a material boundary.
+    pub fn dominant_fraction(&self) -> Array3<f32> {
+        let total = self.samples_per_cell as f32;
+        let mut out = Array3::from_elem(self.cell_materials.dim(), 1.0f32);
+        for (&idx, mix) in &self.mixed_cells {
+            out[idx] = mix.iter().map(|&(_, n)| n).max().unwrap_or(0) as f32 / total;
+        }
+        out
     }
 
     /// `true` when meshing raised no warnings.

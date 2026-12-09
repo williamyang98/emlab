@@ -1,4 +1,4 @@
-// Analytical CSG sphere-tracing raymarcher for `em_geom::GeometryScene`.
+// Analytical CSG sphere-tracing raymarcher for `ec_fdtd_3d::ContinuousScene`.
 // Supports dual-SDF opaque + translucent dielectrics, per-material visibility/opacity, and
 // per-op hide/highlight flags. Uses 2 storage buffers (ops + materials, @pitfall(PIT-001)).
 

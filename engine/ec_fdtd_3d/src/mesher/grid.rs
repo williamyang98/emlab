@@ -171,6 +171,58 @@ pub struct MeshGrid {
 }
 
 impl MeshGrid {
+    /// A uniform grid of `size` cells of `cell` from `origin`, with `boundary_cells` PML cells on
+    /// each face (inside `size`). Line `i` is exactly `origin + i * cell`; the two PML edges are
+    /// the only anchors. Mesh onto it with [`Mesher::mesh_onto`](crate::Mesher::mesh_onto).
+    pub fn uniform(
+        origin: Vector3<f64>,
+        cell: Vector3<f64>,
+        size: Vector3<usize>,
+        boundary_cells: FaceSpec<usize>,
+    ) -> FdtdResult<Self> {
+        let mut spacing = Vector3::new(Vec::new(), Vec::new(), Vec::new());
+        let mut lines = Vector3::new(Vec::new(), Vec::new(), Vec::new());
+        let mut anchors = Vector3::new(Vec::new(), Vec::new(), Vec::new());
+        for axis in Axis3D::ALL {
+            let (n, dx, o) = (
+                *size.get_axis(axis),
+                *cell.get_axis(axis),
+                *origin.get_axis(axis),
+            );
+            let (neg, pos) = boundary_cells.axis(axis);
+            if n == 0 || !dx.is_finite() || dx <= 0.0 || !o.is_finite() {
+                return Err(FdtdError::Meshing(format!(
+                    "uniform grid on {}: need size >= 1, finite cell > 0 and finite origin (got                      size {n}, cell {dx}, origin {o})",
+                    axis.label()
+                )));
+            }
+            if neg + pos >= n {
+                return Err(FdtdError::Meshing(format!(
+                    "uniform grid on {}: boundary cells {neg} + {pos} leave no interior in {n} cells",
+                    axis.label()
+                )));
+            }
+            let axis_lines: Vec<f64> = (0..=n).map(|i| o + i as f64 * dx).collect();
+            *anchors.get_axis_mut(axis) = [neg, n - pos]
+                .into_iter()
+                .map(|line| GridAnchor {
+                    coord: axis_lines[line],
+                    line,
+                    sources: vec![AnchorSource::Domain],
+                })
+                .collect();
+            *spacing.get_axis_mut(axis) = vec![dx; n];
+            *lines.get_axis_mut(axis) = axis_lines;
+        }
+        Ok(Self {
+            size,
+            spacing,
+            lines,
+            boundary_cells,
+            anchors,
+        })
+    }
+
     /// Coordinates within this distance of a grid line count as on it: `1e-6` of the smallest
     /// cell.
     pub fn tolerance(&self) -> f64 {

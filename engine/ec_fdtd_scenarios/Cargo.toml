@@ -10,9 +10,10 @@ rustfft = { workspace = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
-em_geom = { path = "../em_geom" }
-ec_fdtd_geom = { path = "../ec_fdtd_geom" }
 
 [dev-dependencies]
+# Old geometry pipeline, only for the `scene_equivalence` safety net.
+em_geom = { path = "../em_geom" }
+ec_fdtd_geom = { path = "../ec_fdtd_geom" }
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
