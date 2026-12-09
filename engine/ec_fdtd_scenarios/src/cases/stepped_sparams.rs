@@ -8,12 +8,12 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{DiscreteScene, SourceHandle, SourceSpec},
+    runner::{SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
-use ndarray::s;
 
+use crate::uniform_scene::{UniformScene, conductor, substrate};
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
@@ -196,6 +196,52 @@ pub struct SteppedMicrostripScenario {
     pulse: Vec<f32>,
 }
 
+impl SteppedMicrostripSpec {
+    /// The stepped line as a [`UniformScene`]: a volumetric ground, a full-width substrate and a
+    /// volumetric feed -> mismatched section -> feed trace.
+    pub fn scene(&self) -> Result<UniformScene, String> {
+        let n = self.grid_size();
+        let mut pml = PmlConfig::uniform(self.pml_x_cells);
+        pml.thickness.x = PmlFaceThickness::uniform(self.pml_x_cells);
+        pml.thickness.y = PmlFaceThickness::uniform(self.pml_y_cells);
+        pml.thickness.z = PmlFaceThickness::uniform(self.pml_z_cells);
+        let mut u = UniformScene::cubic(n, self.cell_size_m, pml)?;
+        let metal = conductor(self.conductor_sigma);
+        let tr_z = self.trace_z_range();
+        let feed_y = self.feed_y_range();
+        let step_x = self.step_x_range();
+
+        let parts = [
+            (
+                "ground",
+                metal.clone(),
+                u.cells(0..n.x, 0..n.y, self.ground_z_range()),
+            ),
+            (
+                "substrate",
+                substrate(self.epsilon_r),
+                u.cells(0..n.x, 0..n.y, self.substrate_z_range()),
+            ),
+            (
+                "feed_in",
+                metal.clone(),
+                u.cells(0..step_x.start, feed_y.clone(), tr_z.clone()),
+            ),
+            (
+                "section",
+                metal.clone(),
+                u.cells(step_x.clone(), self.section_y_range(), tr_z.clone()),
+            ),
+            ("feed_out", metal, u.cells(step_x.end..n.x, feed_y, tr_z)),
+        ];
+        for (label, material, shape) in parts {
+            let id = u.scene.add(material, shape);
+            u.scene.label(id, label);
+        }
+        Ok(u)
+    }
+}
+
 impl SteppedMicrostripScenario {
     pub fn build(
         stream: GpuStream,
@@ -203,46 +249,11 @@ impl SteppedMicrostripScenario {
     ) -> Result<(Simulation, Self), String> {
         let feed_hj = spec.feed_analytics()?;
         let section_hj = spec.section_analytics()?;
-        let size = spec.grid_size();
-        let dx = spec.cell_size_m;
-
-        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
-        let mut pml = PmlConfig::uniform(spec.pml_x_cells);
-        pml.thickness.x = PmlFaceThickness::uniform(spec.pml_x_cells);
-        pml.thickness.y = PmlFaceThickness::uniform(spec.pml_y_cells);
-        pml.thickness.z = PmlFaceThickness::uniform(spec.pml_z_cells);
-        setup.pml = pml;
-
-        let gnd_z = spec.ground_z_range();
         let sub_z = spec.substrate_z_range();
         let tr_z = spec.trace_z_range();
         let feed_y = spec.feed_y_range();
-        let sec_y = spec.section_y_range();
-        let step_x = spec.step_x_range();
 
-        setup
-            .sigma_k
-            .slice_mut(s![gnd_z.clone(), .., ..])
-            .fill(spec.conductor_sigma);
-        setup
-            .epsilon_r
-            .slice_mut(s![sub_z.clone(), .., ..])
-            .fill(spec.epsilon_r);
-
-        // Feed -> mismatched central section -> feed.
-        setup
-            .sigma_k
-            .slice_mut(s![tr_z.clone(), feed_y.clone(), 0..step_x.start])
-            .fill(spec.conductor_sigma);
-        setup
-            .sigma_k
-            .slice_mut(s![tr_z.clone(), sec_y.clone(), step_x.clone()])
-            .fill(spec.conductor_sigma);
-        setup
-            .sigma_k
-            .slice_mut(s![tr_z.clone(), feed_y.clone(), step_x.end..size.x])
-            .fill(spec.conductor_sigma);
-
+        let (setup, _) = spec.scene()?.mesh()?;
         let mut sim = setup.bake_simulation(stream)?;
         let dt = sim.dt();
         let src = sim.add_source(SourceSpec::new(

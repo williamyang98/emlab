@@ -9,6 +9,7 @@ pub mod cases;
 pub mod report;
 pub mod rf_math;
 pub mod setups;
+pub mod uniform_scene;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{

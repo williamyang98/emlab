@@ -3,16 +3,16 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
+    LumpedKind, Material,
     cpml::{PmlConfig, PmlFaceThickness},
     grid::FR4_EPSILON_R,
-    lumped::{LumpedElement, PecSheet},
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{DiscreteScene, SourceHandle, SourceSpec},
+    runner::{SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
-use ndarray::s;
 
+use crate::uniform_scene::{UniformScene, substrate};
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
@@ -104,11 +104,23 @@ pub struct LumpedLoadScenario {
     sub_z_mid: usize,
 }
 
-impl LumpedLoadScenario {
-    pub fn build(stream: GpuStream, spec: LumpedLoadSpec) -> Result<(Simulation, Self), String> {
-        let pml_x = 10usize;
-        let pml_y = 10usize;
-        let pml_z = 8usize;
+/// Cell indices of the lumped-load line, derived from the spec.
+struct Layout {
+    size: Vector3<usize>,
+    gnd_z: usize,
+    trace_z: usize,
+    y0: usize,
+    y1: usize,
+    source_x: usize,
+    port1_x: usize,
+    load_x: usize,
+}
+
+impl LumpedLoadSpec {
+    const PML: [usize; 3] = [10, 10, 8];
+
+    fn layout(&self) -> Layout {
+        let [pml_x, pml_y, pml_z] = Self::PML;
         let bottom_air = 2usize;
         let top_air = 12usize;
         let side_margin = 10usize;
@@ -118,74 +130,103 @@ impl LumpedLoadScenario {
         let port2_to_pml = 12usize;
 
         let nx = pml_x + source_margin_x + port1_from_source + port_sep + port2_to_pml + pml_x;
-        let ny = 2 * pml_y + 2 * side_margin + spec.trace_width_cells;
-        let nz = pml_z + bottom_air + spec.substrate_height_cells + top_air + pml_z;
-
+        let ny = 2 * pml_y + 2 * side_margin + self.trace_width_cells;
+        let nz = pml_z + bottom_air + self.substrate_height_cells + top_air + pml_z;
         let gnd_z = pml_z + bottom_air;
-        let trace_z = gnd_z + spec.substrate_height_cells;
-        let y0 = (ny - spec.trace_width_cells) / 2;
-        let y1 = y0 + spec.trace_width_cells;
-
+        let y0 = (ny - self.trace_width_cells) / 2;
         let source_x = pml_x + source_margin_x;
         let port1_x = source_x + port1_from_source;
-        let load_x = port1_x + port_sep + 4;
+        Layout {
+            size: Vector3::new(nx, ny, nz),
+            gnd_z,
+            trace_z: gnd_z + self.substrate_height_cells,
+            y0,
+            y1: y0 + self.trace_width_cells,
+            source_x,
+            port1_x,
+            load_x: port1_x + port_sep + 4,
+        }
+    }
 
-        let size = Vector3::new(nx, ny, nz);
-        let dx = spec.cell_size_m;
-        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
+    /// Where the launch port (and its matched source resistor) sits: the edges across the
+    /// substrate under the trace, `trace_width + 1` nodes wide.
+    fn port_edges(&self, l: &Layout, x: usize) -> ([usize; 3], [usize; 3]) {
+        (
+            [x, l.y0, l.gnd_z],
+            [1, self.trace_width_cells + 1, self.substrate_height_cells],
+        )
+    }
+
+    /// The line as a [`UniformScene`]: a full-width substrate, zero-thickness PEC ground and
+    /// trace, the matched source resistor and the far-end termination.
+    pub fn scene(&self) -> Result<UniformScene, String> {
+        let l = self.layout();
+        let n = l.size;
+        let [pml_x, pml_y, pml_z] = Self::PML;
         let mut pml = PmlConfig::uniform(pml_x);
         pml.thickness.x = PmlFaceThickness::uniform(pml_x);
         pml.thickness.y = PmlFaceThickness::uniform(pml_y);
         pml.thickness.z = PmlFaceThickness::uniform(pml_z);
-        setup.pml = pml;
+        let mut u = UniformScene::cubic(n, self.cell_size_m, pml)?;
 
-        setup
-            .epsilon_r
-            .slice_mut(s![gnd_z..trace_z, .., ..])
-            .fill(spec.epsilon_r);
-
-        // Zero-thickness 2D PEC ground plane and trace.
-        setup.add_pec_sheet(PecSheet::xy(gnd_z, 0..nx, 0..ny))?;
-
-        let trace_end_x = match spec.load {
-            LumpedLoadKind::InfiniteCpml => nx,
-            LumpedLoadKind::Resistor(_) | LumpedLoadKind::PecShort => load_x,
+        let sub = u.cells(0..n.x, 0..n.y, l.gnd_z..l.trace_z);
+        let id = u.scene.add(substrate(self.epsilon_r), sub);
+        u.scene.label(id, "substrate");
+        let ground = u.sheet_xy(l.gnd_z, 0..n.x, 0..n.y);
+        let id = u.scene.add(Material::pec(), ground);
+        u.scene.label(id, "ground");
+        let trace_end_x = match self.load {
+            LumpedLoadKind::InfiniteCpml => n.x,
+            LumpedLoadKind::Resistor(_) | LumpedLoadKind::PecShort => l.load_x,
         };
-        setup.add_pec_sheet(PecSheet::xy(trace_z, source_x..trace_end_x, y0..y1))?;
+        let trace = u.sheet_xy(l.trace_z, l.source_x..trace_end_x, l.y0..l.y1);
+        let id = u.scene.add(Material::pec(), trace);
+        u.scene.label(id, "trace");
 
-        // Matched 50-ohm lumped source resistor in parallel with launch source.
+        // Matched lumped source resistor in parallel with the launch source.
+        let (offset, size) = self.port_edges(&l, l.source_x);
+        let region = u.edge_region(Axis3D::Z, offset, size);
+        let id = u
+            .scene
+            .add_load(region, Axis3D::Z, LumpedKind::Resistor(self.source_ohms));
+        u.scene.label(id, "source_resistor");
+
+        // Far-end lumped termination.
+        let termination = match self.load {
+            LumpedLoadKind::InfiniteCpml => None,
+            LumpedLoadKind::Resistor(r_ohms) => Some(LumpedKind::Resistor(r_ohms)),
+            LumpedLoadKind::PecShort => Some(LumpedKind::Pec),
+        };
+        if let Some(kind) = termination {
+            let (offset, size) = self.port_edges(&l, l.load_x);
+            let region = u.edge_region(Axis3D::Z, offset, size);
+            let id = u.scene.add_load(region, Axis3D::Z, kind);
+            u.scene.label(id, "termination");
+        }
+        Ok(u)
+    }
+}
+
+impl LumpedLoadScenario {
+    pub fn build(stream: GpuStream, spec: LumpedLoadSpec) -> Result<(Simulation, Self), String> {
+        let l = spec.layout();
+        let Layout {
+            gnd_z,
+            trace_z,
+            y0,
+            y1,
+            source_x,
+            port1_x,
+            ..
+        } = l;
+        let dx = spec.cell_size_m;
         let port_box_size = Vector3::new(
             1,
             (spec.trace_width_cells + 1) as u32,
             spec.substrate_height_cells as u32,
         );
-        setup.add_lumped_element(LumpedElement::resistor(
-            Axis3D::Z,
-            Vector3::new(source_x as u32, y0 as u32, gnd_z as u32),
-            port_box_size,
-            spec.source_ohms,
-        ))?;
 
-        // Far-end lumped termination load.
-        match spec.load {
-            LumpedLoadKind::InfiniteCpml => {}
-            LumpedLoadKind::Resistor(r_ohms) => {
-                setup.add_lumped_element(LumpedElement::resistor(
-                    Axis3D::Z,
-                    Vector3::new(load_x as u32, y0 as u32, gnd_z as u32),
-                    port_box_size,
-                    r_ohms,
-                ))?;
-            }
-            LumpedLoadKind::PecShort => {
-                setup.add_lumped_element(LumpedElement::pec(
-                    Axis3D::Z,
-                    Vector3::new(load_x as u32, y0 as u32, gnd_z as u32),
-                    port_box_size,
-                ))?;
-            }
-        }
-
+        let (setup, _) = spec.scene()?.mesh()?;
         let mut sim = setup.bake_simulation(stream)?;
         let dt = sim.dt();
         let src = sim.add_source(SourceSpec::new(

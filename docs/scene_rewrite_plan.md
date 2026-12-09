@@ -1,6 +1,6 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
-Status: **done** (phases 1–5). Phase 6 is optional follow-up work.
+Status: **done** (phases 1–6). Moving scenarios onto graded meshes is open follow-up work.
 
 ## Goal
 
@@ -211,11 +211,39 @@ from `ec_fdtd_3d/src/cpml.rs` and `visualiser_ui/src/scene_pack.rs`. The equival
 (phases 3–4) is in the git history; the grid golden hashes in `tests/mesher.rs` still pin the
 old mesher's exact output.
 
-### 6. Later, optional: port the remaining hand-indexed scenarios
+### 6. Port the remaining hand-indexed scenarios
 
-- This happens one scenario at a time, re-baselining tolerances where the graded mesh shifts
-  results.
-- Scenarios that need an exact grid (CPML decay, solver checks) stay hand-built.
+Done, on each scenario's own uniform grid rather than a graded mesh, so nothing needed
+re-baselining.
+
+- `ec_fdtd_scenarios/src/uniform_scene.rs` has `UniformScene`, a `ContinuousScene` plus a
+  `MeshGrid::uniform` grid, the scenario's `PmlConfig` and an optional Courant number. Its helpers
+  place cells, `z` sheets and edge regions on grid lines. `mesh()` runs `Mesher::mesh_onto` and
+  then applies the scenario's PML.
+- Each geometry scenario declares its scene through `setups::single_ended_scene` /
+  `differential_scene` or a `scene()` method on its spec:
+  - `CoupledMicrostripSpec`
+  - `SteppedMicrostripSpec`
+  - `LumpedLoadSpec`
+  - `PatchAntennaSpec`
+  - `PlanarPhasedArraySpec`
+  - `SlotAntennaSpec`
+
+  The scene covers the shapes (labelled) and the lumped loads. Sources, voltage/current ports
+  and NTFF boxes stay index-based and are added after baking, since their values and polarity
+  are set per scenario.
+- `tests/scenario_fingerprints.rs` pins all 32 scenarios as they bake: size, `dt`, PML, PEC sheet
+  cells, lumped elements, sources, NTFF specs, the probe count, and every edge R/C and face L read
+  back from the GPU. Its hashes were recorded before the port and did not change.
+- These stay hand-built:
+  - the dipole (no geometry)
+  - the CPML lines (CPML check)
+  - the lumped RC/LC (solver checks)
+  - the 1D phased arrays (sources only)
+
+**Open:** move scenarios onto graded `Mesher::mesh` grids. That changes the fingerprints, needs
+re-baselined tolerances, and needs the sources and ports declared in the scene so they follow the
+mesh.
 
 ## Decisions
 

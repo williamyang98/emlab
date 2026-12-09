@@ -6,20 +6,21 @@
 //! against the closed-form Balanis planar Array Factor × rectangular patch Element Factor
 //! (C. A. Balanis, *Antenna Theory*, 4th ed., Ch. 6.10 & Ch. 14.2).
 
-use std::{f64::consts::PI, sync::Mutex};
+use std::{f64::consts::PI, ops::Range, sync::Mutex};
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedElement, NtffProbeHandle, NtffProbeSpec, PecSheet,
+    FarFieldResult, FarFieldTicket, LumpedKind, Material, NtffProbeHandle, NtffProbeSpec,
     cpml::PmlConfig,
     field_component::FieldComponent,
     probes::{ProbeHandle, ProbeSpec},
-    runner::{DiscreteScene, SourceHandle, SourceSpec},
+    runner::{SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
-use ndarray::{Array2, s};
+use ndarray::Array2;
 
+use crate::uniform_scene::{UniformScene, substrate};
 use crate::{
     Scenario,
     cases::phased_array::ArrayTaper,
@@ -312,6 +313,76 @@ pub struct PlanarPhasedArrayScenario {
     waveforms: Array2<f32>,
 }
 
+/// One patch of the planar array, in cells.
+struct ArrayElement {
+    mx: usize,
+    my: usize,
+    x: Range<usize>,
+    y: Range<usize>,
+    /// The (x, y) node of the vertical feed.
+    feed: [usize; 2],
+}
+
+impl PlanarPhasedArraySpec {
+    /// The patches row by row (`my` outer), each fed a quarter-length in from its `-x` edge.
+    fn elements(&self) -> impl Iterator<Item = ArrayElement> + '_ {
+        let (_, gnd_x0, _, gnd_y0, _, _, _) = self.grid_dims();
+        let d = self.spacing_cells();
+        let x_start = gnd_x0 + self.gnd_margin_xy;
+        let y_start = gnd_y0 + self.gnd_margin_xy;
+        let feed_dx = (self.patch_length_cells / 4).max(1);
+        let feed_dy = self.patch_width_cells / 2;
+        (0..self.ny_elements).flat_map(move |my| {
+            (0..self.nx_elements).map(move |mx| {
+                let x0 = x_start + mx * d;
+                let y0 = y_start + my * d;
+                ArrayElement {
+                    mx,
+                    my,
+                    x: x0..x0 + self.patch_length_cells,
+                    y: y0..y0 + self.patch_width_cells,
+                    feed: [x0 + feed_dx, y0 + feed_dy],
+                }
+            })
+        })
+    }
+
+    /// The array as a [`UniformScene`]: a substrate over a finite PEC ground, PEC patches, and a
+    /// 50 Ω feed resistor across the substrate under each patch.
+    pub fn scene(&self) -> Result<UniformScene, String> {
+        self.validate()?;
+        let (size, gnd_x0, gnd_x1, gnd_y0, gnd_y1, z_gnd, z_patch) = self.grid_dims();
+        let mut u = UniformScene::cubic(
+            size,
+            self.cell_size_m as f32,
+            PmlConfig::uniform(self.pml_cells),
+        )?;
+
+        let sub = u.cells(gnd_x0..gnd_x1, gnd_y0..gnd_y1, z_gnd..z_patch);
+        let id = u.scene.add(substrate(self.epsilon_r as f32), sub);
+        u.scene.label(id, "substrate");
+        let ground = u.sheet_xy(z_gnd, gnd_x0..gnd_x1, gnd_y0..gnd_y1);
+        let id = u.scene.add(Material::pec(), ground);
+        u.scene.label(id, "ground");
+
+        for e in self.elements() {
+            let patch = u.sheet_xy(z_patch, e.x, e.y);
+            let id = u.scene.add(Material::pec(), patch);
+            u.scene.label(id, format!("patch_{}_{}", e.mx, e.my));
+            let region = u.edge_region(
+                Axis3D::Z,
+                [e.feed[0], e.feed[1], z_gnd],
+                [1, 1, self.substrate_height_cells],
+            );
+            let id = u
+                .scene
+                .add_load(region, Axis3D::Z, LumpedKind::Resistor(50.0));
+            u.scene.label(id, format!("feed_{}_{}", e.mx, e.my));
+        }
+        Ok(u)
+    }
+}
+
 impl PlanarPhasedArrayScenario {
     pub fn build(
         stream: GpuStream,
@@ -319,47 +390,13 @@ impl PlanarPhasedArrayScenario {
     ) -> Result<(Simulation, Self), String> {
         spec.validate()?;
         let (size, gnd_x0, gnd_x1, gnd_y0, gnd_y1, z_gnd, z_patch) = spec.grid_dims();
-        let dx = spec.cell_size_m as f32;
-
-        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
-        setup.pml = PmlConfig::uniform(spec.pml_cells);
-
-        // Dielectric substrate slab over the ground plane footprint
-        setup
-            .epsilon_r
-            .slice_mut(s![z_gnd..z_patch, gnd_y0..gnd_y1, gnd_x0..gnd_x1])
-            .fill(spec.epsilon_r as f32);
-
-        // Continuous finite PEC ground plane
-        setup.add_pec_sheet(PecSheet::xy(z_gnd, gnd_x0..gnd_x1, gnd_y0..gnd_y1))?;
-
         let d = spec.spacing_cells();
-        let x_start = gnd_x0 + spec.gnd_margin_xy;
-        let y_start = gnd_y0 + spec.gnd_margin_xy;
-        let feed_dx = (spec.patch_length_cells / 4).max(1);
-        let feed_dy = spec.patch_width_cells / 2;
+        let feed_coords: Vec<_> = spec
+            .elements()
+            .map(|e| (e.mx, e.my, e.feed[0], e.feed[1]))
+            .collect();
 
-        let mut feed_coords = Vec::with_capacity(spec.nx_elements * spec.ny_elements);
-        for my in 0..spec.ny_elements {
-            let py0 = y_start + my * d;
-            let py1 = py0 + spec.patch_width_cells;
-            for mx in 0..spec.nx_elements {
-                let px0 = x_start + mx * d;
-                let px1 = px0 + spec.patch_length_cells;
-                setup.add_pec_sheet(PecSheet::xy(z_patch, px0..px1, py0..py1))?;
-
-                let fx = px0 + feed_dx;
-                let fy = py0 + feed_dy;
-                setup.add_lumped_element(LumpedElement::resistor(
-                    Axis3D::Z,
-                    Vector3::new(fx as u32, fy as u32, z_gnd as u32),
-                    Vector3::new(1, 1, spec.substrate_height_cells as u32),
-                    50.0,
-                ))?;
-                feed_coords.push((mx, my, fx, fy));
-            }
-        }
-
+        let (setup, _) = spec.scene()?.mesh()?;
         let mut sim = setup.bake_simulation(stream)?;
 
         let mut sources = Vec::with_capacity(feed_coords.len());

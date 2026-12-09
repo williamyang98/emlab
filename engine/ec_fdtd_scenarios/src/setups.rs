@@ -10,7 +10,8 @@ use ec_fdtd_3d::{
     runner::{DiscreteScene, SourceSpec},
 };
 use gpu_common::primitives::Axis3D;
-use ndarray::s;
+
+use crate::uniform_scene::{UniformScene, conductor, substrate};
 
 pub use ec_fdtd_3d::grid::{AIR_EPSILON_R, COPPER_SIGMA, FR4_EPSILON_R, VACUUM_MU_R};
 
@@ -334,33 +335,33 @@ impl SingleEndedPairConfig {
     }
 }
 
+/// The single-ended microstrip as a [`UniformScene`]: a volumetric ground, a full-width
+/// substrate and a volumetric trace, on the config's uniform grid.
+pub fn single_ended_scene(config: &SingleEndedPairConfig) -> Result<UniformScene, String> {
+    config.validate()?;
+    let n = config.size;
+    let mut u = UniformScene::new(n, config.cell_spacing, config.pml.clone())?;
+    let metal = conductor(config.conductor_sigma);
+    let ground = u.cells(0..n.x, 0..n.y, config.ground_z_range());
+    let sub = u.cells(0..n.x, 0..n.y, config.substrate_z_range());
+    let trace = u.cells(0..n.x, config.trace_y_range(), config.trace_z_range());
+    let id = u.scene.add(metal.clone(), ground);
+    u.scene.label(id, "ground");
+    let id = u.scene.add(substrate(config.substrate_epsilon_r), sub);
+    u.scene.label(id, "substrate");
+    let id = u.scene.add(metal, trace);
+    u.scene.label(id, "trace");
+    Ok(u)
+}
+
 /// Builds a pure-CPU single-ended microstrip [`DiscreteScene`] and launch port [`SourceSpec`].
 pub fn create_single_ended_pair(
     config: &SingleEndedPairConfig,
 ) -> Result<(DiscreteScene, Vec<SourceSpec>), String> {
-    config.validate()?;
-
-    let gnd_z = config.ground_z_range();
+    let (setup, _) = single_ended_scene(config)?.mesh()?;
     let sub_z = config.substrate_z_range();
-    let trace_z = config.trace_z_range();
     let trace_y = config.trace_y_range();
     let port_x = config.port_x();
-
-    let mut setup = DiscreteScene::uniform(config.size, config.cell_spacing)?;
-    setup.pml = config.pml.clone();
-
-    setup
-        .sigma_k
-        .slice_mut(s![gnd_z.clone(), .., ..])
-        .fill(config.conductor_sigma);
-    setup
-        .epsilon_r
-        .slice_mut(s![sub_z.clone(), .., ..])
-        .fill(config.substrate_epsilon_r);
-    setup
-        .sigma_k
-        .slice_mut(s![trace_z.clone(), trace_y.clone(), ..])
-        .fill(config.conductor_sigma);
 
     let source = SourceSpec::new(
         "single_ended_port",
@@ -428,39 +429,39 @@ impl DifferentialPairConfig {
     }
 }
 
+/// The coupled differential microstrip as a [`UniformScene`]: a volumetric ground, a full-width
+/// substrate and two volumetric traces, on the config's uniform grid.
+pub fn differential_scene(config: &DifferentialPairConfig) -> Result<UniformScene, String> {
+    config.validate()?;
+    let n = config.size;
+    let mut u = UniformScene::new(n, config.cell_spacing, config.pml.clone())?;
+    let metal = conductor(config.conductor_sigma);
+    let tz = config.trace_z_range();
+    let ground = u.cells(0..n.x, 0..n.y, config.ground_z_range());
+    let sub = u.cells(0..n.x, 0..n.y, config.substrate_z_range());
+    let neg = u.cells(0..n.x, config.neg_trace_y_range(), tz.clone());
+    let pos = u.cells(0..n.x, config.pos_trace_y_range(), tz);
+    let id = u.scene.add(metal.clone(), ground);
+    u.scene.label(id, "ground");
+    let id = u.scene.add(substrate(config.substrate_epsilon_r), sub);
+    u.scene.label(id, "substrate");
+    let id = u.scene.add(metal.clone(), neg);
+    u.scene.label(id, "trace_neg");
+    let id = u.scene.add(metal, pos);
+    u.scene.label(id, "trace_pos");
+    Ok(u)
+}
+
 /// Builds a pure-CPU coupled differential microstrip [`DiscreteScene`] and opposite-polarity
 /// [`SourceSpec`]s.
 pub fn create_differential_pair(
     config: &DifferentialPairConfig,
 ) -> Result<(DiscreteScene, Vec<SourceSpec>), String> {
-    config.validate()?;
-
-    let gnd_z = config.ground_z_range();
+    let (setup, _) = differential_scene(config)?.mesh()?;
     let sub_z = config.substrate_z_range();
-    let trace_z = config.trace_z_range();
     let neg_y = config.neg_trace_y_range();
     let pos_y = config.pos_trace_y_range();
     let port_x = config.port_x();
-
-    let mut setup = DiscreteScene::uniform(config.size, config.cell_spacing)?;
-    setup.pml = config.pml.clone();
-
-    setup
-        .sigma_k
-        .slice_mut(s![gnd_z.clone(), .., ..])
-        .fill(config.conductor_sigma);
-    setup
-        .epsilon_r
-        .slice_mut(s![sub_z.clone(), .., ..])
-        .fill(config.substrate_epsilon_r);
-    setup
-        .sigma_k
-        .slice_mut(s![trace_z.clone(), neg_y.clone(), ..])
-        .fill(config.conductor_sigma);
-    setup
-        .sigma_k
-        .slice_mut(s![trace_z.clone(), pos_y.clone(), ..])
-        .fill(config.conductor_sigma);
 
     let source_pos = SourceSpec::new(
         "differential_port_pos",

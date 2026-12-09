@@ -10,16 +10,17 @@ use std::ops::Range;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
+    Material,
     cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
-    lumped::PecSheet,
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{DiscreteScene, SourceHandle, SourceSpec},
+    runner::{SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
-use ndarray::{Array2, s};
+use ndarray::Array2;
 
+use crate::uniform_scene::{UniformScene, conductor, substrate};
 use crate::{
     Scenario, reflection_steps,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
@@ -364,6 +365,54 @@ pub struct CoupledMicrostripScenario {
     pulse: Vec<f32>,
 }
 
+impl CoupledMicrostripSpec {
+    /// The coupled pair as a [`UniformScene`]: a full-width substrate with either zero-thickness
+    /// PEC ground and traces on its faces or volumetric conductors below and above it.
+    pub fn scene(&self) -> Result<UniformScene, String> {
+        self.validate()?;
+        let n = self.grid_size();
+        let pml = PmlConfig {
+            thickness: Vector3::new(
+                PmlFaceThickness::uniform(self.pml_x_cells),
+                PmlFaceThickness::uniform(self.pml_y_cells),
+                PmlFaceThickness::uniform(self.pml_z_cells),
+            ),
+            epsilon_r_eff: (0.5 * (self.epsilon_r + 1.0)).max(1.0),
+            ..PmlConfig::default()
+        };
+        let mut u = UniformScene::cubic(n, self.cell_size_m, pml)?;
+        let sub_z = self.substrate_z_range();
+        let tr_z = self.trace_z_range();
+        let (tr_a_y, tr_b_y) = self.trace_y_ranges();
+
+        let sub = u.cells(0..n.x, 0..n.y, sub_z.clone());
+        let id = u.scene.add(substrate(self.epsilon_r), sub);
+        u.scene.label(id, "substrate");
+        let (metal, ground, trace_a, trace_b) = if self.use_pec_sheets {
+            (
+                Material::pec(),
+                u.sheet_xy(sub_z.start, 0..n.x, 0..n.y),
+                u.sheet_xy(sub_z.end, 0..n.x, tr_a_y),
+                u.sheet_xy(sub_z.end, 0..n.x, tr_b_y),
+            )
+        } else {
+            (
+                conductor(self.conductor_sigma),
+                u.cells(0..n.x, 0..n.y, self.ground_z_range()),
+                u.cells(0..n.x, tr_a_y, tr_z.clone()),
+                u.cells(0..n.x, tr_b_y, tr_z),
+            )
+        };
+        let id = u.scene.add(metal.clone(), ground);
+        u.scene.label(id, "ground");
+        let id = u.scene.add(metal.clone(), trace_a);
+        u.scene.label(id, "trace_a");
+        let id = u.scene.add(metal, trace_b);
+        u.scene.label(id, "trace_b");
+        Ok(u)
+    }
+}
+
 impl CoupledMicrostripScenario {
     pub fn build(
         stream: GpuStream,
@@ -371,50 +420,11 @@ impl CoupledMicrostripScenario {
     ) -> Result<(Simulation, Self), String> {
         spec.validate()?;
         let expected = spec.expected_analytics()?;
-        let size = spec.grid_size();
-        let mut setup = DiscreteScene::uniform(
-            size,
-            Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m),
-        )?;
-        setup.pml = PmlConfig {
-            thickness: Vector3::new(
-                PmlFaceThickness::uniform(spec.pml_x_cells),
-                PmlFaceThickness::uniform(spec.pml_y_cells),
-                PmlFaceThickness::uniform(spec.pml_z_cells),
-            ),
-            epsilon_r_eff: (0.5 * (spec.epsilon_r + 1.0)).max(1.0),
-            ..PmlConfig::default()
-        };
-
         let sub_z = spec.substrate_z_range();
-        let gnd_z = spec.ground_z_range();
         let tr_z = spec.trace_z_range();
         let (tr_a_y, tr_b_y) = spec.trace_y_ranges();
 
-        setup
-            .epsilon_r
-            .slice_mut(s![sub_z.clone(), .., ..])
-            .fill(spec.epsilon_r);
-
-        if spec.use_pec_sheets {
-            setup.add_pec_sheet(PecSheet::xy(sub_z.start, 0..size.x, 0..size.y))?;
-            setup.add_pec_sheet(PecSheet::xy(sub_z.end, 0..size.x, tr_a_y.clone()))?;
-            setup.add_pec_sheet(PecSheet::xy(sub_z.end, 0..size.x, tr_b_y.clone()))?;
-        } else {
-            setup
-                .sigma_k
-                .slice_mut(s![gnd_z.clone(), .., ..])
-                .fill(spec.conductor_sigma);
-            setup
-                .sigma_k
-                .slice_mut(s![tr_z.clone(), tr_a_y.clone(), ..])
-                .fill(spec.conductor_sigma);
-            setup
-                .sigma_k
-                .slice_mut(s![tr_z.clone(), tr_b_y.clone(), ..])
-                .fill(spec.conductor_sigma);
-        }
-
+        let (setup, _) = spec.scene()?.mesh()?;
         let mut sim = setup.bake_simulation(stream)?;
         let dt = sim.dt();
 

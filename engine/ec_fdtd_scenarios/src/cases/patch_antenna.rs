@@ -15,14 +15,13 @@ use std::sync::Mutex;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedElement, MicrostripPortSpec, NtffProbeHandle,
-    NtffProbeSpec, PecSheet, PortProbe, ProbeHandle, DiscreteScene, Simulation, SourceHandle,
-    SourceSpec,
+    FarFieldResult, FarFieldTicket, LumpedKind, Material, MicrostripPortSpec, NtffProbeHandle,
+    NtffProbeSpec, PortProbe, ProbeHandle, Simulation, SourceHandle, SourceSpec,
     cpml::PmlConfig,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
-use ndarray::s;
 
+use crate::uniform_scene::{UniformScene, substrate};
 use crate::{
     Scenario,
     report::{
@@ -208,70 +207,79 @@ pub struct PatchAntennaScenario {
     cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult, Option<FarFieldResult>)>>,
 }
 
+impl PatchAntennaSpec {
+    /// The antenna as a [`UniformScene`]: a substrate over a finite PEC ground, the inset-fed
+    /// patch and its feed trace as PEC sheets, and the matched Norton source resistor.
+    pub fn scene(&self) -> Result<UniformScene, String> {
+        let mut u = UniformScene::cubic(
+            self.grid_size(),
+            self.cell_size_m as f32,
+            PmlConfig::uniform(self.pml_cells),
+        )?;
+        let gx = self.gnd_x_range();
+        let gy = self.gnd_y_range();
+        let px = self.patch_x_range();
+        let py = self.patch_y_range();
+        let fy = self.feed_y_range();
+        let z_gnd = self.z_gnd();
+        let z_patch = self.z_patch();
+
+        // Finite dielectric substrate over the finite ground plane
+        let sub = u.cells(gx.clone(), gy.clone(), z_gnd..z_patch);
+        let id = u.scene.add(substrate(self.epsilon_r as f32), sub);
+        u.scene.label(id, "substrate");
+        let mut sheets = vec![("ground", u.sheet_xy(z_gnd, gx, gy))];
+
+        // Inset-fed rectangular patch + 50-ohm microstrip feed trace (up to 4 PEC sheets)
+        let inset_x = px.start
+            + self
+                .inset_length_cells
+                .min(self.patch_length_cells.saturating_sub(1));
+        sheets.push((
+            "feed",
+            u.sheet_xy(z_patch, self.source_x()..inset_x, fy.clone()),
+        ));
+        sheets.push(("patch", u.sheet_xy(z_patch, inset_x..px.end, py.clone())));
+        if self.inset_length_cells > 0 {
+            let left_y1 = fy.start.saturating_sub(self.inset_gap_cells);
+            let right_y0 = fy.end + self.inset_gap_cells;
+            if left_y1 > py.start {
+                let flank = u.sheet_xy(z_patch, px.start..inset_x, py.start..left_y1);
+                sheets.push(("patch_flank_neg", flank));
+            }
+            if py.end > right_y0 {
+                let flank = u.sheet_xy(z_patch, px.start..inset_x, right_y0..py.end);
+                sheets.push(("patch_flank_pos", flank));
+            }
+        }
+        for (label, sheet) in sheets {
+            let id = u.scene.add(Material::pec(), sheet);
+            u.scene.label(id, label);
+        }
+
+        // Matched 50-ohm Norton source termination across the substrate at x = source_x
+        let region = u.edge_region(
+            Axis3D::Z,
+            [self.source_x(), fy.start, z_gnd],
+            [1, self.feed_width_cells + 1, self.substrate_height_cells],
+        );
+        let id = u.scene.add_load(
+            region,
+            Axis3D::Z,
+            LumpedKind::Resistor(self.z_ref_ohms as f32),
+        );
+        u.scene.label(id, "source_resistor");
+        Ok(u)
+    }
+}
+
 impl PatchAntennaScenario {
     pub fn build(spec: PatchAntennaSpec, stream: GpuStream) -> Result<(Simulation, Self), String> {
-        let size = spec.grid_size();
-        let dx = spec.cell_size_m as f32;
-        let mut setup =
-            DiscreteScene::uniform(size, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
-        setup.pml = PmlConfig::uniform(spec.pml_cells);
-
-        let gx = spec.gnd_x_range();
-        let gy = spec.gnd_y_range();
-        let px = spec.patch_x_range();
-        let py = spec.patch_y_range();
         let fy = spec.feed_y_range();
         let z_gnd = spec.z_gnd();
         let z_patch = spec.z_patch();
 
-        // Finite dielectric substrate over the finite ground plane
-        setup
-            .epsilon_r
-            .slice_mut(s![z_gnd..z_patch, gy.clone(), gx.clone()])
-            .fill(spec.epsilon_r as f32);
-
-        // Zero-thickness PEC ground plane
-        setup
-            .add_pec_sheet(PecSheet::xy(z_gnd, gx.clone(), gy.clone()))
-            .map_err(|e| e.to_string())?;
-
-        // Inset-fed rectangular patch + 50-ohm microstrip feed trace (up to 4 PEC sheets)
-        let inset_x = px.start + spec.inset_length_cells.min(spec.patch_length_cells.saturating_sub(1));
-        setup
-            .add_pec_sheet(PecSheet::xy(z_patch, spec.source_x()..inset_x, fy.clone()))
-            .map_err(|e| e.to_string())?;
-        setup
-            .add_pec_sheet(PecSheet::xy(z_patch, inset_x..px.end, py.clone()))
-            .map_err(|e| e.to_string())?;
-        if spec.inset_length_cells > 0 {
-            let left_y1 = fy.start.saturating_sub(spec.inset_gap_cells);
-            let right_y0 = fy.end + spec.inset_gap_cells;
-            if left_y1 > py.start {
-                setup
-                    .add_pec_sheet(PecSheet::xy(z_patch, px.start..inset_x, py.start..left_y1))
-                    .map_err(|e| e.to_string())?;
-            }
-            if py.end > right_y0 {
-                setup
-                    .add_pec_sheet(PecSheet::xy(z_patch, px.start..inset_x, right_y0..py.end))
-                    .map_err(|e| e.to_string())?;
-            }
-        }
-
-        // Matched 50-ohm Norton source termination across the substrate at x = source_x
-        setup
-            .add_lumped_element(LumpedElement::resistor(
-                Axis3D::Z,
-                Vector3::new(spec.source_x() as u32, fy.start as u32, z_gnd as u32),
-                Vector3::new(
-                    1,
-                    (spec.feed_width_cells + 1) as u32,
-                    spec.substrate_height_cells as u32,
-                ),
-                spec.z_ref_ohms as f32,
-            ))
-            .map_err(|e| e.to_string())?;
-
+        let (setup, _) = spec.scene()?.mesh()?;
         let mut sim = setup.bake_simulation(stream).map_err(|e| e.to_string())?;
         let dt = sim.dt();
 

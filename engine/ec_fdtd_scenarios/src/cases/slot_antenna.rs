@@ -16,11 +16,12 @@ use std::sync::Mutex;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedElement, NtffProbeHandle, NtffProbeSpec, PecSheet,
-    ProbeHandle, ProbeSpec, DiscreteScene, Simulation, SourceHandle, SourceSpec, cpml::PmlConfig,
+    FarFieldResult, FarFieldTicket, LumpedKind, Material, NtffProbeHandle, NtffProbeSpec,
+    ProbeHandle, ProbeSpec, Simulation, SourceHandle, SourceSpec, cpml::PmlConfig,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
+use crate::uniform_scene::UniformScene;
 use crate::{
     Scenario,
     report::{
@@ -182,52 +183,66 @@ pub struct SlotAntennaScenario {
     cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult, Option<FarFieldResult>)>>,
 }
 
+impl SlotAntennaSpec {
+    /// The antenna as a [`UniformScene`]: a PEC plate with a rectangular slot (four sheets around
+    /// the open aperture) and the matched Norton feed resistor across the slot at its centre.
+    pub fn scene(&self) -> Result<UniformScene, String> {
+        self.validate()?;
+        let mut u = UniformScene::cubic(
+            self.grid_size(),
+            self.cell_size_m as f32,
+            PmlConfig::uniform(self.pml_cells),
+        )?;
+        u.courant_number = Some(0.99);
+        let px = self.plate_x_range();
+        let py = self.plate_y_range();
+        let sx = self.slot_x_range();
+        let sy = self.slot_y_range();
+        let zp = self.z_plate();
+
+        let sheets = [
+            (
+                "plate_neg_y",
+                u.sheet_xy(zp, px.clone(), py.start..sy.start),
+            ),
+            ("plate_pos_y", u.sheet_xy(zp, px.clone(), sy.end..py.end)),
+            (
+                "plate_neg_x",
+                u.sheet_xy(zp, px.start..sx.start, sy.clone()),
+            ),
+            ("plate_pos_x", u.sheet_xy(zp, sx.end..px.end, sy.clone())),
+        ];
+        for (label, sheet) in sheets {
+            let id = u.scene.add(Material::pec(), sheet);
+            u.scene.label(id, label);
+        }
+
+        let region = u.edge_region(
+            Axis3D::Y,
+            [self.feed_x(), sy.start, zp],
+            [1, self.slot_width_cells, 1],
+        );
+        let id = u.scene.add_load(
+            region,
+            Axis3D::Y,
+            LumpedKind::Resistor(self.z_ref_ohms as f32),
+        );
+        u.scene.label(id, "feed_resistor");
+        Ok(u)
+    }
+}
+
 impl SlotAntennaScenario {
     pub fn build(spec: SlotAntennaSpec, stream: GpuStream) -> Result<(Simulation, Self), String> {
         spec.validate()?;
 
-        let sz = spec.grid_size();
-        let dx = spec.cell_size_m as f32;
-        let mut setup =
-            DiscreteScene::uniform(sz, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
-        setup.pml = PmlConfig::uniform(spec.pml_cells);
-        setup.set_courant_number(0.99).map_err(|e| e.to_string())?;
-        let dt = setup.dt;
-
-        let px = spec.plate_x_range();
-        let py = spec.plate_y_range();
-        let sx = spec.slot_x_range();
         let sy = spec.slot_y_range();
         let zp = spec.z_plate();
-
-        // Compose the slotted XY PEC plate from 4 non-overlapping PecSheet rectangles so the
-        // rectangular aperture [sx, sy] at z = zp remains completely open.
-        setup
-            .add_pec_sheet(PecSheet::xy(zp, px.clone(), py.start..sy.start))
-            .map_err(|e| e.to_string())?;
-        setup
-            .add_pec_sheet(PecSheet::xy(zp, px.clone(), sy.end..py.end))
-            .map_err(|e| e.to_string())?;
-        setup
-            .add_pec_sheet(PecSheet::xy(zp, px.start..sx.start, sy.clone()))
-            .map_err(|e| e.to_string())?;
-        setup
-            .add_pec_sheet(PecSheet::xy(zp, sx.end..px.end, sy.clone()))
-            .map_err(|e| e.to_string())?;
-
-        // Matched Norton feed across the slot gap along Y at the slot center (feed_x, sy, zp).
-        let feed_x = spec.feed_x();
-        let feed_off = Vector3::new(feed_x as u32, sy.start as u32, zp as u32);
+        let feed_off = Vector3::new(spec.feed_x() as u32, sy.start as u32, zp as u32);
         let feed_sz = Vector3::new(1u32, spec.slot_width_cells as u32, 1u32);
-        setup
-            .add_lumped_element(LumpedElement::resistor(
-                Axis3D::Y,
-                feed_off,
-                feed_sz,
-                spec.z_ref_ohms as f32,
-            ))
-            .map_err(|e| e.to_string())?;
 
+        let (setup, _) = spec.scene()?.mesh()?;
+        let dt = setup.dt;
         let mut sim = setup
             .bake_simulation(stream)
             .map_err(|e| e.to_string())?;
