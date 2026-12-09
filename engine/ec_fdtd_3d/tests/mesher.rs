@@ -604,3 +604,70 @@ fn problems_are_reported_or_rejected() {
     let err = Mesher::new(10e9).mesh(&scene).unwrap_err().to_string();
     assert!(err.contains("shape #0"), "{err}");
 }
+
+#[test]
+fn mesh_onto_checks_sampling_and_skips_grid_guidelines() {
+    let mm = 1e-3;
+    let mut scene = ContinuousScene::new();
+    scene.add(ceramic(), Shape::cuboid([0.0; 3], [4.0 * mm; 3]));
+    let grid = || {
+        MeshGrid::uniform(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(mm, mm, mm),
+            Vector3::new(8, 8, 8),
+            FaceSpec::uniform(2),
+        )
+        .unwrap()
+    };
+
+    let bad = Mesher::new(10e9)
+        .subcell_samples(0)
+        .mesh_onto(&scene, grid());
+    assert!(bad.is_err(), "subcell_samples = 0 must be rejected");
+
+    // rf_band's PML and padding would warn about clearance, but they do not apply here.
+    let (_, report) = Mesher::rf_band(1e9, 10e9)
+        .mesh_onto(&scene, grid())
+        .unwrap();
+    assert!(report.is_clean(), "{:?}", report.warnings);
+}
+
+#[test]
+fn removing_a_solid_leaves_sheets_on_its_faces() {
+    let mm = 1e-3;
+    let grid = || {
+        MeshGrid::uniform(
+            Vector3::new(0.0, 0.0, 0.0),
+            Vector3::new(mm, mm, mm),
+            Vector3::new(8, 8, 8),
+            FaceSpec::uniform(0),
+        )
+        .unwrap()
+    };
+    let sheet = || Shape::sheet_xy(4.0 * mm, (2.0 * mm, 6.0 * mm), (2.0 * mm, 6.0 * mm));
+    let pec_cells = |scene: &ContinuousScene| {
+        let (d, _) = Mesher::new(10e9).mesh_onto(scene, grid()).unwrap();
+        d.pec_sheets
+            .iter()
+            .map(|s| s.u_range.len() * s.v_range.len())
+            .sum::<usize>()
+    };
+
+    // A cavity whose top face is the sheet's plane leaves the sheet whole.
+    let mut touching = ContinuousScene::new();
+    touching.add(Material::pec(), sheet());
+    touching.remove(Shape::cuboid(
+        [1.0 * mm, 1.0 * mm, 1.0 * mm],
+        [7.0 * mm, 7.0 * mm, 4.0 * mm],
+    ));
+    assert_eq!(pec_cells(&touching), 16);
+
+    // A solid that encloses the sheet still carves it.
+    let mut enclosing = ContinuousScene::new();
+    enclosing.add(Material::pec(), sheet());
+    enclosing.remove(Shape::cuboid(
+        [1.0 * mm, 1.0 * mm, 3.0 * mm],
+        [7.0 * mm, 7.0 * mm, 5.0 * mm],
+    ));
+    assert_eq!(pec_cells(&enclosing), 0);
+}

@@ -248,19 +248,21 @@ impl Mesher {
     /// Meshes `scene`: generates the grid, rasterises the shapes, and snaps every feature.
     pub fn mesh(&self, scene: &ContinuousScene) -> FdtdResult<(DiscreteScene, MeshReport)> {
         let grid = self.grid(scene)?;
-        rasterise::discretise(self, scene, grid)
+        rasterise::discretise(self, scene, grid, self.guideline_warnings())
     }
 
     /// Discretises `scene` onto a given `grid` (for example [`MeshGrid::uniform`]) instead of
     /// generating one: only the sampling settings, `courant_number` and the grid's own boundary
-    /// cells apply. Scenes that must reproduce a hand-indexed grid exactly use this.
+    /// cells apply, so the report carries no grid-generation guideline warnings. Scenes that must
+    /// reproduce a hand-indexed grid exactly use this.
     pub fn mesh_onto(
         &self,
         scene: &ContinuousScene,
         grid: MeshGrid,
     ) -> FdtdResult<(DiscreteScene, MeshReport)> {
         scene.validate()?;
-        rasterise::discretise(self, scene, grid)
+        self.validate_sampling()?;
+        rasterise::discretise(self, scene, grid, Vec::new())
     }
 
     /// Generates only the grid for `scene`.
@@ -320,9 +322,7 @@ impl Mesher {
                 return fail(format!("padding on {} must be >= 0", axis.label()));
             }
         }
-        if self.subcell_samples == 0 {
-            return fail("subcell_samples must be >= 1".to_owned());
-        }
+        self.validate_sampling()?;
         for (i, r) in self.refinements.iter().enumerate() {
             let bad = match r.limit {
                 Limit::MaxStep(s) => !positive(s),
@@ -332,6 +332,17 @@ impl Mesher {
             if bad || missing {
                 return fail(format!("refinement {i} is invalid: {r:?}"));
             }
+        }
+        Ok(())
+    }
+
+    /// Checks the settings that apply when discretising onto any grid.
+    fn validate_sampling(&self) -> FdtdResult<()> {
+        if self.subcell_samples == 0 {
+            return Err(FdtdError::Meshing("subcell_samples must be >= 1".to_owned()));
+        }
+        if !self.sheet_tolerance.is_finite() || self.sheet_tolerance < 0.0 {
+            return Err(FdtdError::Meshing("sheet_tolerance must be >= 0".to_owned()));
         }
         Ok(())
     }

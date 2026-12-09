@@ -221,7 +221,7 @@ impl SlotAntennaSpec {
             Axis3D::Y,
             [self.feed_x(), sy.start, zp],
             [1, self.slot_width_cells, 1],
-        );
+        )?;
         let id = u.scene.add_load(
             region,
             Axis3D::Y,

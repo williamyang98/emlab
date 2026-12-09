@@ -185,7 +185,7 @@ impl LumpedLoadSpec {
 
         // Matched lumped source resistor in parallel with the launch source.
         let (offset, size) = self.port_edges(&l, l.source_x);
-        let region = u.edge_region(Axis3D::Z, offset, size);
+        let region = u.edge_region(Axis3D::Z, offset, size)?;
         let id = u
             .scene
             .add_load(region, Axis3D::Z, LumpedKind::Resistor(self.source_ohms));
@@ -199,7 +199,7 @@ impl LumpedLoadSpec {
         };
         if let Some(kind) = termination {
             let (offset, size) = self.port_edges(&l, l.load_x);
-            let region = u.edge_region(Axis3D::Z, offset, size);
+            let region = u.edge_region(Axis3D::Z, offset, size)?;
             let id = u.scene.add_load(region, Axis3D::Z, kind);
             u.scene.label(id, "termination");
         }

@@ -192,7 +192,8 @@ impl MeshGrid {
             let (neg, pos) = boundary_cells.axis(axis);
             if n == 0 || !dx.is_finite() || dx <= 0.0 || !o.is_finite() {
                 return Err(FdtdError::Meshing(format!(
-                    "uniform grid on {}: need size >= 1, finite cell > 0 and finite origin (got                      size {n}, cell {dx}, origin {o})",
+                    "uniform grid on {}: need size >= 1, finite cell > 0 and finite origin \
+                     (got size {n}, cell {dx}, origin {o})",
                     axis.label()
                 )));
             }

@@ -232,17 +232,17 @@ re-baselining.
   The scene covers the shapes (labelled) and the lumped loads. Sources, voltage/current ports
   and NTFF boxes stay index-based and are added after baking, since their values and polarity
   are set per scenario.
-- `tests/scenario_fingerprints.rs` pins all 32 scenarios as they bake: size, `dt`, PML, PEC sheet
-  cells, lumped elements, sources, NTFF specs, the probe count, and every edge R/C and face L read
-  back from the GPU. Its hashes were recorded before the port and did not change.
+- A temporary fingerprint test checked the port. It hashed what all 32 scenarios baked before and
+  after, including every edge R/C and face L, and nothing changed. It was then removed, since it
+  hashed GPU-computed floats and would break on other adapters. It is in the git history.
 - These stay hand-built:
   - the dipole (no geometry)
   - the CPML lines (CPML check)
   - the lumped RC/LC (solver checks)
   - the 1D phased arrays (sources only)
 
-**Open:** move scenarios onto graded `Mesher::mesh` grids. That changes the fingerprints, needs
-re-baselined tolerances, and needs the sources and ports declared in the scene so they follow the
+**Open:** move scenarios onto graded `Mesher::mesh` grids. That needs re-baselined
+tolerances, and needs the sources and ports declared in the scene so they follow the
 mesh.
 
 ## Decisions

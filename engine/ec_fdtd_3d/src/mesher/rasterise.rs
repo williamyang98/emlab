@@ -47,6 +47,7 @@ pub(super) fn discretise(
     mesher: &Mesher,
     scene: &ContinuousScene,
     grid: MeshGrid,
+    mut warnings: Vec<String>,
 ) -> FdtdResult<(DiscreteScene, MeshReport)> {
     let volume = sample_volume(scene, &grid, mesher.subcell_samples);
     let sheet_planes = sample_sheets(scene, &grid, mesher.sheet_tolerance)?;
@@ -152,7 +153,6 @@ pub(super) fn discretise(
     }
     d.validate()?;
 
-    let mut warnings = mesher.guideline_warnings();
     warnings.append(&mut f.warnings);
     let snapped = f.snapped;
     let report = MeshReport::build(

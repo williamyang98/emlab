@@ -262,7 +262,7 @@ impl PatchAntennaSpec {
             Axis3D::Z,
             [self.source_x(), fy.start, z_gnd],
             [1, self.feed_width_cells + 1, self.substrate_height_cells],
-        );
+        )?;
         let id = u.scene.add_load(
             region,
             Axis3D::Z,

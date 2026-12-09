@@ -373,7 +373,7 @@ impl PlanarPhasedArraySpec {
                 Axis3D::Z,
                 [e.feed[0], e.feed[1], z_gnd],
                 [1, 1, self.substrate_height_cells],
-            );
+            )?;
             let id = u
                 .scene
                 .add_load(region, Axis3D::Z, LumpedKind::Resistor(50.0));

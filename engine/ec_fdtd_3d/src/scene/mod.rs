@@ -429,7 +429,8 @@ impl ContinuousScene {
 
     /// The sheet material on plane `normal = plane_coord` at tangential `(u, v)`, and the shape
     /// that last changed it. A later `remove` (a sheet on the plane, or a solid containing the
-    /// point) carves the sheet away.
+    /// point strictly inside, by more than `tol`) carves the sheet away; a solid that only
+    /// touches the plane with a face leaves it.
     pub fn eval_sheet(
         &self,
         normal: Axis3D,
@@ -454,7 +455,7 @@ impl ContinuousScene {
                     let hit = if shape.is_sheet() {
                         shape.contains_sheet_point(normal, plane_coord, u, v, tol)
                     } else {
-                        shape.contains_volume(p3)
+                        shape.sdf(p3) < -tol
                     };
                     if matches && hit {
                         current = None;

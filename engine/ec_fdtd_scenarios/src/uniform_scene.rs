@@ -89,7 +89,17 @@ impl UniformScene {
 
     /// The region whose edges along `direction` are the block at `offset` of `size` (the
     /// convention of `SourceSpec` and `LumpedElement`: cells along `direction`, nodes across).
-    pub fn edge_region(&self, direction: Axis3D, offset: [usize; 3], size: [usize; 3]) -> Aabb {
+    pub fn edge_region(
+        &self,
+        direction: Axis3D,
+        offset: [usize; 3],
+        size: [usize; 3],
+    ) -> Result<Aabb, String> {
+        if size.contains(&0) {
+            return Err(format!(
+                "edge block size must be >= 1 on every axis (got {size:?})"
+            ));
+        }
         let hi = std::array::from_fn(|i| {
             if i == direction as usize {
                 offset[i] + size[i]
@@ -97,7 +107,7 @@ impl UniformScene {
                 offset[i] + size[i] - 1
             }
         });
-        self.nodes(offset, hi)
+        Ok(self.nodes(offset, hi))
     }
 
     /// Discretises the scene onto its grid and applies the scenario's PML and Courant number.
