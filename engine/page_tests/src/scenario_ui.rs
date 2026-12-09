@@ -2225,8 +2225,14 @@ fn render_lumped_load_editor(ui: &mut egui::Ui, spec: &mut LumpedLoadSpec) {
             );
             ui.end_row();
 
-            ui.label("Trace width (cells)");
-            ui.add(egui::DragValue::new(&mut spec.trace_width_cells).range(2..=24));
+            ui.label("Trace width (mm)");
+            let mut w_mm = spec.trace_width_m * 1e3;
+            if ui
+                .add(egui::DragValue::new(&mut w_mm).speed(0.05).range(0.4..=4.8))
+                .changed()
+            {
+                spec.trace_width_m = w_mm * 1e-3;
+            }
             ui.end_row();
         });
 }

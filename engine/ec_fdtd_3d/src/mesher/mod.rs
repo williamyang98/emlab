@@ -10,7 +10,9 @@
 //! 2. **Cell size.** Between two anchors, cells are at most `lambda_min / cells_per_wavelength`
 //!    using the largest refractive index of any shape there, and at most any refinement's limit.
 //! 3. **Grading.** Adjacent cells differ by at most `max_ratio`.
-//! 4. **PML.** `pml` cells are extruded outside the padded domain on each face.
+//! 4. **PML.** `pml` cells are extruded outside the padded domain on each face. They take the
+//!    material and sheets of the outermost interior cell, so whatever reaches a face (a line, a
+//!    substrate, a ground plane) continues through the absorber.
 
 mod grade;
 mod grid;

@@ -788,3 +788,73 @@ fn load_shorthands_and_pml_settings_carry_through() {
         "thickness comes from the grid, not the settings"
     );
 }
+
+#[test]
+fn structures_reaching_a_domain_face_continue_through_the_pml() {
+    // A substrate and trace that run to the -x/+x faces (no padding there), and a patch that
+    // stops short of them.
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [8e-3, 4e-3, 1e-3]));
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(1e-3, (0.0, 8e-3), (1.5e-3, 2.5e-3)),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (1e-3, 7e-3), (0.0, 4e-3)),
+    );
+    let mut m = Mesher::new(10e9).pml(4);
+    m.padding = FaceSpec::new(Vector3::new(0.0, 1e-3, 1e-3), Vector3::new(0.0, 1e-3, 1e-3));
+    let (d, report) = m.mesh(&scene).unwrap();
+    let grid = &report.grid;
+    let nx = grid.size.x;
+    let k_sub = grid.cell_at(Vector3::new(4e-3, 2e-3, 0.5e-3)).unwrap().z;
+    let j_mid = grid.cell_at(Vector3::new(4e-3, 2e-3, 0.5e-3)).unwrap().y;
+
+    // The substrate fills the x PML cells too.
+    for i in [0, 3, nx - 4, nx - 1] {
+        assert_eq!(d.epsilon_r[[k_sub, j_mid, i]], FR4_EPSILON_R, "cell x={i}");
+    }
+    // The trace sheet runs out to both x ends of the grid; the patch stops inside.
+    let covered = |k: usize| {
+        let mut xs = std::collections::BTreeSet::new();
+        for s in d.pec_sheets.iter().filter(|s| s.plane_index == k) {
+            xs.extend(s.u_range.clone());
+        }
+        xs
+    };
+    let (k_trace, _) = grid.nearest_line(Axis3D::Z, 1e-3);
+    let (k_ground, _) = grid.nearest_line(Axis3D::Z, 0.0);
+    let trace = covered(k_trace);
+    assert!(trace.contains(&0) && trace.contains(&(nx - 1)), "{trace:?}");
+    let patch = covered(k_ground);
+    assert!(
+        !patch.contains(&0) && !patch.contains(&(nx - 1)),
+        "{patch:?}"
+    );
+    // In y the substrate stops before the padding, so the y PML stays air.
+    assert_eq!(d.epsilon_r[[k_sub, 0, nx / 2]], AIR_EPSILON_R);
+
+    // On a uniform grid whose interior ends exactly on the board's `max` faces (which shapes
+    // do not contain), the +x PML still continues the board.
+    let pml = FaceSpec::uniform(4);
+    let grid = MeshGrid::uniform(
+        Vector3::new(-2e-3, -2e-3, -2e-3),
+        Vector3::new(0.5e-3, 0.5e-3, 0.5e-3),
+        Vector3::new(24, 16, 10),
+        pml,
+    )
+    .unwrap();
+    let (d, _) = Mesher::new(10e9).mesh_onto(&scene, grid).unwrap();
+    for i in [0, 23] {
+        assert_eq!(
+            d.epsilon_r[[3 + 1, 8, i]],
+            FR4_EPSILON_R,
+            "uniform cell x={i}"
+        );
+    }
+    let trace: Vec<_> = d.pec_sheets.iter().filter(|s| s.plane_index == 6).collect();
+    assert!(
+        trace.iter().any(|s| s.u_range.start == 0) && trace.iter().any(|s| s.u_range.end == 24)
+    );
+}

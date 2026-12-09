@@ -205,10 +205,35 @@ fn is_pec(scene: &ContinuousScene, id: MaterialId) -> bool {
         .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
 }
 
+/// From the centre of the first interior cell to the centre of the last, per axis. Clamping onto
+/// cell centres rather than onto the interior's faces keeps the point strictly inside shapes
+/// that end on a domain face, which contain their `min` face but not their `max`.
+fn interior_bounds(grid: &MeshGrid) -> Aabb {
+    let inner = grid.interior();
+    let centre = |n: Vector3<usize>| Vector3::from_axes(|a| grid.cell_center(a, *n.get_axis(a)));
+    Aabb::new(
+        centre(inner.lo),
+        centre(inner.hi.map(|n| n.saturating_sub(1))),
+    )
+}
+
+/// `p` moved onto the outermost interior cell along every axis where it lies in the PML, so a
+/// boundary cell takes the material of the domain-face cell it extends: structures that reach
+/// the face (a line, a substrate, a ground plane) continue through the absorber instead of
+/// stopping at it.
+fn onto_interior(inner: &Aabb, p: Vector3<f64>) -> Vector3<f64> {
+    Vector3::from_axes(|a| {
+        let (lo, hi) = inner.axis_range(a);
+        p.get_axis(a).clamp(lo, hi)
+    })
+}
+
 /// Samples every cell at `n_sub³` points. The cell's material is the most-sampled one (ties to
 /// the higher id), its owner the shape owning most samples of that material (ties to the later
-/// shape), and ε/σ/μ the mean over all samples.
+/// shape), and ε/σ/μ the mean over all samples. Samples in the PML are taken on the domain face
+/// they extend ([`onto_interior`]).
 pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usize) -> Volume {
+    let inner = interior_bounds(grid);
     let shape = grid.size.into_ndarray_shape();
     let mut v = Volume {
         materials: Array3::zeros(shape),
@@ -235,7 +260,7 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                 let idx = [k, j, i];
                 if n_sub == 1 {
                     let p = Vector3::new(x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz);
-                    let (mat, owner) = scene.eval_volume(p);
+                    let (mat, owner) = scene.eval_volume(onto_interior(&inner, p));
                     let (er, sk, mr) = cell_props(scene, mat);
                     v.materials[idx] = mat.0;
                     v.owners[idx] = owner;
@@ -251,7 +276,8 @@ pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usi
                         let py = y0 + (sy as f64 + 0.5) * inv_n * dy;
                         for sx in 0..n_sub {
                             let px = x0 + (sx as f64 + 0.5) * inv_n * dx;
-                            let (mat, owner) = scene.eval_volume(Vector3::new(px, py, pz));
+                            let p = onto_interior(&inner, Vector3::new(px, py, pz));
+                            let (mat, owner) = scene.eval_volume(p);
                             match counts.iter_mut().find(|(m, _)| *m == mat) {
                                 Some(c) => c.1 += 1,
                                 None => counts.push((mat, 1)),
@@ -323,6 +349,7 @@ fn sample_sheets(
         }
     }
 
+    let inner = interior_bounds(grid);
     let mut out = Vec::with_capacity(planes.len());
     for (axis, plane_index) in planes {
         let normal = Axis3D::ALL[axis as usize];
@@ -331,10 +358,13 @@ fn sample_sheets(
         let (nu, nv) = (*grid.size.get_axis(u_ax), *grid.size.get_axis(v_ax));
         let mut cells = vec![None; nu * nv];
         let mut owners = vec![None; nu * nv];
+        // Like the volume, sheets that reach a domain face continue through the PML.
+        let (u_lo, u_hi) = inner.axis_range(u_ax);
+        let (v_lo, v_hi) = inner.axis_range(v_ax);
         for iv in 0..nv {
-            let v_mid = grid.cell_center(v_ax, iv);
+            let v_mid = grid.cell_center(v_ax, iv).clamp(v_lo, v_hi);
             for iu in 0..nu {
-                let u_mid = grid.cell_center(u_ax, iu);
+                let u_mid = grid.cell_center(u_ax, iu).clamp(u_lo, u_hi);
                 let (mat, owner) = scene.eval_sheet(normal, coord, u_mid, v_mid, tol);
                 cells[iv * nu + iu] = mat;
                 owners[iv * nu + iu] = owner;

@@ -1,7 +1,7 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
 Status: phases 1–6 **done**. Phase 7 (scenarios declared physically on graded meshes) is in
-progress: step 1 is done.
+progress: steps 1 and 2 are done.
 
 ## Goal
 
@@ -266,9 +266,32 @@ grid.
      microstrip preset, and records identical V/I histories when baked and driven.
    - `Mesher::pml_settings` carries CPML settings other than thickness (such as
      `epsilon_r_eff`) into the `DiscreteScene`, so nothing patches `d.pml` after meshing.
-2. Port one scenario end to end as the template (lumped_load): spec in metres, everything
-   declared in the scene, `Mesher::mesh` on a graded grid, validation test re-run and
-   re-baselined where the mesh legitimately moves results.
+2. **Done: lumped_load is the template.**
+   - `LumpedLoadSpec` is in metres (trace width, substrate height) plus `f_max_hz`. Its layout
+     distances are named constants in metres.
+   - `geometry()` declares the whole line in the scene and returns the ids the scenario
+     drives and reads:
+     - the substrate, ground and trace
+     - the launch source with its matched `add_resistor`
+     - the termination (`add_resistor` / `add_short`)
+     - a `LinePort`
+   - `mesher()` is `Mesher::new(f_max).cells_per_wavelength(10)`, which is 40 cells per
+     wavelength across the band the reflection is read in. It has PML on every face, and air
+     padding only in `z`. `compile()` meshes the scene on that graded grid.
+   - The build looks up the source and port by id after baking. No index is written by hand.
+   - The grid matches the old one in `x` and `y` (72 × 48, with the launch, port and load on
+     the same cells). It is graded in `z`, with coarser air above the line: 29 cells instead
+     of 34, and 100k cells in all instead of 117k. Every tolerance holds unchanged.
+   - Porting it needed one mesher change. A structure that reaches a domain face now continues
+     through the PML on that face: substrates, ground planes, and lines running into an
+     absorber.
+     - In the PML, the volume and sheet samples are clamped onto the outermost interior cell's
+       centre. Clamping onto the face itself would miss shapes ending there, since a shape
+       contains its `min` face but not its `max`.
+     - Before this, a board declared only over the interior stopped at the PML. The infinite
+       reference line then took 3700 steps to decay instead of 770.
+     - `UniformScene` scenarios declared their shapes over the whole grid, so they do not
+       change, and the golden hashes still match.
 3. Port the rest one per commit:
    - microstrip Z0
    - coupled pairs

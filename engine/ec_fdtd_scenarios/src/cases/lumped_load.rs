@@ -3,21 +3,21 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    LumpedKind, Material,
-    cpml::{PmlConfig, PmlFaceThickness},
+    Aabb, ContinuousScene, LinePort, LinePortId, Material, MeshReport, Mesher, Shape, SourceId,
     grid::FR4_EPSILON_R,
-    probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{SourceHandle, SourceSpec},
+    mesher::FaceSpec,
+    probes::{PortProbe, ProbeHandle},
+    runner::{DiscreteScene, SourceHandle},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
-use crate::uniform_scene::{UniformScene, substrate};
+use crate::uniform_scene::substrate;
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
     rf_math::{
-        C0_SI, Complex64, bipolar_gaussian_pulse, compute_port_spectrum, median,
+        Complex64, bipolar_gaussian_pulse, compute_port_spectrum, median,
         microstrip_hammerstad_jensen,
     },
 };
@@ -52,23 +52,27 @@ impl LumpedLoadKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LumpedLoadSpec {
-    pub trace_width_cells: usize,
-    pub substrate_height_cells: usize,
-    pub cell_size_m: f32,
+    /// Trace width (m).
+    pub trace_width_m: f64,
+    /// Substrate height (m).
+    pub substrate_height_m: f64,
     pub epsilon_r: f32,
     pub source_ohms: f32,
     pub load: LumpedLoadKind,
+    /// Highest frequency the launch pulse excites and the mesh resolves (Hz). The reflection is
+    /// read over `0.04..0.14 f_max`.
+    pub f_max_hz: f64,
 }
 
 impl LumpedLoadSpec {
     pub fn matched_50ohm() -> Self {
         Self {
-            trace_width_cells: 8,
-            substrate_height_cells: 4,
-            cell_size_m: 0.2e-3,
+            trace_width_m: 1.6e-3,
+            substrate_height_m: 0.8e-3,
             epsilon_r: FR4_EPSILON_R,
             source_ohms: 50.0,
             load: LumpedLoadKind::Resistor(50.0),
+            f_max_hz: 70e9,
         }
     }
 
@@ -94,6 +98,15 @@ impl LumpedLoadSpec {
     }
 }
 
+/// The lumped-load line declared in metres, with the ids of what the scenario drives and reads.
+pub struct LumpedLoadGeometry {
+    pub scene: ContinuousScene,
+    /// The `Z`-directed launch source across the substrate under the trace's start.
+    pub launch: SourceId,
+    /// The measurement plane between the launch and the load.
+    pub port1: LinePortId,
+}
+
 pub struct LumpedLoadScenario {
     pub spec: LumpedLoadSpec,
     sources: Vec<SourceHandle>,
@@ -104,152 +117,151 @@ pub struct LumpedLoadScenario {
     sub_z_mid: usize,
 }
 
-/// Cell indices of the lumped-load line, derived from the spec.
-struct Layout {
-    size: Vector3<usize>,
-    gnd_z: usize,
-    trace_z: usize,
-    y0: usize,
-    y1: usize,
-    source_x: usize,
-    port1_x: usize,
-    load_x: usize,
-}
-
 impl LumpedLoadSpec {
+    /// Launch plane from the board's `-x` edge.
+    const LAUNCH_X_M: f64 = 0.8e-3;
+    /// Measurement plane from the launch.
+    const PORT_FROM_LAUNCH_M: f64 = 3.2e-3;
+    /// Termination from the measurement plane.
+    const LOAD_FROM_PORT_M: f64 = 4.8e-3;
+    /// Board beyond the measurement plane; the board runs into the `+x` PML.
+    const BOARD_PAST_PORT_M: f64 = 6.4e-3;
+    /// Substrate either side of the trace; the board runs into the `y` PML.
+    const SIDE_MARGIN_M: f64 = 2.0e-3;
+    const AIR_BELOW_M: f64 = 0.4e-3;
+    const AIR_ABOVE_M: f64 = 2.4e-3;
+    /// PML cells along x, y and z.
     const PML: [usize; 3] = [10, 10, 8];
 
-    fn layout(&self) -> Layout {
-        let [pml_x, pml_y, pml_z] = Self::PML;
-        let bottom_air = 2usize;
-        let top_air = 12usize;
-        let side_margin = 10usize;
-        let source_margin_x = 4usize;
-        let port1_from_source = 16usize;
-        let port_sep = 20usize;
-        let port2_to_pml = 12usize;
-
-        let nx = pml_x + source_margin_x + port1_from_source + port_sep + port2_to_pml + pml_x;
-        let ny = 2 * pml_y + 2 * side_margin + self.trace_width_cells;
-        let nz = pml_z + bottom_air + self.substrate_height_cells + top_air + pml_z;
-        let gnd_z = pml_z + bottom_air;
-        let y0 = (ny - self.trace_width_cells) / 2;
-        let source_x = pml_x + source_margin_x;
-        let port1_x = source_x + port1_from_source;
-        Layout {
-            size: Vector3::new(nx, ny, nz),
-            gnd_z,
-            trace_z: gnd_z + self.substrate_height_cells,
-            y0,
-            y1: y0 + self.trace_width_cells,
-            source_x,
-            port1_x,
-            load_x: port1_x + port_sep + 4,
-        }
+    fn port_x(&self) -> f64 {
+        Self::LAUNCH_X_M + Self::PORT_FROM_LAUNCH_M
     }
 
-    /// Where the launch port (and its matched source resistor) sits: the edges across the
-    /// substrate under the trace, `trace_width + 1` nodes wide.
-    fn port_edges(&self, l: &Layout, x: usize) -> ([usize; 3], [usize; 3]) {
-        (
-            [x, l.y0, l.gnd_z],
-            [1, self.trace_width_cells + 1, self.substrate_height_cells],
+    fn board(&self) -> [f64; 3] {
+        [
+            self.port_x() + Self::BOARD_PAST_PORT_M,
+            self.trace_width_m + 2.0 * Self::SIDE_MARGIN_M,
+            self.substrate_height_m,
+        ]
+    }
+
+    /// The edges across the substrate under the trace at `x`, from the ground to the trace.
+    fn gap_at(&self, x: f64) -> Aabb {
+        let y0 = Self::SIDE_MARGIN_M;
+        Aabb::cuboid(
+            [x, y0, 0.0],
+            [x, y0 + self.trace_width_m, self.substrate_height_m],
         )
     }
 
-    /// The line as a [`UniformScene`]: a full-width substrate, zero-thickness PEC ground and
-    /// trace, the matched source resistor and the far-end termination.
-    pub fn scene(&self) -> Result<UniformScene, String> {
-        let l = self.layout();
-        let n = l.size;
-        let [pml_x, pml_y, pml_z] = Self::PML;
-        let mut pml = PmlConfig::uniform(pml_x);
-        pml.thickness.x = PmlFaceThickness::uniform(pml_x);
-        pml.thickness.y = PmlFaceThickness::uniform(pml_y);
-        pml.thickness.z = PmlFaceThickness::uniform(pml_z);
-        let mut u = UniformScene::cubic(n, self.cell_size_m, pml)?;
-
-        let sub = u.cells(0..n.x, 0..n.y, l.gnd_z..l.trace_z);
-        let id = u.scene.add(substrate(self.epsilon_r), sub);
-        u.scene.label(id, "substrate");
-        let ground = u.sheet_xy(l.gnd_z, 0..n.x, 0..n.y);
-        let id = u.scene.add(Material::pec(), ground);
-        u.scene.label(id, "ground");
-        let trace_end_x = match self.load {
-            LumpedLoadKind::InfiniteCpml => n.x,
-            LumpedLoadKind::Resistor(_) | LumpedLoadKind::PecShort => l.load_x,
+    /// The line in metres: a substrate on a zero-thickness PEC ground, both running to the board
+    /// edges and on through the PML, a zero-thickness PEC trace from the launch to the
+    /// termination (or into the `+x` PML for the infinite reference), the launch source with
+    /// its matched resistor, the termination, and the measurement plane.
+    pub fn geometry(&self) -> LumpedLoadGeometry {
+        let [lx, ly, h] = self.board();
+        let mut scene = ContinuousScene::new();
+        let id = scene.add(
+            substrate(self.epsilon_r),
+            Shape::cuboid([0.0; 3], [lx, ly, h]),
+        );
+        scene.label(id, "substrate");
+        let ground = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, lx), (0.0, ly)));
+        scene.label(ground, "ground");
+        let load_x = self.port_x() + Self::LOAD_FROM_PORT_M;
+        let trace_end = match self.load {
+            LumpedLoadKind::InfiniteCpml => lx,
+            LumpedLoadKind::Resistor(_) | LumpedLoadKind::PecShort => load_x,
         };
-        let trace = u.sheet_xy(l.trace_z, l.source_x..trace_end_x, l.y0..l.y1);
-        let id = u.scene.add(Material::pec(), trace);
-        u.scene.label(id, "trace");
+        let y0 = Self::SIDE_MARGIN_M;
+        let trace = scene.add(
+            Material::pec(),
+            Shape::sheet_xy(
+                h,
+                (Self::LAUNCH_X_M, trace_end),
+                (y0, y0 + self.trace_width_m),
+            ),
+        );
+        scene.label(trace, "trace");
 
-        // Matched lumped source resistor in parallel with the launch source.
-        let (offset, size) = self.port_edges(&l, l.source_x);
-        let region = u.edge_region(Axis3D::Z, offset, size)?;
-        let id = u
-            .scene
-            .add_load(region, Axis3D::Z, LumpedKind::Resistor(self.source_ohms));
-        u.scene.label(id, "source_resistor");
+        // Matched source resistor in parallel with the launch source.
+        let launch_gap = self.gap_at(Self::LAUNCH_X_M);
+        let launch = scene.add_source(launch_gap, Axis3D::Z);
+        scene.label(launch, "port1_launch");
+        let id = scene.add_resistor(launch_gap, Axis3D::Z, self.source_ohms);
+        scene.label(id, "source_resistor");
 
-        // Far-end lumped termination.
         let termination = match self.load {
             LumpedLoadKind::InfiniteCpml => None,
-            LumpedLoadKind::Resistor(r_ohms) => Some(LumpedKind::Resistor(r_ohms)),
-            LumpedLoadKind::PecShort => Some(LumpedKind::Pec),
+            LumpedLoadKind::Resistor(r) => {
+                Some(scene.add_resistor(self.gap_at(load_x), Axis3D::Z, r))
+            }
+            LumpedLoadKind::PecShort => Some(scene.add_short(self.gap_at(load_x), Axis3D::Z)),
         };
-        if let Some(kind) = termination {
-            let (offset, size) = self.port_edges(&l, l.load_x);
-            let region = u.edge_region(Axis3D::Z, offset, size)?;
-            let id = u.scene.add_load(region, Axis3D::Z, kind);
-            u.scene.label(id, "termination");
+        if let Some(id) = termination {
+            scene.label(id, "termination");
         }
-        Ok(u)
+
+        let port1 = scene.add_line_port(LinePort::new(Axis3D::X, self.port_x(), trace, ground));
+        scene.label(port1, "port1");
+        LumpedLoadGeometry {
+            scene,
+            launch,
+            port1,
+        }
+    }
+
+    /// Ten cells per wavelength at `f_max` (forty across the band the reflection is read in),
+    /// the board running into the PML in `x` and `y`, and air above and below it in `z`.
+    pub fn mesher(&self) -> Mesher {
+        let [px, py, pz] = Self::PML;
+        let mut m = Mesher::new(self.f_max_hz).cells_per_wavelength(10.0);
+        m.pml = FaceSpec::new(Vector3::new(px, py, pz), Vector3::new(px, py, pz));
+        m.padding = FaceSpec::new(
+            Vector3::new(0.0, 0.0, Self::AIR_BELOW_M),
+            Vector3::new(0.0, 0.0, Self::AIR_ABOVE_M),
+        );
+        m
+    }
+
+    /// The geometry, meshed.
+    pub fn compile(&self) -> Result<(LumpedLoadGeometry, DiscreteScene, MeshReport), String> {
+        let geom = self.geometry();
+        let (discrete, report) = self.mesher().mesh(&geom.scene)?;
+        Ok((geom, discrete, report))
     }
 }
 
 impl LumpedLoadScenario {
     pub fn build(stream: GpuStream, spec: LumpedLoadSpec) -> Result<(Simulation, Self), String> {
-        let l = spec.layout();
-        let Layout {
-            gnd_z,
-            trace_z,
-            y0,
-            y1,
-            source_x,
-            port1_x,
-            ..
-        } = l;
-        let dx = spec.cell_size_m;
-        let port_box_size = Vector3::new(
-            1,
-            (spec.trace_width_cells + 1) as u32,
-            spec.substrate_height_cells as u32,
-        );
-
-        let (setup, _) = spec.scene()?.mesh()?;
-        let mut sim = setup.bake_simulation(stream)?;
+        let (geom, discrete, report) = spec.compile()?;
+        let sim = discrete.bake_simulation(stream)?;
         let dt = sim.dt();
-        let src = sim.add_source(SourceSpec::new(
-            "lumped_port1",
-            Vector3::new(source_x as u32, y0 as u32, gnd_z as u32),
-            port_box_size,
-            Axis3D::Z,
-            1.0,
-        ))?;
+        let src = sim
+            .source(geom.launch)
+            .ok_or("launch source was not baked")?;
+        let port1 = sim
+            .line_port(geom.port1)
+            .ok_or("port1 was not baked")?
+            .clone();
 
-        let f_max_hz = C0_SI / (10.0 * (dx as f64) * (spec.epsilon_r as f64).sqrt());
+        let f_max_hz = spec.f_max_hz;
         let pulse = bipolar_gaussian_pulse(dt, f_max_hz, 260);
-
-        let p1_spec = MicrostripPortSpec::new("port1", port1_x, y0..y1, gnd_z..trace_z, trace_z);
-        let port1 = sim.add_probe(p1_spec)?;
-
         let z0_hj = microstrip_hammerstad_jensen(
-            (spec.trace_width_cells as f64) * (dx as f64),
-            (spec.substrate_height_cells as f64) * (dx as f64),
+            spec.trace_width_m,
+            spec.substrate_height_m,
             spec.epsilon_r as f64,
             0.0,
         )?
         .z0_ohms;
+        let sub_z_mid = report
+            .grid
+            .cell_at(Vector3::new(
+                spec.port_x(),
+                LumpedLoadSpec::SIDE_MARGIN_M,
+                0.5 * spec.substrate_height_m,
+            ))?
+            .z;
 
         Ok((
             sim,
@@ -260,7 +272,7 @@ impl LumpedLoadScenario {
                 z0_hj,
                 f_max_hz,
                 pulse,
-                sub_z_mid: (gnd_z + trace_z) / 2,
+                sub_z_mid,
             },
         ))
     }
