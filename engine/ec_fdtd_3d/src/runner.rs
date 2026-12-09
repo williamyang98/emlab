@@ -161,11 +161,12 @@ impl GpuCurrentSource {
 /// Pure-CPU geometry, grid spacing, CPML, material, PEC sheet, and lumped-element specification.
 ///
 /// Holds no GPU resources and can be freely constructed, edited, cloned, and validated without a
-/// GPU. Call [`Setup::bake_simulation`] with a [`GpuStream`] to allocate GPU buffers, bake the
+/// GPU. Call [`DiscreteScene::bake_simulation`] with a [`GpuStream`] to allocate GPU buffers, bake
+/// the
 /// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`), and obtain a live
 /// [`Simulation`].
 #[derive(Clone, Debug)]
-pub struct Setup {
+pub struct DiscreteScene {
     pub size: Vector3<usize>,
     pub grid_spacing: Vector3<Array1<f32>>,
     pub grid_lines: Vector3<Array1<f32>>,
@@ -184,7 +185,7 @@ pub struct Setup {
     pub lumped_elements: Vec<LumpedElement>,
 }
 
-impl Setup {
+impl DiscreteScene {
     /// Creates a pure-CPU air-filled setup with unit cell spacing `(1.0, 1.0, 1.0)` and
     /// auto-computed CFL timestep.
     pub fn new(size: Vector3<usize>) -> Self {
@@ -354,7 +355,7 @@ impl Setup {
         }
         if !self.dt.is_finite() || self.dt <= 0.0 {
             return Err(FdtdError::InvalidGrid(format!(
-                "Setup::dt must be finite and positive before baking (got {})",
+                "DiscreteScene::dt must be finite and positive before baking (got {})",
                 self.dt
             )));
         }

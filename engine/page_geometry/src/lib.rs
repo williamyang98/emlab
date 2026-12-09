@@ -1747,7 +1747,7 @@ Self {
                     if ui
                         .add_enabled(enabled, egui::Button::new("Bake & read back"))
                         .on_hover_text(
-                            "Bakes the compiled Setup on the GPU and reads back every edge R/C \
+                            "Bakes the DiscreteScene on the GPU and reads back every edge R/C \
                              and face L the solver will use (PEC and lumped overrides included)",
                         )
                         .clicked()

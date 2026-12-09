@@ -14,7 +14,7 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
     field_component::FieldComponent,
     probes::{ProbeHandle, ProbeSpec},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -321,7 +321,7 @@ impl PlanarPhasedArrayScenario {
         let (size, gnd_x0, gnd_x1, gnd_y0, gnd_y1, z_gnd, z_patch) = spec.grid_dims();
         let dx = spec.cell_size_m as f32;
 
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
+        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
         setup.pml = PmlConfig::uniform(spec.pml_cells);
 
         // Dielectric substrate slab over the ground plane footprint

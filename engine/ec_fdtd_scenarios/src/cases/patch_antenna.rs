@@ -16,7 +16,8 @@ use std::sync::Mutex;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     FarFieldResult, FarFieldTicket, LumpedElement, MicrostripPortSpec, NtffProbeHandle,
-    NtffProbeSpec, PecSheet, PortProbe, ProbeHandle, Setup, Simulation, SourceHandle, SourceSpec,
+    NtffProbeSpec, PecSheet, PortProbe, ProbeHandle, DiscreteScene, Simulation, SourceHandle,
+    SourceSpec,
     cpml::PmlConfig,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -211,7 +212,8 @@ impl PatchAntennaScenario {
     pub fn build(spec: PatchAntennaSpec, stream: GpuStream) -> Result<(Simulation, Self), String> {
         let size = spec.grid_size();
         let dx = spec.cell_size_m as f32;
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
+        let mut setup =
+            DiscreteScene::uniform(size, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
         setup.pml = PmlConfig::uniform(spec.pml_cells);
 
         let gx = spec.gnd_x_range();

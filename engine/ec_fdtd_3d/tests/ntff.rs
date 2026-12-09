@@ -1,7 +1,7 @@
 use std::f64::consts::PI;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{NtffProbeSpec, Setup, SourceSpec, cpml::PmlConfig};
+use ec_fdtd_3d::{DiscreteScene, NtffProbeSpec, SourceSpec, cpml::PmlConfig};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 
 const C0_SI: f64 = 299_792_458.0;
@@ -21,7 +21,7 @@ async fn hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_
     let n = interior + 2 * pml; // 38x38x38 grid
     let mid = (n / 2) as u32;
 
-    let mut setup = Setup::uniform(
+    let mut setup = DiscreteScene::uniform(
         Vector3::new(n, n, n),
         Vector3::new(dx as f32, dx as f32, dx as f32),
     )

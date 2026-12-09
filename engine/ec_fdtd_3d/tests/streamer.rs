@@ -1,6 +1,7 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FieldStreamer, FieldTarget, OverflowPolicy, ReadSpec, Setup, Simulation, StreamChannelSpec,
+    FieldStreamer, FieldTarget, OverflowPolicy, ReadSpec, DiscreteScene, Simulation,
+    StreamChannelSpec,
     WriteSpec,
 };
 use gpu_common::{
@@ -11,7 +12,8 @@ use gpu_common::{
 use ndarray::{Array3, Ix3, s};
 
 fn make_patterned_sim(ctx: &GpuContext) -> Simulation {
-    let setup = Setup::uniform(Vector3::new(16, 12, 10), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+    let setup =
+        DiscreteScene::uniform(Vector3::new(16, 12, 10), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
     let mut sim = setup.bake_simulation(ctx.stream(Some("patterned"))).unwrap();
 
     let target = FieldTarget::Voltage(Axis3D::Z);

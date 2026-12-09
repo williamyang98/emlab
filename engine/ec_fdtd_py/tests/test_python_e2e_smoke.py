@@ -1,7 +1,7 @@
 """Concise Python-authored end-to-end RF smoke tests.
 
 Verifies that a user authoring a complete RF workflow from scratch in Python using the
-async-stream API (`Setup`, `bake_simulation`, `add_source`, `add_microstrip_port`,
+async-stream API (`DiscreteScene`, `bake_simulation`, `add_source`, `add_microstrip_port`,
 batched `sample_probes`, `batch_size=1` energy stop loop, and `ec_fdtd.rf`) obtains accurate RF results.
 """
 
@@ -101,7 +101,7 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
     tr_y0 = (ny - w_cells) // 2
     tr_y1 = tr_y0 + w_cells
 
-    setup = ec_fdtd.Setup(
+    setup = ec_fdtd.DiscreteScene(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=(pml_x, pml_y, pml_z),
@@ -170,7 +170,7 @@ def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
     ctx = ec_fdtd.GpuContext()
 
     def run_case(load_kind: str) -> tuple[np.ndarray, float]:
-        setup = ec_fdtd.Setup(
+        setup = ec_fdtd.DiscreteScene(
             size=(nx, ny, nz),
             cell_spacing=(dx, dx, dx),
             pml=(pml_x, pml_y, pml_z),

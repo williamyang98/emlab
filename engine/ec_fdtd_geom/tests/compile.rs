@@ -1,4 +1,5 @@
-//! Compiling a scene's features into an `ec_fdtd_3d::Setup`, attaching them to a simulation, and
+//! Compiling a scene's features into an `ec_fdtd_3d::DiscreteScene`, attaching them to a
+//! simulation, and
 //! the `explain` / `report` debugging views.
 
 use cgmath::Vector3;

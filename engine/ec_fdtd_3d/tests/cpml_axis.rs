@@ -4,7 +4,8 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FR4_EPSILON_R, FieldVector, PecSheet, Setup, SourceSpec, VectorProbeSpec, cpml::PmlConfig,
+    FR4_EPSILON_R, FieldVector, PecSheet, DiscreteScene, SourceSpec, VectorProbeSpec,
+    cpml::PmlConfig,
 };
 use gpu_common::{GpuContext, primitives::Axis3D, tests::get_test_context};
 use ndarray::s;
@@ -58,7 +59,7 @@ async fn run_line_along_axis(
     let mut pml = PmlConfig::uniform(8);
     pml.epsilon_r_eff = 0.5 * (FR4_EPSILON_R + 1.0);
 
-    let mut setup = Setup::uniform(size, Vector3::new(0.2e-3, 0.2e-3, 0.2e-3)).unwrap();
+    let mut setup = DiscreteScene::uniform(size, Vector3::new(0.2e-3, 0.2e-3, 0.2e-3)).unwrap();
     setup.pml = pml;
     setup.epsilon_r.slice_mut(sub_box).fill(FR4_EPSILON_R);
     setup.add_pec_sheet(gnd_sheet).unwrap();

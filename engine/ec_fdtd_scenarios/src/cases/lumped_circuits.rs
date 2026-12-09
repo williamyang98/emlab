@@ -8,7 +8,7 @@ use ec_fdtd_3d::{
     field_component::FieldComponent,
     lumped::LumpedElement,
     probes::{ProbeHandle, ProbeSpec},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -50,7 +50,7 @@ impl LumpedRcScenario {
     pub fn build(stream: GpuStream, spec: LumpedRcSpec) -> Result<(Simulation, Self), String> {
         let size = Vector3::new(6, 6, 6);
         let dx = spec.cell_size_m;
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
+        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
         // Decouple surrounding magnetic curl so the edge behaves as an ideal lumped RC node.
         setup.mu_r.fill(1e12);
 
@@ -229,7 +229,7 @@ impl LumpedLcScenario {
     pub fn build(stream: GpuStream, spec: LumpedLcSpec) -> Result<(Simulation, Self), String> {
         let size = Vector3::new(6, 6, 6);
         let dx = spec.cell_size_m;
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
+        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
         setup.mu_r.fill(1e12);
 
         let pos = Vector3::new(3, 3, 3);

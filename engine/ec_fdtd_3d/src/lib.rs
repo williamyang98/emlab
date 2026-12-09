@@ -31,6 +31,6 @@ pub use probes::{
 pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,
 };
-pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, Setup, SourceHandle, SourceSpec};
+pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, DiscreteScene, SourceHandle, SourceSpec};
 pub use simulation::{Probe, ProbeRegistration, Simulation};
 pub use streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame};

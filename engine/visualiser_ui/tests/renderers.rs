@@ -2,7 +2,7 @@
 //! (`VolumeLayer`, `Slice3DLayer`, `Camera3D::fit_slice`, and `RenderTarget::clear`).
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{RenderTarget, Setup, SourceSpec};
+use ec_fdtd_3d::{DiscreteScene, RenderTarget, SourceSpec};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
     camera::Camera3D,
@@ -28,7 +28,8 @@ fn target_clear_and_head_on_slice_xyz_render_cleanly() {
         let stream = ctx.stream(Some("slice_xyz_test"));
 
         let setup =
-            Setup::uniform(Vector3::new(16, 14, 12), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+            DiscreteScene::uniform(Vector3::new(16, 14, 12), Vector3::new(1e-3, 1e-3, 1e-3))
+                .unwrap();
         let mut sim = setup.bake_simulation(stream).unwrap();
         let _src = sim
             .add_source(SourceSpec::new(
@@ -80,7 +81,8 @@ fn volume_and_slice_pipelined_camera_orbit_produces_distinct_frames() {
         let stream = ctx.stream(Some("pipelined_render_test"));
 
         let setup =
-            Setup::uniform(Vector3::new(16, 16, 12), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+            DiscreteScene::uniform(Vector3::new(16, 16, 12), Vector3::new(1e-3, 1e-3, 1e-3))
+                .unwrap();
         let mut sim = setup.bake_simulation(stream).unwrap();
         let _src = sim
             .add_source(SourceSpec::new(

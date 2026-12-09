@@ -9,7 +9,7 @@ from .._ec_fdtd import (
     FR4_EPSILON_R,
     GpuContext,
     PortProbe,
-    Setup,
+    DiscreteScene,
     Simulation,
     SourceHandle,
 )
@@ -305,7 +305,7 @@ def build_microstrip_testbench(
     """Construct a baked uniform microstrip simulation with launch source and two (V, I) ports."""
     nx, ny, nz = spec.grid_size
     dx = spec.cell_size_m
-    setup = Setup(
+    setup = DiscreteScene(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=(spec.pml_x_cells, spec.pml_y_cells, spec.pml_z_cells),
@@ -376,7 +376,7 @@ def build_stepped_microstrip_testbench(
     """Construct a baked stepped-impedance microstrip (feed -> mismatched section -> feed)."""
     nx, ny, nz = spec.grid_size
     dx = spec.cell_size_m
-    setup = Setup(
+    setup = DiscreteScene(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=(spec.pml_x_cells, spec.pml_y_cells, spec.pml_z_cells),

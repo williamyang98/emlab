@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{MAX_INDUCTANCE, Setup};
+use ec_fdtd_3d::{DiscreteScene, MAX_INDUCTANCE};
 use ec_fdtd_geom::{
     CircuitArrays, CircuitQuantity, CompileConfig, CompiledScene, LoweredFeature, OPEN_RESISTANCE,
     PendingCircuit, format_circuit_value,
@@ -64,13 +64,13 @@ fn cell(a: &ndarray::Array3<f32>, i: isize, j: isize, k: isize, outside: f64) ->
 }
 
 /// Spacing with the bake's clamped index.
-fn d(setup: &Setup, axis: Axis3D, i: isize) -> f64 {
+fn d(setup: &DiscreteScene, axis: Axis3D, i: isize) -> f64 {
     let s = setup.grid_spacing.get_axis(axis);
     s[i.clamp(0, s.len() as isize - 1) as usize] as f64
 }
 
 /// `(R, C)` of the edge along `axis` at `(i, j, k)` by the bake formulas (no overrides).
-fn reference_rc(setup: &Setup, axis: Axis3D, idx: Vector3<usize>) -> (f64, f64) {
+fn reference_rc(setup: &DiscreteScene, axis: Axis3D, idx: Vector3<usize>) -> (f64, f64) {
     let (u, v) = axis.curl_axes();
     let p = idx.map(|x| x as isize);
     let len = d(setup, axis, *p.get_axis(axis));
@@ -90,7 +90,7 @@ fn reference_rc(setup: &Setup, axis: Axis3D, idx: Vector3<usize>) -> (f64, f64) 
 }
 
 /// `L` of the face normal to `axis` at `(i, j, k)` by the bake formula.
-fn reference_l(setup: &Setup, axis: Axis3D, idx: Vector3<usize>) -> f64 {
+fn reference_l(setup: &DiscreteScene, axis: Axis3D, idx: Vector3<usize>) -> f64 {
     let (u, v) = axis.curl_axes();
     let p = idx.map(|x| x as isize);
     let area = d(setup, u, *p.get_axis(u)) * d(setup, v, *p.get_axis(v));

@@ -1,6 +1,6 @@
 use cgmath::{AbsDiffEq, Vector3};
 use ec_fdtd_3d::{
-    FieldComponent, FieldTarget, MAX_RESISTANCE, ProbeSpec, ReadSpec, Setup, SourceSpec,
+    FieldComponent, FieldTarget, MAX_RESISTANCE, ProbeSpec, ReadSpec, DiscreteScene, SourceSpec,
     WriteSpec,
     cpml::{CpmlCoefficients, PmlConfig},
     grid::{DEFAULT_COURANT_NUMBER, Grid},
@@ -19,7 +19,7 @@ fn into_3d(arr: ndarray::ArrayD<f32>) -> Array3<f32> {
 #[test]
 fn setup_is_pure_cpu_and_validates_spacing_and_courant_number() {
     let size = Vector3::new(4, 3, 2);
-    let mut setup = Setup::new(size);
+    let mut setup = DiscreteScene::new(size);
 
     assert_eq!(setup.size, size);
     assert_eq!(setup.courant_number, DEFAULT_COURANT_NUMBER);
@@ -78,7 +78,7 @@ fn setup_is_pure_cpu_and_validates_spacing_and_courant_number() {
 async fn vram_fields_write_and_gpu_reset_zeroes_every_component() {
     let ctx = get_test_context().await;
     let stream = ctx.stream(Some("reset_test"));
-    let setup = Setup::new(Vector3::new(2, 2, 2));
+    let setup = DiscreteScene::new(Vector3::new(2, 2, 2));
     let mut sim = setup.bake_simulation(stream).unwrap();
 
     let targets = [
@@ -112,7 +112,7 @@ async fn vram_fields_write_and_gpu_reset_zeroes_every_component() {
 async fn bake_materials_unit_empty_grid() {
     let ctx = get_test_context().await;
     let stream = ctx.stream(Some("bake_unit"));
-    let setup = Setup::new(Vector3::new(5, 5, 5));
+    let setup = DiscreteScene::new(Vector3::new(5, 5, 5));
     let sim = setup.bake_simulation(stream).unwrap();
 
     let epsilon_r = into_3d(sim.read_data(ReadSpec::full(FieldTarget::EpsilonR)).unwrap().await.unwrap());
@@ -180,7 +180,7 @@ async fn bake_materials_unit_empty_grid() {
 async fn cpml_disabled_and_enabled_profiles_bake_symmetrically() {
     let ctx = get_test_context().await;
     let mut grid = Grid::new(ctx.device.clone(), Vector3::new(20, 20, 20));
-    let setup_disabled = Setup::new(Vector3::new(20, 20, 20));
+    let setup_disabled = DiscreteScene::new(Vector3::new(20, 20, 20));
     grid.grid_spacing.x.cpu.assign(&setup_disabled.grid_spacing.x);
     grid.grid_spacing.y.cpu.assign(&setup_disabled.grid_spacing.y);
     grid.grid_spacing.z.cpu.assign(&setup_disabled.grid_spacing.z);
@@ -233,7 +233,7 @@ async fn run_pulse_probe(
     probe_offset_from_center: Vector3<usize>,
     total_steps: usize,
 ) -> Vec<f32> {
-    let mut setup = Setup::new(size);
+    let mut setup = DiscreteScene::new(size);
     setup.pml = pml;
 
     let stream = ctx.stream(Some("pulse_probe"));
@@ -340,7 +340,7 @@ async fn cpml_absorbs_outgoing_pulse_and_remains_stable() {
 #[pollster::test]
 async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
     let ctx = get_test_context().await;
-    let mut setup = Setup::new(Vector3::new(24, 24, 24));
+    let mut setup = DiscreteScene::new(Vector3::new(24, 24, 24));
     setup.epsilon_r.slice_mut(s![8..16, 8..16, 12..24]).fill(4.0);
     setup.pml = PmlConfig::uniform(6);
 
@@ -407,7 +407,7 @@ async fn engine_runs_within_webgpu_8_storage_buffer_limit() {
     assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
     let ctx = get_test_context_with_limits(limits).await;
 
-    let mut setup = Setup::new(Vector3::new(16, 16, 16));
+    let mut setup = DiscreteScene::new(Vector3::new(16, 16, 16));
     setup.pml = PmlConfig::uniform(4);
     let mut sim = setup.bake_simulation(ctx.stream(Some("baseline"))).unwrap();
     let _src = sim

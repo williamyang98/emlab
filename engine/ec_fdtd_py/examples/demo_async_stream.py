@@ -39,7 +39,7 @@ def build_microstrip_sim(
     nx, ny, nz = TEST_SIZE
     pml = (8, 6, 4)
     dx = 0.2e-3
-    setup = ec_fdtd.Setup(
+    setup = ec_fdtd.DiscreteScene(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=pml,

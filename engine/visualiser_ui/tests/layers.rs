@@ -2,7 +2,7 @@
 //! (`VolumeLayer`, `Slice3DLayer`, `Lobe3DLayer`, `OverlayLayer`, and `SceneComposer`).
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{PecSheet, RenderTarget, Setup, SourceSpec};
+use ec_fdtd_3d::{PecSheet, RenderTarget, DiscreteScene, SourceSpec};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
     camera::Camera3D,
@@ -59,7 +59,8 @@ fn sequential_layers_compose_headlessly_via_simulation_render() {
         let stream = ctx.stream(Some("layers_seq_test"));
 
         let mut setup =
-            Setup::uniform(Vector3::new(16, 16, 12), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+            DiscreteScene::uniform(Vector3::new(16, 16, 12),
+                Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
         setup.add_pec_sheet(PecSheet::xy(4, 4..12, 4..12)).unwrap();
         let mut sim = setup.bake_simulation(stream).unwrap();
         let _src = sim
@@ -132,7 +133,8 @@ fn scene_composer_supports_layer_reordering_and_headless_render() {
         let stream = ctx.stream(Some("composer_test"));
 
         let setup =
-            Setup::uniform(Vector3::new(14, 14, 12), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
+            DiscreteScene::uniform(Vector3::new(14, 14, 12),
+                Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
         let mut sim = setup.bake_simulation(stream).unwrap();
         let _src = sim
             .add_source(SourceSpec::new(

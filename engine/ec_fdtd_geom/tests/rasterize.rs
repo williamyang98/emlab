@@ -1,5 +1,5 @@
 //! FDTD-adapter tests: rasterisation of an `em_geom::GeometryScene` onto a graded grid and export
-//! into `ec_fdtd_3d::Setup`.
+//! into `ec_fdtd_3d::DiscreteScene`.
 
 use cgmath::{Deg, Quaternion, Rotation3};
 use ec_fdtd_geom::{PEC_FACE_NEG_Z, RasteriseConfig, RasterisedScene};
@@ -83,7 +83,7 @@ fn painters_add_subtract_and_pec_sheet_slot_decomposition() {
         }
     }
 
-    // 4. Round-trip into ec_fdtd_3d::Setup validates cleanly.
+    // 4. Round-trip into ec_fdtd_3d::DiscreteScene validates cleanly.
     let setup = raster.to_setup(0.98).unwrap();
     assert!(setup.dt.is_finite() && setup.dt > 0.0);
     assert_eq!(setup.pec_sheets.len(), raster.pec_sheets.len());

@@ -103,7 +103,7 @@ class FieldData:
     ) -> None: ...
 
 
-class Setup:
+class DiscreteScene:
     def __init__(
         self,
         size: tuple[int, int, int],
@@ -199,7 +199,7 @@ class Setup:
         direction: Axis = "z",
     ) -> int: ...
     def clear_lumped_elements(self) -> None: ...
-    def copy(self) -> Setup: ...
+    def copy(self) -> DiscreteScene: ...
     def bake_simulation(
         self,
         stream: GpuStream | None = None,

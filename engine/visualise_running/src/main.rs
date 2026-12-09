@@ -13,7 +13,7 @@ use ec_fdtd_3d::{
     grid::FR4_EPSILON_R,
     lumped::{LumpedElement, PecSheet},
     probes::ProbeSpec,
-    runner::{Setup, SourceSpec},
+    runner::{DiscreteScene, SourceSpec},
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::s;
@@ -24,7 +24,7 @@ fn main() -> anyhow::Result<()> {
     let ctx = init_wgpu_blocking()?;
 
     let size = Vector3::new(96, 48, 20);
-    let mut setup = Setup::uniform(size, Vector3::new(0.2e-3, 0.2e-3, 0.2e-3))
+    let mut setup = DiscreteScene::uniform(size, Vector3::new(0.2e-3, 0.2e-3, 0.2e-3))
         .map_err(anyhow::Error::msg)?;
     let mut pml = PmlConfig::uniform(6);
     pml.thickness.z = PmlFaceThickness::uniform(4);

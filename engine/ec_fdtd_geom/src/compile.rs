@@ -1,4 +1,5 @@
-//! Compiles a [`GeometryScene`] (geometry plus semantic features) into an `ec_fdtd_3d` [`Setup`],
+//! Compiles a [`GeometryScene`] (geometry plus semantic features) into an `ec_fdtd_3d`
+//! [`DiscreteScene`],
 //! and attaches its sources and probes to a running [`Simulation`].
 //!
 //! ```ignore
@@ -11,7 +12,7 @@
 //!
 //! # How features lower
 //!
-//! | Feature | Setup (CPU) | Attached at runtime |
+//! | Feature | DiscreteScene (CPU) | Attached at runtime |
 //! |---|---|---|
 //! | `Port` | a resistor of `impedance_ohms` across its edges | a current source on the same edges (a Norton source, if excited), a voltage probe and a current probe |
 //! | `LumpedLoad` | an R/C/L element across its edges | — |
@@ -30,9 +31,9 @@ use std::fmt::Write as _;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    DEFAULT_COURANT_NUMBER, FieldComponent, LumpedElement, LumpedKind, NtffProbeHandle,
-    NtffProbeSpec, ProbeHandle, ProbeReduction, ProbeSpec, Setup, Simulation, SourceHandle,
-    SourceSpec,
+    DEFAULT_COURANT_NUMBER, DiscreteScene, FieldComponent, LumpedElement, LumpedKind,
+    NtffProbeHandle, NtffProbeSpec, ProbeHandle, ProbeReduction, ProbeSpec, Simulation,
+    SourceHandle, SourceSpec,
 };
 use em_geom::{
     AnchorSource, EntityId, ExcitationHandle, Feature, FieldQuantity, GeometryScene, GradedGrid3D,
@@ -50,7 +51,7 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct CompileConfig {
     pub raster: RasteriseConfig,
-    /// Courant number for the exported [`Setup`].
+    /// Courant number for the exported [`DiscreteScene`].
     pub courant_number: f64,
     /// How feature loci snap to the grid. `Exact` always works on generated grids, because
     /// every feature face is a mesh anchor; uniform grids may need a rounding snap.
@@ -117,11 +118,11 @@ pub struct CompiledFeature {
     pub lowered: LoweredFeature,
 }
 
-/// A compiled scene: the FDTD [`Setup`], the rasterised geometry it came from, and every
+/// A compiled scene: the FDTD [`DiscreteScene`], the rasterised geometry it came from, and every
 /// feature's resolved grid box and lowering, all keyed by entity id.
 pub struct CompiledScene {
     pub raster: RasterisedScene,
-    pub setup: Setup,
+    pub setup: DiscreteScene,
     /// Features in declaration order.
     pub features: Vec<CompiledFeature>,
     feature_index: HashMap<EntityId, usize>,
@@ -130,7 +131,7 @@ pub struct CompiledScene {
 }
 
 impl CompiledScene {
-    /// Meshes, rasterises, and lowers `scene` (geometry and features) into a [`Setup`].
+    /// Meshes, rasterises, and lowers `scene` (geometry and features) into a [`DiscreteScene`].
     pub fn compile(
         scene: &GeometryScene,
         mesh_config: &MeshConfig,
@@ -680,7 +681,7 @@ fn lower_feature(
     feature: &Feature,
     b: NodeBox,
     grid: &GradedGrid3D,
-    setup: &mut Setup,
+    setup: &mut DiscreteScene,
 ) -> FdtdGeomResult<LoweredFeature> {
     let size = grid.size;
     Ok(match feature {

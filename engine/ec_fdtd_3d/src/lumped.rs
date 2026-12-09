@@ -460,7 +460,7 @@ pub struct AxisInductorGpu {
     pub buffer: wgpu::Buffer,
 }
 
-/// Per-axis GPU buffers for active lumped inductors on a [`crate::runner::Setup`].
+/// Per-axis GPU buffers for active lumped inductors on a [`crate::runner::DiscreteScene`].
 #[derive(Clone, Default)]
 pub struct LumpedInductorGpuState {
     pub x: Option<AxisInductorGpu>,

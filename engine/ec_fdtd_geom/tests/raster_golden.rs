@@ -1,6 +1,6 @@
 //! Golden regression test: pins the exact FDTD rasterisation output (material arrays, PEC face
 //! flags, decomposed PEC sheets, volumetric PEC edge overrides, PML) so refactors of the
-//! rasteriser cannot silently change what reaches `ec_fdtd_3d::Setup`.
+//! rasteriser cannot silently change what reaches `ec_fdtd_3d::DiscreteScene`.
 //!
 //! If a change is *meant* to alter output, re-run with `--nocapture`, check the printed hashes,
 //! and update `EXPECTED`.

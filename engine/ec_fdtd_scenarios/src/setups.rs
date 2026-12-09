@@ -1,12 +1,13 @@
 //! Reusable pure-CPU test setup builders (`DipoleConfig`, `SingleEndedPairConfig`,
-//! `DifferentialPairConfig`) returning `(Setup, Vec<SourceSpec>)` with no GPU device dependency.
+//! `DifferentialPairConfig`) returning `(DiscreteScene, Vec<SourceSpec>)` with no GPU device
+//! dependency.
 
 use std::ops::Range;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
-    runner::{Setup, SourceSpec},
+    runner::{DiscreteScene, SourceSpec},
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::s;
@@ -240,10 +241,10 @@ impl DipoleConfig {
     }
 }
 
-/// Builds a pure-CPU free-space [`Setup`] and centered dipole [`SourceSpec`].
-pub fn create_dipole(config: &DipoleConfig) -> Result<(Setup, Vec<SourceSpec>), String> {
+/// Builds a pure-CPU free-space [`DiscreteScene`] and centered dipole [`SourceSpec`].
+pub fn create_dipole(config: &DipoleConfig) -> Result<(DiscreteScene, Vec<SourceSpec>), String> {
     config.validate()?;
-    let mut setup = Setup::uniform(config.size, config.cell_spacing)?;
+    let mut setup = DiscreteScene::uniform(config.size, config.cell_spacing)?;
     setup.pml = config.pml.clone();
 
     let (src_size, src_offset) = match config.source_direction {
@@ -333,10 +334,10 @@ impl SingleEndedPairConfig {
     }
 }
 
-/// Builds a pure-CPU single-ended microstrip [`Setup`] and launch port [`SourceSpec`].
+/// Builds a pure-CPU single-ended microstrip [`DiscreteScene`] and launch port [`SourceSpec`].
 pub fn create_single_ended_pair(
     config: &SingleEndedPairConfig,
-) -> Result<(Setup, Vec<SourceSpec>), String> {
+) -> Result<(DiscreteScene, Vec<SourceSpec>), String> {
     config.validate()?;
 
     let gnd_z = config.ground_z_range();
@@ -345,7 +346,7 @@ pub fn create_single_ended_pair(
     let trace_y = config.trace_y_range();
     let port_x = config.port_x();
 
-    let mut setup = Setup::uniform(config.size, config.cell_spacing)?;
+    let mut setup = DiscreteScene::uniform(config.size, config.cell_spacing)?;
     setup.pml = config.pml.clone();
 
     setup
@@ -427,10 +428,11 @@ impl DifferentialPairConfig {
     }
 }
 
-/// Builds a pure-CPU coupled differential microstrip [`Setup`] and opposite-polarity [`SourceSpec`]s.
+/// Builds a pure-CPU coupled differential microstrip [`DiscreteScene`] and opposite-polarity
+/// [`SourceSpec`]s.
 pub fn create_differential_pair(
     config: &DifferentialPairConfig,
-) -> Result<(Setup, Vec<SourceSpec>), String> {
+) -> Result<(DiscreteScene, Vec<SourceSpec>), String> {
     config.validate()?;
 
     let gnd_z = config.ground_z_range();
@@ -440,7 +442,7 @@ pub fn create_differential_pair(
     let pos_y = config.pos_trace_y_range();
     let port_x = config.port_x();
 
-    let mut setup = Setup::uniform(config.size, config.cell_spacing)?;
+    let mut setup = DiscreteScene::uniform(config.size, config.cell_spacing)?;
     setup.pml = config.pml.clone();
 
     setup

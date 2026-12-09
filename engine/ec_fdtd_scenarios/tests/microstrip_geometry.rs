@@ -9,7 +9,7 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     lumped::PecSheet,
     probes::MicrostripPortSpec,
-    runner::{Setup, SourceSpec},
+    runner::{DiscreteScene, SourceSpec},
 };
 use ec_fdtd_geom::LoweredFeature;
 use ec_fdtd_scenarios::cases::microstrip_z0::MicrostripSpec;
@@ -20,11 +20,16 @@ use ndarray::s;
 /// hand before it was ported to geometry.
 fn hand_indexed(
     spec: &MicrostripSpec,
-) -> (Setup, SourceSpec, MicrostripPortSpec, MicrostripPortSpec) {
+) -> (
+    DiscreteScene,
+    SourceSpec,
+    MicrostripPortSpec,
+    MicrostripPortSpec,
+) {
     let size = spec.grid_size();
     let dx = spec.cell_size_m;
 
-    let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx)).unwrap();
+    let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx)).unwrap();
     let mut pml = PmlConfig::uniform(spec.pml_x_cells);
     pml.thickness.x = PmlFaceThickness::uniform(spec.pml_x_cells);
     pml.thickness.y = PmlFaceThickness::uniform(spec.pml_y_cells);

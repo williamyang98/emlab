@@ -1,0 +1,239 @@
+# Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
+
+Status: **in progress**. Phase 1 is done.
+
+## Goal
+
+Make declaring an FDTD simulation short and obvious. Remove the solver-neutral layers built for
+solvers that don't exist yet. Fewer lines, fewer types, one way in.
+
+Each solver gets its own scene and mesher. Shared code is limited to plain library functions
+(shapes, SDFs, 1D grading). There is no shared scene format between solvers.
+
+## The chain
+
+```rust
+use ec_fdtd_3d::{ContinuousScene, Mesher, Material, Cuboid, Sheet, Cylinder};
+
+let w = 0.25 * MM;
+let h = 0.4 * MM;
+
+let mut scene = ContinuousScene::new();                 // metres, painter's order
+scene.add(Material::dielectric(4.1), Cuboid::new([0.0, 0.0, 0.0], [len, wid, h]));
+scene.add(Material::PEC, Sheet::xy(0.0, (0.0, len), (0.0, wid)));
+let trace = scene.add(Material::PEC, Sheet::xy(h, (0.0, len), (y0, y0 + w)));
+scene.remove(Cylinder::z([cx, cy, 0.0], r, 0.0..h));
+let port  = scene.add_port(Cuboid::new([x0, y0, 0.0], [x0, y0 + w, h]), Axis3D::Z, 50.0);
+let probe = scene.add_probe(Cuboid::new(..), FieldComponent::Ez, ProbeReduction::Mean);
+
+let mesher = Mesher::default()
+    .max_frequency(10e9)
+    .min_frequency(1e9)
+    .min_cell(20e-6)
+    .max_ratio(1.5)
+    .pml(8);
+
+let (discrete, report) = mesher.mesh(&scene)?;          // cells + how they were made
+println!("{}", report.trace(trace));                    // what the trace became, in cells
+let mut sim = discrete.bake_simulation(stream)?;        // GPU
+sim.step_n(1000);
+let v = sim.probe(probe)?;                              // the same id works on the simulation
+```
+
+| Type | Holds | Made by |
+|---|---|---|
+| `ContinuousScene` | Shapes, materials, ports, loads, probes, far-field boxes, in metres | You |
+| `Mesher` | Meshing settings (frequencies, cells per wavelength, min cell, max ratio, PML, padding, local refinement) | You, as a builder |
+| `DiscreteScene` | Today's `Setup` (spacing, ε/σ/μ, PEC sheets, lumped elements), plus sources and probes in index space. Every entry carries the scene id that produced it | `Mesher::mesh`, or by hand |
+| `MeshReport` | How the scene was discretised: a trace per id, why each grid line exists, snapping and grading warnings, a per-cell owner array | `Mesher::mesh`, alongside the `DiscreteScene` |
+| `Simulation` | GPU state, with handles registered for every scene id | `DiscreteScene::bake_simulation` |
+
+There is deliberately no one-call shortcut. Each step is visible, and you can inspect or edit
+the `DiscreteScene` before baking. Building a `DiscreteScene` by hand remains supported, for
+solver unit tests, imported voxel or array data, and Python.
+
+## What goes, what shrinks, what stays
+
+Current size: `em_geom` ~4.6k lines and `ec_fdtd_geom` ~2.2k lines (plus ~2.4k lines of tests).
+Target: ~3.5–4k lines, all inside `ec_fdtd_3d`, and both crates deleted.
+
+### Deleted
+
+- **Locus:** `Coord`, `Extent`, `Locus` and their resolution. You place things in metres,
+  computed from your own variables.
+- **Solver-neutral features:** `Feature`, `FeatureKind`, `Port`/`Load`/`Excitation`/`Observable`,
+  `Observe`, `FieldQuantity`, `Reduction`, `FarFieldSurface`. The scene uses `ec_fdtd_3d`'s own
+  `FieldComponent`, `ProbeReduction`, `LumpedKind` and NTFF types instead.
+- **The compile/attach layer:** `CompiledScene`, `CompiledFeature`, `LoweredFeature`, `Attached`,
+  `AttachedFeature`, `PortRuntime`/`ExcitationRuntime`/`ObservableRuntime`, `ScaledProbe*`.
+  `mesh` produces specs in index space, and `bake_simulation` registers them.
+- **Mesh policy generics:** the `MeshPolicy` trait and `MeshConfig<P>`, with `GridConfig` and
+  `TimeDomainMeshPolicy` merged into the concrete `Mesher`.
+- **The id machinery:** `IdAllocator`, `Handle<T>` and `EntityId` become small id newtypes
+  (`ShapeId`, `PortId`, `ProbeId`, …) that the scene hands out.
+- **The two-stage raster:** solver-neutral `SceneRaster` plus `RasterisedScene` become a single
+  rasteriser that writes straight into the `DiscreteScene`.
+- **The material table:** no `MaterialId`/`add_material` step. Materials are passed inline and
+  deduplicated internally.
+- **Scattered provenance:** `derived_from`, `owned_cell_counts` and `LoweredFeature` are replaced by
+  one `MeshReport` (traces, the owner array, anchor sources) and by ids recorded on the
+  `DiscreteScene` entries.
+
+### Compacted
+
+- **`GridMap`** (`NodeBox`, `IndexBlock`, `Round`, `Snap`, ~565 lines) shrinks to a few grid
+  methods: `cell_at`, `node_at`, `snap_box`.
+- **`GeometryScene`** (~540 lines) becomes `ContinuousScene`: `add`, `remove`,
+  `add_port`/`add_load`/`add_source`/`add_probe`/`add_far_field`, and optional labels.
+- **The inspector** (picking, mesh lines, cell quantities) moves into `page_geometry`, its only
+  user. The `Stage::{Csg, Feature, Lowered}` split collapses.
+
+### Kept (moved into `ec_fdtd_3d`)
+
+- **Shapes and SDFs:** `Cuboid`, `Sheet`, `Cylinder`, `Sphere`, `Frustum`, transforms and `Aabb`.
+- **The mesher core:** 1D grading, anchors (each records the shape id that caused it, which is
+  cheap and is what the grading rulers use), the PIT-007 thirds rule, cells per wavelength, and
+  PML padding.
+- **Subcell ε/σ/μ averaging and PEC sheet decomposition.**
+- **GPU packing** for the CSG raymarcher and the Yee DDA viewer.
+- **Circuit readback** (`CircuitArrays`, `PendingCircuit`).
+
+## Phases
+
+Each phase leaves the workspace building, with clippy clean on the touched crates, the wasm
+build passing and the pitfall check passing. Each is committed only when you ask.
+
+### 1. Rename `Setup` → `DiscreteScene`
+
+**Done.** The type, Python class (`ec_fdtd.DiscreteScene`) and docs are renamed. Variable and
+function names such as `setup` / `build_*_setup` are left as they are; they go away as callers
+move to `Mesher::mesh` in later phases.
+
+This is mechanical: `ec_fdtd_3d`, the scenarios (10 files), the Python bindings, `visualiser_ui`,
+`page_*`, `visualise_running` and the old geometry crates.
+
+Python's `Setup` is renamed outright, with no alias.
+
+No behaviour changes.
+
+### 2. Sources and probes inside `DiscreteScene`
+
+- Add index-space source, probe, port and far-field lists to `DiscreteScene`.
+- `bake_simulation` registers them in order and stores an id → handle table in the `Simulation`,
+  so `sim.probe(id)` and `sim.port(id)` work.
+- Port V/I extraction moves from `PortRuntime` into a helper on `Simulation`.
+- Hand-built `DiscreteScene`s that register probes after baking keep working.
+
+### 3. New `scene` and `mesher` modules in `ec_fdtd_3d`, alongside the old crates
+
+- Move shapes and SDFs, `Material`, the grading core and the time-domain rules.
+- Write `ContinuousScene`, `Mesher` and `Mesher::mesh`, which runs grid generation, the merged
+  rasteriser, feature snapping, and the `MeshReport` (traces, owner array, anchor sources, warnings).
+- Port the golden tests from `em_geom`/`ec_fdtd_geom` (grid lines, raster, rasterise,
+  PEC sheets).
+- Add an equivalence test in `ec_fdtd_scenarios` (which depends on both old and new) to show
+  that every page preset, built both ways, produces identical grid lines, ε/σ/μ arrays, PEC
+  sheets and lumped elements. This is the safety net for deleting the old code.
+
+### 4. Port the users
+
+- `microstrip_z0`: rebuild it with `ContinuousScene`. Its exact-equivalence test against the
+  hand-indexed version stays.
+- `visualiser_ui` layers: CSG packing from `ContinuousScene`, Yee packing from `DiscreteScene`
+  plus its grid lines.
+- `page_geometry`:
+  - presets become plain functions of their parameters, and the sliders rebuild the scene;
+  - selection and gizmos use scene ids and `MeshReport::trace`;
+  - the inspector, colour-by modes and circuit view are kept.
+
+### 5. Delete `em_geom` and `ec_fdtd_geom`
+
+- Remove both crates from the workspace `members`/`default-members` and from dependents.
+- Move `circuit.rs` into `ec_fdtd_3d`.
+- Keep the `@pitfall(PIT-003)` and `@pitfall(PIT-007)` references valid in their new homes.
+- Update CONTRIBUTING.md.
+
+### 6. Later, optional: port the remaining hand-indexed scenarios
+
+- This happens one scenario at a time, re-baselining tolerances where the graded mesh shifts
+  results.
+- Scenarios that need an exact grid (CPML decay, solver checks) stay hand-built.
+
+## Decisions
+
+1. **Python: rename `Setup` to `DiscreteScene`.** This is a clean break, with no deprecated
+   alias. `ContinuousScene` in Python comes later.
+
+2. **Ids are the user-facing key; handles are the runtime value.**
+   - A **scene id** (`ShapeId`, `PortId`, `ProbeId`, …) names a declaration. It exists from
+     `add()` onwards, and stays the same through meshing, re-meshing with different settings,
+     and re-baking.
+   - A **handle** (`ProbeHandle`, `SourceHandle`) is a runtime object that owns GPU buffers and
+     history. It exists only after a bake, and only for that simulation.
+   - With an id you can ask what X is at any stage: `scene.get(id)`, `report.trace(id)`, the
+     `DiscreteScene` entries tagged with `id`, and `sim.probe(id)`, which returns the handle.
+     A handle can only answer that question for the simulation stage.
+   - `bake_simulation` keeps the id → handle table inside `Simulation`.
+
+3. **Labels are optional:** `scene.label(id, "trace")`. Material display colour is optional too,
+   with a default derived from the material.
+
+4. **Local refinement lives in the `Mesher`, not in the shape declarations.**
+   - The scene holds physics only.
+   - The same scene can be meshed several ways, for example for convergence studies.
+   - A refinement region doesn't have to be a shape, for example the gap between a trace and
+     ground.
+   - The API is `Mesher::refine(region, max_step)` and `Mesher::min_cells(region, axis, n)`,
+     where the region is an `Aabb` in metres or a `ShapeId`. A `ShapeId` resolves to the
+     shape's bounds at mesh time, which covers "at least 3 cells across this trace" without
+     repeating its coordinates.
+
+5. **Diagnostics go in a separate `MeshReport`:** `let (discrete, report) = mesher.mesh(&scene)?`.
+   - `DiscreteScene` holds only what the bake needs.
+   - A hand-built `DiscreteScene` has no mesher, so a report field on it would be empty for
+     those.
+   - The report holds:
+     - snapping warnings, such as a feature's snapped size moving more than 10% from what was
+       requested;
+     - max-ratio and cells-per-wavelength violations;
+     - the anchor sources for every grid line;
+     - the per-id traces (item 6);
+     - a per-cell owner array, for the owner colour mode and cell picking.
+
+6. **Every id can be traced from continuous to discrete to the GPU.**
+   - `report.trace(id)` returns:
+
+     ```rust
+     pub struct Trace {
+         pub id: Id,
+         pub declared_bounds: Aabb,             // metres, from the declaration
+         pub cells: IndexBox,                   // cells it touches
+         pub owned_cells: usize,                // cells it still owns after painter's order
+         pub volume: Option<(f64, f64)>,        // shapes: declared vs discretised (fraction-weighted)
+         pub snapped: Option<Aabb>,             // features: the box on grid lines
+         pub elements: Vec<Element>,            // PecSheet(i) | Lumped(i) | Source(i) | Probe(i) | FarField(i)
+         pub anchors: Vec<(Axis3D, usize)>,     // grid lines this declaration created
+     }
+     ```
+
+   - Shapes that aren't boxes, such as a cylinder via (an added or subtracted cylinder), trace
+     through the cells they own and their volume error, not through a box.
+   - The other direction works too:
+     - every `DiscreteScene` PEC sheet, lumped element, source and probe records its id;
+     - `report.owner(cell)` answers "which declaration won this cell?";
+     - re-sampling one cell gives its mixed-material composition, so a per-cell fraction table
+       is not stored.
+   - On the GPU:
+     - a feature id goes to its handle through `sim.probe(id)` / `sim.port(id)`;
+     - a shape id goes from its cells, to their edges and faces, to the R/C/L readback
+       (`CircuitArrays`).
+
+## Risks
+
+- **The geometry page is the largest port,** at ~2.7k lines with four phases of debug UI built on
+  `EntityId` and `Stage`. Phase 4 should go in two steps: the presets and views first, then the
+  inspector.
+- **`ec_fdtd_3d` gains the geometry modules.** Inside the crate they stay one-way:
+  `scene`/`mesher` depend on the solver's types, and nothing in the solver depends on them.
+- **The equivalence test in phase 3 is the guarantee** that deleting the old crates changes no
+  results. Don't start phase 5 until it passes for every preset.

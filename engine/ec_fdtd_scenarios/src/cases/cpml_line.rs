@@ -12,7 +12,7 @@ use ec_fdtd_3d::{
     grid::FR4_EPSILON_R,
     lumped::PecSheet,
     probes::{ProbeHandle, VectorProbeHandle, VectorProbeSpec},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -169,7 +169,7 @@ impl CpmlLineScenario {
         pml.alpha_factor = spec.alpha_factor;
         pml.epsilon_r_eff = (0.5 * (spec.epsilon_r + 1.0)).max(1.0);
 
-        let mut setup = Setup::uniform(
+        let mut setup = DiscreteScene::uniform(
             size,
             Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m),
         )?;

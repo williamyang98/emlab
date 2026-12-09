@@ -14,7 +14,7 @@ use ec_fdtd_3d::{
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     lumped::PecSheet,
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -372,7 +372,7 @@ impl CoupledMicrostripScenario {
         spec.validate()?;
         let expected = spec.expected_analytics()?;
         let size = spec.grid_size();
-        let mut setup = Setup::uniform(
+        let mut setup = DiscreteScene::uniform(
             size,
             Vector3::new(spec.cell_size_m, spec.cell_size_m, spec.cell_size_m),
         )?;

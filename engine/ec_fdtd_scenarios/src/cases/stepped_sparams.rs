@@ -8,7 +8,7 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -206,7 +206,7 @@ impl SteppedMicrostripScenario {
         let size = spec.grid_size();
         let dx = spec.cell_size_m;
 
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
+        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
         let mut pml = PmlConfig::uniform(spec.pml_x_cells);
         pml.thickness.x = PmlFaceThickness::uniform(spec.pml_x_cells);
         pml.thickness.y = PmlFaceThickness::uniform(spec.pml_y_cells);

@@ -210,7 +210,7 @@ def build_patch_antenna(
     """Construct the 3D inset-fed patch antenna with unified probes and GPU NTFF Huygens box."""
     nx, ny, nz = spec.grid_size
     dx = spec.dx_m
-    setup = ec_fdtd.Setup(
+    setup = ec_fdtd.DiscreteScene(
         size=(nx, ny, nz),
         cell_spacing=(dx, dx, dx),
         pml=spec.pml_cells,

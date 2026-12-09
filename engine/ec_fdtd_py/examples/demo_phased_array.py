@@ -282,7 +282,7 @@ def build_phased_array_setup(
     ArrayGeometry,
 ]:
     """Construct the 3D free-space phased array simulation, multi-element waveforms, and probe arc."""
-    setup = ec_fdtd.Setup(
+    setup = ec_fdtd.DiscreteScene(
         size=(NX, NY, NZ),
         cell_spacing=(DX_M, DX_M, DX_M),
         pml=(PML_XY, PML_XY, PML_Z),

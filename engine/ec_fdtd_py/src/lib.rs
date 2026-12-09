@@ -10,7 +10,7 @@ use ec_fdtd_3d::{
     AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, DEFAULT_PROBE_BATCH_SIZE,
     DEFAULT_PROBE_RING_SLOTS, FR4_EPSILON_R, FdtdError, FieldData, LumpedElement,
     MicrostripPortSpec, PecSheet, PortProbe, ProbeHandle, ProbeSample, ProbeSpec, ProbeTicket,
-    ReadSpec, Setup, Simulation, SourceHandle, SourceSpec, VACUUM_MU_R, VectorProbeHandle,
+    ReadSpec, DiscreteScene, Simulation, SourceHandle, SourceSpec, VACUUM_MU_R, VectorProbeHandle,
     VectorProbeSpec, WriteSpec,
 };
 use gpu_common::{GpuContext, GpuEvent, GpuStream, primitives::AsNdArrayShape};
@@ -348,7 +348,7 @@ impl PyFieldData {
 }
 
 // ============================================================================
-// Pure-CPU Setup -> bake_simulation()
+// Pure-CPU DiscreteScene -> bake_simulation()
 // ============================================================================
 
 /// Pure-CPU geometry, grid spacing, CPML, material, PEC sheet, and lumped-element specification.
@@ -357,16 +357,16 @@ impl PyFieldData {
 /// properties (`epsilon_r`, `sigma_k`, `mu_r`) are live `(nz, ny, nx)` `float32` NumPy arrays
 /// that can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
 /// `setup.bake_simulation(stream=...)` to allocate GPU buffers and obtain a live `Simulation`.
-#[pyclass(name = "Setup", module = "ec_fdtd._ec_fdtd")]
-pub struct PySetup {
-    pub(crate) inner: Setup,
+#[pyclass(name = "DiscreteScene", module = "ec_fdtd._ec_fdtd")]
+pub struct PyDiscreteScene {
+    pub(crate) inner: DiscreteScene,
     epsilon_r: Py<PyArray3<f32>>,
     sigma_k: Py<PyArray3<f32>>,
     mu_r: Py<PyArray3<f32>>,
 }
 
 #[pymethods]
-impl PySetup {
+impl PyDiscreteScene {
     #[new]
     #[pyo3(signature = (
         size,
@@ -383,7 +383,7 @@ impl PySetup {
         dt: Option<f64>,
         courant_number: Option<f64>,
     ) -> PyResult<Self> {
-        let mut inner = Setup::uniform(
+        let mut inner = DiscreteScene::uniform(
             Vector3::new(size.0, size.1, size.2),
             Vector3::new(cell_spacing.0, cell_spacing.1, cell_spacing.2),
         )
@@ -1819,7 +1819,7 @@ impl PyReadSpec {
 // Simulation
 // ============================================================================
 
-/// Stream-ordered 3D EC-FDTD runtime simulation created by `Setup.bake_simulation(...)`.
+/// Stream-ordered 3D EC-FDTD runtime simulation created by `DiscreteScene.bake_simulation(...)`.
 ///
 /// Owns the FDTD compute kernels, dynamic current sources, and batched circular-buffer probes,
 /// while sharing cheaply cloneable `FieldData` and `GpuStream` handles with external renderers
@@ -2492,7 +2492,7 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGpuStream>()?;
     m.add_class::<PyGpuEvent>()?;
     m.add_class::<PyFieldData>()?;
-    m.add_class::<PySetup>()?;
+    m.add_class::<PyDiscreteScene>()?;
     m.add_class::<PySourceHandle>()?;
     m.add_class::<PyProbeHandle>()?;
     m.add_class::<PyVectorProbeHandle>()?;

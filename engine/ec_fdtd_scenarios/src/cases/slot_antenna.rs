@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     FarFieldResult, FarFieldTicket, LumpedElement, NtffProbeHandle, NtffProbeSpec, PecSheet,
-    ProbeHandle, ProbeSpec, Setup, Simulation, SourceHandle, SourceSpec, cpml::PmlConfig,
+    ProbeHandle, ProbeSpec, DiscreteScene, Simulation, SourceHandle, SourceSpec, cpml::PmlConfig,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
@@ -189,7 +189,7 @@ impl SlotAntennaScenario {
         let sz = spec.grid_size();
         let dx = spec.cell_size_m as f32;
         let mut setup =
-            Setup::uniform(sz, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
+            DiscreteScene::uniform(sz, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
         setup.pml = PmlConfig::uniform(spec.pml_cells);
         setup.set_courant_number(0.99).map_err(|e| e.to_string())?;
         let dt = setup.dt;

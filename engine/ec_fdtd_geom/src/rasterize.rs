@@ -1,10 +1,10 @@
 //! Lowers a solver-neutral [`SceneRaster`] into equivalent-circuit FDTD inputs: subcell-averaged
 //! ε/σ/μ, zero-thickness `PecSheet` rectangles, volumetric PEC edge overrides, and the CPML
-//! config, then exports a validated [`ec_fdtd_3d::Setup`].
+//! config, then exports a validated [`ec_fdtd_3d::DiscreteScene`].
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    AIR_EPSILON_R, COPPER_SIGMA, LumpedElement, LumpedKind, PecSheet, Setup, VACUUM_MU_R,
+    AIR_EPSILON_R, COPPER_SIGMA, DiscreteScene, LumpedElement, LumpedKind, PecSheet, VACUUM_MU_R,
     cpml::PmlConfig,
 };
 use em_geom::{
@@ -27,7 +27,7 @@ pub struct RasteriseConfig {
     /// Solver-neutral sampling settings (subcell samples, sheet snapping tolerance).
     pub raster: RasterConfig,
     /// When `true`, volumetric `MaterialKind::Pec` cells emit exact `LumpedKind::Pec` edge
-    /// overrides on `Setup`; when `false`, they fall back to `COPPER_SIGMA` conductivity.
+    /// overrides on `DiscreteScene`; when `false`, they fall back to `COPPER_SIGMA` conductivity.
     pub solid_pec_as_lumped: bool,
 }
 
@@ -58,9 +58,9 @@ pub struct PackedYeeGrid {
 /// FDTD items derived from one entity, see [`RasterisedScene::derived_from`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DerivedItems {
-    /// Indices into `RasterisedScene::pec_sheets` / `Setup::pec_sheets`.
+    /// Indices into `RasterisedScene::pec_sheets` / `DiscreteScene::pec_sheets`.
     pub pec_sheets: Vec<usize>,
-    /// Indices into `RasterisedScene::pec_lumped` / `Setup::lumped_elements`.
+    /// Indices into `RasterisedScene::pec_lumped` / `DiscreteScene::lumped_elements`.
     pub pec_lumped: Vec<usize>,
 }
 
@@ -143,7 +143,8 @@ impl RasterisedScene {
         }
     }
 
-    /// Indices into `pec_sheets` and `pec_lumped` (and therefore into the exported `Setup`'s
+    /// Indices into `pec_sheets` and `pec_lumped` (and therefore into the exported
+    /// `DiscreteScene`'s
     /// `pec_sheets` / `lumped_elements`) that `id` contributed to.
     pub fn derived_from(&self, id: impl Into<EntityId>) -> DerivedItems {
         let id = id.into();
@@ -171,10 +172,10 @@ impl RasterisedScene {
         &self.raster.cell_materials
     }
 
-    /// Exports this rasterised scene into a validated pure-CPU [`ec_fdtd_3d::Setup`].
-    pub fn to_setup(&self, courant_number: f64) -> FdtdGeomResult<Setup> {
+    /// Exports this rasterised scene into a validated pure-CPU [`ec_fdtd_3d::DiscreteScene`].
+    pub fn to_setup(&self, courant_number: f64) -> FdtdGeomResult<DiscreteScene> {
         let grid = self.grid();
-        let mut setup = Setup::new(grid.size);
+        let mut setup = DiscreteScene::new(grid.size);
         let dx = Array1::from_vec(grid.spacing.x.iter().map(|&v| v as f32).collect());
         let dy = Array1::from_vec(grid.spacing.y.iter().map(|&v| v as f32).collect());
         let dz = Array1::from_vec(grid.spacing.z.iter().map(|&v| v as f32).collect());

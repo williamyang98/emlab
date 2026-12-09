@@ -16,9 +16,9 @@ def _make_dipole(
     source_length: int = 4,
     context: ec_fdtd.GpuContext | None = None,
 ) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle]:
-    """Construct a compact free-space dipole via pure-CPU Setup -> bake_simulation."""
+    """Construct a compact free-space dipole via pure-CPU DiscreteScene -> bake_simulation."""
     nx, ny, nz = size
-    setup = ec_fdtd.Setup(size=size, cell_spacing=(1.0, 1.0, 1.0), pml=pml)
+    setup = ec_fdtd.DiscreteScene(size=size, cell_spacing=(1.0, 1.0, 1.0), pml=pml)
     sim = setup.bake_simulation(context=context)
     z0 = (nz - source_length) // 2
     src = sim.add_source(
@@ -32,7 +32,7 @@ def _make_dipole(
 
 
 def test_pure_cpu_setup_materials_nonuniform_grid_and_bake() -> None:
-    setup = ec_fdtd.Setup(
+    setup = ec_fdtd.DiscreteScene(
         size=(24, 20, 16),
         cell_spacing=(0.5e-3, 0.5e-3, 0.5e-3),
         pml=4,
@@ -257,7 +257,7 @@ def test_shared_stream_offscreen_renderer_and_field_streamer() -> None:
     async def run_async() -> None:
         ctx = ec_fdtd.GpuContext()
         stream = ctx.stream("shared")
-        setup = ec_fdtd.Setup(size=(20, 20, 16), pml=4)
+        setup = ec_fdtd.DiscreteScene(size=(20, 20, 16), pml=4)
         sim = setup.bake_simulation(stream=stream)
         src = sim.add_source((10, 10, 6), (1, 1, 4), direction="z", value=1.0)
 
@@ -317,7 +317,7 @@ def test_port_probe_multi_source_and_strict_webgpu_limits() -> None:
     strict_ctx = ec_fdtd.GpuContext(strict_webgpu_limits=True)
     assert strict_ctx.max_storage_buffers_per_shader_stage == 8
 
-    setup = ec_fdtd.Setup(
+    setup = ec_fdtd.DiscreteScene(
         size=(32, 24, 18),
         cell_spacing=(0.2e-3, 0.2e-3, 0.2e-3),
         pml=(4, 4, 4),
@@ -363,23 +363,23 @@ def test_invalid_inputs_return_python_exceptions_without_panicking() -> None:
     ctx = ec_fdtd.GpuContext()
 
     # 1. PML thickness exceeding grid size used to panic inside bake_cpml_axis
-    bad_pml = ec_fdtd.Setup(size=(10, 10, 10), pml=6)
+    bad_pml = ec_fdtd.DiscreteScene(size=(10, 10, 10), pml=6)
     with pytest.raises(ValueError, match="CPML"):
         bad_pml.bake_simulation(context=ctx)
 
     # 2. Non-positive or NaN material properties rejected cleanly at bake time
-    bad_eps = ec_fdtd.Setup(size=(8, 8, 8))
+    bad_eps = ec_fdtd.DiscreteScene(size=(8, 8, 8))
     bad_eps.epsilon_r[2, 2, 2] = -1.0
     with pytest.raises(ValueError, match="epsilon_r"):
         bad_eps.bake_simulation(context=ctx)
 
-    bad_nan = ec_fdtd.Setup(size=(8, 8, 8))
+    bad_nan = ec_fdtd.DiscreteScene(size=(8, 8, 8))
     bad_nan.sigma_k[2, 2, 2] = float("nan")
     with pytest.raises(ValueError, match="sigma_k"):
         bad_nan.bake_simulation(context=ctx)
 
     # 3. Read-only FieldTarget rejected cleanly on write_data
-    sim = ec_fdtd.Setup(size=(8, 8, 8)).bake_simulation(context=ctx)
+    sim = ec_fdtd.DiscreteScene(size=(8, 8, 8)).bake_simulation(context=ctx)
     with pytest.raises(ValueError, match="read-only"):
         sim.write_data(np.ones((1, 1, 1), dtype=np.float32), field="alpha_z", offset=(1, 1, 1), size=(1, 1, 1))
 
@@ -398,7 +398,7 @@ def test_unified_ntff_probe_async_ticket_raw_phasors_and_far_field() -> None:
         n = 16 + 2 * pml
         mid = n // 2
 
-        setup = ec_fdtd.Setup(size=(n, n, n), cell_spacing=(dx, dx, dx), pml=pml)
+        setup = ec_fdtd.DiscreteScene(size=(n, n, n), cell_spacing=(dx, dx, dx), pml=pml)
         sim = setup.bake_simulation()
         src = sim.add_source((mid, mid, mid - 1), (1, 1, 2), direction="z", value=0.0)
 

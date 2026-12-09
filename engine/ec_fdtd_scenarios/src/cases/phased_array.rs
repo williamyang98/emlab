@@ -12,7 +12,7 @@ use ec_fdtd_3d::{
     cpml::{PmlConfig, PmlFaceThickness},
     field_component::FieldComponent,
     probes::{ProbeHandle, ProbeSample, ProbeSpec},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -456,7 +456,8 @@ impl PhasedArrayScenario {
         let (size, x_array, y_center, z_mid) = spec.grid_dims();
         let dx_m = spec.dx_m();
 
-        let mut setup = Setup::uniform(size, Vector3::new(dx_m as f32, dx_m as f32, dx_m as f32))?;
+        let mut setup =
+            DiscreteScene::uniform(size, Vector3::new(dx_m as f32, dx_m as f32, dx_m as f32))?;
         setup.pml = PmlConfig {
             thickness: Vector3::new(
                 PmlFaceThickness::uniform(DEFAULT_PML_XY),

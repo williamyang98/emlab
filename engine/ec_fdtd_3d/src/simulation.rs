@@ -28,7 +28,8 @@ use crate::{
     streamer::{StreamChannelSpec, encode_read_channel},
 };
 
-/// Stream-ordered 3D EC-FDTD runtime simulation created by [`crate::runner::Setup::bake_simulation`].
+/// Stream-ordered 3D EC-FDTD runtime simulation created by
+/// [`crate::runner::DiscreteScene::bake_simulation`].
 ///
 /// Owns the FDTD compute kernels, dynamic sources, and batched circular-buffer probes, while
 /// sharing cheaply cloneable [`FieldData`] and [`GpuStream`] handles with external renderers,

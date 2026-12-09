@@ -3,7 +3,8 @@
 //!
 //! Extracts exact grid metadata, CPML boundaries, current sources, PEC sheets, lumped RLC
 //! elements, and field probe bounding boxes directly from an [`ec_fdtd_3d::simulation::Simulation`]
-//! or [`ec_fdtd_3d::runner::Setup`] so users can visually verify geometry and probe placement
+//! or [`ec_fdtd_3d::runner::DiscreteScene`] so users can visually verify geometry and probe
+//! placement
 //! directly over live GPU fields.
 
 use std::ops::Range;
@@ -14,7 +15,7 @@ use ec_fdtd_3d::{
     grid::FieldData,
     lumped::LumpedKind,
     probes::ProbeReduction,
-    runner::Setup,
+    runner::DiscreteScene,
     simulation::Simulation,
 };
 use gpu_common::primitives::Axis3D;
@@ -318,7 +319,7 @@ impl SceneOverlay {
         )
     }
 
-    pub fn from_setup(setup: &Setup) -> Self {
+    pub fn from_setup(setup: &DiscreteScene) -> Self {
         let mut overlay = Self::from_lines_and_pml(
             setup.size,
             setup.grid_lines.x.as_slice().unwrap_or(&[]),

@@ -2,7 +2,8 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     COPPER_SIGMA, FR4_EPSILON_R, FieldComponent, FieldData, FieldRenderShader, FieldTarget,
     FieldVector, MAX_RESISTANCE, MicrostripPortSpec, PecSheet, ProbeReduction, ProbeSpec, ReadSpec,
-    RenderTarget, Setup, SourceSpec, TextureSpec, VectorProbeSpec, WriteSpec, cpml::PmlConfig,
+    RenderTarget, DiscreteScene, SourceSpec, TextureSpec, VectorProbeSpec, WriteSpec,
+    cpml::PmlConfig,
 };
 use gpu_common::{
     primitives::Axis3D,
@@ -14,15 +15,16 @@ fn into_3d(arr: ndarray::ArrayD<f32>) -> Array3<f32> {
     arr.into_dimensionality::<Ix3>().unwrap()
 }
 
-fn build_compact_dipole_setup() -> Setup {
-    let mut setup = Setup::new(Vector3::new(24, 24, 20));
+fn build_compact_dipole_setup() -> DiscreteScene {
+    let mut setup = DiscreteScene::new(Vector3::new(24, 24, 20));
     setup.pml = PmlConfig::uniform(4);
     setup
 }
 
-fn build_compact_differential_setup() -> Setup {
+fn build_compact_differential_setup() -> DiscreteScene {
     let mut setup =
-        Setup::uniform(Vector3::new(28, 24, 16), Vector3::new(0.2e-3, 0.2e-3, 0.2e-3)).unwrap();
+        DiscreteScene::uniform(Vector3::new(28, 24, 16),
+            Vector3::new(0.2e-3, 0.2e-3, 0.2e-3)).unwrap();
     setup.pml = PmlConfig::uniform(4);
     setup.sigma_k.slice_mut(s![5..6, .., ..]).fill(COPPER_SIGMA);
     setup.epsilon_r.slice_mut(s![6..9, .., ..]).fill(FR4_EPSILON_R);
@@ -388,7 +390,7 @@ async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
 async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
     let ctx = get_test_context().await;
     let size = Vector3::new(20, 20, 20);
-    let mut setup = Setup::new(size);
+    let mut setup = DiscreteScene::new(size);
     setup.pml = PmlConfig::uniform(4);
 
     let mut sim = setup.bake_simulation(ctx.stream(Some("runtime_mutate"))).unwrap();
@@ -699,7 +701,8 @@ async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop
     let nx = 24usize;
     let ny = 18usize;
     let nz = 14usize;
-    let mut setup = Setup::uniform(Vector3::new(nx, ny, nz), Vector3::new(0.2e-3, 0.2e-3, 0.2e-3))
+    let mut setup =
+        DiscreteScene::uniform(Vector3::new(nx, ny, nz), Vector3::new(0.2e-3, 0.2e-3, 0.2e-3))
         .unwrap();
     setup.pml = PmlConfig::uniform(4);
     setup.epsilon_r.slice_mut(s![5..8, .., ..]).fill(FR4_EPSILON_R);

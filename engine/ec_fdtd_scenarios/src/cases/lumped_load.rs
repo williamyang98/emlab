@@ -7,7 +7,7 @@ use ec_fdtd_3d::{
     grid::FR4_EPSILON_R,
     lumped::{LumpedElement, PecSheet},
     probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{Setup, SourceHandle, SourceSpec},
+    runner::{DiscreteScene, SourceHandle, SourceSpec},
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
@@ -132,7 +132,7 @@ impl LumpedLoadScenario {
 
         let size = Vector3::new(nx, ny, nz);
         let dx = spec.cell_size_m;
-        let mut setup = Setup::uniform(size, Vector3::new(dx, dx, dx))?;
+        let mut setup = DiscreteScene::uniform(size, Vector3::new(dx, dx, dx))?;
         let mut pml = PmlConfig::uniform(pml_x);
         pml.thickness.x = PmlFaceThickness::uniform(pml_x);
         pml.thickness.y = PmlFaceThickness::uniform(pml_y);

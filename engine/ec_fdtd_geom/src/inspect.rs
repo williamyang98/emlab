@@ -501,7 +501,7 @@ impl CellQuantity {
     }
 }
 
-/// `quantity` for every cell, shaped `[nz, ny, nx]` like the `Setup` arrays.
+/// `quantity` for every cell, shaped `[nz, ny, nx]` like the `DiscreteScene` arrays.
 pub fn cell_quantity(compiled: &CompiledScene, quantity: CellQuantity) -> Array3<f32> {
     match quantity {
         CellQuantity::EpsilonR => compiled.setup.epsilon_r.clone(),
