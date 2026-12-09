@@ -200,7 +200,7 @@ fn generated_grids_match_golden_hashes() {
         ("microstrip_rf_band", 0xef18_c9be_17a9_5f44),
         ("microstrip_thirds_explicit", 0x9244_f969_d511_7752),
         ("mixed_graded", 0xae6d_c462_bcd4_1d9c),
-        ("mixed_uniform", 0x5ade_bada_ca3e_8756),
+        ("mixed_uniform", 0xcf1a_46af_0eca_9cc7),
     ];
     let mut actual = Vec::new();
     for (name, scene, mesher) in grid_cases() {
@@ -857,4 +857,28 @@ fn structures_reaching_a_domain_face_continue_through_the_pml() {
     assert!(
         trace.iter().any(|s| s.u_range.start == 0) && trace.iter().any(|s| s.u_range.end == 24)
     );
+}
+
+#[test]
+fn metre_rounding_does_not_cost_a_cell() {
+    // 2.8 mm and 0.0052 - 0.0048 = 0.4 mm (plus rounding) at 0.2 mm cells: 14 and 2 cells.
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 1e-3), (2.0e-3, 4.8e-3)),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 1e-3), (5.2e-3, 6.0e-3)),
+    );
+    let (_, report) = Mesher::new(1e9)
+        .max_cell(0.2e-3)
+        .padding(0.4e-3)
+        .mesh(&scene)
+        .unwrap();
+    let g = &report.grid;
+    let line = |y: f64| g.nearest_line(Axis3D::Y, y).0;
+    assert_eq!(line(4.8e-3) - line(2.0e-3), 14);
+    assert_eq!(line(5.2e-3) - line(4.8e-3), 2);
+    assert!(g.spacing.y.iter().all(|&dy| (dy - 0.2e-3).abs() < 1e-12));
 }

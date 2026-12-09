@@ -35,14 +35,14 @@ async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
 #[pollster::test]
 async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion() {
     let ctx = get_test_context().await;
-    let widths = [3usize, 7, 14];
+    let widths_mm = [0.6, 1.4, 2.8];
     let mut measured_z0 = Vec::new();
     let mut fr4_50_eps_low = 0.0f64;
     let mut fr4_50_eps_high = 0.0f64;
 
-    for w in widths {
-        let spec = MicrostripSpec::volumetric(format!("w={w}"), w, 4, 0.2e-3, 4.4);
-        let f_max = spec.quasi_static_fmax_hz();
+    for w in widths_mm {
+        let spec = MicrostripSpec::volumetric(format!("w={w} mm"), w * 1e-3, 0.8e-3, 4.4, 0.2e-3);
+        let f_max = spec.f_max_hz;
         let (mut sim, scenario) =
             MicrostripZ0Scenario::build(ctx.stream(Some("width_sweep")), spec)
                 .expect("microstrip scenario build");
@@ -61,7 +61,7 @@ async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion
             .collect();
         measured_z0.push(median(&low_z));
 
-        if w == 7 {
+        if w == 1.4 {
             let low_eps: Vec<f64> = net
                 .freqs_hz
                 .iter()

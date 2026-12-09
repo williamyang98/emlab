@@ -10,6 +10,15 @@ pub(crate) struct IntervalSpec {
     pub min_cells: usize,
 }
 
+/// Relative slack on "cells no wider than `max_step`": lengths built from metre coordinates
+/// carry rounding (`0.0052 - 0.0048 = 0.0004000000000000001`), which must not cost an extra cell.
+const STEP_TOLERANCE: f64 = 1e-9;
+
+/// Fewest cells no wider than `step` (within [`STEP_TOLERANCE`]) that cover `length`.
+fn cells_to_cover(length: f64, step: f64) -> usize {
+    (length / step * (1.0 - STEP_TOLERANCE)).ceil() as usize
+}
+
 /// Evaluates the maximum total length achievable by `n` cells whose widths satisfy:
 /// `u_i = min(h_cap, s_left * r^i, s_right * r^(n - 1 - i))`.
 fn max_profile_sum(n: usize, s_left: f64, s_right: f64, h_cap: f64, r: f64) -> f64 {
@@ -49,7 +58,7 @@ fn subdivide_interval(
     // Find smallest n >= min_cells such that max_profile_sum(n) >= L.
     let mut n = spec.min_cells.max(1);
     // Fast lower bound: even if every cell were h_cap, we need at least ceil(L / h_cap).
-    let n_lb = (l / h_cap).ceil() as usize;
+    let n_lb = cells_to_cover(l, h_cap);
     if n_lb > n {
         n = n_lb;
     }
@@ -58,7 +67,7 @@ fn subdivide_interval(
     // Exponential search to bracket n, then binary search.
     let mut lo = n;
     let mut hi = n;
-    while max_profile_sum(hi, sl, sr, h_cap, r) < l * (1.0 - 1e-12) {
+    while max_profile_sum(hi, sl, sr, h_cap, r) < l * (1.0 - STEP_TOLERANCE) {
         lo = hi + 1;
         hi = hi.saturating_mul(2).min(MAX_CELLS_PER_INTERVAL);
         if lo > MAX_CELLS_PER_INTERVAL {
@@ -70,7 +79,7 @@ fn subdivide_interval(
     }
     while lo < hi {
         let mid = lo + (hi - lo) / 2;
-        if max_profile_sum(mid, sl, sr, h_cap, r) >= l * (1.0 - 1e-12) {
+        if max_profile_sum(mid, sl, sr, h_cap, r) >= l * (1.0 - STEP_TOLERANCE) {
             hi = mid;
         } else {
             lo = mid + 1;
@@ -139,9 +148,7 @@ pub(crate) fn generate_graded_1d(
         let mut dx = Vec::new();
         let mut counts = Vec::with_capacity(m);
         for iv in intervals {
-            let n = ((iv.length / h_global).ceil() as usize)
-                .max(iv.min_cells)
-                .max(1);
+            let n = cells_to_cover(iv.length, h_global).max(iv.min_cells).max(1);
             let w = iv.length / (n as f64);
             dx.extend(std::iter::repeat_n(w, n));
             counts.push(n);

@@ -1,7 +1,7 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
 Status: phases 1–6 **done**. Phase 7 (scenarios declared physically on graded meshes) is in
-progress: steps 1 and 2 are done.
+progress: steps 1 and 2 are done, and step 3 has started (microstrip Z0).
 
 ## Goal
 
@@ -293,7 +293,23 @@ grid.
      - `UniformScene` scenarios declared their shapes over the whole grid, so they do not
        change, and the golden hashes still match.
 3. Port the rest one per commit:
-   - microstrip Z0
+   - **Done: microstrip Z0.**
+     - `MicrostripSpec` is in metres: trace width, substrate height, and metal thickness
+       (`0` means PEC sheets). It also carries the layout distances, `f_max_hz`,
+       `cells_per_wavelength`, and the PML cells.
+     - The presets take a target resolution, which sets `f_max` and the layout distances as
+       before, so their physics is unchanged.
+     - Both ports are `LinePort`s. `port_specs`, the index ranges and `grid_size` are gone.
+     - Every preset keeps its old `x` and `y` grid exactly. Graded air in `z` saves about 4
+       cells, which is 11–12 % of the cells (none for the air line). All tolerances hold.
+     - The hand-indexed equivalence test is retired, since its indices no longer exist.
+       `tests/microstrip_geometry.rs` now checks each `LinePort` against a hand-indexed
+       `MicrostripPortSpec` on the graded grid, both statically and over a driven run.
+     - Porting it exposed a rounding bug in the grader. Lengths built from metre coordinates
+       carry rounding (`0.0052 - 0.0048 = 0.0004000000000000001`), and a bare `ceil` gave
+       such an interval an extra, narrower cell. The neighbours then graded oddly. The grader
+       now allows a 1e-9 relative slack (`cells_to_cover`). The `mixed_uniform` golden grid
+       lost its six spurious cells (360 → 354 in `x`), and a regression test covers it.
    - coupled pairs
    - stepped
    - patch

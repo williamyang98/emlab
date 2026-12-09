@@ -2097,21 +2097,27 @@ fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
     egui::Grid::new("cfg:microstrip")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label("Trace width (cells)");
-            ui.add(egui::DragValue::new(&mut spec.trace_width_cells).range(2..=40));
-            ui.end_row();
+            let mm = |ui: &mut egui::Ui, label: &str, metres: &mut f64, max_mm: f64| {
+                ui.label(label);
+                let mut v = *metres * 1e3;
+                if ui
+                    .add(egui::DragValue::new(&mut v).speed(0.01).range(0.02..=max_mm))
+                    .changed()
+                {
+                    *metres = v * 1e-3;
+                }
+                ui.end_row();
+            };
+            mm(ui, "Trace width (mm)", &mut spec.trace_width_m, 20.0);
+            mm(ui, "Sub height (mm)", &mut spec.substrate_height_m, 10.0);
 
-            ui.label("Sub height (cells)");
-            ui.add(egui::DragValue::new(&mut spec.substrate_height_cells).range(2..=24));
-            ui.end_row();
-
-            ui.label("Cell size (mm)");
-            let mut mm = spec.cell_size_m * 1e3;
+            ui.label("f_max (GHz)");
+            let mut ghz = spec.f_max_hz * 1e-9;
             if ui
-                .add(egui::DragValue::new(&mut mm).speed(0.01).range(0.02..=5.0))
+                .add(egui::DragValue::new(&mut ghz).speed(0.5).range(1.0..=200.0))
                 .changed()
             {
-                spec.cell_size_m = mm * 1e-3;
+                spec.f_max_hz = ghz * 1e9;
             }
             ui.end_row();
 
@@ -2124,14 +2130,13 @@ fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
             ui.end_row();
 
             ui.label("2D PEC sheet (t=0)");
-            if ui.checkbox(&mut spec.use_pec_sheets, "").changed() {
-                spec.metal_thickness_cells = if spec.use_pec_sheets { 0 } else { 1 };
+            let mut sheets = spec.uses_pec_sheets();
+            if ui.checkbox(&mut sheets, "").changed() {
+                spec.set_pec_sheets(sheets);
             }
             ui.end_row();
 
-            ui.label("Port spacing (cells)");
-            ui.add(egui::DragValue::new(&mut spec.port_separation_cells).range(8..=80));
-            ui.end_row();
+            mm(ui, "Port spacing (mm)", &mut spec.port_separation_m, 40.0);
         });
 }
 
