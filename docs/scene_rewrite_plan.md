@@ -1,6 +1,6 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
-Status: **in progress**. Phases 1 and 2 are done.
+Status: **in progress**. Phases 1–3 are done.
 
 ## Goal
 
@@ -13,28 +13,30 @@ Each solver gets its own scene and mesher. Shared code is limited to plain libra
 ## The chain
 
 ```rust
-use ec_fdtd_3d::{ContinuousScene, Mesher, Material, Cuboid, Sheet, Cylinder};
+use ec_fdtd_3d::{Aabb, ContinuousScene, Material, Measure, Mesher, ProbeReduction, Shape};
 
 let w = 0.25 * MM;
 let h = 0.4 * MM;
 
 let mut scene = ContinuousScene::new();                 // metres, painter's order
-scene.add(Material::dielectric(4.1), Cuboid::new([0.0, 0.0, 0.0], [len, wid, h]));
-scene.add(Material::PEC, Sheet::xy(0.0, (0.0, len), (0.0, wid)));
-let trace = scene.add(Material::PEC, Sheet::xy(h, (0.0, len), (y0, y0 + w)));
-scene.remove(Cylinder::z([cx, cy, 0.0], r, 0.0..h));
-let port  = scene.add_port(Cuboid::new([x0, y0, 0.0], [x0, y0 + w, h]), Axis3D::Z, 50.0);
-let probe = scene.add_probe(Cuboid::new(..), FieldComponent::Ez, ProbeReduction::Mean);
+let sub = scene.add(Material::fr4(), Shape::cuboid([0.0, 0.0, 0.0], [len, wid, h]));
+scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, len), (0.0, wid)));
+let trace = scene.add(Material::pec(), Shape::sheet_xy(h, (0.0, len), (y0, y0 + w)));
+scene.remove(Shape::cylinder(Axis3D::Z, [cx, cy, h / 2.0], r, h));
+scene.label(trace, "trace");
+let port  = scene.add_port(Aabb::new(v(x0, y0, 0.0), v(x0, y0 + w, h)), Axis3D::Z, 50.0);
+let probe = scene.add_probe(region, Measure::Electric(Axis3D::Z, ProbeReduction::Mean));
 
-let mesher = Mesher::default()
-    .max_frequency(10e9)
+let mesher = Mesher::new(10e9)                          // f_max
     .min_frequency(1e9)
     .min_cell(20e-6)
     .max_ratio(1.5)
-    .pml(8);
+    .pml(8)
+    .min_cells(trace, Axis3D::Y, 4)                     // local refinement by shape id
+    .min_cells(sub, Axis3D::Z, 4);
 
 let (discrete, report) = mesher.mesh(&scene)?;          // cells + how they were made
-println!("{}", report.trace(trace));                    // what the trace became, in cells
+println!("{}", report.trace(trace).unwrap());           // what the trace became, in cells
 let mut sim = discrete.bake_simulation(stream)?;        // GPU
 sim.step_n(1000);
 let v = sim.probe(probe)?;                              // the same id works on the simulation
@@ -141,6 +143,30 @@ lowers a port exactly like `CompiledScene` did. Python doesn't expose the new li
 - Add an equivalence test in `ec_fdtd_scenarios` (which depends on both old and new) to show
   that every page preset, built both ways, produces identical grid lines, ε/σ/μ arrays, PEC
   sheets and lumped elements. This is the safety net for deleting the old code.
+
+**Done.** `ec_fdtd_3d::scene` holds `Shape`/`Aabb`, `Material` and `ContinuousScene` (`add`,
+`remove`, `remove_from`, `add_port`/`add_passive_port`/`add_load`/`add_source`/`add_probe`/
+`add_far_field`, `label`); `ec_fdtd_3d::mesher` holds `Mesher` (builder; `refine`, `max_step`,
+`min_cells` by `Aabb` or `ShapeId`), `MeshGrid`, `NodeBox`, the rasteriser and `MeshReport`
+(`trace(id)`, `owner(cell)`, anchor sources, owner arrays, `pec_sheet_sources`, `lumped_sources`,
+warnings). Notes on what changed from the plan:
+
+- Provenance of PEC sheets and lumped elements lives in `MeshReport` (index-aligned with the
+  `DiscreteScene` lists) rather than on the entries, so `PecSheet`/`LumpedElement` and every
+  hand-built scene are unchanged. Ports, sources, probes and far fields need nothing: their id
+  *is* their index.
+- `Mesher::new(f_max)` replaces `Mesher::default()`; there is no sensible default frequency.
+- Feature regions snap to the nearest grid line (they are anchors, so normally exact). A snapped
+  extent more than 10% off the declared one is a warning; zero length along a port, load,
+  source or voltage direction is an error.
+- Volumetric PEC is always lowered to PEC edges (the old copper-σ fallback is gone), and the
+  PEC face flags for the Yee DDA view are not stored; phase 4 derives them from `pec_sheets`.
+- `em_geom`'s grid golden hashes reproduce bit for bit in `ec_fdtd_3d/tests/mesher.rs`.
+  `ec_fdtd_scenarios/tests/scene_equivalence.rs` builds the four page presets, a scene with every
+  feature kind, and the two raster-golden scenes both ways under two page settings each, and
+  checks identical grid lines, ε/σ/μ, dt, PML, PEC sheets, lumped elements (ports applied at
+  bake vs inline, compared as a set), cell materials, cell owners, PEC sheet sources, ports,
+  sources, probes and far fields.
 
 ### 4. Port the users
 

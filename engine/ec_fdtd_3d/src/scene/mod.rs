@@ -1,0 +1,448 @@
+//! [`ContinuousScene`]: an FDTD scene declared in metres, meshed by
+//! [`Mesher::mesh`](crate::Mesher::mesh) into a [`DiscreteScene`](crate::DiscreteScene).
+//!
+//! Shapes are painted in the order they are added (painter's algorithm): a later shape overwrites
+//! earlier ones where they overlap, and [`remove`](ContinuousScene::remove) carves material back
+//! to air. Ports, loads, sources, probes and far-field boxes are placed by their physical region;
+//! the mesher puts grid lines on every region face, so they land exactly on the grid.
+//!
+//! Every `add_*` returns an id that stays valid through meshing and baking: the same id indexes
+//! the [`DiscreteScene`](crate::DiscreteScene) lists, the [`MeshReport`](crate::MeshReport)
+//! traces, and the [`Simulation`](crate::Simulation) handles.
+
+mod material;
+mod shape;
+
+use std::collections::HashMap;
+
+use cgmath::Vector3;
+use gpu_common::primitives::Axis3D;
+
+pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
+pub use shape::{Aabb, Shape, sheet_point_to_3d, sheet_tangential_axes};
+
+use crate::{
+    error::{FdtdError, FdtdResult},
+    features::{FarFieldId, LoadId, PortId, ProbeId, SceneId, ShapeId, SourceId},
+    lumped::LumpedKind,
+    probes::ProbeReduction,
+};
+
+/// One painter's step.
+#[derive(Clone, Debug, PartialEq)]
+pub enum CsgOp {
+    /// Paints `material` wherever `shape` is inside.
+    Add { shape: Shape, material: MaterialId },
+    /// Carves `shape` back to air. With `target`, only where the current material is `target`.
+    Remove {
+        shape: Shape,
+        target: Option<MaterialId>,
+    },
+}
+
+impl CsgOp {
+    pub fn shape(&self) -> &Shape {
+        match self {
+            Self::Add { shape, .. } | Self::Remove { shape, .. } => shape,
+        }
+    }
+}
+
+/// A lumped port: a resistor across `region` along `direction`, optionally driven, with
+/// voltage and current probes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Port {
+    pub region: Aabb,
+    pub direction: Axis3D,
+    pub impedance_ohms: f64,
+    pub driven: bool,
+}
+
+/// A lumped R/L/C element across `region` along `direction`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Load {
+    pub region: Aabb,
+    pub direction: Axis3D,
+    pub kind: LumpedKind,
+}
+
+/// An ideal source across `region` along `direction`. Its waveform is set on the simulation.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Source {
+    pub region: Aabb,
+    pub direction: Axis3D,
+}
+
+/// What a probe records.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Measure {
+    /// The electric field along an axis (V/m), reduced over the region.
+    Electric(Axis3D, ProbeReduction),
+    /// The magnetic loop current along an axis, reduced over the region.
+    Magnetic(Axis3D, ProbeReduction),
+    /// The voltage `∫E·dl` across the region along an axis, averaged over its cross-section.
+    Voltage(Axis3D),
+    /// The total current through the region (flat on the axis), positive along the axis.
+    Current(Axis3D),
+}
+
+/// A probe over `region`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Probe {
+    pub region: Aabb,
+    pub measure: Measure,
+}
+
+/// The closed box a far-field transform integrates over.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FarFieldRegion {
+    /// A box in metres (must have thickness on every axis).
+    Box(Aabb),
+    /// The grid without its PML, shrunk by this many cells on every face.
+    Inset(usize),
+}
+
+impl From<Aabb> for FarFieldRegion {
+    fn from(b: Aabb) -> Self {
+        Self::Box(b)
+    }
+}
+
+/// A far-field (NTFF) box recorded at `freqs_hz`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FarField {
+    pub region: FarFieldRegion,
+    pub freqs_hz: Vec<f64>,
+}
+
+/// An FDTD scene in metres: shapes in painter's order plus ports, loads, sources, probes and
+/// far-field boxes.
+#[derive(Clone, Debug)]
+pub struct ContinuousScene {
+    materials: Vec<Material>,
+    ops: Vec<CsgOp>,
+    pub ports: Vec<Port>,
+    pub loads: Vec<Load>,
+    pub sources: Vec<Source>,
+    pub probes: Vec<Probe>,
+    pub far_fields: Vec<FarField>,
+    labels: HashMap<SceneId, String>,
+}
+
+impl Default for ContinuousScene {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn id_u32(len: usize) -> u32 {
+    u32::try_from(len).expect("more than u32::MAX scene declarations")
+}
+
+impl ContinuousScene {
+    /// An empty scene filled with air.
+    pub fn new() -> Self {
+        Self {
+            materials: vec![Material::air()],
+            ops: Vec::new(),
+            ports: Vec::new(),
+            loads: Vec::new(),
+            sources: Vec::new(),
+            probes: Vec::new(),
+            far_fields: Vec::new(),
+            labels: HashMap::new(),
+        }
+    }
+
+    /// The palette index of `material`, adding it if no equal material is registered yet.
+    fn material_id(&mut self, material: Material) -> MaterialId {
+        if let Some(i) = self.materials.iter().position(|m| *m == material) {
+            return MaterialId(i as u16);
+        }
+        let id = u16::try_from(self.materials.len()).expect("more than 65535 distinct materials");
+        self.materials.push(material);
+        MaterialId(id)
+    }
+
+    fn push_op(&mut self, op: CsgOp) -> ShapeId {
+        self.ops.push(op);
+        ShapeId(id_u32(self.ops.len() - 1))
+    }
+
+    /// Paints `material` inside `shape`, over everything added before it.
+    pub fn add(&mut self, material: Material, shape: Shape) -> ShapeId {
+        let material = self.material_id(material);
+        self.push_op(CsgOp::Add { shape, material })
+    }
+
+    /// Carves `shape` back to air, whatever material is there.
+    pub fn remove(&mut self, shape: Shape) -> ShapeId {
+        self.push_op(CsgOp::Remove {
+            shape,
+            target: None,
+        })
+    }
+
+    /// Carves `shape` back to air only where the current material is `material`.
+    pub fn remove_from(&mut self, material: Material, shape: Shape) -> ShapeId {
+        let target = Some(self.material_id(material));
+        self.push_op(CsgOp::Remove { shape, target })
+    }
+
+    /// A driven lumped port of `impedance_ohms` across `region` along `direction`.
+    pub fn add_port(&mut self, region: Aabb, direction: Axis3D, impedance_ohms: f64) -> PortId {
+        self.ports.push(Port {
+            region,
+            direction,
+            impedance_ohms,
+            driven: true,
+        });
+        PortId(id_u32(self.ports.len() - 1))
+    }
+
+    /// Like [`add_port`](Self::add_port), without a source: a matched load with V/I probes.
+    pub fn add_passive_port(
+        &mut self,
+        region: Aabb,
+        direction: Axis3D,
+        impedance_ohms: f64,
+    ) -> PortId {
+        let id = self.add_port(region, direction, impedance_ohms);
+        self.ports[id.index()].driven = false;
+        id
+    }
+
+    /// A lumped element across `region` along `direction`.
+    pub fn add_load(&mut self, region: Aabb, direction: Axis3D, kind: LumpedKind) -> LoadId {
+        self.loads.push(Load {
+            region,
+            direction,
+            kind,
+        });
+        LoadId(id_u32(self.loads.len() - 1))
+    }
+
+    /// An ideal source across `region` along `direction`.
+    pub fn add_source(&mut self, region: Aabb, direction: Axis3D) -> SourceId {
+        self.sources.push(Source { region, direction });
+        SourceId(id_u32(self.sources.len() - 1))
+    }
+
+    /// A probe recording `measure` over `region`.
+    pub fn add_probe(&mut self, region: Aabb, measure: Measure) -> ProbeId {
+        self.probes.push(Probe { region, measure });
+        ProbeId(id_u32(self.probes.len() - 1))
+    }
+
+    /// A far-field box recording at `freqs_hz`.
+    pub fn add_far_field(
+        &mut self,
+        region: impl Into<FarFieldRegion>,
+        freqs_hz: Vec<f64>,
+    ) -> FarFieldId {
+        self.far_fields.push(FarField {
+            region: region.into(),
+            freqs_hz,
+        });
+        FarFieldId(id_u32(self.far_fields.len() - 1))
+    }
+
+    /// Names a declaration for reports and debugging. Labels are optional.
+    pub fn label(&mut self, id: impl Into<SceneId>, label: impl Into<String>) -> &mut Self {
+        self.labels.insert(id.into(), label.into());
+        self
+    }
+
+    /// The label given to `id`, if any.
+    pub fn label_of(&self, id: impl Into<SceneId>) -> Option<&str> {
+        self.labels.get(&id.into()).map(String::as_str)
+    }
+
+    /// `port #0 "feed"` when labelled, otherwise `port #0`.
+    pub fn describe(&self, id: impl Into<SceneId>) -> String {
+        let id = id.into();
+        match self.labels.get(&id) {
+            Some(label) => format!("{id} \"{label}\""),
+            None => format!("{id}"),
+        }
+    }
+
+    /// Name used for spec labels: the label if given, otherwise e.g. `port0`.
+    pub(crate) fn spec_label(&self, id: SceneId) -> String {
+        if let Some(label) = self.labels.get(&id) {
+            return label.clone();
+        }
+        let (kind, i) = match id {
+            SceneId::Shape(i) => ("shape", i.index()),
+            SceneId::Port(i) => ("port", i.index()),
+            SceneId::Load(i) => ("load", i.index()),
+            SceneId::Source(i) => ("source", i.index()),
+            SceneId::Probe(i) => ("probe", i.index()),
+            SceneId::FarField(i) => ("far_field", i.index()),
+        };
+        format!("{kind}{i}")
+    }
+
+    /// The material palette; [`MaterialId`] indexes it and entry `0` is air.
+    pub fn materials(&self) -> &[Material] {
+        &self.materials
+    }
+
+    pub fn material(&self, id: MaterialId) -> Option<&Material> {
+        self.materials.get(id.index())
+    }
+
+    /// Painter's steps in order; [`ShapeId`] indexes this list.
+    pub fn ops(&self) -> &[CsgOp] {
+        &self.ops
+    }
+
+    pub fn op(&self, id: ShapeId) -> Option<&CsgOp> {
+        self.ops.get(id.index())
+    }
+
+    /// `(id, op)` pairs in painter's order.
+    pub fn shapes(&self) -> impl ExactSizeIterator<Item = (ShapeId, &CsgOp)> + '_ {
+        self.ops
+            .iter()
+            .enumerate()
+            .map(|(i, op)| (ShapeId(i as u32), op))
+    }
+
+    /// The physical box a declaration occupies, as declared (a shape's bounding box, a feature's
+    /// region). `None` for unknown ids and inset far fields.
+    pub fn bounds_of(&self, id: impl Into<SceneId>) -> Option<Aabb> {
+        match id.into() {
+            SceneId::Shape(i) => self.op(i).map(|op| op.shape().aabb()),
+            SceneId::Port(i) => self.ports.get(i.index()).map(|p| p.region),
+            SceneId::Load(i) => self.loads.get(i.index()).map(|l| l.region),
+            SceneId::Source(i) => self.sources.get(i.index()).map(|s| s.region),
+            SceneId::Probe(i) => self.probes.get(i.index()).map(|p| p.region),
+            SceneId::FarField(i) => match self.far_fields.get(i.index())?.region {
+                FarFieldRegion::Box(b) => Some(b),
+                FarFieldRegion::Inset(_) => None,
+            },
+        }
+    }
+
+    /// Every feature id with a physical region, in declaration order.
+    pub(crate) fn feature_regions(&self) -> Vec<(SceneId, Aabb)> {
+        let ids = (0..self.ports.len())
+            .map(|i| SceneId::Port(PortId(i as u32)))
+            .chain((0..self.loads.len()).map(|i| SceneId::Load(LoadId(i as u32))))
+            .chain((0..self.sources.len()).map(|i| SceneId::Source(SourceId(i as u32))))
+            .chain((0..self.probes.len()).map(|i| SceneId::Probe(ProbeId(i as u32))))
+            .chain((0..self.far_fields.len()).map(|i| SceneId::FarField(FarFieldId(i as u32))));
+        ids.filter_map(|id| Some((id, self.bounds_of(id)?)))
+            .collect()
+    }
+
+    /// The union of every shape's bounding box.
+    pub fn bounds(&self) -> FdtdResult<Aabb> {
+        let mut boxes = self.ops.iter().map(|op| op.shape().aabb());
+        let first = boxes
+            .next()
+            .ok_or_else(|| FdtdError::InvalidScene("the scene has no shapes".to_owned()))?;
+        Ok(boxes.fold(first, Aabb::union))
+    }
+
+    /// Checks every material, shape, region and value.
+    pub fn validate(&self) -> FdtdResult<()> {
+        for m in &self.materials {
+            m.validate()?;
+        }
+        let fail = |id: SceneId, msg: String| {
+            FdtdError::InvalidScene(format!("{}: {msg}", self.describe(id)))
+        };
+        for (id, op) in self.shapes() {
+            op.shape()
+                .validate()
+                .map_err(|e| fail(id.into(), e.to_string()))?;
+        }
+        for (id, b) in self.feature_regions() {
+            b.validate().map_err(|e| fail(id, e.to_string()))?;
+        }
+        for (i, p) in self.ports.iter().enumerate() {
+            if !p.impedance_ohms.is_finite() || p.impedance_ohms <= 0.0 {
+                let msg = format!(
+                    "impedance must be finite and > 0 (got {})",
+                    p.impedance_ohms
+                );
+                return Err(fail(PortId(i as u32).into(), msg));
+            }
+        }
+        for (i, f) in self.far_fields.iter().enumerate() {
+            if f.freqs_hz.is_empty() || f.freqs_hz.iter().any(|&v| !v.is_finite() || v <= 0.0) {
+                let msg = "needs at least one finite frequency > 0".to_owned();
+                return Err(fail(FarFieldId(i as u32).into(), msg));
+            }
+        }
+        Ok(())
+    }
+
+    /// The volumetric material at `p`, and the shape that last changed it (the `add` that painted
+    /// it or the `remove` that carved it). Sheets are ignored.
+    pub fn eval_volume(&self, p: Vector3<f64>) -> (MaterialId, Option<ShapeId>) {
+        let mut current = MaterialId::AIR;
+        let mut owner = None;
+        for (id, op) in self.shapes() {
+            match op {
+                CsgOp::Add { shape, material } => {
+                    if !shape.is_sheet() && shape.contains_volume(p) {
+                        current = *material;
+                        owner = Some(id);
+                    }
+                }
+                CsgOp::Remove { shape, target } => {
+                    if !shape.is_sheet()
+                        && target.is_none_or(|t| t == current)
+                        && shape.contains_volume(p)
+                    {
+                        current = MaterialId::AIR;
+                        owner = Some(id);
+                    }
+                }
+            }
+        }
+        (current, owner)
+    }
+
+    /// The sheet material on plane `normal = plane_coord` at tangential `(u, v)`, and the shape
+    /// that last changed it. A later `remove` (a sheet on the plane, or a solid containing the
+    /// point) carves the sheet away.
+    pub fn eval_sheet(
+        &self,
+        normal: Axis3D,
+        plane_coord: f64,
+        u: f64,
+        v: f64,
+        tol: f64,
+    ) -> (Option<MaterialId>, Option<ShapeId>) {
+        let mut current: Option<MaterialId> = None;
+        let mut owner = None;
+        let p3 = sheet_point_to_3d(normal, plane_coord, u, v);
+        for (id, op) in self.shapes() {
+            match op {
+                CsgOp::Add { shape, material } => {
+                    if shape.contains_sheet_point(normal, plane_coord, u, v, tol) {
+                        current = Some(*material);
+                        owner = Some(id);
+                    }
+                }
+                CsgOp::Remove { shape, target } => {
+                    let matches = current.is_some_and(|cur| target.is_none_or(|t| t == cur));
+                    let hit = if shape.is_sheet() {
+                        shape.contains_sheet_point(normal, plane_coord, u, v, tol)
+                    } else {
+                        shape.contains_volume(p3)
+                    };
+                    if matches && hit {
+                        current = None;
+                        owner = Some(id);
+                    }
+                }
+            }
+        }
+        (current, owner)
+    }
+}

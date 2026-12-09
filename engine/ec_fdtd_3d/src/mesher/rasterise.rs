@@ -1,0 +1,581 @@
+//! Samples a [`ContinuousScene`] onto a [`MeshGrid`] and writes the [`DiscreteScene`]:
+//! subcell-averaged ε/σ/μ, PEC sheets, volumetric PEC edges, and every feature snapped to the
+//! grid.
+
+use std::collections::BTreeSet;
+
+use cgmath::Vector3;
+use gpu_common::primitives::{AsNdArrayShape, Axis3D, HasAxis3D};
+use ndarray::{Array1, Array3};
+
+use super::{
+    Mesher,
+    grid::{IndexBlock, MeshGrid, NodeBox},
+    report::{MeshReport, SheetPlane},
+};
+use crate::{
+    cpml::{PmlConfig, PmlFaceThickness},
+    error::{FdtdError, FdtdResult},
+    features::{FarFieldId, LoadId, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec, SceneId},
+    features::{ShapeId, SourceId},
+    field_component::FieldComponent,
+    grid::{AIR_EPSILON_R, VACUUM_MU_R},
+    lumped::{LumpedElement, LumpedKind, PecSheet},
+    ntff::NtffProbeSpec,
+    probes::{ProbeReduction, ProbeSpec},
+    runner::{DiscreteScene, SourceSpec},
+    scene::{
+        ContinuousScene, CsgOp, FarFieldRegion, MaterialId, MaterialKind, Measure, Shape,
+        sheet_tangential_axes,
+    },
+};
+
+/// Per-cell results of sampling the volume.
+pub(super) struct Volume {
+    pub materials: Array3<u16>,
+    pub owners: Array3<Option<ShapeId>>,
+    pub epsilon_r: Array3<f32>,
+    pub sigma_k: Array3<f32>,
+    pub mu_r: Array3<f32>,
+}
+
+pub(super) fn discretise(
+    mesher: &Mesher,
+    scene: &ContinuousScene,
+    grid: MeshGrid,
+) -> FdtdResult<(DiscreteScene, MeshReport)> {
+    let volume = sample_volume(scene, &grid, mesher.subcell_samples);
+    let sheet_planes = sample_sheets(scene, &grid, mesher.sheet_tolerance)?;
+    let (pec_sheets, pec_sheet_sources) = pec_sheets(scene, &sheet_planes);
+    let (pec_edges, pec_edge_sources) = solid_pec_edges(scene, &volume);
+
+    let mut d = DiscreteScene::new(grid.size);
+    let spacing = |a: Axis3D| Array1::from_iter(grid.spacing.get_axis(a).iter().map(|&v| v as f32));
+    d.set_spacing(spacing(Axis3D::X), spacing(Axis3D::Y), spacing(Axis3D::Z))?;
+    d.set_courant_number(mesher.courant_number)?;
+    d.epsilon_r = volume.epsilon_r.clone();
+    d.sigma_k = volume.sigma_k.clone();
+    d.mu_r = volume.mu_r.clone();
+    d.pml = pml_config(&grid);
+    for sheet in pec_sheets {
+        d.add_pec_sheet(sheet)?;
+    }
+    let mut lumped_sources: Vec<Vec<SceneId>> = Vec::new();
+    for (element, sources) in pec_edges.into_iter().zip(pec_edge_sources) {
+        d.add_lumped_element(element)?;
+        lumped_sources.push(sources.into_iter().map(SceneId::from).collect());
+    }
+
+    let mut f = Features {
+        scene,
+        grid: &grid,
+        snapped: Vec::new(),
+        warnings: Vec::new(),
+    };
+    for (i, p) in scene.ports.iter().enumerate() {
+        let id = SceneId::Port(PortId(i as u32));
+        let edges = f
+            .snap(id, p.region, Need::Length(p.direction))?
+            .edges(p.direction);
+        let label = scene.spec_label(id);
+        let spec = LumpedPortSpec::new(
+            label,
+            p.direction,
+            edges.offset_u32(),
+            edges.size_u32(),
+            p.impedance_ohms as f32,
+        );
+        d.add_port(if p.driven { spec } else { spec.passive() })?;
+    }
+    for (i, l) in scene.loads.iter().enumerate() {
+        let id = SceneId::Load(LoadId(i as u32));
+        let edges = f
+            .snap(id, l.region, Need::Length(l.direction))?
+            .edges(l.direction);
+        d.add_lumped_element(LumpedElement {
+            direction: l.direction,
+            offset: edges.offset_u32(),
+            size: edges.size_u32(),
+            kind: l.kind,
+        })?;
+        lumped_sources.push(vec![id]);
+    }
+    for (i, s) in scene.sources.iter().enumerate() {
+        let id = SceneId::Source(SourceId(i as u32));
+        let edges = f
+            .snap(id, s.region, Need::Length(s.direction))?
+            .edges(s.direction);
+        let label = scene.spec_label(id);
+        d.add_source(SourceSpec::new(
+            label,
+            edges.offset_u32(),
+            edges.size_u32(),
+            s.direction,
+            0.0,
+        ))?;
+    }
+    for (i, p) in scene.probes.iter().enumerate() {
+        let id = SceneId::Probe(ProbeId(i as u32));
+        let need = match p.measure {
+            Measure::Voltage(a) => Need::Length(a),
+            Measure::Current(n) => Need::Flat(n),
+            Measure::Electric(..) | Measure::Magnetic(..) => Need::Nothing,
+        };
+        let b = f.snap(id, p.region, need)?;
+        d.add_probe(probe_spec(scene.spec_label(id), &b, p.measure, &grid))?;
+    }
+    for (i, ff) in scene.far_fields.iter().enumerate() {
+        let id = SceneId::FarField(FarFieldId(i as u32));
+        let b = match ff.region {
+            FarFieldRegion::Box(region) => f.snap(id, region, Need::Closed)?,
+            FarFieldRegion::Inset(cells) => {
+                let b = inset_box(&grid, cells).ok_or_else(|| {
+                    FdtdError::Meshing(format!(
+                        "{}: an inset of {cells} cells leaves no interior",
+                        scene.describe(id)
+                    ))
+                })?;
+                f.snapped.push((id, b));
+                b
+            }
+        };
+        d.add_far_field(NtffProbeSpec::box_region(
+            scene.spec_label(id),
+            b.lo.map(|v| v as u32),
+            (b.hi - b.lo).map(|v| v as u32),
+            ff.freqs_hz.clone(),
+        ))?;
+    }
+    d.validate()?;
+
+    let mut warnings = mesher.guideline_warnings();
+    warnings.append(&mut f.warnings);
+    let snapped = f.snapped;
+    let report = MeshReport::build(
+        scene,
+        grid,
+        volume,
+        sheet_planes,
+        pec_sheet_sources,
+        lumped_sources,
+        snapped,
+        warnings,
+    );
+    Ok((d, report))
+}
+
+/// The CPML matching the grid's extruded boundary cells.
+fn pml_config(grid: &MeshGrid) -> PmlConfig {
+    let mut pml = PmlConfig::disabled();
+    pml.thickness = Vector3::from_axes(|a| {
+        let (neg, pos) = grid.boundary_cells.axis(a);
+        PmlFaceThickness { neg, pos }
+    });
+    pml
+}
+
+/// FDTD `(epsilon_r, sigma_k, mu_r)` of a material. Volumetric PEC is applied as PEC edges, so
+/// its cells stay air.
+fn cell_props(scene: &ContinuousScene, id: MaterialId) -> (f32, f32, f32) {
+    match scene.material(id).expect("scene materials are valid").kind {
+        MaterialKind::Dielectric {
+            epsilon_r,
+            sigma_k,
+            mu_r,
+        } => (epsilon_r, sigma_k, mu_r),
+        MaterialKind::Pec => (AIR_EPSILON_R, 0.0, VACUUM_MU_R),
+    }
+}
+
+fn is_pec(scene: &ContinuousScene, id: MaterialId) -> bool {
+    scene
+        .material(id)
+        .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
+}
+
+/// Samples every cell at `n_sub³` points. The cell's material is the most-sampled one (ties to
+/// the higher id), its owner the shape owning most samples of that material (ties to the later
+/// shape), and ε/σ/μ the mean over all samples.
+pub(super) fn sample_volume(scene: &ContinuousScene, grid: &MeshGrid, n_sub: usize) -> Volume {
+    let shape = grid.size.into_ndarray_shape();
+    let mut v = Volume {
+        materials: Array3::zeros(shape),
+        owners: Array3::from_elem(shape, None),
+        epsilon_r: Array3::from_elem(shape, AIR_EPSILON_R),
+        sigma_k: Array3::zeros(shape),
+        mu_r: Array3::from_elem(shape, VACUUM_MU_R),
+    };
+    let inv_n = 1.0 / n_sub as f64;
+    let total = (n_sub * n_sub * n_sub) as f64;
+    // Shape ids are painter's positions, so "later shape" is the larger id; `None` ranks lowest.
+    let rank = |o: Option<ShapeId>| o.map_or(0, |id| id.index() + 1);
+    let mut counts: Vec<(MaterialId, u32)> = Vec::new();
+    let mut owner_counts: Vec<(MaterialId, Option<ShapeId>, u32)> = Vec::new();
+
+    for k in 0..grid.size.z {
+        let (z0, dz) = (grid.lines.z[k], grid.spacing.z[k]);
+        for j in 0..grid.size.y {
+            let (y0, dy) = (grid.lines.y[j], grid.spacing.y[j]);
+            for i in 0..grid.size.x {
+                let (x0, dx) = (grid.lines.x[i], grid.spacing.x[i]);
+                let idx = [k, j, i];
+                if n_sub == 1 {
+                    let p = Vector3::new(x0 + 0.5 * dx, y0 + 0.5 * dy, z0 + 0.5 * dz);
+                    let (mat, owner) = scene.eval_volume(p);
+                    let (er, sk, mr) = cell_props(scene, mat);
+                    v.materials[idx] = mat.0;
+                    v.owners[idx] = owner;
+                    (v.epsilon_r[idx], v.sigma_k[idx], v.mu_r[idx]) = (er, sk, mr);
+                    continue;
+                }
+
+                counts.clear();
+                owner_counts.clear();
+                for sz in 0..n_sub {
+                    let pz = z0 + (sz as f64 + 0.5) * inv_n * dz;
+                    for sy in 0..n_sub {
+                        let py = y0 + (sy as f64 + 0.5) * inv_n * dy;
+                        for sx in 0..n_sub {
+                            let px = x0 + (sx as f64 + 0.5) * inv_n * dx;
+                            let (mat, owner) = scene.eval_volume(Vector3::new(px, py, pz));
+                            match counts.iter_mut().find(|(m, _)| *m == mat) {
+                                Some(c) => c.1 += 1,
+                                None => counts.push((mat, 1)),
+                            }
+                            match owner_counts
+                                .iter_mut()
+                                .find(|(m, o, _)| *m == mat && *o == owner)
+                            {
+                                Some(c) => c.2 += 1,
+                                None => owner_counts.push((mat, owner, 1)),
+                            }
+                        }
+                    }
+                }
+                let dominant = counts
+                    .iter()
+                    .max_by_key(|&&(m, n)| (n, m))
+                    .map_or(MaterialId::AIR, |&(m, _)| m);
+                v.materials[idx] = dominant.0;
+                v.owners[idx] = owner_counts
+                    .iter()
+                    .filter(|(m, _, _)| *m == dominant)
+                    .max_by_key(|&&(_, o, n)| (n, rank(o)))
+                    .and_then(|&(_, o, _)| o);
+                let mut sum = (0.0f64, 0.0f64, 0.0f64);
+                for &(m, n) in &counts {
+                    let (er, sk, mr) = cell_props(scene, m);
+                    let n = n as f64;
+                    sum.0 += er as f64 * n;
+                    sum.1 += sk as f64 * n;
+                    sum.2 += mr as f64 * n;
+                }
+                v.epsilon_r[idx] = (sum.0 / total) as f32;
+                v.sigma_k[idx] = (sum.1 / total) as f32;
+                v.mu_r[idx] = (sum.2 / total) as f32;
+            }
+        }
+    }
+    v
+}
+
+/// Samples every grid plane an added sheet lies on, at each tangential cell centre.
+fn sample_sheets(
+    scene: &ContinuousScene,
+    grid: &MeshGrid,
+    tol: f64,
+) -> FdtdResult<Vec<SheetPlane>> {
+    let mut planes: BTreeSet<(u8, usize)> = BTreeSet::new();
+    for (id, op) in scene.shapes() {
+        if let CsgOp::Add {
+            shape: Shape::Sheet { normal, coord, .. },
+            ..
+        } = op
+        {
+            let (line, err) = grid.nearest_line(*normal, *coord);
+            if err.abs() > tol {
+                return Err(FdtdError::Meshing(format!(
+                    "{} at {}={coord} is {err} from the nearest grid line (tolerance {tol})",
+                    scene.describe(id),
+                    normal.label()
+                )));
+            }
+            planes.insert((*normal as u8, line));
+        }
+    }
+
+    let mut out = Vec::with_capacity(planes.len());
+    for (axis, plane_index) in planes {
+        let normal = Axis3D::ALL[axis as usize];
+        let (u_ax, v_ax) = sheet_tangential_axes(normal);
+        let coord = grid.lines.get_axis(normal)[plane_index];
+        let (nu, nv) = (*grid.size.get_axis(u_ax), *grid.size.get_axis(v_ax));
+        let mut cells = vec![None; nu * nv];
+        let mut owners = vec![None; nu * nv];
+        for iv in 0..nv {
+            let v_mid = grid.cell_center(v_ax, iv);
+            for iu in 0..nu {
+                let u_mid = grid.cell_center(u_ax, iu);
+                let (mat, owner) = scene.eval_sheet(normal, coord, u_mid, v_mid, tol);
+                cells[iv * nu + iu] = mat;
+                owners[iv * nu + iu] = owner;
+            }
+        }
+        out.push(SheetPlane {
+            normal,
+            plane_index,
+            nu,
+            nv,
+            cells,
+            owners,
+        });
+    }
+    Ok(out)
+}
+
+fn unique(mut ids: Vec<ShapeId>) -> Vec<ShapeId> {
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
+/// Greedy maximal rectangles over the PEC cells of every sheet plane, with the shapes owning
+/// each rectangle's cells.
+fn pec_sheets(
+    scene: &ContinuousScene,
+    planes: &[SheetPlane],
+) -> (Vec<PecSheet>, Vec<Vec<ShapeId>>) {
+    let mut sheets = Vec::new();
+    let mut sources = Vec::new();
+    for plane in planes {
+        let (nu, nv) = (plane.nu, plane.nv);
+        let mut mask: Vec<bool> = plane
+            .cells
+            .iter()
+            .map(|c| c.is_some_and(|id| is_pec(scene, id)))
+            .collect();
+        for iv in 0..nv {
+            let mut iu = 0;
+            while iu < nu {
+                if !mask[iv * nu + iu] {
+                    iu += 1;
+                    continue;
+                }
+                let u_start = iu;
+                while iu < nu && mask[iv * nu + iu] {
+                    iu += 1;
+                }
+                let mut v_end = iv + 1;
+                while v_end < nv && (u_start..iu).all(|u| mask[v_end * nu + u]) {
+                    v_end += 1;
+                }
+                let mut owners = Vec::new();
+                for v in iv..v_end {
+                    for u in u_start..iu {
+                        mask[v * nu + u] = false;
+                        owners.extend(plane.owner(u, v));
+                    }
+                }
+                sheets.push(PecSheet {
+                    normal: plane.normal,
+                    plane_index: plane.plane_index,
+                    u_range: u_start..iu,
+                    v_range: iv..v_end,
+                });
+                sources.push(unique(owners));
+            }
+        }
+    }
+    (sheets, sources)
+}
+
+/// PEC edges around every run of volumetric PEC cells along `x`, with the shapes owning each
+/// run's cells. Each run gives three elements (its `x`, `y` and `z` edges).
+fn solid_pec_edges(
+    scene: &ContinuousScene,
+    volume: &Volume,
+) -> (Vec<LumpedElement>, Vec<Vec<ShapeId>>) {
+    let mats = &volume.materials;
+    let (nz, ny, nx) = mats.dim();
+    let pec = |m: u16| is_pec(scene, MaterialId(m));
+    let mut elements = Vec::new();
+    let mut sources = Vec::new();
+    for k in 0..nz {
+        for j in 0..ny {
+            let mut i = 0;
+            while i < nx {
+                if !pec(mats[[k, j, i]]) {
+                    i += 1;
+                    continue;
+                }
+                let start = i;
+                while i < nx && pec(mats[[k, j, i]]) {
+                    i += 1;
+                }
+                let run = (i - start) as u32;
+                let offset = Vector3::new(start as u32, j as u32, k as u32);
+                let owners = unique(
+                    (start..i)
+                        .filter_map(|ii| volume.owners[[k, j, ii]])
+                        .collect(),
+                );
+                sources.extend(std::iter::repeat_n(owners, 3));
+                for (direction, size) in [
+                    (Axis3D::X, Vector3::new(run, 2, 2)),
+                    (Axis3D::Y, Vector3::new(run + 1, 1, 2)),
+                    (Axis3D::Z, Vector3::new(run + 1, 2, 1)),
+                ] {
+                    elements.push(LumpedElement {
+                        direction,
+                        offset,
+                        size,
+                        kind: LumpedKind::Pec,
+                    });
+                }
+            }
+        }
+    }
+    (elements, sources)
+}
+
+/// What a feature's snapped box must look like.
+#[derive(Clone, Copy)]
+enum Need {
+    Nothing,
+    /// At least one cell along the axis.
+    Length(Axis3D),
+    /// Flat on the axis.
+    Flat(Axis3D),
+    /// At least one cell along every axis.
+    Closed,
+}
+
+struct Features<'a> {
+    scene: &'a ContinuousScene,
+    grid: &'a MeshGrid,
+    snapped: Vec<(SceneId, NodeBox)>,
+    warnings: Vec<String>,
+}
+
+impl Features<'_> {
+    /// Snaps `region` to the nearest grid lines, checks its shape, and warns when a snapped
+    /// extent differs from the declared one by more than 10%.
+    fn snap(&mut self, id: SceneId, region: crate::scene::Aabb, need: Need) -> FdtdResult<NodeBox> {
+        let who = || self.scene.describe(id);
+        let b = self
+            .grid
+            .snap_box(region)
+            .map_err(|e| FdtdError::Meshing(format!("{}: {e}", who())))?;
+        let short = |a: Axis3D| {
+            FdtdError::Meshing(format!(
+                "{}: snapped to zero length along {}; refine the grid there",
+                who(),
+                a.label()
+            ))
+        };
+        match need {
+            Need::Nothing => {}
+            Need::Length(a) if b.is_flat(a) => return Err(short(a)),
+            Need::Flat(a) if !b.is_flat(a) => {
+                return Err(FdtdError::Meshing(format!(
+                    "{}: a current surface must be flat on {}",
+                    who(),
+                    a.label()
+                )));
+            }
+            Need::Closed => {
+                if let Some(a) = Axis3D::ALL.into_iter().find(|&a| b.is_flat(a)) {
+                    return Err(short(a));
+                }
+            }
+            Need::Length(_) | Need::Flat(_) => {}
+        }
+        let snapped = self.grid.aabb(&b);
+        for a in Axis3D::ALL {
+            let declared = region.axis_range(a).1 - region.axis_range(a).0;
+            let got = snapped.axis_range(a).1 - snapped.axis_range(a).0;
+            if declared > 0.0 && (got - declared).abs() > 0.1 * declared {
+                self.warnings.push(format!(
+                    "{} snapped from {:.4} mm to {:.4} mm along {}",
+                    who(),
+                    declared * 1e3,
+                    got * 1e3,
+                    a.label()
+                ));
+            }
+        }
+        self.snapped.push((id, b));
+        Ok(b)
+    }
+}
+
+/// The grid interior shrunk by `cells` on every face, if anything is left.
+fn inset_box(grid: &MeshGrid, cells: usize) -> Option<NodeBox> {
+    let inner = grid.interior();
+    let fits = Axis3D::ALL.into_iter().all(|a| inner.extent(a) > 2 * cells);
+    let c = Vector3::new(cells, cells, cells);
+    fits.then(|| NodeBox {
+        lo: inner.lo + c,
+        hi: inner.hi - c,
+    })
+}
+
+/// Clamps a possibly empty block to at least one element per axis, inside `shape`.
+fn at_least_one(mut b: IndexBlock, shape: Vector3<usize>) -> IndexBlock {
+    for axis in Axis3D::ALL {
+        if *b.size.get_axis(axis) == 0 {
+            let o = b.offset.get_axis_mut(axis);
+            *o = (*o).min(shape.get_axis(axis) - 1);
+            *b.size.get_axis_mut(axis) = 1;
+        }
+    }
+    b
+}
+
+fn probe_spec(label: String, b: &NodeBox, measure: Measure, grid: &MeshGrid) -> ScaledProbeSpec {
+    let spec = |field, block: IndexBlock, reduction| {
+        ProbeSpec::box_probe(
+            label.clone(),
+            field,
+            block.offset_u32(),
+            block.size_u32(),
+            reduction,
+        )
+    };
+    let size = grid.size;
+    match measure {
+        Measure::Electric(a, r) => {
+            let block = at_least_one(b.edges(a), a.edge_shape(size));
+            // Edge voltage / edge length = E (exact for uniform spacing along `a`).
+            let dl = grid.spacing.get_axis(a)[block.range(a)].iter().sum::<f64>()
+                / *block.size.get_axis(a) as f64;
+            ScaledProbeSpec {
+                spec: spec(FieldComponent::Voltage(a), block, r),
+                scale: 1.0 / dl,
+            }
+        }
+        Measure::Magnetic(a, r) => {
+            let block = at_least_one(b.faces(a), a.face_shape(size));
+            spec(FieldComponent::Current(a), block, r).into()
+        }
+        Measure::Voltage(a) => ScaledProbeSpec {
+            spec: spec(FieldComponent::Voltage(a), b.edges(a), ProbeReduction::Mean),
+            scale: b.extent(a) as f64,
+        },
+        Measure::Current(n) => {
+            // The circuital edge currents on the one or two cell layers either side of the
+            // plane, averaged.
+            let plane = *b.lo.get_axis(n);
+            let first = plane.saturating_sub(1);
+            let last = plane.min(size.get_axis(n) - 1);
+            let layers = last - first + 1;
+            let mut block = b.nodes();
+            *block.offset.get_axis_mut(n) = first;
+            *block.size.get_axis_mut(n) = layers;
+            ScaledProbeSpec {
+                spec: spec(FieldComponent::EdgeCurrent(n), block, ProbeReduction::Sum),
+                scale: 1.0 / layers as f64,
+            }
+        }
+    }
+}

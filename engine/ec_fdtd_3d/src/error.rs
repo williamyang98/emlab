@@ -32,6 +32,14 @@ pub enum FdtdError {
     #[error("Invalid geometry/lumped element: {0}")]
     InvalidGeometry(String),
 
+    /// Invalid [`ContinuousScene`](crate::ContinuousScene) shape, region or value.
+    #[error("Invalid scene: {0}")]
+    InvalidScene(String),
+
+    /// Invalid [`Mesher`](crate::Mesher) settings, or a scene the mesher cannot discretise.
+    #[error("Meshing failed: {0}")]
+    Meshing(String),
+
     /// Invalid current source specification.
     #[error("Invalid source specification: {0}")]
     InvalidSource(String),

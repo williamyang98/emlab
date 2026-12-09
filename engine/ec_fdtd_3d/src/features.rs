@@ -57,6 +57,57 @@ scene_id!(
     /// A far-field (NTFF) box declared on a scene.
     FarFieldId
 );
+scene_id!(
+    /// A shape added to or removed from a [`ContinuousScene`](crate::ContinuousScene).
+    ShapeId
+);
+scene_id!(
+    /// A lumped R/L/C load declared on a [`ContinuousScene`](crate::ContinuousScene).
+    LoadId
+);
+
+/// Any declaration in a [`ContinuousScene`](crate::ContinuousScene).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum SceneId {
+    Shape(ShapeId),
+    Port(PortId),
+    Load(LoadId),
+    Source(SourceId),
+    Probe(ProbeId),
+    FarField(FarFieldId),
+}
+
+macro_rules! scene_id_from {
+    ($($variant:ident($ty:ty)),*) => {
+        $(impl From<$ty> for SceneId {
+            fn from(id: $ty) -> Self {
+                Self::$variant(id)
+            }
+        })*
+    };
+}
+scene_id_from!(
+    Shape(ShapeId),
+    Port(PortId),
+    Load(LoadId),
+    Source(SourceId),
+    Probe(ProbeId),
+    FarField(FarFieldId)
+);
+
+impl std::fmt::Display for SceneId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (kind, i) = match *self {
+            Self::Shape(id) => ("shape", id.0),
+            Self::Port(id) => ("port", id.0),
+            Self::Load(id) => ("load", id.0),
+            Self::Source(id) => ("source", id.0),
+            Self::Probe(id) => ("probe", id.0),
+            Self::FarField(id) => ("far field", id.0),
+        };
+        write!(f, "{kind} #{i}")
+    }
+}
 
 pub(crate) fn next_id(len: usize) -> FdtdResult<u32> {
     u32::try_from(len).map_err(|_| FdtdError::InvalidGeometry("too many scene features".into()))

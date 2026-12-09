@@ -1,0 +1,605 @@
+//! `ContinuousScene` → `Mesher::mesh` → `DiscreteScene` + `MeshReport`.
+//!
+//! The two golden tests pin the exact bits of generated grids and rasterised scenes. The grid
+//! hashes are the ones `em_geom` produced before the mesher moved here. If a change is *meant*
+//! to alter meshing, re-run with `--nocapture`, check the printed hashes, and update `EXPECTED`.
+
+use cgmath::{Deg, Quaternion, Rotation3, Vector3};
+use ec_fdtd_3d::{
+    AIR_EPSILON_R, Aabb, ContinuousScene, DiscreteScene, Element, FR4_EPSILON_R, FieldComponent,
+    LumpedKind, Material, Measure, MeshGrid, MeshReport, Mesher, SceneId, Shape, mesher::FaceSpec,
+};
+use gpu_common::primitives::{Axis3D, HasAxis3D};
+
+const C0: f64 = 299_792_458.0;
+
+struct Fnv(u64);
+
+impl Fnv {
+    fn new() -> Self {
+        Self(0xcbf2_9ce4_8422_2325)
+    }
+
+    fn eat(&mut self, v: u64) {
+        for b in v.to_le_bytes() {
+            self.0 ^= b as u64;
+            self.0 = self.0.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+    }
+}
+
+fn grid_hash(grid: &MeshGrid) -> u64 {
+    let mut h = Fnv::new();
+    for axis in Axis3D::ALL {
+        h.eat(*grid.size.get_axis(axis) as u64);
+        for &w in grid.spacing.get_axis(axis) {
+            h.eat(w.to_bits());
+        }
+        for &l in grid.lines.get_axis(axis) {
+            h.eat(l.to_bits());
+        }
+    }
+    h.0
+}
+
+fn scene_hash(d: &DiscreteScene, r: &MeshReport) -> u64 {
+    let mut h = Fnv::new();
+    for &m in r.cell_materials.iter() {
+        h.eat(m as u64);
+    }
+    for arr in [&d.epsilon_r, &d.sigma_k, &d.mu_r] {
+        for &v in arr.iter() {
+            h.eat(v.to_bits() as u64);
+        }
+    }
+    h.eat(d.pec_sheets.len() as u64);
+    for s in &d.pec_sheets {
+        h.eat(s.normal as u64);
+        h.eat(s.plane_index as u64);
+        for v in [
+            s.u_range.start,
+            s.u_range.end,
+            s.v_range.start,
+            s.v_range.end,
+        ] {
+            h.eat(v as u64);
+        }
+    }
+    h.eat(d.lumped_elements.len() as u64);
+    for e in &d.lumped_elements {
+        h.eat(e.direction as u64);
+        for v in [
+            e.offset.x, e.offset.y, e.offset.z, e.size.x, e.size.y, e.size.z,
+        ] {
+            h.eat(v as u64);
+        }
+        h.eat(matches!(e.kind, LumpedKind::Pec) as u64);
+    }
+    for t in [d.pml.thickness.x, d.pml.thickness.y, d.pml.thickness.z] {
+        h.eat(t.neg as u64);
+        h.eat(t.pos as u64);
+    }
+    h.0
+}
+
+/// The scenes here are small, so only the lambda/4 PML clearance advisory is expected.
+fn only_clearance(r: &MeshReport) -> bool {
+    r.warnings.iter().all(|w| w.contains("PML clearance"))
+}
+
+/// A box spanning `lo..hi` on `axis` (and nothing on the others), for one-axis refinements.
+fn span(axis: Axis3D, lo: f64, hi: f64) -> Aabb {
+    let mut a = Vector3::new(0.0, 0.0, 0.0);
+    let mut b = a;
+    *a.get_axis_mut(axis) = lo;
+    *b.get_axis_mut(axis) = hi;
+    Aabb::new(a, b)
+}
+
+fn mm3(v: [f64; 3]) -> Vector3<f64> {
+    Vector3::new(v[0] * 1e-3, v[1] * 1e-3, v[2] * 1e-3)
+}
+
+fn boxed(lo: [f64; 3], hi: [f64; 3]) -> Aabb {
+    Aabb::new(mm3(lo), mm3(hi))
+}
+
+fn microstrip_scene() -> (ContinuousScene, ec_fdtd_3d::ShapeId) {
+    let mut scene = ContinuousScene::new();
+    let sub = scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0, 0.0, 0.0], [20e-3, 30e-3, 1.6e-3]),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(1.6e-3, (8.5e-3, 11.5e-3), (0.0, 30e-3)),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 20e-3), (0.0, 30e-3)),
+    );
+    (scene, sub)
+}
+
+fn ceramic() -> Material {
+    Material::dielectric("Ceramic", 5.0, 0.0, 1.0, [0.8, 0.3, 0.3, 1.0])
+}
+
+fn mixed_scene() -> (ContinuousScene, ec_fdtd_3d::ShapeId) {
+    let mut scene = ContinuousScene::new();
+    scene.add(ceramic(), Shape::sphere([0.0, 0.0, 0.0], 4e-3));
+    scene.add(
+        ceramic(),
+        Shape::cuboid([-1e-3, -1e-3, -1e-3], [1e-3, 1e-3, 1e-3])
+            .transformed([6e-3, 0.0, 0.0], Quaternion::from_angle_z(Deg(45.0))),
+    );
+    let gap = scene.add(
+        Material::copper(),
+        Shape::cuboid([-8e-3, -2e-3, 0.0], [-7.9e-3, 2e-3, 0.2e-3]),
+    );
+    scene.remove(Shape::cuboid([-1e-3, -1e-3, -5e-3], [1e-3, 1e-3, 0.0]));
+    (scene, gap)
+}
+
+fn grid_cases() -> Vec<(&'static str, ContinuousScene, Mesher)> {
+    let mut out = Vec::new();
+
+    let (scene, sub) = microstrip_scene();
+    let mut m = Mesher::new(10e9)
+        .max_ratio(1.25)
+        .pml(6)
+        .min_cells(span(Axis3D::X, 8.5e-3, 11.5e-3), Axis3D::X, 6)
+        .min_cells(sub, Axis3D::Z, 4);
+    m.padding = FaceSpec::new(Vector3::new(5e-3, 0.0, 3e-3), Vector3::new(5e-3, 0.0, 8e-3));
+    out.push(("microstrip_overrides", scene, m));
+
+    let (scene, sub) = microstrip_scene();
+    out.push((
+        "microstrip_rf_band",
+        scene,
+        Mesher::rf_band(4e9, 12e9).min_cells(sub, Axis3D::Z, 4),
+    ));
+
+    let (scene, sub) = microstrip_scene();
+    let mut m = Mesher::new(8e9)
+        .padding(3e-3)
+        .max_cell(1.1e-3)
+        .thirds_rule(true)
+        .thirds_edge(0.6e-3)
+        .min_cells(sub, Axis3D::Z, 4);
+    m.pml = FaceSpec::new(Vector3::new(4, 0, 2), Vector3::new(8, 0, 6));
+    out.push(("microstrip_thirds_explicit", scene, m));
+
+    let (scene, gap) = mixed_scene();
+    let m = Mesher::new(15e9)
+        .cells_per_wavelength(10.0)
+        .max_ratio(1.5)
+        .padding(2e-3)
+        .pml(3)
+        .min_cells(gap, Axis3D::X, 2)
+        .max_step(gap, Axis3D::Y, 0.4e-3)
+        .max_step(span(Axis3D::Z, -2e-3, 2e-3), Axis3D::Z, 0.3e-3);
+    out.push(("mixed_graded", scene, m));
+
+    let (scene, gap) = mixed_scene();
+    let m = Mesher::new(15e9)
+        .max_ratio(1.0)
+        .padding(1e-3)
+        .pml(2)
+        .min_cells(gap, Axis3D::X, 2)
+        .max_step(gap, Axis3D::Y, 0.4e-3);
+    out.push(("mixed_uniform", scene, m));
+    out
+}
+
+#[test]
+fn generated_grids_match_golden_hashes() {
+    const EXPECTED: &[(&str, u64)] = &[
+        ("microstrip_overrides", 0x2b2f_e5dc_91cf_fbb8),
+        ("microstrip_rf_band", 0xef18_c9be_17a9_5f44),
+        ("microstrip_thirds_explicit", 0x9244_f969_d511_7752),
+        ("mixed_graded", 0xae6d_c462_bcd4_1d9c),
+        ("mixed_uniform", 0x5ade_bada_ca3e_8756),
+    ];
+    let mut actual = Vec::new();
+    for (name, scene, mesher) in grid_cases() {
+        let grid = mesher.grid(&scene).unwrap();
+        let h = grid_hash(&grid);
+        println!("(\"{name}\", 0x{h:016x}), // size {:?}", grid.size);
+        actual.push((name, h));
+    }
+    assert_eq!(actual, EXPECTED);
+}
+
+fn notched_patch_scene() -> ContinuousScene {
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0; 3], [10e-3, 10e-3, 2e-3]),
+    );
+    scene.remove(Shape::cuboid([0.0; 3], [2e-3, 2e-3, 2e-3]));
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(2e-3, (2e-3, 8e-3), (2e-3, 8e-3)),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 10e-3), (0.0, 10e-3)),
+    );
+    scene.remove_from(
+        Material::pec(),
+        Shape::cuboid([4e-3, 2e-3, 1.5e-3], [6e-3, 5e-3, 2.5e-3]),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_yz(9e-3, (1e-3, 9e-3), (0.0, 2e-3)),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xz(1e-3, (3e-3, 7e-3), (0.0, 2e-3)),
+    );
+    scene
+}
+
+fn mixed_volume_scene() -> (ContinuousScene, ec_fdtd_3d::ShapeId) {
+    let mut scene = ContinuousScene::new();
+    scene.add(ceramic(), Shape::sphere([0.0; 3], 4e-3));
+    scene.add(
+        Material::copper(),
+        Shape::cuboid([-1e-3; 3], [1e-3; 3])
+            .transformed([6e-3, 0.0, 0.0], Quaternion::from_angle_z(Deg(45.0))),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::cylinder(Axis3D::Z, [-6e-3, 0.0, 0.0], 1.5e-3, 6e-3),
+    );
+    let block = scene.add(
+        Material::pec(),
+        Shape::cuboid([1e-3, 2e-3, -2e-3], [3e-3, 5e-3, 2e-3]),
+    );
+    scene.remove_from(ceramic(), Shape::sphere([0.0; 3], 2e-3));
+    (scene, block)
+}
+
+#[test]
+fn discretised_scenes_match_golden_hashes() {
+    let mut cases = vec![
+        (
+            "notched_patch",
+            notched_patch_scene(),
+            Mesher::new(15e9).padding(2e-3).pml(4),
+        ),
+        (
+            "notched_patch_rf_band",
+            notched_patch_scene(),
+            Mesher::rf_band(5e9, 15e9).padding(2e-3),
+        ),
+    ];
+    for (name, sub) in [("mixed_center", 1), ("mixed_sub3", 3)] {
+        let (scene, block) = mixed_volume_scene();
+        let m = Mesher::new(15e9)
+            .cells_per_wavelength(10.0)
+            .padding(2e-3)
+            .pml(2)
+            .subcell_samples(sub)
+            .min_cells(block, Axis3D::X, 3);
+        cases.push((name, scene, m));
+    }
+    const EXPECTED: &[(&str, u64)] = &[
+        ("notched_patch", 0xddd6_e08b_0fe8_37a5),
+        ("notched_patch_rf_band", 0x28ba_06e6_8405_4634),
+        ("mixed_center", 0xc380_9b4e_6da2_9acf),
+        ("mixed_sub3", 0xbbe3_54f5_1b88_7a77),
+    ];
+    let mut actual = Vec::new();
+    for (name, scene, mesher) in cases {
+        let (d, report) = mesher.courant_number(0.98).mesh(&scene).unwrap();
+        let h = scene_hash(&d, &report);
+        println!(
+            "(\"{name}\", 0x{h:016x}), // sheets {} lumped {}",
+            d.pec_sheets.len(),
+            d.lumped_elements.len()
+        );
+        actual.push((name, h));
+    }
+    assert_eq!(actual, EXPECTED);
+}
+
+#[test]
+fn faces_snap_to_grid_lines_and_grading_holds() {
+    let (scene, _) = microstrip_scene();
+    let mesher = grid_cases().swap_remove(0).2;
+    let grid = mesher.grid(&scene).unwrap();
+    for (axis, coords) in [
+        (Axis3D::X, &[0.0, 20e-3, 8.5e-3, 11.5e-3][..]),
+        (Axis3D::Y, &[0.0, 30e-3][..]),
+        (Axis3D::Z, &[0.0, 1.6e-3][..]),
+    ] {
+        for &c in coords {
+            let (_, err) = grid.nearest_line(axis, c);
+            assert!(
+                err.abs() < 1e-11,
+                "{} = {c} missed a line by {err}",
+                axis.label()
+            );
+        }
+    }
+    let cells_between = |axis, a, b| grid.nearest_line(axis, b).0 - grid.nearest_line(axis, a).0;
+    assert!(cells_between(Axis3D::X, 8.5e-3, 11.5e-3) >= 6);
+    assert!(cells_between(Axis3D::Z, 0.0, 1.6e-3) >= 4);
+    for axis in Axis3D::ALL {
+        assert!(grid.max_ratio_on_axis(axis) <= 1.25 * (1.0 + 1e-4));
+        let ds = grid.spacing.get_axis(axis);
+        for k in 1..6 {
+            assert!((ds[k] - ds[0]).abs() < 1e-12, "-PML not uniform");
+            assert!((ds[ds.len() - 1 - k] - ds[ds.len() - 1]).abs() < 1e-12);
+        }
+    }
+
+    // A tiny feature in a large domain still grades within the ratio, and grows the cells.
+    for ratio in [1.15, 1.2, 1.3, 1.5] {
+        let mut scene = ContinuousScene::new();
+        let gap = scene.add(
+            Material::copper(),
+            Shape::cuboid([0.0; 3], [0.1e-3, 10e-3, 0.2e-3]),
+        );
+        let m = Mesher::new(5e9)
+            .cells_per_wavelength(12.0)
+            .max_ratio(ratio)
+            .padding(30e-3)
+            .min_cells(gap, Axis3D::X, 2)
+            .min_cells(gap, Axis3D::Z, 2);
+        let grid = m.grid(&scene).unwrap();
+        for axis in Axis3D::ALL {
+            assert!(grid.max_ratio_on_axis(axis) <= ratio * (1.0 + 1e-4));
+        }
+        let dx = &grid.spacing.x;
+        let min = dx.iter().copied().fold(f64::INFINITY, f64::min);
+        let max = dx.iter().copied().fold(0.0, f64::max);
+        assert!(max > 5.0 * min);
+    }
+}
+
+#[test]
+fn wavelength_rule_and_quarter_wave_pml_clearance() {
+    let mut scene = ContinuousScene::new();
+    let alumina = Material::dielectric("Alumina", 9.0, 0.0, 1.0, [0.9; 4]);
+    scene.add(alumina, Shape::cuboid([0.0; 3], [10e-3; 3]));
+    let grid = Mesher::new(10e9).padding(20e-3).grid(&scene).unwrap();
+    let limit = C0 / (10e9 * 3.0 * 15.0);
+    let (a, b) = (
+        grid.nearest_line(Axis3D::X, 0.0).0,
+        grid.nearest_line(Axis3D::X, 10e-3).0,
+    );
+    assert!(
+        grid.spacing.x[a..b]
+            .iter()
+            .all(|&w| w <= limit * (1.0 + 1e-6))
+    );
+
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0; 3], [10e-3, 10e-3, 2e-3]),
+    );
+    let m = Mesher::rf_band(5e9, 10e9);
+    assert!(
+        m.guideline_warnings().is_empty(),
+        "{:?}",
+        m.guideline_warnings()
+    );
+    let grid = m.grid(&scene).unwrap();
+    let qwave = C0 / (4.0 * 5e9);
+    assert!(-grid.lines.x[8] >= qwave * (1.0 - 1e-6));
+    assert!(grid.lines.x[grid.size.x - 8] - 10e-3 >= qwave * (1.0 - 1e-6));
+
+    let bad = Mesher::new(10e9)
+        .cells_per_wavelength(8.0)
+        .max_ratio(2.5)
+        .pml(6)
+        .padding(1e-3);
+    assert!(bad.guideline_warnings().len() >= 3);
+}
+
+#[test]
+fn painters_order_scoped_removal_and_pec_sheets() {
+    let mut scene = ContinuousScene::new();
+    let slab = scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0; 3], [10e-3, 10e-3, 2e-3]),
+    );
+    let hole = scene.remove(Shape::cuboid([0.0; 3], [2e-3, 2e-3, 2e-3]));
+    let patch = scene.add(
+        Material::pec(),
+        Shape::sheet_xy(2e-3, (2e-3, 8e-3), (2e-3, 8e-3)),
+    );
+    let slot = scene.remove_from(
+        Material::pec(),
+        Shape::cuboid([4e-3, 2e-3, 1.5e-3], [6e-3, 5e-3, 2.5e-3]),
+    );
+    let via = scene.add(
+        Material::pec(),
+        Shape::cuboid([9e-3, 9e-3, 0.0], [10e-3, 10e-3, 2e-3]),
+    );
+    let (d, report) = Mesher::new(15e9).padding(2e-3).pml(4).mesh(&scene).unwrap();
+    let g = &report.grid;
+    let cell = |x: f64, y: f64, z: f64| g.cell_at(Vector3::new(x, y, z)).unwrap();
+
+    // The hole is air, owned by the removal; FR-4 survives under the PEC-only slot.
+    let c = cell(1e-3, 1e-3, 1e-3);
+    assert_eq!(report.owner(c), Some(hole));
+    assert_eq!(d.epsilon_r[[c.z, c.y, c.x]], AIR_EPSILON_R);
+    let c = cell(5e-3, 3e-3, 1e-3);
+    assert_eq!(report.owner(c), Some(slab));
+    assert_eq!(d.epsilon_r[[c.z, c.y, c.x]], FR4_EPSILON_R);
+
+    // The notched patch splits into several sheets, all traced to the patch.
+    assert!(d.pec_sheets.len() >= 2);
+    assert_eq!(report.pec_sheet_sources.len(), d.pec_sheets.len());
+    assert!(report.pec_sheet_sources.iter().all(|s| s == &[patch]));
+    let t = report.trace(patch).unwrap();
+    assert_eq!(
+        t.elements,
+        (0..d.pec_sheets.len())
+            .map(Element::PecSheet)
+            .collect::<Vec<_>>()
+    );
+    let (declared, got) = t.extent.unwrap();
+    assert!((declared - 36e-6).abs() < 1e-12);
+    assert!(
+        (got - (36e-6 - 6e-6)).abs() < 1e-9,
+        "patch area on grid {got}"
+    );
+    // The slot carved sheet cells, so it owns them.
+    assert!(report.trace(slot).unwrap().owned_cells > 0);
+
+    // Volumetric PEC becomes PEC edges, traced to the via.
+    assert!(!d.lumped_elements.is_empty());
+    let from_via: Vec<SceneId> = vec![via.into()];
+    assert!(report.lumped_sources.iter().all(|s| s == &from_via));
+    assert!(report.trace(slab).unwrap().elements.is_empty());
+
+    // Every face of the slab is an anchor line on every axis.
+    let anchors = &report.trace(slab).unwrap().anchors;
+    for axis in Axis3D::ALL {
+        assert_eq!(anchors.iter().filter(|(a, _)| *a == axis).count(), 2);
+    }
+    assert!(only_clearance(&report), "{:?}", report.warnings);
+}
+
+#[test]
+fn thirds_rule_straddles_pec_sheet_edges() {
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0; 3], [20e-3, 20e-3, 1.6e-3]),
+    );
+    let (x0, x1, de) = (8.5e-3, 11.5e-3, 0.6e-3);
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(1.6e-3, (x0, x1), (0.0, 20e-3)),
+    );
+    let m = Mesher::new(10e9)
+        .padding(2e-3)
+        .thirds_rule(true)
+        .thirds_edge(de);
+    let (d, report) = m.mesh(&scene).unwrap();
+    let lines = &report.grid.lines.x;
+    for c in [
+        x0 - 2.0 / 3.0 * de,
+        x0 + de / 3.0,
+        x1 - de / 3.0,
+        x1 + 2.0 / 3.0 * de,
+    ] {
+        assert!(report.grid.nearest_line(Axis3D::X, c).1.abs() < 1e-11);
+    }
+    assert_eq!(d.pec_sheets.len(), 1);
+    let s = &d.pec_sheets[0];
+    assert!((lines[s.u_range.start] - (x0 + de / 3.0)).abs() < 1e-11);
+    assert!((lines[s.u_range.end] - (x1 - de / 3.0)).abs() < 1e-11);
+}
+
+#[test]
+fn features_snap_to_the_grid_and_keep_their_ids() {
+    let mut scene = ContinuousScene::new();
+    let sub = scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0; 3], [16e-3, 24e-3, 1.2e-3]),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 16e-3), (0.0, 24e-3)),
+    );
+    let trace = scene.add(
+        Material::pec(),
+        Shape::sheet_xy(1.2e-3, (6e-3, 7.6e-3), (0.0, 24e-3)),
+    );
+    scene.label(trace, "trace").label(sub, "substrate");
+    let port = scene.add_port(boxed([6.0, 0.0, 0.0], [7.6, 0.0, 1.2]), Axis3D::Z, 50.0);
+    let load = scene.add_load(
+        boxed([6.0, 24.0, 0.0], [7.6, 24.0, 1.2]),
+        Axis3D::Z,
+        LumpedKind::Resistor(50.0),
+    );
+    let probe = scene.add_probe(
+        boxed([7.6, 12.0, 1.2], [8.4, 12.0, 1.2]),
+        Measure::Voltage(Axis3D::X),
+    );
+    let src = scene.add_source(boxed([6.0, 12.0, 0.0], [7.6, 12.0, 1.2]), Axis3D::Z);
+    let ff = scene.add_far_field(ec_fdtd_3d::FarFieldRegion::Inset(2), vec![5e9]);
+    scene.label(port, "feed");
+
+    let m = Mesher::new(10e9)
+        .padding(3e-3)
+        .pml(4)
+        .min_cells(trace, Axis3D::X, 4);
+    let (d, report) = m.mesh(&scene).unwrap();
+    assert!(only_clearance(&report), "{:?}", report.warnings);
+
+    // The port lowers to a resistor block across the trace and substrate, labelled by id.
+    let t = report.trace(port).unwrap();
+    let edges = t.cells.edges(Axis3D::Z);
+    let p = &d.ports[port.index()];
+    assert_eq!(p.label, "feed");
+    assert_eq!(p.offset, edges.offset.map(|v| v as u32));
+    assert_eq!(p.size, edges.size.map(|v| v as u32));
+    assert!(p.size.x >= 5 && p.size.y == 1 && p.size.z >= 1);
+    assert_eq!(t.elements, vec![Element::Port(0)]);
+    let snapped = t.snapped.unwrap();
+    assert!((snapped.max.z - 1.2e-3).abs() < 1e-12 && (snapped.max.x - 7.6e-3).abs() < 1e-12);
+
+    // The load is the last lumped element (after any PEC edges), traced back to its id.
+    let tl = report.trace(load).unwrap();
+    let Element::Lumped(i) = tl.elements[0] else {
+        panic!("{:?}", tl.elements)
+    };
+    assert_eq!(report.lumped_sources[i], vec![SceneId::from(load)]);
+    assert_eq!(d.lumped_elements[i].kind, LumpedKind::Resistor(50.0));
+
+    // Probe, source and far field land in their DiscreteScene lists at their id's index.
+    let pr = &d.probes[probe.index()];
+    assert_eq!(pr.spec.field, FieldComponent::Voltage(Axis3D::X));
+    assert_eq!(
+        pr.scale,
+        report.trace(probe).unwrap().cells.extent(Axis3D::X) as f64
+    );
+    assert_eq!(d.sources[src.index()].direction, Axis3D::Z);
+    assert_eq!(d.far_fields.len(), 1);
+    assert_eq!(report.trace(ff).unwrap().cells.lo, Vector3::new(6, 6, 6));
+
+    // Traces print, and shapes report their owned cells and anchors.
+    let text = report.trace(trace).unwrap().to_string();
+    assert!(text.starts_with("shape #2 \"trace\""), "{text}");
+    assert!(!report.trace(sub).unwrap().anchors.is_empty());
+}
+
+#[test]
+fn problems_are_reported_or_rejected() {
+    // A shape painted over entirely is a warning.
+    let mut scene = ContinuousScene::new();
+    let hidden = scene.add(Material::copper(), Shape::cuboid([0.0; 3], [1e-3; 3]));
+    scene.add(Material::fr4(), Shape::cuboid([-1e-3; 3], [2e-3; 3]));
+    let (_, report) = Mesher::new(10e9).mesh(&scene).unwrap();
+    assert_eq!(report.trace(hidden).unwrap().owned_cells, 0);
+    assert!(
+        report.warnings.iter().any(|w| w.contains("shape #0")),
+        "{:?}",
+        report.warnings
+    );
+
+    // A port with no length along its direction cannot be lowered.
+    scene.add_port(boxed([0.0; 3], [1.0, 1.0, 0.0]), Axis3D::Z, 50.0);
+    let err = Mesher::new(10e9).mesh(&scene).unwrap_err().to_string();
+    assert!(
+        err.contains("port #0") && err.contains("zero length"),
+        "{err}"
+    );
+
+    // Bad settings and bad shapes are errors, naming the culprit.
+    let err = Mesher::new(-1.0).mesh(&ContinuousScene::new()).unwrap_err();
+    assert!(err.to_string().contains("no shapes") || err.to_string().contains("frequency"));
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::sphere([0.0; 3], -1.0));
+    let err = Mesher::new(10e9).mesh(&scene).unwrap_err().to_string();
+    assert!(err.contains("shape #0"), "{err}");
+}

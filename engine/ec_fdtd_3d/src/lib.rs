@@ -4,10 +4,12 @@ pub mod features;
 pub mod field_component;
 pub mod grid;
 pub mod lumped;
+pub mod mesher;
 pub mod ntff;
 pub mod probes;
 pub mod render;
 pub mod runner;
+pub mod scene;
 pub mod shaders;
 pub mod simulation;
 pub mod streamer;
@@ -15,8 +17,8 @@ pub mod streamer;
 pub use error::{FdtdError, FdtdResult};
 
 pub use features::{
-    FarFieldId, LumpedPortHandle, LumpedPortSpec, PortId, ProbeId, ScaledProbe, ScaledProbeSpec,
-    SourceId,
+    FarFieldId, LoadId, LumpedPortHandle, LumpedPortSpec, PortId, ProbeId, ScaledProbe,
+    ScaledProbeSpec, SceneId, ShapeId, SourceId,
 };
 pub use field_component::{FieldComponent, FieldTarget, FieldVector, HasFieldComponents};
 pub use grid::{
@@ -24,6 +26,7 @@ pub use grid::{
     VACUUM_MU_R,
 };
 pub use lumped::{LumpedElement, LumpedKind, PecSheet};
+pub use mesher::{Element, MeshGrid, MeshReport, Mesher, NodeBox, Region, Trace};
 pub use ntff::{
     FacePhasors, FarFieldResult, FarFieldTicket, NtffFace, NtffProbeHandle, NtffProbeSpec,
     NtffRegion, NtffSurfaceData, NtffTicket,
@@ -37,5 +40,6 @@ pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,
 };
 pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, DiscreteScene, SourceHandle, SourceSpec};
+pub use scene::{Aabb, ContinuousScene, FarFieldRegion, Material, MaterialKind, Measure, Shape};
 pub use simulation::{Probe, ProbeRegistration, Simulation};
 pub use streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame};
