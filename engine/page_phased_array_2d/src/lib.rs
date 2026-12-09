@@ -12,14 +12,8 @@
 
 use std::f64::consts::PI;
 
-use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedElement, NtffProbeHandle, NtffProbeSpec, PecSheet,
-    cpml::PmlConfig,
-    field_component::FieldComponent,
-    grid::FieldData,
-    probes::ProbeSpec,
-    runner::{DiscreteScene, SourceHandle, SourceSpec},
+    FarFieldResult, FarFieldTicket, NtffProbeHandle, grid::FieldData, runner::SourceHandle,
     simulation::Simulation,
 };
 use ec_fdtd_scenarios::{
@@ -27,7 +21,6 @@ use ec_fdtd_scenarios::{
     rf_math::Complex64,
 };
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
-use ndarray::s;
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{DriverStatus, SimulationDriver},
@@ -69,7 +62,7 @@ fn analytical_planar_pattern_linear(
     let (sp, cp) = phi_rad.sin_cos();
 
     let k0 = 2.0 * PI / spec.wavelength_m();
-    let d_m = (spec.spacing_cells() as f64) * spec.cell_size_m;
+    let d_m = spec.spacing_m();
     let (beta_x, beta_y) = spec.progressive_phases_rad();
     let wx = spec.axis_weights(spec.nx_elements);
     let wy = spec.axis_weights(spec.ny_elements);
@@ -89,8 +82,8 @@ fn analytical_planar_pattern_linear(
     }
     let af_pow = af_x.norm_sqr() * af_y.norm_sqr();
 
-    let l_m = (spec.patch_length_cells as f64) * spec.cell_size_m;
-    let w_m = (spec.patch_width_cells as f64) * spec.cell_size_m;
+    let l_m = spec.patch_length_m;
+    let w_m = spec.patch_width_m;
     let u_x = 0.5 * k0 * l_m * st * cp;
     let u_y = 0.5 * k0 * w_m * st * sp;
     let sinc_y = if u_y.abs() < 1e-9 {
@@ -166,97 +159,28 @@ fn build_phased_array_sim(
     spec: &PlanarPhasedArraySpec,
     decay_cycles: f64,
 ) -> Result<BuiltPhasedArray, String> {
-    spec.validate()?;
-    let (size, gnd_x0, gnd_x1, gnd_y0, gnd_y1, z_gnd, z_patch) = spec.grid_dims();
-    let dx = spec.cell_size_m as f32;
+    let (geom, mut discrete, report) = spec.compile()?;
 
-    let mut setup =
-        DiscreteScene::uniform(size, Vector3::new(dx, dx, dx)).map_err(|e| e.to_string())?;
-    setup.pml = PmlConfig::uniform(spec.pml_cells);
-
-    // Rogers dielectric substrate slab over the ground plane footprint
-    setup
-        .epsilon_r
-        .slice_mut(s![z_gnd..z_patch, gnd_y0..gnd_y1, gnd_x0..gnd_x1])
-        .fill(spec.epsilon_r as f32);
-
-    // Continuous finite PEC ground plane
-    setup
-        .add_pec_sheet(PecSheet::xy(z_gnd, gnd_x0..gnd_x1, gnd_y0..gnd_y1))
-        .map_err(|e| e.to_string())?;
-
-    let d = spec.spacing_cells();
-    let x_start = gnd_x0 + spec.gnd_margin_xy;
-    let y_start = gnd_y0 + spec.gnd_margin_xy;
-    let feed_dx = (spec.patch_length_cells / 4).max(1);
-    let feed_dy = spec.patch_width_cells / 2;
-
-    let mut feed_coords = Vec::with_capacity(spec.nx_elements * spec.ny_elements);
-    for my in 0..spec.ny_elements {
-        let py0 = y_start + my * d;
-        let py1 = py0 + spec.patch_width_cells;
-        for mx in 0..spec.nx_elements {
-            let px0 = x_start + mx * d;
-            let px1 = px0 + spec.patch_length_cells;
-            setup
-                .add_pec_sheet(PecSheet::xy(z_patch, px0..px1, py0..py1))
-                .map_err(|e| e.to_string())?;
-
-            let fx = px0 + feed_dx;
-            let fy = py0 + feed_dy;
-            setup
-                .add_lumped_element(LumpedElement::resistor(
-                    Axis3D::Z,
-                    Vector3::new(fx as u32, fy as u32, z_gnd as u32),
-                    Vector3::new(1, 1, spec.substrate_height_cells as u32),
-                    50.0,
-                ))
-                .map_err(|e| e.to_string())?;
-            feed_coords.push((mx, my, fx, fy));
-        }
+    // Leaky (exponentially decaying) GPU NTFF accumulator, so the far field tracks the steered beam
+    let tau_s = (decay_cycles.max(0.5)) / spec.freq_hz;
+    let decay = (-discrete.dt / tau_s).exp() as f32;
+    for ff in &mut discrete.far_fields {
+        *ff = ff.clone().with_decay(decay);
     }
 
     let stream = ctx.stream(Some("phased_array_2d"));
-    let mut sim = setup.bake_simulation(stream).map_err(|e| e.to_string())?;
-
-    let mut sources = Vec::with_capacity(feed_coords.len());
-    for (mx, my, fx, fy) in &feed_coords {
-        let handle = sim
-            .add_source(SourceSpec::new(
-                format!("patch_{mx}_{my}"),
-                Vector3::new(*fx as u32, *fy as u32, z_gnd as u32),
-                Vector3::new(1, 1, spec.substrate_height_cells as u32),
-                Axis3D::Z,
-                0.0,
-            ))
-            .map_err(|e| e.to_string())?;
-        sources.push((*mx, *my, handle));
-    }
-
-    // Center near-field monitor probe for overlay visibility
-    let z_probe = (z_patch + 8).min(size.z - spec.pml_cells - 3);
-    let xc = (gnd_x0 + gnd_x1) / 2;
-    let yc = (gnd_y0 + gnd_y1) / 2;
-    let _ = sim.add_probe(ProbeSpec::point(
-        "nf_center",
-        FieldComponent::Voltage(Axis3D::X),
-        Vector3::new(xc as u32, yc as u32, z_probe as u32),
-    ));
-
-    // Leaky (exponentially decaying) 6-face GPU NTFF Huygens box
-    let dt = sim.dt();
-    let tau_s = (decay_cycles.max(0.5)) / spec.freq_hz;
-    let decay = (-dt / tau_s).exp() as f32;
+    let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
+    let sources = geom
+        .feeds
+        .iter()
+        .map(|&(mx, my, id)| Some((mx, my, sim.source(id)?)))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("a feed was not baked")?;
     let ntff_probe = sim
-        .add_probe(
-            NtffProbeSpec::inset_from_pml(
-                "planar_array_ntff",
-                spec.ntff_pml_margin,
-                vec![spec.freq_hz],
-            )
-            .with_decay(decay),
-        )
-        .map_err(|e| e.to_string())?;
+        .far_field(geom.far_field)
+        .cloned()
+        .ok_or("far-field box was not baked")?;
+    let z_patch = report.grid.nearest_line(Axis3D::Z, spec.substrate_height_m).0;
 
     Ok(BuiltPhasedArray {
         sim,

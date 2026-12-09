@@ -6,10 +6,10 @@
 //!   (both desktop and WASM).
 
 pub mod cases;
+pub mod materials;
 pub mod report;
 pub mod rf_math;
 pub mod setups;
-pub mod uniform_scene;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
@@ -37,7 +37,7 @@ use crate::{
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     },
     report::{PolarPlotData, RadiationPattern3D, ScenarioReport},
-    setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
+    setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
 
 /// Computes the step count covering `pulse_duration_s` plus `transits` one-way wave transits
@@ -295,35 +295,26 @@ impl ScenarioId {
                 source_length: 8,
                 ..DipoleConfig::default()
             }),
-            Self::SingleEndedMicrostrip => {
-                let mut pml = PmlConfig::uniform(8);
-                pml.epsilon_r_eff = 0.5 * (setups::FR4_EPSILON_R + 1.0);
-                ScenarioConfig::SingleEnded(SingleEndedPairConfig {
-                    size: Vector3::new(80, 48, 28),
-                    pml,
-                    bottom_air_cells: 2,
-                    metal_thickness: 1,
-                    substrate_thickness: 4,
-                    trace_width: 4,
-                    port_margin_x: 4,
-                    ..SingleEndedPairConfig::default()
-                })
-            }
-            Self::DifferentialPair => {
-                let mut pml = PmlConfig::uniform(8);
-                pml.epsilon_r_eff = 0.5 * (setups::FR4_EPSILON_R + 1.0);
-                ScenarioConfig::Differential(DifferentialPairConfig {
-                    size: Vector3::new(80, 56, 28),
-                    pml,
-                    bottom_air_cells: 2,
-                    metal_thickness: 1,
-                    substrate_thickness: 4,
-                    trace_width: 4,
-                    trace_gap: 4,
-                    port_margin_x: 4,
-                    ..DifferentialPairConfig::default()
-                })
-            }
+            Self::SingleEndedMicrostrip => ScenarioConfig::SingleEnded(SingleEndedPairConfig {
+                board: MicrostripBoard {
+                    length_m: 12.8e-3,
+                    width_m: 6.4e-3,
+                    air_above_m: 0.8e-3,
+                    pml_cells: [8; 3],
+                    ..MicrostripBoard::default()
+                },
+                ..SingleEndedPairConfig::default()
+            }),
+            Self::DifferentialPair => ScenarioConfig::Differential(DifferentialPairConfig {
+                board: MicrostripBoard {
+                    length_m: 12.8e-3,
+                    width_m: 8.0e-3,
+                    air_above_m: 0.8e-3,
+                    pml_cells: [8; 3],
+                    ..MicrostripBoard::default()
+                },
+                ..DifferentialPairConfig::default()
+            }),
             Self::CpmlLineX => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::X)),
             Self::CpmlLineY => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::Y)),
             Self::CpmlLineZ => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::Z)),

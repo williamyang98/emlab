@@ -14,11 +14,9 @@ use gpu_common::tests::get_test_context;
 async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
     let ctx = get_test_context().await;
     let step_spec = SteppedMicrostripSpec::default();
-    let thru_spec = step_spec.thru_reference();
-
     // 1. Uniform feed thru line reference.
     let (mut sim_thru, sc_thru) =
-        SteppedMicrostripScenario::build(ctx.stream(Some("thru")), thru_spec).unwrap();
+        SteppedMicrostripScenario::build_thru(ctx.stream(Some("thru")), &step_spec).unwrap();
     let dt = sim_thru.dt();
     let n_steps = sc_thru.pulse_waveform().len();
     step_scenario(&mut sim_thru, &sc_thru, n_steps);
@@ -43,7 +41,7 @@ async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
         feed_hj.z0_ohms,
         sec_hj.z0_ohms,
         sec_hj.eps_eff,
-        step_spec.section_length_m(),
+        step_spec.section_length_m,
         step_spec.feed_length_between_ports_m(),
         Some(feed_hj.eps_eff),
     );

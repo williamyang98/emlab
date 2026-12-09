@@ -87,7 +87,7 @@ fn subdivide_interval(
     }
     let n_star = lo;
 
-    // Build profile u_i and uniformly scale to sum to exact length L.
+    // Build the profile u_i, then cap it to sum to exactly L.
     let mut right_env = vec![0.0f64; n_star];
     let mut rr = sr;
     for i in (0..n_star).rev() {
@@ -95,22 +95,45 @@ fn subdivide_interval(
         rr = (rr * r).min(h_cap);
     }
 
-    let mut widths = Vec::with_capacity(n_star);
+    let mut profile = Vec::with_capacity(n_star);
     let mut rl = sl;
-    let mut sum = 0.0;
     for &re in &right_env {
-        let u = rl.min(re);
-        widths.push(u);
-        sum += u;
+        profile.push(rl.min(re));
         rl = (rl * r).min(h_cap);
     }
 
-    let scale = l / sum;
-    for w in &mut widths {
-        *w *= scale;
-    }
+    Ok(cap_to_length(profile, l))
+}
 
-    Ok(widths)
+/// Widths `min(u_i, c)` summing to `length`, for the cap `c` that makes them fit.
+///
+/// The profile covers `length` (up to [`STEP_TOLERANCE`]), so only its widest cells shrink:
+/// the end cells stay at their anchor targets, and adjacent ratios stay within the profile's.
+/// Scaling the whole profile instead would shrink the end cells below their targets, and the
+/// anchor ratio check would then tighten the neighbouring intervals in a cascade.
+fn cap_to_length(profile: Vec<f64>, length: f64) -> Vec<f64> {
+    let total: f64 = profile.iter().sum();
+    if total <= length {
+        // Short only by rounding slack: stretch uniformly.
+        let scale = length / total;
+        return profile.into_iter().map(|u| u * scale).collect();
+    }
+    // Water-fill: with the profile sorted, find the `k` smallest cells kept whole and the cap
+    // `c` shared by the rest, so that `sum(kept) + (n - k) * c == length`.
+    let mut sorted = profile.clone();
+    sorted.sort_by(f64::total_cmp);
+    let n = sorted.len();
+    let mut kept = 0.0;
+    let mut cap = sorted[n - 1];
+    for (k, &u) in sorted.iter().enumerate() {
+        let c = (length - kept) / ((n - k) as f64);
+        if c <= u {
+            cap = c;
+            break;
+        }
+        kept += u;
+    }
+    profile.into_iter().map(|u| u.min(cap)).collect()
 }
 
 /// Computes the largest step reachable at the far end of an interval of length `length`

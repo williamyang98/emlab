@@ -1,19 +1,18 @@
 //! Stepped-impedance 2-port microstrip S-parameter validation scenario comparing FDTD
 //! `|S11(f)|` and `|S21(f)|` directly against the analytical lossless 2-port ABCD formula.
 
-use std::ops::Range;
-
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    cpml::{PmlConfig, PmlFaceThickness},
+    Aabb, ContinuousScene, DiscreteScene, LinePort, LinePortId, MeshReport, Mesher, Shape,
+    SourceId,
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
-    probes::{MicrostripPortSpec, PortProbe, ProbeHandle},
-    runner::{SourceHandle, SourceSpec},
+    probes::{PortProbe, ProbeHandle},
+    runner::SourceHandle,
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
-use crate::uniform_scene::{UniformScene, conductor, substrate};
+use crate::materials::{conductor, substrate};
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
@@ -23,165 +22,215 @@ use crate::{
     },
 };
 
-/// Specification for a 2-port stepped-impedance microstrip (`feed Z1 -> section Z2 -> feed Z1`).
+/// A 2-port stepped-impedance microstrip (`feed Z1 -> section Z2 -> feed Z1`), in metres.
+/// Copper ground and traces; the board runs into the PML on the `x` and `y` faces, and the
+/// line is centred across it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SteppedMicrostripSpec {
-    pub feed_width_cells: usize,
-    pub section_width_cells: usize,
-    pub section_length_cells: usize,
-    pub substrate_height_cells: usize,
-    pub cell_size_m: f32,
-    pub metal_thickness_cells: usize,
+    pub feed_width_m: f64,
+    pub section_width_m: f64,
+    pub section_length_m: f64,
+    pub substrate_height_m: f64,
+    pub metal_thickness_m: f64,
     pub epsilon_r: f32,
     pub conductor_sigma: f32,
-    pub pml_x_cells: usize,
-    pub pml_y_cells: usize,
-    pub pml_z_cells: usize,
-    pub bottom_air_cells: usize,
-    pub top_air_cells: usize,
-    pub side_margin_cells: usize,
-    pub source_margin_x: usize,
-    pub port1_from_source_cells: usize,
-    pub port1_to_step_cells: usize,
-    pub step_to_port2_cells: usize,
-    pub port2_to_pml_cells: usize,
-    pub loop_margin_y: usize,
-    pub loop_margin_z: usize,
+    /// Highest frequency the launch pulse excites.
+    pub f_max_hz: f64,
+    /// Cell width in the substrate; the air above is graded coarser.
+    pub resolution_m: f64,
+    /// PML cells on the `x`, `y` and `z` faces.
+    pub pml_cells: [usize; 3],
+    pub air_below_m: f64,
+    pub air_above_m: f64,
+    /// Substrate outside the widest trace on each side.
+    pub side_margin_m: f64,
+    /// Launch plane from the board's `-x` edge.
+    pub launch_x_m: f64,
+    pub port1_from_launch_m: f64,
+    pub port1_to_step_m: f64,
+    pub step_to_port2_m: f64,
+    /// Board beyond port 2.
+    pub board_past_port2_m: f64,
+    pub loop_margin_across_m: f64,
+    pub loop_margin_above_m: f64,
 }
 
 impl Default for SteppedMicrostripSpec {
     fn default() -> Self {
         Self {
-            feed_width_cells: 7,
-            section_width_cells: 18,
-            section_length_cells: 32,
-            substrate_height_cells: 4,
-            cell_size_m: 0.2e-3,
-            metal_thickness_cells: 1,
+            feed_width_m: 1.4e-3,
+            section_width_m: 3.6e-3,
+            section_length_m: 6.4e-3,
+            substrate_height_m: 0.8e-3,
+            metal_thickness_m: 0.2e-3,
             epsilon_r: FR4_EPSILON_R,
             conductor_sigma: COPPER_SIGMA,
-            pml_x_cells: 10,
-            pml_y_cells: 10,
-            pml_z_cells: 8,
-            bottom_air_cells: 2,
-            top_air_cells: 12,
-            side_margin_cells: 10,
-            source_margin_x: 4,
-            port1_from_source_cells: 16,
-            port1_to_step_cells: 10,
-            step_to_port2_cells: 10,
-            port2_to_pml_cells: 10,
-            loop_margin_y: 2,
-            loop_margin_z: 2,
+            f_max_hz: 15.0e9,
+            resolution_m: 0.2e-3,
+            pml_cells: [10, 10, 8],
+            air_below_m: 0.4e-3,
+            air_above_m: 2.4e-3,
+            side_margin_m: 2.0e-3,
+            launch_x_m: 0.8e-3,
+            port1_from_launch_m: 3.2e-3,
+            port1_to_step_m: 2.0e-3,
+            step_to_port2_m: 2.0e-3,
+            board_past_port2_m: 2.0e-3,
+            loop_margin_across_m: 0.4e-3,
+            loop_margin_above_m: 0.4e-3,
         }
     }
 }
 
 impl SteppedMicrostripSpec {
-    /// Returns the matching uniform thru-line spec (same grid, ports, and feed width).
+    /// The matching uniform thru line: the same board and ports with the section at the feed
+    /// width. Build it with [`SteppedMicrostripScenario::build_thru`] to share the DUT's grid.
     pub fn thru_reference(&self) -> Self {
         let mut thru = self.clone();
-        thru.section_width_cells = self.feed_width_cells;
+        thru.section_width_m = self.feed_width_m;
+        // Keep the board, so the feed stays where it is.
+        thru.side_margin_m += 0.5 * (self.max_width_m() - self.feed_width_m);
         thru
     }
 
-    pub fn max_width_cells(&self) -> usize {
-        self.feed_width_cells.max(self.section_width_cells)
+    pub fn max_width_m(&self) -> f64 {
+        self.feed_width_m.max(self.section_width_m)
     }
 
-    pub fn grid_size(&self) -> Vector3<usize> {
-        let nx = self.pml_x_cells
-            + self.source_margin_x
-            + self.port1_from_source_cells
-            + self.port1_to_step_cells
-            + self.section_length_cells
-            + self.step_to_port2_cells
-            + self.port2_to_pml_cells
-            + self.pml_x_cells;
-        let ny = 2 * self.pml_y_cells + 2 * self.side_margin_cells + self.max_width_cells();
-        let nz = self.pml_z_cells
-            + self.bottom_air_cells
-            + self.metal_thickness_cells
-            + self.substrate_height_cells
-            + self.metal_thickness_cells
-            + self.top_air_cells
-            + self.pml_z_cells;
-        Vector3::new(nx, ny, nz)
+    pub fn port_x_m(&self) -> [f64; 2] {
+        let p1 = self.launch_x_m + self.port1_from_launch_m;
+        [p1, p1 + self.port_separation_m()]
     }
 
-    pub fn ground_z_range(&self) -> Range<usize> {
-        let z0 = self.pml_z_cells + self.bottom_air_cells;
-        z0..(z0 + self.metal_thickness_cells)
-    }
-
-    pub fn substrate_z_range(&self) -> Range<usize> {
-        let z0 = self.ground_z_range().end;
-        z0..(z0 + self.substrate_height_cells)
-    }
-
-    pub fn trace_z_range(&self) -> Range<usize> {
-        let z0 = self.substrate_z_range().end;
-        z0..(z0 + self.metal_thickness_cells)
-    }
-
-    pub fn feed_y_range(&self) -> Range<usize> {
-        let ny = self.grid_size().y;
-        let y0 = (ny - self.feed_width_cells) / 2;
-        y0..(y0 + self.feed_width_cells)
-    }
-
-    pub fn section_y_range(&self) -> Range<usize> {
-        let ny = self.grid_size().y;
-        let y0 = (ny - self.section_width_cells) / 2;
-        y0..(y0 + self.section_width_cells)
-    }
-
-    pub fn source_x(&self) -> usize {
-        self.pml_x_cells + self.source_margin_x
-    }
-
-    pub fn port1_x(&self) -> usize {
-        self.source_x() + self.port1_from_source_cells
-    }
-
-    pub fn step_x_range(&self) -> Range<usize> {
-        let x0 = self.port1_x() + self.port1_to_step_cells;
-        x0..(x0 + self.section_length_cells)
-    }
-
-    pub fn port2_x(&self) -> usize {
-        self.step_x_range().end + self.step_to_port2_cells
+    /// Where the section starts and ends along `x`.
+    pub fn step_x_m(&self) -> (f64, f64) {
+        let x0 = self.port_x_m()[0] + self.port1_to_step_m;
+        (x0, x0 + self.section_length_m)
     }
 
     pub fn port_separation_m(&self) -> f64 {
-        ((self.port2_x() - self.port1_x()) as f64) * (self.cell_size_m as f64)
-    }
-
-    pub fn section_length_m(&self) -> f64 {
-        (self.section_length_cells as f64) * (self.cell_size_m as f64)
+        self.port1_to_step_m + self.section_length_m + self.step_to_port2_m
     }
 
     pub fn feed_length_between_ports_m(&self) -> f64 {
-        ((self.port1_to_step_cells + self.step_to_port2_cells) as f64) * (self.cell_size_m as f64)
+        self.port1_to_step_m + self.step_to_port2_m
     }
 
     pub fn feed_analytics(&self) -> Result<MicrostripAnalytics, String> {
         microstrip_hammerstad_jensen(
-            (self.feed_width_cells as f64) * (self.cell_size_m as f64),
-            (self.substrate_height_cells as f64) * (self.cell_size_m as f64),
+            self.feed_width_m,
+            self.substrate_height_m,
             self.epsilon_r as f64,
-            (self.metal_thickness_cells as f64) * (self.cell_size_m as f64),
+            self.metal_thickness_m,
         )
     }
 
     pub fn section_analytics(&self) -> Result<MicrostripAnalytics, String> {
         microstrip_hammerstad_jensen(
-            (self.section_width_cells as f64) * (self.cell_size_m as f64),
-            (self.substrate_height_cells as f64) * (self.cell_size_m as f64),
+            self.section_width_m,
+            self.substrate_height_m,
             self.epsilon_r as f64,
-            (self.metal_thickness_cells as f64) * (self.cell_size_m as f64),
+            self.metal_thickness_m,
         )
     }
+
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("feed_width_m", self.feed_width_m),
+            ("section_width_m", self.section_width_m),
+            ("section_length_m", self.section_length_m),
+            ("substrate_height_m", self.substrate_height_m),
+            ("metal_thickness_m", self.metal_thickness_m),
+            ("f_max_hz", self.f_max_hz),
+            ("resolution_m", self.resolution_m),
+        ];
+        for (name, v) in positive {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("{name} must be finite and positive (got {v})"));
+            }
+        }
+        if !self.epsilon_r.is_finite() || self.epsilon_r < 1.0 {
+            return Err("epsilon_r must be finite and >= 1.0".to_owned());
+        }
+        Ok(())
+    }
+
+    /// The stepped line in metres: a copper ground below `z = 0`, the substrate on `0..h`, and the
+    /// feed -> section -> feed trace on top, centred across the board; the launch and both
+    /// measurement planes on the feed.
+    pub fn geometry(&self) -> Result<SteppedMicrostripGeometry, String> {
+        self.validate()?;
+        let (h, t) = (self.substrate_height_m, self.metal_thickness_m);
+        let lx = self.port_x_m()[1] + self.board_past_port2_m;
+        let ly = 2.0 * self.side_margin_m + self.max_width_m();
+        let across = |w: f64| (0.5 * (ly - w), 0.5 * (ly + w));
+        let feed_y = across(self.feed_width_m);
+        let section_y = across(self.section_width_m);
+        let (s0, s1) = self.step_x_m();
+        let metal = conductor(self.conductor_sigma);
+        let trace = |x: (f64, f64), y: (f64, f64)| Shape::cuboid([x.0, y.0, h], [x.1, y.1, h + t]);
+
+        let mut scene = ContinuousScene::new();
+        let ground = scene.add(metal.clone(), Shape::cuboid([0.0, 0.0, -t], [lx, ly, 0.0]));
+        let sub = scene.add(substrate(self.epsilon_r), Shape::cuboid([0.0; 3], [lx, ly, h]));
+        let feed_in = scene.add(metal.clone(), trace((0.0, s0), feed_y));
+        let section = scene.add(metal.clone(), trace((s0, s1), section_y));
+        let feed_out = scene.add(metal, trace((s1, lx), feed_y));
+        scene
+            .label(ground, "ground")
+            .label(sub, "substrate")
+            .label(feed_in, "feed_in")
+            .label(section, "section")
+            .label(feed_out, "feed_out");
+
+        let x = self.launch_x_m;
+        let launch = scene.add_source(
+            Aabb::cuboid([x, feed_y.0, 0.0], [x, feed_y.1, h]),
+            Axis3D::Z,
+        );
+        scene.label(launch, "port1_launch");
+        let [x1, x2] = self.port_x_m();
+        let ports = [(x1, feed_in, "port1"), (x2, feed_out, "port2")].map(|(x, signal, label)| {
+            let id = scene.add_line_port(
+                LinePort::new(Axis3D::X, x, signal, ground)
+                    .margins(self.loop_margin_across_m, self.loop_margin_above_m),
+            );
+            scene.label(id, label);
+            id
+        });
+        Ok(SteppedMicrostripGeometry {
+            scene,
+            launch,
+            ports,
+        })
+    }
+
+    /// `resolution_m` cells in the substrate, PML on every face, and air padding only in `z`.
+    pub fn mesher(&self) -> Mesher {
+        let [px, py, pz] = self.pml_cells;
+        Mesher::new(self.f_max_hz)
+            .resolution(self.resolution_m)
+            .pml_axis(Axis3D::X, px)
+            .pml_axis(Axis3D::Y, py)
+            .pml_axis(Axis3D::Z, pz)
+            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
+    }
+
+    /// The geometry, meshed.
+    pub fn compile(
+        &self,
+    ) -> Result<(SteppedMicrostripGeometry, DiscreteScene, MeshReport), String> {
+        let geom = self.geometry()?;
+        let (discrete, report) = self.mesher().mesh(&geom.scene)?;
+        Ok((geom, discrete, report))
+    }
+}
+
+/// The stepped line declared in metres, with the ids of its launch and ports.
+pub struct SteppedMicrostripGeometry {
+    pub scene: ContinuousScene,
+    pub launch: SourceId,
+    pub ports: [LinePortId; 2],
 }
 
 /// Stepped-impedance 2-port microstrip filter scenario.
@@ -194,52 +243,8 @@ pub struct SteppedMicrostripScenario {
     pub port2: PortProbe,
     pub f_max_hz: f64,
     pulse: Vec<f32>,
-}
-
-impl SteppedMicrostripSpec {
-    /// The stepped line as a [`UniformScene`]: a volumetric ground, a full-width substrate and a
-    /// volumetric feed -> mismatched section -> feed trace.
-    pub fn scene(&self) -> Result<UniformScene, String> {
-        let n = self.grid_size();
-        let mut pml = PmlConfig::uniform(self.pml_x_cells);
-        pml.thickness.x = PmlFaceThickness::uniform(self.pml_x_cells);
-        pml.thickness.y = PmlFaceThickness::uniform(self.pml_y_cells);
-        pml.thickness.z = PmlFaceThickness::uniform(self.pml_z_cells);
-        let mut u = UniformScene::cubic(n, self.cell_size_m, pml)?;
-        let metal = conductor(self.conductor_sigma);
-        let tr_z = self.trace_z_range();
-        let feed_y = self.feed_y_range();
-        let step_x = self.step_x_range();
-
-        let parts = [
-            (
-                "ground",
-                metal.clone(),
-                u.cells(0..n.x, 0..n.y, self.ground_z_range()),
-            ),
-            (
-                "substrate",
-                substrate(self.epsilon_r),
-                u.cells(0..n.x, 0..n.y, self.substrate_z_range()),
-            ),
-            (
-                "feed_in",
-                metal.clone(),
-                u.cells(0..step_x.start, feed_y.clone(), tr_z.clone()),
-            ),
-            (
-                "section",
-                metal.clone(),
-                u.cells(step_x.clone(), self.section_y_range(), tr_z.clone()),
-            ),
-            ("feed_out", metal, u.cells(step_x.end..n.x, feed_y, tr_z)),
-        ];
-        for (label, material, shape) in parts {
-            let id = u.scene.add(material, shape);
-            u.scene.label(id, label);
-        }
-        Ok(u)
-    }
+    grid_size: Vector3<usize>,
+    sub_z_mid: usize,
 }
 
 impl SteppedMicrostripScenario {
@@ -247,49 +252,48 @@ impl SteppedMicrostripScenario {
         stream: GpuStream,
         spec: SteppedMicrostripSpec,
     ) -> Result<(Simulation, Self), String> {
+        let (geom, discrete, report) = spec.compile()?;
+        Self::bake(stream, spec, geom, discrete, report)
+    }
+
+    /// The thru reference for `dut`, meshed onto the DUT's own grid so the two runs share every
+    /// cell, the time step and the port planes, and de-embed cleanly.
+    pub fn build_thru(
+        stream: GpuStream,
+        dut: &SteppedMicrostripSpec,
+    ) -> Result<(Simulation, Self), String> {
+        let grid = dut.mesher().grid(&dut.geometry()?.scene)?;
+        let thru = dut.thru_reference();
+        let geom = thru.geometry()?;
+        let (discrete, report) = thru.mesher().mesh_onto(&geom.scene, grid)?;
+        Self::bake(stream, thru, geom, discrete, report)
+    }
+
+    fn bake(
+        stream: GpuStream,
+        spec: SteppedMicrostripSpec,
+        geom: SteppedMicrostripGeometry,
+        discrete: DiscreteScene,
+        report: MeshReport,
+    ) -> Result<(Simulation, Self), String> {
         let feed_hj = spec.feed_analytics()?;
         let section_hj = spec.section_analytics()?;
-        let sub_z = spec.substrate_z_range();
-        let tr_z = spec.trace_z_range();
-        let feed_y = spec.feed_y_range();
-
-        let (setup, _) = spec.scene()?.mesh()?;
-        let mut sim = setup.bake_simulation(stream)?;
+        let sim = discrete.bake_simulation(stream)?;
         let dt = sim.dt();
-        let src = sim.add_source(SourceSpec::new(
-            "port1_launch",
-            Vector3::new(
-                spec.source_x() as u32,
-                feed_y.start as u32,
-                sub_z.start as u32,
-            ),
-            Vector3::new(
-                1,
-                (spec.feed_width_cells + 1) as u32,
-                spec.substrate_height_cells as u32,
-            ),
-            Axis3D::Z,
-            1.0,
-        ))?;
+        let src = sim.source(geom.launch).ok_or("launch was not baked")?;
+        let [port1, port2] = geom.ports.map(|id| sim.line_port(id).cloned());
+        let port1 = port1.ok_or("port1 was not baked")?;
+        let port2 = port2.ok_or("port2 was not baked")?;
+        let sub_z_mid = report
+            .grid
+            .cell_at(Vector3::new(
+                spec.port_x_m()[0],
+                spec.side_margin_m,
+                0.5 * spec.substrate_height_m,
+            ))?
+            .z;
 
-        let mut p1_spec = MicrostripPortSpec::new(
-            "port1",
-            spec.port1_x(),
-            feed_y.clone(),
-            sub_z.clone(),
-            tr_z.end,
-        );
-        p1_spec.loop_margin_y = spec.loop_margin_y;
-        p1_spec.loop_margin_z = spec.loop_margin_z;
-        let port1 = sim.add_probe(p1_spec)?;
-
-        let mut p2_spec =
-            MicrostripPortSpec::new("port2", spec.port2_x(), feed_y, sub_z, tr_z.end);
-        p2_spec.loop_margin_y = spec.loop_margin_y;
-        p2_spec.loop_margin_z = spec.loop_margin_z;
-        let port2 = sim.add_probe(p2_spec)?;
-
-        let f_max_hz = 15.0e9;
+        let f_max_hz = spec.f_max_hz;
         let pulse = recommended_gaussian_pulse(dt, f_max_hz, 2000, 1.0, 20.0, 5.0);
 
         Ok((
@@ -303,6 +307,8 @@ impl SteppedMicrostripScenario {
                 port2,
                 f_max_hz,
                 pulse,
+                grid_size: report.grid.size,
+                sub_z_mid,
             },
         ))
     }
@@ -343,8 +349,7 @@ impl Scenario for SteppedMicrostripScenario {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        let sub = self.spec.substrate_z_range();
-        (sub.start + sub.end) / 2
+        self.sub_z_mid
     }
 
     fn recommended_steps(&self) -> usize {
@@ -372,22 +377,23 @@ impl Scenario for SteppedMicrostripScenario {
         let (v1, i1) = self.port1.extract_vi_from_history();
         let (v2, i2) = self.port2.extract_vi_from_history();
         let n = v1.len().min(v2.len());
-        let size = self.spec.grid_size();
+        let size = self.grid_size;
         let info = vec![
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
             InfoRow::new(
                 "Feed line",
                 format!(
-                    "W={} cells, Z0 ≈ {:.1} Ω",
-                    self.spec.feed_width_cells, self.feed_hj.z0_ohms
+                    "W={:.2} mm, Z0 ≈ {:.1} Ω",
+                    self.spec.feed_width_m * 1e3,
+                    self.feed_hj.z0_ohms
                 ),
             ),
             InfoRow::new(
                 "Step section",
                 format!(
-                    "W={} cells, L={:.2} mm, Z0 ≈ {:.1} Ω",
-                    self.spec.section_width_cells,
-                    self.spec.section_length_m() * 1e3,
+                    "W={:.2} mm, L={:.2} mm, Z0 ≈ {:.1} Ω",
+                    self.spec.section_width_m * 1e3,
+                    self.spec.section_length_m * 1e3,
                     self.section_hj.z0_ohms
                 ),
             ),
@@ -448,7 +454,7 @@ impl Scenario for SteppedMicrostripScenario {
             self.feed_hj.z0_ohms,
             self.section_hj.z0_ohms,
             self.section_hj.eps_eff,
-            self.spec.section_length_m(),
+            self.spec.section_length_m,
             self.spec.feed_length_between_ports_m(),
             Some(self.feed_hj.eps_eff),
         );

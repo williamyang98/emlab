@@ -10,18 +10,17 @@
 //!   E/H-plane half-power beamwidths from the 6-face GPU NTFF Huygens-box probe
 
 use std::f64::consts::PI;
-use std::ops::Range;
 use std::sync::Mutex;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedKind, Material, MicrostripPortSpec, NtffProbeHandle,
-    NtffProbeSpec, PortProbe, ProbeHandle, Simulation, SourceHandle, SourceSpec,
-    cpml::PmlConfig,
+    Aabb, ContinuousScene, DiscreteScene, FarFieldId, FarFieldRegion, FarFieldResult,
+    FarFieldTicket, LinePort, LinePortId, Material, MeshReport, Mesher, NtffProbeHandle,
+    PortProbe, ProbeHandle, Shape, Simulation, SourceHandle, SourceId,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
-use crate::uniform_scene::{UniformScene, substrate};
+use crate::materials::substrate;
 use crate::{
     Scenario,
     report::{
@@ -36,23 +35,33 @@ use crate::{
 /// Editable geometry and excitation specification for the inset-fed microstrip patch antenna.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PatchAntennaSpec {
-    pub cell_size_m: f64,
+    /// Cell width in the substrate; the air around is graded coarser.
+    pub resolution_m: f64,
     pub epsilon_r: f64,
-    pub substrate_height_cells: usize,
-    pub patch_length_cells: usize,
-    pub patch_width_cells: usize,
-    pub feed_width_cells: usize,
-    pub inset_length_cells: usize,
-    pub inset_gap_cells: usize,
-    pub feed_length_cells: usize,
-    pub gnd_margin_x_neg: usize,
-    pub gnd_margin_x_pos: usize,
-    pub gnd_margin_y: usize,
-    pub air_xy_cells: usize,
-    pub air_bot_cells: usize,
-    pub air_top_cells: usize,
+    pub substrate_height_m: f64,
+    pub patch_length_m: f64,
+    pub patch_width_m: f64,
+    pub feed_width_m: f64,
+    /// How far the feed reaches into the patch.
+    pub inset_length_m: f64,
+    /// Clearance either side of the feed inside the inset notch.
+    pub inset_gap_m: f64,
+    /// Feed length from the launch to the patch edge.
+    pub feed_length_m: f64,
+    /// Ground and substrate behind the launch.
+    pub gnd_margin_x_neg_m: f64,
+    /// Ground and substrate past the patch's radiating edge.
+    pub gnd_margin_x_pos_m: f64,
+    /// Ground and substrate either side of the patch.
+    pub gnd_margin_y_m: f64,
+    /// Air between the board and the PML, either side in `x` and `y`.
+    pub air_side_m: f64,
+    pub air_below_m: f64,
+    pub air_above_m: f64,
     pub pml_cells: usize,
-    pub ntff_pml_margin: u32,
+    /// Cells between the PML and the far-field box.
+    pub ntff_pml_margin: usize,
+    /// Matched Norton source resistance & S11 reference impedance.
     pub z_ref_ohms: f64,
     pub f_max_hz: f64,
     pub recommended_steps: usize,
@@ -65,24 +74,25 @@ impl Default for PatchAntennaSpec {
 }
 
 impl PatchAntennaSpec {
-    /// 10 GHz inset-fed rectangular patch on Rogers RT/duroid 5880 (`eps_r = 2.2`, `h = 0.90 mm`).
+    /// 10 GHz inset-fed patch (`L = 9.0 mm`, `W = 11.4 mm`) on 0.9 mm RT/duroid 5880 (`eps_r = 2.2`)
+    /// with a 50 Ω feed, meshed at 0.3 mm in the substrate.
     pub fn rogers_10ghz() -> Self {
         Self {
-            cell_size_m: 0.3e-3,
+            resolution_m: 0.3e-3,
             epsilon_r: 2.2,
-            substrate_height_cells: 3,
-            patch_length_cells: 30,
-            patch_width_cells: 38,
-            feed_width_cells: 9,
-            inset_length_cells: 9,
-            inset_gap_cells: 2,
-            feed_length_cells: 16,
-            gnd_margin_x_neg: 4,
-            gnd_margin_x_pos: 10,
-            gnd_margin_y: 10,
-            air_xy_cells: 8,
-            air_bot_cells: 8,
-            air_top_cells: 16,
+            substrate_height_m: 0.9e-3,
+            patch_length_m: 9.0e-3,
+            patch_width_m: 11.4e-3,
+            feed_width_m: 2.7e-3,
+            inset_length_m: 2.7e-3,
+            inset_gap_m: 0.6e-3,
+            feed_length_m: 4.8e-3,
+            gnd_margin_x_neg_m: 1.2e-3,
+            gnd_margin_x_pos_m: 3.0e-3,
+            gnd_margin_y_m: 3.0e-3,
+            air_side_m: 2.4e-3,
+            air_below_m: 2.4e-3,
+            air_above_m: 4.8e-3,
             pml_cells: 8,
             ntff_pml_margin: 2,
             z_ref_ohms: 50.0,
@@ -91,91 +101,150 @@ impl PatchAntennaSpec {
         }
     }
 
-    pub fn length_m(&self) -> f64 {
-        (self.patch_length_cells as f64) * self.cell_size_m
+    /// Ground (and substrate) extent along `x` and `y`.
+    pub fn ground_size_m(&self) -> (f64, f64) {
+        (
+            self.gnd_margin_x_neg_m
+                + self.feed_length_m
+                + self.patch_length_m
+                + self.gnd_margin_x_pos_m,
+            self.patch_width_m + 2.0 * self.gnd_margin_y_m,
+        )
     }
 
-    pub fn width_m(&self) -> f64 {
-        (self.patch_width_cells as f64) * self.cell_size_m
+    /// The launch plane along `x`.
+    pub fn launch_x_m(&self) -> f64 {
+        self.gnd_margin_x_neg_m
     }
 
-    pub fn height_m(&self) -> f64 {
-        (self.substrate_height_cells as f64) * self.cell_size_m
+    /// The port plane, halfway along the feed.
+    pub fn port_x_m(&self) -> f64 {
+        self.launch_x_m() + 0.5 * self.feed_length_m
     }
 
-    pub fn feed_width_m(&self) -> f64 {
-        (self.feed_width_cells as f64) * self.cell_size_m
+    pub fn validate(&self) -> Result<(), String> {
+        let positive = [
+            ("resolution_m", self.resolution_m),
+            ("substrate_height_m", self.substrate_height_m),
+            ("patch_length_m", self.patch_length_m),
+            ("patch_width_m", self.patch_width_m),
+            ("feed_width_m", self.feed_width_m),
+            ("feed_length_m", self.feed_length_m),
+            ("f_max_hz", self.f_max_hz),
+            ("z_ref_ohms", self.z_ref_ohms),
+        ];
+        for (name, v) in positive {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("{name} must be finite and positive (got {v})"));
+            }
+        }
+        if !(0.0..self.patch_length_m).contains(&self.inset_length_m) {
+            return Err("inset_length_m must be in 0..patch_length_m".to_owned());
+        }
+        if self.feed_width_m > self.patch_width_m {
+            return Err("feed_width_m must not exceed patch_width_m".to_owned());
+        }
+        if self.epsilon_r < 1.0 {
+            return Err("epsilon_r must be >= 1.0".to_owned());
+        }
+        Ok(())
     }
 
-    pub fn gnd_x_len(&self) -> usize {
-        self.gnd_margin_x_neg
-            + self.feed_length_cells
-            + self.patch_length_cells
-            + self.gnd_margin_x_pos
+    /// The antenna in metres, centred across `y`: a finite ground sheet at `z = 0` under a
+    /// substrate of the same footprint, the feed and inset patch (up to four sheets) on top, the
+    /// matched launch (a resistor and a source sharing the feed's edges), the measurement plane
+    /// halfway along the feed, and a far-field box just inside the PML.
+    pub fn geometry(&self) -> Result<PatchAntennaGeometry, String> {
+        self.validate()?;
+        let h = self.substrate_height_m;
+        let (gx, gy) = self.ground_size_m();
+        let yc = 0.5 * gy;
+        let half = |w: f64| (yc - 0.5 * w, yc + 0.5 * w);
+        let feed_y = half(self.feed_width_m);
+        let patch_y = half(self.patch_width_m);
+        let x0 = self.launch_x_m();
+        let px = (x0 + self.feed_length_m, x0 + self.feed_length_m + self.patch_length_m);
+        let inset_x = px.0 + self.inset_length_m;
+
+        let mut scene = ContinuousScene::new();
+        let id = scene.add(
+            substrate(self.epsilon_r as f32),
+            Shape::cuboid([0.0; 3], [gx, gy, h]),
+        );
+        scene.label(id, "substrate");
+        let ground = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, gx), (0.0, gy)));
+        scene.label(ground, "ground");
+        let sheet = |x, y| Shape::sheet_xy(h, x, y);
+        let feed = scene.add(Material::pec(), sheet((x0, inset_x), feed_y));
+        let patch = scene.add(Material::pec(), sheet((inset_x, px.1), patch_y));
+        scene.label(feed, "feed").label(patch, "patch");
+        if self.inset_length_m > 0.0 {
+            let flanks = [
+                ("patch_flank_neg", (patch_y.0, feed_y.0 - self.inset_gap_m)),
+                ("patch_flank_pos", (feed_y.1 + self.inset_gap_m, patch_y.1)),
+            ];
+            for (label, y) in flanks {
+                if y.1 > y.0 {
+                    let id = scene.add(Material::pec(), sheet((px.0, inset_x), y));
+                    scene.label(id, label);
+                }
+            }
+        }
+
+        // Matched Norton launch: the 50 Ω termination and the soft current source share edges.
+        let launch_gap = Aabb::cuboid([x0, feed_y.0, 0.0], [x0, feed_y.1, h]);
+        let id = scene.add_resistor(launch_gap, Axis3D::Z, self.z_ref_ohms as f32);
+        scene.label(id, "source_resistor");
+        let launch = scene.add_source(launch_gap, Axis3D::Z);
+        scene.label(launch, "port1_norton");
+        let port = scene.add_line_port(LinePort::new(Axis3D::X, self.port_x_m(), feed, ground));
+        scene.label(port, "port1");
+
+        let far_field = scene.add_far_field(
+            FarFieldRegion::Inset(self.ntff_pml_margin),
+            self.ntff_freqs_hz(),
+        );
+        scene.label(far_field, "huygens_box");
+        Ok(PatchAntennaGeometry {
+            scene,
+            launch,
+            port,
+            far_field,
+        })
     }
 
-    pub fn gnd_y_len(&self) -> usize {
-        self.patch_width_cells + 2 * self.gnd_margin_y
+    /// `resolution_m` cells in the substrate, air graded coarser around the board, and PML on
+    /// every face.
+    pub fn mesher(&self) -> Mesher {
+        Mesher::new(self.f_max_hz)
+            .resolution(self.resolution_m)
+            .pml(self.pml_cells)
+            .padding(self.air_side_m)
+            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
     }
 
-    pub fn grid_size(&self) -> Vector3<usize> {
-        let nx = 2 * (self.pml_cells + self.air_xy_cells) + self.gnd_x_len();
-        let ny = 2 * (self.pml_cells + self.air_xy_cells) + self.gnd_y_len();
-        let nz = 2 * self.pml_cells
-            + self.air_bot_cells
-            + self.substrate_height_cells
-            + self.air_top_cells;
-        Vector3::new(nx, ny, nz)
+    /// The geometry, meshed.
+    pub fn compile(&self) -> Result<(PatchAntennaGeometry, DiscreteScene, MeshReport), String> {
+        let geom = self.geometry()?;
+        let (discrete, report) = self.mesher().mesh(&geom.scene)?;
+        Ok((geom, discrete, report))
     }
 
-    pub fn gnd_x_range(&self) -> Range<usize> {
-        let x0 = self.pml_cells + self.air_xy_cells;
-        x0..(x0 + self.gnd_x_len())
+    /// 17 far-field frequencies spanning +/- 25% around the Balanis `f_r`.
+    pub fn ntff_freqs_hz(&self) -> Vec<f64> {
+        let f_center = self.balanis_fr_hz();
+        let f_lo = (0.75 * f_center).max(1.0e9);
+        let f_hi = 1.25 * f_center;
+        let n = 17usize;
+        (0..n)
+            .map(|k| f_lo + (f_hi - f_lo) * (k as f64) / ((n - 1) as f64))
+            .collect()
     }
 
-    pub fn gnd_y_range(&self) -> Range<usize> {
-        let y0 = self.pml_cells + self.air_xy_cells;
-        y0..(y0 + self.gnd_y_len())
-    }
-
-    pub fn z_gnd(&self) -> usize {
-        self.pml_cells + self.air_bot_cells
-    }
-
-    pub fn z_patch(&self) -> usize {
-        self.z_gnd() + self.substrate_height_cells
-    }
-
-    pub fn source_x(&self) -> usize {
-        self.gnd_x_range().start + self.gnd_margin_x_neg
-    }
-
-    pub fn patch_x_range(&self) -> Range<usize> {
-        let x0 = self.source_x() + self.feed_length_cells;
-        x0..(x0 + self.patch_length_cells)
-    }
-
-    pub fn patch_y_range(&self) -> Range<usize> {
-        let ny = self.grid_size().y;
-        let y0 = (ny - self.patch_width_cells) / 2;
-        y0..(y0 + self.patch_width_cells)
-    }
-
-    pub fn feed_y_range(&self) -> Range<usize> {
-        let ny = self.grid_size().y;
-        let y0 = (ny - self.feed_width_cells) / 2;
-        y0..(y0 + self.feed_width_cells)
-    }
-
-    pub fn port_x(&self) -> usize {
-        self.source_x() + self.feed_length_cells / 2
-    }
-
-    /// Analytical `TM_10` resonant frequency via Balanis 4e Ch. 14.2.1 transmission-line model.
     pub fn balanis_fr_hz(&self) -> f64 {
-        let w = self.width_m();
-        let l = self.length_m();
-        let h = self.height_m();
+        let w = self.patch_width_m;
+        let l = self.patch_length_m;
+        let h = self.substrate_height_m;
         let er = self.epsilon_r;
         let eps_reff = 0.5 * (er + 1.0) + 0.5 * (er - 1.0) / (1.0 + 12.0 * h / w).sqrt();
         let dl_over_h = 0.412 * ((eps_reff + 0.3) * (w / h + 0.264))
@@ -185,7 +254,7 @@ impl PatchAntennaSpec {
     }
 
     pub fn feed_z0_ohms(&self) -> f64 {
-        microstrip_hammerstad_jensen(self.feed_width_m(), self.height_m(), self.epsilon_r, 0.0)
+        microstrip_hammerstad_jensen(self.feed_width_m, self.substrate_height_m, self.epsilon_r, 0.0)
             .map(|a| a.z0_ohms)
             .unwrap_or(50.0)
     }
@@ -205,126 +274,38 @@ pub struct PatchAntennaScenario {
     ntff_freqs_hz: Vec<f64>,
     waveform: Vec<f32>,
     cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult, Option<FarFieldResult>)>>,
+    grid_size: Vector3<usize>,
+    sub_z_mid: usize,
 }
 
-impl PatchAntennaSpec {
-    /// The antenna as a [`UniformScene`]: a substrate over a finite PEC ground, the inset-fed
-    /// patch and its feed trace as PEC sheets, and the matched Norton source resistor.
-    pub fn scene(&self) -> Result<UniformScene, String> {
-        let mut u = UniformScene::cubic(
-            self.grid_size(),
-            self.cell_size_m as f32,
-            PmlConfig::uniform(self.pml_cells),
-        )?;
-        let gx = self.gnd_x_range();
-        let gy = self.gnd_y_range();
-        let px = self.patch_x_range();
-        let py = self.patch_y_range();
-        let fy = self.feed_y_range();
-        let z_gnd = self.z_gnd();
-        let z_patch = self.z_patch();
-
-        // Finite dielectric substrate over the finite ground plane
-        let sub = u.cells(gx.clone(), gy.clone(), z_gnd..z_patch);
-        let id = u.scene.add(substrate(self.epsilon_r as f32), sub);
-        u.scene.label(id, "substrate");
-        let mut sheets = vec![("ground", u.sheet_xy(z_gnd, gx, gy))];
-
-        // Inset-fed rectangular patch + 50-ohm microstrip feed trace (up to 4 PEC sheets)
-        let inset_x = px.start
-            + self
-                .inset_length_cells
-                .min(self.patch_length_cells.saturating_sub(1));
-        sheets.push((
-            "feed",
-            u.sheet_xy(z_patch, self.source_x()..inset_x, fy.clone()),
-        ));
-        sheets.push(("patch", u.sheet_xy(z_patch, inset_x..px.end, py.clone())));
-        if self.inset_length_cells > 0 {
-            let left_y1 = fy.start.saturating_sub(self.inset_gap_cells);
-            let right_y0 = fy.end + self.inset_gap_cells;
-            if left_y1 > py.start {
-                let flank = u.sheet_xy(z_patch, px.start..inset_x, py.start..left_y1);
-                sheets.push(("patch_flank_neg", flank));
-            }
-            if py.end > right_y0 {
-                let flank = u.sheet_xy(z_patch, px.start..inset_x, right_y0..py.end);
-                sheets.push(("patch_flank_pos", flank));
-            }
-        }
-        for (label, sheet) in sheets {
-            let id = u.scene.add(Material::pec(), sheet);
-            u.scene.label(id, label);
-        }
-
-        // Matched 50-ohm Norton source termination across the substrate at x = source_x
-        let region = u.edge_region(
-            Axis3D::Z,
-            [self.source_x(), fy.start, z_gnd],
-            [1, self.feed_width_cells + 1, self.substrate_height_cells],
-        )?;
-        let id = u.scene.add_load(
-            region,
-            Axis3D::Z,
-            LumpedKind::Resistor(self.z_ref_ohms as f32),
-        );
-        u.scene.label(id, "source_resistor");
-        Ok(u)
-    }
+/// The patch antenna declared in metres, with the ids of its launch, port and far-field box.
+pub struct PatchAntennaGeometry {
+    pub scene: ContinuousScene,
+    pub launch: SourceId,
+    pub port: LinePortId,
+    pub far_field: FarFieldId,
 }
 
 impl PatchAntennaScenario {
     pub fn build(spec: PatchAntennaSpec, stream: GpuStream) -> Result<(Simulation, Self), String> {
-        let fy = spec.feed_y_range();
-        let z_gnd = spec.z_gnd();
-        let z_patch = spec.z_patch();
-
-        let (setup, _) = spec.scene()?.mesh()?;
-        let mut sim = setup.bake_simulation(stream).map_err(|e| e.to_string())?;
+        let (geom, discrete, report) = spec.compile()?;
+        let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
         let dt = sim.dt();
-
-        // Soft current source co-located with the 50-ohm resistor (matched Norton launch)
-        let src = sim
-            .add_source(SourceSpec::new(
-                "port1_norton",
-                Vector3::new(spec.source_x() as u32, fy.start as u32, z_gnd as u32),
-                Vector3::new(
-                    1,
-                    (spec.feed_width_cells + 1) as u32,
-                    spec.substrate_height_cells as u32,
-                ),
-                Axis3D::Z,
-                0.0,
-            ))
-            .map_err(|e| e.to_string())?;
-
-        // Co-located (V, I) microstrip port halfway along the 50-ohm feed trace
-        let port_spec = MicrostripPortSpec::new(
-            "port1",
-            spec.port_x(),
-            fy.clone(),
-            z_gnd..z_patch,
-            z_patch,
-        )
-        .with_batch_size(32);
-        let port1 = sim.add_probe(port_spec).map_err(|e| e.to_string())?;
-
-        // 17 NTFF frequencies spanning +/- 25% around Balanis f_r
-        let f_center = spec.balanis_fr_hz();
-        let f_lo = (0.75 * f_center).max(1.0e9);
-        let f_hi = 1.25 * f_center;
-        let n_ntff = 17usize;
-        let ntff_freqs_hz: Vec<f64> = (0..n_ntff)
-            .map(|k| f_lo + (f_hi - f_lo) * (k as f64) / ((n_ntff - 1) as f64))
-            .collect();
-
+        let src = sim.source(geom.launch).ok_or("launch was not baked")?;
+        let port1 = sim.line_port(geom.port).cloned().ok_or("port1 was not baked")?;
         let ntff_probe = sim
-            .add_probe(NtffProbeSpec::inset_from_pml(
-                "huygens_box",
-                spec.ntff_pml_margin,
-                ntff_freqs_hz.clone(),
-            ))
-            .map_err(|e| e.to_string())?;
+            .far_field(geom.far_field)
+            .cloned()
+            .ok_or("far-field box was not baked")?;
+        let ntff_freqs_hz = spec.ntff_freqs_hz();
+        let sub_z_mid = report
+            .grid
+            .cell_at(Vector3::new(
+                spec.port_x_m(),
+                0.5 * spec.ground_size_m().1,
+                0.5 * spec.substrate_height_m,
+            ))?
+            .z;
 
         // Broadband differentiated Gaussian pulse (zero DC, strong energy across band)
         let base_gauss = recommended_gaussian_pulse(dt, spec.f_max_hz, spec.recommended_steps, 1.0, 15.0, 5.0);
@@ -354,6 +335,8 @@ impl PatchAntennaScenario {
                 ntff_freqs_hz,
                 waveform,
                 cached_cuts: Mutex::new(None),
+                grid_size: report.grid.size,
+                sub_z_mid,
             },
         ))
     }
@@ -462,7 +445,7 @@ impl Scenario for PatchAntennaScenario {
             "Inset-Fed Patch Antenna ({:.1} GHz, εr={:.1}, h={:.2} mm)",
             self.spec.balanis_fr_hz() * 1e-9,
             self.spec.epsilon_r,
-            self.spec.height_m() * 1e3
+            self.spec.substrate_height_m * 1e3
         )
     }
 
@@ -471,7 +454,7 @@ impl Scenario for PatchAntennaScenario {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        self.spec.z_gnd() + 1
+        self.sub_z_mid
     }
 
     fn recommended_steps(&self) -> usize {
@@ -549,16 +532,16 @@ impl Scenario for PatchAntennaScenario {
 
     fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
         let f_balanis_ghz = self.spec.balanis_fr_hz() * 1e-9;
-        let sz = self.spec.grid_size();
+        let sz = self.grid_size;
 
         let info = vec![
             InfoRow::new(
                 "Patch",
                 format!(
                     "L={:.1} mm, W={:.1} mm, inset={:.1} mm",
-                    self.spec.length_m() * 1e3,
-                    self.spec.width_m() * 1e3,
-                    (self.spec.inset_length_cells as f64) * self.spec.cell_size_m * 1e3
+                    self.spec.patch_length_m * 1e3,
+                    self.spec.patch_width_m * 1e3,
+                    self.spec.inset_length_m * 1e3
                 ),
             ),
             InfoRow::new(
@@ -566,7 +549,7 @@ impl Scenario for PatchAntennaScenario {
                 format!(
                     "εr={:.2}, h={:.2} mm, Z0_feed={:.1} Ω",
                     self.spec.epsilon_r,
-                    self.spec.height_m() * 1e3,
+                    self.spec.substrate_height_m * 1e3,
                     self.spec.feed_z0_ohms()
                 ),
             ),
@@ -574,11 +557,11 @@ impl Scenario for PatchAntennaScenario {
             InfoRow::new(
                 "Grid",
                 format!(
-                    "{}×{}×{} (dx={:.2} mm)",
+                    "{}×{}×{} (dx={:.2} mm in the substrate)",
                     sz.x,
                     sz.y,
                     sz.z,
-                    self.spec.cell_size_m * 1e3
+                    self.spec.resolution_m * 1e3
                 ),
             ),
         ];

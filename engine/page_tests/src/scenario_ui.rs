@@ -24,7 +24,7 @@ use ec_fdtd_scenarios::{
         stepped_sparams::SteppedMicrostripSpec,
     },
     report::{MetricStatus, PolarPlotData, RadiationPattern3D, ScenarioReport},
-    setups::{DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig},
+    setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
@@ -1769,21 +1769,22 @@ fn render_slot_antenna_editor(ui: &mut egui::Ui, cfg: &mut SlotAntennaSpec) {
     egui::Grid::new("cfg:slot_antenna")
         .num_columns(2)
         .show(ui, |ui| {
-            ui.label("Slot Length (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.slot_length_cells).range(10..=64));
-            ui.end_row();
-
-            ui.label("Slot Width (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.slot_width_cells).range(1..=6));
-            ui.end_row();
-
-            ui.label("Plate Margin X (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.plate_margin_x).range(6..=32));
-            ui.end_row();
-
-            ui.label("Plate Margin Y (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.plate_margin_y).range(6..=32));
-            ui.end_row();
+            let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                ui.label(label);
+                let mut v = *m * 1e3;
+                if ui
+                    .add(egui::DragValue::new(&mut v).speed(0.1).range(range))
+                    .changed()
+                {
+                    *m = v * 1e-3;
+                }
+                ui.end_row();
+            };
+            mm(ui, "Slot Length (mm)", &mut cfg.slot_length_m, 5.0..=32.0);
+            mm(ui, "Slot Width (mm)", &mut cfg.slot_width_m, 0.1..=3.0);
+            mm(ui, "Plate Margin X (mm)", &mut cfg.plate_margin_x_m, 2.0..=16.0);
+            mm(ui, "Plate Margin Y (mm)", &mut cfg.plate_margin_y_m, 2.0..=16.0);
+            mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.1..=1.0);
 
             ui.label("Feed Z_ref (Ω)");
             ui.add(
@@ -1815,21 +1816,22 @@ fn render_patch_antenna_editor(ui: &mut egui::Ui, cfg: &mut PatchAntennaSpec) {
             );
             ui.end_row();
 
-            ui.label("Patch Length (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.patch_length_cells).range(10..=64));
-            ui.end_row();
-
-            ui.label("Patch Width (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.patch_width_cells).range(12..=80));
-            ui.end_row();
-
-            ui.label("Inset Depth (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.inset_length_cells).range(0..=20));
-            ui.end_row();
-
-            ui.label("Substrate Height (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.substrate_height_cells).range(2..=8));
-            ui.end_row();
+            let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                ui.label(label);
+                let mut v = *m * 1e3;
+                if ui
+                    .add(egui::DragValue::new(&mut v).speed(0.05).range(range))
+                    .changed()
+                {
+                    *m = v * 1e-3;
+                }
+                ui.end_row();
+            };
+            mm(ui, "Patch Length (mm)", &mut cfg.patch_length_m, 3.0..=20.0);
+            mm(ui, "Patch Width (mm)", &mut cfg.patch_width_m, 3.0..=25.0);
+            mm(ui, "Inset Depth (mm)", &mut cfg.inset_length_m, 0.0..=6.0);
+            mm(ui, "Substrate Height (mm)", &mut cfg.substrate_height_m, 0.2..=3.0);
+            mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.1..=1.0);
 
             ui.label("Target Steps");
             ui.add(
@@ -1973,27 +1975,21 @@ fn render_coupled_microstrip_editor(ui: &mut egui::Ui, cfg: &mut CoupledMicrostr
                 });
             ui.end_row();
 
-            ui.label("Trace Width (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.trace_width_cells).range(2..=24));
-            ui.end_row();
-
-            ui.label("Trace Gap S (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.trace_gap_cells).range(2..=24));
-            ui.end_row();
-
-            ui.label("Substrate Height h (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.substrate_height_cells).range(2..=16));
-            ui.end_row();
-
-            ui.label("Cell Size (mm)");
-            let mut mm = cfg.cell_size_m * 1e3;
-            if ui
-                .add(egui::DragValue::new(&mut mm).speed(0.01).range(0.02..=2.0))
-                .changed()
-            {
-                cfg.cell_size_m = mm * 1e-3;
-            }
-            ui.end_row();
+            let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                ui.label(label);
+                let mut v = *m * 1e3;
+                if ui
+                    .add(egui::DragValue::new(&mut v).speed(0.01).range(range))
+                    .changed()
+                {
+                    *m = v * 1e-3;
+                }
+                ui.end_row();
+            };
+            mm(ui, "Trace Width (mm)", &mut cfg.trace_width_m, 0.05..=5.0);
+            mm(ui, "Trace Gap S (mm)", &mut cfg.trace_gap_m, 0.05..=5.0);
+            mm(ui, "Substrate Height h (mm)", &mut cfg.substrate_height_m, 0.05..=5.0);
+            mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.02..=2.0);
 
             ui.label("Substrate eps_r");
             ui.add(
@@ -2004,7 +2000,10 @@ fn render_coupled_microstrip_editor(ui: &mut egui::Ui, cfg: &mut CoupledMicrostr
             ui.end_row();
 
             ui.label("2D PEC Sheets (t = 0)");
-            ui.checkbox(&mut cfg.use_pec_sheets, "");
+            let mut pec = cfg.uses_pec_sheets();
+            if ui.checkbox(&mut pec, "").changed() {
+                cfg.set_pec_sheets(pec);
+            }
             ui.end_row();
 
             ui.label("Stop Reflections");
@@ -2042,55 +2041,55 @@ fn render_dipole_editor(ui: &mut egui::Ui, cfg: &mut DipoleConfig) {
 }
 
 fn render_single_ended_editor(ui: &mut egui::Ui, cfg: &mut SingleEndedPairConfig) {
-    render_grid_size_spacing(ui, "se", &mut cfg.size, &mut cfg.cell_spacing, true);
     egui::Grid::new("cfg:se").num_columns(2).show(ui, |ui| {
-        ui.label("Trace width");
-        ui.add(egui::DragValue::new(&mut cfg.trace_width).range(1..=64));
-        ui.end_row();
-
-        ui.label("Substrate height");
-        ui.add(egui::DragValue::new(&mut cfg.substrate_thickness).range(1..=32));
-        ui.end_row();
-
-        ui.label("Metal thickness");
-        ui.add(egui::DragValue::new(&mut cfg.metal_thickness).range(1..=8));
-        ui.end_row();
-
-        ui.label("Substrate eps_r");
-        ui.add(
-            egui::DragValue::new(&mut cfg.substrate_epsilon_r)
-                .speed(0.1)
-                .range(1.0..=50.0),
-        );
-        ui.end_row();
+        mm_row(ui, "Trace width (mm)", &mut cfg.trace_width_m, 0.05..=10.0);
+        render_board_rows(ui, &mut cfg.board);
     });
-    render_pml_editor(ui, "se", &mut cfg.pml);
 }
 
 fn render_differential_editor(ui: &mut egui::Ui, cfg: &mut DifferentialPairConfig) {
-    render_grid_size_spacing(ui, "diff", &mut cfg.size, &mut cfg.cell_spacing, true);
     egui::Grid::new("cfg:diff").num_columns(2).show(ui, |ui| {
-        ui.label("Trace width");
-        ui.add(egui::DragValue::new(&mut cfg.trace_width).range(1..=64));
-        ui.end_row();
-
-        ui.label("Trace gap");
-        ui.add(egui::DragValue::new(&mut cfg.trace_gap).range(1..=64));
-        ui.end_row();
-
-        ui.label("Substrate height");
-        ui.add(egui::DragValue::new(&mut cfg.substrate_thickness).range(1..=32));
-        ui.end_row();
-
-        ui.label("Substrate eps_r");
-        ui.add(
-            egui::DragValue::new(&mut cfg.substrate_epsilon_r)
-                .speed(0.1)
-                .range(1.0..=50.0),
-        );
-        ui.end_row();
+        mm_row(ui, "Trace width (mm)", &mut cfg.trace_width_m, 0.05..=10.0);
+        mm_row(ui, "Trace gap (mm)", &mut cfg.trace_gap_m, 0.05..=10.0);
+        render_board_rows(ui, &mut cfg.board);
     });
-    render_pml_editor(ui, "diff", &mut cfg.pml);
+}
+
+/// A grid row editing a length in metres as millimetres.
+fn mm_row(ui: &mut egui::Ui, label: &str, m: &mut f64, range: std::ops::RangeInclusive<f64>) {
+    ui.label(label);
+    let mut v = *m * 1e3;
+    if ui
+        .add(egui::DragValue::new(&mut v).speed(0.05).range(range))
+        .changed()
+    {
+        *m = v * 1e-3;
+    }
+    ui.end_row();
+}
+
+fn render_board_rows(ui: &mut egui::Ui, board: &mut MicrostripBoard) {
+    mm_row(ui, "Substrate height (mm)", &mut board.substrate_height_m, 0.05..=5.0);
+    mm_row(ui, "Metal thickness (mm)", &mut board.metal_thickness_m, 0.01..=1.0);
+    mm_row(ui, "Board length (mm)", &mut board.length_m, 2.0..=100.0);
+    mm_row(ui, "Board width (mm)", &mut board.width_m, 1.0..=50.0);
+    mm_row(ui, "Resolution (mm)", &mut board.resolution_m, 0.02..=2.0);
+
+    ui.label("Substrate eps_r");
+    ui.add(
+        egui::DragValue::new(&mut board.substrate_epsilon_r)
+            .speed(0.1)
+            .range(1.0..=50.0),
+    );
+    ui.end_row();
+
+    ui.label("PML cells (x, y, z)");
+    ui.horizontal(|ui| {
+        for n in &mut board.pml_cells {
+            ui.add(egui::DragValue::new(n).range(0..=32));
+        }
+    });
+    ui.end_row();
 }
 
 fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
@@ -2143,21 +2142,22 @@ fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
 
 fn render_stepped_spec_editor(ui: &mut egui::Ui, spec: &mut SteppedMicrostripSpec) {
     egui::Grid::new("cfg:stepped").num_columns(2).show(ui, |ui| {
-        ui.label("Feed width (cells)");
-        ui.add(egui::DragValue::new(&mut spec.feed_width_cells).range(2..=24));
-        ui.end_row();
-
-        ui.label("Section width (cells)");
-        ui.add(egui::DragValue::new(&mut spec.section_width_cells).range(2..=40));
-        ui.end_row();
-
-        ui.label("Section length (cells)");
-        ui.add(egui::DragValue::new(&mut spec.section_length_cells).range(8..=80));
-        ui.end_row();
-
-        ui.label("Sub height (cells)");
-        ui.add(egui::DragValue::new(&mut spec.substrate_height_cells).range(2..=16));
-        ui.end_row();
+        let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+            ui.label(label);
+            let mut v = *m * 1e3;
+            if ui
+                .add(egui::DragValue::new(&mut v).speed(0.05).range(range))
+                .changed()
+            {
+                *m = v * 1e-3;
+            }
+            ui.end_row();
+        };
+        mm(ui, "Feed width (mm)", &mut spec.feed_width_m, 0.2..=5.0);
+        mm(ui, "Section width (mm)", &mut spec.section_width_m, 0.2..=8.0);
+        mm(ui, "Section length (mm)", &mut spec.section_length_m, 1.0..=20.0);
+        mm(ui, "Sub height (mm)", &mut spec.substrate_height_m, 0.2..=4.0);
+        mm(ui, "Resolution (mm)", &mut spec.resolution_m, 0.05..=1.0);
 
         ui.label("Substrate eps_r");
         ui.add(

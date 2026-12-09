@@ -196,17 +196,23 @@ fn grid_cases() -> Vec<(&'static str, ContinuousScene, Mesher)> {
 #[test]
 fn generated_grids_match_golden_hashes() {
     const EXPECTED: &[(&str, u64)] = &[
-        ("microstrip_overrides", 0x2b2f_e5dc_91cf_fbb8),
-        ("microstrip_rf_band", 0xef18_c9be_17a9_5f44),
-        ("microstrip_thirds_explicit", 0x9244_f969_d511_7752),
-        ("mixed_graded", 0xae6d_c462_bcd4_1d9c),
+        ("microstrip_overrides", 0x199b_b1c5_9175_2498),
+        ("microstrip_rf_band", 0x5101_3122_aa93_ddbb),
+        ("microstrip_thirds_explicit", 0x458f_705c_73c9_1bee),
+        ("mixed_graded", 0x76d0_01eb_fa4f_1356),
         ("mixed_uniform", 0xcf1a_46af_0eca_9cc7),
     ];
     let mut actual = Vec::new();
     for (name, scene, mesher) in grid_cases() {
         let grid = mesher.grid(&scene).unwrap();
         let h = grid_hash(&grid);
-        println!("(\"{name}\", 0x{h:016x}), // size {:?}", grid.size);
+        let min = grid
+            .spacing
+            .map(|w| w.iter().copied().fold(f64::INFINITY, f64::min));
+        println!(
+            "(\"{name}\", 0x{h:016x}), // size {:?}, min {min:?}",
+            grid.size
+        );
         actual.push((name, h));
     }
     assert_eq!(actual, EXPECTED);
@@ -287,10 +293,10 @@ fn discretised_scenes_match_golden_hashes() {
         cases.push((name, scene, m));
     }
     const EXPECTED: &[(&str, u64)] = &[
-        ("notched_patch", 0xddd6_e08b_0fe8_37a5),
-        ("notched_patch_rf_band", 0x28ba_06e6_8405_4634),
-        ("mixed_center", 0xc380_9b4e_6da2_9acf),
-        ("mixed_sub3", 0xbbe3_54f5_1b88_7a77),
+        ("notched_patch", 0xd535_4507_3e5e_f4a3),
+        ("notched_patch_rf_band", 0xb648_ddcb_35ad_01e4),
+        ("mixed_center", 0xf56b_e461_da3e_9793),
+        ("mixed_sub3", 0xef67_d22c_f1a8_9261),
     ];
     let mut actual = Vec::new();
     for (name, scene, mesher) in cases {
@@ -881,6 +887,37 @@ fn metre_rounding_does_not_cost_a_cell() {
     assert_eq!(line(4.8e-3) - line(2.0e-3), 14);
     assert_eq!(line(5.2e-3) - line(4.8e-3), 2);
     assert!(g.spacing.y.iter().all(|&dy| (dy - 0.2e-3).abs() < 1e-12));
+}
+
+#[test]
+fn grading_never_shrinks_cells_below_the_resolution() {
+    // A 0.6 mm FR-4 substrate under a 0.2 mm metal trace, then 0.8 mm of air. The air interval
+    // grades up from the trace's 0.2 mm cells; fitting it used to scale its first cell to
+    // ~130 µm, and the anchor check then shrank the trace and substrate cells (down to 88 µm).
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0; 3], [4e-3, 4e-3, 0.6e-3]),
+    );
+    scene.add(
+        Material::pec(),
+        Shape::cuboid([0.0, 1.8e-3, 0.6e-3], [4e-3, 2.2e-3, 0.8e-3]),
+    );
+    let r = 0.2e-3;
+    let grid = Mesher::new(10e9)
+        .resolution(r)
+        .padding_axis(Axis3D::Z, 0.0, 0.8e-3)
+        .grid(&scene)
+        .unwrap();
+    let dz = &grid.spacing.z;
+    assert!(
+        dz.iter().all(|&w| w >= r * (1.0 - 1e-9)),
+        "cells below the resolution: {dz:?}"
+    );
+    // The substrate and trace keep exactly the resolution: 3 and 1 cells.
+    let line = |z: f64| grid.nearest_line(Axis3D::Z, z).0;
+    assert_eq!(line(0.6e-3) - line(0.0), 3);
+    assert_eq!(line(0.8e-3) - line(0.6e-3), 1);
 }
 
 #[test]

@@ -3,19 +3,20 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
+    DiscreteScene, MeshReport, ScaledProbe,
     field_component::{FieldComponent, FieldVector},
     probes::{ProbeHandle, ProbeSpec, VectorProbeHandle, VectorProbeSpec},
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuStream, primitives::Axis3D};
+use gpu_common::GpuStream;
 
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
     setups::{
-        DifferentialPairConfig, DipoleConfig, SingleEndedPairConfig, create_differential_pair,
-        create_dipole, create_single_ended_pair,
+        DifferentialPairConfig, DipoleConfig, MicrostripBoard, MicrostripPairGeometry,
+        SingleEndedPairConfig, create_dipole,
     },
     transit_steps,
 };
@@ -311,8 +312,11 @@ pub struct SingleEndedMicrostripScenario {
     config: SingleEndedPairConfig,
     dt: f64,
     sources: Vec<SourceHandle>,
-    under_probe: ProbeHandle,
-    off_probe: ProbeHandle,
+    /// Voltage across the substrate under the trace.
+    under_probe: ScaledProbe,
+    /// Voltage across the substrate one cell in from the board's edge.
+    off_probe: ScaledProbe,
+    line: BakedLine,
 }
 
 impl SingleEndedMicrostripScenario {
@@ -320,53 +324,81 @@ impl SingleEndedMicrostripScenario {
         stream: GpuStream,
         config: SingleEndedPairConfig,
     ) -> Result<(Simulation, Self), String> {
-        let (setup, source_specs) = create_single_ended_pair(&config)?;
-        let mut sim = setup.bake_simulation(stream)?;
-        let dt = sim.dt();
-
-        let mut sources = Vec::with_capacity(source_specs.len());
-        for spec in source_specs {
-            sources.push(sim.add_source(spec)?);
-        }
-
-        let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
-        let trace_center_y = (config.trace_y_range().start + config.trace_width / 2) as u32;
-        let far_y = (config.pml.thickness.y.neg + 1).min(config.size.y.saturating_sub(2)) as u32;
-        let probe_x = (config.port_x() + 14).min(
-            config
-                .size
-                .x
-                .saturating_sub(config.pml.thickness.x.pos + 1)
-                .max(config.port_x() + 1),
-        ) as u32;
-
-        let under_probe = sim.add_probe(ProbeSpec::point(
-            "vz_under_trace",
-            FieldComponent::Voltage(Axis3D::Z),
-            Vector3::new(probe_x, trace_center_y, sub_k),
-        ))?;
-        let off_probe = sim.add_probe(ProbeSpec::point(
-            "vz_off_trace",
-            FieldComponent::Voltage(Axis3D::Z),
-            Vector3::new(probe_x, far_y, sub_k),
-        ))?;
-
+        let (geom, discrete, report) = config.compile()?;
+        let (sim, line, sources, probes) = BakedLine::bake(stream, &config.board, geom, discrete, report)?;
+        let [under_probe, off_probe]: [ScaledProbe; 2] =
+            probes.try_into().map_err(|_| "expected two probes")?;
         Ok((
             sim,
             Self {
                 config,
-                dt,
+                dt: line.dt,
                 sources,
                 under_probe,
                 off_probe,
+                line,
             },
         ))
     }
+}
 
-    fn max_propagation_m(&self) -> f64 {
-        let port_x = self.config.port_x();
-        let cells = port_x.max(self.config.size.x.saturating_sub(port_x)).max(1);
-        (cells as f64) * (self.config.cell_spacing.x as f64)
+/// What the line scenarios read back from their meshed board.
+struct BakedLine {
+    dt: f64,
+    grid_size: Vector3<usize>,
+    /// The cell layer at mid-substrate.
+    sub_z_mid: usize,
+    /// The farthest a wave travels from the launch to the end of the grid (PML included).
+    max_propagation_m: f64,
+}
+
+impl BakedLine {
+    #[allow(clippy::type_complexity)]
+    fn bake(
+        stream: GpuStream,
+        board: &MicrostripBoard,
+        geom: MicrostripPairGeometry,
+        discrete: DiscreteScene,
+        report: MeshReport,
+    ) -> Result<(Simulation, Self, Vec<SourceHandle>, Vec<ScaledProbe>), String> {
+        let sim = discrete.bake_simulation(stream)?;
+        let sources = geom
+            .launches
+            .iter()
+            .map(|&id| sim.source(id).ok_or("a launch was not baked"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let probes = geom
+            .probes
+            .iter()
+            .map(|&id| sim.probe(id).cloned().ok_or("a probe was not baked"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let grid = &report.grid;
+        let lines_x = &grid.lines.x;
+        let x = board.launch_x_m;
+        let line = Self {
+            dt: sim.dt(),
+            grid_size: grid.size,
+            sub_z_mid: grid
+                .cell_at(Vector3::new(x, 0.5 * board.width_m, 0.5 * board.substrate_height_m))?
+                .z,
+            max_propagation_m: (x - lines_x[0]).max(lines_x[lines_x.len() - 1] - x),
+        };
+        Ok((sim, line, sources, probes))
+    }
+
+    fn info(&self, board: &MicrostripBoard, dt: f64) -> [InfoRow; 2] {
+        let n = self.grid_size;
+        [
+            InfoRow::new("Grid", format!("{}×{}×{}", n.x, n.y, n.z)),
+            InfoRow::new(
+                "Cell size",
+                format!(
+                    "{:.3} mm in the substrate (dt={:.2} ps)",
+                    board.resolution_m * 1e3,
+                    dt * 1e12
+                ),
+            ),
+        ]
     }
 }
 
@@ -380,14 +412,13 @@ impl Scenario for SingleEndedMicrostripScenario {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        let sub = self.config.substrate_z_range();
-        (sub.start + sub.end) / 2
+        self.line.sub_z_mid
     }
 
     fn recommended_steps(&self) -> usize {
-        let eps_eff = 0.5 * (self.config.substrate_epsilon_r as f64 + 1.0);
+        let eps_eff = 0.5 * (self.config.board.substrate_epsilon_r as f64 + 1.0);
         transit_steps(
-            self.max_propagation_m(),
+            self.line.max_propagation_m,
             eps_eff.max(1.0),
             LINE_CPML_TRANSIT_MARGIN,
             (LINE_PULSE_STEPS as f64) * self.dt,
@@ -400,7 +431,7 @@ impl Scenario for SingleEndedMicrostripScenario {
     }
 
     fn probes(&self) -> Vec<&ProbeHandle> {
-        vec![&self.under_probe, &self.off_probe]
+        vec![&self.under_probe.handle, &self.off_probe.handle]
     }
 
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
@@ -415,28 +446,20 @@ impl Scenario for SingleEndedMicrostripScenario {
         let under_hist = self.under_probe.history();
         let off_hist = self.off_probe.history();
         let n = under_hist.len().min(off_hist.len());
-        let dx_mm = self.config.cell_spacing.x * 1e3;
+        let board = &self.config.board;
+        let [grid, cell] = self.line.info(board, dt);
         let info = vec![
-            InfoRow::new(
-                "Grid",
-                format!(
-                    "{}×{}×{}",
-                    self.config.size.x, self.config.size.y, self.config.size.z
-                ),
-            ),
-            InfoRow::new("Cell size", format!("{dx_mm:.3} mm (dt={:.2} ps)", dt * 1e12)),
+            grid,
+            cell,
             InfoRow::new(
                 "Trace W / h",
                 format!(
                     "{:.2} mm / {:.2} mm",
-                    self.config.trace_width as f32 * dx_mm,
-                    self.config.substrate_thickness as f32 * dx_mm
+                    self.config.trace_width_m * 1e3,
+                    board.substrate_height_m * 1e3
                 ),
             ),
-            InfoRow::new(
-                "Substrate eps_r",
-                format!("{:.2}", self.config.substrate_epsilon_r),
-            ),
+            InfoRow::new("Substrate eps_r", format!("{:.2}", board.substrate_epsilon_r)),
         ];
 
         if n < 20 {
@@ -457,14 +480,14 @@ impl Scenario for SingleEndedMicrostripScenario {
         let mut off_pts = Vec::with_capacity(n);
         let mut all_finite = true;
         for t in 0..n {
-            let u = under_hist[t].value as f64;
-            let o = off_hist[t].value as f64;
+            let (time, u) = under_hist[t];
+            let o = off_hist[t].1;
             if !u.is_finite() || !o.is_finite() {
                 all_finite = false;
             }
             peak_under = peak_under.max(u.abs());
             peak_off = peak_off.max(o.abs());
-            let t_ps = under_hist[t].time * 1e12;
+            let t_ps = time * 1e12;
             under_pts.push([t_ps, u]);
             off_pts.push([t_ps, o]);
         }
@@ -524,9 +547,11 @@ pub struct DifferentialPairScenario {
     config: DifferentialPairConfig,
     dt: f64,
     sources: Vec<SourceHandle>,
-    pos_probe: ProbeHandle,
-    neg_probe: ProbeHandle,
-    mid_probe: ProbeHandle,
+    /// Voltages across the substrate under each trace and on the symmetry plane.
+    pos_probe: ScaledProbe,
+    neg_probe: ScaledProbe,
+    mid_probe: ScaledProbe,
+    line: BakedLine,
 }
 
 impl DifferentialPairScenario {
@@ -534,60 +559,22 @@ impl DifferentialPairScenario {
         stream: GpuStream,
         config: DifferentialPairConfig,
     ) -> Result<(Simulation, Self), String> {
-        let (setup, source_specs) = create_differential_pair(&config)?;
-        let mut sim = setup.bake_simulation(stream)?;
-        let dt = sim.dt();
-
-        let mut sources = Vec::with_capacity(source_specs.len());
-        for spec in source_specs {
-            sources.push(sim.add_source(spec)?);
-        }
-
-        let sub_k = (config.substrate_z_range().start + config.substrate_thickness / 2) as u32;
-        let pos_y = (config.pos_trace_y_range().start + config.trace_width / 2) as u32;
-        let neg_y = (config.neg_trace_y_range().start + config.trace_width / 2) as u32;
-        let mid_y = (config.size.y / 2) as u32;
-        let probe_x = (config.port_x() + 14).min(
-            config
-                .size
-                .x
-                .saturating_sub(config.pml.thickness.x.pos + 1)
-                .max(config.port_x() + 1),
-        ) as u32;
-
-        let pos_probe = sim.add_probe(ProbeSpec::point(
-            "vz_pos",
-            FieldComponent::Voltage(Axis3D::Z),
-            Vector3::new(probe_x, pos_y, sub_k),
-        ))?;
-        let neg_probe = sim.add_probe(ProbeSpec::point(
-            "vz_neg",
-            FieldComponent::Voltage(Axis3D::Z),
-            Vector3::new(probe_x, neg_y, sub_k),
-        ))?;
-        let mid_probe = sim.add_probe(ProbeSpec::point(
-            "vz_mid",
-            FieldComponent::Voltage(Axis3D::Z),
-            Vector3::new(probe_x, mid_y, sub_k),
-        ))?;
-
+        let (geom, discrete, report) = config.compile()?;
+        let (sim, line, sources, probes) = BakedLine::bake(stream, &config.board, geom, discrete, report)?;
+        let [pos_probe, neg_probe, mid_probe]: [ScaledProbe; 3] =
+            probes.try_into().map_err(|_| "expected three probes")?;
         Ok((
             sim,
             Self {
                 config,
-                dt,
+                dt: line.dt,
                 sources,
                 pos_probe,
                 neg_probe,
                 mid_probe,
+                line,
             },
         ))
-    }
-
-    fn max_propagation_m(&self) -> f64 {
-        let port_x = self.config.port_x();
-        let cells = port_x.max(self.config.size.x.saturating_sub(port_x)).max(1);
-        (cells as f64) * (self.config.cell_spacing.x as f64)
     }
 }
 
@@ -601,14 +588,13 @@ impl Scenario for DifferentialPairScenario {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        let sub = self.config.substrate_z_range();
-        (sub.start + sub.end) / 2
+        self.line.sub_z_mid
     }
 
     fn recommended_steps(&self) -> usize {
-        let eps_eff = 0.5 * (self.config.substrate_epsilon_r as f64 + 1.0);
+        let eps_eff = 0.5 * (self.config.board.substrate_epsilon_r as f64 + 1.0);
         transit_steps(
-            self.max_propagation_m(),
+            self.line.max_propagation_m,
             eps_eff.max(1.0),
             LINE_CPML_TRANSIT_MARGIN,
             (LINE_PULSE_STEPS as f64) * self.dt,
@@ -621,7 +607,11 @@ impl Scenario for DifferentialPairScenario {
     }
 
     fn probes(&self) -> Vec<&ProbeHandle> {
-        vec![&self.pos_probe, &self.neg_probe, &self.mid_probe]
+        vec![
+            &self.pos_probe.handle,
+            &self.neg_probe.handle,
+            &self.mid_probe.handle,
+        ]
     }
 
     fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
@@ -638,29 +628,21 @@ impl Scenario for DifferentialPairScenario {
         let neg_hist = self.neg_probe.history();
         let mid_hist = self.mid_probe.history();
         let n = pos_hist.len().min(neg_hist.len()).min(mid_hist.len());
-        let dx_mm = self.config.cell_spacing.x * 1e3;
+        let board = &self.config.board;
+        let [grid, cell] = self.line.info(board, dt);
         let info = vec![
-            InfoRow::new(
-                "Grid",
-                format!(
-                    "{}×{}×{}",
-                    self.config.size.x, self.config.size.y, self.config.size.z
-                ),
-            ),
-            InfoRow::new("Cell size", format!("{dx_mm:.3} mm (dt={:.2} ps)", dt * 1e12)),
+            grid,
+            cell,
             InfoRow::new(
                 "W / Gap / h",
                 format!(
                     "{:.2} / {:.2} / {:.2} mm",
-                    self.config.trace_width as f32 * dx_mm,
-                    self.config.trace_gap as f32 * dx_mm,
-                    self.config.substrate_thickness as f32 * dx_mm
+                    self.config.trace_width_m * 1e3,
+                    self.config.trace_gap_m * 1e3,
+                    board.substrate_height_m * 1e3
                 ),
             ),
-            InfoRow::new(
-                "Substrate eps_r",
-                format!("{:.2}", self.config.substrate_epsilon_r),
-            ),
+            InfoRow::new("Substrate eps_r", format!("{:.2}", board.substrate_epsilon_r)),
         ];
 
         if n < 20 {
@@ -683,13 +665,13 @@ impl Scenario for DifferentialPairScenario {
         let mut mid_pts = Vec::with_capacity(n);
 
         for t in 0..n {
-            let vp = pos_hist[t].value as f64;
-            let vn = neg_hist[t].value as f64;
-            let vm = mid_hist[t].value as f64;
+            let (time, vp) = pos_hist[t];
+            let vn = neg_hist[t].1;
+            let vm = mid_hist[t].1;
             peak_pos = peak_pos.max(vp.abs());
             max_antisym = max_antisym.max((vp + vn).abs());
             max_mid = max_mid.max(vm.abs());
-            let t_ps = pos_hist[t].time * 1e12;
+            let t_ps = time * 1e12;
             pos_pts.push([t_ps, vp]);
             neg_pts.push([t_ps, vn]);
             mid_pts.push([t_ps, vm]);

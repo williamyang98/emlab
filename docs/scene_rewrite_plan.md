@@ -320,12 +320,42 @@ grid.
 
      `f_max` is now only the pulse's bandwidth, and the cell size is said directly. Both
      scenarios mesh to the same grids as before, to within 2e-18 m.
-   - coupled pairs
-   - stepped
-   - patch
-   - slot
-   - planar array
-4. Delete `UniformScene`, and `mesh_onto` / `MeshGrid::uniform` if nothing else uses them.
+   - **Done: the rest, in one batch.** Each spec is in metres plus `f_max_hz` and
+     `resolution_m`. Each has `geometry()` (returning its ids), `mesher()` and `compile()`,
+     like the template. Every source, load, port, probe and far-field box is declared in the
+     scene.
+     - Coupled pairs: the four ports are `LinePort`s. Their loop margin across is half the gap,
+       capped at two cells, so the A and B loops still meet at the symmetry plane.
+     - Stepped line: `build_thru` meshes the thru reference onto the DUT's own grid with
+       `mesh_onto`, so the two runs share every cell, the time step and the port planes. The
+       thru keeps the DUT's board width.
+     - Patch: the matched launch is a resistor and a source on the same edges. The far field is
+       a `FarFieldRegion::Inset` box.
+     - Slot: the slot is carved out of a single plate sheet with `remove`. The plate used to be
+       four sheets.
+     - Planar array: the probe feeds are resistor plus source pairs. The near-field probes are
+       `Measure::Electric` points. `page_phased_array_2d` builds from `compile()` too, and sets
+       its leaky NTFF decay on the `DiscreteScene`'s far field before baking.
+     - Single-ended and differential setups: `SingleEndedPairConfig` and
+       `DifferentialPairConfig` share a `MicrostripBoard`. Their probes are
+       `Measure::Voltage` across the substrate. `create_single_ended_pair` and
+       `create_differential_pair` are gone. The dipole stays a bare `DiscreteScene`.
+     - Feeds are centred physically. Several old layouts put an odd-width feed half a cell
+       off centre (`(ny - w) / 2`), and centring it adds lines. In the stepped line that cost
+       one `y` cell of 175 µm and about 9 % of `dt`.
+     - All tolerances hold unchanged. The slot antenna's metrics match the uniform grid's
+       exactly.
+4. **Done: `UniformScene` is deleted.** `conductor` and `substrate` moved to
+   `ec_fdtd_scenarios::materials`. `mesh_onto` stays, since the stepped line's thru reference
+   uses it, and so does `MeshGrid::uniform`, its test companion.
+
+5. **Done: the grader no longer shrinks cells below the target.** `subdivide_interval` used
+   to take the fewest cells whose ratio-limited profile covers the interval, then scale every
+   cell down to fit, the end cells included. The anchor check then tightened the neighbours,
+   and the shrink cascaded: a 0.2 mm trace under 0.8 mm of air ended up with 88 µm cells at
+   a 200 µm resolution. It now caps the profile's widest cells instead (`cap_to_length`), so
+   the end cells keep their targets. `grading_never_shrinks_cells_below_the_resolution` pins
+   it.
 
 ## Decisions
 

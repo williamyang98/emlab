@@ -7,11 +7,27 @@ use ec_fdtd_scenarios::{
     ScenarioConfig,
     setups::{
         AIR_EPSILON_R, COPPER_SIGMA, DifferentialPairConfig, DipoleConfig, FR4_EPSILON_R,
-        SingleEndedPairConfig, VACUUM_MU_R, create_differential_pair, create_dipole,
-        create_single_ended_pair,
+        MicrostripBoard, SingleEndedPairConfig, VACUUM_MU_R, create_dipole,
     },
 };
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
+
+/// A 7.2 mm x 3.2 mm board, 0.6 mm FR-4 with 0.2 mm copper, meshed at 0.2 mm with 6 PML cells.
+fn small_board(length_m: f64, width_m: f64) -> MicrostripBoard {
+    MicrostripBoard {
+        resolution_m: 0.2e-3,
+        length_m,
+        width_m,
+        air_below_m: 0.2e-3,
+        air_above_m: 0.8e-3,
+        metal_thickness_m: 0.2e-3,
+        substrate_height_m: 0.6e-3,
+        launch_x_m: 0.6e-3,
+        pml_cells: [6; 3],
+        substrate_epsilon_r: FR4_EPSILON_R,
+        conductor_sigma: COPPER_SIGMA,
+    }
+}
 
 #[test]
 fn dipole_setup_initializes_grid_and_source() {
@@ -51,91 +67,88 @@ fn dipole_setup_initializes_grid_and_source() {
 #[test]
 fn single_ended_pair_setup_initializes_materials_and_port() {
     let cfg = SingleEndedPairConfig {
-        size: Vector3::new(48, 28, 22),
-        cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
-        pml: PmlConfig::uniform(6),
-        bottom_air_cells: 1,
-        metal_thickness: 1,
-        substrate_thickness: 3,
-        trace_width: 2,
-        port_margin_x: 3,
-        substrate_epsilon_r: FR4_EPSILON_R,
-        conductor_sigma: COPPER_SIGMA,
+        board: small_board(7.2e-3, 3.2e-3),
+        trace_width_m: 0.4e-3,
         source_amplitude: 1.0,
     };
-    let (setup, sources) = create_single_ended_pair(&cfg).expect("valid single-ended setup");
+    let (geom, setup, report) = cfg.compile().expect("valid single-ended setup");
+    let grid = &report.grid;
+    let (h, t) = (0.6e-3, 0.2e-3);
+    let trace_y = (1.4e-3, 1.8e-3);
 
-    let gnd_z = cfg.ground_z_range();
-    let sub_z = cfg.substrate_z_range();
-    let trace_z = cfg.trace_z_range();
-    let trace_y = cfg.trace_y_range();
-
-    assert_eq!(gnd_z, 7..8);
-    assert_eq!(sub_z, 8..11);
-    assert_eq!(trace_z, 11..12);
-    assert_eq!(trace_y, 13..15);
-    assert_eq!(cfg.port_x(), 9);
-
-    for k in 0..cfg.size.z {
-        for j in 0..cfg.size.y {
-            for i in 0..cfg.size.x {
-                let eps = setup.epsilon_r[[k, j, i]];
-                let sig = setup.sigma_k[[k, j, i]];
-                let mu = setup.mu_r[[k, j, i]];
-                assert_eq!(mu, VACUUM_MU_R);
-
-                let expected_eps = if sub_z.contains(&k) {
+    // Every interior cell holds what its centre lies in.
+    let interior = grid.interior();
+    let centre = |a: Axis3D, i: usize| grid.cell_center(a, i);
+    for k in interior.cell_range(Axis3D::Z) {
+        let z = centre(Axis3D::Z, k);
+        for j in interior.cell_range(Axis3D::Y) {
+            let y = centre(Axis3D::Y, j);
+            for i in interior.cell_range(Axis3D::X) {
+                assert_eq!(setup.mu_r[[k, j, i]], VACUUM_MU_R);
+                let expected_eps = if (0.0..h).contains(&z) {
                     FR4_EPSILON_R
                 } else {
                     AIR_EPSILON_R
                 };
-                let expected_sig =
-                    if gnd_z.contains(&k) || (trace_z.contains(&k) && trace_y.contains(&j)) {
-                        COPPER_SIGMA
-                    } else {
-                        0.0
-                    };
-                assert_eq!(eps, expected_eps);
-                assert_eq!(sig, expected_sig);
+                let in_trace = (h..h + t).contains(&z) && (trace_y.0..trace_y.1).contains(&y);
+                let expected_sig = if (-t..0.0).contains(&z) || in_trace {
+                    COPPER_SIGMA
+                } else {
+                    0.0
+                };
+                assert_eq!(setup.epsilon_r[[k, j, i]], expected_eps, "cell {i},{j},{k}");
+                assert_eq!(setup.sigma_k[[k, j, i]], expected_sig, "cell {i},{j},{k}");
             }
         }
     }
 
-    assert_eq!(sources.len(), 1);
-    let port = &sources[0];
+    // One launch across the substrate under the trace: every node across the trace, every
+    // edge from the ground up to it.
+    assert_eq!(geom.launches.len(), 1);
+    assert_eq!(setup.sources.len(), 1);
+    let port = &setup.sources[0];
     assert_eq!(port.direction, Axis3D::Z);
-    assert_eq!(port.offset, Vector3::new(9, 13, 8));
-    assert_eq!(port.size, Vector3::new(1, 3, 3));
-    assert_eq!(port.value, 1.0);
+    let line = |a: Axis3D, at: f64| grid.nearest_line(a, at).0;
+    let (y0, y1) = (line(Axis3D::Y, trace_y.0), line(Axis3D::Y, trace_y.1));
+    let (z0, z1) = (line(Axis3D::Z, 0.0), line(Axis3D::Z, h));
+    assert_eq!(
+        port.offset,
+        Vector3::new(line(Axis3D::X, 0.6e-3), y0, z0).map(|v| v as u32)
+    );
+    assert_eq!(
+        port.size,
+        Vector3::new(1, y1 - y0 + 1, z1 - z0).map(|v| v as u32)
+    );
 }
 
 #[test]
 fn differential_pair_setup_initializes_symmetric_traces_and_opposite_ports() {
     let cfg = DifferentialPairConfig {
-        size: Vector3::new(48, 32, 22),
-        cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
-        pml: PmlConfig::uniform(6),
-        bottom_air_cells: 1,
-        metal_thickness: 1,
-        substrate_thickness: 3,
-        trace_width: 2,
-        trace_gap: 2,
-        port_margin_x: 3,
-        substrate_epsilon_r: FR4_EPSILON_R,
-        conductor_sigma: COPPER_SIGMA,
+        board: small_board(7.2e-3, 4.0e-3),
+        trace_width_m: 0.4e-3,
+        trace_gap_m: 0.4e-3,
         source_amplitude: 1.5,
     };
-    let (setup, sources) = create_differential_pair(&cfg).expect("valid differential setup");
+    let [pos, neg] = cfg.trace_y_m();
+    assert!((pos.0 + neg.1 - 4.0e-3).abs() < 1e-15 && (pos.1 + neg.0 - 4.0e-3).abs() < 1e-15);
+    let (geom, setup, report) = cfg.compile().expect("valid differential setup");
 
-    let neg_y = cfg.neg_trace_y_range();
-    let pos_y = cfg.pos_trace_y_range();
-    assert_eq!(neg_y, 13..15);
-    assert_eq!(pos_y, 17..19);
-    assert_eq!(neg_y.start + pos_y.end, cfg.size.y);
-    assert_eq!(setup.size, cfg.size);
-    assert_eq!(sources.len(), 2);
-    assert_eq!(sources[0].value, 1.5);
-    assert_eq!(sources[1].value, -1.5);
+    // The grid and the conductors are mirror-symmetric across the board.
+    let grid = &report.grid;
+    let ny = grid.size.y;
+    for j in 0..ny {
+        assert!((grid.spacing.y[j] - grid.spacing.y[ny - 1 - j]).abs() < 1e-12);
+    }
+    for k in 0..grid.size.z {
+        for j in 0..ny {
+            for i in 0..grid.size.x {
+                assert_eq!(setup.sigma_k[[k, j, i]], setup.sigma_k[[k, ny - 1 - j, i]]);
+            }
+        }
+    }
+    assert_eq!(geom.launches.len(), 2);
+    assert_eq!(geom.probes.len(), 3);
+    assert_eq!(setup.sources.len(), 2);
 }
 
 #[pollster::test]
@@ -169,16 +182,8 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
 
     // 2. Single-ended microstrip confinement
     let mut single = ScenarioConfig::SingleEnded(SingleEndedPairConfig {
-        size: Vector3::new(56, 28, 22),
-        cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
-        pml: PmlConfig::uniform(6),
-        bottom_air_cells: 1,
-        metal_thickness: 1,
-        substrate_thickness: 3,
-        trace_width: 2,
-        port_margin_x: 3,
-        substrate_epsilon_r: FR4_EPSILON_R,
-        conductor_sigma: COPPER_SIGMA,
+        board: small_board(8.8e-3, 3.2e-3),
+        trace_width_m: 0.4e-3,
         source_amplitude: 1.0,
     })
     .build(ctx.clone())
@@ -189,17 +194,9 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
 
     // 3. Differential pair antisymmetry & virtual ground
     let mut diff = ScenarioConfig::Differential(DifferentialPairConfig {
-        size: Vector3::new(56, 32, 22),
-        cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
-        pml: PmlConfig::uniform(6),
-        bottom_air_cells: 1,
-        metal_thickness: 1,
-        substrate_thickness: 3,
-        trace_width: 2,
-        trace_gap: 2,
-        port_margin_x: 3,
-        substrate_epsilon_r: FR4_EPSILON_R,
-        conductor_sigma: COPPER_SIGMA,
+        board: small_board(8.8e-3, 4.0e-3),
+        trace_width_m: 0.4e-3,
+        trace_gap_m: 0.4e-3,
         source_amplitude: 1.0,
     })
     .build(ctx)
@@ -218,14 +215,14 @@ fn setup_builders_return_err_for_invalid_configs() {
     assert!(create_dipole(&bad_dipole).is_err());
 
     let bad_se = SingleEndedPairConfig {
-        substrate_thickness: 100,
+        trace_width_m: 100e-3,
         ..Default::default()
     };
-    assert!(create_single_ended_pair(&bad_se).is_err());
+    assert!(bad_se.compile().is_err());
 
     let bad_diff = DifferentialPairConfig {
-        trace_gap: 0,
+        trace_gap_m: 0.0,
         ..Default::default()
     };
-    assert!(create_differential_pair(&bad_diff).is_err());
+    assert!(bad_diff.compile().is_err());
 }

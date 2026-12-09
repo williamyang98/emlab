@@ -6,21 +6,21 @@
 //! against the closed-form Balanis planar Array Factor × rectangular patch Element Factor
 //! (C. A. Balanis, *Antenna Theory*, 4th ed., Ch. 6.10 & Ch. 14.2).
 
-use std::{f64::consts::PI, ops::Range, sync::Mutex};
+use std::{f64::consts::PI, sync::Mutex};
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedKind, Material, NtffProbeHandle, NtffProbeSpec,
-    cpml::PmlConfig,
-    field_component::FieldComponent,
-    probes::{ProbeHandle, ProbeSpec},
-    runner::{SourceHandle, SourceSpec},
+    Aabb, ContinuousScene, DiscreteScene, FarFieldId, FarFieldRegion, FarFieldResult,
+    FarFieldTicket, Material, Measure, MeshReport, Mesher, NtffProbeHandle, ProbeId,
+    ProbeReduction, ScaledProbe, Shape, SourceId,
+    probes::ProbeHandle,
+    runner::SourceHandle,
     simulation::Simulation,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 use ndarray::Array2;
 
-use crate::uniform_scene::{UniformScene, substrate};
+use crate::materials::substrate;
 use crate::{
     Scenario,
     cases::phased_array::ArrayTaper,
@@ -38,16 +38,20 @@ const RAMP_CYCLES: f64 = 2.0;
 const TOTAL_CYCLES: f64 = 14.0;
 const PATTERN_FLOOR_DB: f64 = -35.0;
 
-/// Editable specification for a 2D `M × N` planar microstrip patch phased array in the XY plane.
+/// Editable specification for a 2D `M × N` planar microstrip patch phased array in the XY plane,
+/// in metres: probe-fed patches on a finite grounded substrate, centred in air.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PlanarPhasedArraySpec {
     pub label: String,
     pub freq_hz: f64,
-    pub cell_size_m: f64,
+    /// Cell width in the substrate; the air is graded coarser.
+    pub resolution_m: f64,
     pub epsilon_r: f64,
-    pub substrate_height_cells: usize,
-    pub patch_length_cells: usize,
-    pub patch_width_cells: usize,
+    pub substrate_height_m: f64,
+    pub patch_length_m: f64,
+    pub patch_width_m: f64,
+    /// Probe feed position from each patch's `-x` edge, on its centreline.
+    pub feed_inset_m: f64,
     pub nx_elements: usize,
     pub ny_elements: usize,
     pub spacing_wavelengths: f64,
@@ -56,41 +60,43 @@ pub struct PlanarPhasedArraySpec {
     pub steer_theta_deg: f64,
     /// Target azimuth steering angle from `+X` toward `+Y` in degrees (`[-180, 180]`).
     pub steer_phi_deg: f64,
-    pub gnd_margin_xy: usize,
-    pub air_xy_cells: usize,
-    pub air_bot_cells: usize,
-    pub air_top_cells: usize,
+    /// Ground and substrate beyond the outer patches.
+    pub gnd_margin_m: f64,
+    /// Air between the board and the PML in `x` and `y`.
+    pub air_side_m: f64,
+    pub air_below_m: f64,
+    pub air_above_m: f64,
     pub pml_cells: usize,
-    pub ntff_pml_margin: u32,
+    /// Cells between the PML and the far-field box.
+    pub ntff_pml_margin: usize,
 }
 
 impl PlanarPhasedArraySpec {
-    /// 4×4 broadside planar patch array on Rogers RO4350B (`ε_r = 3.55`, `d = λ/2`, `θ₀ = 0°`).
     pub fn broadside_4x4() -> Self {
         Self {
             label: "4×4 Planar Patch Array — Broadside (θ₀ = 0°)".to_owned(),
             freq_hz: 10.0e9,
-            cell_size_m: 0.75e-3,
+            resolution_m: 0.75e-3,
             epsilon_r: 3.55,
-            substrate_height_cells: 2,
-            patch_length_cells: 10,
-            patch_width_cells: 12,
+            substrate_height_m: 1.5e-3,
+            patch_length_m: 7.5e-3,
+            patch_width_m: 9.0e-3,
+            feed_inset_m: 1.5e-3,
             nx_elements: 4,
             ny_elements: 4,
             spacing_wavelengths: 0.5,
             taper: ArrayTaper::Uniform,
             steer_theta_deg: 0.0,
             steer_phi_deg: 0.0,
-            gnd_margin_xy: 8,
-            air_xy_cells: 6,
-            air_bot_cells: 6,
-            air_top_cells: 14,
+            gnd_margin_m: 6.0e-3,
+            air_side_m: 4.5e-3,
+            air_below_m: 4.5e-3,
+            air_above_m: 10.5e-3,
             pml_cells: 8,
             ntff_pml_margin: 2,
         }
     }
 
-    /// 4×4 2D diagonally steered planar patch array (`d = λ/2`, `θ₀ = 30°`, `φ₀ = 45°`).
     pub fn steered_30_45_4x4() -> Self {
         Self {
             label: "4×4 Planar Patch Array — 2D Steered (θ₀ = 30°, φ₀ = 45°)".to_owned(),
@@ -104,16 +110,17 @@ impl PlanarPhasedArraySpec {
         C0_SI / self.freq_hz
     }
 
-    pub fn spacing_cells(&self) -> usize {
-        (self.spacing_wavelengths * self.wavelength_m() / self.cell_size_m)
-            .round()
-            .max((self.patch_length_cells.max(self.patch_width_cells) + 2) as f64) as usize
+    /// Element pitch on both axes: `spacing_wavelengths` free-space wavelengths, but at least
+    /// two cells wider than a patch.
+    pub fn spacing_m(&self) -> f64 {
+        (self.spacing_wavelengths * self.wavelength_m())
+            .max(self.patch_length_m.max(self.patch_width_m) + 2.0 * self.resolution_m)
     }
 
     /// Progressive phase shifts `(beta_x, beta_y)` in radians for steering to `(steer_theta_deg, steer_phi_deg)`.
     pub fn progressive_phases_rad(&self) -> (f64, f64) {
         let k0 = 2.0 * PI / self.wavelength_m();
-        let d_m = (self.spacing_cells() as f64) * self.cell_size_m;
+        let d_m = self.spacing_m();
         let th = self.steer_theta_deg.to_radians();
         let ph = self.steer_phi_deg.to_radians();
         let beta_x = -k0 * d_m * th.sin() * ph.cos();
@@ -141,8 +148,19 @@ impl PlanarPhasedArraySpec {
         if !self.freq_hz.is_finite() || self.freq_hz <= 0.0 {
             return Err("freq_hz must be finite and > 0".to_owned());
         }
-        if !self.cell_size_m.is_finite() || self.cell_size_m <= 0.0 {
-            return Err("cell_size_m must be finite and > 0".to_owned());
+        let positive = [
+            ("resolution_m", self.resolution_m),
+            ("substrate_height_m", self.substrate_height_m),
+            ("patch_length_m", self.patch_length_m),
+            ("patch_width_m", self.patch_width_m),
+        ];
+        for (name, v) in positive {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("{name} must be finite and positive (got {v})"));
+            }
+        }
+        if !(0.0..self.patch_length_m).contains(&self.feed_inset_m) {
+            return Err("feed_inset_m must be in 0..patch_length_m".to_owned());
         }
         if self.nx_elements < 2 || self.nx_elements > 6 || self.ny_elements < 2 || self.ny_elements > 6 {
             return Err("nx_elements and ny_elements must be in 2..=6".to_owned());
@@ -159,30 +177,16 @@ impl PlanarPhasedArraySpec {
         Ok(())
     }
 
-    pub fn grid_dims(&self) -> (Vector3<usize>, usize, usize, usize, usize, usize, usize) {
-        let d = self.spacing_cells();
-        let span_x = (self.nx_elements - 1) * d + self.patch_length_cells;
-        let span_y = (self.ny_elements - 1) * d + self.patch_width_cells;
-        let gnd_x_len = span_x + 2 * self.gnd_margin_xy;
-        let gnd_y_len = span_y + 2 * self.gnd_margin_xy;
-        let pad_xy = self.pml_cells + self.air_xy_cells;
-        let nx = gnd_x_len + 2 * pad_xy;
-        let ny = gnd_y_len + 2 * pad_xy;
-        let z_gnd = self.pml_cells + self.air_bot_cells;
-        let z_patch = z_gnd + self.substrate_height_cells;
-        let nz = z_patch + self.air_top_cells + self.pml_cells;
+    /// Ground (and substrate) extent along `x` and `y`.
+    pub fn ground_size_m(&self) -> (f64, f64) {
+        let d = self.spacing_m();
+        let span = |n: usize, size: f64| ((n - 1) as f64) * d + size + 2.0 * self.gnd_margin_m;
         (
-            Vector3::new(nx, ny, nz),
-            pad_xy,
-            pad_xy + gnd_x_len,
-            pad_xy,
-            pad_xy + gnd_y_len,
-            z_gnd,
-            z_patch,
+            span(self.nx_elements, self.patch_length_m),
+            span(self.ny_elements, self.patch_width_m),
         )
     }
 
-    /// Elevation angle `theta` used for the azimuth cone cut (`eval_ntff_theta_cut`).
     pub fn azimuth_cut_theta_deg(&self) -> f64 {
         if self.steer_theta_deg >= 8.0 {
             self.steer_theta_deg
@@ -206,7 +210,7 @@ fn analytical_planar_pattern_linear(
     let (sp, cp) = phi_rad.sin_cos();
 
     let k0 = 2.0 * PI / spec.wavelength_m();
-    let d_m = (spec.spacing_cells() as f64) * spec.cell_size_m;
+    let d_m = spec.spacing_m();
     let (beta_x, beta_y) = spec.progressive_phases_rad();
     let wx = spec.axis_weights(spec.nx_elements);
     let wy = spec.axis_weights(spec.ny_elements);
@@ -227,8 +231,8 @@ fn analytical_planar_pattern_linear(
     let af_pow = af_x.norm_sqr() * af_y.norm_sqr();
 
     // Rectangular patch cavity-model element factor (E-plane along X, H-plane along Y)
-    let l_m = (spec.patch_length_cells as f64) * spec.cell_size_m;
-    let w_m = (spec.patch_width_cells as f64) * spec.cell_size_m;
+    let l_m = spec.patch_length_m;
+    let w_m = spec.patch_width_m;
     let u_x = 0.5 * k0 * l_m * st * cp;
     let u_y = 0.5 * k0 * w_m * st * sp;
     let sinc_y = if u_y.abs() < 1e-9 {
@@ -305,81 +309,126 @@ struct CachedNtffCuts {
 pub struct PlanarPhasedArrayScenario {
     spec: PlanarPhasedArraySpec,
     sources: Vec<SourceHandle>,
-    nf_probes: Vec<ProbeHandle>,
+    /// Co-polar `Ex` above the array: centre, `+x`, `-x`, `+y`, `-y`.
+    nf_probes: Vec<ScaledProbe>,
     ntff_probe: NtffProbeHandle,
     cached_ntff: Mutex<Option<CachedNtffCuts>>,
     z_patch: usize,
+    grid_size: Vector3<usize>,
     total_steps: usize,
     waveforms: Array2<f32>,
 }
 
 /// One patch of the planar array, in cells.
-struct ArrayElement {
-    mx: usize,
-    my: usize,
-    x: Range<usize>,
-    y: Range<usize>,
-    /// The (x, y) node of the vertical feed.
-    feed: [usize; 2],
+/// The planar array declared in metres, with the ids of its feeds, probes and far-field box.
+pub struct PlanarPhasedArrayGeometry {
+    pub scene: ContinuousScene,
+    /// `(mx, my, feed source)` per element, row by row.
+    pub feeds: Vec<(usize, usize, SourceId)>,
+    /// Near-field `Ex` probes: centre, `+x`, `-x`, `+y`, `-y`.
+    pub near_field: Vec<ProbeId>,
+    pub far_field: FarFieldId,
 }
 
 impl PlanarPhasedArraySpec {
-    /// The patches row by row (`my` outer), each fed a quarter-length in from its `-x` edge.
-    fn elements(&self) -> impl Iterator<Item = ArrayElement> + '_ {
-        let (_, gnd_x0, _, gnd_y0, _, _, _) = self.grid_dims();
-        let d = self.spacing_cells();
-        let x_start = gnd_x0 + self.gnd_margin_xy;
-        let y_start = gnd_y0 + self.gnd_margin_xy;
-        let feed_dx = (self.patch_length_cells / 4).max(1);
-        let feed_dy = self.patch_width_cells / 2;
-        (0..self.ny_elements).flat_map(move |my| {
-            (0..self.nx_elements).map(move |mx| {
-                let x0 = x_start + mx * d;
-                let y0 = y_start + my * d;
-                ArrayElement {
-                    mx,
-                    my,
-                    x: x0..x0 + self.patch_length_cells,
-                    y: y0..y0 + self.patch_width_cells,
-                    feed: [x0 + feed_dx, y0 + feed_dy],
-                }
+    /// The array in metres: a ground sheet at `z = 0` under a substrate of the same footprint,
+    /// a patch sheet per element on top with a 50 Ω probe feed (a resistor and a source on the
+    /// same edges) through the substrate, the near-field probes above, and a far-field box just
+    /// inside the PML.
+    pub fn geometry(&self) -> Result<PlanarPhasedArrayGeometry, String> {
+        self.validate()?;
+        let h = self.substrate_height_m;
+        let d = self.spacing_m();
+        let (gx, gy) = self.ground_size_m();
+        let m = self.gnd_margin_m;
+
+        let mut scene = ContinuousScene::new();
+        let id = scene.add(
+            substrate(self.epsilon_r as f32),
+            Shape::cuboid([0.0; 3], [gx, gy, h]),
+        );
+        scene.label(id, "substrate");
+        let id = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, gx), (0.0, gy)));
+        scene.label(id, "ground");
+
+        let mut feeds = Vec::with_capacity(self.nx_elements * self.ny_elements);
+        for my in 0..self.ny_elements {
+            for mx in 0..self.nx_elements {
+                let x0 = m + (mx as f64) * d;
+                let y0 = m + (my as f64) * d;
+                let patch = Shape::sheet_xy(
+                    h,
+                    (x0, x0 + self.patch_length_m),
+                    (y0, y0 + self.patch_width_m),
+                );
+                let id = scene.add(Material::pec(), patch);
+                scene.label(id, format!("patch_{mx}_{my}"));
+                let (fx, fy) = (x0 + self.feed_inset_m, y0 + 0.5 * self.patch_width_m);
+                let probe = Aabb::cuboid([fx, fy, 0.0], [fx, fy, h]);
+                let id = scene.add_resistor(probe, Axis3D::Z, 50.0);
+                scene.label(id, format!("feed_{mx}_{my}"));
+                let src = scene.add_source(probe, Axis3D::Z);
+                scene.label(src, format!("patch_{mx}_{my}"));
+                feeds.push((mx, my, src));
+            }
+        }
+
+        // Distributed near-field co-pol (Ex) probes in the radiating +Z air region above the array
+        let r = self.resolution_m;
+        let z = (h + 8.0 * r).min(h + self.air_above_m - 3.0 * r);
+        let (xc, yc) = (0.5 * gx, 0.5 * gy);
+        let span_x = (0.5 * ((self.nx_elements - 1) as f64) * d).max(4.0 * r);
+        let span_y = (0.5 * ((self.ny_elements - 1) as f64) * d).max(4.0 * r);
+        let probes = [
+            ("nf_center", xc, yc),
+            ("nf_pos_x", (xc + span_x).min(gx - 2.0 * r), yc),
+            ("nf_neg_x", (xc - span_x).max(2.0 * r), yc),
+            ("nf_pos_y", xc, (yc + span_y).min(gy - 2.0 * r)),
+            ("nf_neg_y", xc, (yc - span_y).max(2.0 * r)),
+        ];
+        let near_field = probes
+            .into_iter()
+            .map(|(label, x, y)| {
+                let id = scene.add_probe(
+                    Aabb::cuboid([x, y, z], [x, y, z]),
+                    Measure::Electric(Axis3D::X, ProbeReduction::Mean),
+                );
+                scene.label(id, label);
+                id
             })
+            .collect();
+
+        // Closed 6-face GPU NTFF Huygens box enclosing the entire ground plane, dielectric, and patches
+        let far_field = scene.add_far_field(
+            FarFieldRegion::Inset(self.ntff_pml_margin),
+            vec![self.freq_hz],
+        );
+        scene.label(far_field, "planar_array_ntff");
+        Ok(PlanarPhasedArrayGeometry {
+            scene,
+            feeds,
+            near_field,
+            far_field,
         })
     }
 
-    /// The array as a [`UniformScene`]: a substrate over a finite PEC ground, PEC patches, and a
-    /// 50 Ω feed resistor across the substrate under each patch.
-    pub fn scene(&self) -> Result<UniformScene, String> {
-        self.validate()?;
-        let (size, gnd_x0, gnd_x1, gnd_y0, gnd_y1, z_gnd, z_patch) = self.grid_dims();
-        let mut u = UniformScene::cubic(
-            size,
-            self.cell_size_m as f32,
-            PmlConfig::uniform(self.pml_cells),
-        )?;
+    /// `resolution_m` cells in the substrate, air graded coarser around the board, and PML on
+    /// every face.
+    pub fn mesher(&self) -> Mesher {
+        Mesher::new(self.freq_hz)
+            .resolution(self.resolution_m)
+            .pml(self.pml_cells)
+            .padding(self.air_side_m)
+            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
+    }
 
-        let sub = u.cells(gnd_x0..gnd_x1, gnd_y0..gnd_y1, z_gnd..z_patch);
-        let id = u.scene.add(substrate(self.epsilon_r as f32), sub);
-        u.scene.label(id, "substrate");
-        let ground = u.sheet_xy(z_gnd, gnd_x0..gnd_x1, gnd_y0..gnd_y1);
-        let id = u.scene.add(Material::pec(), ground);
-        u.scene.label(id, "ground");
-
-        for e in self.elements() {
-            let patch = u.sheet_xy(z_patch, e.x, e.y);
-            let id = u.scene.add(Material::pec(), patch);
-            u.scene.label(id, format!("patch_{}_{}", e.mx, e.my));
-            let region = u.edge_region(
-                Axis3D::Z,
-                [e.feed[0], e.feed[1], z_gnd],
-                [1, 1, self.substrate_height_cells],
-            )?;
-            let id = u
-                .scene
-                .add_load(region, Axis3D::Z, LumpedKind::Resistor(50.0));
-            u.scene.label(id, format!("feed_{}_{}", e.mx, e.my));
-        }
-        Ok(u)
+    /// The geometry, meshed.
+    pub fn compile(
+        &self,
+    ) -> Result<(PlanarPhasedArrayGeometry, DiscreteScene, MeshReport), String> {
+        let geom = self.geometry()?;
+        let (discrete, report) = self.mesher().mesh(&geom.scene)?;
+        Ok((geom, discrete, report))
     }
 }
 
@@ -388,57 +437,24 @@ impl PlanarPhasedArrayScenario {
         stream: GpuStream,
         spec: PlanarPhasedArraySpec,
     ) -> Result<(Simulation, Self), String> {
-        spec.validate()?;
-        let (size, gnd_x0, gnd_x1, gnd_y0, gnd_y1, z_gnd, z_patch) = spec.grid_dims();
-        let d = spec.spacing_cells();
-        let feed_coords: Vec<_> = spec
-            .elements()
-            .map(|e| (e.mx, e.my, e.feed[0], e.feed[1]))
-            .collect();
-
-        let (setup, _) = spec.scene()?.mesh()?;
-        let mut sim = setup.bake_simulation(stream)?;
-
-        let mut sources = Vec::with_capacity(feed_coords.len());
-        for (mx, my, fx, fy) in &feed_coords {
-            let src = sim.add_source(SourceSpec::new(
-                format!("patch_{mx}_{my}"),
-                Vector3::new(*fx as u32, *fy as u32, z_gnd as u32),
-                Vector3::new(1, 1, spec.substrate_height_cells as u32),
-                Axis3D::Z,
-                0.0,
-            ))?;
-            sources.push(src);
-        }
-
-        // Distributed near-field co-pol (Vx) probes in the radiating +Z air region above the array
-        let z_probe = (z_patch + 8).min(size.z - spec.pml_cells - 3);
-        let xc = (gnd_x0 + gnd_x1) / 2;
-        let yc = (gnd_y0 + gnd_y1) / 2;
-        let probe_span_x = ((spec.nx_elements - 1) * d / 2).max(4);
-        let probe_span_y = ((spec.ny_elements - 1) * d / 2).max(4);
-        let probe_defs = [
-            ("nf_center", xc, yc),
-            ("nf_pos_x", (xc + probe_span_x).min(gnd_x1 - 2), yc),
-            ("nf_neg_x", xc.saturating_sub(probe_span_x).max(gnd_x0 + 2), yc),
-            ("nf_pos_y", xc, (yc + probe_span_y).min(gnd_y1 - 2)),
-            ("nf_neg_y", xc, yc.saturating_sub(probe_span_y).max(gnd_y0 + 2)),
-        ];
-        let mut nf_probes = Vec::with_capacity(probe_defs.len());
-        for (label, px, py) in probe_defs {
-            nf_probes.push(sim.add_probe(ProbeSpec::point(
-                label,
-                FieldComponent::Voltage(Axis3D::X),
-                Vector3::new(px as u32, py as u32, z_probe as u32),
-            ))?);
-        }
-
-        // Closed 6-face GPU NTFF Huygens box enclosing the entire ground plane, dielectric, and patches
-        let ntff_probe = sim.add_probe(NtffProbeSpec::inset_from_pml(
-            "planar_array_ntff",
-            spec.ntff_pml_margin,
-            vec![spec.freq_hz],
-        ))?;
+        let (geom, discrete, report) = spec.compile()?;
+        let sim = discrete.bake_simulation(stream)?;
+        let sources = geom
+            .feeds
+            .iter()
+            .map(|&(_, _, id)| sim.source(id).ok_or("a feed was not baked"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let feed_coords: Vec<_> = geom.feeds.iter().map(|&(mx, my, _)| (mx, my)).collect();
+        let nf_probes = geom
+            .near_field
+            .iter()
+            .map(|&id| sim.probe(id).cloned().ok_or("a near-field probe was not baked"))
+            .collect::<Result<Vec<_>, _>>()?;
+        let ntff_probe = sim
+            .far_field(geom.far_field)
+            .cloned()
+            .ok_or("far-field box was not baked")?;
+        let z_patch = report.grid.nearest_line(Axis3D::Z, spec.substrate_height_m).0;
 
         let dt = sim.dt();
         let steps_per_cycle = (1.0 / spec.freq_hz) / dt;
@@ -460,7 +476,7 @@ impl PlanarPhasedArrayScenario {
         for step in 0..total_steps {
             let t = (step as f64) * dt;
             let ramp = 0.5 * (1.0 - (PI * (t / t_ramp).min(1.0)).cos());
-            for (idx, &(mx, my, _, _)) in feed_coords.iter().enumerate() {
+            for (idx, &(mx, my)) in feed_coords.iter().enumerate() {
                 let w = (wx[mx] * wy[my]) / w_max;
                 let phase = ((mx as f64) - cx) * beta_x + ((my as f64) - cy) * beta_y;
                 waveforms[[idx, step]] = (w * ramp * (omega * t + phase).sin()) as f32;
@@ -476,6 +492,7 @@ impl PlanarPhasedArrayScenario {
                 ntff_probe,
                 cached_ntff: Mutex::new(None),
                 z_patch,
+                grid_size: report.grid.size,
                 total_steps,
                 waveforms,
             },
@@ -509,7 +526,7 @@ impl Scenario for PlanarPhasedArrayScenario {
     }
 
     fn probes(&self) -> Vec<&ProbeHandle> {
-        self.nf_probes.iter().collect()
+        self.nf_probes.iter().map(|p| &p.handle).collect()
     }
 
     fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
@@ -583,17 +600,17 @@ impl Scenario for PlanarPhasedArrayScenario {
     }
 
     fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
-        let (size, ..) = self.spec.grid_dims();
+        let size = self.grid_size;
         let (bx, by) = self.spec.progressive_phases_rad();
         let info = vec![
             InfoRow::new(
                 "Array",
                 format!(
-                    "{}×{} patches, d={:.2}λ ({} cells), β=({:+.1}°, {:+.1}°)",
+                    "{}×{} patches, d={:.2}λ ({:.1} mm), β=({:+.1}°, {:+.1}°)",
                     self.spec.nx_elements,
                     self.spec.ny_elements,
                     self.spec.spacing_wavelengths,
-                    self.spec.spacing_cells(),
+                    self.spec.spacing_m() * 1e3,
                     bx.to_degrees(),
                     by.to_degrees()
                 ),
@@ -608,21 +625,21 @@ impl Scenario for PlanarPhasedArrayScenario {
             InfoRow::new(
                 "Substrate",
                 format!(
-                    "ε_r = {:.2}, h = {:.2} mm, patch {}×{} cells",
+                    "ε_r = {:.2}, h = {:.2} mm, patch {:.1}×{:.1} mm",
                     self.spec.epsilon_r,
-                    (self.spec.substrate_height_cells as f64) * self.spec.cell_size_m * 1e3,
-                    self.spec.patch_length_cells,
-                    self.spec.patch_width_cells
+                    self.spec.substrate_height_m * 1e3,
+                    self.spec.patch_length_m * 1e3,
+                    self.spec.patch_width_m * 1e3
                 ),
             ),
             InfoRow::new(
                 "Grid",
                 format!(
-                    "{}×{}×{} (dx = {:.2} mm, f₀ = {:.1} GHz)",
+                    "{}×{}×{} (dx = {:.2} mm in the substrate, f₀ = {:.1} GHz)",
                     size.x,
                     size.y,
                     size.z,
-                    self.spec.cell_size_m * 1e3,
+                    self.spec.resolution_m * 1e3,
                     self.spec.freq_hz * 1e-9
                 ),
             ),
@@ -638,7 +655,7 @@ impl Scenario for PlanarPhasedArrayScenario {
                 let pts: Vec<[f64; 2]> = hist
                     .iter()
                     .enumerate()
-                    .map(|(k, s)| [(k as f64) * dt * 1e9, s.value as f64])
+                    .map(|(k, &(_, v))| [(k as f64) * dt * 1e9, v])
                     .collect();
                 wave_series.push(PlotSeries::solid(lbl, pts));
             }
@@ -651,9 +668,9 @@ impl Scenario for PlanarPhasedArrayScenario {
         let Some(ref ntff) = *guard else {
             if !wave_series.is_empty() {
                 plots.push(PlotData {
-                    title: "Near-Field Wavefront Probes Vx(t) Above Array".to_owned(),
+                    title: "Near-Field Wavefront Probes Ex(t) Above Array".to_owned(),
                     x_label: "Time (ns)".to_owned(),
-                    y_label: "Voltage (V)".to_owned(),
+                    y_label: "Ex (V/m)".to_owned(),
                     series: wave_series,
                 });
             }
@@ -853,9 +870,9 @@ impl Scenario for PlanarPhasedArrayScenario {
         });
         if !wave_series.is_empty() {
             plots.push(PlotData {
-                title: "Near-Field Wavefront Probes Vx(t) Above Array".to_owned(),
+                title: "Near-Field Wavefront Probes Ex(t) Above Array".to_owned(),
                 x_label: "Time (ns)".to_owned(),
-                y_label: "Voltage (V)".to_owned(),
+                y_label: "Ex (V/m)".to_owned(),
                 series: wave_series,
             });
         }

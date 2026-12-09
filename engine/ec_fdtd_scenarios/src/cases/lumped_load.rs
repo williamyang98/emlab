@@ -11,7 +11,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
-use crate::uniform_scene::substrate;
+use crate::materials::substrate;
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},

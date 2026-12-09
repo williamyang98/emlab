@@ -49,14 +49,15 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
     let mut coupling_k = Vec::new();
 
     for gap in gaps {
+        let cell = 0.2e-3;
         let spec = CoupledMicrostripSpec::new(
             format!("gap={gap}"),
-            6,
-            gap,
-            4,
-            0.2e-3,
+            6.0 * cell,
+            gap as f64 * cell,
+            4.0 * cell,
             4.4,
             CoupledExcitationMode::SingleEndedModal,
+            cell,
         );
         let (mut sim, scenario) =
             CoupledMicrostripScenario::build(ctx.stream(Some("gap")), spec).unwrap();

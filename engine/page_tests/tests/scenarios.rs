@@ -2,7 +2,7 @@ use cgmath::Vector3;
 use ec_fdtd_3d::cpml::PmlConfig;
 use ec_fdtd_scenarios::{
     ScenarioId,
-    setups::{DipoleConfig, SingleEndedPairConfig, create_dipole, create_single_ended_pair},
+    setups::{DipoleConfig, MicrostripBoard, SingleEndedPairConfig, create_dipole},
 };
 use gpu_common::tests::{get_test_context, get_test_harness};
 use page_tests::scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState};
@@ -237,24 +237,31 @@ async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
     assert!((dipole_zoom - (2.0 / 32.0)).abs() < 1e-5);
 
     // Switching to a shorter, millimeter-scale microstrip grid clamps z_slice and rescales zoom.
-    let (pcb_setup, _) = create_single_ended_pair(&SingleEndedPairConfig {
-        size: Vector3::new(40, 24, 16),
-        cell_spacing: Vector3::new(0.2e-3, 0.2e-3, 0.2e-3),
-        pml: PmlConfig::uniform(4),
-        bottom_air_cells: 1,
-        metal_thickness: 1,
-        substrate_thickness: 3,
-        trace_width: 2,
-        port_margin_x: 2,
+    // A 6.4 mm board meshed at 0.2 mm with 4 PML cells: 40 cells (8 mm) along x.
+    let (_, pcb_setup, _) = SingleEndedPairConfig {
+        board: MicrostripBoard {
+            length_m: 6.4e-3,
+            width_m: 3.2e-3,
+            air_below_m: 0.2e-3,
+            air_above_m: 0.4e-3,
+            substrate_height_m: 0.6e-3,
+            launch_x_m: 0.4e-3,
+            pml_cells: [4; 3],
+            ..MicrostripBoard::default()
+        },
+        trace_width_m: 0.4e-3,
         ..SingleEndedPairConfig::default()
-    })
+    }
+    .compile()
     .unwrap();
     let pcb_sim = pcb_setup
         .bake_simulation(ctx.stream(Some("pcb_viewer")))
         .unwrap();
 
+    let pcb_size = pcb_sim.size();
+    assert!(pcb_size.z < 20 && pcb_size.x == 40, "{pcb_size:?}");
     viewer.set_field_data(pcb_sim.field_data());
-    assert_eq!(viewer.z_slice(), 15);
+    assert_eq!(viewer.z_slice(), pcb_size.z - 1);
     let expected_pcb_zoom = 2.0 / (40.0 * 0.2e-3);
     assert!(
         (viewer.camera_zoom() - expected_pcb_zoom).abs() < 1e-3 * expected_pcb_zoom,

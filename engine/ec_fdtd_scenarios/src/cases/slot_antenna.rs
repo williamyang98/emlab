@@ -11,17 +11,16 @@
 //! - Deep H-plane (XZ, φ=0°) end-fire null along the slot axis (`theta = 90°`)
 
 use std::f64::consts::PI;
-use std::ops::Range;
 use std::sync::Mutex;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, LumpedKind, Material, NtffProbeHandle, NtffProbeSpec,
-    ProbeHandle, ProbeSpec, Simulation, SourceHandle, SourceSpec, cpml::PmlConfig,
+    Aabb, ContinuousScene, DiscreteScene, FarFieldId, FarFieldRegion, FarFieldResult,
+    FarFieldTicket, Material, Measure, MeshReport, Mesher, NtffProbeHandle, ProbeHandle, ProbeId,
+    ScaledProbe, Shape, Simulation, SourceHandle, SourceId,
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
-use crate::uniform_scene::UniformScene;
 use crate::{
     Scenario,
     report::{
@@ -31,18 +30,25 @@ use crate::{
     rf_math::{C0_SI, Complex64, ETA_0_SI, recommended_gaussian_pulse, rfft_real, rfftfreq},
 };
 
-/// Editable geometry and excitation specification for the center-fed half-wave slot antenna.
+/// The center-fed half-wave slot antenna, in metres: a rectangular slot in a finite PEC plate on
+/// `z = 0`, suspended in free space.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SlotAntennaSpec {
-    pub cell_size_m: f64,
-    pub slot_length_cells: usize,
-    pub slot_width_cells: usize,
-    pub plate_margin_x: usize,
-    pub plate_margin_y: usize,
-    pub air_xy_cells: usize,
-    pub air_z_cells: usize,
+    /// Cell width; the scene is all air, so this is the cell everywhere.
+    pub resolution_m: f64,
+    pub slot_length_m: f64,
+    pub slot_width_m: f64,
+    /// Plate beyond each end of the slot.
+    pub plate_margin_x_m: f64,
+    /// Plate either side of the slot.
+    pub plate_margin_y_m: f64,
+    /// Air between the plate and the PML in `x` and `y`.
+    pub air_side_m: f64,
+    /// Air between the plate and the PML above and below.
+    pub air_z_m: f64,
     pub pml_cells: usize,
-    pub ntff_pml_margin: u32,
+    /// Cells between the PML and the far-field box.
+    pub ntff_pml_margin: usize,
     /// Matched Norton source shunt resistance & S11 reference impedance (Booker ≈ 486 Ω).
     pub z_ref_ohms: f64,
     pub f_max_hz: f64,
@@ -60,13 +66,13 @@ impl SlotAntennaSpec {
     /// sheet (`27 mm x 18.5 mm`) suspended symmetrically in free space.
     pub fn free_space_10ghz() -> Self {
         Self {
-            cell_size_m: 0.5e-3,
-            slot_length_cells: 30,
-            slot_width_cells: 1,
-            plate_margin_x: 12,
-            plate_margin_y: 18,
-            air_xy_cells: 8,
-            air_z_cells: 12,
+            resolution_m: 0.5e-3,
+            slot_length_m: 15.0e-3,
+            slot_width_m: 0.5e-3,
+            plate_margin_x_m: 6.0e-3,
+            plate_margin_y_m: 9.0e-3,
+            air_side_m: 4.0e-3,
+            air_z_m: 6.0e-3,
             pml_cells: 8,
             ntff_pml_margin: 2,
             z_ref_ohms: 500.0,
@@ -75,17 +81,9 @@ impl SlotAntennaSpec {
         }
     }
 
-    pub fn slot_length_m(&self) -> f64 {
-        (self.slot_length_cells as f64) * self.cell_size_m
-    }
-
-    pub fn slot_width_m(&self) -> f64 {
-        (self.slot_width_cells as f64) * self.cell_size_m
-    }
-
     /// Ideal half-wave slot resonant frequency `f_0 = c0 / (2 L)`.
     pub fn half_wave_fr_hz(&self) -> f64 {
-        C0_SI / (2.0 * self.slot_length_m())
+        C0_SI / (2.0 * self.slot_length_m)
     }
 
     /// Booker's Babinet-dual resistance for a half-wave slot (`eta0^2 / (4 * 73.13) ≈ 485 Ω`).
@@ -93,76 +91,107 @@ impl SlotAntennaSpec {
         (ETA_0_SI * ETA_0_SI) / (4.0 * 73.13)
     }
 
-    pub fn plate_x_len(&self) -> usize {
-        self.slot_length_cells + 2 * self.plate_margin_x
-    }
-
-    pub fn plate_y_len(&self) -> usize {
-        self.slot_width_cells + 2 * self.plate_margin_y
-    }
-
-    pub fn grid_size(&self) -> Vector3<usize> {
-        let nx = 2 * (self.pml_cells + self.air_xy_cells) + self.plate_x_len();
-        let ny = 2 * (self.pml_cells + self.air_xy_cells) + self.plate_y_len();
-        let nz = 2 * (self.pml_cells + self.air_z_cells) + 1;
-        Vector3::new(nx, ny, nz)
-    }
-
-    pub fn plate_x_range(&self) -> Range<usize> {
-        let x0 = self.pml_cells + self.air_xy_cells;
-        x0..(x0 + self.plate_x_len())
-    }
-
-    pub fn plate_y_range(&self) -> Range<usize> {
-        let y0 = self.pml_cells + self.air_xy_cells;
-        y0..(y0 + self.plate_y_len())
-    }
-
-    pub fn slot_x_range(&self) -> Range<usize> {
-        let px = self.plate_x_range();
-        let sx0 = px.start + self.plate_margin_x;
-        sx0..(sx0 + self.slot_length_cells)
-    }
-
-    pub fn slot_y_range(&self) -> Range<usize> {
-        let py = self.plate_y_range();
-        let sy0 = py.start + self.plate_margin_y;
-        sy0..(sy0 + self.slot_width_cells)
-    }
-
-    pub fn z_plate(&self) -> usize {
-        self.pml_cells + self.air_z_cells
-    }
-
-    pub fn feed_x(&self) -> usize {
-        let sx = self.slot_x_range();
-        (sx.start + sx.end) / 2
+    /// Plate extent along `x` and `y`.
+    pub fn plate_size_m(&self) -> (f64, f64) {
+        (
+            self.slot_length_m + 2.0 * self.plate_margin_x_m,
+            self.slot_width_m + 2.0 * self.plate_margin_y_m,
+        )
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        if !self.cell_size_m.is_finite() || self.cell_size_m <= 0.0 {
-            return Err("cell_size_m must be finite and > 0".into());
-        }
-        if self.slot_length_cells < 8 {
-            return Err("slot_length_cells must be >= 8".into());
-        }
-        if self.slot_width_cells < 1 {
-            return Err("slot_width_cells must be >= 1".into());
-        }
-        if self.plate_margin_x < 4 || self.plate_margin_y < 4 {
-            return Err("plate margins must be >= 4 cells".into());
-        }
-        if self.air_xy_cells < 4 || self.air_z_cells < 6 {
-            return Err("air margins must leave room for the Huygens box".into());
+        let positive = [
+            ("resolution_m", self.resolution_m),
+            ("slot_length_m", self.slot_length_m),
+            ("slot_width_m", self.slot_width_m),
+            ("plate_margin_x_m", self.plate_margin_x_m),
+            ("plate_margin_y_m", self.plate_margin_y_m),
+            ("air_side_m", self.air_side_m),
+            ("air_z_m", self.air_z_m),
+            ("f_max_hz", self.f_max_hz),
+            ("z_ref_ohms", self.z_ref_ohms),
+        ];
+        for (name, v) in positive {
+            if !v.is_finite() || v <= 0.0 {
+                return Err(format!("{name} must be finite and positive (got {v})"));
+            }
         }
         if self.pml_cells < 4 {
             return Err("pml_cells must be >= 4".into());
         }
-        if !self.z_ref_ohms.is_finite() || self.z_ref_ohms <= 0.0 {
-            return Err("z_ref_ohms must be finite and > 0".into());
-        }
         Ok(())
     }
+
+    /// The plate with the slot carved out of it, the matched Norton feed (a resistor and a
+    /// source on the same edges) across the slot at its centre, a voltage probe on those edges,
+    /// and a far-field box just inside the PML.
+    pub fn geometry(&self) -> Result<SlotAntennaGeometry, String> {
+        self.validate()?;
+        let (px, py) = self.plate_size_m();
+        let slot_x = (self.plate_margin_x_m, self.plate_margin_x_m + self.slot_length_m);
+        let slot_y = (self.plate_margin_y_m, self.plate_margin_y_m + self.slot_width_m);
+
+        let mut scene = ContinuousScene::new();
+        let plate = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, px), (0.0, py)));
+        let slot = scene.remove(Shape::sheet_xy(0.0, slot_x, slot_y));
+        scene.label(plate, "plate").label(slot, "slot");
+
+        let xc = 0.5 * (slot_x.0 + slot_x.1);
+        let gap = Aabb::cuboid([xc, slot_y.0, 0.0], [xc, slot_y.1, 0.0]);
+        let id = scene.add_resistor(gap, Axis3D::Y, self.z_ref_ohms as f32);
+        scene.label(id, "feed_resistor");
+        let feed = scene.add_source(gap, Axis3D::Y);
+        scene.label(feed, "slot_feed");
+        let voltage = scene.add_probe(gap, Measure::Voltage(Axis3D::Y));
+        scene.label(voltage, "slot_v");
+        let far_field = scene.add_far_field(
+            FarFieldRegion::Inset(self.ntff_pml_margin),
+            self.ntff_freqs_hz(),
+        );
+        scene.label(far_field, "slot_ntff");
+        Ok(SlotAntennaGeometry {
+            scene,
+            feed,
+            voltage,
+            far_field,
+        })
+    }
+
+    /// `resolution_m` cells, air on every side and PML on every face.
+    pub fn mesher(&self) -> Mesher {
+        Mesher::new(self.f_max_hz)
+            .resolution(self.resolution_m)
+            .pml(self.pml_cells)
+            .padding(self.air_side_m)
+            .padding_axis(Axis3D::Z, self.air_z_m, self.air_z_m)
+            .courant_number(0.99)
+    }
+
+    /// The geometry, meshed.
+    pub fn compile(&self) -> Result<(SlotAntennaGeometry, DiscreteScene, MeshReport), String> {
+        let geom = self.geometry()?;
+        let (discrete, report) = self.mesher().mesh(&geom.scene)?;
+        Ok((geom, discrete, report))
+    }
+
+    /// 17 far-field frequencies spanning +/- 25% around the half-wave `f_0`.
+    pub fn ntff_freqs_hz(&self) -> Vec<f64> {
+        let f_center = self.half_wave_fr_hz();
+        let f_lo = (0.75 * f_center).max(1.0e9);
+        let f_hi = 1.25 * f_center;
+        let n = 17usize;
+        (0..n)
+            .map(|i| f_lo + (f_hi - f_lo) * (i as f64) / ((n - 1) as f64))
+            .collect()
+    }
+}
+
+/// The slot antenna declared in metres, with the ids of its feed, probe and far-field box.
+pub struct SlotAntennaGeometry {
+    pub scene: ContinuousScene,
+    pub feed: SourceId,
+    pub voltage: ProbeId,
+    pub far_field: FarFieldId,
 }
 
 const SLOT_SPHERE_N_THETA: usize = 49;
@@ -176,116 +205,30 @@ pub struct SlotAntennaScenario {
     dt: f64,
     waveform: Vec<f32>,
     sources: Vec<SourceHandle>,
-    v_probe: ProbeHandle,
+    /// The voltage across the feed gap (identical to the feed edges).
+    v_probe: ScaledProbe,
     ntff_probe: NtffProbeHandle,
     ntff_freqs_hz: Vec<f64>,
     /// Cached `(h_plane_xz_full, e_plane_yz_full, sphere_3d)` GPU far-field cuts from the latest NTFF eval.
     cached_cuts: Mutex<Option<(FarFieldResult, FarFieldResult, Option<FarFieldResult>)>>,
-}
-
-impl SlotAntennaSpec {
-    /// The antenna as a [`UniformScene`]: a PEC plate with a rectangular slot (four sheets around
-    /// the open aperture) and the matched Norton feed resistor across the slot at its centre.
-    pub fn scene(&self) -> Result<UniformScene, String> {
-        self.validate()?;
-        let mut u = UniformScene::cubic(
-            self.grid_size(),
-            self.cell_size_m as f32,
-            PmlConfig::uniform(self.pml_cells),
-        )?;
-        u.courant_number = Some(0.99);
-        let px = self.plate_x_range();
-        let py = self.plate_y_range();
-        let sx = self.slot_x_range();
-        let sy = self.slot_y_range();
-        let zp = self.z_plate();
-
-        let sheets = [
-            (
-                "plate_neg_y",
-                u.sheet_xy(zp, px.clone(), py.start..sy.start),
-            ),
-            ("plate_pos_y", u.sheet_xy(zp, px.clone(), sy.end..py.end)),
-            (
-                "plate_neg_x",
-                u.sheet_xy(zp, px.start..sx.start, sy.clone()),
-            ),
-            ("plate_pos_x", u.sheet_xy(zp, sx.end..px.end, sy.clone())),
-        ];
-        for (label, sheet) in sheets {
-            let id = u.scene.add(Material::pec(), sheet);
-            u.scene.label(id, label);
-        }
-
-        let region = u.edge_region(
-            Axis3D::Y,
-            [self.feed_x(), sy.start, zp],
-            [1, self.slot_width_cells, 1],
-        )?;
-        let id = u.scene.add_load(
-            region,
-            Axis3D::Y,
-            LumpedKind::Resistor(self.z_ref_ohms as f32),
-        );
-        u.scene.label(id, "feed_resistor");
-        Ok(u)
-    }
+    grid_size: Vector3<usize>,
+    z_plate: usize,
 }
 
 impl SlotAntennaScenario {
     pub fn build(spec: SlotAntennaSpec, stream: GpuStream) -> Result<(Simulation, Self), String> {
-        spec.validate()?;
-
-        let sy = spec.slot_y_range();
-        let zp = spec.z_plate();
-        let feed_off = Vector3::new(spec.feed_x() as u32, sy.start as u32, zp as u32);
-        let feed_sz = Vector3::new(1u32, spec.slot_width_cells as u32, 1u32);
-
-        let (setup, _) = spec.scene()?.mesh()?;
-        let dt = setup.dt;
-        let mut sim = setup
-            .bake_simulation(stream)
-            .map_err(|e| e.to_string())?;
-
-        let src = sim
-            .add_source(SourceSpec::new(
-                "slot_feed",
-                feed_off,
-                feed_sz,
-                Axis3D::Y,
-                0.0,
-            ))
-            .map_err(|e| e.to_string())?;
-
-        // Line-voltage probe summing V_y across the feed gap (identical to the feed edges).
+        let (geom, discrete, report) = spec.compile()?;
+        let dt = discrete.dt;
+        let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
+        let src = sim.source(geom.feed).ok_or("feed was not baked")?;
         let v_probe = sim
-            .add_probe(
-                ProbeSpec::line_voltage(
-                    "slot_v",
-                    Axis3D::Y,
-                    feed_off,
-                    spec.slot_width_cells as u32,
-                )
-                .with_batch_size(32),
-            )
-            .map_err(|e| e.to_string())?;
-
-        // 17 NTFF frequencies spanning +/- 25% around half-wave f_0
-        let f_center = spec.half_wave_fr_hz();
-        let f_lo = (0.75 * f_center).max(1.0e9);
-        let f_hi = 1.25 * f_center;
-        let n_ntff = 17usize;
-        let ntff_freqs_hz: Vec<f64> = (0..n_ntff)
-            .map(|i| f_lo + (f_hi - f_lo) * (i as f64) / ((n_ntff - 1) as f64))
-            .collect();
-
+            .probe(geom.voltage)
+            .cloned()
+            .ok_or("feed voltage probe was not baked")?;
         let ntff_probe = sim
-            .add_probe(NtffProbeSpec::inset_from_pml(
-                "slot_ntff",
-                spec.ntff_pml_margin,
-                ntff_freqs_hz.clone(),
-            ))
-            .map_err(|e| e.to_string())?;
+            .far_field(geom.far_field)
+            .cloned()
+            .ok_or("far-field box was not baked")?;
 
         // Broadband Gaussian pulse (amplitude 1.0 A; zero DC tail after ~120 steps)
         let n_wf = spec.recommended_steps.max(400);
@@ -294,14 +237,16 @@ impl SlotAntennaScenario {
         Ok((
             sim,
             Self {
+                ntff_freqs_hz: spec.ntff_freqs_hz(),
                 spec,
                 dt,
                 waveform,
                 sources: vec![src],
                 v_probe,
                 ntff_probe,
-                ntff_freqs_hz,
                 cached_cuts: Mutex::new(None),
+                grid_size: report.grid.size,
+                z_plate: report.grid.nearest_line(Axis3D::Z, 0.0).0,
             },
         ))
     }
@@ -315,12 +260,11 @@ impl SlotAntennaScenario {
     /// `I_src(w)`, the Norton current entering the slot antenna is `I_in = I_src - V_mid / R_s`,
     /// giving `Z_in = V_mid / I_in` and `S11 = (Z_in - R_s) / (Z_in + R_s) = 2 V_mid / (R_s I_src) - 1`.
     fn extract_impedance_spectrum(&self, dt: f64) -> Option<SlotSpectrum> {
-        let hist = self.v_probe.history();
-        let n = hist.len();
+        let v_t: Vec<f64> = self.v_probe.history().into_iter().map(|(_, v)| v).collect();
+        let n = v_t.len();
         if n < 64 {
             return None;
         }
-        let v_t: Vec<f64> = hist.iter().map(|s| s.value as f64).collect();
         let mut i_src_t = vec![0.0f64; n];
         for (k, slot) in i_src_t.iter_mut().enumerate() {
             *slot = self.waveform.get(k).copied().unwrap_or(0.0) as f64;
@@ -470,8 +414,8 @@ impl Scenario for SlotAntennaScenario {
         format!(
             "Half-Wave Slot Antenna ({:.1} GHz, L={:.1} mm, W={:.2} mm)",
             self.spec.half_wave_fr_hz() * 1e-9,
-            self.spec.slot_length_m() * 1e3,
-            self.spec.slot_width_m() * 1e3
+            self.spec.slot_length_m * 1e3,
+            self.spec.slot_width_m * 1e3
         )
     }
 
@@ -480,7 +424,7 @@ impl Scenario for SlotAntennaScenario {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        self.spec.z_plate()
+        self.z_plate
     }
 
     fn recommended_steps(&self) -> usize {
@@ -492,7 +436,7 @@ impl Scenario for SlotAntennaScenario {
     }
 
     fn probes(&self) -> Vec<&ProbeHandle> {
-        vec![&self.v_probe]
+        vec![&self.v_probe.handle]
     }
 
     fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
@@ -561,7 +505,8 @@ impl Scenario for SlotAntennaScenario {
     fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
         let f_theory_ghz = self.spec.half_wave_fr_hz() * 1e-9;
         let booker_r = self.spec.booker_resistance_ohms();
-        let sz = self.spec.grid_size();
+        let sz = self.grid_size;
+        let (plate_x, plate_y) = self.spec.plate_size_m();
 
         let info = vec![
             InfoRow::new(
@@ -571,20 +516,18 @@ impl Scenario for SlotAntennaScenario {
                     sz.x,
                     sz.y,
                     sz.z,
-                    self.spec.cell_size_m * 1e3,
+                    self.spec.resolution_m * 1e3,
                     dt * 1e12
                 ),
             ),
             InfoRow::new(
                 "Slot Geometry",
                 format!(
-                    "L = {:.1} mm ({} cells), W = {:.2} mm ({} cells), Plate = {:.1}×{:.1} mm",
-                    self.spec.slot_length_m() * 1e3,
-                    self.spec.slot_length_cells,
-                    self.spec.slot_width_m() * 1e3,
-                    self.spec.slot_width_cells,
-                    (self.spec.plate_x_len() as f64) * self.spec.cell_size_m * 1e3,
-                    (self.spec.plate_y_len() as f64) * self.spec.cell_size_m * 1e3,
+                    "L = {:.1} mm, W = {:.2} mm, Plate = {:.1}×{:.1} mm",
+                    self.spec.slot_length_m * 1e3,
+                    self.spec.slot_width_m * 1e3,
+                    plate_x * 1e3,
+                    plate_y * 1e3,
                 ),
             ),
             InfoRow::new(
