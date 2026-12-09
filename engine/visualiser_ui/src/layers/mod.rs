@@ -223,7 +223,7 @@ impl SceneComposer {
 
     /// The 4-layer stack of [`Self::default_3d`] with the scene's geometry under it and the
     /// inspector gizmos over it, for the metres frame:
-    /// 1. `Analytical Geometry` (hidden by default)
+    /// 1. `Analytical Geometry` (shown by default; draws nothing until a scene is set)
     /// 2. `Meshed Yee Grid` (hidden by default)
     /// 3. to 5. the field layers
     /// 6. `Inspector Gizmos`
@@ -231,8 +231,7 @@ impl SceneComposer {
     pub fn with_geometry() -> Self {
         let mut composer = Self::default_3d();
         let overlay = composer.layers.pop().expect("default_3d ends with the overlay");
-        let mut geometry = CsgGeomLayer::default();
-        geometry.visible = false;
+        let geometry = CsgGeomLayer::default();
         let mut mesh = YeeGridLayer::default();
         mesh.visible = false;
         composer.layers.insert(0, SceneLayer::Geometry(geometry));

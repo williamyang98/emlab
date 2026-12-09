@@ -44,18 +44,25 @@ pub struct SceneGeometry {
     pub report: MeshReport,
 }
 
-/// Which geometry layers are drawn. Decides what a click in the 3D view picks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Which geometry layers are drawn, which decides what a click in the 3D view picks, and where
+/// the composer's frame starts.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct GeometryViews {
     /// The declared shapes ([`SceneLayer::Geometry`]): clicks pick shapes.
     pub analytical: bool,
     /// The meshed cells ([`SceneLayer::Mesh`]): clicks pick a cell's owner, hovering inspects it.
     pub mesh: bool,
+    /// The composer frame's [`crate::frame::WorldFrame::origin`].
+    pub frame_origin: [f32; 3],
 }
 
 impl GeometryViews {
     pub fn of(composer: &SceneComposer) -> Self {
-        let mut views = Self::default();
+        let origin = composer.frame.origin();
+        let mut views = Self {
+            frame_origin: [origin.x, origin.y, origin.z],
+            ..Self::default()
+        };
         for layer in &composer.layers {
             match layer {
                 SceneLayer::Geometry(l) => views.analytical |= l.visible && l.opacity > 0.0,
@@ -697,6 +704,15 @@ impl GeometryInspector {
         self.selected_op = id.and_then(shape_index);
     }
 
+    /// Scene coordinates minus frame coordinates. The inspector works in the declared scene's
+    /// coordinates, while the composer's metres frame follows the simulation's grid lines, which
+    /// start at zero where the mesh's (padding and PML included) usually start below it.
+    fn scene_offset(&self, frame_origin: Vector3<f32>) -> Vector3<f32> {
+        self.report()
+            .map_or(frame_origin, |r| v32(r.grid.bounds().min))
+            - frame_origin
+    }
+
     /// The cutaway box in metres.
     fn clip_box(&self) -> Option<(Vector3<f64>, Vector3<f64>)> {
         let bounds = self.report()?.grid.bounds();
@@ -787,12 +803,14 @@ impl GeometryInspector {
     /// Handles a click (select) and hover (inspect a cell, mesh view) on the 3D canvas, and
     /// paints the labels and the colour legend over it.
     pub fn on_canvas(&mut self, ui: &egui::Ui, canvas: &SceneCanvas, views: GeometryViews) {
-        let Some(view) = canvas.view else {
+        let Some(mut view) = canvas.view else {
             return;
         };
         if self.geometry.is_none() {
             return;
         }
+        // Rays and projections in scene coordinates.
+        view.position += self.scene_offset(views.frame_origin.into());
         let rect = canvas.rect;
         if canvas.response.clicked()
             && let Some(pos) = canvas.response.interact_pointer_pos()
@@ -1826,7 +1844,15 @@ impl GeometryInspector {
         let push_cell_colors = std::mem::take(&mut self.cell_colors_pending);
         let visuals = self.effective_material_visuals();
         let overrides = self.effective_op_overrides();
-        let mut gizmos = Some(self.build_gizmos().segments);
+        let offset = self.scene_offset(composer.frame.origin());
+        let mut gizmos = self.build_gizmos().segments;
+        for seg in &mut gizmos {
+            for i in 0..3 {
+                seg.a[i] -= offset[i];
+                seg.b[i] -= offset[i];
+            }
+        }
+        let mut gizmos = Some(gizmos);
         let pec_alpha = if self.show_conductors { 1.0 } else { 0.0 };
         for layer in &mut composer.layers {
             match layer {
@@ -1856,9 +1882,12 @@ impl GeometryInspector {
         {
             let grid_size = report.grid.size;
             let camera = &mut composer.camera;
-            composer
-                .frame
-                .focus_camera(camera, grid_size, v32(aabb.min), v32(aabb.max));
+            composer.frame.focus_camera(
+                camera,
+                grid_size,
+                v32(aabb.min) - offset,
+                v32(aabb.max) - offset,
+            );
         }
     }
 
@@ -2254,17 +2283,53 @@ mod tests {
         for views in [
             GeometryViews {
                 analytical: true,
-                mesh: false,
+                ..GeometryViews::default()
             },
             GeometryViews {
-                analytical: false,
                 mesh: true,
+                ..GeometryViews::default()
             },
         ] {
             let id = inspector.pick_at(views, &view, rect, rect.center());
             assert!(id.is_some(), "{views:?}: nothing under the view centre");
         }
         inspector.hovered_cell = inspector.cell_at(&view, rect, rect.center());
+        assert!(inspector.hovered_cell.is_some());
+    }
+
+    #[test]
+    fn picking_through_the_simulation_frame_matches_the_scene_frame() {
+        let mut inspector = inspect(ScenarioId::PatchAntenna10Ghz);
+        let g = inspector.geometry().cloned().unwrap();
+        let composer = simulation_composer(&g);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(400.0, 300.0));
+        let aspect = 400.0 / 300.0;
+        // The same camera as the canvas reports it (frame coordinates), and in scene coordinates.
+        let mut views = GeometryViews::of(&composer);
+        views.analytical = true;
+        let (lo, hi) = composer.frame.bounds(g.report.grid.size);
+        let frame_view = composer.camera.physical_view(lo, hi, aspect);
+        let bounds = g.report.grid.bounds();
+        let scene_view = composer
+            .camera
+            .physical_view(v32(bounds.min), v32(bounds.max), aspect);
+        let mut converted = frame_view;
+        converted.position += inspector.scene_offset(views.frame_origin.into());
+        assert!((converted.position - scene_view.position).magnitude() < 1e-6);
+
+        let mut hits = 0;
+        for (u, v) in [(0.5, 0.5), (0.4, 0.45), (0.6, 0.55), (0.5, 0.4)] {
+            let pos = rect.lerp_inside(egui::vec2(u, v));
+            let picked = inspector.pick_at(views, &converted, rect, pos);
+            assert_eq!(
+                picked,
+                inspector.pick_at(views, &scene_view, rect, pos),
+                "{u}, {v}"
+            );
+            hits += usize::from(picked.is_some());
+        }
+        assert!(hits > 0);
+        inspector.hovered_cell = inspector.cell_at(&converted, rect, rect.center());
         assert!(inspector.hovered_cell.is_some());
     }
 
@@ -2374,27 +2439,57 @@ mod tests {
         assert!(list.is_empty());
     }
 
+    /// A composer in the metres frame of the simulation baked from `g`, whose grid lines start
+    /// at zero (the mesh report's start where the scene's padding and PML do).
+    fn simulation_composer(g: &SceneGeometry) -> SceneComposer {
+        let rebased = |lines: &[f64]| lines.iter().map(|&v| (v - lines[0]) as f32).collect();
+        let lines = &g.report.grid.lines;
+        let mut composer = SceneComposer::with_geometry();
+        composer.frame = crate::frame::WorldFrame::Metres(Arc::new(crate::frame::GridLines {
+            x: rebased(&lines.x),
+            y: rebased(&lines.y),
+            z: rebased(&lines.z),
+        }));
+        composer.set_geometry(Some((&g.scene, &g.discrete, &g.report)));
+        let mut camera = composer.camera;
+        composer.frame.fit_camera(&mut camera, g.report.grid.size);
+        composer.camera = camera;
+        composer
+    }
+
     #[test]
     fn sync_pushes_gizmos_and_focus_into_the_composer() {
         let mut inspector = inspect(ScenarioId::Microstrip50OhmFr4);
         let g = inspector.geometry().cloned().unwrap();
-        let mut composer = SceneComposer::with_geometry();
-        composer.frame = crate::frame::WorldFrame::Metres(Arc::new(crate::frame::GridLines {
-            x: g.report.grid.lines.x.iter().map(|&v| v as f32).collect(),
-            y: g.report.grid.lines.y.iter().map(|&v| v as f32).collect(),
-            z: g.report.grid.lines.z.iter().map(|&v| v as f32).collect(),
-        }));
-        composer.set_geometry(Some((&g.scene, &g.discrete, &g.report)));
+        assert!(
+            g.report.grid.bounds().min.x < -1e-4,
+            "the mesh starts below the scene origin, so frames differ"
+        );
+        let mut composer = simulation_composer(&g);
         inspector.sync_composer(&mut composer);
-        let gizmo_count = composer
+        let segments = composer
             .layers
             .iter()
             .find_map(|l| match l {
-                SceneLayer::Gizmos(l) => Some(l.segments.len()),
+                SceneLayer::Gizmos(l) => Some(l.segments.clone()),
                 _ => None,
             })
             .unwrap();
-        assert!(gizmo_count > 0);
+        assert!(!segments.is_empty());
+        // The domain box spans the frame from its origin (ruler ticks stick out below it, so
+        // check the far corner).
+        let size = v32(g.report.grid.bounds().max - g.report.grid.bounds().min);
+        for i in 0..3 {
+            let hi = segments
+                .iter()
+                .flat_map(|s| [s.a[i], s.b[i]])
+                .fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                (hi - size[i]).abs() < 1e-6 * (1.0 + size[i]),
+                "axis {i}: {hi} vs {}",
+                size[i]
+            );
+        }
 
         let before = composer.camera;
         inspector.focus = Some(inspector.painter_ops[0].aabb);

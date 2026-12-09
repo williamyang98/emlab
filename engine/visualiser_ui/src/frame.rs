@@ -80,14 +80,32 @@ impl WorldFrame {
         }
     }
 
+    /// The world position of node `(0, 0, 0)`. A simulation's grid lines start at zero, while a
+    /// mesh report keeps the declared scene's coordinates, so geometry drawn in this frame is
+    /// shifted by the difference (see [`crate::geometry_inspector`]).
+    pub fn origin(&self) -> Vector3<f32> {
+        match self {
+            Self::Cells => Vector3::new(0.0, 0.0, 0.0),
+            Self::Metres(lines) => Vector3::new(lines.x[0], lines.y[0], lines.z[0]),
+        }
+    }
+
     /// The world box of a grid of `grid_size` cells.
     pub fn bounds(&self, grid_size: Vector3<usize>) -> (Vector3<f32>, Vector3<f32>) {
         let n = Vector3::new(grid_size.x as f32, grid_size.y as f32, grid_size.z as f32);
         match self {
             Self::Cells => (Vector3::new(0.0, 0.0, 0.0), n),
             Self::Metres(lines) => (
-                Vector3::new(lines.coord(0, 0.0), lines.coord(1, 0.0), lines.coord(2, 0.0)),
-                Vector3::new(lines.coord(0, n.x), lines.coord(1, n.y), lines.coord(2, n.z)),
+                Vector3::new(
+                    lines.coord(0, 0.0),
+                    lines.coord(1, 0.0),
+                    lines.coord(2, 0.0),
+                ),
+                Vector3::new(
+                    lines.coord(0, n.x),
+                    lines.coord(1, n.y),
+                    lines.coord(2, n.z),
+                ),
             ),
         }
     }
@@ -167,7 +185,16 @@ impl WorldFrame {
         far: f32,
     ) -> Matrix4<f32> {
         let (position, forward, right, up) = self.basis(camera, grid_size);
-        view_proj_from_basis(position, forward, right, up, camera.fov_rad(), aspect, near, far)
+        view_proj_from_basis(
+            position,
+            forward,
+            right,
+            up,
+            camera.fov_rad(),
+            aspect,
+            near,
+            far,
+        )
     }
 
     /// Frames a grid of `grid_size` cells while keeping `yaw`, `pitch`, and `fov_deg`.
@@ -237,7 +264,10 @@ mod tests {
         let f = WorldFrame::Cells;
         let p = Vector3::new(1.5, 2.0, -0.5);
         assert_eq!(f.to_world(p), p);
-        assert_eq!(f.bounds(Vector3::new(3, 1, 2)).1, Vector3::new(3.0, 1.0, 2.0));
+        assert_eq!(
+            f.bounds(Vector3::new(3, 1, 2)).1,
+            Vector3::new(3.0, 1.0, 2.0)
+        );
         assert_eq!(f.camera_scale(Vector3::new(3, 1, 2)), 1.0);
     }
 
@@ -245,12 +275,21 @@ mod tests {
     fn metres_follow_the_graded_lines() {
         let f = graded();
         let size = Vector3::new(3, 1, 2);
-        assert_eq!(f.bounds(size), (Vector3::new(0.0, -1.0, 2.0), Vector3::new(7.0, 1.0, 3.0)));
+        assert_eq!(
+            f.bounds(size),
+            (Vector3::new(0.0, -1.0, 2.0), Vector3::new(7.0, 1.0, 3.0))
+        );
         // Inside a cell: linear between its lines.
-        assert_eq!(f.to_world(Vector3::new(1.5, 0.5, 1.0)), Vector3::new(2.0, 0.0, 2.5));
+        assert_eq!(
+            f.to_world(Vector3::new(1.5, 0.5, 1.0)),
+            Vector3::new(2.0, 0.0, 2.5)
+        );
         assert_eq!(f.to_world(Vector3::new(2.25, 0.0, 2.0)).x, 4.0);
         // Outside: the end cell's width.
-        assert_eq!(f.to_world(Vector3::new(-1.0, 2.0, 3.0)), Vector3::new(-1.0, 3.0, 3.5));
+        assert_eq!(
+            f.to_world(Vector3::new(-1.0, 2.0, 3.0)),
+            Vector3::new(-1.0, 3.0, 3.5)
+        );
         // The longest side (x, 7 m) maps to 10 camera units.
         assert!((f.camera_scale(size) - 0.7).abs() < 1e-6);
     }
@@ -268,7 +307,12 @@ mod tests {
         assert!((center - pos).normalize().dot(forward) > 0.999);
         assert!((center - pos).magnitude() > (hi - lo).magnitude() * 0.5);
 
-        f.focus_camera(&mut cam, size, Vector3::new(1.0, -1.0, 2.0), Vector3::new(3.0, 1.0, 3.0));
+        f.focus_camera(
+            &mut cam,
+            size,
+            Vector3::new(1.0, -1.0, 2.0),
+            Vector3::new(3.0, 1.0, 3.0),
+        );
         let (pos, forward, _, _) = f.basis(&cam, size);
         let target = Vector3::new(2.0, 0.0, 2.5);
         assert!((target - pos).normalize().dot(forward) > 0.999);

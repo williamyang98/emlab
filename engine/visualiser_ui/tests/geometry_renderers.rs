@@ -385,7 +385,18 @@ fn composer_stacks_geometry_mesh_and_gizmos_in_metres() {
         composer.set_geometry(Some((&scene, &discrete, &report)));
         let bg = [5, 8, 15];
 
-        // Hidden by default: only the fields draw.
+        // Analytical geometry is shown by default, the mesh hidden. With both hidden, only the
+        // fields draw.
+        for layer in &mut composer.layers {
+            match layer {
+                SceneLayer::Geometry(l) => {
+                    assert!(l.visible);
+                    l.visible = false;
+                }
+                SceneLayer::Mesh(l) => assert!(!l.visible),
+                _ => {}
+            }
+        }
         sim.render(&mut composer, &target).unwrap();
         let fields = non_background_pixels(&target.read_to_cpu(&sim.stream()).unwrap().await.unwrap().pixels, bg);
 
