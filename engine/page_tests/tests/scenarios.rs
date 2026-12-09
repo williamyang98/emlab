@@ -302,3 +302,67 @@ async fn scenario_driver_serves_cached_scene_geometry() {
     let mut cells = ScenarioDriver::new(device, queue, ScenarioId::LumpedRcStep).unwrap();
     assert!(cells.scene_geometry().is_none());
 }
+
+#[pollster::test]
+async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
+    use ec_fdtd_scenarios::{
+        cases::terminated_line::mesh_convergence_checks, report::MetricStatus,
+    };
+    use page_tests::mesh_comparison;
+
+    let (device, queue) = get_test_harness().await;
+    let driver = ScenarioDriver::new(
+        device.clone(),
+        queue.clone(),
+        ScenarioId::MeshConvergenceGraded,
+    )
+    .expect("mesh convergence driver");
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
+    ui_app.set_steps_per_frame(512);
+    let egui_ctx = egui::Context::default();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        egui_wgpu::RendererOptions::default(),
+    );
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+
+    ui_app.driver_mut().start_mesh_comparison();
+    assert!(ui_app.driver().is_suite_running());
+    assert!(ui_app.driver().shows_mesh_comparison());
+
+    // Every frame draws the comparison tab (table, checks and chart) while the meshes run.
+    for _ in 0..2000 {
+        let _ = device.poll(wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: None,
+        });
+        let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+        out.textures_delta.clear();
+        if !ui_app.driver().is_suite_running() {
+            break;
+        }
+    }
+    assert!(!ui_app.driver().is_suite_running(), "meshes should finish");
+    assert!(ui_app.driver().shows_mesh_comparison());
+
+    for id in mesh_comparison::mesh_scenarios() {
+        let rec = ui_app.driver().record_for(id);
+        assert_eq!(rec.state, ScenarioRunState::Passed, "{}", id.label());
+    }
+    let points = ui_app.driver().mesh_convergence_points();
+    assert_eq!(points.len(), 5);
+    assert!(points.iter().all(|p| p.measured_ohms.is_some()));
+    let checks = mesh_convergence_checks(&points);
+    assert!(
+        checks.iter().all(|c| c.status == MetricStatus::Pass),
+        "{checks:#?}"
+    );
+
+    // The spectrum chart draws too.
+    ui_app
+        .driver_mut()
+        .set_mesh_chart(mesh_comparison::MeshChart::Spectrum);
+    let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+    out.textures_delta.clear();
+}

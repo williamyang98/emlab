@@ -7,6 +7,7 @@ description = "Interactive RF & physics validation tests page for Impedance Lab 
 [dependencies]
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+egui_extras = { workspace = true }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 log = { workspace = true }

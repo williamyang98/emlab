@@ -24,11 +24,14 @@ use ec_fdtd_scenarios::{
         phased_array::{ArrayTaper, PhasedArraySpec},
         planar_phased_array::PlanarPhasedArraySpec,
         stepped_sparams::SteppedMicrostripSpec,
+        terminated_line::{LineMeshKind, MeshConvergencePoint, TerminatedLineSpec},
     },
     report::{MetricStatus, PolarPlotData, RadiationPattern3D, ScenarioReport},
     setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
+
+use crate::mesh_comparison::{self, MeshChart, MeshRow};
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 
 use visualiser_ui::{
@@ -72,6 +75,8 @@ pub struct ScenarioRunRecord {
     pub report: Option<ScenarioReport>,
     pub polar_plots: Vec<PolarPlotData>,
     pub radiation_pattern: Option<RadiationPattern3D>,
+    /// What a mesh-convergence scenario measured, for comparing meshes.
+    pub mesh_convergence: Option<MeshConvergencePoint>,
 }
 
 impl ScenarioRunRecord {
@@ -84,6 +89,7 @@ impl ScenarioRunRecord {
             report: None,
             polar_plots: Vec::new(),
             radiation_pattern: None,
+            mesh_convergence: None,
         }
     }
 
@@ -176,6 +182,9 @@ pub struct ScenarioDriver {
     last_ntff_eval_step: usize,
     live_ntff_frame_counter: usize,
     selected_plot_idx: usize,
+    /// The bottom panel shows the mesh comparison instead of a plot (mesh scenarios only).
+    mesh_tab: bool,
+    mesh_chart: MeshChart,
     grid_rebind_needed: bool,
     records: Vec<ScenarioRunRecord>,
     suite_runner: Option<SuiteRunner>,
@@ -238,6 +247,8 @@ impl ScenarioDriver {
             last_ntff_eval_step: 0,
             live_ntff_frame_counter: 0,
             selected_plot_idx: 0,
+            mesh_tab: false,
+            mesh_chart: MeshChart::default(),
             grid_rebind_needed: false,
             records,
             suite_runner: None,
@@ -334,6 +345,30 @@ impl ScenarioDriver {
         self.start_suite_queue(ScenarioId::ALL.to_vec(), true);
     }
 
+    /// Runs every mesh of the terminated line and shows their comparison.
+    pub fn start_mesh_comparison(&mut self) {
+        self.start_suite_queue(mesh_comparison::mesh_scenarios(), false);
+        self.mesh_tab = true;
+    }
+
+    /// What every mesh-convergence scenario has measured so far, in catalogue order.
+    pub fn mesh_convergence_points(&self) -> Vec<MeshConvergencePoint> {
+        self.records
+            .iter()
+            .filter_map(|r| r.mesh_convergence.clone())
+            .collect()
+    }
+
+    /// Picks the chart the mesh comparison shows.
+    pub fn set_mesh_chart(&mut self, chart: MeshChart) {
+        self.mesh_chart = chart;
+    }
+
+    /// Whether the bottom panel shows the mesh comparison.
+    pub fn shows_mesh_comparison(&self) -> bool {
+        self.mesh_tab && mesh_comparison::is_mesh_scenario(self.selected_id)
+    }
+
     /// Starts a non-blocking sequential run over scenarios that previously failed or errored.
     pub fn start_rerun_failed(&mut self) {
         let failed: Vec<ScenarioId> = self
@@ -377,6 +412,7 @@ impl ScenarioDriver {
                 rec.state = ScenarioRunState::Queued;
                 rec.steps_completed = 0;
                 rec.report = None;
+                rec.mesh_convergence = None;
             }
         } else {
             for &id in &queue {
@@ -384,6 +420,7 @@ impl ScenarioDriver {
                 rec.state = ScenarioRunState::Queued;
                 rec.steps_completed = 0;
                 rec.report = None;
+                rec.mesh_convergence = None;
             }
         }
 
@@ -580,10 +617,12 @@ impl ScenarioDriver {
         }
 
         let target = self.built.target_steps();
+        let mesh_point = self.built.mesh_convergence();
         let rec = &mut self.records[scenario_index(self.selected_id)];
         rec.steps_completed = cur_step;
         rec.target_steps = target;
         rec.report = Some(self.last_report.clone());
+        rec.mesh_convergence = mesh_point;
         rec.polar_plots = self.last_polar_plots.clone();
         rec.radiation_pattern = self.last_radiation_pattern.clone();
 
@@ -1145,15 +1184,25 @@ impl SimulationDriver for ScenarioDriver {
         ui.horizontal(|ui| {
             ui.strong(format!("Live Plots — {}", self.selected_id.label()));
             ui.separator();
-            for (idx, plot) in self.last_report.plots.iter().enumerate() {
-                ui.selectable_value(&mut self.selected_plot_idx, idx, &plot.title);
+            let mesh_tab = self.shows_mesh_comparison();
+            let titles = self.last_report.plots.iter().map(|p| &p.title);
+            let polar_titles = self.last_polar_plots.iter().map(|p| &p.title);
+            for (idx, title) in titles.chain(polar_titles).enumerate() {
+                if ui
+                    .selectable_label(!mesh_tab && self.selected_plot_idx == idx, title)
+                    .clicked()
+                {
+                    self.selected_plot_idx = idx;
+                    self.mesh_tab = false;
+                }
             }
-            for (p_idx, polar) in self.last_polar_plots.iter().enumerate() {
-                ui.selectable_value(
-                    &mut self.selected_plot_idx,
-                    n_cartesian + p_idx,
-                    &polar.title,
-                );
+            if mesh_comparison::is_mesh_scenario(self.selected_id)
+                && ui
+                    .selectable_label(mesh_tab, "📊 Mesh comparison")
+                    .on_hover_text("This line on every mesh: table, checks and charts")
+                    .clicked()
+            {
+                self.mesh_tab = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 render_overall_badge(ui, &self.last_report);
@@ -1162,7 +1211,27 @@ impl SimulationDriver for ScenarioDriver {
         });
         ui.separator();
 
-        if let Some(plot_data) = self.last_report.plots.get(self.selected_plot_idx) {
+        if self.shows_mesh_comparison() {
+            let rows: Vec<MeshRow<'_>> = self
+                .records
+                .iter()
+                .filter(|r| mesh_comparison::is_mesh_scenario(r.id))
+                .map(|r| MeshRow::new(r.id, &r.state, r.mesh_convergence.as_ref()))
+                .collect();
+            let focus = mesh_comparison::render_comparison(
+                ui,
+                &rows,
+                self.selected_id,
+                &mut self.mesh_chart,
+            );
+            if let Some(id) = focus
+                && id != self.selected_id
+                && self.focus_scenario(id).is_ok()
+            {
+                self.mesh_tab = true;
+                ui.ctx().request_repaint();
+            }
+        } else if let Some(plot_data) = self.last_report.plots.get(self.selected_plot_idx) {
             let plot_id = format!(
                 "scenario_plot:{:?}:{}",
                 self.selected_id, self.selected_plot_idx
@@ -1343,6 +1412,7 @@ impl ScenarioDriver {
         // Collect actions to execute after immutable iteration over records.
         let mut focus_request: Option<ScenarioId> = None;
         let mut run_one_request: Option<ScenarioId> = None;
+        let mut compare_meshes_request = false;
 
         egui::ScrollArea::vertical()
             .id_salt("scenario_driver:suite_overview_scroll")
@@ -1371,7 +1441,20 @@ impl ScenarioDriver {
                         if !last_category.is_empty() {
                             ui.add_space(4.0);
                         }
-                        ui.strong(cat);
+                        if cat == mesh_comparison::CATEGORY {
+                            ui.horizontal(|ui| {
+                                ui.strong(cat);
+                                if ui
+                                    .small_button("▶ Run & compare")
+                                    .on_hover_text("Run every mesh and show the comparison table and charts")
+                                    .clicked()
+                                {
+                                    compare_meshes_request = true;
+                                }
+                            });
+                        } else {
+                            ui.strong(cat);
+                        }
                         last_category = cat;
                     }
 
@@ -1493,7 +1576,11 @@ impl ScenarioDriver {
                 }
             });
 
-        if let Some(id) = run_one_request {
+        if compare_meshes_request {
+            self.start_mesh_comparison();
+            grid_changed = true;
+            ui.ctx().request_repaint();
+        } else if let Some(id) = run_one_request {
             if self.focus_and_run_scenario(id).is_ok() {
                 grid_changed = true;
                 ui.ctx().request_repaint();
@@ -1510,6 +1597,7 @@ impl ScenarioDriver {
 
     fn render_focused_test(&mut self, ui: &mut egui::Ui) -> bool {
         let mut grid_changed = false;
+        let mut compare_meshes = false;
 
         ui.horizontal(|ui| {
             if ui.button("← Suite Overview").clicked() {
@@ -1603,6 +1691,38 @@ impl ScenarioDriver {
 
                 ui.add_space(4.0);
 
+                if mesh_comparison::is_mesh_scenario(self.selected_id) {
+                    egui::CollapsingHeader::new("Mesh Comparison")
+                        .id_salt("scenario_driver:mesh_comparison")
+                        .default_open(true)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .button("▶ Run all meshes")
+                                    .on_hover_text("Run every mesh of this line in turn")
+                                    .clicked()
+                                {
+                                    compare_meshes = true;
+                                }
+                                if ui
+                                    .button("📊 Show comparison")
+                                    .on_hover_text("Table and charts in the bottom panel")
+                                    .clicked()
+                                {
+                                    self.mesh_tab = true;
+                                }
+                            });
+                            let rows: Vec<MeshRow<'_>> = self
+                                .records
+                                .iter()
+                                .filter(|r| mesh_comparison::is_mesh_scenario(r.id))
+                                .map(|r| MeshRow::new(r.id, &r.state, r.mesh_convergence.as_ref()))
+                                .collect();
+                            mesh_comparison::render_checks(ui, &rows);
+                        });
+                    ui.add_space(4.0);
+                }
+
                 // 2. Setup information
                 egui::CollapsingHeader::new("Setup Information")
                     .id_salt("scenario_driver:info")
@@ -1672,6 +1792,12 @@ impl ScenarioDriver {
                     });
             });
 
+        if compare_meshes {
+            self.start_mesh_comparison();
+            grid_changed = true;
+            ui.ctx().request_repaint();
+        }
+
         grid_changed
     }
 }
@@ -1710,6 +1836,11 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::PlanarArraySteered30x45 => "4×4 horizontal microstrip patch array on Rogers RO4350B + ground plane: 2D steered (θ₀=30°, φ₀=45°)",
         ScenarioId::PatchAntenna10Ghz => "10 GHz inset-fed patch (εr=2.2): S11 <= -10 dB & GPU NTFF directivity ~7.5 dBi",
         ScenarioId::SlotAntenna10Ghz => "10 GHz half-wave slot (Babinet dual): Booker Z_in ~485 Ω, bidirectional ±Z NTFF",
+        ScenarioId::MeshConvergenceGraded => "The scenarios' graded mesh: 50 Ω-terminated line, Z0 vs Hammerstad-Jensen (±5%)",
+        ScenarioId::MeshConvergenceFiner => "Graded at 0.1 mm: Z0 within 2.5% of Hammerstad-Jensen",
+        ScenarioId::MeshConvergenceCoarser => "Graded at 0.4 mm, two cells across the substrate: Z0 within 10%",
+        ScenarioId::MeshConvergenceAggressive => "Ratio-2 grading, 10 cells/λ: same Z0 as the scenarios' mesh with fewer cells",
+        ScenarioId::MeshConvergenceUniform => "Uniform 0.2 mm: same Z0 as the scenarios' mesh",
     }
 }
 
@@ -1795,7 +1926,40 @@ fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
         ScenarioConfig::PlanarPhasedArray(c) => render_planar_phased_array_editor(ui, c),
         ScenarioConfig::PatchAntenna(c) => render_patch_antenna_editor(ui, c),
         ScenarioConfig::SlotAntenna(c) => render_slot_antenna_editor(ui, c),
+        ScenarioConfig::TerminatedLine(c) => render_terminated_line_editor(ui, c),
     }
+}
+
+fn render_terminated_line_editor(ui: &mut egui::Ui, spec: &mut TerminatedLineSpec) {
+    egui::Grid::new("cfg:terminated_line")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Mesh");
+            egui::ComboBox::from_id_salt("cfg:terminated_line:mesh")
+                .selected_text(spec.mesh.label())
+                .show_ui(ui, |ui| {
+                    for kind in LineMeshKind::ALL {
+                        ui.selectable_value(&mut spec.mesh, kind, kind.label());
+                    }
+                });
+            ui.end_row();
+
+            ui.label("Resolution (mm)");
+            let mut r_mm = spec.resolution_m * 1e3;
+            if ui
+                .add(egui::DragValue::new(&mut r_mm).speed(0.01).range(0.05..=0.8))
+                .changed()
+            {
+                spec.resolution_m = r_mm * 1e-3;
+            }
+            ui.end_row();
+        });
+    ui.weak(format!(
+        "FR-4 line, {:.1} mm trace on {:.1} mm substrate, 50 Ω at both ends. Allowed Z0 error at this resolution: ±{:.1}%.",
+        TerminatedLineSpec::TRACE_WIDTH_M * 1e3,
+        TerminatedLineSpec::SUBSTRATE_HEIGHT_M * 1e3,
+        100.0 * spec.z0_tolerance()
+    ));
 }
 
 fn render_slot_antenna_editor(ui: &mut egui::Ui, cfg: &mut SlotAntennaSpec) {

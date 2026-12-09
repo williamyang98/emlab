@@ -2304,6 +2304,7 @@ dependencies = [
  "ec_fdtd_scenarios",
  "egui",
  "egui-wgpu",
+ "egui_extras",
  "egui_plot",
  "gpu_common",
  "log",

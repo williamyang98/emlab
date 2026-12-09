@@ -36,6 +36,7 @@ use crate::{
         planar_phased_array::{PlanarPhasedArrayScenario, PlanarPhasedArraySpec},
         slot_antenna::{SlotAntennaScenario, SlotAntennaSpec},
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
+        terminated_line::{MeshConvergencePoint, TerminatedLineScenario, TerminatedLineSpec},
     },
     report::{PolarPlotData, RadiationPattern3D, ScenarioReport},
     setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
@@ -138,6 +139,10 @@ pub trait Scenario {
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
         None
     }
+    /// What this mesh of the terminated line measured, for the mesh-convergence comparison.
+    fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
+        None
+    }
 }
 
 /// Catalog identifier for every built-in scenario selectable in tests and the visualiser UI.
@@ -175,10 +180,15 @@ pub enum ScenarioId {
     PlanarArraySteered30x45,
     PatchAntenna10Ghz,
     SlotAntenna10Ghz,
+    MeshConvergenceGraded,
+    MeshConvergenceFiner,
+    MeshConvergenceCoarser,
+    MeshConvergenceAggressive,
+    MeshConvergenceUniform,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 37] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -211,6 +221,11 @@ impl ScenarioId {
         Self::PlanarArraySteered30x45,
         Self::PatchAntenna10Ghz,
         Self::SlotAntenna10Ghz,
+        Self::MeshConvergenceGraded,
+        Self::MeshConvergenceFiner,
+        Self::MeshConvergenceCoarser,
+        Self::MeshConvergenceAggressive,
+        Self::MeshConvergenceUniform,
     ];
 
     pub fn category(self) -> &'static str {
@@ -246,6 +261,11 @@ impl ScenarioId {
             | Self::PlanarArrayBroadside
             | Self::PlanarArraySteered30x45 => "6. Phased Array Antennas",
             Self::PatchAntenna10Ghz | Self::SlotAntenna10Ghz => "7. Antennas (NTFF)",
+            Self::MeshConvergenceGraded
+            | Self::MeshConvergenceFiner
+            | Self::MeshConvergenceCoarser
+            | Self::MeshConvergenceAggressive
+            | Self::MeshConvergenceUniform => "8. Mesh Convergence",
         }
     }
 
@@ -283,6 +303,11 @@ impl ScenarioId {
             Self::PlanarArraySteered30x45 => "2D Planar Patch Array: Steered (30°, 45°)",
             Self::PatchAntenna10Ghz => "Patch Antenna: 10 GHz Inset-Fed (NTFF)",
             Self::SlotAntenna10Ghz => "Slot Antenna: 10 GHz Half-Wave (NTFF)",
+            Self::MeshConvergenceGraded => "Mesh Convergence: Graded 0.2 mm (scenarios)",
+            Self::MeshConvergenceFiner => "Mesh Convergence: Graded 0.1 mm (finer)",
+            Self::MeshConvergenceCoarser => "Mesh Convergence: Graded 0.4 mm (coarser)",
+            Self::MeshConvergenceAggressive => "Mesh Convergence: Aggressive grading 0.2 mm",
+            Self::MeshConvergenceUniform => "Mesh Convergence: Uniform 0.2 mm",
         }
     }
 
@@ -381,6 +406,19 @@ impl ScenarioId {
             Self::SlotAntenna10Ghz => {
                 ScenarioConfig::SlotAntenna(SlotAntennaSpec::free_space_10ghz())
             }
+            Self::MeshConvergenceGraded => {
+                ScenarioConfig::TerminatedLine(TerminatedLineSpec::scenarios_mesh())
+            }
+            Self::MeshConvergenceFiner => ScenarioConfig::TerminatedLine(TerminatedLineSpec::finer()),
+            Self::MeshConvergenceCoarser => {
+                ScenarioConfig::TerminatedLine(TerminatedLineSpec::coarser())
+            }
+            Self::MeshConvergenceAggressive => {
+                ScenarioConfig::TerminatedLine(TerminatedLineSpec::aggressive())
+            }
+            Self::MeshConvergenceUniform => {
+                ScenarioConfig::TerminatedLine(TerminatedLineSpec::uniform())
+            }
         }
     }
 }
@@ -402,6 +440,7 @@ pub enum ScenarioConfig {
     PlanarPhasedArray(PlanarPhasedArraySpec),
     PatchAntenna(PatchAntennaSpec),
     SlotAntenna(SlotAntennaSpec),
+    TerminatedLine(TerminatedLineSpec),
 }
 
 /// A scenario's declared scene with the mesh it bakes: the scene, its discrete form, and the
@@ -429,6 +468,7 @@ impl ScenarioConfig {
             Self::PlanarPhasedArray(c) => scene!(c.compile()),
             Self::PatchAntenna(c) => scene!(c.compile()),
             Self::SlotAntenna(c) => scene!(c.compile()),
+            Self::TerminatedLine(c) => scene!(c.compile()),
             Self::Dipole(_)
             | Self::CpmlLine(_)
             | Self::LumpedRc(_)
@@ -498,6 +538,10 @@ impl ScenarioConfig {
             }
             Self::SlotAntenna(c) => {
                 let (s, sc) = SlotAntennaScenario::build(c, stream)?;
+                (s, Box::new(sc))
+            }
+            Self::TerminatedLine(c) => {
+                let (s, sc) = TerminatedLineScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
         };
@@ -725,6 +769,11 @@ impl BuiltScenario {
     /// Returns the latest full-sphere 3D far-field radiation pattern, if available.
     pub fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
         self.scenario.radiation_pattern_3d()
+    }
+
+    /// What this mesh of the terminated line measured, if it is one.
+    pub fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
+        self.scenario.mesh_convergence()
     }
 
     /// Flushes partial GPU probe batches, awaits all in-flight readbacks for the scenario's
