@@ -11,6 +11,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
+use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::substrate;
 use crate::{
     Scenario,
@@ -61,7 +62,8 @@ pub struct LumpedLoadSpec {
     /// Highest frequency the launch pulse excites (Hz). The reflection is read over
     /// `0.04..0.14 f_max`.
     pub f_max_hz: f64,
-    /// Cell width in the substrate (m); the air above is graded coarser.
+    /// Cell width at the trace and through the substrate under it (m); elsewhere the cells are
+    /// graded coarser (see [`crate::line_mesh`]).
     pub resolution_m: f64,
 }
 
@@ -211,11 +213,25 @@ impl LumpedLoadSpec {
         }
     }
 
-    /// `resolution_m` cells in the substrate, the board running into the PML in `x` and `y`, and
-    /// air below and above it in `z`.
+    /// `resolution_m` cells at the trace, the launch, and the termination and graded cells
+    /// elsewhere ([`line_mesher`]), the board running into the PML in `x` and `y`, and air below
+    /// and above it in `z`.
     pub fn mesher(&self) -> Mesher {
-        Mesher::new(self.f_max_hz)
-            .resolution(self.resolution_m)
+        let h = self.substrate_height_m;
+        let y0 = Self::SIDE_MARGIN_M;
+        let trace = [(y0, y0 + self.trace_width_m)];
+        let load_x = self.port_x() + Self::LOAD_FROM_PORT_M;
+        let along: &[f64] = match self.load {
+            LumpedLoadKind::InfiniteCpml => &[Self::LAUNCH_X_M],
+            LumpedLoadKind::Resistor(_) | LumpedLoadKind::PecShort => &[Self::LAUNCH_X_M, load_x],
+        };
+        let features = LineFeatures {
+            stack_z: (0.0, h),
+            traces_y: &trace,
+            along_x: along,
+            reach_m: h,
+        };
+        line_mesher(self.f_max_hz, self.epsilon_r, self.resolution_m, &features)
             .pml(10)
             .pml_axis(Axis3D::Z, 8)
             .padding_axis(Axis3D::Z, Self::AIR_BELOW_M, Self::AIR_ABOVE_M)

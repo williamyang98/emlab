@@ -236,8 +236,9 @@ async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
     let dipole_zoom = viewer.camera_zoom();
     assert!((dipole_zoom - (2.0 / 32.0)).abs() < 1e-5);
 
-    // Switching to a shorter, millimeter-scale microstrip grid clamps z_slice and rescales zoom.
-    // A 6.4 mm board meshed at 0.2 mm with 4 PML cells: 40 cells (8 mm) along x.
+    // Switching to a shorter, millimeter-scale microstrip grid clamps z_slice and rescales zoom
+    // to the board's physical length. A 6.4 mm board meshed at 0.2 mm at the trace and graded
+    // coarser along it, with 4 PML cells: fewer than the 40 uniform cells along x.
     let (_, pcb_setup, _) = SingleEndedPairConfig {
         board: MicrostripBoard {
             length_m: 6.4e-3,
@@ -259,10 +260,13 @@ async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
         .unwrap();
 
     let pcb_size = pcb_sim.size();
-    assert!(pcb_size.z < 20 && pcb_size.x == 40, "{pcb_size:?}");
-    viewer.set_field_data(pcb_sim.field_data());
+    assert!(pcb_size.z < 20 && pcb_size.x < 40, "{pcb_size:?}");
+    let pcb_data = pcb_sim.field_data();
+    let length = pcb_data.x_lines_cpu[pcb_size.x] - pcb_data.x_lines_cpu[0];
+    assert!(length > 8.0e-3 - 1e-6, "the board plus its PML: {length}");
+    viewer.set_field_data(pcb_data);
     assert_eq!(viewer.z_slice(), pcb_size.z - 1);
-    let expected_pcb_zoom = 2.0 / (40.0 * 0.2e-3);
+    let expected_pcb_zoom = 2.0 / length;
     assert!(
         (viewer.camera_zoom() - expected_pcb_zoom).abs() < 1e-3 * expected_pcb_zoom,
         "expected zoom {expected_pcb_zoom}, got {}",

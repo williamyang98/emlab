@@ -6,6 +6,7 @@
 //!   (both desktop and WASM).
 
 pub mod cases;
+pub mod line_mesh;
 pub mod materials;
 pub mod report;
 pub mod rf_math;

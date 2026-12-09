@@ -13,6 +13,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
+use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::{
     Scenario,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
@@ -36,7 +37,8 @@ pub struct MicrostripSpec {
     pub conductor_sigma: f32,
     /// Highest frequency the launch pulse excites. The checks read fractions of it.
     pub f_max_hz: f64,
-    /// Cell width in the substrate; the air above is graded coarser.
+    /// Cell width at the traces and through the substrate under them; elsewhere the cells are
+    /// graded coarser (see [`crate::line_mesh`]).
     pub resolution_m: f64,
     /// PML cells on the `x`, `y` and `z` faces.
     pub pml_cells: [usize; 3],
@@ -320,11 +322,19 @@ impl MicrostripSpec {
         })
     }
 
-    /// `resolution_m` cells in the substrate, PML on every face, and air padding only in `z`.
+    /// `resolution_m` cells at the trace and graded cells elsewhere ([`line_mesher`]), PML on
+    /// every face, and air padding only in `z`.
     pub fn mesher(&self) -> Mesher {
         let [px, py, pz] = self.pml_cells;
-        Mesher::new(self.f_max_hz)
-            .resolution(self.resolution_m)
+        let (h, t) = (self.substrate_height_m, self.metal_thickness_m);
+        let trace = [(self.side_margin_m, self.side_margin_m + self.trace_width_m)];
+        let features = LineFeatures {
+            stack_z: (-t, h + t),
+            traces_y: &trace,
+            along_x: &[self.launch_x_m],
+            reach_m: h,
+        };
+        line_mesher(self.f_max_hz, self.epsilon_r, self.resolution_m, &features)
             .pml_axis(Axis3D::X, px)
             .pml_axis(Axis3D::Y, py)
             .pml_axis(Axis3D::Z, pz)

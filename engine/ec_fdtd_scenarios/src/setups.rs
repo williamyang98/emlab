@@ -10,6 +10,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::Axis3D;
 
+use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::rf_math::C0_SI;
 use crate::materials::{conductor, substrate};
 
@@ -47,7 +48,8 @@ impl Default for DipoleConfig {
 /// the `x` and `y` faces, so the line is matched at both ends.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MicrostripBoard {
-    /// Cell width in the substrate; the air above the traces is graded coarser.
+    /// Cell width at the traces and through the substrate under them; elsewhere the cells are
+    /// graded coarser (see [`crate::line_mesh`]).
     pub resolution_m: f64,
     /// Board length (along the line) inside the PML.
     pub length_m: f64,
@@ -149,6 +151,7 @@ impl MicrostripBoard {
         scene.label(id, "substrate");
         let x = self.launch_x_m;
         let mut launches = Vec::with_capacity(traces_y.len());
+        let traces: Vec<(f64, f64)> = traces_y.iter().map(|&(_, y)| y).collect();
         for &(label, (y0, y1)) in traces_y {
             let id = scene.add(metal.clone(), Shape::cuboid([0.0, y0, h], [lx, y1, h + t]));
             scene.label(id, label);
@@ -172,17 +175,25 @@ impl MicrostripBoard {
             scene,
             launches,
             probes,
+            traces_y: traces,
         }
     }
 
-    /// `resolution_m` cells in the substrate, PML on every face (absorbing for the line's
-    /// effective permittivity) and air padding only in `z`.
-    pub fn mesher(&self) -> Mesher {
+    /// `resolution_m` cells at the traces spanning `traces_y` and graded cells elsewhere
+    /// ([`line_mesher`]), PML on every face (absorbing for the line's effective permittivity)
+    /// and air padding only in `z`. The pulse reaches 20 cells per wavelength at
+    /// `resolution_m` in the substrate.
+    pub fn mesher(&self, traces_y: &[(f64, f64)]) -> Mesher {
         let er = self.substrate_epsilon_r;
         let f_max = C0_SI / (20.0 * f64::from(er).sqrt() * self.resolution_m);
         let [px, py, pz] = self.pml_cells;
-        Mesher::new(f_max)
-            .resolution(self.resolution_m)
+        let features = LineFeatures {
+            stack_z: (-self.metal_thickness_m, self.substrate_height_m + self.metal_thickness_m),
+            traces_y,
+            along_x: &[self.launch_x_m],
+            reach_m: self.substrate_height_m,
+        };
+        line_mesher(f_max, er, self.resolution_m, &features)
             .pml_axis(Axis3D::X, px)
             .pml_axis(Axis3D::Y, py)
             .pml_axis(Axis3D::Z, pz)
@@ -197,7 +208,7 @@ impl MicrostripBoard {
         &self,
         geom: MicrostripPairGeometry,
     ) -> Result<(MicrostripPairGeometry, DiscreteScene, MeshReport), String> {
-        let (discrete, report) = self.mesher().mesh(&geom.scene)?;
+        let (discrete, report) = self.mesher(&geom.traces_y).mesh(&geom.scene)?;
         Ok((geom, discrete, report))
     }
 }
@@ -209,6 +220,8 @@ pub struct MicrostripPairGeometry {
     pub launches: Vec<SourceId>,
     /// Voltages across the substrate on the probe plane.
     pub probes: Vec<ProbeId>,
+    /// Each trace's `y` span.
+    pub traces_y: Vec<(f64, f64)>,
 }
 
 /// A single copper microstrip centred across a [`MicrostripBoard`].
