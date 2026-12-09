@@ -14,10 +14,15 @@ Huygens box are declared in metres on a `ContinuousScene`, meshed on a graded gr
   - **Exact Far-Field Radiation Pattern** from the GPU running-DFT `NtffProbeSpec` Huygens box:
     E-plane (`phi = 0 deg`) and H-plane (`phi = 90 deg`) directivity in dBi, broadside peak
     directivity (~6-8 dBi), front-to-back ratio, and closed-surface Poynting radiated power.
+  - **Geometry in the live window**: the declared scene and its mesh are attached to the `Window`,
+    so the patch, feed and inset notches are drawn over the field (Geometry layer), the graded
+    grid can be shown (Mesh layer, `--mesh`), and the geometry inspector shows how the feed, port
+    and Huygens box snapped to the grid.
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py --viewer slice
+    python engine/ec_fdtd_py/examples/demo_patch_antenna.py --mesh
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py --headless
 """
 
@@ -36,6 +41,10 @@ import numpy as np
 from numpy.typing import NDArray
 
 import ec_fdtd
+
+#: A declared scene with the `(DiscreteScene, MeshReport)` that `Mesher.mesh` made of it.
+Geometry = tuple[ec_fdtd.ContinuousScene, ec_fdtd.DiscreteScene, ec_fdtd.MeshReport]
+
 from ec_fdtd.rf import (
     C0_SI,
     compute_port_spectrum,
@@ -143,10 +152,12 @@ def build_patch_antenna(
     ec_fdtd.NtffProbeHandle,
     NDArray[np.float32],
     int,
+    Geometry,
 ]:
     """Declares the patch in metres on a `ContinuousScene`, meshes it on a graded grid, and bakes
-    it. Returns the simulation, its source, port, energy and NTFF probes, the pulse, and the `z`
-    cell index through the middle of the substrate."""
+    it. Returns the simulation, its source, port, energy and NTFF probes, the pulse, the `z`
+    cell index through the middle of the substrate, and the scene with its mesh (for the window's
+    geometry layers and inspector)."""
     h = spec.height_m
     gx, gy = spec.ground_size_m
     yc = 0.5 * gy
@@ -218,7 +229,16 @@ def build_patch_antenna(
     ).astype(np.float64)
     pulse = np.gradient(base_gauss)
     pulse /= max(float(np.max(np.abs(pulse))), 1e-12)
-    return sim, source, port1, energy_probe, ntff_probe, pulse.astype(np.float32), k_sub
+    return (
+        sim,
+        source,
+        port1,
+        energy_probe,
+        ntff_probe,
+        pulse.astype(np.float32),
+        k_sub,
+        (scene, discrete, report),
+    )
 
 
 def extract_s11_and_zin(
@@ -517,6 +537,7 @@ async def run_patch_antenna_demo(
     no_wait: bool,
     viewer: str,
     save_scene_png: Path | None = None,
+    show_mesh: bool = False,
 ) -> PatchAntennaResult:
     """Run the 10 GHz inset-fed patch antenna simulation with live NTFF & S11 streaming."""
     spec = PatchAntennaSpec()
@@ -524,7 +545,7 @@ async def run_patch_antenna_demo(
     ntff_freqs_hz = np.linspace(8.0e9, 12.0e9, 17, dtype=np.float64)
 
     ctx = ec_fdtd.GpuContext()
-    sim, source, port1, energy_probe, ntff_probe, pulse, k_sub = build_patch_antenna(
+    sim, source, port1, energy_probe, ntff_probe, pulse, k_sub, geometry = build_patch_antenna(
         spec, ctx, ntff_freqs_hz
     )
     step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [
@@ -539,7 +560,12 @@ async def run_patch_antenna_demo(
             title="EC-FDTD 10 GHz Inset-Fed Patch Antenna (S11 + NTFF Far-Field)",
             viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=k_sub,
+            geometry=geometry,
         )
+        # Shapes over the field; the Yee grid only on request. The inspector's own labels replace
+        # the overlay labels.
+        win.set_layers(geometry=True, mesh=show_mesh)
+        win.set_inspector(visible=True, labels=True)
         win.set_overlays(
             probes=True,
             sources=True,
@@ -728,6 +754,7 @@ def main() -> None:
         default=None,
         help="Optional output PNG path for a headless 4-layer composed render (volume + slice + 3D lobe + overlays)",
     )
+    parser.add_argument("--mesh", action="store_true", help="Start with the Mesh (Yee grid) layer shown")
     args = parser.parse_args()
 
     result = asyncio.run(
@@ -736,6 +763,7 @@ def main() -> None:
             no_wait=args.no_wait,
             viewer=args.viewer,
             save_scene_png=args.save_scene_png,
+            show_mesh=args.mesh,
         )
     )
     if not result.passed:

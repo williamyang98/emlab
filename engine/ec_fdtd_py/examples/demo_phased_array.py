@@ -25,6 +25,7 @@ and the exact finite-distance 3D Hertzian-dipole superposition.
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_phased_array.py
     python engine/ec_fdtd_py/examples/demo_phased_array.py --config steered30 --viewer slice
+    python engine/ec_fdtd_py/examples/demo_phased_array.py --config grating --mesh
     python engine/ec_fdtd_py/examples/demo_phased_array.py --config all --headless
 """
 
@@ -43,6 +44,9 @@ import numpy as np
 from numpy.typing import NDArray
 
 import ec_fdtd
+
+#: A declared scene with the `(DiscreteScene, MeshReport)` that `Mesher.mesh` made of it.
+SceneMesh = tuple[ec_fdtd.ContinuousScene, ec_fdtd.DiscreteScene, ec_fdtd.MeshReport]
 from ec_fdtd.rf import C0_SI
 
 MetricRow = tuple[str, str, str, str, bool]
@@ -282,10 +286,12 @@ def build_phased_array_setup(
     NDArray[np.float32],
     ArrayGeometry,
     int,
+    SceneMesh,
 ]:
     """Declare the free-space phased array in metres, mesh it, bake it, and build the per-element
-    waveforms. Returns the simulation, sources, arc probes, NTFF probe, waveforms, geometry, and
-    the `z` cell index of the H-plane."""
+    waveforms. Returns the simulation, sources, arc probes, NTFF probe, waveforms, geometry, the
+    `z` cell index of the H-plane, and the scene with its mesh (for the window's geometry layers
+    and inspector)."""
     dx = DX_M
     scene = ec_fdtd.ContinuousScene()
     # The free-space volume itself: it sets the domain the PML wraps.
@@ -379,7 +385,7 @@ def build_phased_array_setup(
         ),
         probe_radii_m=np.asarray([math.hypot(px, py) for px, py in probe_points], dtype=np.float64),
     )
-    return sim, sources, probes, ntff_probe, waveforms, geom, z_mid
+    return sim, sources, probes, ntff_probe, waveforms, geom, z_mid, (scene, discrete, report)
 
 
 def extract_probe_pattern_db(
@@ -713,9 +719,12 @@ async def run_single_config(
     win: ec_fdtd.Window | None,
     viewer: str,
     save_scene_png: Path | None = None,
+    show_mesh: bool = False,
 ) -> tuple[ValidationResult, ec_fdtd.Window | None]:
     """Run one phased-array configuration with non-blocking async probe streaming & live 3D lobe."""
-    sim, sources, probes, ntff_probe, waveforms, geom, z_mid = build_phased_array_setup(cfg, ctx)
+    sim, sources, probes, ntff_probe, waveforms, geom, z_mid, scene_mesh = build_phased_array_setup(
+        cfg, ctx
+    )
     step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [*probes, ntff_probe]
     total_steps = waveforms.shape[1]
 
@@ -725,7 +734,11 @@ async def run_single_config(
             title=f"EC-FDTD Phased Array — {cfg.title}",
             viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=z_mid,
+            geometry=scene_mesh,
         )
+        # The elements, arc probes and Huygens box in the inspector; the Yee grid on request.
+        win.set_layers(mesh=show_mesh)
+        win.set_inspector(visible=True)
         win.set_overlays(
             probes=True,
             sources=True,
@@ -735,7 +748,13 @@ async def run_single_config(
             labels=False,
         )
     elif win is not None and win.is_open:
-        win.set_simulation(sim, title=f"EC-FDTD Phased Array — {cfg.title}", suggested_z_slice=z_mid)
+        # Swapping the simulation drops the previous configuration's geometry; attach this one's.
+        win.set_simulation(
+            sim,
+            title=f"EC-FDTD Phased Array — {cfg.title}",
+            suggested_z_slice=z_mid,
+            geometry=scene_mesh,
+        )
         win.set_radiation_pattern(None, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI)
 
     t0 = time.perf_counter()
@@ -851,6 +870,7 @@ async def run_phased_array_demo(
     no_wait: bool,
     viewer: str,
     save_scene_png: Path | None = None,
+    show_mesh: bool = False,
 ) -> list[ValidationResult]:
     """Run one or all phased-array configurations and optionally keep the visualiser open."""
     ctx = ec_fdtd.GpuContext()
@@ -866,6 +886,7 @@ async def run_phased_array_demo(
             win=win,
             viewer="none" if headless else viewer,
             save_scene_png=out_png,
+            show_mesh=show_mesh,
         )
         results.append(res)
         print_result(res)
@@ -902,6 +923,7 @@ def main() -> None:
         default=None,
         help="Optional output PNG path for a headless 4-layer composed render (volume + slice + 3D lobe + overlays)",
     )
+    parser.add_argument("--mesh", action="store_true", help="Start with the Mesh (Yee grid) layer shown")
     args = parser.parse_args()
 
     results = asyncio.run(
@@ -911,6 +933,7 @@ def main() -> None:
             no_wait=args.no_wait,
             viewer=args.viewer,
             save_scene_png=args.save_scene_png,
+            show_mesh=args.mesh,
         )
     )
     if not all(r.passed for r in results):

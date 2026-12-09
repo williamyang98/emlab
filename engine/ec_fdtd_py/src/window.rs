@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
@@ -7,18 +7,38 @@ use pyo3::{
 };
 use visualise_running::{
     LaunchOptions, RunningWindow,
-    visualiser_ui::plot_panel::{
-        UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiPolarPlotData,
-        UiPolarSeries, UiReport,
+    visualiser_ui::{
+        geometry_inspector::SceneGeometry,
+        plot_panel::{
+            UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiPolarPlotData,
+            UiPolarSeries, UiReport,
+        },
     },
 };
 
 use crate::{
-    PySimulation,
+    PyDiscreteScene, PySimulation,
     ntff::PyFarFieldResult,
     parse::{extract_array1_f32, parse_viewer_kind},
     renderers::{PyCamera3D, far_field_to_pattern_3d},
+    scene::{PyContinuousScene, PyMeshReport},
 };
+
+/// `(ContinuousScene, DiscreteScene, MeshReport)`, as `Mesher.mesh` returns the last two.
+type PyGeometry<'py> = (
+    PyRef<'py, PyContinuousScene>,
+    PyRef<'py, PyDiscreteScene>,
+    PyRef<'py, PyMeshReport>,
+);
+
+fn scene_geometry(py: Python<'_>, geometry: &PyGeometry<'_>) -> Arc<SceneGeometry> {
+    let (scene, discrete, report) = geometry;
+    Arc::new(SceneGeometry {
+        scene: scene.inner.clone(),
+        discrete: discrete.snapshot(py),
+        report: report.inner.clone(),
+    })
+}
 
 type PyMetricRow = (String, String, String, String, Option<bool>);
 
@@ -48,14 +68,17 @@ impl PyWindow {
         title = "Python Simulation",
         viewer = "volume",
         window_size = (1280.0, 800.0),
-        suggested_z_slice = None
+        suggested_z_slice = None,
+        geometry = None
     ))]
     fn new(
+        py: Python<'_>,
         sim: &mut PySimulation,
         title: &str,
         viewer: &str,
         window_size: (f32, f32),
         suggested_z_slice: Option<usize>,
+        geometry: Option<PyGeometry<'_>>,
     ) -> PyResult<Self> {
         let viewer_kind = parse_viewer_kind(viewer)?;
         let options = LaunchOptions {
@@ -66,9 +89,109 @@ impl PyWindow {
             suggested_z_slice,
         };
         let ctx = sim.sim().context().clone();
-        let win = RunningWindow::open(&ctx, sim.sim_mut(), options)
+        let mut win = RunningWindow::open(&ctx, sim.sim_mut(), options)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
+        if let Some(g) = &geometry {
+            win.set_scene_geometry(Some(scene_geometry(py, g)))
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        }
         Ok(Self { inner: Some(win) })
+    }
+
+    /// Shows the declared scene and the mesh the displayed simulation was baked from: the 3D
+    /// scene's Geometry and Mesh layers and the geometry inspector panel. Pass the scene given to
+    /// `Mesher.mesh` and the `(DiscreteScene, MeshReport)` it returned. Raises `ValueError` when
+    /// the mesh is not the simulation's grid.
+    fn set_geometry(
+        &mut self,
+        py: Python<'_>,
+        scene: PyRef<'_, PyContinuousScene>,
+        discrete: PyRef<'_, PyDiscreteScene>,
+        report: PyRef<'_, PyMeshReport>,
+    ) -> PyResult<()> {
+        let geometry = scene_geometry(py, &(scene, discrete, report));
+        self.win_mut()?
+            .set_scene_geometry(Some(geometry))
+            .map_err(|e| PyValueError::new_err(e.to_string()))
+    }
+
+    /// Removes the scene geometry, emptying the Geometry and Mesh layers and the inspector.
+    fn clear_geometry(&mut self) -> PyResult<()> {
+        self.win_mut()?
+            .set_scene_geometry(None)
+            .map_err(|e| PyRuntimeError::new_err(e.to_string()))
+    }
+
+    /// Whether a scene geometry is attached.
+    #[getter]
+    fn has_geometry(&mut self) -> PyResult<bool> {
+        Ok(self.win_mut()?.has_scene_geometry())
+    }
+
+    /// Shows or hides the 3D scene's Geometry (declared shapes), Mesh (Yee grid lines) and
+    /// Gizmos (inspector feature boxes, labels, rulers) layers. `None` leaves a layer as it is.
+    #[pyo3(signature = (geometry = None, mesh = None, gizmos = None))]
+    fn set_layers(
+        &mut self,
+        geometry: Option<bool>,
+        mesh: Option<bool>,
+        gizmos: Option<bool>,
+    ) -> PyResult<()> {
+        self.win_mut()?.set_geometry_layers(geometry, mesh, gizmos);
+        Ok(())
+    }
+
+    /// `{"geometry": bool, "mesh": bool, "gizmos": bool}`: which geometry layers are shown.
+    #[getter]
+    fn layers(&mut self) -> PyResult<std::collections::HashMap<&'static str, bool>> {
+        let (geometry, mesh, gizmos) = self.win_mut()?.geometry_layers();
+        Ok([("geometry", geometry), ("mesh", mesh), ("gizmos", gizmos)].into())
+    }
+
+    /// Opens or closes the geometry inspector panel and picks what it draws. `None` leaves a
+    /// setting as it is. The panel only appears while a geometry is attached.
+    #[pyo3(signature = (
+        visible = None,
+        dielectrics = None,
+        conductors = None,
+        feature_gizmos = None,
+        lowered_items = None,
+        labels = None,
+        rulers = None,
+        domain = None,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn set_inspector(
+        &mut self,
+        visible: Option<bool>,
+        dielectrics: Option<bool>,
+        conductors: Option<bool>,
+        feature_gizmos: Option<bool>,
+        lowered_items: Option<bool>,
+        labels: Option<bool>,
+        rulers: Option<bool>,
+        domain: Option<bool>,
+    ) -> PyResult<()> {
+        let win = self.win_mut()?;
+        if let Some(v) = visible {
+            win.set_show_inspector(v);
+        }
+        let mut d = win.inspector_display();
+        for (setting, value) in [
+            (&mut d.dielectrics, dielectrics),
+            (&mut d.conductors, conductors),
+            (&mut d.feature_gizmos, feature_gizmos),
+            (&mut d.lowered_items, lowered_items),
+            (&mut d.labels, labels),
+            (&mut d.rulers, rulers),
+            (&mut d.domain_boxes, domain),
+        ] {
+            if let Some(v) = value {
+                *setting = v;
+            }
+        }
+        win.set_inspector_display(d);
+        Ok(())
     }
 
     #[getter]
@@ -86,15 +209,23 @@ impl PyWindow {
         Ok(())
     }
 
-    #[pyo3(signature = (sim, title = None, suggested_z_slice = None))]
+    /// Displays `sim` instead. The previous simulation's geometry is removed; pass this one's
+    /// as `geometry=(scene, discrete, report)` to show it.
+    #[pyo3(signature = (sim, title = None, suggested_z_slice = None, geometry = None))]
     fn set_simulation(
         &mut self,
+        py: Python<'_>,
         sim: &mut PySimulation,
         title: Option<String>,
         suggested_z_slice: Option<usize>,
+        geometry: Option<PyGeometry<'_>>,
     ) -> PyResult<()> {
-        self.win_mut()?
-            .set_simulation(sim.sim_mut(), title, suggested_z_slice);
+        let win = self.win_mut()?;
+        win.set_simulation(sim.sim_mut(), title, suggested_z_slice);
+        if let Some(g) = &geometry {
+            win.set_scene_geometry(Some(scene_geometry(py, g)))
+                .map_err(|e| PyValueError::new_err(e.to_string()))?;
+        }
         Ok(())
     }
 

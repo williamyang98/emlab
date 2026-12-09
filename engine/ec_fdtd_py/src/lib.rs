@@ -379,6 +379,21 @@ impl PyDiscreteScene {
             mu_r,
         }
     }
+
+    /// The scene with the live NumPy material arrays applied: what `bake_simulation` bakes.
+    pub(crate) fn snapshot(&self, py: Python<'_>) -> DiscreteScene {
+        let mut snapshot = self.inner.clone();
+        snapshot
+            .epsilon_r
+            .assign(&self.epsilon_r.bind(py).readonly().as_array());
+        snapshot
+            .sigma_k
+            .assign(&self.sigma_k.bind(py).readonly().as_array());
+        snapshot
+            .mu_r
+            .assign(&self.mu_r.bind(py).readonly().as_array());
+        snapshot
+    }
 }
 
 #[pymethods]
@@ -807,16 +822,7 @@ impl PyDiscreteScene {
         stream: Option<&PyGpuStream>,
         context: Option<&PyGpuContext>,
     ) -> PyResult<PySimulation> {
-        let mut snapshot = self.inner.clone();
-        snapshot
-            .epsilon_r
-            .assign(&self.epsilon_r.bind(py).readonly().as_array());
-        snapshot
-            .sigma_k
-            .assign(&self.sigma_k.bind(py).readonly().as_array());
-        snapshot
-            .mu_r
-            .assign(&self.mu_r.bind(py).readonly().as_array());
+        let snapshot = self.snapshot(py);
 
         let gpu_stream = if let Some(s) = stream {
             s.inner.clone()

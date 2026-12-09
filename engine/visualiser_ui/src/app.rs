@@ -3,7 +3,8 @@ use gpu_common::GpuContext;
 use crate::{
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
-    geometry_inspector::{GeometryInspector, GeometryViews},
+    geometry_inspector::{GeometryInspector, GeometryViews, InspectorDisplay},
+    layers::SceneLayer,
     lobe_viewer::RadiationLobeViewer,
     scene_viewport::SceneViewport,
     volume_viewer::VolumeViewer,
@@ -96,6 +97,62 @@ impl<D: SimulationDriver> VisualiserUi<D> {
 
     pub fn geometry_inspector(&self) -> &GeometryInspector {
         &self.geometry_inspector
+    }
+
+    /// Whether the geometry inspector panel is open (it only shows while there is a scene).
+    pub fn show_inspector(&self) -> bool {
+        self.show_inspector
+    }
+
+    pub fn set_show_inspector(&mut self, show: bool) {
+        self.show_inspector = show;
+    }
+
+    pub fn inspector_display(&self) -> InspectorDisplay {
+        self.geometry_inspector.display()
+    }
+
+    pub fn set_inspector_display(&mut self, display: InspectorDisplay) {
+        self.geometry_inspector.set_display(display);
+    }
+
+    /// Visibility of the 3D scene's geometry layers: the declared shapes, the Yee mesh, and the
+    /// inspector gizmos. `None` leaves a layer as it is.
+    pub fn set_geometry_layers(
+        &mut self,
+        geometry: Option<bool>,
+        mesh: Option<bool>,
+        gizmos: Option<bool>,
+    ) {
+        let mut composer = self.scene_viewport.composer();
+        for layer in &mut composer.layers {
+            let visible = match layer {
+                SceneLayer::Geometry(_) => geometry,
+                SceneLayer::Mesh(_) => mesh,
+                SceneLayer::Gizmos(_) => gizmos,
+                _ => None,
+            };
+            if let Some(v) = visible {
+                layer.set_visible(v);
+            }
+        }
+    }
+
+    /// Visibility of the geometry, mesh and gizmo layers.
+    pub fn geometry_layers(&self) -> (bool, bool, bool) {
+        let composer = self.scene_viewport.composer();
+        let find = |pick: fn(&SceneLayer) -> bool| {
+            composer
+                .layers
+                .iter()
+                .find(|l| pick(l))
+                .is_some_and(SceneLayer::visible)
+        };
+        (
+            find(|l| matches!(l, SceneLayer::Geometry(_))),
+            find(|l| matches!(l, SceneLayer::Mesh(_))),
+            find(|l| matches!(l, SceneLayer::Gizmos(_))),
+        )
     }
 
     /// Loads the driver's scene geometry into the inspector and the composer's geometry

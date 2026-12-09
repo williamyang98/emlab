@@ -6,10 +6,13 @@
 //! field probe locations/extents, current sources, PEC sheets, and lumped RLC elements, plus
 //! optional user-supplied plots/metrics.
 
+use std::sync::Arc;
+
 use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::{
     driver::{DriverStatus, SimulationDriver},
+    geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{
         OverlayVisibility, SceneOverlay, format_length_si, format_time_si, render_overlays_widget,
@@ -38,6 +41,8 @@ pub struct RunningSimDriver {
     radiation_pattern: Option<RadiationPattern3DData>,
     selected_plot_idx: usize,
     grid_rebind_needed: bool,
+    /// The declared scene and mesh the caller attached with [`Self::set_scene_geometry`].
+    geometry: Option<Arc<SceneGeometry>>,
 }
 
 impl RunningSimDriver {
@@ -65,6 +70,7 @@ impl RunningSimDriver {
             radiation_pattern: None,
             selected_plot_idx: 0,
             grid_rebind_needed: false,
+            geometry: None,
         }
     }
 
@@ -85,6 +91,7 @@ impl RunningSimDriver {
     }
 
     /// Replaces the displayed simulation zero-copy (rebinds 3D/2D viewers to `sim`'s GPU buffers).
+    /// Clears any attached scene geometry, which described the previous simulation.
     pub fn set_simulation(
         &mut self,
         sim: &Simulation,
@@ -104,6 +111,22 @@ impl RunningSimDriver {
             self.title = t;
         }
         self.grid_rebind_needed = true;
+        self.geometry = None;
+    }
+
+    /// Attaches the declared scene and the mesh the simulation was baked from, filling the 3D
+    /// scene's geometry and mesh layers and the geometry inspector. Fails, leaving the current
+    /// geometry, when the mesh is not the displayed simulation's grid. `None` detaches it.
+    pub fn set_scene_geometry(&mut self, geometry: Option<Arc<SceneGeometry>>) -> Result<(), String> {
+        if let Some(g) = &geometry {
+            g.check_matches(&self.field_data)?;
+        }
+        self.geometry = geometry;
+        Ok(())
+    }
+
+    pub fn scene_geometry_attached(&self) -> Option<&Arc<SceneGeometry>> {
+        self.geometry.as_ref()
     }
 
     pub fn set_title(&mut self, title: impl Into<String>) {
@@ -190,6 +213,10 @@ impl SimulationDriver for RunningSimDriver {
 
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
         self.radiation_pattern.clone()
+    }
+
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
+        self.geometry.clone()
     }
 
     fn set_running(&mut self, _running: bool) {}

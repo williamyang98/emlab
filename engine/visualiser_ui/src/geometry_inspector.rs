@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use cgmath::{InnerSpace, Vector3};
 use ec_fdtd_3d::{
-    Aabb, CircuitArrays, CircuitQuantity, CircuitSlice, ContinuousScene, DiscreteScene,
+    Aabb, CircuitArrays, CircuitQuantity, CircuitSlice, ContinuousScene, DiscreteScene, FieldData,
     MaterialKind, MeshReport, OPEN_RESISTANCE, PendingCircuit, SceneId, Shape, ShapeId, Simulation,
     format_circuit_value,
     mesher::AnchorSource,
@@ -42,6 +42,75 @@ pub struct SceneGeometry {
     pub scene: ContinuousScene,
     pub discrete: DiscreteScene,
     pub report: MeshReport,
+}
+
+impl SceneGeometry {
+    /// Checks that this mesh is the grid `fields` lives on: same cell counts and the same cell
+    /// sizes on every axis (to 1 part in 10^4), so the layers line up with the fields.
+    pub fn check_matches(&self, fields: &FieldData) -> Result<(), String> {
+        let grid = &self.report.grid;
+        if grid.size != fields.grid_size {
+            return Err(format!(
+                "the mesh is {}x{}x{} cells but the simulation is {}x{}x{}",
+                grid.size.x,
+                grid.size.y,
+                grid.size.z,
+                fields.grid_size.x,
+                fields.grid_size.y,
+                fields.grid_size.z
+            ));
+        }
+        let lines = [
+            &fields.x_lines_cpu,
+            &fields.y_lines_cpu,
+            &fields.z_lines_cpu,
+        ];
+        for (axis, (spacing, lines)) in ["x", "y", "z"].into_iter().zip(
+            [&grid.spacing.x, &grid.spacing.y, &grid.spacing.z]
+                .into_iter()
+                .zip(lines),
+        ) {
+            for (i, (&d, w)) in spacing.iter().zip(lines.windows(2)).enumerate() {
+                let sim_d = f64::from(w[1] - w[0]);
+                if (sim_d - d).abs() > 1e-4 * d.abs().max(sim_d.abs()) {
+                    return Err(format!(
+                        "{axis} cell {i} is {:.4} mm in the mesh but {:.4} mm in the simulation",
+                        d * 1e3,
+                        sim_d * 1e3
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What the inspector draws, as its "Display & cutaway" panel sets it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InspectorDisplay {
+    pub dielectrics: bool,
+    pub conductors: bool,
+    pub feature_gizmos: bool,
+    pub lowered_items: bool,
+    pub labels: bool,
+    /// Grading rulers along the domain edges.
+    pub rulers: bool,
+    /// Outlines of the padded domain and the PML.
+    pub domain_boxes: bool,
+}
+
+impl Default for InspectorDisplay {
+    fn default() -> Self {
+        Self {
+            dielectrics: true,
+            conductors: true,
+            feature_gizmos: true,
+            lowered_items: true,
+            labels: true,
+            rulers: true,
+            domain_boxes: true,
+        }
+    }
 }
 
 /// Which geometry layers are drawn, which decides what a click in the 3D view picks, and where
@@ -528,6 +597,28 @@ impl GeometryInspector {
     /// Enables baking the equivalent circuit on `gpu`.
     pub fn set_gpu(&mut self, gpu: GpuContext) {
         self.gpu = Some(gpu);
+    }
+
+    pub fn display(&self) -> InspectorDisplay {
+        InspectorDisplay {
+            dielectrics: self.show_dielectrics,
+            conductors: self.show_conductors,
+            feature_gizmos: self.show_feature_gizmos,
+            lowered_items: self.show_lowered_gizmos,
+            labels: self.show_labels,
+            rulers: self.show_rulers,
+            domain_boxes: self.show_domain_boxes,
+        }
+    }
+
+    pub fn set_display(&mut self, display: InspectorDisplay) {
+        self.show_dielectrics = display.dielectrics;
+        self.show_conductors = display.conductors;
+        self.show_feature_gizmos = display.feature_gizmos;
+        self.show_lowered_gizmos = display.lowered_items;
+        self.show_labels = display.labels;
+        self.show_rulers = display.rulers;
+        self.show_domain_boxes = display.domain_boxes;
     }
 
     pub fn geometry(&self) -> Option<&Arc<SceneGeometry>> {

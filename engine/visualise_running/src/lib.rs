@@ -7,7 +7,7 @@
 
 pub mod window;
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 pub use gpu_common::GpuContext;
@@ -16,6 +16,7 @@ use visualiser_ui::{
     app::{ViewerKind, VisualiserUi},
     camera::Camera3D,
     driver::{CustomSimulationDriver, FieldDataInspector, SimulationDriver, StepAction},
+    geometry_inspector::{InspectorDisplay, SceneGeometry},
     overlays::OverlayVisibility,
     plot_panel::UiReport,
     running_driver::RunningSimDriver,
@@ -100,6 +101,7 @@ pub fn launch_ui<'a, D: SimulationDriver + 'a>(
     options: LaunchOptions,
 ) -> anyhow::Result<VisualiserUi<D>> {
     let (instance, adapter) = require_surface_handles(ctx)?;
+    ui_app.set_inspector_gpu(ctx.clone());
     ui_app.set_viewer_kind(options.viewer_kind);
     ui_app.set_steps_per_frame(options.steps_per_frame);
 
@@ -200,6 +202,7 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
     ) -> anyhow::Result<Self> {
         let (instance, adapter) = require_surface_handles(ctx)?;
         let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), driver);
+        ui_app.set_inspector_gpu(ctx.clone());
         ui_app.set_viewer_kind(options.viewer_kind);
         ui_app.set_steps_per_frame(options.steps_per_frame);
 
@@ -345,6 +348,47 @@ impl RunningWindow {
         }
         self.inner
             .with_driver_mut(|d| d.set_simulation(sim, title, suggested_z));
+    }
+
+    /// Attaches the declared scene and the mesh the displayed simulation was baked from (see
+    /// [`RunningSimDriver::set_scene_geometry`]); `None` detaches it.
+    pub fn set_scene_geometry(&mut self, geometry: Option<Arc<SceneGeometry>>) -> anyhow::Result<()> {
+        self.inner
+            .with_driver_mut(|d| d.set_scene_geometry(geometry))
+            .map_err(|e| anyhow::anyhow!("scene geometry does not match the simulation: {e}"))
+    }
+
+    pub fn has_scene_geometry(&mut self) -> bool {
+        self.inner
+            .with_driver_mut(|d| d.scene_geometry_attached().is_some())
+    }
+
+    /// Visibility of the geometry, mesh and gizmo layers; `None` leaves a layer as it is.
+    pub fn set_geometry_layers(
+        &mut self,
+        geometry: Option<bool>,
+        mesh: Option<bool>,
+        gizmos: Option<bool>,
+    ) {
+        self.inner
+            .with_ui_mut(|ui| ui.set_geometry_layers(geometry, mesh, gizmos));
+    }
+
+    pub fn geometry_layers(&mut self) -> (bool, bool, bool) {
+        self.inner.with_ui_mut(|ui| ui.geometry_layers())
+    }
+
+    pub fn set_show_inspector(&mut self, show: bool) {
+        self.inner.with_ui_mut(|ui| ui.set_show_inspector(show));
+    }
+
+    pub fn inspector_display(&mut self) -> InspectorDisplay {
+        self.inner.with_ui_mut(|ui| ui.inspector_display())
+    }
+
+    pub fn set_inspector_display(&mut self, display: InspectorDisplay) {
+        self.inner
+            .with_ui_mut(|ui| ui.set_inspector_display(display));
     }
 
     pub fn set_title(&mut self, title: &str) {

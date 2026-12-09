@@ -6,12 +6,17 @@ Demonstrates using the optional live running-simulation visualiser alongside a P
     spacing, timestep `dt`, current step & physical time, CPML slabs).
   - Visualizes 3D & 2D bounding-box overlays for all registered field probes (location + size),
     current sources, PEC sheets, lumped 50-ohm termination, and CPML inner boundaries.
+  - Attaches the declared scene and its mesh (`Window(..., geometry=(scene, discrete, report))`):
+    the 3D scene's Geometry layer draws the shapes over the field, the Mesh layer the graded Yee
+    grid, and the geometry inspector panel shows what each feature snapped to, every grid line
+    and what placed it, grading rulers, and per-cell materials and R/C/L (click or hover a cell).
   - Runs non-blocking `asyncio` probe readbacks concurrently with live rendering (and shows
     how `VolumeRenderer` + `RenderTarget` work identically with or without an active `Window`).
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_running_visualiser.py
-    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --async --no-wait
+    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --mesh --no-wait
+    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --no-geometry
     python engine/ec_fdtd_py/examples/demo_running_visualiser.py --headless
 """
 
@@ -26,6 +31,9 @@ from numpy.typing import NDArray
 
 import ec_fdtd
 
+#: A declared scene with the `(DiscreteScene, MeshReport)` that `Mesher.mesh` made of it.
+Geometry = tuple[ec_fdtd.ContinuousScene, ec_fdtd.DiscreteScene, ec_fdtd.MeshReport]
+
 
 def build_microstrip_setup(
     ctx: ec_fdtd.GpuContext,
@@ -35,11 +43,13 @@ def build_microstrip_setup(
     list[ec_fdtd.ProbeHandle],
     NDArray[np.float32],
     int,
+    Geometry,
 ]:
     """Builds a 50-ohm FR-4 microstrip PCB trace with PEC sheets, lumped load, and field probes.
 
     Everything is declared in metres on a `ContinuousScene` and meshed on a graded grid: 0.2 mm
-    cells in the substrate, growing in the air above it.
+    cells in the substrate, growing in the air above it. Also returns the scene and its mesh, for
+    the window's geometry layers and inspector.
     """
     length, width, h, w = 20e-3, 8.8e-3, 0.8e-3, 0.8e-3
     y0, y1 = (width - w) / 2, (width + w) / 2
@@ -92,12 +102,14 @@ def build_microstrip_setup(
     t = np.arange(total_steps, dtype=np.float32)
     arg = (t - 28.0) / 6.5
     pulse = (-arg * np.exp(-0.5 * arg**2) * 2.5).astype(np.float32)
-    return sim, src, probes, pulse, k_sub
+    return sim, src, probes, pulse, k_sub, (scene, discrete, report)
 
 
-async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
+async def run_async_demo(
+    headless: bool, no_wait: bool, viewer: str, show_geometry: bool, show_mesh: bool
+) -> None:
     ctx = ec_fdtd.GpuContext()
-    sim, src, probes, pulse, suggested_z = build_microstrip_setup(ctx)
+    sim, src, probes, pulse, suggested_z, geometry = build_microstrip_setup(ctx)
     target = ec_fdtd.RenderTarget(ctx, width=320, height=180)
     vol_renderer = ec_fdtd.VolumeRenderer(camera=ec_fdtd.Camera3D.fit_to_grid(sim.size))
 
@@ -108,7 +120,12 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
             title="EC-FDTD Running Simulation (Microstrip + Probes)",
             viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=suggested_z,
+            geometry=geometry if show_geometry else None,
         )
+        if show_geometry:
+            # The Geometry layer is on by default; the Mesh layer (Yee grid lines) is opt-in.
+            win.set_layers(mesh=show_mesh)
+            win.set_inspector(visible=True, labels=True, rulers=True)
 
     ticks = 0
     done = False
@@ -161,7 +178,10 @@ async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:
         if no_wait:
             win.close()
         else:
-            print("Window remains interactive (inspect 3D/2D probe boxes) — close window to exit.")
+            print(
+                "Window remains interactive: inspect the probe boxes, and with the geometry attached "
+                "click a shape or hover a cell (Mesh layer on) in the inspector — close window to exit."
+            )
             await ec_fdtd.pump_window_until_closed(win, fps=60.0)
 
 
@@ -170,8 +190,22 @@ def main() -> None:
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
     parser.add_argument("--viewer", choices=["volume", "slice"], default="volume")
+    parser.add_argument(
+        "--no-geometry",
+        action="store_true",
+        help="Don't attach the declared scene (no Geometry/Mesh layers or inspector)",
+    )
+    parser.add_argument("--mesh", action="store_true", help="Start with the Mesh (Yee grid) layer shown")
     args = parser.parse_args()
-    asyncio.run(run_async_demo(headless=args.headless, no_wait=args.no_wait, viewer=args.viewer))
+    asyncio.run(
+        run_async_demo(
+            headless=args.headless,
+            no_wait=args.no_wait,
+            viewer=args.viewer,
+            show_geometry=not args.no_geometry,
+            show_mesh=args.mesh,
+        )
+    )
 
 
 if __name__ == "__main__":

@@ -363,3 +363,104 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
 
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 }
+
+/// A small FR-4 board with a PEC trace, meshed at `resolution` and baked on `ctx`.
+fn meshed_board(
+    ctx: &GpuContext,
+    resolution: f64,
+) -> (
+    Simulation,
+    std::sync::Arc<visualiser_ui::geometry_inspector::SceneGeometry>,
+) {
+    use ec_fdtd_3d::{ContinuousScene, Material, Mesher, Shape};
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [8e-3, 6e-3, 0.8e-3]));
+    scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.8e-3, (1e-3, 7e-3), (2.5e-3, 3.5e-3)),
+    );
+    let (discrete, report) = Mesher::new(20e9)
+        .resolution(resolution)
+        .pml(4)
+        .padding(1e-3)
+        .mesh(&scene)
+        .unwrap();
+    let sim = discrete
+        .bake_simulation(ctx.stream(Some("geometry_driver_test")))
+        .unwrap();
+    let geometry = visualiser_ui::geometry_inspector::SceneGeometry {
+        scene,
+        discrete,
+        report,
+    };
+    (sim, std::sync::Arc::new(geometry))
+}
+
+#[pollster::test]
+async fn running_sim_driver_shows_attached_scene_geometry_and_drops_it_on_swap() {
+    let ctx = get_test_context().await;
+    let (device, queue) = (ctx.device.clone(), ctx.queue.clone());
+    let (sim, geometry) = meshed_board(&ctx, 0.4e-3);
+    let (other_sim, other_geometry) = meshed_board(&ctx, 0.25e-3);
+
+    let mut driver = RunningSimDriver::from_simulation("board", &sim, None);
+    // Another mesh of the same board is not this simulation's grid.
+    let err = driver
+        .set_scene_geometry(Some(other_geometry.clone()))
+        .unwrap_err();
+    assert!(err.contains("cells"), "{err}");
+    assert!(driver.scene_geometry_attached().is_none());
+    driver.set_scene_geometry(Some(geometry.clone())).unwrap();
+
+    let egui_ctx = egui::Context::default();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        egui_wgpu::RendererOptions::default(),
+    );
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
+    ui_app.set_inspector_gpu(ctx.clone());
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+    ui_app.set_viewer_kind(ViewerKind::Volume3D);
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+    assert!(
+        ui_app
+            .geometry_inspector()
+            .geometry()
+            .is_some_and(|g| std::sync::Arc::ptr_eq(g, &geometry))
+    );
+
+    // Geometry shown by default, the mesh on request; the inspector settings round-trip.
+    assert!(ui_app.geometry_layers().0);
+    assert!(!ui_app.geometry_layers().1);
+    ui_app.set_geometry_layers(None, Some(true), None);
+    assert!(ui_app.geometry_layers().1);
+    let mut display = ui_app.inspector_display();
+    display.rulers = false;
+    display.dielectrics = false;
+    ui_app.set_inspector_display(display);
+    assert_eq!(ui_app.inspector_display(), display);
+    ui_app.set_show_inspector(false);
+    assert!(!ui_app.show_inspector());
+    ui_app.set_show_inspector(true);
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+
+    // Showing another simulation drops the old geometry until the new one is attached.
+    ui_app
+        .driver_mut()
+        .set_simulation(&other_sim, Some("finer board".into()), None);
+    assert!(ui_app.driver().scene_geometry_attached().is_none());
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+    assert!(ui_app.geometry_inspector().geometry().is_none());
+    ui_app
+        .driver_mut()
+        .set_scene_geometry(Some(other_geometry.clone()))
+        .unwrap();
+    run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
+    assert!(
+        ui_app
+            .geometry_inspector()
+            .geometry()
+            .is_some_and(|g| std::sync::Arc::ptr_eq(g, &other_geometry))
+    );
+}

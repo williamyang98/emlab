@@ -1172,9 +1172,35 @@ class Window:
         viewer: ViewerName = "volume",
         window_size: tuple[float, float] = (1280.0, 800.0),
         suggested_z_slice: int | None = None,
+        geometry: tuple[ContinuousScene, DiscreteScene, MeshReport] | None = None,
     ) -> None: ...
     @property
     def is_open(self) -> bool: ...
+    def set_geometry(
+        self, scene: ContinuousScene, discrete: DiscreteScene, report: MeshReport
+    ) -> None: ...
+    def clear_geometry(self) -> None: ...
+    @property
+    def has_geometry(self) -> bool: ...
+    def set_layers(
+        self,
+        geometry: bool | None = None,
+        mesh: bool | None = None,
+        gizmos: bool | None = None,
+    ) -> None: ...
+    @property
+    def layers(self) -> dict[str, bool]: ...
+    def set_inspector(
+        self,
+        visible: bool | None = None,
+        dielectrics: bool | None = None,
+        conductors: bool | None = None,
+        feature_gizmos: bool | None = None,
+        lowered_items: bool | None = None,
+        labels: bool | None = None,
+        rulers: bool | None = None,
+        domain: bool | None = None,
+    ) -> None: ...
     def set_title(self, title: str) -> None: ...
     def set_step(self, step: int) -> None: ...
     def sync(self, sim: Simulation) -> None: ...
@@ -1183,6 +1209,7 @@ class Window:
         sim: Simulation,
         title: str | None = None,
         suggested_z_slice: int | None = None,
+        geometry: tuple[ContinuousScene, DiscreteScene, MeshReport] | None = None,
     ) -> None: ...
     def set_overlays(
         self,
