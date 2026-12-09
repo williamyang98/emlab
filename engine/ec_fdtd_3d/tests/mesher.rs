@@ -1,8 +1,9 @@
 //! `ContinuousScene` → `Mesher::mesh` → `DiscreteScene` + `MeshReport`.
 //!
 //! The two golden tests pin the exact bits of generated grids and rasterised scenes. The grid
-//! hashes are the ones `em_geom` produced before the mesher moved here. If a change is *meant*
-//! to alter meshing, re-run with `--nocapture`, check the printed hashes, and update `EXPECTED`.
+//! hashes are the ones the old `em_geom` crate produced before the mesher moved here. If a
+//! change is *meant* to alter meshing, re-run with `--nocapture`, check the printed hashes, and
+//! update `EXPECTED`.
 
 use cgmath::{Deg, Quaternion, Rotation3, Vector3};
 use ec_fdtd_3d::{

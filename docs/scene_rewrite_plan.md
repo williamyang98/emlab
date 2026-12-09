@@ -1,6 +1,6 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
-Status: **in progress**. Phases 1–4 are done.
+Status: **done** (phases 1–5). Phase 6 is optional follow-up work.
 
 ## Goal
 
@@ -204,6 +204,12 @@ warnings). Notes on what changed from the plan:
 - Delete `scene_equivalence` with them (it is the last user).
 - Keep the `@pitfall(PIT-003)` and `@pitfall(PIT-007)` references valid in their new homes.
 - Update CONTRIBUTING.md.
+
+**Done.** Both crates and `scene_equivalence` are deleted; PIT-007 now points at
+`ec_fdtd_3d::Mesher` and its tests in `ec_fdtd_3d/tests/mesher.rs`, and PIT-003 is referenced
+from `ec_fdtd_3d/src/cpml.rs` and `visualiser_ui/src/scene_pack.rs`. The equivalence it proved
+(phases 3–4) is in the git history; the grid golden hashes in `tests/mesher.rs` still pin the
+old mesher's exact output.
 
 ### 6. Later, optional: port the remaining hand-indexed scenarios
 

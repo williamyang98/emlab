@@ -592,19 +592,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ec_fdtd_geom"
-version = "0.1.0"
-dependencies = [
- "cgmath",
- "ec_fdtd_3d",
- "em_geom",
- "gpu_common",
- "ndarray",
- "pollster",
- "thiserror 2.0.21",
-]
-
-[[package]]
 name = "ec_fdtd_py"
 version = "0.1.0"
 dependencies = [
@@ -628,8 +615,6 @@ version = "0.1.0"
 dependencies = [
  "cgmath",
  "ec_fdtd_3d",
- "ec_fdtd_geom",
- "em_geom",
  "gpu_common",
  "ndarray",
  "pollster",
@@ -797,17 +782,6 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 [[package]]
 name = "electrostatic_3d"
 version = "0.1.0"
-
-[[package]]
-name = "em_geom"
-version = "0.1.0"
-dependencies = [
- "bytemuck",
- "cgmath",
- "gpu_common",
- "ndarray",
- "thiserror 2.0.21",
-]
 
 [[package]]
 name = "emath"
