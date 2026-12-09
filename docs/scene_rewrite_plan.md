@@ -296,7 +296,7 @@ grid.
    - **Done: microstrip Z0.**
      - `MicrostripSpec` is in metres: trace width, substrate height, and metal thickness
        (`0` means PEC sheets). It also carries the layout distances, `f_max_hz`,
-       `cells_per_wavelength`, and the PML cells.
+       `resolution_m`, and the PML cells.
      - The presets take a target resolution, which sets `f_max` and the layout distances as
        before, so their physics is unchanged.
      - Both ports are `LinePort`s. `port_specs`, the index ranges and `grid_size` are gone.
@@ -310,6 +310,16 @@ grid.
        such an interval an extra, narrower cell. The neighbours then graded oddly. The grader
        now allows a 1e-9 relative slack (`cells_to_cover`). The `mixed_uniform` golden grid
        lost its six spurious cells (360 → 354 in `x`), and a regression test covers it.
+   - **Done: Mesher tidy-up.** Declaring the two scenarios showed where the `Mesher` was
+     awkward, so it gained:
+     - `pml_axis(axis, cells)` and `padding_axis(axis, below, above)`, so per-axis PML and
+       padding no longer need `FaceSpec` struct literals
+     - `resolution(h)`: cells `h` wide in the scene's densest material. Elsewhere they are
+       graded by refractive index, so every material keeps the same cells per wavelength.
+       `resolved(scene)` shows the `cells_per_wavelength` it works out to.
+
+     `f_max` is now only the pulse's bandwidth, and the cell size is said directly. Both
+     scenarios mesh to the same grids as before, to within 2e-18 m.
    - coupled pairs
    - stepped
    - patch

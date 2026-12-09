@@ -5,7 +5,6 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     Aabb, ContinuousScene, LinePort, LinePortId, Material, MeshReport, Mesher, Shape, SourceId,
     grid::FR4_EPSILON_R,
-    mesher::FaceSpec,
     probes::{PortProbe, ProbeHandle},
     runner::{DiscreteScene, SourceHandle},
     simulation::Simulation,
@@ -59,9 +58,11 @@ pub struct LumpedLoadSpec {
     pub epsilon_r: f32,
     pub source_ohms: f32,
     pub load: LumpedLoadKind,
-    /// Highest frequency the launch pulse excites and the mesh resolves (Hz). The reflection is
-    /// read over `0.04..0.14 f_max`.
+    /// Highest frequency the launch pulse excites (Hz). The reflection is read over
+    /// `0.04..0.14 f_max`.
     pub f_max_hz: f64,
+    /// Cell width in the substrate (m); the air above is graded coarser.
+    pub resolution_m: f64,
 }
 
 impl LumpedLoadSpec {
@@ -73,6 +74,7 @@ impl LumpedLoadSpec {
             source_ohms: 50.0,
             load: LumpedLoadKind::Resistor(50.0),
             f_max_hz: 70e9,
+            resolution_m: 0.2e-3,
         }
     }
 
@@ -130,8 +132,6 @@ impl LumpedLoadSpec {
     const SIDE_MARGIN_M: f64 = 2.0e-3;
     const AIR_BELOW_M: f64 = 0.4e-3;
     const AIR_ABOVE_M: f64 = 2.4e-3;
-    /// PML cells along x, y and z.
-    const PML: [usize; 3] = [10, 10, 8];
 
     fn port_x(&self) -> f64 {
         Self::LAUNCH_X_M + Self::PORT_FROM_LAUNCH_M
@@ -211,17 +211,14 @@ impl LumpedLoadSpec {
         }
     }
 
-    /// Ten cells per wavelength at `f_max` (forty across the band the reflection is read in),
-    /// the board running into the PML in `x` and `y`, and air above and below it in `z`.
+    /// `resolution_m` cells in the substrate, the board running into the PML in `x` and `y`, and
+    /// air below and above it in `z`.
     pub fn mesher(&self) -> Mesher {
-        let [px, py, pz] = Self::PML;
-        let mut m = Mesher::new(self.f_max_hz).cells_per_wavelength(10.0);
-        m.pml = FaceSpec::new(Vector3::new(px, py, pz), Vector3::new(px, py, pz));
-        m.padding = FaceSpec::new(
-            Vector3::new(0.0, 0.0, Self::AIR_BELOW_M),
-            Vector3::new(0.0, 0.0, Self::AIR_ABOVE_M),
-        );
-        m
+        Mesher::new(self.f_max_hz)
+            .resolution(self.resolution_m)
+            .pml(10)
+            .pml_axis(Axis3D::Z, 8)
+            .padding_axis(Axis3D::Z, Self::AIR_BELOW_M, Self::AIR_ABOVE_M)
     }
 
     /// The geometry, meshed.

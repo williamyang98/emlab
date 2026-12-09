@@ -2110,6 +2110,7 @@ fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
             };
             mm(ui, "Trace width (mm)", &mut spec.trace_width_m, 20.0);
             mm(ui, "Sub height (mm)", &mut spec.substrate_height_m, 10.0);
+            mm(ui, "Resolution (mm)", &mut spec.resolution_m, 5.0);
 
             ui.label("f_max (GHz)");
             let mut ghz = spec.f_max_hz * 1e-9;

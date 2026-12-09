@@ -7,7 +7,6 @@ use ec_fdtd_3d::{
     Aabb, ContinuousScene, DiscreteScene, LinePort, LinePortId, Material, MeshReport, Mesher,
     Shape, ShapeId, SourceId,
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
-    mesher::FaceSpec,
     probes::{PortProbe, ProbeHandle},
     runner::SourceHandle,
     simulation::Simulation,
@@ -37,8 +36,8 @@ pub struct MicrostripSpec {
     pub conductor_sigma: f32,
     /// Highest frequency the launch pulse excites. The checks read fractions of it.
     pub f_max_hz: f64,
-    /// Mesh cells per wavelength at `f_max_hz`.
-    pub cells_per_wavelength: f64,
+    /// Cell width in the substrate; the air above is graded coarser.
+    pub resolution_m: f64,
     /// PML cells on the `x`, `y` and `z` faces.
     pub pml_cells: [usize; 3],
     pub air_below_m: f64,
@@ -63,8 +62,9 @@ impl Default for MicrostripSpec {
 }
 
 impl MicrostripSpec {
-    /// A copper line one `resolution_m` thick, meshed at 20 cells per wavelength in the
-    /// substrate with cells of `resolution_m` there; the layout distances are multiples of it.
+    /// A copper line one `resolution_m` thick, meshed with `resolution_m` cells in the substrate.
+    /// The pulse reaches the frequency with 20 cells per wavelength there, and the layout
+    /// distances are multiples of `resolution_m`.
     pub fn volumetric(
         label: impl Into<String>,
         trace_width_m: f64,
@@ -82,7 +82,7 @@ impl MicrostripSpec {
             epsilon_r,
             conductor_sigma: COPPER_SIGMA,
             f_max_hz: C0_SI / (cpw * f64::from(epsilon_r).sqrt() * r),
-            cells_per_wavelength: cpw,
+            resolution_m: r,
             pml_cells: [10, 10, 8],
             air_below_m: 2.0 * r,
             air_above_m: 12.0 * r,
@@ -96,8 +96,9 @@ impl MicrostripSpec {
         }
     }
 
-    /// Zero-thickness PEC sheets, meshed at 10 cells per wavelength in the substrate with cells
-    /// of `resolution_m` there; the layout distances are multiples of it.
+    /// Zero-thickness PEC sheets, meshed with `resolution_m` cells in the substrate. The pulse
+    /// reaches the frequency with 10 cells per wavelength there, and the layout distances are
+    /// multiples of `resolution_m`.
     pub fn pec_sheet(
         label: impl Into<String>,
         trace_width_m: f64,
@@ -109,7 +110,6 @@ impl MicrostripSpec {
         Self {
             metal_thickness_m: 0.0,
             f_max_hz: C0_SI / (cpw * f64::from(epsilon_r).sqrt() * resolution_m),
-            cells_per_wavelength: cpw,
             board_past_port2_m: 12.0 * resolution_m,
             ..Self::volumetric(
                 label,
@@ -177,14 +177,9 @@ impl MicrostripSpec {
         self.metal_thickness_m == 0.0
     }
 
-    /// Cell size the mesh aims for in the substrate.
-    pub fn resolution_m(&self) -> f64 {
-        C0_SI / (self.cells_per_wavelength * f64::from(self.epsilon_r).sqrt() * self.f_max_hz)
-    }
-
-    /// Switches between PEC sheets and copper one [`resolution_m`](Self::resolution_m) thick.
+    /// Switches between PEC sheets and copper one `resolution_m` thick.
     pub fn set_pec_sheets(&mut self, on: bool) {
-        self.metal_thickness_m = if on { 0.0 } else { self.resolution_m() };
+        self.metal_thickness_m = if on { 0.0 } else { self.resolution_m };
     }
 
     pub fn port_x_m(&self) -> [f64; 2] {
@@ -215,7 +210,7 @@ impl MicrostripSpec {
             ("trace_width_m", self.trace_width_m),
             ("substrate_height_m", self.substrate_height_m),
             ("f_max_hz", self.f_max_hz),
-            ("cells_per_wavelength", self.cells_per_wavelength),
+            ("resolution_m", self.resolution_m),
             ("port_separation_m", self.port_separation_m),
         ];
         for (name, v) in positive {
@@ -325,16 +320,15 @@ impl MicrostripSpec {
         })
     }
 
-    /// `cells_per_wavelength` at `f_max_hz`, PML on every face, and air padding only in `z`.
+    /// `resolution_m` cells in the substrate, PML on every face, and air padding only in `z`.
     pub fn mesher(&self) -> Mesher {
         let [px, py, pz] = self.pml_cells;
-        let mut m = Mesher::new(self.f_max_hz).cells_per_wavelength(self.cells_per_wavelength);
-        m.pml = FaceSpec::new(Vector3::new(px, py, pz), Vector3::new(px, py, pz));
-        m.padding = FaceSpec::new(
-            Vector3::new(0.0, 0.0, self.air_below_m),
-            Vector3::new(0.0, 0.0, self.air_above_m),
-        );
-        m
+        Mesher::new(self.f_max_hz)
+            .resolution(self.resolution_m)
+            .pml_axis(Axis3D::X, px)
+            .pml_axis(Axis3D::Y, py)
+            .pml_axis(Axis3D::Z, pz)
+            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
     }
 
     /// The geometry, meshed.

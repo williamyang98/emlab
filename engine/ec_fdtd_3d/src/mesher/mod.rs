@@ -89,6 +89,10 @@ pub struct Mesher {
     pub f_min_hz: Option<f64>,
     /// Cells per shortest local wavelength. At least 10, 15 recommended.
     pub cells_per_wavelength: f64,
+    /// Cell width in the scene's densest material (metres). When set, it replaces
+    /// `cells_per_wavelength` at meshing time with whatever gives this width there
+    /// ([`resolved`](Mesher::resolved)), so other materials keep the same cells per wavelength.
+    pub resolution: Option<f64>,
     /// Largest ratio between adjacent cell widths (`>= 1`, keep `<= 2`). `1` gives uniform
     /// cells within each anchor interval.
     pub max_ratio: f64,
@@ -129,6 +133,7 @@ impl Mesher {
             f_max_hz,
             f_min_hz: None,
             cells_per_wavelength: 15.0,
+            resolution: None,
             max_ratio: 1.3,
             max_cell: None,
             min_cell: 1e-9,
@@ -171,6 +176,33 @@ impl Mesher {
         self
     }
 
+    /// Cells `metres` wide in the scene's densest material, graded by refractive index elsewhere
+    /// (see [`resolution`](Mesher::resolution)).
+    pub fn resolution(mut self, metres: f64) -> Self {
+        self.resolution = Some(metres);
+        self
+    }
+
+    /// This mesher with [`resolution`](Mesher::resolution) turned into the
+    /// `cells_per_wavelength` that gives it in `scene`'s densest material. Without a
+    /// resolution it is returned unchanged.
+    pub fn resolved(&self, scene: &ContinuousScene) -> Self {
+        let mut m = self.clone();
+        if let Some(h) = self.resolution {
+            let n_max = scene
+                .ops()
+                .iter()
+                .filter_map(|op| match op {
+                    CsgOp::Add { material, .. } => scene.material(*material),
+                    _ => None,
+                })
+                .map(|mat| mat.kind.refractive_index())
+                .fold(1.0f64, f64::max);
+            m.cells_per_wavelength = C0 / (self.f_max_hz * n_max * h);
+        }
+        m
+    }
+
     pub fn max_ratio(mut self, ratio: f64) -> Self {
         self.max_ratio = ratio;
         self
@@ -192,6 +224,14 @@ impl Mesher {
         self
     }
 
+    /// Air padding below (`neg`) and above (`pos`) the scene along `axis`, leaving the other
+    /// axes as they are.
+    pub fn padding_axis(mut self, axis: Axis3D, neg: f64, pos: f64) -> Self {
+        *self.padding.neg.get_axis_mut(axis) = neg;
+        *self.padding.pos.get_axis_mut(axis) = pos;
+        self
+    }
+
     pub fn quarter_wave_padding(mut self, on: bool) -> Self {
         self.quarter_wave_padding = on;
         self
@@ -200,6 +240,13 @@ impl Mesher {
     /// The same number of PML cells on every face.
     pub fn pml(mut self, cells: usize) -> Self {
         self.pml = FaceSpec::uniform(cells);
+        self
+    }
+
+    /// PML cells on both faces of `axis`, leaving the other axes as they are.
+    pub fn pml_axis(mut self, axis: Axis3D, cells: usize) -> Self {
+        *self.pml.neg.get_axis_mut(axis) = cells;
+        *self.pml.pos.get_axis_mut(axis) = cells;
         self
     }
 
@@ -261,8 +308,9 @@ impl Mesher {
 
     /// Meshes `scene`: generates the grid, rasterises the shapes, and snaps every feature.
     pub fn mesh(&self, scene: &ContinuousScene) -> FdtdResult<(DiscreteScene, MeshReport)> {
-        let grid = self.grid(scene)?;
-        rasterise::discretise(self, scene, grid, self.guideline_warnings())
+        let m = self.resolved(scene);
+        let grid = m.generate(scene)?;
+        rasterise::discretise(&m, scene, grid, m.guideline_warnings())
     }
 
     /// Discretises `scene` onto a given `grid` (for example [`MeshGrid::uniform`]) instead of
@@ -281,6 +329,10 @@ impl Mesher {
 
     /// Generates only the grid for `scene`.
     pub fn grid(&self, scene: &ContinuousScene) -> FdtdResult<MeshGrid> {
+        self.resolved(scene).generate(scene)
+    }
+
+    fn generate(&self, scene: &ContinuousScene) -> FdtdResult<MeshGrid> {
         scene.validate()?;
         self.validate(scene)?;
         let bounds = scene.bounds()?;
@@ -317,6 +369,9 @@ impl Mesher {
         }
         if !positive(self.cells_per_wavelength) {
             return fail("cells_per_wavelength must be > 0".to_owned());
+        }
+        if self.resolution.is_some_and(|h| !positive(h)) {
+            return fail("resolution must be > 0".to_owned());
         }
         if !self.max_ratio.is_finite() || self.max_ratio < 1.0 {
             return fail(format!("max_ratio must be >= 1 (got {})", self.max_ratio));

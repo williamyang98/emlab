@@ -882,3 +882,47 @@ fn metre_rounding_does_not_cost_a_cell() {
     assert_eq!(line(5.2e-3) - line(4.8e-3), 2);
     assert!(g.spacing.y.iter().all(|&dy| (dy - 0.2e-3).abs() < 1e-12));
 }
+
+#[test]
+fn per_axis_pml_padding_and_resolution() {
+    // FR-4 (n ≈ 2.1) below air.
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [4e-3, 4e-3, 1e-3]));
+    let m = Mesher::new(30e9)
+        .resolution(0.1e-3)
+        .pml(6)
+        .pml_axis(Axis3D::Z, 4)
+        .padding_axis(Axis3D::Z, 0.0, 3e-3);
+    let n = f64::from(FR4_EPSILON_R).sqrt();
+
+    // The resolution becomes the cells per wavelength that gives it in FR-4.
+    let r = m.resolved(&scene);
+    let want = 299_792_458.0 / (30e9 * n * 0.1e-3);
+    assert!((r.cells_per_wavelength - want).abs() < 1e-9 * want);
+    assert_eq!(
+        Mesher::new(30e9).resolved(&scene).cells_per_wavelength,
+        15.0
+    );
+
+    let (_, report) = m.mesh(&scene).unwrap();
+    let g = &report.grid;
+    assert_eq!(
+        g.boundary_cells,
+        FaceSpec::new(Vector3::new(6, 6, 4), Vector3::new(6, 6, 4))
+    );
+    // Padding only above, in z.
+    let first = |a: Axis3D| g.lines.get_axis(a)[*g.boundary_cells.neg.get_axis(a)];
+    let last = |a: Axis3D| {
+        let l = g.lines.get_axis(a);
+        l[l.len() - 1 - *g.boundary_cells.pos.get_axis(a)]
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-12;
+    assert!(near(first(Axis3D::X), 0.0) && near(last(Axis3D::X), 4e-3));
+    assert!(near(first(Axis3D::Z), 0.0) && near(last(Axis3D::Z), 4e-3));
+    // 0.1 mm cells in the FR-4; the air above grades up to n times that.
+    let k_sub = g.cell_at(Vector3::new(2e-3, 2e-3, 0.5e-3)).unwrap().z;
+    assert!((g.spacing.z[k_sub] - 0.1e-3).abs() < 1e-12);
+    let widest_air = g.spacing.z[g.size.z - 5];
+    assert!(widest_air > 0.15e-3 && widest_air <= n * 0.1e-3 * (1.0 + 1e-9));
+    assert!(Mesher::new(30e9).resolution(0.0).mesh(&scene).is_err());
+}
