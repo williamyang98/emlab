@@ -14,6 +14,10 @@ use ndarray::{Array3, ArrayD};
 use crate::{
     cpml::PmlConfig,
     error::{FdtdError, FdtdResult},
+    features::{
+        FarFieldId, LumpedPortHandle, PortId, ProbeId, ScaledProbe, ScaledProbeSpec, SceneHandles,
+        SourceId,
+    },
     field_component::FieldTarget,
     grid::{FieldData, Grid},
     lumped::{LumpedElement, LumpedInductorGpuState, PecSheet},
@@ -23,7 +27,7 @@ use crate::{
         VectorProbeHandle, VectorProbeSpec,
     },
     render::{FieldRenderShader, ReadSpec, RenderView, WriteSpec},
-    runner::{Engine, GpuCurrentSource, SourceHandle, SourceSpec, StepBindGroups},
+    runner::{DiscreteScene, Engine, GpuCurrentSource, SourceHandle, SourceSpec, StepBindGroups},
     shaders::kernel_write_subvolume::WriteParams,
     streamer::{StreamChannelSpec, encode_read_channel},
 };
@@ -47,6 +51,8 @@ pub struct Simulation {
     pec_sheets: Vec<PecSheet>,
     lumped_elements: Vec<LumpedElement>,
     current_step: Arc<AtomicUsize>,
+    /// Handles for the baked scene's declared features, indexed by their ids.
+    scene: SceneHandles,
 }
 
 impl Simulation {
@@ -76,7 +82,65 @@ impl Simulation {
             pec_sheets,
             lumped_elements,
             current_step,
+            scene: SceneHandles::default(),
         }
+    }
+
+    /// Registers `scene`'s sources, probes, ports, and far-field boxes, in declaration order.
+    pub(crate) fn register_scene_features(&mut self, scene: &DiscreteScene) -> FdtdResult<()> {
+        for spec in &scene.sources {
+            let h = self.add_source(spec.clone())?;
+            self.scene.sources.push(h);
+        }
+        for p in &scene.probes {
+            let probe = self.add_scaled_probe(p)?;
+            self.scene.probes.push(probe);
+        }
+        for port in &scene.ports {
+            let source = port.source().map(|s| self.add_source(s)).transpose()?;
+            let voltage = self.add_scaled_probe(&port.voltage_probe())?;
+            let current = self.add_scaled_probe(&port.current_probe())?;
+            self.scene.ports.push(LumpedPortHandle {
+                label: port.label.clone(),
+                source,
+                voltage,
+                current,
+                impedance_ohms: f64::from(port.impedance_ohms),
+                source_per_amp: 1.0 / f64::from(port.parallel_edges()),
+            });
+        }
+        for spec in &scene.far_fields {
+            let h = self.add_probe(spec.clone())?;
+            self.scene.far_fields.push(h);
+        }
+        Ok(())
+    }
+
+    fn add_scaled_probe(&mut self, p: &ScaledProbeSpec) -> FdtdResult<ScaledProbe> {
+        Ok(ScaledProbe {
+            handle: self.add_probe(p.spec.clone())?,
+            scale: p.scale,
+        })
+    }
+
+    /// The source a baked scene declared as `id`.
+    pub fn source(&self, id: SourceId) -> Option<SourceHandle> {
+        self.scene.sources.get(id.index()).copied()
+    }
+
+    /// The probe a baked scene declared as `id`, with its scale.
+    pub fn probe(&self, id: ProbeId) -> Option<&ScaledProbe> {
+        self.scene.probes.get(id.index())
+    }
+
+    /// The lumped port a baked scene declared as `id`.
+    pub fn port(&self, id: PortId) -> Option<&LumpedPortHandle> {
+        self.scene.ports.get(id.index())
+    }
+
+    /// The NTFF box a baked scene declared as `id`.
+    pub fn far_field(&self, id: FarFieldId) -> Option<&NtffProbeHandle> {
+        self.scene.far_fields.get(id.index())
     }
 
     pub fn context(&self) -> &GpuContext {

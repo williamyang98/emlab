@@ -9,6 +9,9 @@ use ndarray::{Array1, Array3};
 use crate::{
     cpml::PmlConfig,
     error::{FdtdError, FdtdResult},
+    features::{
+        FarFieldId, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec, SourceId, next_id,
+    },
     grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, VACUUM_MU_R},
     lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet, voltage_edge_shape},
     shaders::{
@@ -25,6 +28,7 @@ use crate::{
         kernel_update_voltage::{KernelUpdateVoltage, Params as ParamsUpdateVoltage},
         kernel_write_subvolume::KernelWriteSubvolume,
     },
+    ntff::NtffProbeSpec,
     simulation::Simulation,
 };
 
@@ -162,8 +166,7 @@ impl GpuCurrentSource {
 ///
 /// Holds no GPU resources and can be freely constructed, edited, cloned, and validated without a
 /// GPU. Call [`DiscreteScene::bake_simulation`] with a [`GpuStream`] to allocate GPU buffers, bake
-/// the
-/// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`), and obtain a live
+/// the equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`), and obtain a live
 /// [`Simulation`].
 #[derive(Clone, Debug)]
 pub struct DiscreteScene {
@@ -183,6 +186,14 @@ pub struct DiscreteScene {
     pub dt: f64,
     pub pec_sheets: Vec<PecSheet>,
     pub lumped_elements: Vec<LumpedElement>,
+    /// Current sources, registered at bake in order; [`SourceId`] indexes this list.
+    pub sources: Vec<SourceSpec>,
+    /// Probes, registered at bake in order; [`ProbeId`] indexes this list.
+    pub probes: Vec<ScaledProbeSpec>,
+    /// Lumped ports (resistor + optional source + V/I probes); [`PortId`] indexes this list.
+    pub ports: Vec<LumpedPortSpec>,
+    /// NTFF Huygens boxes; [`FarFieldId`] indexes this list.
+    pub far_fields: Vec<NtffProbeSpec>,
 }
 
 impl DiscreteScene {
@@ -201,6 +212,10 @@ impl DiscreteScene {
             dt: 0.0,
             pec_sheets: Vec::new(),
             lumped_elements: Vec::new(),
+            sources: Vec::new(),
+            probes: Vec::new(),
+            ports: Vec::new(),
+            far_fields: Vec::new(),
         };
         setup.init_unit_empty();
         setup
@@ -344,6 +359,45 @@ impl DiscreteScene {
         Ok(idx)
     }
 
+    /// Declares a current source, registered when the scene is baked.
+    pub fn add_source(&mut self, spec: SourceSpec) -> FdtdResult<SourceId> {
+        spec.validate(self.size)?;
+        let id = SourceId(next_id(self.sources.len())?);
+        self.sources.push(spec);
+        Ok(id)
+    }
+
+    /// Declares a probe (optionally scaled into physical units), registered when the scene is
+    /// baked. Its region is checked against the grid at registration.
+    pub fn add_probe(&mut self, spec: impl Into<ScaledProbeSpec>) -> FdtdResult<ProbeId> {
+        let id = ProbeId(next_id(self.probes.len())?);
+        self.probes.push(spec.into());
+        Ok(id)
+    }
+
+    /// Declares a lumped port; its resistor is baked with the lumped elements, and its source
+    /// and probes are registered when the scene is baked.
+    pub fn add_port(&mut self, spec: LumpedPortSpec) -> FdtdResult<PortId> {
+        spec.validate(self.size)?;
+        let id = PortId(next_id(self.ports.len())?);
+        self.ports.push(spec);
+        Ok(id)
+    }
+
+    /// Declares an NTFF Huygens box, registered when the scene is baked.
+    pub fn add_far_field(&mut self, spec: NtffProbeSpec) -> FdtdResult<FarFieldId> {
+        let id = FarFieldId(next_id(self.far_fields.len())?);
+        self.far_fields.push(spec);
+        Ok(id)
+    }
+
+    /// The lumped elements the bake applies: [`lumped_elements`](Self::lumped_elements) followed
+    /// by one resistor per port.
+    pub fn baked_lumped_elements(&self) -> Vec<LumpedElement> {
+        let ports = self.ports.iter().map(LumpedPortSpec::resistor);
+        self.lumped_elements.iter().cloned().chain(ports).collect()
+    }
+
     /// Validates all CPU-side setup parameters (`size`, `dt`, spacing, materials, CPML, PEC
     /// sheets, lumped elements) without allocating any GPU resources.
     pub fn validate(&self) -> FdtdResult<()> {
@@ -380,12 +434,20 @@ impl DiscreteScene {
         for elem in &self.lumped_elements {
             elem.validate(self.size)?;
         }
+        for source in &self.sources {
+            source.validate(self.size)?;
+        }
+        for port in &self.ports {
+            port.validate(self.size)?;
+        }
         Ok(())
     }
 
     /// Allocates GPU grid & engine resources, uploads materials/CPML/PEC/lumped overrides, bakes
     /// equivalent-circuit coefficients (`R, C, L -> alpha, beta, phi`) onto `stream`, and returns
-    /// a live [`Simulation`] bound to `stream`.
+    /// a live [`Simulation`] bound to `stream`, with the scene's sources, probes, ports, and
+    /// far-field boxes registered (look them up by id with [`Simulation::source`],
+    /// [`Simulation::probe`], [`Simulation::port`], and [`Simulation::far_field`]).
     pub fn bake_simulation(&self, stream: GpuStream) -> FdtdResult<Simulation> {
         self.validate()?;
 
@@ -425,27 +487,30 @@ impl DiscreteScene {
         grid.sigma_k.cpu.assign(&self.sigma_k);
         grid.mu_r.cpu.assign(&self.mu_r);
 
+        let lumped_elements = self.baked_lumped_elements();
         let mut engine = Engine::new(device);
         let mut lumped_inductors = LumpedInductorGpuState::default();
         engine.encode_bake_materials(
             &stream,
             &mut grid,
             &self.pec_sheets,
-            &self.lumped_elements,
+            &lumped_elements,
             &mut lumped_inductors,
         )?;
         engine.stage_field_uniforms(&stream, &grid)?;
         let step_bind_groups = engine.create_step_bind_groups(&grid, &lumped_inductors);
 
-        Ok(Simulation::from_baked(
+        let mut sim = Simulation::from_baked(
             stream,
             engine,
             grid,
             lumped_inductors,
             step_bind_groups,
             self.pec_sheets.clone(),
-            self.lumped_elements.clone(),
-        ))
+            lumped_elements,
+        );
+        sim.register_scene_features(self)?;
+        Ok(sim)
     }
 }
 

@@ -144,8 +144,7 @@ impl RasterisedScene {
     }
 
     /// Indices into `pec_sheets` and `pec_lumped` (and therefore into the exported
-    /// `DiscreteScene`'s
-    /// `pec_sheets` / `lumped_elements`) that `id` contributed to.
+    /// `DiscreteScene`'s `pec_sheets` / `lumped_elements`) that `id` contributed to.
     pub fn derived_from(&self, id: impl Into<EntityId>) -> DerivedItems {
         let id = id.into();
         let pick = |sources: &[Vec<EntityId>]| -> Vec<usize> {

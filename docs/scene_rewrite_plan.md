@@ -1,6 +1,6 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
-Status: **in progress**. Phase 1 is done.
+Status: **in progress**. Phases 1 and 2 are done.
 
 ## Goal
 
@@ -117,6 +117,13 @@ Python's `Setup` is renamed outright, with no alias.
 No behaviour changes.
 
 ### 2. Sources and probes inside `DiscreteScene`
+
+**Done.** `DiscreteScene` has `sources`, `probes` (`ScaledProbeSpec`), `ports` (`LumpedPortSpec`)
+and `far_fields`, each added with `add_*` returning a typed id (`SourceId`, `ProbeId`, `PortId`,
+`FarFieldId`). The bake applies port resistors after the explicit lumped elements, registers
+everything in declaration order, and `sim.source(id)` / `sim.probe(id)` / `sim.port(id)` /
+`sim.far_field(id)` return the handles. A test in `ec_fdtd_geom` checks that `LumpedPortSpec`
+lowers a port exactly like `CompiledScene` did. Python doesn't expose the new lists yet.
 
 - Add index-space source, probe, port and far-field lists to `DiscreteScene`.
 - `bake_simulation` registers them in order and stores an id → handle table in the `Simulation`,

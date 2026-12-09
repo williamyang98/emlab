@@ -1,8 +1,7 @@
 //! Time-domain equivalent-circuit FDTD adapter for [`em_geom`].
 //!
-//! Rasterises a solver-neutral [`em_geom::GeometryScene`] onto a graded Yee grid and lowers it
-//! into a validated [`ec_fdtd_3d::DiscreteScene`], plus GPU buffers for the Yee-grid DDA
-//! visualiser.
+//! Rasterises a solver-neutral [`em_geom::GeometryScene`] onto a graded Yee grid and lowers it into
+//! a validated [`ec_fdtd_3d::DiscreteScene`], plus GPU buffers for the Yee-grid DDA visualiser.
 //! Everything that depends on `ec_fdtd_3d` types lives here; the geometry itself lives in
 //! `em_geom`.
 

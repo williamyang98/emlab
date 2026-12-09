@@ -1,6 +1,5 @@
 //! Compiles a [`GeometryScene`] (geometry plus semantic features) into an `ec_fdtd_3d`
-//! [`DiscreteScene`],
-//! and attaches its sources and probes to a running [`Simulation`].
+//! [`DiscreteScene`], and attaches its sources and probes to a running [`Simulation`].
 //!
 //! ```ignore
 //! let compiled = CompiledScene::compile(&scene, &mesh_config, &CompileConfig::default())?;

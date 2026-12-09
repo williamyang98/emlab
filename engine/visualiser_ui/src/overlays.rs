@@ -1,10 +1,9 @@
 //! Shared 3D and 2D setup/probe overlay model and `egui::Painter` renderers for
 //! [`crate::volume_viewer::VolumeViewer`] and [`crate::ec_fdtd_3d_viewer::GridViewer`].
 //!
-//! Extracts exact grid metadata, CPML boundaries, current sources, PEC sheets, lumped RLC
-//! elements, and field probe bounding boxes directly from an [`ec_fdtd_3d::simulation::Simulation`]
-//! or [`ec_fdtd_3d::runner::DiscreteScene`] so users can visually verify geometry and probe
-//! placement
+//! Extracts exact grid metadata, CPML boundaries, current sources, PEC sheets, lumped RLC elements,
+//! and field probe bounding boxes directly from an [`ec_fdtd_3d::simulation::Simulation`] or
+//! [`ec_fdtd_3d::runner::DiscreteScene`] so users can visually verify geometry and probe placement
 //! directly over live GPU fields.
 
 use std::ops::Range;

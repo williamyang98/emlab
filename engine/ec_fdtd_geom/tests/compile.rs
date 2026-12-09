@@ -1,9 +1,8 @@
 //! Compiling a scene's features into an `ec_fdtd_3d::DiscreteScene`, attaching them to a
-//! simulation, and
-//! the `explain` / `report` debugging views.
+//! simulation, and the `explain` / `report` debugging views.
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{FieldComponent, LumpedKind, ProbeReduction};
+use ec_fdtd_3d::{FieldComponent, LumpedKind, LumpedPortSpec, ProbeReduction};
 use ec_fdtd_geom::{
     CompileConfig, CompiledScene, LoweredFeature, ObservableRuntime, RasteriseConfig,
     RasterisedScene, pml_config,
@@ -207,6 +206,46 @@ fn features_lower_into_setup_loads_sources_and_probes() {
 
 /// The `lumped_load` scenario's hand-indexed Norton port, reproduced from physical coordinates
 /// on an equivalent uniform grid.
+/// `ec_fdtd_3d::LumpedPortSpec` on the same edges lowers exactly as the compiled port did, so
+/// the scene rewrite can move ports into `DiscreteScene` without changing results.
+#[test]
+fn lumped_port_spec_matches_the_compiled_port() {
+    let mut m = microstrip(1.6 * MM, 2.0 * MM, 18.0 * MM, (4.2 * MM, 5.8 * MM));
+    let port = m
+        .scene
+        .add_feature(Port::new("p1", gap(&m, Side::Neg), Axis3D::Z, 50.0));
+    let c = CompiledScene::compile(&m.scene, &mesh(), &CompileConfig::default()).unwrap();
+    let LoweredFeature::Port {
+        edges,
+        lumped_index,
+        source,
+        source_per_amp,
+        voltage,
+        current,
+        ..
+    } = &c.port(port).unwrap().lowered
+    else {
+        panic!("not a port");
+    };
+    let spec = LumpedPortSpec::new(
+        "p1",
+        Axis3D::Z,
+        edges.offset.map(|v| v as u32),
+        edges.size.map(|v| v as u32),
+        50.0,
+    );
+    assert_eq!(spec.resistor(), c.setup.lumped_elements[*lumped_index]);
+    assert_eq!(spec.source(), source.clone());
+    assert_eq!(1.0 / f64::from(spec.parallel_edges()), *source_per_amp);
+    for (new, old) in [
+        (spec.voltage_probe(), voltage),
+        (spec.current_probe(), current),
+    ] {
+        assert_eq!(new.spec, old.spec);
+        assert_eq!(new.scale, old.scale);
+    }
+}
+
 #[test]
 fn uniform_grid_compile_reproduces_hand_indexed_port() {
     let dx = 0.25 * MM;

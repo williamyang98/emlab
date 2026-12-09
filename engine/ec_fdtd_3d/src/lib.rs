@@ -1,5 +1,6 @@
 pub mod cpml;
 pub mod error;
+pub mod features;
 pub mod field_component;
 pub mod grid;
 pub mod lumped;
@@ -13,6 +14,10 @@ pub mod streamer;
 
 pub use error::{FdtdError, FdtdResult};
 
+pub use features::{
+    FarFieldId, LumpedPortHandle, LumpedPortSpec, PortId, ProbeId, ScaledProbe, ScaledProbeSpec,
+    SourceId,
+};
 pub use field_component::{FieldComponent, FieldTarget, FieldVector, HasFieldComponents};
 pub use grid::{
     AIR_EPSILON_R, COPPER_SIGMA, DEFAULT_COURANT_NUMBER, FR4_EPSILON_R, FieldData, Grid,
