@@ -495,11 +495,14 @@ pub struct VolumeProjection3D {
     pub up: Vector3<f32>,
     pub aspect_ratio: f32,
     pub tan_half_fov: f32,
+    /// Maps the cell-index points the overlays are drawn with into the camera's world.
+    pub frame: crate::frame::WorldFrame,
 }
 
 impl VolumeProjection3D {
-    pub fn project(&self, world: Vector3<f32>) -> Option<egui::Pos2> {
-        let rel = world - self.position;
+    /// Screen position of a point in cell-index coordinates.
+    pub fn project(&self, index: Vector3<f32>) -> Option<egui::Pos2> {
+        let rel = self.frame.to_world(index) - self.position;
         let depth = rel.dot(self.forward);
         if depth <= 0.001 {
             return None;

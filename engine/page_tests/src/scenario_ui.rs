@@ -2,6 +2,8 @@
 //! pass/fail overview dashboard, live `egui_plot` charts, error metrics, setup inspection,
 //! and parameter editing (desktop and WASM compatible).
 
+use std::sync::Arc;
+
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     FarFieldResult, FarFieldTicket,
@@ -31,6 +33,7 @@ use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
+    geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
     plot_panel::{PolarPlotState, UiPolarPlotData, UiPolarSeries, render_polar_plot},
@@ -180,6 +183,8 @@ pub struct ScenarioDriver {
     suite_filter: SuiteFilter,
     overlay: SceneOverlay,
     overlay_visibility: OverlayVisibility,
+    /// The active config's declared scene, compiled on first request.
+    scene_geometry: Option<(ScenarioConfig, Option<Arc<SceneGeometry>>)>,
 }
 
 impl ScenarioDriver {
@@ -240,11 +245,17 @@ impl ScenarioDriver {
             suite_filter: SuiteFilter::All,
             overlay,
             overlay_visibility: OverlayVisibility::default(),
+            scene_geometry: None,
         })
     }
 
     pub fn selected_id(&self) -> ScenarioId {
         self.selected_id
+    }
+
+    /// The GPU context the scenarios run on.
+    pub fn gpu_context(&self) -> &GpuContext {
+        &self.ctx
     }
 
     pub fn active_config(&self) -> &ScenarioConfig {
@@ -767,6 +778,28 @@ impl SimulationDriver for ScenarioDriver {
 
     fn overlay_visibility(&self) -> Option<OverlayVisibility> {
         Some(self.overlay_visibility)
+    }
+
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
+        if let Some((config, geometry)) = &self.scene_geometry
+            && *config == self.active_config
+        {
+            return geometry.clone();
+        }
+        let geometry = match self.active_config.compile_scene() {
+            Some(Ok((scene, discrete, report))) => Some(Arc::new(SceneGeometry {
+                scene,
+                discrete,
+                report,
+            })),
+            Some(Err(err)) => {
+                log::warn!("Failed to compile the scene for the geometry inspector: {err}");
+                None
+            }
+            None => None,
+        };
+        self.scene_geometry = Some((self.active_config.clone(), geometry.clone()));
+        geometry
     }
 
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {

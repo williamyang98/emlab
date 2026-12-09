@@ -5,7 +5,7 @@ use std::sync::Arc;
 use bytemuck::{Pod, Zeroable};
 use cgmath::Vector3;
 use gpu_common::{
-    bindings::{bind_gpu_buffer, layout_uniform},
+    bindings::{bind_gpu_buffer, layout_storage, layout_uniform},
     ndgpuarray::GpuBufferBinding,
     primitives::{RGBA, Vec4f},
 };
@@ -31,7 +31,8 @@ pub struct GridAndSteps {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
 pub struct Density {
-    pub _pad_x: f32,
+    /// `1.0` when the bounds are in metres and cells sit between the graded grid lines.
+    pub metres: f32,
     pub density: f32,
     pub opacity: f32,
     pub composite_mode: f32,
@@ -65,6 +66,11 @@ pub struct RenderSettings {
     pub field_of_view: f32,
     pub aspect_ratio: f32,
     pub grid_size: Vector3<usize>,
+    /// The world box of the grid: `[0, n]` in cells, or the first and last grid lines.
+    pub bounds_min: Vector3<f32>,
+    pub bounds_max: Vector3<f32>,
+    /// Whether the world is in metres (cells follow the bound grid lines) or in cells.
+    pub metres: bool,
     pub max_steps: usize,
     pub density: f32,
     pub clip_min: Vector3<f32>,
@@ -141,6 +147,10 @@ impl ShaderVolumeRender {
                     },
                     count: None,
                 },
+                // Grid lines per axis, read in the metres frame.
+                layout_storage(3, wgpu::ShaderStages::FRAGMENT, true),
+                layout_storage(4, wgpu::ShaderStages::FRAGMENT, true),
+                layout_storage(5, wgpu::ShaderStages::FRAGMENT, true),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -226,15 +236,15 @@ impl ShaderVolumeRender {
             _pad_1: 0.0,
         };
         params.cpu.bounds_min = Vec4f {
-            x: 0.0,
-            y: 0.0,
-            z: 0.0,
+            x: settings.bounds_min.x,
+            y: settings.bounds_min.y,
+            z: settings.bounds_min.z,
             w: 0.0,
         };
         params.cpu.bounds_max = Vec4f {
-            x: grid_size.x as f32,
-            y: grid_size.y as f32,
-            z: grid_size.z as f32,
+            x: settings.bounds_max.x,
+            y: settings.bounds_max.y,
+            z: settings.bounds_max.z,
             w: 0.0,
         };
         params.cpu.grid_size = GridAndSteps {
@@ -244,7 +254,7 @@ impl ShaderVolumeRender {
             max_cell_steps: settings.max_steps as u32,
         };
         params.cpu.volume = Density {
-            _pad_x: 0.0,
+            metres: if settings.metres { 1.0 } else { 0.0 },
             density: settings.density,
             opacity: settings.opacity.clamp(0.0, 1.0),
             composite_mode: if settings.transparent_background {
@@ -271,6 +281,7 @@ impl ShaderVolumeRender {
     fn build_prepared(
         &self,
         volume_view: &wgpu::TextureView,
+        lines: [&wgpu::Buffer; 3],
         params: &GpuBufferBinding<Params>,
         show_bounds: bool,
     ) -> PreparedVolumeDraw {
@@ -287,6 +298,9 @@ impl ShaderVolumeRender {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(volume_view),
                 },
+                bind_gpu_buffer(3, lines[0]),
+                bind_gpu_buffer(4, lines[1]),
+                bind_gpu_buffer(5, lines[2]),
             ],
         });
 
@@ -304,12 +318,13 @@ impl ShaderVolumeRender {
         &self,
         queue: &wgpu::Queue,
         volume_view: &wgpu::TextureView,
+        lines: [&wgpu::Buffer; 3],
         params: &mut GpuBufferBinding<Params>,
         settings: RenderSettings,
     ) -> PreparedVolumeDraw {
         Self::fill_params(params, settings);
         params.write(queue);
-        self.build_prepared(volume_view, params, settings.show_bounds)
+        self.build_prepared(volume_view, lines, params, settings.show_bounds)
     }
 
     /// Stream-ordered variant of [`Self::prepare_draw`] staging camera/transfer uniforms onto `stream`.
@@ -317,6 +332,7 @@ impl ShaderVolumeRender {
         &self,
         stream: &gpu_common::GpuStream,
         volume_view: &wgpu::TextureView,
+        lines: [&wgpu::Buffer; 3],
         params: &mut GpuBufferBinding<Params>,
         settings: RenderSettings,
     ) -> PreparedVolumeDraw {
@@ -324,7 +340,7 @@ impl ShaderVolumeRender {
         params
             .stage_write(stream)
             .expect("ShaderVolumeRender uniform staging must succeed");
-        self.build_prepared(volume_view, params, settings.show_bounds)
+        self.build_prepared(volume_view, lines, params, settings.show_bounds)
     }
 }
 

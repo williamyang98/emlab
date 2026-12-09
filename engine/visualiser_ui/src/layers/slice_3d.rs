@@ -1,6 +1,6 @@
 //! Composable 3D X-ray slice layer implementing [`ec_fdtd_3d::FieldRenderShader`].
 
-use cgmath::Vector3;
+use cgmath::{InnerSpace, Vector3};
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};
 use gpu_common::{
     GpuStream,
@@ -10,6 +10,7 @@ use gpu_common::{
 
 use crate::{
     camera::Camera3D,
+    frame::WorldFrame,
     ec_fdtd_3d_viewer::Quantity,
     shaders::{
         compute_copy_to_texture_3d_edge::{
@@ -100,6 +101,8 @@ pub struct Slice3DLayer {
     pub opacity: f32,
     pub clear_color: Option<[f32; 4]>,
     pub camera: Camera3D,
+    /// Where cells sit in the camera's world (synced by [`super::SceneComposer`]).
+    pub frame: WorldFrame,
     pub slice_axis: Axis3D,
     pub slice_index: usize,
     pub quantity: Quantity,
@@ -117,6 +120,7 @@ impl Default for Slice3DLayer {
             opacity: 0.75,
             clear_color: None,
             camera: Camera3D::default(),
+            frame: WorldFrame::Cells,
             slice_axis: Axis3D::Z,
             slice_index: 0,
             quantity: Quantity::Voltage,
@@ -228,11 +232,25 @@ impl FieldRenderShader for Slice3DLayer {
 
         let slice_norm = 0.5_f32;
 
+        // The quad in world units: cell centres of the slice plane, spanning the grid.
+        let to_world = |p: [f32; 3]| self.frame.to_world(Vector3::new(p[0], p[1], p[2]));
+        let corner = to_world(origin);
+        let along = |v: [f32; 3]| {
+            let w = to_world([origin[0] + v[0], origin[1] + v[1], origin[2] + v[2]]) - corner;
+            [w.x, w.y, w.z]
+        };
+        let (u_vec, v_vec) = (along(u_vec), along(v_vec));
+        let origin = [corner.x, corner.y, corner.z];
+
         let aspect = (spec.width.max(1) as f32) / (spec.height.max(1) as f32);
-        let extent = (nx * nx + ny * ny + nz * nz).sqrt().max(1.0);
-        let near = (self.camera.distance * 0.01).max(0.05);
-        let far = (self.camera.distance + extent * 4.0).max(near + 10.0);
-        let vp = self.camera.view_proj(aspect, near, far);
+        let (lo, hi) = self.frame.bounds(shape);
+        let extent = (hi - lo).magnitude();
+        // Clip planes in world units; `unit` is 1 in cells.
+        let unit = self.frame.cell_scale(shape);
+        let distance = self.camera.distance * self.frame.camera_scale(shape);
+        let near = (distance * 0.01).max(0.05 * unit);
+        let far = (distance + extent.max(unit) * 4.0).max(near + 10.0 * unit);
+        let vp = self.frame.view_proj(&self.camera, shape, aspect, near, far);
 
         let is_material = matches!(
             self.quantity,
@@ -248,7 +266,7 @@ impl FieldRenderShader for Slice3DLayer {
                 if self.xray_transparency { 1.0 } else { 0.0 },
                 if self.show_border { 1.0 } else { 0.0 },
                 if is_material { 1.0 } else { 0.0 },
-                0.0,
+                if self.frame.is_metres() { 1.0 } else { 0.0 },
             ],
         };
 
@@ -262,10 +280,12 @@ impl FieldRenderShader for Slice3DLayer {
             None => wgpu::LoadOp::Load,
         };
 
+        let lines = &field_data.grid_lines;
         gpu.shader_slice.encode_pass_stream(
             stream,
             &mut gpu.uniforms,
             volume_view,
+            [&lines.x.data, &lines.y.data, &lines.z.data],
             target_view,
             load_op,
         );

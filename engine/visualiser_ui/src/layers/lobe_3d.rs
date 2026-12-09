@@ -10,6 +10,7 @@ use gpu_common::GpuStream;
 
 use crate::{
     camera::Camera3D,
+    frame::WorldFrame,
     lobe_viewer::{LobeScaleMode, RadiationPattern3DData, build_lobe_mesh},
     shaders::shader_radiation_lobe::{LobeUniforms, LobeVertex, ShaderRadiationLobe},
 };
@@ -20,6 +21,8 @@ pub struct Lobe3DLayer {
     pub opacity: f32,
     pub clear_color: Option<[f32; 4]>,
     pub camera: Camera3D,
+    /// Where cells sit in the camera's world (synced by [`super::SceneComposer`]).
+    pub frame: WorldFrame,
     pub scale_mode: LobeScaleMode,
     pub dynamic_range_db: f64,
     pub size_scale: f32,
@@ -45,6 +48,7 @@ impl Default for Lobe3DLayer {
             opacity: 0.60,
             clear_color: None,
             camera: Camera3D::default(),
+            frame: WorldFrame::Cells,
             scale_mode: LobeScaleMode::Decibel,
             dynamic_range_db: 35.0,
             size_scale: 0.90,
@@ -167,26 +171,29 @@ impl FieldRenderShader for Lobe3DLayer {
         gpu.upload_mesh(&self.mesh_vertices, &self.mesh_indices, self.mesh_version);
 
         let shape = field_data.grid_size;
-        let center = match self.pattern.as_ref().and_then(|p| p.origin) {
+        // The pattern origin is a cell index; the lobe is sized to the domain in world units
+        // (`unit` is 1 in cells).
+        let center = self.frame.to_world(match self.pattern.as_ref().and_then(|p| p.origin) {
             Some([ox, oy, oz]) => Vector3::new(ox, oy, oz),
             None => Vector3::new(
                 shape.x as f32 * 0.5,
                 shape.y as f32 * 0.5,
                 shape.z as f32 * 0.5,
             ),
-        };
-        let ref_dim = ((shape.x as f32) * (shape.y as f32) * (shape.z as f32))
-            .cbrt()
-            .max(1.0);
-        let radius = (self.size_scale * 0.42 * ref_dim).max(1e-3);
+        });
+        let (lo, hi) = self.frame.bounds(shape);
+        let size = hi - lo;
+        let unit = self.frame.cell_scale(shape);
+        let ref_dim = (size.x * size.y * size.z).cbrt().max(unit);
+        let radius = (self.size_scale * 0.42 * ref_dim).max(1e-3 * unit);
 
-        let (cam_pos, _, _, _) = self.camera.basis();
+        let (cam_pos, _, _, _) = self.frame.basis(&self.camera, shape);
         let dist = (cam_pos - center).magnitude().max(radius);
-        let near = (dist * 0.01).max(0.05);
-        let far = (dist + radius * 4.0).max(near + 10.0);
+        let near = (dist * 0.01).max(0.05 * unit);
+        let far = (dist + radius * 4.0).max(near + 10.0 * unit);
         let aspect = (spec.width.max(1) as f32) / (spec.height.max(1) as f32);
 
-        let vp = self.camera.view_proj(aspect, near, far);
+        let vp = self.frame.view_proj(&self.camera, shape, aspect, near, far);
         let model = Matrix4::from_translation(center) * Matrix4::from_scale(radius);
         let mvp = vp * model;
 

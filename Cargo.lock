@@ -2281,20 +2281,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "page_geometry"
-version = "0.1.0"
-dependencies = [
- "cgmath",
- "ec_fdtd_3d",
- "egui",
- "egui-wgpu",
- "gpu_common",
- "ndarray",
- "visualiser_ui",
- "wgpu",
-]
-
-[[package]]
 name = "page_phased_array_2d"
 version = "0.1.0"
 dependencies = [
@@ -4212,7 +4198,6 @@ dependencies = [
  "env_logger",
  "js-sys",
  "log",
- "page_geometry",
  "page_phased_array_2d",
  "page_tests",
  "wasm-bindgen",

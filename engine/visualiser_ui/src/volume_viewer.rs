@@ -252,6 +252,9 @@ impl egui_wgpu::CallbackTrait for VolumePaintCallback {
             field_of_view: self.field_of_view,
             aspect_ratio: self.aspect_ratio,
             grid_size: shape,
+            bounds_min: Vector3::new(0.0, 0.0, 0.0),
+            bounds_max: Vector3::new(shape.x as f32, shape.y as f32, shape.z as f32),
+            metres: false,
             max_steps: self.max_steps,
             density: self.density,
             clip_min: Vector3::new(self.clip_min[0], self.clip_min[1], self.clip_min[2]),
@@ -261,9 +264,11 @@ impl egui_wgpu::CallbackTrait for VolumePaintCallback {
             opacity: 1.0,
             transparent_background: false,
         };
+        let lines = &components.grid_lines;
         let prepared = entry.shader_render_volume.prepare_draw(
             queue,
             volume_view,
+            [&lines.x.data, &lines.y.data, &lines.z.data],
             &mut entry.render_params,
             settings,
         );
@@ -621,6 +626,7 @@ impl VolumeViewer {
                     up,
                     aspect_ratio: self.camera.aspect_ratio,
                     tan_half_fov: (0.5 * self.camera.field_of_view).tan(),
+                    frame: crate::frame::WorldFrame::Cells,
                 };
                 paint_3d_overlays(ui.painter(), &proj, overlay, self.overlay_visibility);
             }

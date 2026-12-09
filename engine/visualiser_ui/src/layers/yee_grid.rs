@@ -215,6 +215,18 @@ impl YeeGridLayer {
         (self.bounds_min, self.bounds_max)
     }
 
+    /// Drops the mesh: the layer draws nothing until the next [`Self::set_mesh`].
+    pub fn clear(&mut self) {
+        self.packed = PackedYeeGrid::default();
+        self.cell_colors.clear();
+        self.generation = self.generation.wrapping_add(1).max(1);
+    }
+
+    /// Whether a mesh is loaded.
+    pub fn has_mesh(&self) -> bool {
+        !self.packed.cell_data.is_empty()
+    }
+
     /// Updates the GPU material palette (e.g. toggling visibility or dielectric opacity)
     /// without re-uploading the Yee grid buffers.
     pub fn set_material_visuals(&mut self, visuals: &[GpuMaterialVisual]) {
@@ -289,6 +301,28 @@ impl YeeGridLayer {
             depth_near: view.near,
             depth_far: view.far,
         }
+    }
+
+    /// Records the layer over `target_view` while writing its surface depth into `depth_view` (a
+    /// `VIEW_DEPTH_FORMAT` texture of the same size), for gizmos drawn afterwards.
+    pub fn encode_with_depth(
+        &mut self,
+        stream: &GpuStream,
+        target_view: &wgpu::TextureView,
+        depth_view: &wgpu::TextureView,
+        spec: TextureSpec,
+    ) {
+        let aspect = spec.width.max(1) as f32 / spec.height.max(1) as f32;
+        let Some(draw) =
+            self.prepare_draw_depth(stream.device(), stream.queue(), spec.format, aspect)
+        else {
+            return;
+        };
+        stream.with_encoder(|encoder| {
+            let mut pass =
+                super::gizmo::begin_depth_pass(encoder, "yee_grid_layer:depth_pass", target_view, depth_view);
+            draw.draw(&mut pass);
+        });
     }
 
     /// Prepares a draw call suitable for recording inside an `egui_wgpu::Callback` render pass.

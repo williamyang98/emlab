@@ -3,10 +3,12 @@
 //! Renders the exact same [`ec_fdtd_3d::FieldRenderShader`] layer stack (`VolumeLayer`,
 //! `Slice3DLayer`, `Lobe3DLayer`, `OverlayLayer`) that `Simulation::render(&mut composer, &target)`
 //! uses headlessly, guaranteeing pixel-identical output between offscreen renders and live UI.
+//! The viewport works in metres ([`WorldFrame::Metres`]), so graded meshes keep their proportions
+//! and the scene's analytical geometry, Yee mesh, and inspector gizmos can join the stack.
 
 use std::collections::HashMap;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, MutexGuard,
     atomic::{AtomicU64, Ordering},
 };
 
@@ -15,7 +17,9 @@ use ec_fdtd_3d::{FieldRenderShader, TextureSpec, grid::FieldData};
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 
 use crate::{
+    camera::PhysicalView,
     ec_fdtd_3d_viewer::Quantity,
+    frame::WorldFrame,
     layers::{SceneComposer, SceneLayer},
     lobe_viewer::{LobeScaleMode, RadiationPattern3DData},
     overlays::{OverlayVisibility, SceneOverlay},
@@ -156,6 +160,14 @@ impl egui_wgpu::CallbackTrait for SceneViewportCallback {
     }
 }
 
+/// The 3D canvas as last drawn, for callers that pick or paint on it.
+pub struct SceneCanvas {
+    pub rect: egui::Rect,
+    pub response: egui::Response,
+    /// The camera in metres for `rect`, matching the geometry layers' rays.
+    pub view: Option<PhysicalView>,
+}
+
 /// Interactive Photoshop-style 3D scene viewport with reorderable layers and per-layer controls.
 pub struct SceneViewport {
     viewer_id: u64,
@@ -174,7 +186,7 @@ impl SceneViewport {
             viewer_id: NEXT_SCENE_VIEWPORT_ID.fetch_add(1, Ordering::Relaxed),
             device,
             target_format: wgpu::TextureFormat::Bgra8Unorm,
-            composer: Arc::new(Mutex::new(SceneComposer::default_3d())),
+            composer: Arc::new(Mutex::new(SceneComposer::with_geometry())),
             field_data: None,
             field_data_dirty: true,
             grid_size: Vector3::new(0, 0, 0),
@@ -185,11 +197,21 @@ impl SceneViewport {
     pub fn set_field_data(&mut self, data: FieldData) {
         let size = data.grid_size;
         self.grid_size = size;
+        let frame = WorldFrame::metres(&data);
         self.field_data = Some(data);
         self.field_data_dirty = true;
-        if let Ok(mut c) = self.composer.lock() {
-            c.fit_camera_to_grid(size);
-        }
+        let mut c = self.composer();
+        c.frame = frame;
+        c.fit_camera_to_grid(size);
+    }
+
+    /// The layer stack, locked.
+    pub fn composer(&self) -> MutexGuard<'_, SceneComposer> {
+        self.composer.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn grid_size(&self) -> Vector3<usize> {
+        self.grid_size
     }
 
     pub fn set_camera(&mut self, camera: crate::camera::Camera3D) {
@@ -256,7 +278,9 @@ impl SceneViewport {
         self.field_data_dirty = false;
     }
 
-    pub fn render(&mut self, ui: &mut egui::Ui) {
+    /// Draws the layers panel and the canvas; returns the canvas for picking and labels.
+    pub fn render(&mut self, ui: &mut egui::Ui) -> Option<SceneCanvas> {
+        let mut canvas = None;
         egui_extras::StripBuilder::new(ui)
             .size(egui_extras::Size::exact(225.0))
             .size(egui_extras::Size::remainder())
@@ -266,8 +290,9 @@ impl SceneViewport {
                         .auto_shrink([false, false])
                         .show(ui, |ui| self.render_layers_panel(ui));
                 });
-                strip.cell(|ui| self.render_canvas(ui));
+                strip.cell(|ui| canvas = Some(self.render_canvas(ui)));
             });
+        canvas
     }
 
     fn render_layers_panel(&mut self, ui: &mut egui::Ui) {
@@ -536,6 +561,34 @@ impl SceneViewport {
                     ui.checkbox(&mut o.visibility.axes, "X/Y/Z axis triad");
                     ui.checkbox(&mut o.visibility.labels, "Text labels");
                 }
+                SceneLayer::Geometry(g) => {
+                    if !g.has_scene() {
+                        ui.weak("This scenario has no declared scene to raymarch.");
+                    }
+                    ui.weak("The declared shapes. Materials, cutaway, and selection are in the Inspector.");
+                    ui.add(egui::Slider::new(&mut g.max_steps, 32..=512).text("Steps"));
+                }
+                SceneLayer::Mesh(m) => {
+                    if !m.has_mesh() {
+                        ui.weak("This scenario has no declared scene to mesh.");
+                    }
+                    ui.weak("The solver's cells. Colour-by and cutaway are in the Inspector.");
+                    ui.checkbox(&mut m.show_gridlines, "Grid lines");
+                    if m.show_gridlines {
+                        ui.add(
+                            egui::Slider::new(&mut m.gridline_width, 0.01..=0.15).text("Line width"),
+                        );
+                    }
+                }
+                SceneLayer::Gizmos(g) => {
+                    ui.weak("Selection, grid planes, rulers, and circuit glyphs from the Inspector.");
+                    ui.add(
+                        egui::Slider::new(&mut g.style.xray_alpha, 0.0..=1.0)
+                            .text("X-ray")
+                            .fixed_decimals(2),
+                    )
+                    .on_hover_text("Opacity of gizmo parts hidden behind geometry");
+                }
             }
         }
 
@@ -556,7 +609,7 @@ impl SceneViewport {
             }
             if ui.small_button("Reset").clicked() {
                 composer.camera.set_preset_iso();
-                composer.camera.fit_in_place(self.grid_size);
+                composer.fit_camera_to_grid(self.grid_size);
             }
         });
         ui.add(
@@ -568,7 +621,7 @@ impl SceneViewport {
         ui.weak("Drag: orbit  ·  Scroll: zoom");
     }
 
-    fn render_canvas(&mut self, ui: &mut egui::Ui) {
+    fn render_canvas(&mut self, ui: &mut egui::Ui) -> SceneCanvas {
         let available = ui.available_size();
         let desired = egui::Vec2::new(available.x.max(1.0), available.y.max(1.0));
         let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
@@ -616,5 +669,15 @@ impl SceneViewport {
             egui::Stroke::new(1.0, egui::Color32::from_gray(80)),
             egui::StrokeKind::Inside,
         );
+        let aspect = rect.width() / rect.height().max(1.0);
+        let view = {
+            let c = self.composer();
+            c.frame.physical_view(&c.camera, self.grid_size, aspect)
+        };
+        SceneCanvas {
+            rect,
+            response,
+            view,
+        }
     }
 }

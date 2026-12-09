@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex};
 
 use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-use page_geometry::GeometryPage;
 use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
 
@@ -13,17 +12,15 @@ use page_tests::TestsPage;
 pub enum PageId {
     Tests,
     PhasedArray2d,
-    Geometry,
 }
 
 impl PageId {
-    pub const ALL: &'static [PageId] = &[PageId::Tests, PageId::PhasedArray2d, PageId::Geometry];
+    pub const ALL: &'static [PageId] = &[PageId::Tests, PageId::PhasedArray2d];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug {
             "tests" => Some(Self::Tests),
             "phased-array-2d" => Some(Self::PhasedArray2d),
-            "geometry" => Some(Self::Geometry),
             _ => None,
         }
     }
@@ -32,7 +29,6 @@ impl PageId {
         match self {
             Self::Tests => "tests",
             Self::PhasedArray2d => "phased-array-2d",
-            Self::Geometry => "geometry",
         }
     }
 
@@ -40,7 +36,6 @@ impl PageId {
         match self {
             Self::Tests => "Tests",
             Self::PhasedArray2d => "Phased Array 2D",
-            Self::Geometry => "Geometry & Mesher",
         }
     }
 }
@@ -98,7 +93,6 @@ pub struct WorkbenchApp {
     show_native_tabs: bool,
     tests_page: Option<Result<TestsPage, String>>,
     phased_array_2d_page: Option<Result<PhasedArray2dPage, String>>,
-    geometry_page: Option<Result<GeometryPage, String>>,
 }
 
 impl WorkbenchApp {
@@ -109,7 +103,6 @@ impl WorkbenchApp {
             show_native_tabs,
             tests_page: None,
             phased_array_2d_page: None,
-            geometry_page: None,
         }
     }
 
@@ -136,17 +129,6 @@ impl WorkbenchApp {
             None => Err("eframe was not initialized with a WebGPU/wgpu render state".to_owned()),
         };
         self.phased_array_2d_page = Some(result);
-    }
-
-    fn ensure_geometry_page(&mut self, render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        if self.geometry_page.is_some() {
-            return;
-        }
-        let result = match render_state {
-            Some(rs) => GeometryPage::new(rs),
-            None => Err("eframe was not initialized with a WebGPU/wgpu render state".to_owned()),
-        };
-        self.geometry_page = Some(result);
     }
 }
 
@@ -195,20 +177,6 @@ impl eframe::App for WorkbenchApp {
                         let msg = err.clone();
                         egui::CentralPanel::default().show(ui, |ui| {
                             ui.heading("Failed to initialize 2D Phased Array");
-                            ui.label(msg);
-                        });
-                    }
-                    None => {}
-                }
-            }
-            PageId::Geometry => {
-                self.ensure_geometry_page(render_state);
-                match self.geometry_page.as_mut() {
-                    Some(Ok(page)) => page.ui(ui, render_state),
-                    Some(Err(err)) => {
-                        let msg = err.clone();
-                        egui::CentralPanel::default().show(ui, |ui| {
-                            ui.heading("Failed to initialize Geometry & Mesher");
                             ui.label(msg);
                         });
                     }

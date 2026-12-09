@@ -226,3 +226,32 @@ fn setup_builders_return_err_for_invalid_configs() {
     };
     assert!(bad_diff.compile().is_err());
 }
+
+/// Every physically declared scenario recompiles its scene on the CPU (for the workbench's
+/// geometry layers and inspector), and the mesh is the grid the scenario bakes.
+#[test]
+fn declared_scenarios_compile_the_scene_they_bake() {
+    use ec_fdtd_scenarios::ScenarioId;
+
+    let mut declared = 0;
+    for id in ScenarioId::ALL {
+        let config = id.default_config();
+        let Some(compiled) = config.compile_scene() else {
+            continue;
+        };
+        let (scene, discrete, report) = compiled.unwrap_or_else(|e| panic!("{id:?}: {e}"));
+        assert!(!scene.ops().is_empty(), "{id:?}");
+        assert_eq!(discrete.size, report.grid.size, "{id:?}");
+        declared += 1;
+    }
+    assert!(declared >= 20, "only {declared} scenarios have a declared scene");
+
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let config = ScenarioId::Microstrip50OhmFr4.default_config();
+        let (_, discrete, _) = config.compile_scene().unwrap().unwrap();
+        let built = config.build(ctx.clone()).unwrap();
+        assert_eq!(built.sim.size(), discrete.size);
+        assert_eq!(built.sim.dt(), discrete.dt);
+    });
+}

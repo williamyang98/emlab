@@ -2,7 +2,7 @@
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
-use gpu_common::{GpuStream, ndgpuarray::GpuBufferBinding};
+use gpu_common::{GpuStream, bindings::layout_storage, ndgpuarray::GpuBufferBinding};
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable)]
@@ -61,6 +61,10 @@ impl ShaderSlice3D {
                     },
                     count: None,
                 },
+                // Grid lines per axis, read in the metres frame.
+                layout_storage(3, wgpu::ShaderStages::FRAGMENT, true),
+                layout_storage(4, wgpu::ShaderStages::FRAGMENT, true),
+                layout_storage(5, wgpu::ShaderStages::FRAGMENT, true),
             ],
         });
 
@@ -145,6 +149,7 @@ impl ShaderSlice3D {
         stream: &GpuStream,
         uniforms: &mut GpuBufferBinding<Slice3DUniforms>,
         volume_view: &wgpu::TextureView,
+        lines: [&wgpu::Buffer; 3],
         target_view: &wgpu::TextureView,
         load_op: wgpu::LoadOp<wgpu::Color>,
     ) {
@@ -167,6 +172,18 @@ impl ShaderSlice3D {
                 wgpu::BindGroupEntry {
                     binding: 2,
                     resource: wgpu::BindingResource::TextureView(volume_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: lines[0].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: lines[1].as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: lines[2].as_entire_binding(),
                 },
             ],
         });

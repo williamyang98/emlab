@@ -25,7 +25,9 @@ impl TestsPage {
             render_state.queue.clone(),
             initial_scenario,
         )?;
+        let gpu = driver.gpu_context().clone();
         let mut ui_app = VisualiserUi::with_driver(render_state.device.clone(), driver);
+        ui_app.set_inspector_gpu(gpu);
         ui_app.on_egui_init(
             &mut render_state.renderer.write(),
             render_state.target_format,

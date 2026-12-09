@@ -1,9 +1,11 @@
 use std::ops::{Deref, DerefMut};
+use std::sync::Arc;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::{
+    geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
 };
@@ -50,6 +52,14 @@ pub trait SimulationDriver {
 
     /// Optional full-sphere 3D far-field directivity pattern rendered by the dedicated 3D lobe viewer.
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
+        None
+    }
+
+    /// The declared scene behind the simulation and the mesh it was baked from, for the 3D
+    /// scene's geometry layers and inspector. Called each frame the 3D scene is shown, so compute
+    /// it lazily and return the same `Arc` until the simulation changes. `None` for simulations
+    /// built cell by cell.
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
         None
     }
 

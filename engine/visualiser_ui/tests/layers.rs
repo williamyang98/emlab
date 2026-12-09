@@ -172,3 +172,64 @@ fn scene_composer_supports_layer_reordering_and_headless_render() {
         assert!(non_background_pixels(&img2.pixels, [5, 8, 15]) > 150);
     });
 }
+
+/// On a uniform grid of cubic cells the metres frame is the cell frame scaled, so the composed
+/// field image must not change.
+#[test]
+fn metres_frame_matches_cells_on_a_uniform_grid() {
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("frame_test"));
+        let mut setup =
+            DiscreteScene::uniform(Vector3::new(16, 12, 10), Vector3::new(2e-3, 2e-3, 2e-3))
+                .unwrap();
+        setup.add_pec_sheet(PecSheet::xy(4, 3..13, 3..9)).unwrap();
+        let mut sim = setup.bake_simulation(stream).unwrap();
+        sim.add_source(SourceSpec::new(
+            "src",
+            Vector3::new(8, 6, 5),
+            Vector3::new(1, 1, 1),
+            Axis3D::Z,
+            1.0,
+        ))
+        .unwrap();
+        for _ in 0..10 {
+            sim.step();
+        }
+
+        let target = RenderTarget::rgba8(&ctx, 160, 120).unwrap();
+        let render = |frame: visualiser_ui::frame::WorldFrame| {
+            let mut composer = SceneComposer::default_3d();
+            composer.frame = frame;
+            composer.fit_camera_to_grid(sim.size());
+            composer.set_scene_overlay(
+                Some(SceneOverlay::from_simulation(&sim)),
+                OverlayVisibility::default(),
+            );
+            if let SceneLayer::Slice3D(s) = &mut composer.layers[1] {
+                s.visible = true;
+            }
+            sim.render(&mut composer, &target).unwrap();
+            target.read_to_cpu(&sim.stream()).unwrap()
+        };
+        let cells = render(visualiser_ui::frame::WorldFrame::Cells).await.unwrap();
+        let metres = render(visualiser_ui::frame::WorldFrame::metres(&sim.field_data()))
+            .await
+            .unwrap();
+        assert!(non_background_pixels(&cells.pixels, [5, 8, 15]) > 150);
+        let differing = cells
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(metres.pixels.as_chunks::<4>().0)
+            .filter(|(a, b)| a.iter().zip(b.iter()).any(|(x, y)| (*x as i32 - *y as i32).abs() > 24))
+            .count();
+        // Labels and box edges may shift by a pixel; the fields must not.
+        assert!(
+            differing * 100 < cells.pixels.len() / 4,
+            "{differing} of {} pixels differ between the cell and metres frames",
+            cells.pixels.len() / 4
+        );
+    });
+}

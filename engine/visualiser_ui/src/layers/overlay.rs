@@ -10,6 +10,7 @@ use gpu_common::GpuStream;
 
 use crate::{
     camera::Camera3D,
+    frame::WorldFrame,
     overlays::{OverlayVisibility, SceneOverlay, paint_3d_overlays},
 };
 
@@ -47,6 +48,8 @@ pub struct OverlayLayer {
     pub opacity: f32,
     pub clear_color: Option<[f32; 4]>,
     pub camera: Camera3D,
+    /// Where cells sit in the camera's world (synced by [`super::SceneComposer`]).
+    pub frame: WorldFrame,
     pub scene_overlay: Option<SceneOverlay>,
     pub visibility: OverlayVisibility,
     /// Optional `(floor_db, ceil_db, peak_dbi)` colorbar badge painted in the bottom-right corner.
@@ -61,6 +64,7 @@ impl Default for OverlayLayer {
             opacity: 1.0,
             clear_color: None,
             camera: Camera3D::default(),
+            frame: WorldFrame::Cells,
             scene_overlay: None,
             visibility: OverlayVisibility::default(),
             lobe_colorbar: None,
@@ -76,7 +80,7 @@ impl OverlayLayer {
             return;
         }
         if let Some(overlay) = &self.scene_overlay {
-            let proj = self.camera.overlay_projection(rect);
+            let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
             paint_3d_overlays(painter, &proj, overlay, self.visibility);
         }
         if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {
@@ -122,7 +126,7 @@ impl FieldRenderShader for OverlayLayer {
             egui::Id::unique("overlay_layer_headless"),
         ));
         if let Some(overlay) = &self.scene_overlay {
-            let proj = self.camera.overlay_projection(rect);
+            let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
             paint_3d_overlays(&painter, &proj, overlay, self.visibility);
         }
         if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {

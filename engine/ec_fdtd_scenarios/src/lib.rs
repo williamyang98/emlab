@@ -403,7 +403,39 @@ pub enum ScenarioConfig {
     SlotAntenna(SlotAntennaSpec),
 }
 
+/// A scenario's declared scene with the mesh it bakes: the scene, its discrete form, and the
+/// mesher's report.
+pub type CompiledScene =
+    (ec_fdtd_3d::ContinuousScene, ec_fdtd_3d::DiscreteScene, ec_fdtd_3d::MeshReport);
+
 impl ScenarioConfig {
+    /// The declared scene and its meshing, compiled on the CPU exactly as [`Self::build`] bakes
+    /// it. `None` for the scenarios built cell by cell (dipole, CPML line, lumped RC and LC, the
+    /// 2D phased array).
+    pub fn compile_scene(&self) -> Option<Result<CompiledScene, String>> {
+        macro_rules! scene {
+            ($compiled:expr) => {
+                $compiled.map(|(geom, discrete, report)| (geom.scene, discrete, report))
+            };
+        }
+        Some(match self {
+            Self::SingleEnded(c) => scene!(c.compile()),
+            Self::Differential(c) => scene!(c.compile()),
+            Self::MicrostripZ0(c) => scene!(c.compile()),
+            Self::CoupledMicrostrip(c) => scene!(c.compile()),
+            Self::SteppedImpedance(c) => scene!(c.compile()),
+            Self::LumpedLoad(c) => scene!(c.compile()),
+            Self::PlanarPhasedArray(c) => scene!(c.compile()),
+            Self::PatchAntenna(c) => scene!(c.compile()),
+            Self::SlotAntenna(c) => scene!(c.compile()),
+            Self::Dipole(_)
+            | Self::CpmlLine(_)
+            | Self::LumpedRc(_)
+            | Self::LumpedLc(_)
+            | Self::PhasedArray(_) => return None,
+        })
+    }
+
     pub fn build(&self, ctx: GpuContext) -> Result<BuiltScenario, String> {
         let stream = ctx.stream(Some("scenario"));
         self.build_on_stream(stream)

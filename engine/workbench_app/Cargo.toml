@@ -11,7 +11,6 @@ log = { workspace = true }
 wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
-page_geometry = { path = "../page_geometry" }
 page_phased_array_2d = { path = "../page_phased_array_2d" }
 page_tests = { path = "../page_tests" }
 

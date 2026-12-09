@@ -1,7 +1,6 @@
 export const WORKBENCH_PAGES = [
   { slug: "tests", label: "Tests" },
   { slug: "phased-array-2d", label: "Phased Array 2D" },
-  { slug: "geometry", label: "Geometry & Mesher" },
 ] as const;
 
 export type WorkbenchPage = (typeof WORKBENCH_PAGES)[number];

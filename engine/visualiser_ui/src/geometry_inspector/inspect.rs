@@ -1,6 +1,6 @@
-//! CPU-side scene inspection for the geometry page: every drawable thing from every stage (shapes,
-//! feature regions as snapped, and the `DiscreteScene` entries they became), tagged with the
-//! [`SceneId`] that produced it, plus ray picking against the scene and the meshed cells.
+//! CPU-side scene inspection for the geometry inspector: every drawable thing from every stage
+//! (shapes, feature regions as snapped, and the `DiscreteScene` entries they became), tagged with
+//! the [`SceneId`] that produced it, plus ray picking against the scene and the meshed cells.
 //!
 //! Renderers draw [`InspectItem`]s; the UI turns clicks into [`PickHit`]s / [`CellHit`]s and keeps
 //! a single selection keyed by scene id, so selecting something in one view highlights everything

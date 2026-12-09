@@ -28,7 +28,9 @@ struct GridAndSteps {
 }
 
 struct Density {
-    _pad_x: f32,
+    // 1.0 = bounds are in metres and cells sit between the graded grid lines;
+    // 0.0 = every cell is a unit cube in [0, n].
+    metres: f32,
     density: f32,
     opacity: f32,
     // 0.0 = opaque background fill, 1.0 = premultiplied transparent overlay
@@ -65,6 +67,9 @@ fn grid_xyz(grid_size: GridAndSteps) -> vec3<u32> {
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var volume_sampler: sampler;
 @group(0) @binding(2) var volume_texture: texture_3d<f32>;
+@group(0) @binding(3) var<storage, read> lines_x: array<f32>;
+@group(0) @binding(4) var<storage, read> lines_y: array<f32>;
+@group(0) @binding(5) var<storage, read> lines_z: array<f32>;
 
 struct VertexOut {
     @builtin(position) position: vec4<f32>,
@@ -98,18 +103,40 @@ fn diverging_colour(value: f32) -> vec3<f32> {
     return mix(neutral, positive, v);
 }
 
-// In index space each cell is a unit cube, so DDA steps are simple.
-// Time to the next face on one axis. Rays parallel to an axis never cross it.
-fn axis_next_time(origin: f32, direction: f32, cell: i32) -> f32 {
-    if (direction > 0.0) { return (f32(cell + 1) - origin) / direction; }
-    if (direction < 0.0) { return (f32(cell) - origin) / direction; }
-    return 1.0e30;
+// World coordinate of grid line `i` on `axis`: the line itself in metres, `i` in cells.
+fn grid_line(axis: u32, i: i32) -> f32 {
+    if (params.volume.metres < 0.5) {
+        return f32(i);
+    }
+    if (axis == 0u) {
+        return lines_x[u32(clamp(i, 0, i32(arrayLength(&lines_x)) - 1))];
+    }
+    if (axis == 1u) {
+        return lines_y[u32(clamp(i, 0, i32(arrayLength(&lines_y)) - 1))];
+    }
+    return lines_z[u32(clamp(i, 0, i32(arrayLength(&lines_z)) - 1))];
 }
 
-// Time taken to cross one cell on one axis.
-fn axis_time_step(direction: f32) -> f32 {
-    if (abs(direction) < 1.0e-8) { return 1.0e30; }
-    return 1.0 / abs(direction);
+// The cell of `n` containing world coordinate `x` on `axis`.
+fn locate_cell(axis: u32, x: f32, n: i32) -> i32 {
+    if (params.volume.metres < 0.5) {
+        return clamp(i32(floor(x)), 0, n - 1);
+    }
+    var lo = 0;
+    var hi = n;
+    loop {
+        if (hi - lo <= 1) { break; }
+        let mid = (lo + hi) / 2;
+        if (grid_line(axis, mid) <= x) { lo = mid; } else { hi = mid; }
+    }
+    return lo;
+}
+
+// Time to the next face of `cell` on one axis. Rays parallel to an axis never cross it.
+fn axis_next_time(axis: u32, origin: f32, direction: f32, cell: i32) -> f32 {
+    if (direction > 0.0) { return (grid_line(axis, cell + 1) - origin) / direction; }
+    if (direction < 0.0) { return (grid_line(axis, cell) - origin) / direction; }
+    return 1.0e30;
 }
 
 @vertex
@@ -151,33 +178,25 @@ fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         return vec4<f32>(rgb(params.background), 1.0);
     }
 
-    let extent = xyz(params.bounds_max) - xyz(params.bounds_min);
     let grid_f = vec3<f32>(grid_xyz(params.grid_size));
     let grid_i = vec3<i32>(grid_xyz(params.grid_size));
-    let cell_size = extent / grid_f;
     let density = params.volume.density;
 
-    // Work in index space. `t` is still world-space distance because rd_index
-    // divides out the cell size.
-    let ro_index = (origin - xyz(params.bounds_min)) / cell_size;
-    let rd_index = direction / cell_size;
+    // Walk the cells (unit cubes, or the graded cells between grid lines in metres).
+    // `t` is world distance along the ray.
     let t_start = max(hit.x, 0.0);
     let t_end = hit.y;
 
-    var cell = clamp(
-        vec3<i32>(floor(ro_index + rd_index * t_start)),
-        vec3<i32>(0),
-        grid_i - vec3<i32>(1),
+    let entry = origin + direction * t_start;
+    var cell = vec3<i32>(
+        locate_cell(0u, entry.x, grid_i.x),
+        locate_cell(1u, entry.y, grid_i.y),
+        locate_cell(2u, entry.z, grid_i.z),
     );
     var t_max = vec3<f32>(
-        axis_next_time(ro_index.x, rd_index.x, cell.x),
-        axis_next_time(ro_index.y, rd_index.y, cell.y),
-        axis_next_time(ro_index.z, rd_index.z, cell.z),
-    );
-    let t_delta = vec3<f32>(
-        axis_time_step(rd_index.x),
-        axis_time_step(rd_index.y),
-        axis_time_step(rd_index.z),
+        axis_next_time(0u, origin.x, direction.x, cell.x),
+        axis_next_time(1u, origin.y, direction.y, cell.y),
+        axis_next_time(2u, origin.z, direction.z, cell.z),
     );
 
     var t = t_start;
@@ -191,16 +210,33 @@ fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         let segment_end = min(next_boundary, t_end);
 
         if (segment_end > t) {
-            // Sample halfway through the segment inside this cell.
-            let midpoint = ro_index + rd_index * (0.5 * (t + segment_end));
+            // This cell's corner and size in world units.
+            let lower_line = vec3<f32>(
+                grid_line(0u, cell.x),
+                grid_line(1u, cell.y),
+                grid_line(2u, cell.z),
+            );
+            let cell_size = max(
+                vec3<f32>(
+                    grid_line(0u, cell.x + 1),
+                    grid_line(1u, cell.y + 1),
+                    grid_line(2u, cell.z + 1),
+                ) - lower_line,
+                vec3<f32>(1.0e-12),
+            );
+            // Sample halfway through the segment, at its fractional cell index.
+            let midpoint = origin + direction * (0.5 * (t + segment_end));
+            let index = vec3<f32>(cell) + clamp((midpoint - lower_line) / cell_size, vec3<f32>(0.0), vec3<f32>(1.0));
             // Texel centres live at (i + 0.5) / N, not i / N.
             let texcoord = clamp(
-                (midpoint + vec3<f32>(0.5)) / grid_f,
+                (index + vec3<f32>(0.5)) / grid_f,
                 vec3<f32>(0.0),
                 vec3<f32>(1.0),
             );
             let value = textureSampleLevel(volume_texture, volume_sampler, texcoord, 0.0).r;
-            let strength = abs(value) * density * (segment_end - t);
+            // Opacity per cell crossed, so graded cells look as dense as uniform ones.
+            let cells_crossed = (segment_end - t) * length(direction / cell_size);
+            let strength = abs(value) * density * cells_crossed;
             if (strength > 0.0001) {
                 let alpha = 1.0 - exp(-strength);
                 let remaining = 1.0 - accumulated.a;
@@ -214,14 +250,14 @@ fn volume_fragment(input: VertexOut) -> @location(0) vec4<f32> {
         // Advance across whichever face we hit first. Equal times (corners)
         // are resolved one axis at a time on subsequent iterations.
         if (t_max.x <= t_max.y && t_max.x <= t_max.z) {
-            cell.x = cell.x + select(-1, 1, rd_index.x > 0.0);
-            t_max.x = t_max.x + t_delta.x;
+            cell.x = cell.x + select(-1, 1, direction.x > 0.0);
+            t_max.x = axis_next_time(0u, origin.x, direction.x, cell.x);
         } else if (t_max.y <= t_max.z) {
-            cell.y = cell.y + select(-1, 1, rd_index.y > 0.0);
-            t_max.y = t_max.y + t_delta.y;
+            cell.y = cell.y + select(-1, 1, direction.y > 0.0);
+            t_max.y = axis_next_time(1u, origin.y, direction.y, cell.y);
         } else {
-            cell.z = cell.z + select(-1, 1, rd_index.z > 0.0);
-            t_max.z = t_max.z + t_delta.z;
+            cell.z = cell.z + select(-1, 1, direction.z > 0.0);
+            t_max.z = axis_next_time(2u, origin.z, direction.z, cell.z);
         }
         t = next_boundary;
     }

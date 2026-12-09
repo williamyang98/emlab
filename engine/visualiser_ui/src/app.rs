@@ -1,6 +1,9 @@
+use gpu_common::GpuContext;
+
 use crate::{
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
+    geometry_inspector::{GeometryInspector, GeometryViews},
     lobe_viewer::RadiationLobeViewer,
     scene_viewport::SceneViewport,
     volume_viewer::VolumeViewer,
@@ -25,6 +28,9 @@ pub struct VisualiserUi<D: SimulationDriver> {
     volume_viewer: VolumeViewer,
     scene_viewport: SceneViewport,
     lobe_viewer: RadiationLobeViewer,
+    /// Explains the driver's declared scene and mesh in the 3D scene.
+    geometry_inspector: GeometryInspector,
+    show_inspector: bool,
     viewer_kind: ViewerKind,
     show_side_panel: bool,
     show_bottom_panel: bool,
@@ -54,6 +60,8 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             volume_viewer,
             scene_viewport,
             lobe_viewer,
+            geometry_inspector: GeometryInspector::default(),
+            show_inspector: true,
             viewer_kind: ViewerKind::Volume3D,
             show_side_panel,
             show_bottom_panel: true,
@@ -79,6 +87,28 @@ impl<D: SimulationDriver> VisualiserUi<D> {
 
     pub fn scene_viewport_mut(&mut self) -> &mut SceneViewport {
         &mut self.scene_viewport
+    }
+
+    /// Lets the geometry inspector bake and read back the equivalent circuit on `gpu`.
+    pub fn set_inspector_gpu(&mut self, gpu: GpuContext) {
+        self.geometry_inspector.set_gpu(gpu);
+    }
+
+    pub fn geometry_inspector(&self) -> &GeometryInspector {
+        &self.geometry_inspector
+    }
+
+    /// Loads the driver's scene geometry into the inspector and the composer's geometry
+    /// layers when it changed.
+    fn sync_scene_geometry(&mut self) {
+        let geometry = self.driver.scene_geometry();
+        if self.geometry_inspector.set_geometry(geometry) {
+            let g = self.geometry_inspector.geometry();
+            self.scene_viewport
+                .composer()
+                .set_geometry(g.map(|g| (&g.scene, &g.discrete, &g.report)));
+            self.geometry_inspector.repush_cell_colors();
+        }
     }
 
     pub fn set_viewer_kind(&mut self, kind: ViewerKind) {
@@ -169,6 +199,26 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 });
         }
 
+        if self.viewer_kind == ViewerKind::Volume3D {
+            self.sync_scene_geometry();
+        }
+        let inspecting = self.viewer_kind == ViewerKind::Volume3D
+            && self.geometry_inspector.geometry().is_some();
+        if inspecting && self.show_inspector {
+            egui::Panel::left("visualiser:geometry_inspector")
+                .resizable(true)
+                .default_size(340.0)
+                .min_size(260.0)
+                .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("visualiser:geometry_inspector_scroll")
+                        .show(ui, |ui| {
+                            let mut composer = self.scene_viewport.composer();
+                            self.geometry_inspector.ui(ui, &mut composer);
+                        });
+                });
+        }
+
         if self.driver.has_bottom_panel() && self.show_bottom_panel {
             egui::Panel::bottom("visualiser:bottom_panel")
                 .resizable(true)
@@ -230,6 +280,11 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                     ViewerKind::RadiationLobe3D,
                     "3D lobe",
                 );
+                if inspecting {
+                    ui.separator();
+                    ui.toggle_value(&mut self.show_inspector, "Geometry")
+                        .on_hover_text("The declared scene, its mesh, and the inspector");
+                }
                 if self.driver.has_side_panel() {
                     ui.separator();
                     ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
@@ -262,7 +317,16 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             self.grid_viewer.set_scene_overlay(overlay, vis);
             self.lobe_viewer.set_pattern(pattern_3d);
             match self.viewer_kind {
-                ViewerKind::Volume3D => self.scene_viewport.render(ui),
+                ViewerKind::Volume3D => {
+                    if let Some(canvas) = self.scene_viewport.render(ui) {
+                        let views = GeometryViews::of(&self.scene_viewport.composer());
+                        self.geometry_inspector.on_canvas(ui, &canvas, views);
+                    }
+                    if inspecting {
+                        self.geometry_inspector
+                            .sync_composer(&mut self.scene_viewport.composer());
+                    }
+                }
                 ViewerKind::Slice2D => self.grid_viewer.render(ui),
                 ViewerKind::RadiationLobe3D => self.lobe_viewer.render(ui),
             }

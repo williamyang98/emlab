@@ -1,7 +1,8 @@
 // 3D axis-aligned X-ray slice quad shader for Slice3DLayer.
 //
-// Samples the 3D Rgba16Float field texture along a chosen X, Y, or Z plane inside the
-// [0..nx] x [0..ny] x [0..nz] grid and composites with premultiplied alpha.
+// Samples the 3D Rgba16Float field texture along a chosen X, Y, or Z plane and composites with
+// premultiplied alpha. The quad spans the grid in world units: [0..n] per axis in cells, or the
+// grid lines in metres, where each fragment finds its cell through the graded lines.
 
 struct Slice3DUniforms {
     view_proj: mat4x4<f32>,
@@ -14,13 +15,52 @@ struct Slice3DUniforms {
     // x = xray_mode (1.0 = near-zero transparent, 0.0 = solid plane),
     // y = show_border (1.0 = thin frame outline),
     // z = unsigned_material (1.0 = grayscale/teal for eps_r/mu_r/sigma),
-    // w = unused
+    // w = metres (1.0 = the quad spans the grid lines in metres)
     flags: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Slice3DUniforms;
 @group(0) @binding(1) var vol_sampler: sampler;
 @group(0) @binding(2) var vol_texture: texture_3d<f32>;
+@group(0) @binding(3) var<storage, read> lines_x: array<f32>;
+@group(0) @binding(4) var<storage, read> lines_y: array<f32>;
+@group(0) @binding(5) var<storage, read> lines_z: array<f32>;
+
+fn line_count(axis: u32) -> i32 {
+    if (axis == 0u) { return i32(arrayLength(&lines_x)); }
+    if (axis == 1u) { return i32(arrayLength(&lines_y)); }
+    return i32(arrayLength(&lines_z));
+}
+
+fn grid_line(axis: u32, i: i32) -> f32 {
+    let at = u32(clamp(i, 0, line_count(axis) - 1));
+    if (axis == 0u) { return lines_x[at]; }
+    if (axis == 1u) { return lines_y[at]; }
+    return lines_z[at];
+}
+
+// Texture coordinate along `axis` of the point `frac` of the way across the quad. In cells the
+// two agree; in metres the point is placed in its graded cell.
+fn texcoord_on(axis: u32, frac: f32) -> f32 {
+    if (u.flags.w < 0.5) {
+        return frac;
+    }
+    let n = line_count(axis) - 1;
+    if (n < 1) {
+        return frac;
+    }
+    let x = mix(grid_line(axis, 0), grid_line(axis, n), frac);
+    var lo = 0;
+    var hi = n;
+    loop {
+        if (hi - lo <= 1) { break; }
+        let mid = (lo + hi) / 2;
+        if (grid_line(axis, mid) <= x) { lo = mid; } else { hi = mid; }
+    }
+    let a = grid_line(axis, lo);
+    let width = max(grid_line(axis, lo + 1) - a, 1.0e-12);
+    return (f32(lo) + clamp((x - a) / width, 0.0, 1.0)) / f32(n);
+}
 
 struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
@@ -51,11 +91,11 @@ fn fs_slice(in: VsOut) -> @location(0) vec4<f32> {
     let axis = i32(round(u.u_vec_and_axis.w));
     var tc: vec3<f32>;
     if (axis == 0) {
-        tc = vec3<f32>(slice_norm, in.uv.x, in.uv.y);
+        tc = vec3<f32>(slice_norm, texcoord_on(1u, in.uv.x), texcoord_on(2u, in.uv.y));
     } else if (axis == 1) {
-        tc = vec3<f32>(in.uv.x, slice_norm, in.uv.y);
+        tc = vec3<f32>(texcoord_on(0u, in.uv.x), slice_norm, texcoord_on(2u, in.uv.y));
     } else {
-        tc = vec3<f32>(in.uv.x, in.uv.y, slice_norm);
+        tc = vec3<f32>(texcoord_on(0u, in.uv.x), texcoord_on(1u, in.uv.y), slice_norm);
     }
 
     let opacity = clamp(u.v_vec_and_opacity.w, 0.0, 1.0);

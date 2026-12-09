@@ -269,3 +269,32 @@ async fn grid_viewer_scales_camera_to_physical_extent_and_clamps_z_slice() {
         viewer.camera_zoom()
     );
 }
+
+/// Declared scenarios hand the 3D scene their geometry (the grid they run on, compiled once per
+/// config); scenarios built cell by cell have none.
+#[pollster::test]
+async fn scenario_driver_serves_cached_scene_geometry() {
+    let (device, queue) = get_test_harness().await;
+    let mut driver =
+        ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
+            .expect("microstrip scenario");
+    let geometry = driver.scene_geometry().expect("a declared scenario");
+    assert_eq!(geometry.discrete.size, driver.status().grid_size);
+    let again = driver.scene_geometry().unwrap();
+    assert!(std::sync::Arc::ptr_eq(&geometry, &again), "compiled once");
+
+    let mut config = driver.active_config().clone();
+    config = match config {
+        ec_fdtd_scenarios::ScenarioConfig::MicrostripZ0(mut spec) => {
+            spec.trace_width_m *= 1.5;
+            ec_fdtd_scenarios::ScenarioConfig::MicrostripZ0(spec)
+        }
+        other => panic!("unexpected config {other:?}"),
+    };
+    driver.load_config(config).unwrap();
+    let edited = driver.scene_geometry().unwrap();
+    assert!(!std::sync::Arc::ptr_eq(&geometry, &edited), "a new config recompiles");
+
+    let mut cells = ScenarioDriver::new(device, queue, ScenarioId::LumpedRcStep).unwrap();
+    assert!(cells.scene_geometry().is_none());
+}

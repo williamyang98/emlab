@@ -349,3 +349,74 @@ fn gizmos_depth_test_against_raymarched_csg() {
         assert_eq!(no_xray[away..away + 4], xray[away..away + 4]);
     });
 }
+
+/// The scene viewport's stack: the declared geometry and its mesh under the fields, gizmos over
+/// them, all in metres on a graded grid.
+#[test]
+fn composer_stacks_geometry_mesh_and_gizmos_in_metres() {
+    use ec_fdtd_3d::SourceSpec;
+    use visualiser_ui::{
+        frame::WorldFrame,
+        layers::{SceneComposer, SceneLayer},
+    };
+
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("composer_geometry_test"));
+        let (scene, discrete, report) = build_sample_rf_scene();
+        let mut sim = discrete.clone().bake_simulation(stream).unwrap();
+        let n = sim.size();
+        sim.add_source(SourceSpec::new(
+            "src",
+            Vector3::new(n.x as u32 / 2, n.y as u32 / 2, n.z as u32 / 2),
+            Vector3::new(1, 1, 1),
+            Axis3D::Z,
+            1.0,
+        ))
+        .unwrap();
+        for _ in 0..6 {
+            sim.step();
+        }
+
+        let target = RenderTarget::rgba8(&ctx, 160, 120).unwrap();
+        let mut composer = SceneComposer::with_geometry();
+        composer.frame = WorldFrame::metres(&sim.field_data());
+        composer.fit_camera_to_grid(n);
+        composer.set_geometry(Some((&scene, &discrete, &report)));
+        let bg = [5, 8, 15];
+
+        // Hidden by default: only the fields draw.
+        sim.render(&mut composer, &target).unwrap();
+        let fields = non_background_pixels(&target.read_to_cpu(&sim.stream()).unwrap().await.unwrap().pixels, bg);
+
+        let (lo, hi) = grid_bounds_f32(&report);
+        let mut gizmos = GizmoList::default();
+        gizmos.aabb(lo, hi, [1.0, 1.0, 0.0, 1.0], 2.0);
+        for layer in &mut composer.layers {
+            match layer {
+                SceneLayer::Geometry(l) => l.visible = true,
+                SceneLayer::Mesh(l) => l.visible = true,
+                SceneLayer::Gizmos(l) => l.segments = gizmos.segments.clone(),
+                _ => {}
+            }
+        }
+        sim.render(&mut composer, &target).unwrap();
+        let img = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+        let all = non_background_pixels(&img.pixels, bg);
+        assert!(all > fields + 2000, "geometry adds pixels: {all} vs fields {fields}");
+        let yellow = img
+            .pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 200 && p[1] > 200 && p[2] < 80)
+            .count();
+        assert!(yellow > 50, "the domain box gizmo draws: {yellow}");
+
+        // Cleared, the geometry layers draw nothing again.
+        composer.set_geometry(None);
+        sim.render(&mut composer, &target).unwrap();
+        let cleared = non_background_pixels(&target.read_to_cpu(&sim.stream()).unwrap().await.unwrap().pixels, bg);
+        assert!(cleared <= fields + 50, "{cleared} vs {fields}");
+    });
+}

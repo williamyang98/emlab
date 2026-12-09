@@ -10,6 +10,7 @@ use gpu_common::{
 
 use crate::{
     camera::Camera3D,
+    frame::WorldFrame,
     ec_fdtd_3d_viewer::Quantity,
     shaders::{
         compute_copy_to_texture_3d_edge::{
@@ -114,6 +115,8 @@ pub struct VolumeLayer {
     /// premultiplied alpha over whatever is already in `target_view`.
     pub clear_color: Option<[f32; 4]>,
     pub camera: Camera3D,
+    /// Where cells sit in the camera's world (synced by [`super::SceneComposer`]).
+    pub frame: WorldFrame,
     pub quantity: Quantity,
     pub axis: Axis3D,
     pub scale_db: f32,
@@ -133,6 +136,7 @@ impl Default for VolumeLayer {
             opacity: 1.0,
             clear_color: None,
             camera: Camera3D::default(),
+            frame: WorldFrame::Cells,
             quantity: Quantity::Voltage,
             axis: Axis3D::Z,
             scale_db: 0.0,
@@ -198,7 +202,8 @@ impl FieldRenderShader for VolumeLayer {
             );
         }
 
-        let (position, forward, right, up) = self.camera.basis();
+        let (position, forward, right, up) = self.frame.basis(&self.camera, shape);
+        let (bounds_min, bounds_max) = self.frame.bounds(shape);
         let max_steps = self
             .max_steps
             .unwrap_or_else(|| (shape.x + shape.y + shape.z + 8).clamp(64, 4096))
@@ -213,6 +218,9 @@ impl FieldRenderShader for VolumeLayer {
             field_of_view: self.camera.fov_rad(),
             aspect_ratio: (vp_w as f32) / (vp_h as f32),
             grid_size: shape,
+            bounds_min,
+            bounds_max,
+            metres: self.frame.is_metres(),
             max_steps,
             density: self.density.clamp(1e-4, 2.0),
             clip_min: Vector3::new(self.clip_min[0], self.clip_min[1], self.clip_min[2]),
@@ -227,9 +235,11 @@ impl FieldRenderShader for VolumeLayer {
             opacity: self.opacity.clamp(0.0, 1.0),
             transparent_background: self.clear_color.is_none(),
         };
+        let lines = &field_data.grid_lines;
         let prepared = gpu.shader_render_volume.prepare_draw_stream(
             stream,
             volume_view,
+            [&lines.x.data, &lines.y.data, &lines.z.data],
             &mut gpu.render_params,
             settings,
         );
