@@ -126,7 +126,8 @@ and `far_fields`, each added with `add_*` returning a typed id (`SourceId`, `Pro
 `FarFieldId`). The bake applies port resistors after the explicit lumped elements, registers
 everything in declaration order, and `sim.source(id)` / `sim.probe(id)` / `sim.port(id)` /
 `sim.far_field(id)` return the handles. A test in `ec_fdtd_geom` checks that `LumpedPortSpec`
-lowers a port exactly like `CompiledScene` did. Python doesn't expose the new lists yet.
+lowers a port exactly like `CompiledScene` did. Python reaches them through
+`ContinuousScene` (phase 8).
 
 - Add index-space source, probe, port and far-field lists to `DiscreteScene`.
 - `bake_simulation` registers them in order and stores an id → handle table in the `Simulation`,
@@ -357,10 +358,34 @@ grid.
    the end cells keep their targets. `grading_never_shrinks_cells_below_the_resolution` pins
    it.
 
+### 8. Python bindings
+
+**Done.** `ec_fdtd` exposes the physical pipeline (`engine/ec_fdtd_py/src/scene.rs`):
+
+- `Material` and `Shape` constructors, and `ContinuousScene` with `add`/`remove`/`remove_from`,
+  `add_port`, `add_resistor`/`add_capacitor`/`add_inductor`/`add_short`, `add_source`,
+  `add_probe(region, quantity, axis, reduction)`, `add_line_port` and `add_far_field` (a box,
+  or an `int` inset). Every declaration returns a `SceneId` with a `kind` and an `index`.
+  Regions are `((x0, y0, z0), (x1, y1, z1))` boxes in metres, or a `Shape`.
+- `Mesher` mirrors the Rust builder; each method returns a new `Mesher`. `mesh` returns a
+  `(DiscreteScene, MeshReport)`, `grid` a `MeshGrid`, and `mesh_onto` meshes onto a given grid.
+- `MeshGrid` has `lines`, `spacing`, `min_spacing`, `pml`, `nearest_line`, `cell_at`. A
+  `MeshReport` has `grid`, `warnings`, `trace(id)`, `cells_of(id)` and `snapped(id)`.
+- `Simulation.source/probe/port/line_port/far_field(id)` return the baked handles. A wrong
+  kind raises `TypeError`, and an id the baked scene never declared raises `KeyError`.
+  `ScaledProbe.history()` and `LumpedPort.vi_history()` are in physical units.
+- `DiscreteScene` reports its declared feature counts and grid spacing, and
+  `set_far_field_decay` makes every declared NTFF box leaky before baking.
+
+`tests/test_continuous_scene.py` covers the API. The two e2e RF smoke tests and all five
+examples now declare their geometry physically. The phased-array demo meshes a free-space air
+box on whole λ/20 cells and reproduces its old uniform grid and results exactly. The patch demo
+gets the same 88×87×37 grid and passing metrics as the Rust scenario.
+
 ## Decisions
 
 1. **Python: rename `Setup` to `DiscreteScene`.** This is a clean break, with no deprecated
-   alias. `ContinuousScene` in Python comes later.
+   alias. `ContinuousScene` followed in phase 8.
 
 2. **Ids are the user-facing key; handles are the runtime value.**
    - A **scene id** (`ShapeId`, `PortId`, `ProbeId`, …) names a declaration. It exists from

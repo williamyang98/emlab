@@ -1,8 +1,9 @@
 """Microstrip patch antenna frequency-response & NTFF far-field radiation pattern demo for `ec_fdtd`.
 
 Simulates a 10 GHz inset-fed rectangular microstrip patch antenna on a Rogers RT/duroid 5880
-substrate (eps_r = 2.2, h = 0.9 mm) in full-wave 3D EC-FDTD using the unified `ProbeSpec` /
-`VectorProbeSpec` / `NtffProbeSpec` async-stream API:
+substrate (eps_r = 2.2, h = 0.9 mm) in full-wave 3D EC-FDTD. The antenna, its launch, port and
+Huygens box are declared in metres on a `ContinuousScene`, meshed on a graded grid with `Mesher`
+(0.3 mm cells in the substrate, coarser in the air), and looked up by id after baking:
 
   - **Matched 50-ohm Norton feed** (soft current source + 50-ohm lumped resistor) driving a 50-ohm
     microstrip feed line with inset matching notches into the rectangular patch, all mounted on a
@@ -51,107 +52,42 @@ PlotSeries = (
 
 @dataclass(frozen=True)
 class PatchAntennaSpec:
-    """Discrete 3D FDTD geometry for a 10 GHz inset-fed rectangular microstrip patch antenna."""
+    """A 10 GHz inset-fed rectangular microstrip patch antenna, in metres."""
 
-    dx_m: float = 0.3e-3
+    resolution_m: float = 0.3e-3  # cell size in the substrate (graded coarser in the air)
     eps_r: float = 2.2
-    sub_h_cells: int = 3  # 0.9 mm (h / lambda_0 = 0.03 at 10 GHz)
-    patch_l_cells: int = 30  # 9.0 mm (along X, resonant dimension)
-    patch_w_cells: int = 38  # 11.4 mm (along Y, radiating width)
-    feed_w_cells: int = 9  # 2.7 mm (~50 ohm on eps_r=2.2, h=0.9 mm)
-    inset_l_cells: int = 9  # 2.7 mm inset depth for 50-ohm match
-    inset_gap_cells: int = 2  # 0.6 mm notch gap on each side of feed trace
-    feed_len_cells: int = 16  # 4.8 mm feed line from launch to patch edge
-    gnd_margin_x_neg: int = 4
-    gnd_margin_x_pos: int = 10
-    gnd_margin_y: int = 10
-    air_xy_cells: int = 8  # free-space margin between finite ground edge and PML
-    air_bot_cells: int = 8  # free-space margin below ground plane
-    air_top_cells: int = 16  # free-space margin above patch (> lambda_0/6 + PML)
+    height_m: float = 0.9e-3  # h / lambda_0 = 0.03 at 10 GHz
+    length_m: float = 9.0e-3  # along X, resonant dimension
+    width_m: float = 11.4e-3  # along Y, radiating width
+    feed_width_m: float = 2.7e-3  # ~50 ohm on eps_r=2.2, h=0.9 mm
+    inset_length_m: float = 2.7e-3  # inset depth for 50-ohm match
+    inset_gap_m: float = 0.6e-3  # notch gap on each side of the feed trace
+    feed_length_m: float = 4.8e-3  # feed line from launch to patch edge
+    gnd_margin_x_neg_m: float = 1.2e-3
+    gnd_margin_x_pos_m: float = 3.0e-3
+    gnd_margin_y_m: float = 3.0e-3
+    air_side_m: float = 2.4e-3  # free space between the ground edge and the PML
+    air_below_m: float = 2.4e-3  # free space below the ground plane
+    air_above_m: float = 4.8e-3  # free space above the patch (> lambda_0/6)
     pml_cells: int = 8
-    ntff_pml_margin: int = 2
+    ntff_pml_margin: int = 2  # Huygens box inset, in cells inside the PML
     z_ref_ohms: float = 50.0
     f_max_hz: float = 16.0e9
     total_steps: int = 2200
 
     @property
-    def length_m(self) -> float:
-        return self.patch_l_cells * self.dx_m
+    def ground_size_m(self) -> tuple[float, float]:
+        gx = self.gnd_margin_x_neg_m + self.feed_length_m + self.length_m + self.gnd_margin_x_pos_m
+        return (gx, self.width_m + 2 * self.gnd_margin_y_m)
 
     @property
-    def width_m(self) -> float:
-        return self.patch_w_cells * self.dx_m
+    def launch_x_m(self) -> float:
+        return self.gnd_margin_x_neg_m
 
     @property
-    def height_m(self) -> float:
-        return self.sub_h_cells * self.dx_m
-
-    @property
-    def feed_width_m(self) -> float:
-        return self.feed_w_cells * self.dx_m
-
-    @property
-    def gnd_x_len(self) -> int:
-        return (
-            self.gnd_margin_x_neg
-            + self.feed_len_cells
-            + self.patch_l_cells
-            + self.gnd_margin_x_pos
-        )
-
-    @property
-    def gnd_y_len(self) -> int:
-        return self.patch_w_cells + 2 * self.gnd_margin_y
-
-    @property
-    def grid_size(self) -> tuple[int, int, int]:
-        nx = 2 * (self.pml_cells + self.air_xy_cells) + self.gnd_x_len
-        ny = 2 * (self.pml_cells + self.air_xy_cells) + self.gnd_y_len
-        nz = 2 * self.pml_cells + self.air_bot_cells + self.sub_h_cells + self.air_top_cells
-        return (nx, ny, nz)
-
-    @property
-    def gnd_x_range(self) -> tuple[int, int]:
-        x0 = self.pml_cells + self.air_xy_cells
-        return (x0, x0 + self.gnd_x_len)
-
-    @property
-    def gnd_y_range(self) -> tuple[int, int]:
-        y0 = self.pml_cells + self.air_xy_cells
-        return (y0, y0 + self.gnd_y_len)
-
-    @property
-    def z_gnd(self) -> int:
-        return self.pml_cells + self.air_bot_cells
-
-    @property
-    def z_patch(self) -> int:
-        return self.z_gnd + self.sub_h_cells
-
-    @property
-    def source_x(self) -> int:
-        return self.gnd_x_range[0] + self.gnd_margin_x_neg
-
-    @property
-    def patch_x_range(self) -> tuple[int, int]:
-        x0 = self.source_x + self.feed_len_cells
-        return (x0, x0 + self.patch_l_cells)
-
-    @property
-    def patch_y_range(self) -> tuple[int, int]:
-        _, ny, _ = self.grid_size
-        y0 = (ny - self.patch_w_cells) // 2
-        return (y0, y0 + self.patch_w_cells)
-
-    @property
-    def feed_y_range(self) -> tuple[int, int]:
-        _, ny, _ = self.grid_size
-        y0 = (ny - self.feed_w_cells) // 2
-        return (y0, y0 + self.feed_w_cells)
-
-    @property
-    def port_x(self) -> int:
-        return self.source_x + self.feed_len_cells // 2
+    def port_x_m(self) -> float:
+        """The measurement plane, halfway along the feed."""
+        return self.launch_x_m + 0.5 * self.feed_length_m
 
     def balanis_fr_hz(self) -> float:
         """Analytical TM_10 resonant frequency via Balanis 4e Ch. 14.2.1 transmission-line model."""
@@ -206,74 +142,64 @@ def build_patch_antenna(
     ec_fdtd.VectorProbeHandle,
     ec_fdtd.NtffProbeHandle,
     NDArray[np.float32],
+    int,
 ]:
-    """Construct the 3D inset-fed patch antenna with unified probes and GPU NTFF Huygens box."""
-    nx, ny, nz = spec.grid_size
-    dx = spec.dx_m
-    setup = ec_fdtd.DiscreteScene(
-        size=(nx, ny, nz),
-        cell_spacing=(dx, dx, dx),
-        pml=spec.pml_cells,
-    )
+    """Declares the patch in metres on a `ContinuousScene`, meshes it on a graded grid, and bakes
+    it. Returns the simulation, its source, port, energy and NTFF probes, the pulse, and the `z`
+    cell index through the middle of the substrate."""
+    h = spec.height_m
+    gx, gy = spec.ground_size_m
+    yc = 0.5 * gy
 
-    gx0, gx1 = spec.gnd_x_range
-    gy0, gy1 = spec.gnd_y_range
-    px0, px1 = spec.patch_x_range
-    py0, py1 = spec.patch_y_range
-    fy0, fy1 = spec.feed_y_range
-    z_gnd = spec.z_gnd
-    z_patch = spec.z_patch
+    def centred(w: float) -> tuple[float, float]:
+        return (yc - 0.5 * w, yc + 0.5 * w)
 
-    # Finite dielectric substrate over the finite ground plane
-    setup.fill_material_box(
-        offset=(gx0, gy0, z_gnd),
-        size=(gx1 - gx0, gy1 - gy0, spec.sub_h_cells),
-        epsilon_r=spec.eps_r,
-    )
+    feed_y, patch_y = centred(spec.feed_width_m), centred(spec.width_m)
+    x0 = spec.launch_x_m
+    px0 = x0 + spec.feed_length_m
+    px1 = px0 + spec.length_m
+    inset_x = px0 + spec.inset_length_m
 
-    # Zero-thickness PEC ground plane
-    setup.add_pec_sheet("z", z_gnd, (gx0, gx1), (gy0, gy1))
+    scene = ec_fdtd.ContinuousScene()
+    # Finite dielectric substrate on a zero-thickness PEC ground plane
+    substrate = ec_fdtd.Material.dielectric("RT/duroid 5880", spec.eps_r)
+    scene.add(substrate, ec_fdtd.Shape.cuboid((0, 0, 0), (gx, gy, h)))
+    ground = scene.add(ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(0.0, (0, gx), (0, gy)))
 
-    # Inset-fed rectangular patch + 50-ohm microstrip feed trace (4 zero-thickness PEC sheets)
-    inset_x = px0 + spec.inset_l_cells
-    setup.add_pec_sheet("z", z_patch, (spec.source_x, inset_x), (fy0, fy1))
-    setup.add_pec_sheet("z", z_patch, (inset_x, px1), (py0, py1))
-    if spec.inset_l_cells > 0:
-        left_y1 = fy0 - spec.inset_gap_cells
-        right_y0 = fy1 + spec.inset_gap_cells
-        if left_y1 > py0:
-            setup.add_pec_sheet("z", z_patch, (px0, inset_x), (py0, left_y1))
-        if py1 > right_y0:
-            setup.add_pec_sheet("z", z_patch, (px0, inset_x), (right_y0, py1))
+    # Inset-fed rectangular patch + 50-ohm microstrip feed trace (zero-thickness PEC sheets)
+    pec = ec_fdtd.Material.pec()
+    feed = scene.add(pec, ec_fdtd.Shape.sheet_xy(h, (x0, inset_x), feed_y))
+    scene.add(pec, ec_fdtd.Shape.sheet_xy(h, (inset_x, px1), patch_y))
+    if spec.inset_length_m > 0.0:
+        for y_lo, y_hi in [
+            (patch_y[0], feed_y[0] - spec.inset_gap_m),
+            (feed_y[1] + spec.inset_gap_m, patch_y[1]),
+        ]:
+            if y_hi > y_lo:
+                scene.add(pec, ec_fdtd.Shape.sheet_xy(h, (px0, inset_x), (y_lo, y_hi)))
 
-    # Matched 50-ohm Norton source termination at x = source_x across the substrate
-    setup.add_lumped_resistor(
-        offset=(spec.source_x, fy0, z_gnd),
-        size=(1, spec.feed_w_cells + 1, spec.sub_h_cells),
-        direction="z",
-        r_ohms=spec.z_ref_ohms,
-    )
-
-    sim = setup.bake_simulation(context=ctx)
-
-    # Soft current source co-located with the 50-ohm resistor (matched Norton launch)
-    source = sim.add_source(
-        offset=(spec.source_x, fy0, z_gnd),
-        size=(1, spec.feed_w_cells + 1, spec.sub_h_cells),
-        direction="z",
-        value=0.0,
-        label="port1_norton",
-    )
-
+    # Matched 50-ohm Norton launch: the termination and the soft current source share edges
+    launch_gap = ((x0, feed_y[0], 0.0), (x0, feed_y[1], h))
+    scene.add_resistor(launch_gap, "z", spec.z_ref_ohms)
+    launch = scene.add_source(launch_gap, "z")
     # Co-located (V, I) microstrip port halfway along the 50-ohm feed trace
-    port1 = sim.add_microstrip_port(
-        label="port1",
-        x_index=spec.port_x,
-        trace_y_range=(fy0, fy1),
-        sub_z_range=(z_gnd, z_patch),
-        trace_z_end=z_patch,
-        batch_size=32,
+    port = scene.add_line_port("x", spec.port_x_m, feed, ground)
+    # 6-face GPU NTFF Huygens box, inset from the PML
+    far_field = scene.add_far_field(spec.ntff_pml_margin, list(ntff_freqs_hz))
+
+    mesher = (
+        ec_fdtd.Mesher(spec.f_max_hz)
+        .resolution(spec.resolution_m)
+        .pml(spec.pml_cells)
+        .padding(spec.air_side_m)
+        .padding_axis("z", spec.air_below_m, spec.air_above_m)
     )
+    discrete, report = mesher.mesh(scene)
+    sim = discrete.bake_simulation(context=ctx)
+    source = sim.source(launch)
+    port1 = sim.line_port(port)
+    ntff_probe = sim.far_field(far_field)
+    _, _, k_sub = report.grid.cell_at((0.5 * gx, yc, 0.5 * h))
 
     # Interior field energy monitor + 6-face GPU NTFF Huygens box via unified sim.add_probe()
     energy_probe = sim.add_probe(
@@ -281,9 +207,6 @@ def build_patch_antenna(
         .with_stride(2)
         .with_batch_size(1)
         .with_retain_history(False)
-    )
-    ntff_probe = sim.add_probe(
-        ec_fdtd.NtffProbeSpec.inset_from_pml("huygens_box", spec.ntff_pml_margin, ntff_freqs_hz)
     )
 
     # Broadband differentiated Gaussian pulse (zero DC, strong energy across 5-15 GHz)
@@ -295,7 +218,7 @@ def build_patch_antenna(
     ).astype(np.float64)
     pulse = np.gradient(base_gauss)
     pulse /= max(float(np.max(np.abs(pulse))), 1e-12)
-    return sim, source, port1, energy_probe, ntff_probe, pulse.astype(np.float32)
+    return sim, source, port1, energy_probe, ntff_probe, pulse.astype(np.float32), k_sub
 
 
 def extract_s11_and_zin(
@@ -548,10 +471,10 @@ def push_live_report(
     )
 
     info = [
-        ("Patch", f"L={spec.length_m*1e3:.1f} mm, W={spec.width_m*1e3:.1f} mm, inset={spec.inset_l_cells*spec.dx_m*1e3:.1f} mm"),
+        ("Patch", f"L={spec.length_m*1e3:.1f} mm, W={spec.width_m*1e3:.1f} mm, inset={spec.inset_length_m*1e3:.1f} mm"),
         ("Substrate", f"eps_r={spec.eps_r:.2f}, h={spec.height_m*1e3:.2f} mm, Z0_feed={spec.feed_z0_ohms():.1f} ohm"),
         ("Balanis f_r", f"{spec.balanis_fr_hz()*1e-9:.2f} GHz"),
-        ("Grid", f"{spec.grid_size[0]}x{spec.grid_size[1]}x{spec.grid_size[2]} (dx={spec.dx_m*1e3:.2f} mm)"),
+        ("Grid", f"{sim.size[0]}x{sim.size[1]}x{sim.size[2]} graded ({spec.resolution_m*1e3:.2f} mm in the substrate)"),
     ]
 
     if final_result is not None:
@@ -601,7 +524,7 @@ async def run_patch_antenna_demo(
     ntff_freqs_hz = np.linspace(8.0e9, 12.0e9, 17, dtype=np.float64)
 
     ctx = ec_fdtd.GpuContext()
-    sim, source, port1, energy_probe, ntff_probe, pulse = build_patch_antenna(
+    sim, source, port1, energy_probe, ntff_probe, pulse, k_sub = build_patch_antenna(
         spec, ctx, ntff_freqs_hz
     )
     step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [
@@ -615,7 +538,7 @@ async def run_patch_antenna_demo(
             sim,
             title="EC-FDTD 10 GHz Inset-Fed Patch Antenna (S11 + NTFF Far-Field)",
             viewer=viewer,  # type: ignore[arg-type]
-            suggested_z_slice=spec.z_gnd + 1,
+            suggested_z_slice=k_sub,
         )
         win.set_overlays(
             probes=True,
@@ -721,7 +644,7 @@ async def run_patch_antenna_demo(
         slc = ec_fdtd.SliceRenderer(
             camera=cam,
             slice_axis="z",
-            slice_index=spec.z_gnd + 1,
+            slice_index=k_sub,
             scale_db=12.0,
             xray_transparency=True,
         )
@@ -777,7 +700,7 @@ async def run_patch_antenna_demo(
 
     badge = "PASS" if result.passed else "FAIL"
     print(f"\n[{badge}] 10 GHz Inset-Fed Microstrip Patch Antenna (eps_r={spec.eps_r}, h={spec.height_m*1e3:.2f} mm)")
-    print(f"  Grid : {spec.grid_size[0]}x{spec.grid_size[1]}x{spec.grid_size[2]} (dx={spec.dx_m*1e3:.2f} mm) | {result.steps} steps in {result.elapsed_s:.2f}s")
+    print(f"  Grid : {sim.size[0]}x{sim.size[1]}x{sim.size[2]} graded ({spec.resolution_m*1e3:.2f} mm in the substrate) | {result.steps} steps in {result.elapsed_s:.2f}s")
     for name, measured, target, note, ok in result.metrics:
         mark = "OK" if ok else "FAIL"
         print(f"  - {name:24s}: {measured:16s} | target {target:20s} ({note}) [{mark}]")

@@ -352,41 +352,46 @@ def open_streaming_writer(path: Path, width: int, height: int, fps: int) -> Stre
 # ---------------------------------------------------------------------------
 
 
+# The board in metres: an FR-4 microstrip with a PEC ground and trace, meshed with 0.2 mm cells in
+# the substrate and graded up in the air above it.
+RESOLUTION = 0.2e-3
+BOARD_LENGTH = 22.4e-3
+BOARD_WIDTH = 10.4e-3
+SUBSTRATE_H = 0.8e-3
+TRACE_W = 0.8e-3
+
+
 def build_microstrip_sim(
     ctx: ec_fdtd.GpuContext,
     total_steps: int,
 ) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32]]:
-    """Builds a 3D FR-4 microstrip wave-propagation scene with rich 3D field structure."""
-    nx, ny, nz = 128, 64, 24
-    pml = (8, 6, 4)
-    dx = 0.2e-3
-    setup = ec_fdtd.DiscreteScene(
-        size=(nx, ny, nz),
-        cell_spacing=(dx, dx, dx),
-        pml=pml,
+    """Declares a 3D FR-4 microstrip in metres, meshes it, and bakes it: `(sim, src, pulse)`."""
+    y0 = (BOARD_WIDTH - TRACE_W) / 2
+    scene = ec_fdtd.ContinuousScene()
+    scene.add(
+        ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(0.0, (0, BOARD_LENGTH), (0, BOARD_WIDTH))
     )
-    z_gnd = 5
-    z_sub_end = 9  # 4 cells FR-4
-    y_trace_start = ny // 2 - 2
-    y_trace_end = ny // 2 + 2
-
-    # FR-4 dielectric substrate across full XY plane
-    setup.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
-
-    # Infinitely thin PEC ground plane & signal trace
-    setup.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
-    setup.add_pec_sheet("z", z_sub_end, (0, nx), (y_trace_start, y_trace_end))
-    sim = setup.bake_simulation(context=ctx)
-
-    # Launch a smooth wideband bipolar Gaussian pulse near the -X PML interface
-    src_x = 12
-    src = sim.add_source(
-        (src_x, y_trace_start, z_gnd),
-        (1, y_trace_end - y_trace_start, z_sub_end - z_gnd),
-        direction="z",
-        value=1.0,
-        label="launch",
+    scene.add(
+        ec_fdtd.Material.fr4(),
+        ec_fdtd.Shape.cuboid((0, 0, 0), (BOARD_LENGTH, BOARD_WIDTH, SUBSTRATE_H)),
     )
+    scene.add(
+        ec_fdtd.Material.pec(),
+        ec_fdtd.Shape.sheet_xy(SUBSTRATE_H, (0, BOARD_LENGTH), (y0, y0 + TRACE_W)),
+    )
+    # Launch a smooth wideband bipolar Gaussian pulse near the -X PML interface.
+    launch = scene.add_source(((0.8e-3, y0, 0.0), (0.8e-3, y0 + TRACE_W, SUBSTRATE_H)), "z")
+    mesher = (
+        ec_fdtd.Mesher(30e9)
+        .resolution(RESOLUTION)
+        .pml_axis("x", 8)
+        .pml_axis("y", 6)
+        .pml_axis("z", 4)
+        .padding_axis("z", RESOLUTION, 2.2e-3)
+    )
+    discrete, _ = mesher.mesh(scene)
+    sim = discrete.bake_simulation(context=ctx)
+    src = sim.source(launch)
 
     n_steps = max(1, int(total_steps))
     t = np.arange(n_steps, dtype=np.float32)

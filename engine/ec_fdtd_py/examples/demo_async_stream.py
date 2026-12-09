@@ -29,43 +29,57 @@ from numpy.typing import NDArray
 
 import ec_fdtd
 
-TEST_SIZE: tuple[int, int, int] = (128, 64, 24)
+# The board in metres: an FR-4 microstrip with a PEC ground and trace, meshed with 0.2 mm cells in
+# the substrate and graded up in the air above it.
+RESOLUTION = 0.2e-3
+BOARD_LENGTH = 22.4e-3
+BOARD_WIDTH = 10.4e-3
+SUBSTRATE_H = 0.8e-3
+TRACE_W = 0.8e-3
 
 
 def build_microstrip_sim(
     ctx: ec_fdtd.GpuContext,
     total_steps: int,
-) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32]]:
-    nx, ny, nz = TEST_SIZE
-    pml = (8, 6, 4)
-    dx = 0.2e-3
-    setup = ec_fdtd.DiscreteScene(
-        size=(nx, ny, nz),
-        cell_spacing=(dx, dx, dx),
-        pml=pml,
+) -> tuple[ec_fdtd.Simulation, ec_fdtd.SourceHandle, NDArray[np.float32], ec_fdtd.MeshGrid]:
+    """Declares the microstrip in metres, meshes it, and bakes it: `(sim, src, pulse, grid)`."""
+    y0 = (BOARD_WIDTH - TRACE_W) / 2
+    scene = ec_fdtd.ContinuousScene()
+    scene.add(
+        ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(0.0, (0, BOARD_LENGTH), (0, BOARD_WIDTH))
     )
-    z_gnd = 5
-    z_sub_end = 9
-    y0, y1 = ny // 2 - 2, ny // 2 + 2
-    setup.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
-    setup.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
-    setup.add_pec_sheet("z", z_sub_end, (0, nx), (y0, y1))
-
-    sim = setup.bake_simulation(context=ctx)
-    src = sim.add_source(
-        (12, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), direction="z", value=1.0
+    scene.add(
+        ec_fdtd.Material.fr4(),
+        ec_fdtd.Shape.cuboid((0, 0, 0), (BOARD_LENGTH, BOARD_WIDTH, SUBSTRATE_H)),
     )
+    scene.add(
+        ec_fdtd.Material.pec(),
+        ec_fdtd.Shape.sheet_xy(SUBSTRATE_H, (0, BOARD_LENGTH), (y0, y0 + TRACE_W)),
+    )
+    # Launch a smooth wideband bipolar Gaussian pulse near the -X PML interface.
+    launch = scene.add_source(((0.8e-3, y0, 0.0), (0.8e-3, y0 + TRACE_W, SUBSTRATE_H)), "z")
+    mesher = (
+        ec_fdtd.Mesher(30e9)
+        .resolution(RESOLUTION)
+        .pml_axis("x", 8)
+        .pml_axis("y", 6)
+        .pml_axis("z", 4)
+        .padding_axis("z", RESOLUTION, 2.2e-3)
+    )
+    discrete, report = mesher.mesh(scene)
+    sim = discrete.bake_simulation(context=ctx)
+    src = sim.source(launch)
 
     n_steps = max(1, int(total_steps))
     t = np.mod(np.arange(n_steps, dtype=np.float32), 240.0)
     arg = (t - 28.0) / 7.0
     pulse = (-arg * np.exp(-0.5 * arg**2) * 3.0).astype(np.float32)
-    return sim, src, pulse
+    return sim, src, pulse, report.grid
 
 
 def bench_baseline_fdtd(ctx: ec_fdtd.GpuContext, captures: int, steps_per_capture: int) -> float:
     total_steps = captures * steps_per_capture
-    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    sim, src, wave, _ = build_microstrip_sim(ctx, total_steps)
     sim.step()
     sim.sync()
     sim.reset_fields()
@@ -86,7 +100,7 @@ def bench_naive_sync_full_field(
     steps_per_capture: int,
 ) -> tuple[float, float]:
     total_steps = captures * steps_per_capture
-    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    sim, src, wave, _ = build_microstrip_sim(ctx, total_steps)
     _ = sim.read_data(field="Vz").wait()
     sim.reset_fields()
 
@@ -112,7 +126,7 @@ async def bench_async_streamer(
 ) -> tuple[float, float, int, int, float, int]:
     """Returns (producer_elapsed_s, total_elapsed_s, consumed_frames, dropped_frames, peak_v, bg_ticks)."""
     total_steps = captures * steps_per_capture
-    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    sim, src, wave, grid = build_microstrip_sim(ctx, total_steps)
 
     streamer = ec_fdtd.FieldStreamer(
         sim,
@@ -120,8 +134,10 @@ async def bench_async_streamer(
         overflow="drop_oldest",
     )
     # Stream 2 orthogonal 2D slices + 2x downsampled 3D volume in ONE packed GPU submission per frame
-    streamer.add_slice("xy_sub", "Vz", axis="z", index=7)
-    streamer.add_slice("xz_center", "Vz", axis="y", index=32)
+    # Slice through the middle of the substrate and along the trace's centre line.
+    _, j_mid, k_sub = grid.cell_at((BOARD_LENGTH / 2, BOARD_WIDTH / 2, SUBSTRATE_H / 2))
+    streamer.add_slice("xy_sub", "Vz", axis="z", index=k_sub)
+    streamer.add_slice("xz_center", "Vz", axis="y", index=j_mid)
     streamer.add_subvolume("vol_2x", "Vz", stride=2)
 
     # Warm-up shader & staging pool
@@ -185,7 +201,7 @@ def bench_sync_volume_render(
 ) -> tuple[float, int]:
     """Synchronous `sim.render(vol, target)` + `target.read_to_cpu(stream).wait()` every K steps."""
     total_steps = captures * steps_per_capture
-    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    sim, src, wave, _ = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
     cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
@@ -227,7 +243,7 @@ async def bench_async_3stage_render(
     Returns (producer_elapsed_s, total_elapsed_s, consumed_frames, checksum, bg_ticks).
     """
     total_steps = captures * steps_per_capture
-    sim, src, wave = build_microstrip_sim(ctx, total_steps)
+    sim, src, wave, _ = build_microstrip_sim(ctx, total_steps)
     stream = sim.stream()
     target = ec_fdtd.RenderTarget(ctx, width=width, height=height)
     cam = ec_fdtd.Camera3D.fit_to_grid(sim.size)
@@ -328,7 +344,7 @@ def main() -> None:
     ctx = ec_fdtd.GpuContext(staging_pool_mb=staging_pool_mb)
     total_steps = args.captures * args.steps_per_capture
     print(
-        f"Profiling async streaming & rendering ({TEST_SIZE[0]}x{TEST_SIZE[1]}x{TEST_SIZE[2]} microstrip, "
+        f"Profiling async streaming & rendering (graded FR-4 microstrip, "
         f"{args.captures} captures x {args.steps_per_capture} steps = {total_steps} steps, "
         f"render={args.width}x{args.height}, staging_pool={staging_pool_mb} MiB)..."
     )

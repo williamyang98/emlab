@@ -36,63 +36,63 @@ def build_microstrip_setup(
     NDArray[np.float32],
     int,
 ]:
-    """Builds a 50-ohm FR-4 microstrip PCB trace with PEC sheets, lumped load, and field probes."""
-    nx, ny, nz = 112, 56, 20
-    pml = (6, 6, 4)
-    dx = 0.2e-3
-    setup = ec_fdtd.DiscreteScene(
-        size=(nx, ny, nz),
-        cell_spacing=(dx, dx, dx),
-        pml=pml,
-    )
+    """Builds a 50-ohm FR-4 microstrip PCB trace with PEC sheets, lumped load, and field probes.
 
-    z_gnd = 5
-    z_sub_end = 9  # 4 cells FR-4 (0.8 mm)
-    y0 = ny // 2 - 2
-    y1 = ny // 2 + 2
+    Everything is declared in metres on a `ContinuousScene` and meshed on a graded grid: 0.2 mm
+    cells in the substrate, growing in the air above it.
+    """
+    length, width, h, w = 20e-3, 8.8e-3, 0.8e-3, 0.8e-3
+    y0, y1 = (width - w) / 2, (width + w) / 2
+    yc = width / 2
 
-    setup.epsilon_r[z_gnd:z_sub_end, :, :] = ec_fdtd.FR4_EPSILON_R
+    def across_substrate(x: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        return ((x, y0, 0.0), (x, y1, h))
 
-    # Zero-thickness PEC ground plane and microstrip signal trace
-    setup.add_pec_sheet("z", z_gnd, (0, nx), (0, ny))
-    setup.add_pec_sheet("z", z_sub_end, (8, nx - 8), (y0, y1))
+    def voltage_line(x: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+        return ((x, yc, 0.0), (x, yc, h))
 
-    # Matched 50-ohm lumped load at the far end of the trace
-    setup.add_lumped_resistor((nx - 10, y0, z_gnd), (1, y1 - y0, z_sub_end - z_gnd), "z", 50.0)
-    sim = setup.bake_simulation(context=ctx)
+    scene = ec_fdtd.ContinuousScene()
+    # Zero-thickness PEC ground plane and microstrip signal trace on FR-4
+    scene.add(ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(0.0, (0, length), (0, width)))
+    scene.add(ec_fdtd.Material.fr4(), ec_fdtd.Shape.cuboid((0, 0, 0), (length, width, h)))
+    scene.add(ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(h, (0.4e-3, 19.6e-3), (y0, y1)))
+    # Matched 50-ohm lumped load at the far end of the trace, launch source near -X end
+    scene.add_resistor(across_substrate(19.2e-3), "z", 50.0)
+    launch = scene.add_source(across_substrate(0.8e-3), "z")
 
-    # Launch current source near -X end
-    src = sim.add_source(
-        (10, y0, z_gnd),
-        (1, y1 - y0, z_sub_end - z_gnd),
-        direction="z",
-        value=1.0,
-        label="port1_launch",
-    )
-
-    # Register several field probes of different sizes so their 3D/2D boxes are visible
-    probes = [
-        sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("port1_v", "z", (24, ny // 2, z_gnd), z_sub_end - z_gnd).with_batch_size(16)),
-        sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("mid_v", "z", (nx // 2, ny // 2, z_gnd), z_sub_end - z_gnd).with_batch_size(16)),
-        sim.add_probe(ec_fdtd.ProbeSpec.line_voltage("port2_v", "z", (nx - 20, ny // 2, z_gnd), z_sub_end - z_gnd).with_batch_size(16)),
-        sim.add_probe(ec_fdtd.ProbeSpec.point("near_field_vz", "vz", (nx // 2, y1 + 5, z_sub_end)).with_batch_size(16)),
-        sim.add_probe(
-            ec_fdtd.ProbeSpec(
-                "substrate_box",
-                "vz",
-                offset=(36, y0 - 2, z_gnd),
-                size=(16, (y1 - y0) + 4, z_sub_end - z_gnd),
-                reduction="max_abs",
-                batch_size=16,
-            )
-        ),
+    # Several field probes of different sizes so their 3D/2D boxes are visible
+    probe_ids = [
+        scene.add_probe(voltage_line(3.6e-3), "voltage", "z"),
+        scene.add_probe(voltage_line(10e-3), "voltage", "z"),
+        scene.add_probe(voltage_line(17.2e-3), "voltage", "z"),
+        # Vz just above the trace plane, 1 mm beside the trace
+        scene.add_probe(((10e-3, y1 + 1e-3, h), (10e-3, y1 + 1e-3, h + 0.2e-3)), "voltage", "z"),
+        # Peak Ez over a block of substrate under the trace
+        scene.add_probe(((6e-3, y0 - 0.4e-3, 0.0), (9.2e-3, y1 + 0.4e-3, h)), "electric", "z", "max_abs"),
     ]
+    for pid, name in zip(probe_ids, ["port1_v", "mid_v", "port2_v", "near_field_vz", "substrate_box"]):
+        scene.label(pid, name)
+
+    mesher = (
+        ec_fdtd.Mesher(30e9)
+        .resolution(0.2e-3)
+        .pml_axis("x", 6)
+        .pml_axis("y", 6)
+        .pml_axis("z", 4)
+        .padding_axis("z", 0.2e-3, 2.0e-3)
+    )
+    discrete, report = mesher.mesh(scene)
+    sim = discrete.bake_simulation(context=ctx)
+    src = sim.source(launch)
+    probes = [sim.probe(pid).handle for pid in probe_ids]
+    # Suggest the slice through the middle of the substrate.
+    _, _, k_sub = report.grid.cell_at((length / 2, yc, h / 2))
 
     total_steps = 320
     t = np.arange(total_steps, dtype=np.float32)
     arg = (t - 28.0) / 6.5
     pulse = (-arg * np.exp(-0.5 * arg**2) * 2.5).astype(np.float32)
-    return sim, src, probes, pulse, z_gnd + 2
+    return sim, src, probes, pulse, k_sub
 
 
 async def run_async_demo(headless: bool, no_wait: bool, viewer: str) -> None:

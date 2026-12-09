@@ -57,17 +57,17 @@ LAMBDA_M: float = C0_SI / FREQ_HZ
 CELLS_PER_LAMBDA: int = 20
 DX_M: float = LAMBDA_M / CELLS_PER_LAMBDA
 
+# The scene is declared in metres around the array centre (x = y = z = 0). Every position is a
+# whole number of cells, so the mesher's lambda/20 grid stays uniform.
 PML_XY: int = 10
 PML_Z: int = 8
 ARC_RADIUS_CELLS: int = 72  # 3.6 * lambda_0
-X_ARRAY: int = PML_XY + 22
-Y_MARGIN: int = 14
-Y_CENTER: int = PML_XY + Y_MARGIN + ARC_RADIUS_CELLS
-NX: int = X_ARRAY + ARC_RADIUS_CELLS + 16 + PML_XY
-NY: int = 2 * Y_CENTER
-NZ: int = 2 * PML_Z + 12
-Z_MID: int = NZ // 2
+AIR_BEHIND_CELLS: int = 22  # free space behind the array (-X)
+AIR_PAST_ARC_CELLS: int = 16  # free space past the probe arc (+X)
+Y_MARGIN: int = 14  # free space beside the arc (+/-Y)
+HALF_HEIGHT_CELLS: int = 6  # free space above and below the H-plane (+/-Z)
 DIPOLE_LEN_CELLS: int = 2
+NTFF_MARGIN_CELLS: int = 8  # Huygens box clearance around the elements
 
 NUM_PROBES: int = 37  # -90 deg to +90 deg in 5 deg increments
 RAMP_CYCLES: float = 2.0
@@ -183,7 +183,8 @@ CONFIGS: dict[str, PhasedArrayConfig] = {
 
 @dataclass
 class ArrayGeometry:
-    """Discrete grid coordinates for array elements and the H-plane probe arc."""
+    """Grid cells of the array elements and the H-plane probe arc, and the arc's true angles and
+    radii."""
 
     element_xy: list[tuple[int, int]]
     probe_xy: list[tuple[int, int]]
@@ -280,49 +281,77 @@ def build_phased_array_setup(
     ec_fdtd.NtffProbeHandle,
     NDArray[np.float32],
     ArrayGeometry,
+    int,
 ]:
-    """Construct the 3D free-space phased array simulation, multi-element waveforms, and probe arc."""
-    setup = ec_fdtd.DiscreteScene(
-        size=(NX, NY, NZ),
-        cell_spacing=(DX_M, DX_M, DX_M),
-        pml=(PML_XY, PML_XY, PML_Z),
+    """Declare the free-space phased array in metres, mesh it, bake it, and build the per-element
+    waveforms. Returns the simulation, sources, arc probes, NTFF probe, waveforms, geometry, and
+    the `z` cell index of the H-plane."""
+    dx = DX_M
+    scene = ec_fdtd.ContinuousScene()
+    # The free-space volume itself: it sets the domain the PML wraps.
+    y_half = (ARC_RADIUS_CELLS + Y_MARGIN) * dx
+    scene.add(
+        ec_fdtd.Material.air(),
+        ec_fdtd.Shape.cuboid(
+            (-AIR_BEHIND_CELLS * dx, -y_half, -HALF_HEIGHT_CELLS * dx),
+            ((ARC_RADIUS_CELLS + AIR_PAST_ARC_CELLS) * dx, y_half, HALF_HEIGHT_CELLS * dx),
+        ),
     )
-    sim = setup.bake_simulation(context=ctx)
 
-    z0 = Z_MID - DIPOLE_LEN_CELLS // 2
+    # z-directed short dipoles along Y, centred on the H-plane
     d_cells = cfg.spacing_cells
     total_span = (cfg.num_elements - 1) * d_cells
-    y_start = Y_CENTER - total_span // 2
+    half_dipole = 0.5 * DIPOLE_LEN_CELLS * dx
+    element_y = [(m * d_cells - total_span // 2) * dx for m in range(cfg.num_elements)]
+    source_ids = [
+        scene.add_source(((0.0, ym, -half_dipole), (0.0, ym, half_dipole)), "z")
+        for ym in element_y
+    ]
+    for m, sid in enumerate(source_ids):
+        scene.label(sid, f"elem_{m}")
 
-    element_xy: list[tuple[int, int]] = []
-    sources: list[ec_fdtd.SourceHandle] = []
-    for m in range(cfg.num_elements):
-        ym = y_start + m * d_cells
-        element_xy.append((X_ARRAY, ym))
-        sources.append(
-            sim.add_source(
-                offset=(X_ARRAY, ym, z0),
-                size=(1, 1, DIPOLE_LEN_CELLS),
-                direction="z",
-                value=1.0,
-                label=f"elem_{m}",
-            )
-        )
-
-    # Semicircular H-plane probe arc in +X half-space from -90 deg to +90 deg
+    # Semicircular H-plane probe arc in +X half-space from -90 deg to +90 deg: Vz across the cell
+    # above the H-plane, at the cell nearest each nominal angle.
     nominal_angles = np.linspace(-90.0, 90.0, NUM_PROBES, dtype=np.float64)
-    probe_xy: list[tuple[int, int]] = []
-    actual_angles: list[float] = []
-    actual_radii: list[float] = []
-    probes: list[ec_fdtd.ProbeHandle] = []
+    probe_ids: list[ec_fdtd.SceneId] = []
+    probe_points: list[tuple[float, float]] = []
     for ang_deg in nominal_angles:
         rad = math.radians(float(ang_deg))
-        px = int(round(X_ARRAY + ARC_RADIUS_CELLS * math.cos(rad)))
-        py = int(round(Y_CENTER + ARC_RADIUS_CELLS * math.sin(rad)))
-        probe_xy.append((px, py))
-        actual_angles.append(math.degrees(math.atan2(py - Y_CENTER, px - X_ARRAY)))
-        actual_radii.append(math.hypot(px - X_ARRAY, py - Y_CENTER) * DX_M)
-        probes.append(sim.add_probe(ec_fdtd.ProbeSpec.point(f"arc_{int(round(ang_deg)):+03d}deg", "vz", (px, py, Z_MID))))
+        px = round(ARC_RADIUS_CELLS * math.cos(rad)) * dx
+        py = round(ARC_RADIUS_CELLS * math.sin(rad)) * dx
+        probe_points.append((px, py))
+        pid = scene.add_probe(((px, py, 0.0), (px, py, dx)), "voltage", "z")
+        scene.label(pid, f"arc_{int(round(ang_deg)):+03d}deg")
+        probe_ids.append(pid)
+
+    # Closed NTFF Huygens surface tightly enclosing all array elements
+    margin = NTFF_MARGIN_CELLS * dx
+    far_field = scene.add_far_field(
+        (
+            (-margin, element_y[0] - margin, -(HALF_HEIGHT_CELLS - 2) * dx),
+            (margin, element_y[-1] + margin, (HALF_HEIGHT_CELLS - 2) * dx),
+        ),
+        [FREQ_HZ],
+    )
+    scene.label(far_field, "phased_array_ntff")
+
+    mesher = (
+        ec_fdtd.Mesher(FREQ_HZ)
+        .cells_per_wavelength(CELLS_PER_LAMBDA)
+        .pml_axis("x", PML_XY)
+        .pml_axis("y", PML_XY)
+        .pml_axis("z", PML_Z)
+    )
+    discrete, report = mesher.mesh(scene)
+    sim = discrete.bake_simulation(context=ctx)
+    sources = [sim.source(sid) for sid in source_ids]
+    probes = [sim.probe(pid).handle for pid in probe_ids]
+    ntff_probe = sim.far_field(far_field)
+    grid = report.grid
+    z_mid = grid.nearest_line("z", 0.0)[0]
+
+    def cell_xy(x: float, y: float) -> tuple[int, int]:
+        return (grid.nearest_line("x", x)[0], grid.nearest_line("y", y)[0])
 
     # Generate smoothly ramped CW sinusoidal waveforms of shape (num_elements, num_steps)
     dt = float(sim.dt)
@@ -342,30 +371,15 @@ def build_phased_array_setup(
         phase_m = (m - 0.5 * (cfg.num_elements - 1)) * beta
         waveforms[m, :] = (w_norm[m] * ramp * np.sin(omega * t + phase_m)).astype(np.float32)
 
-    # Closed NTFF Huygens surface tightly enclosing all array elements inside the PML
-    y_end = y_start + total_span
-    ntff_x0 = max(PML_XY + 2, X_ARRAY - 8)
-    ntff_x1 = min(NX - PML_XY - 2, X_ARRAY + 8)
-    ntff_y0 = max(PML_XY + 2, y_start - 8)
-    ntff_y1 = min(NY - PML_XY - 2, y_end + 8)
-    ntff_z0 = min(PML_Z + 2, max(PML_Z + 1, z0 - 1))
-    ntff_z1 = max(NZ - PML_Z - 2, z0 + DIPOLE_LEN_CELLS + 1)
-    ntff_probe = sim.add_probe(
-        ec_fdtd.NtffProbeSpec(
-            label="phased_array_ntff",
-            offset=(ntff_x0, ntff_y0, ntff_z0),
-            size=(ntff_x1 - ntff_x0, ntff_y1 - ntff_y0, ntff_z1 - ntff_z0),
-            freqs_hz=[FREQ_HZ],
-        )
-    )
-
     geom = ArrayGeometry(
-        element_xy=element_xy,
-        probe_xy=probe_xy,
-        probe_angles_deg=np.asarray(actual_angles, dtype=np.float64),
-        probe_radii_m=np.asarray(actual_radii, dtype=np.float64),
+        element_xy=[cell_xy(0.0, ym) for ym in element_y],
+        probe_xy=[cell_xy(px, py) for px, py in probe_points],
+        probe_angles_deg=np.asarray(
+            [math.degrees(math.atan2(py, px)) for px, py in probe_points], dtype=np.float64
+        ),
+        probe_radii_m=np.asarray([math.hypot(px, py) for px, py in probe_points], dtype=np.float64),
     )
-    return sim, sources, probes, ntff_probe, waveforms, geom
+    return sim, sources, probes, ntff_probe, waveforms, geom, z_mid
 
 
 def extract_probe_pattern_db(
@@ -701,7 +715,7 @@ async def run_single_config(
     save_scene_png: Path | None = None,
 ) -> tuple[ValidationResult, ec_fdtd.Window | None]:
     """Run one phased-array configuration with non-blocking async probe streaming & live 3D lobe."""
-    sim, sources, probes, ntff_probe, waveforms, geom = build_phased_array_setup(cfg, ctx)
+    sim, sources, probes, ntff_probe, waveforms, geom, z_mid = build_phased_array_setup(cfg, ctx)
     step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [*probes, ntff_probe]
     total_steps = waveforms.shape[1]
 
@@ -710,7 +724,7 @@ async def run_single_config(
             sim,
             title=f"EC-FDTD Phased Array — {cfg.title}",
             viewer=viewer,  # type: ignore[arg-type]
-            suggested_z_slice=Z_MID,
+            suggested_z_slice=z_mid,
         )
         win.set_overlays(
             probes=True,
@@ -721,7 +735,7 @@ async def run_single_config(
             labels=False,
         )
     elif win is not None and win.is_open:
-        win.set_simulation(sim, title=f"EC-FDTD Phased Array — {cfg.title}", suggested_z_slice=Z_MID)
+        win.set_simulation(sim, title=f"EC-FDTD Phased Array — {cfg.title}", suggested_z_slice=z_mid)
         win.set_radiation_pattern(None, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI)
 
     t0 = time.perf_counter()
@@ -780,7 +794,7 @@ async def run_single_config(
         slc = ec_fdtd.SliceRenderer(
             camera=cam,
             slice_axis="z",
-            slice_index=Z_MID,
+            slice_index=z_mid,
             scale_db=14.0,
             opacity=0.65,
             xray_transparency=True,

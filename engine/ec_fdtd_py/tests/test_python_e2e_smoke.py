@@ -1,8 +1,9 @@
 """Concise Python-authored end-to-end RF smoke tests.
 
-Verifies that a user authoring a complete RF workflow from scratch in Python using the
-async-stream API (`DiscreteScene`, `bake_simulation`, `add_source`, `add_microstrip_port`,
-batched `sample_probes`, `batch_size=1` energy stop loop, and `ec_fdtd.rf`) obtains accurate RF results.
+Verifies that a user authoring a complete RF workflow from scratch in Python obtains accurate RF
+results: the board, launch, loads and line ports are declared in metres on a `ContinuousScene`,
+meshed on a graded grid with `Mesher`, baked, looked up by id, and run with batched
+`sample_probes`, a `batch_size=1` energy stop loop, and `ec_fdtd.rf`.
 """
 
 from __future__ import annotations
@@ -11,6 +12,7 @@ import asyncio
 import math
 
 import numpy as np
+import pytest
 
 import ec_fdtd
 from ec_fdtd.rf import (
@@ -86,38 +88,70 @@ async def _run_until_decayed(
     return converged, final_db
 
 
-def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
-    dx = 0.2e-3
-    w_cells, h_cells = 8, 4
-    pml_x, pml_y, pml_z = 10, 10, 8
-    src_x = pml_x + 4
-    p1_x = src_x + 16
-    p2_x = p1_x + 20
-    nx = p2_x + 12 + pml_x
-    ny = 2 * pml_y + 20 + w_cells
-    gnd_z = pml_z + 2
-    sub_z1 = gnd_z + h_cells
-    nz = sub_z1 + 12 + pml_z
-    tr_y0 = (ny - w_cells) // 2
-    tr_y1 = tr_y0 + w_cells
+R = 0.2e-3  # mesh resolution in the substrate
+TRACE_W = 1.6e-3
+SUB_H = 0.8e-3
+SIDE = 2.0e-3  # board margin beside the trace
+LAUNCH_X = 0.8e-3
 
-    setup = ec_fdtd.DiscreteScene(
-        size=(nx, ny, nz),
-        cell_spacing=(dx, dx, dx),
-        pml=(pml_x, pml_y, pml_z),
+
+def _mesher(f_max_hz: float) -> ec_fdtd.Mesher:
+    """`R` cells in the substrate, PML on every face, air only above and below the board."""
+    return (
+        ec_fdtd.Mesher(f_max_hz)
+        .resolution(R)
+        .pml_axis("x", 10)
+        .pml_axis("y", 10)
+        .pml_axis("z", 8)
+        .padding_axis("z", 2 * R, 12 * R)
+        .pml_settings(epsilon_r_eff=0.5 * (ec_fdtd.FR4_EPSILON_R + 1.0))
     )
-    setup.epsilon_r[gnd_z:sub_z1, :, :] = ec_fdtd.FR4_EPSILON_R
 
-    setup.add_pec_sheet("z", gnd_z, (0, nx), (0, ny))
-    setup.add_pec_sheet("z", sub_z1, (0, nx), (tr_y0, tr_y1))
 
-    sim = setup.bake_simulation()
-    src = sim.add_source((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
-    p1 = sim.add_microstrip_port("p1", p1_x, (tr_y0, tr_y1), (gnd_z, sub_z1), sub_z1)
-    p2 = sim.add_microstrip_port("p2", p2_x, (tr_y0, tr_y1), (gnd_z, sub_z1), sub_z1)
+def _board(
+    length: float, trace_x: tuple[float, float]
+) -> tuple[ec_fdtd.ContinuousScene, ec_fdtd.SceneId, ec_fdtd.SceneId]:
+    """A PEC ground and trace sheet on FR-4: returns `(scene, ground, trace)`."""
+    width = TRACE_W + 2 * SIDE
+    scene = ec_fdtd.ContinuousScene()
+    ground = scene.add(ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(0.0, (0, length), (0, width)))
+    scene.add(ec_fdtd.Material.fr4(), ec_fdtd.Shape.cuboid((0, 0, 0), (length, width, SUB_H)))
+    trace = scene.add(
+        ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(SUB_H, trace_x, (SIDE, SIDE + TRACE_W))
+    )
+    return scene, ground, trace
 
-    f_max_hz = C0_SI / (10.0 * math.sqrt(ec_fdtd.FR4_EPSILON_R) * dx)
-    pulse = _bipolar_gaussian(sim.dt, f_max_hz=f_max_hz, num_steps=260)
+
+def _across_substrate(x: float) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """The trace's cross-section at `x`, from the ground to the trace."""
+    return ((x, SIDE, 0.0), (x, SIDE + TRACE_W, SUB_H))
+
+
+def _f_max_hz() -> float:
+    return C0_SI / (10.0 * math.sqrt(ec_fdtd.FR4_EPSILON_R) * R)
+
+
+def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
+    p1_x = LAUNCH_X + 16 * R
+    p2_x = p1_x + 20 * R
+    length = p2_x + 12 * R
+    scene, ground, trace = _board(length, (0.0, length))
+    src_id = scene.add_source(_across_substrate(LAUNCH_X), "z")
+    ports = [
+        scene.add_line_port("x", x, trace, ground, margin_across=R, margin_above=R)
+        for x in (p1_x, p2_x)
+    ]
+
+    discrete, report = _mesher(_f_max_hz()).mesh(scene)
+    sim = discrete.bake_simulation()
+    src = sim.source(src_id)
+    p1, p2 = (sim.line_port(p) for p in ports)
+    planes = [report.snapped(p) for p in ports]
+    assert planes[0] is not None and planes[1] is not None
+    separation = planes[1][0][0] - planes[0][0][0]
+    assert separation == pytest.approx(p2_x - p1_x, abs=1e-9)
+
+    pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz(), num_steps=260)
     converged, final_db = asyncio.run(
         _run_until_decayed(
             sim,
@@ -140,11 +174,9 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
         v2_t=v2_t,
         i2_t=i2_t,
         dt=sim.dt,
-        port_separation_m=(p2_x - p1_x) * dx,
+        port_separation_m=separation,
     )
-    hj = microstrip_hammerstad_jensen(
-        w_cells * dx, h_cells * dx, ec_fdtd.FR4_EPSILON_R, thickness_m=0.0
-    )
+    hj = microstrip_hammerstad_jensen(TRACE_W, SUB_H, ec_fdtd.FR4_EPSILON_R, thickness_m=0.0)
     band = (net.freqs_hz >= 4e9) & (net.freqs_hz <= 14e9)
     z0_sim = float(np.median(net.z0_port1[band].real))
     eps_sim = float(np.median(net.eps_eff[band]))
@@ -153,54 +185,31 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
 
 
 def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
-    dx = 0.2e-3
-    w_cells, h_cells = 8, 4
-    pml_x, pml_y, pml_z = 10, 10, 8
-    src_x = pml_x + 4
-    p1_x = src_x + 14
-    load_x = p1_x + 14
-    nx = load_x + 10 + pml_x
-    ny = 2 * pml_y + 20 + w_cells
-    gnd_z = pml_z + 2
-    sub_z1 = gnd_z + h_cells
-    nz = sub_z1 + 12 + pml_z
-    tr_y0 = (ny - w_cells) // 2
-    tr_y1 = tr_y0 + w_cells
-
+    p1_x = LAUNCH_X + 14 * R
+    load_x = p1_x + 14 * R
+    length = load_x + 10 * R
     ctx = ec_fdtd.GpuContext()
 
     def run_case(load_kind: str) -> tuple[np.ndarray, float]:
-        setup = ec_fdtd.DiscreteScene(
-            size=(nx, ny, nz),
-            cell_spacing=(dx, dx, dx),
-            pml=(pml_x, pml_y, pml_z),
-        )
-        setup.epsilon_r[gnd_z:sub_z1, :, :] = ec_fdtd.FR4_EPSILON_R
-        setup.add_pec_sheet("z", gnd_z, (0, nx), (0, ny))
-        trace_end_x = nx if load_kind == "ref" else load_x + 1
-        setup.add_pec_sheet("z", sub_z1, (src_x, trace_end_x), (tr_y0, tr_y1))
-        setup.add_lumped_resistor(
-            (src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z", r_ohms=50.0
-        )
+        trace_end = length if load_kind == "ref" else load_x
+        scene, ground, trace = _board(length, (LAUNCH_X, trace_end))
+        # A matched 50 Ω launch: the source drives through a resistor on the same edges.
+        scene.add_resistor(_across_substrate(LAUNCH_X), "z", 50.0)
+        src_id = scene.add_source(_across_substrate(LAUNCH_X), "z")
         if load_kind == "matched":
-            setup.add_lumped_resistor(
-                (load_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z", r_ohms=50.0
-            )
+            scene.add_resistor(_across_substrate(load_x), "z", 50.0)
         elif load_kind == "short":
-            setup.add_lumped_pec(
-                (load_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z"
-            )
+            scene.add_short(_across_substrate(load_x), "z")
+        port = scene.add_line_port("x", p1_x, trace, ground, margin_across=R, margin_above=R)
 
-        sim = setup.bake_simulation(context=ctx)
-        src = sim.add_source((src_x, tr_y0, gnd_z), (1, w_cells + 1, h_cells), direction="z")
-        p1 = sim.add_microstrip_port("p1", p1_x, (tr_y0, tr_y1), (gnd_z, sub_z1), sub_z1)
-
-        f_max_hz = C0_SI / (10.0 * math.sqrt(ec_fdtd.FR4_EPSILON_R) * dx)
-        pulse = _bipolar_gaussian(sim.dt, f_max_hz=f_max_hz, num_steps=260)
+        discrete, _ = _mesher(_f_max_hz()).mesh(scene)
+        sim = discrete.bake_simulation(context=ctx)
+        p1 = sim.line_port(port)
+        pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz(), num_steps=260)
         asyncio.run(
             _run_until_decayed(
                 sim,
-                src,
+                sim.source(src_id),
                 pulse,
                 p1.handles(),
                 decay_db=-50.0,

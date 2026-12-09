@@ -2,6 +2,7 @@ mod driver;
 mod ntff;
 mod parse;
 mod renderers;
+mod scene;
 mod streamer;
 mod window;
 
@@ -365,6 +366,21 @@ pub struct PyDiscreteScene {
     mu_r: Py<PyArray3<f32>>,
 }
 
+impl PyDiscreteScene {
+    /// Wraps a meshed scene, exposing its material arrays as live NumPy arrays.
+    pub(crate) fn from_inner(py: Python<'_>, inner: DiscreteScene) -> Self {
+        let epsilon_r = inner.epsilon_r.clone().into_pyarray(py).unbind();
+        let sigma_k = inner.sigma_k.clone().into_pyarray(py).unbind();
+        let mu_r = inner.mu_r.clone().into_pyarray(py).unbind();
+        Self {
+            inner,
+            epsilon_r,
+            sigma_k,
+            mu_r,
+        }
+    }
+}
+
 #[pymethods]
 impl PyDiscreteScene {
     #[new]
@@ -400,15 +416,7 @@ impl PyDiscreteScene {
             }
             inner.dt = dt_val;
         }
-        let epsilon_r = inner.epsilon_r.clone().into_pyarray(py).unbind();
-        let sigma_k = inner.sigma_k.clone().into_pyarray(py).unbind();
-        let mu_r = inner.mu_r.clone().into_pyarray(py).unbind();
-        Ok(Self {
-            inner,
-            epsilon_r,
-            sigma_k,
-            mu_r,
-        })
+        Ok(Self::from_inner(py, inner))
     }
 
     #[getter]
@@ -715,6 +723,61 @@ impl PyDiscreteScene {
 
     fn clear_lumped_elements(&mut self) {
         self.inner.lumped_elements.clear();
+    }
+
+    /// Cell widths `(dx, dy, dz)` in metres (`n` per axis).
+    #[getter]
+    fn grid_spacing<'py>(&self, py: Python<'py>) -> PyGridLinesTriple<'py> {
+        let s = &self.inner.grid_spacing;
+        (
+            s.x.clone().into_pyarray(py),
+            s.y.clone().into_pyarray(py),
+            s.z.clone().into_pyarray(py),
+        )
+    }
+
+    /// Sources declared by a meshed `ContinuousScene`, baked with the scene.
+    #[getter]
+    fn num_sources(&self) -> usize {
+        self.inner.sources.len()
+    }
+
+    /// Probes declared by a meshed `ContinuousScene`, baked with the scene.
+    #[getter]
+    fn num_probes(&self) -> usize {
+        self.inner.probes.len()
+    }
+
+    /// Lumped ports declared by a meshed `ContinuousScene`, baked with the scene.
+    #[getter]
+    fn num_ports(&self) -> usize {
+        self.inner.ports.len()
+    }
+
+    /// Far-field boxes declared by a meshed `ContinuousScene`, baked with the scene.
+    #[getter]
+    fn num_far_fields(&self) -> usize {
+        self.inner.far_fields.len()
+    }
+
+    /// Transmission-line ports declared by a meshed `ContinuousScene`, baked with the scene.
+    #[getter]
+    fn num_line_ports(&self) -> usize {
+        self.inner.line_ports.len()
+    }
+
+    /// Gives every declared far-field box a leaky DFT with per-sample decay `decay` in
+    /// `(0, 1]`, so its spectrum tracks a changing excitation. Call before baking.
+    fn set_far_field_decay(&mut self, decay: f32) -> PyResult<()> {
+        if !decay.is_finite() || decay <= 0.0 || decay > 1.0 {
+            return Err(PyValueError::new_err(format!(
+                "decay must be in (0, 1] (got {decay})"
+            )));
+        }
+        for ff in &mut self.inner.far_fields {
+            *ff = ff.clone().with_decay(decay);
+        }
+        Ok(())
     }
 
     fn copy(&self, py: Python<'_>) -> Self {
@@ -1930,6 +1993,47 @@ impl PySimulation {
         Ok(PySourceHandle { inner: handle })
     }
 
+    /// The source a meshed `ContinuousScene` declared as `id`.
+    fn source(&self, id: &scene::PySceneId) -> PyResult<PySourceHandle> {
+        let sid = id.source()?;
+        self.inner
+            .source(sid)
+            .map(|inner| PySourceHandle { inner })
+            .ok_or_else(|| missing_feature(id))
+    }
+
+    /// The probe a meshed `ContinuousScene` declared as `id`, with its scale.
+    fn probe(&self, id: &scene::PySceneId) -> PyResult<scene::PyScaledProbe> {
+        self.inner
+            .probe(id.probe()?)
+            .map(|p| scene::PyScaledProbe { inner: p.clone() })
+            .ok_or_else(|| missing_feature(id))
+    }
+
+    /// The lumped port a meshed `ContinuousScene` declared as `id`.
+    fn port(&self, id: &scene::PySceneId) -> PyResult<scene::PyLumpedPort> {
+        self.inner
+            .port(id.port()?)
+            .map(|p| scene::PyLumpedPort { inner: p.clone() })
+            .ok_or_else(|| missing_feature(id))
+    }
+
+    /// The transmission-line port a meshed `ContinuousScene` declared as `id`.
+    fn line_port(&self, id: &scene::PySceneId) -> PyResult<PyPortProbe> {
+        self.inner
+            .line_port(id.line_port()?)
+            .map(|p| PyPortProbe { inner: p.clone() })
+            .ok_or_else(|| missing_feature(id))
+    }
+
+    /// The far-field box a meshed `ContinuousScene` declared as `id`.
+    fn far_field(&self, id: &scene::PySceneId) -> PyResult<ntff::PyNtffProbeHandle> {
+        self.inner
+            .far_field(id.far_field()?)
+            .map(|h| ntff::PyNtffProbeHandle { inner: h.clone() })
+            .ok_or_else(|| missing_feature(id))
+    }
+
     fn update_source(&mut self, handle: PySourceHandle, value: f32) -> PyResult<()> {
         self.inner
             .update_source(handle.inner, value)
@@ -2486,6 +2590,13 @@ enum PyAnyProbeHandle<'py> {
     Ntff(PyRef<'py, PyNtffProbeHandle>),
 }
 
+fn missing_feature(id: &scene::PySceneId) -> PyErr {
+    pyo3::exceptions::PyKeyError::new_err(format!(
+        "this simulation has no {}: was it baked from the scene that declared it?",
+        id.inner
+    ))
+}
+
 #[pymodule]
 fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGpuContext>()?;
@@ -2523,6 +2634,15 @@ fn _ec_fdtd(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyFieldStreamer>()?;
     m.add_class::<PyWindow>()?;
     m.add_class::<PySimulation>()?;
+    m.add_class::<scene::PySceneId>()?;
+    m.add_class::<scene::PyMaterial>()?;
+    m.add_class::<scene::PyShape>()?;
+    m.add_class::<scene::PyContinuousScene>()?;
+    m.add_class::<scene::PyMesher>()?;
+    m.add_class::<scene::PyMeshGrid>()?;
+    m.add_class::<scene::PyMeshReport>()?;
+    m.add_class::<scene::PyScaledProbe>()?;
+    m.add_class::<scene::PyLumpedPort>()?;
     m.add("AIR_EPSILON_R", AIR_EPSILON_R)?;
     m.add("FR4_EPSILON_R", FR4_EPSILON_R)?;
     m.add("VACUUM_MU_R", VACUUM_MU_R)?;
