@@ -377,6 +377,7 @@ fn entity_color(id: impl Into<SceneId>) -> Rgba {
         SceneId::Source(i) => 3000 + i.index(),
         SceneId::Probe(i) => 4000 + i.index(),
         SceneId::FarField(i) => 5000 + i.index(),
+        SceneId::LinePort(i) => 6000 + i.index(),
     };
     let h = ((n + 1) as f32 * 0.618_034).fract() * 6.0;
     let (s, v) = (0.62, 0.95);

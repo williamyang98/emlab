@@ -24,6 +24,7 @@ pub use grid::{AnchorSource, FaceSpec, GridAnchor, IndexBlock, MeshGrid, NodeBox
 pub use report::{Element, MeshReport, SheetPlane, Trace};
 
 use crate::{
+    cpml::PmlConfig,
     error::{FdtdError, FdtdResult},
     features::{SceneId, ShapeId},
     grid::DEFAULT_COURANT_NUMBER,
@@ -113,6 +114,9 @@ pub struct Mesher {
     pub sheet_tolerance: f64,
     /// Courant number of the produced [`DiscreteScene`].
     pub courant_number: f64,
+    /// CPML settings of the produced [`DiscreteScene`]; their thickness is replaced by the
+    /// grid's boundary cells (`pml` for generated grids).
+    pub pml_settings: PmlConfig,
 }
 
 impl Mesher {
@@ -136,6 +140,7 @@ impl Mesher {
             subcell_samples: 1,
             sheet_tolerance: 1e-7,
             courant_number: DEFAULT_COURANT_NUMBER,
+            pml_settings: PmlConfig::disabled(),
         }
     }
 
@@ -242,6 +247,13 @@ impl Mesher {
 
     pub fn courant_number(mut self, c: f64) -> Self {
         self.courant_number = c;
+        self
+    }
+
+    /// CPML grading and background settings (for example `epsilon_r_eff` for a substrate that
+    /// runs into the PML). The thickness comes from the grid, not from `settings`.
+    pub fn pml_settings(mut self, settings: PmlConfig) -> Self {
+        self.pml_settings = settings;
         self
     }
 

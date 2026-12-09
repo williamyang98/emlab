@@ -19,8 +19,8 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 pub struct UniformScene {
     pub scene: ContinuousScene,
     pub grid: MeshGrid,
-    /// Applied as is after meshing (it carries settings such as `epsilon_r_eff` that the grid's
-    /// boundary cells do not).
+    /// The CPML settings (such as `epsilon_r_eff`); its thickness also sets the grid's boundary
+    /// cells.
     pub pml: PmlConfig,
     pub courant_number: Option<f64>,
 }
@@ -110,18 +110,16 @@ impl UniformScene {
         Ok(self.nodes(offset, hi))
     }
 
-    /// Discretises the scene onto its grid and applies the scenario's PML and Courant number.
+    /// Discretises the scene onto its grid with the scenario's PML settings and Courant number.
     pub fn mesh(&self) -> Result<(DiscreteScene, MeshReport), String> {
-        // Only sampling and the Courant number apply when meshing onto a given grid.
-        let mut mesher = Mesher::new(1.0);
+        // Only sampling, the Courant number and the PML settings apply on a given grid.
+        let mut mesher = Mesher::new(1.0).pml_settings(self.pml.clone());
         if let Some(c) = self.courant_number {
             mesher = mesher.courant_number(c);
         }
-        let (mut d, report) = mesher
+        mesher
             .mesh_onto(&self.scene, self.grid.clone())
-            .map_err(|e| e.to_string())?;
-        d.pml = self.pml.clone();
-        Ok((d, report))
+            .map_err(|e| e.to_string())
     }
 }
 

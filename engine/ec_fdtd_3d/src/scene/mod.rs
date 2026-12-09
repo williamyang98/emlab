@@ -16,14 +16,14 @@ mod shape;
 use std::collections::HashMap;
 
 use cgmath::Vector3;
-use gpu_common::primitives::Axis3D;
+use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 pub use material::{Material, MaterialId, MaterialKind, MaterialVisual};
 pub use shape::{Aabb, Shape, sheet_point_to_3d, sheet_tangential_axes};
 
 use crate::{
     error::{FdtdError, FdtdResult},
-    features::{FarFieldId, LoadId, PortId, ProbeId, SceneId, ShapeId, SourceId},
+    features::{FarFieldId, LinePortId, LoadId, PortId, ProbeId, SceneId, ShapeId, SourceId},
     lumped::LumpedKind,
     probes::ProbeReduction,
 };
@@ -115,6 +115,61 @@ pub struct FarField {
     pub freqs_hz: Vec<f64>,
 }
 
+/// A transmission-line measurement plane: the voltage from `reference` to `signal` and the
+/// current around `signal`, co-located on the plane `axis = at`.
+///
+/// `signal` must lie wholly on the positive side of `reference` along one axis across `axis`
+/// (the gap axis), like a trace above its ground. The current loop surrounds the signal by
+/// `margin_across` either side and `margin_above` beyond its far face. The excitation is a
+/// separate [`add_source`](ContinuousScene::add_source).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LinePort {
+    /// The propagation axis.
+    pub axis: Axis3D,
+    /// Position of the measurement plane along `axis` (metres).
+    pub at: f64,
+    pub signal: ShapeId,
+    pub reference: ShapeId,
+    /// Loop clearance either side of the signal, across the line (metres).
+    pub margin_across: f64,
+    /// Loop clearance beyond the signal's far face along the gap axis (metres).
+    pub margin_above: f64,
+}
+
+impl LinePort {
+    /// A plane at `axis = at` measuring `signal` against `reference`, with no loop margins.
+    pub fn new(axis: Axis3D, at: f64, signal: ShapeId, reference: ShapeId) -> Self {
+        Self {
+            axis,
+            at,
+            signal,
+            reference,
+            margin_across: 0.0,
+            margin_above: 0.0,
+        }
+    }
+
+    /// Loop clearance around the signal: `across` either side, `above` beyond its far face.
+    pub fn margins(mut self, across: f64, above: f64) -> Self {
+        self.margin_across = across;
+        self.margin_above = above;
+        self
+    }
+}
+
+/// How a [`LinePort`] sits in the scene, resolved from its conductors' bounds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct LinePortLayout {
+    /// The axis from reference to signal.
+    pub gap: Axis3D,
+    /// The remaining axis, across the line.
+    pub across: Axis3D,
+    pub signal: Aabb,
+    /// The measured cross-section: flat on the port's axis, spanning the reference's near face
+    /// to the signal's far face plus `margin_above`, and the signal's width plus `margin_across`.
+    pub region: Aabb,
+}
+
 /// An FDTD scene in metres: shapes in painter's order plus ports, loads, sources, probes and
 /// far-field boxes.
 #[derive(Clone, Debug)]
@@ -126,6 +181,7 @@ pub struct ContinuousScene {
     pub sources: Vec<Source>,
     pub probes: Vec<Probe>,
     pub far_fields: Vec<FarField>,
+    pub line_ports: Vec<LinePort>,
     labels: HashMap<SceneId, String>,
 }
 
@@ -150,6 +206,7 @@ impl ContinuousScene {
             sources: Vec::new(),
             probes: Vec::new(),
             far_fields: Vec::new(),
+            line_ports: Vec::new(),
             labels: HashMap::new(),
         }
     }
@@ -190,9 +247,14 @@ impl ContinuousScene {
     }
 
     /// A driven lumped port of `impedance_ohms` across `region` along `direction`.
-    pub fn add_port(&mut self, region: Aabb, direction: Axis3D, impedance_ohms: f64) -> PortId {
+    pub fn add_port(
+        &mut self,
+        region: impl Into<Aabb>,
+        direction: Axis3D,
+        impedance_ohms: f64,
+    ) -> PortId {
         self.ports.push(Port {
-            region,
+            region: region.into(),
             direction,
             impedance_ohms,
             driven: true,
@@ -203,7 +265,7 @@ impl ContinuousScene {
     /// Like [`add_port`](Self::add_port), without a source: a matched load with V/I probes.
     pub fn add_passive_port(
         &mut self,
-        region: Aabb,
+        region: impl Into<Aabb>,
         direction: Axis3D,
         impedance_ohms: f64,
     ) -> PortId {
@@ -213,25 +275,133 @@ impl ContinuousScene {
     }
 
     /// A lumped element across `region` along `direction`.
-    pub fn add_load(&mut self, region: Aabb, direction: Axis3D, kind: LumpedKind) -> LoadId {
+    ///
+    /// `region` needs length along `direction`. Across it, a box spreads the element over a block
+    /// of parallel edges, a zero-thickness box over a sheet of them, and a zero-width box puts it
+    /// on a single line of edges. The value is the element's total: the solver divides it over
+    /// the series and parallel edges it lands on.
+    pub fn add_load(
+        &mut self,
+        region: impl Into<Aabb>,
+        direction: Axis3D,
+        kind: LumpedKind,
+    ) -> LoadId {
         self.loads.push(Load {
-            region,
+            region: region.into(),
             direction,
             kind,
         });
         LoadId(id_u32(self.loads.len() - 1))
     }
 
+    /// A resistor of `ohms` across `region` along `direction`; see [`add_load`](Self::add_load).
+    pub fn add_resistor(&mut self, region: impl Into<Aabb>, direction: Axis3D, ohms: f32) -> LoadId {
+        self.add_load(region, direction, LumpedKind::Resistor(ohms))
+    }
+
+    /// A capacitor of `farads` across `region` along `direction`.
+    pub fn add_capacitor(
+        &mut self,
+        region: impl Into<Aabb>,
+        direction: Axis3D,
+        farads: f32,
+    ) -> LoadId {
+        self.add_load(region, direction, LumpedKind::Capacitor(farads))
+    }
+
+    /// An inductor of `henries` across `region` along `direction`.
+    pub fn add_inductor(
+        &mut self,
+        region: impl Into<Aabb>,
+        direction: Axis3D,
+        henries: f32,
+    ) -> LoadId {
+        self.add_load(region, direction, LumpedKind::Inductor(henries))
+    }
+
+    /// A short circuit (PEC edges) across `region` along `direction`.
+    pub fn add_short(&mut self, region: impl Into<Aabb>, direction: Axis3D) -> LoadId {
+        self.add_load(region, direction, LumpedKind::Pec)
+    }
+
     /// An ideal source across `region` along `direction`.
-    pub fn add_source(&mut self, region: Aabb, direction: Axis3D) -> SourceId {
-        self.sources.push(Source { region, direction });
+    pub fn add_source(&mut self, region: impl Into<Aabb>, direction: Axis3D) -> SourceId {
+        self.sources.push(Source {
+            region: region.into(),
+            direction,
+        });
         SourceId(id_u32(self.sources.len() - 1))
     }
 
     /// A probe recording `measure` over `region`.
-    pub fn add_probe(&mut self, region: Aabb, measure: Measure) -> ProbeId {
-        self.probes.push(Probe { region, measure });
+    pub fn add_probe(&mut self, region: impl Into<Aabb>, measure: Measure) -> ProbeId {
+        self.probes.push(Probe {
+            region: region.into(),
+            measure,
+        });
         ProbeId(id_u32(self.probes.len() - 1))
+    }
+
+    /// A transmission-line measurement plane; see [`LinePort`].
+    pub fn add_line_port(&mut self, port: LinePort) -> LinePortId {
+        self.line_ports.push(port);
+        LinePortId(id_u32(self.line_ports.len() - 1))
+    }
+
+    /// Resolves `port`'s gap axis and measured cross-section from its conductors' bounds.
+    pub(crate) fn line_port_layout(&self, port: &LinePort) -> FdtdResult<LinePortLayout> {
+        let bounds = |id: ShapeId, what: &str| {
+            self.op(id)
+                .map(|op| op.shape().aabb())
+                .ok_or_else(|| FdtdError::InvalidScene(format!("its {what} {id:?} is not a shape")))
+        };
+        let signal = bounds(port.signal, "signal")?;
+        let reference = bounds(port.reference, "reference")?;
+        for (name, m) in [("margin_across", port.margin_across), ("margin_above", port.margin_above)] {
+            if !m.is_finite() || m < 0.0 {
+                return Err(FdtdError::InvalidScene(format!("{name} must be >= 0 (got {m})")));
+            }
+        }
+        if !port.at.is_finite() {
+            return Err(FdtdError::InvalidScene("the plane position must be finite".to_owned()));
+        }
+        let (s_lo, s_hi) = signal.axis_range(port.axis);
+        if port.at < s_lo || port.at > s_hi {
+            return Err(FdtdError::InvalidScene(format!(
+                "the plane {}={} is outside the signal's extent [{s_lo}, {s_hi}]",
+                port.axis.label(),
+                port.at
+            )));
+        }
+        let (u, v) = port.axis.curl_axes();
+        let above = |a: Axis3D| signal.axis_range(a).0 >= reference.axis_range(a).1;
+        let gap = match (above(u), above(v)) {
+            (true, false) => u,
+            (false, true) => v,
+            _ => {
+                return Err(FdtdError::InvalidScene(format!(
+                    "the signal must lie wholly on the positive side of the reference along \
+                     exactly one of {} and {}",
+                    u.label(),
+                    v.label()
+                )));
+            }
+        };
+        let across = if gap == u { v } else { u };
+        let mut lo = Vector3::new(0.0, 0.0, 0.0);
+        let mut hi = Vector3::new(0.0, 0.0, 0.0);
+        *lo.get_axis_mut(port.axis) = port.at;
+        *hi.get_axis_mut(port.axis) = port.at;
+        *lo.get_axis_mut(gap) = reference.axis_range(gap).1;
+        *hi.get_axis_mut(gap) = signal.axis_range(gap).1 + port.margin_above;
+        *lo.get_axis_mut(across) = signal.axis_range(across).0 - port.margin_across;
+        *hi.get_axis_mut(across) = signal.axis_range(across).1 + port.margin_across;
+        Ok(LinePortLayout {
+            gap,
+            across,
+            signal,
+            region: Aabb::new(lo, hi),
+        })
     }
 
     /// A far-field box recording at `freqs_hz`.
@@ -279,6 +449,7 @@ impl ContinuousScene {
             SceneId::Source(i) => ("source", i.index()),
             SceneId::Probe(i) => ("probe", i.index()),
             SceneId::FarField(i) => ("far_field", i.index()),
+            SceneId::LinePort(i) => ("line_port", i.index()),
         };
         format!("{kind}{i}")
     }
@@ -322,6 +493,10 @@ impl ContinuousScene {
                 FarFieldRegion::Box(b) => Some(b),
                 FarFieldRegion::Inset(_) => None,
             },
+            SceneId::LinePort(i) => {
+                let port = self.line_ports.get(i.index())?;
+                self.line_port_layout(port).ok().map(|l| l.region)
+            }
         }
     }
 
@@ -330,8 +505,8 @@ impl ContinuousScene {
         (0..self.ops.len()).map(|i| ShapeId(i as u32))
     }
 
-    /// Every feature id: ports, loads, sources, probes, then far fields, each in declaration
-    /// order.
+    /// Every feature id: ports, loads, sources, probes, far fields, then line ports, each in
+    /// declaration order.
     pub fn feature_ids(&self) -> impl Iterator<Item = SceneId> + '_ {
         (0..self.ports.len())
             .map(|i| SceneId::Port(PortId(i as u32)))
@@ -339,6 +514,7 @@ impl ContinuousScene {
             .chain((0..self.sources.len()).map(|i| SceneId::Source(SourceId(i as u32))))
             .chain((0..self.probes.len()).map(|i| SceneId::Probe(ProbeId(i as u32))))
             .chain((0..self.far_fields.len()).map(|i| SceneId::FarField(FarFieldId(i as u32))))
+            .chain((0..self.line_ports.len()).map(|i| SceneId::LinePort(LinePortId(i as u32))))
     }
 
     /// Whether `id` names a shape or feature of this scene.
@@ -378,6 +554,10 @@ impl ContinuousScene {
             op.shape()
                 .validate()
                 .map_err(|e| fail(id.into(), e.to_string()))?;
+        }
+        for (i, port) in self.line_ports.iter().enumerate() {
+            self.line_port_layout(port)
+                .map_err(|e| fail(LinePortId(i as u32).into(), e.to_string()))?;
         }
         for (id, b) in self.feature_regions() {
             b.validate().map_err(|e| fail(id, e.to_string()))?;

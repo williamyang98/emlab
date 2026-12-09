@@ -22,7 +22,7 @@ use crate::{
     field_component::FieldComponent,
     lumped::LumpedElement,
     ntff::NtffProbeHandle,
-    probes::{ProbeHandle, ProbeReduction, ProbeSpec},
+    probes::{PortProbe, ProbeHandle, ProbeReduction, ProbeSpec},
     runner::{SourceHandle, SourceSpec},
 };
 
@@ -65,6 +65,10 @@ scene_id!(
     /// A lumped R/L/C load declared on a [`ContinuousScene`](crate::ContinuousScene).
     LoadId
 );
+scene_id!(
+    /// A transmission-line measurement plane (co-located V and I) declared on a scene.
+    LinePortId
+);
 
 /// Any declaration in a [`ContinuousScene`](crate::ContinuousScene).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -75,6 +79,7 @@ pub enum SceneId {
     Source(SourceId),
     Probe(ProbeId),
     FarField(FarFieldId),
+    LinePort(LinePortId),
 }
 
 macro_rules! scene_id_from {
@@ -92,7 +97,8 @@ scene_id_from!(
     Load(LoadId),
     Source(SourceId),
     Probe(ProbeId),
-    FarField(FarFieldId)
+    FarField(FarFieldId),
+    LinePort(LinePortId)
 );
 
 impl std::fmt::Display for SceneId {
@@ -104,9 +110,29 @@ impl std::fmt::Display for SceneId {
             Self::Source(id) => ("source", id.0),
             Self::Probe(id) => ("probe", id.0),
             Self::FarField(id) => ("far field", id.0),
+            Self::LinePort(id) => ("line port", id.0),
         };
         write!(f, "{kind} #{i}")
     }
+}
+
+/// A transmission-line measurement plane in index space: the voltage between two conductors
+/// and the current around the signal conductor, co-located on node plane `plane_index` along
+/// `axis`.
+///
+/// The voltage is the line voltage across the gap at the plane. The current is the circuital
+/// edge current around the signal over the two edge layers either side of the plane, halved,
+/// so it is centred on the same node plane as the voltage.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LinePortSpec {
+    pub label: String,
+    /// The propagation axis.
+    pub axis: Axis3D,
+    pub plane_index: usize,
+    /// `FieldComponent::Voltage` along the gap axis, reduced with `Sum`.
+    pub voltage: ProbeSpec,
+    /// `FieldComponent::EdgeCurrent(axis)` over two layers along `axis`, reduced with `Sum`.
+    pub current: ProbeSpec,
 }
 
 pub(crate) fn next_id(len: usize) -> FdtdResult<u32> {
@@ -283,4 +309,5 @@ pub(crate) struct SceneHandles {
     pub probes: Vec<ScaledProbe>,
     pub ports: Vec<LumpedPortHandle>,
     pub far_fields: Vec<NtffProbeHandle>,
+    pub line_ports: Vec<PortProbe>,
 }

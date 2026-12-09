@@ -10,7 +10,8 @@ use crate::{
     cpml::PmlConfig,
     error::{FdtdError, FdtdResult},
     features::{
-        FarFieldId, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec, SourceId, next_id,
+        FarFieldId, LinePortId, LinePortSpec, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec,
+        SourceId, next_id,
     },
     grid::{AIR_EPSILON_R, DEFAULT_COURANT_NUMBER, Grid, VACUUM_MU_R},
     lumped::{CompiledLumpedData, LumpedElement, LumpedInductorGpuState, PecSheet, voltage_edge_shape},
@@ -194,6 +195,8 @@ pub struct DiscreteScene {
     pub ports: Vec<LumpedPortSpec>,
     /// NTFF Huygens boxes; [`FarFieldId`] indexes this list.
     pub far_fields: Vec<NtffProbeSpec>,
+    /// Transmission-line measurement planes; [`LinePortId`] indexes this list.
+    pub line_ports: Vec<LinePortSpec>,
 }
 
 impl DiscreteScene {
@@ -216,6 +219,7 @@ impl DiscreteScene {
             probes: Vec::new(),
             ports: Vec::new(),
             far_fields: Vec::new(),
+            line_ports: Vec::new(),
         };
         setup.init_unit_empty();
         setup
@@ -388,6 +392,13 @@ impl DiscreteScene {
     pub fn add_far_field(&mut self, spec: NtffProbeSpec) -> FdtdResult<FarFieldId> {
         let id = FarFieldId(next_id(self.far_fields.len())?);
         self.far_fields.push(spec);
+        Ok(id)
+    }
+
+    /// Declares a transmission-line measurement plane, registered when the scene is baked.
+    pub fn add_line_port(&mut self, spec: LinePortSpec) -> FdtdResult<LinePortId> {
+        let id = LinePortId(next_id(self.line_ports.len())?);
+        self.line_ports.push(spec);
         Ok(id)
     }
 

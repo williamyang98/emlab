@@ -16,7 +16,10 @@ use super::{
 use crate::{
     cpml::{PmlConfig, PmlFaceThickness},
     error::{FdtdError, FdtdResult},
-    features::{FarFieldId, LoadId, LumpedPortSpec, PortId, ProbeId, ScaledProbeSpec, SceneId},
+    features::{
+        FarFieldId, LinePortId, LinePortSpec, LoadId, LumpedPortSpec, PortId, ProbeId,
+        ScaledProbeSpec, SceneId,
+    },
     features::{ShapeId, SourceId},
     field_component::FieldComponent,
     grid::{AIR_EPSILON_R, VACUUM_MU_R},
@@ -25,8 +28,8 @@ use crate::{
     probes::{ProbeReduction, ProbeSpec},
     runner::{DiscreteScene, SourceSpec},
     scene::{
-        ContinuousScene, CsgOp, FarFieldRegion, MaterialId, MaterialKind, Measure, Shape,
-        sheet_tangential_axes,
+        Aabb, ContinuousScene, CsgOp, FarFieldRegion, LinePort, MaterialId, MaterialKind, Measure,
+        Shape, sheet_tangential_axes,
     },
 };
 
@@ -61,7 +64,7 @@ pub(super) fn discretise(
     d.epsilon_r = volume.epsilon_r.clone();
     d.sigma_k = volume.sigma_k.clone();
     d.mu_r = volume.mu_r.clone();
-    d.pml = pml_config(&grid);
+    d.pml = pml_config(&grid, &mesher.pml_settings);
     for sheet in pec_sheets {
         d.add_pec_sheet(sheet)?;
     }
@@ -151,6 +154,11 @@ pub(super) fn discretise(
             ff.freqs_hz.clone(),
         ))?;
     }
+    for (i, port) in scene.line_ports.iter().enumerate() {
+        let id = SceneId::LinePort(LinePortId(i as u32));
+        let spec = line_port_spec(&mut f, id, port)?;
+        d.add_line_port(spec)?;
+    }
     d.validate()?;
 
     warnings.append(&mut f.warnings);
@@ -168,9 +176,9 @@ pub(super) fn discretise(
     Ok((d, report))
 }
 
-/// The CPML matching the grid's extruded boundary cells.
-fn pml_config(grid: &MeshGrid) -> PmlConfig {
-    let mut pml = PmlConfig::disabled();
+/// `settings` with its thickness replaced by the grid's extruded boundary cells.
+fn pml_config(grid: &MeshGrid, settings: &PmlConfig) -> PmlConfig {
+    let mut pml = settings.clone();
     pml.thickness = Vector3::from_axes(|a| {
         let (neg, pos) = grid.boundary_cells.axis(a);
         PmlFaceThickness { neg, pos }
@@ -518,6 +526,93 @@ impl Features<'_> {
         self.snapped.push((id, b));
         Ok(b)
     }
+}
+
+/// `b` clipped to the grid's extent.
+fn clip_to_grid(grid: &MeshGrid, b: Aabb) -> Aabb {
+    let g = grid.bounds();
+    let mut out = b;
+    for axis in Axis3D::ALL {
+        let (lo, hi) = g.axis_range(axis);
+        let a = out.min.get_axis_mut(axis);
+        *a = a.clamp(lo, hi);
+        let a = out.max.get_axis_mut(axis);
+        *a = a.clamp(lo, hi);
+    }
+    out
+}
+
+/// Lowers a [`LinePort`] to its voltage and current probes on the snapped grid.
+fn line_port_spec(f: &mut Features, id: SceneId, port: &LinePort) -> FdtdResult<LinePortSpec> {
+    let (scene, grid) = (f.scene, f.grid);
+    let who = || scene.describe(id);
+    let fail = |msg: String| FdtdError::Meshing(format!("{}: {msg}", who()));
+    let layout = scene
+        .line_port_layout(port)
+        .map_err(|e| fail(e.to_string()))?;
+    let b = f.snap(id, clip_to_grid(grid, layout.region), Need::Flat(port.axis))?;
+    let s = grid
+        .snap_box(clip_to_grid(grid, layout.signal))
+        .map_err(|e| fail(e.to_string()))?;
+    let (p, gap, across) = (port.axis, layout.gap, layout.across);
+    let size = grid.size;
+    let n = |v: Vector3<usize>, a: Axis3D| *v.get_axis(a);
+
+    let plane = n(b.lo, p);
+    if plane < 1 || plane >= n(size, p) {
+        return Err(fail(format!(
+            "the plane snapped to node {plane} on {}; the current needs an edge either side",
+            p.label()
+        )));
+    }
+    let ref_face = n(b.lo, gap);
+    let sig_face = n(s.lo, gap);
+    if sig_face <= ref_face {
+        return Err(fail(format!(
+            "the gap between reference and signal snapped to zero length along {}",
+            gap.label()
+        )));
+    }
+    let label = scene.spec_label(id);
+    let at = |pv: usize, gv: usize, wv: usize| {
+        let mut v = Vector3::new(0u32, 0, 0);
+        *v.get_axis_mut(p) = pv as u32;
+        *v.get_axis_mut(gap) = gv as u32;
+        *v.get_axis_mut(across) = wv as u32;
+        v
+    };
+
+    // Voltage: the line across the gap, under the middle of the signal.
+    let w_centre = (n(s.lo, across) + n(s.hi, across)) / 2;
+    let voltage = ProbeSpec::line_voltage(
+        format!("{label}_v"),
+        gap,
+        at(plane, ref_face, w_centre),
+        (sig_face - ref_face) as u32,
+    );
+
+    // Current: the loop around the signal, on the edges either side of the plane.
+    let w0 = n(b.lo, across).max(1);
+    let w1 = n(b.hi, across).min(n(size, across) - 1);
+    let g1 = n(b.hi, gap).min(n(size, gap) - 1);
+    if w1 < w0 || g1 < sig_face {
+        return Err(fail(
+            "the current loop around the signal is empty".to_owned(),
+        ));
+    }
+    let current = ProbeSpec::edge_current(
+        format!("{label}_i"),
+        p,
+        at(plane - 1, sig_face, w0),
+        at(2, g1 - sig_face + 1, w1 - w0 + 1),
+    );
+    Ok(LinePortSpec {
+        label,
+        axis: p,
+        plane_index: plane,
+        voltage,
+        current,
+    })
 }
 
 /// The grid interior shrunk by `cells` on every face, if anything is left.

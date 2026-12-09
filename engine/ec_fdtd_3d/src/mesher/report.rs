@@ -50,6 +50,7 @@ pub enum Element {
     Source(usize),
     Probe(usize),
     FarField(usize),
+    LinePort(usize),
 }
 
 /// What one declaration became on the grid.
@@ -227,6 +228,7 @@ impl MeshReport {
                 SceneId::Source(i) => el.push(Element::Source(i.index())),
                 SceneId::Probe(i) => el.push(Element::Probe(i.index())),
                 SceneId::FarField(i) => el.push(Element::FarField(i.index())),
+                SceneId::LinePort(i) => el.push(Element::LinePort(i.index())),
                 SceneId::Load(_) | SceneId::Shape(_) => {}
             }
             let snapped = grid.aabb(&b);

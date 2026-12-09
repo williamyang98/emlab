@@ -37,6 +37,7 @@ pub enum ItemKind {
     Source,
     Probe,
     FarField,
+    LinePort,
     /// `pec_sheets[index]`.
     PecSheet {
         index: usize,
@@ -313,6 +314,10 @@ fn push_meshed(
                 ),
                 SceneId::Probe(_) => (ItemKind::Probe, None),
                 SceneId::FarField(_) => (ItemKind::FarField, None),
+                SceneId::LinePort(p) => (
+                    ItemKind::LinePort,
+                    scene.line_ports.get(p.index()).map(|p| p.axis),
+                ),
                 SceneId::Shape(_) => continue,
             };
             items.push(InspectItem {
@@ -367,7 +372,10 @@ fn push_meshed(
                         Some(p.direction),
                     )
                 }
-                Element::Source(_) | Element::Probe(_) | Element::FarField(_) => continue,
+                Element::Source(_)
+                | Element::Probe(_)
+                | Element::FarField(_)
+                | Element::LinePort(_) => continue,
             };
             items.push(InspectItem {
                 id,

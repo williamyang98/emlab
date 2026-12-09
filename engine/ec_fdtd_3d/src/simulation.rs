@@ -15,8 +15,8 @@ use crate::{
     cpml::PmlConfig,
     error::{FdtdError, FdtdResult},
     features::{
-        FarFieldId, LumpedPortHandle, PortId, ProbeId, ScaledProbe, ScaledProbeSpec, SceneHandles,
-        SourceId,
+        FarFieldId, LinePortId, LumpedPortHandle, PortId, ProbeId, ScaledProbe, ScaledProbeSpec,
+        SceneHandles, SourceId,
     },
     field_component::FieldTarget,
     grid::{FieldData, Grid},
@@ -113,6 +113,16 @@ impl Simulation {
             let h = self.add_probe(spec.clone())?;
             self.scene.far_fields.push(h);
         }
+        for spec in &scene.line_ports {
+            let probe = PortProbe {
+                label: spec.label.clone(),
+                x_index: spec.plane_index,
+                v_probe: self.add_probe(spec.voltage.clone())?,
+                i_probe: self.add_probe(spec.current.clone())?,
+                spatial_average_x: true,
+            };
+            self.scene.line_ports.push(probe);
+        }
         Ok(())
     }
 
@@ -136,6 +146,11 @@ impl Simulation {
     /// The lumped port a baked scene declared as `id`.
     pub fn port(&self, id: PortId) -> Option<&LumpedPortHandle> {
         self.scene.ports.get(id.index())
+    }
+
+    /// The transmission-line measurement plane a baked scene declared as `id`.
+    pub fn line_port(&self, id: LinePortId) -> Option<&PortProbe> {
+        self.scene.line_ports.get(id.index())
     }
 
     /// The NTFF box a baked scene declared as `id`.

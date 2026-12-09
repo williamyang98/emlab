@@ -671,3 +671,120 @@ fn removing_a_solid_leaves_sheets_on_its_faces() {
     ));
     assert_eq!(pec_cells(&enclosing), 0);
 }
+
+#[test]
+fn line_ports_resolve_their_gap_and_land_on_the_grid() {
+    use ec_fdtd_3d::LinePort;
+
+    // A strip above a ground wall along +y (the gap axis is y, not z), propagating along x.
+    let mut scene = ContinuousScene::new();
+    let ground = scene.add(
+        Material::pec(),
+        Shape::sheet_xz(0.0, (0.0, 16e-3), (0.0, 6e-3)),
+    );
+    let strip = scene.add(
+        Material::pec(),
+        Shape::sheet_xz(1.0e-3, (0.0, 16e-3), (2.5e-3, 3.5e-3)),
+    );
+    let port = scene
+        .add_line_port(LinePort::new(Axis3D::X, 7.3e-3, strip, ground).margins(0.5e-3, 0.5e-3));
+    let (d, report) = Mesher::new(10e9).padding(2e-3).pml(4).mesh(&scene).unwrap();
+    let grid = &report.grid;
+    let lp = &d.line_ports[port.index()];
+
+    // The plane is a grid line, and the probes sit on it.
+    assert_eq!(lp.axis, Axis3D::X);
+    assert!((grid.lines.x[lp.plane_index] - 7.3e-3).abs() < 1e-12);
+    assert_eq!(lp.voltage.field, FieldComponent::Voltage(Axis3D::Y));
+    assert_eq!(lp.voltage.offset.x as usize, lp.plane_index);
+    assert_eq!(lp.current.field, FieldComponent::EdgeCurrent(Axis3D::X));
+    assert_eq!(lp.current.offset.x as usize, lp.plane_index - 1);
+    assert_eq!(lp.current.size.x, 2);
+
+    // The voltage spans the gap from the ground node to the strip node.
+    let (y_ground, _) = grid.nearest_line(Axis3D::Y, 0.0);
+    let (y_strip, _) = grid.nearest_line(Axis3D::Y, 1.0e-3);
+    assert_eq!(lp.voltage.offset.y as usize, y_ground);
+    assert_eq!(lp.voltage.size.y as usize, y_strip - y_ground);
+
+    // The current loop starts at the strip and spans its width plus the margins, on exact lines.
+    let (z0, _) = grid.nearest_line(Axis3D::Z, 2.0e-3);
+    let (z1, _) = grid.nearest_line(Axis3D::Z, 4.0e-3);
+    assert_eq!(lp.current.offset.y as usize, y_strip);
+    assert_eq!(lp.current.offset.z as usize, z0);
+    assert_eq!(lp.current.size.z as usize, z1 - z0 + 1);
+    assert!((grid.lines.z[z0] - 2.0e-3).abs() < 1e-12);
+    assert!((grid.lines.z[z1] - 4.0e-3).abs() < 1e-12);
+
+    let trace = report.trace(port).expect("line ports are traced");
+    assert!(trace.elements.contains(&Element::LinePort(port.index())));
+}
+
+#[test]
+fn line_ports_reject_bad_layouts() {
+    use ec_fdtd_3d::LinePort;
+
+    let mut scene = ContinuousScene::new();
+    let ground = scene.add(
+        Material::pec(),
+        Shape::sheet_xy(0.0, (0.0, 8e-3), (0.0, 8e-3)),
+    );
+    let trace = scene.add(
+        Material::pec(),
+        Shape::sheet_xy(1e-3, (0.0, 8e-3), (3e-3, 5e-3)),
+    );
+    let mesh = |port: LinePort| {
+        let mut s = scene.clone();
+        s.add_line_port(port);
+        Mesher::new(10e9).padding(1e-3).mesh(&s)
+    };
+
+    // Signal and reference swapped: the signal is not on the positive side.
+    assert!(mesh(LinePort::new(Axis3D::X, 4e-3, ground, trace)).is_err());
+    // The plane lies outside the signal.
+    assert!(mesh(LinePort::new(Axis3D::X, 9e-3, trace, ground)).is_err());
+    // Negative margin.
+    assert!(mesh(LinePort::new(Axis3D::X, 4e-3, trace, ground).margins(-1e-3, 0.0)).is_err());
+    // A sound port meshes.
+    assert!(mesh(LinePort::new(Axis3D::X, 4e-3, trace, ground)).is_ok());
+}
+
+#[test]
+fn load_shorthands_and_pml_settings_carry_through() {
+    use ec_fdtd_3d::cpml::PmlConfig;
+
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [8e-3, 8e-3, 1e-3]));
+    let gap = Aabb::cuboid([4e-3, 3e-3, 0.0], [4e-3, 5e-3, 1e-3]);
+    let r = scene.add_resistor(gap, Axis3D::Z, 50.0);
+    let c = scene.add_capacitor(gap, Axis3D::Z, 1e-12);
+    let l = scene.add_inductor(gap, Axis3D::Z, 1e-9);
+    let s = scene.add_short(gap, Axis3D::Z);
+    let kinds = [r, c, l, s].map(|id| scene.loads[id.index()].kind);
+    assert_eq!(
+        kinds,
+        [
+            LumpedKind::Resistor(50.0),
+            LumpedKind::Capacitor(1e-12),
+            LumpedKind::Inductor(1e-9),
+            LumpedKind::Pec,
+        ]
+    );
+
+    let settings = PmlConfig {
+        epsilon_r_eff: 2.5,
+        ..PmlConfig::uniform(99)
+    };
+    let (d, _) = Mesher::new(10e9)
+        .padding(1e-3)
+        .pml(3)
+        .pml_settings(settings.clone())
+        .mesh(&scene)
+        .unwrap();
+    assert_eq!(d.pml.epsilon_r_eff, 2.5);
+    assert_eq!(d.pml.polynomial_order, settings.polynomial_order);
+    assert_eq!(
+        d.pml.thickness.x.neg, 3,
+        "thickness comes from the grid, not the settings"
+    );
+}

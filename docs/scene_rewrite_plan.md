@@ -1,6 +1,7 @@
 # Scene rewrite plan: ContinuousScene → Mesher → DiscreteScene → Simulation
 
-Status: **done** (phases 1–6). Moving scenarios onto graded meshes is open follow-up work.
+Status: phases 1–6 **done**. Phase 7 (scenarios declared physically on graded meshes) is in
+progress: step 1 is done.
 
 ## Goal
 
@@ -218,8 +219,8 @@ re-baselining.
 
 - `ec_fdtd_scenarios/src/uniform_scene.rs` has `UniformScene`, a `ContinuousScene` plus a
   `MeshGrid::uniform` grid, the scenario's `PmlConfig` and an optional Courant number. Its helpers
-  place cells, `z` sheets and edge regions on grid lines. `mesh()` runs `Mesher::mesh_onto` and
-  then applies the scenario's PML.
+  place cells, `z` sheets and edge regions on grid lines. `mesh()` runs `Mesher::mesh_onto` with
+  the scenario's PML settings. Phase 7 removes it.
 - Each geometry scenario declares its scene through `setups::single_ended_scene` /
   `differential_scene` or a `scene()` method on its spec:
   - `CoupledMicrostripSpec`
@@ -241,9 +242,41 @@ re-baselining.
   - the lumped RC/LC (solver checks)
   - the 1D phased arrays (sources only)
 
-**Open:** move scenarios onto graded `Mesher::mesh` grids. That needs re-baselined
-tolerances, and needs the sources and ports declared in the scene so they follow the
-mesh.
+**Open:** moved to phase 7.
+
+### 7. Declare the scenarios physically and mesh them
+
+Phase 6 kept the scenarios' specs in cells, so they still convert indices to metres and back.
+Phase 7 declares everything in metres on the `ContinuousScene` and lets the `Mesher` build the
+grid.
+
+1. **Done: the scene API covers every physical declaration.**
+   - Loads, ports, sources and probes take `impl Into<Aabb>`, and `Aabb::cuboid(min, max)`
+     builds a region. A zero axis across the direction makes a sheet of parallel edges, two zero
+     axes a single line of edges. Values are totals, divided over the series and parallel edges.
+   - `add_resistor` / `add_capacitor` / `add_inductor` / `add_short` wrap `add_load`.
+   - The direction stays explicit. A resistor or port spanning a trace's width has length on two
+     axes, so inferring it would be ambiguous exactly where it matters.
+   - `LinePort` (`add_line_port`, `SceneId::LinePort`, `Simulation::line_port`) is a
+     transmission-line measurement plane declared by position, signal and reference shapes, and
+     physical loop margins. The gap axis is the one along which the signal lies wholly on the
+     positive side of the reference. It lowers to the same V line and averaged loop current as
+     `MicrostripPortSpec`, for any propagation axis, and returns a `PortProbe`.
+     `tests/microstrip_geometry.rs` checks it matches `MicrostripPortSpec` exactly on every
+     microstrip preset, and records identical V/I histories when baked and driven.
+   - `Mesher::pml_settings` carries CPML settings other than thickness (such as
+     `epsilon_r_eff`) into the `DiscreteScene`, so nothing patches `d.pml` after meshing.
+2. Port one scenario end to end as the template (lumped_load): spec in metres, everything
+   declared in the scene, `Mesher::mesh` on a graded grid, validation test re-run and
+   re-baselined where the mesh legitimately moves results.
+3. Port the rest one per commit:
+   - microstrip Z0
+   - coupled pairs
+   - stepped
+   - patch
+   - slot
+   - planar array
+4. Delete `UniformScene`, and `mesh_onto` / `MeshGrid::uniform` if nothing else uses them.
 
 ## Decisions
 

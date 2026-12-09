@@ -17,6 +17,12 @@ impl Aabb {
         Self { min, max }
     }
 
+    /// The box from corner `min` to corner `max` (metres). Any axis may have zero size: one zero
+    /// axis makes a sheet, two a line, three a point.
+    pub fn cuboid(min: [f64; 3], max: [f64; 3]) -> Self {
+        Self::new(min.into(), max.into())
+    }
+
     pub fn validate(&self) -> FdtdResult<()> {
         for axis in Axis3D::ALL {
             let lo = *self.min.get_axis(axis);

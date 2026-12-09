@@ -22,8 +22,8 @@ pub use circuit::{
 pub use error::{FdtdError, FdtdResult};
 
 pub use features::{
-    FarFieldId, LoadId, LumpedPortHandle, LumpedPortSpec, PortId, ProbeId, ScaledProbe,
-    ScaledProbeSpec, SceneId, ShapeId, SourceId,
+    FarFieldId, LinePortId, LinePortSpec, LoadId, LumpedPortHandle, LumpedPortSpec, PortId,
+    ProbeId, ScaledProbe, ScaledProbeSpec, SceneId, ShapeId, SourceId,
 };
 pub use field_component::{FieldComponent, FieldTarget, FieldVector, HasFieldComponents};
 pub use grid::{
@@ -45,6 +45,8 @@ pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,
 };
 pub use runner::{Engine, MAX_INDUCTANCE, MAX_RESISTANCE, DiscreteScene, SourceHandle, SourceSpec};
-pub use scene::{Aabb, ContinuousScene, FarFieldRegion, Material, MaterialKind, Measure, Shape};
+pub use scene::{
+    Aabb, ContinuousScene, FarFieldRegion, LinePort, Material, MaterialKind, Measure, Shape,
+};
 pub use simulation::{Probe, ProbeRegistration, Simulation};
 pub use streamer::{FieldStreamer, OverflowPolicy, StreamChannelSpec, StreamFrame};

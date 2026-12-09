@@ -193,3 +193,92 @@ fn meshed_microstrip_traces_its_parts() {
     assert!(launch.to_string().contains("port1_launch"), "{launch}");
     assert!(report.trace(geom.substrate).unwrap().owned_cells > 0);
 }
+
+/// A [`LinePort`](ec_fdtd_3d::LinePort) declared in metres on the microstrip lowers to exactly
+/// the V and I probes `MicrostripPortSpec` builds from indices, for every preset (PEC-sheet and
+/// volumetric conductors).
+#[test]
+fn scene_line_ports_match_microstrip_port_specs() {
+    use ec_fdtd_3d::{LinePort, Mesher};
+
+    for spec in presets() {
+        let mut geom = spec.geometry().unwrap();
+        let dx = f64::from(spec.cell_size_m);
+        let ids = geom.port_x_m.map(|x| {
+            geom.scene.add_line_port(
+                LinePort::new(Axis3D::X, x, geom.trace, geom.ground).margins(
+                    spec.loop_margin_y as f64 * dx,
+                    spec.loop_margin_z as f64 * dx,
+                ),
+            )
+        });
+        for (id, label) in ids.iter().zip(["port1", "port2"]) {
+            geom.scene.label(*id, label);
+        }
+        let (d, _) = Mesher::new(spec.quasi_static_fmax_hz())
+            .mesh_onto(&geom.scene, geom.grid.clone())
+            .unwrap();
+
+        let (p1, p2) = spec.port_specs(&geom).unwrap();
+        for (id, want) in ids.iter().zip([p1, p2]) {
+            let got = &d.line_ports[id.index()];
+            let (v, i) = want.build_probe_specs(d.size).unwrap();
+            assert_eq!(got.plane_index, want.x_index, "{spec:?}");
+            assert_eq!(got.voltage, v, "voltage probe for {spec:?}");
+            assert_eq!(got.current, i, "current probe for {spec:?}");
+        }
+    }
+}
+
+/// Baked and driven, a scene line port records exactly the `(V, I)` history of a
+/// `MicrostripPortSpec` registered at the same plane.
+#[pollster::test]
+async fn scene_line_port_records_what_microstrip_port_spec_records() {
+    use ec_fdtd_3d::{LinePort, Mesher};
+
+    let ctx = gpu_common::tests::get_test_context().await;
+    let spec = MicrostripSpec::fr4_standard_50ohm();
+    let mut geom = spec.geometry().unwrap();
+    let dx = f64::from(spec.cell_size_m);
+    let id = geom.scene.add_line_port(
+        LinePort::new(Axis3D::X, geom.port_x_m[0], geom.trace, geom.ground).margins(
+            spec.loop_margin_y as f64 * dx,
+            spec.loop_margin_z as f64 * dx,
+        ),
+    );
+    let (d, _) = Mesher::new(spec.quasi_static_fmax_hz())
+        .mesh_onto(&geom.scene, geom.grid.clone())
+        .unwrap();
+    let mut sim = d.bake_simulation(ctx.stream(Some("line_port"))).unwrap();
+    let scene_port = sim.line_port(id).expect("registered at bake").clone();
+    let (old, _) = spec.port_specs(&geom).unwrap();
+    let old_port = sim.add_probe(old).unwrap();
+    let src = sim.source(geom.launch).unwrap();
+
+    let steps = 150;
+    let probes: Vec<_> = scene_port
+        .handles()
+        .into_iter()
+        .chain(old_port.handles())
+        .cloned()
+        .collect();
+    let refs: Vec<_> = probes.iter().collect();
+    for n in 0..steps {
+        let t = (n as f32 - 40.0) / 12.0;
+        sim.update_source(src, (-t * t).exp()).unwrap();
+        sim.step();
+        drop(sim.sample_probes(&refs).unwrap());
+    }
+    drop(sim.flush_probes(&refs).unwrap());
+    let (v_new, i_new) = scene_port.read_vi().await.unwrap();
+    let (v_old, i_old) = old_port.read_vi().await.unwrap();
+
+    assert_eq!(v_new.len(), steps);
+    assert!(
+        v_new.iter().any(|&v| v.abs() > 0.0),
+        "the launch must reach the port"
+    );
+    assert!(i_new.iter().any(|&i| i.abs() > 0.0));
+    assert_eq!(v_new, v_old);
+    assert_eq!(i_new, i_old);
+}
