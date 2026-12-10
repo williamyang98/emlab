@@ -48,7 +48,7 @@ use crate::{
         PySliceRenderer, PyVolumeRenderer, render_field_data_to_target,
     },
     streamer::{PyArrayReadback, PyFieldStreamer, PyStreamFrame, PyStreamFrameReadback},
-    window::PyWindow,
+    window::{PyGeometry, PyWindow, scene_geometry},
 };
 
 type PyGridLinesTriple<'py> = (
@@ -2503,11 +2503,16 @@ impl PySimulation {
 
     // --- Visualiser integration ---
 
+    /// Opens the workbench on this simulation zero-copy and blocks until it is closed. Start,
+    /// Step and Reset step it with its sources held constant, or are disabled when `read_only`.
+    /// `geometry=(scene, discrete, report)` fills the Geometry tab and the 3D scene's geometry
+    /// layers, as for `Window`.
     #[pyo3(signature = (
         title = "Python Simulation",
         read_only = false,
         steps_per_frame = 16,
-        window_size = (1280.0, 800.0)
+        window_size = (1280.0, 800.0),
+        geometry = None
     ))]
     fn inspect(
         &mut self,
@@ -2516,7 +2521,9 @@ impl PySimulation {
         read_only: bool,
         steps_per_frame: usize,
         window_size: (f32, f32),
+        geometry: Option<PyGeometry<'_>>,
     ) -> PyResult<()> {
+        let geometry = geometry.as_ref().map(|g| scene_geometry(py, g));
         let options = LaunchOptions {
             window_title: title.to_owned(),
             initial_size: Some([window_size.0, window_size.1]),
@@ -2529,9 +2536,16 @@ impl PySimulation {
         py.detach(|| {
             if read_only {
                 let fd = sim.field_data();
-                visualise_running::inspect_field_data(&ctx, fd, title_owned, options)
+                visualise_running::inspect_field_data(&ctx, fd, title_owned, geometry, options)
             } else {
-                visualise_running::inspect_simulation(&ctx, sim, title_owned, false, options)
+                visualise_running::inspect_simulation(
+                    &ctx,
+                    sim,
+                    title_owned,
+                    false,
+                    geometry,
+                    options,
+                )
             }
         })
         .map_err(|e| PyRuntimeError::new_err(e.to_string()))
@@ -2545,11 +2559,15 @@ impl PySimulation {
         render_field_data_to_target(&fd, &st, renderer, target)
     }
 
+    /// Opens the workbench on this simulation and blocks until it is closed, calling
+    /// `on_step(sim, steps)` whenever Start or Step advances it; an exception pauses playback
+    /// and is shown in the toolbar. `geometry` as for `inspect`.
     #[pyo3(signature = (
         on_step,
         title = "Python Simulation",
         steps_per_frame = 16,
-        window_size = (1280.0, 800.0)
+        window_size = (1280.0, 800.0),
+        geometry = None
     ))]
     fn run_visualiser(
         slf: &Bound<'_, Self>,
@@ -2557,6 +2575,7 @@ impl PySimulation {
         title: &str,
         steps_per_frame: usize,
         window_size: (f32, f32),
+        geometry: Option<PyGeometry<'_>>,
     ) -> PyResult<()> {
         let options = LaunchOptions {
             window_title: title.to_owned(),
@@ -2567,7 +2586,12 @@ impl PySimulation {
 
         let ctx = slf.borrow().inner.context().clone();
         let py_sim = slf.clone().unbind();
-        let driver = PyCallbackDriver::new(slf.py(), title.to_owned(), py_sim, on_step);
+        let mut driver = PyCallbackDriver::new(slf.py(), title.to_owned(), py_sim, on_step);
+        if let Some(g) = &geometry {
+            driver = driver
+                .with_scene_geometry(scene_geometry(slf.py(), g))
+                .map_err(PyValueError::new_err)?;
+        }
         visualise_running::launch_driver(&ctx, driver, options)
             .map(|_| ())
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))

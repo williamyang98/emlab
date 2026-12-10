@@ -1,15 +1,19 @@
 """Dedicated demo for `visualise_running` via `ec_fdtd.Window`.
 
-Demonstrates using the optional live running-simulation visualiser alongside a Python/NumPy
+Demonstrates using the optional live running-simulation workbench alongside a Python/NumPy
 + `asyncio` workflow (the same pattern used by KiCad 9+ IPC plugins and custom scripts):
-  - Displays the exact simulation setup sent from Python (grid dimensions, physical domain,
-    spacing, timestep `dt`, current step & physical time, CPML slabs).
-  - Visualizes 3D & 2D bounding-box overlays for all registered field probes (location + size),
-    current sources, PEC sheets, lumped 50-ohm termination, and CPML inner boundaries.
+  - The Setup tab (right dock) shows the exact simulation setup sent from Python (grid
+    dimensions, physical domain, spacing, timestep `dt`, current step & physical time, CPML
+    slabs), and lists every probe, source, PEC sheet and lumped element; click one to highlight
+    its box in the 3D scene.
+  - The 3D scene draws boxes for all registered field probes (location + size), current sources,
+    PEC sheets, the lumped 50-ohm termination, and the CPML inner boundaries.
   - Attaches the declared scene and its mesh (`Window(..., geometry=(scene, discrete, report))`):
     the 3D scene's Geometry layer draws the shapes over the field, the Mesh layer the graded Yee
-    grid, and the geometry inspector panel shows what each feature snapped to, every grid line
+    grid, and the Geometry tab (left dock) shows what each feature snapped to, every grid line
     and what placed it, grading rulers, and per-cell materials and R/C/L (click or hover a cell).
+  - When the run finishes, `Window.set_report` fills the Metrics tab with a run summary and the
+    Plots tab with every probe's waveform, and `Window.focus_tab("plots")` brings it forward.
   - Runs non-blocking `asyncio` probe readbacks concurrently with live rendering (and shows
     how `VolumeRenderer` + `RenderTarget` work identically with or without an active `Window`).
 
@@ -33,6 +37,13 @@ import ec_fdtd
 
 #: A declared scene with the `(DiscreteScene, MeshReport)` that `Mesher.mesh` made of it.
 Geometry = tuple[ec_fdtd.ContinuousScene, ec_fdtd.DiscreteScene, ec_fdtd.MeshReport]
+
+#: The probes, in the order `build_microstrip_setup` returns them: four line voltages (V), then the
+#: peak |Ez| over a block of substrate (V/m).
+PROBE_NAMES = ["port1_v", "mid_v", "port2_v", "near_field_vz", "substrate_box"]
+
+#: `(times_s, values)`, as `ProbeHandle.wait_history` returns them.
+Samples = tuple[NDArray[np.float64], NDArray[np.float32]]
 
 
 def build_microstrip_setup(
@@ -80,7 +91,7 @@ def build_microstrip_setup(
         # Peak Ez over a block of substrate under the trace
         scene.add_probe(((6e-3, y0 - 0.4e-3, 0.0), (9.2e-3, y1 + 0.4e-3, h)), "electric", "z", "max_abs"),
     ]
-    for pid, name in zip(probe_ids, ["port1_v", "mid_v", "port2_v", "near_field_vz", "substrate_box"]):
+    for pid, name in zip(probe_ids, PROBE_NAMES, strict=True):
         scene.label(pid, name)
 
     mesher = (
@@ -103,6 +114,36 @@ def build_microstrip_setup(
     arg = (t - 28.0) / 6.5
     pulse = (-arg * np.exp(-0.5 * arg**2) * 2.5).astype(np.float32)
     return sim, src, probes, pulse, k_sub, (scene, discrete, report)
+
+
+def push_run_report(
+    win: ec_fdtd.Window,
+    samples: list[Samples],
+    elapsed_s: float,
+    offscreen_frames: int,
+    asyncio_ticks: int,
+) -> None:
+    """Fills the Metrics tab with a run summary and the Plots tab with every probe's waveform."""
+
+    def series(i: int) -> tuple[str, NDArray[np.float64], NDArray[np.float32]]:
+        times_s, values = samples[i]
+        return (PROBE_NAMES[i], times_s * 1e9, values)
+
+    peaks = [float(np.max(np.abs(values))) if len(values) else 0.0 for _, values in samples]
+    win.set_report(
+        summary="Gaussian-derivative pulse launched down a matched 50-ohm microstrip.",
+        info=[
+            ("Samples per probe", str(len(samples[0][0]))),
+            ("Wall time", f"{elapsed_s:.2f} s"),
+            ("Offscreen snapshots", str(offscreen_frames)),
+            ("Concurrent asyncio ticks", str(asyncio_ticks)),
+            *((f"Peak |{name}|", f"{peak:.3g}") for name, peak in zip(PROBE_NAMES, peaks, strict=True)),
+        ],
+        plots=[
+            ("Line voltages", "t (ns)", "V", [series(i) for i in range(4)]),
+            ("Peak |Ez| in the substrate", "t (ns)", "V/m", [series(4)]),
+        ],
+    )
 
 
 async def run_async_demo(
@@ -161,7 +202,8 @@ async def run_async_demo(
 
         sim.flush_probes(probes)
         sim.flush()
-        histories = [p.wait_history()[1] for p in probes]
+        samples = [p.wait_history() for p in probes]
+        histories = [values for _, values in samples]
     finally:
         done = True
         await hb
@@ -174,6 +216,9 @@ async def run_async_demo(
     )
 
     if win is not None and win.is_open:
+        push_run_report(win, samples, elapsed, offscreen_frames, ticks)
+        win.focus_tab("plots")
+        win.poll(sim, timeout_ms=0.0, redraw=True)
         if no_wait:
             win.close()
         else:

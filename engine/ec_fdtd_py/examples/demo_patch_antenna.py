@@ -16,8 +16,9 @@ Huygens box are declared in metres on a `ContinuousScene`, meshed on a graded gr
     directivity (~6-8 dBi), front-to-back ratio, and closed-surface Poynting radiated power.
   - **Geometry in the live window**: the declared scene and its mesh are attached to the `Window`,
     so the patch, feed and inset notches are drawn over the field (Geometry layer), the graded
-    grid can be shown (Mesh layer, `--mesh`), and the geometry inspector shows how the feed, port
-    and Huygens box snapped to the grid.
+    grid can be shown (Mesh layer, `--mesh`), and the Geometry tab shows how the feed, port
+    and Huygens box snapped to the grid. The Plots tab streams |S11(f)|, V1(t) and the polar cuts
+    as the run progresses, and the Metrics tab is brought forward with the verdict when it ends.
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py
@@ -420,7 +421,7 @@ def push_live_report(
     sphere_shape: tuple[int, int] = (49, 97),
     final_result: PatchAntennaResult | None = None,
 ) -> None:
-    """Update the visualiser report panel with live |S11(f)|, 2D polar & 3D NTFF lobes, and V1(t)."""
+    """Update the window's Metrics and Plots tabs and 3D lobe with live |S11(f)|, polar cuts and V1(t)."""
     if len(v_t) < 32:
         return
 
@@ -719,6 +720,7 @@ async def run_patch_antenna_demo(
             sphere_shape=sphere_shape,
             final_result=result,
         )
+        win.focus_tab("metrics")
         win.poll(sim, timeout_ms=0.0, redraw=True)
 
     badge = "PASS" if result.passed else "FAIL"

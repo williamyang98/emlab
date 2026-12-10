@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Generator, Sequence
 from types import TracebackType
-from typing import Any, Literal, TypeAlias, overload
+from typing import Any, Literal, TypeAlias, TypedDict, overload
 
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
@@ -22,6 +22,8 @@ FieldTargetName: TypeAlias = Literal[
 ]
 ReductionName: TypeAlias = Literal["sum", "mean", "max_abs", "sum_squares"]
 CameraViewName: TypeAlias = Literal["iso", "x", "y", "z"]
+DockName: TypeAlias = Literal["left", "right", "bottom"]
+TabName: TypeAlias = Literal["setup", "metrics", "plots", "geometry", "layers"]
 LobeScaleModeName: TypeAlias = Literal["dbi", "linear"]
 OverflowPolicyName: TypeAlias = Literal["drop_oldest", "drop_newest", "block"]
 QuantityName: TypeAlias = Literal[
@@ -1164,6 +1166,14 @@ class FieldStreamer:
     def reset_stream(self) -> None: ...
 
 
+class DockState(TypedDict):
+    """One dock of a `Window`: whether it is open, the tab it shows, and the tabs it offers."""
+
+    open: bool
+    active: TabName | None
+    tabs: list[TabName]
+
+
 class Window:
     def __init__(
         self,
@@ -1200,6 +1210,15 @@ class Window:
         rulers: bool | None = None,
         domain: bool | None = None,
     ) -> None: ...
+    def show_docks(
+        self,
+        left: bool | None = None,
+        right: bool | None = None,
+        bottom: bool | None = None,
+    ) -> None: ...
+    def focus_tab(self, tab: TabName) -> None: ...
+    @property
+    def docks(self) -> dict[DockName, DockState]: ...
     def set_title(self, title: str) -> None: ...
     def set_step(self, step: int) -> None: ...
     def sync(self, sim: Simulation) -> None: ...
@@ -1412,6 +1431,7 @@ class Simulation:
         read_only: bool = False,
         steps_per_frame: int = 16,
         window_size: tuple[float, float] = (1280.0, 800.0),
+        geometry: tuple[ContinuousScene, DiscreteScene, MeshReport] | None = None,
     ) -> None: ...
     def run_visualiser(
         self,
@@ -1419,4 +1439,5 @@ class Simulation:
         title: str = "Python Simulation",
         steps_per_frame: int = 16,
         window_size: tuple[float, float] = (1280.0, 800.0),
+        geometry: tuple[ContinuousScene, DiscreteScene, MeshReport] | None = None,
     ) -> None: ...

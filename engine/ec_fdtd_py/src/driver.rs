@@ -1,8 +1,11 @@
+use std::sync::Arc;
+
 use cgmath::Vector3;
 use ec_fdtd_3d::FieldData;
 use pyo3::prelude::*;
 use visualise_running::visualiser_ui::{
     driver::{SimSource, SourceStatus, WorkbenchPage},
+    geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
 };
 
@@ -25,6 +28,8 @@ pub(crate) struct PyCallbackDriver {
     suggested_z: usize,
     last_error: Option<String>,
     overlay: SceneOverlay,
+    /// The declared scene and mesh, for the 3D scene's geometry layers and the Geometry tab.
+    geometry: Option<Arc<SceneGeometry>>,
 }
 
 impl PyCallbackDriver {
@@ -59,7 +64,16 @@ impl PyCallbackDriver {
             suggested_z,
             last_error: None,
             overlay,
+            geometry: None,
         }
+    }
+
+    /// Attaches the declared scene and the mesh the simulation was baked from. Fails when the
+    /// mesh is not this grid.
+    pub(crate) fn with_scene_geometry(mut self, geometry: Arc<SceneGeometry>) -> Result<Self, String> {
+        geometry.check_matches(&self.field_data)?;
+        self.geometry = Some(geometry);
+        Ok(self)
     }
 
     fn refresh_cached_state(&mut self, py: Python<'_>) {
@@ -98,6 +112,10 @@ impl SimSource for PyCallbackDriver {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
+    }
+
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
+        self.geometry.clone()
     }
 
     fn set_running(&mut self, running: bool) {

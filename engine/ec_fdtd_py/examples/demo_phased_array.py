@@ -631,7 +631,7 @@ def push_live_report(
     samples: NDArray[np.float32],
     final_result: ValidationResult | None = None,
 ) -> None:
-    """Update the visualiser report panel with live radiation pattern & probe waveforms."""
+    """Update the window's Metrics and Plots tabs with the live radiation pattern & probe waveforms."""
     if samples.shape[0] < 2:
         return
 
@@ -848,6 +848,7 @@ async def run_single_config(
     if win is not None and win.is_open:
         push_live_ntff(win, cfg, final_sphere, ntff_probe.center_cells)
         push_live_report(win, cfg, sim, geom, final_samples, final_result=result)
+        win.focus_tab("metrics")
         win.poll(sim, timeout_ms=0.0, redraw=True)
     return result, win
 

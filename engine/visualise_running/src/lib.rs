@@ -20,6 +20,7 @@ use visualiser_ui::{
     overlays::OverlayVisibility,
     report::{PolarPlotData, RadiationPattern3D, Report},
     running_driver::RunningSimDriver,
+    ui::{Dock, TabId, TabSpec},
 };
 use window::{EguiApp, WinitApplication};
 use winit::platform::{
@@ -151,12 +152,14 @@ pub fn launch_driver<'a, D: WorkbenchPage + 'a>(
 }
 
 /// Opens the native desktop visualiser on an existing [`Simulation`] zero-copy (sharing `ctx`'s
-/// GPU buffers). Returns control to the caller once the window closes.
+/// GPU buffers). Returns control to the caller once the window closes. `geometry` fills the 3D scene's geometry layers and the
+/// Geometry tab, and must be the mesh `sim` was baked from.
 pub fn inspect_simulation(
     ctx: &GpuContext,
     sim: &mut Simulation,
     title: impl Into<String>,
     read_only: bool,
+    geometry: Option<Arc<SceneGeometry>>,
     options: LaunchOptions,
 ) -> anyhow::Result<()> {
     sim.flush();
@@ -167,19 +170,27 @@ pub fn inspect_simulation(
             sample_stride: None,
         }
     };
-    let driver = CustomSimulationDriver::from_borrowed(title, sim, action);
+    let mut driver = CustomSimulationDriver::from_borrowed(title, sim, action);
+    if let Some(g) = geometry {
+        driver = driver.with_scene_geometry(g).map_err(anyhow::Error::msg)?;
+    }
     let _ = launch_driver(ctx, driver, options)?;
     Ok(())
 }
 
-/// Opens the native desktop visualiser in read-only mode to inspect any baked [`FieldData`].
+/// Opens the native desktop visualiser in read-only mode to inspect any baked [`FieldData`]. `geometry` as for
+/// [`inspect_simulation`].
 pub fn inspect_field_data(
     ctx: &GpuContext,
     field_data: FieldData,
     title: impl Into<String>,
+    geometry: Option<Arc<SceneGeometry>>,
     options: LaunchOptions,
 ) -> anyhow::Result<()> {
-    let driver = FieldDataInspector::new(title, field_data);
+    let mut driver = FieldDataInspector::new(title, field_data);
+    if let Some(g) = geometry {
+        driver = driver.with_scene_geometry(g).map_err(anyhow::Error::msg)?;
+    }
     let _ = launch_driver(ctx, driver, options)?;
     Ok(())
 }
@@ -385,6 +396,30 @@ impl RunningWindow {
     pub fn set_inspector_display(&mut self, display: InspectorDisplay) {
         self.inner
             .with_ui_mut(|ui| ui.set_inspector_display(display));
+    }
+
+    /// Every tab on offer: the Setup, Metrics, Plots, Geometry and Layers tabs that have something
+    /// to show.
+    pub fn tabs(&mut self) -> Vec<TabSpec> {
+        self.inner.with_ui_mut(|ui| ui.tabs())
+    }
+
+    pub fn dock_open(&mut self, dock: Dock) -> bool {
+        self.inner.with_ui_mut(|ui| ui.dock_open(dock))
+    }
+
+    pub fn set_dock_open(&mut self, dock: Dock, open: bool) {
+        self.inner.with_ui_mut(|ui| ui.set_dock_open(dock, open));
+    }
+
+    /// The tab `dock` shows, or `None` when it offers none.
+    pub fn active_tab(&mut self, dock: Dock) -> Option<TabId> {
+        self.inner.with_ui_mut(|ui| ui.active_tab(dock))
+    }
+
+    /// Opens the dock holding tab `id` and selects it; see [`VisualiserUi::focus_tab`].
+    pub fn focus_tab(&mut self, id: TabId) {
+        self.inner.with_ui_mut(|ui| ui.focus_tab(id));
     }
 
     pub fn set_title(&mut self, title: &str) {

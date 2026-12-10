@@ -41,6 +41,30 @@ impl TabId {
     pub const METRICS: TabId = TabId("workbench:metrics");
     /// The source's cartesian and polar plots.
     pub const PLOTS: TabId = TabId("workbench:plots");
+
+    /// Every tab the shell adds itself, whichever source it shows.
+    pub const BUILT_IN: [TabId; 5] = [
+        TabId::SETUP,
+        TabId::METRICS,
+        TabId::PLOTS,
+        TabId::GEOMETRY,
+        TabId::LAYERS,
+    ];
+
+    /// The dock a shell tab always lives in, or `None` for a page's own tab.
+    pub fn built_in_dock(self) -> Option<Dock> {
+        match self {
+            TabId::GEOMETRY | TabId::LAYERS => Some(Dock::Left),
+            TabId::SETUP | TabId::METRICS => Some(Dock::Right),
+            TabId::PLOTS => Some(Dock::Bottom),
+            _ => None,
+        }
+    }
+
+    /// The id without its owner prefix: `"setup"` for `"workbench:setup"`.
+    pub fn short_name(self) -> &'static str {
+        self.0.rsplit(':').next().unwrap_or(self.0)
+    }
 }
 
 /// One tab offered to the shell this frame.
@@ -132,6 +156,10 @@ impl DockLayout {
 
     /// Draws `dock` as a resizable panel holding its `tabs`: a tab strip when there is more than
     /// one, then `body` for the active tab. Draws nothing when the dock is closed or empty.
+    ///
+    /// Only a clicked tab becomes the dock's selection: falling back to the first tab while the
+    /// selected one is not offered changes nothing, so a tab that appears later (Geometry once the
+    /// scene arrives) or comes back (Metrics after a new report) is shown again.
     pub fn show(
         &mut self,
         ui: &mut egui::Ui,
@@ -142,7 +170,7 @@ impl DockLayout {
         if !self.is_open(dock) {
             return;
         }
-        let Some(mut active) = self.active(dock, tabs) else {
+        let Some(active) = self.active(dock, tabs) else {
             return;
         };
         let panel = match dock {
@@ -156,21 +184,24 @@ impl DockLayout {
                 .default_size(240.0)
                 .min_size(140.0),
         };
+        let mut clicked = None;
         panel.resizable(true).show(ui, |ui| {
             let docked: Vec<&TabSpec> = tabs.iter().filter(|t| t.dock == dock).collect();
             if docked.len() > 1 {
                 ui.horizontal(|ui| {
                     for tab in &docked {
                         if ui.selectable_label(active == tab.id, &tab.title).clicked() {
-                            active = tab.id;
+                            clicked = Some(tab.id);
                         }
                     }
                 });
                 ui.separator();
             }
-            body(ui, active);
+            body(ui, clicked.unwrap_or(active));
         });
-        self.state_mut(dock).selected = Some(active);
+        if let Some(id) = clicked {
+            self.state_mut(dock).selected = Some(id);
+        }
     }
 }
 
@@ -205,6 +236,25 @@ mod tests {
     }
 
     #[test]
+    fn drawing_a_fallback_tab_does_not_select_it() {
+        let ctx = egui::Context::default();
+        let mut layout = DockLayout::default();
+        let all = tabs();
+        let mut draw = |offered: &[TabSpec]| {
+            let mut drawn = None;
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                layout.show(ui, Dock::Left, offered, |_, id| drawn = Some(id));
+            });
+            output.textures_delta.clear();
+            drawn
+        };
+        // Only B is offered at first (A arrives later, like Geometry once the scene loads)...
+        assert_eq!(draw(&all[1..]), Some(B));
+        // ...and once A is offered the dock shows it, as if B had never been drawn.
+        assert_eq!(draw(&all), Some(A));
+    }
+
+    #[test]
     fn focus_reopens_a_closed_dock() {
         let mut layout = DockLayout::default();
         layout.set_open(Dock::Bottom, false);
@@ -218,5 +268,16 @@ mod tests {
         let tabs = tabs();
         assert_eq!(dock_label(&tabs, Dock::Left).as_deref(), Some("A · B"));
         assert_eq!(dock_label(&tabs, Dock::Right), None);
+    }
+
+    #[test]
+    fn built_in_tabs_have_fixed_docks_and_short_names() {
+        assert_eq!(TabId::SETUP.short_name(), "setup");
+        assert_eq!(TabId("plain").short_name(), "plain");
+        for id in TabId::BUILT_IN {
+            assert!(id.built_in_dock().is_some(), "{id:?}");
+        }
+        assert_eq!(TabId::PLOTS.built_in_dock(), Some(Dock::Bottom));
+        assert_eq!(A.built_in_dock(), None);
     }
 }

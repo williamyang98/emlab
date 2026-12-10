@@ -3,7 +3,7 @@ use std::{sync::Arc, time::Duration};
 use pyo3::{
     exceptions::{PyRuntimeError, PyValueError},
     prelude::*,
-    types::PySequence,
+    types::{PyDict, PySequence},
 };
 use visualise_running::{
     LaunchOptions, RunningWindow,
@@ -13,25 +13,26 @@ use visualise_running::{
             InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries, PolarPlotData,
             PolarPlotSeries, Report,
         },
+        ui::{Dock, TabId},
     },
 };
 
 use crate::{
     PyDiscreteScene, PySimulation,
     ntff::PyFarFieldResult,
-    parse::{extract_array1_f32, parse_camera_view},
+    parse::{extract_array1_f32, parse_camera_view, parse_tab},
     renderers::{PyCamera3D, far_field_to_pattern_3d},
     scene::{PyContinuousScene, PyMeshReport},
 };
 
 /// `(ContinuousScene, DiscreteScene, MeshReport)`, as `Mesher.mesh` returns the last two.
-type PyGeometry<'py> = (
+pub(crate) type PyGeometry<'py> = (
     PyRef<'py, PyContinuousScene>,
     PyRef<'py, PyDiscreteScene>,
     PyRef<'py, PyMeshReport>,
 );
 
-fn scene_geometry(py: Python<'_>, geometry: &PyGeometry<'_>) -> Arc<SceneGeometry> {
+pub(crate) fn scene_geometry(py: Python<'_>, geometry: &PyGeometry<'_>) -> Arc<SceneGeometry> {
     let (scene, discrete, report) = geometry;
     Arc::new(SceneGeometry {
         scene: scene.inner.clone(),
@@ -42,7 +43,10 @@ fn scene_geometry(py: Python<'_>, geometry: &PyGeometry<'_>) -> Arc<SceneGeometr
 
 type PyMetricRow = (String, String, String, String, Option<bool>);
 
-/// Non-blocking native 3D/2D visualiser window bound zero-copy to a live `Simulation`.
+/// Non-blocking native workbench window bound zero-copy to a live `Simulation`: the layered 3D
+/// scene with docks of tabs around it. Setup (grid, timing, probes and sources) on the right, the
+/// Geometry and Layers tabs on the left, and Metrics and Plots once `set_report` /
+/// `set_polar_plots` give them something to show.
 ///
 /// Unlike `sim.inspect()` / `sim.run_visualiser()`, `Window` never takes ownership of the
 /// simulation or blocks the Python main loop — call `win.poll()` (or `await pump_window_until_closed(win)`)
@@ -95,8 +99,8 @@ impl PyWindow {
     }
 
     /// Shows the declared scene and the mesh the displayed simulation was baked from: the 3D
-    /// scene's Geometry and Mesh layers and the geometry inspector panel. Pass the scene given to
-    /// `Mesher.mesh` and the `(DiscreteScene, MeshReport)` it returned. Raises `ValueError` when
+    /// scene's Geometry and Mesh layers and the Geometry tab (the inspector). Pass the scene given
+    /// to `Mesher.mesh` and the `(DiscreteScene, MeshReport)` it returned. Raises `ValueError` when
     /// the mesh is not the simulation's grid.
     fn set_geometry(
         &mut self,
@@ -111,7 +115,7 @@ impl PyWindow {
             .map_err(|e| PyValueError::new_err(e.to_string()))
     }
 
-    /// Removes the scene geometry, emptying the Geometry and Mesh layers and the inspector.
+    /// Removes the scene geometry, emptying the Geometry and Mesh layers and the Geometry tab.
     fn clear_geometry(&mut self) -> PyResult<()> {
         self.win_mut()?
             .set_scene_geometry(None)
@@ -144,8 +148,9 @@ impl PyWindow {
         Ok([("geometry", geometry), ("mesh", mesh), ("gizmos", gizmos)].into())
     }
 
-    /// Opens or closes the geometry inspector panel and picks what it draws. `None` leaves a
-    /// setting as it is. The panel only appears while a geometry is attached.
+    /// Opens the left dock on the Geometry tab (the inspector), or closes the left dock, and picks
+    /// what the inspector draws. `None` leaves a setting as it is. The tab is offered while a
+    /// geometry is attached.
     #[pyo3(signature = (
         visible = None,
         dielectrics = None,
@@ -188,6 +193,54 @@ impl PyWindow {
         }
         win.set_inspector_display(d);
         Ok(())
+    }
+
+    /// Opens or closes the docks around the 3D scene. `None` leaves a dock as it is.
+    #[pyo3(signature = (left = None, right = None, bottom = None))]
+    fn show_docks(
+        &mut self,
+        left: Option<bool>,
+        right: Option<bool>,
+        bottom: Option<bool>,
+    ) -> PyResult<()> {
+        let win = self.win_mut()?;
+        for (dock, open) in [(Dock::Left, left), (Dock::Right, right), (Dock::Bottom, bottom)] {
+            if let Some(open) = open {
+                win.set_dock_open(dock, open);
+            }
+        }
+        Ok(())
+    }
+
+    /// Opens the dock holding `tab` and selects it: `"setup"`, `"metrics"`, `"plots"` (from
+    /// `set_report` / `set_polar_plots`), `"geometry"` or `"layers"`. A tab with nothing to show
+    /// yet is selected now and appears once it has.
+    fn focus_tab(&mut self, tab: &str) -> PyResult<()> {
+        let id = parse_tab(tab)?;
+        self.win_mut()?.focus_tab(id);
+        Ok(())
+    }
+
+    /// `{"left" | "right" | "bottom": {"open": bool, "active": str | None, "tabs": list[str]}}`:
+    /// each dock's state, the tab it shows, and the tabs it offers.
+    #[getter]
+    fn docks<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
+        let win = self.win_mut()?;
+        let tabs = win.tabs();
+        let out = PyDict::new(py);
+        for (key, dock) in [("left", Dock::Left), ("right", Dock::Right), ("bottom", Dock::Bottom)] {
+            let names: Vec<&str> = tabs
+                .iter()
+                .filter(|t| t.dock == dock)
+                .map(|t| t.id.short_name())
+                .collect();
+            let entry = PyDict::new(py);
+            entry.set_item("open", win.dock_open(dock))?;
+            entry.set_item("active", win.active_tab(dock).map(TabId::short_name))?;
+            entry.set_item("tabs", names)?;
+            out.set_item(key, entry)?;
+        }
+        Ok(out)
     }
 
     #[getter]
@@ -277,6 +330,10 @@ impl PyWindow {
         Ok(())
     }
 
+    /// Sets the report: the summary, `info` rows `(label, value)` and `metrics` rows
+    /// `(name, measured, expected, error, passed)` (`passed=None` for pending) fill the Metrics tab
+    /// under a pass/fail badge; each of `plots`, `(title, x_label, y_label, series)` with series
+    /// `(name, xs, ys[, dashed])`, is a tab in the Plots tab. Replaces the previous report.
     #[pyo3(signature = (summary = "", info = None, metrics = None, plots = None))]
     fn set_report(
         &mut self,
@@ -363,7 +420,7 @@ impl PyWindow {
         Ok(())
     }
 
-    /// Updates the 2D polar radiation pattern tabs in the bottom plots panel.
+    /// Sets the polar radiation-pattern plots, shown in the Plots tab after the report's plots.
     ///
     /// Each entry in `polar_plots` is a tuple `(title, series_list)` where each series is
     /// `(name, angles_deg, values_dbi[, dashed])`.
@@ -422,9 +479,8 @@ impl PyWindow {
         Ok(())
     }
 
-    /// Updates the live 3D radiation lobe (displayed in both the `3D scene` layer stack and the
-    /// standalone `3D lobe` tab) from a full-sphere `FarFieldResult` returned by
-    /// `sim.eval_ntff_sphere(...)`.
+    /// Sets the 3D radiation lobe, drawn by the 3D scene's Lobe layer, from a full-sphere
+    /// `FarFieldResult` returned by `sim.eval_ntff_sphere(...)`. `None` clears it.
     #[pyo3(signature = (far_field, n_theta, n_phi, freq_idx = 0, title = None, origin = None))]
     fn set_radiation_pattern(
         &mut self,
@@ -445,6 +501,7 @@ impl PyWindow {
         Ok(())
     }
 
+    /// Removes the report, the polar plots and the radiation lobe, hiding Metrics and Plots.
     fn clear_report(&mut self) -> PyResult<()> {
         self.win_mut()?.clear_report();
         Ok(())

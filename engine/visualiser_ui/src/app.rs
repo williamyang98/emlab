@@ -102,7 +102,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     /// Opens the left dock on the geometry inspector, or closes the left dock.
     pub fn set_show_inspector(&mut self, show: bool) {
         if show {
-            self.docks.focus(Dock::Left, TabId::GEOMETRY);
+            self.focus_tab(TabId::GEOMETRY);
         } else {
             self.docks.set_open(Dock::Left, false);
         }
@@ -221,10 +221,18 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.docks.active(dock, &self.tabs())
     }
 
-    /// Opens the dock offering tab `id` and selects it. Does nothing if no dock offers it.
+    /// Opens the dock offering tab `id` and selects it. A shell tab not on offer yet (Geometry
+    /// before the scene geometry arrives, Metrics before a report) is selected in its own dock and
+    /// shows once it is offered. Does nothing for a page tab no dock offers.
     pub fn focus_tab(&mut self, id: TabId) {
-        if let Some(tab) = self.tabs().into_iter().find(|t| t.id == id) {
-            self.docks.focus(tab.dock, id);
+        let dock = self
+            .tabs()
+            .into_iter()
+            .find(|t| t.id == id)
+            .map(|t| t.dock)
+            .or_else(|| id.built_in_dock());
+        if let Some(dock) = dock {
+            self.docks.focus(dock, id);
         }
     }
 

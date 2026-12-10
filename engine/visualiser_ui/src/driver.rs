@@ -176,6 +176,8 @@ pub struct CustomSimulationDriver<'a> {
     suggested_z: usize,
     last_error: Option<String>,
     overlay: SceneOverlay,
+    /// The declared scene and mesh attached with [`Self::with_scene_geometry`].
+    geometry: Option<Arc<SceneGeometry>>,
 }
 
 impl<'a> CustomSimulationDriver<'a> {
@@ -194,6 +196,7 @@ impl<'a> CustomSimulationDriver<'a> {
             suggested_z,
             last_error: None,
             overlay,
+            geometry: None,
         }
     }
 
@@ -227,6 +230,14 @@ impl<'a> CustomSimulationDriver<'a> {
     pub fn with_suggested_z_slice(mut self, z: usize) -> Self {
         self.suggested_z = z.min(self.sim.size().z.saturating_sub(1));
         self
+    }
+
+    /// Attaches the declared scene and the mesh the simulation was baked from, for the 3D
+    /// scene's geometry layers and the Geometry tab. Fails when the mesh is not this grid.
+    pub fn with_scene_geometry(mut self, geometry: Arc<SceneGeometry>) -> Result<Self, String> {
+        geometry.check_matches(&self.sim.field_data())?;
+        self.geometry = Some(geometry);
+        Ok(self)
     }
 
     pub fn simulation(&self) -> &Simulation {
@@ -270,6 +281,10 @@ impl SimSource for CustomSimulationDriver<'_> {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
+    }
+
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
+        self.geometry.clone()
     }
 
     fn set_running(&mut self, running: bool) {
@@ -343,6 +358,8 @@ pub struct FieldDataInspector {
     field_data: FieldData,
     overlay: SceneOverlay,
     suggested_z: usize,
+    /// The declared scene and mesh attached with [`Self::with_scene_geometry`].
+    geometry: Option<Arc<SceneGeometry>>,
 }
 
 impl FieldDataInspector {
@@ -354,6 +371,7 @@ impl FieldDataInspector {
             field_data,
             overlay,
             suggested_z,
+            geometry: None,
         }
     }
 
@@ -365,6 +383,14 @@ impl FieldDataInspector {
     pub fn with_overlay(mut self, overlay: SceneOverlay) -> Self {
         self.overlay = overlay;
         self
+    }
+
+    /// Attaches the declared scene and the mesh the fields were baked from, for the 3D scene's
+    /// geometry layers and the Geometry tab. Fails when the mesh is not this grid.
+    pub fn with_scene_geometry(mut self, geometry: Arc<SceneGeometry>) -> Result<Self, String> {
+        geometry.check_matches(&self.field_data)?;
+        self.geometry = Some(geometry);
+        Ok(self)
     }
 }
 
@@ -392,6 +418,10 @@ impl SimSource for FieldDataInspector {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
+    }
+
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
+        self.geometry.clone()
     }
 }
 
