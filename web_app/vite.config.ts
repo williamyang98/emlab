@@ -18,7 +18,6 @@ function create_static_http_server_proxy_options(config: HttpServerConfig) {
   const proxy_options: ProxyOptions = {
     target: `http://${config.ip}:${config.port}`,
     rewrite: (path) => {
-      console.log(path);
       return path.replace(vite_to_proxy_regex, '');
     },
     configure: (proxy) => {
@@ -28,8 +27,8 @@ function create_static_http_server_proxy_options(config: HttpServerConfig) {
         // remove http server proxy url
         let next = location.replace(proxy_to_vite_regex, '')
         // add prefix that vue app expects
-        if (next.startsWith('/') && !next.startsWith(config.prefix)) {
-          next = config.prefix + next;
+        if (!next.startsWith(`/${config.prefix}`)) {
+          next = "/" + config.prefix + next;
         }
         proxyRes.headers.location = next
       })
