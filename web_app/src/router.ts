@@ -21,10 +21,6 @@ export const router = createRouter({
       component: WorkbenchView,
     },
     {
-      path: "/tests",
-      redirect: `/app/${DEFAULT_WORKBENCH_PAGE}`,
-    },
-    {
       path: "/:pathMatch(.*)*",
       redirect: "/",
     },

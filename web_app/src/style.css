@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @plugin "daisyui";
 @import "./styles/site-tokens.css";
-@import "./styles/site-header.css";
 
 :root,
 :root[data-theme="light"],

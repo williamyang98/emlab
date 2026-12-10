@@ -1,7 +1,5 @@
-@import "../../../src/styles/site-tokens.css";
-@import "../../../src/styles/site-header.css";
-
 /* Unify VitePress theme tokens with the Vue SPA */
+@import "../../../src/styles/site-tokens.css";
 :root,
 .dark {
   --vp-nav-height: var(--site-nav-height);
@@ -26,25 +24,17 @@
   --vp-layout-max-width: 100%;
 }
 
-/* Replace VitePress default top navbar with shared SiteHeader */
-.VPNav {
-  display: none !important;
-}
-
-/* Keep content & local mobile nav positioned cleanly below fixed SiteHeader */
-.VPContent {
-  padding-top: var(--site-nav-height) !important;
-}
-
-.VPLocalNav {
-  top: var(--site-nav-height) !important;
+.VPSwitch {
+  border-radius: 8px !important;
 }
 
 /* Widen the main content container */
 .VPDoc.has-aside .content-container,
 .VPDoc .container,
 .VPDoc:not(.has-sidebar) .content,
-.VPFooter .container {
+.VPFooter .container,
+.VPNav .container,
+.VPNavBar .container {
   max-width: 100% !important;
 }
 

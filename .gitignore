@@ -264,6 +264,7 @@ dist-ssr/
 .vite/
 *.local
 web_app/public/app/
+web_app/public/rustdocs/
 
 # VitePress cache & build outputs
 .vitepress/cache/

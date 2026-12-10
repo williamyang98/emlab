@@ -1,3 +1,48 @@
+<script lang="ts" setup>
+import { BookOpen, ExternalLink } from "@lucide/vue";
+import { RouterLink } from "vue-router";
+import { WORKBENCH_PAGES, type WorkbenchPageSlug } from "../workbenchPages";
+import SiteThemeToggle from "./SiteThemeToggle.vue";
+
+export type SiteSection = "home" | "docs" | WorkbenchPageSlug;
+
+const _props = defineProps<{
+  activeSection: SiteSection,
+  fixed?: boolean,
+}>();
+
+</script>
+
+<template>
+<header class="site-header" :class="{ 'fixed': fixed }">
+  <div class="site-header-left">
+    <RouterLink class="site-header-brand" :to="'/'">Impedance Lab</RouterLink>
+    <span class="site-header-divider" aria-hidden="true"></span>
+    <nav class="site-header-nav" aria-label="Workbench pages">
+      <RouterLink
+        v-for="page of WORKBENCH_PAGES"
+        :key="page.slug"
+        :to="`/app/${page.slug}`"
+        class="site-header-link"
+        :class="{ 'is-active': activeSection == page.slug }"
+      >
+        {{ page.label }}
+      </RouterLink>
+    </nav>
+  </div>
+  <div class="site-header-right">
+    <a href="/docs/" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
+      <BookOpen class="site-header-docs-icon"/>
+      <span>Docs</span>
+      <ExternalLink class="site-header-external-icon"/>
+    </a>
+    <span class="site-header-divider" aria-hidden="true"></span>
+    <SiteThemeToggle/>
+  </div>
+</header>
+</template>
+
+<style scoped>
 .site-header {
   position: sticky;
   top: 0;
@@ -7,7 +52,7 @@
   justify-content: space-between;
   gap: 16px;
   height: var(--site-nav-height);
-  padding: 0 20px;
+  padding: 0 0.75rem;
   border-bottom: 1px solid var(--site-border);
   background: var(--site-bg-elevated);
   color: var(--site-text);
@@ -15,20 +60,20 @@
   box-sizing: border-box;
 }
 
-.site-header--fixed {
+.site-header.fixed {
   position: fixed;
   left: 0;
   right: 0;
 }
 
-.site-header__left {
+.site-header-left {
   display: flex;
   align-items: center;
   gap: 14px;
   min-width: 0;
 }
 
-.site-header__brand {
+.site-header-brand {
   display: inline-flex;
   align-items: center;
   gap: 8px;
@@ -40,23 +85,23 @@
   white-space: nowrap;
 }
 
-.site-header__brand:hover {
+.site-header-brand:hover {
   color: var(--site-accent);
 }
 
-.site-header__right {
+.site-header-right {
   display: flex;
   align-items: center;
   gap: 14px;
 }
 
-.site-header__nav {
+.site-header-nav {
   display: flex;
   align-items: center;
   gap: 4px;
 }
 
-.site-header__link {
+.site-header-link {
   display: inline-flex;
   align-items: center;
   height: 32px;
@@ -70,18 +115,18 @@
   transition: background-color 0.15s, color 0.15s;
 }
 
-.site-header__link:hover {
+.site-header-link:hover {
   background: var(--site-bg-subtle);
   color: var(--site-text);
 }
 
-.site-header__link.is-active {
+.site-header-link.is-active {
   background: var(--site-accent-soft);
   color: var(--site-accent);
   font-weight: 600;
 }
 
-.site-header__docs-btn {
+.site-header-docs-button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
@@ -98,73 +143,36 @@
   transition: border-color 0.15s, color 0.15s, background-color 0.15s;
 }
 
-.site-header__docs-btn:hover {
+.site-header-docs-button:hover {
   border-color: var(--site-accent);
   color: var(--site-text);
 }
 
-.site-header__docs-btn.is-active {
+.site-header-docs-button.is-active {
   border-color: var(--site-accent);
   background: var(--site-accent-soft);
   color: var(--site-accent);
   font-weight: 600;
 }
 
-.site-header__external-icon {
+
+.site-header-docs-icon {
+  width: 14px;
+  height: 14px;
+  flex-shrink: 0;
+}
+
+.site-header-external-icon {
   width: 11px;
   height: 11px;
   opacity: 0.7;
   flex-shrink: 0;
 }
 
-.site-header__divider {
+.site-header-divider {
   width: 1px;
   height: 20px;
   background: var(--site-border);
-}
-
-.site-theme-toggle {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--site-border);
-  background: var(--site-bg-subtle);
-}
-
-.site-theme-toggle__btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 26px;
-  padding: 0 8px;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--site-text-muted);
-  font-family: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s, color 0.15s;
-}
-
-.site-theme-toggle__btn:hover {
-  color: var(--site-text);
-}
-
-.site-theme-toggle__btn.is-active {
-  background: var(--site-bg);
-  color: var(--site-accent);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.14);
-}
-
-.site-theme-toggle__icon {
-  width: 14px;
-  height: 14px;
-  flex-shrink: 0;
 }
 
 @media (max-width: 640px) {
@@ -172,12 +180,5 @@
     padding: 0 12px;
     gap: 8px;
   }
-
-  .site-theme-toggle__label {
-    display: none;
-  }
-
-  .site-theme-toggle__btn {
-    padding: 0 6px;
-  }
 }
+</style>

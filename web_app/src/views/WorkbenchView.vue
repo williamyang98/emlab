@@ -9,7 +9,7 @@ const ROUTE_MESSAGE_TYPE = "impedance-lab:route";
 const route = useRoute();
 const currentPage = computed<WorkbenchPageSlug>(() => resolvePageSlug(route.params.page));
 
-// Freeze the initial iframe src so switching between #/app/tests and #/app/demo
+// Freeze the initial iframe src so switching between #/app/[app_name]
 // reuses the mounted WASM/WebGPU instance via postMessage instead of reloading.
 // Make sure npm run build:wasm has occurred so iframe points to the index.html with the wasm workbench app in it
 const initialPage = resolvePageSlug(route.params.page);

@@ -9,12 +9,13 @@
   "type": "module",
   "scripts": {
     "dev": "run-p _dev:vite _dev:docs",
-    "build": "npm run build:wasm && npm run type-check && vite build && vitepress build docs",
+    "build": "npm run build:wasm && npm run build:rustdocs && npm run type-check && vite build && vitepress build docs",
     "preview": "vite preview",
     "test": "vitest run --reporter=tree",
     "type-check": "vue-tsc --build",
     "lint": "eslint . --fix",
     "build:wasm": "cd ../engine/workbench_app && trunk build --release --no-sri --public-url ./ --dist ../../web_app/public/app",
+    "build:rustdocs": "cd ../ && cargo doc --workspace --no-deps && cp -r ./target/doc ./web_app/public/rustdocs",
     "_dev:vite": "vite --port 5173",
     "_dev:docs": "vitepress dev docs --host 127.0.0.1 --port 5179 --strictPort"
   },
