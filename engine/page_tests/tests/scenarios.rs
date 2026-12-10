@@ -170,7 +170,7 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     for rec in ui_app.driver().records() {
         assert!(
             rec.report.is_some(),
-            "{:?} must store a cached ScenarioReport after Run All",
+            "{:?} must store a cached Report after Run All",
             rec.id
         );
         if rec.state != ScenarioRunState::Passed {

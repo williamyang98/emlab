@@ -38,7 +38,7 @@ use crate::{
         stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
         terminated_line::{MeshConvergencePoint, TerminatedLineScenario, TerminatedLineSpec},
     },
-    report::{PolarPlotData, RadiationPattern3D, ScenarioReport},
+    report::{PolarPlotData, RadiationPattern3D, Report},
     setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
 
@@ -130,7 +130,7 @@ pub trait Scenario {
         1
     }
     fn source_sample(&self, step: usize, source_idx: usize) -> f32;
-    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport;
+    fn evaluate(&self, current_step: usize, dt: f64) -> Report;
     /// Optional 2D polar radiation pattern plots (e.g., full-360° E/H-plane cuts).
     fn polar_plots(&self) -> Vec<PolarPlotData> {
         Vec::new()
@@ -757,7 +757,7 @@ impl BuiltScenario {
     }
 
     /// Non-blocking snapshot evaluation using whatever probe batches have already drained to CPU.
-    pub fn evaluate(&self) -> ScenarioReport {
+    pub fn evaluate(&self) -> Report {
         self.scenario.evaluate(self.sim.current_step(), self.sim.dt())
     }
 
@@ -777,8 +777,8 @@ impl BuiltScenario {
     }
 
     /// Flushes partial GPU probe batches, awaits all in-flight readbacks for the scenario's
-    /// probes, and evaluates the complete [`ScenarioReport`].
-    pub async fn flush_and_evaluate(&mut self) -> ScenarioReport {
+    /// probes, and evaluates the complete [`Report`].
+    pub async fn flush_and_evaluate(&mut self) -> Report {
         flush_scenario_probes(&mut self.sim, self.scenario.as_ref()).await;
         self.evaluate()
     }
@@ -788,8 +788,8 @@ impl BuiltScenario {
         self.scenario.recommended_steps()
     }
 
-    /// Runs `steps` headlessly, flushes and awaits all probes, and returns the [`ScenarioReport`].
-    pub async fn run_and_evaluate(&mut self, steps: usize) -> ScenarioReport {
+    /// Runs `steps` headlessly, flushes and awaits all probes, and returns the [`Report`].
+    pub async fn run_and_evaluate(&mut self, steps: usize) -> Report {
         self.step(steps);
         self.flush_and_evaluate().await
     }

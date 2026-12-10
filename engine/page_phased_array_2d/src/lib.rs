@@ -24,12 +24,9 @@ use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
-    lobe_viewer::RadiationPattern3DData,
     overlays::SceneOverlay,
-    plot_panel::{
-        PolarPlotState, UiMetricCheck, UiMetricStatus, UiPolarPlotData, UiPolarSeries,
-        render_polar_plot,
-    },
+    plot_panel::{PolarPlotState, render_polar_plot},
+    report::{MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
     ui::{self, Actions, Dock, MetricRow, TabId, TabSpec},
 };
 
@@ -399,7 +396,7 @@ impl PhasedArray2dDriver {
         true
     }
 
-    fn build_plots_and_metrics(&self) -> (UiPolarPlotData, UiPolarPlotData, Vec<UiMetricCheck>) {
+    fn build_plots_and_metrics(&self) -> (PolarPlotData, PolarPlotData, Vec<MetricCheck>) {
         let phi0_deg = self.spec.steer_phi_deg;
         let phi0_rad = phi0_deg.to_radians();
         let theta_cut_deg = self.spec.azimuth_cut_theta_deg();
@@ -466,7 +463,7 @@ impl PhasedArray2dDriver {
 
         let mut elev_series = Vec::new();
         if let Some(ref live) = elev_live_dbi {
-            elev_series.push(UiPolarSeries {
+            elev_series.push(PolarPlotSeries {
                 name: "Live EC-FDTD (NTFF)".to_owned(),
                 points_deg_dbi: elev_angles_deg
                     .iter()
@@ -476,7 +473,7 @@ impl PhasedArray2dDriver {
                 dashed: false,
             });
         }
-        elev_series.push(UiPolarSeries {
+        elev_series.push(PolarPlotSeries {
             name: "Theoretical (Balanis, |θ| ≤ 90°)".to_owned(),
             points_deg_dbi: elev_angles_deg
                 .iter()
@@ -489,7 +486,7 @@ impl PhasedArray2dDriver {
 
         let mut azim_series = Vec::new();
         if let Some(ref live) = azim_live_dbi {
-            azim_series.push(UiPolarSeries {
+            azim_series.push(PolarPlotSeries {
                 name: "Live EC-FDTD (NTFF)".to_owned(),
                 points_deg_dbi: azim_angles_deg
                     .iter()
@@ -499,7 +496,7 @@ impl PhasedArray2dDriver {
                 dashed: false,
             });
         }
-        azim_series.push(UiPolarSeries {
+        azim_series.push(PolarPlotSeries {
             name: "Theoretical (Balanis AF×EF)".to_owned(),
             points_deg_dbi: azim_angles_deg
                 .iter()
@@ -509,14 +506,14 @@ impl PhasedArray2dDriver {
             dashed: true,
         });
 
-        let elev_plot = UiPolarPlotData {
+        let elev_plot = PolarPlotData {
             title: format!("Elevation Cut (φ = {:.0}°)", phi0_deg),
             unit_label: "dBi".to_owned(),
             floor_db: PATTERN_FLOOR_DB,
             ceil_db: Some((peak_ref_dbi + 3.0).ceil()),
             series: elev_series,
         };
-        let azim_plot = UiPolarPlotData {
+        let azim_plot = PolarPlotData {
             title: format!("Azimuth Cut (θ = {:.0}°)", theta_cut_deg),
             unit_label: "dBi".to_owned(),
             floor_db: PATTERN_FLOOR_DB,
@@ -548,15 +545,15 @@ impl PhasedArray2dDriver {
                 }
             }
             let theta_err = (peak_theta_live - self.spec.steer_theta_deg).abs();
-            metrics.push(UiMetricCheck {
+            metrics.push(MetricCheck {
                 name: "Elevation Peak θ".to_owned(),
                 measured: format!("{peak_theta_live:+.1}°"),
                 expected: format!("{:+.1}°", self.spec.steer_theta_deg),
                 error: format!("{theta_err:.1}°"),
                 status: if theta_err <= 5.0 {
-                    UiMetricStatus::Pass
+                    MetricStatus::Pass
                 } else {
-                    UiMetricStatus::Fail
+                    MetricStatus::Fail
                 },
             });
 
@@ -574,15 +571,15 @@ impl PhasedArray2dDriver {
             }
             if self.spec.steer_theta_deg >= 8.0 {
                 let phi_err = wrap_angle_diff_deg(peak_phi_live, phi0_deg);
-                metrics.push(UiMetricCheck {
+                metrics.push(MetricCheck {
                     name: "Azimuth Peak φ".to_owned(),
                     measured: format!("{peak_phi_live:+.1}°"),
                     expected: format!("{phi0_deg:+.1}°"),
                     error: format!("{phi_err:.1}°"),
                     status: if phi_err <= 8.0 {
-                        UiMetricStatus::Pass
+                        MetricStatus::Pass
                     } else {
-                        UiMetricStatus::Fail
+                        MetricStatus::Fail
                     },
                 });
             }
@@ -597,28 +594,28 @@ impl PhasedArray2dDriver {
             } else {
                 0.0
             };
-            metrics.push(UiMetricCheck {
+            metrics.push(MetricCheck {
                 name: "Elevation RMS Error".to_owned(),
                 measured: format!("{rms_db:.2} dB"),
                 expected: "< 4.0 dB".to_owned(),
                 error: format!("{rms_db:.2} dB"),
                 status: if rms_db <= 4.0 {
-                    UiMetricStatus::Pass
+                    MetricStatus::Pass
                 } else {
-                    UiMetricStatus::Fail
+                    MetricStatus::Fail
                 },
             });
 
             let corr = pearson_corr(&live_upper, &theory_upper);
-            metrics.push(UiMetricCheck {
+            metrics.push(MetricCheck {
                 name: "Pattern Correlation".to_owned(),
                 measured: format!("{corr:.3}"),
                 expected: "≥ 0.900".to_owned(),
                 error: format!("{:.3}", (1.0 - corr).max(0.0)),
                 status: if corr >= 0.90 {
-                    UiMetricStatus::Pass
+                    MetricStatus::Pass
                 } else {
-                    UiMetricStatus::Fail
+                    MetricStatus::Fail
                 },
             });
 
@@ -630,27 +627,27 @@ impl PhasedArray2dDriver {
                 .fold(PATTERN_FLOOR_DB, f64::max);
             let fbr_db = (peak_val_live - back_lobe_max).max(0.0);
 
-            metrics.push(UiMetricCheck {
+            metrics.push(MetricCheck {
                 name: "Peak Directivity".to_owned(),
                 measured: format!("{peak_ref_dbi:.2} dBi"),
                 expected: "—".to_owned(),
                 error: "—".to_owned(),
-                status: UiMetricStatus::Pass,
+                status: MetricStatus::Pass,
             });
-            metrics.push(UiMetricCheck {
+            metrics.push(MetricCheck {
                 name: "Front-to-Back (FBR)".to_owned(),
                 measured: format!("{fbr_db:.1} dB"),
                 expected: "Finite GND".to_owned(),
                 error: "—".to_owned(),
-                status: UiMetricStatus::Pass,
+                status: MetricStatus::Pass,
             });
         } else {
-            metrics.push(UiMetricCheck {
+            metrics.push(MetricCheck {
                 name: "Live NTFF Pattern".to_owned(),
                 measured: "Warming up…".to_owned(),
                 expected: "Active CW".to_owned(),
                 error: "—".to_owned(),
-                status: UiMetricStatus::Pending,
+                status: MetricStatus::Pending,
             });
         }
 
@@ -690,7 +687,7 @@ impl SimSource for PhasedArray2dDriver {
         Some(&self.overlay)
     }
 
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
         let ntff = self.cached_ntff.as_ref()?;
         let directivity_dbi = ntff.sphere.directivity_dbi.clone();
         let n_theta = SPHERE_N_THETA;
@@ -708,7 +705,7 @@ impl SimSource for PhasedArray2dDriver {
             0.5 * (gs.y as f32),
             self.z_patch as f32,
         ];
-        Some(RadiationPattern3DData {
+        Some(RadiationPattern3D {
             title: format!(
                 "3D Lobe ({}×{}, θ₀={:.0}°, φ₀={:.0}°)",
                 self.spec.nx_elements,

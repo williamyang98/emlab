@@ -18,7 +18,7 @@ use visualiser_ui::{
     driver::{CustomSimulationDriver, FieldDataInspector, StepAction, WorkbenchPage},
     geometry_inspector::{InspectorDisplay, SceneGeometry},
     overlays::OverlayVisibility,
-    plot_panel::UiReport,
+    report::{PolarPlotData, RadiationPattern3D, Report},
     running_driver::RunningSimDriver,
 };
 use window::{EguiApp, WinitApplication};
@@ -415,13 +415,13 @@ impl RunningWindow {
             .with_ui_mut(|ui| ui.set_overlay_visibility(vis));
     }
 
-    pub fn set_report(&mut self, report: UiReport) {
+    pub fn set_report(&mut self, report: Report) {
         self.inner.with_driver_mut(|d| d.set_report(report));
     }
 
     pub fn set_polar_plots(
         &mut self,
-        polar_plots: Vec<visualiser_ui::plot_panel::UiPolarPlotData>,
+        polar_plots: Vec<PolarPlotData>,
     ) {
         self.inner
             .with_driver_mut(|d| d.set_polar_plots(polar_plots));
@@ -429,7 +429,7 @@ impl RunningWindow {
 
     pub fn set_radiation_pattern_3d(
         &mut self,
-        pattern: Option<visualiser_ui::lobe_viewer::RadiationPattern3DData>,
+        pattern: Option<RadiationPattern3D>,
     ) {
         self.inner
             .with_driver_mut(|d| d.set_radiation_pattern_3d(pattern));

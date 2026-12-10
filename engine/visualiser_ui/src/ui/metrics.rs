@@ -3,7 +3,7 @@
 use egui::{AsIdSalt, Response, Ui};
 
 use super::theme::{Tone, tone_label};
-use crate::plot_panel::{UiMetricCheck, UiMetricStatus};
+use crate::report::{MetricCheck, MetricStatus};
 
 /// Borrowed view of one metric check, so callers with their own report types (such as
 /// `ec_fdtd_scenarios::report::MetricCheck`) can use [`metrics_table`] without copying.
@@ -13,11 +13,11 @@ pub struct MetricRow<'a> {
     pub measured: &'a str,
     pub expected: &'a str,
     pub error: &'a str,
-    pub status: UiMetricStatus,
+    pub status: MetricStatus,
 }
 
-impl<'a> From<&'a UiMetricCheck> for MetricRow<'a> {
-    fn from(m: &'a UiMetricCheck) -> Self {
+impl<'a> From<&'a MetricCheck> for MetricRow<'a> {
+    fn from(m: &'a MetricCheck) -> Self {
         Self {
             name: &m.name,
             measured: &m.measured,
@@ -28,24 +28,24 @@ impl<'a> From<&'a UiMetricCheck> for MetricRow<'a> {
     }
 }
 
-fn status_cell(status: UiMetricStatus) -> (Tone, &'static str) {
+fn status_cell(status: MetricStatus) -> (Tone, &'static str) {
     match status {
-        UiMetricStatus::Pass => (Tone::Pass, "PASS"),
-        UiMetricStatus::Fail => (Tone::Fail, "FAIL"),
-        UiMetricStatus::Pending => (Tone::Neutral, "WAIT"),
+        MetricStatus::Pass => (Tone::Pass, "PASS"),
+        MetricStatus::Fail => (Tone::Fail, "FAIL"),
+        MetricStatus::Pending => (Tone::Neutral, "WAIT"),
     }
 }
 
 /// Overall verdict of a set of checks: FAIL if any failed, PENDING if any are still waiting,
 /// PASS if all passed, and a muted "NO METRICS" when there are none.
-pub fn overall_badge(ui: &mut Ui, statuses: impl IntoIterator<Item = UiMetricStatus>) -> Response {
+pub fn overall_badge(ui: &mut Ui, statuses: impl IntoIterator<Item = MetricStatus>) -> Response {
     let (mut any, mut fail, mut pending) = (false, false, false);
     for status in statuses {
         any = true;
         match status {
-            UiMetricStatus::Fail => fail = true,
-            UiMetricStatus::Pending => pending = true,
-            UiMetricStatus::Pass => {}
+            MetricStatus::Fail => fail = true,
+            MetricStatus::Pending => pending = true,
+            MetricStatus::Pass => {}
         }
     }
     if !any {

@@ -3,13 +3,16 @@
 use egui::{AsIdSalt, Ui};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 
-use crate::plot_panel::{PolarPlotState, UiPlotData, UiPolarPlotData, render_polar_plot};
+use crate::{
+    plot_panel::{PolarPlotState, render_polar_plot},
+    report::{PlotData, PolarPlotData},
+};
 
 /// One plot that can sit in a [`plot_tabs`] strip.
 #[derive(Clone, Copy, Debug)]
 pub enum PlotItem<'a> {
-    Cartesian(&'a UiPlotData),
-    Polar(&'a UiPolarPlotData),
+    Cartesian(&'a PlotData),
+    Polar(&'a PolarPlotData),
 }
 
 impl PlotItem<'_> {
@@ -43,7 +46,7 @@ pub fn tab_strip<'a>(
 }
 
 /// Line chart of `plot`, filling the available height. Dashed series draw dashed.
-pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &UiPlotData) {
+pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &PlotData) {
     Plot::new((id_salt, plot.title.as_str()))
         .legend(Legend::default())
         .x_axis_label(&plot.x_label)

@@ -25,7 +25,7 @@ use crate::{
     Scenario,
     report::{
         InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, ScenarioReport,
+        RadiationPattern3D, Report,
     },
     rf_math::{
         C0_SI, compute_port_spectrum, microstrip_hammerstad_jensen, recommended_gaussian_pulse,
@@ -530,7 +530,7 @@ impl Scenario for PatchAntennaScenario {
         self.waveform.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
         let f_balanis_ghz = self.spec.balanis_fr_hz() * 1e-9;
         let sz = self.grid_size;
 
@@ -574,7 +574,7 @@ impl Scenario for PatchAntennaScenario {
             .clone();
 
         let Some((freqs_ghz, s11_db, v_t)) = band else {
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Stepping {current_step}/{} (collecting port samples & GPU NTFF DFT)...",
                     self.spec.recommended_steps
@@ -745,7 +745,7 @@ impl Scenario for PatchAntennaScenario {
             self.spec.recommended_steps
         );
 
-        ScenarioReport {
+        Report {
             summary,
             info,
             metrics,

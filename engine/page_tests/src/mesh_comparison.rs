@@ -14,9 +14,9 @@ use egui::{Align, Color32, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 
-use visualiser_ui::ui::Tone;
+use visualiser_ui::ui::{self, MetricRow, Tone};
 
-use crate::report_view::{self, run_state_tone};
+use crate::run_state_view::run_state_tone;
 use crate::scenario_ui::ScenarioRunState;
 
 /// The catalogue category holding the meshes of the terminated line.
@@ -350,7 +350,12 @@ fn render_state(ui: &mut egui::Ui, state: &ScenarioRunState) {
 pub fn render_checks(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let points: Vec<MeshConvergencePoint> = rows.iter().filter_map(|r| r.point.cloned()).collect();
     let checks = mesh_convergence_checks(&points);
-    report_view::metrics_table(ui, "mesh_comparison:checks", "Across meshes", &checks);
+    ui::metrics_table(
+        ui,
+        "mesh_comparison:checks",
+        "Across meshes",
+        checks.iter().map(MetricRow::from),
+    );
 }
 
 /// `Z0` against the cell size at the conductors: the graded sweep with its extrapolation to zero,

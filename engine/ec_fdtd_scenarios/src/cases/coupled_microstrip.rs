@@ -23,7 +23,7 @@ use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::{conductor, substrate};
 use crate::{
     Scenario, reflection_steps,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
         C0_SI, CoupledMicrostripAnalytics, TwoPortNetworkResult,
         coupled_microstrip_kirschning_jensen, extract_two_port_network, median,
@@ -697,7 +697,7 @@ impl Scenario for CoupledMicrostripScenario {
         }
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let (va1, _) = self.port_a1.extract_vi_from_history();
         let (vb1, _) = self.port_b1.extract_vi_from_history();
         let (va2, _) = self.port_a2.extract_vi_from_history();
@@ -761,7 +761,7 @@ impl Scenario for CoupledMicrostripScenario {
         }];
 
         if n < 180 {
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Collecting coupled-line waveforms ({n}/{} steps)...",
                     self.recommended_steps()
@@ -1045,7 +1045,7 @@ impl Scenario for CoupledMicrostripScenario {
             _ => "Awaiting sufficient spectral energy in passband...".to_owned(),
         };
 
-        ScenarioReport {
+        Report {
             summary: summary_text,
             info,
             metrics,

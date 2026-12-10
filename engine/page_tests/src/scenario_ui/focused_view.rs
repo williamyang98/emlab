@@ -3,12 +3,11 @@
 use ec_fdtd_scenarios::ScenarioId;
 use visualiser_ui::{
     driver::SimSource,
-    ui::{self, Tone},
+    ui::{self, MetricRow, Tone},
 };
 
 use super::{MESH_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState};
 use crate::mesh_comparison::{self, MeshRow};
-use crate::report_view;
 
 use super::config_editor::render_config_editor;
 
@@ -99,7 +98,7 @@ impl ScenarioDriver {
                     .id_salt("scenario_driver:metrics")
                     .default_open(true)
                     .show(ui, |ui| {
-                        report_view::overall_badge(ui, &self.last_report);
+                        ui::overall_badge(ui, self.last_report.metrics.iter().map(|m| m.status));
                         if !self.last_report.summary.is_empty() {
                             ui.small(&self.last_report.summary);
                         }
@@ -107,11 +106,11 @@ impl ScenarioDriver {
                         if self.last_report.metrics.is_empty() {
                             ui.weak("Press Start to record probes and evaluate metrics.");
                         } else {
-                            report_view::metrics_table(
+                            ui::metrics_table(
                                 ui,
                                 "scenario_driver:metrics_grid",
                                 "Metric",
-                                &self.last_report.metrics,
+                                self.last_report.metrics.iter().map(MetricRow::from),
                             );
                         }
                     });

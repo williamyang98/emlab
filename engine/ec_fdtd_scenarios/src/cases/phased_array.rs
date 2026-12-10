@@ -22,7 +22,7 @@ use crate::{
     Scenario,
     report::{
         InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, ScenarioReport,
+        RadiationPattern3D, Report,
     },
     rf_math::{C0_SI, Complex64},
 };
@@ -729,7 +729,7 @@ impl Scenario for PhasedArrayScenario {
         }
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let histories: Vec<Vec<ProbeSample<f32>>> =
             self.arc_probes.iter().map(ProbeHandle::history).collect();
         let n_samples = histories.iter().map(Vec::len).min().unwrap_or(0);
@@ -880,7 +880,7 @@ impl Scenario for PhasedArrayScenario {
                     format!("{g:+.1}° (±4.0°)"),
                 ));
             }
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Collecting steady-state cycles ({n_samples}/{} steps)…",
                     self.total_steps
@@ -1019,7 +1019,7 @@ impl Scenario for PhasedArrayScenario {
             self.spec.label, main_deg
         );
 
-        ScenarioReport {
+        Report {
             summary,
             info,
             metrics,

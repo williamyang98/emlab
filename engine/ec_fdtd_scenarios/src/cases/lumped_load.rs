@@ -15,7 +15,7 @@ use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::substrate;
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
         Complex64, bipolar_gaussian_pulse, compute_port_spectrum, median,
         microstrip_hammerstad_jensen,
@@ -358,7 +358,7 @@ impl Scenario for LumpedLoadScenario {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let (v, i) = self.port1.extract_vi_from_history();
         let n = v.len();
         let expected_gamma = self.spec.load.expected_gamma_mag(self.z0_hj);
@@ -394,7 +394,7 @@ impl Scenario for LumpedLoadScenario {
         }];
 
         if n < 300 {
-            return ScenarioReport {
+            return Report {
                 summary: format!("Waiting for load reflection ({n} / 300 steps)..."),
                 info,
                 metrics: vec![MetricCheck::pending(
@@ -448,7 +448,7 @@ impl Scenario for LumpedLoadScenario {
             passed,
         )];
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "{}: |Γ|={med_gamma:.3} vs {expected_gamma:.3} ({n} steps)",
                 self.spec.load.label()

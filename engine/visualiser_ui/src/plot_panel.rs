@@ -1,78 +1,7 @@
-//! Report data (metrics, info rows, cartesian and polar plots) shown by the workbench, and the
-//! polar radiation-pattern renderer. The badge, metric table and plot tabs live in [`crate::ui`].
+//! The polar radiation-pattern renderer and its view settings. The report types it draws live in
+//! [`crate::report`]; the badge, metric table and plot tabs live in [`crate::ui`].
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum UiMetricStatus {
-    Pending,
-    Pass,
-    Fail,
-}
-
-#[derive(Clone, Debug)]
-pub struct UiMetricCheck {
-    pub name: String,
-    pub measured: String,
-    pub expected: String,
-    pub error: String,
-    pub status: UiMetricStatus,
-}
-
-#[derive(Clone, Debug)]
-pub struct UiPlotSeries {
-    pub name: String,
-    pub points: Vec<[f64; 2]>,
-    pub dashed: bool,
-}
-
-#[derive(Clone, Debug)]
-pub struct UiPlotData {
-    pub title: String,
-    pub x_label: String,
-    pub y_label: String,
-    pub series: Vec<UiPlotSeries>,
-}
-
-#[derive(Clone, Debug)]
-pub struct UiInfoRow {
-    pub label: String,
-    pub value: String,
-}
-
-/// Generic diagnostic report (summary, key-value info, pass/fail metrics, and 2D plot curves).
-#[derive(Clone, Debug, Default)]
-pub struct UiReport {
-    pub summary: String,
-    pub info: Vec<UiInfoRow>,
-    pub metrics: Vec<UiMetricCheck>,
-    pub plots: Vec<UiPlotData>,
-}
-
-impl UiReport {
-    pub fn is_empty(&self) -> bool {
-        self.summary.is_empty()
-            && self.info.is_empty()
-            && self.metrics.is_empty()
-            && self.plots.is_empty()
-    }
-}
-
-/// One curve on a 2D polar radiation pattern plot (`[angle_deg, value_dbi]`).
-#[derive(Clone, Debug)]
-pub struct UiPolarSeries {
-    pub name: String,
-    pub points_deg_dbi: Vec<[f64; 2]>,
-    pub dashed: bool,
-}
-
-/// 2D polar radiation pattern plot rendered via `egui::Painter`.
-#[derive(Clone, Debug)]
-pub struct UiPolarPlotData {
-    pub title: String,
-    pub unit_label: String,
-    pub floor_db: f64,
-    pub ceil_db: Option<f64>,
-    pub series: Vec<UiPolarSeries>,
-}
+use crate::report::PolarPlotData;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolarScaleMode {
@@ -175,7 +104,7 @@ fn sample_polar_series(points: &[[f64; 2]], query_deg: f64) -> Option<f64> {
 /// `-90°` (`270°`) at left.
 pub fn render_polar_plot(
     ui: &mut egui::Ui,
-    plot: &UiPolarPlotData,
+    plot: &PolarPlotData,
     state: &mut PolarPlotState,
 ) {
     ui.horizontal(|ui| {

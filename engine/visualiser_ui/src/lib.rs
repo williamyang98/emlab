@@ -15,3 +15,6 @@ pub mod scene_viewport;
 pub mod shaders;
 pub mod ui;
 pub mod volume_viewer;
+
+/// Report data drawn by the workbench: metrics, info rows, plots and radiation patterns.
+pub use sim_report as report;

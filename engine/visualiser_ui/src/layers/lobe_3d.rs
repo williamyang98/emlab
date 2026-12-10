@@ -11,7 +11,8 @@ use gpu_common::GpuStream;
 use crate::{
     camera::Camera3D,
     frame::WorldFrame,
-    lobe_viewer::{LobeScaleMode, RadiationPattern3DData, build_lobe_mesh},
+    lobe_viewer::{LobeScaleMode, build_lobe_mesh},
+    report::RadiationPattern3D,
     shaders::shader_radiation_lobe::{LobeUniforms, LobeVertex, ShaderRadiationLobe},
 };
 
@@ -28,7 +29,7 @@ pub struct Lobe3DLayer {
     pub size_scale: f32,
     pub show_contours: bool,
     pub contour_step_db: f32,
-    pattern: Option<RadiationPattern3DData>,
+    pattern: Option<RadiationPattern3D>,
     mesh_vertices: Vec<LobeVertex>,
     mesh_indices: Vec<u32>,
     floor_db: f64,
@@ -70,7 +71,7 @@ impl Default for Lobe3DLayer {
 }
 
 impl Lobe3DLayer {
-    pub fn set_pattern(&mut self, pattern: Option<RadiationPattern3DData>) {
+    pub fn set_pattern(&mut self, pattern: Option<RadiationPattern3D>) {
         if self.pattern != pattern {
             self.pattern = pattern;
             self.mesh_dirty = true;
@@ -78,7 +79,7 @@ impl Lobe3DLayer {
         }
     }
 
-    pub fn pattern(&self) -> Option<&RadiationPattern3DData> {
+    pub fn pattern(&self) -> Option<&RadiationPattern3D> {
         self.pattern.as_ref()
     }
 

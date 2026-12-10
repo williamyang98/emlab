@@ -10,8 +10,9 @@ use visualise_running::visualiser_ui::{
     camera::Camera3D,
     ec_fdtd_3d_viewer::Quantity,
     layers::{Lobe3DLayer, OverlayLayer, Slice3DLayer, VolumeLayer},
-    lobe_viewer::{LobeScaleMode, RadiationPattern3DData},
+    lobe_viewer::LobeScaleMode,
     overlays::SceneOverlay,
+    report::RadiationPattern3D,
 };
 
 use crate::{
@@ -265,7 +266,7 @@ pub(crate) fn far_field_to_pattern_3d(
     freq_idx: usize,
     title: Option<String>,
     origin: Option<(f32, f32, f32)>,
-) -> PyResult<RadiationPattern3DData> {
+) -> PyResult<RadiationPattern3D> {
     if n_theta < 2 || n_phi < 3 {
         return Err(PyValueError::new_err(
             "n_theta must be >= 2 and n_phi must be >= 3",
@@ -298,7 +299,7 @@ pub(crate) fn far_field_to_pattern_3d(
     let phi_rad: Vec<f64> = (0..n_phi)
         .map(|ip| 2.0 * std::f64::consts::PI * (ip as f64) / ((n_phi - 1) as f64))
         .collect();
-    Ok(RadiationPattern3DData {
+    Ok(RadiationPattern3D {
         title: title.unwrap_or_else(|| format!("3D Radiation Lobe @ {:.2} GHz", freq_hz * 1e-9)),
         freq_hz,
         n_theta,

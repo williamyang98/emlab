@@ -10,11 +10,12 @@ use super::{
 };
 use crate::{
     overlays::{OverlayVisibility, SceneOverlay},
-    plot_panel::{PolarPlotState, UiPolarPlotData, UiReport},
+    plot_panel::PolarPlotState,
+    report::{PolarPlotData, Report},
 };
 
 /// Whether `report` has anything for [`metrics_tab`] to show.
-pub fn has_metrics(report: &UiReport) -> bool {
+pub fn has_metrics(report: &Report) -> bool {
     !report.summary.is_empty() || !report.info.is_empty() || !report.metrics.is_empty()
 }
 
@@ -42,7 +43,7 @@ pub fn setup_tab(
 }
 
 /// The report's summary, info rows and metric checks under an overall pass/fail badge.
-pub fn metrics_tab(ui: &mut Ui, report: &UiReport) {
+pub fn metrics_tab(ui: &mut Ui, report: &Report) {
     egui::ScrollArea::vertical()
         .id_salt("workbench:metrics_scroll")
         .show(ui, |ui| {
@@ -79,8 +80,8 @@ pub fn metrics_tab(ui: &mut Ui, report: &UiReport) {
 /// One tab per cartesian plot, then per polar plot. `selected` is clamped to the plots shown.
 pub fn plots_tab(
     ui: &mut Ui,
-    report: Option<&UiReport>,
-    polar_plots: &[UiPolarPlotData],
+    report: Option<&Report>,
+    polar_plots: &[PolarPlotData],
     selected: &mut usize,
     polar_state: &mut PolarPlotState,
 ) {

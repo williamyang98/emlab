@@ -7,11 +7,11 @@ use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
     camera::Camera3D,
     layers::{Lobe3DLayer, OverlayLayer, SceneComposer, SceneLayer, Slice3DLayer, VolumeLayer},
-    lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
+    report::RadiationPattern3D,
 };
 
-fn synthetic_pattern() -> RadiationPattern3DData {
+fn synthetic_pattern() -> RadiationPattern3D {
     let n_theta = 19;
     let n_phi = 37;
     let theta_rad: Vec<f64> = (0..n_theta)
@@ -28,7 +28,7 @@ fn synthetic_pattern() -> RadiationPattern3DData {
             directivity_dbi.push(dbi);
         }
     }
-    RadiationPattern3DData {
+    RadiationPattern3D {
         title: "Test Patch Lobe".to_owned(),
         freq_hz: 10.0e9,
         n_theta,

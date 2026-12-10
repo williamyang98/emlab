@@ -16,7 +16,7 @@ use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::{conductor, substrate};
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
         MicrostripAnalytics, TwoPortNetworkResult, cascaded_line_sparams,
         extract_two_port_network, microstrip_hammerstad_jensen, recommended_gaussian_pulse,
@@ -386,7 +386,7 @@ impl Scenario for SteppedMicrostripScenario {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let (v1, i1) = self.port1.extract_vi_from_history();
         let (v2, i2) = self.port2.extract_vi_from_history();
         let n = v1.len().min(v2.len());
@@ -435,7 +435,7 @@ impl Scenario for SteppedMicrostripScenario {
         }];
 
         if n < 300 {
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Stepped-impedance ringdown ({n} / 300 steps before S-params)..."
                 ),
@@ -563,7 +563,7 @@ impl Scenario for SteppedMicrostripScenario {
             ),
         ];
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "Stepped microstrip ({n} steps, max |S11| err={max_s11_err:.3}, max |S21| err={max_s21_err:.3})"
             ),

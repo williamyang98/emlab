@@ -20,7 +20,7 @@ use ndarray::s;
 
 use crate::{
     Scenario, reflection_steps,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
 };
 
 const CPML_LINE_PULSE_STEPS: usize = 181;
@@ -289,7 +289,7 @@ impl Scenario for CpmlLineScenario {
         }
     }
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
         let int_v_hist = self.int_v.history();
         let int_i_hist = self.int_i.history();
         let all_v_hist = self.all_v.history();
@@ -323,7 +323,7 @@ impl Scenario for CpmlLineScenario {
         ];
 
         if n < 5 {
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Launching pulse along {:?}-axis ({current_step}/{target_steps})...",
                     self.spec.axis
@@ -454,7 +454,7 @@ impl Scenario for CpmlLineScenario {
             },
         ];
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "{:?}-axis CPML decay ({current_step}/{target_steps} steps, E_int={final_int_v_db:.1} dB, H_int={final_int_i_db:.1} dB, E_all={final_all_v_db:.1} dB)",
                 self.spec.axis

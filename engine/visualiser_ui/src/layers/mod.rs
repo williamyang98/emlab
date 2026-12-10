@@ -31,8 +31,8 @@ use gpu_common::GpuStream;
 use crate::{
     camera::Camera3D,
     frame::WorldFrame,
-    lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
+    report::RadiationPattern3D,
     scene_pack::grid_bounds_f32,
     shaders::VIEW_DEPTH_FORMAT,
 };
@@ -292,7 +292,7 @@ impl SceneComposer {
         }
     }
 
-    pub fn set_radiation_pattern(&mut self, pattern: Option<RadiationPattern3DData>) {
+    pub fn set_radiation_pattern(&mut self, pattern: Option<RadiationPattern3D>) {
         for layer in &mut self.layers {
             if let SceneLayer::Lobe3D(l) = layer {
                 l.set_pattern(pattern.clone());

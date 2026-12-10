@@ -26,7 +26,7 @@ use crate::{
     cases::phased_array::ArrayTaper,
     report::{
         InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, ScenarioReport,
+        RadiationPattern3D, Report,
     },
     rf_math::{C0_SI, Complex64},
 };
@@ -599,7 +599,7 @@ impl Scenario for PlanarPhasedArrayScenario {
         }
     }
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
         let size = self.grid_size;
         let (bx, by) = self.spec.progressive_phases_rad();
         let info = vec![
@@ -692,7 +692,7 @@ impl Scenario for PlanarPhasedArrayScenario {
                     ),
                 );
             }
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Stepping {current_step}/{} (accumulating GPU NTFF 3D/cut phasors)…",
                     self.total_steps
@@ -927,7 +927,7 @@ impl Scenario for PlanarPhasedArrayScenario {
             "{} ({current_step} steps | θ_peak={theta_peak_deg:+.1}°, φ_peak={phi_peak_deg:.1}°, D_max={d_max:.2} dBi, FBR={fbr_db:.1} dB)",
             self.spec.label
         );
-        ScenarioReport {
+        Report {
             summary,
             info,
             metrics,

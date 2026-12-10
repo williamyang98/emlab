@@ -13,7 +13,7 @@ use gpu_common::GpuStream;
 
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     setups::{
         DifferentialPairConfig, DipoleConfig, MicrostripBoard, MicrostripPairGeometry,
         SingleEndedPairConfig, create_dipole,
@@ -136,7 +136,7 @@ impl Scenario for DipoleScenario {
         self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp())
     }
 
-    fn evaluate(&self, current_step: usize, _dt: f64) -> ScenarioReport {
+    fn evaluate(&self, current_step: usize, _dt: f64) -> Report {
         let obs_hist = self.obs_probe.history();
         let energy_hist = self.energy_probe.history();
         let n = obs_hist.len().min(energy_hist.len());
@@ -183,7 +183,7 @@ impl Scenario for DipoleScenario {
         ];
 
         if n < 10 {
-            return ScenarioReport {
+            return Report {
                 summary: format!("Collecting dipole samples ({n} / {target_steps})..."),
                 info,
                 metrics: vec![
@@ -289,7 +289,7 @@ impl Scenario for DipoleScenario {
             },
         ];
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "Dipole radiation ({n} samples, peak={peak_obs:.2e} V, decay={final_db:.1} dB)"
             ),
@@ -442,7 +442,7 @@ impl Scenario for SingleEndedMicrostripScenario {
         self.config.source_amplitude * (-arg * (-0.5 * arg * arg).exp())
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let under_hist = self.under_probe.history();
         let off_hist = self.off_probe.history();
         let n = under_hist.len().min(off_hist.len());
@@ -463,7 +463,7 @@ impl Scenario for SingleEndedMicrostripScenario {
         ];
 
         if n < 20 {
-            return ScenarioReport {
+            return Report {
                 summary: format!("Propagating pulse along trace ({n} samples)..."),
                 info,
                 metrics: vec![
@@ -532,7 +532,7 @@ impl Scenario for SingleEndedMicrostripScenario {
             ],
         }];
 
-        ScenarioReport {
+        Report {
             summary: format!("Single-ended microstrip ({n} steps, confinement={ratio:.1}×)"),
             info,
             metrics,
@@ -623,7 +623,7 @@ impl Scenario for DifferentialPairScenario {
         if source_idx == 0 { pulse } else { -pulse }
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let pos_hist = self.pos_probe.history();
         let neg_hist = self.neg_probe.history();
         let mid_hist = self.mid_probe.history();
@@ -646,7 +646,7 @@ impl Scenario for DifferentialPairScenario {
         ];
 
         if n < 20 {
-            return ScenarioReport {
+            return Report {
                 summary: format!("Propagating differential pulse ({n} samples)..."),
                 info,
                 metrics: vec![
@@ -721,7 +721,7 @@ impl Scenario for DifferentialPairScenario {
             ],
         }];
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "Differential pair ({n} steps, antisym={rel_antisym:.1e}, mid={rel_mid:.1e})"
             ),

@@ -6,8 +6,8 @@ use ec_fdtd_3d::grid::FieldData;
 use visualiser_ui::{
     driver::{SimSource, SourceEvents, SourceStatus},
     geometry_inspector::SceneGeometry,
-    lobe_viewer::RadiationPattern3DData,
     overlays::SceneOverlay,
+    report::RadiationPattern3D,
 };
 
 use super::{
@@ -71,20 +71,8 @@ impl SimSource for ScenarioDriver {
         geometry
     }
 
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
-        self.last_radiation_pattern
-            .as_ref()
-            .map(|p| RadiationPattern3DData {
-                title: p.title.clone(),
-                freq_hz: p.freq_hz,
-                n_theta: p.n_theta,
-                n_phi: p.n_phi,
-                theta_rad: p.theta_rad.clone(),
-                phi_rad: p.phi_rad.clone(),
-                directivity_dbi: p.directivity_dbi.clone(),
-                radiated_power_w: p.radiated_power_w,
-                origin: p.origin,
-            })
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        self.last_radiation_pattern.clone()
     }
 
     fn set_running(&mut self, running: bool) {

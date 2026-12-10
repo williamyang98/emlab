@@ -11,26 +11,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use cgmath::{InnerSpace, Matrix4, Point3, Vector3, Vector4};
 
+use crate::report::RadiationPattern3D;
 use crate::shaders::shader_radiation_lobe::{LobeUniforms, LobeVertex, ShaderRadiationLobe};
 
 static NEXT_LOBE_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Full-sphere 3D far-field directivity grid passed into [`RadiationLobeViewer`].
-#[derive(Clone, Debug, PartialEq)]
-pub struct RadiationPattern3DData {
-    pub title: String,
-    pub freq_hz: f64,
-    pub n_theta: usize,
-    pub n_phi: usize,
-    pub theta_rad: Vec<f64>,
-    pub phi_rad: Vec<f64>,
-    /// Row-major `[it * n_phi + ip]` directivity in dBi.
-    pub directivity_dbi: Vec<f64>,
-    pub radiated_power_w: f64,
-    /// Optional 3D origin in grid-cell coordinates (e.g. NTFF Huygens box center).
-    /// When `None`, `Lobe3DLayer` falls back to the FDTD grid center (`0.5 * grid_size`).
-    pub origin: Option<[f32; 3]>,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LobeScaleMode {
@@ -111,7 +95,7 @@ impl LobeOrbitCamera {
 /// Builds a smooth triangle mesh with averaged seam/pole normals from a `(n_theta × n_phi)`
 /// directivity grid. Returns `(vertices, indices, floor_db, ceil_db, d_max)`.
 pub(crate) fn build_lobe_mesh(
-    pattern: &RadiationPattern3DData,
+    pattern: &RadiationPattern3D,
     scale_mode: LobeScaleMode,
     dynamic_range_db: f64,
 ) -> (Vec<LobeVertex>, Vec<u32>, f64, f64, f64) {
@@ -312,7 +296,7 @@ pub struct RadiationLobeViewer {
     show_contours: bool,
     contour_step_db: f32,
     show_axes: bool,
-    pattern: Option<RadiationPattern3DData>,
+    pattern: Option<RadiationPattern3D>,
     mesh_vertices: Vec<LobeVertex>,
     mesh_indices: Vec<u32>,
     floor_db: f64,
@@ -367,7 +351,7 @@ impl RadiationLobeViewer {
         self.sync_renderer(renderer);
     }
 
-    pub fn set_pattern(&mut self, pattern: Option<RadiationPattern3DData>) {
+    pub fn set_pattern(&mut self, pattern: Option<RadiationPattern3D>) {
         if self.pattern != pattern {
             self.pattern = pattern;
             self.mesh_dirty = true;
@@ -711,7 +695,7 @@ fn turbo_rgb_u8(x_in: f32) -> [u8; 3] {
 mod tests {
     use super::*;
 
-    fn synthetic_dipole_pattern(n_theta: usize, n_phi: usize) -> RadiationPattern3DData {
+    fn synthetic_dipole_pattern(n_theta: usize, n_phi: usize) -> RadiationPattern3D {
         let mut theta_rad = Vec::with_capacity(n_theta);
         let mut phi_rad = Vec::with_capacity(n_phi);
         let mut directivity_dbi = Vec::with_capacity(n_theta * n_phi);
@@ -728,7 +712,7 @@ mod tests {
                 directivity_dbi.push(dbi);
             }
         }
-        RadiationPattern3DData {
+        RadiationPattern3D {
             title: "Synthetic Broadside Lobe".to_owned(),
             freq_hz: 10.0e9,
             n_theta,

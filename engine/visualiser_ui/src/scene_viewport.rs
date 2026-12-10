@@ -21,8 +21,9 @@ use crate::{
     ec_fdtd_3d_viewer::Quantity,
     frame::WorldFrame,
     layers::{SceneComposer, SceneLayer},
-    lobe_viewer::{LobeScaleMode, RadiationPattern3DData},
+    lobe_viewer::LobeScaleMode,
     overlays::{OverlayVisibility, SceneOverlay},
+    report::RadiationPattern3D,
     shaders::shader_scene_blit::ShaderSceneBlit,
 };
 
@@ -262,7 +263,7 @@ impl SceneViewport {
         }
     }
 
-    pub fn set_radiation_pattern(&mut self, pattern: Option<RadiationPattern3DData>) {
+    pub fn set_radiation_pattern(&mut self, pattern: Option<RadiationPattern3D>) {
         if let Ok(mut c) = self.composer.lock() {
             c.set_radiation_pattern(pattern);
         }

@@ -8,7 +8,6 @@ use visualiser_ui::{
 
 use super::{FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState};
 use crate::mesh_comparison::{self, MeshRow};
-use crate::report_view;
 
 impl WorkbenchPage for ScenarioDriver {
     fn take_focus_requests(&mut self) -> Vec<TabId> {
@@ -152,7 +151,7 @@ impl ScenarioDriver {
                 true,
             );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                report_view::overall_badge(ui, &self.last_report);
+                ui::overall_badge(ui, self.last_report.metrics.iter().map(|m| m.status));
                 ui.weak(format!("{} samples", self.recorded_samples()));
             });
         });
@@ -161,22 +160,20 @@ impl ScenarioDriver {
         let id_salt = format!("scenario_plot:{:?}", self.selected_id);
         let idx = self.selected_plot_idx;
         if let Some(plot) = self.last_report.plots.get(idx) {
-            let plot = report_view::ui_plot(plot);
             ui::plot_view(
                 ui,
                 id_salt,
-                PlotItem::Cartesian(&plot),
+                PlotItem::Cartesian(plot),
                 &mut self.polar_plot_state,
             );
         } else if let Some(polar) = idx
             .checked_sub(n_cartesian)
             .and_then(|i| self.last_polar_plots.get(i))
         {
-            let polar = report_view::ui_polar_plot(polar);
             ui::plot_view(
                 ui,
                 id_salt,
-                PlotItem::Polar(&polar),
+                PlotItem::Polar(polar),
                 &mut self.polar_plot_state,
             );
         } else {

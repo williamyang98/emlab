@@ -6,9 +6,8 @@ use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::{
     geometry_inspector::SceneGeometry,
-    lobe_viewer::RadiationPattern3DData,
     overlays::SceneOverlay,
-    plot_panel::{UiPolarPlotData, UiReport},
+    report::{PolarPlotData, RadiationPattern3D, Report},
     ui::{Actions, TabId, TabSpec},
 };
 
@@ -55,7 +54,7 @@ pub trait SimSource {
     }
 
     /// A full-sphere far-field directivity pattern, drawn by the scene's lobe layer.
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
         None
     }
 
@@ -69,12 +68,12 @@ pub trait SimSource {
 
     /// Diagnostics for the Metrics tab (summary, info rows, metric checks) and the Plots tab
     /// (its cartesian plots).
-    fn report(&self) -> Option<&UiReport> {
+    fn report(&self) -> Option<&Report> {
         None
     }
 
     /// Polar plots, shown in the Plots tab after the report's cartesian plots.
-    fn polar_plots(&self) -> &[UiPolarPlotData] {
+    fn polar_plots(&self) -> &[PolarPlotData] {
         &[]
     }
 

@@ -26,7 +26,7 @@ use crate::{
     Scenario,
     line_mesh::{LineFeatures, line_mesher},
     materials::substrate,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
         C0_SI, Complex64, compute_port_spectrum, median, microstrip_hammerstad_jensen,
         recommended_gaussian_pulse,
@@ -469,7 +469,7 @@ impl Scenario for TerminatedLineScenario {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let [(v1, i1), (v2, i2)] = [0, 1].map(|k| self.ports[k].extract_vi_from_history());
         let n = v1.len().min(v2.len());
         let tolerance = self.spec.z0_tolerance();
@@ -510,7 +510,7 @@ impl Scenario for TerminatedLineScenario {
 
         if n < self.pulse.len() {
             *self.measurement() = Measurement::default();
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "{}: running the line down ({n} / {} steps)...",
                     self.spec.label(),
@@ -597,7 +597,7 @@ impl Scenario for TerminatedLineScenario {
             rang_down,
         );
 
-        ScenarioReport {
+        Report {
             summary: match z0 {
                 Some(z) => format!(
                     "{}: Z0 = {z:.2} Ω vs {:.2} Ω Hammerstad-Jensen ({:+.1}%)",

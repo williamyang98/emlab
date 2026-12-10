@@ -1,7 +1,7 @@
 //! Non-blocking probe readback: flushing samples, draining tickets, and re-evaluating the report.
 
 use ec_fdtd_3d::FarFieldResult;
-use ec_fdtd_scenarios::report::{MetricStatus, ScenarioReport};
+use ec_fdtd_scenarios::report::{MetricStatus, Report};
 
 use super::{ScenarioDriver, ScenarioRunState, scenario_index};
 
@@ -24,8 +24,8 @@ impl ScenarioDriver {
             .any(|p| p.in_flight_batches() > 0)
     }
 
-    /// Asynchronously flushes and reads GPU probes, refreshing [`ScenarioReport`].
-    pub async fn refresh_report(&mut self) -> &ScenarioReport {
+    /// Asynchronously flushes and reads GPU probes, refreshing [`Report`].
+    pub async fn refresh_report(&mut self) -> &Report {
         self.pending_flush_tickets.clear();
         self.pending_ntff_tickets.clear();
         self.pending_ntff_results.clear();
@@ -34,7 +34,7 @@ impl ScenarioDriver {
         &self.last_report
     }
 
-    pub(super) fn apply_evaluated_report(&mut self, report: ScenarioReport, allow_finalize: bool) {
+    pub(super) fn apply_evaluated_report(&mut self, report: Report, allow_finalize: bool) {
         let samples = self.recorded_samples();
         let cur_step = self.built.sim.current_step();
         self.last_readback_samples = samples;

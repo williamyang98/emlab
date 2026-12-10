@@ -3,7 +3,7 @@
 use ec_fdtd_scenarios::{
     ScenarioId,
     cases::terminated_line::MeshConvergencePoint,
-    report::{MetricStatus, PolarPlotData, RadiationPattern3D, ScenarioReport},
+    report::{MetricStatus, PolarPlotData, RadiationPattern3D, Report},
 };
 
 /// Execution state for one scenario inside the validation suite dashboard.
@@ -21,14 +21,14 @@ pub enum ScenarioRunState {
     Error(String),
 }
 
-/// Cached run status and latest evaluated [`ScenarioReport`] for one built-in scenario.
+/// Cached run status and latest evaluated [`Report`] for one built-in scenario.
 #[derive(Clone, Debug)]
 pub struct ScenarioRunRecord {
     pub id: ScenarioId,
     pub state: ScenarioRunState,
     pub steps_completed: usize,
     pub target_steps: usize,
-    pub report: Option<ScenarioReport>,
+    pub report: Option<Report>,
     pub polar_plots: Vec<PolarPlotData>,
     pub radiation_pattern: Option<RadiationPattern3D>,
     /// What a mesh-convergence scenario measured, for comparing meshes.

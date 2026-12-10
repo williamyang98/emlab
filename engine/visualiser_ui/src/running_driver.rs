@@ -13,9 +13,8 @@ use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 use crate::{
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
-    lobe_viewer::RadiationPattern3DData,
     overlays::SceneOverlay,
-    plot_panel::{UiPolarPlotData, UiReport},
+    report::{PolarPlotData, RadiationPattern3D, Report},
 };
 
 /// Live running-simulation inspector backend for `visualise_running`.
@@ -29,9 +28,9 @@ pub struct RunningSimDriver {
     overlay: SceneOverlay,
     suggested_z: usize,
     current_step: usize,
-    report: UiReport,
-    polar_plots: Vec<UiPolarPlotData>,
-    radiation_pattern: Option<RadiationPattern3DData>,
+    report: Report,
+    polar_plots: Vec<PolarPlotData>,
+    radiation_pattern: Option<RadiationPattern3D>,
     grid_rebind_needed: bool,
     /// The declared scene and mesh the caller attached with [`Self::set_scene_geometry`].
     geometry: Option<Arc<SceneGeometry>>,
@@ -55,7 +54,7 @@ impl RunningSimDriver {
             overlay,
             suggested_z: z,
             current_step: sim.current_step(),
-            report: UiReport::default(),
+            report: Report::default(),
             polar_plots: Vec::new(),
             radiation_pattern: None,
             grid_rebind_needed: false,
@@ -128,20 +127,20 @@ impl RunningSimDriver {
         &self.overlay
     }
 
-    pub fn set_report(&mut self, report: UiReport) {
+    pub fn set_report(&mut self, report: Report) {
         self.report = report;
     }
 
-    pub fn set_polar_plots(&mut self, polar_plots: Vec<UiPolarPlotData>) {
+    pub fn set_polar_plots(&mut self, polar_plots: Vec<PolarPlotData>) {
         self.polar_plots = polar_plots;
     }
 
-    pub fn set_radiation_pattern_3d(&mut self, pattern: Option<RadiationPattern3DData>) {
+    pub fn set_radiation_pattern_3d(&mut self, pattern: Option<RadiationPattern3D>) {
         self.radiation_pattern = pattern;
     }
 
     pub fn clear_report(&mut self) {
-        self.report = UiReport::default();
+        self.report = Report::default();
         self.polar_plots.clear();
         self.radiation_pattern = None;
     }
@@ -173,7 +172,7 @@ impl SimSource for RunningSimDriver {
         Some(&self.overlay)
     }
 
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
         self.radiation_pattern.clone()
     }
 
@@ -181,11 +180,11 @@ impl SimSource for RunningSimDriver {
         self.geometry.clone()
     }
 
-    fn report(&self) -> Option<&UiReport> {
+    fn report(&self) -> Option<&Report> {
         (!self.report.is_empty()).then_some(&self.report)
     }
 
-    fn polar_plots(&self) -> &[UiPolarPlotData] {
+    fn polar_plots(&self) -> &[PolarPlotData] {
         &self.polar_plots
     }
 

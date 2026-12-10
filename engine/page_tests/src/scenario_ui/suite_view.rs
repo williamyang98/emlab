@@ -5,7 +5,7 @@ use visualiser_ui::ui::{self, Tone};
 
 use super::{ScenarioDriver, ScenarioRunState, SuiteFilter};
 use crate::mesh_comparison;
-use crate::report_view;
+use crate::run_state_view;
 
 impl ScenarioDriver {
     pub(super) fn render_suite_overview(&mut self, ui: &mut egui::Ui) {
@@ -172,7 +172,7 @@ impl ScenarioDriver {
 
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            report_view::run_state_badge(ui, &rec.state);
+                            run_state_view::run_state_badge(ui, &rec.state);
                             if ui
                                 .add(
                                     egui::Button::new(egui::RichText::new(rec.id.label()).strong())

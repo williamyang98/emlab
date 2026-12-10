@@ -16,7 +16,7 @@ use visualiser_ui::{
         WorkbenchPage,
     },
     overlays::{OverlayHighlight, OverlayVisibility},
-    plot_panel::{UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport},
+    report::{InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries, Report},
     running_driver::RunningSimDriver,
     ui::{Dock, TabId},
 };
@@ -297,24 +297,24 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     assert!(driver.report().is_none());
 
     // Optional user diagnostics & plot
-    driver.set_report(UiReport {
+    driver.set_report(Report {
         summary: "Custom diagnostic".to_owned(),
-        info: vec![UiInfoRow {
+        info: vec![InfoRow {
             label: "Mode".to_owned(),
             value: "Live".to_owned(),
         }],
-        metrics: vec![UiMetricCheck {
+        metrics: vec![MetricCheck {
             name: "Peak Vz".to_owned(),
             measured: "0.42 V".to_owned(),
             expected: "> 0".to_owned(),
             error: "0%".to_owned(),
-            status: UiMetricStatus::Pass,
+            status: MetricStatus::Pass,
         }],
-        plots: vec![UiPlotData {
+        plots: vec![PlotData {
             title: "V(t)".to_owned(),
             x_label: "Step".to_owned(),
             y_label: "V".to_owned(),
-            series: vec![UiPlotSeries {
+            series: vec![PlotSeries {
                 name: "near_vz".to_owned(),
                 points: vec![[0.0, 0.0], [1.0, 0.5], [2.0, 0.2]],
                 dashed: false,

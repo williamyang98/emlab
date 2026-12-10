@@ -15,7 +15,7 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -120,7 +120,7 @@ impl Scenario for LumpedRcScenario {
         self.spec.step_current_a
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let hist = self.probe.history();
         let n = hist.len();
         let r = self.spec.r_ohms as f64;
@@ -190,7 +190,7 @@ impl Scenario for LumpedRcScenario {
             MetricCheck::pending("Steady-state Ohm's law", format!("{v_ss_expected:.2} V"))
         };
 
-        ScenarioReport {
+        Report {
             summary: format!("Lumped RC ({n} steps, τ={:.1} ps)", tau * 1e12),
             info,
             metrics: vec![tau_metric, ss_metric],
@@ -298,7 +298,7 @@ impl Scenario for LumpedLcScenario {
         if step == 0 { 1.0 } else { 0.0 }
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let hist = self.probe.history();
         let n = hist.len();
         let l = self.spec.l_henries as f64;
@@ -360,7 +360,7 @@ impl Scenario for LumpedLcScenario {
             )
         };
 
-        ScenarioReport {
+        Report {
             summary: format!("Lumped LC oscillator ({n} steps, {} cycles)", crossings.len()),
             info,
             metrics: vec![freq_metric],

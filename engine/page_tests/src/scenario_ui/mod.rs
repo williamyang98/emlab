@@ -16,7 +16,7 @@ use std::sync::Arc;
 use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, probes::ProbeTicket};
 use ec_fdtd_scenarios::{
     BuiltScenario, ScenarioConfig, ScenarioId,
-    report::{PolarPlotData, RadiationPattern3D, ScenarioReport},
+    report::{PolarPlotData, RadiationPattern3D, Report},
 };
 use gpu_common::{GpuContext, PollMode};
 use visualiser_ui::{
@@ -88,7 +88,7 @@ pub struct ScenarioDriver {
     pending_ntff_tickets: Vec<Option<FarFieldTicket>>,
     pending_ntff_results: Vec<Option<FarFieldResult>>,
     needs_final_flush: bool,
-    last_report: ScenarioReport,
+    last_report: Report,
     last_polar_plots: Vec<PolarPlotData>,
     last_radiation_pattern: Option<RadiationPattern3D>,
     polar_plot_state: PolarPlotState,
@@ -196,7 +196,7 @@ impl ScenarioDriver {
         &self.built
     }
 
-    pub fn report(&self) -> &ScenarioReport {
+    pub fn report(&self) -> &Report {
         &self.last_report
     }
 

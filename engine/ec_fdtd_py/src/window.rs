@@ -9,9 +9,9 @@ use visualise_running::{
     LaunchOptions, RunningWindow,
     visualiser_ui::{
         geometry_inspector::SceneGeometry,
-        plot_panel::{
-            UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiPolarPlotData,
-            UiPolarSeries, UiReport,
+        report::{
+            InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries, PolarPlotData,
+            PolarPlotSeries, Report,
         },
     },
 };
@@ -285,25 +285,25 @@ impl PyWindow {
         metrics: Option<Vec<PyMetricRow>>,
         plots: Option<&Bound<'_, PySequence>>,
     ) -> PyResult<()> {
-        let mut report = UiReport {
+        let mut report = Report {
             summary: summary.to_owned(),
             info: info
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(label, value)| UiInfoRow { label, value })
+                .map(|(label, value)| InfoRow { label, value })
                 .collect(),
             metrics: metrics
                 .unwrap_or_default()
                 .into_iter()
-                .map(|(name, measured, expected, error, passed)| UiMetricCheck {
+                .map(|(name, measured, expected, error, passed)| MetricCheck {
                     name,
                     measured,
                     expected,
                     error,
                     status: match passed {
-                        Some(true) => UiMetricStatus::Pass,
-                        Some(false) => UiMetricStatus::Fail,
-                        None => UiMetricStatus::Pending,
+                        Some(true) => MetricStatus::Pass,
+                        Some(false) => MetricStatus::Fail,
+                        None => MetricStatus::Pending,
                     },
                 })
                 .collect(),
@@ -344,13 +344,13 @@ impl PyWindow {
                     for k in 0..n {
                         points.push([xs[k] as f64, ys[k] as f64]);
                     }
-                    series.push(UiPlotSeries {
+                    series.push(PlotSeries {
                         name,
                         points,
                         dashed,
                     });
                 }
-                report.plots.push(UiPlotData {
+                report.plots.push(PlotData {
                     title,
                     x_label,
                     y_label,
@@ -404,13 +404,13 @@ impl PyWindow {
                 for k in 0..n {
                     pts.push([angs[k] as f64, vals[k] as f64]);
                 }
-                series.push(UiPolarSeries {
+                series.push(PolarPlotSeries {
                     name,
                     points_deg_dbi: pts,
                     dashed,
                 });
             }
-            out.push(UiPolarPlotData {
+            out.push(PolarPlotData {
                 title,
                 unit_label: "dBi".to_owned(),
                 floor_db,

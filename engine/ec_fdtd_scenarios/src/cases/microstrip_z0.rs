@@ -16,7 +16,7 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::{
     Scenario,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, ScenarioReport},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
         C0_SI, MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse,
         extract_two_port_network, median, microstrip_hammerstad_jensen, microstrip_wheeler,
@@ -470,7 +470,7 @@ impl Scenario for MicrostripZ0Scenario {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
         let (v1, i1) = self.port1.extract_vi_from_history();
         let (v2, i2) = self.port2.extract_vi_from_history();
         let n = v1.len().min(v2.len());
@@ -530,7 +530,7 @@ impl Scenario for MicrostripZ0Scenario {
 
         let min_steps_for_fft = 200;
         if n < min_steps_for_fft {
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Propagating pulse ({n} / {min_steps_for_fft} steps before FFT)..."
                 ),
@@ -681,7 +681,7 @@ impl Scenario for MicrostripZ0Scenario {
             (0.90..=1.10).contains(&total_power),
         ));
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "{}: Z0={z_sim:.2} Ω vs {:.2} Ω ({:.2}% err) at {n} steps",
                 self.spec.label,

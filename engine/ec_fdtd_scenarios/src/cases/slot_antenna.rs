@@ -25,7 +25,7 @@ use crate::{
     Scenario,
     report::{
         InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, ScenarioReport,
+        RadiationPattern3D, Report,
     },
     rf_math::{C0_SI, Complex64, ETA_0_SI, recommended_gaussian_pulse, rfft_real, rfftfreq},
 };
@@ -502,7 +502,7 @@ impl Scenario for SlotAntennaScenario {
         self.waveform.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> ScenarioReport {
+    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
         let f_theory_ghz = self.spec.half_wave_fr_hz() * 1e-9;
         let booker_r = self.spec.booker_resistance_ohms();
         let sz = self.grid_size;
@@ -540,7 +540,7 @@ impl Scenario for SlotAntennaScenario {
         ];
 
         let Some(spec_data) = self.extract_impedance_spectrum(dt) else {
-            return ScenarioReport {
+            return Report {
                 summary: format!(
                     "Step {current_step}/{}: collecting slot voltage waveform...",
                     self.spec.recommended_steps
@@ -738,7 +738,7 @@ impl Scenario for SlotAntennaScenario {
             }
         }
 
-        ScenarioReport {
+        Report {
             summary: format!(
                 "Step {current_step}/{}: f_r = {:.3} GHz (|S11| = {:.1} dB, Z_in = {:.0} Ω) | {ntff_summary}",
                 self.spec.recommended_steps,
