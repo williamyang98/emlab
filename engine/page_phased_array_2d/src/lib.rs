@@ -25,11 +25,12 @@ use visualiser_ui::{
     app::VisualiserUi,
     driver::{DriverStatus, SimulationDriver},
     lobe_viewer::RadiationPattern3DData,
-    overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
+    overlays::{OverlayVisibility, SceneOverlay},
     plot_panel::{
         PolarPlotState, UiMetricCheck, UiMetricStatus, UiPolarPlotData, UiPolarSeries,
-        render_metrics_table, render_overall_badge, render_polar_plot,
+        render_polar_plot,
     },
+    ui::{self, MetricRow},
 };
 
 const CUT_SAMPLES: usize = 181;
@@ -952,7 +953,7 @@ impl SimulationDriver for PhasedArray2dDriver {
             ));
 
             ui.separator();
-            render_overlays_widget(
+            ui::overlay_inspector(
                 ui,
                 "phased_array_2d_overlays",
                 &self.overlay,
@@ -974,10 +975,15 @@ impl SimulationDriver for PhasedArray2dDriver {
                 ui.horizontal(|ui| {
                     ui.strong("Live vs. Theoretical Errors");
                     ui.separator();
-                    render_overall_badge(ui, &metrics);
+                    ui::overall_badge(ui, metrics.iter().map(|m| m.status));
                 });
                 ui.add_space(6.0);
-                render_metrics_table(ui, "phased_array_2d_metrics", &metrics);
+                ui::metrics_table(
+                    ui,
+                    "phased_array_2d_metrics",
+                    "Metric",
+                    metrics.iter().map(MetricRow::from),
+                );
                 ui.add_space(8.0);
                 ui.small(
                     "Solid: live leaky-NTFF (finite ground plane, includes back-lobe edge diffraction). Dashed: analytical Balanis AF × patch EF (infinite ground plane, |θ| ≤ 90°).",

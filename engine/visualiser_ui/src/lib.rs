@@ -13,4 +13,5 @@ pub mod running_driver;
 pub mod scene_pack;
 pub mod scene_viewport;
 pub mod shaders;
+pub mod ui;
 pub mod volume_viewer;

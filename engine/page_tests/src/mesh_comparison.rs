@@ -8,13 +8,15 @@ use ec_fdtd_scenarios::{
         LineMeshKind, MeshConvergencePoint, TerminatedLineSpec, extrapolated_z0,
         mesh_convergence_checks,
     },
-    report::MetricStatus,
     rf_math::microstrip_hammerstad_jensen,
 };
 use egui::{Align, Color32, Layout, RichText};
 use egui_extras::{Column, TableBuilder};
 use egui_plot::{HLine, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points};
 
+use visualiser_ui::ui::Tone;
+
+use crate::report_view::{self, run_state_tone};
 use crate::scenario_ui::ScenarioRunState;
 
 /// The catalogue category holding the meshes of the terminated line.
@@ -94,8 +96,10 @@ fn mesh_color(spec: &TerminatedLineSpec) -> Color32 {
     }
 }
 
-const PASS: Color32 = Color32::from_rgb(65, 200, 95);
-const FAIL: Color32 = Color32::from_rgb(230, 75, 75);
+/// Pass or fail colour of a check against its tolerance.
+fn verdict(ui: &egui::Ui, ok: bool) -> Color32 {
+    if ok { Tone::Pass } else { Tone::Fail }.in_ui(ui)
+}
 const THEORY: Color32 = Color32::from_gray(200);
 
 /// The whole comparison: table and checks on the left, the chart on the right. Returns the mesh
@@ -240,7 +244,7 @@ pub fn render_table(
                                 let err = z / theory - 1.0;
                                 let ok = err.abs() < r.spec.z0_tolerance();
                                 ui.colored_label(
-                                    if ok { PASS } else { FAIL },
+                                    verdict(ui, ok),
                                     format!("{:+.1}%", 100.0 * err),
                                 )
                                 .on_hover_text(format!(
@@ -260,7 +264,7 @@ pub fn render_table(
                                     && r.spec != TerminatedLineSpec::scenarios_mesh()
                                 {
                                     ui.colored_label(
-                                        if spread.abs() < 0.01 { PASS } else { FAIL },
+                                        verdict(ui, spread.abs() < 0.01),
                                         text,
                                     )
                                 } else if r.spec == TerminatedLineSpec::scenarios_mesh() {
@@ -299,7 +303,7 @@ pub fn render_table(
                         ui.with_layout(right, |ui| {
                             let err = z / theory - 1.0;
                             ui.colored_label(
-                                if err.abs() < 0.025 { PASS } else { FAIL },
+                                verdict(ui, err.abs() < 0.025),
                                 format!("{:+.1}%", 100.0 * err),
                             );
                         });
@@ -325,15 +329,16 @@ fn format_cells(cells: usize) -> String {
 }
 
 fn render_state(ui: &mut egui::Ui, state: &ScenarioRunState) {
+    let tone = run_state_tone(state).in_ui(ui);
     match state {
-        ScenarioRunState::Passed => ui.colored_label(PASS, "PASS"),
-        ScenarioRunState::Failed => ui.colored_label(FAIL, "FAIL"),
-        ScenarioRunState::Error(e) => ui.colored_label(FAIL, "ERROR").on_hover_text(e),
+        ScenarioRunState::Passed => ui.colored_label(tone, "PASS"),
+        ScenarioRunState::Failed => ui.colored_label(tone, "FAIL"),
+        ScenarioRunState::Error(e) => ui.colored_label(tone, "ERROR").on_hover_text(e),
         ScenarioRunState::Running {
             current_step,
             target_steps,
         } => ui.colored_label(
-            Color32::from_rgb(100, 170, 255),
+            tone,
             format!("{}%", 100 * current_step / (*target_steps).max(1)),
         ),
         ScenarioRunState::Queued => ui.weak("queued"),
@@ -344,30 +349,8 @@ fn render_state(ui: &mut egui::Ui, state: &ScenarioRunState) {
 /// The cross-mesh checks of [`mesh_convergence_checks`].
 pub fn render_checks(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let points: Vec<MeshConvergencePoint> = rows.iter().filter_map(|r| r.point.cloned()).collect();
-    egui::Grid::new("mesh_comparison:checks")
-        .num_columns(3)
-        .striped(true)
-        .spacing([8.0, 4.0])
-        .show(ui, |ui| {
-            ui.strong("Across meshes");
-            ui.strong("Measured / Expected");
-            ui.strong("Status");
-            ui.end_row();
-            for c in mesh_convergence_checks(&points) {
-                ui.label(&c.name);
-                ui.vertical(|ui| {
-                    ui.label(format!("{} (exp: {})", c.measured, c.expected));
-                    ui.small(&c.error);
-                });
-                let (text, color) = match c.status {
-                    MetricStatus::Pass => ("PASS", PASS),
-                    MetricStatus::Fail => ("FAIL", FAIL),
-                    MetricStatus::Pending => ("WAIT", Color32::GRAY),
-                };
-                ui.colored_label(color, text);
-                ui.end_row();
-            }
-        });
+    let checks = mesh_convergence_checks(&points);
+    report_view::metrics_table(ui, "mesh_comparison:checks", "Across meshes", &checks);
 }
 
 /// `Z0` against the cell size at the conductors: the graded sweep with its extrapolation to zero,

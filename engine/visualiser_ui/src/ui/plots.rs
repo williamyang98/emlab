@@ -1,0 +1,99 @@
+//! Tabbed cartesian and polar plot views.
+
+use egui::{AsIdSalt, Ui};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
+
+use crate::plot_panel::{PolarPlotState, UiPlotData, UiPolarPlotData, render_polar_plot};
+
+/// One plot that can sit in a [`plot_tabs`] strip.
+#[derive(Clone, Copy, Debug)]
+pub enum PlotItem<'a> {
+    Cartesian(&'a UiPlotData),
+    Polar(&'a UiPolarPlotData),
+}
+
+impl PlotItem<'_> {
+    pub fn title(&self) -> &str {
+        match self {
+            PlotItem::Cartesian(p) => &p.title,
+            PlotItem::Polar(p) => &p.title,
+        }
+    }
+}
+
+/// Row of selectable tab titles. With `active == false` no tab shows as selected, for when a
+/// tab outside this strip owns the selection. Returns `true` when a tab was clicked.
+pub fn tab_strip<'a>(
+    ui: &mut Ui,
+    titles: impl IntoIterator<Item = &'a str>,
+    selected: &mut usize,
+    active: bool,
+) -> bool {
+    let mut clicked = false;
+    for (idx, title) in titles.into_iter().enumerate() {
+        if ui
+            .selectable_label(active && *selected == idx, title)
+            .clicked()
+        {
+            *selected = idx;
+            clicked = true;
+        }
+    }
+    clicked
+}
+
+/// Line chart of `plot`, filling the available height. Dashed series draw dashed.
+pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &UiPlotData) {
+    Plot::new((id_salt, plot.title.as_str()))
+        .legend(Legend::default())
+        .x_axis_label(&plot.x_label)
+        .y_axis_label(&plot.y_label)
+        .height(ui.available_height().max(110.0))
+        .show(ui, |plot_ui| {
+            for series in &plot.series {
+                let mut line =
+                    Line::new(&series.name, PlotPoints::from(series.points.clone())).width(1.8);
+                if series.dashed {
+                    line = line.style(LineStyle::dashed_dense());
+                }
+                plot_ui.line(line);
+            }
+        });
+}
+
+/// Draws `item` as a cartesian chart or a polar pattern.
+pub fn plot_view(
+    ui: &mut Ui,
+    id_salt: impl AsIdSalt,
+    item: PlotItem<'_>,
+    polar: &mut PolarPlotState,
+) {
+    match item {
+        PlotItem::Cartesian(p) => cartesian_plot(ui, id_salt, p),
+        PlotItem::Polar(p) => render_polar_plot(ui, p, polar),
+    }
+}
+
+/// Tab strip over `items` and the selected plot below it, or `empty_hint` when there are none.
+pub fn plot_tabs(
+    ui: &mut Ui,
+    id_salt: impl AsIdSalt,
+    items: &[PlotItem<'_>],
+    selected: &mut usize,
+    polar: &mut PolarPlotState,
+    empty_hint: &str,
+) {
+    if items.is_empty() {
+        ui.centered_and_justified(|ui| {
+            ui.weak(empty_hint);
+        });
+        return;
+    }
+    if *selected >= items.len() {
+        *selected = 0;
+    }
+    ui.horizontal(|ui| {
+        tab_strip(ui, items.iter().map(PlotItem::title), selected, true);
+    });
+    plot_view(ui, id_salt, items[*selected], polar);
+}

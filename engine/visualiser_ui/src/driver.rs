@@ -8,6 +8,7 @@ use crate::{
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
+    ui,
 };
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
@@ -341,79 +342,17 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
     }
 
     fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let size = self.sim.size();
-        let pml = self.sim.pml().clone();
-        let sources = self.sim.source_specs();
-        let probes = self.sim.probes();
-
+        let step = self.sim.current_step();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(&self.title);
             ui.separator();
+            ui.strong("Simulation Setup");
+            ui::sim_setup_grid(ui, "custom_sim:setup_grid", &self.overlay, step);
 
-            egui::Grid::new("custom_sim_info_grid")
-                .num_columns(2)
-                .spacing([8.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Grid size:");
-                    ui.label(format!("{} × {} × {}", size.x, size.y, size.z));
-                    ui.end_row();
-
-                    ui.label("Timestep dt:");
-                    ui.label(format!("{:.4e} s", self.sim.dt()));
-                    ui.end_row();
-
-                    ui.label("CPML:");
-                    if pml.is_enabled() {
-                        let t = pml.thickness;
-                        ui.label(format!(
-                            "X({}/{}) Y({}/{}) Z({}/{})",
-                            t.x.neg, t.x.pos, t.y.neg, t.y.pos, t.z.neg, t.z.pos
-                        ));
-                    } else {
-                        ui.label("Disabled");
-                    }
-                    ui.end_row();
-
-                    ui.label("Current step:");
-                    ui.label(format!("{}", self.sim.current_step()));
-                    ui.end_row();
-                });
-
-            ui.add_space(8.0);
-            ui.strong(format!("Sources ({})", sources.len()));
-            for (idx, c) in sources.iter().enumerate() {
-                ui.label(format!(
-                    "#{idx}: {} {:?} @ ({},{},{}) size ({},{},{}) I={:.3e}",
-                    c.label,
-                    c.direction,
-                    c.offset.x,
-                    c.offset.y,
-                    c.offset.z,
-                    c.size.x,
-                    c.size.y,
-                    c.size.z,
-                    c.value
-                ));
-            }
-
-            ui.add_space(8.0);
-            let max_samples = probes
-                .iter()
-                .map(|p| p.history().len())
-                .max()
-                .unwrap_or(0);
-            ui.strong(format!("Probes ({} · {} samples)", probes.len(), max_samples));
-            for handle in &probes {
-                let spec = handle.spec();
-                ui.label(format!(
-                    "#{}: {} ({:?}, {:?}, {} samples)",
-                    handle.id(),
-                    spec.label,
-                    spec.field,
-                    spec.reduction,
-                    handle.history().len(),
-                ));
-            }
+            ui.add_space(6.0);
+            ui.separator();
+            ui.strong("3D / 2D Overlays & Elements");
+            ui::overlay_inspector(ui, "custom_sim", &self.overlay, &mut self.visibility);
         });
         false
     }

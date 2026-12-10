@@ -29,18 +29,18 @@ use ec_fdtd_scenarios::{
     report::{MetricStatus, PolarPlotData, RadiationPattern3D, ScenarioReport},
     setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
-
-use crate::mesh_comparison::{self, MeshChart, MeshRow};
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
-
 use visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
-    overlays::{OverlayVisibility, SceneOverlay, render_overlays_widget},
-    plot_panel::{PolarPlotState, UiPolarPlotData, UiPolarSeries, render_polar_plot},
+    overlays::{OverlayVisibility, SceneOverlay},
+    plot_panel::PolarPlotState,
+    ui::{self, PlotItem, Tone},
 };
+
+use crate::mesh_comparison::{self, MeshChart, MeshRow};
+use crate::report_view;
 
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
 /// Minimum FDTD step before live periodic NTFF lobe/polar refreshes begin.
@@ -1083,37 +1083,20 @@ impl SimulationDriver for ScenarioDriver {
             ui.checkbox(show_side_panel, "Show Validation Panel");
         });
 
-        ui.menu_button("Overlays", |ui| {
-            ui.checkbox(&mut self.overlay_visibility.probes, "Field Probes");
-            ui.checkbox(&mut self.overlay_visibility.sources, "Current Sources");
-            ui.checkbox(&mut self.overlay_visibility.pec_sheets, "PEC Sheets");
-            ui.checkbox(&mut self.overlay_visibility.lumped_elements, "Lumped RLC");
-            ui.checkbox(&mut self.overlay_visibility.pml_bounds, "CPML Inner Bounds");
-            ui.separator();
-            ui.checkbox(&mut self.overlay_visibility.labels, "Overlay Labels");
-        });
+        ui::overlay_menu(ui, &mut self.overlay_visibility);
     }
 
     fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
         ui.separator();
         if let Some((idx, total, _)) = self.suite_progress() {
-            if ui
-                .button(
-                    egui::RichText::new(format!("⏹ Stop Suite ({idx}/{total})"))
-                        .color(egui::Color32::from_rgb(240, 120, 80))
-                        .strong(),
-                )
-                .clicked()
-            {
+            if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked() {
                 self.stop_suite();
             }
-        } else if ui
-            .button(
-                egui::RichText::new("▶ Run All Tests")
-                    .color(egui::Color32::from_rgb(80, 210, 115))
-                    .strong(),
-            )
-            .on_hover_text("Run all 16 built-in RF & physics validation scenarios sequentially")
+        } else if ui::tone_button(ui, Tone::Pass, "▶ Run All Tests")
+            .on_hover_text(format!(
+                "Run all {} built-in RF & physics validation scenarios sequentially",
+                ScenarioId::ALL.len()
+            ))
             .clicked()
         {
             self.start_run_all();
@@ -1122,29 +1105,20 @@ impl SimulationDriver for ScenarioDriver {
         }
 
         let summary = self.suite_summary();
-        let (pill_text, pill_color) = if summary.failed > 0 {
+        let (pill_text, pill_tone) = if summary.failed > 0 {
             (
                 format!("Suite: {} PASS · {} FAIL", summary.passed, summary.failed),
-                egui::Color32::from_rgb(235, 85, 85),
+                Tone::Fail,
             )
         } else if summary.passed == summary.total {
-            (
-                format!("Suite: {}/{} PASS", summary.passed, summary.total),
-                egui::Color32::from_rgb(65, 200, 95),
-            )
+            (format!("Suite: {}/{} PASS", summary.passed, summary.total), Tone::Pass)
         } else if summary.passed > 0 || summary.running > 0 {
-            (
-                format!("Suite: {}/{} PASS", summary.passed, summary.total),
-                egui::Color32::from_rgb(220, 175, 55),
-            )
+            (format!("Suite: {}/{} PASS", summary.passed, summary.total), Tone::Warn)
         } else {
-            (
-                format!("Suite: 0/{} run", summary.total),
-                egui::Color32::GRAY,
-            )
+            (format!("Suite: 0/{} run", summary.total), Tone::Neutral)
         };
         if ui
-            .add(egui::Button::new(egui::RichText::new(pill_text).color(pill_color)))
+            .button(ui::tone_text(ui, pill_tone, pill_text))
             .on_hover_text("Open the Suite Overview summary of all tests")
             .clicked()
         {
@@ -1185,16 +1159,11 @@ impl SimulationDriver for ScenarioDriver {
             ui.strong(format!("Live Plots — {}", self.selected_id.label()));
             ui.separator();
             let mesh_tab = self.shows_mesh_comparison();
-            let titles = self.last_report.plots.iter().map(|p| &p.title);
-            let polar_titles = self.last_polar_plots.iter().map(|p| &p.title);
-            for (idx, title) in titles.chain(polar_titles).enumerate() {
-                if ui
-                    .selectable_label(!mesh_tab && self.selected_plot_idx == idx, title)
-                    .clicked()
-                {
-                    self.selected_plot_idx = idx;
-                    self.mesh_tab = false;
-                }
+            let titles = self.last_report.plots.iter().map(|p| p.title.as_str());
+            let polar_titles = self.last_polar_plots.iter().map(|p| p.title.as_str());
+            if ui::tab_strip(ui, titles.chain(polar_titles), &mut self.selected_plot_idx, !mesh_tab)
+            {
+                self.mesh_tab = false;
             }
             if mesh_comparison::is_mesh_scenario(self.selected_id)
                 && ui
@@ -1205,7 +1174,7 @@ impl SimulationDriver for ScenarioDriver {
                 self.mesh_tab = true;
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                render_overall_badge(ui, &self.last_report);
+                report_view::overall_badge(ui, &self.last_report);
                 ui.weak(format!("{} samples", self.recorded_samples()));
             });
         });
@@ -1231,46 +1200,20 @@ impl SimulationDriver for ScenarioDriver {
                 self.mesh_tab = true;
                 ui.ctx().request_repaint();
             }
-        } else if let Some(plot_data) = self.last_report.plots.get(self.selected_plot_idx) {
-            let plot_id = format!(
-                "scenario_plot:{:?}:{}",
-                self.selected_id, self.selected_plot_idx
-            );
-            Plot::new(plot_id)
-                .legend(Legend::default())
-                .x_axis_label(&plot_data.x_label)
-                .y_axis_label(&plot_data.y_label)
-                .show(ui, |plot_ui| {
-                    for series in &plot_data.series {
-                        let mut line =
-                            Line::new(&series.name, PlotPoints::from(series.points.clone()));
-                        if series.dashed {
-                            line = line.style(LineStyle::dashed_dense());
-                        }
-                        plot_ui.line(line);
-                    }
-                });
-        } else if let Some(polar_data) = self
-            .selected_plot_idx
+            return;
+        }
+
+        let id_salt = format!("scenario_plot:{:?}", self.selected_id);
+        let idx = self.selected_plot_idx;
+        if let Some(plot) = self.last_report.plots.get(idx) {
+            let plot = report_view::ui_plot(plot);
+            ui::plot_view(ui, id_salt, PlotItem::Cartesian(&plot), &mut self.polar_plot_state);
+        } else if let Some(polar) = idx
             .checked_sub(n_cartesian)
             .and_then(|i| self.last_polar_plots.get(i))
         {
-            let ui_polar = UiPolarPlotData {
-                title: polar_data.title.clone(),
-                unit_label: polar_data.unit_label.clone(),
-                floor_db: polar_data.floor_db,
-                ceil_db: polar_data.ceil_db,
-                series: polar_data
-                    .series
-                    .iter()
-                    .map(|s| UiPolarSeries {
-                        name: s.name.clone(),
-                        points_deg_dbi: s.points_deg_dbi.clone(),
-                        dashed: s.dashed,
-                    })
-                    .collect(),
-            };
-            render_polar_plot(ui, &ui_polar, &mut self.polar_plot_state);
+            let polar = report_view::ui_polar_plot(polar);
+            ui::plot_view(ui, id_salt, PlotItem::Polar(&polar), &mut self.polar_plot_state);
         } else {
             ui.centered_and_justified(|ui| {
                 ui.weak(
@@ -1288,22 +1231,10 @@ impl ScenarioDriver {
 
         ui.horizontal(|ui| {
             if self.is_suite_running() {
-                if ui
-                    .button(
-                        egui::RichText::new("⏹ Stop Suite")
-                            .color(egui::Color32::from_rgb(240, 120, 80))
-                            .strong(),
-                    )
-                    .clicked()
-                {
+                if ui::tone_button(ui, Tone::Warn, "⏹ Stop Suite").clicked() {
                     self.stop_suite();
                 }
-            } else if ui
-                .button(
-                    egui::RichText::new(format!("▶ Run All {} Tests", summary.total))
-                        .color(egui::Color32::from_rgb(80, 210, 115))
-                        .strong(),
-                )
+            } else if ui::tone_button(ui, Tone::Pass, format!("▶ Run All {} Tests", summary.total))
                 .clicked()
             {
                 self.start_run_all();
@@ -1368,19 +1299,10 @@ impl ScenarioDriver {
         );
 
         ui.horizontal(|ui| {
-            ui.colored_label(
-                egui::Color32::from_rgb(65, 200, 95),
-                format!("PASS: {}", summary.passed),
-            );
+            ui.colored_label(Tone::Pass.in_ui(ui), format!("PASS: {}", summary.passed));
             ui.separator();
-            ui.colored_label(
-                if summary.failed > 0 {
-                    egui::Color32::from_rgb(235, 80, 80)
-                } else {
-                    egui::Color32::GRAY
-                },
-                format!("FAIL: {}", summary.failed),
-            );
+            let fail_tone = if summary.failed > 0 { Tone::Fail } else { Tone::Neutral };
+            ui.colored_label(fail_tone.in_ui(ui), format!("FAIL: {}", summary.failed));
             ui.separator();
             ui.weak(format!(
                 "PENDING: {}",
@@ -1461,15 +1383,12 @@ impl ScenarioDriver {
                     let is_active = rec.id == self.selected_id;
                     let mut frame = egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(6));
                     if is_active {
-                        frame = frame.stroke(egui::Stroke::new(
-                            1.2,
-                            egui::Color32::from_rgb(100, 170, 255),
-                        ));
+                        frame = frame.stroke(egui::Stroke::new(1.2, Tone::Active.in_ui(ui)));
                     }
 
                     frame.show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            render_run_state_badge(ui, &rec.state);
+                            report_view::run_state_badge(ui, &rec.state);
                             if ui
                                 .add(
                                     egui::Button::new(egui::RichText::new(rec.id.label()).strong())
@@ -1502,14 +1421,14 @@ impl ScenarioDriver {
                                         rec.passed_metrics(),
                                         rec.total_metrics()
                                     );
-                                    let color = if rec.passed_metrics() == rec.total_metrics() {
-                                        egui::Color32::from_rgb(65, 200, 95)
+                                    let tone = if rec.passed_metrics() == rec.total_metrics() {
+                                        Tone::Pass
                                     } else if matches!(rec.state, ScenarioRunState::Failed) {
-                                        egui::Color32::from_rgb(235, 80, 80)
+                                        Tone::Fail
                                     } else {
-                                        egui::Color32::GRAY
+                                        Tone::Neutral
                                     };
-                                    ui.colored_label(color, ratio);
+                                    ui.colored_label(tone.in_ui(ui), ratio);
                                 }
                             });
                         });
@@ -1529,10 +1448,7 @@ impl ScenarioDriver {
                                 );
                             }
                             ScenarioRunState::Error(err) => {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(235, 80, 80),
-                                    format!("Build error: {err}"),
-                                );
+                                ui.colored_label(Tone::Fail.in_ui(ui), format!("Build error: {err}"));
                             }
                             _ => {}
                         }
@@ -1550,7 +1466,7 @@ impl ScenarioDriver {
                             if !failed.is_empty() {
                                 for m in failed.iter().take(2) {
                                     ui.colored_label(
-                                        egui::Color32::from_rgb(235, 95, 95),
+                                        Tone::Fail.in_ui(ui),
                                         format!(
                                             "✗ {}: {} (exp {}, {})",
                                             m.name, m.measured, m.expected, m.error
@@ -1681,12 +1597,21 @@ impl ScenarioDriver {
                     .id_salt("scenario_driver:metrics")
                     .default_open(true)
                     .show(ui, |ui| {
-                        render_overall_badge(ui, &self.last_report);
+                        report_view::overall_badge(ui, &self.last_report);
                         if !self.last_report.summary.is_empty() {
                             ui.small(&self.last_report.summary);
                         }
                         ui.add_space(4.0);
-                        render_metrics_table(ui, &self.last_report);
+                        if self.last_report.metrics.is_empty() {
+                            ui.weak("Press Start to record probes and evaluate metrics.");
+                        } else {
+                            report_view::metrics_table(
+                                ui,
+                                "scenario_driver:metrics_grid",
+                                "Metric",
+                                &self.last_report.metrics,
+                            );
+                        }
                     });
 
                 ui.add_space(4.0);
@@ -1728,17 +1653,11 @@ impl ScenarioDriver {
                     .id_salt("scenario_driver:info")
                     .default_open(true)
                     .show(ui, |ui| {
-                        egui::Grid::new("scenario_driver:info_grid")
-                            .num_columns(2)
-                            .striped(true)
-                            .spacing([8.0, 3.0])
-                            .show(ui, |ui| {
-                                for row in &self.last_report.info {
-                                    ui.strong(&row.label);
-                                    ui.label(&row.value);
-                                    ui.end_row();
-                                }
-                            });
+                        ui::info_grid(
+                            ui,
+                            "scenario_driver:info_grid",
+                            self.last_report.info.iter().map(|r| (&r.label, &r.value)),
+                        );
                     });
 
                 ui.add_space(4.0);
@@ -1754,7 +1673,7 @@ impl ScenarioDriver {
                 .id_salt("scenario_driver:overlays")
                 .default_open(true)
                 .show(ui, |ui| {
-                    render_overlays_widget(
+                    ui::overlay_inspector(
                         ui,
                         "scenario_driver",
                         &self.overlay,
@@ -1773,10 +1692,7 @@ impl ScenarioDriver {
 
                         let dirty = self.draft_config != self.active_config;
                         if dirty {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(220, 155, 20),
-                                "Unapplied parameter changes.",
-                            );
+                            ui.colored_label(Tone::Warn.in_ui(ui), "Unapplied parameter changes.");
                         }
                         ui.horizontal(|ui| {
                             if ui.button("Bake & Apply").clicked() {
@@ -1842,72 +1758,6 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::MeshConvergenceAggressive => "Ratio-2 grading, 10 cells/λ: same Z0 as the scenarios' mesh with fewer cells",
         ScenarioId::MeshConvergenceUniform => "Uniform 0.2 mm: same Z0 as the scenarios' mesh",
     }
-}
-
-fn render_run_state_badge(ui: &mut egui::Ui, state: &ScenarioRunState) {
-    let (text, color) = match state {
-        ScenarioRunState::Passed => ("● PASS", egui::Color32::from_rgb(65, 200, 95)),
-        ScenarioRunState::Failed => ("● FAIL", egui::Color32::from_rgb(235, 80, 80)),
-        ScenarioRunState::Error(_) => ("● ERR", egui::Color32::from_rgb(235, 80, 80)),
-        ScenarioRunState::Running { .. } => ("▶ RUN", egui::Color32::from_rgb(80, 175, 255)),
-        ScenarioRunState::Queued => ("○ QUEUE", egui::Color32::from_rgb(215, 170, 55)),
-        ScenarioRunState::NotRun => ("— IDLE", egui::Color32::GRAY),
-    };
-    ui.colored_label(color, egui::RichText::new(text).strong());
-}
-
-pub(crate) fn render_overall_badge(ui: &mut egui::Ui, report: &ScenarioReport) {
-    if report.metrics.is_empty() {
-        ui.weak("NO METRICS");
-        return;
-    }
-    let any_fail = report
-        .metrics
-        .iter()
-        .any(|m| m.status == MetricStatus::Fail);
-    let any_pending = report
-        .metrics
-        .iter()
-        .any(|m| m.status == MetricStatus::Pending);
-    if any_fail {
-        ui.colored_label(egui::Color32::from_rgb(230, 75, 75), "● FAIL");
-    } else if any_pending {
-        ui.colored_label(egui::Color32::from_rgb(215, 165, 45), "● RUNNING / PENDING");
-    } else {
-        ui.colored_label(egui::Color32::from_rgb(65, 200, 95), "● PASS");
-    }
-}
-
-pub(crate) fn render_metrics_table(ui: &mut egui::Ui, report: &ScenarioReport) {
-    if report.metrics.is_empty() {
-        ui.weak("Press Start to record probes and evaluate metrics.");
-        return;
-    }
-    egui::Grid::new("scenario_driver:metrics_grid")
-        .num_columns(3)
-        .striped(true)
-        .spacing([8.0, 4.0])
-        .show(ui, |ui| {
-            ui.strong("Metric");
-            ui.strong("Measured / Expected");
-            ui.strong("Status");
-            ui.end_row();
-
-            for m in &report.metrics {
-                ui.label(&m.name);
-                ui.vertical(|ui| {
-                    ui.label(format!("{} (exp: {})", m.measured, m.expected));
-                    ui.small(&m.error);
-                });
-                let (text, color) = match m.status {
-                    MetricStatus::Pass => ("PASS", egui::Color32::from_rgb(65, 200, 95)),
-                    MetricStatus::Fail => ("FAIL", egui::Color32::from_rgb(230, 75, 75)),
-                    MetricStatus::Pending => ("WAIT", egui::Color32::GRAY),
-                };
-                ui.colored_label(color, text);
-                ui.end_row();
-            }
-        });
 }
 
 fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {

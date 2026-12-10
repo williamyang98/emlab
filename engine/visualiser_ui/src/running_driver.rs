@@ -14,13 +14,9 @@ use crate::{
     driver::{DriverStatus, SimulationDriver},
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
-    overlays::{
-        OverlayVisibility, SceneOverlay, format_length_si, format_time_si, render_overlays_widget,
-    },
-    plot_panel::{
-        PolarPlotState, UiPolarPlotData, UiReport, render_metrics_table, render_overall_badge,
-        render_plots_panel, render_polar_plot,
-    },
+    overlays::{OverlayVisibility, SceneOverlay, format_time_si},
+    plot_panel::{PolarPlotState, UiPolarPlotData, UiReport},
+    ui::{self, MetricRow, PlotItem},
 };
 
 /// Live running-simulation inspector backend for `visualise_running`.
@@ -244,15 +240,7 @@ impl SimulationDriver for RunningSimDriver {
     }
 
     fn render_menu_items(&mut self, ui: &mut egui::Ui, _show_side_panel: &mut bool) {
-        ui.menu_button("Overlays", |ui| {
-            ui.checkbox(&mut self.visibility.probes, "Field Probes");
-            ui.checkbox(&mut self.visibility.sources, "Current Sources");
-            ui.checkbox(&mut self.visibility.pec_sheets, "PEC Sheets");
-            ui.checkbox(&mut self.visibility.lumped_elements, "Lumped RLC");
-            ui.checkbox(&mut self.visibility.pml_bounds, "CPML Inner Bounds");
-            ui.separator();
-            ui.checkbox(&mut self.visibility.labels, "Overlay Labels");
-        });
+        ui::overlay_menu(ui, &mut self.visibility);
     }
 
     fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, _show_side_panel: &mut bool) {
@@ -277,120 +265,45 @@ impl SimulationDriver for RunningSimDriver {
     fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(&self.title);
-            let meta = &self.overlay.metadata;
-            let sz = meta.grid_size;
-            let sim_time = (self.current_step as f64) * meta.dt;
 
-            // 1. Setup Summary
             ui.separator();
             ui.strong("Simulation Setup");
-            egui::Grid::new("running_sim:setup_grid")
-                .num_columns(2)
-                .striped(true)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("Step");
-                    ui.monospace(format!("{}", self.current_step));
-                    ui.end_row();
+            ui::sim_setup_grid(ui, "running_sim:setup_grid", &self.overlay, self.current_step);
 
-                    ui.label("Simulated Time");
-                    ui.monospace(format_time_si(sim_time));
-                    ui.end_row();
-
-                    ui.label("Timestep dt");
-                    ui.monospace(format_time_si(meta.dt));
-                    ui.end_row();
-
-                    ui.label("Grid Cells");
-                    ui.monospace(format!("{} × {} × {}", sz.x, sz.y, sz.z));
-                    ui.end_row();
-
-                    ui.label("Physical Domain");
-                    ui.monospace(format!(
-                        "{} × {} × {}",
-                        format_length_si(meta.physical_extent[0]),
-                        format_length_si(meta.physical_extent[1]),
-                        format_length_si(meta.physical_extent[2]),
-                    ));
-                    ui.end_row();
-
-                    ui.label("Cell Spacing");
-                    if meta.is_uniform {
-                        ui.monospace(format!(
-                            "({}, {}, {})",
-                            format_length_si(meta.cell_spacing_min[0]),
-                            format_length_si(meta.cell_spacing_min[1]),
-                            format_length_si(meta.cell_spacing_min[2]),
-                        ));
-                    } else {
-                        ui.monospace(format!(
-                            "non-uniform ({}..{})",
-                            format_length_si(
-                                meta.cell_spacing_min[0]
-                                    .min(meta.cell_spacing_min[1])
-                                    .min(meta.cell_spacing_min[2])
-                            ),
-                            format_length_si(
-                                meta.cell_spacing_max[0]
-                                    .max(meta.cell_spacing_max[1])
-                                    .max(meta.cell_spacing_max[2])
-                            ),
-                        ));
-                    }
-                    ui.end_row();
-
-                    ui.label("CPML Slabs");
-                    if self.overlay.pml.enabled {
-                        let p = &self.overlay.pml;
-                        ui.monospace(format!(
-                            "x:({},{}) y:({},{}) z:({},{})",
-                            p.x_neg, p.x_pos, p.y_neg, p.y_pos, p.z_neg, p.z_pos
-                        ));
-                    } else {
-                        ui.monospace("Disabled (PEC)");
-                    }
-                    ui.end_row();
-
-                    ui.label("Probe Samples");
-                    ui.monospace(format!("{}", meta.recorded_probe_samples));
-                    ui.end_row();
-                });
-
-            // 2. Shared 3D / 2D Overlays & Interactive Element Inspector
             ui.add_space(6.0);
             ui.separator();
             ui.strong("3D / 2D Overlays & Elements");
-            render_overlays_widget(ui, "running_sim", &self.overlay, &mut self.visibility);
+            ui::overlay_inspector(ui, "running_sim", &self.overlay, &mut self.visibility);
 
-            // 7. Optional User-Supplied Report (hidden unless populated)
+            // Optional user-supplied report (hidden unless populated).
             if !self.report.is_empty() {
                 ui.add_space(6.0);
                 ui.separator();
+                let metrics = &self.report.metrics;
                 ui.horizontal(|ui| {
                     ui.strong("User Diagnostics");
-                    if !self.report.metrics.is_empty() {
-                        render_overall_badge(ui, &self.report.metrics);
+                    if !metrics.is_empty() {
+                        ui::overall_badge(ui, metrics.iter().map(|m| m.status));
                     }
                 });
                 if !self.report.summary.is_empty() {
                     ui.label(&self.report.summary);
                 }
                 if !self.report.info.is_empty() {
-                    egui::Grid::new("running_sim:user_info")
-                        .num_columns(2)
-                        .striped(true)
-                        .spacing([12.0, 4.0])
-                        .show(ui, |ui| {
-                            for row in &self.report.info {
-                                ui.label(&row.label);
-                                ui.monospace(&row.value);
-                                ui.end_row();
-                            }
-                        });
+                    ui::info_grid(
+                        ui,
+                        "running_sim:user_info",
+                        self.report.info.iter().map(|r| (&r.label, &r.value)),
+                    );
                 }
-                if !self.report.metrics.is_empty() {
+                if !metrics.is_empty() {
                     ui.add_space(4.0);
-                    render_metrics_table(ui, "running_sim:user_metrics", &self.report.metrics);
+                    ui::metrics_table(
+                        ui,
+                        "running_sim:user_metrics",
+                        "Metric",
+                        metrics.iter().map(MetricRow::from),
+                    );
                 }
             }
         });
@@ -398,38 +311,20 @@ impl SimulationDriver for RunningSimDriver {
     }
 
     fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
-        if self.polar_plots.is_empty() {
-            render_plots_panel(
-                ui,
-                "running_sim:plot",
-                &self.report.plots,
-                &mut self.selected_plot_idx,
-            );
-            return;
-        }
-        let n_cart = self.report.plots.len();
-        let total = n_cart + self.polar_plots.len();
-        if self.selected_plot_idx >= total {
-            self.selected_plot_idx = 0;
-        }
-        ui.horizontal(|ui| {
-            for (idx, plot) in self.report.plots.iter().enumerate() {
-                ui.selectable_value(&mut self.selected_plot_idx, idx, &plot.title);
-            }
-            for (p_idx, polar) in self.polar_plots.iter().enumerate() {
-                ui.selectable_value(&mut self.selected_plot_idx, n_cart + p_idx, &polar.title);
-            }
-        });
-        if self.selected_plot_idx < n_cart {
-            let mut single = 0usize;
-            render_plots_panel(
-                ui,
-                "running_sim:plot",
-                &self.report.plots[self.selected_plot_idx..=self.selected_plot_idx],
-                &mut single,
-            );
-        } else if let Some(polar) = self.polar_plots.get(self.selected_plot_idx - n_cart) {
-            render_polar_plot(ui, polar, &mut self.polar_state);
-        }
+        let items: Vec<PlotItem<'_>> = self
+            .report
+            .plots
+            .iter()
+            .map(PlotItem::Cartesian)
+            .chain(self.polar_plots.iter().map(PlotItem::Polar))
+            .collect();
+        ui::plot_tabs(
+            ui,
+            "running_sim:plot",
+            &items,
+            &mut self.selected_plot_idx,
+            &mut self.polar_state,
+            "No plot curves yet.",
+        );
     }
 }

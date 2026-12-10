@@ -4,6 +4,7 @@
 //! Built on top of [`visualiser_ui`]'s reusable 3D/2D `egui` + `wgpu` widgets.
 
 pub mod mesh_comparison;
+mod report_view;
 pub mod scenario_ui;
 
 use ec_fdtd_scenarios::ScenarioId;
