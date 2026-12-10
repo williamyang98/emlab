@@ -31,12 +31,12 @@ use ec_fdtd_scenarios::{
 };
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use visualiser_ui::{
-    driver::{DriverStatus, SimulationDriver},
+    driver::{DriverEvents, DriverStatus, SimulationDriver},
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
     plot_panel::PolarPlotState,
-    ui::{self, PlotItem, Tone},
+    ui::{self, Action, Actions, Panel, PlotItem, Tone},
 };
 
 use crate::mesh_comparison::{self, MeshChart, MeshRow};
@@ -1000,20 +1000,16 @@ impl SimulationDriver for ScenarioDriver {
         self.last_radiation_pattern = self.built.radiation_pattern_3d();
     }
 
-    fn poll_async(&mut self) -> bool {
+    fn poll(&mut self) -> DriverEvents {
         let updated = self.poll_readback();
-        if self
+        let awaiting_suite_readback = self
             .suite_runner
             .as_ref()
-            .is_some_and(|r| r.awaiting_final_readback)
-        {
-            return true;
+            .is_some_and(|r| r.awaiting_final_readback);
+        DriverEvents {
+            repaint: updated || awaiting_suite_readback,
+            grid_replaced: std::mem::take(&mut self.grid_rebind_needed),
         }
-        updated
-    }
-
-    fn take_grid_rebind(&mut self) -> bool {
-        std::mem::take(&mut self.grid_rebind_needed)
     }
 
     fn has_side_panel(&self) -> bool {
@@ -1032,7 +1028,7 @@ impl SimulationDriver for ScenarioDriver {
         "Plots & Metrics"
     }
 
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
+    fn render_menu_items(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         ui.menu_button("Scenarios", |ui| {
             if self.is_suite_running() {
                 if ui.button("⏹ Stop Running Suite").clicked() {
@@ -1044,12 +1040,12 @@ impl SimulationDriver for ScenarioDriver {
                 .clicked()
             {
                 self.start_run_all();
-                *show_side_panel = true;
+                actions.push(Action::ShowPanel(Panel::Side, true));
                 ui.close();
             }
             if ui.button("Show Suite Overview").clicked() {
                 self.panel_mode = PanelViewMode::SuiteOverview;
-                *show_side_panel = true;
+                actions.push(Action::ShowPanel(Panel::Side, true));
                 ui.close();
             }
             ui.separator();
@@ -1075,18 +1071,16 @@ impl SimulationDriver for ScenarioDriver {
                     .clicked()
                 {
                     let _ = self.focus_scenario(id);
-                    *show_side_panel = true;
+                    actions.push(Action::ShowPanel(Panel::Side, true));
                     ui.close();
                 }
             }
-            ui.separator();
-            ui.checkbox(show_side_panel, "Show Validation Panel");
         });
 
         ui::overlay_menu(ui, &mut self.overlay_visibility);
     }
 
-    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
+    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         ui.separator();
         if let Some((idx, total, _)) = self.suite_progress() {
             if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked() {
@@ -1100,7 +1094,7 @@ impl SimulationDriver for ScenarioDriver {
             .clicked()
         {
             self.start_run_all();
-            *show_side_panel = true;
+            actions.push(Action::ShowPanel(Panel::Side, true));
             ui.ctx().request_repaint();
         }
 
@@ -1123,11 +1117,11 @@ impl SimulationDriver for ScenarioDriver {
             .clicked()
         {
             self.panel_mode = PanelViewMode::SuiteOverview;
-            *show_side_panel = true;
+            actions.push(Action::ShowPanel(Panel::Side, true));
         }
     }
 
-    fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
+    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui.horizontal(|ui| {
             ui.selectable_value(
                 &mut self.panel_mode,
@@ -1148,7 +1142,7 @@ impl SimulationDriver for ScenarioDriver {
         }
     }
 
-    fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
+    fn render_bottom_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         let n_cartesian = self.last_report.plots.len();
         let total_plots = n_cartesian + self.last_polar_plots.len();
         if self.selected_plot_idx >= total_plots {
@@ -1225,8 +1219,7 @@ impl SimulationDriver for ScenarioDriver {
 }
 
 impl ScenarioDriver {
-    fn render_suite_overview(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut grid_changed = false;
+    fn render_suite_overview(&mut self, ui: &mut egui::Ui) {
         let summary = self.suite_summary();
 
         ui.horizontal(|ui| {
@@ -1238,7 +1231,6 @@ impl ScenarioDriver {
                 .clicked()
             {
                 self.start_run_all();
-                grid_changed = true;
                 ui.ctx().request_repaint();
             }
 
@@ -1251,7 +1243,6 @@ impl ScenarioDriver {
                 .clicked()
             {
                 self.start_rerun_failed();
-                grid_changed = true;
                 ui.ctx().request_repaint();
             }
         });
@@ -1494,25 +1485,19 @@ impl ScenarioDriver {
 
         if compare_meshes_request {
             self.start_mesh_comparison();
-            grid_changed = true;
             ui.ctx().request_repaint();
         } else if let Some(id) = run_one_request {
             if self.focus_and_run_scenario(id).is_ok() {
-                grid_changed = true;
                 ui.ctx().request_repaint();
             }
         } else if let Some(id) = focus_request
             && self.focus_scenario(id).is_ok()
         {
-            grid_changed = true;
             ui.ctx().request_repaint();
         }
-
-        grid_changed
     }
 
-    fn render_focused_test(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut grid_changed = false;
+    fn render_focused_test(&mut self, ui: &mut egui::Ui) {
         let mut compare_meshes = false;
 
         ui.horizontal(|ui| {
@@ -1551,8 +1536,9 @@ impl ScenarioDriver {
                     ui.selectable_value(&mut picked, id, format!("{badge}{}", id.label()));
                 }
             });
-        if picked != self.selected_id && self.select_scenario(picked).is_ok() {
-            grid_changed = true;
+        // A build failure is recorded in `last_error` and shown in the toolbar.
+        if picked != self.selected_id {
+            let _ = self.select_scenario(picked);
         }
 
         ui.small(self.built.scenario.description());
@@ -1697,9 +1683,7 @@ impl ScenarioDriver {
                         ui.horizontal(|ui| {
                             if ui.button("Bake & Apply").clicked() {
                                 let cfg = self.draft_config.clone();
-                                if self.load_config(cfg).is_ok() {
-                                    grid_changed = true;
-                                }
+                                let _ = self.load_config(cfg);
                             }
                             if ui.button("Reset Defaults").clicked() {
                                 self.draft_config = self.selected_id.default_config();
@@ -1710,11 +1694,8 @@ impl ScenarioDriver {
 
         if compare_meshes {
             self.start_mesh_comparison();
-            grid_changed = true;
             ui.ctx().request_repaint();
         }
-
-        grid_changed
     }
 }
 

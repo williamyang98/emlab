@@ -56,7 +56,7 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
             .select_scenario(id)
             .unwrap_or_else(|e| panic!("failed to load {id:?}: {e}"));
         assert_eq!(driver.selected_id(), id);
-        assert!(driver.take_grid_rebind());
+        assert!(driver.poll().grid_replaced);
         let overlay = driver
             .scene_overlay()
             .expect("ScenarioDriver should expose SceneOverlay for 3D/2D viewers");
@@ -91,7 +91,7 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
     );
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
-    // Step and pump non-blocking poll_async across frames until the GPU readback completes.
+    // Step and pump the driver's non-blocking poll across frames until the GPU readback completes.
     ui_app.driver_mut().step(32);
     let mut got_samples = false;
     for _ in 0..64 {

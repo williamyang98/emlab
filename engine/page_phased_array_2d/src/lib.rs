@@ -23,14 +23,14 @@ use ec_fdtd_scenarios::{
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use visualiser_ui::{
     app::VisualiserUi,
-    driver::{DriverStatus, SimulationDriver},
+    driver::{DriverEvents, DriverStatus, SimulationDriver},
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
     plot_panel::{
         PolarPlotState, UiMetricCheck, UiMetricStatus, UiPolarPlotData, UiPolarSeries,
         render_polar_plot,
     },
-    ui::{self, MetricRow},
+    ui::{self, Actions, MetricRow},
 };
 
 const CUT_SAMPLES: usize = 181;
@@ -214,6 +214,8 @@ pub struct PhasedArray2dDriver {
     cached_ntff: Option<CachedNtff>,
     elev_plot_state: PolarPlotState,
     azim_plot_state: PolarPlotState,
+    /// Set when a rebake replaced the simulation grid; reported once by `poll`.
+    grid_replaced: bool,
 }
 
 impl PhasedArray2dDriver {
@@ -255,6 +257,7 @@ impl PhasedArray2dDriver {
             cached_ntff: None,
             elev_plot_state: PolarPlotState::default(),
             azim_plot_state: PolarPlotState::default(),
+            grid_replaced: false,
         })
     }
 
@@ -274,7 +277,8 @@ impl PhasedArray2dDriver {
         }
     }
 
-    fn rebake_array(&mut self, nx: usize, ny: usize) -> bool {
+    /// Rebuilds the simulation for an `nx × ny` array, replacing the grid on success.
+    fn rebake_array(&mut self, nx: usize, ny: usize) {
         let mut next_spec = self.spec.clone();
         next_spec.nx_elements = nx.clamp(2, 6);
         next_spec.ny_elements = ny.clamp(2, 6);
@@ -305,11 +309,10 @@ impl PhasedArray2dDriver {
                 self.cached_ntff = None;
                 self.last_error = None;
                 self.mark_dirty();
-                true
+                self.grid_replaced = true;
             }
             Err(err) => {
                 self.last_error = Some(err);
-                false
             }
         }
     }
@@ -350,6 +353,52 @@ impl PhasedArray2dDriver {
             self.pending_ntff = tickets;
             self.last_ntff_eval_step = self.sim.current_step();
         }
+    }
+
+    /// Collects finished far-field readbacks into the cached cuts and sphere. Returns `true`
+    /// while there is anything to show or wait for.
+    fn poll_ntff(&mut self) -> bool {
+        if self.pending_ntff.is_empty() {
+            return false;
+        }
+        let mut any_pending = false;
+        for (ticket_slot, res_slot) in &mut self.pending_ntff {
+            if let Some(ticket) = ticket_slot.as_mut() {
+                match ticket.try_take() {
+                    Ok(Some(res)) => {
+                        *res_slot = Some(res);
+                        *ticket_slot = None;
+                    }
+                    Ok(None) => {
+                        any_pending = true;
+                    }
+                    Err(err) => {
+                        self.last_error = Some(err.to_string());
+                        *ticket_slot = None;
+                    }
+                }
+            }
+        }
+        if any_pending {
+            return true;
+        }
+        let finished: Vec<FarFieldResult> = self
+            .pending_ntff
+            .drain(..)
+            .filter_map(|(_, res)| res)
+            .collect();
+        if finished.len() >= 3 {
+            let mut it = finished.into_iter();
+            let elev_cut = it.next().unwrap();
+            let azim_cut = it.next().unwrap();
+            let sphere = it.next().unwrap();
+            self.cached_ntff = Some(CachedNtff {
+                elev_cut,
+                azim_cut,
+                sphere,
+            });
+        }
+        true
     }
 
     fn build_plots_and_metrics(&self) -> (UiPolarPlotData, UiPolarPlotData, Vec<UiMetricCheck>) {
@@ -769,48 +818,11 @@ impl SimulationDriver for PhasedArray2dDriver {
         self.mark_dirty();
     }
 
-    fn poll_async(&mut self) -> bool {
-        if self.pending_ntff.is_empty() {
-            return false;
+    fn poll(&mut self) -> DriverEvents {
+        DriverEvents {
+            repaint: self.poll_ntff(),
+            grid_replaced: std::mem::take(&mut self.grid_replaced),
         }
-        let mut any_pending = false;
-        for (ticket_slot, res_slot) in &mut self.pending_ntff {
-            if let Some(ticket) = ticket_slot.as_mut() {
-                match ticket.try_take() {
-                    Ok(Some(res)) => {
-                        *res_slot = Some(res);
-                        *ticket_slot = None;
-                    }
-                    Ok(None) => {
-                        any_pending = true;
-                    }
-                    Err(err) => {
-                        self.last_error = Some(err.to_string());
-                        *ticket_slot = None;
-                    }
-                }
-            }
-        }
-        if any_pending {
-            return true;
-        }
-        let finished: Vec<FarFieldResult> = self
-            .pending_ntff
-            .drain(..)
-            .filter_map(|(_, res)| res)
-            .collect();
-        if finished.len() >= 3 {
-            let mut it = finished.into_iter();
-            let elev_cut = it.next().unwrap();
-            let azim_cut = it.next().unwrap();
-            let sphere = it.next().unwrap();
-            self.cached_ntff = Some(CachedNtff {
-                elev_cut,
-                azim_cut,
-                sphere,
-            });
-        }
-        true
     }
 
     fn has_side_panel(&self) -> bool {
@@ -829,8 +841,7 @@ impl SimulationDriver for PhasedArray2dDriver {
         "Radiation Pattern & Error Metrics"
     }
 
-    fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut rebind = false;
+    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Playback");
@@ -940,7 +951,7 @@ impl SimulationDriver for PhasedArray2dDriver {
                 )
                 .clicked()
             {
-                rebind = self.rebake_array(self.pending_nx, self.pending_ny);
+                self.rebake_array(self.pending_nx, self.pending_ny);
             }
             let gs = self.sim.size();
             ui.small(format!(
@@ -960,11 +971,9 @@ impl SimulationDriver for PhasedArray2dDriver {
                 &mut self.visibility,
             );
         });
-
-        rebind
     }
 
-    fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
+    fn render_bottom_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         let (elev_plot, azim_plot, metrics) = self.build_plots_and_metrics();
 
         ui.columns(3, |cols| {

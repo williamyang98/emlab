@@ -4,6 +4,7 @@ use pyo3::prelude::*;
 use visualise_running::visualiser_ui::{
     driver::{DriverStatus, SimulationDriver},
     overlays::{OverlayVisibility, SceneOverlay},
+    ui::{self, Actions},
 };
 
 use crate::PySimulation;
@@ -157,68 +158,21 @@ impl SimulationDriver for PyCallbackDriver {
         "Simulation Info"
     }
 
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
-        ui.menu_button("Simulation", |ui| {
-            ui.checkbox(show_side_panel, "Show Simulation Info Panel");
-        });
+    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+        ui::overlay_menu(ui, &mut self.visibility);
     }
 
-    fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
-        Python::attach(|py| {
-            let sim_ref = self.py_sim.borrow(py);
-            let sim = sim_ref.sim();
-            let size = sim.size();
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.heading(&self.title);
-                ui.separator();
+    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.heading(&self.title);
+            ui.separator();
+            ui.strong("Simulation Setup");
+            ui::sim_setup_grid(ui, "py_sim:setup_grid", &self.overlay, self.current_step);
 
-                egui::Grid::new("py_sim_info_grid")
-                    .num_columns(2)
-                    .spacing([8.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.label("Grid size:");
-                        ui.label(format!("{} × {} × {}", size.x, size.y, size.z));
-                        ui.end_row();
-
-                        ui.label("Timestep dt:");
-                        ui.label(format!("{:.4e} s", sim.dt()));
-                        ui.end_row();
-
-                        ui.label("Current step:");
-                        ui.label(format!("{}", sim.current_step()));
-                        ui.end_row();
-                    });
-
-                ui.add_space(8.0);
-                let sources = sim.source_specs();
-                ui.strong(format!("Sources ({})", sources.len()));
-                for (idx, src) in sources.iter().enumerate() {
-                    ui.label(format!(
-                        "#{idx}: {} ({:?}) @ ({},{},{}) size ({},{},{}) I={:.3e}",
-                        src.label,
-                        src.direction,
-                        src.offset.x,
-                        src.offset.y,
-                        src.offset.z,
-                        src.size.x,
-                        src.size.y,
-                        src.size.z,
-                        src.value
-                    ));
-                }
-
-                ui.add_space(8.0);
-                let probes = sim.probes();
-                ui.strong(format!("Probes ({})", probes.len()));
-                for (idx, p) in probes.iter().enumerate() {
-                    let spec = p.spec();
-                    ui.label(format!(
-                        "#{idx}: {} ({:?}, {:?}, batch={})",
-                        spec.label, spec.field, spec.reduction, spec.batch_size
-                    ));
-                }
-            });
+            ui.add_space(6.0);
+            ui.separator();
+            ui.strong("3D / 2D Overlays & Elements");
+            ui::overlay_inspector(ui, "py_sim", &self.overlay, &mut self.visibility);
         });
-        false
     }
 }

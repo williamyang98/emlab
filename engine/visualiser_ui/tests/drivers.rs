@@ -355,7 +355,7 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     ui_app
         .driver_mut()
         .set_simulation(&sim_b, Some("Sim B".to_owned()), Some(7));
-    assert!(ui_app.driver_mut().take_grid_rebind());
+    assert!(ui_app.driver_mut().poll().grid_replaced);
     ui_app.rebind_viewers();
     assert_eq!(ui_app.driver().status().grid_size, Vector3::new(20, 20, 14));
     assert_eq!(ui_app.driver().status().current_step, 6);

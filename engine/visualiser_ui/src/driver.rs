@@ -8,7 +8,7 @@ use crate::{
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
-    ui,
+    ui::{self, Actions},
 };
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
@@ -68,16 +68,12 @@ pub trait SimulationDriver {
     fn step(&mut self, steps: usize);
     fn reset(&mut self);
 
-    /// Polls any non-blocking GPU readbacks (e.g. live probe buffers). Returns `true` when the
-    /// UI should repaint (either because fresh data arrived or an async map is still in flight).
-    fn poll_async(&mut self) -> bool {
-        false
-    }
-
-    /// Returns `true` if a menu or external action replaced the active [`FieldData`] and
-    /// the 2D/3D viewers must rebind their GPU buffers.
-    fn take_grid_rebind(&mut self) -> bool {
-        false
+    /// Called by the shell once per frame, after the driver's UI ran and queued actions were
+    /// applied, just before the viewport draws. Finish any non-blocking GPU readbacks here and
+    /// report whether the [`FieldData`] was replaced since the last poll (by stepping, by the
+    /// driver's own UI, or by an external caller).
+    fn poll(&mut self) -> DriverEvents {
+        DriverEvents::default()
     }
 
     fn has_side_panel(&self) -> bool {
@@ -96,20 +92,27 @@ pub trait SimulationDriver {
         "Plots & Metrics"
     }
 
-    fn render_menu_items(&mut self, _ui: &mut egui::Ui, _show_side_panel: &mut bool) {}
+    /// Driver-specific menus shown before the shell's "View" menu.
+    fn render_menu_items(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    /// Renders optional compact action widgets (e.g. a one-click "Run All Tests" button and
-    /// suite pass/fail pill) directly in the main toolbar.
-    fn render_toolbar_actions(&mut self, _ui: &mut egui::Ui, _show_side_panel: &mut bool) {}
+    /// Compact action widgets (e.g. a one-click "Run All Tests" button and suite pass/fail pill)
+    /// at the end of the main toolbar.
+    fn render_toolbar_actions(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    /// Renders optional side-panel controls. Returns `true` when the active [`FieldData`]
-    /// was replaced and the 2D/3D viewers must rebind their GPU buffers.
-    fn render_side_panel(&mut self, _ui: &mut egui::Ui) -> bool {
-        false
-    }
+    /// Side-panel controls, shown when [`Self::has_side_panel`].
+    fn render_side_panel(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    /// Renders optional bottom-panel plots or diagnostics (e.g. `egui_plot` live charts).
-    fn render_bottom_panel(&mut self, _ui: &mut egui::Ui) {}
+    /// Bottom-panel plots or diagnostics, shown when [`Self::has_bottom_panel`].
+    fn render_bottom_panel(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
+}
+
+/// What changed in a driver since the shell last called [`SimulationDriver::poll`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DriverEvents {
+    /// Fresh data arrived or a readback is still in flight: draw another frame.
+    pub repaint: bool,
+    /// The active [`FieldData`] was replaced, so the viewers must rebind their GPU buffers.
+    pub grid_replaced: bool,
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such
@@ -335,13 +338,11 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
         "Simulation Info"
     }
 
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, show_side_panel: &mut bool) {
-        ui.menu_button("Simulation", |ui| {
-            ui.checkbox(show_side_panel, "Show Simulation Info Panel");
-        });
+    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+        ui::overlay_menu(ui, &mut self.visibility);
     }
 
-    fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
+    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         let step = self.sim.current_step();
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(&self.title);
@@ -354,7 +355,6 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
             ui.strong("3D / 2D Overlays & Elements");
             ui::overlay_inspector(ui, "custom_sim", &self.overlay, &mut self.visibility);
         });
-        false
     }
 }
 

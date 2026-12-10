@@ -7,7 +7,7 @@ use crate::{
     layers::SceneLayer,
     lobe_viewer::RadiationLobeViewer,
     scene_viewport::SceneViewport,
-    ui::Tone,
+    ui::{self, Action, Actions, Panel, Tone},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,6 +15,22 @@ pub enum ViewerKind {
     Volume3D,
     Slice2D,
     RadiationLobe3D,
+}
+
+impl ViewerKind {
+    pub const ALL: [ViewerKind; 3] = [
+        ViewerKind::Volume3D,
+        ViewerKind::Slice2D,
+        ViewerKind::RadiationLobe3D,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ViewerKind::Volume3D => "3D scene",
+            ViewerKind::Slice2D => "2D slice",
+            ViewerKind::RadiationLobe3D => "3D lobe",
+        }
+    }
 }
 
 /// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
@@ -212,6 +228,8 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.lobe_viewer.on_egui_init(renderer, target_format);
     }
 
+    /// Draws one frame: steps a running driver, lets the driver's menus and panels queue
+    /// [`Action`]s, applies them, polls the driver once, then draws the viewport.
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         if self.driver.status().is_running {
             self.driver.step(self.steps_per_frame.max(1));
@@ -219,35 +237,22 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 ui.ctx().request_repaint();
             }
         }
-        if self.driver.poll_async() {
-            ui.ctx().request_repaint();
-        }
 
-        self.render_menu_bar(ui);
-        if self.driver.take_grid_rebind() {
-            self.rebind_viewers();
-            ui.ctx().request_repaint();
-        }
+        let mut actions = Actions::default();
+        self.render_menu_bar(ui, &mut actions);
 
         if self.driver.has_side_panel() && self.show_side_panel {
             egui::Panel::right("visualiser:side_panel")
                 .resizable(true)
                 .default_size(400.0)
                 .min_size(300.0)
-                .show(ui, |ui| {
-                    if self.driver.render_side_panel(ui) || self.driver.take_grid_rebind() {
-                        self.rebind_viewers();
-                        ui.ctx().request_repaint();
-                    }
-                });
+                .show(ui, |ui| self.driver.render_side_panel(ui, &mut actions));
         }
 
         if self.viewer_kind == ViewerKind::Volume3D {
             self.sync_scene_geometry();
         }
-        let inspecting = self.viewer_kind == ViewerKind::Volume3D
-            && self.geometry_inspector.geometry().is_some();
-        if inspecting && self.show_inspector {
+        if self.inspecting() && self.show_inspector {
             egui::Panel::left("visualiser:geometry_inspector")
                 .resizable(true)
                 .default_size(340.0)
@@ -267,112 +272,122 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 .resizable(true)
                 .default_size(240.0)
                 .min_size(140.0)
-                .show(ui, |ui| {
-                    self.driver.render_bottom_panel(ui);
-                });
+                .show(ui, |ui| self.driver.render_bottom_panel(ui, &mut actions));
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            let status = self.driver.status();
-            ui.horizontal(|ui| {
-                ui.heading("EC-FDTD 3D Viewer");
-                ui.separator();
-                let sz = status.grid_size;
-                let pml_str = if status.pml_enabled {
-                    "CPML On"
-                } else {
-                    "CPML Off"
-                };
-                ui.label(format!(
-                    "Active: {} ({}×{}×{}, {pml_str})  ·  Step: {}",
-                    status.title, sz.x, sz.y, sz.z, status.current_step,
-                ));
-            });
-
-            ui.horizontal(|ui| {
-                if status.can_step {
-                    if !status.is_running {
-                        if ui.button("Start").clicked() {
-                            self.driver.set_running(true);
-                            ui.ctx().request_repaint();
-                        }
-                    } else if ui.button("Stop").clicked() {
-                        self.driver.set_running(false);
-                    }
-                    if ui.button("Step").clicked() {
-                        self.driver.step(1);
-                        ui.ctx().request_repaint();
-                    }
-                }
-                if status.can_reset && ui.button("Reset").clicked() {
-                    self.driver.reset();
-                    ui.ctx().request_repaint();
-                }
-                if status.can_step {
-                    ui.separator();
-                    ui.label("Steps/frame:");
-                    ui.add(egui::DragValue::new(&mut self.steps_per_frame).range(1..=256));
-                }
-                if status.can_step || status.can_reset {
-                    ui.separator();
-                }
-                ui.selectable_value(&mut self.viewer_kind, ViewerKind::Volume3D, "3D scene");
-                ui.selectable_value(&mut self.viewer_kind, ViewerKind::Slice2D, "2D slice");
-                ui.selectable_value(
-                    &mut self.viewer_kind,
-                    ViewerKind::RadiationLobe3D,
-                    "3D lobe",
-                );
-                if inspecting {
-                    ui.separator();
-                    ui.toggle_value(&mut self.show_inspector, "Geometry")
-                        .on_hover_text("The declared scene, its mesh, and the inspector");
-                }
-                if self.driver.has_side_panel() {
-                    ui.separator();
-                    ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
-                }
-                if self.driver.has_bottom_panel() {
-                    ui.toggle_value(&mut self.show_bottom_panel, self.driver.bottom_panel_title());
-                }
-                self.driver
-                    .render_toolbar_actions(ui, &mut self.show_side_panel);
-                if self.driver.take_grid_rebind() {
-                    self.rebind_viewers();
-                    ui.ctx().request_repaint();
-                }
-            });
-
-            if let Some(err) = &status.last_error {
-                ui.colored_label(Tone::Fail.in_ui(ui), format!("Error: {err}"));
-            }
-
-            ui.separator();
-            let overlay = self.driver.scene_overlay().cloned();
-            let vis = self
-                .driver
-                .overlay_visibility()
-                .unwrap_or_default();
-            let pattern_3d = self.driver.radiation_pattern_3d();
-            self.scene_viewport.set_scene_overlay(overlay.clone(), vis);
-            self.scene_viewport.set_radiation_pattern(pattern_3d.clone());
-            self.grid_viewer.set_scene_overlay(overlay, vis);
-            self.lobe_viewer.set_pattern(pattern_3d);
-            match self.viewer_kind {
-                ViewerKind::Volume3D => {
-                    if let Some(canvas) = self.scene_viewport.render(ui) {
-                        let views = GeometryViews::of(&self.scene_viewport.composer());
-                        self.geometry_inspector.on_canvas(ui, &canvas, views);
-                    }
-                    if inspecting {
-                        self.geometry_inspector
-                            .sync_composer(&mut self.scene_viewport.composer());
-                    }
-                }
-                ViewerKind::Slice2D => self.grid_viewer.render(ui),
-                ViewerKind::RadiationLobe3D => self.lobe_viewer.render(ui),
-            }
+            self.render_header(ui, &mut actions);
+            self.apply_actions(actions, ui.ctx());
+            self.poll_driver(ui.ctx());
+            self.render_viewport(ui);
         });
+    }
+
+    /// Whether the 3D scene is shown with a declared scene the geometry inspector can explain.
+    fn inspecting(&self) -> bool {
+        self.viewer_kind == ViewerKind::Volume3D && self.geometry_inspector.geometry().is_some()
+    }
+
+    /// Title and status line, then the toolbar: playback, viewer switcher, panel toggles and the
+    /// driver's own toolbar actions.
+    fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+        let status = self.driver.status();
+        ui.horizontal(|ui| {
+            ui.heading("EC-FDTD 3D Viewer");
+            ui.separator();
+            let sz = status.grid_size;
+            let pml_str = if status.pml_enabled {
+                "CPML On"
+            } else {
+                "CPML Off"
+            };
+            ui.label(format!(
+                "Active: {} ({}×{}×{}, {pml_str})  ·  Step: {}",
+                status.title, sz.x, sz.y, sz.z, status.current_step,
+            ));
+        });
+
+        ui.horizontal(|ui| {
+            ui::playback_bar(ui, &status, &mut self.steps_per_frame, actions);
+            if status.can_step || status.can_reset {
+                ui.separator();
+            }
+            ui::view_switcher(ui, self.viewer_kind, actions);
+            if self.inspecting() {
+                ui.separator();
+                ui.toggle_value(&mut self.show_inspector, "Geometry")
+                    .on_hover_text("The declared scene, its mesh, and the inspector");
+            }
+            if self.driver.has_side_panel() {
+                ui.separator();
+                ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
+            }
+            if self.driver.has_bottom_panel() {
+                ui.toggle_value(&mut self.show_bottom_panel, self.driver.bottom_panel_title());
+            }
+            self.driver.render_toolbar_actions(ui, actions);
+        });
+
+        if let Some(err) = &status.last_error {
+            ui.colored_label(Tone::Fail.in_ui(ui), format!("Error: {err}"));
+        }
+        ui.separator();
+    }
+
+    /// Applies the actions queued this frame, in order.
+    fn apply_actions(&mut self, actions: Actions, ctx: &egui::Context) {
+        if actions.is_empty() {
+            return;
+        }
+        for action in actions {
+            match action {
+                Action::SetRunning(running) => self.driver.set_running(running),
+                Action::Step(steps) => self.driver.step(steps),
+                Action::Reset => self.driver.reset(),
+                Action::SetView(kind) => self.viewer_kind = kind,
+                Action::ShowPanel(Panel::Side, show) => self.show_side_panel = show,
+                Action::ShowPanel(Panel::Bottom, show) => self.show_bottom_panel = show,
+                Action::ShowPanel(Panel::Inspector, show) => self.show_inspector = show,
+            }
+        }
+        ctx.request_repaint();
+    }
+
+    /// The frame's single [`SimulationDriver::poll`]: rebinds the viewers if the grid was
+    /// replaced and keeps repainting while the driver asks to.
+    fn poll_driver(&mut self, ctx: &egui::Context) {
+        let events = self.driver.poll();
+        if events.grid_replaced {
+            self.rebind_viewers();
+        }
+        if events.repaint || events.grid_replaced {
+            ctx.request_repaint();
+        }
+    }
+
+    /// Pushes the driver's overlays and radiation pattern into the viewers and draws the active one.
+    fn render_viewport(&mut self, ui: &mut egui::Ui) {
+        let overlay = self.driver.scene_overlay().cloned();
+        let vis = self.driver.overlay_visibility().unwrap_or_default();
+        let pattern_3d = self.driver.radiation_pattern_3d();
+        self.scene_viewport.set_scene_overlay(overlay.clone(), vis);
+        self.scene_viewport.set_radiation_pattern(pattern_3d.clone());
+        self.grid_viewer.set_scene_overlay(overlay, vis);
+        self.lobe_viewer.set_pattern(pattern_3d);
+        match self.viewer_kind {
+            ViewerKind::Volume3D => {
+                if let Some(canvas) = self.scene_viewport.render(ui) {
+                    let views = GeometryViews::of(&self.scene_viewport.composer());
+                    self.geometry_inspector.on_canvas(ui, &canvas, views);
+                }
+                if self.inspecting() {
+                    self.geometry_inspector
+                        .sync_composer(&mut self.scene_viewport.composer());
+                }
+            }
+            ViewerKind::Slice2D => self.grid_viewer.render(ui),
+            ViewerKind::RadiationLobe3D => self.lobe_viewer.render(ui),
+        }
     }
 
     /// Synchronizes any updated grid buffer handles into `egui_wgpu::Renderer::callback_resources`.
@@ -393,40 +408,32 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.sync_renderer(renderer);
     }
 
-    fn render_menu_bar(&mut self, ui: &mut egui::Ui) {
+    fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                self.driver
-                    .render_menu_items(ui, &mut self.show_side_panel);
+                self.driver.render_menu_items(ui, actions);
 
                 ui.menu_button("View", |ui| {
-                    if ui
-                        .selectable_label(self.viewer_kind == ViewerKind::Volume3D, "3D Volume")
-                        .clicked()
-                    {
-                        self.viewer_kind = ViewerKind::Volume3D;
-                        ui.close();
+                    for kind in ViewerKind::ALL {
+                        if ui
+                            .selectable_label(self.viewer_kind == kind, kind.label())
+                            .clicked()
+                        {
+                            actions.push(Action::SetView(kind));
+                            ui.close();
+                        }
                     }
-                    if ui
-                        .selectable_label(self.viewer_kind == ViewerKind::Slice2D, "2D Slice")
-                        .clicked()
-                    {
-                        self.viewer_kind = ViewerKind::Slice2D;
-                        ui.close();
-                    }
-                    if ui
-                        .selectable_label(
-                            self.viewer_kind == ViewerKind::RadiationLobe3D,
-                            "3D Radiation Lobe",
-                        )
-                        .clicked()
-                    {
-                        self.viewer_kind = ViewerKind::RadiationLobe3D;
-                        ui.close();
+                    ui.separator();
+                    if self.driver.has_side_panel() {
+                        let title = format!("Show {}", self.driver.side_panel_title());
+                        ui.checkbox(&mut self.show_side_panel, title);
                     }
                     if self.driver.has_bottom_panel() {
-                        ui.separator();
-                        ui.checkbox(&mut self.show_bottom_panel, "Show Plots Panel");
+                        let title = format!("Show {}", self.driver.bottom_panel_title());
+                        ui.checkbox(&mut self.show_bottom_panel, title);
+                    }
+                    if self.geometry_inspector.geometry().is_some() {
+                        ui.checkbox(&mut self.show_inspector, "Show Geometry Inspector");
                     }
                 });
             });

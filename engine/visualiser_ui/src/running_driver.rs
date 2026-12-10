@@ -11,12 +11,12 @@ use std::sync::Arc;
 use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 
 use crate::{
-    driver::{DriverStatus, SimulationDriver},
+    driver::{DriverEvents, DriverStatus, SimulationDriver},
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay, format_time_si},
     plot_panel::{PolarPlotState, UiPolarPlotData, UiReport},
-    ui::{self, MetricRow, PlotItem},
+    ui::{self, Actions, MetricRow, PlotItem},
 };
 
 /// Live running-simulation inspector backend for `visualise_running`.
@@ -219,8 +219,11 @@ impl SimulationDriver for RunningSimDriver {
     fn step(&mut self, _steps: usize) {}
     fn reset(&mut self) {}
 
-    fn take_grid_rebind(&mut self) -> bool {
-        std::mem::take(&mut self.grid_rebind_needed)
+    fn poll(&mut self) -> DriverEvents {
+        DriverEvents {
+            repaint: false,
+            grid_replaced: std::mem::take(&mut self.grid_rebind_needed),
+        }
     }
 
     fn has_side_panel(&self) -> bool {
@@ -239,11 +242,11 @@ impl SimulationDriver for RunningSimDriver {
         "Live Plots"
     }
 
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, _show_side_panel: &mut bool) {
+    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui::overlay_menu(ui, &mut self.visibility);
     }
 
-    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, _show_side_panel: &mut bool) {
+    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui.separator();
         let t_sim = (self.current_step as f64) * self.overlay.metadata.dt;
         ui.monospace(format!("t = {}", format_time_si(t_sim)));
@@ -262,7 +265,7 @@ impl SimulationDriver for RunningSimDriver {
         }
     }
 
-    fn render_side_panel(&mut self, ui: &mut egui::Ui) -> bool {
+    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading(&self.title);
 
@@ -307,10 +310,9 @@ impl SimulationDriver for RunningSimDriver {
                 }
             }
         });
-        false
     }
 
-    fn render_bottom_panel(&mut self, ui: &mut egui::Ui) {
+    fn render_bottom_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         let items: Vec<PlotItem<'_>> = self
             .report
             .plots
