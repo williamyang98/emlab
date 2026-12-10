@@ -11,7 +11,7 @@ use pyo3::{
     prelude::*,
     types::PyAny,
 };
-use visualise_running::visualiser_ui::app::ViewerKind;
+use visualise_running::visualiser_ui::camera::CameraView;
 
 pub(crate) fn parse_axis(s: &str) -> PyResult<Axis3D> {
     match s.to_ascii_lowercase().as_str() {
@@ -110,13 +110,14 @@ pub(crate) fn parse_overflow_policy(s: &str) -> PyResult<OverflowPolicy> {
     }
 }
 
-pub(crate) fn parse_viewer_kind(s: &str) -> PyResult<ViewerKind> {
+pub(crate) fn parse_camera_view(s: &str) -> PyResult<CameraView> {
     match s.to_ascii_lowercase().as_str() {
-        "volume" | "volume3d" | "3d" | "scene" => Ok(ViewerKind::Volume3D),
-        "slice" | "slice2d" | "2d" => Ok(ViewerKind::Slice2D),
-        "lobe" | "lobe3d" | "3d_lobe" | "radiation" => Ok(ViewerKind::RadiationLobe3D),
+        "iso" | "isometric" => Ok(CameraView::Iso),
+        "x" => Ok(CameraView::Axis(Axis3D::X)),
+        "y" => Ok(CameraView::Axis(Axis3D::Y)),
+        "z" => Ok(CameraView::Axis(Axis3D::Z)),
         _ => Err(PyValueError::new_err(format!(
-            "Invalid viewer '{s}': expected 'volume' (or 'scene'), 'slice', or 'lobe'"
+            "Invalid camera view '{s}': expected 'iso', 'x', 'y', or 'z'"
         ))),
     }
 }

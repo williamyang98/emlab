@@ -4,6 +4,26 @@
 use cgmath::{InnerSpace, Matrix4, Vector3};
 use gpu_common::primitives::Axis3D;
 
+/// A standard direction to view the scene from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CameraView {
+    /// The default three-quarter view.
+    Iso,
+    /// Looking straight down an axis, from its positive side towards the scene centre.
+    Axis(Axis3D),
+}
+
+impl CameraView {
+    pub fn label(self) -> &'static str {
+        match self {
+            CameraView::Iso => "Iso",
+            CameraView::Axis(Axis3D::X) => "X",
+            CameraView::Axis(Axis3D::Y) => "Y",
+            CameraView::Axis(Axis3D::Z) => "Z",
+        }
+    }
+}
+
 /// Shared 3D orbit camera in grid-cell coordinates (`[0..nx] × [0..ny] × [0..nz]`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Camera3D {
@@ -211,6 +231,16 @@ impl Camera3D {
         }
     }
 
+    /// Turns the camera to a standard view, keeping `target` and `distance`.
+    pub fn snap_to(&mut self, view: CameraView) {
+        match view {
+            CameraView::Iso => self.set_preset_iso(),
+            CameraView::Axis(Axis3D::X) => self.set_preset_yz(),
+            CameraView::Axis(Axis3D::Y) => self.set_preset_xz(),
+            CameraView::Axis(Axis3D::Z) => self.set_preset_top_z(),
+        }
+    }
+
     /// Quick camera presets preserving `target` and `distance`.
     pub fn set_preset_iso(&mut self) {
         self.yaw = 0.7;
@@ -388,5 +418,21 @@ mod physical_view_tests {
         assert!(view.depth(view.near * 2.0) < view.depth(view.far * 0.5));
         assert!((view.depth(view.far) - 1.0).abs() < 1e-6);
         assert!(view.project(view.position - view.forward).is_none());
+    }
+
+    #[test]
+    fn axis_views_look_straight_down_their_axis() {
+        let mut cam = Camera3D::default();
+        for (axis, expected) in [
+            (Axis3D::X, Vector3::new(-1.0, 0.0, 0.0)),
+            (Axis3D::Y, Vector3::new(0.0, -1.0, 0.0)),
+            (Axis3D::Z, Vector3::new(0.0, 0.0, -1.0)),
+        ] {
+            cam.snap_to(CameraView::Axis(axis));
+            let (_, forward, _, _) = cam.basis();
+            assert!((forward - expected).magnitude() < 1e-5, "{axis:?}: {forward:?}");
+        }
+        cam.snap_to(CameraView::Iso);
+        assert_eq!((cam.yaw, cam.pitch), (0.7, 0.45));
     }
 }

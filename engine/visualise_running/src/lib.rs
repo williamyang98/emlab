@@ -13,8 +13,8 @@ use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 pub use gpu_common::GpuContext;
 pub use visualiser_ui;
 use visualiser_ui::{
-    app::{ViewerKind, VisualiserUi},
-    camera::Camera3D,
+    app::VisualiserUi,
+    camera::{Camera3D, CameraView},
     driver::{CustomSimulationDriver, FieldDataInspector, SimulationDriver, StepAction},
     geometry_inspector::{InspectorDisplay, SceneGeometry},
     overlays::OverlayVisibility,
@@ -27,12 +27,11 @@ use winit::platform::{
     run_on_demand::EventLoopExtRunOnDemand,
 };
 
-/// Window and initial viewer settings for launching `visualise_running`.
+/// Window and initial workbench settings for launching `visualise_running`.
 #[derive(Clone, Debug)]
 pub struct LaunchOptions {
     pub window_title: String,
     pub initial_size: Option<[f32; 2]>,
-    pub viewer_kind: ViewerKind,
     pub steps_per_frame: usize,
     pub suggested_z_slice: Option<usize>,
 }
@@ -42,7 +41,6 @@ impl Default for LaunchOptions {
         Self {
             window_title: "EC-FDTD 3D Running Visualiser".to_owned(),
             initial_size: Some([1440.0, 900.0]),
-            viewer_kind: ViewerKind::Volume3D,
             steps_per_frame: 16,
             suggested_z_slice: None,
         }
@@ -102,7 +100,6 @@ pub fn launch_ui<'a, D: SimulationDriver + 'a>(
 ) -> anyhow::Result<VisualiserUi<D>> {
     let (instance, adapter) = require_surface_handles(ctx)?;
     ui_app.set_inspector_gpu(ctx.clone());
-    ui_app.set_viewer_kind(options.viewer_kind);
     ui_app.set_steps_per_frame(options.steps_per_frame);
 
     let desktop_app = Rc::new(RefCell::new(DesktopApp(ui_app)));
@@ -203,7 +200,6 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
         let (instance, adapter) = require_surface_handles(ctx)?;
         let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), driver);
         ui_app.set_inspector_gpu(ctx.clone());
-        ui_app.set_viewer_kind(options.viewer_kind);
         ui_app.set_steps_per_frame(options.steps_per_frame);
 
         let desktop_app = Rc::new(RefCell::new(DesktopApp(ui_app)));
@@ -400,8 +396,9 @@ impl RunningWindow {
         self.inner.with_driver_mut(|d| d.set_step(step));
     }
 
-    pub fn set_viewer_kind(&mut self, kind: ViewerKind) {
-        self.inner.with_ui_mut(|ui| ui.set_viewer_kind(kind));
+    /// Turns the 3D camera to the isometric view or straight down an axis.
+    pub fn snap_camera(&mut self, view: CameraView) {
+        self.inner.with_ui_mut(|ui| ui.snap_camera(view));
     }
 
     pub fn set_camera_3d(&mut self, camera: Camera3D) {

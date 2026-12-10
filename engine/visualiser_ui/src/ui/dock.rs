@@ -1,0 +1,220 @@
+//! Workbench docks: three resizable panels around the viewport, each holding a strip of tabs.
+//!
+//! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and
+//! [`DockLayout`] remembers which docks are open and which tab each one shows.
+
+/// A panel around the viewport.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Dock {
+    /// Explorer side: the test suite, the geometry inspector.
+    Left,
+    /// Inspector side: configuration, setup info, the focused test.
+    Right,
+    /// Plots and metrics.
+    Bottom,
+}
+
+impl Dock {
+    pub const ALL: [Dock; 3] = [Dock::Left, Dock::Right, Dock::Bottom];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Dock::Left => "Left panel",
+            Dock::Right => "Right panel",
+            Dock::Bottom => "Bottom panel",
+        }
+    }
+}
+
+/// Stable identifier of a tab, unique across the shell and the driver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TabId(pub &'static str);
+
+impl TabId {
+    /// The shell's geometry inspector, beside the 3D scene.
+    /// The 3D scene's layer stack, layer controls and camera.
+    pub const LAYERS: TabId = TabId("workbench:layers");
+    pub const GEOMETRY: TabId = TabId("workbench:geometry");
+    /// A driver's side panel, from `SimulationDriver::render_side_panel`.
+    pub const DRIVER_SIDE: TabId = TabId("driver:side");
+    /// A driver's bottom panel, from `SimulationDriver::render_bottom_panel`.
+    pub const DRIVER_BOTTOM: TabId = TabId("driver:bottom");
+}
+
+/// One tab offered to the shell this frame.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabSpec {
+    pub id: TabId,
+    pub title: String,
+    pub dock: Dock,
+}
+
+impl TabSpec {
+    pub fn new(id: TabId, title: impl Into<String>, dock: Dock) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            dock,
+        }
+    }
+}
+
+/// Titles of the tabs in `dock`, joined, or `None` when it has none.
+pub fn dock_label(tabs: &[TabSpec], dock: Dock) -> Option<String> {
+    let titles: Vec<&str> = tabs
+        .iter()
+        .filter(|t| t.dock == dock)
+        .map(|t| t.title.as_str())
+        .collect();
+    (!titles.is_empty()).then(|| titles.join(" · "))
+}
+
+#[derive(Clone, Copy, Debug)]
+struct DockState {
+    open: bool,
+    /// The tab last chosen; falls back to the dock's first tab when it is gone.
+    selected: Option<TabId>,
+}
+
+/// Which docks are open and which tab each shows.
+#[derive(Clone, Debug)]
+pub struct DockLayout {
+    docks: [DockState; 3],
+}
+
+impl Default for DockLayout {
+    fn default() -> Self {
+        let state = DockState {
+            open: true,
+            selected: None,
+        };
+        Self { docks: [state; 3] }
+    }
+}
+
+impl DockLayout {
+    fn state(&self, dock: Dock) -> &DockState {
+        &self.docks[dock as usize]
+    }
+
+    fn state_mut(&mut self, dock: Dock) -> &mut DockState {
+        &mut self.docks[dock as usize]
+    }
+
+    pub fn is_open(&self, dock: Dock) -> bool {
+        self.state(dock).open
+    }
+
+    pub fn set_open(&mut self, dock: Dock, open: bool) {
+        self.state_mut(dock).open = open;
+    }
+
+    /// Opens `dock` on tab `id`.
+    pub fn focus(&mut self, dock: Dock, id: TabId) {
+        let state = self.state_mut(dock);
+        state.open = true;
+        state.selected = Some(id);
+    }
+
+    /// The tab `dock` shows among `tabs`: the selected one if still offered, else the first.
+    pub fn active(&self, dock: Dock, tabs: &[TabSpec]) -> Option<TabId> {
+        let mut docked = tabs.iter().filter(|t| t.dock == dock).map(|t| t.id);
+        let first = docked.clone().next()?;
+        let selected = self.state(dock).selected;
+        Some(
+            selected
+                .filter(|s| docked.any(|id| id == *s))
+                .unwrap_or(first),
+        )
+    }
+
+    /// Draws `dock` as a resizable panel holding its `tabs`: a tab strip when there is more than
+    /// one, then `body` for the active tab. Draws nothing when the dock is closed or empty.
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        dock: Dock,
+        tabs: &[TabSpec],
+        body: impl FnOnce(&mut egui::Ui, TabId),
+    ) {
+        if !self.is_open(dock) {
+            return;
+        }
+        let Some(mut active) = self.active(dock, tabs) else {
+            return;
+        };
+        let panel = match dock {
+            Dock::Left => egui::Panel::left("workbench:dock_left")
+                .default_size(340.0)
+                .min_size(260.0),
+            Dock::Right => egui::Panel::right("workbench:dock_right")
+                .default_size(400.0)
+                .min_size(300.0),
+            Dock::Bottom => egui::Panel::bottom("workbench:dock_bottom")
+                .default_size(240.0)
+                .min_size(140.0),
+        };
+        panel.resizable(true).show(ui, |ui| {
+            let docked: Vec<&TabSpec> = tabs.iter().filter(|t| t.dock == dock).collect();
+            if docked.len() > 1 {
+                ui.horizontal(|ui| {
+                    for tab in &docked {
+                        if ui.selectable_label(active == tab.id, &tab.title).clicked() {
+                            active = tab.id;
+                        }
+                    }
+                });
+                ui.separator();
+            }
+            body(ui, active);
+        });
+        self.state_mut(dock).selected = Some(active);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const A: TabId = TabId("a");
+    const B: TabId = TabId("b");
+    const C: TabId = TabId("c");
+
+    fn tabs() -> Vec<TabSpec> {
+        vec![
+            TabSpec::new(A, "A", Dock::Left),
+            TabSpec::new(B, "B", Dock::Left),
+            TabSpec::new(C, "C", Dock::Bottom),
+        ]
+    }
+
+    #[test]
+    fn active_falls_back_to_the_first_offered_tab() {
+        let mut layout = DockLayout::default();
+        let tabs = tabs();
+        assert_eq!(layout.active(Dock::Left, &tabs), Some(A));
+        assert_eq!(layout.active(Dock::Right, &tabs), None);
+
+        layout.focus(Dock::Left, B);
+        assert_eq!(layout.active(Dock::Left, &tabs), Some(B));
+        // B is no longer offered: back to the first tab, but the choice is kept for later.
+        assert_eq!(layout.active(Dock::Left, &tabs[..1]), Some(A));
+        assert_eq!(layout.active(Dock::Left, &tabs), Some(B));
+    }
+
+    #[test]
+    fn focus_reopens_a_closed_dock() {
+        let mut layout = DockLayout::default();
+        layout.set_open(Dock::Bottom, false);
+        assert!(!layout.is_open(Dock::Bottom));
+        layout.focus(Dock::Bottom, C);
+        assert!(layout.is_open(Dock::Bottom));
+    }
+
+    #[test]
+    fn labels_join_the_titles_of_a_dock() {
+        let tabs = tabs();
+        assert_eq!(dock_label(&tabs, Dock::Left).as_deref(), Some("A · B"));
+        assert_eq!(dock_label(&tabs, Dock::Right), None);
+    }
+}

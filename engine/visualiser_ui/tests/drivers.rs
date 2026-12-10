@@ -9,13 +9,15 @@ use ec_fdtd_3d::{
 use ec_fdtd_scenarios::setups::{DipoleConfig, create_dipole};
 use gpu_common::{GpuContext, primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
-    app::{ViewerKind, VisualiserUi},
+    app::VisualiserUi,
+    camera::CameraView,
     driver::{
         CustomSimulationDriver, FieldDataInspector, SimulationDriver, SimulationRef, StepAction,
     },
     overlays::{OverlayHighlight, OverlayVisibility},
     plot_panel::{UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport},
     running_driver::RunningSimDriver,
+    ui::{Dock, TabId},
 };
 
 fn compact_dipole_cfg() -> DipoleConfig {
@@ -223,10 +225,10 @@ async fn field_data_inspector_renders_both_viewer_modes() {
     assert!(!ui_app.driver().status().can_step);
     assert_eq!(ui_app.driver().status().current_step, 1);
 
-    ui_app.set_viewer_kind(ViewerKind::Volume3D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 
-    ui_app.set_viewer_kind(ViewerKind::Slice2D);
+    // Straight down Y is the orbit camera's pole.
+    ui_app.snap_camera(CameraView::Axis(Axis3D::Y));
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
 }
 
@@ -345,9 +347,9 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
         let mut v = ui_app.driver().overlay_visibility();
         v.highlighted = Some(hl);
         ui_app.driver_mut().set_overlay_visibility(v);
-        ui_app.set_viewer_kind(ViewerKind::Volume3D);
+        ui_app.snap_camera(CameraView::Iso);
         run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
-        ui_app.set_viewer_kind(ViewerKind::Slice2D);
+        ui_app.snap_camera(CameraView::Axis(Axis3D::Z));
         run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
     }
 
@@ -421,7 +423,6 @@ async fn running_sim_driver_shows_attached_scene_geometry_and_drops_it_on_swap()
     let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
     ui_app.set_inspector_gpu(ctx.clone());
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
-    ui_app.set_viewer_kind(ViewerKind::Volume3D);
     run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
     assert!(
         ui_app
@@ -429,6 +430,26 @@ async fn running_sim_driver_shows_attached_scene_geometry_and_drops_it_on_swap()
             .geometry()
             .is_some_and(|g| std::sync::Arc::ptr_eq(g, &geometry))
     );
+
+    // The left dock opens on the inspector, with the layer stack beside it rather than in the
+    // viewport.
+    assert!(ui_app.show_inspector());
+    let left: Vec<TabId> = ui_app
+        .tabs()
+        .iter()
+        .filter(|t| t.dock == Dock::Left)
+        .map(|t| t.id)
+        .collect();
+    assert_eq!(left, [TabId::GEOMETRY, TabId::LAYERS]);
+
+    // The camera starts isometric; snapping to an axis is remembered, orbiting freely forgets it.
+    assert_eq!(ui_app.camera_view(), Some(CameraView::Iso));
+    ui_app.snap_camera(CameraView::Axis(Axis3D::X));
+    assert_eq!(ui_app.camera_view(), Some(CameraView::Axis(Axis3D::X)));
+    assert_eq!(ui_app.scene_viewport_mut().snap_axis(), Axis3D::X);
+    let camera = ui_app.scene_viewport_mut().composer().camera;
+    ui_app.scene_viewport_mut().set_camera(camera);
+    assert_eq!(ui_app.camera_view(), None);
 
     // Geometry shown by default, the mesh on request; the inspector settings round-trip.
     assert!(ui_app.geometry_layers().0);

@@ -1,39 +1,15 @@
 use gpu_common::GpuContext;
 
 use crate::{
+    camera::CameraView,
     driver::SimulationDriver,
-    ec_fdtd_3d_viewer::GridViewer,
     geometry_inspector::{GeometryInspector, GeometryViews, InspectorDisplay},
     layers::SceneLayer,
-    lobe_viewer::RadiationLobeViewer,
     scene_viewport::SceneViewport,
-    ui::{self, Action, Actions, Panel, Tone},
+    ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, dock_label},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ViewerKind {
-    Volume3D,
-    Slice2D,
-    RadiationLobe3D,
-}
-
-impl ViewerKind {
-    pub const ALL: [ViewerKind; 3] = [
-        ViewerKind::Volume3D,
-        ViewerKind::Slice2D,
-        ViewerKind::RadiationLobe3D,
-    ];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            ViewerKind::Volume3D => "3D scene",
-            ViewerKind::Slice2D => "2D slice",
-            ViewerKind::RadiationLobe3D => "3D lobe",
-        }
-    }
-}
-
-/// Platform-agnostic EC-FDTD visualiser UI and GPU render pass coordinator.
+/// Platform-agnostic EC-FDTD workbench: the layered 3D scene, with docks of tabs around it.
 ///
 /// Generic over any [`SimulationDriver`] (e.g., [`crate::running_driver::RunningSimDriver`] for
 /// live Python/Rust simulations or `page_tests::scenario_ui::ScenarioDriver` for the validation workbench).
@@ -41,43 +17,29 @@ impl ViewerKind {
 /// the same struct works in a native desktop host, an `eframe` app, or a `wasm32` canvas.
 pub struct VisualiserUi<D: SimulationDriver> {
     driver: D,
-    grid_viewer: GridViewer,
+    /// The layered 3D scene: field volume, slices, radiation lobe, geometry and overlays.
     scene_viewport: SceneViewport,
-    lobe_viewer: RadiationLobeViewer,
     /// Explains the driver's declared scene and mesh in the 3D scene.
     geometry_inspector: GeometryInspector,
-    show_inspector: bool,
-    viewer_kind: ViewerKind,
-    show_side_panel: bool,
-    show_bottom_panel: bool,
+    /// Which docks are open and which tab each shows.
+    docks: DockLayout,
     steps_per_frame: usize,
 }
 
 impl<D: SimulationDriver> VisualiserUi<D> {
     pub fn with_driver(device: wgpu::Device, driver: D) -> Self {
-        let mut grid_viewer = GridViewer::new(device.clone());
-        let mut scene_viewport = SceneViewport::new(device.clone());
-        let lobe_viewer = RadiationLobeViewer::new(device);
+        let mut scene_viewport = SceneViewport::new(device);
 
         let data = driver.field_data();
         let suggested_z = driver.suggested_z_slice();
-        grid_viewer.set_field_data(data.clone());
-        grid_viewer.set_z_slice(suggested_z);
         scene_viewport.set_field_data(data);
         scene_viewport.set_suggested_z_slice(suggested_z);
 
-        let show_side_panel = driver.has_side_panel();
-
         Self {
             driver,
-            grid_viewer,
             scene_viewport,
-            lobe_viewer,
             geometry_inspector: GeometryInspector::default(),
-            show_inspector: true,
-            viewer_kind: ViewerKind::Volume3D,
-            show_side_panel,
-            show_bottom_panel: true,
+            docks: DockLayout::default(),
             steps_per_frame: 16,
         }
     }
@@ -94,10 +56,6 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.driver
     }
 
-    pub fn viewer_kind(&self) -> ViewerKind {
-        self.viewer_kind
-    }
-
     pub fn scene_viewport_mut(&mut self) -> &mut SceneViewport {
         &mut self.scene_viewport
     }
@@ -111,13 +69,19 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         &self.geometry_inspector
     }
 
-    /// Whether the geometry inspector panel is open (it only shows while there is a scene).
+    /// Whether the geometry inspector is showing: the left dock is open on its Geometry tab,
+    /// which is only offered while the 3D scene has a declared scene.
     pub fn show_inspector(&self) -> bool {
-        self.show_inspector
+        self.docks.is_open(Dock::Left) && self.active_tab(Dock::Left) == Some(TabId::GEOMETRY)
     }
 
+    /// Opens the left dock on the geometry inspector, or closes the left dock.
     pub fn set_show_inspector(&mut self, show: bool) {
-        self.show_inspector = show;
+        if show {
+            self.docks.focus(Dock::Left, TabId::GEOMETRY);
+        } else {
+            self.docks.set_open(Dock::Left, false);
+        }
     }
 
     pub fn inspector_display(&self) -> InspectorDisplay {
@@ -180,8 +144,14 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         }
     }
 
-    pub fn set_viewer_kind(&mut self, kind: ViewerKind) {
-        self.viewer_kind = kind;
+    /// The standard view the 3D camera is on, or `None` once it has been orbited away from it.
+    pub fn camera_view(&self) -> Option<CameraView> {
+        self.scene_viewport.camera_view()
+    }
+
+    /// Turns the 3D camera to the isometric view or straight down an axis.
+    pub fn snap_camera(&mut self, view: CameraView) {
+        self.scene_viewport.snap_camera(view);
     }
 
     pub fn steps_per_frame(&self) -> usize {
@@ -192,28 +162,41 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.steps_per_frame = steps.clamp(1, 256);
     }
 
-    pub fn set_show_side_panel(&mut self, show: bool) {
-        self.show_side_panel = show;
+    pub fn dock_open(&self, dock: Dock) -> bool {
+        self.docks.is_open(dock)
     }
 
-    pub fn set_show_bottom_panel(&mut self, show: bool) {
-        self.show_bottom_panel = show;
+    pub fn set_dock_open(&mut self, dock: Dock, open: bool) {
+        self.docks.set_open(dock, open);
     }
 
-    pub fn grid_viewer(&self) -> &GridViewer {
-        &self.grid_viewer
+    /// Every tab on offer this frame: the driver's, then the shell's own: the geometry inspector
+    /// when there is a declared scene, and the 3D scene's layers.
+    pub fn tabs(&self) -> Vec<TabSpec> {
+        let mut tabs = self.driver.tabs();
+        if self.inspecting() {
+            tabs.push(TabSpec::new(TabId::GEOMETRY, "Geometry", Dock::Left));
+        }
+        tabs.push(TabSpec::new(TabId::LAYERS, "Layers", Dock::Left));
+        tabs
     }
 
-    pub fn grid_viewer_mut(&mut self) -> &mut GridViewer {
-        &mut self.grid_viewer
+    /// The tab `dock` shows, or `None` when it has no tabs.
+    pub fn active_tab(&self, dock: Dock) -> Option<TabId> {
+        self.docks.active(dock, &self.tabs())
     }
 
-    /// Rebinds the 2D and 3D viewers to the driver's current GPU grid buffers.
+    /// Opens the dock offering tab `id` and selects it. Does nothing if no dock offers it.
+    pub fn focus_tab(&mut self, id: TabId) {
+        if let Some(tab) = self.tabs().into_iter().find(|t| t.id == id) {
+            self.docks.focus(tab.dock, id);
+        }
+    }
+
+    /// Rebinds the 3D scene to the driver's current GPU grid buffers.
     pub fn rebind_viewers(&mut self) {
         let data = self.driver.field_data();
         let suggested_z = self.driver.suggested_z_slice();
-        self.grid_viewer.set_field_data(data.clone());
-        self.grid_viewer.set_z_slice(suggested_z);
         self.scene_viewport.set_field_data(data);
         self.scene_viewport.set_suggested_z_slice(suggested_z);
     }
@@ -223,9 +206,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         renderer: &mut egui_wgpu::Renderer,
         target_format: wgpu::TextureFormat,
     ) {
-        self.grid_viewer.on_egui_init(renderer, target_format);
         self.scene_viewport.on_egui_init(renderer, target_format);
-        self.lobe_viewer.on_egui_init(renderer, target_format);
     }
 
     /// Draws one frame: steps a running driver, lets the driver's menus and panels queue
@@ -241,38 +222,28 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         let mut actions = Actions::default();
         self.render_menu_bar(ui, &mut actions);
 
-        if self.driver.has_side_panel() && self.show_side_panel {
-            egui::Panel::right("visualiser:side_panel")
-                .resizable(true)
-                .default_size(400.0)
-                .min_size(300.0)
-                .show(ui, |ui| self.driver.render_side_panel(ui, &mut actions));
-        }
-
-        if self.viewer_kind == ViewerKind::Volume3D {
-            self.sync_scene_geometry();
-        }
-        if self.inspecting() && self.show_inspector {
-            egui::Panel::left("visualiser:geometry_inspector")
-                .resizable(true)
-                .default_size(340.0)
-                .min_size(260.0)
-                .show(ui, |ui| {
+        self.sync_scene_geometry();
+        let tabs = self.tabs();
+        // egui lays panels out in the order they are shown: the side docks first, so the bottom
+        // dock spans only the space between them.
+        for dock in [Dock::Right, Dock::Left, Dock::Bottom] {
+            let driver = &mut self.driver;
+            let inspector = &mut self.geometry_inspector;
+            let viewport = &mut self.scene_viewport;
+            let actions = &mut actions;
+            self.docks.show(ui, dock, &tabs, |ui, id| match id {
+                TabId::LAYERS => {
+                    egui::ScrollArea::vertical()
+                        .id_salt("visualiser:layers_scroll")
+                        .show(ui, |ui| viewport.layers_ui(ui));
+                }
+                TabId::GEOMETRY => {
                     egui::ScrollArea::vertical()
                         .id_salt("visualiser:geometry_inspector_scroll")
-                        .show(ui, |ui| {
-                            let mut composer = self.scene_viewport.composer();
-                            self.geometry_inspector.ui(ui, &mut composer);
-                        });
-                });
-        }
-
-        if self.driver.has_bottom_panel() && self.show_bottom_panel {
-            egui::Panel::bottom("visualiser:bottom_panel")
-                .resizable(true)
-                .default_size(240.0)
-                .min_size(140.0)
-                .show(ui, |ui| self.driver.render_bottom_panel(ui, &mut actions));
+                        .show(ui, |ui| inspector.ui(ui, &mut viewport.composer()));
+                }
+                _ => driver.tab_ui(id, ui, actions),
+            });
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -283,12 +254,12 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         });
     }
 
-    /// Whether the 3D scene is shown with a declared scene the geometry inspector can explain.
+    /// Whether there is a declared scene for the geometry inspector to explain.
     fn inspecting(&self) -> bool {
-        self.viewer_kind == ViewerKind::Volume3D && self.geometry_inspector.geometry().is_some()
+        self.geometry_inspector.geometry().is_some()
     }
 
-    /// Title and status line, then the toolbar: playback, viewer switcher, panel toggles and the
+    /// Title and status line, then the toolbar: playback, camera views, dock toggles and the
     /// driver's own toolbar actions.
     fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let status = self.driver.status();
@@ -312,18 +283,26 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             if status.can_step || status.can_reset {
                 ui.separator();
             }
-            ui::view_switcher(ui, self.viewer_kind, actions);
-            if self.inspecting() {
-                ui.separator();
-                ui.toggle_value(&mut self.show_inspector, "Geometry")
-                    .on_hover_text("The declared scene, its mesh, and the inspector");
-            }
-            if self.driver.has_side_panel() {
-                ui.separator();
-                ui.toggle_value(&mut self.show_side_panel, self.driver.side_panel_title());
-            }
-            if self.driver.has_bottom_panel() {
-                ui.toggle_value(&mut self.show_bottom_panel, self.driver.bottom_panel_title());
+            let viewport = &self.scene_viewport;
+            ui::camera_bar(ui, viewport.camera_view(), viewport.snap_axis(), actions);
+            let tabs = self.tabs();
+            let mut separated = false;
+            for dock in Dock::ALL {
+                let Some(label) = dock_label(&tabs, dock) else {
+                    continue;
+                };
+                if !separated {
+                    ui.separator();
+                    separated = true;
+                }
+                let mut open = self.docks.is_open(dock);
+                if ui
+                    .toggle_value(&mut open, label)
+                    .on_hover_text(format!("Show or hide the {}", dock.name().to_lowercase()))
+                    .changed()
+                {
+                    actions.push(Action::ShowDock(dock, open));
+                }
             }
             self.driver.render_toolbar_actions(ui, actions);
         });
@@ -344,49 +323,43 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 Action::SetRunning(running) => self.driver.set_running(running),
                 Action::Step(steps) => self.driver.step(steps),
                 Action::Reset => self.driver.reset(),
-                Action::SetView(kind) => self.viewer_kind = kind,
-                Action::ShowPanel(Panel::Side, show) => self.show_side_panel = show,
-                Action::ShowPanel(Panel::Bottom, show) => self.show_bottom_panel = show,
-                Action::ShowPanel(Panel::Inspector, show) => self.show_inspector = show,
+                Action::SnapCamera(view) => self.scene_viewport.snap_camera(view),
+                Action::ShowDock(dock, open) => self.docks.set_open(dock, open),
+                Action::FocusTab(id) => self.focus_tab(id),
             }
         }
         ctx.request_repaint();
     }
 
     /// The frame's single [`SimulationDriver::poll`]: rebinds the viewers if the grid was
-    /// replaced and keeps repainting while the driver asks to.
+    /// replaced, brings forward the tabs it asks for, and keeps repainting while it asks to.
     fn poll_driver(&mut self, ctx: &egui::Context) {
         let events = self.driver.poll();
         if events.grid_replaced {
             self.rebind_viewers();
         }
-        if events.repaint || events.grid_replaced {
+        if events.repaint || events.grid_replaced || !events.focus_tabs.is_empty() {
             ctx.request_repaint();
+        }
+        for id in events.focus_tabs {
+            self.focus_tab(id);
         }
     }
 
-    /// Pushes the driver's overlays and radiation pattern into the viewers and draws the active one.
+    /// Pushes the driver's overlays and radiation pattern into the 3D scene and draws it.
     fn render_viewport(&mut self, ui: &mut egui::Ui) {
         let overlay = self.driver.scene_overlay().cloned();
         let vis = self.driver.overlay_visibility().unwrap_or_default();
-        let pattern_3d = self.driver.radiation_pattern_3d();
-        self.scene_viewport.set_scene_overlay(overlay.clone(), vis);
-        self.scene_viewport.set_radiation_pattern(pattern_3d.clone());
-        self.grid_viewer.set_scene_overlay(overlay, vis);
-        self.lobe_viewer.set_pattern(pattern_3d);
-        match self.viewer_kind {
-            ViewerKind::Volume3D => {
-                if let Some(canvas) = self.scene_viewport.render(ui) {
-                    let views = GeometryViews::of(&self.scene_viewport.composer());
-                    self.geometry_inspector.on_canvas(ui, &canvas, views);
-                }
-                if self.inspecting() {
-                    self.geometry_inspector
-                        .sync_composer(&mut self.scene_viewport.composer());
-                }
-            }
-            ViewerKind::Slice2D => self.grid_viewer.render(ui),
-            ViewerKind::RadiationLobe3D => self.lobe_viewer.render(ui),
+        self.scene_viewport.set_scene_overlay(overlay, vis);
+        self.scene_viewport
+            .set_radiation_pattern(self.driver.radiation_pattern_3d());
+        if let Some(canvas) = self.scene_viewport.render(ui) {
+            let views = GeometryViews::of(&self.scene_viewport.composer());
+            self.geometry_inspector.on_canvas(ui, &canvas, views);
+        }
+        if self.inspecting() {
+            self.geometry_inspector
+                .sync_composer(&mut self.scene_viewport.composer());
         }
     }
 
@@ -396,8 +369,6 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     /// `wgpu_render_state.renderer.write()` or before `renderer.update_buffers` in a custom host).
     pub fn sync_renderer(&mut self, renderer: &mut egui_wgpu::Renderer) {
         self.scene_viewport.sync_renderer(renderer);
-        self.grid_viewer.sync_renderer(renderer);
-        self.lobe_viewer.sync_renderer(renderer);
     }
 
     pub fn on_command_encoder(
@@ -414,26 +385,27 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                 self.driver.render_menu_items(ui, actions);
 
                 ui.menu_button("View", |ui| {
-                    for kind in ViewerKind::ALL {
+                    let current = self.scene_viewport.camera_view();
+                    for view in ui::CAMERA_VIEWS {
                         if ui
-                            .selectable_label(self.viewer_kind == kind, kind.label())
+                            .selectable_label(current == Some(view), format!("{} view", view.label()))
                             .clicked()
                         {
-                            actions.push(Action::SetView(kind));
+                            actions.push(Action::SnapCamera(view));
                             ui.close();
                         }
                     }
                     ui.separator();
-                    if self.driver.has_side_panel() {
-                        let title = format!("Show {}", self.driver.side_panel_title());
-                        ui.checkbox(&mut self.show_side_panel, title);
-                    }
-                    if self.driver.has_bottom_panel() {
-                        let title = format!("Show {}", self.driver.bottom_panel_title());
-                        ui.checkbox(&mut self.show_bottom_panel, title);
-                    }
-                    if self.geometry_inspector.geometry().is_some() {
-                        ui.checkbox(&mut self.show_inspector, "Show Geometry Inspector");
+                    let tabs = self.tabs();
+                    for dock in Dock::ALL {
+                        let Some(label) = dock_label(&tabs, dock) else {
+                            continue;
+                        };
+                        let mut open = self.docks.is_open(dock);
+                        let text = format!("{}: {label}", dock.name());
+                        if ui.checkbox(&mut open, text).changed() {
+                            actions.push(Action::ShowDock(dock, open));
+                        }
                     }
                 });
             });

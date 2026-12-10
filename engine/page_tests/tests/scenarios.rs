@@ -5,11 +5,14 @@ use ec_fdtd_scenarios::{
     setups::{DipoleConfig, MicrostripBoard, SingleEndedPairConfig, create_dipole},
 };
 use gpu_common::tests::{get_test_context, get_test_harness};
-use page_tests::scenario_ui::{PanelViewMode, ScenarioDriver, ScenarioRunState};
+use page_tests::scenario_ui::{
+    FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState,
+};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::SimulationDriver,
     ec_fdtd_3d_viewer::GridViewer,
+    ui::Dock,
 };
 
 #[pollster::test]
@@ -131,8 +134,12 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     );
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
-    // Default panel mode is Suite Overview so the user sees all test summaries before focusing.
-    assert_eq!(ui_app.driver().panel_mode(), PanelViewMode::SuiteOverview);
+    // The suite sits in the left dock and the focused test in the right, both open by default.
+    let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+    out.textures_delta.clear();
+    assert_eq!(ui_app.active_tab(Dock::Left), Some(SUITE_TAB));
+    assert_eq!(ui_app.active_tab(Dock::Right), Some(FOCUSED_TAB));
+    assert_eq!(ui_app.active_tab(Dock::Bottom), Some(PLOTS_TAB));
     assert_eq!(ui_app.driver().suite_summary().total, ScenarioId::ALL.len());
     assert_eq!(ui_app.driver().suite_summary().completed(), 0);
 
@@ -200,7 +207,10 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
         .driver_mut()
         .focus_scenario(ScenarioId::SteppedImpedanceSParams)
         .expect("focus stepped S-param test");
-    assert_eq!(ui_app.driver().panel_mode(), PanelViewMode::FocusedTest);
+    let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+    out.textures_delta.clear();
+    assert!(ui_app.dock_open(Dock::Right));
+    assert_eq!(ui_app.active_tab(Dock::Right), Some(FOCUSED_TAB));
     assert_eq!(
         ui_app.driver().selected_id(),
         ScenarioId::SteppedImpedanceSParams
@@ -327,9 +337,14 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
     );
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
+    // Close the bottom dock: starting the comparison must reopen it on the comparison tab.
+    ui_app.set_dock_open(Dock::Bottom, false);
     ui_app.driver_mut().start_mesh_comparison();
     assert!(ui_app.driver().is_suite_running());
-    assert!(ui_app.driver().shows_mesh_comparison());
+    let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+    out.textures_delta.clear();
+    assert!(ui_app.dock_open(Dock::Bottom));
+    assert_eq!(ui_app.active_tab(Dock::Bottom), Some(MESH_TAB));
 
     // Every frame draws the comparison tab (table, checks and chart) while the meshes run.
     for _ in 0..2000 {
@@ -344,7 +359,7 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
         }
     }
     assert!(!ui_app.driver().is_suite_running(), "meshes should finish");
-    assert!(ui_app.driver().shows_mesh_comparison());
+    assert_eq!(ui_app.active_tab(Dock::Bottom), Some(MESH_TAB));
 
     for id in mesh_comparison::mesh_scenarios() {
         let rec = ui_app.driver().record_for(id);

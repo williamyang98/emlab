@@ -21,7 +21,7 @@ FieldTargetName: TypeAlias = Literal[
     "phi_x", "phi_y", "phi_z", "epsilon_r", "sigma_k", "mu_r",
 ]
 ReductionName: TypeAlias = Literal["sum", "mean", "max_abs", "sum_squares"]
-ViewerName: TypeAlias = Literal["volume", "scene", "slice", "lobe"]
+CameraViewName: TypeAlias = Literal["iso", "x", "y", "z"]
 LobeScaleModeName: TypeAlias = Literal["dbi", "linear"]
 OverflowPolicyName: TypeAlias = Literal["drop_oldest", "drop_newest", "block"]
 QuantityName: TypeAlias = Literal[
@@ -1169,7 +1169,6 @@ class Window:
         self,
         sim: Simulation,
         title: str = "Python Simulation",
-        viewer: ViewerName = "volume",
         window_size: tuple[float, float] = (1280.0, 800.0),
         suggested_z_slice: int | None = None,
         geometry: tuple[ContinuousScene, DiscreteScene, MeshReport] | None = None,
@@ -1244,7 +1243,7 @@ class Window:
         origin: tuple[float, float, float] | None = None,
     ) -> None: ...
     def clear_report(self) -> None: ...
-    def set_viewer(self, viewer: ViewerName) -> None: ...
+    def set_camera_view(self, view: CameraViewName) -> None: ...
     def set_camera_3d(self, camera: Camera3D) -> None: ...
     def poll(
         self,
@@ -1411,7 +1410,6 @@ class Simulation:
         self,
         title: str = "Python Simulation",
         read_only: bool = False,
-        viewer: ViewerName = "volume",
         steps_per_frame: int = 16,
         window_size: tuple[float, float] = (1280.0, 800.0),
     ) -> None: ...
@@ -1419,7 +1417,6 @@ class Simulation:
         self,
         on_step: Callable[[Simulation, int], None],
         title: str = "Python Simulation",
-        viewer: ViewerName = "volume",
         steps_per_frame: int = 16,
         window_size: tuple[float, float] = (1280.0, 800.0),
     ) -> None: ...

@@ -17,7 +17,7 @@ use ec_fdtd_3d::{FieldRenderShader, TextureSpec, grid::FieldData};
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 
 use crate::{
-    camera::PhysicalView,
+    camera::{CameraView, PhysicalView},
     ec_fdtd_3d_viewer::Quantity,
     frame::WorldFrame,
     layers::{SceneComposer, SceneLayer},
@@ -178,6 +178,10 @@ pub struct SceneViewport {
     field_data_dirty: bool,
     grid_size: Vector3<usize>,
     selected_layer_idx: usize,
+    /// The standard view the camera is on, until the user orbits away from it.
+    camera_view: Option<CameraView>,
+    /// The axis last snapped to, for switching back from the isometric view.
+    snap_axis: Axis3D,
 }
 
 impl SceneViewport {
@@ -191,6 +195,8 @@ impl SceneViewport {
             field_data_dirty: true,
             grid_size: Vector3::new(0, 0, 0),
             selected_layer_idx: 0,
+            camera_view: Some(CameraView::Iso),
+            snap_axis: Axis3D::Z,
         }
     }
 
@@ -218,6 +224,26 @@ impl SceneViewport {
         if let Ok(mut c) = self.composer.lock() {
             c.camera = camera;
         }
+        self.camera_view = None;
+    }
+
+    /// The standard view the camera is on, or `None` once it has been orbited or set freely.
+    pub fn camera_view(&self) -> Option<CameraView> {
+        self.camera_view
+    }
+
+    /// The axis last snapped to (`Z` until one is chosen).
+    pub fn snap_axis(&self) -> Axis3D {
+        self.snap_axis
+    }
+
+    /// Turns the camera to `view`, keeping its target and distance.
+    pub fn snap_camera(&mut self, view: CameraView) {
+        self.composer().camera.snap_to(view);
+        if let CameraView::Axis(axis) = view {
+            self.snap_axis = axis;
+        }
+        self.camera_view = Some(view);
     }
 
     pub fn set_suggested_z_slice(&mut self, z: usize) {
@@ -278,24 +304,15 @@ impl SceneViewport {
         self.field_data_dirty = false;
     }
 
-    /// Draws the layers panel and the canvas; returns the canvas for picking and labels.
+    /// Draws the canvas over all of `ui`; returns it for picking and labels. The layer list and
+    /// camera controls are drawn separately by [`Self::layers_ui`].
     pub fn render(&mut self, ui: &mut egui::Ui) -> Option<SceneCanvas> {
-        let mut canvas = None;
-        egui_extras::StripBuilder::new(ui)
-            .size(egui_extras::Size::exact(225.0))
-            .size(egui_extras::Size::remainder())
-            .horizontal(|mut strip| {
-                strip.cell(|ui| {
-                    egui::ScrollArea::vertical()
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| self.render_layers_panel(ui));
-                });
-                strip.cell(|ui| canvas = Some(self.render_canvas(ui)));
-            });
-        canvas
+        Some(self.render_canvas(ui))
     }
 
-    fn render_layers_panel(&mut self, ui: &mut egui::Ui) {
+    /// The layer stack (visibility, order, opacity), the selected layer's controls and the
+    /// camera presets. Shown by the workbench as the "Layers" tab of the left dock.
+    pub fn layers_ui(&mut self, ui: &mut egui::Ui) {
         let Ok(mut composer) = self.composer.lock() else {
             return;
         };
@@ -594,31 +611,23 @@ impl SceneViewport {
 
         ui.separator();
         ui.strong("Camera");
-        ui.horizontal_wrapped(|ui| {
-            if ui.small_button("Iso").clicked() {
-                composer.camera.set_preset_iso();
+        ui.horizontal(|ui| {
+            if ui
+                .small_button("Fit")
+                .on_hover_text("Frame the whole grid, keeping the view direction")
+                .clicked()
+            {
+                let c = &mut *composer;
+                c.frame.fit_camera(&mut c.camera, self.grid_size);
             }
-            if ui.small_button("+Z").clicked() {
-                composer.camera.set_preset_top_z();
-            }
-            if ui.small_button("XZ").clicked() {
-                composer.camera.set_preset_xz();
-            }
-            if ui.small_button("YZ").clicked() {
-                composer.camera.set_preset_yz();
-            }
-            if ui.small_button("Reset").clicked() {
-                composer.camera.set_preset_iso();
-                composer.fit_camera_to_grid(self.grid_size);
-            }
+            ui.add(
+                egui::Slider::new(&mut composer.camera.fov_deg, 15.0..=110.0)
+                    .prefix("FOV ")
+                    .suffix("°")
+                    .fixed_decimals(0),
+            );
         });
-        ui.add(
-            egui::Slider::new(&mut composer.camera.fov_deg, 15.0..=110.0)
-                .prefix("FOV ")
-                .suffix("°")
-                .fixed_decimals(0),
-        );
-        ui.weak("Drag: orbit  ·  Scroll: zoom");
+        ui.weak("Drag: orbit  ·  Scroll: zoom  ·  Iso / X / Y / Z in the toolbar");
     }
 
     fn render_canvas(&mut self, ui: &mut egui::Ui) -> SceneCanvas {
@@ -644,6 +653,7 @@ impl SceneViewport {
                 let delta = response.drag_delta();
                 composer.camera.yaw -= delta.x * 0.005;
                 composer.camera.pitch = (composer.camera.pitch + delta.y * 0.005).clamp(-1.55, 1.55);
+                self.camera_view = None;
                 ui.ctx().request_repaint();
             }
         }

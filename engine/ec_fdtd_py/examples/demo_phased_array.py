@@ -24,7 +24,7 @@ and the exact finite-distance 3D Hertzian-dipole superposition.
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_phased_array.py
-    python engine/ec_fdtd_py/examples/demo_phased_array.py --config steered30 --viewer slice
+    python engine/ec_fdtd_py/examples/demo_phased_array.py --config steered30
     python engine/ec_fdtd_py/examples/demo_phased_array.py --config grating --mesh
     python engine/ec_fdtd_py/examples/demo_phased_array.py --config all --headless
 """
@@ -717,7 +717,7 @@ async def run_single_config(
     cfg: PhasedArrayConfig,
     ctx: ec_fdtd.GpuContext,
     win: ec_fdtd.Window | None,
-    viewer: str,
+    headless: bool,
     save_scene_png: Path | None = None,
     show_mesh: bool = False,
 ) -> tuple[ValidationResult, ec_fdtd.Window | None]:
@@ -728,11 +728,10 @@ async def run_single_config(
     step_probes: list[ec_fdtd.ProbeHandle | ec_fdtd.NtffProbeHandle] = [*probes, ntff_probe]
     total_steps = waveforms.shape[1]
 
-    if win is None and viewer != "none":
+    if win is None and not headless:
         win = ec_fdtd.Window(
             sim,
             title=f"EC-FDTD Phased Array — {cfg.title}",
-            viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=z_mid,
             geometry=scene_mesh,
         )
@@ -868,7 +867,6 @@ async def run_phased_array_demo(
     config_name: str,
     headless: bool,
     no_wait: bool,
-    viewer: str,
     save_scene_png: Path | None = None,
     show_mesh: bool = False,
 ) -> list[ValidationResult]:
@@ -884,7 +882,7 @@ async def run_phased_array_demo(
             cfg=cfg,
             ctx=ctx,
             win=win,
-            viewer="none" if headless else viewer,
+            headless=headless,
             save_scene_png=out_png,
             show_mesh=show_mesh,
         )
@@ -916,7 +914,6 @@ def main() -> None:
     )
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
-    parser.add_argument("--viewer", choices=["volume", "scene", "slice", "lobe"], default="volume")
     parser.add_argument(
         "--save-scene-png",
         type=Path,
@@ -931,7 +928,6 @@ def main() -> None:
             config_name=args.config,
             headless=args.headless,
             no_wait=args.no_wait,
-            viewer=args.viewer,
             save_scene_png=args.save_scene_png,
             show_mesh=args.mesh,
         )

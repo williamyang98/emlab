@@ -106,7 +106,7 @@ def build_microstrip_setup(
 
 
 async def run_async_demo(
-    headless: bool, no_wait: bool, viewer: str, show_geometry: bool, show_mesh: bool
+    headless: bool, no_wait: bool, show_geometry: bool, show_mesh: bool
 ) -> None:
     ctx = ec_fdtd.GpuContext()
     sim, src, probes, pulse, suggested_z, geometry = build_microstrip_setup(ctx)
@@ -118,7 +118,6 @@ async def run_async_demo(
         win = ec_fdtd.Window(
             sim,
             title="EC-FDTD Running Simulation (Microstrip + Probes)",
-            viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=suggested_z,
             geometry=geometry if show_geometry else None,
         )
@@ -189,7 +188,6 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Dedicated visualise_running demo for Python bindings")
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
-    parser.add_argument("--viewer", choices=["volume", "slice"], default="volume")
     parser.add_argument(
         "--no-geometry",
         action="store_true",
@@ -201,7 +199,6 @@ def main() -> None:
         run_async_demo(
             headless=args.headless,
             no_wait=args.no_wait,
-            viewer=args.viewer,
             show_geometry=not args.no_geometry,
             show_mesh=args.mesh,
         )

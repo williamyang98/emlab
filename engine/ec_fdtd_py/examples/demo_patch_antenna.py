@@ -21,7 +21,6 @@ Huygens box are declared in metres on a `ContinuousScene`, meshed on a graded gr
 
 Run from the repository root:
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py
-    python engine/ec_fdtd_py/examples/demo_patch_antenna.py --viewer slice
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py --mesh
     python engine/ec_fdtd_py/examples/demo_patch_antenna.py --headless
 """
@@ -535,7 +534,6 @@ def _write_rgba_png(path: Path, rgba: NDArray[np.uint8]) -> None:
 async def run_patch_antenna_demo(
     headless: bool,
     no_wait: bool,
-    viewer: str,
     save_scene_png: Path | None = None,
     show_mesh: bool = False,
 ) -> PatchAntennaResult:
@@ -558,7 +556,6 @@ async def run_patch_antenna_demo(
         win = ec_fdtd.Window(
             sim,
             title="EC-FDTD 10 GHz Inset-Fed Patch Antenna (S11 + NTFF Far-Field)",
-            viewer=viewer,  # type: ignore[arg-type]
             suggested_z_slice=k_sub,
             geometry=geometry,
         )
@@ -747,7 +744,6 @@ def main() -> None:
     )
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
-    parser.add_argument("--viewer", choices=["volume", "scene", "slice", "lobe"], default="volume")
     parser.add_argument(
         "--save-scene-png",
         type=Path,
@@ -761,7 +757,6 @@ def main() -> None:
         run_patch_antenna_demo(
             headless=args.headless,
             no_wait=args.no_wait,
-            viewer=args.viewer,
             save_scene_png=args.save_scene_png,
             show_mesh=args.mesh,
         )

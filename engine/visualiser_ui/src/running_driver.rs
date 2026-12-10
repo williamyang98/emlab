@@ -223,6 +223,7 @@ impl SimulationDriver for RunningSimDriver {
         DriverEvents {
             repaint: false,
             grid_replaced: std::mem::take(&mut self.grid_rebind_needed),
+            ..DriverEvents::default()
         }
     }
 

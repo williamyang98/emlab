@@ -822,6 +822,7 @@ impl SimulationDriver for PhasedArray2dDriver {
         DriverEvents {
             repaint: self.poll_ntff(),
             grid_replaced: std::mem::take(&mut self.grid_replaced),
+            ..DriverEvents::default()
         }
     }
 

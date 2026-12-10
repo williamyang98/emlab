@@ -36,11 +36,20 @@ use visualiser_ui::{
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
     plot_panel::PolarPlotState,
-    ui::{self, Action, Actions, Panel, PlotItem, Tone},
+    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec, Tone},
 };
 
 use crate::mesh_comparison::{self, MeshChart, MeshRow};
 use crate::report_view;
+
+/// Every scenario with its run state, in the left dock.
+pub const SUITE_TAB: TabId = TabId("tests:suite");
+/// The selected scenario's metrics, setup, overlays and parameters, in the right dock.
+pub const FOCUSED_TAB: TabId = TabId("tests:focused");
+/// The selected scenario's live plots, in the bottom dock.
+pub const PLOTS_TAB: TabId = TabId("tests:plots");
+/// The terminated line on every mesh, in the bottom dock (mesh scenarios only).
+pub const MESH_TAB: TabId = TabId("tests:mesh_comparison");
 
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
 /// Minimum FDTD step before live periodic NTFF lobe/polar refreshes begin.
@@ -125,12 +134,6 @@ impl SuiteSummary {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PanelViewMode {
-    SuiteOverview,
-    FocusedTest,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SuiteFilter {
     All,
     Failed,
@@ -182,13 +185,12 @@ pub struct ScenarioDriver {
     last_ntff_eval_step: usize,
     live_ntff_frame_counter: usize,
     selected_plot_idx: usize,
-    /// The bottom panel shows the mesh comparison instead of a plot (mesh scenarios only).
-    mesh_tab: bool,
     mesh_chart: MeshChart,
     grid_rebind_needed: bool,
     records: Vec<ScenarioRunRecord>,
     suite_runner: Option<SuiteRunner>,
-    panel_mode: PanelViewMode,
+    /// Tabs to bring forward, reported by the next `poll`.
+    pending_focus: Vec<TabId>,
     suite_filter: SuiteFilter,
     overlay: SceneOverlay,
     overlay_visibility: OverlayVisibility,
@@ -247,12 +249,11 @@ impl ScenarioDriver {
             last_ntff_eval_step: 0,
             live_ntff_frame_counter: 0,
             selected_plot_idx: 0,
-            mesh_tab: false,
             mesh_chart: MeshChart::default(),
             grid_rebind_needed: false,
             records,
             suite_runner: None,
-            panel_mode: PanelViewMode::SuiteOverview,
+            pending_focus: Vec::new(),
             suite_filter: SuiteFilter::All,
             overlay,
             overlay_visibility: OverlayVisibility::default(),
@@ -295,14 +296,6 @@ impl ScenarioDriver {
 
     pub fn record_for(&self, id: ScenarioId) -> &ScenarioRunRecord {
         &self.records[scenario_index(id)]
-    }
-
-    pub fn panel_mode(&self) -> PanelViewMode {
-        self.panel_mode
-    }
-
-    pub fn set_panel_mode(&mut self, mode: PanelViewMode) {
-        self.panel_mode = mode;
     }
 
     pub fn is_suite_running(&self) -> bool {
@@ -348,7 +341,7 @@ impl ScenarioDriver {
     /// Runs every mesh of the terminated line and shows their comparison.
     pub fn start_mesh_comparison(&mut self) {
         self.start_suite_queue(mesh_comparison::mesh_scenarios(), false);
-        self.mesh_tab = true;
+        self.pending_focus.push(MESH_TAB);
     }
 
     /// What every mesh-convergence scenario has measured so far, in catalogue order.
@@ -362,11 +355,6 @@ impl ScenarioDriver {
     /// Picks the chart the mesh comparison shows.
     pub fn set_mesh_chart(&mut self, chart: MeshChart) {
         self.mesh_chart = chart;
-    }
-
-    /// Whether the bottom panel shows the mesh comparison.
-    pub fn shows_mesh_comparison(&self) -> bool {
-        self.mesh_tab && mesh_comparison::is_mesh_scenario(self.selected_id)
     }
 
     /// Starts a non-blocking sequential run over scenarios that previously failed or errored.
@@ -429,7 +417,7 @@ impl ScenarioDriver {
             current_pos: 0,
             awaiting_final_readback: false,
         });
-        self.panel_mode = PanelViewMode::SuiteOverview;
+        self.pending_focus.push(SUITE_TAB);
         self.auto_stop_at_target = true;
         self.last_error = None;
         self.launch_current_suite_item();
@@ -481,7 +469,7 @@ impl ScenarioDriver {
 
     /// Focuses `scenario_id` in the detail view (and loads it if it isn't already active).
     pub fn focus_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
-        self.panel_mode = PanelViewMode::FocusedTest;
+        self.pending_focus.push(FOCUSED_TAB);
         if self.selected_id != scenario_id || self.suite_runner.is_some() {
             self.select_scenario(scenario_id)?;
         }
@@ -491,7 +479,7 @@ impl ScenarioDriver {
     /// Focuses `scenario_id` and immediately starts running it to its target step count.
     pub fn focus_and_run_scenario(&mut self, scenario_id: ScenarioId) -> Result<(), String> {
         self.stop_suite();
-        self.panel_mode = PanelViewMode::FocusedTest;
+        self.pending_focus.push(FOCUSED_TAB);
         if self.selected_id != scenario_id {
             let cfg = scenario_id.default_config();
             self.load_scenario_internal(scenario_id, cfg, false)?;
@@ -1009,26 +997,33 @@ impl SimulationDriver for ScenarioDriver {
         DriverEvents {
             repaint: updated || awaiting_suite_readback,
             grid_replaced: std::mem::take(&mut self.grid_rebind_needed),
+            focus_tabs: std::mem::take(&mut self.pending_focus),
         }
     }
 
-    fn has_side_panel(&self) -> bool {
-        true
+    fn tabs(&self) -> Vec<TabSpec> {
+        let mut tabs = vec![
+            TabSpec::new(SUITE_TAB, "Test Suite", Dock::Left),
+            TabSpec::new(FOCUSED_TAB, "Focused Test", Dock::Right),
+            TabSpec::new(PLOTS_TAB, "Live Plots", Dock::Bottom),
+        ];
+        if mesh_comparison::is_mesh_scenario(self.selected_id) {
+            tabs.push(TabSpec::new(MESH_TAB, "📊 Mesh comparison", Dock::Bottom));
+        }
+        tabs
     }
 
-    fn side_panel_title(&self) -> &str {
-        "Validation Suite"
+    fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
+        match id {
+            SUITE_TAB => self.render_suite_overview(ui),
+            FOCUSED_TAB => self.render_focused_test(ui),
+            PLOTS_TAB => self.render_plots(ui),
+            MESH_TAB => self.render_mesh_comparison(ui),
+            _ => {}
+        }
     }
 
-    fn has_bottom_panel(&self) -> bool {
-        true
-    }
-
-    fn bottom_panel_title(&self) -> &str {
-        "Plots & Metrics"
-    }
-
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui.menu_button("Scenarios", |ui| {
             if self.is_suite_running() {
                 if ui.button("⏹ Stop Running Suite").clicked() {
@@ -1040,12 +1035,10 @@ impl SimulationDriver for ScenarioDriver {
                 .clicked()
             {
                 self.start_run_all();
-                actions.push(Action::ShowPanel(Panel::Side, true));
                 ui.close();
             }
-            if ui.button("Show Suite Overview").clicked() {
-                self.panel_mode = PanelViewMode::SuiteOverview;
-                actions.push(Action::ShowPanel(Panel::Side, true));
+            if ui.button("Show Test Suite").clicked() {
+                self.pending_focus.push(SUITE_TAB);
                 ui.close();
             }
             ui.separator();
@@ -1071,7 +1064,6 @@ impl SimulationDriver for ScenarioDriver {
                     .clicked()
                 {
                     let _ = self.focus_scenario(id);
-                    actions.push(Action::ShowPanel(Panel::Side, true));
                     ui.close();
                 }
             }
@@ -1080,7 +1072,7 @@ impl SimulationDriver for ScenarioDriver {
         ui::overlay_menu(ui, &mut self.overlay_visibility);
     }
 
-    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui.separator();
         if let Some((idx, total, _)) = self.suite_progress() {
             if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked() {
@@ -1094,7 +1086,6 @@ impl SimulationDriver for ScenarioDriver {
             .clicked()
         {
             self.start_run_all();
-            actions.push(Action::ShowPanel(Panel::Side, true));
             ui.ctx().request_repaint();
         }
 
@@ -1113,36 +1104,17 @@ impl SimulationDriver for ScenarioDriver {
         };
         if ui
             .button(ui::tone_text(ui, pill_tone, pill_text))
-            .on_hover_text("Open the Suite Overview summary of all tests")
+            .on_hover_text("Show the test suite summary of all tests")
             .clicked()
         {
-            self.panel_mode = PanelViewMode::SuiteOverview;
-            actions.push(Action::ShowPanel(Panel::Side, true));
+            self.pending_focus.push(SUITE_TAB);
         }
     }
+}
 
-    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        ui.horizontal(|ui| {
-            ui.selectable_value(
-                &mut self.panel_mode,
-                PanelViewMode::SuiteOverview,
-                "Suite Overview",
-            );
-            ui.selectable_value(
-                &mut self.panel_mode,
-                PanelViewMode::FocusedTest,
-                "Focused Test",
-            );
-        });
-        ui.separator();
-
-        match self.panel_mode {
-            PanelViewMode::SuiteOverview => self.render_suite_overview(ui),
-            PanelViewMode::FocusedTest => self.render_focused_test(ui),
-        }
-    }
-
-    fn render_bottom_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+impl ScenarioDriver {
+    /// The selected scenario's live cartesian and polar plots.
+    fn render_plots(&mut self, ui: &mut egui::Ui) {
         let n_cartesian = self.last_report.plots.len();
         let total_plots = n_cartesian + self.last_polar_plots.len();
         if self.selected_plot_idx >= total_plots {
@@ -1150,52 +1122,17 @@ impl SimulationDriver for ScenarioDriver {
         }
 
         ui.horizontal(|ui| {
-            ui.strong(format!("Live Plots — {}", self.selected_id.label()));
+            ui.strong(self.selected_id.label());
             ui.separator();
-            let mesh_tab = self.shows_mesh_comparison();
             let titles = self.last_report.plots.iter().map(|p| p.title.as_str());
             let polar_titles = self.last_polar_plots.iter().map(|p| p.title.as_str());
-            if ui::tab_strip(ui, titles.chain(polar_titles), &mut self.selected_plot_idx, !mesh_tab)
-            {
-                self.mesh_tab = false;
-            }
-            if mesh_comparison::is_mesh_scenario(self.selected_id)
-                && ui
-                    .selectable_label(mesh_tab, "📊 Mesh comparison")
-                    .on_hover_text("This line on every mesh: table, checks and charts")
-                    .clicked()
-            {
-                self.mesh_tab = true;
-            }
+            ui::tab_strip(ui, titles.chain(polar_titles), &mut self.selected_plot_idx, true);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 report_view::overall_badge(ui, &self.last_report);
                 ui.weak(format!("{} samples", self.recorded_samples()));
             });
         });
         ui.separator();
-
-        if self.shows_mesh_comparison() {
-            let rows: Vec<MeshRow<'_>> = self
-                .records
-                .iter()
-                .filter(|r| mesh_comparison::is_mesh_scenario(r.id))
-                .map(|r| MeshRow::new(r.id, &r.state, r.mesh_convergence.as_ref()))
-                .collect();
-            let focus = mesh_comparison::render_comparison(
-                ui,
-                &rows,
-                self.selected_id,
-                &mut self.mesh_chart,
-            );
-            if let Some(id) = focus
-                && id != self.selected_id
-                && self.focus_scenario(id).is_ok()
-            {
-                self.mesh_tab = true;
-                ui.ctx().request_repaint();
-            }
-            return;
-        }
 
         let id_salt = format!("scenario_plot:{:?}", self.selected_id);
         let idx = self.selected_plot_idx;
@@ -1216,9 +1153,25 @@ impl SimulationDriver for ScenarioDriver {
             });
         }
     }
-}
 
-impl ScenarioDriver {
+    /// The terminated line on every mesh: table, cross-mesh checks and charts.
+    fn render_mesh_comparison(&mut self, ui: &mut egui::Ui) {
+        let rows: Vec<MeshRow<'_>> = self
+            .records
+            .iter()
+            .filter(|r| mesh_comparison::is_mesh_scenario(r.id))
+            .map(|r| MeshRow::new(r.id, &r.state, r.mesh_convergence.as_ref()))
+            .collect();
+        let focus =
+            mesh_comparison::render_comparison(ui, &rows, self.selected_id, &mut self.mesh_chart);
+        if let Some(id) = focus
+            && id != self.selected_id
+            && self.focus_scenario(id).is_ok()
+        {
+            ui.ctx().request_repaint();
+        }
+    }
+
     fn render_suite_overview(&mut self, ui: &mut egui::Ui) {
         let summary = self.suite_summary();
 
@@ -1501,8 +1454,8 @@ impl ScenarioDriver {
         let mut compare_meshes = false;
 
         ui.horizontal(|ui| {
-            if ui.button("← Suite Overview").clicked() {
-                self.panel_mode = PanelViewMode::SuiteOverview;
+            if ui.button("← Test Suite").clicked() {
+                self.pending_focus.push(SUITE_TAB);
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let s = self.suite_summary();
@@ -1620,7 +1573,7 @@ impl ScenarioDriver {
                                     .on_hover_text("Table and charts in the bottom panel")
                                     .clicked()
                                 {
-                                    self.mesh_tab = true;
+                                    self.pending_focus.push(MESH_TAB);
                                 }
                             });
                             let rows: Vec<MeshRow<'_>> = self

@@ -8,7 +8,7 @@ use crate::{
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
     overlays::{OverlayVisibility, SceneOverlay},
-    ui::{self, Actions},
+    ui::{self, Actions, Dock, TabId, TabSpec},
 };
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
@@ -71,11 +71,45 @@ pub trait SimulationDriver {
     /// Called by the shell once per frame, after the driver's UI ran and queued actions were
     /// applied, just before the viewport draws. Finish any non-blocking GPU readbacks here and
     /// report whether the [`FieldData`] was replaced since the last poll (by stepping, by the
-    /// driver's own UI, or by an external caller).
+    /// driver's own UI, or by an external caller), and which tabs to bring forward.
     fn poll(&mut self) -> DriverEvents {
         DriverEvents::default()
     }
 
+    /// The tabs this driver adds to the workbench docks, in order. Called every frame, so the
+    /// set may change with the driver's state.
+    ///
+    /// Defaults to the legacy panels: [`Self::render_side_panel`] as a right-dock tab and
+    /// [`Self::render_bottom_panel`] as a bottom-dock tab.
+    fn tabs(&self) -> Vec<TabSpec> {
+        let mut tabs = Vec::new();
+        if self.has_side_panel() {
+            tabs.push(TabSpec::new(
+                TabId::DRIVER_SIDE,
+                self.side_panel_title(),
+                Dock::Right,
+            ));
+        }
+        if self.has_bottom_panel() {
+            tabs.push(TabSpec::new(
+                TabId::DRIVER_BOTTOM,
+                self.bottom_panel_title(),
+                Dock::Bottom,
+            ));
+        }
+        tabs
+    }
+
+    /// Draws the tab `id`, one of [`Self::tabs`], when it is the active tab of an open dock.
+    fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, actions: &mut Actions) {
+        match id {
+            TabId::DRIVER_SIDE => self.render_side_panel(ui, actions),
+            TabId::DRIVER_BOTTOM => self.render_bottom_panel(ui, actions),
+            _ => {}
+        }
+    }
+
+    /// Whether the default [`Self::tabs`] include the side panel.
     fn has_side_panel(&self) -> bool {
         false
     }
@@ -84,6 +118,7 @@ pub trait SimulationDriver {
         "Configuration"
     }
 
+    /// Whether the default [`Self::tabs`] include the bottom panel.
     fn has_bottom_panel(&self) -> bool {
         false
     }
@@ -99,20 +134,22 @@ pub trait SimulationDriver {
     /// at the end of the main toolbar.
     fn render_toolbar_actions(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    /// Side-panel controls, shown when [`Self::has_side_panel`].
+    /// The default side-panel tab, shown when [`Self::has_side_panel`].
     fn render_side_panel(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    /// Bottom-panel plots or diagnostics, shown when [`Self::has_bottom_panel`].
+    /// The default bottom-panel tab, shown when [`Self::has_bottom_panel`].
     fn render_bottom_panel(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 }
 
 /// What changed in a driver since the shell last called [`SimulationDriver::poll`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DriverEvents {
     /// Fresh data arrived or a readback is still in flight: draw another frame.
     pub repaint: bool,
     /// The active [`FieldData`] was replaced, so the viewers must rebind their GPU buffers.
     pub grid_replaced: bool,
+    /// Tabs to open and select, in order (e.g. the suite when a run starts).
+    pub focus_tabs: Vec<TabId>,
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such

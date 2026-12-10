@@ -41,7 +41,7 @@ use crate::{
     parse::{
         extract_array1_f32, extract_array3_f32, parse_axis, parse_field_component,
         parse_field_target, parse_field_vector, parse_pml_config, parse_reduction,
-        parse_stride_2d, parse_stride_3d, parse_vec3_u32, parse_viewer_kind,
+        parse_stride_2d, parse_stride_3d, parse_vec3_u32,
     },
     renderers::{
         PyCamera3D, PyImageReadback, PyLobeRenderer, PyOverlayRenderer, PyRenderTarget,
@@ -2506,7 +2506,6 @@ impl PySimulation {
     #[pyo3(signature = (
         title = "Python Simulation",
         read_only = false,
-        viewer = "volume",
         steps_per_frame = 16,
         window_size = (1280.0, 800.0)
     ))]
@@ -2515,15 +2514,12 @@ impl PySimulation {
         py: Python<'_>,
         title: &str,
         read_only: bool,
-        viewer: &str,
         steps_per_frame: usize,
         window_size: (f32, f32),
     ) -> PyResult<()> {
-        let viewer_kind = parse_viewer_kind(viewer)?;
         let options = LaunchOptions {
             window_title: title.to_owned(),
             initial_size: Some([window_size.0, window_size.1]),
-            viewer_kind,
             steps_per_frame,
             suggested_z_slice: None,
         };
@@ -2552,7 +2548,6 @@ impl PySimulation {
     #[pyo3(signature = (
         on_step,
         title = "Python Simulation",
-        viewer = "volume",
         steps_per_frame = 16,
         window_size = (1280.0, 800.0)
     ))]
@@ -2560,15 +2555,12 @@ impl PySimulation {
         slf: &Bound<'_, Self>,
         on_step: Py<PyAny>,
         title: &str,
-        viewer: &str,
         steps_per_frame: usize,
         window_size: (f32, f32),
     ) -> PyResult<()> {
-        let viewer_kind = parse_viewer_kind(viewer)?;
         let options = LaunchOptions {
             window_title: title.to_owned(),
             initial_size: Some([window_size.0, window_size.1]),
-            viewer_kind,
             steps_per_frame,
             suggested_z_slice: None,
         };

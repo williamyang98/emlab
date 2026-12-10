@@ -19,7 +19,7 @@ use visualise_running::{
 use crate::{
     PyDiscreteScene, PySimulation,
     ntff::PyFarFieldResult,
-    parse::{extract_array1_f32, parse_viewer_kind},
+    parse::{extract_array1_f32, parse_camera_view},
     renderers::{PyCamera3D, far_field_to_pattern_3d},
     scene::{PyContinuousScene, PyMeshReport},
 };
@@ -66,7 +66,6 @@ impl PyWindow {
     #[pyo3(signature = (
         sim,
         title = "Python Simulation",
-        viewer = "volume",
         window_size = (1280.0, 800.0),
         suggested_z_slice = None,
         geometry = None
@@ -75,16 +74,13 @@ impl PyWindow {
         py: Python<'_>,
         sim: &mut PySimulation,
         title: &str,
-        viewer: &str,
         window_size: (f32, f32),
         suggested_z_slice: Option<usize>,
         geometry: Option<PyGeometry<'_>>,
     ) -> PyResult<Self> {
-        let viewer_kind = parse_viewer_kind(viewer)?;
         let options = LaunchOptions {
             window_title: title.to_owned(),
             initial_size: Some([window_size.0, window_size.1]),
-            viewer_kind,
             steps_per_frame: 1,
             suggested_z_slice,
         };
@@ -459,9 +455,11 @@ impl PyWindow {
         Ok(())
     }
 
-    fn set_viewer(&mut self, viewer: &str) -> PyResult<()> {
-        let kind = parse_viewer_kind(viewer)?;
-        self.win_mut()?.set_viewer_kind(kind);
+    /// Turns the 3D camera to the isometric view (`"iso"`) or straight down an axis
+    /// (`"x"`, `"y"`, `"z"`), keeping its target and distance.
+    fn set_camera_view(&mut self, view: &str) -> PyResult<()> {
+        let view = parse_camera_view(view)?;
+        self.win_mut()?.snap_camera(view);
         Ok(())
     }
 
