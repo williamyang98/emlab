@@ -234,11 +234,12 @@ npm run build
 # Preview the assembled static site locally at http://localhost:4173
 npm run preview
 
-# Local development server (starts Vue SPA on :5173 proxying /docs to VitePress on 127.0.0.1:5179)
+# Local development server, refer to package.json to see how each ```npm run dev:*``` subprocess starts its own server in parallel from ```npm run dev```
 npm run dev
 
 # Individual utility commands
-npm run build:wasm    # Rebuilds engine/workbench_app via Trunk into web_app/public/app/
+npm run build:wasm    # Rebuilds engine/workbench_app via Trunk into ```web_app/public/app/```
+npm run build:rustdocs    # Rebuilds rust documentation into ```web_app/public/rustdocs/```
 npm run type-check
 npm run lint
 npm run test

@@ -1,5 +1,5 @@
 <script lang="ts" setup>
-import { BookOpen, ExternalLink } from "@lucide/vue";
+import { BookOpen, ExternalLink, CogIcon } from "@lucide/vue";
 import { RouterLink } from "vue-router";
 import { WORKBENCH_PAGES, type WorkbenchPageSlug } from "../workbenchPages";
 import SiteThemeToggle from "./SiteThemeToggle.vue";
@@ -31,9 +31,14 @@ const _props = defineProps<{
     </nav>
   </div>
   <div class="site-header-right">
+    <a href="/rustdocs/ec_fdtd_3d" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
+      <CogIcon class="site-header-docs-icon"/>
+      <span>Rust Docs</span>
+      <ExternalLink class="site-header-external-icon"/>
+    </a>
     <a href="/docs/" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
       <BookOpen class="site-header-docs-icon"/>
-      <span>Docs</span>
+      <span>Extra Docs</span>
       <ExternalLink class="site-header-external-icon"/>
     </a>
     <span class="site-header-divider" aria-hidden="true"></span>
