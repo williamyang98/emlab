@@ -2,9 +2,8 @@ use cgmath::Vector3;
 use ec_fdtd_3d::FieldData;
 use pyo3::prelude::*;
 use visualise_running::visualiser_ui::{
-    driver::{DriverStatus, SimulationDriver},
-    overlays::{OverlayVisibility, SceneOverlay},
-    ui::{self, Actions},
+    driver::{SimSource, SourceStatus, WorkbenchPage},
+    overlays::SceneOverlay,
 };
 
 use crate::PySimulation;
@@ -26,7 +25,6 @@ pub(crate) struct PyCallbackDriver {
     suggested_z: usize,
     last_error: Option<String>,
     overlay: SceneOverlay,
-    visibility: OverlayVisibility,
 }
 
 impl PyCallbackDriver {
@@ -61,7 +59,6 @@ impl PyCallbackDriver {
             suggested_z,
             last_error: None,
             overlay,
-            visibility: OverlayVisibility::default(),
         }
     }
 
@@ -77,13 +74,13 @@ impl PyCallbackDriver {
     }
 }
 
-impl SimulationDriver for PyCallbackDriver {
+impl SimSource for PyCallbackDriver {
     fn field_data(&self) -> FieldData {
         self.field_data.clone()
     }
 
-    fn status(&self) -> DriverStatus {
-        DriverStatus {
+    fn status(&self) -> SourceStatus {
+        SourceStatus {
             title: self.title.clone(),
             current_step: self.current_step,
             is_running: self.is_running,
@@ -101,10 +98,6 @@ impl SimulationDriver for PyCallbackDriver {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
-    }
-
-    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
-        Some(self.visibility)
     }
 
     fn set_running(&mut self, running: bool) {
@@ -149,30 +142,6 @@ impl SimulationDriver for PyCallbackDriver {
             self.refresh_cached_state(py);
         });
     }
-
-    fn has_side_panel(&self) -> bool {
-        true
-    }
-
-    fn side_panel_title(&self) -> &str {
-        "Simulation Info"
-    }
-
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        ui::overlay_menu(ui, &mut self.visibility);
-    }
-
-    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading(&self.title);
-            ui.separator();
-            ui.strong("Simulation Setup");
-            ui::sim_setup_grid(ui, "py_sim:setup_grid", &self.overlay, self.current_step);
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.strong("3D / 2D Overlays & Elements");
-            ui::overlay_inspector(ui, "py_sim", &self.overlay, &mut self.visibility);
-        });
-    }
 }
+
+impl WorkbenchPage for PyCallbackDriver {}

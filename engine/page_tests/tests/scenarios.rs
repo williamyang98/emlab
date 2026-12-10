@@ -10,7 +10,7 @@ use page_tests::scenario_ui::{
 };
 use visualiser_ui::{
     app::VisualiserUi,
-    driver::SimulationDriver,
+    driver::SimSource,
     ec_fdtd_3d_viewer::GridViewer,
     ui::Dock,
 };

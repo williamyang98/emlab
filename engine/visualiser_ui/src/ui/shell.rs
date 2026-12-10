@@ -4,7 +4,7 @@ use egui::Ui;
 use gpu_common::primitives::Axis3D;
 
 use super::actions::{Action, Actions};
-use crate::{camera::CameraView, driver::DriverStatus};
+use crate::{camera::CameraView, driver::SourceStatus};
 
 /// Every standard camera view, in menu order.
 pub const CAMERA_VIEWS: [CameraView; 4] = [
@@ -17,7 +17,7 @@ pub const CAMERA_VIEWS: [CameraView; 4] = [
 /// Start/Stop, Step, Reset and steps-per-frame, shown only for what `status` allows.
 pub fn playback_bar(
     ui: &mut Ui,
-    status: &DriverStatus,
+    status: &SourceStatus,
     steps_per_frame: &mut usize,
     actions: &mut Actions,
 ) {

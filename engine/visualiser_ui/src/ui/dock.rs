@@ -31,14 +31,16 @@ impl Dock {
 pub struct TabId(pub &'static str);
 
 impl TabId {
-    /// The shell's geometry inspector, beside the 3D scene.
     /// The 3D scene's layer stack, layer controls and camera.
     pub const LAYERS: TabId = TabId("workbench:layers");
+    /// The geometry inspector, for sources with a declared scene.
     pub const GEOMETRY: TabId = TabId("workbench:geometry");
-    /// A driver's side panel, from `SimulationDriver::render_side_panel`.
-    pub const DRIVER_SIDE: TabId = TabId("driver:side");
-    /// A driver's bottom panel, from `SimulationDriver::render_bottom_panel`.
-    pub const DRIVER_BOTTOM: TabId = TabId("driver:bottom");
+    /// The source's grid, timing, boundaries and overlay elements.
+    pub const SETUP: TabId = TabId("workbench:setup");
+    /// The source's report: summary, info rows and metric checks.
+    pub const METRICS: TabId = TabId("workbench:metrics");
+    /// The source's cartesian and polar plots.
+    pub const PLOTS: TabId = TabId("workbench:plots");
 }
 
 /// One tab offered to the shell this frame.

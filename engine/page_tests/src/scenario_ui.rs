@@ -31,10 +31,10 @@ use ec_fdtd_scenarios::{
 };
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use visualiser_ui::{
-    driver::{DriverEvents, DriverStatus, SimulationDriver},
+    driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
-    overlays::{OverlayVisibility, SceneOverlay},
+    overlays::SceneOverlay,
     plot_panel::PolarPlotState,
     ui::{self, Actions, Dock, PlotItem, TabId, TabSpec, Tone},
 };
@@ -193,7 +193,6 @@ pub struct ScenarioDriver {
     pending_focus: Vec<TabId>,
     suite_filter: SuiteFilter,
     overlay: SceneOverlay,
-    overlay_visibility: OverlayVisibility,
     /// The active config's declared scene, compiled on first request.
     scene_geometry: Option<(ScenarioConfig, Option<Arc<SceneGeometry>>)>,
 }
@@ -256,7 +255,6 @@ impl ScenarioDriver {
             pending_focus: Vec::new(),
             suite_filter: SuiteFilter::All,
             overlay,
-            overlay_visibility: OverlayVisibility::default(),
             scene_geometry: None,
         })
     }
@@ -545,7 +543,6 @@ impl ScenarioDriver {
         self.draft_config = config.clone();
         self.active_config = config;
         self.overlay = SceneOverlay::from_simulation(&built.sim);
-        self.overlay_visibility.highlighted = None;
         self.built = built;
         self.is_running = false;
         self.last_error = None;
@@ -769,18 +766,18 @@ impl ScenarioDriver {
     }
 }
 
-impl SimulationDriver for ScenarioDriver {
+impl SimSource for ScenarioDriver {
     fn field_data(&self) -> FieldData {
         self.built.sim.field_data()
     }
 
-    fn status(&self) -> DriverStatus {
+    fn status(&self) -> SourceStatus {
         let title = if let Some((idx, total, _)) = self.suite_progress() {
             format!("[Suite {idx}/{total}] {}", self.built.scenario.title())
         } else {
             self.built.scenario.title()
         };
-        DriverStatus {
+        SourceStatus {
             title,
             current_step: self.built.sim.current_step(),
             is_running: self.is_running,
@@ -801,10 +798,6 @@ impl SimulationDriver for ScenarioDriver {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
-    }
-
-    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
-        Some(self.overlay_visibility)
     }
 
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
@@ -988,17 +981,22 @@ impl SimulationDriver for ScenarioDriver {
         self.last_radiation_pattern = self.built.radiation_pattern_3d();
     }
 
-    fn poll(&mut self) -> DriverEvents {
+    fn poll(&mut self) -> SourceEvents {
         let updated = self.poll_readback();
         let awaiting_suite_readback = self
             .suite_runner
             .as_ref()
             .is_some_and(|r| r.awaiting_final_readback);
-        DriverEvents {
+        SourceEvents {
             repaint: updated || awaiting_suite_readback,
             grid_replaced: std::mem::take(&mut self.grid_rebind_needed),
-            focus_tabs: std::mem::take(&mut self.pending_focus),
         }
+    }
+}
+
+impl WorkbenchPage for ScenarioDriver {
+    fn take_focus_requests(&mut self) -> Vec<TabId> {
+        std::mem::take(&mut self.pending_focus)
     }
 
     fn tabs(&self) -> Vec<TabSpec> {
@@ -1023,7 +1021,7 @@ impl SimulationDriver for ScenarioDriver {
         }
     }
 
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+    fn menu_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui.menu_button("Scenarios", |ui| {
             if self.is_suite_running() {
                 if ui.button("⏹ Stop Running Suite").clicked() {
@@ -1068,11 +1066,9 @@ impl SimulationDriver for ScenarioDriver {
                 }
             }
         });
-
-        ui::overlay_menu(ui, &mut self.overlay_visibility);
     }
 
-    fn render_toolbar_actions(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
         ui.separator();
         if let Some((idx, total, _)) = self.suite_progress() {
             if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked() {
@@ -1598,27 +1594,6 @@ impl ScenarioDriver {
                             self.last_report.info.iter().map(|r| (&r.label, &r.value)),
                         );
                     });
-
-                ui.add_space(4.0);
-
-                // 3. 3D / 2D Overlays & Elements (Probes, Sources, PEC Sheets, Lumped RLC)
-                egui::CollapsingHeader::new(format!(
-                    "3D / 2D Overlays ({} probes · {} src · {} PEC · {} RLC)",
-                    self.overlay.probes.len(),
-                    self.overlay.sources.len(),
-                    self.overlay.pec_sheets.len(),
-                    self.overlay.lumped_elements.len(),
-                ))
-                .id_salt("scenario_driver:overlays")
-                .default_open(true)
-                .show(ui, |ui| {
-                    ui::overlay_inspector(
-                        ui,
-                        "scenario_driver",
-                        &self.overlay,
-                        &mut self.overlay_visibility,
-                    );
-                });
 
                 ui.add_space(4.0);
 

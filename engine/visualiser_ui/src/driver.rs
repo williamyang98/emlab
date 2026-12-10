@@ -7,13 +7,14 @@ use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 use crate::{
     geometry_inspector::SceneGeometry,
     lobe_viewer::RadiationPattern3DData,
-    overlays::{OverlayVisibility, SceneOverlay},
-    ui::{self, Actions, Dock, TabId, TabSpec},
+    overlays::SceneOverlay,
+    plot_panel::{UiPolarPlotData, UiReport},
+    ui::{Actions, TabId, TabSpec},
 };
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
 #[derive(Clone, Debug)]
-pub struct DriverStatus {
+pub struct SourceStatus {
     pub title: String,
     pub current_step: usize,
     pub is_running: bool,
@@ -24,132 +25,104 @@ pub struct DriverStatus {
     pub last_error: Option<String>,
 }
 
-/// Pluggable backend for [`crate::app::VisualiserUi`].
+/// What changed in a source since the shell last called [`SimSource::poll`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SourceEvents {
+    /// Fresh data arrived or a readback is still in flight: draw another frame.
+    pub repaint: bool,
+    /// The active [`FieldData`] was replaced, so the 3D scene must rebind its GPU buffers.
+    pub grid_replaced: bool,
+}
+
+/// Where the workbench's fields come from: a simulation, or a snapshot of one.
 ///
-/// Decouples the 2D/3D visualiser UI from any specific simulation source so the same UI can drive:
-/// - `page_tests::scenario_ui::ScenarioDriver`: built-in RF/physics validation scenarios with
-///   live `egui_plot` charts, error metrics, setup info, and parameter editing (desktop and WASM).
-/// - [`CustomSimulationDriver`]: any externally constructed [`Simulation`] (e.g. Rust tests,
-///   headless scripts, or Python/NumPy bindings) with constant sources, a custom step callback,
-///   or read-only inspection.
-/// - [`FieldDataInspector`]: lightweight zero-copy read-only inspection of any [`FieldData`].
-pub trait SimulationDriver {
+/// Implement only [`Self::field_data`] and [`Self::status`] for a read-only view. Everything
+/// the source can also describe — its setup overlay, a report of metrics and plots, a radiation
+/// pattern, a declared scene — the shell shows in its own Setup, Metrics and Plots tabs and in
+/// the 3D scene's layers, so a source needs no UI code of its own.
+pub trait SimSource {
     fn field_data(&self) -> FieldData;
-    fn status(&self) -> DriverStatus;
+    fn status(&self) -> SourceStatus;
 
     fn suggested_z_slice(&self) -> usize {
         self.field_data().grid_size.z / 2
     }
 
-    /// Optional setup/probe/source/PEC/lumped overlay rendered on top of the 3D and 2D viewers.
+    /// Probes, sources, PEC sheets, lumped elements and CPML bounds, drawn over the 3D scene and
+    /// listed in the Setup tab.
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         None
     }
 
-    /// Optional overlay visibility toggles corresponding to [`Self::scene_overlay`].
-    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
-        None
-    }
-
-    /// Optional full-sphere 3D far-field directivity pattern rendered by the dedicated 3D lobe viewer.
+    /// A full-sphere far-field directivity pattern, drawn by the scene's lobe layer.
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
         None
     }
 
     /// The declared scene behind the simulation and the mesh it was baked from, for the 3D
-    /// scene's geometry layers and inspector. Called each frame the 3D scene is shown, so compute
-    /// it lazily and return the same `Arc` until the simulation changes. `None` for simulations
-    /// built cell by cell.
+    /// scene's geometry layers and inspector. Called every frame, so compute it lazily and
+    /// return the same `Arc` until the simulation changes. `None` for simulations built cell by
+    /// cell.
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
         None
     }
 
-    fn set_running(&mut self, running: bool);
-    fn step(&mut self, steps: usize);
-    fn reset(&mut self);
-
-    /// Called by the shell once per frame, after the driver's UI ran and queued actions were
-    /// applied, just before the viewport draws. Finish any non-blocking GPU readbacks here and
-    /// report whether the [`FieldData`] was replaced since the last poll (by stepping, by the
-    /// driver's own UI, or by an external caller), and which tabs to bring forward.
-    fn poll(&mut self) -> DriverEvents {
-        DriverEvents::default()
+    /// Diagnostics for the Metrics tab (summary, info rows, metric checks) and the Plots tab
+    /// (its cartesian plots).
+    fn report(&self) -> Option<&UiReport> {
+        None
     }
 
-    /// The tabs this driver adds to the workbench docks, in order. Called every frame, so the
-    /// set may change with the driver's state.
-    ///
-    /// Defaults to the legacy panels: [`Self::render_side_panel`] as a right-dock tab and
-    /// [`Self::render_bottom_panel`] as a bottom-dock tab.
+    /// Polar plots, shown in the Plots tab after the report's cartesian plots.
+    fn polar_plots(&self) -> &[UiPolarPlotData] {
+        &[]
+    }
+
+    /// Starts or pauses stepping. Ignored unless [`SourceStatus::can_step`].
+    fn set_running(&mut self, _running: bool) {}
+
+    /// Advances `steps` time steps. Ignored unless [`SourceStatus::can_step`].
+    fn step(&mut self, _steps: usize) {}
+
+    /// Zeroes the fields. Ignored unless [`SourceStatus::can_reset`].
+    fn reset(&mut self) {}
+
+    /// Called by the shell once per frame, after the page's UI ran and queued actions were
+    /// applied, just before the viewport draws. Finish any non-blocking GPU readbacks here and
+    /// report whether the [`FieldData`] was replaced since the last poll (by stepping, by the
+    /// page's own UI, or by an external caller).
+    fn poll(&mut self) -> SourceEvents {
+        SourceEvents::default()
+    }
+}
+
+/// A [`SimSource`] plus whatever UI it adds to the workbench beyond the shell's own tabs.
+///
+/// Every method has a default, so a plain source is a page with `impl WorkbenchPage for X {}`.
+/// Pages with their own controls (the validation suite, the phased array) add tabs, menus and
+/// toolbar widgets, and change shell state by pushing [`crate::ui::Action`]s.
+pub trait WorkbenchPage: SimSource {
+    /// The tabs this page adds to the docks, in order, before the shell's own. Called every
+    /// frame, so the set may change with the page's state.
     fn tabs(&self) -> Vec<TabSpec> {
-        let mut tabs = Vec::new();
-        if self.has_side_panel() {
-            tabs.push(TabSpec::new(
-                TabId::DRIVER_SIDE,
-                self.side_panel_title(),
-                Dock::Right,
-            ));
-        }
-        if self.has_bottom_panel() {
-            tabs.push(TabSpec::new(
-                TabId::DRIVER_BOTTOM,
-                self.bottom_panel_title(),
-                Dock::Bottom,
-            ));
-        }
-        tabs
+        Vec::new()
     }
 
     /// Draws the tab `id`, one of [`Self::tabs`], when it is the active tab of an open dock.
-    fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, actions: &mut Actions) {
-        match id {
-            TabId::DRIVER_SIDE => self.render_side_panel(ui, actions),
-            TabId::DRIVER_BOTTOM => self.render_bottom_panel(ui, actions),
-            _ => {}
-        }
+    fn tab_ui(&mut self, _id: TabId, _ui: &mut egui::Ui, _actions: &mut Actions) {}
+
+    /// Tabs to open and select, in order, since the shell last asked (e.g. the suite when a run
+    /// starts from code rather than from the page's own UI). Polled once per frame.
+    fn take_focus_requests(&mut self) -> Vec<TabId> {
+        Vec::new()
     }
 
-    /// Whether the default [`Self::tabs`] include the side panel.
-    fn has_side_panel(&self) -> bool {
-        false
-    }
+    /// Page menus, shown before the shell's "Overlays" and "View" menus.
+    fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    fn side_panel_title(&self) -> &str {
-        "Configuration"
-    }
-
-    /// Whether the default [`Self::tabs`] include the bottom panel.
-    fn has_bottom_panel(&self) -> bool {
-        false
-    }
-
-    fn bottom_panel_title(&self) -> &str {
-        "Plots & Metrics"
-    }
-
-    /// Driver-specific menus shown before the shell's "View" menu.
-    fn render_menu_items(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
-
-    /// Compact action widgets (e.g. a one-click "Run All Tests" button and suite pass/fail pill)
-    /// at the end of the main toolbar.
-    fn render_toolbar_actions(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
-
-    /// The default side-panel tab, shown when [`Self::has_side_panel`].
-    fn render_side_panel(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
-
-    /// The default bottom-panel tab, shown when [`Self::has_bottom_panel`].
-    fn render_bottom_panel(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
-}
-
-/// What changed in a driver since the shell last called [`SimulationDriver::poll`].
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct DriverEvents {
-    /// Fresh data arrived or a readback is still in flight: draw another frame.
-    pub repaint: bool,
-    /// The active [`FieldData`] was replaced, so the viewers must rebind their GPU buffers.
-    pub grid_replaced: bool,
-    /// Tabs to open and select, in order (e.g. the suite when a run starts).
-    pub focus_tabs: Vec<TabId>,
+    /// Compact widgets (e.g. a "Run All Tests" button and a suite pass/fail pill) at the end of
+    /// the main toolbar.
+    fn toolbar_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such
@@ -204,7 +177,6 @@ pub struct CustomSimulationDriver<'a> {
     suggested_z: usize,
     last_error: Option<String>,
     overlay: SceneOverlay,
-    visibility: OverlayVisibility,
 }
 
 impl<'a> CustomSimulationDriver<'a> {
@@ -223,7 +195,6 @@ impl<'a> CustomSimulationDriver<'a> {
             suggested_z,
             last_error: None,
             overlay,
-            visibility: OverlayVisibility::default(),
         }
     }
 
@@ -275,14 +246,14 @@ impl<'a> CustomSimulationDriver<'a> {
     }
 }
 
-impl SimulationDriver for CustomSimulationDriver<'_> {
+impl SimSource for CustomSimulationDriver<'_> {
     fn field_data(&self) -> FieldData {
         self.sim.field_data()
     }
 
-    fn status(&self) -> DriverStatus {
+    fn status(&self) -> SourceStatus {
         let can_mutate = !matches!(self.action, StepAction::ReadOnly);
-        DriverStatus {
+        SourceStatus {
             title: self.title.clone(),
             current_step: self.sim.current_step(),
             is_running: self.is_running && can_mutate,
@@ -300,10 +271,6 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
-    }
-
-    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
-        Some(self.visibility)
     }
 
     fn set_running(&mut self, running: bool) {
@@ -366,34 +333,9 @@ impl SimulationDriver for CustomSimulationDriver<'_> {
         self.sim.reset_fields();
         self.overlay = SceneOverlay::from_simulation(&self.sim);
     }
-
-    fn has_side_panel(&self) -> bool {
-        true
-    }
-
-    fn side_panel_title(&self) -> &str {
-        "Simulation Info"
-    }
-
-    fn render_menu_items(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        ui::overlay_menu(ui, &mut self.visibility);
-    }
-
-    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        let step = self.sim.current_step();
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading(&self.title);
-            ui.separator();
-            ui.strong("Simulation Setup");
-            ui::sim_setup_grid(ui, "custom_sim:setup_grid", &self.overlay, step);
-
-            ui.add_space(6.0);
-            ui.separator();
-            ui.strong("3D / 2D Overlays & Elements");
-            ui::overlay_inspector(ui, "custom_sim", &self.overlay, &mut self.visibility);
-        });
-    }
 }
+
+impl WorkbenchPage for CustomSimulationDriver<'_> {}
 
 /// Lightweight zero-copy read-only driver for inspecting any baked [`FieldData`] without a
 /// [`Simulation`].
@@ -427,13 +369,13 @@ impl FieldDataInspector {
     }
 }
 
-impl SimulationDriver for FieldDataInspector {
+impl SimSource for FieldDataInspector {
     fn field_data(&self) -> FieldData {
         self.field_data.clone()
     }
 
-    fn status(&self) -> DriverStatus {
-        DriverStatus {
+    fn status(&self) -> SourceStatus {
+        SourceStatus {
             title: self.title.clone(),
             current_step: self.field_data.current_step(),
             is_running: false,
@@ -452,8 +394,6 @@ impl SimulationDriver for FieldDataInspector {
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
     }
-
-    fn set_running(&mut self, _running: bool) {}
-    fn step(&mut self, _steps: usize) {}
-    fn reset(&mut self) {}
 }
+
+impl WorkbenchPage for FieldDataInspector {}

@@ -12,7 +12,8 @@ use visualiser_ui::{
     app::VisualiserUi,
     camera::CameraView,
     driver::{
-        CustomSimulationDriver, FieldDataInspector, SimulationDriver, SimulationRef, StepAction,
+        CustomSimulationDriver, FieldDataInspector, SimSource, SimulationRef, StepAction,
+        WorkbenchPage,
     },
     overlays::{OverlayHighlight, OverlayVisibility},
     plot_panel::{UiInfoRow, UiMetricCheck, UiMetricStatus, UiPlotData, UiPlotSeries, UiReport},
@@ -40,7 +41,7 @@ fn build_dipole_sim(ctx: GpuContext, cfg: &DipoleConfig) -> Simulation {
     sim
 }
 
-fn run_headless_ui_frame<D: SimulationDriver>(
+fn run_headless_ui_frame<D: WorkbenchPage>(
     ctx: &egui::Context,
     ui_app: &mut VisualiserUi<D>,
     device: &wgpu::Device,
@@ -293,7 +294,7 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     assert_eq!(driver.overlay().lumped_elements.len(), 1);
     assert_eq!(driver.overlay().sources.len(), 1);
     assert_eq!(driver.overlay().metadata.recorded_probe_samples, 4);
-    assert!(!driver.has_bottom_panel());
+    assert!(driver.report().is_none());
 
     // Optional user diagnostics & plot
     driver.set_report(UiReport {
@@ -320,13 +321,12 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
             }],
         }],
     });
-    assert!(driver.has_bottom_panel());
+    assert!(driver.report().is_some());
 
     let vis = OverlayVisibility {
         highlighted: Some(OverlayHighlight::Probe(1)),
         ..Default::default()
     };
-    driver.set_overlay_visibility(vis);
 
     let egui_ctx = egui::Context::default();
     let mut renderer = egui_wgpu::Renderer::new(
@@ -336,6 +336,14 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
     );
     let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+    ui_app.set_overlay_visibility(vis);
+
+    // The shell offers Setup for the overlay, and Metrics and Plots for the report.
+    let docked = |ui_app: &VisualiserUi<RunningSimDriver>, dock| -> Vec<TabId> {
+        ui_app.tabs().iter().filter(|t| t.dock == dock).map(|t| t.id).collect()
+    };
+    assert_eq!(docked(&ui_app, Dock::Right), [TabId::SETUP, TabId::METRICS]);
+    assert_eq!(docked(&ui_app, Dock::Bottom), [TabId::PLOTS]);
 
     // Render 3D volume + 2D slice across every overlay highlight kind (Probe, Source, PecSheet, Lumped)
     for hl in [
@@ -344,9 +352,9 @@ async fn running_sim_driver_displays_setup_probes_overlays_and_swaps_grids() {
         OverlayHighlight::PecSheet(0),
         OverlayHighlight::Lumped(0),
     ] {
-        let mut v = ui_app.driver().overlay_visibility();
+        let mut v = ui_app.overlay_visibility();
         v.highlighted = Some(hl);
-        ui_app.driver_mut().set_overlay_visibility(v);
+        ui_app.set_overlay_visibility(v);
         ui_app.snap_camera(CameraView::Iso);
         run_headless_ui_frame(&egui_ctx, &mut ui_app, &device, &queue, &mut renderer);
         ui_app.snap_camera(CameraView::Axis(Axis3D::Z));

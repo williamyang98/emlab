@@ -7,6 +7,7 @@
 //! strips, so every workbench page looks and behaves the same.
 
 pub mod actions;
+pub mod builtin_tabs;
 pub mod dock;
 pub mod info;
 pub mod metrics;
@@ -16,6 +17,7 @@ pub mod shell;
 pub mod theme;
 
 pub use actions::{Action, Actions};
+pub use builtin_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab};
 pub use dock::{Dock, DockLayout, TabId, TabSpec, dock_label};
 pub use info::{info_grid, sim_setup_grid};
 pub use metrics::{MetricRow, metrics_table, overall_badge};

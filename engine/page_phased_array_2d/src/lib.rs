@@ -23,14 +23,14 @@ use ec_fdtd_scenarios::{
 use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use visualiser_ui::{
     app::VisualiserUi,
-    driver::{DriverEvents, DriverStatus, SimulationDriver},
+    driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     lobe_viewer::RadiationPattern3DData,
-    overlays::{OverlayVisibility, SceneOverlay},
+    overlays::SceneOverlay,
     plot_panel::{
         PolarPlotState, UiMetricCheck, UiMetricStatus, UiPolarPlotData, UiPolarSeries,
         render_polar_plot,
     },
-    ui::{self, Actions, MetricRow},
+    ui::{self, Actions, Dock, MetricRow, TabId, TabSpec},
 };
 
 const CUT_SAMPLES: usize = 181;
@@ -191,7 +191,7 @@ fn build_phased_array_sim(
     })
 }
 
-/// Interactive `SimulationDriver` for the real-time steerable 2D planar phased array.
+/// Interactive [`WorkbenchPage`] for the real-time steerable 2D planar phased array.
 pub struct PhasedArray2dDriver {
     ctx: GpuContext,
     spec: PlanarPhasedArraySpec,
@@ -208,7 +208,6 @@ pub struct PhasedArray2dDriver {
     steps_until_auto_stop: usize,
     last_error: Option<String>,
     overlay: SceneOverlay,
-    visibility: OverlayVisibility,
     pending_ntff: Vec<(Option<FarFieldTicket>, Option<FarFieldResult>)>,
     last_ntff_eval_step: usize,
     cached_ntff: Option<CachedNtff>,
@@ -251,7 +250,6 @@ impl PhasedArray2dDriver {
             steps_until_auto_stop: settle_steps,
             last_error: None,
             overlay,
-            visibility: OverlayVisibility::default(),
             pending_ntff: Vec::new(),
             last_ntff_eval_step: 0,
             cached_ntff: None,
@@ -660,13 +658,13 @@ impl PhasedArray2dDriver {
     }
 }
 
-impl SimulationDriver for PhasedArray2dDriver {
+impl SimSource for PhasedArray2dDriver {
     fn field_data(&self) -> FieldData {
         self.sim.field_data()
     }
 
-    fn status(&self) -> DriverStatus {
-        DriverStatus {
+    fn status(&self) -> SourceStatus {
+        SourceStatus {
             title: format!(
                 "{}×{} 2D Phased Array (θ₀={:.0}°, φ₀={:.0}°)",
                 self.spec.nx_elements,
@@ -690,10 +688,6 @@ impl SimulationDriver for PhasedArray2dDriver {
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
         Some(&self.overlay)
-    }
-
-    fn overlay_visibility(&self) -> Option<OverlayVisibility> {
-        Some(self.visibility)
     }
 
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3DData> {
@@ -818,31 +812,37 @@ impl SimulationDriver for PhasedArray2dDriver {
         self.mark_dirty();
     }
 
-    fn poll(&mut self) -> DriverEvents {
-        DriverEvents {
+    fn poll(&mut self) -> SourceEvents {
+        SourceEvents {
             repaint: self.poll_ntff(),
             grid_replaced: std::mem::take(&mut self.grid_replaced),
-            ..DriverEvents::default()
         }
     }
+}
 
-    fn has_side_panel(&self) -> bool {
-        true
+/// The array controls beside the scene; the radiation pattern and its error metrics below.
+const CONTROLS_TAB: TabId = TabId("phased_array:controls");
+const PATTERN_TAB: TabId = TabId("phased_array:pattern");
+
+impl WorkbenchPage for PhasedArray2dDriver {
+    fn tabs(&self) -> Vec<TabSpec> {
+        vec![
+            TabSpec::new(CONTROLS_TAB, "Phased Array Controls", Dock::Right),
+            TabSpec::new(PATTERN_TAB, "Radiation Pattern & Error Metrics", Dock::Bottom),
+        ]
     }
 
-    fn side_panel_title(&self) -> &str {
-        "Phased Array Controls"
+    fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
+        match id {
+            CONTROLS_TAB => self.controls_ui(ui),
+            PATTERN_TAB => self.pattern_ui(ui),
+            _ => {}
+        }
     }
+}
 
-    fn has_bottom_panel(&self) -> bool {
-        true
-    }
-
-    fn bottom_panel_title(&self) -> &str {
-        "Radiation Pattern & Error Metrics"
-    }
-
-    fn render_side_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+impl PhasedArray2dDriver {
+    fn controls_ui(&mut self, ui: &mut egui::Ui) {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Playback");
@@ -964,17 +964,10 @@ impl SimulationDriver for PhasedArray2dDriver {
                 self.decay_cycles
             ));
 
-            ui.separator();
-            ui::overlay_inspector(
-                ui,
-                "phased_array_2d_overlays",
-                &self.overlay,
-                &mut self.visibility,
-            );
         });
     }
 
-    fn render_bottom_panel(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
+    fn pattern_ui(&mut self, ui: &mut egui::Ui) {
         let (elev_plot, azim_plot, metrics) = self.build_plots_and_metrics();
 
         ui.columns(3, |cols| {

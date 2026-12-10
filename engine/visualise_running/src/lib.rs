@@ -15,7 +15,7 @@ pub use visualiser_ui;
 use visualiser_ui::{
     app::VisualiserUi,
     camera::{Camera3D, CameraView},
-    driver::{CustomSimulationDriver, FieldDataInspector, SimulationDriver, StepAction},
+    driver::{CustomSimulationDriver, FieldDataInspector, StepAction, WorkbenchPage},
     geometry_inspector::{InspectorDisplay, SceneGeometry},
     overlays::OverlayVisibility,
     plot_panel::UiReport,
@@ -47,9 +47,9 @@ impl Default for LaunchOptions {
     }
 }
 
-struct DesktopApp<D: SimulationDriver>(VisualiserUi<D>);
+struct DesktopApp<D: WorkbenchPage>(VisualiserUi<D>);
 
-impl<D: SimulationDriver> EguiApp for DesktopApp<D> {
+impl<D: WorkbenchPage> EguiApp for DesktopApp<D> {
     fn on_init(&mut self, renderer: &mut egui_wgpu::Renderer, target_format: wgpu::TextureFormat) {
         self.0.on_egui_init(renderer, target_format);
     }
@@ -93,7 +93,7 @@ fn require_surface_handles(ctx: &GpuContext) -> anyhow::Result<(wgpu::Instance, 
 ///
 /// Reuses a thread-local `winit::EventLoop` via `run_app_on_demand`, allowing repeated
 /// `inspect_simulation` / `launch_driver` calls within one Rust or Python process.
-pub fn launch_ui<'a, D: SimulationDriver + 'a>(
+pub fn launch_ui<'a, D: WorkbenchPage + 'a>(
     ctx: &GpuContext,
     mut ui_app: VisualiserUi<D>,
     options: LaunchOptions,
@@ -138,9 +138,9 @@ pub fn launch_ui<'a, D: SimulationDriver + 'a>(
     Ok(recovered)
 }
 
-/// Launches the native desktop visualiser for any [`SimulationDriver`] and returns the driver
+/// Launches the native desktop visualiser for any [`WorkbenchPage`] and returns the driver
 /// once the window closes.
-pub fn launch_driver<'a, D: SimulationDriver + 'a>(
+pub fn launch_driver<'a, D: WorkbenchPage + 'a>(
     ctx: &GpuContext,
     driver: D,
     options: LaunchOptions,
@@ -186,12 +186,12 @@ pub fn inspect_field_data(
 
 /// Non-blocking, script-owned native desktop visualiser window backed by `winit`'s
 /// `EventLoopExtPumpEvents::pump_app_events`.
-pub struct PumpWindow<D: SimulationDriver + 'static> {
+pub struct PumpWindow<D: WorkbenchPage + 'static> {
     desktop_app: Rc<RefCell<DesktopApp<D>>>,
     winit_app: WinitApplication<'static>,
 }
 
-impl<D: SimulationDriver + 'static> PumpWindow<D> {
+impl<D: WorkbenchPage + 'static> PumpWindow<D> {
     pub fn open(
         ctx: &GpuContext,
         driver: D,
@@ -295,7 +295,7 @@ impl<D: SimulationDriver + 'static> PumpWindow<D> {
     }
 }
 
-impl<D: SimulationDriver + 'static> Drop for PumpWindow<D> {
+impl<D: WorkbenchPage + 'static> Drop for PumpWindow<D> {
     fn drop(&mut self) {
         self.close();
     }
@@ -407,12 +407,12 @@ impl RunningWindow {
     }
 
     pub fn overlay_visibility(&mut self) -> OverlayVisibility {
-        self.inner.with_driver_mut(|d| d.overlay_visibility())
+        self.inner.with_ui_mut(|ui| ui.overlay_visibility())
     }
 
     pub fn set_overlay_visibility(&mut self, vis: OverlayVisibility) {
         self.inner
-            .with_driver_mut(|d| d.set_overlay_visibility(vis));
+            .with_ui_mut(|ui| ui.set_overlay_visibility(vis));
     }
 
     pub fn set_report(&mut self, report: UiReport) {

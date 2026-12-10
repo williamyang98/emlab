@@ -2,20 +2,24 @@ use gpu_common::GpuContext;
 
 use crate::{
     camera::CameraView,
-    driver::SimulationDriver,
+    driver::WorkbenchPage,
     geometry_inspector::{GeometryInspector, GeometryViews, InspectorDisplay},
     layers::SceneLayer,
+    overlays::{OverlayVisibility, format_time_si},
+    plot_panel::PolarPlotState,
     scene_viewport::SceneViewport,
     ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, dock_label},
 };
 
 /// Platform-agnostic EC-FDTD workbench: the layered 3D scene, with docks of tabs around it.
 ///
-/// Generic over any [`SimulationDriver`] (e.g., [`crate::running_driver::RunningSimDriver`] for
-/// live Python/Rust simulations or `page_tests::scenario_ui::ScenarioDriver` for the validation workbench).
+/// Generic over any [`WorkbenchPage`] (e.g., [`crate::running_driver::RunningSimDriver`] for
+/// live Python/Rust simulations or `page_tests::scenario_ui::ScenarioDriver` for the validation
+/// workbench). The shell adds Setup, Metrics, Plots, Geometry and Layers tabs for whatever the
+/// page's source describes, around the page's own tabs.
 /// Contains no windowing (`winit`), threading (`std::thread`), or async runtime dependencies, so
 /// the same struct works in a native desktop host, an `eframe` app, or a `wasm32` canvas.
-pub struct VisualiserUi<D: SimulationDriver> {
+pub struct VisualiserUi<D: WorkbenchPage> {
     driver: D,
     /// The layered 3D scene: field volume, slices, radiation lobe, geometry and overlays.
     scene_viewport: SceneViewport,
@@ -24,9 +28,14 @@ pub struct VisualiserUi<D: SimulationDriver> {
     /// Which docks are open and which tab each shows.
     docks: DockLayout,
     steps_per_frame: usize,
+    /// Which overlay categories are drawn, and which element is highlighted.
+    overlay_visibility: OverlayVisibility,
+    /// The Plots tab's selected plot and polar-plot view.
+    plot_idx: usize,
+    polar_state: PolarPlotState,
 }
 
-impl<D: SimulationDriver> VisualiserUi<D> {
+impl<D: WorkbenchPage> VisualiserUi<D> {
     pub fn with_driver(device: wgpu::Device, driver: D) -> Self {
         let mut scene_viewport = SceneViewport::new(device);
 
@@ -41,6 +50,9 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             geometry_inspector: GeometryInspector::default(),
             docks: DockLayout::default(),
             steps_per_frame: 16,
+            overlay_visibility: OverlayVisibility::default(),
+            plot_idx: 0,
+            polar_state: PolarPlotState::default(),
         }
     }
 
@@ -58,6 +70,18 @@ impl<D: SimulationDriver> VisualiserUi<D> {
 
     pub fn scene_viewport_mut(&mut self) -> &mut SceneViewport {
         &mut self.scene_viewport
+    }
+
+    pub fn overlay_visibility(&self) -> OverlayVisibility {
+        self.overlay_visibility
+    }
+
+    pub fn set_overlay_visibility(&mut self, vis: OverlayVisibility) {
+        self.overlay_visibility = vis;
+    }
+
+    pub fn overlay_visibility_mut(&mut self) -> &mut OverlayVisibility {
+        &mut self.overlay_visibility
     }
 
     /// Lets the geometry inspector bake and read back the equivalent circuit on `gpu`.
@@ -170,10 +194,21 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.docks.set_open(dock, open);
     }
 
-    /// Every tab on offer this frame: the driver's, then the shell's own: the geometry inspector
-    /// when there is a declared scene, and the 3D scene's layers.
+    /// Every tab on offer this frame: the page's, then the shell's own, each only when the source
+    /// has something for it: Setup (an overlay), Metrics and Plots (a report), Geometry (a
+    /// declared scene), and always the 3D scene's Layers.
     pub fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = self.driver.tabs();
+        if self.driver.scene_overlay().is_some() {
+            tabs.push(TabSpec::new(TabId::SETUP, "Setup", Dock::Right));
+        }
+        let report = self.driver.report();
+        if report.is_some_and(ui::has_metrics) {
+            tabs.push(TabSpec::new(TabId::METRICS, "Metrics", Dock::Right));
+        }
+        if report.is_some_and(|r| !r.plots.is_empty()) || !self.driver.polar_plots().is_empty() {
+            tabs.push(TabSpec::new(TabId::PLOTS, "Plots", Dock::Bottom));
+        }
         if self.inspecting() {
             tabs.push(TabSpec::new(TabId::GEOMETRY, "Geometry", Dock::Left));
         }
@@ -209,8 +244,8 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         self.scene_viewport.on_egui_init(renderer, target_format);
     }
 
-    /// Draws one frame: steps a running driver, lets the driver's menus and panels queue
-    /// [`Action`]s, applies them, polls the driver once, then draws the viewport.
+    /// Draws one frame: steps a running source, lets the menus and tabs queue [`Action`]s,
+    /// applies them, polls the source once, then draws the viewport.
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         if self.driver.status().is_running {
             self.driver.step(self.steps_per_frame.max(1));
@@ -230,8 +265,26 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             let driver = &mut self.driver;
             let inspector = &mut self.geometry_inspector;
             let viewport = &mut self.scene_viewport;
+            let vis = &mut self.overlay_visibility;
+            let plot_idx = &mut self.plot_idx;
+            let polar_state = &mut self.polar_state;
             let actions = &mut actions;
             self.docks.show(ui, dock, &tabs, |ui, id| match id {
+                TabId::SETUP => {
+                    let status = driver.status();
+                    if let Some(overlay) = driver.scene_overlay() {
+                        ui::setup_tab(ui, &status.title, overlay, status.current_step, vis);
+                    }
+                }
+                TabId::METRICS => {
+                    if let Some(report) = driver.report() {
+                        ui::metrics_tab(ui, report);
+                    }
+                }
+                TabId::PLOTS => {
+                    let polar = driver.polar_plots();
+                    ui::plots_tab(ui, driver.report(), polar, plot_idx, polar_state);
+                }
                 TabId::LAYERS => {
                     egui::ScrollArea::vertical()
                         .id_salt("visualiser:layers_scroll")
@@ -260,7 +313,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     }
 
     /// Title and status line, then the toolbar: playback, camera views, dock toggles and the
-    /// driver's own toolbar actions.
+    /// page's own toolbar widgets.
     fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let status = self.driver.status();
         ui.horizontal(|ui| {
@@ -272,10 +325,17 @@ impl<D: SimulationDriver> VisualiserUi<D> {
             } else {
                 "CPML Off"
             };
-            ui.label(format!(
+            let mut line = format!(
                 "Active: {} ({}×{}×{}, {pml_str})  ·  Step: {}",
                 status.title, sz.x, sz.y, sz.z, status.current_step,
-            ));
+            );
+            if let Some(overlay) = self.driver.scene_overlay()
+                && overlay.metadata.dt > 0.0
+            {
+                let t = status.current_step as f64 * overlay.metadata.dt;
+                line.push_str(&format!("  ·  t = {}", format_time_si(t)));
+            }
+            ui.label(line);
         });
 
         ui.horizontal(|ui| {
@@ -304,7 +364,7 @@ impl<D: SimulationDriver> VisualiserUi<D> {
                     actions.push(Action::ShowDock(dock, open));
                 }
             }
-            self.driver.render_toolbar_actions(ui, actions);
+            self.driver.toolbar_ui(ui, actions);
         });
 
         if let Some(err) = &status.last_error {
@@ -331,26 +391,32 @@ impl<D: SimulationDriver> VisualiserUi<D> {
         ctx.request_repaint();
     }
 
-    /// The frame's single [`SimulationDriver::poll`]: rebinds the viewers if the grid was
-    /// replaced, brings forward the tabs it asks for, and keeps repainting while it asks to.
+    /// The frame's single [`crate::driver::SimSource::poll`]: rebinds the 3D scene and drops the
+    /// stale highlight if the grid was replaced, brings forward the tabs the page asks for, and
+    /// keeps repainting while the source asks to.
     fn poll_driver(&mut self, ctx: &egui::Context) {
         let events = self.driver.poll();
         if events.grid_replaced {
             self.rebind_viewers();
+            self.overlay_visibility.highlighted = None;
         }
-        if events.repaint || events.grid_replaced || !events.focus_tabs.is_empty() {
+        let focus = self.driver.take_focus_requests();
+        if events.repaint || events.grid_replaced || !focus.is_empty() {
             ctx.request_repaint();
         }
-        for id in events.focus_tabs {
+        for id in focus {
             self.focus_tab(id);
         }
     }
 
-    /// Pushes the driver's overlays and radiation pattern into the 3D scene and draws it.
+    /// Pushes the source's overlays and radiation pattern into the 3D scene and draws it.
     fn render_viewport(&mut self, ui: &mut egui::Ui) {
         let overlay = self.driver.scene_overlay().cloned();
-        let vis = self.driver.overlay_visibility().unwrap_or_default();
-        self.scene_viewport.set_scene_overlay(overlay, vis);
+        if let Some(overlay) = &overlay {
+            self.overlay_visibility.clamp_highlight(overlay);
+        }
+        self.scene_viewport
+            .set_scene_overlay(overlay, self.overlay_visibility);
         self.scene_viewport
             .set_radiation_pattern(self.driver.radiation_pattern_3d());
         if let Some(canvas) = self.scene_viewport.render(ui) {
@@ -382,7 +448,10 @@ impl<D: SimulationDriver> VisualiserUi<D> {
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                self.driver.render_menu_items(ui, actions);
+                self.driver.menu_ui(ui, actions);
+                if self.driver.scene_overlay().is_some() {
+                    ui::overlay_menu(ui, &mut self.overlay_visibility);
+                }
 
                 ui.menu_button("View", |ui| {
                     let current = self.scene_viewport.camera_view();
