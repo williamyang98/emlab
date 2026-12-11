@@ -7,6 +7,7 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 use ndarray::Array3;
 
 use super::{
+    check::Violation,
     grid::{AnchorSource, MeshGrid, NodeBox},
     rasterise::Volume,
 };
@@ -124,8 +125,11 @@ pub struct MeshReport {
     pub pec_sheet_sources: Vec<Vec<ShapeId>>,
     /// Declarations behind each `DiscreteScene::lumped_elements` entry (index-aligned).
     pub lumped_sources: Vec<Vec<SceneId>>,
-    /// Guideline violations, large snaps and shapes that lost all their cells.
+    /// Guideline violations, large snaps, shapes that lost all their cells, and `violations`.
     pub warnings: Vec<String>,
+    /// Where the generated grid breaks a PIT-007 rule its mesher enabled
+    /// ([`Mesher::check`](super::Mesher::check)). Empty from `mesh_onto`.
+    pub violations: Vec<Violation>,
     /// Subcell samples per cell (`subcell_samples³`).
     pub samples_per_cell: u32,
     /// Sample counts per material, by material id, for every cell that straddles materials.
@@ -258,6 +262,7 @@ impl MeshReport {
             pec_sheet_sources,
             lumped_sources,
             warnings,
+            violations: Vec::new(),
             traces,
         }
     }

@@ -4,26 +4,32 @@
 //! Grid generation (@pitfall(PIT-007)):
 //!
 //! 1. **Anchors.** Every shape face, feature region face, refinement box face and domain end
-//!    becomes a grid line, so declarations land exactly on the grid. With the thirds rule, the
-//!    in-plane edges of PEC sheets are replaced by a line 1/3 inside and one 2/3 outside the
-//!    edge.
+//!    becomes a grid line, so declarations land exactly on the grid. With the thirds rule, each
+//!    edge of the final PEC outline on a sheet plane gets a straddling cell instead, 1/3 inside
+//!    the metal and 2/3 outside, sized to fit (`thirds.rs`).
 //! 2. **Cell size.** Between two anchors, cells are at most `lambda_min / cells_per_wavelength`
 //!    using the largest refractive index of any shape there, and at most any refinement's limit.
 //! 3. **Grading.** Adjacent cells differ by at most `max_ratio`.
 //! 4. **PML.** `pml` cells are extruded outside the padded domain on each face. They take the
 //!    material and sheets of the outermost interior cell, so whatever reaches a face (a line, a
 //!    substrate, a ground plane) continues through the absorber.
+//! 5. **Check.** [`Mesher::check`] measures the finished grid against the rules above that are
+//!    enabled, independently of how it was generated, and the report lists what it finds.
 
+mod check;
 mod grade;
 mod grid;
 mod rasterise;
 mod report;
+mod thirds;
 
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 
+pub use check::{Rule, Violation};
 pub use grid::{AnchorSource, FaceSpec, GridAnchor, IndexBlock, MeshGrid, NodeBox};
 pub use report::{Element, MeshReport, SheetPlane, Trace};
+use thirds::ThirdsEdge;
 
 use crate::{
     cpml::PmlConfig,
@@ -31,7 +37,7 @@ use crate::{
     features::{SceneId, ShapeId},
     grid::DEFAULT_COURANT_NUMBER,
     runner::DiscreteScene,
-    scene::{Aabb, ContinuousScene, CsgOp, MaterialKind, Shape, sheet_tangential_axes},
+    scene::{Aabb, ContinuousScene, CsgOp},
 };
 
 /// Speed of light in vacuum (m/s).
@@ -108,9 +114,10 @@ pub struct Mesher {
     pub quarter_wave_padding: bool,
     /// CPML cells extruded outside the padded domain.
     pub pml: FaceSpec<usize>,
-    /// Straddle the in-plane edges of PEC sheets 1/3 inside, 2/3 outside (@pitfall(PIT-007)).
+    /// Straddle the edges of the final PEC outline 1/3 inside, 2/3 outside (@pitfall(PIT-007)).
     pub thirds_rule: bool,
-    /// Width of the straddling cell; derived from the sheet and wavelength when `None`.
+    /// Starting width of the straddling cell, capped by the local cell limit; derived from the
+    /// metal's width and the local cell limit when `None`. Each edge's cell shrinks from it to fit.
     pub thirds_edge: Option<f64>,
     /// Local limits, applied in addition to the wavelength rule.
     pub refinements: Vec<Refinement>,
@@ -306,16 +313,25 @@ impl Mesher {
         self
     }
 
-    /// Meshes `scene`: generates the grid, rasterises the shapes, and snaps every feature.
+    /// Meshes `scene`: generates the grid, rasterises the shapes, and snaps every feature. The
+    /// report's warnings include [`guideline_warnings`](Self::guideline_warnings) and every place
+    /// the generated grid breaks an enabled rule ([`check`](Self::check), also in
+    /// [`MeshReport::violations`]) (@pitfall(PIT-007)).
     pub fn mesh(&self, scene: &ContinuousScene) -> FdtdResult<(DiscreteScene, MeshReport)> {
         let m = self.resolved(scene);
         let grid = m.generate(scene)?;
-        rasterise::discretise(&m, scene, grid, m.guideline_warnings())
+        let (discrete, mut report) =
+            rasterise::discretise(&m, scene, grid, m.guideline_warnings())?;
+        report.violations = m.check(scene, &report);
+        let found: Vec<String> = report.violations.iter().map(ToString::to_string).collect();
+        report.warnings.extend(found);
+        Ok((discrete, report))
     }
 
     /// Discretises `scene` onto a given `grid` (for example [`MeshGrid::uniform`]) instead of
     /// generating one: only the sampling settings, `courant_number` and the grid's own boundary
-    /// cells apply, so the report carries no grid-generation guideline warnings. Scenes that must
+    /// cells apply, so the report carries no grid-generation guideline warnings and no
+    /// violations; call [`check`](Self::check) to measure the grid anyway. Scenes that must
     /// reproduce a hand-indexed grid exactly use this.
     pub fn mesh_onto(
         &self,
@@ -498,107 +514,82 @@ impl Mesher {
         }
     }
 
-    /// Thirds-rule anchors for a PEC sheet (@pitfall(PIT-007)), or `None` if the rule does not
-    /// apply to `op`.
-    fn thirds_anchors(
-        &self,
-        scene: &ContinuousScene,
-        op: &CsgOp,
-        axis: Axis3D,
-        domain: Aabb,
-    ) -> Option<Vec<f64>> {
-        let CsgOp::Add {
-            shape:
-                Shape::Sheet {
-                    normal,
-                    coord,
-                    u_range,
-                    v_range,
-                },
-            material,
-        } = op
-        else {
-            return None;
-        };
-        let is_pec = scene
-            .material(*material)
-            .is_some_and(|m| matches!(m.kind, MaterialKind::Pec));
-        if !self.thirds_rule || !is_pec {
-            return None;
-        }
-        let (u_ax, _) = sheet_tangential_axes(*normal);
-        if axis == *normal {
-            return Some(vec![*coord]);
-        }
-        let tol = self.snap_tolerance;
-        let (domain_lo, domain_hi) = domain.axis_range(axis);
-        let (lo, hi) = if axis == u_ax { *u_range } else { *v_range };
-        let span = hi - lo;
-        let auto = (span / 6.0).min(self.free_space_step() * 0.5);
-        let delta = self
-            .thirds_edge
-            .unwrap_or(auto)
-            .min(span * 0.75)
-            .max(self.min_cell);
-
-        // @pitfall(PIT-007): Thirds Rule — place grid lines 2/3 outside and 1/3 inside
-        // interior 2D metal edges so Yee cell-center rasterisation starts/ends 1/3 inside.
-        let mut out = Vec::with_capacity(4);
-        let lo_out = lo - (2.0 / 3.0) * delta;
-        if lo_out > domain_lo + tol {
-            out.extend([lo_out, lo + (1.0 / 3.0) * delta]);
-        } else {
-            out.push(lo);
-        }
-        let hi_out = hi + (2.0 / 3.0) * delta;
-        if hi_out < domain_hi - tol {
-            out.extend([hi - (1.0 / 3.0) * delta, hi_out]);
-        } else {
-            out.push(hi);
-        }
-        Some(out)
-    }
-
-    /// Sorted, merged anchor coordinates on `axis` with the sources of each.
-    fn axis_anchors(
+    /// Anchors on `axis` before the thirds rule: those that stay wherever its edges go
+    /// (`hard`: the domain's ends and shape faces) and those a straddling cell may drop (`soft`:
+    /// feature and refinement faces). With the rule, shapes' anchors split by
+    /// `thirds::anchor_roles`, and PEC sheets' in-plane edges come from
+    /// [`thirds_edges`](Self::thirds_edges) instead.
+    #[allow(clippy::type_complexity)]
+    fn base_anchors(
         &self,
         scene: &ContinuousScene,
         domain: Aabb,
         axis: Axis3D,
-    ) -> FdtdResult<Vec<(f64, Vec<AnchorSource>)>> {
-        let tol = self.snap_tolerance;
+    ) -> (Vec<(f64, AnchorSource)>, Vec<(f64, AnchorSource)>) {
         let (lo, hi) = domain.axis_range(axis);
-        if !lo.is_finite() || !hi.is_finite() || hi - lo <= tol {
-            return Err(FdtdError::Meshing(format!(
-                "{}: the padded domain [{lo}, {hi}] has no extent; add padding",
-                axis.label()
-            )));
-        }
-        let mut raw = vec![(lo, AnchorSource::Domain), (hi, AnchorSource::Domain)];
+        let mut hard = vec![(lo, AnchorSource::Domain), (hi, AnchorSource::Domain)];
+        let mut soft = Vec::new();
         let mut coords = Vec::new();
         for (id, op) in scene.shapes() {
-            coords.clear();
-            match self.thirds_anchors(scene, op, axis, domain) {
-                Some(c) => coords = c,
-                None => op.shape().collect_anchors(axis, &mut coords),
+            let src = AnchorSource::from(id);
+            if self.thirds_rule {
+                for (x, is_hard) in thirds::anchor_roles(scene, id.index(), axis) {
+                    if is_hard { &mut hard } else { &mut soft }.push((x, src));
+                }
+            } else {
+                coords.clear();
+                op.shape().collect_anchors(axis, &mut coords);
+                hard.extend(coords.iter().map(|&x| (x, src)));
             }
-            let src = AnchorSource::Declared(id.into());
-            raw.extend(coords.iter().map(|&x| (x, src)));
         }
         for (id, b) in scene.feature_regions() {
             let (a, b) = b.axis_range(axis);
-            raw.push((a, AnchorSource::Declared(id)));
+            soft.push((a, AnchorSource::Declared(id)));
             if b > a {
-                raw.push((b, AnchorSource::Declared(id)));
+                soft.push((b, AnchorSource::Declared(id)));
             }
         }
         for (i, r) in self.refinements.iter().enumerate() {
             if let (Region::Box(b), true) = (r.region, r.axis == axis) {
                 let (a, b) = b.axis_range(axis);
-                raw.extend([
+                soft.extend([
                     (a, AnchorSource::Refinement(i)),
                     (b, AnchorSource::Refinement(i)),
                 ]);
+            }
+        }
+        (hard, soft)
+    }
+
+    /// Sorted, merged anchor coordinates on `axis` with the sources of each: `hard`, the lines
+    /// of each thirds-rule edge, and the `soft` anchors more than one straddling cell's width
+    /// from every straddling cell, so grading has room to reach its width.
+    fn axis_anchors(
+        &self,
+        domain: Aabb,
+        axis: Axis3D,
+        hard: &[(f64, AnchorSource)],
+        soft: &[(f64, AnchorSource)],
+        edges: &[ThirdsEdge],
+    ) -> Vec<(f64, Vec<AnchorSource>)> {
+        let tol = self.snap_tolerance;
+        let (lo, hi) = domain.axis_range(axis);
+        let straddles: Vec<(f64, f64)> = edges
+            .iter()
+            .filter_map(|e| {
+                let d = e.delta?;
+                let l = e.lines();
+                Some((l[0] - d - tol, l[1] + d + tol))
+            })
+            .collect();
+        let mut raw = hard.to_vec();
+        raw.extend(
+            soft.iter()
+                .filter(|(x, _)| !straddles.iter().any(|&(a, b)| *x >= a && *x <= b)),
+        );
+        for edge in edges {
+            for x in edge.lines() {
+                raw.extend(edge.sources.iter().map(|&s| (x, s)));
             }
         }
 
@@ -624,17 +615,51 @@ impl Mesher {
             s.sort_unstable();
             s.dedup();
         }
-        Ok(merged)
+        merged
     }
 
-    /// Cell widths, grid lines and anchors on one axis.
+    /// Cell widths, grid lines and anchors on one axis. With the thirds rule, the axis is graded
+    /// again until no straddling cell is split (@pitfall(PIT-007)).
     fn generate_axis(
         &self,
         scene: &ContinuousScene,
         domain: Aabb,
         axis: Axis3D,
     ) -> FdtdResult<(Vec<f64>, Vec<f64>, Vec<GridAnchor>)> {
-        let anchors = self.axis_anchors(scene, domain, axis)?;
+        let tol = self.snap_tolerance;
+        let (lo, hi) = domain.axis_range(axis);
+        if !lo.is_finite() || !hi.is_finite() || hi - lo <= tol {
+            return Err(FdtdError::Meshing(format!(
+                "{}: the padded domain [{lo}, {hi}] has no extent; add padding",
+                axis.label()
+            )));
+        }
+        let (hard, soft) = self.base_anchors(scene, domain, axis);
+        let mut edges = if self.thirds_rule {
+            let fixed: Vec<f64> = hard.iter().map(|a| a.0).collect();
+            self.thirds_edges(scene, axis, domain, &fixed)
+        } else {
+            Vec::new()
+        };
+        let mut refits = 0;
+        loop {
+            let anchors = self.axis_anchors(domain, axis, &hard, &soft, &edges);
+            let graded = self.grade_axis(scene, axis, anchors)?;
+            let give_up = refits >= thirds::MAX_REFITS;
+            if !thirds::refit(&mut edges, &graded.1, tol, give_up) {
+                return Ok(graded);
+            }
+            refits += 1;
+        }
+    }
+
+    /// Grades the cells between sorted, merged `anchors` on one axis.
+    fn grade_axis(
+        &self,
+        scene: &ContinuousScene,
+        axis: Axis3D,
+        anchors: Vec<(f64, Vec<AnchorSource>)>,
+    ) -> FdtdResult<(Vec<f64>, Vec<f64>, Vec<GridAnchor>)> {
         let coords: Vec<f64> = anchors.iter().map(|a| a.0).collect();
         let tol = self.snap_tolerance;
         let near = |x: f64, y: f64| (x - y).abs() <= tol;

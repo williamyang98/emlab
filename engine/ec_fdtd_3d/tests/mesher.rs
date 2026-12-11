@@ -197,8 +197,8 @@ fn grid_cases() -> Vec<(&'static str, ContinuousScene, Mesher)> {
 fn generated_grids_match_golden_hashes() {
     const EXPECTED: &[(&str, u64)] = &[
         ("microstrip_overrides", 0x199b_b1c5_9175_2498),
-        ("microstrip_rf_band", 0x5101_3122_aa93_ddbb),
-        ("microstrip_thirds_explicit", 0x458f_705c_73c9_1bee),
+        ("microstrip_rf_band", 0x3a51_33d5_e00c_b4a8),
+        ("microstrip_thirds_explicit", 0xd811_b556_d246_94ad),
         ("mixed_graded", 0x76d0_01eb_fa4f_1356),
         ("mixed_uniform", 0xcf1a_46af_0eca_9cc7),
     ];
@@ -214,6 +214,14 @@ fn generated_grids_match_golden_hashes() {
             grid.size
         );
         actual.push((name, h));
+
+        // Every golden grid keeps the PIT-007 rules its mesher enabled.
+        let (_, report) = mesher.mesh(&scene).unwrap();
+        assert!(
+            report.violations.is_empty(),
+            "{name}: {:#?}",
+            report.violations
+        );
     }
     assert_eq!(actual, EXPECTED);
 }
@@ -294,7 +302,7 @@ fn discretised_scenes_match_golden_hashes() {
     }
     const EXPECTED: &[(&str, u64)] = &[
         ("notched_patch", 0xd535_4507_3e5e_f4a3),
-        ("notched_patch_rf_band", 0xb648_ddcb_35ad_01e4),
+        ("notched_patch_rf_band", 0xf6e2_2acf_83a9_2064),
         ("mixed_center", 0x2e13_c3ad_ba7b_772c),
         ("mixed_sub3", 0x0924_b4c8_98c6_6c2e),
     ];
@@ -308,6 +316,11 @@ fn discretised_scenes_match_golden_hashes() {
             d.lumped_elements.len()
         );
         actual.push((name, h));
+        assert!(
+            report.violations.is_empty(),
+            "{name}: {:#?}",
+            report.violations
+        );
     }
     assert_eq!(actual, EXPECTED);
 }
