@@ -53,8 +53,9 @@ pub fn playback_bar(
         }
     });
     if status.can_step {
-        ui.label("Steps/frame");
+        let label = ui.label("Steps/frame");
         ui.add(egui::DragValue::new(steps_per_frame).range(1..=256))
+            .labelled_by(label.id)
             .on_hover_text("Simulation steps run per drawn frame");
     }
 }

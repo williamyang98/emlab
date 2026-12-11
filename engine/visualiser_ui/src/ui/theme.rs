@@ -78,7 +78,7 @@ impl Palette {
     pub const LIGHT: Palette = Palette {
         panel: Color32::from_rgb(244, 245, 248),
         window: Color32::from_rgb(255, 255, 255),
-        well: Color32::from_rgb(255, 255, 255),
+        well: Color32::from_rgb(236, 239, 244),
         stripe: Color32::from_rgb(236, 238, 242),
         surface: Color32::from_rgb(228, 231, 237),
         surface_hover: Color32::from_rgb(216, 221, 229),
@@ -493,6 +493,30 @@ mod tests {
         let glyph = icons::ICON_PLAY_ARROW.codepoint.chars().next().unwrap();
         let font = FontId::proportional(13.0);
         assert!(ctx.fonts_mut(|f| f.has_glyph(&font, glyph)));
+    }
+
+    /// Inter comes before the icon font, so any Private Use Area glyph of its own would draw
+    /// instead of the Material icon at that code point (see `assets/fonts/README.md`).
+    #[test]
+    fn inter_leaves_the_private_use_area_to_the_icons() {
+        let mut defs = FontDefinitions::empty();
+        defs.font_data
+            .insert("Inter".into(), Arc::new(FontData::from_static(INTER)));
+        let inter_only = FontFamily::Name("inter-only".into());
+        defs.families
+            .insert(inter_only.clone(), vec!["Inter".to_owned()]);
+        let ctx = egui::Context::default();
+        ctx.set_fonts(defs);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+
+        let font = FontId::new(13.0, inter_only);
+        let shadowed: Vec<String> = ('\u{E000}'..='\u{F8FF}')
+            .filter(|&c| ctx.fonts_mut(|f| f.has_glyph(&font, c)))
+            .map(|c| format!("U+{:04X}", c as u32))
+            .collect();
+        assert!(shadowed.is_empty(), "Inter maps {shadowed:?}");
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&font, 'a')));
     }
 
     #[test]

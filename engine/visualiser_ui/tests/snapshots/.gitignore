@@ -1,0 +1,4 @@
+# egui_kittest snapshot by-products: only the accepted <name>.png is committed
+*.new.png
+*.diff.png
+*.old.png

@@ -6,7 +6,7 @@ use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
-use visualiser_ui::ui::{self, MaterialIcon, icon_text, icons};
+use visualiser_ui::ui::{self, MaterialIcon, StyleGallery, icon_text, icons};
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -94,6 +94,12 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
     }
 }
 
+/// Opens and closes the style gallery: every palette colour and widget in both themes.
+pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::G,
+);
+
 /// Standalone multi-page `eframe::App` hosting `page_tests`, `page_phased_array_2d`, and future `page_*` crates.
 pub struct WorkbenchApp {
     active_page: PageId,
@@ -101,9 +107,33 @@ pub struct WorkbenchApp {
     show_native_tabs: bool,
     tests_page: Option<Result<TestsPage, String>>,
     phased_array_2d_page: Option<Result<PhasedArray2dPage, String>>,
+    /// The style gallery window, toggled with [`GALLERY_SHORTCUT`].
+    gallery: Option<StyleGallery>,
 }
 
 impl WorkbenchApp {
+    /// Toggles the style gallery on [`GALLERY_SHORTCUT`] and draws it while open.
+    fn gallery_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_shortcut(&GALLERY_SHORTCUT)) {
+            self.gallery = match self.gallery {
+                Some(_) => None,
+                None => Some(StyleGallery::default()),
+            };
+        }
+        let Some(gallery) = &mut self.gallery else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Style gallery")
+            .open(&mut open)
+            .default_size([960.0, 720.0])
+            .vscroll(true)
+            .show(ctx, |ui| gallery.ui(ui));
+        if !open {
+            self.gallery = None;
+        }
+    }
+
     pub fn new(initial_page: PageId, route_handle: RouteHandle, show_native_tabs: bool) -> Self {
         Self {
             active_page: initial_page,
@@ -111,6 +141,7 @@ impl WorkbenchApp {
             show_native_tabs,
             tests_page: None,
             phased_array_2d_page: None,
+            gallery: None,
         }
     }
 
@@ -145,6 +176,7 @@ impl eframe::App for WorkbenchApp {
         if let Some(next_page) = self.route_handle.take_pending() {
             self.active_page = next_page;
         }
+        self.gallery_ui(ui.ctx());
 
         if self.show_native_tabs {
             // No vertical margin, so the selected tab's underline sits on the panel's edge.
@@ -155,7 +187,9 @@ impl eframe::App for WorkbenchApp {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 2.0;
-                        ui.strong("Impedance Lab");
+                        let shortcut = ui.ctx().format_shortcut(&GALLERY_SHORTCUT);
+                        ui.strong("Impedance Lab")
+                            .on_hover_text(format!("Style gallery: {shortcut}"));
                         ui.add_space(12.0);
                         for &page in PageId::ALL {
                             let selected = self.active_page == page;
