@@ -155,3 +155,59 @@ fn rustfft_forward_inverse_and_real_roundtrip() {
         assert!(pad_v.abs() < 1e-12, "zero-padded tail non-zero: {pad_v}");
     }
 }
+
+#[test]
+fn coax_cage_impedance_matches_coax_and_two_wire_limits_and_the_2d_solve() {
+    use ec_fdtd_scenarios::rf_math::{coax_cage_impedance, coax_cage_impedance_2d};
+    let er: f64 = 4.4;
+    // Many thin return vias: a solid coaxial outer conductor of radius R.
+    let coax = ETA_0_SI / (2.0 * std::f64::consts::PI * er.sqrt()) * (1.0f64 / 0.2).ln();
+    let many = coax_cage_impedance(0.2e-3, 1.0e-3, 1.0e-6, 400, er).unwrap();
+    assert!((many - coax).abs() / coax < 0.02, "{many} vs {coax}");
+
+    // One return via: the two-wire line, Z0 = (eta / pi sqrt(er)) acosh((d^2 - a^2 - b^2) / 2ab).
+    let (a, b, d): (f64, f64, f64) = (0.1e-3, 0.1e-3, 2.0e-3);
+    let two_wire = ETA_0_SI / (2.0 * std::f64::consts::PI * er.sqrt())
+        * ((d * d - a * a - b * b) / (2.0 * a * b)).acosh();
+    let one = coax_cage_impedance(a, d, b, 1, er).unwrap();
+    assert!((one - two_wire).abs() / two_wire < 0.01, "{one} vs {two_wire}");
+
+    // The 2D solve converges, agrees with the closed form for thin vias, and reads lower for
+    // fat ones (charge crowds onto the facing surfaces).
+    let solve = |b: f64, pts| coax_cage_impedance_2d(0.2e-3, 1.15e-3, b, 8, er, pts).unwrap();
+    assert!((solve(0.15e-3, 48) - solve(0.15e-3, 128)).abs() < 0.01);
+    let thin = coax_cage_impedance(0.2e-3, 2.0e-3, 0.05e-3, 8, er).unwrap();
+    let thin_2d = coax_cage_impedance_2d(0.2e-3, 2.0e-3, 0.05e-3, 8, er, 64).unwrap();
+    assert!((thin - thin_2d).abs() / thin_2d < 0.005, "{thin} vs {thin_2d}");
+    let fat = coax_cage_impedance(0.2e-3, 1.15e-3, 0.15e-3, 8, er).unwrap();
+    let fat_2d = solve(0.15e-3, 64);
+    assert!(fat > fat_2d && (fat - fat_2d) / fat_2d < 0.05, "{fat} vs {fat_2d}");
+
+    assert!(coax_cage_impedance(0.2e-3, 0.3e-3, 0.15e-3, 8, er).is_err());
+    assert!(coax_cage_impedance(0.2e-3, 1.0e-3, 0.5e-3, 8, er).is_err());
+}
+
+#[test]
+fn tdr_step_impedance_reads_matched_short_and_stepped_loads() {
+    use ec_fdtd_scenarios::rf_math::tdr_step_impedance;
+    let pulse: Vec<f64> = (0..400)
+        .map(|n| (-0.5 * ((n as f64 - 40.0) / 6.0).powi(2)).exp())
+        .collect();
+    let delayed = |gamma: f64, delay: usize| -> Vec<f64> {
+        (0..pulse.len())
+            .map(|n| n.checked_sub(delay).map_or(0.0, |m| gamma * pulse[m]))
+            .collect()
+    };
+    // Matched: no reflection, 50 ohm throughout.
+    let (_, z) = tdr_step_impedance(&pulse, &vec![0.0; pulse.len()], 50.0);
+    assert!(z.iter().all(|&z| (z - 50.0).abs() < 1e-9));
+    // A 75 ohm section 100 samples down the line: 50 before it, 75 after.
+    let gamma = (75.0 - 50.0) / (75.0 + 50.0);
+    let (rho, z) = tdr_step_impedance(&pulse, &delayed(gamma, 100), 50.0);
+    assert!((z[100] - 50.0).abs() < 1e-6);
+    assert!((z[300] - 75.0).abs() < 1e-6, "{}", z[300]);
+    assert!((rho[300] - gamma).abs() < 1e-9);
+    // A short clamps instead of dividing by zero.
+    let (_, z) = tdr_step_impedance(&pulse, &delayed(-1.0, 50), 50.0);
+    assert!(z[300] > 0.0 && z[300] < 0.1);
+}

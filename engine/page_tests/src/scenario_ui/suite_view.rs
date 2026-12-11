@@ -395,5 +395,9 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
             "Ratio-2 grading, 10 cells/λ: same Z0 as the scenarios' mesh with fewer cells"
         }
         ScenarioId::MeshConvergenceUniform => "Uniform 0.2 mm: same Z0 as the scenarios' mesh",
+        ScenarioId::CoaxVia200um => "L1→L4 caged via, 0.2 mm cells: via Z0, TDR & S-params",
+        ScenarioId::CoaxVia100um => "L1→L4 caged via, 0.1 mm cells: via Z0, TDR & S-params",
+        ScenarioId::CoaxVia50um => "L1→L4 caged via, 0.05 mm cells: via Z0, TDR & S-params",
+        ScenarioId::CoaxVia25um => "L1→L4 caged via, 0.025 mm cells: via Z0, TDR & S-params",
     }
 }

@@ -721,3 +721,209 @@ pub fn extract_thru_deembedded_sparams(
     }
     (s11, s21)
 }
+
+/// Validates a coaxial via cage: a barrel of radius `barrel_radius_m` centred in `rods`
+/// return vias of radius `rod_radius_m` on a circle of radius `cage_radius_m`.
+fn validate_coax_cage(
+    barrel_radius_m: f64,
+    cage_radius_m: f64,
+    rod_radius_m: f64,
+    rods: usize,
+) -> Result<(), String> {
+    if barrel_radius_m <= 0.0 || cage_radius_m <= 0.0 || rod_radius_m <= 0.0 {
+        return Err("radii must be positive".to_owned());
+    }
+    if rods == 0 {
+        return Err("the cage needs at least one return via".to_owned());
+    }
+    if barrel_radius_m + rod_radius_m >= cage_radius_m {
+        return Err("the barrel touches the return vias".to_owned());
+    }
+    if rods > 1 && rod_radius_m >= cage_radius_m * (PI / rods as f64).sin() {
+        return Err("neighbouring return vias overlap".to_owned());
+    }
+    Ok(())
+}
+
+/// Closed-form TEM impedance of a coaxial via: a barrel of radius `a` inside `N` return vias of
+/// radius `b` on a circle of radius `R`, in a dielectric of `epsilon_r`:
+///
+/// `Z0 = (60 / sqrt(epsilon_r)) * [ln(R / a) - ln(N b / R) / N]`
+///
+/// It treats each conductor as a line charge and averages the potential over its surface, which
+/// is exact for that model (the mean-value property of `ln|z^N - R^N|`). It ignores the
+/// proximity crowding of charge on facing surfaces, so it reads a few percent high when the
+/// return vias are fat or close to the barrel; [`coax_cage_impedance_2d`] solves that exactly.
+/// As `N -> inf` it becomes the coaxial line `60 ln(R/a) / sqrt(epsilon_r)`, and at `N = 1` the
+/// two-wire line.
+pub fn coax_cage_impedance(
+    barrel_radius_m: f64,
+    cage_radius_m: f64,
+    rod_radius_m: f64,
+    rods: usize,
+    epsilon_r: f64,
+) -> Result<f64, String> {
+    validate_coax_cage(barrel_radius_m, cage_radius_m, rod_radius_m, rods)?;
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    let n = rods as f64;
+    let geometry = (cage_radius_m / barrel_radius_m).ln()
+        - (n * rod_radius_m / cage_radius_m).ln() / n;
+    Ok(ETA_0_SI / (2.0 * PI * epsilon_r.sqrt()) * geometry)
+}
+
+/// TEM impedance of the coaxial via of [`coax_cage_impedance`], solved numerically in 2D: the
+/// capacitance per unit length of the barrel against the grounded return vias, by point-matched
+/// line charges (`points` per conductor, set just inside each surface and matched on it), then
+/// `Z0 = sqrt(epsilon_r) / (c0 C_air)`. Converged to 0.01% by 48 points for practical cages.
+pub fn coax_cage_impedance_2d(
+    barrel_radius_m: f64,
+    cage_radius_m: f64,
+    rod_radius_m: f64,
+    rods: usize,
+    epsilon_r: f64,
+    points: usize,
+) -> Result<f64, String> {
+    validate_coax_cage(barrel_radius_m, cage_radius_m, rod_radius_m, rods)?;
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    if points < 4 {
+        return Err("needs at least 4 points per conductor".to_owned());
+    }
+    // (centre x, centre y, radius, potential) of the barrel and each return via.
+    let mut conductors = vec![(0.0, 0.0, barrel_radius_m, 1.0)];
+    for k in 0..rods {
+        let phi = 2.0 * PI * k as f64 / rods as f64;
+        conductors.push((
+            cage_radius_m * phi.cos(),
+            cage_radius_m * phi.sin(),
+            rod_radius_m,
+            0.0,
+        ));
+    }
+    let mut charges = Vec::new();
+    let mut matches = Vec::new();
+    for &(x, y, r, v) in &conductors {
+        for m in 0..points {
+            let t = 2.0 * PI * m as f64 / points as f64;
+            charges.push((x + 0.85 * r * t.cos(), y + 0.85 * r * t.sin()));
+            matches.push((x + r * t.cos(), y + r * t.sin(), v));
+        }
+    }
+    // Unknowns: every line charge (scaled by 1 / (2 pi eps0)) and the potential offset, with the
+    // total charge held at zero so the logarithmic potentials are well defined.
+    let n = charges.len();
+    let dim = n + 1;
+    let mut a = vec![0.0f64; dim * dim];
+    let mut rhs = vec![0.0f64; dim];
+    for (i, &(px, py, v)) in matches.iter().enumerate() {
+        for (j, &(qx, qy)) in charges.iter().enumerate() {
+            a[i * dim + j] = -(px - qx).hypot(py - qy).ln();
+        }
+        a[i * dim + n] = 1.0;
+        rhs[i] = v;
+    }
+    for j in 0..n {
+        a[n * dim + j] = 1.0;
+    }
+    let solution = solve_dense(&mut a, &mut rhs, dim)?;
+    let barrel_charge: f64 = solution[..points].iter().sum::<f64>() * 2.0 * PI * EPSILON_0_SI;
+    if !(barrel_charge.is_finite() && barrel_charge > 0.0) {
+        return Err("the 2D solve gave no barrel charge".to_owned());
+    }
+    Ok(1.0 / (C0_SI * barrel_charge * epsilon_r.sqrt()))
+}
+
+/// Solves the dense `dim x dim` row-major system `a x = rhs` by Gaussian elimination with
+/// partial pivoting, overwriting both.
+fn solve_dense(a: &mut [f64], rhs: &mut [f64], dim: usize) -> Result<Vec<f64>, String> {
+    for col in 0..dim {
+        let pivot = (col..dim)
+            .max_by(|&i, &j| a[i * dim + col].abs().total_cmp(&a[j * dim + col].abs()))
+            .unwrap_or(col);
+        if a[pivot * dim + col].abs() < 1e-300 {
+            return Err("singular system".to_owned());
+        }
+        if pivot != col {
+            for k in 0..dim {
+                a.swap(col * dim + k, pivot * dim + k);
+            }
+            rhs.swap(col, pivot);
+        }
+        let inv = 1.0 / a[col * dim + col];
+        for row in col + 1..dim {
+            let factor = a[row * dim + col] * inv;
+            if factor == 0.0 {
+                continue;
+            }
+            for k in col..dim {
+                a[row * dim + k] -= factor * a[col * dim + k];
+            }
+            rhs[row] -= factor * rhs[col];
+        }
+    }
+    let mut x = vec![0.0f64; dim];
+    for row in (0..dim).rev() {
+        let tail: f64 = (row + 1..dim).map(|k| a[row * dim + k] * x[k]).sum();
+        x[row] = (rhs[row] - tail) / a[row * dim + row];
+    }
+    Ok(x)
+}
+
+/// Time-domain reflectometry: the impedance a step launched from a `z_ref_ohms` port sees,
+/// from the incident and reflected voltage waves the port recorded for any pulse `a(t)`.
+///
+/// The reflected step is `rho(t) = sum_{s <= t} b(s) / sum_s a(s)` (the response to the running
+/// integral of the pulse, a step with the pulse's rise time), and
+/// `Z(t) = z_ref (1 + rho) / (1 - rho)`. `rho` is clamped to `±0.999` so shorts and opens stay
+/// finite. Returns `(rho, Z)`.
+pub fn tdr_step_impedance(
+    incident: &[f64],
+    reflected: &[f64],
+    z_ref_ohms: f64,
+) -> (Vec<f64>, Vec<f64>) {
+    let n = incident.len().min(reflected.len());
+    let step: f64 = incident[..n].iter().sum();
+    if n == 0 || step.abs() < f64::MIN_POSITIVE {
+        return (Vec::new(), Vec::new());
+    }
+    let mut acc = 0.0f64;
+    let rho: Vec<f64> = reflected[..n]
+        .iter()
+        .map(|&b| {
+            acc += b;
+            (acc / step).clamp(-0.999, 0.999)
+        })
+        .collect();
+    let z = rho
+        .iter()
+        .map(|&r| z_ref_ohms * (1.0 + r) / (1.0 - r))
+        .collect();
+    (rho, z)
+}
+
+/// The trace width giving a Hammerstad-Jensen impedance of `z0_ohms`, by bisection over
+/// `W / h` in `0.01..100` (the impedance falls monotonically with width).
+pub fn microstrip_width_for_z0(
+    z0_ohms: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> Result<f64, String> {
+    let z = |w: f64| microstrip_hammerstad_jensen(w, height_m, epsilon_r, thickness_m);
+    let (mut lo, mut hi) = (0.01 * height_m, 100.0 * height_m);
+    if !(z(hi)?.z0_ohms..=z(lo)?.z0_ohms).contains(&z0_ohms) {
+        return Err(format!("{z0_ohms} ohm is out of reach for W/h in 0.01..100"));
+    }
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if z(mid)?.z0_ohms > z0_ohms {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(0.5 * (lo + hi))
+}

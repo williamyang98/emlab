@@ -3,7 +3,7 @@
 A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,
 and it simulates how signals travel along it and radiate off it, then shows the fields, the
 impedance and the radiation pattern live in 3D. It runs on the desktop, in the browser (WebGPU)
-and from Python, and it is validated against textbook formulas in 37 built-in scenarios.
+and from Python, and it is validated against textbook formulas in 41 built-in scenarios.
 
 Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
 written in Rust on WebGPU compute shaders.
@@ -31,7 +31,7 @@ You need a recent stable Rust toolchain and a GPU with Vulkan, DirectX 12 or Met
 cargo run --release -p workbench_app
 ```
 
-This opens the workbench. The **Tests** page runs any of the 37 validation scenarios (or all of
+This opens the workbench. The **Tests** page runs any of the 41 validation scenarios (or all of
 them) and shows each one's fields, plots and pass/fail checks; the **Phased Array 2D** page steers
 a 2D patch array in real time.
 
@@ -96,7 +96,7 @@ a phased array, a live visualiser and headless video.
 
 ## How results are checked
 
-The same 37 scenarios run headless as integration tests (`cargo test -p ec_fdtd_scenarios`) and
+The same 41 scenarios run headless as integration tests (`cargo test -p ec_fdtd_scenarios`) and
 interactively in the workbench, each checked against a closed-form reference:
 
 | Group | Scenarios | Checked against |
@@ -109,6 +109,7 @@ interactively in the workbench, each checked against a closed-form reference:
 | Phased arrays | Five 1D arrays, 2D 4×4 patch arrays (broadside, steered) | Balanis array factor × element pattern |
 | Antennas | 10 GHz inset-fed patch, half-wave slot | Balanis resonance model, Babinet's principle |
 | Mesh convergence | One line on five meshes | Grading leaves Z0 unchanged; refinement converges |
+| Coaxial via | L1-to-L4 via caged by stitching vias, on four meshes, with a TDR trace | 2D quasi-static solve of the cage; Hammerstad-Jensen |
 
 The solver's update equations are derived and checked symbolically in SymPy (`proofs/`), and the
 equation numbers in the code, shaders and documentation are cross-checked against them.

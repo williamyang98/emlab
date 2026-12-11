@@ -7,12 +7,12 @@
 //!
 //! # Scenarios
 //!
-//! `ScenarioId::ALL` lists the 37 built-in cases, grouped by `ScenarioId::category`: core
+//! `ScenarioId::ALL` lists the 41 built-in cases, grouped by `ScenarioId::category`: core
 //! verification (dipole, microstrips, X/Y/Z CPML decay), microstrip impedance, differential
 //! pairs, 2-port S-parameters, lumped elements and loads, phased arrays (1D ULAs and 2D `4×4`
-//! planar patch arrays), antennas (inset-fed patch, Babinet slot) and mesh convergence. Each
-//! produces a `Report` checked against closed-form references in `rf_math` (Hammerstad-Jensen,
-//! Wheeler, Kirschning-Jansen, ABCD cascades, Balanis).
+//! planar patch arrays), antennas (inset-fed patch, Babinet slot), mesh convergence and the
+//! coaxial via. Each produces a `Report` checked against closed-form references in `rf_math`
+//! (Hammerstad-Jensen, Wheeler, Kirschning-Jansen, ABCD cascades, Balanis, the coaxial cage).
 //!
 //! # Geometry
 //!
@@ -24,6 +24,10 @@
 //! - The mesh-convergence scenarios (`cases::terminated_line`) run one 50 Ω-terminated line on
 //!   five meshes; `mesh_convergence_checks` and `tests/mesh_convergence.rs` check that grading
 //!   leaves `Z0` unchanged and that refinement converges on Hammerstad-Jensen.
+//! - The coaxial-via scenarios (`cases::coax_via`) run one top-to-bottom-layer via, caged by
+//!   stitching vias into a coaxial section, on four meshes; each reads the via's `Z0` against a
+//!   2D solve of the cage and draws a TDR trace from port 1 marking every transition, and
+//!   `coax_via_checks` and `tests/coax_via.rs` check that refinement converges on the 2D solve.
 //! - The stepped line's thru reference is meshed onto the DUT's grid with `Mesher::mesh_onto`.
 //! - `tests/microstrip_geometry.rs` checks scene `LinePort`s against hand-indexed
 //!   `MicrostripPortSpec`s on the graded grid.
@@ -49,6 +53,7 @@ use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
 use crate::{
     cases::{
         basic::{DifferentialPairScenario, DipoleScenario, SingleEndedMicrostripScenario},
+        coax_via::{CoaxViaPoint, CoaxViaScenario, CoaxViaSpec},
         coupled_microstrip::{CoupledMicrostripScenario, CoupledMicrostripSpec},
         cpml_line::{CpmlLineScenario, CpmlLineSpec},
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
@@ -166,6 +171,10 @@ pub trait Scenario {
     fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
         None
     }
+    /// What this mesh of the coaxial via measured, for the via's mesh comparison.
+    fn coax_via(&self) -> Option<CoaxViaPoint> {
+        None
+    }
 }
 
 /// Catalog identifier for every built-in scenario selectable in tests and the visualiser UI.
@@ -208,10 +217,14 @@ pub enum ScenarioId {
     MeshConvergenceCoarser,
     MeshConvergenceAggressive,
     MeshConvergenceUniform,
+    CoaxVia200um,
+    CoaxVia100um,
+    CoaxVia50um,
+    CoaxVia25um,
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 37] = [
+    pub const ALL: [Self; 41] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -249,6 +262,10 @@ impl ScenarioId {
         Self::MeshConvergenceCoarser,
         Self::MeshConvergenceAggressive,
         Self::MeshConvergenceUniform,
+        Self::CoaxVia200um,
+        Self::CoaxVia100um,
+        Self::CoaxVia50um,
+        Self::CoaxVia25um,
     ];
 
     pub fn category(self) -> &'static str {
@@ -289,6 +306,9 @@ impl ScenarioId {
             | Self::MeshConvergenceCoarser
             | Self::MeshConvergenceAggressive
             | Self::MeshConvergenceUniform => "8. Mesh Convergence",
+            Self::CoaxVia200um | Self::CoaxVia100um | Self::CoaxVia50um | Self::CoaxVia25um => {
+                "9. Coaxial Via"
+            }
         }
     }
 
@@ -331,6 +351,10 @@ impl ScenarioId {
             Self::MeshConvergenceCoarser => "Mesh Convergence: Graded 0.4 mm (coarser)",
             Self::MeshConvergenceAggressive => "Mesh Convergence: Aggressive grading 0.2 mm",
             Self::MeshConvergenceUniform => "Mesh Convergence: Uniform 0.2 mm",
+            Self::CoaxVia200um => "Coaxial Via: 0.2 mm cells (2 across the barrel)",
+            Self::CoaxVia100um => "Coaxial Via: 0.1 mm cells (4 across the barrel)",
+            Self::CoaxVia50um => "Coaxial Via: 0.05 mm cells (8 across the barrel)",
+            Self::CoaxVia25um => "Coaxial Via: 0.025 mm cells (16 across the barrel)",
         }
     }
 
@@ -442,6 +466,10 @@ impl ScenarioId {
             Self::MeshConvergenceUniform => {
                 ScenarioConfig::TerminatedLine(TerminatedLineSpec::uniform())
             }
+            Self::CoaxVia200um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[0])),
+            Self::CoaxVia100um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[1])),
+            Self::CoaxVia50um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[2])),
+            Self::CoaxVia25um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[3])),
         }
     }
 }
@@ -464,6 +492,7 @@ pub enum ScenarioConfig {
     PatchAntenna(PatchAntennaSpec),
     SlotAntenna(SlotAntennaSpec),
     TerminatedLine(TerminatedLineSpec),
+    CoaxVia(CoaxViaSpec),
 }
 
 /// A scenario's declared scene with the mesh it bakes: the scene, its discrete form, and the
@@ -492,6 +521,7 @@ impl ScenarioConfig {
             Self::PatchAntenna(c) => scene!(c.compile()),
             Self::SlotAntenna(c) => scene!(c.compile()),
             Self::TerminatedLine(c) => scene!(c.compile()),
+            Self::CoaxVia(c) => scene!(c.compile()),
             Self::Dipole(_)
             | Self::CpmlLine(_)
             | Self::LumpedRc(_)
@@ -565,6 +595,10 @@ impl ScenarioConfig {
             }
             Self::TerminatedLine(c) => {
                 let (s, sc) = TerminatedLineScenario::build(stream, c)?;
+                (s, Box::new(sc))
+            }
+            Self::CoaxVia(c) => {
+                let (s, sc) = CoaxViaScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
         };
@@ -797,6 +831,11 @@ impl BuiltScenario {
     /// What this mesh of the terminated line measured, if it is one.
     pub fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
         self.scenario.mesh_convergence()
+    }
+
+    /// What this mesh of the coaxial via measured, if it is one.
+    pub fn coax_via(&self) -> Option<CoaxViaPoint> {
+        self.scenario.coax_via()
     }
 
     /// Flushes partial GPU probe batches, awaits all in-flight readbacks for the scenario's

@@ -1,4 +1,5 @@
 pub mod basic;
+pub mod coax_via;
 pub mod coupled_microstrip;
 pub mod cpml_line;
 pub mod lumped_circuits;

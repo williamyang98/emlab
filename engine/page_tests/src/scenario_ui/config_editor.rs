@@ -5,6 +5,7 @@ use ec_fdtd_3d::cpml::{PmlConfig, PmlFaceThickness};
 use ec_fdtd_scenarios::{
     LoadTerminationKind, ScenarioConfig,
     cases::{
+        coax_via::CoaxViaSpec,
         coupled_microstrip::{CoupledExcitationMode, CoupledMicrostripSpec},
         cpml_line::{CpmlLinePulse, CpmlLineSpec},
         lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
@@ -39,7 +40,32 @@ pub(super) fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfi
         ScenarioConfig::PatchAntenna(c) => render_patch_antenna_editor(ui, c),
         ScenarioConfig::SlotAntenna(c) => render_slot_antenna_editor(ui, c),
         ScenarioConfig::TerminatedLine(c) => render_terminated_line_editor(ui, c),
+        ScenarioConfig::CoaxVia(c) => render_coax_via_editor(ui, c),
     }
+}
+
+fn render_coax_via_editor(ui: &mut egui::Ui, spec: &mut CoaxViaSpec) {
+    egui::Grid::new("cfg:coax_via").num_columns(2).show(ui, |ui| {
+        ui.label("Resolution (mm)");
+        let mut r_mm = spec.resolution_m * 1e3;
+        if ui
+            .add(
+                egui::DragValue::new(&mut r_mm)
+                    .speed(0.005)
+                    .range(0.02..=0.4),
+            )
+            .changed()
+        {
+            spec.resolution_m = r_mm * 1e-3;
+        }
+        ui.end_row();
+    });
+    ui.weak(format!(
+        "Cells at the via, traces and ports: {:.1} across the Ø{:.1} mm barrel. Allowed via Z0 error at this resolution: ±{:.0}%.",
+        spec.cells_across_barrel(),
+        2e3 * CoaxViaSpec::BARREL_RADIUS_M,
+        100.0 * spec.coax_z0_tolerance()
+    ));
 }
 
 fn render_terminated_line_editor(ui: &mut egui::Ui, spec: &mut TerminatedLineSpec) {

@@ -20,7 +20,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | --- | --- |
 | `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
-| `engine/ec_fdtd_scenarios` | The 37 validation scenarios, RF formulas and end-to-end tests |
+| `engine/ec_fdtd_scenarios` | The 41 validation scenarios, RF formulas and end-to-end tests |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
