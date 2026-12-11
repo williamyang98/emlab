@@ -139,7 +139,9 @@ cd engine/workbench_app
 trunk serve
 
 # Or build a static release bundle into engine/workbench_app/dist/
-trunk build --release
+# --no-sri: No subresource integrity check (a hash)
+# --public-url ./: Allow it to be served statically properly
+trunk build --release --no-sri --public-url ./
 ```
 
 To type-check/lint the `wasm32` target:
