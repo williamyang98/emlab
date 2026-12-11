@@ -10,7 +10,7 @@
 //! - Live vs. theoretical Balanis pattern plots and real-time pointing / RMS / correlation
 //!   error metrics.
 
-use std::f64::consts::PI;
+use std::{f64::consts::PI, sync::Arc};
 
 use ec_fdtd_3d::{
     FarFieldResult, FarFieldTicket, NtffProbeHandle, grid::FieldData, runner::SourceHandle,
@@ -24,6 +24,7 @@ use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
+    geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     plot_panel::{PolarPlotState, render_polar_plot},
     report::{MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
@@ -150,6 +151,8 @@ struct BuiltPhasedArray {
     sources: Vec<(usize, usize, SourceHandle)>,
     ntff_probe: NtffProbeHandle,
     z_patch: usize,
+    /// The declared scene and its mesh, for the Geometry tab.
+    geometry: Arc<SceneGeometry>,
 }
 
 fn build_phased_array_sim(
@@ -157,14 +160,11 @@ fn build_phased_array_sim(
     spec: &PlanarPhasedArraySpec,
     decay_cycles: f64,
 ) -> Result<BuiltPhasedArray, String> {
-    let (geom, mut discrete, report) = spec.compile()?;
-
+    let mut geom = spec.geometry()?;
     // Leaky (exponentially decaying) GPU NTFF accumulator, so the far field tracks the steered beam
-    let tau_s = (decay_cycles.max(0.5)) / spec.freq_hz;
-    let decay = (-discrete.dt / tau_s).exp() as f32;
-    for ff in &mut discrete.far_fields {
-        *ff = ff.clone().with_decay(decay);
-    }
+    let tau_s = decay_cycles.max(0.5) / spec.freq_hz;
+    geom.scene.far_field_decay_time(geom.far_field, tau_s);
+    let (discrete, report) = spec.mesher().mesh(&geom.scene).map_err(|e| e.to_string())?;
 
     let stream = ctx.stream(Some("phased_array_2d"));
     let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
@@ -179,12 +179,18 @@ fn build_phased_array_sim(
         .cloned()
         .ok_or("far-field box was not baked")?;
     let z_patch = report.grid.nearest_line(Axis3D::Z, spec.substrate_height_m).0;
+    let geometry = Arc::new(SceneGeometry {
+        scene: geom.scene,
+        discrete,
+        report,
+    });
 
     Ok(BuiltPhasedArray {
         sim,
         sources,
         ntff_probe,
         z_patch,
+        geometry,
     })
 }
 
@@ -199,6 +205,7 @@ pub struct PhasedArray2dDriver {
     sources: Vec<(usize, usize, SourceHandle)>,
     ntff_probe: NtffProbeHandle,
     z_patch: usize,
+    geometry: Arc<SceneGeometry>,
     is_running: bool,
     auto_stop_on_settle: bool,
     manually_paused: bool,
@@ -224,6 +231,7 @@ impl PhasedArray2dDriver {
             sources,
             ntff_probe,
             z_patch,
+            geometry,
         } = build_phased_array_sim(&ctx, &spec, decay_cycles)?;
         let overlay = SceneOverlay::from_simulation(&sim);
         let pending_nx = spec.nx_elements;
@@ -241,6 +249,7 @@ impl PhasedArray2dDriver {
             sources,
             ntff_probe,
             z_patch,
+            geometry,
             is_running: true,
             auto_stop_on_settle: true,
             manually_paused: false,
@@ -290,6 +299,7 @@ impl PhasedArray2dDriver {
                 sources,
                 ntff_probe,
                 z_patch,
+                geometry,
             }) => {
                 self.spec = next_spec;
                 self.pending_nx = self.spec.nx_elements;
@@ -299,6 +309,7 @@ impl PhasedArray2dDriver {
                 self.sources = sources;
                 self.ntff_probe = ntff_probe;
                 self.z_patch = z_patch;
+                self.geometry = geometry;
                 self.pending_ntff.clear();
                 self.last_ntff_eval_step = 0;
                 self.cached_ntff = None;
@@ -687,6 +698,10 @@ impl SimSource for PhasedArray2dDriver {
         Some(&self.overlay)
     }
 
+    fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
+        Some(self.geometry.clone())
+    }
+
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
         let ntff = self.cached_ntff.as_ref()?;
         let directivity_dbi = ntff.sphere.directivity_dbi.clone();
@@ -1023,5 +1038,44 @@ impl PhasedArray2dPage {
             self.ui_app
                 .sync_renderer(&mut render_state.renderer.write());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpu_common::tests::get_test_context;
+
+    use super::*;
+
+    /// The page hands the Geometry tab the scene it baked, and a new one after a rebake.
+    #[pollster::test]
+    async fn serves_the_baked_scene_geometry() {
+        let ctx = get_test_context().await;
+        let mut driver = PhasedArray2dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+
+        let first = driver
+            .scene_geometry()
+            .expect("the page declares its scene");
+        first.check_matches(&driver.field_data()).unwrap();
+        assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
+        let patches = |g: &SceneGeometry| {
+            g.scene
+                .shape_ids()
+                .filter(|&id| {
+                    g.scene
+                        .label_of(id)
+                        .is_some_and(|l| l.starts_with("patch_"))
+                })
+                .count()
+        };
+        assert_eq!(patches(&first), 16);
+        assert!(first.discrete.far_fields[0].decay < 1.0);
+
+        driver.rebake_array(3, 2);
+        assert_eq!(driver.last_error, None);
+        let second = driver.scene_geometry().unwrap();
+        assert!(!Arc::ptr_eq(&first, &second));
+        second.check_matches(&driver.field_data()).unwrap();
+        assert_eq!(patches(&second), 6);
     }
 }

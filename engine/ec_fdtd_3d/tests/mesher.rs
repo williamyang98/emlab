@@ -612,6 +612,28 @@ fn problems_are_reported_or_rejected() {
 }
 
 #[test]
+fn far_field_decay_time_becomes_a_per_step_decay() {
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [8e-3, 8e-3, 1e-3]));
+    let plain = scene.add_far_field(ec_fdtd_3d::FarFieldRegion::Inset(2), vec![5e9]);
+    let leaky = scene.add_far_field(ec_fdtd_3d::FarFieldRegion::Inset(2), vec![5e9]);
+    let tau = 4.0 / 5e9;
+    scene.far_field_decay_time(leaky, tau);
+
+    let m = Mesher::new(10e9).padding(3e-3).pml(4);
+    let (d, _) = m.mesh(&scene).unwrap();
+    assert_eq!(d.far_fields[plain.index()].decay, 1.0);
+    let expected = (-d.dt / tau).exp() as f32;
+    assert_eq!(d.far_fields[leaky.index()].decay, expected);
+    assert!(expected < 1.0);
+
+    // A decay time that is not finite and positive is rejected, naming the box.
+    scene.far_field_decay_time(leaky, 0.0);
+    let err = m.mesh(&scene).unwrap_err().to_string();
+    assert!(err.contains("far field #1") && err.contains("decay time"), "{err}");
+}
+
+#[test]
 fn mesh_onto_checks_sampling_and_skips_grid_guidelines() {
     let mm = 1e-3;
     let mut scene = ContinuousScene::new();

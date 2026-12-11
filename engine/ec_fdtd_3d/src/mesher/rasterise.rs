@@ -147,12 +147,16 @@ pub(super) fn discretise(
                 b
             }
         };
-        d.add_far_field(NtffProbeSpec::box_region(
+        let mut spec = NtffProbeSpec::box_region(
             scene.spec_label(id),
             b.lo.map(|v| v as u32),
             (b.hi - b.lo).map(|v| v as u32),
             ff.freqs_hz.clone(),
-        ))?;
+        );
+        if let Some(t) = ff.decay_time_s {
+            spec = spec.with_decay((-d.dt / t).exp() as f32);
+        }
+        d.add_far_field(spec)?;
     }
     for (i, port) in scene.line_ports.iter().enumerate() {
         let id = SceneId::LinePort(LinePortId(i as u32));

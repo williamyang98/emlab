@@ -15,3 +15,7 @@ ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
 visualiser_ui = { path = "../visualiser_ui" }
+
+[dev-dependencies]
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }

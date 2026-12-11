@@ -113,6 +113,9 @@ impl From<Aabb> for FarFieldRegion {
 pub struct FarField {
     pub region: FarFieldRegion,
     pub freqs_hz: Vec<f64>,
+    /// When set, the DFT is leaky: older samples fade with this e-folding time in seconds, so
+    /// the spectrum tracks a changing excitation. `None` keeps a plain running DFT.
+    pub decay_time_s: Option<f64>,
 }
 
 /// A transmission-line measurement plane: the voltage from `reference` to `signal` and the
@@ -413,8 +416,20 @@ impl ContinuousScene {
         self.far_fields.push(FarField {
             region: region.into(),
             freqs_hz,
+            decay_time_s: None,
         });
         FarFieldId(id_u32(self.far_fields.len() - 1))
+    }
+
+    /// Makes far-field box `id` a leaky DFT whose older samples fade with e-folding time
+    /// `time_s` seconds, so its pattern follows a steered or retuned excitation. The mesher turns
+    /// it into a per-timestep decay once the timestep is known.
+    ///
+    /// # Panics
+    /// If `id` was not returned by this scene's [`add_far_field`](Self::add_far_field).
+    pub fn far_field_decay_time(&mut self, id: FarFieldId, time_s: f64) -> &mut Self {
+        self.far_fields[id.index()].decay_time_s = Some(time_s);
+        self
     }
 
     /// Names a declaration for reports and debugging. Labels are optional.
@@ -574,6 +589,12 @@ impl ContinuousScene {
         for (i, f) in self.far_fields.iter().enumerate() {
             if f.freqs_hz.is_empty() || f.freqs_hz.iter().any(|&v| !v.is_finite() || v <= 0.0) {
                 let msg = "needs at least one finite frequency > 0".to_owned();
+                return Err(fail(FarFieldId(i as u32).into(), msg));
+            }
+            if let Some(t) = f.decay_time_s
+                && (!t.is_finite() || t <= 0.0)
+            {
+                let msg = format!("decay time must be finite and > 0 (got {t})");
                 return Err(fail(FarFieldId(i as u32).into(), msg));
             }
         }
