@@ -22,6 +22,7 @@ use crate::{
             Params as RenderParams, PreparedVolumeDraw, RenderSettings, ShaderVolumeRender,
         },
     },
+    ui::{icon_text, icons},
 };
 
 static NEXT_VOLUME_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
@@ -545,7 +546,10 @@ impl VolumeViewer {
             self.camera.pitch.to_degrees(),
             self.camera.distance,
         ));
-        if ui.button("Reset view").clicked() {
+        if ui
+            .button(icon_text(icons::ICON_CENTER_FOCUS_STRONG, "Reset view"))
+            .clicked()
+        {
             let extent = Vector3::new(
                 self.volume_shape.x as f32,
                 self.volume_shape.y as f32,

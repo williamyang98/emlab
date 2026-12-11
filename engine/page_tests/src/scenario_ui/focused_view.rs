@@ -3,7 +3,7 @@
 use ec_fdtd_scenarios::ScenarioId;
 use visualiser_ui::{
     driver::SimSource,
-    ui::{self, MetricRow, Tone},
+    ui::{self, MetricRow, Tone, icons},
 };
 
 use super::{MESH_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState};
@@ -61,7 +61,10 @@ impl ScenarioDriver {
         ));
 
         ui.horizontal(|ui| {
-            if ui.button("Run to Target").clicked() {
+            if ui
+                .button(ui::icon_text(icons::ICON_FAST_FORWARD, "Run to Target"))
+                .clicked()
+            {
                 self.stop_suite();
                 if cur >= target {
                     self.reset();
@@ -110,7 +113,7 @@ impl ScenarioDriver {
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
                                 if ui
-                                    .button("▶ Run all meshes")
+                                    .button(ui::icon_text(icons::ICON_PLAY_ARROW, "Run all meshes"))
                                     .on_hover_text("Run every mesh of this line in turn")
                                     .clicked()
                                 {
@@ -161,11 +164,20 @@ impl ScenarioDriver {
                             ui.colored_label(Tone::Warn.in_ui(ui), "Unapplied parameter changes.");
                         }
                         ui.horizontal(|ui| {
-                            if ui.button("Bake & Apply").clicked() {
+                            if ui
+                                .button(ui::icon_text(icons::ICON_CHECK, "Bake & Apply"))
+                                .clicked()
+                            {
                                 let cfg = self.draft_config.clone();
                                 let _ = self.load_config(cfg);
                             }
-                            if ui.button("Reset Defaults").clicked() {
+                            if ui
+                                .button(ui::icon_text(
+                                    icons::ICON_SETTINGS_BACKUP_RESTORE,
+                                    "Reset Defaults",
+                                ))
+                                .clicked()
+                            {
                                 self.draft_config = self.selected_id.default_config();
                             }
                         });

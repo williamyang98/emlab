@@ -28,7 +28,7 @@ use crate::{
     layers::{SceneComposer, SceneLayer, pack_rgba8},
     scene_pack::{GpuMaterialVisual, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, pack_materials},
     scene_viewport::SceneCanvas,
-    ui::theme::{Tone, hud, legible},
+    ui::theme::{Tone, hud, icon_text, icons, legible},
 };
 
 mod inspect;
@@ -1162,7 +1162,11 @@ impl GeometryInspector {
                     for axis in Axis3D::ALL {
                         ui.selectable_value(&mut self.mesh_axis, axis, axis.label());
                     }
-                    if self.selected_line.is_some() && ui.small_button("Clear plane").clicked() {
+                    if self.selected_line.is_some()
+                        && ui
+                            .small_button(icon_text(icons::ICON_CLOSE, "Clear plane"))
+                            .clicked()
+                    {
                         self.selected_line = None;
                     }
                 });
@@ -1273,7 +1277,10 @@ impl GeometryInspector {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new("Last hovered with the mesh shown").small());
-                        if ui.small_button("Clear").clicked() {
+                        if ui
+                            .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
+                            .clicked()
+                        {
                             clear_cell = true;
                         }
                     });
@@ -1366,7 +1373,10 @@ impl GeometryInspector {
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(scene.describe(id)).small().strong());
-                        if ui.small_button("Clear").clicked() {
+                        if ui
+                            .small_button(icon_text(icons::ICON_CLOSE, "Clear"))
+                            .clicked()
+                        {
                             select = Some(None);
                         }
                     });
@@ -2028,7 +2038,10 @@ impl GeometryInspector {
                 .default_open(true)
                 .show(ui, |ui| {
                     for warn in &self.warnings {
-                        ui.colored_label(Tone::Warn.in_ui(ui), format!("⚠ {warn}"));
+                        ui.colored_label(
+                            Tone::Warn.in_ui(ui),
+                            icon_text(icons::ICON_WARNING, warn),
+                        );
                     }
                     ui.label(format!(
                         "Cells: {} × {} × {} ({})",
@@ -2115,7 +2128,10 @@ impl GeometryInspector {
                         }
                     });
                 }
-                if ui.small_button("Reset cutaway").clicked() {
+                if ui
+                    .small_button(icon_text(icons::ICON_RESTART_ALT, "Reset cutaway"))
+                    .clicked()
+                {
                     self.clip_min = [0.0, 0.0, 0.0];
                     self.clip_max = [1.0, 1.0, 1.0];
                 }
@@ -2152,7 +2168,7 @@ impl GeometryInspector {
                     self.hovered_op = Some(idx);
                 }
                 if ui
-                    .small_button("◎")
+                    .small_button(icons::ICON_ADJUST)
                     .on_hover_text("Focus camera on this primitive")
                     .clicked()
                 {

@@ -6,6 +6,7 @@ use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
+use visualiser_ui::ui::{MaterialIcon, icon_text, icons};
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,6 +37,13 @@ impl PageId {
         match self {
             Self::Tests => "Tests",
             Self::PhasedArray2d => "Phased Array 2D",
+        }
+    }
+
+    pub fn icon(self) -> MaterialIcon {
+        match self {
+            Self::Tests => icons::ICON_SCIENCE,
+            Self::PhasedArray2d => icons::ICON_SETTINGS_INPUT_ANTENNA,
         }
     }
 }
@@ -145,7 +153,10 @@ impl eframe::App for WorkbenchApp {
                     ui.separator();
                     for &page in PageId::ALL {
                         let selected = self.active_page == page;
-                        if ui.selectable_label(selected, page.title()).clicked() {
+                        if ui
+                            .selectable_label(selected, icon_text(page.icon(), page.title()))
+                            .clicked()
+                        {
                             self.active_page = page;
                         }
                     }

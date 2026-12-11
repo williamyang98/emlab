@@ -4,6 +4,7 @@ use egui::Ui;
 use gpu_common::primitives::Axis3D;
 
 use super::actions::{Action, Actions};
+use super::theme::{icon_text, icons};
 use crate::{camera::CameraView, driver::SourceStatus};
 
 /// Every standard camera view, in menu order.
@@ -23,18 +24,25 @@ pub fn playback_bar(
 ) {
     if status.can_step {
         let (label, running) = if status.is_running {
-            ("Stop", false)
+            (icon_text(icons::ICON_STOP, "Stop"), false)
         } else {
-            ("Start", true)
+            (icon_text(icons::ICON_PLAY_ARROW, "Start"), true)
         };
         if ui.button(label).clicked() {
             actions.push(Action::SetRunning(running));
         }
-        if ui.button("Step").clicked() {
+        if ui
+            .button(icon_text(icons::ICON_SKIP_NEXT, "Step"))
+            .clicked()
+        {
             actions.push(Action::Step(1));
         }
     }
-    if status.can_reset && ui.button("Reset").clicked() {
+    if status.can_reset
+        && ui
+            .button(icon_text(icons::ICON_RESTART_ALT, "Reset"))
+            .clicked()
+    {
         actions.push(Action::Reset);
     }
     if status.can_step {
@@ -54,7 +62,10 @@ pub fn camera_bar(
 ) {
     let on_axis = matches!(current, Some(CameraView::Axis(_)));
     if ui
-        .selectable_label(current == Some(CameraView::Iso), "Iso")
+        .selectable_label(
+            current == Some(CameraView::Iso),
+            icon_text(icons::ICON_VIEW_IN_AR, "Iso"),
+        )
         .on_hover_text("Isometric view")
         .clicked()
     {

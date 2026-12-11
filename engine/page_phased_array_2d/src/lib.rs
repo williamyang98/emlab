@@ -844,11 +844,18 @@ impl PhasedArray2dDriver {
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.heading("Playback");
             ui.horizontal(|ui| {
-                let label = if self.is_running { "Pause" } else { "Play" };
+                let label = if self.is_running {
+                    ui::icon_text(ui::icons::ICON_PAUSE, "Pause")
+                } else {
+                    ui::icon_text(ui::icons::ICON_PLAY_ARROW, "Play")
+                };
                 if ui.button(label).clicked() {
                     self.set_running(!self.is_running);
                 }
-                if ui.button("Reset").clicked() {
+                if ui
+                    .button(ui::icon_text(ui::icons::ICON_RESTART_ALT, "Reset"))
+                    .clicked()
+                {
                     self.reset();
                 }
             });

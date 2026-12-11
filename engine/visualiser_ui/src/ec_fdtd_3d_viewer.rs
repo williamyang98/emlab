@@ -19,6 +19,7 @@ use crate::{
         },
         shader_render_edge_current::{Params as ParamsEdgeCurrent, ShaderRenderEdgeCurrent},
     },
+    ui::{icon_text, icons},
 };
 
 static NEXT_GRID_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
@@ -511,7 +512,9 @@ impl GridViewer {
 
         ui.separator();
         ui.label("Drag: pan  ·  Scroll: zoom");
-        if ui.button("Reset view").clicked()
+        if ui
+            .button(icon_text(icons::ICON_CENTER_FOCUS_STRONG, "Reset view"))
+            .clicked()
             && let Some(components) = self.components.clone()
         {
             self.fit_camera_to_field_data(&components);

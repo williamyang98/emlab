@@ -5,9 +5,12 @@
 //! Hosts call [`install`] once on their `egui::Context`. Widgets then pick colours by role
 //! (`Palette::of_ui(ui).text_muted`, [`Tone::Pass`], [`series`]) and never by RGB.
 
+use std::sync::Arc;
+
 use egui::{
-    Color32, CornerRadius, FontFamily, FontId, Margin, ProgressBar, Response, RichText, Shadow,
-    Stroke, Style, TextStyle, Theme, ThemePreference, Ui, Visuals, style::HandleShape, vec2,
+    Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, ProgressBar,
+    Response, RichText, Shadow, Stroke, Style, TextStyle, Theme, ThemePreference, Ui, Visuals,
+    style::HandleShape, vec2,
 };
 
 /// Corner radius of buttons, fields, progress bars and other widgets.
@@ -104,11 +107,58 @@ impl Palette {
     }
 }
 
-/// Installs the workbench style for both light and dark mode. Call once per `egui::Context`;
-/// switching theme afterwards (`ctx.set_theme`) keeps the workbench look.
+/// Installs the workbench fonts and the style for both light and dark mode. Call once per
+/// `egui::Context`; switching theme afterwards (`ctx.set_theme`) keeps the workbench look.
 pub fn install(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     ctx.set_style_of(Theme::Dark, style(Theme::Dark));
     ctx.set_style_of(Theme::Light, style(Theme::Light));
+}
+
+/// Inter for UI text and JetBrains Mono for numbers and code, both under the SIL Open Font
+/// License (see `assets/fonts/*-OFL.txt`).
+const INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
+const JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
+
+/// egui's default fonts with Inter and JetBrains Mono in front, and the Material Symbols icon
+/// font straight after Inter, so an [`icons`] codepoint draws inside any proportional text.
+/// egui's own fonts stay as fallbacks for emoji and scripts the two fonts lack.
+pub fn fonts() -> FontDefinitions {
+    let mut defs = FontDefinitions::default();
+    defs.font_data
+        .insert("Inter".into(), Arc::new(FontData::from_static(INTER)));
+    defs.font_data.insert(
+        "JetBrainsMono".into(),
+        Arc::new(FontData::from_static(JETBRAINS_MONO)),
+    );
+
+    let icons = egui_material_icons::font_insert();
+    defs.font_data
+        .insert(icons.name.clone(), Arc::new(icons.data));
+    // Named families that `MaterialIcon::rich_text` asks for.
+    for family in icons.families {
+        if matches!(family.family, FontFamily::Name(_)) {
+            defs.families
+                .entry(family.family)
+                .or_default()
+                .insert(0, icons.name.clone());
+        }
+    }
+
+    let proportional = defs.families.entry(FontFamily::Proportional).or_default();
+    proportional.splice(0..0, ["Inter".to_owned(), icons.name]);
+    let monospace = defs.families.entry(FontFamily::Monospace).or_default();
+    monospace.insert(0, "JetBrainsMono".to_owned());
+    defs
+}
+
+/// Material Symbols icons. Use one alone (`ui.button(icons::ICON_PLAY_ARROW)`) or before a
+/// label with [`icon_text`].
+pub use egui_material_icons::{MaterialIcon, icons};
+
+/// `icon` followed by `label`, as one string for buttons and labels.
+pub fn icon_text(icon: egui_material_icons::MaterialIcon, label: impl AsRef<str>) -> String {
+    format!("{}  {}", icon.codepoint, label.as_ref())
 }
 
 /// A progress bar with the same corners as the buttons. egui rounds progress bars into pills
@@ -122,9 +172,9 @@ pub fn progress_bar(progress: f32) -> ProgressBar {
 /// Dropdown choosing between following the system theme, light mode and dark mode.
 pub fn theme_picker(ui: &mut Ui) -> Response {
     let label = |pref: ThemePreference| match pref {
-        ThemePreference::System => "💻 System",
-        ThemePreference::Light => "☀ Light",
-        ThemePreference::Dark => "🌙 Dark",
+        ThemePreference::System => icon_text(icons::ICON_BRIGHTNESS_AUTO, "System"),
+        ThemePreference::Light => icon_text(icons::ICON_LIGHT_MODE, "Light"),
+        ThemePreference::Dark => icon_text(icons::ICON_DARK_MODE, "Dark"),
     };
     let mut pref = ui.ctx().options(|o| o.theme_preference);
     let before = pref;
@@ -388,7 +438,7 @@ pub fn tone_text(ui: &Ui, tone: Tone, text: impl Into<String>) -> RichText {
     RichText::new(text).color(tone.in_ui(ui))
 }
 
-/// Bold status label such as `● PASS`.
+/// Bold status label such as a tick and `PASS`.
 pub fn tone_label(ui: &mut Ui, tone: Tone, text: impl Into<String>) -> Response {
     let text = tone_text(ui, tone, text).strong();
     ui.label(text)
@@ -418,6 +468,31 @@ mod tests {
             assert_eq!(style.visuals.panel_fill, palette.panel);
             assert_eq!(style.visuals.selection.bg_fill, palette.selection);
         }
+    }
+
+    #[test]
+    fn custom_fonts_lead_their_families() {
+        let defs = fonts();
+        let proportional = &defs.families[&FontFamily::Proportional];
+        assert_eq!(proportional[0], "Inter");
+        assert_eq!(proportional[1], egui_material_icons::FONT_FAMILY);
+        assert_eq!(defs.families[&FontFamily::Monospace][0], "JetBrainsMono");
+        let icon_family = icons::ICON_PLAY_ARROW.font_family();
+        assert_eq!(
+            defs.families[&icon_family][0],
+            egui_material_icons::FONT_FAMILY
+        );
+    }
+
+    #[test]
+    fn icons_lay_out_inside_proportional_text() {
+        let ctx = egui::Context::default();
+        install(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |_| {});
+        out.textures_delta.clear();
+        let glyph = icons::ICON_PLAY_ARROW.codepoint.chars().next().unwrap();
+        let font = FontId::proportional(13.0);
+        assert!(ctx.fonts_mut(|f| f.has_glyph(&font, glyph)));
     }
 
     #[test]

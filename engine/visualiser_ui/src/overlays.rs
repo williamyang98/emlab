@@ -19,7 +19,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::Axis3D;
 
-use crate::ui::theme::{hud, legible, with_alpha};
+use crate::ui::theme::{hud, icon_text, icons, legible, with_alpha};
 
 /// Visual metadata for one registered GPU field probe (`[offset .. offset + size)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1161,7 +1161,11 @@ pub fn render_overlays_widget(
     vis: &mut OverlayVisibility,
 ) {
     ui.small("Click any row below to highlight its 3D / 2D bounding box if the layer is visible:");
-    if vis.highlighted.is_some() && ui.small_button("Clear highlight").clicked() {
+    if vis.highlighted.is_some()
+        && ui
+            .small_button(icon_text(icons::ICON_CLOSE, "Clear highlight"))
+            .clicked()
+    {
         vis.highlighted = None;
     }
 

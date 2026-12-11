@@ -25,6 +25,7 @@ use crate::{
     overlays::{OverlayVisibility, SceneOverlay},
     report::RadiationPattern3D,
     shaders::shader_scene_blit::ShaderSceneBlit,
+    ui::{icon_text, icons},
 };
 
 static NEXT_SCENE_VIEWPORT_ID: AtomicU64 = AtomicU64::new(1);
@@ -354,14 +355,20 @@ impl SceneViewport {
                         }
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui
-                                .add_enabled(idx > 0, egui::Button::new("↓").small())
+                                .add_enabled(
+                                    idx > 0,
+                                    egui::Button::new(icons::ICON_ARROW_DOWNWARD).small(),
+                                )
                                 .on_hover_text("Move layer down")
                                 .clicked()
                             {
                                 move_down = Some(idx);
                             }
                             if ui
-                                .add_enabled(idx + 1 < n_layers, egui::Button::new("↑").small())
+                                .add_enabled(
+                                    idx + 1 < n_layers,
+                                    egui::Button::new(icons::ICON_ARROW_UPWARD).small(),
+                                )
                                 .on_hover_text("Move layer up")
                                 .clicked()
                             {
@@ -617,7 +624,7 @@ impl SceneViewport {
         ui.strong("Camera");
         ui.horizontal(|ui| {
             if ui
-                .small_button("Fit")
+                .small_button(icon_text(icons::ICON_FIT_SCREEN, "Fit"))
                 .on_hover_text("Frame the whole grid, keeping the view direction")
                 .clicked()
             {

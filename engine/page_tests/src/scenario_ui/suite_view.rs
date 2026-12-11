@@ -1,7 +1,7 @@
 //! The Test Suite tab: totals, filters, and every scenario with its run state.
 
 use ec_fdtd_scenarios::{ScenarioId, report::MetricStatus};
-use visualiser_ui::ui::{self, Tone};
+use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{ScenarioDriver, ScenarioRunState, SuiteFilter};
 use crate::mesh_comparison;
@@ -13,11 +13,11 @@ impl ScenarioDriver {
 
         ui.horizontal(|ui| {
             if let Some((idx, total, _)) = self.suite_progress() {
-                if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked()
+                if ui::tone_button(ui, Tone::Warn, ui::icon_text(icons::ICON_STOP, format!("Stop Suite ({idx}/{total})"))).clicked()
                 {
                     self.stop_suite();
                 }
-            } else if ui::tone_button(ui, Tone::Pass, format!("▶ Run All {} Tests", summary.total))
+            } else if ui::tone_button(ui, Tone::Pass, ui::icon_text(icons::ICON_PLAY_ARROW, format!("Run All {} Tests", summary.total)))
                 .on_hover_text(format!(
                     "Run all {} built-in RF & physics validation scenarios sequentially",
                     ScenarioId::ALL.len()
@@ -32,7 +32,10 @@ impl ScenarioDriver {
             if ui
                 .add_enabled(
                     can_rerun_failed,
-                    egui::Button::new(format!("↻ Re-run Failed ({}/{})", summary.failed, summary.total)),
+                    egui::Button::new(ui::icon_text(
+                        icons::ICON_REPLAY,
+                        format!("Re-run Failed ({}/{})", summary.failed, summary.total),
+                    )),
                 )
                 .clicked()
             {
@@ -156,7 +159,7 @@ impl ScenarioDriver {
                             ui.horizontal(|ui| {
                                 ui.strong(cat);
                                 if ui
-                                    .small_button("▶ Run & compare")
+                                    .small_button(ui::icon_text(icons::ICON_COMPARE_ARROWS, "Run & compare"))
                                     .on_hover_text("Run every mesh and show the comparison table and charts")
                                     .clicked()
                                 {
@@ -191,14 +194,14 @@ impl ScenarioDriver {
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
-                                    .small_button("Focus →")
+                                    .small_button(format!("Focus {}", icons::ICON_ARROW_FORWARD.codepoint))
                                     .on_hover_text("Inspect plots, error metrics, and parameters")
                                     .clicked()
                                 {
                                     focus_request = Some(rec.id);
                                 }
                                 if ui
-                                    .small_button("▶")
+                                    .small_button(icons::ICON_PLAY_ARROW)
                                     .on_hover_text("Focus and run this test")
                                     .clicked()
                                 {
@@ -257,7 +260,8 @@ impl ScenarioDriver {
                                     ui.colored_label(
                                         Tone::Fail.in_ui(ui),
                                         format!(
-                                            "✗ {}: {} (exp {}, {})",
+                                            "{} {}: {} (exp {}, {})",
+                                            icons::ICON_CLOSE.codepoint,
                                             m.name, m.measured, m.expected, m.error
                                         ),
                                     );

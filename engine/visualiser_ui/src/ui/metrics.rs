@@ -2,7 +2,7 @@
 
 use egui::{AsIdSalt, Response, Ui};
 
-use super::theme::{Tone, tone_label};
+use super::theme::{Tone, icon_text, icons, tone_label};
 use crate::report::{MetricCheck, MetricStatus};
 
 /// Borrowed view of one metric check, so callers with their own report types (such as
@@ -52,11 +52,11 @@ pub fn overall_badge(ui: &mut Ui, statuses: impl IntoIterator<Item = MetricStatu
         return ui.weak("NO METRICS");
     }
     let (tone, text) = if fail {
-        (Tone::Fail, "● FAIL")
+        (Tone::Fail, icon_text(icons::ICON_CANCEL, "FAIL"))
     } else if pending {
-        (Tone::Warn, "● PENDING")
+        (Tone::Warn, icon_text(icons::ICON_SCHEDULE, "PENDING"))
     } else {
-        (Tone::Pass, "● PASS")
+        (Tone::Pass, icon_text(icons::ICON_CHECK_CIRCLE, "PASS"))
     };
     tone_label(ui, tone, text)
 }
