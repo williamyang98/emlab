@@ -15,7 +15,10 @@ fn main() -> eframe::Result {
     eframe::run_native(
         "Impedance Lab Workbench",
         native_options,
-        Box::new(|_cc| Ok(Box::new(WorkbenchApp::new(PageId::Tests, RouteHandle::default(), true)))),
+        Box::new(|cc| {
+            visualiser_ui::ui::theme::install(&cc.egui_ctx);
+            Ok(Box::new(WorkbenchApp::new(PageId::Tests, RouteHandle::default(), true)))
+        }),
     )
 }
 
@@ -140,6 +143,7 @@ fn main() {
                 canvas,
                 web_options,
                 Box::new(move |cc| {
+                    visualiser_ui::ui::theme::install(&cc.egui_ctx);
                     install_web_bridges(
                         &window_for_bridges,
                         cc.egui_ctx.clone(),

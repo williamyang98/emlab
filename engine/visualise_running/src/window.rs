@@ -360,6 +360,7 @@ impl winit::application::ApplicationHandler for WinitApplication<'_> {
         }
         context.set_fonts(egui::FontDefinitions::default());
         context.set_theme(egui::ThemePreference::default());
+        visualiser_ui::ui::theme::install(&context);
         let winit_window =
             egui_winit::create_window(&context, event_loop, &viewport_builder).unwrap();
         let wgpu_window = WgpuWindow::new(

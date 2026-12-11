@@ -2,6 +2,7 @@
 //! [`crate::report`]; the badge, metric table and plot tabs live in [`crate::ui`].
 
 use crate::report::PolarPlotData;
+use crate::ui::theme::{self, Palette, with_alpha};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PolarScaleMode {
@@ -26,18 +27,6 @@ impl Default for PolarPlotState {
             fill_lobes: true,
         }
     }
-}
-
-fn polar_series_color(idx: usize) -> egui::Color32 {
-    const PALETTE: [egui::Color32; 6] = [
-        egui::Color32::from_rgb(0, 210, 255),   // cyan
-        egui::Color32::from_rgb(255, 165, 64),  // amber
-        egui::Color32::from_rgb(80, 240, 130),  // green
-        egui::Color32::from_rgb(235, 110, 250), // magenta
-        egui::Color32::from_rgb(250, 230, 90),  // yellow
-        egui::Color32::from_rgb(255, 95, 95),   // coral
-    ];
-    PALETTE[idx % PALETTE.len()]
 }
 
 fn draw_dashed_polyline(
@@ -135,12 +124,14 @@ pub fn render_polar_plot(
     let desired = egui::vec2(avail.x.max(220.0), avail.y.max(150.0));
     let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::hover());
     let painter = ui.painter_at(rect);
+    let pal = Palette::of_ui(ui);
+    let dark = ui.visuals().dark_mode;
 
-    painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(18, 20, 26));
+    painter.rect_filled(rect, 4.0, pal.well);
     painter.rect_stroke(
         rect,
         4.0,
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(52, 58, 70)),
+        egui::Stroke::new(1.0, pal.border),
         egui::StrokeKind::Inside,
     );
 
@@ -159,7 +150,7 @@ pub fn render_polar_plot(
             egui::Align2::CENTER_CENTER,
             "No polar radiation samples yet.",
             egui::FontId::proportional(13.0),
-            egui::Color32::GRAY,
+            pal.text_muted,
         );
         return;
     }
@@ -173,9 +164,9 @@ pub fn render_polar_plot(
     let radius = (rect.width().min(rect.height()) * 0.5 - 24.0).max(20.0);
     let center = rect.center();
 
-    let grid_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(120, 132, 154, 70));
-    let axis_stroke = egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(150, 164, 190, 115));
-    let label_color = egui::Color32::from_rgb(175, 185, 205);
+    let grid_stroke = egui::Stroke::new(1.0, pal.plot_grid);
+    let axis_stroke = egui::Stroke::new(1.0, pal.plot_axis);
+    let label_color = pal.text_muted;
     let label_font = egui::FontId::monospace(10.5);
 
     // Concentric rings
@@ -197,7 +188,7 @@ pub fn render_polar_plot(
             egui::Align2::LEFT_TOP,
             ring_label,
             label_font.clone(),
-            egui::Color32::from_rgba_unmultiplied(180, 190, 210, 190),
+            label_color,
         );
     }
 
@@ -240,7 +231,7 @@ pub fn render_polar_plot(
         if series.points_deg_dbi.len() < 2 {
             continue;
         }
-        let color = polar_series_color(idx);
+        let color = theme::series(idx, dark);
         let screen_pts: Vec<egui::Pos2> = series
             .points_deg_dbi
             .iter()
@@ -252,7 +243,7 @@ pub fn render_polar_plot(
             .collect();
 
         if state.fill_lobes && screen_pts.len() >= 3 {
-            let fill = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 34);
+            let fill = with_alpha(color, if dark { 34 } else { 46 });
             // Fan triangulation from center so concave lobes render cleanly without convex-hull artifacts.
             let mut mesh = egui::Mesh::default();
             mesh.colored_vertex(center, fill);
@@ -277,7 +268,7 @@ pub fn render_polar_plot(
     let mut legend_y = rect.top() + 8.0;
     let legend_x = rect.left() + 10.0;
     for (idx, series) in plot.series.iter().enumerate() {
-        let color = polar_series_color(idx);
+        let color = theme::series(idx, dark);
         let y_mid = legend_y + 6.0;
         if series.dashed {
             painter.line_segment(
@@ -299,7 +290,7 @@ pub fn render_polar_plot(
             egui::Align2::LEFT_TOP,
             &series.name,
             egui::FontId::proportional(11.5),
-            egui::Color32::from_rgb(225, 232, 245),
+            pal.text,
         );
         legend_y += 16.0;
     }
@@ -311,7 +302,7 @@ pub fn render_polar_plot(
         egui::Align2::RIGHT_TOP,
         peak_text,
         egui::FontId::monospace(11.0),
-        egui::Color32::from_rgb(215, 225, 240),
+        pal.text,
     );
 
     // Interactive hover readout
@@ -325,7 +316,7 @@ pub fn render_polar_plot(
             let rad = (deg as f32).to_radians();
             painter.line_segment(
                 [center, center + egui::vec2(rad.sin(), -rad.cos()) * radius],
-                egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 110)),
+                egui::Stroke::new(1.0, with_alpha(pal.text_strong, 110)),
             );
 
             let mut lines = vec![format!("θ = {deg:+.1}°")];
@@ -339,7 +330,7 @@ pub fn render_polar_plot(
                 egui::Align2::RIGHT_BOTTOM,
                 lines.join("\n"),
                 egui::FontId::monospace(10.5),
-                egui::Color32::from_rgb(235, 242, 255),
+                pal.text_strong,
             );
         }
     }

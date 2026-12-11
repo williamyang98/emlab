@@ -24,4 +24,7 @@ pub use metrics::{MetricRow, metrics_table, overall_badge};
 pub use overlay_controls::{overlay_inspector, overlay_menu};
 pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
 pub use shell::{CAMERA_VIEWS, camera_bar, playback_bar};
-pub use theme::{Tone, tone_button, tone_label, tone_text};
+pub use theme::{
+    Palette, Tone, hud, legible, progress_bar, series, theme_picker, tone_button, tone_label,
+    tone_text, with_alpha,
+};

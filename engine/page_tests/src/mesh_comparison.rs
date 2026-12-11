@@ -100,7 +100,10 @@ fn mesh_color(spec: &TerminatedLineSpec) -> Color32 {
 fn verdict(ui: &egui::Ui, ok: bool) -> Color32 {
     if ok { Tone::Pass } else { Tone::Fail }.in_ui(ui)
 }
-const THEORY: Color32 = Color32::from_gray(200);
+/// The analytic reference: neutral, so the measured meshes stand out against it.
+fn theory_color(ui: &egui::Ui) -> Color32 {
+    Tone::Neutral.in_ui(ui)
+}
 
 /// The whole comparison: table and checks on the left, the chart on the right. Returns the mesh
 /// the user asked to focus.
@@ -182,7 +185,7 @@ pub fn render_table(
         .body(|mut body| {
             body.row(20.0, |mut row| {
                 row.col(|ui| {
-                    ui.colored_label(THEORY, "Hammerstad-Jensen");
+                    ui.colored_label(theory_color(ui), "Hammerstad-Jensen");
                 });
                 row.col(|ui| {
                     ui.weak("analytic");
@@ -285,7 +288,7 @@ pub fn render_table(
             if let Some(z) = extrapolated {
                 body.row(20.0, |mut row| {
                     row.col(|ui| {
-                        ui.colored_label(THEORY, "Extrapolated to 0 mm")
+                        ui.colored_label(theory_color(ui), "Extrapolated to 0 mm")
                             .on_hover_text("Richardson extrapolation of the two finest graded meshes");
                     });
                     row.col(|ui| {
@@ -371,6 +374,7 @@ fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let points: Vec<MeshConvergencePoint> = rows.iter().filter_map(|r| r.point.cloned()).collect();
     let extrapolated = extrapolated_z0(&points);
 
+    let theory_col = theory_color(ui);
     Plot::new("mesh_comparison:cell_size")
         .legend(Legend::default())
         .x_axis_label("Cell size at the conductors (mm)")
@@ -382,7 +386,7 @@ fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
         .show(ui, |plot| {
             plot.hline(
                 HLine::new("Hammerstad-Jensen", theory)
-                    .color(THEORY)
+                    .color(theory_col)
                     .style(LineStyle::dashed_dense()),
             );
             if sweep.len() >= 2 {
@@ -398,12 +402,12 @@ fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
                         "Extrapolated to 0 mm",
                         PlotPoints::from(vec![[0.0, z], *first]),
                     )
-                    .color(THEORY)
+                    .color(theory_col)
                     .style(LineStyle::dotted_dense()),
                 );
                 plot.points(
                     Points::new("Extrapolated to 0 mm", PlotPoints::from(vec![[0.0, z]]))
-                        .color(THEORY)
+                        .color(theory_col)
                         .shape(MarkerShape::Cross)
                         .radius(6.0),
                 );
@@ -432,6 +436,7 @@ fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
 /// `Z0(f)` over the measured band for every mesh, with Hammerstad-Jensen.
 fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let theory = theory_ohms();
+    let theory_col = theory_color(ui);
     Plot::new("mesh_comparison:spectrum")
         .legend(Legend::default())
         .x_axis_label("Frequency (GHz)")
@@ -441,7 +446,7 @@ fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
         .show(ui, |plot| {
             plot.hline(
                 HLine::new("Hammerstad-Jensen", theory)
-                    .color(THEORY)
+                    .color(theory_col)
                     .style(LineStyle::dashed_dense()),
             );
             for r in rows {

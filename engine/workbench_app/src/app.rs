@@ -149,6 +149,10 @@ impl eframe::App for WorkbenchApp {
                             self.active_page = page;
                         }
                     }
+                    // On the web the Vue header owns the theme choice and posts it in.
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        visualiser_ui::ui::theme_picker(ui);
+                    });
                 });
             });
         }

@@ -78,7 +78,7 @@ impl ScenarioDriver {
             )
         };
         ui.add(
-            egui::ProgressBar::new(frac)
+            ui::progress_bar(frac)
                 .text(bar_text)
                 .animate(self.is_suite_running()),
         );
@@ -231,7 +231,7 @@ impl ScenarioDriver {
                                 let p = (*current_step as f32 / (*target_steps).max(1) as f32)
                                     .clamp(0.0, 1.0);
                                 ui.add(
-                                    egui::ProgressBar::new(p)
+                                    ui::progress_bar(p)
                                         .desired_height(12.0)
                                         .text(format!("step {current_step} / {target_steps}")),
                                 );

@@ -50,7 +50,7 @@ impl ScenarioDriver {
         let target = self.built.target_steps().max(1);
         let frac = (cur as f32 / target as f32).clamp(0.0, 1.0);
         ui.add(
-            egui::ProgressBar::new(frac)
+            ui::progress_bar(frac)
                 .text(format!("Step {cur} / {target} (target)"))
                 .animate(self.is_running),
         );

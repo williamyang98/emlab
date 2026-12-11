@@ -332,10 +332,11 @@ impl SceneViewport {
         // Photoshop convention: top-most composited layer (last index) shown at the top of the list.
         for idx in (0..n_layers).rev() {
             let is_selected = self.selected_layer_idx == idx;
+            let pal = crate::ui::Palette::of_ui(ui);
             let frame_fill = if is_selected {
-                egui::Color32::from_rgba_unmultiplied(70, 110, 170, 65)
+                pal.selection
             } else {
-                egui::Color32::from_rgba_unmultiplied(40, 44, 54, 40)
+                pal.stripe
             };
             egui::Frame::new()
                 .fill(frame_fill)
@@ -679,7 +680,7 @@ impl SceneViewport {
         ui.painter().rect_stroke(
             rect,
             0.0,
-            egui::Stroke::new(1.0, egui::Color32::from_gray(80)),
+            egui::Stroke::new(1.0, crate::ui::Palette::of_ui(ui).border_strong),
             egui::StrokeKind::Inside,
         );
         let aspect = rect.width() / rect.height().max(1.0);

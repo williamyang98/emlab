@@ -12,6 +12,7 @@ use crate::{
     camera::Camera3D,
     frame::WorldFrame,
     overlays::{OverlayVisibility, SceneOverlay, paint_3d_overlays},
+    ui::theme::hud,
 };
 
 struct HeadlessEguiCache {
@@ -215,14 +216,14 @@ fn paint_lobe_colorbar(
     painter.rect_filled(
         bg_rect,
         4.0,
-        egui::Color32::from_rgba_unmultiplied(14, 17, 24, 195),
+        hud::PLATE,
     );
     painter.text(
         egui::pos2(bg_rect.right() - 6.0, bg_rect.top() + 5.0),
         egui::Align2::RIGHT_TOP,
         format!("Lobe {:+.1} dBi", peak_dbi),
         egui::FontId::monospace(10.0),
-        egui::Color32::from_rgb(225, 232, 246),
+        hud::TEXT,
     );
 
     let segments = 24usize;
@@ -240,7 +241,7 @@ fn paint_lobe_colorbar(
     painter.rect_stroke(
         bar_rect,
         1.0,
-        egui::Stroke::new(1.0, egui::Color32::from_rgb(130, 140, 160)),
+        egui::Stroke::new(1.0, hud::COLORBAR_FRAME),
         egui::StrokeKind::Outside,
     );
 
@@ -253,7 +254,7 @@ fn paint_lobe_colorbar(
             egui::Align2::LEFT_CENTER,
             format!("{val_db:+.0}"),
             egui::FontId::monospace(9.5),
-            egui::Color32::from_rgb(205, 215, 230),
+            hud::TEXT_MUTED,
         );
     }
 }

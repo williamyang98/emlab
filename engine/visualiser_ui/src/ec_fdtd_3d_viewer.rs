@@ -600,7 +600,7 @@ impl GridViewer {
         ui.painter().rect_stroke(
             rect,
             0.0,
-            egui::Stroke::new(1.0, egui::Color32::from_gray(80)),
+            egui::Stroke::new(1.0, crate::ui::Palette::of_ui(ui).border_strong),
             egui::StrokeKind::Inside,
         );
     }

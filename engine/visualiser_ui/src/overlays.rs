@@ -19,6 +19,8 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::Axis3D;
 
+use crate::ui::theme::{hud, legible, with_alpha};
+
 /// Visual metadata for one registered GPU field probe (`[offset .. offset + size)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ProbeOverlay {
@@ -448,20 +450,6 @@ impl SceneOverlay {
     }
 }
 
-pub fn probe_palette_color(id: usize) -> egui::Color32 {
-    const PALETTE: [egui::Color32; 8] = [
-        egui::Color32::from_rgb(0, 229, 255),   // cyan
-        egui::Color32::from_rgb(80, 250, 123),  // mint green
-        egui::Color32::from_rgb(255, 184, 108), // peach/amber
-        egui::Color32::from_rgb(189, 147, 249), // lavender
-        egui::Color32::from_rgb(241, 250, 140), // soft yellow
-        egui::Color32::from_rgb(139, 233, 253), // sky
-        egui::Color32::from_rgb(255, 121, 198), // pink
-        egui::Color32::from_rgb(100, 221, 160), // seafoam
-    ];
-    PALETTE[id % PALETTE.len()]
-}
-
 pub fn format_time_si(seconds: f64) -> String {
     let abs = seconds.abs();
     if abs >= 1.0 || abs == 0.0 {
@@ -533,11 +521,6 @@ fn box_corners(min: [f32; 3], max: [f32; 3]) -> [Vector3<f32>; 8] {
         Vector3::new(min[0], max[1], max[2]),
     ]
 }
-
-const HIGHLIGHT_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 255, 110);
-pub const SOURCE_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 92, 128);
-pub const PEC_COLOR: egui::Color32 = egui::Color32::from_rgb(165, 215, 255);
-pub const LUMPED_COLOR: egui::Color32 = egui::Color32::from_rgb(255, 196, 64);
 
 fn draw_wire_box_3d(
     painter: &egui::Painter,
@@ -615,7 +598,7 @@ fn draw_tag(painter: &egui::Painter, pos: egui::Pos2, text: &str, color: egui::C
     let font = egui::FontId::monospace(10.5);
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let bg_rect = egui::Rect::from_min_size(pos - egui::vec2(2.0, 1.0), galley.size() + egui::vec2(4.0, 2.0));
-    painter.rect_filled(bg_rect, 2.0, egui::Color32::from_rgba_unmultiplied(10, 14, 24, 195));
+    painter.rect_filled(bg_rect, 2.0, hud::PLATE);
     painter.galley(pos, galley, color);
 }
 
@@ -693,7 +676,7 @@ pub fn paint_3d_overlays(
             sz.z.saturating_sub(overlay.pml.z_pos) as f32,
         ];
         if min[0] < max[0] && min[1] < max[1] && min[2] < max[2] {
-            let col = egui::Color32::from_rgba_unmultiplied(160, 130, 220, 130);
+            let col = with_alpha(hud::PML, 130);
             draw_wire_box_3d(
                 &clipped,
                 proj,
@@ -710,14 +693,9 @@ pub fn paint_3d_overlays(
     if vis.pec_sheets {
         for pec in &overlay.pec_sheets {
             let is_hl = vis.highlighted == Some(OverlayHighlight::PecSheet(pec.index));
-            let col = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
+            let col = if is_hl { hud::HIGHLIGHT } else { hud::PEC };
             let width = if is_hl { 2.6 } else { 1.6 };
-            let fill = egui::Color32::from_rgba_unmultiplied(
-                col.r(),
-                col.g(),
-                col.b(),
-                if is_hl { 60 } else { 26 },
-            );
+            let fill = with_alpha(col, if is_hl { 60 } else { 26 });
             let half_t = if is_hl { 0.16 } else { 0.08 };
             let (min, max, quad_corners) = pec_box_bounds_3d(pec, half_t);
             draw_quad_fill_3d(&clipped, proj, quad_corners, fill);
@@ -739,7 +717,7 @@ pub fn paint_3d_overlays(
     if vis.lumped_elements {
         for elem in &overlay.lumped_elements {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Lumped(elem.index));
-            let col = if is_hl { HIGHLIGHT_COLOR } else { LUMPED_COLOR };
+            let col = if is_hl { hud::HIGHLIGHT } else { hud::LUMPED };
             let width = if is_hl { 2.8 } else { 1.8 };
             let (min, max) = box_bounds_cells(elem.offset, elem.size);
             let tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
@@ -761,7 +739,7 @@ pub fn paint_3d_overlays(
     if vis.sources {
         for src in &overlay.sources {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Source(src.index));
-            let col = if is_hl { HIGHLIGHT_COLOR } else { SOURCE_COLOR };
+            let col = if is_hl { hud::HIGHLIGHT } else { hud::SOURCE };
             let width = if is_hl { 2.8 } else { 2.0 };
             let (min, max) = box_bounds_cells(src.offset, src.size);
             let tag = format!("Src#{}({:?})", src.index, src.direction);
@@ -784,9 +762,9 @@ pub fn paint_3d_overlays(
         for probe in &overlay.probes {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Probe(probe.id));
             let col = if is_hl {
-                HIGHLIGHT_COLOR
+                hud::HIGHLIGHT
             } else {
-                probe_palette_color(probe.id)
+                hud::probe(probe.id)
             };
             let width = if is_hl { 2.8 } else { 1.6 };
             let (min, max) = box_bounds_cells(probe.offset, probe.size);
@@ -809,7 +787,7 @@ pub fn paint_3d_overlays(
     if vis.ntff_boxes {
         for ntff in &overlay.ntff_probes {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Ntff(ntff.index));
-            let col = if is_hl { HIGHLIGHT_COLOR } else { NTFF_COLOR };
+            let col = if is_hl { hud::HIGHLIGHT } else { hud::NTFF };
             let width = if is_hl { 2.8 } else { 1.8 };
             let (min, max) = box_bounds_cells(ntff.offset, ntff.size);
             let tag = format!("NTFF: {}", ntff.label);
@@ -832,8 +810,6 @@ pub fn paint_3d_overlays(
     }
 }
 
-const NTFF_COLOR: egui::Color32 = egui::Color32::from_rgb(0, 229, 255);
-
 /// Paints a screen-anchored 3D orientation triad (`+X` red, `+Y` green, `+Z` blue) in the
 /// bottom-left corner of `proj.rect` using the camera's exact `(right, up, forward)` basis.
 fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
@@ -845,15 +821,15 @@ fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
     painter.circle(
         center,
         bg_radius,
-        egui::Color32::from_rgba_unmultiplied(12, 16, 24, 185),
-        egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(110, 125, 150, 90)),
+        hud::PLATE,
+        egui::Stroke::new(1.0, hud::PLATE_BORDER),
     );
 
     let arm_len = 24.0_f32;
     let mut axes = [
-        ("X", Vector3::unit_x(), egui::Color32::from_rgb(245, 92, 92)),
-        ("Y", Vector3::unit_y(), egui::Color32::from_rgb(92, 232, 125)),
-        ("Z", Vector3::unit_z(), egui::Color32::from_rgb(92, 168, 255)),
+        ("X", Vector3::unit_x(), hud::AXIS_X),
+        ("Y", Vector3::unit_y(), hud::AXIS_Y),
+        ("Z", Vector3::unit_z(), hud::AXIS_Z),
     ];
     // Sort back-to-front by camera-forward depth so nearer axes draw on top.
     axes.sort_by(|a, b| {
@@ -882,7 +858,7 @@ fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
             color,
         );
     }
-    painter.circle_filled(center, 2.2, egui::Color32::from_gray(210));
+    painter.circle_filled(center, 2.2, hud::TEXT_MUTED);
 }
 
 // ---------------------------------------------------------------------------
@@ -946,18 +922,13 @@ fn paint_2d_box_overlay(
     if !on_slice && !is_hl {
         return;
     }
-    let base = if is_hl { HIGHLIGHT_COLOR } else { base_color };
+    let base = if is_hl { hud::HIGHLIGHT } else { base_color };
     let col = if on_slice {
         base
     } else {
-        egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 120)
+        with_alpha(base, 120)
     };
-    let fill = egui::Color32::from_rgba_unmultiplied(
-        base.r(),
-        base.g(),
-        base.b(),
-        if is_hl { 58 } else if on_slice { 36 } else { 14 },
-    );
+    let fill = with_alpha(base, if is_hl { 58 } else if on_slice { 36 } else { 14 });
     let r = proj.project_cell_rect(
         offset[0],
         offset[0] + size[0].max(1),
@@ -994,7 +965,7 @@ pub fn paint_2d_overlays(
         let y1 = sz.y.saturating_sub(overlay.pml.y_pos);
         if x0 < x1 && y0 < y1 {
             let r = proj.project_cell_rect(x0, x1, y0, y1);
-            let col = egui::Color32::from_rgba_unmultiplied(160, 130, 220, 145);
+            let col = with_alpha(hud::PML, 145);
             clipped.rect_stroke(r, 0.0, egui::Stroke::new(1.2, col), egui::StrokeKind::Middle);
         }
     }
@@ -1042,18 +1013,13 @@ pub fn paint_2d_overlays(
                 }
             };
             if let Some(r) = rect_opt {
-                let base = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
+                let base = if is_hl { hud::HIGHLIGHT } else { hud::PEC };
                 let col = if on_slice {
                     base
                 } else {
-                    egui::Color32::from_rgba_unmultiplied(base.r(), base.g(), base.b(), 120)
+                    with_alpha(base, 120)
                 };
-                let fill = egui::Color32::from_rgba_unmultiplied(
-                    base.r(),
-                    base.g(),
-                    base.b(),
-                    if is_hl { 52 } else if on_slice { 36 } else { 14 },
-                );
+                let fill = with_alpha(base, if is_hl { 52 } else if on_slice { 36 } else { 14 });
                 let stroke_w = if is_hl { 2.6 } else { 1.6 };
                 clipped.rect(r, 0.0, fill, egui::Stroke::new(stroke_w, col), egui::StrokeKind::Middle);
                 if (vis.labels || is_hl) && proj.rect.contains(r.center()) {
@@ -1085,7 +1051,7 @@ pub fn paint_2d_overlays(
                 proj,
                 elem.offset,
                 elem.size,
-                LUMPED_COLOR,
+                hud::LUMPED,
                 is_hl,
                 vis.labels,
                 &on_tag,
@@ -1111,7 +1077,7 @@ pub fn paint_2d_overlays(
                 proj,
                 src.offset,
                 src.size,
-                SOURCE_COLOR,
+                hud::SOURCE,
                 is_hl,
                 vis.labels,
                 &on_tag,
@@ -1136,7 +1102,7 @@ pub fn paint_2d_overlays(
                 proj,
                 probe.offset,
                 probe.size,
-                probe_palette_color(probe.id),
+                hud::probe(probe.id),
                 is_hl,
                 vis.labels,
                 &on_tag,
@@ -1161,7 +1127,7 @@ pub fn paint_2d_overlays(
                 proj,
                 ntff.offset,
                 ntff.size,
-                NTFF_COLOR,
+                hud::NTFF,
                 is_hl,
                 vis.labels,
                 &on_tag,
@@ -1202,7 +1168,7 @@ pub fn render_overlays_widget(
     // 1. Field Probes
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Field Probes ({})", overlay.probes.len()))
-            .color(probe_palette_color(0))
+            .color(legible(ui, hud::probe(0)))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:probes_hdr"))
@@ -1228,12 +1194,12 @@ pub fn render_overlays_widget(
                     let target = OverlayHighlight::Probe(probe.id);
                     let is_hl = vis.highlighted == Some(target);
                     let col = if is_hl {
-                        HIGHLIGHT_COLOR
+                        hud::HIGHLIGHT
                     } else {
-                        probe_palette_color(probe.id)
+                        hud::probe(probe.id)
                     };
-                    let text =
-                        egui::RichText::new(format!("#{} {}", probe.id, probe.label)).color(col);
+                    let text = egui::RichText::new(format!("#{} {}", probe.id, probe.label))
+                        .color(legible(ui, col));
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.probes = true;
                         toggle_highlight(vis, target);
@@ -1256,7 +1222,7 @@ pub fn render_overlays_widget(
     // 2. Ntff Probes
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Ntff Probes ({})", overlay.ntff_probes.len()))
-            .color(probe_palette_color(0))
+            .color(legible(ui, hud::probe(0)))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:ntff_probes_hdr"))
@@ -1281,12 +1247,12 @@ pub fn render_overlays_widget(
                     let target = OverlayHighlight::Probe(probe.index);
                     let is_hl = vis.highlighted == Some(target);
                     let col = if is_hl {
-                        HIGHLIGHT_COLOR
+                        hud::HIGHLIGHT
                     } else {
-                        probe_palette_color(probe.index)
+                        hud::probe(probe.index)
                     };
-                    let text =
-                        egui::RichText::new(format!("#{} {}", probe.index, probe.label)).color(col);
+                    let text = egui::RichText::new(format!("#{} {}", probe.index, probe.label))
+                        .color(legible(ui, col));
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.probes = true;
                         toggle_highlight(vis, target);
@@ -1308,7 +1274,7 @@ pub fn render_overlays_widget(
     // 3. Current Sources
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Current Sources ({})", overlay.sources.len()))
-            .color(SOURCE_COLOR)
+            .color(legible(ui, hud::SOURCE))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:sources_hdr"))
@@ -1332,8 +1298,9 @@ pub fn render_overlays_widget(
                 for src in &overlay.sources {
                     let target = OverlayHighlight::Source(src.index);
                     let is_hl = vis.highlighted == Some(target);
-                    let col = if is_hl { HIGHLIGHT_COLOR } else { SOURCE_COLOR };
-                    let text = egui::RichText::new(format!("Src#{}", src.index)).color(col);
+                    let col = if is_hl { hud::HIGHLIGHT } else { hud::SOURCE };
+                    let text =
+                        egui::RichText::new(format!("Src#{}", src.index)).color(legible(ui, col));
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.sources = true;
                         toggle_highlight(vis, target);
@@ -1357,7 +1324,7 @@ pub fn render_overlays_widget(
     // 4. PEC Sheets
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("PEC Sheets ({})", overlay.pec_sheets.len()))
-            .color(PEC_COLOR)
+            .color(legible(ui, hud::PEC))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:pec_hdr"))
@@ -1381,8 +1348,9 @@ pub fn render_overlays_widget(
                 for pec in &overlay.pec_sheets {
                     let target = OverlayHighlight::PecSheet(pec.index);
                     let is_hl = vis.highlighted == Some(target);
-                    let col = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
-                    let text = egui::RichText::new(format!("PEC#{}", pec.index)).color(col);
+                    let col = if is_hl { hud::HIGHLIGHT } else { hud::PEC };
+                    let text =
+                        egui::RichText::new(format!("PEC#{}", pec.index)).color(legible(ui, col));
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.pec_sheets = true;
                         toggle_highlight(vis, target);
@@ -1398,7 +1366,7 @@ pub fn render_overlays_widget(
     // 5. Lumped RLC Elements
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Lumped Elements ({})", overlay.lumped_elements.len()))
-            .color(LUMPED_COLOR)
+            .color(legible(ui, hud::LUMPED))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:lumped_hdr"))
@@ -1422,8 +1390,9 @@ pub fn render_overlays_widget(
                 for elem in &overlay.lumped_elements {
                     let target = OverlayHighlight::Lumped(elem.index);
                     let is_hl = vis.highlighted == Some(target);
-                    let col = if is_hl { HIGHLIGHT_COLOR } else { LUMPED_COLOR };
-                    let text = egui::RichText::new(format!("Lmp#{}", elem.index)).color(col);
+                    let col = if is_hl { hud::HIGHLIGHT } else { hud::LUMPED };
+                    let text =
+                        egui::RichText::new(format!("Lmp#{}", elem.index)).color(legible(ui, col));
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.lumped_elements = true;
                         toggle_highlight(vis, target);

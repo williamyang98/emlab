@@ -13,6 +13,7 @@ wgpu = { workspace = true }
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 page_phased_array_2d = { path = "../page_phased_array_2d" }
 page_tests = { path = "../page_tests" }
+visualiser_ui = { path = "../visualiser_ui" }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = { workspace = true }

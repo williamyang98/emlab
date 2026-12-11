@@ -4207,6 +4207,7 @@ dependencies = [
  "log",
  "page_phased_array_2d",
  "page_tests",
+ "visualiser_ui",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",

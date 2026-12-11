@@ -3,6 +3,8 @@
 use egui::{AsIdSalt, Ui};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 
+use super::theme;
+
 use crate::{
     plot_panel::{PolarPlotState, render_polar_plot},
     report::{PlotData, PolarPlotData},
@@ -47,15 +49,17 @@ pub fn tab_strip<'a>(
 
 /// Line chart of `plot`, filling the available height. Dashed series draw dashed.
 pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &PlotData) {
+    let dark = ui.visuals().dark_mode;
     Plot::new((id_salt, plot.title.as_str()))
         .legend(Legend::default())
         .x_axis_label(&plot.x_label)
         .y_axis_label(&plot.y_label)
         .height(ui.available_height().max(110.0))
         .show(ui, |plot_ui| {
-            for series in &plot.series {
-                let mut line =
-                    Line::new(&series.name, PlotPoints::from(series.points.clone())).width(1.8);
+            for (idx, series) in plot.series.iter().enumerate() {
+                let mut line = Line::new(&series.name, PlotPoints::from(series.points.clone()))
+                    .width(1.8)
+                    .color(theme::series(idx, dark));
                 if series.dashed {
                     line = line.style(LineStyle::dashed_dense());
                 }

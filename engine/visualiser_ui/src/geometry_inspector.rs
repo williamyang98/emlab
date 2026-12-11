@@ -28,6 +28,7 @@ use crate::{
     layers::{SceneComposer, SceneLayer, pack_rgba8},
     scene_pack::{GpuMaterialVisual, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, pack_materials},
     scene_viewport::SceneCanvas,
+    ui::theme::{Tone, hud, legible},
 };
 
 mod inspect;
@@ -952,9 +953,9 @@ impl GeometryInspector {
             painter.rect_filled(
                 egui::Rect::from_min_size(at, galley.size()).expand(2.0),
                 3.0,
-                egui::Color32::from_black_alpha(150),
+                hud::PLATE,
             );
-            painter.galley(at, galley, egui::Color32::WHITE);
+            painter.galley(at, galley, hud::TEXT);
         };
         if self.show_feature_gizmos {
             for item in self
@@ -1220,7 +1221,7 @@ impl GeometryInspector {
                             let rich = egui::RichText::new(text)
                                 .monospace()
                                 .small()
-                                .color(egui::Color32::from_rgb(r, g, b));
+                                .color(legible(ui, egui::Color32::from_rgb(r, g, b)));
                             let selected = self.selected_line == Some((axis, line.index));
                             let mut resp = ui.selectable_label(selected, rich);
                             if !line.sources.is_empty() {
@@ -1547,7 +1548,7 @@ impl GeometryInspector {
                     }
                 });
                 if let Some(err) = &self.circuit.error {
-                    ui.colored_label(egui::Color32::LIGHT_RED, err);
+                    ui.colored_label(Tone::Fail.in_ui(ui), err);
                 }
                 if self.circuit.arrays.is_some() && self.circuit_arrays().is_none() {
                     ui.label(
@@ -1801,7 +1802,7 @@ impl GeometryInspector {
         };
         let painter = ui.painter().with_clip_rect(rect);
         let font = egui::FontId::proportional(11.0);
-        let text_color = egui::Color32::from_gray(235);
+        let text_color = hud::TEXT;
         let pad = 8.0;
         match legend {
             Legend::Scale { title, lo, hi, log } => {
@@ -1814,7 +1815,7 @@ impl GeometryInspector {
                     bar.expand2(egui::vec2(6.0, 22.0))
                         .translate(egui::vec2(0.0, -4.0)),
                     4.0,
-                    egui::Color32::from_black_alpha(160),
+                    hud::PLATE,
                 );
                 let n = 48;
                 for s in 0..n {
@@ -1866,7 +1867,7 @@ impl GeometryInspector {
                 painter.rect_filled(
                     egui::Rect::from_min_size(top_left, egui::vec2(230.0, height)),
                     4.0,
-                    egui::Color32::from_black_alpha(160),
+                    hud::PLATE,
                 );
                 for (r, (label, color)) in entries.iter().take(shown).enumerate() {
                     let y = top_left.y + 3.0 + row * r as f32;
@@ -2027,10 +2028,7 @@ impl GeometryInspector {
                 .default_open(true)
                 .show(ui, |ui| {
                     for warn in &self.warnings {
-                        ui.colored_label(
-                            egui::Color32::from_rgb(235, 185, 75),
-                            format!("⚠ {warn}"),
-                        );
+                        ui.colored_label(Tone::Warn.in_ui(ui), format!("⚠ {warn}"));
                     }
                     ui.label(format!(
                         "Cells: {} × {} × {} ({})",

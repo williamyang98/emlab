@@ -13,6 +13,7 @@ use cgmath::{InnerSpace, Matrix4, Point3, Vector3, Vector4};
 
 use crate::report::RadiationPattern3D;
 use crate::shaders::shader_radiation_lobe::{LobeUniforms, LobeVertex, ShaderRadiationLobe};
+use crate::ui::theme::hud;
 
 static NEXT_LOBE_VIEWER_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -489,13 +490,13 @@ impl RadiationLobeViewer {
 
         if self.pattern.is_none() || self.mesh_indices.is_empty() {
             let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 4.0, egui::Color32::from_rgb(17, 19, 26));
+            painter.rect_filled(rect, 4.0, hud::CANVAS);
             painter.text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "No 3D far-field radiation pattern yet.\nRun an antenna scenario (e.g. Patch or Slot Antenna) to compute GPU NTFF directivity.",
                 egui::FontId::proportional(14.0),
-                egui::Color32::from_rgb(165, 175, 195),
+                hud::TEXT_MUTED,
             );
             return;
         }
@@ -556,8 +557,7 @@ impl RadiationLobeViewer {
     }
 
     fn paint_axes_and_rings(&self, painter: &egui::Painter, rect: egui::Rect) {
-        let ring_stroke =
-            egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(150, 165, 195, 75));
+        let ring_stroke = egui::Stroke::new(1.0, hud::GUIDE);
         // Equatorial XY unit ring + XZ and YZ reference rings
         let steps = 72usize;
         for ring_kind in 0..3 {
@@ -584,17 +584,17 @@ impl RadiationLobeViewer {
             (
                 Vector3::new(1.22, 0.0, 0.0),
                 "+X",
-                egui::Color32::from_rgb(245, 95, 95),
+                hud::AXIS_X,
             ),
             (
                 Vector3::new(0.0, 1.22, 0.0),
                 "+Y",
-                egui::Color32::from_rgb(90, 230, 130),
+                hud::AXIS_Y,
             ),
             (
                 Vector3::new(0.0, 0.0, 1.25),
                 "+Z (Broadside)",
-                egui::Color32::from_rgb(95, 175, 255),
+                hud::AXIS_Z,
             ),
         ];
         if let Some((origin, _)) = self.camera.project(Vector3::new(0.0, 0.0, 0.0), rect) {
@@ -624,7 +624,7 @@ impl RadiationLobeViewer {
                 egui::Align2::LEFT_TOP,
                 header,
                 egui::FontId::monospace(11.5),
-                egui::Color32::from_rgb(225, 232, 246),
+                hud::TEXT,
             );
         }
 
@@ -650,7 +650,7 @@ impl RadiationLobeViewer {
         painter.rect_stroke(
             bar_rect,
             1.0,
-            egui::Stroke::new(1.0, egui::Color32::from_rgb(130, 140, 160)),
+            egui::Stroke::new(1.0, hud::COLORBAR_FRAME),
             egui::StrokeKind::Outside,
         );
 
@@ -664,7 +664,7 @@ impl RadiationLobeViewer {
                 egui::Align2::LEFT_CENTER,
                 format!("{val_db:+.0} dBi"),
                 egui::FontId::monospace(10.0),
-                egui::Color32::from_rgb(205, 215, 230),
+                hud::TEXT_MUTED,
             );
         }
     }
