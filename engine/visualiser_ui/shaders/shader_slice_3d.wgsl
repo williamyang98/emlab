@@ -17,6 +17,12 @@ struct Slice3DUniforms {
     // z = unsigned_material (1.0 = grayscale/teal for eps_r/mu_r/sigma),
     // w = metres (1.0 = the quad spans the grid lines in metres)
     flags: vec4<f32>,
+    // Viewport colours from the light/dark theme (display RGB, alpha unused): zero field,
+    // material ramp low and high, and the plane border.
+    neutral: vec4<f32>,
+    material_low: vec4<f32>,
+    material_high: vec4<f32>,
+    border: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Slice3DUniforms;
@@ -107,7 +113,7 @@ fn fs_slice(in: VsOut) -> @location(0) vec4<f32> {
     if (show_border) {
         let edge_dist = min(min(in.uv.x, 1.0 - in.uv.x), min(in.uv.y, 1.0 - in.uv.y));
         if (edge_dist < 0.008) {
-            let border_col = vec3<f32>(0.55, 0.85, 1.0);
+            let border_col = u.border.rgb;
             let a = clamp(opacity * 0.85 + 0.15, 0.0, 1.0);
             return vec4<f32>(border_col * a, a);
         }
@@ -119,14 +125,14 @@ fn fs_slice(in: VsOut) -> @location(0) vec4<f32> {
 
     if (is_material) {
         let v = clamp(raw, 0.0, 1.0);
-        color = mix(vec3<f32>(0.08, 0.10, 0.15), vec3<f32>(0.25, 0.80, 0.95), v);
+        color = mix(u.material_low.rgb, u.material_high.rgb, v);
         local_alpha = select(1.0, smoothstep(0.02, 0.25, v), xray);
     } else {
         let v = clamp(raw, -1.0, 1.0);
         let mag = abs(v);
         let pos_col = vec3<f32>(0.12, 1.0, 0.28);
         let neg_col = vec3<f32>(1.0, 0.18, 0.14);
-        let neutral = vec3<f32>(0.06, 0.08, 0.13);
+        let neutral = u.neutral.rgb;
         let signed_col = select(pos_col, neg_col, v < 0.0);
         color = mix(neutral, signed_col, mag);
         local_alpha = select(1.0, clamp(0.12 + 0.88 * pow(mag, 0.6), 0.0, 1.0), xray);

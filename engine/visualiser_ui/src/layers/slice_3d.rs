@@ -21,6 +21,7 @@ use crate::{
         },
         shader_slice_3d::{ShaderSlice3D, Slice3DUniforms},
     },
+    ui::theme::ViewportPalette,
 };
 
 struct Slice3DGpu {
@@ -110,6 +111,8 @@ pub struct Slice3DLayer {
     pub scale_db: f32,
     pub xray_transparency: bool,
     pub show_border: bool,
+    /// Neutral, material and border colours (synced by [`super::SceneComposer`]).
+    pub viewport: ViewportPalette,
     gpu: Option<Slice3DGpu>,
 }
 
@@ -128,6 +131,7 @@ impl Default for Slice3DLayer {
             scale_db: 0.0,
             xray_transparency: true,
             show_border: true,
+            viewport: ViewportPalette::DARK,
             gpu: None,
         }
     }
@@ -268,6 +272,10 @@ impl FieldRenderShader for Slice3DLayer {
                 if is_material { 1.0 } else { 0.0 },
                 if self.frame.is_metres() { 1.0 } else { 0.0 },
             ],
+            neutral: self.viewport.slice_neutral,
+            material_low: self.viewport.slice_material_low,
+            material_high: self.viewport.slice_material_high,
+            border: self.viewport.slice_border,
         };
 
         let load_op = match self.clear_color {

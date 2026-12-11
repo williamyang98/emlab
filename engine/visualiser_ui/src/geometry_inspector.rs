@@ -28,7 +28,7 @@ use crate::{
     layers::{SceneComposer, SceneLayer, pack_rgba8},
     scene_pack::{GpuMaterialVisual, OP_FLAG_HIDDEN, OP_FLAG_HIGHLIGHT, pack_materials},
     scene_viewport::SceneCanvas,
-    ui::theme::{Tone, hud, icon_text, icons, legible},
+    ui::theme::{Tone, ViewportPalette, icon_text, icons, legible},
 };
 
 mod inspect;
@@ -929,6 +929,7 @@ impl GeometryInspector {
     /// Feature labels (and the selection's) projected onto the view; drawn on top, no depth.
     fn draw_labels(&self, ui: &egui::Ui, view: &PhysicalView, rect: egui::Rect) {
         let painter = ui.painter().with_clip_rect(rect);
+        let vp = ViewportPalette::of_ui(ui);
         let label = |item: &InspectItem, color: Rgba, strong: bool| {
             let top = Vector3::new(
                 (item.aabb.min.x + item.aabb.max.x) * 0.5,
@@ -941,7 +942,7 @@ impl GeometryInspector {
             if !rect.contains(pos) {
                 return;
             }
-            let [r, g, b, _] = color.map(|c| (c * 255.0) as u8);
+            let [r, g, b, _] = vp.ink(color).map(|c| (c * 255.0) as u8);
             let text = item
                 .label
                 .split_once(" \"")
@@ -953,9 +954,9 @@ impl GeometryInspector {
             painter.rect_filled(
                 egui::Rect::from_min_size(at, galley.size()).expand(2.0),
                 3.0,
-                hud::PLATE,
+                vp.plate,
             );
-            painter.galley(at, galley, hud::TEXT);
+            painter.galley(at, galley, vp.text);
         };
         if self.show_feature_gizmos {
             for item in self
@@ -1812,7 +1813,8 @@ impl GeometryInspector {
         };
         let painter = ui.painter().with_clip_rect(rect);
         let font = egui::FontId::proportional(11.0);
-        let text_color = hud::TEXT;
+        let vp = ViewportPalette::of_ui(ui);
+        let text_color = vp.text;
         let pad = 8.0;
         match legend {
             Legend::Scale { title, lo, hi, log } => {
@@ -1825,7 +1827,7 @@ impl GeometryInspector {
                     bar.expand2(egui::vec2(6.0, 22.0))
                         .translate(egui::vec2(0.0, -4.0)),
                     4.0,
-                    hud::PLATE,
+                    vp.plate,
                 );
                 let n = 48;
                 for s in 0..n {
@@ -1877,7 +1879,7 @@ impl GeometryInspector {
                 painter.rect_filled(
                     egui::Rect::from_min_size(top_left, egui::vec2(230.0, height)),
                     4.0,
-                    hud::PLATE,
+                    vp.plate,
                 );
                 for (r, (label, color)) in entries.iter().take(shown).enumerate() {
                     let y = top_left.y + 3.0 + row * r as f32;

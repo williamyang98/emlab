@@ -11,6 +11,7 @@ use crate::{
     camera::Camera3D,
     frame::WorldFrame,
     shaders::shader_gizmo_lines::{GizmoSegment, GizmoStyle, ShaderGizmoLines},
+    ui::theme::ViewportPalette,
 };
 
 /// World-space line gizmos, in metres.
@@ -21,6 +22,8 @@ pub struct GizmoLayer {
     pub frame: WorldFrame,
     pub segments: Vec<GizmoSegment>,
     pub style: GizmoStyle,
+    /// Darkens the segment colours on a light scene (synced by [`super::SceneComposer`]).
+    pub viewport: ViewportPalette,
     gpu: Option<ShaderGizmoLines>,
     /// `segments` with their alpha scaled by `opacity`, as last uploaded.
     faded: Vec<GizmoSegment>,
@@ -35,6 +38,7 @@ impl Default for GizmoLayer {
             frame: WorldFrame::Cells,
             segments: Vec::new(),
             style: GizmoStyle::default(),
+            viewport: ViewportPalette::DARK,
             gpu: None,
             faded: Vec::new(),
         }
@@ -71,6 +75,7 @@ impl GizmoLayer {
         self.faded.clear();
         self.faded.extend(self.segments.iter().map(|s| {
             let mut s = *s;
+            s.color = self.viewport.ink(s.color);
             s.color[3] *= alpha;
             s
         }));

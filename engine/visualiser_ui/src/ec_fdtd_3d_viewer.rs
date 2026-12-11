@@ -596,7 +596,13 @@ impl GridViewer {
                     x_lines: &components.x_lines_cpu,
                     y_lines: &components.y_lines_cpu,
                 };
-                paint_2d_overlays(ui.painter(), &proj, overlay, self.overlay_visibility);
+                paint_2d_overlays(
+                    ui.painter(),
+                    &proj,
+                    overlay,
+                    self.overlay_visibility,
+                    &crate::ui::ViewportPalette::DARK,
+                );
             }
         }
 

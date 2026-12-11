@@ -12,6 +12,11 @@ pub struct Slice3DUniforms {
     pub u_vec_and_axis: [f32; 4],
     pub v_vec_and_opacity: [f32; 4],
     pub flags: [f32; 4],
+    /// Viewport colours (display RGBA): zero field, material ramp low and high, plane border.
+    pub neutral: [f32; 4],
+    pub material_low: [f32; 4],
+    pub material_high: [f32; 4],
+    pub border: [f32; 4],
 }
 
 /// Reusable WGPU pipeline bindings for `shaders/shader_slice_3d.wgsl`.

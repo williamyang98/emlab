@@ -19,7 +19,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::Axis3D;
 
-use crate::ui::theme::{hud, icon_text, icons, legible, with_alpha};
+use crate::ui::theme::{ViewportPalette, icon_text, icons, with_alpha};
 
 /// Visual metadata for one registered GPU field probe (`[offset .. offset + size)`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -530,6 +530,7 @@ fn draw_wire_box_3d(
     stroke: egui::Stroke,
     label: Option<&str>,
     label_color: egui::Color32,
+    vp: &ViewportPalette,
 ) {
     let corners = box_corners(min, max);
     let projected: [Option<egui::Pos2>; 8] = corners.map(|c| proj.project(c));
@@ -547,7 +548,7 @@ fn draw_wire_box_3d(
         if let Some(pos) = proj.project(anchor)
             && proj.rect.contains(pos)
         {
-            draw_tag(painter, pos + egui::vec2(4.0, -12.0), text, label_color);
+            draw_tag(painter, pos + egui::vec2(4.0, -12.0), text, label_color, vp);
         }
     }
 }
@@ -594,11 +595,17 @@ fn draw_quad_fill_3d(
     }
 }
 
-fn draw_tag(painter: &egui::Painter, pos: egui::Pos2, text: &str, color: egui::Color32) {
+fn draw_tag(
+    painter: &egui::Painter,
+    pos: egui::Pos2,
+    text: &str,
+    color: egui::Color32,
+    vp: &ViewportPalette,
+) {
     let font = egui::FontId::monospace(10.5);
     let galley = painter.layout_no_wrap(text.to_owned(), font, color);
     let bg_rect = egui::Rect::from_min_size(pos - egui::vec2(2.0, 1.0), galley.size() + egui::vec2(4.0, 2.0));
-    painter.rect_filled(bg_rect, 2.0, hud::PLATE);
+    painter.rect_filled(bg_rect, 2.0, vp.plate);
     painter.galley(pos, galley, color);
 }
 
@@ -659,6 +666,7 @@ pub fn paint_3d_overlays(
     proj: &VolumeProjection3D,
     overlay: &SceneOverlay,
     vis: OverlayVisibility,
+    vp: &ViewportPalette,
 ) {
     let clipped = painter.with_clip_rect(proj.rect);
     let sz = overlay.metadata.grid_size;
@@ -676,7 +684,7 @@ pub fn paint_3d_overlays(
             sz.z.saturating_sub(overlay.pml.z_pos) as f32,
         ];
         if min[0] < max[0] && min[1] < max[1] && min[2] < max[2] {
-            let col = with_alpha(hud::PML, 130);
+            let col = with_alpha(vp.pml, 130);
             draw_wire_box_3d(
                 &clipped,
                 proj,
@@ -685,6 +693,7 @@ pub fn paint_3d_overlays(
                 egui::Stroke::new(1.0, col),
                 None,
                 col,
+                vp,
             );
         }
     }
@@ -693,7 +702,7 @@ pub fn paint_3d_overlays(
     if vis.pec_sheets {
         for pec in &overlay.pec_sheets {
             let is_hl = vis.highlighted == Some(OverlayHighlight::PecSheet(pec.index));
-            let col = if is_hl { hud::HIGHLIGHT } else { hud::PEC };
+            let col = if is_hl { vp.highlight } else { vp.pec };
             let width = if is_hl { 2.6 } else { 1.6 };
             let fill = with_alpha(col, if is_hl { 60 } else { 26 });
             let half_t = if is_hl { 0.16 } else { 0.08 };
@@ -709,6 +718,7 @@ pub fn paint_3d_overlays(
                 egui::Stroke::new(width, col),
                 lbl,
                 col,
+                vp,
             );
         }
     }
@@ -717,7 +727,7 @@ pub fn paint_3d_overlays(
     if vis.lumped_elements {
         for elem in &overlay.lumped_elements {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Lumped(elem.index));
-            let col = if is_hl { hud::HIGHLIGHT } else { hud::LUMPED };
+            let col = if is_hl { vp.highlight } else { vp.lumped };
             let width = if is_hl { 2.8 } else { 1.8 };
             let (min, max) = box_bounds_cells(elem.offset, elem.size);
             let tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
@@ -730,6 +740,7 @@ pub fn paint_3d_overlays(
                 egui::Stroke::new(width, col),
                 lbl,
                 col,
+                vp,
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, elem.size, col, is_hl);
         }
@@ -739,7 +750,7 @@ pub fn paint_3d_overlays(
     if vis.sources {
         for src in &overlay.sources {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Source(src.index));
-            let col = if is_hl { hud::HIGHLIGHT } else { hud::SOURCE };
+            let col = if is_hl { vp.highlight } else { vp.source };
             let width = if is_hl { 2.8 } else { 2.0 };
             let (min, max) = box_bounds_cells(src.offset, src.size);
             let tag = format!("Src#{}({:?})", src.index, src.direction);
@@ -752,6 +763,7 @@ pub fn paint_3d_overlays(
                 egui::Stroke::new(width, col),
                 lbl,
                 col,
+                vp,
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, src.size, col, is_hl);
         }
@@ -762,9 +774,9 @@ pub fn paint_3d_overlays(
         for probe in &overlay.probes {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Probe(probe.id));
             let col = if is_hl {
-                hud::HIGHLIGHT
+                vp.highlight
             } else {
-                hud::probe(probe.id)
+                vp.probe(probe.id)
             };
             let width = if is_hl { 2.8 } else { 1.6 };
             let (min, max) = box_bounds_cells(probe.offset, probe.size);
@@ -778,6 +790,7 @@ pub fn paint_3d_overlays(
                 egui::Stroke::new(width, col),
                 lbl,
                 col,
+                vp,
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, probe.size, col, is_hl);
         }
@@ -787,7 +800,7 @@ pub fn paint_3d_overlays(
     if vis.ntff_boxes {
         for ntff in &overlay.ntff_probes {
             let is_hl = vis.highlighted == Some(OverlayHighlight::Ntff(ntff.index));
-            let col = if is_hl { hud::HIGHLIGHT } else { hud::NTFF };
+            let col = if is_hl { vp.highlight } else { vp.ntff };
             let width = if is_hl { 2.8 } else { 1.8 };
             let (min, max) = box_bounds_cells(ntff.offset, ntff.size);
             let tag = format!("NTFF: {}", ntff.label);
@@ -800,19 +813,20 @@ pub fn paint_3d_overlays(
                 egui::Stroke::new(width, col),
                 lbl,
                 col,
+                vp,
             );
         }
     }
 
     // 7. Screen-anchored 3D X/Y/Z orientation triad (bottom-left)
     if vis.axes {
-        paint_axis_triad_3d(&clipped, proj);
+        paint_axis_triad_3d(&clipped, proj, vp);
     }
 }
 
 /// Paints a screen-anchored 3D orientation triad (`+X` red, `+Y` green, `+Z` blue) in the
 /// bottom-left corner of `proj.rect` using the camera's exact `(right, up, forward)` basis.
-fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
+fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D, vp: &ViewportPalette) {
     if proj.rect.width() < 96.0 || proj.rect.height() < 96.0 {
         return;
     }
@@ -821,15 +835,15 @@ fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
     painter.circle(
         center,
         bg_radius,
-        hud::PLATE,
-        egui::Stroke::new(1.0, hud::PLATE_BORDER),
+        vp.plate,
+        egui::Stroke::new(1.0, vp.plate_border),
     );
 
     let arm_len = 24.0_f32;
     let mut axes = [
-        ("X", Vector3::unit_x(), hud::AXIS_X),
-        ("Y", Vector3::unit_y(), hud::AXIS_Y),
-        ("Z", Vector3::unit_z(), hud::AXIS_Z),
+        ("X", Vector3::unit_x(), vp.axis_x),
+        ("Y", Vector3::unit_y(), vp.axis_y),
+        ("Z", Vector3::unit_z(), vp.axis_z),
     ];
     // Sort back-to-front by camera-forward depth so nearer axes draw on top.
     axes.sort_by(|a, b| {
@@ -858,7 +872,7 @@ fn paint_axis_triad_3d(painter: &egui::Painter, proj: &VolumeProjection3D) {
             color,
         );
     }
-    painter.circle_filled(center, 2.2, hud::TEXT_MUTED);
+    painter.circle_filled(center, 2.2, vp.text_muted);
 }
 
 // ---------------------------------------------------------------------------
@@ -917,12 +931,13 @@ fn paint_2d_box_overlay(
     show_labels: bool,
     on_slice_tag: &str,
     off_slice_tag: &str,
+    vp: &ViewportPalette,
 ) {
     let on_slice = intersects_z(offset[2], size[2], proj.z_slice);
     if !on_slice && !is_hl {
         return;
     }
-    let base = if is_hl { hud::HIGHLIGHT } else { base_color };
+    let base = if is_hl { vp.highlight } else { base_color };
     let col = if on_slice {
         base
     } else {
@@ -939,7 +954,7 @@ fn paint_2d_box_overlay(
     clipped.rect(r, 0.0, fill, egui::Stroke::new(stroke_w, col), egui::StrokeKind::Middle);
     if (show_labels || is_hl) && proj.rect.contains(r.center()) {
         let tag = if on_slice { on_slice_tag } else { off_slice_tag };
-        draw_tag(clipped, r.left_top() + egui::vec2(2.0, -14.0), tag, col);
+        draw_tag(clipped, r.left_top() + egui::vec2(2.0, -14.0), tag, col, vp);
     }
 }
 
@@ -953,6 +968,7 @@ pub fn paint_2d_overlays(
     proj: &SliceProjection2D<'_>,
     overlay: &SceneOverlay,
     vis: OverlayVisibility,
+    vp: &ViewportPalette,
 ) {
     let clipped = painter.with_clip_rect(proj.rect);
     let sz = overlay.metadata.grid_size;
@@ -965,7 +981,7 @@ pub fn paint_2d_overlays(
         let y1 = sz.y.saturating_sub(overlay.pml.y_pos);
         if x0 < x1 && y0 < y1 {
             let r = proj.project_cell_rect(x0, x1, y0, y1);
-            let col = with_alpha(hud::PML, 145);
+            let col = with_alpha(vp.pml, 145);
             clipped.rect_stroke(r, 0.0, egui::Stroke::new(1.2, col), egui::StrokeKind::Middle);
         }
     }
@@ -1013,7 +1029,7 @@ pub fn paint_2d_overlays(
                 }
             };
             if let Some(r) = rect_opt {
-                let base = if is_hl { hud::HIGHLIGHT } else { hud::PEC };
+                let base = if is_hl { vp.highlight } else { vp.pec };
                 let col = if on_slice {
                     base
                 } else {
@@ -1028,7 +1044,13 @@ pub fn paint_2d_overlays(
                     } else {
                         format!("PEC#{} [{z_note}]", pec.index)
                     };
-                    draw_tag(&clipped, r.left_top() + egui::vec2(2.0, -14.0), &tag, col);
+                    draw_tag(
+                        &clipped,
+                        r.left_top() + egui::vec2(2.0, -14.0),
+                        &tag,
+                        col,
+                        vp,
+                    );
                 }
             }
         }
@@ -1051,11 +1073,12 @@ pub fn paint_2d_overlays(
                 proj,
                 elem.offset,
                 elem.size,
-                hud::LUMPED,
+                vp.lumped,
                 is_hl,
                 vis.labels,
                 &on_tag,
                 &off_tag,
+                vp,
             );
         }
     }
@@ -1073,15 +1096,8 @@ pub fn paint_2d_overlays(
                 src.offset[2] + src.size[2].max(1),
             );
             paint_2d_box_overlay(
-                &clipped,
-                proj,
-                src.offset,
-                src.size,
-                hud::SOURCE,
-                is_hl,
-                vis.labels,
-                &on_tag,
-                &off_tag,
+                &clipped, proj, src.offset, src.size, vp.source, is_hl, vis.labels, &on_tag,
+                &off_tag, vp,
             );
         }
     }
@@ -1102,11 +1118,12 @@ pub fn paint_2d_overlays(
                 proj,
                 probe.offset,
                 probe.size,
-                hud::probe(probe.id),
+                vp.probe(probe.id),
                 is_hl,
                 vis.labels,
                 &on_tag,
                 &off_tag,
+                vp,
             );
         }
     }
@@ -1127,11 +1144,12 @@ pub fn paint_2d_overlays(
                 proj,
                 ntff.offset,
                 ntff.size,
-                hud::NTFF,
+                vp.ntff,
                 is_hl,
                 vis.labels,
                 &on_tag,
                 &off_tag,
+                vp,
             );
         }
     }
@@ -1160,6 +1178,7 @@ pub fn render_overlays_widget(
     overlay: &SceneOverlay,
     vis: &mut OverlayVisibility,
 ) {
+    let vp = ViewportPalette::of_ui(ui);
     ui.small("Click any row below to highlight its 3D / 2D bounding box if the layer is visible:");
     if vis.highlighted.is_some()
         && ui
@@ -1172,7 +1191,7 @@ pub fn render_overlays_widget(
     // 1. Field Probes
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Field Probes ({})", overlay.probes.len()))
-            .color(legible(ui, hud::probe(0)))
+            .color(vp.probe(0))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:probes_hdr"))
@@ -1198,12 +1217,12 @@ pub fn render_overlays_widget(
                     let target = OverlayHighlight::Probe(probe.id);
                     let is_hl = vis.highlighted == Some(target);
                     let col = if is_hl {
-                        hud::HIGHLIGHT
+                        vp.highlight
                     } else {
-                        hud::probe(probe.id)
+                        vp.probe(probe.id)
                     };
-                    let text = egui::RichText::new(format!("#{} {}", probe.id, probe.label))
-                        .color(legible(ui, col));
+                    let text =
+                        egui::RichText::new(format!("#{} {}", probe.id, probe.label)).color(col);
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.probes = true;
                         toggle_highlight(vis, target);
@@ -1226,7 +1245,7 @@ pub fn render_overlays_widget(
     // 2. Ntff Probes
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Ntff Probes ({})", overlay.ntff_probes.len()))
-            .color(legible(ui, hud::probe(0)))
+            .color(vp.probe(0))
             .strong(),
     )
     .id_salt(format!("{id_prefix}:ntff_probes_hdr"))
@@ -1251,12 +1270,12 @@ pub fn render_overlays_widget(
                     let target = OverlayHighlight::Probe(probe.index);
                     let is_hl = vis.highlighted == Some(target);
                     let col = if is_hl {
-                        hud::HIGHLIGHT
+                        vp.highlight
                     } else {
-                        hud::probe(probe.index)
+                        vp.probe(probe.index)
                     };
-                    let text = egui::RichText::new(format!("#{} {}", probe.index, probe.label))
-                        .color(legible(ui, col));
+                    let text =
+                        egui::RichText::new(format!("#{} {}", probe.index, probe.label)).color(col);
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.probes = true;
                         toggle_highlight(vis, target);
@@ -1278,7 +1297,7 @@ pub fn render_overlays_widget(
     // 3. Current Sources
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Current Sources ({})", overlay.sources.len()))
-            .color(legible(ui, hud::SOURCE))
+            .color(vp.source)
             .strong(),
     )
     .id_salt(format!("{id_prefix}:sources_hdr"))
@@ -1302,9 +1321,8 @@ pub fn render_overlays_widget(
                 for src in &overlay.sources {
                     let target = OverlayHighlight::Source(src.index);
                     let is_hl = vis.highlighted == Some(target);
-                    let col = if is_hl { hud::HIGHLIGHT } else { hud::SOURCE };
-                    let text =
-                        egui::RichText::new(format!("Src#{}", src.index)).color(legible(ui, col));
+                    let col = if is_hl { vp.highlight } else { vp.source };
+                    let text = egui::RichText::new(format!("Src#{}", src.index)).color(col);
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.sources = true;
                         toggle_highlight(vis, target);
@@ -1328,7 +1346,7 @@ pub fn render_overlays_widget(
     // 4. PEC Sheets
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("PEC Sheets ({})", overlay.pec_sheets.len()))
-            .color(legible(ui, hud::PEC))
+            .color(vp.pec)
             .strong(),
     )
     .id_salt(format!("{id_prefix}:pec_hdr"))
@@ -1352,9 +1370,8 @@ pub fn render_overlays_widget(
                 for pec in &overlay.pec_sheets {
                     let target = OverlayHighlight::PecSheet(pec.index);
                     let is_hl = vis.highlighted == Some(target);
-                    let col = if is_hl { hud::HIGHLIGHT } else { hud::PEC };
-                    let text =
-                        egui::RichText::new(format!("PEC#{}", pec.index)).color(legible(ui, col));
+                    let col = if is_hl { vp.highlight } else { vp.pec };
+                    let text = egui::RichText::new(format!("PEC#{}", pec.index)).color(col);
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.pec_sheets = true;
                         toggle_highlight(vis, target);
@@ -1369,9 +1386,12 @@ pub fn render_overlays_widget(
 
     // 5. Lumped RLC Elements
     egui::CollapsingHeader::new(
-        egui::RichText::new(format!("Lumped Elements ({})", overlay.lumped_elements.len()))
-            .color(legible(ui, hud::LUMPED))
-            .strong(),
+        egui::RichText::new(format!(
+            "Lumped Elements ({})",
+            overlay.lumped_elements.len()
+        ))
+        .color(vp.lumped)
+        .strong(),
     )
     .id_salt(format!("{id_prefix}:lumped_hdr"))
     .default_open(!overlay.lumped_elements.is_empty())
@@ -1394,9 +1414,8 @@ pub fn render_overlays_widget(
                 for elem in &overlay.lumped_elements {
                     let target = OverlayHighlight::Lumped(elem.index);
                     let is_hl = vis.highlighted == Some(target);
-                    let col = if is_hl { hud::HIGHLIGHT } else { hud::LUMPED };
-                    let text =
-                        egui::RichText::new(format!("Lmp#{}", elem.index)).color(legible(ui, col));
+                    let col = if is_hl { vp.highlight } else { vp.lumped };
+                    let text = egui::RichText::new(format!("Lmp#{}", elem.index)).color(col);
                     if ui.selectable_label(is_hl, text).clicked() {
                         vis.lumped_elements = true;
                         toggle_highlight(vis, target);

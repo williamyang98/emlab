@@ -632,7 +632,13 @@ impl VolumeViewer {
                     tan_half_fov: (0.5 * self.camera.field_of_view).tan(),
                     frame: crate::frame::WorldFrame::Cells,
                 };
-                paint_3d_overlays(ui.painter(), &proj, overlay, self.overlay_visibility);
+                paint_3d_overlays(
+                    ui.painter(),
+                    &proj,
+                    overlay,
+                    self.overlay_visibility,
+                    &crate::ui::ViewportPalette::DARK,
+                );
             }
         }
 

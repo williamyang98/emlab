@@ -647,6 +647,8 @@ impl SceneViewport {
         let (rect, response) = ui.allocate_exact_size(desired, egui::Sense::click_and_drag());
 
         if let Ok(mut composer) = self.composer.lock() {
+            // Follow egui's light/dark mode, which the theme picker and the web header set.
+            composer.set_viewport(crate::ui::ViewportPalette::of_ui(ui));
             if response.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta.y);
                 let zoom = ui.input(|i| i.zoom_delta());

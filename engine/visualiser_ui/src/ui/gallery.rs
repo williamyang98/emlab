@@ -5,7 +5,7 @@ use egui::{Color32, CornerRadius, Frame, Margin, Sense, Stroke, Theme, Ui, Vec2,
 
 use super::chrome::{card, chip, section_header, tab, tab_bar, toolbar_group};
 use super::theme::{
-    self, Palette, Tone, hud, icon_text, icons, progress_bar, tone_button, tone_label,
+    self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, tone_button, tone_label,
 };
 
 /// The interactive state behind the gallery's sample widgets.
@@ -186,7 +186,7 @@ fn palette_card(ui: &mut Ui, pal: &Palette) {
 fn colours_card(ui: &mut Ui) {
     let dark = ui.visuals().dark_mode;
     let border = Palette::of(dark).border_strong;
-    card(ui, Some("Tones, series and HUD"), |ui| {
+    card(ui, Some("Tones, series and viewport"), |ui| {
         ui.horizontal_wrapped(|ui| {
             for (tone, word) in [
                 (Tone::Pass, "PASS"),
@@ -204,31 +204,52 @@ fn colours_card(ui: &mut Ui) {
                 swatch(ui, theme::series(i, dark), border);
             }
         });
-        // The HUD colours sit on the viewport canvas, whatever the mode.
+        // The viewport palette of this mode, on its own scene background.
+        let vp = ViewportPalette::of(dark);
+        let rgb = |c: [f32; 4]| {
+            let [r, g, b, _] = c.map(|v| (v.clamp(0.0, 1.0) * 255.0).round() as u8);
+            Color32::from_rgb(r, g, b)
+        };
         Frame::new()
-            .fill(hud::CANVAS)
+            .fill(vp.canvas())
             .corner_radius(4)
             .inner_margin(Margin::same(6))
             .show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     for color in [
-                        hud::TEXT,
-                        hud::TEXT_MUTED,
-                        hud::AXIS_X,
-                        hud::AXIS_Y,
-                        hud::AXIS_Z,
-                        hud::HIGHLIGHT,
-                        hud::SOURCE,
-                        hud::PEC,
-                        hud::LUMPED,
-                        hud::NTFF,
-                        hud::PML,
+                        vp.text,
+                        vp.text_muted,
+                        vp.axis_x,
+                        vp.axis_y,
+                        vp.axis_z,
+                        vp.highlight,
+                        vp.source,
+                        vp.pec,
+                        vp.lumped,
+                        vp.ntff,
+                        vp.pml,
                     ] {
-                        swatch(ui, color, hud::PLATE_BORDER);
+                        swatch(ui, color, vp.plate_border);
                     }
                     for id in 0..8 {
-                        swatch(ui, hud::probe(id), hud::PLATE_BORDER);
+                        swatch(ui, vp.probe(id), vp.plate_border);
                     }
+                    for color in [
+                        vp.slice_neutral,
+                        vp.slice_material_low,
+                        vp.slice_material_high,
+                        vp.slice_border,
+                    ] {
+                        swatch(ui, rgb(color), vp.plate_border);
+                    }
+                    Frame::new()
+                        .fill(vp.plate)
+                        .stroke(Stroke::new(1.0, vp.plate_border))
+                        .corner_radius(3)
+                        .inner_margin(Margin::symmetric(4, 1))
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new("plate").small().color(vp.text));
+                        });
                 });
             });
     });

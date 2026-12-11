@@ -1,6 +1,5 @@
 //! The workbench look: one [`Palette`] per light/dark mode, the egui [`Style`] built from it,
-//! and the colours that never change because they are drawn over the always-dark 3D viewport
-//! ([`hud`]).
+//! and one [`ViewportPalette`] per mode for the 3D scene, its shaders and the HUD over it.
 //!
 //! Hosts call [`install`] once on their `egui::Context`. Widgets then pick colours by role
 //! (`Palette::of_ui(ui).text_muted`, [`Tone::Pass`], [`series`]) and never by RGB.
@@ -348,8 +347,8 @@ pub fn with_alpha(color: Color32, alpha: u8) -> Color32 {
     Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
-/// `color`, darkened in light mode so a colour picked for the dark viewport (a [`hud`] colour)
-/// still reads as text on a light panel.
+/// `color`, darkened in light mode so a colour picked for a dark background (a gizmo or
+/// material colour) still reads as text on a light panel.
 pub fn legible(ui: &Ui, color: Color32) -> Color32 {
     if ui.visuals().dark_mode {
         color
@@ -358,38 +357,69 @@ pub fn legible(ui: &Ui, color: Color32) -> Color32 {
     }
 }
 
-/// Fixed colours for things painted over the 3D viewport and other always-dark canvases.
-/// They do not follow the light/dark mode because the canvas behind them does not.
-pub mod hud {
-    use egui::Color32;
-
-    /// The background of the 3D viewers when nothing is drawn yet.
-    pub const CANVAS: Color32 = Color32::from_rgb(17, 19, 26);
+/// Colours for the 3D viewport and everything drawn over it: the scene background, the
+/// shaders' neutral and accent colours, the egui HUD (text plates, axis triad, colour bars) and
+/// the setup overlay elements. One per light/dark mode, like [`Palette`].
+///
+/// The scene renders to an `Unorm` target, so `[f32; 4]` colours are display values, not linear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViewportPalette {
+    /// Behind the 3D scene, and the neutral (zero) colour of the volume's diverging colour map.
+    pub background: [f32; 4],
+    /// Zero-field colour of the 2D slice.
+    pub slice_neutral: [f32; 4],
+    /// Low and high ends of the slice's material (eps_r, mu_r, sigma) ramp.
+    pub slice_material_low: [f32; 4],
+    pub slice_material_high: [f32; 4],
+    /// The thin frame around the slice plane.
+    pub slice_border: [f32; 4],
     /// Translucent plate behind text, colour bars and the axis triad.
-    pub const PLATE: Color32 = Color32::from_rgba_unmultiplied_const(12, 15, 22, 190);
-    pub const PLATE_BORDER: Color32 = Color32::from_rgba_unmultiplied_const(110, 125, 150, 90);
-    pub const TEXT: Color32 = Color32::from_rgb(225, 232, 246);
-    pub const TEXT_MUTED: Color32 = Color32::from_rgb(180, 190, 210);
+    pub plate: Color32,
+    pub plate_border: Color32,
+    pub text: Color32,
+    pub text_muted: Color32,
     /// Outline around colour bars.
-    pub const COLORBAR_FRAME: Color32 = Color32::from_rgb(130, 140, 160);
+    pub colorbar_frame: Color32,
     /// Reference rings and other guide lines in 3D.
-    pub const GUIDE: Color32 = Color32::from_rgba_unmultiplied_const(150, 165, 195, 75);
-
-    pub const AXIS_X: Color32 = Color32::from_rgb(245, 92, 92);
-    pub const AXIS_Y: Color32 = Color32::from_rgb(92, 232, 125);
-    pub const AXIS_Z: Color32 = Color32::from_rgb(92, 168, 255);
-
+    pub guide: Color32,
+    pub axis_x: Color32,
+    pub axis_y: Color32,
+    pub axis_z: Color32,
     /// The overlay element the user picked.
-    pub const HIGHLIGHT: Color32 = Color32::from_rgb(255, 255, 110);
-    pub const SOURCE: Color32 = Color32::from_rgb(255, 92, 128);
-    pub const PEC: Color32 = Color32::from_rgb(165, 215, 255);
-    pub const LUMPED: Color32 = Color32::from_rgb(255, 196, 64);
-    pub const NTFF: Color32 = Color32::from_rgb(0, 229, 255);
-    pub const PML: Color32 = Color32::from_rgb(160, 130, 220);
+    pub highlight: Color32,
+    pub source: Color32,
+    pub pec: Color32,
+    pub lumped: Color32,
+    pub ntff: Color32,
+    pub pml: Color32,
+    probes: [Color32; 8],
+    /// Whether gizmo colours, picked for a dark scene, are darkened by [`Self::ink`].
+    darken_ink: bool,
+}
 
-    /// Colour of probe `id`, stable across the viewport and the overlay inspector.
-    pub fn probe(id: usize) -> Color32 {
-        const PROBES: [Color32; 8] = [
+impl ViewportPalette {
+    pub const DARK: ViewportPalette = ViewportPalette {
+        background: [0.02, 0.03, 0.06, 1.0],
+        slice_neutral: [0.06, 0.08, 0.13, 1.0],
+        slice_material_low: [0.08, 0.10, 0.15, 1.0],
+        slice_material_high: [0.25, 0.80, 0.95, 1.0],
+        slice_border: [0.55, 0.85, 1.0, 1.0],
+        plate: Color32::from_rgba_unmultiplied_const(12, 15, 22, 190),
+        plate_border: Color32::from_rgba_unmultiplied_const(110, 125, 150, 90),
+        text: Color32::from_rgb(225, 232, 246),
+        text_muted: Color32::from_rgb(180, 190, 210),
+        colorbar_frame: Color32::from_rgb(130, 140, 160),
+        guide: Color32::from_rgba_unmultiplied_const(150, 165, 195, 75),
+        axis_x: Color32::from_rgb(245, 92, 92),
+        axis_y: Color32::from_rgb(92, 232, 125),
+        axis_z: Color32::from_rgb(92, 168, 255),
+        highlight: Color32::from_rgb(255, 255, 110),
+        source: Color32::from_rgb(255, 92, 128),
+        pec: Color32::from_rgb(165, 215, 255),
+        lumped: Color32::from_rgb(255, 196, 64),
+        ntff: Color32::from_rgb(0, 229, 255),
+        pml: Color32::from_rgb(160, 130, 220),
+        probes: [
             Color32::from_rgb(0, 229, 255),   // cyan
             Color32::from_rgb(80, 250, 123),  // mint green
             Color32::from_rgb(255, 184, 108), // peach/amber
@@ -398,8 +428,75 @@ pub mod hud {
             Color32::from_rgb(139, 233, 253), // sky
             Color32::from_rgb(255, 121, 198), // pink
             Color32::from_rgb(100, 221, 160), // seafoam
-        ];
-        PROBES[id % PROBES.len()]
+        ],
+        darken_ink: false,
+    };
+
+    pub const LIGHT: ViewportPalette = ViewportPalette {
+        background: [0.925, 0.937, 0.957, 1.0],
+        slice_neutral: [0.80, 0.83, 0.88, 1.0],
+        slice_material_low: [0.85, 0.87, 0.91, 1.0],
+        slice_material_high: [0.0, 0.45, 0.70, 1.0],
+        slice_border: [0.10, 0.45, 0.85, 1.0],
+        plate: Color32::from_rgba_unmultiplied_const(255, 255, 255, 215),
+        plate_border: Color32::from_rgba_unmultiplied_const(60, 70, 90, 70),
+        text: Color32::from_rgb(25, 30, 40),
+        text_muted: Color32::from_rgb(70, 78, 92),
+        colorbar_frame: Color32::from_rgb(90, 100, 115),
+        guide: Color32::from_rgba_unmultiplied_const(60, 75, 100, 90),
+        axis_x: Color32::from_rgb(205, 45, 45),
+        axis_y: Color32::from_rgb(25, 150, 60),
+        axis_z: Color32::from_rgb(35, 100, 210),
+        highlight: Color32::from_rgb(245, 120, 0),
+        source: Color32::from_rgb(215, 30, 85),
+        pec: Color32::from_rgb(40, 110, 200),
+        lumped: Color32::from_rgb(165, 110, 0),
+        ntff: Color32::from_rgb(0, 150, 180),
+        pml: Color32::from_rgb(115, 75, 195),
+        probes: [
+            Color32::from_rgb(0, 150, 185),
+            Color32::from_rgb(20, 160, 70),
+            Color32::from_rgb(210, 110, 20),
+            Color32::from_rgb(125, 80, 210),
+            Color32::from_rgb(150, 150, 0),
+            Color32::from_rgb(0, 130, 200),
+            Color32::from_rgb(205, 50, 140),
+            Color32::from_rgb(0, 150, 110),
+        ],
+        darken_ink: true,
+    };
+
+    pub fn of(dark_mode: bool) -> &'static ViewportPalette {
+        if dark_mode { &Self::DARK } else { &Self::LIGHT }
+    }
+
+    /// The viewport palette for the current light/dark visuals of `ui`.
+    pub fn of_ui(ui: &Ui) -> &'static ViewportPalette {
+        Self::of(ui.visuals().dark_mode)
+    }
+
+    /// The scene background as an egui colour, for empty viewers and swatches.
+    pub fn canvas(&self) -> Color32 {
+        let [r, g, b, _] = self
+            .background
+            .map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
+        Color32::from_rgb(r, g, b)
+    }
+
+    /// Colour of probe `id`, stable across the viewport and the overlay inspector.
+    pub fn probe(&self, id: usize) -> Color32 {
+        self.probes[id % self.probes.len()]
+    }
+
+    /// A gizmo colour (display RGBA in `0..1`, picked for a dark scene) made readable on this
+    /// background: unchanged on dark, darkened on light. Alpha is kept.
+    pub fn ink(&self, rgba: [f32; 4]) -> [f32; 4] {
+        if self.darken_ink {
+            let [r, g, b, a] = rgba;
+            [r * 0.55, g * 0.55, b * 0.55, a]
+        } else {
+            rgba
+        }
     }
 }
 

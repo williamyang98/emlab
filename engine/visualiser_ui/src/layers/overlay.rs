@@ -12,7 +12,7 @@ use crate::{
     camera::Camera3D,
     frame::WorldFrame,
     overlays::{OverlayVisibility, SceneOverlay, paint_3d_overlays},
-    ui::theme::hud,
+    ui::theme::ViewportPalette,
 };
 
 struct HeadlessEguiCache {
@@ -55,6 +55,8 @@ pub struct OverlayLayer {
     pub visibility: OverlayVisibility,
     /// Optional `(floor_db, ceil_db, peak_dbi)` colorbar badge painted in the bottom-right corner.
     pub lobe_colorbar: Option<(f64, f64, f64)>,
+    /// HUD and overlay colours (synced by [`super::SceneComposer`]).
+    pub viewport: ViewportPalette,
     egui_cache: Option<HeadlessEguiCache>,
 }
 
@@ -69,6 +71,7 @@ impl Default for OverlayLayer {
             scene_overlay: None,
             visibility: OverlayVisibility::default(),
             lobe_colorbar: None,
+            viewport: ViewportPalette::DARK,
             egui_cache: None,
         }
     }
@@ -82,10 +85,10 @@ impl OverlayLayer {
         }
         if let Some(overlay) = &self.scene_overlay {
             let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
-            paint_3d_overlays(painter, &proj, overlay, self.visibility);
+            paint_3d_overlays(painter, &proj, overlay, self.visibility, &self.viewport);
         }
         if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {
-            paint_lobe_colorbar(painter, rect, floor_db, ceil_db, peak_dbi);
+            paint_lobe_colorbar(painter, rect, floor_db, ceil_db, peak_dbi, &self.viewport);
         }
     }
 }
@@ -128,10 +131,10 @@ impl FieldRenderShader for OverlayLayer {
         ));
         if let Some(overlay) = &self.scene_overlay {
             let proj = self.frame.overlay_projection(&self.camera, overlay.metadata.grid_size, rect);
-            paint_3d_overlays(&painter, &proj, overlay, self.visibility);
+            paint_3d_overlays(&painter, &proj, overlay, self.visibility, &self.viewport);
         }
         if let Some((floor_db, ceil_db, peak_dbi)) = self.lobe_colorbar {
-            paint_lobe_colorbar(&painter, rect, floor_db, ceil_db, peak_dbi);
+            paint_lobe_colorbar(&painter, rect, floor_db, ceil_db, peak_dbi, &self.viewport);
         }
         let mut full_output = cache.ctx.end_pass();
         let paint_jobs = cache
@@ -202,6 +205,7 @@ fn paint_lobe_colorbar(
     floor_db: f64,
     ceil_db: f64,
     peak_dbi: f64,
+    vp: &ViewportPalette,
 ) {
     let bar_w = 12.0;
     let bar_h = (rect.height() * 0.30).clamp(72.0, 150.0);
@@ -216,14 +220,14 @@ fn paint_lobe_colorbar(
     painter.rect_filled(
         bg_rect,
         4.0,
-        hud::PLATE,
+        vp.plate,
     );
     painter.text(
         egui::pos2(bg_rect.right() - 6.0, bg_rect.top() + 5.0),
         egui::Align2::RIGHT_TOP,
         format!("Lobe {:+.1} dBi", peak_dbi),
         egui::FontId::monospace(10.0),
-        hud::TEXT,
+        vp.text,
     );
 
     let segments = 24usize;
@@ -241,7 +245,7 @@ fn paint_lobe_colorbar(
     painter.rect_stroke(
         bar_rect,
         1.0,
-        egui::Stroke::new(1.0, hud::COLORBAR_FRAME),
+        egui::Stroke::new(1.0, vp.colorbar_frame),
         egui::StrokeKind::Outside,
     );
 
@@ -254,7 +258,7 @@ fn paint_lobe_colorbar(
             egui::Align2::LEFT_CENTER,
             format!("{val_db:+.0}"),
             egui::FontId::monospace(9.5),
-            hud::TEXT_MUTED,
+            vp.text_muted,
         );
     }
 }

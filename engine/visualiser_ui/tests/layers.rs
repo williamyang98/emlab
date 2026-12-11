@@ -233,3 +233,67 @@ fn metres_frame_matches_cells_on_a_uniform_grid() {
         );
     });
 }
+
+/// The light viewport palette reaches the scene clear and the slice shader: with no field, a
+/// solid slice over the light background has no dark pixels (the old hard-coded neutral was
+/// near black), and the slice plane is the palette's neutral colour.
+#[test]
+fn light_viewport_palette_reaches_the_background_and_slice() {
+    use visualiser_ui::ui::ViewportPalette;
+    pollster::block_on(async {
+        let ctx = get_test_context().await;
+        let stream = ctx.stream(Some("light_viewport_test"));
+        let setup =
+            DiscreteScene::uniform(Vector3::new(12, 12, 12), Vector3::new(1e-3, 1e-3, 1e-3))
+                .unwrap();
+        let sim = setup.bake_simulation(stream).unwrap();
+
+        let target = RenderTarget::rgba8(&ctx, 160, 120).unwrap();
+        let mut composer = SceneComposer::default_3d();
+        composer.set_viewport(&ViewportPalette::LIGHT);
+        composer.fit_camera_to_grid(sim.size());
+        for layer in &mut composer.layers {
+            match layer {
+                SceneLayer::Slice3D(s) => {
+                    s.visible = true;
+                    s.opacity = 1.0;
+                    s.xray_transparency = false;
+                }
+                SceneLayer::Overlay(o) => o.visible = false,
+                _ => {}
+            }
+        }
+
+        sim.render(&mut composer, &target).unwrap();
+        let img = target.read_to_cpu(&sim.stream()).unwrap().await.unwrap();
+        let to_u8 = |c: [f32; 4]| c.map(|v| (v * 255.0).round() as i32);
+        let near = |px: &[u8], c: [i32; 4]| (0..3).all(|i| (px[i] as i32 - c[i]).abs() <= 3);
+
+        let bg = to_u8(ViewportPalette::LIGHT.background);
+        let corner = &img.pixels[..4];
+        assert!(
+            near(corner, bg),
+            "corner {corner:?} is not the light background"
+        );
+        let darkest = img
+            .pixels
+            .chunks_exact(4)
+            .map(|px| px[..3].iter().copied().max().unwrap())
+            .min()
+            .unwrap();
+        assert!(
+            darkest >= 150,
+            "a pixel is too dark for the light viewport: {darkest}"
+        );
+        let neutral = to_u8(ViewportPalette::LIGHT.slice_neutral);
+        let on_slice = img
+            .pixels
+            .chunks_exact(4)
+            .filter(|px| near(px, neutral))
+            .count();
+        assert!(
+            on_slice > 500,
+            "only {on_slice} pixels show the slice's light neutral"
+        );
+    });
+}

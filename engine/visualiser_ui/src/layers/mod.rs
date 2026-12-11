@@ -35,6 +35,7 @@ use crate::{
     report::RadiationPattern3D,
     scene_pack::grid_bounds_f32,
     shaders::VIEW_DEPTH_FORMAT,
+    ui::theme::ViewportPalette,
 };
 
 /// One layer in a [`SceneComposer`] stack.
@@ -185,7 +186,11 @@ impl FieldRenderShader for SceneLayer {
 /// at the bottom, last index on top).
 pub struct SceneComposer {
     pub camera: Camera3D,
+    /// The scene's clear colour, also the volume's zero-field colour. Set by
+    /// [`Self::set_viewport`]; a custom value set afterwards is kept.
     pub background: [f32; 4],
+    /// Colours of the slice, HUD, overlay and gizmos, synced to every layer before rendering.
+    pub viewport: ViewportPalette,
     pub layers: Vec<SceneLayer>,
     /// Where cells sit in the camera's world, shared by every layer. The geometry layers need
     /// [`WorldFrame::Metres`] to line up with the field layers.
@@ -209,7 +214,8 @@ impl SceneComposer {
     pub fn default_3d() -> Self {
         Self {
             camera: Camera3D::default(),
-            background: [0.02, 0.03, 0.06, 1.0],
+            background: ViewportPalette::DARK.background,
+            viewport: ViewportPalette::DARK,
             layers: vec![
                 SceneLayer::Volume(VolumeLayer::default()),
                 SceneLayer::Slice3D(Slice3DLayer::default()),
@@ -320,7 +326,18 @@ impl SceneComposer {
         }
     }
 
-    /// Syncs the shared camera and lobe colorbar range across all layers before rendering.
+    /// Switches the scene to `viewport`'s colours: its background, and (at the next render) the
+    /// slice, HUD, overlay and gizmo colours of every layer. Cheap enough to call every frame;
+    /// the interactive viewport calls it with the palette of egui's current theme.
+    pub fn set_viewport(&mut self, viewport: &ViewportPalette) {
+        if self.viewport != *viewport {
+            self.viewport = *viewport;
+            self.background = viewport.background;
+        }
+    }
+
+    /// Syncs the shared camera, colours and lobe colorbar range across all layers before
+    /// rendering.
     fn sync_layers(&mut self) {
         let mut lobe_colorbar = None;
         for layer in &self.layers {
@@ -336,8 +353,18 @@ impl SceneComposer {
             layer.set_camera(self.camera);
             layer.set_clear_color(None);
             layer.set_frame(&self.frame);
-            if let SceneLayer::Overlay(o) = layer {
-                o.lobe_colorbar = lobe_colorbar;
+            match layer {
+                // The volume fades zero field to the background it is composited over.
+                SceneLayer::Volume(l) => l.background = self.background,
+                SceneLayer::Slice3D(l) => l.viewport = self.viewport,
+                SceneLayer::Overlay(o) => {
+                    o.lobe_colorbar = lobe_colorbar;
+                    o.viewport = self.viewport;
+                }
+                SceneLayer::Gizmos(g) => g.viewport = self.viewport,
+                SceneLayer::Geometry(l) => l.background = self.background,
+                SceneLayer::Mesh(l) => l.background = self.background,
+                SceneLayer::Lobe3D(_) => {}
             }
         }
     }
