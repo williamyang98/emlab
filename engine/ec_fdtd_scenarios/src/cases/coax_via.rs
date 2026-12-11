@@ -33,7 +33,7 @@ use std::sync::Mutex;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     Aabb, ContinuousScene, LumpedPortHandle, Material, Measure, MeshReport, Mesher, PortId,
-    ProbeId, ScaledProbe, Shape,
+    ProbeId, ScaledProbe, Shape, ShapeId,
     cpml::PmlConfig,
     probes::ProbeHandle,
     runner::{DiscreteScene, SourceHandle},
@@ -100,6 +100,8 @@ pub struct CoaxViaGeometry {
     pub port1: PortId,
     /// The matched port at the end of the bottom microstrip.
     pub port2: PortId,
+    /// The round pads on the top and bottom layers.
+    pub pads: [ShapeId; 2],
     /// Barrel-to-stitching-via voltages on the two planes in the core, along
     /// [`VOLTAGE_PATHS`].
     pub coax_v: [[ProbeId; 4]; 2],
@@ -114,8 +116,11 @@ impl CoaxViaSpec {
     /// Dielectric between the two ground planes: the coaxial section's length.
     pub const CORE_M: f64 = 3.2e-3;
     pub const BARREL_RADIUS_M: f64 = 0.2e-3;
-    /// Side of the square pad where the via meets each microstrip.
-    pub const PAD_M: f64 = 0.8e-3;
+    /// Diameter of the round pad where the via meets each microstrip.
+    pub const PAD_DIAMETER_M: f64 = 0.8e-3;
+    /// Copper thickness of each pad (about 1.4 oz), on meshes that can hold it; see
+    /// [`Self::pad_thickness_m`].
+    pub const PAD_THICKNESS_M: f64 = 0.05e-3;
     /// Radius of the clearance cut in both ground planes around the barrel.
     pub const ANTIPAD_RADIUS_M: f64 = 0.7e-3;
     /// Radius of the circle the stitching vias' centres sit on.
@@ -159,6 +164,15 @@ impl CoaxViaSpec {
 
     fn z_step_m(&self) -> f64 {
         self.resolution_m.max(Self::MIN_Z_STEP_M)
+    }
+
+    /// Thickness of the pads on this mesh. A pad is a solid cylinder, so it needs a whole cell
+    /// across its thickness to exist at all, and thinner than the `z` cells there it would put
+    /// sliver cells (and the time step that goes with them) into the coarse meshes. So it is
+    /// [`Self::PAD_THICKNESS_M`] or one `z` cell, whichever is thicker: copper-thin on the two
+    /// finest meshes, one cell thick on the coarser ones.
+    pub fn pad_thickness_m(&self) -> f64 {
+        Self::PAD_THICKNESS_M.max(self.z_step_m())
     }
 
     /// `z` of the four copper layers, bottom to top: `[L4, L3, L2, L1]`.
@@ -305,14 +319,17 @@ impl CoaxViaSpec {
             Shape::sheet_xy(l4, (vx, Self::PORT2_X_M), (y0, y1)),
         );
         scene.label(bottom, "trace_bottom");
-        let p = 0.5 * Self::PAD_M;
-        for (z, name) in [(l1, "pad_top"), (l4, "pad_bottom")] {
+        // Round pads: thin solid cylinders sitting on the outside of each trace, so the trace's
+        // sheet is the pad's inner face.
+        let t = self.pad_thickness_m();
+        let pads = [(l1 + 0.5 * t, "pad_top"), (l4 - 0.5 * t, "pad_bottom")].map(|(z, name)| {
             let id = scene.add(
                 Material::pec(),
-                Shape::sheet_xy(z, (vx - p, vx + p), (yc - p, yc + p)),
+                Shape::cylinder(Axis3D::Z, [vx, yc, z], 0.5 * Self::PAD_DIAMETER_M, t),
             );
             scene.label(id, name);
-        }
+            id
+        });
 
         let id = scene.add(
             Material::pec(),
@@ -389,6 +406,7 @@ impl CoaxViaSpec {
             scene,
             port1,
             port2,
+            pads,
             coax_v,
             coax_i,
         }
@@ -409,7 +427,8 @@ impl CoaxViaSpec {
     ///
     /// Every cylinder anchors grid lines at its bounding box, and the eight stitching vias put
     /// some of them within a few microns of each other: anchors closer than 40% of a cell merge,
-    /// so the coarse meshes do not inherit sliver cells (and the finest one's time step).
+    /// so the coarse meshes do not inherit sliver cells (and the finest one's time step). The
+    /// pads are at least one `z` cell thick, so their two faces never merge.
     pub fn mesher(&self) -> Mesher {
         let r = self.resolution_m;
         let rz = self.z_step_m();
@@ -865,6 +884,14 @@ impl Scenario for CoaxViaScenario {
                     CoaxViaSpec::RODS,
                     2e3 * CoaxViaSpec::ROD_RADIUS_M,
                     2e3 * CoaxViaSpec::CAGE_RADIUS_M
+                ),
+            ),
+            InfoRow::new(
+                "Pads",
+                format!(
+                    "Ø{:.2} mm round, {:.0} µm thick",
+                    CoaxViaSpec::PAD_DIAMETER_M * 1e3,
+                    self.spec.pad_thickness_m() * 1e6
                 ),
             ),
             InfoRow::new(

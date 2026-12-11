@@ -7,6 +7,7 @@
 //! on the reflectometer trace. Across meshes the via's error must close in as the staircased
 //! barrel gains cells, and extrapolate to the 2D solve.
 
+use cgmath::Vector3;
 use ec_fdtd_scenarios::{
     ScenarioConfig, ScenarioId,
     cases::coax_via::{CoaxViaSpec, coax_via_checks, extrapolated_coax_z0},
@@ -18,7 +19,7 @@ use gpu_common::tests::get_test_context;
 fn every_mesh_puts_the_barrel_stitching_vias_and_probes_on_the_grid() {
     for r in CoaxViaSpec::SWEEP_M {
         let spec = CoaxViaSpec::new(r);
-        let (_, discrete, report) = spec.compile().unwrap_or_else(|e| panic!("{r}: {e}"));
+        let (geom, discrete, report) = spec.compile().unwrap_or_else(|e| panic!("{r}: {e}"));
         let size = report.grid.size;
         println!(
             "{:<40} {:>4} x {:>4} x {:>4} = {:>9} cells, dt = {:.1} fs",
@@ -36,6 +37,25 @@ fn every_mesh_puts_the_barrel_stitching_vias_and_probes_on_the_grid() {
             .filter(|w| !w.contains("PML clearance"))
             .collect();
         assert!(unexpected.is_empty(), "{}: {unexpected:?}", spec.label());
+
+        // Each thin pad keeps its own layer of metal cells, inside its radius.
+        let (vx, yc) = CoaxViaSpec::via_centre();
+        let [l4, _, _, l1] = CoaxViaSpec::layers_z();
+        let t = spec.pad_thickness_m();
+        for (pad, z) in geom.pads.into_iter().zip([l1 + 0.5 * t, l4 - 0.5 * t]) {
+            let cell = report
+                .grid
+                .cell_at(Vector3::new(vx + 0.25e-3, yc, z))
+                .unwrap();
+            assert_eq!(
+                report.owner(cell),
+                Some(pad),
+                "{}: pad {pad:?}",
+                spec.label()
+            );
+            let dz = report.grid.spacing.z[cell.z];
+            assert!((dz - t).abs() < 0.05 * t, "{}: {dz} vs {t}", spec.label());
+        }
     }
 }
 
