@@ -100,6 +100,8 @@ impl SimSource for ScenarioDriver {
         if steps == 0 {
             return;
         }
+        // Before stepping, so a run's first steps land inside its profiler session.
+        self.sync_profile_session();
 
         // In suite mode, wait cleanly for the final readback of the current scenario before
         // advancing to the next scenario.
@@ -218,6 +220,7 @@ impl SimSource for ScenarioDriver {
 
     fn poll(&mut self) -> SourceEvents {
         let updated = self.poll_readback();
+        self.sync_profile_session();
         let awaiting_suite_readback = self
             .suite_runner
             .as_ref()
@@ -225,6 +228,35 @@ impl SimSource for ScenarioDriver {
         SourceEvents {
             repaint: updated || awaiting_suite_readback,
             grid_replaced: std::mem::take(&mut self.grid_rebind_needed),
+        }
+    }
+}
+
+impl ScenarioDriver {
+    /// Whether a run is in progress: stepping, or waiting for its final probe and far-field
+    /// readbacks.
+    fn run_active(&self) -> bool {
+        self.is_running
+            || self.needs_final_flush
+            || !self.pending_flush_tickets.is_empty()
+            || !self.pending_ntff_tickets.is_empty()
+            || self
+                .suite_runner
+                .as_ref()
+                .is_some_and(|r| r.awaiting_final_readback)
+    }
+
+    /// Keeps one profiler session open per run, so the profiler panel can keep each run's
+    /// capture (and, if asked, record only during runs). A suite opens one per scenario.
+    fn sync_profile_session(&mut self) {
+        let active = self.run_active();
+        let current = self.profile_session.as_ref().map(|(id, _)| *id);
+        if current.is_some() && (!active || current != Some(self.selected_id)) {
+            self.profile_session = None;
+        }
+        if active && self.profile_session.is_none() {
+            let name = self.status().title;
+            self.profile_session = Some((self.selected_id, gpu_common::profiler::session(name)));
         }
     }
 }

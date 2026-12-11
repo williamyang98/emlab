@@ -107,6 +107,8 @@ pub struct ScenarioDriver {
     overlay: SceneOverlay,
     /// The active config's declared scene, compiled on first request.
     scene_geometry: Option<(ScenarioConfig, Option<Arc<SceneGeometry>>)>,
+    /// The profiler session marking the current run, and the scenario it is for.
+    profile_session: Option<(ScenarioId, gpu_common::profiler::ProfileSession)>,
 }
 
 impl ScenarioDriver {
@@ -168,6 +170,7 @@ impl ScenarioDriver {
             suite_filter: SuiteFilter::All,
             overlay,
             scene_geometry: None,
+            profile_session: None,
         })
     }
 

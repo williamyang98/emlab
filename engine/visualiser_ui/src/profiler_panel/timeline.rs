@@ -1,6 +1,9 @@
 //! CPU threads and GPU streams on one time axis.
 
+use std::collections::HashMap;
+
 use egui::{Align2, Color32, FontId, Rect, Sense, Stroke, Ui, pos2, vec2};
+use gpu_common::profiler::{DeviceUtilisation, GpuIdleGap, IdleCause, WaitRecord};
 
 use super::{ScopeColors, history::ProfileHistory, text_on, time_label};
 use crate::ui::{Palette, with_alpha};
@@ -11,6 +14,8 @@ const GUTTER_W: f32 = 150.0;
 const RULER_H: f32 = 20.0;
 /// Narrowest visible range, in nanoseconds.
 const MIN_RANGE_NS: f64 = 1_000.0;
+/// Width of one column of the utilisation strip, in points.
+const STRIP_COLUMN_W: f32 = 2.0;
 
 /// Which part of the timeline is shown.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -61,14 +66,26 @@ pub fn tick_step(width_ns: f64, target: f64) -> f64 {
 }
 
 enum Lane {
-    Cpu { lane: u32, name: String, rows: usize },
-    Gpu { device: u32, stream: std::sync::Arc<str> },
+    /// A thread's scopes, one row per depth, then a row of its waits for the GPU if it has any.
+    Cpu {
+        lane: u32,
+        name: String,
+        rows: usize,
+        waits: bool,
+    },
+    /// A device's utilisation strip.
+    Device { device: u32 },
+    Gpu {
+        device: u32,
+        stream: std::sync::Arc<str>,
+    },
 }
 
 impl Lane {
     fn rows(&self) -> usize {
         match self {
-            Lane::Cpu { rows, .. } => *rows,
+            Lane::Cpu { rows, waits, .. } => *rows + usize::from(*waits),
+            Lane::Device { .. } => 1,
             // Submissions, then passes.
             Lane::Gpu { .. } => 2,
         }
@@ -79,6 +96,120 @@ impl Lane {
 struct Hovered {
     title: String,
     lines: Vec<String>,
+    /// A wait to outline: the one an idle gap is blamed on.
+    highlight: Option<WaitRecord>,
+}
+
+impl Hovered {
+    fn new(title: impl Into<String>, lines: Vec<String>) -> Self {
+        Self {
+            title: title.into(),
+            lines,
+            highlight: None,
+        }
+    }
+}
+
+/// The colour an idle cause is drawn in.
+pub fn cause_color(cause: IdleCause, palette: &Palette) -> Color32 {
+    match cause {
+        IdleCause::SyncStall => palette.fail,
+        IdleCause::Queued => palette.warn,
+        IdleCause::Starved => with_alpha(palette.text_muted, 110),
+    }
+}
+
+/// The colour busy GPU time is drawn in.
+pub fn busy_color(palette: &Palette) -> Color32 {
+    with_alpha(palette.pass, 190)
+}
+
+/// Tooltip lines for an idle gap.
+pub fn gap_lines(gap: &GpuIdleGap) -> Vec<String> {
+    let mut lines = vec![
+        gap.cause.label().to_owned(),
+        format!(
+            "after submission {}, until submission {}",
+            gap.before, gap.after
+        ),
+    ];
+    match (&gap.wait, gap.cause) {
+        (Some(w), _) => {
+            let mut line = format!(
+                "{} {} in {} for {}",
+                w.lane_name,
+                if w.wait.blocking {
+                    "blocked"
+                } else {
+                    "awaited"
+                },
+                w.wait.what,
+                time_label((w.wait.end_ns - w.wait.start_ns) as f64),
+            );
+            if let Some(s) = w.wait.submission {
+                line += &format!(" on submission {s}");
+            }
+            lines.push(line);
+            if !w.scopes.is_empty() {
+                lines.push(format!("in {}", w.scopes.join(" › ")));
+            }
+            lines.push("Queue the next work before waiting to keep the GPU busy.".to_owned());
+        }
+        (None, IdleCause::Queued) => lines.push(
+            "The next work was already submitted: the GPU was busy with untimed work \
+             (another queue user, uploads) or starting it."
+                .to_owned(),
+        ),
+        (None, _) => lines.push(
+            "Nothing was queued and no thread was waiting: the CPU was busy elsewhere or \
+             pacing itself."
+                .to_owned(),
+        ),
+    }
+    lines
+}
+
+/// Busy and idle time per cause in each column of the strip, as fractions of the column.
+struct StripColumns {
+    t0: f64,
+    col_ns: f64,
+    /// Per column: busy, then each [`IdleCause::ALL`].
+    time: Vec<[f64; 4]>,
+}
+
+impl StripColumns {
+    fn new(device: &DeviceUtilisation, t0: f64, col_ns: f64, columns: usize) -> Self {
+        let mut strip = Self {
+            t0,
+            col_ns,
+            time: vec![[0.0; 4]; columns],
+        };
+        for &(a, b) in &device.busy {
+            strip.add(a, b, 0);
+        }
+        for gap in &device.gaps {
+            let kind = 1 + IdleCause::ALL
+                .iter()
+                .position(|c| *c == gap.cause)
+                .unwrap_or(0);
+            strip.add(gap.start_ns, gap.end_ns, kind);
+        }
+        strip
+    }
+
+    fn add(&mut self, a: f64, b: f64, kind: usize) {
+        let n = self.time.len();
+        if n == 0 || b <= a {
+            return;
+        }
+        let first = ((a - self.t0) / self.col_ns).floor().max(0.0) as usize;
+        let last = (((b - self.t0) / self.col_ns).ceil() as usize).min(n);
+        for c in first..last {
+            let c0 = self.t0 + c as f64 * self.col_ns;
+            let overlap = (b.min(c0 + self.col_ns) - a.max(c0)).max(0.0);
+            self.time[c][kind] += overlap;
+        }
+    }
 }
 
 /// Draws rectangles for one row, merging ones narrower than a pixel into one-pixel slivers.
@@ -129,8 +260,10 @@ pub fn timeline_ui(
         view.range = (latest - width, latest);
     }
     let (t0, t1) = view.range;
+    let utilisation = history.utilisation(view.range, false);
 
-    // Lanes: one per CPU thread with scopes in view, then one per GPU stream.
+    // Lanes: one per CPU thread with scopes or waits, then per device its utilisation strip and
+    // one lane per GPU stream.
     let mut lanes = Vec::new();
     for (&lane, name) in &history.lane_names {
         let rows = history
@@ -138,18 +271,28 @@ pub fn timeline_ui(
             .iter()
             .filter(|s| s.lane == lane)
             .map(|s| s.depth as usize + 1)
-            .max();
-        if let Some(rows) = rows {
+            .max()
+            .unwrap_or(0);
+        let waits = history.waits.iter().any(|w| w.lane == lane);
+        if rows > 0 || waits {
             lanes.push(Lane::Cpu {
                 lane,
                 name: name.to_string(),
                 rows,
+                waits,
             });
         }
     }
+    let mut last_device = None;
     for (device, stream) in history.gpu_lanes() {
+        if last_device != Some(device) {
+            lanes.push(Lane::Device { device });
+            last_device = Some(device);
+        }
         lanes.push(Lane::Gpu { device, stream });
     }
+    // Where each thread's waits row is, to outline the wait behind a hovered idle gap.
+    let mut wait_rows: HashMap<u32, f32> = HashMap::new();
     let content_h: f32 = RULER_H
         + lanes
             .iter()
@@ -224,16 +367,35 @@ pub fn timeline_ui(
             let mut y = plot.top() + RULER_H;
             for lane in &lanes {
                 let lane_h = lane.rows() as f32 * ROW_H;
-                let lane_rect = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), lane_h));
+                let lane_rect =
+                    Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), lane_h));
                 painter.line_segment(
-                    [pos2(rect.left(), y - LANE_GAP / 2.0), pos2(rect.right(), y - LANE_GAP / 2.0)],
+                    [
+                        pos2(rect.left(), y - LANE_GAP / 2.0),
+                        pos2(rect.right(), y - LANE_GAP / 2.0),
+                    ],
                     Stroke::new(1.0, palette.border),
                 );
+                let device_use =
+                    |device: u32| utilisation.devices.iter().find(|d| d.device == device);
                 let (kind, title) = match lane {
                     Lane::Cpu { name, .. } => ("CPU", name.clone()),
+                    Lane::Device { device } => (
+                        "GPU",
+                        match device_use(*device) {
+                            Some(d) => {
+                                format!("dev {device} · {:.0}% busy", 100.0 * d.busy_fraction())
+                            }
+                            None => format!("dev {device} · utilisation"),
+                        },
+                    ),
                     Lane::Gpu { device, stream } => ("GPU", format!("{stream} · dev {device}")),
                 };
-                painter.with_clip_rect(Rect::from_min_size(lane_rect.min, vec2(GUTTER_W - 6.0, lane_h)))
+                painter
+                    .with_clip_rect(Rect::from_min_size(
+                        lane_rect.min,
+                        vec2(GUTTER_W - 6.0, lane_h),
+                    ))
                     .text(
                         pos2(rect.left() + 4.0, y + ROW_H / 2.0),
                         Align2::LEFT_CENTER,
@@ -247,7 +409,127 @@ pub fn timeline_ui(
                 ));
 
                 match lane {
-                    Lane::Cpu { lane, rows, .. } => {
+                    Lane::Device { device } => {
+                        let Some(d) = device_use(*device) else {
+                            y += lane_h + LANE_GAP;
+                            continue;
+                        };
+                        let columns = (plot.width() / STRIP_COLUMN_W).ceil().max(1.0) as usize;
+                        let col_ns = ns_per_px * STRIP_COLUMN_W as f64;
+                        let strip = StripColumns::new(d, t0, col_ns, columns);
+                        let colors_by_kind = [
+                            busy_color(palette),
+                            cause_color(IdleCause::SyncStall, palette),
+                            cause_color(IdleCause::Queued, palette),
+                            cause_color(IdleCause::Starved, palette),
+                        ];
+                        let (top, bottom) = (y + 1.0, y + ROW_H - 1.0);
+                        for (c, time) in strip.time.iter().enumerate() {
+                            let x0 = plot.left() + c as f32 * STRIP_COLUMN_W;
+                            // Stack from the bottom: busy, then each cause of idling.
+                            let mut y_cursor = bottom;
+                            for (kind, t) in time.iter().enumerate() {
+                                if *t <= 0.0 {
+                                    continue;
+                                }
+                                let h = (bottom - top) * (*t / col_ns).min(1.0) as f32;
+                                painter.rect_filled(
+                                    Rect::from_x_y_ranges(
+                                        x0..=x0 + STRIP_COLUMN_W,
+                                        (y_cursor - h).max(top)..=y_cursor,
+                                    ),
+                                    0.0,
+                                    colors_by_kind[kind],
+                                );
+                                y_cursor -= h;
+                            }
+                        }
+                        let strip_rect = Rect::from_x_y_ranges(plot.x_range(), y..=y + ROW_H);
+                        if let Some(p) = pointer.filter(|p| strip_rect.contains(*p)) {
+                            let t = t_of(p.x);
+                            // A gap under the pointer, or failing that the nearest within a
+                            // column, gets its own tooltip; otherwise the column's mix.
+                            let gap = d
+                                .gaps
+                                .iter()
+                                .filter(|g| g.start_ns - col_ns <= t && t <= g.end_ns + col_ns)
+                                .min_by(|a, b| {
+                                    let dist = |g: &GpuIdleGap| {
+                                        (g.start_ns - t).max(t - g.end_ns).max(0.0)
+                                    };
+                                    dist(a).total_cmp(&dist(b))
+                                });
+                            if let Some(gap) = gap {
+                                let mut h = Hovered::new(
+                                    format!("GPU idle {}", time_label(gap.duration_ns())),
+                                    gap_lines(gap),
+                                );
+                                h.highlight = gap.wait.as_ref().map(|w| w.wait);
+                                hovered = Some(h);
+                            } else if let Some(time) = strip
+                                .time
+                                .get(((p.x - plot.left()) / STRIP_COLUMN_W) as usize)
+                            {
+                                let total: f64 = time.iter().sum();
+                                if total > 0.0 {
+                                    let mut lines =
+                                        vec![format!("busy {:.0}%", 100.0 * time[0] / total)];
+                                    for (cause, t) in IdleCause::ALL.iter().zip(&time[1..]) {
+                                        if *t > 0.0 {
+                                            lines.push(format!(
+                                                "idle, {}: {:.0}%",
+                                                cause.label(),
+                                                100.0 * t / total
+                                            ));
+                                        }
+                                    }
+                                    hovered = Some(Hovered::new(
+                                        format!("GPU {} over {}", d.device, time_label(col_ns)),
+                                        lines,
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    Lane::Cpu {
+                        lane, rows, waits, ..
+                    } => {
+                        if *waits {
+                            let wait_y = y + *rows as f32 * ROW_H;
+                            wait_rows.insert(*lane, wait_y);
+                            let mut row = RowPainter {
+                                painter: &painter,
+                                y: wait_y,
+                                last_px: f32::NAN,
+                                dark,
+                            };
+                            for w in history.waits.iter().filter(|w| w.lane == *lane) {
+                                let (a, b) = (w.start_ns as f64, w.end_ns as f64);
+                                if b < t0 || a > t1 {
+                                    continue;
+                                }
+                                let color = if w.blocking {
+                                    palette.fail
+                                } else {
+                                    with_alpha(palette.fail, 100)
+                                };
+                                let rect = row.bar(x_of(a), x_of(b), color, w.what);
+                                if pointer.is_some_and(|p| rect.contains(p)) {
+                                    let mut lines = vec![
+                                        format!("{} waiting for the GPU", time_label(b - a)),
+                                        if w.blocking {
+                                            "the thread was blocked".to_owned()
+                                        } else {
+                                            "awaited: the executor could run other tasks".to_owned()
+                                        },
+                                    ];
+                                    if let Some(s) = w.submission {
+                                        lines.push(format!("on submission {s}"));
+                                    }
+                                    hovered = Some(Hovered::new(w.what, lines));
+                                }
+                            }
+                        }
                         let mut row_painters: Vec<RowPainter<'_>> = (0..*rows)
                             .map(|r| RowPainter {
                                 painter: &painter,
@@ -268,13 +550,13 @@ pub fn timeline_ui(
                                 s.name,
                             );
                             if pointer.is_some_and(|p| rect.contains(p)) {
-                                hovered = Some(Hovered {
-                                    title: s.name.to_owned(),
-                                    lines: vec![
+                                hovered = Some(Hovered::new(
+                                    s.name,
+                                    vec![
                                         format!("{} on the CPU", time_label(b - a)),
                                         format!("started {}", time_label(a - anchor)),
                                     ],
-                                });
+                                ));
                             }
                         }
                     }
@@ -301,7 +583,8 @@ pub fn timeline_ui(
                             if done < t0 || submit > t1 {
                                 continue;
                             }
-                            let gpu_start = history.gpu_start(s);
+                            let gpu_span = history.submission_span(s);
+                            let gpu_start = gpu_span.map(|g| g.0);
                             let mid = subs_y + ROW_H / 2.0;
                             // Waiting in the queue: a thin line from submit returning to the GPU
                             // starting, then a connector down to the first pass.
@@ -332,24 +615,24 @@ pub fn timeline_ui(
                                 subs_y..=subs_y + ROW_H,
                             );
                             if pointer.is_some_and(|p| row.contains(p) || call.contains(p)) {
-                                let mut lines = vec![
-                                    format!("submit call {}", time_label(submitted - submit)),
-                                ];
-                                if let (Some(start), Some(begin), Some(end)) =
-                                    (gpu_start, s.gpu_begin_ns, s.gpu_end_ns)
-                                {
-                                    lines.push(format!("queue wait {}", time_label(start - submitted)));
-                                    lines.push(format!("GPU span {}", time_label(end - begin)));
+                                let mut lines =
+                                    vec![format!("submit call {}", time_label(submitted - submit))];
+                                if let Some((start, end)) = gpu_span {
+                                    lines.push(format!(
+                                        "queue wait {}",
+                                        time_label(start - submitted)
+                                    ));
+                                    lines.push(format!("GPU span {}", time_label(end - start)));
                                     lines.push(format!(
                                         "completion {} after the GPU finished",
-                                        time_label(done - (start + end - begin))
+                                        time_label(done - end)
                                     ));
                                 }
                                 lines.push(format!("{} timed passes", s.timed_passes));
-                                hovered = Some(Hovered {
-                                    title: format!("Submission {} on {}", s.id, s.stream),
+                                hovered = Some(Hovered::new(
+                                    format!("Submission {} on {}", s.id, s.stream),
                                     lines,
-                                });
+                                ));
                             }
                         }
 
@@ -372,14 +655,14 @@ pub fn timeline_ui(
                             }
                             let rect = pass_row.bar(x_of(a), x_of(b), colors.get(&s.label, dark), &s.label);
                             if pointer.is_some_and(|p| rect.contains(p)) {
-                                hovered = Some(Hovered {
-                                    title: s.label.to_string(),
-                                    lines: vec![
+                                hovered = Some(Hovered::new(
+                                    s.label.to_string(),
+                                    vec![
                                         format!("{} on the GPU", time_label(b - a)),
                                         format!("submission {}", s.submission),
                                         format!("started {}", time_label(a - anchor)),
                                     ],
-                                });
+                                ));
                             }
                         }
                     }
@@ -398,6 +681,24 @@ pub fn timeline_ui(
             }
 
             if let Some(h) = hovered {
+                // Outline the wait an idle gap is blamed on, on its thread's waits row.
+                if let Some(w) = h.highlight
+                    && let Some(&wait_y) = wait_rows.get(&w.lane)
+                {
+                    let rect = Rect::from_x_y_ranges(
+                        x_of(w.start_ns as f64).max(plot.left())
+                            ..=x_of(w.end_ns as f64)
+                                .min(plot.right())
+                                .max(x_of(w.start_ns as f64) + 2.0),
+                        wait_y..=wait_y + ROW_H,
+                    );
+                    painter.rect_stroke(
+                        rect.expand(1.5),
+                        2.0,
+                        Stroke::new(2.0, palette.accent),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 response.on_hover_ui_at_pointer(|ui| {
                     ui.strong(h.title);
                     for line in h.lines {

@@ -16,6 +16,7 @@ use visualiser_ui::{
         WorkbenchPage,
     },
     overlays::{OverlayHighlight, OverlayVisibility},
+    profiler_panel::SharedProfiler,
     report::{InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries, Report},
     running_driver::RunningSimDriver,
     ui::{Dock, TabId},
@@ -492,4 +493,78 @@ async fn running_sim_driver_shows_attached_scene_geometry_and_drops_it_on_swap()
             .geometry()
             .is_some_and(|g| std::sync::Arc::ptr_eq(g, &other_geometry))
     );
+}
+
+/// Labels of every widget in the frame's accessibility tree.
+fn frame_labels<D: WorkbenchPage>(
+    ctx: &egui::Context,
+    ui_app: &mut VisualiserUi<D>,
+) -> Vec<String> {
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+    output.textures_delta.clear();
+    output
+        .platform_output
+        .accesskit_update
+        .map(|update| {
+            update
+                .nodes
+                .iter()
+                .filter_map(|(_, node)| node.label().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[pollster::test]
+async fn profiler_tab_replaces_the_workspace_while_the_run_continues() {
+    let ctx = get_test_context().await;
+    let device = ctx.device.clone();
+    let sim = build_dipole_sim(ctx, &compact_dipole_cfg());
+
+    let egui_ctx = egui::Context::default();
+    egui_ctx.enable_accesskit();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        egui_wgpu::RendererOptions::default(),
+    );
+    let driver = CustomSimulationDriver::new(
+        "Profiled dipole",
+        SimulationRef::Owned(Box::new(sim)),
+        StepAction::ConstantSources {
+            sample_stride: None,
+        },
+    );
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
+    ui_app.set_steps_per_frame(2);
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+    let profiler = SharedProfiler::default();
+    ui_app.set_profiler(profiler.clone());
+
+    let labels = frame_labels(&egui_ctx, &mut ui_app);
+    for expected in ["Workspace", "Profiler", "Panels"] {
+        assert!(
+            labels.iter().any(|l| l.contains(expected)),
+            "no {expected} in {labels:?}"
+        );
+    }
+
+    // Behind the profiler the workspace's menus are gone but the run keeps stepping.
+    ui_app.driver_mut().set_running(true);
+    profiler.show(true);
+    let before = ui_app.driver().status().current_step;
+    let mut labels = Vec::new();
+    for _ in 0..3 {
+        labels = frame_labels(&egui_ctx, &mut ui_app);
+    }
+    assert!(!labels.iter().any(|l| l == "Panels"), "{labels:?}");
+    assert!(
+        labels.iter().any(|l| l.contains("Flamegraph")),
+        "{labels:?}"
+    );
+    assert_eq!(ui_app.driver().status().current_step, before + 6);
+
+    profiler.show(false);
+    let labels = frame_labels(&egui_ctx, &mut ui_app);
+    assert!(labels.iter().any(|l| l == "Panels"), "{labels:?}");
 }

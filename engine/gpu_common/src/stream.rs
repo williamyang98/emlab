@@ -162,8 +162,16 @@ impl GpuEvent {
     /// event do not delay wakeup. Automatically flushes the originating stream if not yet submitted.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn wait_blocking(&self) -> Result<(), GpuError> {
+        self.wait_blocking_as("GpuEvent::wait_blocking")
+    }
+
+    /// [`Self::wait_blocking`], recorded for the profiler as a wait in `what`.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn wait_blocking_as(&self, what: &'static str) -> Result<(), GpuError> {
         self.ensure_flushed();
-        self.slot.wait_blocking(self.ctx.poller())
+        profiled_wait(&self.ctx, &self.slot, what, || {
+            self.slot.wait_blocking(self.ctx.poller())
+        })
     }
 }
 
@@ -173,10 +181,53 @@ impl Future for GpuEvent {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         self.ensure_flushed();
         match self.slot.poll_waker(cx.waker()) {
-            Ok(Some(())) => Poll::Ready(Ok(())),
-            Ok(None) => Poll::Pending,
+            Ok(Some(())) => {
+                finish_await(&self.ctx, &self.slot, "await GpuEvent");
+                Poll::Ready(Ok(()))
+            }
+            Ok(None) => {
+                self.slot.note_await_pending();
+                Poll::Pending
+            }
             Err(err) => Poll::Ready(Err(err)),
         }
+    }
+}
+
+/// Runs a blocking `wait` on `slot` and, while profiling, records it as a CPU wait on the
+/// submission the slot completes with.
+#[cfg(not(target_arch = "wasm32"))]
+fn profiled_wait<R>(
+    ctx: &GpuContext,
+    slot: &CompletionSlot,
+    what: &'static str,
+    wait: impl FnOnce() -> R,
+) -> R {
+    if !profiler::is_enabled() {
+        return wait();
+    }
+    let start_ns = profiler::now_ns();
+    let out = wait();
+    profiler::record_wait(
+        what,
+        true,
+        Some(ctx.profiler().id()),
+        slot.profile_submission(),
+        start_ns,
+    );
+    out
+}
+
+/// Records an awaited `slot` as a CPU wait, if a poll found it pending while profiling.
+fn finish_await(ctx: &GpuContext, slot: &CompletionSlot, what: &'static str) {
+    if let Some(start_ns) = slot.take_await_start() {
+        profiler::record_wait(
+            what,
+            false,
+            Some(ctx.profiler().id()),
+            slot.profile_submission(),
+            start_ns,
+        );
     }
 }
 
@@ -467,7 +518,12 @@ impl<T: MaybeSend + 'static> GpuReadback<T> {
             return Err(GpuError::AlreadyConsumed);
         }
         self.ensure_flushed();
-        self.state.slot.wait_blocking(self.ctx.poller())?;
+        profiled_wait(
+            &self.ctx,
+            &self.state.slot,
+            "GpuReadback::wait_blocking",
+            || self.state.slot.wait_blocking(self.ctx.poller()),
+        )?;
         self.decode_ready()
     }
 
@@ -514,8 +570,14 @@ impl<T: MaybeSend + 'static> Future for GpuReadback<T> {
         }
         this.ensure_flushed();
         match this.state.slot.poll_waker(cx.waker()) {
-            Ok(Some(())) => Poll::Ready(this.decode_ready()),
-            Ok(None) => Poll::Pending,
+            Ok(Some(())) => {
+                finish_await(&this.ctx, &this.state.slot, "await GpuReadback");
+                Poll::Ready(this.decode_ready())
+            }
+            Ok(None) => {
+                this.state.slot.note_await_pending();
+                Poll::Pending
+            }
             Err(err) => {
                 let _ = this.decoder.lock().unwrap_or_else(|e| e.into_inner()).take();
                 Poll::Ready(Err(err))
@@ -573,6 +635,21 @@ pub(crate) struct StreamShared {
 }
 
 impl StreamShared {
+    /// The stream's command encoder, created on first use. While GPU timing is on and the
+    /// device can write timestamps between passes, a new encoder starts with one, so the
+    /// profiler sees when the GPU began this command buffer and not just its timed passes.
+    fn encoder<'a>(&self, state: &'a mut StreamState) -> &'a mut wgpu::CommandEncoder {
+        let created = state.encoder.is_none();
+        let encoder = state.ensure_encoder(&self.ctx.device, self.label.as_deref());
+        if created && self.ctx.profiler().encoder_timing_active() {
+            let mut timings = self.timings.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((query_set, index)) = timings.begin_command_buffer(self.ctx.profiler()) {
+                encoder.write_timestamp(&query_set, index);
+            }
+        }
+        encoder
+    }
+
     fn flush(&self) {
         crate::profile_scope!("GpuStream::flush");
         let (slabs, encoder, mut pending_maps, events) = {
@@ -606,13 +683,27 @@ impl StreamShared {
                 })
         });
 
-        // Resolve this batch's pass timestamps at the end of the same command buffer. Its
-        // readback starts with the others in step 3.
+        // Close the command buffer's own timestamp span, then resolve this batch's timestamps at
+        // the end of the same command buffer. Its readback starts with the others in step 3.
         let (stream_name, taken) = {
             let mut timings = self.timings.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((query_set, index)) = timings.end_command_buffer(self.ctx.profiler()) {
+                encoder.write_timestamp(&query_set, index);
+            }
             (Arc::clone(timings.stream()), timings.take())
         };
         let profiling = !taken.is_empty() || profiler::is_enabled();
+        // Link the events and readbacks of this submission to its profiler record, so a CPU
+        // wait on one of them names the submission it waited for.
+        let profile_id = profiling.then(|| self.ctx.profiler().next_submission_id());
+        if let Some(id) = profile_id {
+            for rb in &pending_maps {
+                rb.slot.set_profile_submission(id);
+            }
+            for ev in &events {
+                ev.set_profile_submission(id);
+            }
+        }
         let timestamps =
             self.ctx
                 .profiler()
@@ -662,7 +753,7 @@ impl StreamShared {
         }
 
         // 5. While profiling, record when this submission went in and when it came back.
-        if profiling {
+        if let Some(id) = profile_id {
             let cpu_done_ns = Arc::new(AtomicU64::new(0));
             let done = Arc::clone(&cpu_done_ns);
             self.ctx.queue.on_submitted_work_done(move || {
@@ -670,6 +761,7 @@ impl StreamShared {
                 done.store(profiler::now_ns().max(1), Ordering::Release);
             });
             self.ctx.profiler().push_submission(
+                id,
                 stream_name,
                 cpu_submit_ns,
                 cpu_submitted_ns,
@@ -811,7 +903,7 @@ impl GpuStream {
     /// [`profiler::begin_compute_pass`] are timed on the GPU.
     pub fn with_encoder<R>(&self, f: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> R {
         let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        let encoder = self.inner.encoder(&mut guard);
         let _timing = ActiveStreamGuard::enter(self.inner.ctx.profiler(), &self.inner.timings);
         f(encoder)
     }
@@ -867,7 +959,7 @@ impl GpuStream {
             let offset = slab.append_aligned(bytes);
             (slab.gpu.clone(), offset)
         };
-        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        let encoder = self.inner.encoder(&mut guard);
         encoder.copy_buffer_to_buffer(&slab_buf, src_offset, dst, dst_offset, len);
         Ok(())
     }
@@ -927,7 +1019,7 @@ impl GpuStream {
         let state = ReadbackState::new(Some(lease), byte_len);
 
         let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        let encoder = self.inner.encoder(&mut guard);
         encoder.copy_buffer_to_buffer(src, src_offset, &staging_buf, 0, byte_len);
         guard.pending_maps.push(Arc::clone(&state));
 
@@ -962,7 +1054,7 @@ impl GpuStream {
         let weak = Arc::downgrade(&self.inner);
 
         let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
-        let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        let encoder = self.inner.encoder(&mut guard);
         encoder.copy_texture_to_buffer(
             wgpu::TexelCopyTextureInfo {
                 texture: src,
@@ -1017,7 +1109,7 @@ impl GpuStream {
         let ev = self.flush_with_event();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            ev.wait_blocking()
+            ev.wait_blocking_as("GpuStream::sync")
         }
         #[cfg(target_arch = "wasm32")]
         {

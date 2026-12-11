@@ -1,21 +1,33 @@
 //! A live view of `gpu_common::profiler`: CPU threads and GPU streams on one timeline, a
-//! flamegraph of where the time went, and the same statistics as the text table.
+//! flamegraph of where the time went, how busy each GPU was and why it sat idle, and the same
+//! statistics as the text table.
 //!
 //! [`ProfilerPanel`] turns profiling on while it exists. Call [`ProfilerPanel::collect`] once per
 //! frame, even while its window is hidden, so the profiler's buffers never fill, and
 //! [`ProfilerPanel::ui`] to draw it.
 
+mod captures;
 mod flame;
 mod history;
+mod shared;
+mod stalls;
 mod timeline;
 
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use egui::{Color32, RichText, Ui};
-use gpu_common::profiler::{self, ProfileSummary, ScopeStats};
+use gpu_common::profiler::{self, ProfileSummary, ScopeStats, SessionEdge};
 
+pub use captures::{Capture, Captures, MAX_CAPTURES};
 pub use flame::{FlameNode, cpu_tree, gpu_tree};
 pub use history::{DEFAULT_RETENTION_NS, ProfileHistory};
+pub use shared::SharedProfiler;
+
+/// Switches between the workspace and the profiler, where a host offers one.
+pub const SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::P,
+);
 pub use timeline::TimelineView;
 
 use crate::ui::{Palette, series, tab};
@@ -79,6 +91,7 @@ fn text_on(_fill: Color32, dark_mode: bool) -> Color32 {
 enum View {
     Timeline,
     Flamegraph,
+    Utilisation,
     Table,
 }
 
@@ -100,8 +113,18 @@ const WINDOWS: [(&str, f64); 5] = [
 ];
 
 /// The profiler window's state. Creating one turns profiling on; dropping it turns it off.
+///
+/// Besides the rolling live history it keeps one capture per profiler session (the Tests page
+/// opens one per run), so a run stays whole after it ends.
 pub struct ProfilerPanel {
-    history: ProfileHistory,
+    live: ProfileHistory,
+    captures: Captures,
+    /// The capture shown, by session id; `None` shows the live history.
+    selected: Option<u64>,
+    /// Switch to each run's capture as it begins.
+    show_runs: bool,
+    /// Record only while a session is open.
+    sessions_only: bool,
     timeline: TimelineView,
     view: View,
     span: Span,
@@ -123,7 +146,11 @@ impl ProfilerPanel {
     pub fn new() -> Self {
         profiler::set_enabled(true);
         Self {
-            history: ProfileHistory::new(DEFAULT_RETENTION_NS),
+            live: ProfileHistory::new(DEFAULT_RETENTION_NS),
+            captures: Captures::default(),
+            selected: None,
+            show_runs: true,
+            sessions_only: false,
             timeline: TimelineView::default(),
             view: View::Timeline,
             span: Span::Visible,
@@ -140,12 +167,43 @@ impl ProfilerPanel {
     pub fn with_history(history: ProfileHistory) -> Self {
         let mut panel = Self::new();
         panel.set_recording(false);
-        panel.history = history;
+        panel.live = history;
         panel
     }
 
+    /// The history shown: the selected capture's, or the live one.
     pub fn history(&self) -> &ProfileHistory {
-        &self.history
+        self.shown()
+    }
+
+    fn shown(&self) -> &ProfileHistory {
+        shown(&self.live, &self.captures, self.selected)
+    }
+
+    pub fn captures(&self) -> &Captures {
+        &self.captures
+    }
+
+    /// Records only while a profiler session (a run) is open, instead of all the time.
+    pub fn set_sessions_only(&mut self, on: bool) {
+        self.sessions_only = on;
+        profiler::set_sessions_only(on);
+    }
+
+    /// Fits the timeline to the selected capture.
+    fn fit_selected(&mut self) {
+        let Some(c) = self.selected.and_then(|id| self.captures.get(id)) else {
+            return;
+        };
+        let start = c.start_ns as f64;
+        let end = c
+            .end_ns
+            .map(|e| e as f64)
+            .or(c.history.latest_ns())
+            .unwrap_or(start);
+        let pad = ((end - start) * 0.02).max(1_000.0);
+        self.timeline.range = (start - pad, end + pad);
+        self.timeline.follow = false;
     }
 
     pub fn set_recording(&mut self, on: bool) {
@@ -159,8 +217,27 @@ impl ProfilerPanel {
             return;
         }
         let batch = profiler::collect();
-        if !self.frozen {
-            self.history.append(batch);
+        if self.frozen {
+            return;
+        }
+        let events = self.captures.append(&batch);
+        self.live.append(batch);
+        for (edge, id) in events {
+            match edge {
+                SessionEdge::Begin if self.show_runs => {
+                    self.selected = Some(id);
+                    self.timeline.follow = true;
+                }
+                SessionEdge::End if self.selected == Some(id) => self.fit_selected(),
+                _ => {}
+            }
+        }
+        // A capture dropped as the oldest leaves the view on the live history.
+        if self
+            .selected
+            .is_some_and(|id| self.captures.get(id).is_none())
+        {
+            self.selected = None;
         }
     }
 
@@ -179,8 +256,14 @@ impl ProfilerPanel {
         self.status(ui);
         ui.separator();
         match self.view {
-            View::Timeline => timeline::timeline_ui(ui, &self.history, &mut self.timeline, &self.colors),
+            View::Timeline => timeline::timeline_ui(
+                ui,
+                shown(&self.live, &self.captures, self.selected),
+                &mut self.timeline,
+                &self.colors,
+            ),
             View::Flamegraph => self.flame_ui(ui),
+            View::Utilisation => self.utilisation_ui(ui),
             View::Table => self.table_ui(ui),
         }
     }
@@ -202,16 +285,30 @@ impl ProfilerPanel {
             }
             ui.toggle_value(&mut self.frozen, "Freeze")
                 .on_hover_text("Stop adding records so the view holds still");
-            if ui.button("Clear").clicked() {
-                self.history.clear();
+            if ui
+                .button("Clear")
+                .on_hover_text("Forget the live history and every run's capture")
+                .clicked()
+            {
+                self.live.clear();
+                self.captures.clear();
+                self.selected = None;
                 self.cpu_focus.clear();
                 self.gpu_focus.clear();
             }
             ui.separator();
-            for view in [View::Timeline, View::Flamegraph, View::Table] {
+            self.source_ui(ui);
+            ui.separator();
+            for view in [
+                View::Timeline,
+                View::Flamegraph,
+                View::Utilisation,
+                View::Table,
+            ] {
                 let title = match view {
                     View::Timeline => "Timeline",
                     View::Flamegraph => "Flamegraph",
+                    View::Utilisation => "Utilisation",
                     View::Table => "Table",
                 };
                 if tab(ui, self.view == view, title).clicked() {
@@ -235,12 +332,12 @@ impl ProfilerPanel {
                              pan, double-click to fit everything.",
                         );
                 }
-                View::Flamegraph | View::Table => {
+                View::Flamegraph | View::Utilisation | View::Table => {
                     ui.label("Summarise");
                     ui.selectable_value(&mut self.span, Span::Visible, "Timeline window");
                     ui.selectable_value(&mut self.span, Span::All, "Whole history");
                     if self.view == View::Table && ui.button("Copy as text").clicked() {
-                        let text = self.history.window(self.span_range()).summary().to_string();
+                        let text = self.shown().window(self.span_range()).summary().to_string();
                         ui.ctx().copy_text(text);
                     }
                 }
@@ -251,10 +348,20 @@ impl ProfilerPanel {
     fn status(&self, ui: &mut Ui) {
         let palette = Palette::of_ui(ui);
         ui.horizontal_wrapped(|ui| {
-            if self.history.clocks.is_empty() {
+            if self.sessions_only && self.recording {
+                ui.colored_label(
+                    palette.text_muted,
+                    if profiler::is_enabled() {
+                        "Recording this run."
+                    } else {
+                        "Waiting for a run: recording only during runs."
+                    },
+                );
+            }
+            if self.shown().clocks.is_empty() {
                 ui.colored_label(palette.text_muted, "No GPU stream has submitted work yet.");
             }
-            let mut devices: Vec<_> = self.history.clocks.values().collect();
+            let mut devices: Vec<_> = self.shown().clocks.values().collect();
             devices.sort_by_key(|c| c.device);
             for c in devices {
                 let text = match (c.timestamps_supported, c.estimate) {
@@ -273,7 +380,7 @@ impl ProfilerPanel {
                 };
                 ui.colored_label(palette.text_muted, text);
             }
-            let d = self.history.dropped;
+            let d = self.shown().dropped;
             let lost = d.cpu_scopes + d.gpu_passes + d.submissions + d.failed_readbacks;
             if lost > 0 {
                 ui.colored_label(palette.warn, format!("{lost} records dropped"))
@@ -285,9 +392,67 @@ impl ProfilerPanel {
         });
     }
 
+    /// Picks the live history or a run's capture, and how runs are recorded.
+    fn source_ui(&mut self, ui: &mut Ui) {
+        let label = |c: &Capture| {
+            let running = if c.end_ns.is_none() { " (running)" } else { "" };
+            match c.duration_ns() {
+                Some(d) => format!("{} · {}{running}", c.name, time_label(d)),
+                None => format!("{}{running}", c.name),
+            }
+        };
+        let current = match self.selected.and_then(|id| self.captures.get(id)) {
+            Some(c) => label(c),
+            None => "Live".to_owned(),
+        };
+        let mut pick = None;
+        egui::ComboBox::from_id_salt("profiler:source")
+            .selected_text(current)
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(self.selected.is_none(), "Live")
+                    .clicked()
+                {
+                    pick = Some(None);
+                }
+                for c in self.captures.iter().rev() {
+                    if ui
+                        .selectable_label(self.selected == Some(c.id), label(c))
+                        .clicked()
+                    {
+                        pick = Some(Some(c.id));
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The live history, or one run's capture (newest first)");
+        if let Some(pick) = pick {
+            self.selected = pick;
+            if pick.is_some() {
+                self.fit_selected();
+            } else {
+                self.timeline.follow = true;
+            }
+        }
+        ui.toggle_value(&mut self.show_runs, "Show each run")
+            .on_hover_text("Switch to each run's capture as it starts, and fit it when it ends");
+        let mut only = self.sessions_only;
+        if ui
+            .toggle_value(&mut only, "Only during runs")
+            .on_hover_text(
+                "Record only while a page marks a run (the Tests page does), not the renderer \
+                 between runs",
+            )
+            .changed()
+        {
+            self.set_sessions_only(only);
+        }
+    }
+
     fn flame_ui(&mut self, ui: &mut Ui) {
-        let batch = self.history.window(self.span_range());
-        let names = &self.history.lane_names;
+        let batch = self.shown().window(self.span_range());
+        let names = &self.shown().lane_names;
         let cpu = cpu_tree(&batch, |lane| {
             names
                 .get(&lane)
@@ -306,8 +471,23 @@ impl ProfilerPanel {
             });
     }
 
+    fn utilisation_ui(&mut self, ui: &mut Ui) {
+        let utilisation = self.shown().utilisation(self.span_range(), true);
+        let anchor = self.shown().latest_ns().unwrap_or(0.0);
+        let jump = egui::ScrollArea::both()
+            .id_salt("profiler:utilisation_scroll")
+            .auto_shrink([false, false])
+            .show(ui, |ui| stalls::stalls_ui(ui, &utilisation, anchor))
+            .inner;
+        if let Some(range) = jump {
+            self.timeline.range = range;
+            self.timeline.follow = false;
+            self.view = View::Timeline;
+        }
+    }
+
     fn table_ui(&mut self, ui: &mut Ui) {
-        let summary = self.history.window(self.span_range()).summary();
+        let summary = self.shown().window(self.span_range()).summary();
         egui::ScrollArea::both()
             .id_salt("profiler:table_scroll")
             .auto_shrink([false, false])
@@ -317,10 +497,24 @@ impl ProfilerPanel {
 
 impl Drop for ProfilerPanel {
     fn drop(&mut self) {
+        if self.sessions_only {
+            profiler::set_sessions_only(false);
+        }
         if self.recording {
             profiler::set_enabled(false);
         }
     }
+}
+
+/// The selected capture's history, or `live`.
+fn shown<'a>(
+    live: &'a ProfileHistory,
+    captures: &'a Captures,
+    selected: Option<u64>,
+) -> &'a ProfileHistory {
+    selected
+        .and_then(|id| captures.get(id))
+        .map_or(live, |c| &c.history)
 }
 
 fn stats_grid(
@@ -385,10 +579,12 @@ pub fn summary_ui(ui: &mut Ui, summary: &ProfileSummary, colors: &ScopeColors) {
         .cloned()
         .collect();
     stats_grid(ui, "profiler:submission_table", &rows, false, None, colors);
-    if let Some(busy) = s.gpu_busy_fraction {
+    for d in &summary.utilisation.devices {
         ui.label(format!(
-            "GPU busy {:.1}% of the time from first submit to last completion",
-            100.0 * busy
+            "GPU {} busy {:.1}% of {}: see Utilisation for why it sat idle",
+            d.device,
+            100.0 * d.busy_fraction(),
+            time_label(d.measured_ns())
         ));
     }
 }

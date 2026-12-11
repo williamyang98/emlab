@@ -2,7 +2,7 @@
 
 use std::{collections::HashMap, fmt};
 
-use super::{ClockStatus, DroppedCounts, ProfileBatch};
+use super::{ClockStatus, DroppedCounts, IdleCause, ProfileBatch, Utilisation};
 
 /// Duration statistics for every scope that shares a name (and, on the GPU, a stream).
 #[derive(Clone, Debug, PartialEq)]
@@ -25,15 +25,13 @@ pub struct SubmissionStats {
     pub count: usize,
     /// How long the `queue.submit` call took on the CPU.
     pub submit_call: Option<ScopeStats>,
-    /// `queue.submit` returning to the first pass starting on the GPU: time spent behind earlier
+    /// `queue.submit` returning to the GPU starting the submission: time spent behind earlier
     /// work in the queue.
     pub queue_wait: Option<ScopeStats>,
-    /// First pass start to last pass end.
+    /// The submission's time on the GPU: [`super::SubmissionRecord::gpu_span_ns`].
     pub gpu_span: Option<ScopeStats>,
-    /// Last pass end to the completion callback running on the CPU.
+    /// The GPU finishing to the completion callback running on the CPU.
     pub completion_latency: Option<ScopeStats>,
-    /// Sum of pass durations over the time from the first submit to the last completion.
-    pub gpu_busy_fraction: Option<f64>,
 }
 
 /// Statistics over one or more [`ProfileBatch`]es: per-scope tables for the CPU and the GPU,
@@ -45,6 +43,8 @@ pub struct ProfileSummary {
     /// Sorted by total time, largest first.
     pub gpu: Vec<ScopeStats>,
     pub submissions: SubmissionStats,
+    /// GPU busy and idle time, and CPU waits, over the whole batch.
+    pub utilisation: Utilisation,
     pub clocks: Vec<ClockStatus>,
     pub dropped: DroppedCounts,
 }
@@ -92,6 +92,7 @@ impl ProfileSummary {
             cpu,
             gpu,
             submissions: Self::submission_stats(batch),
+            utilisation: Utilisation::from_batch(batch, None),
             clocks: batch.clocks.clone(),
             dropped: batch.dropped,
         }
@@ -110,9 +111,7 @@ impl ProfileSummary {
         let (mut call, mut queue, mut span, mut completion) =
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for sub in &batch.submissions {
-            let (Some(begin), Some(end), Some(offset)) =
-                (sub.gpu_begin_ns, sub.gpu_end_ns, offset(sub.device))
-            else {
+            let (Some((begin, end)), Some(offset)) = (sub.gpu_span_ns(), offset(sub.device)) else {
                 continue;
             };
             call.push(sub.cpu_submitted_ns.saturating_sub(sub.cpu_submit_ns) as f64);
@@ -121,20 +120,6 @@ impl ProfileSummary {
             completion.push(sub.cpu_done_ns as f64 - (end + offset));
         }
 
-        let first_submit = batch.submissions.iter().map(|s| s.cpu_submit_ns).min();
-        let last_done = batch.submissions.iter().map(|s| s.cpu_done_ns).max();
-        let busy: f64 = batch
-            .gpu_scopes
-            .iter()
-            .map(|s| s.gpu_end_ns - s.gpu_begin_ns)
-            .sum();
-        let gpu_busy_fraction = match (first_submit, last_done) {
-            (Some(a), Some(b)) if b > a && !batch.gpu_scopes.is_empty() => {
-                Some(busy / (b - a) as f64)
-            }
-            _ => None,
-        };
-
         let some = |name: &str, v: Vec<f64>| (!v.is_empty()).then(|| stats("", name, v));
         SubmissionStats {
             count: span.len(),
@@ -142,9 +127,97 @@ impl ProfileSummary {
             queue_wait: some("queue wait", queue),
             gpu_span: some("gpu span", span),
             completion_latency: some("completion latency", completion),
-            gpu_busy_fraction,
         }
     }
+}
+
+/// Longest idle gaps listed in the text summary.
+const LISTED_GAPS: usize = 5;
+
+fn utilisation(f: &mut fmt::Formatter<'_>, u: &Utilisation) -> fmt::Result {
+    writeln!(f, "GPU utilisation (CPU clock)")?;
+    if u.devices.is_empty() {
+        writeln!(f, "  (no submissions with timestamps and a clock estimate)")?;
+    }
+    for d in &u.devices {
+        let measured = d.measured_ns();
+        let pct = |ns: f64| {
+            if measured > 0.0 {
+                100.0 * ns / measured
+            } else {
+                0.0
+            }
+        };
+        writeln!(
+            f,
+            "  device {}: busy {:.1}% of {} ({} in passes){}",
+            d.device,
+            pct(d.busy_ns),
+            time(measured),
+            time(d.pass_ns),
+            if d.whole_command_buffers {
+                ""
+            } else {
+                "; busy = first pass to last pass"
+            },
+        )?;
+        for cause in IdleCause::ALL {
+            let t = d.idle(cause);
+            if t.count > 0 {
+                writeln!(
+                    f,
+                    "    idle, {:<32} {:>5.1}%  {:>11} in {:>5} gaps, longest {}",
+                    cause.label(),
+                    pct(t.total_ns),
+                    time(t.total_ns),
+                    t.count,
+                    time(t.max_ns),
+                )?;
+            }
+        }
+    }
+    let worst = u.worst_gaps();
+    if !worst.is_empty() {
+        writeln!(f, "  Longest idle gaps")?;
+        for g in worst.into_iter().take(LISTED_GAPS) {
+            write!(
+                f,
+                "    {:>10}  device {} after submission {}: {}",
+                time(g.duration_ns()),
+                g.device,
+                g.before,
+                g.cause.label(),
+            )?;
+            match &g.wait {
+                Some(w) => {
+                    write!(f, "; {} in {}", w.lane_name, w.wait.what)?;
+                    if let Some(s) = w.wait.submission {
+                        write!(f, " on submission {s}")?;
+                    }
+                    if !w.scopes.is_empty() {
+                        write!(f, " (in {})", w.scopes.join(" > "))?;
+                    }
+                    writeln!(f)?;
+                }
+                None => writeln!(f)?,
+            }
+        }
+    }
+    if u.lanes.iter().any(|l| l.waits > 0) {
+        writeln!(f, "  CPU threads waiting for the GPU")?;
+        for l in u.lanes.iter().filter(|l| l.waits > 0) {
+            writeln!(
+                f,
+                "    {:<24} blocked {:>11}, awaiting {:>11} in {} waits; {} in top-level scopes",
+                l.name,
+                time(l.blocked_ns),
+                time(l.awaiting_ns),
+                l.waits,
+                time(l.scoped_ns),
+            )?;
+        }
+    }
+    Ok(())
 }
 
 /// Formats nanoseconds with a unit that keeps 3–4 significant digits.
@@ -213,25 +286,43 @@ fn table(
 impl fmt::Display for ProfileSummary {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let gpu_total: f64 = self.gpu.iter().map(|r| r.total_ns).sum();
-        table(f, "GPU passes (GPU clock)", &self.gpu, true, Some(gpu_total))?;
+        table(
+            f,
+            "GPU passes (GPU clock)",
+            &self.gpu,
+            true,
+            Some(gpu_total),
+        )?;
         writeln!(f)?;
-        table(f, "CPU scopes (nested scopes include their children)", &self.cpu, false, None)?;
+        table(
+            f,
+            "CPU scopes (nested scopes include their children)",
+            &self.cpu,
+            false,
+            None,
+        )?;
         writeln!(f)?;
 
         let s = &self.submissions;
-        let rows: Vec<ScopeStats> = [&s.submit_call, &s.queue_wait, &s.gpu_span, &s.completion_latency]
-            .into_iter()
-            .flatten()
-            .cloned()
-            .collect();
-        table(f, &format!("Submissions ({} with timed passes)", s.count), &rows, false, None)?;
-        if let Some(busy) = s.gpu_busy_fraction {
-            writeln!(
-                f,
-                "  GPU busy {:.1}% of the time from first submit to last completion",
-                100.0 * busy
-            )?;
-        }
+        let rows: Vec<ScopeStats> = [
+            &s.submit_call,
+            &s.queue_wait,
+            &s.gpu_span,
+            &s.completion_latency,
+        ]
+        .into_iter()
+        .flatten()
+        .cloned()
+        .collect();
+        table(
+            f,
+            &format!("Submissions ({} with timed passes)", s.count),
+            &rows,
+            false,
+            None,
+        )?;
+        writeln!(f)?;
+        utilisation(f, &self.utilisation)?;
         writeln!(f)?;
 
         writeln!(f, "Clocks")?;

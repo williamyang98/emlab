@@ -68,6 +68,61 @@ fn register_lane() -> Arc<Lane> {
     lane
 }
 
+/// One stretch of time a CPU thread spent waiting for the GPU.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WaitRecord {
+    /// The thread that waited: see [`CpuLaneInfo`].
+    pub lane: u32,
+    /// What it waited in, e.g. `"GpuReadback::wait_blocking"` or `"await GpuReadback"`.
+    pub what: &'static str,
+    /// `true` for a blocking call; `false` for an awaited future, where the executor may have
+    /// run other tasks on the thread meanwhile.
+    pub blocking: bool,
+    /// The device and [`super::SubmissionRecord::id`] it waited on, when the submission was
+    /// made while profiling was on.
+    pub device: Option<u32>,
+    pub submission: Option<u64>,
+    pub start_ns: u64,
+    pub end_ns: u64,
+}
+
+/// Waits kept before the oldest are dropped, if nothing calls [`super::collect`].
+const WAIT_CAPACITY: usize = 1 << 14;
+
+static WAITS: Mutex<VecDeque<WaitRecord>> = Mutex::new(VecDeque::new());
+
+fn current_lane() -> Option<u32> {
+    LANE.try_with(|slot| slot.borrow_mut().get_or_insert_with(register_lane).id)
+        .ok()
+}
+
+/// Records that this thread waited for the GPU from `start_ns` until now.
+pub(crate) fn record_wait(
+    what: &'static str,
+    blocking: bool,
+    device: Option<u32>,
+    submission: Option<u64>,
+    start_ns: u64,
+) {
+    let end_ns = now_ns();
+    let Some(lane) = current_lane() else {
+        return;
+    };
+    let mut waits = WAITS.lock().unwrap_or_else(|e| e.into_inner());
+    if waits.len() >= WAIT_CAPACITY {
+        waits.pop_front();
+    }
+    waits.push_back(WaitRecord {
+        lane,
+        what,
+        blocking,
+        device,
+        submission,
+        start_ns,
+        end_ns,
+    });
+}
+
 /// Guard that records a CPU scope from its creation until it is dropped. Create it with
 /// [`crate::profile_scope!`]. Costs one atomic load while profiling is off.
 #[must_use = "the scope ends when this guard is dropped"]
@@ -146,4 +201,8 @@ pub(super) fn drain_into(batch: &mut ProfileBatch) {
     }
     // Only the registry holds a lane once its thread has exited, and it was just drained.
     lanes.retain(|lane| Arc::strong_count(lane) > 1);
+    drop(lanes);
+    batch
+        .waits
+        .extend(WAITS.lock().unwrap_or_else(|e| e.into_inner()).drain(..));
 }

@@ -7,6 +7,7 @@ use crate::{
     layers::SceneLayer,
     overlays::{OverlayVisibility, SceneOverlay, format_time_si},
     plot_panel::PolarPlotState,
+    profiler_panel::{self, SharedProfiler},
     scene_viewport::SceneViewport,
     ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, dock_label},
 };
@@ -33,6 +34,9 @@ pub struct VisualiserUi<D: WorkbenchPage> {
     /// The Plots tab's selected plot and polar-plot view.
     plot_idx: usize,
     polar_state: PolarPlotState,
+    /// The host's profiler, if it offers one: the menu bar then switches between the workspace
+    /// and the profiler.
+    profiler: Option<SharedProfiler>,
 }
 
 impl<D: WorkbenchPage> VisualiserUi<D> {
@@ -53,6 +57,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             overlay_visibility: OverlayVisibility::default(),
             plot_idx: 0,
             polar_state: PolarPlotState::default(),
+            profiler: None,
         }
     }
 
@@ -254,6 +259,12 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
 
     /// Draws one frame: steps a running source, lets the menus and tabs queue [`Action`]s,
     /// applies them, polls the source once, then draws the viewport.
+    /// Offers `profiler` in the menu bar, as a tab beside the workspace. Give every page of a
+    /// host a clone of the same handle.
+    pub fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.profiler = Some(profiler);
+    }
+
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
         if self.driver.status().is_running {
             self.driver.step(self.steps_per_frame.max(1));
@@ -264,6 +275,16 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
 
         let mut actions = Actions::default();
         self.render_menu_bar(ui, &mut actions);
+
+        if let Some(profiler) = self.profiler.clone().filter(SharedProfiler::showing) {
+            // The simulation keeps running behind the profiler; only the workspace is not drawn.
+            egui::CentralPanel::default().show(ui, |ui| {
+                self.apply_actions(actions, ui.ctx());
+                self.poll_driver(ui.ctx());
+                profiler.ui(ui);
+            });
+            return;
+        }
 
         self.sync_scene_geometry();
         let overlay = self.grouped_overlay();
@@ -451,6 +472,37 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
+                if let Some(profiler) = &self.profiler {
+                    let showing = profiler.showing();
+                    if ui::tab(
+                        ui,
+                        !showing,
+                        ui::icon_text(ui::icons::ICON_DASHBOARD, "Workspace"),
+                    )
+                    .on_hover_text("The simulation's views and controls")
+                    .clicked()
+                    {
+                        profiler.show(false);
+                    }
+                    let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
+                    if ui::tab(
+                        ui,
+                        showing,
+                        ui::icon_text(ui::icons::ICON_SPEED, "Profiler"),
+                    )
+                    .on_hover_text(format!(
+                        "CPU and GPU time on one timeline, a flamegraph, and why the GPU sat \
+                             idle: {shortcut}"
+                    ))
+                    .clicked()
+                    {
+                        profiler.show(true);
+                    }
+                    if showing {
+                        return;
+                    }
+                    ui.separator();
+                }
                 self.driver.menu_ui(ui, actions);
                 ui.menu_button("Panels", |ui| {
                     let tabs = self.tabs();

@@ -1032,6 +1032,11 @@ impl PhasedArray2dPage {
         Ok(Self { ui_app })
     }
 
+    /// Offers the host's profiler as a tab beside the workspace.
+    pub fn set_profiler(&mut self, profiler: visualiser_ui::profiler_panel::SharedProfiler) {
+        self.ui_app.set_profiler(profiler);
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&egui_wgpu::RenderState>) {
         self.ui_app.render_ui(ui);
         if let Some(render_state) = render_state {

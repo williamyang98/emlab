@@ -9,7 +9,7 @@ use std::{
 
 use gpu_common::{
     GpuContext, PollMode, profile_scope,
-    profiler::{self, ProfileBatch},
+    profiler::{self, IdleCause, ProfileBatch, Utilisation},
 };
 
 static SHARED_CTX: LazyLock<GpuContext> = LazyLock::new(|| {
@@ -34,6 +34,7 @@ impl Profiling {
 
 impl Drop for Profiling {
     fn drop(&mut self) {
+        profiler::set_sessions_only(false);
         profiler::set_enabled(false);
         let _ = profiler::collect();
     }
@@ -106,12 +107,7 @@ fn collect_until(ctx: &GpuContext, done: impl Fn(&ProfileBatch) -> bool) -> Prof
     let mut all = ProfileBatch::default();
     loop {
         ctx.poll_once();
-        let batch = profiler::collect();
-        all.cpu_lanes = batch.cpu_lanes;
-        all.clocks = batch.clocks;
-        all.cpu_scopes.extend(batch.cpu_scopes);
-        all.gpu_scopes.extend(batch.gpu_scopes);
-        all.submissions.extend(batch.submissions);
+        all.append(profiler::collect());
         if done(&all) {
             return all;
         }
@@ -320,4 +316,170 @@ fn query_sets_span_many_passes_in_one_submission() {
         .count();
     assert_eq!(scopes, PASSES);
     assert_eq!(batch.dropped.gpu_passes, 0);
+}
+
+/// Encodes `passes` busy passes on `stream`.
+fn encode_busy(stream: &gpu_common::GpuStream, busy: &Busy, passes: usize) {
+    stream.with_encoder(|encoder| {
+        for _ in 0..passes {
+            let mut pass = profiler::begin_compute_pass(encoder, Some("busy"));
+            pass.set_pipeline(&busy.pipeline);
+            pass.set_bind_group(0, &busy.bind_group, &[]);
+            pass.dispatch_workgroups(busy.groups, 1, 1);
+        }
+    });
+}
+
+#[test]
+fn waiting_before_queueing_more_work_shows_as_sync_stalls() {
+    let _profiling = Profiling::start();
+    let ctx = GpuContext::from_device_queue(
+        SHARED_CTX.device.clone(),
+        SHARED_CTX.queue.clone(),
+        PollMode::Background,
+    );
+    if !ctx.supports_gpu_timestamps() {
+        eprintln!("skipping: the adapter has no TIMESTAMP_QUERY");
+        return;
+    }
+    let busy = busy_kernel(&ctx);
+    let stream = ctx.stream(Some("profiler_test:stall"));
+
+    // Blocking: each batch waits for the GPU to finish before the next is encoded, and the CPU
+    // then takes a while to queue more, so the GPU sits idle while the CPU catches up.
+    const BLOCKING: usize = 5;
+    for _ in 0..BLOCKING {
+        encode_busy(&stream, &busy, 40);
+        stream.sync().unwrap();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // Awaiting does the same, without blocking an executor thread.
+    encode_busy(&stream, &busy, 40);
+    pollster::block_on(stream.flush_with_event()).unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    encode_busy(&stream, &busy, 1);
+    stream.sync().unwrap();
+
+    let ours = |b: &ProfileBatch| {
+        b.submissions
+            .iter()
+            .filter(|s| &*s.stream == "profiler_test:stall" && s.timed_passes > 0)
+            .count()
+    };
+    let batch = collect_until(&ctx, |b| ours(b) >= BLOCKING + 2);
+    let ids: Vec<u64> = batch
+        .submissions
+        .iter()
+        .filter(|s| &*s.stream == "profiler_test:stall")
+        .map(|s| s.id)
+        .collect();
+
+    let syncs: Vec<_> = batch
+        .waits
+        .iter()
+        .filter(|w| w.what == "GpuStream::sync")
+        .collect();
+    assert_eq!(syncs.len(), BLOCKING + 1);
+    for w in &syncs {
+        assert!(w.blocking && w.end_ns >= w.start_ns);
+        let waited = w.submission.expect("wait not linked to its submission");
+        assert!(
+            ids.contains(&waited),
+            "waited on submission {waited}, not one of ours"
+        );
+    }
+    let awaited: Vec<_> = batch.waits.iter().filter(|w| !w.blocking).collect();
+    assert_eq!(awaited.len(), 1, "{:?}", batch.waits);
+    assert_eq!(awaited[0].what, "await GpuEvent");
+
+    let whole_cb = ctx.device.features().contains(
+        wgpu::Features::TIMESTAMP_QUERY | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+    );
+    for sub in batch
+        .submissions
+        .iter()
+        .filter(|s| &*s.stream == "profiler_test:stall")
+    {
+        assert_eq!(sub.gpu_cb_begin_ns.is_some(), whole_cb);
+        if let (Some(cb_begin), Some(cb_end)) = (sub.gpu_cb_begin_ns, sub.gpu_cb_end_ns) {
+            assert!(
+                cb_begin <= sub.gpu_begin_ns.unwrap(),
+                "command buffer starts after its first pass"
+            );
+            assert!(
+                cb_end >= sub.gpu_end_ns.unwrap(),
+                "command buffer ends before its last pass"
+            );
+        }
+    }
+
+    let utilisation = Utilisation::from_batch(&batch, None);
+    let summary = batch.summary();
+    eprintln!("{summary}");
+    let device = &utilisation.devices[0];
+    let stalls = device
+        .gaps
+        .iter()
+        .filter(|g| g.cause == IdleCause::SyncStall)
+        .count();
+    // Every gap follows a wait that began while the GPU still had 40 passes to run.
+    assert_eq!(stalls, device.gaps.len(), "{:#?}", device.gaps);
+    assert_eq!(device.gaps.len(), BLOCKING + 1);
+    for gap in &device.gaps {
+        assert!(
+            gap.duration_ns() >= 1.5e6,
+            "gap of {} ns",
+            gap.duration_ns()
+        );
+        let ctx = gap.wait.as_ref().unwrap();
+        assert_eq!(ctx.wait.submission, Some(gap.before));
+    }
+    assert!(device.busy_fraction() < 1.0);
+    let lane = utilisation.lanes.iter().find(|l| l.waits > 0).unwrap();
+    assert!(lane.blocked_ns > 0.0 && lane.awaiting_ns > 0.0);
+    assert!(summary.to_string().contains("CPU waiting (sync stall)"));
+}
+
+#[test]
+fn sessions_only_records_inside_sessions() {
+    let _profiling = Profiling::start();
+    profiler::set_sessions_only(true);
+    {
+        profile_scope!("between_runs");
+    }
+    assert!(!profiler::is_enabled());
+    let session = profiler::session("run 1");
+    assert!(profiler::is_enabled());
+    {
+        profile_scope!("in_run");
+    }
+    drop(session);
+    assert!(!profiler::is_enabled());
+    {
+        profile_scope!("after_run");
+    }
+
+    let batch = profiler::collect();
+    let names: Vec<_> = batch.cpu_scopes.iter().map(|s| s.name).collect();
+    assert!(names.contains(&"in_run"), "{names:?}");
+    assert!(!names.contains(&"between_runs") && !names.contains(&"after_run"));
+    let [begin, end] = &batch.sessions[..] else {
+        panic!("expected a begin and an end, got {:?}", batch.sessions);
+    };
+    assert_eq!(
+        (begin.edge, end.edge),
+        (profiler::SessionEdge::Begin, profiler::SessionEdge::End)
+    );
+    assert_eq!(begin.id, end.id);
+    assert_eq!(&*begin.name, "run 1");
+    let scope = batch
+        .cpu_scopes
+        .iter()
+        .find(|s| s.name == "in_run")
+        .unwrap();
+    assert!(begin.at_ns <= scope.start_ns && scope.end_ns <= end.at_ns);
+
+    // Without sessions-only, recording no longer waits for a session.
+    profiler::set_sessions_only(false);
+    assert!(profiler::is_enabled());
 }

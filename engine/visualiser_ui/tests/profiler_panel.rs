@@ -1,5 +1,6 @@
 //! The profiler panel drawn from a fixed capture shaped like a real `ec_fdtd_3d` run: ten steps
-//! per submission, each step's seven passes, and a GPU that falls behind the CPU.
+//! per submission, each step's seven passes, and a GPU that falls behind the CPU, except where the
+//! CPU blocks on a sync, awaits a probe readback, or spends a while on something else.
 //!
 //! Accept changed snapshots with `UPDATE_SNAPSHOTS=1 cargo test -p visualiser_ui --test
 //! profiler_panel` after reviewing them.
@@ -8,8 +9,8 @@ use std::sync::Arc;
 
 use egui_kittest::{Harness, kittest::Queryable as _};
 use gpu_common::profiler::{
-    ClockStatus, CpuLaneInfo, CpuScopeRecord, GpuScopeRecord, OffsetEstimate, ProfileBatch,
-    SubmissionRecord,
+    ClockStatus, CpuLaneInfo, CpuScopeRecord, GpuScopeRecord, IdleCause, OffsetEstimate,
+    ProfileBatch, SubmissionRecord, WaitRecord,
 };
 mod common;
 
@@ -98,9 +99,43 @@ fn capture() -> ProfileHistory {
             cpu_done_ns: g as u64 + 400_000,
             gpu_begin_ns: Some(begin),
             gpu_end_ns: Some(g),
+            // Copies before the first pass and after the last.
+            gpu_cb_begin_ns: Some(begin - 8_000.0),
+            gpu_cb_end_ns: Some(g + 12_000.0),
             timed_passes: 70,
         });
         t = submitted + 20_000;
+        let done = g as u64 + 12_000 + 400_000;
+        match id {
+            // Wait for this submission before encoding more: a blocking sync, then awaiting a
+            // probe readback. Either way the GPU drains and idles until the next submit.
+            4 | 7 => {
+                let (scope, what, blocking) = if id == 4 {
+                    ("Simulation::sync", "GpuStream::sync", true)
+                } else {
+                    ("Simulation::sample_probe", "await GpuReadback", false)
+                };
+                batch.cpu_scopes.push(cpu(scope, 0, t, done + 5_000));
+                batch.waits.push(WaitRecord {
+                    lane: 0,
+                    what,
+                    blocking,
+                    device: Some(0),
+                    submission: Some(id),
+                    start_ns: t + 2_000,
+                    end_ns: done,
+                });
+                t = done + 10_000;
+            }
+            // Busy with something else long enough for the GPU to run dry.
+            8 => {
+                batch
+                    .cpu_scopes
+                    .push(cpu("evaluate_report", 0, t, t + 7_000_000));
+                t += 7_000_000;
+            }
+            _ => {}
+        }
     }
     let mut history = ProfileHistory::new(u64::MAX / 4);
     history.append(batch);
@@ -141,8 +176,38 @@ fn views_match_snapshots() {
     harness.snapshot("profiler_timeline");
     show(&mut harness, "Flamegraph");
     harness.snapshot("profiler_flamegraph");
+    show(&mut harness, "Utilisation");
+    harness.snapshot("profiler_utilisation");
     show(&mut harness, "Table");
     harness.snapshot("profiler_table");
+}
+
+#[test]
+fn idle_gaps_are_blamed_on_their_cause() {
+    let mut harness = harness(false);
+    show(&mut harness, "Utilisation");
+    let u = harness
+        .state()
+        .history()
+        .utilisation((f64::NEG_INFINITY, f64::INFINITY), true);
+    let device = &u.devices[0];
+    let causes: Vec<_> = device.gaps.iter().map(|g| (g.before, g.cause)).collect();
+    assert_eq!(
+        causes,
+        [
+            (4, IdleCause::SyncStall),
+            (7, IdleCause::SyncStall),
+            (8, IdleCause::Starved)
+        ]
+    );
+    assert!(device.whole_command_buffers);
+    let blamed = device.gaps[0].wait.as_ref().unwrap();
+    assert_eq!(blamed.scopes, ["Simulation::sync"]);
+    assert_eq!(&*blamed.lane_name, "main");
+    let lane = &u.lanes[0];
+    assert_eq!(lane.waits, 2);
+    assert!(lane.blocked_ns > 0.0 && lane.awaiting_ns > 0.0);
+    harness.get_by_label("idle, CPU waiting (sync stall)");
 }
 
 #[test]

@@ -10,6 +10,12 @@
 //! - **Clock offset**: GPU timestamps are on the GPU's own clock. Each submission bounds the
 //!   offset to the CPU clock (the GPU cannot start before `queue.submit`, or finish after the
 //!   completion callback), and [`ClockSync`] intersects those bounds per device.
+//! - **Waits**: blocking waits and awaited readbacks or events record how long the CPU waited
+//!   and which submission it waited on, so [`Utilisation`] can tell a GPU idle because the CPU
+//!   was blocked from one idle for lack of work.
+//!
+//! - **Sessions**: [`session`] marks a named stretch of work, such as one test run, and with
+//!   [`set_sessions_only`] limits recording to open sessions.
 //!
 //! Profiling is off until [`set_enabled`]`(true)`. Call [`collect`] regularly (e.g. once per UI
 //! frame) to take everything recorded since the last call; each buffer is bounded and drops its
@@ -22,29 +28,140 @@ mod cpu;
 mod gpu;
 mod summary;
 mod sync;
+mod utilisation;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+};
 
 pub use clock::now_ns;
-pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord};
+pub(crate) use cpu::record_wait;
+pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord};
 pub(crate) use gpu::{ActiveStreamGuard, DeviceProfiler, StreamTimings};
 pub use gpu::{ClockStatus, GpuScopeRecord, SubmissionRecord, begin_compute_pass};
 pub use summary::{ProfileSummary, ScopeStats, SubmissionStats};
 pub use sync::{ClockSync, OffsetEstimate};
+pub use utilisation::{
+    DeviceUtilisation, GpuIdleGap, IdleCause, LaneUtilisation, Utilisation, WaitContext,
+};
 
 /// Device features the profiler uses. [`crate::GpuContext::new`] requests whichever of these the
 /// adapter supports; a host creating its own device (e.g. `eframe`) should do the same.
-pub const OPTIONAL_FEATURES: wgpu::Features = wgpu::Features::TIMESTAMP_QUERY;
+pub const OPTIONAL_FEATURES: wgpu::Features =
+    wgpu::Features::TIMESTAMP_QUERY.union(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
 
+/// Whether recording happens right now: what [`set_enabled`] asked for, gated by sessions when
+/// [`set_sessions_only`] is on.
 static ENABLED: AtomicBool = AtomicBool::new(false);
+static REQUESTED: AtomicBool = AtomicBool::new(false);
+static SESSIONS_ONLY: AtomicBool = AtomicBool::new(false);
+static OPEN_SESSIONS: AtomicUsize = AtomicUsize::new(0);
+/// Serialises updates of [`ENABLED`] from the three values above.
+static GATE: Mutex<()> = Mutex::new(());
+
+fn refresh_enabled() {
+    let _gate = GATE.lock().unwrap_or_else(|e| e.into_inner());
+    let on = REQUESTED.load(Ordering::Relaxed)
+        && (!SESSIONS_ONLY.load(Ordering::Relaxed) || OPEN_SESSIONS.load(Ordering::Relaxed) > 0);
+    ENABLED.store(on, Ordering::Relaxed);
+}
 
 /// Turns recording on or off for the whole process.
 pub fn set_enabled(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
+    REQUESTED.store(enabled, Ordering::Relaxed);
+    refresh_enabled();
 }
 
+/// Whether anything is being recorded right now.
 pub fn is_enabled() -> bool {
     ENABLED.load(Ordering::Relaxed)
+}
+
+/// With `true`, recording (once [`set_enabled`]) happens only while a [`ProfileSession`] is
+/// open, so a capture holds just the runs and not whatever the process does between them.
+pub fn set_sessions_only(on: bool) {
+    SESSIONS_ONLY.store(on, Ordering::Relaxed);
+    refresh_enabled();
+}
+
+/// Whether a session begins or ends.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionEdge {
+    Begin,
+    End,
+}
+
+/// A [`ProfileSession`] beginning or ending.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SessionEvent {
+    /// Unique for the process; a session's two events share it.
+    pub id: u64,
+    pub name: Arc<str>,
+    pub edge: SessionEdge,
+    /// CPU time, from [`now_ns`]. A session's records start after its begin time.
+    pub at_ns: u64,
+}
+
+/// Session events kept, if nobody collects, before the oldest are dropped.
+const SESSION_EVENT_CAPACITY: usize = 1024;
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(0);
+static SESSION_EVENTS: Mutex<Vec<SessionEvent>> = Mutex::new(Vec::new());
+
+fn push_session_event(event: SessionEvent) {
+    if !REQUESTED.load(Ordering::Relaxed) {
+        return;
+    }
+    let mut events = SESSION_EVENTS.lock().unwrap_or_else(|e| e.into_inner());
+    if events.len() >= SESSION_EVENT_CAPACITY {
+        events.remove(0);
+    }
+    events.push(event);
+}
+
+/// A named stretch of work, such as one test run, marked in the profile from [`session`] until
+/// this guard drops. While [`set_sessions_only`] is on, recording happens only while one is open.
+#[must_use = "the session ends when this guard is dropped"]
+pub struct ProfileSession {
+    id: u64,
+    name: Arc<str>,
+}
+
+impl ProfileSession {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+
+/// Begins a session named `name`.
+pub fn session(name: impl Into<Arc<str>>) -> ProfileSession {
+    let session = ProfileSession {
+        id: NEXT_SESSION.fetch_add(1, Ordering::Relaxed),
+        name: name.into(),
+    };
+    // Stamped before recording can start, so every record of the session comes after it.
+    push_session_event(SessionEvent {
+        id: session.id,
+        name: Arc::clone(&session.name),
+        edge: SessionEdge::Begin,
+        at_ns: now_ns(),
+    });
+    OPEN_SESSIONS.fetch_add(1, Ordering::Relaxed);
+    refresh_enabled();
+    session
+}
+
+impl Drop for ProfileSession {
+    fn drop(&mut self) {
+        push_session_event(SessionEvent {
+            id: self.id,
+            name: Arc::clone(&self.name),
+            edge: SessionEdge::End,
+            at_ns: now_ns(),
+        });
+        OPEN_SESSIONS.fetch_sub(1, Ordering::Relaxed);
+        refresh_enabled();
+    }
 }
 
 /// Records that were lost because a buffer filled up or a readback failed.
@@ -68,6 +185,10 @@ pub struct ProfileBatch {
     pub cpu_scopes: Vec<CpuScopeRecord>,
     pub gpu_scopes: Vec<GpuScopeRecord>,
     pub submissions: Vec<SubmissionRecord>,
+    /// Times CPU threads waited for the GPU, blocking or awaiting.
+    pub waits: Vec<WaitRecord>,
+    /// Sessions that began or ended, in order.
+    pub sessions: Vec<SessionEvent>,
     /// One entry per live device.
     pub clocks: Vec<ClockStatus>,
     pub dropped: DroppedCounts,
@@ -81,6 +202,8 @@ impl ProfileBatch {
         self.cpu_scopes.extend(later.cpu_scopes);
         self.gpu_scopes.extend(later.gpu_scopes);
         self.submissions.extend(later.submissions);
+        self.waits.extend(later.waits);
+        self.sessions.extend(later.sessions);
         self.dropped.cpu_scopes += later.dropped.cpu_scopes;
         self.dropped.gpu_passes += later.dropped.gpu_passes;
         self.dropped.submissions += later.dropped.submissions;
@@ -104,6 +227,7 @@ pub fn collect() -> ProfileBatch {
         profiler.collect_into(&mut batch);
     }
     cpu::drain_into(&mut batch);
+    batch.sessions = std::mem::take(&mut *SESSION_EVENTS.lock().unwrap_or_else(|e| e.into_inner()));
     batch
 }
 

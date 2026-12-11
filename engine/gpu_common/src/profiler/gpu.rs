@@ -59,8 +59,24 @@ pub struct SubmissionRecord {
     /// First pass start and last pass end on the GPU clock, if any pass was timed.
     pub gpu_begin_ns: Option<f64>,
     pub gpu_end_ns: Option<f64>,
+    /// When the GPU started and finished the whole command buffer, on the GPU clock: copies,
+    /// render passes and barriers included. Needs `TIMESTAMP_QUERY_INSIDE_ENCODERS`, so it is
+    /// `None` on the web and on devices without it.
+    pub gpu_cb_begin_ns: Option<f64>,
+    pub gpu_cb_end_ns: Option<f64>,
     /// Timed passes in this submission.
     pub timed_passes: usize,
+}
+
+impl SubmissionRecord {
+    /// The GPU span of the submission's work: the whole command buffer where it was timed,
+    /// otherwise its first pass start to last pass end.
+    pub fn gpu_span_ns(&self) -> Option<(f64, f64)> {
+        match (self.gpu_cb_begin_ns, self.gpu_cb_end_ns) {
+            (Some(a), Some(b)) => Some((a, b)),
+            _ => Some((self.gpu_begin_ns?, self.gpu_end_ns?)),
+        }
+    }
 }
 
 /// A device's timestamp support and clock offset estimate.
@@ -97,6 +113,9 @@ pub(crate) struct StreamTimings {
     used_in_last: u32,
     passes: Vec<TimedPass>,
     labels: HashMap<Box<str>, Arc<str>>,
+    /// Queries for the command buffer's first and last timestamps, across the chunks.
+    cb_begin: Option<u32>,
+    cb_end: Option<u32>,
 }
 
 impl StreamTimings {
@@ -107,7 +126,55 @@ impl StreamTimings {
             used_in_last: 0,
             passes: Vec::new(),
             labels: HashMap::new(),
+            cb_begin: None,
+            cb_end: None,
         }
+    }
+
+    /// Reserves `count` adjacent queries, returning the query set, the first index inside it,
+    /// and the first index across the submission's chunks.
+    fn reserve(
+        &mut self,
+        profiler: &DeviceProfiler,
+        count: u32,
+    ) -> Option<(wgpu::QuerySet, u32, u32)> {
+        if self.chunks.is_empty() || self.used_in_last + count > QUERY_CHUNK {
+            if self.chunks.len() >= MAX_CHUNKS_PER_SUBMISSION {
+                profiler.dropped_passes.fetch_add(1, Ordering::Relaxed);
+                return None;
+            }
+            self.chunks.push(profiler.acquire_chunk());
+            self.used_in_last = 0;
+        }
+        let chunk = self.chunks.len() - 1;
+        let local = self.used_in_last;
+        self.used_in_last += count;
+        Some((
+            self.chunks[chunk].query_set.clone(),
+            local,
+            chunk as u32 * QUERY_CHUNK + local,
+        ))
+    }
+
+    /// Reserves the query for a new command buffer's first timestamp.
+    pub(crate) fn begin_command_buffer(
+        &mut self,
+        profiler: &DeviceProfiler,
+    ) -> Option<(wgpu::QuerySet, u32)> {
+        let (query_set, local, flat) = self.reserve(profiler, 1)?;
+        self.cb_begin = Some(flat);
+        Some((query_set, local))
+    }
+
+    /// Reserves the query for the command buffer's last timestamp, if its first was written.
+    pub(crate) fn end_command_buffer(
+        &mut self,
+        profiler: &DeviceProfiler,
+    ) -> Option<(wgpu::QuerySet, u32)> {
+        self.cb_begin?;
+        let (query_set, local, flat) = self.reserve(profiler, 1)?;
+        self.cb_end = Some(flat);
+        Some((query_set, local))
     }
 
     fn intern(&mut self, label: &str) -> Arc<str> {
@@ -128,31 +195,23 @@ impl StreamTimings {
         profiler: &DeviceProfiler,
         label: Option<&str>,
     ) -> Option<(wgpu::QuerySet, u32)> {
-        if self.chunks.is_empty() || self.used_in_last + 2 > QUERY_CHUNK {
-            if self.chunks.len() >= MAX_CHUNKS_PER_SUBMISSION {
-                profiler.dropped_passes.fetch_add(1, Ordering::Relaxed);
-                return None;
-            }
-            self.chunks.push(profiler.acquire_chunk());
-            self.used_in_last = 0;
-        }
-        let chunk = self.chunks.len() - 1;
-        let local = self.used_in_last;
-        self.used_in_last += 2;
+        let (query_set, local, flat) = self.reserve(profiler, 2)?;
         let label = self.intern(label.unwrap_or("compute pass"));
         self.passes.push(TimedPass {
             label,
-            begin_query: chunk as u32 * QUERY_CHUNK + local,
+            begin_query: flat,
         });
-        Some((self.chunks[chunk].query_set.clone(), local))
+        Some((query_set, local))
     }
 
     /// Takes this batch's queries, leaving the stream ready for the next batch.
     pub(crate) fn take(&mut self) -> TakenTimings {
+        let cb = self.cb_begin.take().zip(self.cb_end.take());
         TakenTimings {
             chunks: std::mem::take(&mut self.chunks),
             used_in_last: std::mem::replace(&mut self.used_in_last, 0),
             passes: std::mem::take(&mut self.passes),
+            cb,
         }
     }
 
@@ -165,6 +224,8 @@ pub(crate) struct TakenTimings {
     chunks: Vec<QueryChunk>,
     used_in_last: u32,
     passes: Vec<TimedPass>,
+    /// The command buffer's first and last timestamp queries, when both were written.
+    cb: Option<(u32, u32)>,
 }
 
 impl TakenTimings {
@@ -184,6 +245,7 @@ enum Ticks {
 pub(crate) struct PendingTimestamps {
     ticks: Ticks,
     passes: Vec<TimedPass>,
+    cb: Option<(u32, u32)>,
 }
 
 impl PendingTimestamps {
@@ -244,6 +306,8 @@ pub(crate) struct DeviceProfiler {
     id: u32,
     device: wgpu::Device,
     supported: bool,
+    /// The device can write timestamps between passes, so whole command buffers are timed.
+    inside_encoders: bool,
     period_ns: f64,
     pool: Mutex<Vec<QueryChunk>>,
     state: Mutex<DeviceState>,
@@ -299,6 +363,10 @@ impl DeviceProfiler {
                 device: device.clone(),
                 supported: device.features().contains(wgpu::Features::TIMESTAMP_QUERY)
                     && period_ns > 0.0,
+                inside_encoders: device.features().contains(
+                    wgpu::Features::TIMESTAMP_QUERY
+                        | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS,
+                ) && period_ns > 0.0,
                 period_ns,
                 pool: Mutex::new(Vec::new()),
                 state: Mutex::new(DeviceState {
@@ -323,6 +391,20 @@ impl DeviceProfiler {
     /// Whether passes encoded now should be timed.
     pub(crate) fn timing_active(&self) -> bool {
         self.supported && is_enabled()
+    }
+
+    /// Whether new command buffers should start with a timestamp.
+    pub(crate) fn encoder_timing_active(&self) -> bool {
+        self.inside_encoders && is_enabled()
+    }
+
+    pub(crate) fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// The id the next submission's record will have.
+    pub(crate) fn next_submission_id(&self) -> u64 {
+        self.next_submission.fetch_add(1, Ordering::Relaxed)
     }
 
     fn acquire_chunk(&self) -> QueryChunk {
@@ -371,8 +453,9 @@ impl DeviceProfiler {
             chunks,
             used_in_last,
             passes,
+            cb,
         } = taken;
-        if passes.is_empty() {
+        if passes.is_empty() && cb.is_none() {
             self.release_chunks(chunks);
             return None;
         }
@@ -396,6 +479,7 @@ impl DeviceProfiler {
         Some(PendingTimestamps {
             ticks: Ticks::InFlight(ReadbackState::new(Some(lease), byte_len)),
             passes,
+            cb,
         })
     }
 
@@ -403,6 +487,7 @@ impl DeviceProfiler {
     /// `cpu_done_ns` is set by an `on_submitted_work_done` callback.
     pub(crate) fn push_submission(
         &self,
+        id: u64,
         stream: Arc<str>,
         cpu_submit_ns: u64,
         cpu_submitted_ns: u64,
@@ -410,7 +495,7 @@ impl DeviceProfiler {
         timestamps: Option<PendingTimestamps>,
     ) {
         let submission = PendingSubmission {
-            id: self.next_submission.fetch_add(1, Ordering::Relaxed),
+            id,
             stream,
             cpu_submit_ns,
             cpu_submitted_ns,
@@ -465,36 +550,51 @@ impl DeviceProfiler {
         cpu_done_ns: u64,
         batch: &mut ProfileBatch,
     ) {
-        let (ticks, passes) = match sub.timestamps {
+        let (ticks, passes, cb) = match sub.timestamps {
             Some(PendingTimestamps {
                 ticks: Ticks::Read(ticks),
                 passes,
-            }) => (ticks, passes),
-            _ => (Vec::new(), Vec::new()),
+                cb,
+            }) => (ticks, passes, cb),
+            _ => (Vec::new(), Vec::new(), None),
         };
+        let pair = |begin: u32, end: u32| match (ticks.get(begin as usize), ticks.get(end as usize))
+        {
+            (Some(&b), Some(&e)) if b != 0 || e != 0 => Some((b, e)),
+            _ => None,
+        };
+        let cb_ticks = cb.and_then(|(b, e)| pair(b, e));
 
         // (label, begin, end) on the GPU clock, relative to the device's first timestamp.
         let mut spans = Vec::with_capacity(passes.len());
+        let mut base = state.base_tick;
+        let mut to_ns = |tick: u64| {
+            let base = *base.get_or_insert(tick);
+            (i128::from(tick) - i128::from(base)) as f64 * self.period_ns
+        };
+        // Timestamps are not guaranteed monotonic; never report a negative duration.
+        let cb_span = cb_ticks.map(|(b, e)| (to_ns(b), to_ns(e.max(b))));
         for pass in passes {
-            let i = pass.begin_query as usize;
-            let (Some(&begin), Some(&end)) = (ticks.get(i), ticks.get(i + 1)) else {
+            let Some((begin, end)) = pair(pass.begin_query, pass.begin_query + 1) else {
                 continue;
             };
-            if begin == 0 && end == 0 {
-                continue;
-            }
-            let base = *state.base_tick.get_or_insert(begin);
-            let to_ns = |tick: u64| (i128::from(tick) - i128::from(base)) as f64 * self.period_ns;
-            // Timestamps are not guaranteed monotonic; never report a negative duration.
             spans.push((pass.label, to_ns(begin), to_ns(end.max(begin))));
         }
+        state.base_tick = base;
 
         let gpu_begin_ns = spans.iter().map(|s| s.1).reduce(f64::min);
         let gpu_end_ns = spans.iter().map(|s| s.2).reduce(f64::max);
-        if let (Some(begin), Some(end)) = (gpu_begin_ns, gpu_end_ns) {
-            state
-                .clock
-                .add_sample(sub.cpu_submit_ns, sub.cpu_submitted_ns, begin, end, cpu_done_ns);
+        // The command buffer's own timestamps bracket the GPU's work more tightly than the
+        // first and last pass, so they make the better clock sample.
+        let sample = cb_span.or(gpu_begin_ns.zip(gpu_end_ns));
+        if let Some((begin, end)) = sample {
+            state.clock.add_sample(
+                sub.cpu_submit_ns,
+                sub.cpu_submitted_ns,
+                begin,
+                end,
+                cpu_done_ns,
+            );
         }
         let estimate = state.clock.estimate();
 
@@ -507,6 +607,8 @@ impl DeviceProfiler {
             cpu_done_ns,
             gpu_begin_ns,
             gpu_end_ns,
+            gpu_cb_begin_ns: cb_span.map(|s| s.0),
+            gpu_cb_end_ns: cb_span.map(|s| s.1),
             timed_passes: spans.len(),
         });
         for (label, begin, end) in spans {

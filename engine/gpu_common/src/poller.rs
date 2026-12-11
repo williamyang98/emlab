@@ -1,5 +1,8 @@
 use std::{
-    sync::{Arc, Mutex},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     task::Waker,
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -84,6 +87,10 @@ struct SlotInner {
 /// - Native `SubmissionIndex`-scoped blocking wait (`wait_blocking`)
 pub(crate) struct CompletionSlot {
     inner: Mutex<SlotInner>,
+    /// The profiler's id for the submission this slot completes with, plus one; `0` if none.
+    profile_submission: AtomicU64,
+    /// CPU time an awaiting task first found this slot pending, while profiling; `0` if not.
+    await_start_ns: AtomicU64,
     #[cfg(not(target_arch = "wasm32"))]
     cvar: Condvar,
 }
@@ -96,9 +103,42 @@ impl CompletionSlot {
                 wakers: Vec::new(),
                 callbacks: Vec::new(),
             }),
+            profile_submission: AtomicU64::new(0),
+            await_start_ns: AtomicU64::new(0),
             #[cfg(not(target_arch = "wasm32"))]
             cvar: Condvar::new(),
         })
+    }
+
+    /// Links this slot to the profiler's record of the submission it completes with.
+    pub(crate) fn set_profile_submission(&self, id: u64) {
+        self.profile_submission.store(id + 1, Ordering::Relaxed);
+    }
+
+    pub(crate) fn profile_submission(&self) -> Option<u64> {
+        self.profile_submission
+            .load(Ordering::Relaxed)
+            .checked_sub(1)
+    }
+
+    /// Notes when an awaiting task first found the slot pending, while profiling is on.
+    pub(crate) fn note_await_pending(&self) {
+        if crate::profiler::is_enabled() {
+            let _ = self.await_start_ns.compare_exchange(
+                0,
+                crate::profiler::now_ns().max(1),
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Takes the time [`Self::note_await_pending`] stored, if any.
+    pub(crate) fn take_await_start(&self) -> Option<u64> {
+        match self.await_start_ns.swap(0, Ordering::Relaxed) {
+            0 => None,
+            t => Some(t),
+        }
     }
 
     /// Returns `true` if the slot is still `Encoded` (its originating `GpuStream` has not flushed yet).

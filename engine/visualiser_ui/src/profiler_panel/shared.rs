@@ -1,0 +1,63 @@
+//! One profiler panel shared by every page of a host, shown in place of the workspace.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+
+use egui::Ui;
+
+use super::ProfilerPanel;
+
+#[derive(Default)]
+struct State {
+    /// Created the first time the profiler is shown; profiling is on from then on (until the
+    /// panel's Record toggle turns it off).
+    panel: Option<ProfilerPanel>,
+    showing: bool,
+}
+
+/// The host's profiler: which of the workspace and the profiler is showing, and the panel.
+///
+/// The profiler is process-wide, so a host with several pages gives each page's
+/// [`crate::app::VisualiserUi`] a clone of one handle: every page then shows the same panel,
+/// and the Workspace / Profiler choice carries over between pages.
+#[derive(Clone, Default)]
+pub struct SharedProfiler(Arc<Mutex<State>>);
+
+impl SharedProfiler {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether the profiler is showing instead of the workspace.
+    pub fn showing(&self) -> bool {
+        self.state().showing
+    }
+
+    /// Shows the profiler (starting it the first time) or the workspace.
+    pub fn show(&self, profiler: bool) {
+        let mut state = self.state();
+        state.showing = profiler;
+        if profiler && state.panel.is_none() {
+            state.panel = Some(ProfilerPanel::new());
+        }
+    }
+
+    pub fn toggle(&self) {
+        let showing = self.showing();
+        self.show(!showing);
+    }
+
+    /// Takes what the profiler recorded since the last call, once it has been started. Call
+    /// once per frame whichever view is showing, so a run profiled from the workspace is there
+    /// when the profiler is opened.
+    pub fn collect(&self) {
+        if let Some(panel) = &mut self.state().panel {
+            panel.collect();
+        }
+    }
+
+    /// Draws the panel, starting it if needed.
+    pub fn ui(&self, ui: &mut Ui) {
+        let mut state = self.state();
+        state.panel.get_or_insert_with(ProfilerPanel::new).ui(ui);
+    }
+}
