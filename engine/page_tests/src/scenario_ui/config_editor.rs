@@ -20,6 +20,7 @@ use ec_fdtd_scenarios::{
     setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
 use gpu_common::primitives::Axis3D;
+use visualiser_ui::ui;
 
 pub(super) fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfig) {
     match config {
@@ -660,11 +661,11 @@ fn render_planar_phased_array_editor(ui: &mut egui::Ui, spec: &mut PlanarPhasedA
             ui.end_row();
 
             ui.label("Steer θ₀ (deg)");
-            ui.add(egui::Slider::new(&mut spec.steer_theta_deg, 0.0..=55.0).fixed_decimals(1));
+            ui.add(ui::slider(&mut spec.steer_theta_deg, 0.0..=55.0).fixed_decimals(1));
             ui.end_row();
 
             ui.label("Steer φ₀ (deg)");
-            ui.add(egui::Slider::new(&mut spec.steer_phi_deg, -180.0..=180.0).fixed_decimals(1));
+            ui.add(ui::slider(&mut spec.steer_phi_deg, -180.0..=180.0).fixed_decimals(1));
             ui.end_row();
 
             ui.label("Pitch d (λ)");

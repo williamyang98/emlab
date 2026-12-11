@@ -5,7 +5,8 @@ use egui::{Color32, CornerRadius, Frame, Margin, Sense, Stroke, Theme, Ui, Vec2,
 
 use super::chrome::{card, chip, section_header, tab, tab_bar, toolbar_group};
 use super::theme::{
-    self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, tone_button, tone_label,
+    self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, slider, tone_button,
+    tone_label,
 };
 
 /// The interactive state behind the gallery's sample widgets.
@@ -84,7 +85,15 @@ impl StyleGallery {
                 let _ = ui.selectable_label(false, "Selectable");
             });
             ui.horizontal(|ui| {
-                ui.add(egui::Slider::new(&mut self.slider, 0.0..=1.0).text("Slider"));
+                ui.add(slider(&mut self.slider, 0.0..=1.0).text("Slider"));
+                // On a selected row, as in the layers panel, the fill must still show.
+                Frame::new()
+                    .fill(Palette::of_ui(ui).selection)
+                    .corner_radius(3)
+                    .inner_margin(Margin::symmetric(5, 2))
+                    .show(ui, |ui| {
+                        ui.add(slider(&mut self.slider, 0.0..=1.0).text("On a selection"));
+                    });
             });
             ui.horizontal(|ui| {
                 let label = ui.label("Drag value");

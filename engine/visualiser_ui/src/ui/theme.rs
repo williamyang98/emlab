@@ -168,6 +168,79 @@ pub fn progress_bar(progress: f32) -> ProgressBar {
     ProgressBar::new(progress).corner_radius(WIDGET_RADIUS)
 }
 
+/// A slider whose filled track is the accent colour; use it instead of `egui::Slider::new`.
+///
+/// egui fills sliders with the selection colour, which is also the background of selected
+/// rows, tabs and toggles, so a plain slider on a selected row loses its fill. The accent
+/// stands out on every surface. Progress bars keep the selection fill, because egui draws
+/// their text in the accent colour.
+pub fn slider<'a, Num: egui::emath::Numeric>(
+    value: &'a mut Num,
+    range: std::ops::RangeInclusive<Num>,
+) -> AccentSlider<'a> {
+    AccentSlider(egui::Slider::new(value, range))
+}
+
+/// An `egui::Slider` drawn with an accent fill; made by [`slider`]. The common builder methods
+/// are forwarded; reach the rest with [`AccentSlider::map`].
+#[must_use = "add it to a Ui with `ui.add(...)`"]
+pub struct AccentSlider<'a>(egui::Slider<'a>);
+
+impl<'a> AccentSlider<'a> {
+    /// Applies any other `egui::Slider` builder method.
+    pub fn map(self, f: impl FnOnce(egui::Slider<'a>) -> egui::Slider<'a>) -> Self {
+        Self(f(self.0))
+    }
+
+    pub fn text(self, text: impl Into<egui::WidgetText>) -> Self {
+        self.map(|s| s.text(text))
+    }
+
+    pub fn show_value(self, show_value: bool) -> Self {
+        self.map(|s| s.show_value(show_value))
+    }
+
+    pub fn clamping(self, clamping: egui::SliderClamping) -> Self {
+        self.map(|s| s.clamping(clamping))
+    }
+
+    pub fn logarithmic(self, logarithmic: bool) -> Self {
+        self.map(|s| s.logarithmic(logarithmic))
+    }
+
+    pub fn step_by(self, step: f64) -> Self {
+        self.map(|s| s.step_by(step))
+    }
+
+    pub fn fixed_decimals(self, num_decimals: usize) -> Self {
+        self.map(|s| s.fixed_decimals(num_decimals))
+    }
+
+    pub fn max_decimals(self, max_decimals: usize) -> Self {
+        self.map(|s| s.max_decimals(max_decimals))
+    }
+
+    pub fn prefix(self, prefix: impl egui::IntoAtoms<'a>) -> Self {
+        self.map(|s| s.prefix(prefix))
+    }
+
+    pub fn suffix(self, suffix: impl egui::IntoAtoms<'a>) -> Self {
+        self.map(|s| s.suffix(suffix))
+    }
+}
+
+impl egui::Widget for AccentSlider<'_> {
+    fn ui(self, ui: &mut Ui) -> Response {
+        // egui reads the fill from the selection colour while it paints, so swap it for this one
+        // widget and put it back.
+        let accent = Palette::of_ui(ui).accent;
+        let selection = std::mem::replace(&mut ui.visuals_mut().selection.bg_fill, accent);
+        let response = ui.add(self.0);
+        ui.visuals_mut().selection.bg_fill = selection;
+        response
+    }
+}
+
 /// Dropdown choosing between following the system theme, light mode and dark mode.
 pub fn theme_picker(ui: &mut Ui) -> Response {
     let label = |pref: ThemePreference| match pref {

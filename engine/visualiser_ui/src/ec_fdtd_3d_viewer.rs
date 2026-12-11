@@ -467,14 +467,14 @@ impl GridViewer {
 
                 const MAX_SCALE_DB: f32 = 100.0;
                 ui.label("Scale (dB)");
-                ui.add(egui::Slider::new(
+                ui.add(crate::ui::slider(
                     &mut self.scale_db,
                     -MAX_SCALE_DB..=MAX_SCALE_DB,
                 ));
                 ui.end_row();
 
                 ui.label("Z slice");
-                ui.add(egui::Slider::new(&mut self.z_slice, 0..=max_z_slice));
+                ui.add(crate::ui::slider(&mut self.z_slice, 0..=max_z_slice));
                 ui.end_row();
 
                 let (max_extent, max_offset) = self
@@ -490,20 +490,20 @@ impl GridViewer {
                 let max_zoom = 40.0 / max_extent;
                 ui.label("Camera zoom");
                 ui.add(
-                    egui::Slider::new(&mut self.camera_zoom, min_zoom..=max_zoom)
+                    crate::ui::slider(&mut self.camera_zoom, min_zoom..=max_zoom)
                         .logarithmic(true),
                 );
                 ui.end_row();
 
                 ui.label("Camera offset x");
-                ui.add(egui::Slider::new(
+                ui.add(crate::ui::slider(
                     &mut self.camera_offset.x,
                     -max_offset.x..=max_offset.x,
                 ));
                 ui.end_row();
 
                 ui.label("Camera offset y");
-                ui.add(egui::Slider::new(
+                ui.add(crate::ui::slider(
                     &mut self.camera_offset.y,
                     -max_offset.y..=max_offset.y,
                 ));

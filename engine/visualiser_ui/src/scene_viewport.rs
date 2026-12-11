@@ -380,13 +380,10 @@ impl SceneViewport {
                     // Compact per-layer opacity slider
                     let mut op = composer.layers[idx].opacity();
                     ui.horizontal(|ui| {
-                        // The slider fills with the selection colour, which is also the selected
-                        // row's background; the accent stands out on every row.
-                        ui.visuals_mut().selection.bg_fill = pal.accent;
                         ui.weak("α");
                         if ui
                             .add(
-                                egui::Slider::new(&mut op, 0.0..=1.0)
+                                crate::ui::slider(&mut op, 0.0..=1.0)
                                     .show_value(false)
                                     .clamping(egui::SliderClamping::Always),
                             )
@@ -452,11 +449,11 @@ impl SceneViewport {
                             }
 
                             ui.label("Gain (dB)");
-                            ui.add(egui::Slider::new(&mut v.scale_db, -60.0..=60.0).fixed_decimals(1));
+                            ui.add(crate::ui::slider(&mut v.scale_db, -60.0..=60.0).fixed_decimals(1));
                             ui.end_row();
 
                             ui.label("Density");
-                            ui.add(egui::Slider::new(&mut v.density, 0.001..=1.0).logarithmic(true));
+                            ui.add(crate::ui::slider(&mut v.density, 0.001..=1.0).logarithmic(true));
                             ui.end_row();
 
                             ui.label("Bounds");
@@ -505,7 +502,7 @@ impl SceneViewport {
                             ui.end_row();
 
                             ui.label("Index");
-                            ui.add(egui::Slider::new(&mut s.slice_index, 0..=max_idx));
+                            ui.add(crate::ui::slider(&mut s.slice_index, 0..=max_idx));
                             ui.end_row();
 
                             ui.label("Quantity");
@@ -529,7 +526,7 @@ impl SceneViewport {
                             }
 
                             ui.label("Gain (dB)");
-                            ui.add(egui::Slider::new(&mut s.scale_db, -60.0..=60.0).fixed_decimals(1));
+                            ui.add(crate::ui::slider(&mut s.scale_db, -60.0..=60.0).fixed_decimals(1));
                             ui.end_row();
 
                             ui.label("X-Ray");
@@ -557,12 +554,12 @@ impl SceneViewport {
                             ui.end_row();
 
                             ui.label("Size");
-                            ui.add(egui::Slider::new(&mut l.size_scale, 0.25..=2.5).fixed_decimals(2));
+                            ui.add(crate::ui::slider(&mut l.size_scale, 0.25..=2.5).fixed_decimals(2));
                             ui.end_row();
 
                             ui.label("Range");
                             ui.add(
-                                egui::Slider::new(&mut l.dynamic_range_db, 15.0..=50.0)
+                                crate::ui::slider(&mut l.dynamic_range_db, 15.0..=50.0)
                                     .suffix(" dB")
                                     .fixed_decimals(0),
                             );
@@ -597,7 +594,7 @@ impl SceneViewport {
                         ui.weak("This scenario has no declared scene to raymarch.");
                     }
                     ui.weak("The declared shapes. Materials, cutaway, and selection are in the Inspector.");
-                    ui.add(egui::Slider::new(&mut g.max_steps, 32..=512).text("Steps"));
+                    ui.add(crate::ui::slider(&mut g.max_steps, 32..=512).text("Steps"));
                 }
                 SceneLayer::Mesh(m) => {
                     if !m.has_mesh() {
@@ -607,14 +604,14 @@ impl SceneViewport {
                     ui.checkbox(&mut m.show_gridlines, "Grid lines");
                     if m.show_gridlines {
                         ui.add(
-                            egui::Slider::new(&mut m.gridline_width, 0.01..=0.15).text("Line width"),
+                            crate::ui::slider(&mut m.gridline_width, 0.01..=0.15).text("Line width"),
                         );
                     }
                 }
                 SceneLayer::Gizmos(g) => {
                     ui.weak("Selection, grid planes, rulers, and circuit glyphs from the Inspector.");
                     ui.add(
-                        egui::Slider::new(&mut g.style.xray_alpha, 0.0..=1.0)
+                        crate::ui::slider(&mut g.style.xray_alpha, 0.0..=1.0)
                             .text("X-ray")
                             .fixed_decimals(2),
                     )
@@ -635,7 +632,7 @@ impl SceneViewport {
                 c.frame.fit_camera(&mut c.camera, self.grid_size);
             }
             ui.add(
-                egui::Slider::new(&mut composer.camera.fov_deg, 15.0..=110.0)
+                crate::ui::slider(&mut composer.camera.fov_deg, 15.0..=110.0)
                     .prefix("FOV ")
                     .suffix("°")
                     .fixed_decimals(0),

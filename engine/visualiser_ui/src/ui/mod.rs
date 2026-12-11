@@ -29,6 +29,6 @@ pub use overlay_controls::{overlay_inspector, overlay_menu};
 pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
 pub use shell::{CAMERA_VIEWS, camera_bar, playback_bar};
 pub use theme::{
-    MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible, progress_bar, series,
-    theme_picker, tone_button, tone_label, tone_text, with_alpha,
+    AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
+    progress_bar, series, slider, theme_picker, tone_button, tone_label, tone_text, with_alpha,
 };

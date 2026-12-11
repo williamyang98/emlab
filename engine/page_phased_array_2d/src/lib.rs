@@ -894,14 +894,14 @@ impl PhasedArray2dDriver {
             let mut steering_changed = false;
             steering_changed |= ui
                 .add(
-                    egui::Slider::new(&mut self.spec.steer_theta_deg, 0.0..=60.0)
+                    ui::slider(&mut self.spec.steer_theta_deg, 0.0..=60.0)
                         .text("Elevation θ₀ (°)")
                         .step_by(1.0),
                 )
                 .changed();
             steering_changed |= ui
                 .add(
-                    egui::Slider::new(&mut self.spec.steer_phi_deg, -180.0..=180.0)
+                    ui::slider(&mut self.spec.steer_phi_deg, -180.0..=180.0)
                         .text("Azimuth φ₀ (°)")
                         .step_by(1.0),
                 )
@@ -942,8 +942,8 @@ impl PhasedArray2dDriver {
 
             ui.separator();
             ui.heading("Array Geometry (Rebakes Grid)");
-            ui.add(egui::Slider::new(&mut self.pending_nx, 2..=6).text("M (X elements)"));
-            ui.add(egui::Slider::new(&mut self.pending_ny, 2..=6).text("N (Y elements)"));
+            ui.add(ui::slider(&mut self.pending_nx, 2..=6).text("M (X elements)"));
+            ui.add(ui::slider(&mut self.pending_ny, 2..=6).text("N (Y elements)"));
             let size_changed = self.pending_nx != self.spec.nx_elements
                 || self.pending_ny != self.spec.ny_elements;
             if ui

@@ -1595,7 +1595,7 @@ impl GeometryInspector {
                 });
                 let extent = *v.quantity.shape(v.axis, size).get_axis(v.normal);
                 v.plane = v.plane.min(extent.saturating_sub(1));
-                ui.add(egui::Slider::new(&mut v.plane, 0..=extent.saturating_sub(1)).text("plane"));
+                ui.add(crate::ui::slider(&mut v.plane, 0..=extent.saturating_sub(1)).text("plane"));
                 ui.horizontal(|ui| {
                     ui.checkbox(&mut v.show_slice_glyphs, "Slice in 3D");
                     ui.checkbox(&mut v.show_cell_glyphs, "Cell glyphs");
@@ -2071,7 +2071,7 @@ impl GeometryInspector {
                 });
                 if self.show_dielectrics {
                     ui.add(
-                        egui::Slider::new(&mut self.dielectric_opacity, 0.05..=1.0)
+                        crate::ui::slider(&mut self.dielectric_opacity, 0.05..=1.0)
                             .text("Dielectric opacity")
                             .fixed_decimals(2),
                     );
@@ -2090,7 +2090,7 @@ impl GeometryInspector {
                 });
                 if self.show_rulers {
                     ui.add(
-                        egui::Slider::new(&mut self.ratio_limit, 1.05..=2.0)
+                        crate::ui::slider(&mut self.ratio_limit, 1.05..=2.0)
                             .text("Ratio limit")
                             .fixed_decimals(2),
                     )
@@ -2116,12 +2116,12 @@ impl GeometryInspector {
                     ui.horizontal(|ui| {
                         ui.label(label);
                         ui.add(
-                            egui::Slider::new(&mut self.clip_min[axis_i], 0.0..=0.95)
+                            crate::ui::slider(&mut self.clip_min[axis_i], 0.0..=0.95)
                                 .max_decimals(2)
                                 .show_value(false),
                         );
                         ui.add(
-                            egui::Slider::new(&mut self.clip_max[axis_i], 0.05..=1.0)
+                            crate::ui::slider(&mut self.clip_max[axis_i], 0.05..=1.0)
                                 .max_decimals(2)
                                 .show_value(false),
                         );
@@ -2192,7 +2192,7 @@ impl GeometryInspector {
             if is_selected && is_add {
                 ui.indent(format!("op_opacity_{idx}"), |ui| {
                     ui.add(
-                        egui::Slider::new(&mut self.painter_ops[idx].opacity, 0.0..=1.0)
+                        crate::ui::slider(&mut self.painter_ops[idx].opacity, 0.0..=1.0)
                             .text("Op opacity")
                             .fixed_decimals(2),
                     );

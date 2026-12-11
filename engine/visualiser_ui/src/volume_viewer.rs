@@ -490,24 +490,24 @@ impl VolumeViewer {
 
                 const MAX_SCALE_DB: f32 = 100.0;
                 ui.label("Scale (dB)");
-                ui.add(egui::Slider::new(
+                ui.add(crate::ui::slider(
                     &mut self.scale_db,
                     -MAX_SCALE_DB..=MAX_SCALE_DB,
                 ));
                 ui.end_row();
 
                 ui.label("Density");
-                ui.add(egui::Slider::new(&mut self.density, 0.001..=1.0).logarithmic(true));
+                ui.add(crate::ui::slider(&mut self.density, 0.001..=1.0).logarithmic(true));
                 ui.end_row();
 
                 ui.label("Max cell steps");
-                ui.add(egui::Slider::new(&mut self.max_steps, 64..=4096).logarithmic(true));
+                ui.add(crate::ui::slider(&mut self.max_steps, 64..=4096).logarithmic(true));
                 ui.end_row();
 
                 ui.label("FOV (deg)");
                 let mut fov_degrees = self.camera.field_of_view.to_degrees();
                 if ui
-                    .add(egui::Slider::new(&mut fov_degrees, 20.0..=100.0))
+                    .add(crate::ui::slider(&mut fov_degrees, 20.0..=100.0))
                     .changed()
                 {
                     self.camera.field_of_view = fov_degrees.to_radians();
@@ -515,22 +515,22 @@ impl VolumeViewer {
                 ui.end_row();
 
                 ui.label("Clip x min");
-                ui.add(egui::Slider::new(&mut self.clip_min.x, 0.0..=1.0));
+                ui.add(crate::ui::slider(&mut self.clip_min.x, 0.0..=1.0));
                 ui.end_row();
                 ui.label("Clip x max");
-                ui.add(egui::Slider::new(&mut self.clip_max.x, 0.0..=1.0));
+                ui.add(crate::ui::slider(&mut self.clip_max.x, 0.0..=1.0));
                 ui.end_row();
                 ui.label("Clip y min");
-                ui.add(egui::Slider::new(&mut self.clip_min.y, 0.0..=1.0));
+                ui.add(crate::ui::slider(&mut self.clip_min.y, 0.0..=1.0));
                 ui.end_row();
                 ui.label("Clip y max");
-                ui.add(egui::Slider::new(&mut self.clip_max.y, 0.0..=1.0));
+                ui.add(crate::ui::slider(&mut self.clip_max.y, 0.0..=1.0));
                 ui.end_row();
                 ui.label("Clip z min");
-                ui.add(egui::Slider::new(&mut self.clip_min.z, 0.0..=1.0));
+                ui.add(crate::ui::slider(&mut self.clip_min.z, 0.0..=1.0));
                 ui.end_row();
                 ui.label("Clip z max");
-                ui.add(egui::Slider::new(&mut self.clip_max.z, 0.0..=1.0));
+                ui.add(crate::ui::slider(&mut self.clip_max.z, 0.0..=1.0));
                 ui.end_row();
 
                 ui.label("Show bounds");
