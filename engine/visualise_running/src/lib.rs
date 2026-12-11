@@ -4,6 +4,12 @@
 //! without test-suite boilerplate. Displays the live 3D/2D GPU fields together with the exact
 //! simulation setup (grid dimensions, physical size, spacing, `dt`, step/time, CPML slabs) and
 //! 3D/2D bounding-box overlays for field probes, current sources, PEC sheets, and lumped elements.
+//!
+//! `RunningWindow` and `PumpWindow` (on `winit`) host the window; `cargo run -p
+//! visualise_running` runs a demo. An attached `SceneGeometry`
+//! (`RunningWindow::set_scene_geometry`, checked against the simulation's grid and dropped on
+//! `set_simulation`) fills the Geometry and Mesh layers and the geometry inspector, as in the
+//! workbench; the inspector can bake the equivalent circuit on the window's GPU.
 
 pub mod window;
 

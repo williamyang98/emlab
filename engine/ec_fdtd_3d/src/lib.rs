@@ -1,3 +1,33 @@
+//! A headless 3D Equivalent-Circuit FDTD solver on WebGPU compute (`kernel_*.wgsl`).
+//!
+//! # From geometry to a running simulation
+//!
+//! 1. **Declare** the structure in metres on a `ContinuousScene`: materials and shapes in
+//!    painter's order, then ports, loads (`add_resistor`, `add_capacitor`, `add_inductor`,
+//!    `add_short`), sources, probes, far-field boxes and `LinePort` measurement planes. Each
+//!    returns a stable id.
+//! 2. **Mesh** it with the `Mesher` builder: a graded grid (a wavelength rule, or a `resolution`
+//!    in the densest material), the thirds rule at metal edges, per-axis `pml_axis` /
+//!    `padding_axis`, PML clearance, and local refinement by box or shape id
+//!    (@pitfall(PIT-007)). `Mesher::mesh` returns a `DiscreteScene` and a `MeshReport` (a
+//!    per-id `Trace`, cell owners, mixed-cell composition and warnings); `Mesher::mesh_onto`
+//!    reuses a given grid (another scene's, or `MeshGrid::uniform`).
+//! 3. **Bake** the `DiscreteScene` (meshed ε/σ/μ, spacing, PEC sheets, lumped elements and the
+//!    declared features) into a `Simulation`, and look features up by id with
+//!    `Simulation::source`, `probe`, `port`, `line_port` and `far_field`.
+//!
+//! # What runs on the GPU
+//!
+//! - A VRAM-only `Grid`, read out as detached `FieldData`, stepped at a configurable Courant
+//!   number, with CFS-CPML on each face, zero-thickness PEC sheets and lumped RLC elements.
+//! - Probes (`EdgeCurrent`, `PortProbe`, `interior_energy`, spatial stride, ring buffers).
+//! - Six-face NTFF Huygens boxes with far-field reductions done on the GPU.
+//! - `FieldRenderShader` / `RenderTarget` for drawing fields, and `FieldStreamer` for streaming
+//!   slices and subvolumes back to the CPU.
+//!
+//! The `circuit` module reads back every edge R and C and face L of a baked simulation
+//! (`PendingCircuit` into `CircuitArrays`) for inspection.
+
 pub mod circuit;
 pub mod cpml;
 pub mod error;

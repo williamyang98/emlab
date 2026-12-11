@@ -4,6 +4,29 @@
 //! - Headless automated physics verification (`cargo test -p ec_fdtd_scenarios`)
 //! - Interactive 3D/2D field + live `egui_plot` + error-metric inspection in `visualiser_ui`
 //!   (both desktop and WASM).
+//!
+//! # Scenarios
+//!
+//! `ScenarioId::ALL` lists the 37 built-in cases, grouped by `ScenarioId::category`: core
+//! verification (dipole, microstrips, X/Y/Z CPML decay), microstrip impedance, differential
+//! pairs, 2-port S-parameters, lumped elements and loads, phased arrays (1D ULAs and 2D `4×4`
+//! planar patch arrays), antennas (inset-fed patch, Babinet slot) and mesh convergence. Each
+//! produces a `Report` checked against closed-form references in `rf_math` (Hammerstad-Jensen,
+//! Wheeler, Kirschning-Jansen, ABCD cascades, Balanis).
+//!
+//! # Geometry
+//!
+//! Every geometry scenario declares itself in metres on a `ContinuousScene` through a spec with
+//! `geometry()`, `mesher()` and `compile()`, and meshes it on a graded `Mesher::mesh` grid.
+//! Transmission lines use `line_mesh::line_mesher`: `resolution_m` cells at the traces, through
+//! the substrate and at launches and steps, graded out to 15 cells per wavelength elsewhere.
+//!
+//! - The mesh-convergence scenarios (`cases::terminated_line`) run one 50 Ω-terminated line on
+//!   five meshes; `mesh_convergence_checks` and `tests/mesh_convergence.rs` check that grading
+//!   leaves `Z0` unchanged and that refinement converges on Hammerstad-Jensen.
+//! - The stepped line's thru reference is meshed onto the DUT's grid with `Mesher::mesh_onto`.
+//! - `tests/microstrip_geometry.rs` checks scene `LinePort`s against hand-indexed
+//!   `MicrostripPortSpec`s on the graded grid.
 
 pub mod cases;
 pub mod line_mesh;

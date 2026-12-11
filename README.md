@@ -1,38 +1,126 @@
-# EC-FDTD 3D
+# Impedance Lab (EC-FDTD 3D)
 
-A GPU-accelerated 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** electromagnetic solver built in Rust and WebGPU for RF, microwave, and high-speed PCB signal-integrity analysis.
+A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,
+and it simulates how signals travel along it and radiate off it, then shows the fields, the
+impedance and the radiation pattern live in 3D. It runs on the desktop, in the browser (WebGPU)
+and from Python, and it is validated against textbook formulas in 37 built-in scenarios.
 
-## RF & Electromagnetic Analysis Capabilities
+Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
+written in Rust on WebGPU compute shaders.
 
-### Full-Wave 3D Time-Domain Simulation
-- **Equivalent-Circuit Yee Formulation**: Solves Maxwell's equations directly in terms of edge voltages and face currents on 3D rectilinear grids, naturally mapping distributed EM fields onto per-edge $R, C$ and per-face $L$ circuit parameters.
-- **Arbitrary 3D Materials, 2D PEC Sheets & Lumped RLC Elements**: Supports spatially varying permittivity ($\varepsilon_r$), conductivity ($\sigma$), and permeability ($\mu_r$) across uniform or non-uniform graded meshes, zero-thickness 2D PEC sheets (thin copper traces and ground planes), and lumped resistors, capacitors, inductors, parallel RLC combinations, and resistive ports (`50 Ω`, mismatched loads, PEC shorts).
-- **Open-Boundary Radiation & Termination (CFS-CPML)**: Includes Complex Frequency-Shifted Convolutional Perfectly Matched Layers configurable independently on all six domain faces to absorb outgoing waves and terminate transmission lines with minimal reflection.
+## What you can do with it
 
-### Built-In RF Validation Suite (`ec_fdtd_scenarios`)
-A single source of truth (37 built-in scenarios) shared between headless Rust integration tests and the interactive `workbench_app` (`page_tests`) workbench:
-- **Core Verification**: Free-space dipole radiation with interior CPML absorption, single-ended & differential microstrip propagation, and X/Y/Z transmission-line CPML decay & anti-rebound benchmarks.
-- **Microstrip Impedance & Dispersion**: Volumetric copper and zero-thickness 2D PEC microstrips across low-$Z$ (`33 Ω`), standard (`50 Ω`), high-$Z$ (`80–85 Ω`), Rogers, and air-substrate geometries validated against Hammerstad-Jensen and Wheeler formulas.
-- **Differential Pairs**: Edge-coupled FR-4 differential pairs (`85 Ω` tight, `100 Ω` standard, `120 Ω` loose, and pure odd-mode) validating even/odd impedances ($Z_{0e}, Z_{0o}$), $Z_{\text{diff}}$, $Z_{\text{comm}}$, coupling coefficient $k$, modal $\varepsilon_{\text{eff}}$, and velocity skew against Kirschning & Jansen (1984).
-- **2-Port S-Parameters**: Stepped-impedance microstrips with thru de-embedding validated against the analytical lossless 2-port ABCD cascade formula ($|S_{11}|$, $|S_{21}|$, passivity, and quarter/half-wave resonances).
-- **Lumped Elements & Terminations**: Matched `50 Ω`, mismatched `150 Ω`, and PEC-short microstrip reflection coefficients ($|\Gamma(f)|$), plus lumped parallel RC step-response (Ohm's law & $\tau = RC$) and lossless LC resonator frequency ($f_0 = 1 / (2\pi\sqrt{LC})$) benchmarks.
-- **Phased Array & Planar Antennas**: 5 canonical 1D Uniform Linear Array (ULA) benchmarks (broadside, `+30°` steered, `λ/4` end-fire, zero-sidelobe binomial `[1,3,3,1]`, and `d = λ` grating-lobe), 2D `4×4` planar microstrip patch phased arrays on Rogers RO4350B + ground plane (broadside & 2D diagonally steered `θ₀ = 30°, φ₀ = 45°` validated via GPU NTFF elevation/azimuth/3D cuts), a `10 GHz` inset-fed microstrip patch antenna (`|S11|` & NTFF directivity), and a `10 GHz` Babinet half-wave slot antenna.
-- **Mesh Convergence**: One `50 Ω`-terminated FR-4 microstrip run on five meshes (the scenarios' graded `0.2 mm` mesh, `0.1 mm`, `0.4 mm`, ratio-2 aggressive grading, and uniform). $Z_0$ is read from two planes on the line, so it holds whatever the terminations. The checks are that grading alone moves $Z_0$ by under `1%` and that refinement converges on Hammerstad-Jensen. The workbench shows the meshes side by side in a table with charts.
+- **Measure a trace's impedance**: microstrips and differential pairs, with `Z0`, even/odd and
+  differential impedance, and how they change with frequency.
+- **Get S-parameters** of a 2-port, such as a stepped-impedance line.
+- **Simulate antennas**: patch and slot antennas and phased arrays, with their far-field
+  radiation pattern in 3D and in polar cuts. The phased array page steers the beam live.
+- **See inside the simulation**: the field as a 3D volume or slice, the declared geometry, the
+  graded mesh it was built on, and the equivalent circuit (R, C, L) of any cell.
+- **Script it from Python**, with NumPy arrays in and out.
 
-### Probing, Excitation & Post-Processing
-- **Flexible Excitations, CFL Control & Composable Stop Conditions**: Drive single or multi-port structures with Gaussian, bipolar Gaussian, sine-modulated, sinusoidal, or arbitrary NumPy waveforms, configure the CFL Courant number (default `0.98`), and terminate runs using composable `StopCondition` rules (`fixed_steps`, physical wave `transits` / `reflections`, `energy_decay`, and `any_of` / `all_of` combinations via `run_until_stop`).
-- **Zero-Stall GPU Probes, `(V, I)` Ports & Full-GPU NTFF Far-Field**: Record point fields, line-integral port voltages ($\sum V$), Ampere-loop port currents (`PortProbe` / `add_microstrip_port`), peak field monitors, non-PML interior energy (`interior_energy`), and closed 6-face **Near-to-Far-Field (NTFF) Huygens-box** DFT accumulators (`NtffProbeSpec`) with 100%-GPU far-field reductions (`eval_ntff_full_phi_cut`, `eval_ntff_theta_cut`, `eval_ntff_sphere`).
-- **CUDA-Style Async Execution, Composable GPU Rendering & Streaming**: Composable `GpuContext` / `GpuStream` / `GpuEvent` / pooled `GpuReadback` execution across Rust and Python `asyncio` (direct `await` with event-driven wakeups). Supports detached zero-copy `FieldData` handles, camera-agnostic composable `FieldRenderShader` passes (`VolumeRenderer`, single-slice X/Y/Z `SliceRenderer`, hardware-depth-buffered `LobeRenderer`, and headless `egui` `OverlayRenderer` sharing a `Camera3D`, composited onto a `RenderTarget` with `target.clear(...)`), and pipelined multi-channel slice/subvolume streaming (`FieldStreamer`).
+It handles arbitrary materials (permittivity, conductivity, permeability), zero-thickness copper
+sheets, lumped resistors, capacitors and inductors, and absorbing boundaries (CFS-CPML) for open
+space.
 
-### Interactive 2D/3D Field & Live RF Validation Workbench
-- **Photoshop-Style Layered 3D Scene, 2D Slice & Dedicated 3D Lobe Viewers**: Reorderable painter's-order 3D scene stack (`3D Volume`, `2D X-Ray Slice`, `3D Radiation Lobe`, and `Geometry & Labels` with per-layer visibility and opacity), alongside a dedicated hardware-depth-buffered `3D Lobe` tab (Turbo colormap, Blinn-Phong + Fresnel shading, anti-aliased iso-dB contours), a physical-coordinate 2D Z-slice viewer, and toggleable 3D/2D overlays for field probes, NTFF Huygens boxes, current sources, PEC sheets, lumped RLC elements, CPML bounds, and a screen-anchored X/Y/Z orientation triad.
-- **Validation Workbench (`workbench_app` / `page_tests`) — Desktop & Browser WebGPU**: Run all 37 validation scenarios with one click, edit scenario parameters live, and inspect non-blocking `egui_plot` waveforms, $Z_0(f)$, $|S_{11}|/|S_{21}|$, $|\Gamma(f)|$, 2D polar radiation plots (dBi / Linear Power), and live periodic 3D radiation lobe updates against analytical references with real-time PASS/FAIL metrics — either natively (`cargo run -p workbench_app`) or directly in a WebGPU browser (`trunk serve` in `engine/workbench_app/`).
-- **Live Scripted Visualiser (`visualise_running`)**: Attach a dedicated native window (`ec_fdtd.Window` / `sim.inspect()`) zero-copy to any running Rust or Python/NumPy `Simulation` to inspect geometry, overlays, polar plots, and live 3D radiation lobes alongside async probe readbacks. Pass the declared scene and its mesh (`Window(sim, geometry=(scene, discrete, report))` or `win.set_geometry(...)`) to get the same Geometry and Mesh layers and geometry inspector as the workbench, with `win.set_layers(...)` / `win.set_inspector(...)` to choose what is shown.
+## Try it
 
-### Portability, Documentation & Mathematical Verification
-- **Portable WebGPU Backend**: Runs across Vulkan, DirectX 12, Metal, OpenGL, and browser WebGPU within WebGPU's strict 8-storage-buffer-per-stage limit, sharing one solver core across native desktop apps, Python/NumPy workflows (`ec_fdtd_py`), and the browser `eframe` workbench (`workbench_app`).
-- **Symbolically Verified Equations & Web Docs**: Core 3D FDTD, EC-FDTD, and CFS-CPML discrete update equations are symbolically derived and verified to zero residual using SymPy (`proofs/equations.tex`), documented with step-by-step MathJax derivations in VitePress (`web_app/docs/`), and automatically cross-checked against both `\tag{X.Y.Z}` doc tags and `@equation(X.Y.Z)` Rust/WGSL shader annotations via `python -m proofs.run_tests`.
+You need a recent stable Rust toolchain and a GPU with Vulkan, DirectX 12 or Metal.
 
-## Development, Building & Testing
+```bash
+cargo run --release -p workbench_app
+```
 
-For environment setup, Rust/WASM/Python build commands, the Vue + VitePress static site (`web_app/`), running tests, type-checking, and regenerating the symbolic proofs, see [CONTRIBUTING.md](CONTRIBUTING.md).
+This opens the workbench. The **Tests** page runs any of the 37 validation scenarios (or all of
+them) and shows each one's fields, plots and pass/fail checks; the **Phased Array 2D** page steers
+a 2D patch array in real time.
+
+To run the same workbench in a WebGPU browser (Chrome or Edge 113+, Safari 18+), see
+[Browser build](CONTRIBUTING.md#browser-build-wasm32).
+
+## From Python
+
+Build the `ec_fdtd` package into a virtual environment first (see
+[Python bindings](CONTRIBUTING.md#python-bindings)). This measures a microstrip's impedance:
+
+```python
+import numpy as np
+import ec_fdtd
+from ec_fdtd.rf import compute_port_spectrum, microstrip_hammerstad_jensen, recommended_gaussian_pulse
+
+# A microstrip on FR-4, in metres: a ground sheet, the substrate and a trace on top.
+# The board runs into the absorbing boundary at both ends, so the line looks infinite.
+L, B, H, W, R = 24e-3, 8e-3, 0.8e-3, 1.5e-3, 0.2e-3
+y0, y1 = (B - W) / 2, (B + W) / 2
+scene = ec_fdtd.ContinuousScene()
+ground = scene.add(ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(0.0, (0, L), (0, B)))
+scene.add(ec_fdtd.Material.fr4(), ec_fdtd.Shape.cuboid((0, 0, 0), (L, B, H)))
+trace = scene.add(ec_fdtd.Material.pec(), ec_fdtd.Shape.sheet_xy(H, (0, L), (y0, y1)))
+source = scene.add_source(((4e-3, y0, 0.0), (4e-3, y1, H)), "z")
+port = scene.add_line_port("x", 12e-3, trace, ground, 2 * R, 2 * R)
+
+# Mesh it (0.2 mm cells, graded coarser in the air above) and bake it onto the GPU
+mesher = (
+    ec_fdtd.Mesher(10e9)
+    .resolution(R)
+    .pml(10)
+    .padding_axis("z", 2 * R, 12 * R)
+    .pml_settings(epsilon_r_eff=0.5 * (ec_fdtd.FR4_EPSILON_R + 1.0))
+)
+discrete, report = mesher.mesh(scene)
+sim = discrete.bake_simulation()
+src, line = sim.source(source), sim.line_port(port)
+
+# Send a Gaussian pulse down the line, recording V and I at the port
+steps = 3000
+for value in recommended_gaussian_pulse(dt=sim.dt, f_max_hz=10e9, num_steps=steps):
+    sim.update_source(src, float(value))
+    sim.step()
+    sim.sample_probes(line.handles())
+v, i = line.wait_vi()
+
+# Characteristic impedance Z0 = V(f) / I(f), against the Hammerstad-Jensen formula
+f, v_f, i_f = compute_port_spectrum(v, i, sim.dt)
+band = (f > 1e9) & (f < 6e9)
+z0 = np.median(np.abs(v_f[band] / i_f[band]))
+z0_ref = microstrip_hammerstad_jensen(W, H, ec_fdtd.FR4_EPSILON_R).z0_ohms
+print(f"Z0 = {z0:.1f} ohm (Hammerstad-Jensen: {z0_ref:.1f} ohm)")
+# Z0 = 48.2 ohm (Hammerstad-Jensen: 50.6 ohm)
+```
+
+To watch it run, use `sim.run_visualiser(on_step, geometry=(scene, discrete, report))`: it
+opens the workbench window with the fields, geometry and mesh, and calls `on_step(sim, n)`,
+which should advance the simulation `n` steps (the loop body above, `n` times).
+[`engine/ec_fdtd_py/examples/`](engine/ec_fdtd_py/examples/) has fuller demos: a patch antenna,
+a phased array, a live visualiser and headless video.
+
+## How results are checked
+
+The same 37 scenarios run headless as integration tests (`cargo test -p ec_fdtd_scenarios`) and
+interactively in the workbench, each checked against a closed-form reference:
+
+| Group | Scenarios | Checked against |
+| --- | --- | --- |
+| Core verification | Dipole radiation, microstrips, X/Y/Z boundary decay | Absorption and propagation sanity checks |
+| Microstrip impedance | 33, 50 and 80 Ω on FR-4, Rogers, air, zero-thickness copper | Hammerstad-Jensen, Wheeler |
+| Differential pairs | 85, 100 and 120 Ω edge-coupled pairs, odd mode | Kirschning & Jansen (1984) |
+| 2-port S-parameters | Stepped-impedance line | Lossless ABCD cascade |
+| Lumped elements | 50 and 150 Ω loads, short, RC step, LC resonator | Γ(f), τ = RC, f₀ = 1/(2π√LC) |
+| Phased arrays | Five 1D arrays, 2D 4×4 patch arrays (broadside, steered) | Balanis array factor × element pattern |
+| Antennas | 10 GHz inset-fed patch, half-wave slot | Balanis resonance model, Babinet's principle |
+| Mesh convergence | One line on five meshes | Grading leaves Z0 unchanged; refinement converges |
+
+The solver's update equations are derived and checked symbolically in SymPy (`proofs/`), and the
+equation numbers in the code, shaders and documentation are cross-checked against them.
+
+## Documentation
+
+- [Contributing](CONTRIBUTING.md): building, testing and how the repository is laid out.
+- [Derivations](web_app/docs/derivations/): step-by-step maths for FDTD, EC-FDTD and CFS-CPML.
+- [Pitfalls](web_app/docs/pitfalls/): non-obvious constraints, linked from `@pitfall(PIT-NNN)`
+  comments in the code.
+- API docs: `cargo doc --open`, or `npm run build:rustdocs` in `web_app/`.
+
+## License
+
+See [LICENSE.txt](LICENSE.txt).

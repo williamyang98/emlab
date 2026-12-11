@@ -1,3 +1,25 @@
+//! Python / NumPy bindings for the solver, built with `maturin` as the `ec_fdtd` package.
+//!
+//! The Python API follows the Rust one:
+//!
+//! - **Geometry**: `ContinuousScene` (`Material` / `Shape` in metres plus ports, loads, sources,
+//!   probes, far-field boxes and line ports, each returning a `SceneId`) and the `Mesher`
+//!   builder (`mesh` gives a `DiscreteScene` and a `MeshReport`, `grid` a `MeshGrid`, and
+//!   `mesh_onto` reuses a grid).
+//! - **Simulation**: `DiscreteScene.bake_simulation`, then `Simulation.source` / `probe` /
+//!   `port` / `line_port` / `far_field` look features up by id. Probes, ports, PEC sheets,
+//!   lumped RLC and NTFF far-field evaluation (`eval_ntff_*`) are all exposed, with readbacks
+//!   (`*Readback`, `ProbeTicket`) that can be awaited from `asyncio`.
+//! - **GPU**: `GpuContext`, `GpuStream`, `GpuEvent` and `FieldData`.
+//! - **Rendering**: a shared `Camera3D`, `VolumeRenderer` / `SliceRenderer` / `LobeRenderer` /
+//!   `OverlayRenderer` composited onto a `RenderTarget`, and `FieldStreamer`.
+//! - **Live window**: `Window` (through `visualise_running`) shows a running simulation in the
+//!   workbench UI. `geometry=` / `set_geometry(scene, discrete, report)` adds the Geometry and
+//!   Mesh layers and the inspector; `set_layers`, `set_inspector`, `show_docks`, `focus_tab`,
+//!   `docks` and `set_camera_view` control what is shown. `Simulation.inspect` and
+//!   `run_visualiser` open one too.
+//! - **RF helpers**: the pure-NumPy `ec_fdtd.rf` module (closed-form formulas, pulses, spectra).
+
 mod driver;
 mod ntff;
 mod parse;

@@ -2,6 +2,12 @@
 //! `cargo test -p ec_fdtd_scenarios`.
 //!
 //! Built on top of [`visualiser_ui`]'s reusable 3D/2D `egui` + `wgpu` widgets.
+//!
+//! `TestsPage` wraps a `VisualiserUi<ScenarioDriver>` that runs any of the 37 built-in
+//! scenarios, or the whole suite, with editable parameters. Declared scenarios also show their
+//! geometry, Yee mesh and the geometry inspector in the 3D scene. The mesh-convergence
+//! scenarios add a "Mesh comparison" tab (`mesh_comparison`): a table of each mesh's `Z0`
+//! against Hammerstad-Jensen, the cross-mesh checks, and `Z0`-vs-cell-size and `Z0(f)` charts.
 
 pub mod mesh_comparison;
 mod run_state_view;

@@ -1,3 +1,17 @@
+//! Shared WebGPU plumbing for the solver, the visualiser and the Python bindings.
+//!
+//! - **Async execution**: `GpuContext` owns the device and queue; `GpuStream` orders work on it
+//!   like a CUDA stream, `GpuEvent` marks a point in a stream, and `GpuReadback<T>` copies a
+//!   buffer back to the CPU without stalling.
+//! - **Buffers**: `StagingPool` and `UploadArenaPool` recycle upload and readback buffers;
+//!   `NdGpuArray` is an n-dimensional array in VRAM, bound through `GpuBufferBinding`.
+//! - **Polling**: `PollMode::Background` (native) polls the device on a parked background
+//!   thread, so Rust `async` and Python `asyncio` wake without spinning; `PollMode::Manual`
+//!   (always on `wasm32`, where the browser resolves completions) leaves it to
+//!   `GpuContext::poll_once` or a blocking wait.
+//! - **Other**: `Camera2D`, and with the `tests` feature a shared test device
+//!   (`tests::get_test_context`).
+
 pub mod bindings;
 pub mod camera_2d;
 pub mod context;

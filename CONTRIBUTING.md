@@ -1,293 +1,187 @@
-# Contributing & Development Guide
+# Contributing
 
-This document explains how every part of the workspace is structured, built, run, and tested, including cross-language build dependencies between the Rust crates, WASM targets, Python/NumPy bindings, symbolic mathematical proofs, and the VitePress documentation site.
+How the repository is laid out, and how to build, run and test each part.
 
----
+## Quick start
 
-## 1. Repository Layout
+With a Python virtual environment active (see [Setup](#setup)):
 
-| Path | Language | Role |
-| --- | --- | --- |
-| `engine/gpu_common` | Rust | Shared WebGPU async execution & helpers: `GpuContext`, `GpuStream`, `GpuEvent`, `GpuReadback<T>`, `StagingPool`, `UploadArenaPool`, cross-platform `PollDriver` (`PollMode::Background` / `Browser` / `Manual`), `NdGpuArray`, `GpuBufferBinding`, `Camera2D`, and test harness |
-| `engine/ec_fdtd_3d` | Rust + WGSL | Pure compute/physics headless 3D Equivalent-Circuit FDTD solver (`kernel_*.wgsl` only): pure-CPU `DiscreteScene` (meshed ε/σ/μ, spacing, PEC sheets, lumped elements, plus declared sources, scaled probes, `LumpedPortSpec` ports and NTFF boxes registered at bake and looked up on the `Simulation` by `SourceId`/`ProbeId`/`PortId`/`FarFieldId`/`LinePortId`), `ContinuousScene` (shapes/materials in metres in painter's order plus port/load (`add_resistor`/`add_capacitor`/`add_inductor`/`add_short`)/source/probe/far-field regions and `LinePort` transmission-line measurement planes, each with a stable id) meshed by the `Mesher` builder (graded grid with wavelength rule or a `resolution` in the densest material, thirds rule, per-axis `pml_axis`/`padding_axis`, PML clearance and local refinement by box or shape id; @pitfall(PIT-007)) into a `DiscreteScene` plus a `MeshReport` (per-id `Trace`, cell owners, mixed-cell subcell composition, anchor sources, warnings), or onto a given grid with `Mesher::mesh_onto` (another scene's grid, or `MeshGrid::uniform`), the `circuit` module (`PendingCircuit` reads back every edge R/C and face L of a baked simulation via `FieldTarget`, non-blocking `try_take` or async `wait`, into `CircuitArrays` with per-cell 12-edge/6-face views, 2D plane slices, and SI-prefixed `format_circuit_value`; tested against the bake formulas plus PEC and port overrides) -> VRAM-only `Grid`, detached `FieldData`, configurable CFL Courant number, CFS-CPML, 2D PEC sheets, lumped RLC elements, GPU probes (`EdgeCurrent`, `PortProbe`, `interior_energy`, spatial stride, circular ring buffers), 6-face GPU NTFF Huygens-box probes & far-field reductions, `FieldRenderShader`/`RenderTarget`, `FieldStreamer`, and `GpuStream`-native `Simulation` facade |
-| `engine/sim_report` | Rust | Plain report data with no dependencies (`Report` with summary, `InfoRow`s and `MetricCheck`s, cartesian `PlotData`, `PolarPlotData`, full-sphere `RadiationPattern3D`), shared by `ec_fdtd_scenarios` (which produces and asserts on reports, re-exported as `ec_fdtd_scenarios::report`) and `visualiser_ui` (which draws them, re-exported as `visualiser_ui::report`) |
-| `engine/ec_fdtd_scenarios` | Rust | Unified RF/physics validation scenarios (37 built-in cases, including differential pairs, 1D ULAs, 2D `4×4` planar patch phased arrays, inset-fed patch & Babinet slot antennas, and X/Y/Z CPML decay; every geometry scenario declares everything in metres on a `ContinuousScene` (shapes, sources, resistors, probes, far-field boxes, `LinePort`s) with a `geometry()`/`mesher()`/`compile()` spec and meshes it on a graded `Mesher::mesh` grid (the transmission lines through `line_mesh::line_mesher`: `resolution_m` cells at the traces, through the substrate, and at launches and steps, graded out to 15 cells per wavelength elsewhere; the "8. Mesh Convergence" scenarios (`cases::terminated_line`) run one 50 Ω-terminated line on five meshes, and `mesh_convergence_checks` / `tests/mesh_convergence.rs` check that grading leaves `Z0` unchanged and that refinement converges on Hammerstad-Jensen); the stepped line's thru reference is meshed onto the DUT's grid with `Mesher::mesh_onto`; `microstrip_geometry.rs` checks scene `LinePort`s against hand-indexed `MicrostripPortSpec`s on the graded grid), analytical RF formulas (Hammerstad-Jensen, Wheeler, Kirschning-Jansen, ABCD, Balanis), `Report`/`PolarPlotData`/`RadiationPattern3D`, and full Rust E2E RF integration tests |
-| `engine/electrostatic_3d` | Rust | Auxiliary electrostatic crate |
-| `engine/visualiser_ui` | Rust + WGSL | Platform-agnostic `egui` + `egui-wgpu` + `egui_plot` visualization crate: owns all visualization WGSL shaders (`shaders/*.wgsl` with 1:1 `src/shaders/*.rs` bindings), shared `Camera3D` and `PhysicalView` (one pinhole camera in metres for rays, projection, and perspective depth), depth-writing variants of the CSG raymarch and Yee DDA pipelines (`with_depth` / `prepare_draw_depth`, `VIEW_DEPTH_FORMAT`), `gizmos` (`GizmoList` boxes/arrows/crosses, `ShaderGizmoLines` screen-width lines depth-tested against raymarched views with a dimmed X-ray pass, `ViewTarget` offscreen colour + depth), composable `FieldRenderShader` layers (`VolumeLayer`, single-slice `Slice3DLayer`, `Lobe3DLayer`, headless `OverlayLayer`, `CsgGeomLayer` (from a `ContinuousScene`), `YeeGridLayer` (from a meshed `DiscreteScene` + `MeshReport`, optionally coloured per cell via `set_cell_colors` / `pack_rgba8`), depth-tested `GizmoLayer`, `scene_pack` (`#[repr(C)]` CSG op, material and Yee-grid buffers for those two shaders, @pitfall(PIT-003)), `SceneComposer` with a shared depth buffer and a `WorldFrame` (`frame.rs`: unit cells, or metres along the graded grid lines so field, geometry, and mesh layers line up)), `geometry_inspector` (`GeometryInspector` for a driver's `SceneGeometry` from `SimSource::scene_geometry`: click-to-select by scene id, painter's list with solo/focus/opacity, feature and selection gizmos, grading rulers, domain/PML outlines, labels, mesh colour-by modes with a legend, cutaway, the selection's `MeshReport::trace`, the hovered cell and its bounding lines, a per-axis mesh-line table, and the equivalent circuit's R/C/L read back from a bake; `inspect` module for id-tagged items, ray and DDA picking, and cell quantities), `SceneViewport`, `RadiationLobeViewer`, 2D polar plots (drawing `sim_report` data), 3D/2D setup/NTFF/XYZ-triad overlays (`SceneOverlay`), `VisualiserUi` (the workbench shell: docks of tabs around the 3D scene, with built-in Setup, Metrics, Plots, Geometry and Layers tabs), the `SimSource` (fields, status, stepping, overlay, report) and `WorkbenchPage` (a page's own tabs, menus and toolbar) traits, and `RunningSimDriver` (no `winit`, `eframe`, or `ec_fdtd_scenarios`) |
-| `engine/workbench_app` | Rust + HTML (Trunk) | Thin multi-page `eframe` host binary consolidating `page_*` crates (`cargo run -p workbench_app` with native top tabs on desktop; `trunk build` for browser WebGPU/WASM driven by Vue hash routes `#/app/*`) |
-| `engine/page_tests` | Rust | Interactive RF & physics validation tests page (`TestsPage` wrapping `VisualiserUi<ScenarioDriver>`) for all 37 built-in scenarios; declared scenarios also show their CSG geometry, Yee mesh, and the geometry inspector in the 3D scene; the mesh-convergence scenarios add a "Mesh comparison" tab (`mesh_comparison.rs`: an `egui_extras` table of each mesh's `Z0` against Hammerstad-Jensen and the scenarios' mesh, the cross-mesh checks, and `Z0`-vs-cell-size and `Z0(f)` charts) |
-| `engine/page_phased_array_2d` | Rust | Interactive real-time steerable 2D planar microstrip patch phased array page (`PhasedArray2dPage`) with leaky NTFF lobes & Balanis error tracking |
-| `engine/visualise_running` | Rust | Dedicated live running-simulation native visualiser library & demo binary (`cargo run -p visualise_running`) hosting `RunningWindow` / `PumpWindow` (`winit`), called by `ec_fdtd_py` to display live setup parameters, step/time, polar plots, 3D lobes, and 3D/2D probe/NTFF/source/PEC/lumped/CPML overlays. An explicitly attached `SceneGeometry` (`RunningWindow::set_scene_geometry`, checked against the simulation's grid and dropped on `set_simulation`) fills the Geometry and Mesh layers and the geometry inspector, as in `page_tests`; the inspector can bake the equivalent circuit on the window's GPU |
-| `engine/ec_fdtd_py` | Rust (PyO3) + Python | Python/NumPy bindings (`ec_fdtd` package) built with `maturin`, exposing `ContinuousScene` (`Material`/`Shape` in metres plus ports, loads, sources, probes, far-field boxes and line ports, each returning a `SceneId`), the `Mesher` builder (`mesh` -> `DiscreteScene` + `MeshReport`, `grid` -> `MeshGrid`, `mesh_onto`), `Simulation.source/probe/port/line_port/far_field(id)` lookups (`ScaledProbe`, `LumpedPort`), `GpuContext`, `GpuStream`, `GpuEvent`, `FieldData`, `DiscreteScene`, `Simulation`, `*Readback`, `ProbeTicket`, `PortProbe`, `NtffProbeSpec`/`eval_ntff_*`, PEC sheets, lumped RLC, `ec_fdtd.rf`, `Window` (via `visualise_running`; `geometry=` / `set_geometry(scene, discrete, report)`, `set_layers`, `set_inspector`, the workbench's docks and tabs with `show_docks` / `focus_tab` / `docks`, `set_camera_view`; `geometry=` also on `Simulation.inspect` / `run_visualiser`), shared `Camera3D`, composable `VolumeRenderer`/`SliceRenderer`/`LobeRenderer`/`OverlayRenderer`, `RenderTarget` (with `.clear`), `FieldStreamer`, and event-driven `asyncio` helpers |
-| `proofs/` | Python (SymPy) | Symbolic derivations, numerical discretization checks, LaTeX equation generator (`proofs/equations.tex`), and cross-repo equation-reference verification (`test_equation_refs.py`) |
-| `web_app/` | TypeScript + Vue 3 + VitePress | Static GitHub Pages web application (`#/` Home, `#/app/*` embedded `workbench_app` WebGPU workbench, `/docs/` VitePress MathJax documentation cross-checked against `proofs/equations.tex`) |
-| `pdfs/` | PDF | Reference papers and lecture notes (EC-FDTD, PML, geometric/algebraic multigrid) |
+```bash
+cargo run --release -p workbench_app                 # the workbench
+cargo test                                           # every Rust test
+cargo clippy --workspace --all-targets -- -D warnings
+```
 
----
+Before a pull request, run the [checklist](#before-a-pull-request).
 
-## 2. Prerequisites & Environment Setup
+## Repository layout
 
-### Rust
-- Recent stable Rust toolchain (edition `2024`, `rust-version >= 1.85`).
-- A WebGPU-capable graphics driver (Vulkan, DX12, Metal, or OpenGL) for GPU tests and the desktop visualiser.
+| Path | What it is |
+| --- | --- |
+| `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling |
+| `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
+| `engine/ec_fdtd_scenarios` | The 37 validation scenarios, RF formulas and end-to-end tests |
+| `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
+| `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
+| `engine/page_tests` | Workbench page that runs the validation scenarios |
+| `engine/page_phased_array_2d` | Workbench page that steers a 2D patch array live |
+| `engine/workbench_app` | Desktop and browser app hosting the `page_*` crates |
+| `engine/visualise_running` | Native window for a running simulation, used by the Python bindings |
+| `engine/ec_fdtd_py` | Python / NumPy bindings (the `ec_fdtd` package) |
+| `engine/electrostatic_3d` | Placeholder for an electrostatic solver; empty for now |
+| `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
+| `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`) |
+| `pdfs/` | Reference papers and lecture notes |
 
-### WebAssembly / Browser WebGPU (Optional)
-Required only for running `workbench_app` in the browser:
-- Install the `wasm32` Rust target: `rustup target add wasm32-unknown-unknown`
-- Install [Trunk](https://trunkrs.dev/) for serving/bundling the `eframe` web app: `cargo install trunk`
-- A WebGPU-enabled browser (Chrome/Edge 113+, Firefox Nightly, or Safari 18+).
+Each crate's own documentation (`cargo doc --open`) describes its parts in detail.
 
-### Python Virtual Environment (`venv`)
-Python **3.13+** is required (needed for `proofs/` PEP 695 `type X = ...` syntax and matching the CPython extension build).
+## Setup
 
-Create and activate the virtual environment from the repository root:
+| You need | For |
+| --- | --- |
+| Rust 1.85+ (edition 2024) and a GPU with Vulkan, DirectX 12, Metal or OpenGL | Everything |
+| Python 3.13+ in a `venv` | `cargo test` (see below), the Python bindings and `proofs/` |
+| `wasm32-unknown-unknown` target and [Trunk](https://trunkrs.dev/) | The browser build |
+| Node.js (version in `web_app/package.json`) and npm 10+ | The website and docs |
+
+**Python.** Create the virtual environment in the repository root and install the
+dependencies:
 
 ```powershell
 # Windows (PowerShell)
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-```
-
-```bash
-# Linux / macOS (bash / zsh)
-python3 -m venv venv
-source venv/bin/activate
-```
-
-Install the Python dependencies into the active `venv`:
-
-```bash
 python -m pip install -r requirements.txt
 ```
 
-> **Tip (`python -m ...`):** Always activate `venv` and invoke Python tools as `python -m pytest`, `python -m mypy`, `python -m maturin`, etc., rather than calling `.exe` shims directly. This works identically across Windows, macOS, and Linux and guarantees tools run against the active virtual environment instead of a global interpreter on `PATH`.
-
-### Node.js & npm (Web App & VitePress Docs)
-Required for building/serving the Vue app and VitePress documentation site (`web_app/`), running TypeScript type-checks (`vue-tsc`), and running ESLint:
-- Node.js (see `engines` in `web_app/package.json`) and `npm >= 10.0.0`.
-- Install JavaScript/TypeScript dependencies inside `web_app/`:
-
 ```bash
-cd web_app
-npm install
+# Linux / macOS
+python3 -m venv venv
+source venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
----
+Activate it before running `cargo`: `ec_fdtd_py` is a default workspace member, and its
+`pyo3` build needs a Python interpreter on `PATH`. To work without Python, add
+`--workspace --exclude ec_fdtd_py` to `cargo` commands. Run Python tools as `python -m <tool>`
+so they use the venv.
 
-## 3. Rust Workspace (Core Solver, Validation Suite & Desktop Visualiser)
+**Browser build.** `rustup target add wasm32-unknown-unknown` and `cargo install trunk`. It
+needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly, or Safari 18+.
 
-Root `Cargo.toml` sets `default-members` to the pure-Rust crates (`gpu_common`, `ec_fdtd_3d`, `ec_fdtd_scenarios`, `electrostatic_3d`, `visualiser_ui`, `page_tests`, `page_phased_array_2d`, `workbench_app`, `visualise_running`), keeping `ec_fdtd_py` out of default `cargo` invocations so pure-Rust workflows do not require a Python interpreter on `PATH`.
+**Website.** `npm install` in `web_app/`.
 
-### Build & Run the Visualiser Binaries
+## Rust
+
 ```bash
-# Built-in multi-page workbench (native desktop tabs: Tests, Demo, ...)
-cargo run -p workbench_app
-cargo run --release -p workbench_app
+cargo run --release -p workbench_app    # the workbench (Tests and Phased Array 2D pages)
+cargo run -p visualise_running          # the standalone running-simulation window demo
 
-# Standalone live running-simulation visualiser demo (setup + 3D/2D probe overlays)
-cargo run -p visualise_running
+cargo test                              # everything
+cargo test -p ec_fdtd_scenarios         # the RF validation suite
+cargo test -p ec_fdtd_3d --test mesher  # one test file: <crate>/tests/<name>.rs
 ```
 
-`workbench_app` hosts the multi-page workbench (including `page_tests`'s `ScenarioDriver` where you can run all 37 validation scenarios with one click, inspect the Suite Overview pass/fail dashboard, edit parameters, and view live `egui_plot` RF curves, 2D polar plots, and 3D radiation lobes). `visualise_running` is the lightweight running-simulation window used by `ec_fdtd_py` (`ec_fdtd.Window`).
+Most tests need a GPU. The RF validation suite is the slow part; while iterating, run the test
+file for what you changed.
 
-### Run Rust Tests
-```bash
-# Run all unit and GPU integration tests across the default Rust crates
-cargo test
+### Browser build (`wasm32`)
 
-# Run async stream, staging pool, and poller tests in gpu_common
-cargo test -p gpu_common
-
-# Run specific core solver test targets
-cargo test -p ec_fdtd_3d --test runner
-cargo test -p ec_fdtd_3d --test simulation
-cargo test -p ec_fdtd_3d --test lumped
-cargo test -p ec_fdtd_3d --test streamer
-cargo test -p ec_fdtd_3d --test cpml_axis
-
-# Run full E2E RF validation suites in ec_fdtd_scenarios
-cargo test -p ec_fdtd_scenarios --test rf_formulas
-cargo test -p ec_fdtd_scenarios --test setups
-cargo test -p ec_fdtd_scenarios --test microstrip_impedance
-cargo test -p ec_fdtd_scenarios --test differential_pair
-cargo test -p ec_fdtd_scenarios --test microstrip_sparams
-cargo test -p ec_fdtd_scenarios --test lumped_and_pec
-cargo test -p ec_fdtd_scenarios --test cpml_decay
-cargo test -p ec_fdtd_scenarios --test phased_array
-cargo test -p ec_fdtd_scenarios --test planar_phased_array
-cargo test -p ec_fdtd_scenarios --test patch_antenna
-cargo test -p ec_fdtd_scenarios --test slot_antenna
-
-# Run headless ec_fdtd_3d geometry, visualiser_ui & page_tests tests
-cargo test -p ec_fdtd_3d --test mesher
-cargo test -p ec_fdtd_3d --test circuit
-cargo test -p visualiser_ui --test drivers
-cargo test -p visualiser_ui --test grid_viewer
-cargo test -p visualiser_ui --test volume_viewer
-cargo test -p visualiser_ui --test layers
-cargo test -p visualiser_ui --test renderers
-cargo test -p visualiser_ui --test geometry_renderers
-cargo test -p page_tests --test scenarios
-```
-
-### Browser / WebGPU (`wasm32`) — `workbench_app`
-`workbench_app` mounts the exact same `WorkbenchApp` (`eframe` hosting `page_tests`, `page_phased_array_2d`, etc.) onto an HTML `<canvas>` using WebGPU (`wgpu::Backends::BROWSER_WEBGPU`, no WebGL2 fallback):
+`workbench_app` runs the same app in the browser on WebGPU (there is no WebGL fallback):
 
 ```bash
-# Serve the interactive workbench in the browser at http://127.0.0.1:8080
 cd engine/workbench_app
-trunk serve
-
-# Or build a static release bundle into engine/workbench_app/dist/
-# --no-sri: No subresource integrity check (a hash)
-# --public-url ./: Allow it to be served statically properly
-trunk build --release --no-sri --public-url ./
-```
-
-To type-check/lint the `wasm32` target:
-
-```bash
+trunk serve                                         # http://127.0.0.1:8080
+trunk build --release --no-sri --public-url ./      # static bundle in dist/
 cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 ```
 
-> **Note:** Browser execution requires WebGPU support (Chrome/Edge 113+, Firefox Nightly, or Safari 18+) on `localhost` or HTTPS. If WebGPU is unavailable, the loading overlay in `engine/workbench_app/index.html` displays the initialization error directly.
+`--no-sri` skips subresource-integrity hashes and `--public-url ./` makes the bundle work from
+any path. The page must be served from `localhost` or HTTPS; if WebGPU is unavailable, the
+loading screen shows the error.
 
----
+## Python bindings
 
-## 4. Python / NumPy Bindings (`engine/ec_fdtd_py`)
-
-### Build-Order Dependency
-> **Important:** The Python tests and `import ec_fdtd` depend on the compiled Rust extension module (`ec_fdtd._ec_fdtd`). You **must** run `python -m maturin develop` before running `python -m pytest` for the first time, and **re-run it** after making any Rust edits in `ec_fdtd_py`, `ec_fdtd_3d`, `gpu_common`, `visualiser_ui`, or `visualise_running`.
-
-### Build & Install Editable Extension into Active `venv`
-With `venv` activated, run from the repository root:
+`import ec_fdtd` loads a compiled extension, so build it into the venv first, and again after
+any Rust change in `ec_fdtd_py` or the crates it uses (`ec_fdtd_3d`, `gpu_common`,
+`visualiser_ui`, `visualise_running`):
 
 ```bash
-# Debug build (fast incremental compilation)
-python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml
-
-# Release build (recommended for large grids / benchmarking)
-python -m maturin develop --release --manifest-path engine/ec_fdtd_py/Cargo.toml
+python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml            # debug
+python -m maturin develop --release --manifest-path engine/ec_fdtd_py/Cargo.toml  # for big grids
+python -m maturin build --release --manifest-path engine/ec_fdtd_py/Cargo.toml    # a wheel
 ```
 
-*(Note: `maturin` automatically picks up `features = ["extension-module"]` and `python-source = "python"` from `engine/ec_fdtd_py/pyproject.toml`.)*
-
-### Run Python Binding Tests & Type Checks
-The full parametric RF physics validation suite lives in Rust (`engine/ec_fdtd_scenarios/tests/`). The Python test suite focuses on PyO3/NumPy binding contracts (`test_ec_fdtd.py`), pure-NumPy `ec_fdtd.rf` utilities (`test_rf_utils.py`), and concise Python-authored E2E smoke tests (`test_python_e2e_smoke.py`). `test_window.py` opens a real `Window` (docks, tabs, report, camera views); it skips itself where no window can be created, or when `EC_FDTD_SKIP_WINDOW_TESTS` is set.
-
 ```bash
-# Run pytest suite (requires maturin develop first)
 python -m pytest -v engine/ec_fdtd_py/tests
-
-# Type-check Python wrapper, .pyi stubs, tests, and examples
 python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
-
-# Run interactive & headless Python demos
-python engine/ec_fdtd_py/examples/demo_running_visualiser.py
-python engine/ec_fdtd_py/examples/demo_headless_video.py
-python engine/ec_fdtd_py/examples/demo_async_stream.py
-python engine/ec_fdtd_py/examples/demo_patch_antenna.py
-python engine/ec_fdtd_py/examples/demo_phased_array.py
+python engine/ec_fdtd_py/examples/demo_patch_antenna.py     # see examples/ for the others
 ```
 
-### Build a Distributable Wheel
+The physics is validated in Rust; the Python tests cover the bindings, `ec_fdtd.rf` and a few
+end-to-end runs. `test_window.py` opens a real window, and skips itself where it can't or when
+`EC_FDTD_SKIP_WINDOW_TESTS` is set.
+
+## Equations and proofs
+
+`proofs/` derives the FDTD, EC-FDTD and CFS-CPML update equations in SymPy, checks that their
+discretisation residuals are zero, and generates `proofs/equations.tex`. Each equation has a
+number, cited as `@equation(X.Y.Z)` in Rust and WGSL and as `\tag{X.Y.Z}` or `` `(X.Y.Z)` `` in
+the docs.
+
 ```bash
-python -m maturin build --release --manifest-path engine/ec_fdtd_py/Cargo.toml
+python -m proofs.run_tests               # derivations and all cross-reference checks
+python -m proofs.run_tests -n equations  # only the equation-number check
+python -m proofs.print_equations         # regenerate proofs/equations.tex
+python -m mypy                           # type-check proofs/
 ```
 
----
+To change an equation: edit the derivation in `proofs/`, regenerate `equations.tex`, update the
+`@equation` comments in the kernels and the derivation pages in `web_app/docs/`, then run
+`python -m proofs.run_tests`.
 
-## 5. Symbolic Proofs & Equation Generation (`proofs/`)
+## Website and docs
 
-The `proofs/` package uses SymPy as the **single source of truth** to derive the continuous and discretized 3D FDTD, Equivalent-Circuit FDTD, and CFS-CPML update equations, verify their discretization residuals equal zero, and generate `proofs/equations.tex`.
-
-With `venv` activated, run from the repository root:
-
-```bash
-# Run all symbolic, numerical, and cross-repo equation-reference checks (fdtd, cpml, equations)
-python -m proofs.run_tests
-
-# Run only the equation-tag cross-reference check (web_app/docs/*.md + engine/**/*.{rs,wgsl} vs proofs/equations.tex)
-python -m proofs.run_tests -n equations
-
-# Type-check proofs (uses root mypy.ini)
-python -m mypy
-
-# Regenerate proofs/equations.tex from the symbolic derivations
-python -m proofs.print_equations
-```
-
-`proofs/print_equations.py` also supports `-o -` (write to stdout) and `-n <namespace...>` to print individual sections. When updating equations, regenerate `proofs/equations.tex` and run `python -m proofs.run_tests` to confirm that all `@equation(X.Y.Z)` comments in Rust/WGSL (`engine/`) and all `\tag{X.Y.Z}` / `` `(X.Y.Z)` `` references in VitePress (`web_app/docs/`) stay aligned with `proofs/equations.tex`.
-
----
-
-## 6. Web App & VitePress Documentation (`web_app/`)
-
-The `web_app/` directory contains all TypeScript, Vue 3 (hash router), Tailwind/DaisyUI, and VitePress + MathJax (`web_app/docs/`) files, assembling a single static `web_app/dist/` bundle ready for GitHub Pages (`#/` Home, `#/app/*` embedded `workbench_app` WebGPU workbench, and `/docs/` VitePress site).
-
-Run from `web_app/` (after `npm install`):
+`web_app/` builds one static site: the home page, the browser workbench (`#/app/*`), the Rust
+API docs and the VitePress docs (`/docs/`). From `web_app/`:
 
 ```bash
-cd web_app
-
-# Build the full static GitHub Pages bundle (WASM workbench -> type-check -> Vue SPA -> VitePress docs) into web_app/dist/
-npm run build
-# For a GitHub Pages subpath (e.g. /<repo>/), set VITE_BASE_URL=/<repo>/ before running build
-
-# Preview the assembled static site locally at http://localhost:4173
-npm run preview
-
-# Local development server, refer to package.json to see how each ```npm run dev:*``` subprocess starts its own server in parallel from ```npm run dev```
-npm run dev
-
-# Individual utility commands
-npm run build:wasm    # Rebuilds engine/workbench_app via Trunk into ```web_app/public/app/```
-npm run build:rustdocs    # Rebuilds rust documentation into ```web_app/public/rustdocs/```
+npm run dev          # all dev servers at once (see the dev:* scripts in package.json)
+npm run build        # the full site into dist/; set VITE_BASE_URL=/<repo>/ for a subpath
+npm run preview      # serve dist/ at http://localhost:4173
 npm run type-check
 npm run lint
 npm run test
 ```
 
-### Equation-Reference Workflow Across Languages
-1. Derive or modify equations symbolically in `proofs/` (`fdtd.py`, `ec_fdtd.py`, `cpml.py`) and verify zero residual.
-2. Regenerate `proofs/equations.tex` via `python -m proofs.print_equations`.
-3. Update the corresponding WGSL/Rust kernels with `@equation(X.Y.Z)` comments and the VitePress derivations in `web_app/docs/*.md` with `\tag{X.Y.Z}` and `` `(X.Y.Z)` `` inline references.
-4. Run `python -m proofs.run_tests` (from repo root) and `npm run build` (from `web_app/`) to verify zero residual, zero broken/duplicate equation tags across `web_app/docs/` and `engine/`, and clean MathJax rendering.
+`npm run build:wasm` and `npm run build:rustdocs` rebuild just the workbench or the API docs.
+This file is also the docs site's contributing page.
 
----
+## Pitfalls
 
-## 7. Full Verification Checklist
+Non-obvious constraints (the WebGPU 8-storage-buffer limit, WGSL struct alignment, CPML pole
+shift, Windows `naga` stack overflow, Trunk SRI and others) are written up in
+`web_app/docs/pitfalls/PIT-NNN.md`. Code that depends on one carries an `@pitfall(PIT-NNN)`
+comment: read the page before changing that code. `python -m proofs.run_tests` checks that
+every reference matches a page.
 
-With `venv` activated from the repository root:
+## Before a pull request
+
+With the venv active, from the repository root:
 
 ```bash
-# 1. Pure-Rust workspace tests & lint checks (gpu_common, solver, CPML, lumped/PEC, 32 RF scenarios, viewers, drivers)
 cargo clippy --workspace --all-targets -- -D warnings
+cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 cargo test
 
-# 2. WASM / browser WebGPU lint check
-cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
-
-# 3. Rebuild & test Python/NumPy bindings
 python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml
 python -m pytest -v engine/ec_fdtd_py/tests
 python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
 
-# 4. Symbolic proofs, cross-repo equation-tag verification & type checks
 python -m proofs.run_tests
 python -m mypy
 
-# 5. Web app & VitePress docs build, TypeScript type-check & ESLint
 npm --prefix web_app run type-check
 npm --prefix web_app run lint
 npm --prefix web_app run build
 ```
-
----
-
-## 8. Engineering Pitfalls & Invariants
-
-Non-obvious architectural constraints and failure modes (WebGPU 8-storage-buffer limit, CPML pole shift, WGSL struct alignment, Windows `naga` stack overflow, `wasm32` UI portability, Trunk SRI, etc.) are documented in `web_app/docs/pitfalls/` (`PIT-NNN.md`) rather than duplicated here.
-
-- In source code, enforcement points carry a concise `@pitfall(PIT-NNN)` comment. That brief inline pointer is sufficient for normal work — open `web_app/docs/pitfalls/PIT-NNN.md` whenever you need the full root cause, constraints, or guarding tests before changing code near that invariant.
-- Run `python -m proofs.run_tests -n pitfalls` (included in `python -m proofs.run_tests`) to verify all `@pitfall(PIT-NNN)` annotations in code and `web_app/docs/pitfalls/index.md` entries stay in sync.
