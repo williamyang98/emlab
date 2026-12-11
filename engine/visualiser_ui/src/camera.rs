@@ -212,7 +212,7 @@ impl Camera3D {
     /// raymarcher's exact `(position, forward, right, up, fov, aspect)` ray formulation.
     pub fn view_proj(&self, aspect: f32, near: f32, far: f32) -> Matrix4<f32> {
         let (position, forward, right, up) = self.basis();
-        view_proj_from_basis(position, forward, right, up, self.fov_rad(), aspect, near, far)
+        view_proj_from_basis(position, forward, right, up, self.fov_rad(), aspect, near..far)
     }
 
     /// Builds a `VolumeProjection3D` for `egui` 2D-projected overlays on `rect`.
@@ -340,8 +340,7 @@ impl PhysicalView {
             self.up,
             2.0 * self.tan_half_fov.atan(),
             self.aspect,
-            self.near,
-            self.far,
+            self.near..self.far,
         )
     }
 }
@@ -355,9 +354,9 @@ pub fn view_proj_from_basis(
     up: Vector3<f32>,
     fov_y_rad: f32,
     aspect: f32,
-    near: f32,
-    far: f32,
+    depth: std::ops::Range<f32>,
 ) -> Matrix4<f32> {
+    let (near, far) = (depth.start, depth.end);
     let view = Matrix4::new(
         right.x, up.x, forward.x, 0.0,
         right.y, up.y, forward.y, 0.0,

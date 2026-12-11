@@ -675,7 +675,8 @@ impl RadiationLobeViewer {
 }
 
 fn turbo_rgb_u8(x_in: f32) -> [u8; 3] {
-    let x = x_in.clamp(0.0, 1.0);
+    // Google's Turbo polynomial, evaluated in f64 so its published coefficients stay exact.
+    let x = f64::from(x_in.clamp(0.0, 1.0));
     let x2 = x * x;
     let x3 = x2 * x;
     let x4 = x2 * x2;
@@ -801,7 +802,7 @@ mod tests {
         let fov = 50.0f32.to_radians();
         let aspect = 1.6f32;
 
-        let vp = crate::camera::view_proj_from_basis(pos, forward, right, up, fov, aspect, 0.5, 500.0);
+        let vp = crate::camera::view_proj_from_basis(pos, forward, right, up, fov, aspect, 0.5..500.0);
         let p = Vector3::new(26.0, 17.0, 21.0);
         let clip = vp * Vector4::new(p.x, p.y, p.z, 1.0);
         let ndc_x = clip.x / clip.w;

@@ -12,7 +12,7 @@ use visualiser_ui::{
 
 fn non_background_pixels(pixels: &[u8], bg: [u8; 3]) -> usize {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| {
             (px[0] as i32 - bg[0] as i32).abs() > 8
                 || (px[1] as i32 - bg[1] as i32).abs() > 8

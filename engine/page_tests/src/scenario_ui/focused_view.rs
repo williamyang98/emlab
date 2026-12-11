@@ -6,7 +6,7 @@ use visualiser_ui::{
     ui::{self, MetricRow, Tone, icons},
 };
 
-use super::{MESH_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState};
+use super::{MESH_TAB, ScenarioDriver, ScenarioRunState};
 use crate::mesh_comparison::{self, MeshRow};
 
 use super::config_editor::render_config_editor;

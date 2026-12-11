@@ -264,7 +264,8 @@ fn paint_lobe_colorbar(
 }
 
 fn turbo_rgb_u8(x_in: f32) -> [u8; 3] {
-    let x = x_in.clamp(0.0, 1.0);
+    // Google's Turbo polynomial, evaluated in f64 so its published coefficients stay exact.
+    let x = f64::from(x_in.clamp(0.0, 1.0));
     let x2 = x * x;
     let x3 = x2 * x;
     let x4 = x2 * x2;

@@ -192,8 +192,7 @@ impl WorldFrame {
             up,
             camera.fov_rad(),
             aspect,
-            near,
-            far,
+            near..far,
         )
     }
 

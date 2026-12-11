@@ -540,6 +540,7 @@ fn box_corners(min: [f32; 3], max: [f32; 3]) -> [Vector3<f32>; 8] {
     ]
 }
 
+/// Draws the box `min..max` as a wireframe, with `label` (in the stroke's colour) above its top face.
 fn draw_wire_box_3d(
     painter: &egui::Painter,
     proj: &VolumeProjection3D,
@@ -547,7 +548,6 @@ fn draw_wire_box_3d(
     max: [f32; 3],
     stroke: egui::Stroke,
     label: Option<&str>,
-    label_color: egui::Color32,
     vp: &ViewportPalette,
 ) {
     let corners = box_corners(min, max);
@@ -566,7 +566,7 @@ fn draw_wire_box_3d(
         if let Some(pos) = proj.project(anchor)
             && proj.rect.contains(pos)
         {
-            draw_tag(painter, pos + egui::vec2(4.0, -12.0), text, label_color, vp);
+            draw_tag(painter, pos + egui::vec2(4.0, -12.0), text, stroke.color, vp);
         }
     }
 }
@@ -710,7 +710,6 @@ pub fn paint_3d_overlays(
                 max,
                 egui::Stroke::new(1.0, col),
                 None,
-                col,
                 vp,
             );
         }
@@ -743,7 +742,6 @@ pub fn paint_3d_overlays(
                 max,
                 egui::Stroke::new(width, col),
                 lbl,
-                col,
                 vp,
             );
         }
@@ -773,7 +771,6 @@ pub fn paint_3d_overlays(
                 max,
                 egui::Stroke::new(width, col),
                 lbl,
-                col,
                 vp,
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, elem.size, col, is_hl);
@@ -799,7 +796,6 @@ pub fn paint_3d_overlays(
             max,
             egui::Stroke::new(if is_hl { 2.6 } else { 1.6 }, col),
             lbl,
-            col,
             vp,
         );
     }
@@ -820,7 +816,6 @@ pub fn paint_3d_overlays(
                 max,
                 egui::Stroke::new(width, col),
                 lbl,
-                col,
                 vp,
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, src.size, col, is_hl);
@@ -847,7 +842,6 @@ pub fn paint_3d_overlays(
                 max,
                 egui::Stroke::new(width, col),
                 lbl,
-                col,
                 vp,
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, probe.size, col, is_hl);
@@ -870,7 +864,6 @@ pub fn paint_3d_overlays(
                 max,
                 egui::Stroke::new(width, col),
                 lbl,
-                col,
                 vp,
             );
         }

@@ -43,7 +43,7 @@ fn synthetic_pattern() -> RadiationPattern3D {
 
 fn non_background_pixels(pixels: &[u8], bg: [u8; 3]) -> usize {
     pixels
-        .chunks_exact(4)
+        .as_chunks::<4>().0.iter()
         .filter(|px| {
             (px[0] as i32 - bg[0] as i32).abs() > 8
                 || (px[1] as i32 - bg[1] as i32).abs() > 8
@@ -277,7 +277,7 @@ fn light_viewport_palette_reaches_the_background_and_slice() {
         );
         let darkest = img
             .pixels
-            .chunks_exact(4)
+            .as_chunks::<4>().0.iter()
             .map(|px| px[..3].iter().copied().max().unwrap())
             .min()
             .unwrap();
@@ -288,8 +288,8 @@ fn light_viewport_palette_reaches_the_background_and_slice() {
         let neutral = to_u8(ViewportPalette::LIGHT.slice_neutral);
         let on_slice = img
             .pixels
-            .chunks_exact(4)
-            .filter(|px| near(px, neutral))
+            .as_chunks::<4>().0.iter()
+            .filter(|px| near(&px[..], neutral))
             .count();
         assert!(
             on_slice > 500,
