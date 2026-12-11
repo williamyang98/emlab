@@ -5,7 +5,7 @@ use crate::{
     driver::WorkbenchPage,
     geometry_inspector::{GeometryInspector, GeometryViews, InspectorDisplay},
     layers::SceneLayer,
-    overlays::{OverlayVisibility, format_time_si},
+    overlays::{OverlayVisibility, SceneOverlay, format_time_si},
     plot_panel::PolarPlotState,
     scene_viewport::SceneViewport,
     ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, dock_label},
@@ -266,6 +266,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.render_menu_bar(ui, &mut actions);
 
         self.sync_scene_geometry();
+        let overlay = self.grouped_overlay();
         let tabs = self.tabs();
         // egui lays panels out in the order they are shown: the side docks first, so the bottom
         // dock spans only the space between them.
@@ -280,7 +281,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             self.docks.show(ui, dock, &tabs, |ui, id| match id {
                 TabId::SETUP => {
                     let status = driver.status();
-                    if let Some(overlay) = driver.scene_overlay() {
+                    if let Some(overlay) = &overlay {
                         ui::setup_tab(ui, &status.title, overlay, status.current_step, vis);
                     }
                 }
@@ -400,9 +401,20 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         }
     }
 
+    /// The source's overlay, with its PEC sheets and lumped elements grouped by the declaration
+    /// behind each when the source has a declared scene (see
+    /// [`SceneOverlay::group_by_declaration`]).
+    fn grouped_overlay(&self) -> Option<SceneOverlay> {
+        let mut overlay = self.driver.scene_overlay()?.clone();
+        if let Some(g) = self.geometry_inspector.geometry() {
+            overlay.group_by_declaration(&g.scene, &g.report);
+        }
+        Some(overlay)
+    }
+
     /// Pushes the source's overlays and radiation pattern into the 3D scene and draws it.
     fn render_viewport(&mut self, ui: &mut egui::Ui) {
-        let overlay = self.driver.scene_overlay().cloned();
+        let overlay = self.grouped_overlay();
         if let Some(overlay) = &overlay {
             self.overlay_visibility.clamp_highlight(overlay);
         }

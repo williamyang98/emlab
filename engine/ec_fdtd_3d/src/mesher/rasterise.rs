@@ -442,41 +442,71 @@ fn pec_sheets(
     (sheets, sources)
 }
 
-/// PEC edges around every run of volumetric PEC cells along `x`, with the shapes owning each
-/// run's cells. Each run gives three elements (its `x`, `y` and `z` edges).
+/// PEC edges around the volumetric PEC cells, packed into greedy maximal boxes of cells that one
+/// shape owns, with that shape. Each box gives three elements (its `x`, `y` and `z` edges).
+///
+/// A box of cells shorts exactly the edges its cells would one by one, so the packing changes
+/// only how many elements there are: a cylinder along `z` is one box per row of its cross-section
+/// instead of one per row per layer. Boxes never span two shapes, so every element traces back to
+/// one declaration.
 fn solid_pec_edges(
     scene: &ContinuousScene,
     volume: &Volume,
 ) -> (Vec<LumpedElement>, Vec<Vec<ShapeId>>) {
     let mats = &volume.materials;
     let (nz, ny, nx) = mats.dim();
-    let pec = |m: u16| is_pec(scene, MaterialId(m));
+    let pec: Vec<bool> = (0..scene.materials().len())
+        .map(|m| is_pec(scene, MaterialId(m as u16)))
+        .collect();
+    // The box a cell can join: `Some(owner)` for a PEC cell, `None` for anything else.
+    let group = |k: usize, j: usize, i: usize| {
+        pec.get(usize::from(mats[[k, j, i]]))
+            .copied()
+            .unwrap_or(false)
+            .then(|| volume.owners[[k, j, i]])
+    };
+    let mut claimed = Array3::from_elem((nz, ny, nx), false);
     let mut elements = Vec::new();
     let mut sources = Vec::new();
     for k in 0..nz {
         for j in 0..ny {
-            let mut i = 0;
-            while i < nx {
-                if !pec(mats[[k, j, i]]) {
-                    i += 1;
+            for i in 0..nx {
+                if claimed[[k, j, i]] {
                     continue;
                 }
-                let start = i;
-                while i < nx && pec(mats[[k, j, i]]) {
-                    i += 1;
+                let Some(owner) = group(k, j, i) else {
+                    continue;
+                };
+                let free = |kk: usize, jj: usize, ii: usize| {
+                    !claimed[[kk, jj, ii]] && group(kk, jj, ii) == Some(owner)
+                };
+                // Grow along x, then whole rows along y, then whole slabs along z.
+                let mut i1 = i + 1;
+                while i1 < nx && free(k, j, i1) {
+                    i1 += 1;
                 }
-                let run = (i - start) as u32;
-                let offset = Vector3::new(start as u32, j as u32, k as u32);
-                let owners = unique(
-                    (start..i)
-                        .filter_map(|ii| volume.owners[[k, j, ii]])
-                        .collect(),
-                );
-                sources.extend(std::iter::repeat_n(owners, 3));
+                let mut j1 = j + 1;
+                while j1 < ny && (i..i1).all(|ii| free(k, j1, ii)) {
+                    j1 += 1;
+                }
+                let mut k1 = k + 1;
+                while k1 < nz && (j..j1).all(|jj| (i..i1).all(|ii| free(k1, jj, ii))) {
+                    k1 += 1;
+                }
+                for kk in k..k1 {
+                    for jj in j..j1 {
+                        for ii in i..i1 {
+                            claimed[[kk, jj, ii]] = true;
+                        }
+                    }
+                }
+                let (sx, sy, sz) = ((i1 - i) as u32, (j1 - j) as u32, (k1 - k) as u32);
+                let offset = Vector3::new(i as u32, j as u32, k as u32);
+                sources.extend(std::iter::repeat_n(owner.into_iter().collect(), 3));
                 for (direction, size) in [
-                    (Axis3D::X, Vector3::new(run, 2, 2)),
-                    (Axis3D::Y, Vector3::new(run + 1, 1, 2)),
-                    (Axis3D::Z, Vector3::new(run + 1, 2, 1)),
+                    (Axis3D::X, Vector3::new(sx, sy + 1, sz + 1)),
+                    (Axis3D::Y, Vector3::new(sx + 1, sy, sz + 1)),
+                    (Axis3D::Z, Vector3::new(sx + 1, sy + 1, sz)),
                 ] {
                     elements.push(LumpedElement {
                         direction,

@@ -8,6 +8,9 @@
 
 use std::ops::Range;
 
+mod groups;
+pub use groups::OverlayGroup;
+
 use cgmath::{InnerSpace, Vector2, Vector3};
 use ec_fdtd_3d::{
     field_component::FieldComponent,
@@ -75,6 +78,8 @@ pub struct PecOverlay {
     pub plane_index: usize,
     pub u_range: Range<usize>,
     pub v_range: Range<usize>,
+    /// The [`OverlayGroup`] it belongs to, once grouped by declaration.
+    pub group: Option<usize>,
 }
 
 /// Visual metadata for one lumped RLC / PEC circuit element.
@@ -85,6 +90,8 @@ pub struct LumpedOverlay {
     pub offset: [usize; 3],
     pub size: [usize; 3],
     pub kind_label: String,
+    /// The [`OverlayGroup`] it belongs to, once grouped by declaration.
+    pub group: Option<usize>,
 }
 
 /// Summary of CPML absorber slabs along all 6 faces.
@@ -134,6 +141,9 @@ pub struct SceneOverlay {
     pub sources: Vec<SourceOverlay>,
     pub pec_sheets: Vec<PecOverlay>,
     pub lumped_elements: Vec<LumpedOverlay>,
+    /// PEC sheets and lumped elements gathered by the declaration that made them; empty until
+    /// [`group_by_declaration`](Self::group_by_declaration).
+    pub groups: Vec<OverlayGroup>,
 }
 
 /// Selects one specific setup/probe overlay element to emphasize in both 3D and 2D viewers.
@@ -144,6 +154,8 @@ pub enum OverlayHighlight {
     Source(usize),
     PecSheet(usize),
     Lumped(usize),
+    /// Every element of one [`OverlayGroup`].
+    Group(usize),
 }
 
 /// Per-layer toggle state and optional highlighted overlay element.
@@ -186,6 +198,7 @@ impl OverlayVisibility {
             Some(OverlayHighlight::Source(i)) => i < overlay.sources.len(),
             Some(OverlayHighlight::PecSheet(i)) => i < overlay.pec_sheets.len(),
             Some(OverlayHighlight::Lumped(i)) => i < overlay.lumped_elements.len(),
+            Some(OverlayHighlight::Group(i)) => i < overlay.groups.len(),
         };
         if !valid {
             self.highlighted = None;
@@ -306,6 +319,7 @@ impl SceneOverlay {
             sources: Vec::new(),
             pec_sheets: Vec::new(),
             lumped_elements: Vec::new(),
+            groups: Vec::new(),
         }
     }
 
@@ -339,6 +353,7 @@ impl SceneOverlay {
                 plane_index: p.plane_index,
                 u_range: p.u_range.clone(),
                 v_range: p.v_range.clone(),
+                group: None,
             })
             .collect();
         overlay.lumped_elements = setup
@@ -351,6 +366,7 @@ impl SceneOverlay {
                 offset: [l.offset.x as usize, l.offset.y as usize, l.offset.z as usize],
                 size: [l.size.x as usize, l.size.y as usize, l.size.z as usize],
                 kind_label: format_lumped_kind(l.kind),
+                group: None,
             })
             .collect();
         overlay
@@ -383,6 +399,7 @@ impl SceneOverlay {
                 plane_index: p.plane_index,
                 u_range: p.u_range.clone(),
                 v_range: p.v_range.clone(),
+                group: None,
             })
             .collect();
 
@@ -396,6 +413,7 @@ impl SceneOverlay {
                 offset: [l.offset.x as usize, l.offset.y as usize, l.offset.z as usize],
                 size: [l.size.x as usize, l.size.y as usize, l.size.z as usize],
                 kind_label: format_lumped_kind(l.kind),
+                group: None,
             })
             .collect();
 
@@ -701,15 +719,23 @@ pub fn paint_3d_overlays(
     // 2. Zero-thickness 2D PEC sheets (3D wireframe bounding box + subtle translucent fill + label)
     if vis.pec_sheets {
         for pec in &overlay.pec_sheets {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::PecSheet(pec.index));
+            let (is_hl, grouped) = member_highlight(
+                vis,
+                OverlayHighlight::PecSheet(pec.index),
+                pec.group,
+            );
             let col = if is_hl { vp.highlight } else { vp.pec };
             let width = if is_hl { 2.6 } else { 1.6 };
             let fill = with_alpha(col, if is_hl { 60 } else { 26 });
             let half_t = if is_hl { 0.16 } else { 0.08 };
             let (min, max, quad_corners) = pec_box_bounds_3d(pec, half_t);
             draw_quad_fill_3d(&clipped, proj, quad_corners, fill);
+            // A grouped sheet is just its fill: its group draws one outline and one label.
+            if grouped && !is_hl {
+                continue;
+            }
             let tag = format!("PEC#{} ({:?}={})", pec.index, pec.normal, pec.plane_index);
-            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+            let lbl = (!grouped && (vis.labels || is_hl)).then_some(tag.as_str());
             draw_wire_box_3d(
                 &clipped,
                 proj,
@@ -726,12 +752,20 @@ pub fn paint_3d_overlays(
     // 3. Lumped RLC / PEC elements (3D wireframe bounding box + center dot + label + highlight)
     if vis.lumped_elements {
         for elem in &overlay.lumped_elements {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::Lumped(elem.index));
+            let (is_hl, grouped) = member_highlight(
+                vis,
+                OverlayHighlight::Lumped(elem.index),
+                elem.group,
+            );
+            // A grouped element shows only while its group (or itself) is picked.
+            if grouped && !is_hl {
+                continue;
+            }
             let col = if is_hl { vp.highlight } else { vp.lumped };
             let width = if is_hl { 2.8 } else { 1.8 };
             let (min, max) = box_bounds_cells(elem.offset, elem.size);
             let tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
-            let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+            let lbl = (!grouped && (vis.labels || is_hl)).then_some(tag.as_str());
             draw_wire_box_3d(
                 &clipped,
                 proj,
@@ -744,6 +778,30 @@ pub fn paint_3d_overlays(
             );
             draw_compact_center_dot_3d(&clipped, proj, min, max, elem.size, col, is_hl);
         }
+    }
+
+    // 3b. Declaration groups: one outline and one label for everything a shape produced
+    for g in &overlay.groups {
+        if !group_visible(g, vis) {
+            continue;
+        }
+        let is_hl = vis.highlighted == Some(OverlayHighlight::Group(g.index));
+        let base = if g.lumped.is_empty() { vp.pec } else { vp.lumped };
+        let col = if is_hl { vp.highlight } else { base };
+        let min = g.offset.map(|v| v as f32);
+        let max = [0, 1, 2].map(|a| (g.offset[a] + g.size[a]) as f32);
+        let tag = g.tag();
+        let lbl = (vis.labels || is_hl).then_some(tag.as_str());
+        draw_wire_box_3d(
+            &clipped,
+            proj,
+            min,
+            max,
+            egui::Stroke::new(if is_hl { 2.6 } else { 1.6 }, col),
+            lbl,
+            col,
+            vp,
+        );
     }
 
     // 4. Current sources (3D wireframe bounding box + center dot + label + highlight)
@@ -916,6 +974,23 @@ impl SliceProjection2D<'_> {
     }
 }
 
+/// Whether an element is highlighted (itself or through its picked group), and whether it is
+/// drawn as part of a group rather than on its own: grouped, and not picked individually.
+fn member_highlight(
+    vis: OverlayVisibility,
+    own: OverlayHighlight,
+    group: Option<usize>,
+) -> (bool, bool) {
+    let own_hl = vis.highlighted == Some(own);
+    let group_hl = group.is_some_and(|g| vis.highlighted == Some(OverlayHighlight::Group(g)));
+    (own_hl || group_hl, group.is_some() && !own_hl)
+}
+
+/// A group is drawn while any layer its elements belong to is on.
+fn group_visible(g: &OverlayGroup, vis: OverlayVisibility) -> bool {
+    (!g.pec_sheets.is_empty() && vis.pec_sheets) || (!g.lumped.is_empty() && vis.lumped_elements)
+}
+
 fn intersects_z(offset_z: usize, size_z: usize, z_slice: usize) -> bool {
     z_slice >= offset_z && z_slice < offset_z + size_z.max(1)
 }
@@ -989,7 +1064,11 @@ pub fn paint_2d_overlays(
     // 2. PEC sheets (full rect on plane, edge line if cross-sectioned, or ghost if highlighted)
     if vis.pec_sheets {
         for pec in &overlay.pec_sheets {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::PecSheet(pec.index));
+            let (is_hl, grouped) = member_highlight(
+                vis,
+                OverlayHighlight::PecSheet(pec.index),
+                pec.group,
+            );
             let (on_slice, rect_opt, z_note) = match pec.normal {
                 Axis3D::Z => {
                     let on = pec.plane_index == proj.z_slice;
@@ -1036,9 +1115,13 @@ pub fn paint_2d_overlays(
                     with_alpha(base, 120)
                 };
                 let fill = with_alpha(base, if is_hl { 52 } else if on_slice { 36 } else { 14 });
+                if grouped && !is_hl {
+                    clipped.rect_filled(r, 0.0, fill);
+                    continue;
+                }
                 let stroke_w = if is_hl { 2.6 } else { 1.6 };
                 clipped.rect(r, 0.0, fill, egui::Stroke::new(stroke_w, col), egui::StrokeKind::Middle);
-                if (vis.labels || is_hl) && proj.rect.contains(r.center()) {
+                if !grouped && (vis.labels || is_hl) && proj.rect.contains(r.center()) {
                     let tag = if on_slice {
                         format!("PEC#{} ({:?}={})", pec.index, pec.normal, pec.plane_index)
                     } else {
@@ -1059,7 +1142,25 @@ pub fn paint_2d_overlays(
     // 3. Lumped RLC / PEC elements
     if vis.lumped_elements {
         for elem in &overlay.lumped_elements {
-            let is_hl = vis.highlighted == Some(OverlayHighlight::Lumped(elem.index));
+            let (is_hl, grouped) = member_highlight(
+                vis,
+                OverlayHighlight::Lumped(elem.index),
+                elem.group,
+            );
+            if grouped {
+                // Members of a picked group: outlines on this slice, no labels.
+                if is_hl && intersects_z(elem.offset[2], elem.size[2], proj.z_slice) {
+                    let r = proj.project_cell_rect(
+                        elem.offset[0],
+                        elem.offset[0] + elem.size[0].max(1),
+                        elem.offset[1],
+                        elem.offset[1] + elem.size[1].max(1),
+                    );
+                    let stroke = egui::Stroke::new(1.4, vp.highlight);
+                    clipped.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+                }
+                continue;
+            }
             let on_tag = format!("Lmp#{} {}", elem.index, elem.kind_label);
             let off_tag = format!(
                 "Lmp#{} {} [z={}..{}]",
@@ -1080,6 +1181,42 @@ pub fn paint_2d_overlays(
                 &off_tag,
                 vp,
             );
+        }
+    }
+
+    // 3b. Declaration groups: an outline of everything a shape produced, labelled once
+    for g in &overlay.groups {
+        if !group_visible(g, vis) {
+            continue;
+        }
+        let is_hl = vis.highlighted == Some(OverlayHighlight::Group(g.index));
+        let on_slice = intersects_z(g.offset[2], g.size[2], proj.z_slice);
+        if !on_slice && !is_hl {
+            continue;
+        }
+        let base = if is_hl {
+            vp.highlight
+        } else if g.lumped.is_empty() {
+            vp.pec
+        } else {
+            vp.lumped
+        };
+        let col = if on_slice { base } else { with_alpha(base, 120) };
+        let r = proj.project_cell_rect(
+            g.offset[0],
+            g.offset[0] + g.size[0].max(1),
+            g.offset[1],
+            g.offset[1] + g.size[1].max(1),
+        );
+        let stroke = egui::Stroke::new(if is_hl { 2.6 } else { 1.6 }, col);
+        clipped.rect_stroke(r, 0.0, stroke, egui::StrokeKind::Middle);
+        if (vis.labels || is_hl) && proj.rect.contains(r.center()) {
+            let tag = if on_slice {
+                g.tag()
+            } else {
+                format!("{} [z={}..{}]", g.tag(), g.offset[2], g.offset[2] + g.size[2])
+            };
+            draw_tag(&clipped, r.left_top() + egui::vec2(2.0, -14.0), &tag, col, vp);
         }
     }
 
@@ -1343,17 +1480,74 @@ pub fn render_overlays_widget(
             });
     });
 
+    // 3b. Declarations: the PEC sheets and lumped elements each declared shape produced
+    if !overlay.groups.is_empty() {
+        egui::CollapsingHeader::new(
+            egui::RichText::new(format!("Declarations ({})", overlay.groups.len()))
+                .color(vp.pec)
+                .strong(),
+        )
+        .id_salt(format!("{id_prefix}:groups_hdr"))
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.weak("Each row is one declared shape; click it to show its elements.");
+            egui::Grid::new(format!("{id_prefix}:groups_table"))
+                .num_columns(4)
+                .striped(true)
+                .spacing([6.0, 3.0])
+                .show(ui, |ui| {
+                    ui.strong("Declaration");
+                    ui.strong("Kind");
+                    ui.strong("Elements");
+                    ui.strong("Nodes");
+                    ui.end_row();
+
+                    for g in &overlay.groups {
+                        let target = OverlayHighlight::Group(g.index);
+                        let is_hl = vis.highlighted == Some(target);
+                        let base = if g.lumped.is_empty() { vp.pec } else { vp.lumped };
+                        let col = if is_hl { vp.highlight } else { base };
+                        let text = egui::RichText::new(&g.label).color(col);
+                        if ui.selectable_label(is_hl, text).clicked() {
+                            if g.lumped.is_empty() {
+                                vis.pec_sheets = true;
+                            } else {
+                                vis.lumped_elements = true;
+                            }
+                            toggle_highlight(vis, target);
+                        }
+                        ui.monospace(&g.kind_label);
+                        ui.monospace(g.len().to_string());
+                        let o = g.offset;
+                        let e = [0, 1, 2].map(|a| g.offset[a] + g.size[a]);
+                        ui.monospace(format!(
+                            "({},{},{})..({},{},{})",
+                            o[0], o[1], o[2], e[0], e[1], e[2]
+                        ));
+                        ui.end_row();
+                    }
+                });
+        });
+    }
+
     // 4. PEC Sheets
+    let loose_sheets = overlay.pec_sheets.iter().filter(|p| p.group.is_none()).count();
+    let grouped_sheets = overlay.pec_sheets.len() - loose_sheets;
     egui::CollapsingHeader::new(
-        egui::RichText::new(format!("PEC Sheets ({})", overlay.pec_sheets.len()))
+        egui::RichText::new(format!("PEC Sheets ({loose_sheets})"))
             .color(vp.pec)
             .strong(),
     )
     .id_salt(format!("{id_prefix}:pec_hdr"))
-    .default_open(!overlay.pec_sheets.is_empty())
+    .default_open(loose_sheets > 0)
     .show(ui, |ui| {
-        if overlay.pec_sheets.is_empty() {
-            ui.weak("No PEC sheets registered.");
+        if grouped_sheets > 0 {
+            ui.weak(format!("{grouped_sheets} more under Declarations."));
+        }
+        if loose_sheets == 0 {
+            if grouped_sheets == 0 {
+                ui.weak("No PEC sheets registered.");
+            }
             return;
         }
         egui::Grid::new(format!("{id_prefix}:pec_table"))
@@ -1367,7 +1561,7 @@ pub fn render_overlays_widget(
                 ui.strong("V");
                 ui.end_row();
 
-                for pec in &overlay.pec_sheets {
+                for pec in overlay.pec_sheets.iter().filter(|p| p.group.is_none()) {
                     let target = OverlayHighlight::PecSheet(pec.index);
                     let is_hl = vis.highlighted == Some(target);
                     let col = if is_hl { vp.highlight } else { vp.pec };
@@ -1385,19 +1579,27 @@ pub fn render_overlays_widget(
     });
 
     // 5. Lumped RLC Elements
+    let loose_lumped = overlay
+        .lumped_elements
+        .iter()
+        .filter(|e| e.group.is_none())
+        .count();
+    let grouped_lumped = overlay.lumped_elements.len() - loose_lumped;
     egui::CollapsingHeader::new(
-        egui::RichText::new(format!(
-            "Lumped Elements ({})",
-            overlay.lumped_elements.len()
-        ))
-        .color(vp.lumped)
-        .strong(),
+        egui::RichText::new(format!("Lumped Elements ({loose_lumped})"))
+            .color(vp.lumped)
+            .strong(),
     )
     .id_salt(format!("{id_prefix}:lumped_hdr"))
-    .default_open(!overlay.lumped_elements.is_empty())
+    .default_open(loose_lumped > 0)
     .show(ui, |ui| {
-        if overlay.lumped_elements.is_empty() {
-            ui.weak("No lumped elements registered.");
+        if grouped_lumped > 0 {
+            ui.weak(format!("{grouped_lumped} more under Declarations."));
+        }
+        if loose_lumped == 0 {
+            if grouped_lumped == 0 {
+                ui.weak("No lumped elements registered.");
+            }
             return;
         }
         egui::Grid::new(format!("{id_prefix}:lumped_table"))
@@ -1411,7 +1613,7 @@ pub fn render_overlays_widget(
                 ui.strong("Offset / Size");
                 ui.end_row();
 
-                for elem in &overlay.lumped_elements {
+                for elem in overlay.lumped_elements.iter().filter(|e| e.group.is_none()) {
                     let target = OverlayHighlight::Lumped(elem.index);
                     let is_hl = vis.highlighted == Some(target);
                     let col = if is_hl { vp.highlight } else { vp.lumped };

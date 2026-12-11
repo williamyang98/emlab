@@ -295,8 +295,8 @@ fn discretised_scenes_match_golden_hashes() {
     const EXPECTED: &[(&str, u64)] = &[
         ("notched_patch", 0xd535_4507_3e5e_f4a3),
         ("notched_patch_rf_band", 0xb648_ddcb_35ad_01e4),
-        ("mixed_center", 0xf56b_e461_da3e_9793),
-        ("mixed_sub3", 0xef67_d22c_f1a8_9261),
+        ("mixed_center", 0x2e13_c3ad_ba7b_772c),
+        ("mixed_sub3", 0x0924_b4c8_98c6_6c2e),
     ];
     let mut actual = Vec::new();
     for (name, scene, mesher) in cases {
@@ -984,4 +984,101 @@ fn per_axis_pml_padding_and_resolution() {
     let widest_air = g.spacing.z[g.size.z - 5];
     assert!(widest_air > 0.15e-3 && widest_air <= n * 0.1e-3 * (1.0 + 1e-9));
     assert!(Mesher::new(30e9).resolution(0.0).mesh(&scene).is_err());
+}
+
+/// Solid PEC packs into boxes of one shape's cells, and the boxes short exactly the edges of
+/// every PEC cell: a barrel through a slab, a ring of posts and an overlapping block.
+#[test]
+fn solid_pec_packs_into_per_shape_boxes_that_short_every_metal_cell_edge() {
+    use std::collections::BTreeSet;
+
+    let mut scene = ContinuousScene::new();
+    scene.add(Material::fr4(), Shape::cuboid([0.0; 3], [4e-3, 4e-3, 2e-3]));
+    let barrel = scene.add(
+        Material::pec(),
+        Shape::cylinder(Axis3D::Z, [2e-3, 2e-3, 1e-3], 0.4e-3, 2e-3),
+    );
+    let mut posts = Vec::new();
+    for k in 0..6 {
+        let phi = std::f64::consts::TAU * k as f64 / 6.0;
+        posts.push(scene.add(
+            Material::pec(),
+            Shape::cylinder(
+                Axis3D::Z,
+                [2e-3 + 1.3e-3 * phi.cos(), 2e-3 + 1.3e-3 * phi.sin(), 1e-3],
+                0.2e-3,
+                2e-3,
+            ),
+        ));
+    }
+    // A block painted over part of the barrel and one post: neither shape's boxes may cross it.
+    let block = scene.add(
+        Material::pec(),
+        Shape::cuboid([2.2e-3, 1.5e-3, 0.6e-3], [3.6e-3, 2.5e-3, 1.4e-3]),
+    );
+    let (d, report) = Mesher::new(20e9)
+        .resolution(0.1e-3)
+        .padding(0.5e-3)
+        .mesh(&scene)
+        .unwrap();
+
+    let pec_id = scene
+        .materials()
+        .iter()
+        .position(|m| matches!(m.kind, ec_fdtd_3d::MaterialKind::Pec))
+        .unwrap() as u16;
+    let (nz, ny, nx) = report.cell_materials.dim();
+    let mut expected = BTreeSet::new();
+    for k in 0..nz {
+        for j in 0..ny {
+            for i in 0..nx {
+                if report.cell_materials[[k, j, i]] != pec_id {
+                    continue;
+                }
+                for a in 0..2 {
+                    for b in 0..2 {
+                        expected.insert((0u8, i, j + a, k + b));
+                        expected.insert((1u8, i + a, j, k + b));
+                        expected.insert((2u8, i + a, j + b, k));
+                    }
+                }
+            }
+        }
+    }
+    let mut shorted = BTreeSet::new();
+    for e in d.lumped_elements.iter().filter(|e| e.kind == LumpedKind::Pec) {
+        let (o, s) = (e.offset, e.size);
+        for k in o.z..o.z + s.z {
+            for j in o.y..o.y + s.y {
+                for i in o.x..o.x + s.x {
+                    shorted.insert((e.direction as u8, i as usize, j as usize, k as usize));
+                }
+            }
+        }
+    }
+    assert!(!expected.is_empty());
+    assert_eq!(shorted, expected);
+
+    // Every box traces back to exactly one shape, and none is left unowned.
+    assert_eq!(report.lumped_sources.len(), d.lumped_elements.len());
+    assert!(report.lumped_sources.iter().all(|s| s.len() == 1));
+    let owners: BTreeSet<_> = report.lumped_sources.iter().map(|s| s[0]).collect();
+    let mut declared: BTreeSet<SceneId> = posts.iter().map(|&p| SceneId::Shape(p)).collect();
+    declared.extend([SceneId::Shape(barrel), SceneId::Shape(block)]);
+    assert_eq!(owners, declared);
+
+    // The barrel runs through the whole slab unchanged, apart from where the block covers it,
+    // so it packs into a handful of boxes per row of its cross-section, not one per cell layer.
+    let barrel_boxes = report
+        .lumped_sources
+        .iter()
+        .filter(|s| s[0] == SceneId::Shape(barrel))
+        .count()
+        / 3;
+    let barrel_rows = (0.8e-3f64 / 0.1e-3).ceil() as usize;
+    let layers = (2e-3f64 / 0.1e-3).round() as usize;
+    assert!(
+        barrel_boxes <= 3 * barrel_rows && barrel_boxes < layers,
+        "barrel packed into {barrel_boxes} boxes"
+    );
 }
