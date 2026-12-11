@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Literal
 
 import numpy as np
@@ -208,14 +209,17 @@ def test_baked_features_are_looked_up_by_id() -> None:
         sim.source(other.feature_ids()[2])
 
     handles = [probe.handle, port.voltage.handle, port.current.handle, *line.handles()]
-    for step in range(60):
-        sim.update_source(source, 1.0 if step < 10 else 0.0)
+    # 100 ps of simulated time with a 15 ps drive, whatever the mesh's time step: the wave needs
+    # about 42 ps to travel the 7 mm from the source to the probe.
+    steps = math.ceil(100e-12 / sim.dt)
+    for step in range(steps):
+        sim.update_source(source, 1.0 if step * sim.dt < 15e-12 else 0.0)
         sim.step()
         sim.sample_probes(handles)
     sim.flush_probes(handles)
     sim.sync()
     t, v = probe.history()
-    assert len(t) == 60 and t.dtype == np.float64
+    assert len(t) == steps and t.dtype == np.float64
     assert np.max(np.abs(v)) > 0.0
     v_port, i_port = port.vi_history()
-    assert len(v_port) == len(i_port) == 60
+    assert len(v_port) == len(i_port) == steps

@@ -24,8 +24,16 @@ from ec_fdtd.rf import (
 )
 
 
-def _bipolar_gaussian(dt: float, f_max_hz: float, num_steps: int) -> np.ndarray:
+def _pulse_steps(dt: float, f_max_hz: float) -> int:
+    """Steps the 20 dB, 5-sigma Gaussian takes to rise and fall: sized in time, so a finer mesh
+    (a smaller `dt`) never cuts it short."""
+    sigma_t = math.sqrt(2.0 * math.log(10.0)) / (2.0 * math.pi * f_max_hz)
+    return math.ceil(10.0 * sigma_t / dt) + 1
+
+
+def _bipolar_gaussian(dt: float, f_max_hz: float) -> np.ndarray:
     """Zero-DC-mean differentiated Gaussian pulse for clean CPML decay."""
+    num_steps = _pulse_steps(dt, f_max_hz)
     gauss = recommended_gaussian_pulse(dt=dt, f_max_hz=f_max_hz, num_steps=num_steps).astype(
         np.float64
     )
@@ -42,10 +50,15 @@ async def _run_until_decayed(
     probe_handles: list[ec_fdtd.ProbeHandle],
     *,
     decay_db: float = -50.0,
-    check_every: int = 64,
-    max_steps: int = 2800,
+    check_every_s: float = 15e-12,
+    max_time_s: float = 2e-9,
 ) -> tuple[bool, float]:
-    """Composable async-stream energy-decay stop loop using a 3-axis domain energy vector probe."""
+    """Composable async-stream energy-decay stop loop using a 3-axis domain energy vector probe.
+
+    The check interval and the limit are simulated time, so they mean the same on any mesh.
+    """
+    check_every = max(1, math.ceil(check_every_s / sim.dt))
+    max_steps = math.ceil(max_time_s / sim.dt)
     e_probe = sim.add_probe(
         ec_fdtd.VectorProbeSpec.domain_energy("e_v", "v")
         .with_batch_size(1)
@@ -155,17 +168,9 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
     separation = planes[1][0][0] - planes[0][0][0]
     assert separation == pytest.approx(p2_x - p1_x, abs=1e-9)
 
-    pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz(), num_steps=260)
+    pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz())
     converged, final_db = asyncio.run(
-        _run_until_decayed(
-            sim,
-            src,
-            pulse,
-            p1.handles() + p2.handles(),
-            decay_db=-50.0,
-            check_every=64,
-            max_steps=2800,
-        )
+        _run_until_decayed(sim, src, pulse, p1.handles() + p2.handles(), decay_db=-50.0)
     )
     assert converged
     assert final_db <= -50.0
@@ -209,18 +214,12 @@ def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
         discrete, _ = _mesher(_f_max_hz()).mesh(scene)
         sim = discrete.bake_simulation(context=ctx)
         p1 = sim.line_port(port)
-        pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz(), num_steps=260)
-        asyncio.run(
-            _run_until_decayed(
-                sim,
-                sim.source(src_id),
-                pulse,
-                p1.handles(),
-                decay_db=-50.0,
-                check_every=64,
-                max_steps=2600,
-            )
+        pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz())
+        converged, _ = asyncio.run(
+            _run_until_decayed(sim, sim.source(src_id), pulse, p1.handles(), decay_db=-50.0)
         )
+        assert converged, f"{load_kind} line failed to decay"
+
         v1_t, _ = p1.wait_vi()
         return v1_t, sim.dt
 
@@ -228,7 +227,8 @@ def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
     v_50, _ = run_case("matched")
     v_short, _ = run_case("short")
 
-    nfft = 4096
+    # The runs stop on decay, so their lengths differ: pad all three to one FFT length.
+    nfft = 1 << math.ceil(math.log2(2 * max(len(v_ref), len(v_50), len(v_short))))
     freqs, v_inc, _ = compute_port_spectrum(v_ref, np.zeros_like(v_ref), dt, nfft=nfft)
     _, v_50_f, _ = compute_port_spectrum(v_50, np.zeros_like(v_50), dt, nfft=nfft)
     _, v_short_f, _ = compute_port_spectrum(v_short, np.zeros_like(v_short), dt, nfft=nfft)

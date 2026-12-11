@@ -3,21 +3,23 @@
 //! CPML boundary and rebounding back into the simulation interior.
 
 use ec_fdtd_3d::{field_component::FieldVector, probes::VectorProbeSpec};
-use ec_fdtd_scenarios::ScenarioId;
+use ec_fdtd_scenarios::{ScenarioId, steps_for};
 use gpu_common::tests::get_test_context;
 
 #[pollster::test]
 async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
     let ctx = get_test_context().await;
     let cases = [
-        (ScenarioId::SingleEndedMicrostrip, 1600usize, -50.0f64, -40.0f64),
-        (ScenarioId::DifferentialPair, 1600, -50.0, -40.0),
-        (ScenarioId::Microstrip50OhmFr4, 2400, -55.0, -45.0),
-        (ScenarioId::DiffPair100OhmFr4, 2400, -55.0, -45.0),
+        // (scenario, simulated time, final energy below, late maximum below)
+        (ScenarioId::SingleEndedMicrostrip, 0.35e-9, -50.0f64, -40.0f64),
+        (ScenarioId::DifferentialPair, 0.35e-9, -50.0, -40.0),
+        (ScenarioId::Microstrip50OhmFr4, 0.52e-9, -55.0, -45.0),
+        (ScenarioId::DiffPair100OhmFr4, 0.39e-9, -55.0, -45.0),
     ];
 
-    for (id, steps, min_final_db, min_late_max_db) in cases {
+    for (id, time_s, min_final_db, min_late_max_db) in cases {
         let mut built = id.default_config().build(ctx.clone()).unwrap();
+        let steps = steps_for(time_s, built.sim.dt());
         let int_e = built
             .sim
             .add_probe(

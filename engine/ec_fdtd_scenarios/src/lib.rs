@@ -127,6 +127,19 @@ impl Default for DecayRunConfig {
     }
 }
 
+impl DecayRunConfig {
+    /// At least `min_time_s` (the whole pulse), then until the domain energy is `decay_db` below
+    /// its peak on 3 checks 25 ps apart, giving up after `max_time_s`.
+    pub fn after(min_time_s: f64, decay_db: f64, max_time_s: f64) -> Self {
+        Self {
+            min_time_s,
+            max_time_s,
+            decay_db,
+            ..Self::default()
+        }
+    }
+}
+
 /// Outcome returned by [`BuiltScenario::run_until_decayed`].
 #[derive(Clone, Copy, Debug)]
 pub struct DecayRunResult {

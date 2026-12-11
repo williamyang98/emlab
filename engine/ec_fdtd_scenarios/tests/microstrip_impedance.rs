@@ -2,14 +2,28 @@
 //! dispersion, and matched 2-port S-parameters across 5 geometries (ported from
 //! `test_microstrip_impedance.py`).
 
+use ec_fdtd_3d::simulation::Simulation;
 use ec_fdtd_scenarios::{
-    ScenarioConfig,
+    DecayRunConfig, Scenario,
     cases::microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
-    flush_scenario_probes,
     rf_math::median,
-    step_scenario,
+    run_scenario_until_decayed,
 };
-use gpu_common::tests::get_test_context;
+use gpu_common::{GpuStream, tests::get_test_context};
+
+/// Runs `scenario` past its pulse until the domain energy is 50 dB below its peak (at most 2 ns
+/// of simulated time), and flushes its probes.
+async fn run_until_decayed(sim: &mut Simulation, scenario: &MicrostripZ0Scenario, name: &str) {
+    let pulse_s = scenario.pulse_waveform().len() as f64 * sim.dt();
+    let stop =
+        run_scenario_until_decayed(sim, scenario, DecayRunConfig::after(pulse_s, -50.0, 2.0e-9))
+            .await;
+    assert!(stop.converged, "[{name}] failed to decay: {stop:?}");
+}
+
+fn build(stream: GpuStream, spec: MicrostripSpec) -> (Simulation, MicrostripZ0Scenario) {
+    MicrostripZ0Scenario::build(stream, spec).expect("microstrip scenario build")
+}
 
 #[pollster::test]
 async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
@@ -24,10 +38,9 @@ async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
 
     for spec in specs {
         let name = spec.label.clone();
-        let mut built = ScenarioConfig::MicrostripZ0(spec)
-            .build(ctx.clone())
-            .expect("microstrip scenario should build");
-        let report = built.run_and_evaluate(900).await;
+        let (mut sim, scenario) = build(ctx.stream(Some("z0")), spec);
+        run_until_decayed(&mut sim, &scenario, &name).await;
+        let report = scenario.evaluate(sim.current_step(), sim.dt());
         report.assert_all_passed(&name);
     }
 }
@@ -43,13 +56,9 @@ async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion
     for w in widths_mm {
         let spec = MicrostripSpec::volumetric(format!("w={w} mm"), w * 1e-3, 0.8e-3, 4.4, 0.2e-3);
         let f_max = spec.f_max_hz;
-        let (mut sim, scenario) =
-            MicrostripZ0Scenario::build(ctx.stream(Some("width_sweep")), spec)
-                .expect("microstrip scenario build");
+        let (mut sim, scenario) = build(ctx.stream(Some("width_sweep")), spec);
         let dt = sim.dt();
-        let n_steps = scenario.pulse_waveform().len();
-        step_scenario(&mut sim, &scenario, n_steps);
-        flush_scenario_probes(&mut sim, &scenario).await;
+        run_until_decayed(&mut sim, &scenario, &format!("w={w} mm")).await;
         let net = scenario.extract_network(dt, 4096);
 
         let low_z: Vec<f64> = net

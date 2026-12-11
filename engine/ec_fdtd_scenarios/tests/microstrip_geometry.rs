@@ -74,7 +74,14 @@ fn meshed_microstrip_traces_its_parts() {
 #[test]
 fn scene_line_ports_match_microstrip_port_specs() {
     for spec in presets() {
-        let (geom, d, report) = spec.compile().unwrap();
+        // The hand-indexed port needs grid lines on the trace's edges: with the thirds rule on,
+        // a 2D PEC trace's edges get straddling cells instead (PIT-007).
+        let geom = spec.geometry().unwrap();
+        let (d, report) = spec
+            .mesher()
+            .thirds_rule(false)
+            .mesh(&geom.scene)
+            .unwrap();
         for ((id, label), x) in geom
             .ports
             .iter()

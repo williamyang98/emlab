@@ -14,6 +14,9 @@ use ec_fdtd_scenarios::{
 };
 use gpu_common::tests::get_test_context;
 
+/// Simulated time a line run may take to decay before the test fails.
+const MAX_TIME_S: f64 = 2.0e-9;
+
 #[pollster::test]
 async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
     let ctx = get_test_context().await;
@@ -27,22 +30,15 @@ async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
         let (mut sim, scenario) =
             MicrostripZ0Scenario::build(ctx.stream(Some("pec")), spec).unwrap();
         let dt = sim.dt();
-        let pulse_len = scenario.pulse_waveform().len();
+        let pulse_s = scenario.pulse_waveform().len() as f64 * dt;
 
         let stop = run_scenario_until_decayed(
             &mut sim,
             &scenario,
-            DecayRunConfig {
-                decay_db: -50.0,
-                min_steps: pulse_len,
-                max_steps: 2560,
-                check_interval: 128,
-                consecutive_checks: 1,
-            },
+            DecayRunConfig::after(pulse_s, -50.0, MAX_TIME_S),
         )
         .await;
-        assert!(stop.converged, "[{name}] failed to converge: {stop:?}");
-        assert!(stop.steps_run < 2560, "[{name}] expected early stop");
+        assert!(stop.converged, "[{name}] failed to decay: {stop:?}");
 
         let report = scenario.evaluate(sim.current_step(), dt);
         report.assert_all_passed(&name);
@@ -60,20 +56,17 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
     )
     .unwrap();
     let dt = ref_sim.dt();
-    let pulse_len = ref_sc.pulse_waveform().len();
+    let pulse_s = ref_sc.pulse_waveform().len() as f64 * dt;
     let ref_stop = run_scenario_until_decayed(
         &mut ref_sim,
         &ref_sc,
-        DecayRunConfig {
-            decay_db: -50.0,
-            min_steps: pulse_len,
-            max_steps: 2048,
-            check_interval: 128,
-            consecutive_checks: 1,
-        },
+        DecayRunConfig::after(pulse_s, -50.0, MAX_TIME_S),
     )
     .await;
-    assert!(ref_stop.converged);
+    assert!(
+        ref_stop.converged,
+        "reference line failed to decay: {ref_stop:?}"
+    );
     let (v_ref, i_ref) = ref_sc.port1.extract_vi_from_history();
 
     let measure_gamma = |spec: LumpedLoadSpec| {
@@ -86,13 +79,7 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
             let stop = run_scenario_until_decayed(
                 &mut sim,
                 &sc,
-                DecayRunConfig {
-                    decay_db: -40.0,
-                    min_steps: pulse_len,
-                    max_steps: 2560,
-                    check_interval: 128,
-                    consecutive_checks: 1,
-                },
+                DecayRunConfig::after(pulse_s, -40.0, MAX_TIME_S),
             )
             .await;
             assert!(stop.converged, "load scenario failed to converge: {stop:?}");

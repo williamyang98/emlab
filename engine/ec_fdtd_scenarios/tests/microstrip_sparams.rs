@@ -2,11 +2,11 @@
 //! (ported from `test_microstrip_sparams.py`).
 
 use ec_fdtd_scenarios::{
-    Scenario,
+    DecayRunConfig, Scenario,
     cases::stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
     flush_scenario_probes,
     rf_math::{cascaded_line_sparams, extract_thru_deembedded_sparams},
-    step_scenario,
+    run_scenario_until_decayed, step_scenario,
 };
 use gpu_common::tests::get_test_context;
 
@@ -14,21 +14,30 @@ use gpu_common::tests::get_test_context;
 async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
     let ctx = get_test_context().await;
     let step_spec = SteppedMicrostripSpec::default();
-    // 1. Uniform feed thru line reference.
-    let (mut sim_thru, sc_thru) =
-        SteppedMicrostripScenario::build_thru(ctx.stream(Some("thru")), &step_spec).unwrap();
-    let dt = sim_thru.dt();
-    let n_steps = sc_thru.pulse_waveform().len();
-    step_scenario(&mut sim_thru, &sc_thru, n_steps);
-    flush_scenario_probes(&mut sim_thru, &sc_thru).await;
-    let net_thru = sc_thru.extract_network(dt, None, 4096);
-
-    // 2. Stepped-impedance DUT referenced to feed line impedance.
+    // 1. Stepped-impedance DUT, run past its pulse until the domain energy is 40 dB below its
+    //    peak (in simulated time, so the same on any mesh). The pulse is DC-coupled, and its
+    //    low-frequency tail lingers in the CPML well below that.
     let (mut sim_dut, sc_dut) =
         SteppedMicrostripScenario::build(ctx.stream(Some("dut")), step_spec.clone())
             .unwrap();
-    step_scenario(&mut sim_dut, &sc_dut, n_steps);
-    flush_scenario_probes(&mut sim_dut, &sc_dut).await;
+    let dt = sim_dut.dt();
+    let pulse_s = sc_dut.pulse_waveform().len() as f64 * dt;
+    let stop = run_scenario_until_decayed(
+        &mut sim_dut,
+        &sc_dut,
+        DecayRunConfig::after(pulse_s, -40.0, 2.0e-9),
+    )
+    .await;
+    assert!(stop.converged, "stepped line failed to decay: {stop:?}");
+
+    // 2. Uniform feed thru line reference on the DUT's grid, run for exactly as many steps so
+    //    both spectra share their frequency bins.
+    let (mut sim_thru, sc_thru) =
+        SteppedMicrostripScenario::build_thru(ctx.stream(Some("thru")), &step_spec).unwrap();
+    assert_eq!(sim_thru.dt(), dt);
+    step_scenario(&mut sim_thru, &sc_thru, stop.steps_run);
+    flush_scenario_probes(&mut sim_thru, &sc_thru).await;
+    let net_thru = sc_thru.extract_network(dt, None, 4096);
     let net_dut = sc_dut.extract_network(dt, Some(net_thru.z_ref_ohms), 4096);
 
     let (s11_thru, s21_thru) = extract_thru_deembedded_sparams(&net_dut, &net_thru);

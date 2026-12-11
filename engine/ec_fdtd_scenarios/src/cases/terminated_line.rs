@@ -309,23 +309,22 @@ pub fn mesh_convergence_checks(points: &[MeshConvergencePoint]) -> Vec<MetricChe
         TerminatedLineSpec::scenarios_mesh(),
         TerminatedLineSpec::finer(),
     ];
-    let errors: Option<Vec<f64>> = sweep
-        .iter()
-        .map(|s| Some((measured(s)? / theory? - 1.0).abs()))
-        .collect();
-    let name = "Error shrinks as the cells halve";
+    // Self-convergence: each halving of the cells must change Z0 less than the one before. The
+    // error against Hammerstad-Jensen is no measure once it is within the formula's own accuracy
+    // (about 1%): a converging sequence may cross the formula's value. The extrapolation below
+    // checks agreement with theory.
+    let z: Option<Vec<f64>> = sweep.iter().map(measured).collect();
+    let errors: Option<Vec<f64>> = z
+        .as_ref()
+        .map(|z| vec![(z[1] / z[0] - 1.0).abs(), (z[2] / z[1] - 1.0).abs()]);
+    let name = "Change shrinks as the cells halve";
     checks.push(match &errors {
-        Some(e) => MetricCheck::evaluated(
+        Some(d) => MetricCheck::evaluated(
             name,
-            format!(
-                "{:.1}% → {:.1}% → {:.1}%",
-                100.0 * e[0],
-                100.0 * e[1],
-                100.0 * e[2]
-            ),
+            format!("{:.2}% → {:.2}%", 100.0 * d[0], 100.0 * d[1]),
             "decreasing",
             "0.4 → 0.2 → 0.1 mm",
-            e[0] > e[1] && e[1] > e[2],
+            d[0] > d[1],
         ),
         None => MetricCheck::pending(name, "decreasing"),
     });
