@@ -353,25 +353,6 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             }
             let viewport = &self.scene_viewport;
             ui::camera_bar(ui, viewport.camera_view(), viewport.snap_axis(), actions);
-            let tabs = self.tabs();
-            let mut separated = false;
-            for dock in Dock::ALL {
-                let Some(label) = dock_label(&tabs, dock) else {
-                    continue;
-                };
-                if !separated {
-                    ui.separator();
-                    separated = true;
-                }
-                let mut open = self.docks.is_open(dock);
-                if ui
-                    .toggle_value(&mut open, label)
-                    .on_hover_text(format!("Show or hide the {}", dock.name().to_lowercase()))
-                    .changed()
-                {
-                    actions.push(Action::ShowDock(dock, open));
-                }
-            }
             self.driver.toolbar_ui(ui, actions);
         });
 
@@ -457,22 +438,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 self.driver.menu_ui(ui, actions);
-                if self.driver.scene_overlay().is_some() {
-                    ui::overlay_menu(ui, &mut self.overlay_visibility);
-                }
-
-                ui.menu_button("View", |ui| {
-                    let current = self.scene_viewport.camera_view();
-                    for view in ui::CAMERA_VIEWS {
-                        if ui
-                            .selectable_label(current == Some(view), format!("{} view", view.label()))
-                            .clicked()
-                        {
-                            actions.push(Action::SnapCamera(view));
-                            ui.close();
-                        }
-                    }
-                    ui.separator();
+                ui.menu_button("Panels", |ui| {
                     let tabs = self.tabs();
                     for dock in Dock::ALL {
                         let Some(label) = dock_label(&tabs, dock) else {

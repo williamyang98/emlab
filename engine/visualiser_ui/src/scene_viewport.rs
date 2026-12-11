@@ -569,15 +569,17 @@ impl SceneViewport {
                         });
                 }
                 SceneLayer::Overlay(o) => {
+                    let flags = &mut o.visibility;
+                    let scene = &mut o.scene_overlay.as_ref();
                     ui.weak("Per-category visibility (synced with side panel):");
-                    ui.checkbox(&mut o.visibility.pec_sheets, "PEC sheets");
-                    ui.checkbox(&mut o.visibility.lumped_elements, "Lumped RLC");
-                    ui.checkbox(&mut o.visibility.sources, "Sources");
-                    ui.checkbox(&mut o.visibility.probes, "Probes");
-                    ui.checkbox(&mut o.visibility.ntff_boxes, "NTFF Huygens boxes");
-                    ui.checkbox(&mut o.visibility.pml_bounds, "CPML bounds");
-                    ui.checkbox(&mut o.visibility.axes, "X/Y/Z axis triad");
-                    ui.checkbox(&mut o.visibility.labels, "Text labels");
+                    ui.checkbox(&mut flags.pec_sheets, format!("PEC sheets ({})", scene.map(|s| s.pec_sheets.len()).unwrap_or(0)));
+                    ui.checkbox(&mut flags.lumped_elements, format!("Lumped RLC ({})", scene.map(|s| s.lumped_elements.len()).unwrap_or(0)));
+                    ui.checkbox(&mut flags.sources, format!("Sources ({})", scene.map(|s| s.sources.len()).unwrap_or(0)));
+                    ui.checkbox(&mut flags.probes, format!("Probes ({})", scene.map(|s| s.probes.len()).unwrap_or(0)));
+                    ui.checkbox(&mut flags.ntff_boxes, format!("NTFF Huygens boxes ({})", scene.map(|s| s.ntff_probes.len()).unwrap_or(0)));
+                    ui.checkbox(&mut flags.pml_bounds, "CPML bounds");
+                    ui.checkbox(&mut flags.axes, "X/Y/Z axis triad");
+                    ui.checkbox(&mut flags.labels,"Text labels");
                 }
                 SceneLayer::Geometry(g) => {
                     if !g.has_scene() {

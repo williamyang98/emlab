@@ -1194,34 +1194,12 @@ pub fn render_overlays_widget(
     overlay: &SceneOverlay,
     vis: &mut OverlayVisibility,
 ) {
-    ui.horizontal_wrapped(|ui| {
-        ui.checkbox(&mut vis.probes, format!("Probes ({})", overlay.probes.len()));
-        if !overlay.ntff_probes.is_empty() {
-            ui.checkbox(
-                &mut vis.ntff_boxes,
-                format!("NTFF ({})", overlay.ntff_probes.len()),
-            );
-        }
-        ui.checkbox(&mut vis.sources, format!("Sources ({})", overlay.sources.len()));
-        ui.checkbox(&mut vis.pec_sheets, format!("PEC ({})", overlay.pec_sheets.len()));
-        ui.checkbox(
-            &mut vis.lumped_elements,
-            format!("Lumped ({})", overlay.lumped_elements.len()),
-        );
-        ui.checkbox(&mut vis.pml_bounds, "CPML");
-        ui.checkbox(&mut vis.axes, "Axes");
-        ui.checkbox(&mut vis.labels, "Labels");
-    });
-
-    ui.horizontal(|ui| {
-        ui.small("Click any row below to highlight its 3D / 2D bounding box:");
-        if vis.highlighted.is_some() && ui.small_button("Clear highlight").clicked() {
-            vis.highlighted = None;
-        }
-    });
+    ui.small("Click any row below to highlight its 3D / 2D bounding box if the layer is visible:");
+    if vis.highlighted.is_some() && ui.small_button("Clear highlight").clicked() {
+        vis.highlighted = None;
+    }
 
     // 1. Field Probes
-    ui.add_space(4.0);
     egui::CollapsingHeader::new(
         egui::RichText::new(format!("Field Probes ({})", overlay.probes.len()))
             .color(probe_palette_color(0))
@@ -1232,179 +1210,237 @@ pub fn render_overlays_widget(
     .show(ui, |ui| {
         if overlay.probes.is_empty() {
             ui.weak("No field probes registered.");
-        } else {
-            egui::Grid::new(format!("{id_prefix}:probes_table"))
-                .num_columns(5)
-                .striped(true)
-                .spacing([6.0, 3.0])
-                .show(ui, |ui| {
-                    ui.strong("Label");
-                    ui.strong("Field");
-                    ui.strong("Offset");
-                    ui.strong("Size");
-                    ui.strong("Op");
-                    ui.end_row();
-
-                    for probe in &overlay.probes {
-                        let target = OverlayHighlight::Probe(probe.id);
-                        let is_hl = vis.highlighted == Some(target);
-                        let col = if is_hl {
-                            HIGHLIGHT_COLOR
-                        } else {
-                            probe_palette_color(probe.id)
-                        };
-                        let text =
-                            egui::RichText::new(format!("#{} {}", probe.id, probe.label)).color(col);
-                        if ui.selectable_label(is_hl, text).clicked() {
-                            vis.probes = true;
-                            toggle_highlight(vis, target);
-                        }
-                        ui.monospace(probe.field_short());
-                        ui.monospace(format!(
-                            "({},{},{})",
-                            probe.offset[0], probe.offset[1], probe.offset[2]
-                        ));
-                        ui.monospace(format!(
-                            "{}×{}×{}",
-                            probe.size[0], probe.size[1], probe.size[2]
-                        ));
-                        ui.monospace(probe.reduction_short());
-                        ui.end_row();
-                    }
-                });
+            return;
         }
+        egui::Grid::new(format!("{id_prefix}:probes_table"))
+            .num_columns(5)
+            .striped(true)
+            .spacing([6.0, 3.0])
+            .show(ui, |ui| {
+                ui.strong("Label");
+                ui.strong("Field");
+                ui.strong("Offset");
+                ui.strong("Size");
+                ui.strong("Op");
+                ui.end_row();
+
+                for probe in &overlay.probes {
+                    let target = OverlayHighlight::Probe(probe.id);
+                    let is_hl = vis.highlighted == Some(target);
+                    let col = if is_hl {
+                        HIGHLIGHT_COLOR
+                    } else {
+                        probe_palette_color(probe.id)
+                    };
+                    let text =
+                        egui::RichText::new(format!("#{} {}", probe.id, probe.label)).color(col);
+                    if ui.selectable_label(is_hl, text).clicked() {
+                        vis.probes = true;
+                        toggle_highlight(vis, target);
+                    }
+                    ui.monospace(probe.field_short());
+                    ui.monospace(format!(
+                        "({},{},{})",
+                        probe.offset[0], probe.offset[1], probe.offset[2]
+                    ));
+                    ui.monospace(format!(
+                        "{}×{}×{}",
+                        probe.size[0], probe.size[1], probe.size[2]
+                    ));
+                    ui.monospace(probe.reduction_short());
+                    ui.end_row();
+                }
+            });
     });
 
-    // 2. Current Sources
-    if !overlay.sources.is_empty() {
-        egui::CollapsingHeader::new(
-            egui::RichText::new(format!("Current Sources ({})", overlay.sources.len()))
-                .color(SOURCE_COLOR)
-                .strong(),
-        )
-        .id_salt(format!("{id_prefix}:sources_hdr"))
-        .default_open(true)
-        .show(ui, |ui| {
-            egui::Grid::new(format!("{id_prefix}:sources_table"))
-                .num_columns(4)
-                .striped(true)
-                .spacing([6.0, 3.0])
-                .show(ui, |ui| {
-                    ui.strong("Source");
-                    ui.strong("Dir");
-                    ui.strong("Offset / Size");
-                    ui.strong("Value");
-                    ui.end_row();
+    // 2. Ntff Probes
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Ntff Probes ({})", overlay.ntff_probes.len()))
+            .color(probe_palette_color(0))
+            .strong(),
+    )
+    .id_salt(format!("{id_prefix}:ntff_probes_hdr"))
+    .default_open(!overlay.ntff_probes.is_empty())
+    .show(ui, |ui| {
+        if overlay.ntff_probes.is_empty() {
+            ui.weak("No ntff probes registered.");
+            return;
+        }
+        egui::Grid::new(format!("{id_prefix}:probes_table"))
+            .num_columns(5)
+            .striped(true)
+            .spacing([6.0, 3.0])
+            .show(ui, |ui| {
+                ui.strong("Label");
+                ui.strong("Offset");
+                ui.strong("Size");
+                ui.strong("Total Freqs");
+                ui.end_row();
 
-                    for src in &overlay.sources {
-                        let target = OverlayHighlight::Source(src.index);
-                        let is_hl = vis.highlighted == Some(target);
-                        let col = if is_hl { HIGHLIGHT_COLOR } else { SOURCE_COLOR };
-                        let text = egui::RichText::new(format!("Src#{}", src.index)).color(col);
-                        if ui.selectable_label(is_hl, text).clicked() {
-                            vis.sources = true;
-                            toggle_highlight(vis, target);
-                        }
-                        ui.monospace(format!("{:?}", src.direction));
-                        ui.monospace(format!(
-                            "({},{},{}) + {}×{}×{}",
-                            src.offset[0],
-                            src.offset[1],
-                            src.offset[2],
-                            src.size[0],
-                            src.size[1],
-                            src.size[2],
-                        ));
-                        ui.monospace(format!("{:.3e}", src.value));
-                        ui.end_row();
+                for probe in &overlay.ntff_probes {
+                    let target = OverlayHighlight::Probe(probe.index);
+                    let is_hl = vis.highlighted == Some(target);
+                    let col = if is_hl {
+                        HIGHLIGHT_COLOR
+                    } else {
+                        probe_palette_color(probe.index)
+                    };
+                    let text =
+                        egui::RichText::new(format!("#{} {}", probe.index, probe.label)).color(col);
+                    if ui.selectable_label(is_hl, text).clicked() {
+                        vis.probes = true;
+                        toggle_highlight(vis, target);
                     }
-                });
-        });
-    }
-
-    // 3. PEC Sheets
-    if !overlay.pec_sheets.is_empty() {
-        egui::CollapsingHeader::new(
-            egui::RichText::new(format!("PEC Sheets ({})", overlay.pec_sheets.len()))
-                .color(PEC_COLOR)
-                .strong(),
-        )
-        .id_salt(format!("{id_prefix}:pec_hdr"))
-        .default_open(true)
-        .show(ui, |ui| {
-            egui::Grid::new(format!("{id_prefix}:pec_table"))
-                .num_columns(4)
-                .striped(true)
-                .spacing([6.0, 3.0])
-                .show(ui, |ui| {
-                    ui.strong("Sheet");
-                    ui.strong("Plane");
-                    ui.strong("U");
-                    ui.strong("V");
+                    ui.monospace(format!(
+                        "({},{},{})",
+                        probe.offset[0], probe.offset[1], probe.offset[2]
+                    ));
+                    ui.monospace(format!(
+                        "{}×{}×{}",
+                        probe.size[0], probe.size[1], probe.size[2]
+                    ));
+                    ui.monospace(format!("{}", probe.num_freqs));
                     ui.end_row();
+                }
+            });
+    });
 
-                    for pec in &overlay.pec_sheets {
-                        let target = OverlayHighlight::PecSheet(pec.index);
-                        let is_hl = vis.highlighted == Some(target);
-                        let col = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
-                        let text = egui::RichText::new(format!("PEC#{}", pec.index)).color(col);
-                        if ui.selectable_label(is_hl, text).clicked() {
-                            vis.pec_sheets = true;
-                            toggle_highlight(vis, target);
-                        }
-                        ui.monospace(format!("{:?}={}", pec.normal, pec.plane_index));
-                        ui.monospace(format!("{}..{}", pec.u_range.start, pec.u_range.end));
-                        ui.monospace(format!("{}..{}", pec.v_range.start, pec.v_range.end));
-                        ui.end_row();
+    // 3. Current Sources
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Current Sources ({})", overlay.sources.len()))
+            .color(SOURCE_COLOR)
+            .strong(),
+    )
+    .id_salt(format!("{id_prefix}:sources_hdr"))
+    .default_open(!overlay.sources.is_empty())
+    .show(ui, |ui| {
+        if overlay.sources.is_empty() {
+            ui.weak("No current sources registered.");
+            return;
+        }
+        egui::Grid::new(format!("{id_prefix}:sources_table"))
+            .num_columns(4)
+            .striped(true)
+            .spacing([6.0, 3.0])
+            .show(ui, |ui| {
+                ui.strong("Source");
+                ui.strong("Dir");
+                ui.strong("Offset / Size");
+                ui.strong("Value");
+                ui.end_row();
+
+                for src in &overlay.sources {
+                    let target = OverlayHighlight::Source(src.index);
+                    let is_hl = vis.highlighted == Some(target);
+                    let col = if is_hl { HIGHLIGHT_COLOR } else { SOURCE_COLOR };
+                    let text = egui::RichText::new(format!("Src#{}", src.index)).color(col);
+                    if ui.selectable_label(is_hl, text).clicked() {
+                        vis.sources = true;
+                        toggle_highlight(vis, target);
                     }
-                });
-        });
-    }
-
-    // 4. Lumped RLC Elements
-    if !overlay.lumped_elements.is_empty() {
-        egui::CollapsingHeader::new(
-            egui::RichText::new(format!("Lumped Elements ({})", overlay.lumped_elements.len()))
-                .color(LUMPED_COLOR)
-                .strong(),
-        )
-        .id_salt(format!("{id_prefix}:lumped_hdr"))
-        .default_open(true)
-        .show(ui, |ui| {
-            egui::Grid::new(format!("{id_prefix}:lumped_table"))
-                .num_columns(4)
-                .striped(true)
-                .spacing([6.0, 3.0])
-                .show(ui, |ui| {
-                    ui.strong("Elem");
-                    ui.strong("Kind");
-                    ui.strong("Dir");
-                    ui.strong("Offset / Size");
+                    ui.monospace(format!("{:?}", src.direction));
+                    ui.monospace(format!(
+                        "({},{},{}) + {}×{}×{}",
+                        src.offset[0],
+                        src.offset[1],
+                        src.offset[2],
+                        src.size[0],
+                        src.size[1],
+                        src.size[2],
+                    ));
+                    ui.monospace(format!("{:.3e}", src.value));
                     ui.end_row();
+                }
+            });
+    });
 
-                    for elem in &overlay.lumped_elements {
-                        let target = OverlayHighlight::Lumped(elem.index);
-                        let is_hl = vis.highlighted == Some(target);
-                        let col = if is_hl { HIGHLIGHT_COLOR } else { LUMPED_COLOR };
-                        let text = egui::RichText::new(format!("Lmp#{}", elem.index)).color(col);
-                        if ui.selectable_label(is_hl, text).clicked() {
-                            vis.lumped_elements = true;
-                            toggle_highlight(vis, target);
-                        }
-                        ui.monospace(&elem.kind_label);
-                        ui.monospace(format!("{:?}", elem.direction));
-                        ui.monospace(format!(
-                            "({},{},{}) + {}×{}×{}",
-                            elem.offset[0],
-                            elem.offset[1],
-                            elem.offset[2],
-                            elem.size[0],
-                            elem.size[1],
-                            elem.size[2],
-                        ));
-                        ui.end_row();
+    // 4. PEC Sheets
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("PEC Sheets ({})", overlay.pec_sheets.len()))
+            .color(PEC_COLOR)
+            .strong(),
+    )
+    .id_salt(format!("{id_prefix}:pec_hdr"))
+    .default_open(!overlay.pec_sheets.is_empty())
+    .show(ui, |ui| {
+        if overlay.pec_sheets.is_empty() {
+            ui.weak("No PEC sheets registered.");
+            return;
+        }
+        egui::Grid::new(format!("{id_prefix}:pec_table"))
+            .num_columns(4)
+            .striped(true)
+            .spacing([6.0, 3.0])
+            .show(ui, |ui| {
+                ui.strong("Sheet");
+                ui.strong("Plane");
+                ui.strong("U");
+                ui.strong("V");
+                ui.end_row();
+
+                for pec in &overlay.pec_sheets {
+                    let target = OverlayHighlight::PecSheet(pec.index);
+                    let is_hl = vis.highlighted == Some(target);
+                    let col = if is_hl { HIGHLIGHT_COLOR } else { PEC_COLOR };
+                    let text = egui::RichText::new(format!("PEC#{}", pec.index)).color(col);
+                    if ui.selectable_label(is_hl, text).clicked() {
+                        vis.pec_sheets = true;
+                        toggle_highlight(vis, target);
                     }
-                });
-        });
-    }
+                    ui.monospace(format!("{:?}={}", pec.normal, pec.plane_index));
+                    ui.monospace(format!("{}..{}", pec.u_range.start, pec.u_range.end));
+                    ui.monospace(format!("{}..{}", pec.v_range.start, pec.v_range.end));
+                    ui.end_row();
+                }
+            });
+    });
+
+    // 5. Lumped RLC Elements
+    egui::CollapsingHeader::new(
+        egui::RichText::new(format!("Lumped Elements ({})", overlay.lumped_elements.len()))
+            .color(LUMPED_COLOR)
+            .strong(),
+    )
+    .id_salt(format!("{id_prefix}:lumped_hdr"))
+    .default_open(!overlay.lumped_elements.is_empty())
+    .show(ui, |ui| {
+        if overlay.lumped_elements.is_empty() {
+            ui.weak("No lumped elements registered.");
+            return;
+        }
+        egui::Grid::new(format!("{id_prefix}:lumped_table"))
+            .num_columns(4)
+            .striped(true)
+            .spacing([6.0, 3.0])
+            .show(ui, |ui| {
+                ui.strong("Elem");
+                ui.strong("Kind");
+                ui.strong("Dir");
+                ui.strong("Offset / Size");
+                ui.end_row();
+
+                for elem in &overlay.lumped_elements {
+                    let target = OverlayHighlight::Lumped(elem.index);
+                    let is_hl = vis.highlighted == Some(target);
+                    let col = if is_hl { HIGHLIGHT_COLOR } else { LUMPED_COLOR };
+                    let text = egui::RichText::new(format!("Lmp#{}", elem.index)).color(col);
+                    if ui.selectable_label(is_hl, text).clicked() {
+                        vis.lumped_elements = true;
+                        toggle_highlight(vis, target);
+                    }
+                    ui.monospace(&elem.kind_label);
+                    ui.monospace(format!("{:?}", elem.direction));
+                    ui.monospace(format!(
+                        "({},{},{}) + {}×{}×{}",
+                        elem.offset[0],
+                        elem.offset[1],
+                        elem.offset[2],
+                        elem.size[0],
+                        elem.size[1],
+                        elem.size[2],
+                    ));
+                    ui.end_row();
+                }
+            });
+    });
 }

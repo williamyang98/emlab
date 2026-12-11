@@ -12,11 +12,16 @@ impl ScenarioDriver {
         let summary = self.suite_summary();
 
         ui.horizontal(|ui| {
-            if self.is_suite_running() {
-                if ui::tone_button(ui, Tone::Warn, "⏹ Stop Suite").clicked() {
+            if let Some((idx, total, _)) = self.suite_progress() {
+                if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked()
+                {
                     self.stop_suite();
                 }
             } else if ui::tone_button(ui, Tone::Pass, format!("▶ Run All {} Tests", summary.total))
+                .on_hover_text(format!(
+                    "Run all {} built-in RF & physics validation scenarios sequentially",
+                    ScenarioId::ALL.len()
+                ))
                 .clicked()
             {
                 self.start_run_all();
@@ -27,7 +32,7 @@ impl ScenarioDriver {
             if ui
                 .add_enabled(
                     can_rerun_failed,
-                    egui::Button::new(format!("↻ Re-run Failed ({})", summary.failed)),
+                    egui::Button::new(format!("↻ Re-run Failed ({}/{})", summary.failed, summary.total)),
                 )
                 .clicked()
             {

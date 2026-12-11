@@ -17,7 +17,7 @@ pub fn info_grid<L: AsRef<str>, V: AsRef<str>>(
         .show(ui, |ui| {
             for (label, value) in rows {
                 ui.label(label.as_ref());
-                ui.monospace(value.as_ref());
+                ui.label(value.as_ref());
                 ui.end_row();
             }
         });

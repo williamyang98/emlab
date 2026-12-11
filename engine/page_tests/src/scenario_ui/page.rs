@@ -1,12 +1,11 @@
 //! The scenario workbench's tabs, menus and toolbar, and its plots and mesh-comparison tabs.
 
-use ec_fdtd_scenarios::ScenarioId;
 use visualiser_ui::{
     driver::WorkbenchPage,
-    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec, Tone},
+    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec},
 };
 
-use super::{FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState};
+use super::{FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SUITE_TAB, ScenarioDriver};
 use crate::mesh_comparison::{self, MeshRow};
 
 impl WorkbenchPage for ScenarioDriver {
@@ -36,98 +35,9 @@ impl WorkbenchPage for ScenarioDriver {
         }
     }
 
-    fn menu_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        ui.menu_button("Scenarios", |ui| {
-            if self.is_suite_running() {
-                if ui.button("⏹ Stop Running Suite").clicked() {
-                    self.stop_suite();
-                    ui.close();
-                }
-            } else if ui
-                .button(format!("▶ Run All {} Tests", ScenarioId::ALL.len()))
-                .clicked()
-            {
-                self.start_run_all();
-                ui.close();
-            }
-            if ui.button("Show Test Suite").clicked() {
-                self.pending_focus.push(SUITE_TAB);
-                ui.close();
-            }
-            ui.separator();
+    fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-            let mut last_category = "";
-            for id in ScenarioId::ALL {
-                let cat = id.category();
-                if cat != last_category {
-                    if !last_category.is_empty() {
-                        ui.separator();
-                    }
-                    ui.small(cat);
-                    last_category = cat;
-                }
-                let badge = match self.record_for(id).state {
-                    ScenarioRunState::Passed => "[PASS] ",
-                    ScenarioRunState::Failed | ScenarioRunState::Error(_) => "[FAIL] ",
-                    ScenarioRunState::Running { .. } => "[RUN] ",
-                    _ => "",
-                };
-                if ui
-                    .selectable_label(self.selected_id == id, format!("{badge}{}", id.label()))
-                    .clicked()
-                {
-                    let _ = self.focus_scenario(id);
-                    ui.close();
-                }
-            }
-        });
-    }
-
-    fn toolbar_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) {
-        ui.separator();
-        if let Some((idx, total, _)) = self.suite_progress() {
-            if ui::tone_button(ui, Tone::Warn, format!("⏹ Stop Suite ({idx}/{total})")).clicked()
-            {
-                self.stop_suite();
-            }
-        } else if ui::tone_button(ui, Tone::Pass, "▶ Run All Tests")
-            .on_hover_text(format!(
-                "Run all {} built-in RF & physics validation scenarios sequentially",
-                ScenarioId::ALL.len()
-            ))
-            .clicked()
-        {
-            self.start_run_all();
-            ui.ctx().request_repaint();
-        }
-
-        let summary = self.suite_summary();
-        let (pill_text, pill_tone) = if summary.failed > 0 {
-            (
-                format!("Suite: {} PASS · {} FAIL", summary.passed, summary.failed),
-                Tone::Fail,
-            )
-        } else if summary.passed == summary.total {
-            (
-                format!("Suite: {}/{} PASS", summary.passed, summary.total),
-                Tone::Pass,
-            )
-        } else if summary.passed > 0 || summary.running > 0 {
-            (
-                format!("Suite: {}/{} PASS", summary.passed, summary.total),
-                Tone::Warn,
-            )
-        } else {
-            (format!("Suite: 0/{} run", summary.total), Tone::Neutral)
-        };
-        if ui
-            .button(ui::tone_text(ui, pill_tone, pill_text))
-            .on_hover_text("Show the test suite summary of all tests")
-            .clicked()
-        {
-            self.pending_focus.push(SUITE_TAB);
-        }
-    }
+    fn toolbar_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 }
 
 impl ScenarioDriver {

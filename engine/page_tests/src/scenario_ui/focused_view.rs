@@ -14,20 +14,6 @@ use super::config_editor::render_config_editor;
 impl ScenarioDriver {
     pub(super) fn render_focused_test(&mut self, ui: &mut egui::Ui) {
         let mut compare_meshes = false;
-
-        ui.horizontal(|ui| {
-            if ui.button("← Test Suite").clicked() {
-                self.pending_focus.push(SUITE_TAB);
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let s = self.suite_summary();
-                if s.completed() > 0 {
-                    ui.weak(format!("Suite: {}/{} pass", s.passed, s.total));
-                }
-            });
-        });
-        ui.add_space(2.0);
-
         let mut picked = self.selected_id;
         egui::ComboBox::from_id_salt("scenario_driver:selector")
             .width(ui.available_width().max(180.0))
