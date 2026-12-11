@@ -381,6 +381,7 @@ def build_microstrip_sim(
     )
     # Launch a smooth wideband bipolar Gaussian pulse near the -X PML interface.
     launch = scene.add_source(((0.8e-3, y0, 0.0), (0.8e-3, y0 + TRACE_W, SUBSTRATE_H)), "z")
+    # PIT-007: straddling cells at the trace's edges; the board runs into the x and y PML.
     mesher = (
         ec_fdtd.Mesher(30e9)
         .resolution(RESOLUTION)
@@ -388,6 +389,9 @@ def build_microstrip_sim(
         .pml_axis("y", 6)
         .pml_axis("z", 4)
         .padding_axis("z", RESOLUTION, 2.2e-3)
+        .thirds_rule(True)
+        .pml_through_axis("x", True, True)
+        .pml_through_axis("y", True, True)
     )
     discrete, _ = mesher.mesh(scene)
     sim = discrete.bake_simulation(context=ctx)

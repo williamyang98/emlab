@@ -749,6 +749,24 @@ impl PyMesher {
         })
     }
 
+    /// Quarter-wave padding below (`neg`) and above (`pos`) the scene along `axis`.
+    fn quarter_wave_padding_axis(&self, axis: &str, neg: bool, pos: bool) -> PyResult<Self> {
+        Ok(Self {
+            inner: self
+                .inner
+                .clone()
+                .quarter_wave_padding_axis(parse_axis(axis)?, neg, pos),
+        })
+    }
+
+    /// Marks the faces of `axis` a structure runs into the PML through on purpose: they get no
+    /// quarter-wave clearance, and the scene must reach them.
+    fn pml_through_axis(&self, axis: &str, neg: bool, pos: bool) -> PyResult<Self> {
+        Ok(Self {
+            inner: self.inner.clone().pml_through_axis(parse_axis(axis)?, neg, pos),
+        })
+    }
+
     /// PML cells on both faces of `axis`.
     fn pml_axis(&self, axis: &str, cells: usize) -> PyResult<Self> {
         Ok(Self {
@@ -1044,6 +1062,12 @@ impl PyMeshReport {
     #[getter]
     fn warnings(&self) -> Vec<String> {
         self.inner.warnings.clone()
+    }
+
+    /// Where the grid breaks a PIT-007 rule the mesher enabled (also among the warnings).
+    #[getter]
+    fn violations(&self) -> Vec<String> {
+        self.inner.violations.iter().map(ToString::to_string).collect()
     }
 
     /// `True` when there are no warnings.

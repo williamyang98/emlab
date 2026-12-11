@@ -10,7 +10,7 @@
 //! |---|---|---|
 //! | [`Rule::CellSize`] | always | each cell `<= lambda_min / cells_per_wavelength`, with the highest refractive index of any material in its slab |
 //! | [`Rule::Grading`] | always | neighbouring cells within `max_ratio` (within 2 for `max_ratio(1.0)`, which only promises uniform cells per anchor interval) |
-//! | [`Rule::PmlClearance`] | `quarter_wave_padding` | `lambda_max / 4` between the scene's bounds and every PML face |
+//! | [`Rule::PmlClearance`] | `quarter_wave_padding`, `pml_through` | `lambda_max / 4` between the scene's bounds and every PML face that asks for it, and the scene reaching every PML face declared `pml_through` |
 //! | [`Rule::ThirdsRule`] | `thirds_rule` | at every straight edge of the final PEC outline on each sheet plane (edges of boxes and sheets, where solid PEC does not continue the metal, except on the domain's edge or on a line that must stay, such as a solid's flat face), the cell straddling the edge lies 1/3 inside the metal, and the rasterised metal ends on its inner line |
 
 use std::fmt;
@@ -18,7 +18,7 @@ use std::fmt;
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 use ndarray::{Array3, Axis as ArrayAxis};
 
-use super::{C0, MeshGrid, MeshReport, Mesher, report::SheetPlane, thirds};
+use super::{C0, FaceSpec, MeshGrid, MeshReport, Mesher, report::SheetPlane, thirds};
 use crate::scene::{ContinuousScene, MaterialId, MaterialKind, sheet_tangential_axes};
 
 /// Relative slack on every comparison: grid lines are sums of cell widths and carry rounding.
@@ -91,7 +91,8 @@ impl Mesher {
         let mut out = Vec::new();
         m.check_cell_size(scene, report, &mut out);
         m.check_grading(&report.grid, &mut out);
-        if m.quarter_wave_padding {
+        let any = |f: FaceSpec<bool>| Axis3D::ALL.into_iter().any(|a| f.axis(a).0 || f.axis(a).1);
+        if any(m.quarter_wave_padding) || any(m.pml_through) {
             m.check_clearance(scene, &report.grid, &mut out);
         }
         if m.thirds_rule {
@@ -172,39 +173,73 @@ impl Mesher {
         }
     }
 
+    /// Quarter-wave clearance on every PML face that asks for it, and the scene reaching every
+    /// PML face declared `pml_through`.
     fn check_clearance(&self, scene: &ContinuousScene, grid: &MeshGrid, out: &mut Vec<Violation>) {
-        let Some(f_min) = self.f_min_hz else {
-            out.push(Violation {
-                rule: Rule::PmlClearance,
-                at: None,
-                message: "quarter-wave padding is on but no min_frequency is set, so it does \
-                          nothing"
-                    .to_owned(),
-            });
-            return;
-        };
         let Ok(bounds) = scene.bounds() else {
             return;
         };
-        let qwave = C0 / (4.0 * f_min);
+        let tol = grid.tolerance().max(self.snap_tolerance);
+        let mut missing_f_min = false;
         for axis in Axis3D::ALL {
             let lines = grid.lines.get_axis(axis);
             let n = *grid.size.get_axis(axis);
             let (pml_neg, pml_pos) = grid.boundary_cells.axis(axis);
             let (lo, hi) = bounds.axis_range(axis);
+            let (q_neg, q_pos) = self.quarter_wave_padding.axis(axis);
+            let (t_neg, t_pos) = self.pml_through.axis(axis);
             let faces = [
-                ("-", pml_neg, lines[pml_neg], lo - lines[pml_neg]),
-                ("+", pml_pos, lines[n - pml_pos], lines[n - pml_pos] - hi),
+                (
+                    "-",
+                    pml_neg,
+                    q_neg,
+                    t_neg,
+                    lines[pml_neg],
+                    lo - lines[pml_neg],
+                ),
+                (
+                    "+",
+                    pml_pos,
+                    q_pos,
+                    t_pos,
+                    lines[n - pml_pos],
+                    lines[n - pml_pos] - hi,
+                ),
             ];
-            for (sign, cells, face, gap) in faces {
-                if cells > 0 && gap < qwave * (1.0 - REL_TOL) {
+            for (sign, cells, quarter, through, face, gap) in faces {
+                if cells == 0 {
+                    continue;
+                }
+                let name = format!("{sign}{}", axis.label());
+                if through {
+                    if gap > tol {
+                        out.push(Violation {
+                            rule: Rule::PmlClearance,
+                            at: Some((axis, face)),
+                            message: format!(
+                                "the {name} PML is declared pml_through, but the scene stops \
+                                 {:.4} mm short of it",
+                                gap * 1e3
+                            ),
+                        });
+                    }
+                    continue;
+                }
+                if !quarter {
+                    continue;
+                }
+                let Some(f_min) = self.f_min_hz else {
+                    missing_f_min = true;
+                    continue;
+                };
+                let qwave = C0 / (4.0 * f_min);
+                if gap < qwave * (1.0 - REL_TOL) {
                     out.push(Violation {
                         rule: Rule::PmlClearance,
                         at: Some((axis, face)),
                         message: format!(
-                            "the {sign}{} PML is {:.4} mm from the scene; lambda/4 at {:.3} GHz \
-                             is {:.4} mm",
-                            axis.label(),
+                            "the {name} PML is {:.4} mm from the scene; lambda/4 at {:.3} GHz is \
+                             {:.4} mm",
                             gap * 1e3,
                             f_min * 1e-9,
                             qwave * 1e3
@@ -212,6 +247,15 @@ impl Mesher {
                     });
                 }
             }
+        }
+        if missing_f_min {
+            out.push(Violation {
+                rule: Rule::PmlClearance,
+                at: None,
+                message: "quarter-wave padding is on but no min_frequency is set, so it does \
+                          nothing"
+                    .to_owned(),
+            });
         }
     }
 

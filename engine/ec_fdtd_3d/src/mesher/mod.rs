@@ -42,6 +42,9 @@ use crate::{
 
 /// Speed of light in vacuum (m/s).
 const C0: f64 = 299_792_458.0;
+/// Straddling cells' faces closer than this (metres) are the same line, whatever the snap
+/// tolerance.
+const EXACT_TOL: f64 = 1e-9;
 
 /// The region a [`Refinement`] applies to.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -110,8 +113,12 @@ pub struct Mesher {
     pub snap_tolerance: f64,
     /// Air padding around the scene's shapes (metres).
     pub padding: FaceSpec<f64>,
-    /// With `f_min_hz`, raise the padding on PML faces to `lambda_max / 4`.
-    pub quarter_wave_padding: bool,
+    /// Faces whose padding is raised to `lambda_max / 4` (with `f_min_hz`) when they have PML,
+    /// unless they are `pml_through` faces (@pitfall(PIT-007)).
+    pub quarter_wave_padding: FaceSpec<bool>,
+    /// Faces a structure runs into the PML through on purpose (a line terminated in the
+    /// absorber): no clearance applies there, and the scene must reach the face.
+    pub pml_through: FaceSpec<bool>,
     /// CPML cells extruded outside the padded domain.
     pub pml: FaceSpec<usize>,
     /// Straddle the edges of the final PEC outline 1/3 inside, 2/3 outside (@pitfall(PIT-007)).
@@ -146,7 +153,8 @@ impl Mesher {
             min_cell: 1e-9,
             snap_tolerance: 1e-9,
             padding: FaceSpec::uniform(0.0),
-            quarter_wave_padding: false,
+            quarter_wave_padding: FaceSpec::uniform(false),
+            pml_through: FaceSpec::uniform(false),
             pml: FaceSpec::uniform(0),
             thirds_rule: false,
             thirds_edge: None,
@@ -239,9 +247,50 @@ impl Mesher {
         self
     }
 
+    /// Quarter-wave padding on every face (see
+    /// [`quarter_wave_padding`](Mesher::quarter_wave_padding)).
     pub fn quarter_wave_padding(mut self, on: bool) -> Self {
-        self.quarter_wave_padding = on;
+        self.quarter_wave_padding = FaceSpec::uniform(on);
         self
+    }
+
+    /// Quarter-wave padding below (`neg`) and above (`pos`) the scene along `axis`, leaving the
+    /// other axes as they are.
+    pub fn quarter_wave_padding_axis(mut self, axis: Axis3D, neg: bool, pos: bool) -> Self {
+        *self.quarter_wave_padding.neg.get_axis_mut(axis) = neg;
+        *self.quarter_wave_padding.pos.get_axis_mut(axis) = pos;
+        self
+    }
+
+    /// Marks the faces below (`neg`) and above (`pos`) the scene along `axis` as faces a
+    /// structure runs into the PML through on purpose (see
+    /// [`pml_through`](Mesher::pml_through)), leaving the other axes as they are.
+    pub fn pml_through_axis(mut self, axis: Axis3D, neg: bool, pos: bool) -> Self {
+        *self.pml_through.neg.get_axis_mut(axis) = neg;
+        *self.pml_through.pos.get_axis_mut(axis) = pos;
+        self
+    }
+
+    /// The faces that get quarter-wave padding: those asking for it, with PML, and not
+    /// `pml_through`.
+    pub(crate) fn clearance_faces(&self) -> FaceSpec<bool> {
+        let on = |q: bool, through: bool, pml: usize| q && !through && pml > 0;
+        FaceSpec::new(
+            Vector3::from_axes(|a| {
+                on(
+                    *self.quarter_wave_padding.neg.get_axis(a),
+                    *self.pml_through.neg.get_axis(a),
+                    *self.pml.neg.get_axis(a),
+                )
+            }),
+            Vector3::from_axes(|a| {
+                on(
+                    *self.quarter_wave_padding.pos.get_axis(a),
+                    *self.pml_through.pos.get_axis(a),
+                    *self.pml.pos.get_axis(a),
+                )
+            }),
+        )
     }
 
     /// The same number of PML cells on every face.
@@ -432,20 +481,22 @@ impl Mesher {
         Ok(())
     }
 
-    /// Padding raised to `lambda_max / 4` on PML faces when `quarter_wave_padding` is on.
+    /// Padding raised to `lambda_max / 4` on the faces that ask for quarter-wave padding, have
+    /// PML and are not `pml_through` (once `f_min_hz` is set).
     pub fn effective_padding(&self) -> FaceSpec<f64> {
-        let qwave = match (self.quarter_wave_padding, self.f_min_hz) {
-            (true, Some(f)) => C0 / (4.0 * f),
-            _ => 0.0,
+        let Some(f) = self.f_min_hz else {
+            return self.padding;
         };
+        let qwave = C0 / (4.0 * f);
+        let faces = self.clearance_faces();
         let mut pad = self.padding;
         for axis in Axis3D::ALL {
-            let (pml_n, pml_p) = self.pml.axis(axis);
-            if pml_n > 0 {
+            let (on_n, on_p) = faces.axis(axis);
+            if on_n {
                 let n = pad.neg.get_axis_mut(axis);
                 *n = n.max(qwave);
             }
-            if pml_p > 0 {
+            if on_p {
                 let p = pad.pos.get_axis_mut(axis);
                 *p = p.max(qwave);
             }
@@ -483,11 +534,14 @@ impl Mesher {
         let pad = self.effective_padding();
         let f_ref = self.f_min_hz.unwrap_or(self.f_max_hz);
         let qwave = C0 / (4.0 * f_ref);
+        // `pml_through` faces are exempt: a structure runs into the absorber there on purpose.
         for axis in Axis3D::ALL {
             let (pml_n, pml_p) = self.pml.axis(axis);
             let (pad_n, pad_p) = pad.axis(axis);
-            for (sign, pml, pad) in [("-", pml_n, pad_n), ("+", pml_p, pad_p)] {
-                if pml > 0 && pad < qwave * (1.0 - 1e-6) {
+            let (thru_n, thru_p) = self.pml_through.axis(axis);
+            for (sign, pml, pad, thru) in [("-", pml_n, pad_n, thru_n), ("+", pml_p, pad_p, thru_p)]
+            {
+                if pml > 0 && !thru && pad < qwave * (1.0 - 1e-6) {
                     out.push(format!(
                         "{sign}{} PML clearance ({:.2} mm) is below lambda/4 ({:.2} mm at \
                          {:.2} GHz)",
@@ -582,40 +636,54 @@ impl Mesher {
                 Some((l[0] - d - tol, l[1] + d + tol))
             })
             .collect();
-        let mut raw = hard.to_vec();
+        // `true` marks a straddling cell's face: merging never moves it.
+        let mut raw: Vec<(f64, AnchorSource, bool)> =
+            hard.iter().map(|&(x, s)| (x, s, false)).collect();
         raw.extend(
             soft.iter()
-                .filter(|(x, _)| !straddles.iter().any(|&(a, b)| *x >= a && *x <= b)),
+                .filter(|(x, _)| !straddles.iter().any(|&(a, b)| *x >= a && *x <= b))
+                .map(|&(x, s)| (x, s, false)),
         );
         for edge in edges {
+            let pinned = edge.delta.is_some();
             for x in edge.lines() {
-                raw.extend(edge.sources.iter().map(|&s| (x, s)));
+                raw.extend(edge.sources.iter().map(|&s| (x, s, pinned)));
             }
         }
 
         // Keep finite anchors inside the domain, sorted by coordinate (stable), and merge those
-        // within `tol`, keeping the exact domain ends. A merged anchor keeps every source.
-        raw.retain(|&(x, _)| x.is_finite() && x >= lo - tol && x <= hi + tol);
+        // within `tol`, keeping the exact domain ends. A merged anchor keeps every source, and
+        // takes the coordinate of a straddling cell's face among them; two such faces never merge.
+        raw.retain(|&(x, _, _)| x.is_finite() && x >= lo - tol && x <= hi + tol);
         raw.sort_by(|a, b| a.0.total_cmp(&b.0));
-        let mut merged: Vec<(f64, Vec<AnchorSource>)> = vec![(lo, Vec::new())];
+        let exact = tol.min(EXACT_TOL);
+        let mut merged: Vec<(f64, Vec<AnchorSource>, bool)> = vec![(lo, Vec::new(), true)];
         let mut hi_sources = Vec::new();
-        for (x, src) in raw {
-            if x <= lo + tol {
+        for (x, src, pinned) in raw {
+            let last = merged.last_mut().expect("starts with lo");
+            if x <= lo + tol && !pinned {
                 merged[0].1.push(src);
-            } else if x >= hi - tol {
+            } else if x >= hi - tol && !pinned {
                 hi_sources.push(src);
-            } else if x - merged.last().expect("starts with lo").0 > tol {
-                merged.push((x, vec![src]));
+            } else if x - last.0 > tol || (pinned && last.2 && x - last.0 > exact) {
+                merged.push((x, vec![src], pinned));
             } else {
-                merged.last_mut().expect("starts with lo").1.push(src);
+                if pinned && !last.2 {
+                    last.0 = x;
+                    last.2 = true;
+                }
+                last.1.push(src);
             }
         }
-        merged.push((hi, hi_sources));
-        for (_, s) in &mut merged {
-            s.sort_unstable();
-            s.dedup();
-        }
+        merged.push((hi, hi_sources, true));
         merged
+            .into_iter()
+            .map(|(x, mut s, _)| {
+                s.sort_unstable();
+                s.dedup();
+                (x, s)
+            })
+            .collect()
     }
 
     /// Cell widths, grid lines and anchors on one axis. With the thirds rule, the axis is graded
@@ -646,7 +714,7 @@ impl Mesher {
             let anchors = self.axis_anchors(domain, axis, &hard, &soft, &edges);
             let graded = self.grade_axis(scene, axis, anchors)?;
             let give_up = refits >= thirds::MAX_REFITS;
-            if !thirds::refit(&mut edges, &graded.1, tol, give_up) {
+            if !thirds::refit(&mut edges, &graded.1, tol.min(EXACT_TOL), give_up) {
                 return Ok(graded);
             }
             refits += 1;

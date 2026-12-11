@@ -290,7 +290,8 @@ impl Mesher {
                     Some(t) => t.min(local),
                     None => (width / 6.0).min(0.5 * local),
                 };
-                let floor = (target / 8.0).max(self.min_cell);
+                // Narrower than the snap tolerance, the cell would merge other anchors into it.
+                let floor = (target / 8.0).max(self.min_cell).max(tol);
                 let room_out = if side > 0.0 { e - d_lo } else { d_hi - e };
                 if room_out <= 2.0 / 3.0 * target + tol {
                     return plain(floor);

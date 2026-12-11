@@ -98,21 +98,29 @@ pub fn reflection_steps(
 
 /// Configuration for running a [`BuiltScenario`] until total domain electromagnetic energy decays
 /// below a threshold relative to peak energy using a composable 3-axis energy probe.
+///
+/// Every limit is simulated time in seconds, not steps, so the same configuration means the same
+/// thing on any mesh: a finer mesh has a smaller time step and takes more steps for it.
 #[derive(Clone, Copy, Debug)]
 pub struct DecayRunConfig {
-    pub min_steps: usize,
-    pub max_steps: usize,
-    pub check_interval: usize,
+    /// Never stop before this much simulated time (for example the whole pulse).
+    pub min_time_s: f64,
+    /// Give up after this much simulated time; the result then has `converged: false`.
+    pub max_time_s: f64,
+    /// Simulated time between energy checks.
+    pub check_interval_s: f64,
+    /// How far below its peak the domain energy must fall (dB, negative).
     pub decay_db: f64,
+    /// How many checks in a row must be below the threshold.
     pub consecutive_checks: usize,
 }
 
 impl Default for DecayRunConfig {
     fn default() -> Self {
         Self {
-            min_steps: 200,
-            max_steps: 6000,
-            check_interval: 100,
+            min_time_s: 0.0,
+            max_time_s: 2.0e-9,
+            check_interval_s: 25.0e-12,
             decay_db: -45.0,
             consecutive_checks: 3,
         }
@@ -123,9 +131,16 @@ impl Default for DecayRunConfig {
 #[derive(Clone, Copy, Debug)]
 pub struct DecayRunResult {
     pub steps_run: usize,
+    /// `steps_run` in simulated seconds.
+    pub time_s: f64,
     pub peak_energy: f64,
     pub final_energy: f64,
     pub converged: bool,
+}
+
+/// Steps of `dt` covering `time_s` (rounded up).
+pub fn steps_for(time_s: f64, dt: f64) -> usize {
+    (time_s.max(0.0) / dt).ceil() as usize
 }
 
 /// Unified interface implemented by every built-in validation / demonstration scenario.
@@ -689,7 +704,7 @@ pub async fn flush_scenario_probes<S: Scenario + ?Sized>(sim: &mut Simulation, s
 
 /// Runs `scenario` until a dynamically attached 3-axis domain energy probe (`batch_size = 1`)
 /// decays `cfg.decay_db` below peak energy for `cfg.consecutive_checks` consecutive checks (or
-/// until `cfg.max_steps` is reached), then flushes all scenario probes.
+/// until `cfg.max_time_s` of simulated time has run), then flushes all scenario probes.
 pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     sim: &mut Simulation,
     scenario: &S,
@@ -703,7 +718,10 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
         )
         .expect("valid domain energy probe");
 
-    let check_interval = cfg.check_interval.max(1);
+    let dt = sim.dt();
+    let check_interval = steps_for(cfg.check_interval_s, dt).max(1);
+    let min_steps = steps_for(cfg.min_time_s, dt);
+    let max_steps = steps_for(cfg.max_time_s, dt);
     let decay_ratio = 10.0_f64.powf(cfg.decay_db / 10.0);
     let mut steps_run = 0usize;
     let mut peak_energy = 0.0f64;
@@ -711,8 +729,8 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     let mut quiet_streak = 0usize;
     let mut converged = false;
 
-    while steps_run < cfg.max_steps {
-        let chunk = check_interval.min(cfg.max_steps - steps_run);
+    while steps_run < max_steps {
+        let chunk = check_interval.min(max_steps - steps_run);
         encode_scenario_steps(sim, scenario, chunk);
         steps_run += chunk;
 
@@ -726,7 +744,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
             let v = sample.value;
             final_energy = (v.x as f64) + (v.y as f64) + (v.z as f64);
             peak_energy = peak_energy.max(final_energy);
-            if steps_run >= cfg.min_steps
+            if steps_run >= min_steps
                 && peak_energy > 0.0
                 && final_energy <= peak_energy * decay_ratio
             {
@@ -745,6 +763,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
 
     DecayRunResult {
         steps_run,
+        time_s: steps_run as f64 * dt,
         peak_energy,
         final_energy,
         converged,
@@ -858,7 +877,7 @@ impl BuiltScenario {
 
     /// Runs until a dynamically attached 3-axis domain energy probe (`batch_size = 1`) decays
     /// `cfg.decay_db` below peak energy for `cfg.consecutive_checks` consecutive checks (or until
-    /// `cfg.max_steps` is reached).
+    /// `cfg.max_time_s` of simulated time has run).
     pub async fn run_until_decayed(&mut self, cfg: DecayRunConfig) -> DecayRunResult {
         run_scenario_until_decayed(&mut self.sim, self.scenario.as_ref(), cfg).await
     }

@@ -198,12 +198,17 @@ def build_patch_antenna(
     # 6-face GPU NTFF Huygens box, inset from the PML
     far_field = scene.add_far_field(spec.ntff_pml_margin, list(ntff_freqs_hz))
 
+    # PIT-007: air at least a quarter wavelength deep at the lowest far-field frequency, and
+    # straddling cells (1/3 in the metal) at the patch's and feed's edges.
     mesher = (
         ec_fdtd.Mesher(spec.f_max_hz)
+        .min_frequency(float(min(ntff_freqs_hz)))
         .resolution(spec.resolution_m)
         .pml(spec.pml_cells)
         .padding(spec.air_side_m)
         .padding_axis("z", spec.air_below_m, spec.air_above_m)
+        .quarter_wave_padding(True)
+        .thirds_rule(True)
     )
     discrete, report = mesher.mesh(scene)
     sim = discrete.bake_simulation(context=ctx)

@@ -205,7 +205,12 @@ impl TerminatedLineSpec {
         let mesher = match self.mesh {
             LineMeshKind::Graded => graded(),
             LineMeshKind::Aggressive => graded().max_ratio(2.0).cells_per_wavelength(10.0),
-            LineMeshKind::Uniform => Mesher::new(Self::F_MAX_HZ).resolution(r),
+            // The same thirds rule and through faces as `line_mesher`.
+            LineMeshKind::Uniform => Mesher::new(Self::F_MAX_HZ)
+                .resolution(r)
+                .thirds_rule(true)
+                .pml_through_axis(Axis3D::X, true, true)
+                .pml_through_axis(Axis3D::Y, true, true),
         };
         mesher
             .pml(10)

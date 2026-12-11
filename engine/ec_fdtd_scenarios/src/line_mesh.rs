@@ -11,6 +11,10 @@
 //!
 //! A pulse broad enough to need `resolution` cells everywhere keeps them: the wavelength limit is
 //! never finer than `resolution`, so such lines grade only into the air.
+//!
+//! The edges of 2D PEC traces and planes get straddling cells by the thirds rule, and the boards
+//! run into the `x` and `y` PML on purpose, so those faces are declared `pml_through`
+//! (@pitfall(PIT-007)).
 
 use ec_fdtd_3d::{Aabb, Mesher};
 use gpu_common::primitives::Axis3D;
@@ -35,8 +39,9 @@ pub struct LineFeatures<'a> {
 }
 
 /// A mesher with `resolution_m` cells at `features` and graded cells elsewhere (see the module
-/// docs), for a line on a substrate of `epsilon_r` excited up to `f_max_hz`. Padding, PML, and
-/// solver settings are left to the caller.
+/// docs), for a line on a substrate of `epsilon_r` excited up to `f_max_hz`, with the thirds rule
+/// on and the `x` and `y` faces declared `pml_through`. Padding, PML, and solver settings are
+/// left to the caller.
 pub fn line_mesher(
     f_max_hz: f64,
     epsilon_r: f32,
@@ -56,7 +61,10 @@ pub fn line_mesher(
     let (z0, z1) = features.stack_z;
     let mut mesher = Mesher::new(f_max_hz)
         .cells_per_wavelength(LINE_CELLS_PER_WAVELENGTH.min(at_resolution))
-        .max_step(span(Axis3D::Z, (z0, z1 + reach)), Axis3D::Z, r);
+        .max_step(span(Axis3D::Z, (z0, z1 + reach)), Axis3D::Z, r)
+        .thirds_rule(true)
+        .pml_through_axis(Axis3D::X, true, true)
+        .pml_through_axis(Axis3D::Y, true, true);
     for &(y0, y1) in features.traces_y {
         mesher = mesher.max_step(span(Axis3D::Y, (y0 - reach, y1 + reach)), Axis3D::Y, r);
     }

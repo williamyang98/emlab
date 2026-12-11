@@ -15,12 +15,12 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::{
-    Scenario,
+    Scenario, transit_steps,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
-        C0_SI, MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse,
-        extract_two_port_network, median, microstrip_hammerstad_jensen, microstrip_wheeler,
-        recommended_gaussian_pulse,
+        C0_SI, MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse_timed,
+        extract_two_port_network, gaussian_pulse_steps, median, microstrip_hammerstad_jensen,
+        microstrip_wheeler, recommended_gaussian_pulse,
     },
 };
 
@@ -358,6 +358,7 @@ pub struct MicrostripZ0Scenario {
     pub port2: PortProbe,
     pub f_max_hz: f64,
     pulse: Vec<f32>,
+    dt: f64,
     grid_size: Vector3<usize>,
     sub_z_mid: usize,
 }
@@ -390,9 +391,10 @@ impl MicrostripZ0Scenario {
 
         let f_max_hz = spec.f_max_hz;
         let pulse = if spec.uses_pec_sheets() {
-            bipolar_gaussian_pulse(dt, f_max_hz, 260)
+            bipolar_gaussian_pulse_timed(dt, f_max_hz)
         } else {
-            recommended_gaussian_pulse(dt, f_max_hz, 900, 1.0, 20.0, 5.0)
+            let n = gaussian_pulse_steps(dt, f_max_hz, 20.0, 5.0);
+            recommended_gaussian_pulse(dt, f_max_hz, n, 1.0, 20.0, 5.0)
         };
 
         Ok((
@@ -405,6 +407,7 @@ impl MicrostripZ0Scenario {
                 port2,
                 f_max_hz,
                 pulse,
+                dt,
                 grid_size: report.grid.size,
                 sub_z_mid,
             },
@@ -445,12 +448,11 @@ impl Scenario for MicrostripZ0Scenario {
         self.sub_z_mid
     }
 
+    /// The pulse, then three transits of the board: in simulated time, whatever the mesh.
     fn recommended_steps(&self) -> usize {
-        if self.spec.uses_pec_sheets() {
-            1200
-        } else {
-            900
-        }
+        let board_m = self.spec.port_x_m()[1] + self.spec.board_past_port2_m;
+        let pulse_s = self.pulse.len() as f64 * self.dt;
+        transit_steps(board_m, self.expected.eps_eff, 3.0, pulse_s, self.dt)
     }
 
     fn sources(&self) -> &[SourceHandle] {

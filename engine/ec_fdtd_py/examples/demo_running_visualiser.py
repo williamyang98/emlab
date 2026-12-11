@@ -94,6 +94,7 @@ def build_microstrip_setup(
     for pid, name in zip(probe_ids, PROBE_NAMES, strict=True):
         scene.label(pid, name)
 
+    # PIT-007: straddling cells at the trace's edges; the board runs into the x and y PML.
     mesher = (
         ec_fdtd.Mesher(30e9)
         .resolution(0.2e-3)
@@ -101,6 +102,9 @@ def build_microstrip_setup(
         .pml_axis("y", 6)
         .pml_axis("z", 4)
         .padding_axis("z", 0.2e-3, 2.0e-3)
+        .thirds_rule(True)
+        .pml_through_axis("x", True, True)
+        .pml_through_axis("y", True, True)
     )
     discrete, report = mesher.mesh(scene)
     sim = discrete.bake_simulation(context=ctx)

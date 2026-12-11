@@ -96,7 +96,8 @@ LAUNCH_X = 0.8e-3
 
 
 def _mesher(f_max_hz: float) -> ec_fdtd.Mesher:
-    """`R` cells in the substrate, PML on every face, air only above and below the board."""
+    """`R` cells in the substrate, PML on every face, air only above and below the board (the
+    board runs into the `x` and `y` PML), and straddling cells at the trace's edges (PIT-007)."""
     return (
         ec_fdtd.Mesher(f_max_hz)
         .resolution(R)
@@ -105,6 +106,9 @@ def _mesher(f_max_hz: float) -> ec_fdtd.Mesher:
         .pml_axis("z", 8)
         .padding_axis("z", 2 * R, 12 * R)
         .pml_settings(epsilon_r_eff=0.5 * (ec_fdtd.FR4_EPSILON_R + 1.0))
+        .thirds_rule(True)
+        .pml_through_axis("x", True, True)
+        .pml_through_axis("y", True, True)
     )
 
 

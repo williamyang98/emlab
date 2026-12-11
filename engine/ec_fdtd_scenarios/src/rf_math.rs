@@ -468,6 +468,30 @@ pub fn recommended_gaussian_pulse(
         .collect()
 }
 
+/// How long a [`recommended_gaussian_pulse`] takes to rise from zero and fall back: twice its
+/// delay, `2 * delay_sigmas * sigma_t` (seconds). Size pulses with this, not a step count, so a
+/// finer mesh (a smaller `dt`) never cuts the pulse short.
+pub fn gaussian_pulse_window_s(
+    f_max_hz: f64,
+    attenuation_db_at_fmax: f64,
+    delay_sigmas: f64,
+) -> f64 {
+    let ln_factor = (attenuation_db_at_fmax / 20.0) * 10.0f64.ln();
+    let sigma_t = (2.0 * ln_factor).sqrt() / (2.0 * PI * f_max_hz);
+    2.0 * delay_sigmas * sigma_t
+}
+
+/// [`gaussian_pulse_window_s`] in steps of `dt` (at least 2).
+pub fn gaussian_pulse_steps(
+    dt: f64,
+    f_max_hz: f64,
+    attenuation_db_at_fmax: f64,
+    delay_sigmas: f64,
+) -> usize {
+    let window = gaussian_pulse_window_s(f_max_hz, attenuation_db_at_fmax, delay_sigmas);
+    ((window / dt).ceil() as usize + 1).max(2)
+}
+
 /// Evaluates one sample of `recommended_gaussian_pulse` at step `n` (streaming generator form).
 pub fn sample_gaussian_pulse(
     step: usize,
@@ -486,7 +510,7 @@ pub fn sample_gaussian_pulse(
 }
 
 /// Zero-DC-mean differentiated Gaussian pulse (normalized to peak 1.0) avoiding CFS-CPML
-/// ultra-low-frequency crawl during long decay-stop runs.
+/// ultra-low-frequency crawl during long decay-stop runs, `num_steps` long.
 pub fn bipolar_gaussian_pulse(dt: f64, f_max_hz: f64, num_steps: usize) -> Vec<f32> {
     let gauss = recommended_gaussian_pulse(dt, f_max_hz, num_steps, 1.0, 20.0, 5.0);
     if num_steps < 2 {
@@ -507,6 +531,12 @@ pub fn bipolar_gaussian_pulse(dt: f64, f_max_hz: f64, num_steps: usize) -> Vec<f
     }
     let inv_peak = if peak > 0.0 { 1.0 / peak } else { 1.0 };
     diff.into_iter().map(|v| (v * inv_peak) as f32).collect()
+}
+
+/// [`bipolar_gaussian_pulse`] over exactly its window ([`gaussian_pulse_steps`] at 20 dB and 5
+/// sigmas), whatever `dt` is.
+pub fn bipolar_gaussian_pulse_timed(dt: f64, f_max_hz: f64) -> Vec<f32> {
+    bipolar_gaussian_pulse(dt, f_max_hz, gaussian_pulse_steps(dt, f_max_hz, 20.0, 5.0))
 }
 
 /// Extracted frequency-domain transmission-line parameters and 2-port S-parameters.

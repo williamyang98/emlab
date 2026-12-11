@@ -14,10 +14,10 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::substrate;
 use crate::{
-    Scenario,
+    Scenario, steps_for,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
-        Complex64, bipolar_gaussian_pulse, compute_port_spectrum, median,
+        Complex64, bipolar_gaussian_pulse_timed, compute_port_spectrum, median,
         microstrip_hammerstad_jensen,
     },
 };
@@ -68,6 +68,9 @@ pub struct LumpedLoadSpec {
 }
 
 impl LumpedLoadSpec {
+    /// Simulated time the workbench runs (seconds), whatever the mesh's time step.
+    pub const RUN_DURATION_S: f64 = 0.35e-9;
+
     pub fn matched_50ohm() -> Self {
         Self {
             trace_width_m: 1.6e-3,
@@ -118,6 +121,7 @@ pub struct LumpedLoadScenario {
     pub z0_hj: f64,
     pub f_max_hz: f64,
     pulse: Vec<f32>,
+    dt: f64,
     sub_z_mid: usize,
 }
 
@@ -259,7 +263,7 @@ impl LumpedLoadScenario {
             .clone();
 
         let f_max_hz = spec.f_max_hz;
-        let pulse = bipolar_gaussian_pulse(dt, f_max_hz, 260);
+        let pulse = bipolar_gaussian_pulse_timed(dt, f_max_hz);
         let z0_hj = microstrip_hammerstad_jensen(
             spec.trace_width_m,
             spec.substrate_height_m,
@@ -285,6 +289,7 @@ impl LumpedLoadScenario {
                 z0_hj,
                 f_max_hz,
                 pulse,
+                dt,
                 sub_z_mid,
             },
         ))
@@ -343,7 +348,7 @@ impl Scenario for LumpedLoadScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        1600
+        steps_for(LumpedLoadSpec::RUN_DURATION_S, self.dt)
     }
 
     fn sources(&self) -> &[SourceHandle] {

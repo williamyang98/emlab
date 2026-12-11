@@ -444,3 +444,56 @@ fn trace_ends_under_a_pad_and_its_sides_still_straddle() {
         assert!(straddled(&report, Axis3D::X, 1.0));
     }
 }
+
+#[test]
+fn clearance_is_checked_per_face() {
+    // Quarter-wave padding asked for on z only: the four x and y faces are not checked.
+    let scene = board();
+    let g = || {
+        grid(
+            ticks(-2.0, 0.5, 28),
+            ticks(-2.0, 0.5, 28),
+            ticks(-2.0, 0.5, 10),
+            2,
+        )
+    };
+    let m = Mesher::new(F_MAX)
+        .min_frequency(5e9)
+        .quarter_wave_padding_axis(Axis3D::Z, true, true);
+    let (v, _) = check(&m, &scene, g());
+    assert_only(&v, Rule::PmlClearance, 2);
+    assert_eq!(at_mm(&v, Axis3D::Z), vec![-1.0, 2.0]);
+
+    // A through face must be reached by the scene: here 1 mm of air separates them.
+    let m = Mesher::new(F_MAX).pml_through_axis(Axis3D::X, true, false);
+    let (v, _) = check(&m, &scene, g());
+    assert_only(&v, Rule::PmlClearance, 1);
+    assert!(v[0].message.contains("stops 1.0000 mm short"), "{}", v[0]);
+}
+
+#[test]
+fn through_faces_get_no_padding_and_no_warning() {
+    // A line terminated in the x PML: rf_band pads every face but the two through faces.
+    let scene = fr4_trace(0.0, 20.0);
+    let m = Mesher::rf_band(4e9, F_MAX)
+        .thirds_edge(0.6 * MM)
+        .pml_through_axis(Axis3D::Y, true, true);
+    let pad = m.effective_padding();
+    assert_eq!(pad.axis(Axis3D::Y), (0.0, 0.0));
+    let qwave = 299_792_458.0 / (4.0 * 4e9);
+    assert_eq!(pad.axis(Axis3D::X), (qwave, qwave));
+    assert!(
+        m.guideline_warnings().is_empty(),
+        "{:?}",
+        m.guideline_warnings()
+    );
+
+    let (_, report) = m.mesh(&scene).unwrap();
+    assert!(report.violations.is_empty(), "{:#?}", report.violations);
+    let lines = &report.grid.lines.y;
+    let pml = report.grid.boundary_cells.neg.y;
+    assert!(
+        lines[pml].abs() < 1e-12,
+        "the -y PML starts at the board's edge"
+    );
+}

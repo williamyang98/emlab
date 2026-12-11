@@ -47,6 +47,9 @@ def _mesher() -> ec_fdtd.Mesher:
         .pml(6)
         .padding_axis("z", 0.4e-3, 2.4e-3)
         .pml_settings(epsilon_r_eff=0.5 * (ec_fdtd.FR4_EPSILON_R + 1.0))
+        .thirds_rule(True)
+        .pml_through_axis("x", True, True)
+        .pml_through_axis("y", True, True)
     )
 
 
@@ -106,8 +109,9 @@ def test_mesher_builders_return_new_meshers() -> None:
 
 
 def test_graded_grid_anchors_every_edge_at_the_resolution() -> None:
+    # Without the thirds rule every edge, the trace's included, is a grid line.
     scene, ids = _microstrip()
-    grid = _mesher().grid(scene)
+    grid = _mesher().thirds_rule(False).grid(scene)
     assert min(grid.min_spacing) >= R * (1 - 1e-9)
     for axis in AXES:
         assert grid.max_ratio(axis) <= 1.3 + 1e-9
@@ -128,9 +132,28 @@ def test_graded_grid_anchors_every_edge_at_the_resolution() -> None:
     assert grid.spacing[2].sum() == pytest.approx(grid.lines[2][-1] - grid.lines[2][0])
 
 
+def test_thirds_rule_straddles_the_trace_edges() -> None:
+    """PIT-007: a straddling cell at each trace edge, 1/3 in the metal; the checker agrees."""
+    scene, _ = _microstrip()
+    _, report = _mesher().mesh(scene)
+    assert report.violations == []
+    grid = report.grid
+    y = grid.lines[1]
+    for edge, metal_side in [((B - W) / 2, 1.0), ((B + W) / 2, -1.0)]:
+        i, err = grid.nearest_line("y", edge)
+        assert abs(err) > 1e-9  # no grid line on the edge
+        j = int(np.searchsorted(y, edge)) - 1
+        inside = (y[j + 1] - edge) if metal_side > 0 else (edge - y[j])
+        assert inside / (y[j + 1] - y[j]) == pytest.approx(1 / 3, abs=1e-6)
+    # Declaring a through face the scene does not reach is a violation.
+    _, short = _mesher().pml_through_axis("z", True, False).mesh(scene)
+    assert len(short.violations) == 1 and "pml_through" in short.violations[0]
+
+
 def test_mesh_report_and_discrete_scene() -> None:
     scene, ids = _microstrip()
     discrete, report = _mesher().mesh(scene)
+    assert report.violations == [] and not any("thirds rule" in w for w in report.warnings)
     grid = report.grid
     assert discrete.size == grid.size
     assert (discrete.num_sources, discrete.num_probes, discrete.num_ports) == (1, 1, 1)

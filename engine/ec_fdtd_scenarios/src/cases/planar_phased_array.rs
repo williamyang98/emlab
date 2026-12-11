@@ -413,13 +413,17 @@ impl PlanarPhasedArraySpec {
     }
 
     /// `resolution_m` cells in the substrate, air graded coarser around the board, and PML on
-    /// every face.
+    /// every face. The air is at least a quarter wavelength deep at the array's frequency, and
+    /// the patches' edges get straddling cells by the thirds rule (@pitfall(PIT-007)).
     pub fn mesher(&self) -> Mesher {
         Mesher::new(self.freq_hz)
+            .min_frequency(self.freq_hz)
             .resolution(self.resolution_m)
             .pml(self.pml_cells)
             .padding(self.air_side_m)
             .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
+            .quarter_wave_padding(true)
+            .thirds_rule(true)
     }
 
     /// The geometry, meshed.

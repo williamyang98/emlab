@@ -15,11 +15,12 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::{conductor, substrate};
 use crate::{
-    Scenario,
+    Scenario, steps_for,
     report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
     rf_math::{
         MicrostripAnalytics, TwoPortNetworkResult, cascaded_line_sparams,
-        extract_two_port_network, microstrip_hammerstad_jensen, recommended_gaussian_pulse,
+        extract_two_port_network, gaussian_pulse_steps, microstrip_hammerstad_jensen,
+        recommended_gaussian_pulse,
     },
 };
 
@@ -85,6 +86,9 @@ impl Default for SteppedMicrostripSpec {
 }
 
 impl SteppedMicrostripSpec {
+    /// Simulated time the workbench runs (seconds), whatever the mesh's time step.
+    pub const RUN_DURATION_S: f64 = 0.37e-9;
+
     /// The matching uniform thru line: the same board and ports with the section at the feed
     /// width. Build it with [`SteppedMicrostripScenario::build_thru`] to share the DUT's grid.
     pub fn thru_reference(&self) -> Self {
@@ -256,6 +260,7 @@ pub struct SteppedMicrostripScenario {
     pub port2: PortProbe,
     pub f_max_hz: f64,
     pulse: Vec<f32>,
+    dt: f64,
     grid_size: Vector3<usize>,
     sub_z_mid: usize,
 }
@@ -307,7 +312,8 @@ impl SteppedMicrostripScenario {
             .z;
 
         let f_max_hz = spec.f_max_hz;
-        let pulse = recommended_gaussian_pulse(dt, f_max_hz, 2000, 1.0, 20.0, 5.0);
+        let n = gaussian_pulse_steps(dt, f_max_hz, 20.0, 5.0);
+        let pulse = recommended_gaussian_pulse(dt, f_max_hz, n, 1.0, 20.0, 5.0);
 
         Ok((
             sim,
@@ -320,6 +326,7 @@ impl SteppedMicrostripScenario {
                 port2,
                 f_max_hz,
                 pulse,
+                dt,
                 grid_size: report.grid.size,
                 sub_z_mid,
             },
@@ -366,7 +373,7 @@ impl Scenario for SteppedMicrostripScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        2000
+        steps_for(SteppedMicrostripSpec::RUN_DURATION_S, self.dt)
     }
 
     fn sources(&self) -> &[SourceHandle] {

@@ -22,13 +22,14 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::materials::substrate;
 use crate::{
-    Scenario,
+    Scenario, steps_for,
     report::{
         InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
         RadiationPattern3D, Report,
     },
     rf_math::{
-        C0_SI, compute_port_spectrum, microstrip_hammerstad_jensen, recommended_gaussian_pulse,
+        C0_SI, compute_port_spectrum, gaussian_pulse_steps, microstrip_hammerstad_jensen,
+        recommended_gaussian_pulse,
     },
 };
 
@@ -64,7 +65,8 @@ pub struct PatchAntennaSpec {
     /// Matched Norton source resistance & S11 reference impedance.
     pub z_ref_ohms: f64,
     pub f_max_hz: f64,
-    pub recommended_steps: usize,
+    /// Simulated time a run covers (seconds), whatever the mesh's time step.
+    pub run_duration_s: f64,
 }
 
 impl Default for PatchAntennaSpec {
@@ -97,7 +99,7 @@ impl PatchAntennaSpec {
             ntff_pml_margin: 2,
             z_ref_ohms: 50.0,
             f_max_hz: 16.0e9,
-            recommended_steps: 2200,
+            run_duration_s: 0.71e-9,
         }
     }
 
@@ -214,13 +216,18 @@ impl PatchAntennaSpec {
     }
 
     /// `resolution_m` cells in the substrate, air graded coarser around the board, and PML on
-    /// every face.
+    /// every face. The air is at least a quarter wavelength deep at the lowest far-field
+    /// frequency, and the patch's edges get straddling cells by the thirds rule
+    /// (@pitfall(PIT-007)).
     pub fn mesher(&self) -> Mesher {
         Mesher::new(self.f_max_hz)
+            .min_frequency(self.ntff_freqs_hz()[0])
             .resolution(self.resolution_m)
             .pml(self.pml_cells)
             .padding(self.air_side_m)
             .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
+            .quarter_wave_padding(true)
+            .thirds_rule(true)
     }
 
     /// The geometry, meshed.
@@ -308,7 +315,14 @@ impl PatchAntennaScenario {
             .z;
 
         // Broadband differentiated Gaussian pulse (zero DC, strong energy across band)
-        let base_gauss = recommended_gaussian_pulse(dt, spec.f_max_hz, spec.recommended_steps, 1.0, 15.0, 5.0);
+        let base_gauss = recommended_gaussian_pulse(
+            dt,
+            spec.f_max_hz,
+            gaussian_pulse_steps(dt, spec.f_max_hz, 15.0, 5.0),
+            1.0,
+            15.0,
+            5.0,
+        );
         let n = base_gauss.len();
         let mut grad = vec![0.0f64; n];
         if n >= 2 {
@@ -458,7 +472,7 @@ impl Scenario for PatchAntennaScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.spec.recommended_steps
+        steps_for(self.spec.run_duration_s, self.dt)
     }
 
     fn sources(&self) -> &[SourceHandle] {
@@ -577,7 +591,7 @@ impl Scenario for PatchAntennaScenario {
             return Report {
                 summary: format!(
                     "Stepping {current_step}/{} (collecting port samples & GPU NTFF DFT)...",
-                    self.spec.recommended_steps
+                    self.recommended_steps()
                 ),
                 info,
                 metrics: vec![
@@ -742,7 +756,7 @@ impl Scenario for PatchAntennaScenario {
 
         let summary = format!(
             "f_r={f_res_ghz:.2} GHz, |S11|={s11_min_db:.1} dB{d_summary} ({current_step}/{} steps)",
-            self.spec.recommended_steps
+            self.recommended_steps()
         );
 
         Report {

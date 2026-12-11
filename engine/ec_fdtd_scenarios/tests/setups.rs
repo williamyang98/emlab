@@ -242,6 +242,13 @@ fn declared_scenarios_compile_the_scene_they_bake() {
         let (scene, discrete, report) = compiled.unwrap_or_else(|e| panic!("{id:?}: {e}"));
         assert!(!scene.ops().is_empty(), "{id:?}");
         assert_eq!(discrete.size, report.grid.size, "{id:?}");
+        // Every scenario meshes within the PIT-007 rules its mesher enables: the thirds rule
+        // everywhere, and quarter-wave clearance on the radiating structures.
+        assert!(
+            report.violations.is_empty(),
+            "{id:?}: {:#?}",
+            report.violations
+        );
         declared += 1;
     }
     assert!(declared >= 20, "only {declared} scenarios have a declared scene");

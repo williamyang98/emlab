@@ -428,7 +428,9 @@ impl CoaxViaSpec {
     /// Every cylinder anchors grid lines at its bounding box, and the eight stitching vias put
     /// some of them within a few microns of each other: anchors closer than 40% of a cell merge,
     /// so the coarse meshes do not inherit sliver cells (and the finest one's time step). The
-    /// pads are at least one `z` cell thick, so their two faces never merge.
+    /// pads are at least one `z` cell thick, so their two faces never merge. The traces'
+    /// edges get straddling cells by the thirds rule, and the `x` and `y` faces are declared
+    /// `pml_through` (@pitfall(PIT-007)).
     pub fn mesher(&self) -> Mesher {
         let r = self.resolution_m;
         let rz = self.z_step_m();
@@ -468,6 +470,9 @@ impl CoaxViaSpec {
         mesher.snap_tolerance = 0.4 * r;
         mesher
             .pml(10)
+            .thirds_rule(true)
+            .pml_through_axis(Axis3D::X, true, true)
+            .pml_through_axis(Axis3D::Y, true, true)
             .pml_axis(Axis3D::Z, 8)
             .padding_axis(Axis3D::Z, Self::AIR_M, Self::AIR_M)
             .pml_settings(PmlConfig {

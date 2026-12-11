@@ -22,12 +22,15 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
-    Scenario,
+    Scenario, steps_for,
     report::{
         InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
         RadiationPattern3D, Report,
     },
-    rf_math::{C0_SI, Complex64, ETA_0_SI, recommended_gaussian_pulse, rfft_real, rfftfreq},
+    rf_math::{
+        C0_SI, Complex64, ETA_0_SI, gaussian_pulse_steps, recommended_gaussian_pulse, rfft_real,
+        rfftfreq,
+    },
 };
 
 /// The center-fed half-wave slot antenna, in metres: a rectangular slot in a finite PEC plate on
@@ -52,7 +55,8 @@ pub struct SlotAntennaSpec {
     /// Matched Norton source shunt resistance & S11 reference impedance (Booker ≈ 486 Ω).
     pub z_ref_ohms: f64,
     pub f_max_hz: f64,
-    pub recommended_steps: usize,
+    /// Simulated time a run covers (seconds), whatever the mesh's time step.
+    pub run_duration_s: f64,
 }
 
 impl Default for SlotAntennaSpec {
@@ -77,7 +81,7 @@ impl SlotAntennaSpec {
             ntff_pml_margin: 2,
             z_ref_ohms: 500.0,
             f_max_hz: 16.0e9,
-            recommended_steps: 1200,
+            run_duration_s: 0.66e-9,
         }
     }
 
@@ -157,13 +161,18 @@ impl SlotAntennaSpec {
         })
     }
 
-    /// `resolution_m` cells, air on every side and PML on every face.
+    /// `resolution_m` cells, air on every side and PML on every face. The air is at least a
+    /// quarter wavelength deep at the lowest far-field frequency, and the slot's edges get
+    /// straddling cells by the thirds rule (@pitfall(PIT-007)).
     pub fn mesher(&self) -> Mesher {
         Mesher::new(self.f_max_hz)
+            .min_frequency(self.ntff_freqs_hz()[0])
             .resolution(self.resolution_m)
             .pml(self.pml_cells)
             .padding(self.air_side_m)
             .padding_axis(Axis3D::Z, self.air_z_m, self.air_z_m)
+            .quarter_wave_padding(true)
+            .thirds_rule(true)
             .courant_number(0.99)
     }
 
@@ -230,8 +239,8 @@ impl SlotAntennaScenario {
             .cloned()
             .ok_or("far-field box was not baked")?;
 
-        // Broadband Gaussian pulse (amplitude 1.0 A; zero DC tail after ~120 steps)
-        let n_wf = spec.recommended_steps.max(400);
+        // Broadband Gaussian pulse (amplitude 1.0 A), as long as it takes to rise and fall.
+        let n_wf = gaussian_pulse_steps(dt, spec.f_max_hz, 20.0, 4.5);
         let waveform: Vec<f32> = recommended_gaussian_pulse(dt, spec.f_max_hz, n_wf, 1.0, 20.0, 4.5);
 
         Ok((
@@ -428,7 +437,7 @@ impl Scenario for SlotAntennaScenario {
     }
 
     fn recommended_steps(&self) -> usize {
-        self.spec.recommended_steps
+        steps_for(self.spec.run_duration_s, self.dt)
     }
 
     fn sources(&self) -> &[SourceHandle] {
@@ -543,7 +552,7 @@ impl Scenario for SlotAntennaScenario {
             return Report {
                 summary: format!(
                     "Step {current_step}/{}: collecting slot voltage waveform...",
-                    self.spec.recommended_steps
+                    self.recommended_steps()
                 ),
                 info,
                 metrics: vec![
@@ -741,7 +750,7 @@ impl Scenario for SlotAntennaScenario {
         Report {
             summary: format!(
                 "Step {current_step}/{}: f_r = {:.3} GHz (|S11| = {:.1} dB, Z_in = {:.0} Ω) | {ntff_summary}",
-                self.spec.recommended_steps,
+                self.recommended_steps(),
                 spec_data.f_res_ghz,
                 spec_data.s11_min_db,
                 spec_data.r_res_ohms,

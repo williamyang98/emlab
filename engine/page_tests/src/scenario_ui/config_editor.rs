@@ -143,13 +143,7 @@ fn render_slot_antenna_editor(ui: &mut egui::Ui, cfg: &mut SlotAntennaSpec) {
             );
             ui.end_row();
 
-            ui.label("Target Steps");
-            ui.add(
-                egui::DragValue::new(&mut cfg.recommended_steps)
-                    .speed(50)
-                    .range(400..=4000),
-            );
-            ui.end_row();
+            run_time_ns(ui, &mut cfg.run_duration_s);
         });
 }
 
@@ -187,13 +181,7 @@ fn render_patch_antenna_editor(ui: &mut egui::Ui, cfg: &mut PatchAntennaSpec) {
             );
             mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.1..=1.0);
 
-            ui.label("Target Steps");
-            ui.add(
-                egui::DragValue::new(&mut cfg.recommended_steps)
-                    .speed(50)
-                    .range(400..=6000),
-            );
-            ui.end_row();
+            run_time_ns(ui, &mut cfg.run_duration_s);
         });
 }
 
@@ -423,6 +411,19 @@ fn mm_row(ui: &mut egui::Ui, label: &str, m: &mut f64, range: std::ops::RangeInc
         .changed()
     {
         *m = v * 1e-3;
+    }
+    ui.end_row();
+}
+
+/// A run's simulated time, edited in nanoseconds: the same physical time on any mesh.
+fn run_time_ns(ui: &mut egui::Ui, seconds: &mut f64) {
+    ui.label("Run Time (ns)");
+    let mut ns = *seconds * 1e9;
+    if ui
+        .add(egui::DragValue::new(&mut ns).speed(0.01).range(0.2..=5.0))
+        .changed()
+    {
+        *seconds = ns * 1e-9;
     }
     ui.end_row();
 }
