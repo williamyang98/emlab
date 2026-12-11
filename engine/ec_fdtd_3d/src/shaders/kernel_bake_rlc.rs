@@ -197,10 +197,10 @@ impl KernelBakeRlc {
                     bind_gpu_buffer(3, &c.data),
                 ],
             });
-            let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(&format!("{}:rc:{axis:?}:compute_pass", self.label)),
-                timestamp_writes: None,
-            });
+            let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+                command_encoder,
+                Some(&format!("{}:rc:{axis:?}:compute_pass", self.label)),
+            );
             compute_pass.set_pipeline(self.rc_pipelines.get_axis(axis));
             compute_pass.set_bind_group(0, &grid_bind_group, &[]);
             compute_pass.set_bind_group(1, &rc_bind_group, &[]);
@@ -223,10 +223,10 @@ impl KernelBakeRlc {
                     bind_gpu_buffer(1, &l.data),
                 ],
             });
-            let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(&format!("{}:l:{axis:?}:compute_pass", self.label)),
-                timestamp_writes: None,
-            });
+            let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+                command_encoder,
+                Some(&format!("{}:l:{axis:?}:compute_pass", self.label)),
+            );
             compute_pass.set_pipeline(self.l_pipelines.get_axis(axis));
             compute_pass.set_bind_group(0, &grid_bind_group, &[]);
             compute_pass.set_bind_group(1, &l_bind_group, &[]);

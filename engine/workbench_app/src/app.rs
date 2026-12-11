@@ -6,7 +6,10 @@ use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
-use visualiser_ui::ui::{self, MaterialIcon, StyleGallery, icon_text, icons};
+use visualiser_ui::{
+    profiler_panel::ProfilerPanel,
+    ui::{self, MaterialIcon, StyleGallery, icon_text, icons},
+};
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,8 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
     create_new.device_descriptor = Arc::new(|adapter| wgpu::DeviceDescriptor {
         label: Some("ec_fdtd_workbench_app_device"),
         required_limits: wgpu::Limits::default().using_resolution(adapter.limits()),
+        // GPU pass timing for the profiler window, where the adapter has it.
+        required_features: adapter.features() & gpu_common::profiler::OPTIONAL_FEATURES,
         ..Default::default()
     });
 
@@ -100,6 +105,12 @@ pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new
     egui::Key::G,
 );
 
+/// Opens and closes the profiler: CPU and GPU time per step, on a timeline and as a flamegraph.
+pub const PROFILER_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::P,
+);
+
 /// Standalone multi-page `eframe::App` hosting `page_tests`, `page_phased_array_2d`, and future `page_*` crates.
 pub struct WorkbenchApp {
     active_page: PageId,
@@ -109,6 +120,8 @@ pub struct WorkbenchApp {
     phased_array_2d_page: Option<Result<PhasedArray2dPage, String>>,
     /// The style gallery window, toggled with [`GALLERY_SHORTCUT`].
     gallery: Option<StyleGallery>,
+    /// The profiler window, toggled with [`PROFILER_SHORTCUT`]. Profiling is on while it exists.
+    profiler: Option<ProfilerPanel>,
 }
 
 impl WorkbenchApp {
@@ -142,6 +155,34 @@ impl WorkbenchApp {
             tests_page: None,
             phased_array_2d_page: None,
             gallery: None,
+            profiler: None,
+        }
+    }
+
+    fn toggle_profiler(&mut self) {
+        self.profiler = match self.profiler {
+            Some(_) => None,
+            None => Some(ProfilerPanel::new()),
+        };
+    }
+
+    /// Toggles the profiler on [`PROFILER_SHORTCUT`], takes what it recorded this frame, and
+    /// draws it while open.
+    fn profiler_ui(&mut self, ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_shortcut(&PROFILER_SHORTCUT)) {
+            self.toggle_profiler();
+        }
+        let Some(panel) = &mut self.profiler else {
+            return;
+        };
+        panel.collect();
+        let mut open = true;
+        egui::Window::new("Profiler")
+            .open(&mut open)
+            .default_size([1100.0, 460.0])
+            .show(ctx, |ui| panel.ui(ui));
+        if !open {
+            self.profiler = None;
         }
     }
 
@@ -177,6 +218,7 @@ impl eframe::App for WorkbenchApp {
             self.active_page = next_page;
         }
         self.gallery_ui(ui.ctx());
+        self.profiler_ui(ui.ctx());
 
         if self.show_native_tabs {
             // No vertical margin, so the selected tab's underline sits on the panel's edge.
@@ -201,6 +243,17 @@ impl eframe::App for WorkbenchApp {
                         // On the web the Vue header owns the theme choice and posts it in.
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             visualiser_ui::ui::theme_picker(ui);
+                            let shortcut = ui.ctx().format_shortcut(&PROFILER_SHORTCUT);
+                            if ui
+                                .selectable_label(
+                                    self.profiler.is_some(),
+                                    icon_text(icons::ICON_SPEED, "Profiler"),
+                                )
+                                .on_hover_text(format!("CPU and GPU time per step: {shortcut}"))
+                                .clicked()
+                            {
+                                self.toggle_profiler();
+                            }
                         });
                     });
                 });

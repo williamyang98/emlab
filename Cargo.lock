@@ -1338,6 +1338,7 @@ dependencies = [
  "ndarray",
  "pollster",
  "thiserror 2.0.21",
+ "wasm-bindgen",
  "wgpu",
 ]
 
@@ -4403,6 +4404,7 @@ dependencies = [
  "eframe",
  "egui",
  "env_logger",
+ "gpu_common",
  "js-sys",
  "log",
  "page_phased_array_2d",

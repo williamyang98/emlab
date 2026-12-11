@@ -2,7 +2,10 @@ use std::{
     future::Future,
     marker::PhantomData,
     pin::Pin,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
     task::{Context, Poll},
 };
 
@@ -10,6 +13,7 @@ use crate::{
     context::GpuContext,
     error::{GpuError, MaybeSend},
     poller::CompletionSlot,
+    profiler::{self, ActiveStreamGuard, StreamTimings},
     staging::{StagingLease, UploadSlab},
 };
 
@@ -195,7 +199,7 @@ pub(crate) struct ReadbackState {
 }
 
 impl ReadbackState {
-    fn new(lease: Option<StagingLease>, byte_len: u64) -> Arc<Self> {
+    pub(crate) fn new(lease: Option<StagingLease>, byte_len: u64) -> Arc<Self> {
         Arc::new(Self {
             slot: CompletionSlot::new_encoded(),
             lease_state: Mutex::new(LeaseState {
@@ -290,7 +294,7 @@ impl ReadbackState {
     }
 
     /// Called by `GpuReadback::drop()` if the handle is dropped before consumption.
-    fn cancel_from_drop(&self) {
+    pub(crate) fn cancel_from_drop(&self) {
         let reclaim_now = {
             let mut guard = self.lease_state.lock().unwrap_or_else(|e| e.into_inner());
             guard.cancelled = true;
@@ -312,6 +316,28 @@ impl ReadbackState {
         let mut guard = self.lease_state.lock().unwrap_or_else(|e| e.into_inner());
         guard.mapped = false;
         guard.lease.take()
+    }
+
+    /// Non-blocking: `Ok(Some(()))` once the staging buffer is mapped and ready to read.
+    pub(crate) fn poll_ready(&self) -> Result<Option<()>, GpuError> {
+        self.slot.query()
+    }
+
+    /// Reads the mapped bytes with `f`, then unmaps the staging buffer and returns it to the
+    /// pool. Call only after [`Self::poll_ready`] returned `Ok(Some(()))`, and never from inside
+    /// a `wgpu` callback.
+    pub(crate) fn read_mapped<T>(&self, f: impl FnOnce(&[u8]) -> T) -> Result<T, GpuError> {
+        let lease = self.take_mapped_lease().ok_or(GpuError::AlreadyConsumed)?;
+        self.slot.mark_consumed();
+        let out = {
+            let mapped = lease
+                .buffer()
+                .get_mapped_range(0..self.byte_len)
+                .map_err(|err| GpuError::MapRange(err.to_string()))?;
+            f(&mapped)
+        };
+        lease.unmap_and_return();
+        Ok(out)
     }
 }
 
@@ -541,11 +567,15 @@ pub(crate) struct StreamShared {
     ctx: GpuContext,
     label: Option<String>,
     state: Mutex<StreamState>,
+    /// Timestamp queries for passes timed since the last flush. Locked inside `state` (by
+    /// `profiler::begin_compute_pass` within `with_encoder`), never the other way round.
+    timings: Arc<Mutex<StreamTimings>>,
 }
 
 impl StreamShared {
     fn flush(&self) {
-        let (slabs, encoder, pending_maps, events) = {
+        crate::profile_scope!("GpuStream::flush");
+        let (slabs, encoder, mut pending_maps, events) = {
             let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
             if guard.is_empty() {
                 return;
@@ -568,14 +598,35 @@ impl StreamShared {
         }
 
         // 2. Submit command buffer (or an empty command buffer if only events were recorded).
-        let encoder = encoder.unwrap_or_else(|| {
+        let mut encoder = encoder.unwrap_or_else(|| {
             self.ctx
                 .device
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: self.label.as_deref(),
                 })
         });
-        let sub_idx = self.ctx.queue.submit([encoder.finish()]);
+
+        // Resolve this batch's pass timestamps at the end of the same command buffer. Its
+        // readback starts with the others in step 3.
+        let (stream_name, taken) = {
+            let mut timings = self.timings.lock().unwrap_or_else(|e| e.into_inner());
+            (Arc::clone(timings.stream()), timings.take())
+        };
+        let profiling = !taken.is_empty() || profiler::is_enabled();
+        let timestamps =
+            self.ctx
+                .profiler()
+                .encode_resolve(taken, &mut encoder, self.ctx.staging_pool());
+        if let Some(readback) = timestamps.as_ref().and_then(|ts| ts.readback()) {
+            pending_maps.push(Arc::clone(readback));
+        }
+
+        let cpu_submit_ns = profiler::now_ns();
+        let sub_idx = {
+            crate::profile_scope!("queue.submit");
+            self.ctx.queue.submit([encoder.finish()])
+        };
+        let cpu_submitted_ns = profiler::now_ns();
 
         // WebGPU orders future `queue.write_buffer` calls strictly after `sub_idx`, so upload
         // slabs can be recycled immediately without waiting for GPU completion.
@@ -610,7 +661,25 @@ impl StreamShared {
             }
         }
 
-        // 5. Wake the native background poller (no-op on Manual / wasm32).
+        // 5. While profiling, record when this submission went in and when it came back.
+        if profiling {
+            let cpu_done_ns = Arc::new(AtomicU64::new(0));
+            let done = Arc::clone(&cpu_done_ns);
+            self.ctx.queue.on_submitted_work_done(move || {
+                // `0` means "not yet", so never store it.
+                done.store(profiler::now_ns().max(1), Ordering::Release);
+            });
+            self.ctx.profiler().push_submission(
+                stream_name,
+                cpu_submit_ns,
+                cpu_submitted_ns,
+                cpu_done_ns,
+                timestamps,
+            );
+            needs_poll = true;
+        }
+
+        // 6. Wake the native background poller (no-op on Manual / wasm32).
         if needs_poll {
             self.ctx.poller().register_submission(sub_idx);
         }
@@ -627,6 +696,12 @@ impl StreamShared {
                 std::mem::take(&mut guard.pending_events),
             )
         };
+        let taken = self
+            .timings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take();
+        self.ctx.profiler().discard(taken);
         for slab in slabs {
             self.ctx.upload_pool().recycle(slab);
         }
@@ -675,6 +750,7 @@ impl GpuStream {
                     pending_ops: 0,
                     auto_flush_threshold: None,
                 }),
+                timings: Arc::new(Mutex::new(StreamTimings::new(label))),
             }),
         }
     }
@@ -730,9 +806,13 @@ impl GpuStream {
 
     /// Executes `f` with exclusive mutable access to the active `wgpu::CommandEncoder` (creating
     /// it lazily on first use).
+    ///
+    /// While profiling is on, compute passes `f` begins with
+    /// [`profiler::begin_compute_pass`] are timed on the GPU.
     pub fn with_encoder<R>(&self, f: impl FnOnce(&mut wgpu::CommandEncoder) -> R) -> R {
         let mut guard = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
         let encoder = guard.ensure_encoder(&self.inner.ctx.device, self.inner.label.as_deref());
+        let _timing = ActiveStreamGuard::enter(self.inner.ctx.profiler(), &self.inner.timings);
         f(encoder)
     }
 

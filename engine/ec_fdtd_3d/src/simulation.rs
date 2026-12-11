@@ -248,6 +248,7 @@ impl Simulation {
 
     /// Stream-ordered sparse amplitude update for one or more sources.
     pub fn update_sources(&mut self, updates: &[(SourceHandle, f32)]) -> FdtdResult<()> {
+        gpu_common::profile_scope!("Simulation::update_sources");
         let num_sources = self.sources.len();
         for &(handle, value) in updates {
             let idx = handle.0;
@@ -269,6 +270,7 @@ impl Simulation {
 
     /// Enqueues the Yee voltage (E-field + CPML `psi_v` + lumped inductors) update onto the stream.
     pub fn step_voltage(&mut self) {
+        gpu_common::profile_scope!("Simulation::step_voltage");
         self.stream.with_encoder(|encoder| {
             self.engine
                 .encode_update_voltage_cached(encoder, &self.step_bind_groups);
@@ -277,6 +279,7 @@ impl Simulation {
 
     /// Enqueues external current source injection onto the stream.
     pub fn apply_sources(&mut self) {
+        gpu_common::profile_scope!("Simulation::apply_sources");
         self.stream.with_encoder(|encoder| {
             self.engine.encode_apply_sources(encoder, &self.sources);
         });
@@ -285,6 +288,7 @@ impl Simulation {
     /// Enqueues the Yee current (H-field + CPML `psi_i` + lumped inductors) update onto the stream
     /// and advances `current_step` by 1.
     pub fn step_current(&mut self) {
+        gpu_common::profile_scope!("Simulation::step_current");
         self.stream.with_encoder(|encoder| {
             self.engine
                 .encode_update_current_cached(encoder, &self.step_bind_groups);
@@ -298,6 +302,7 @@ impl Simulation {
     /// Running voltage before sources evaluates `V^{n+1} = beta * V^n - alpha * cI + alpha * I_src`
     /// exactly even on edges with finite shunt resistance (`beta != 1`, e.g. 50-ohm lumped ports).
     pub fn step(&mut self) {
+        gpu_common::profile_scope!("Simulation::step");
         self.stream.with_encoder(|encoder| {
             self.engine
                 .encode_update_voltage_cached(encoder, &self.step_bind_groups);
@@ -320,6 +325,7 @@ impl Simulation {
         &mut self,
         handles: &[&ProbeHandle],
     ) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        gpu_common::profile_scope!("Simulation::sample_probes");
         let time = self.current_time();
         self.probes
             .sample_probes(&self.stream, &self.field_data, handles, time)
@@ -328,12 +334,14 @@ impl Simulation {
     /// Enqueues GPU sampling for any probe handle implementing [`Probe`]
     /// ([`ProbeHandle`], [`VectorProbeHandle`], [`NtffProbeHandle`], or [`PortProbe`]).
     pub fn sample_probe<P: Probe>(&mut self, handle: &P) -> Result<P::Ticket, GpuError> {
+        gpu_common::profile_scope!("Simulation::sample_probe");
         handle.sample(self)
     }
 
     /// Forces a flush / snapshot readback for any probe handle implementing [`Probe`]
     /// ([`ProbeHandle`], [`VectorProbeHandle`], [`NtffProbeHandle`], or [`PortProbe`]).
     pub fn flush_probe<P: Probe>(&mut self, handle: &P) -> Result<P::Ticket, GpuError> {
+        gpu_common::profile_scope!("Simulation::flush_probe");
         handle.flush(self)
     }
 
@@ -344,11 +352,13 @@ impl Simulation {
         &mut self,
         handles: &[&ProbeHandle],
     ) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        gpu_common::profile_scope!("Simulation::flush_probes");
         self.probes.flush_probes(&self.stream, handles)
     }
 
     /// Forces partial batch readbacks for all registered scalar probes with buffered samples.
     pub fn flush_all_probes(&mut self) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
+        gpu_common::profile_scope!("Simulation::flush_all_probes");
         self.probes.flush_all(&self.stream)
     }
 
@@ -361,6 +371,7 @@ impl Simulation {
         phi_rad: &[f64],
         freq_indices: Option<&[usize]>,
     ) -> Result<FarFieldTicket, GpuError> {
+        gpu_common::profile_scope!("Simulation::eval_ntff_far_field");
         self.ntff
             .eval_far_field(&self.stream, handle, theta_rad, phi_rad, freq_indices)
     }
@@ -373,6 +384,7 @@ impl Simulation {
         n_theta: usize,
         freq_indices: Option<&[usize]>,
     ) -> Result<FarFieldTicket, GpuError> {
+        gpu_common::profile_scope!("Simulation::eval_ntff_phi_cut");
         let n = n_theta.max(2);
         let theta: Vec<f64> = (0..n)
             .map(|i| std::f64::consts::PI * (i as f64) / ((n - 1) as f64))
@@ -389,6 +401,7 @@ impl Simulation {
         n_phi: usize,
         freq_indices: Option<&[usize]>,
     ) -> Result<FarFieldTicket, GpuError> {
+        gpu_common::profile_scope!("Simulation::eval_ntff_theta_cut");
         let n = n_phi.max(2);
         let theta = vec![theta_rad; n];
         let phi: Vec<f64> = (0..n)
@@ -408,6 +421,7 @@ impl Simulation {
         n_half: usize,
         freq_indices: Option<&[usize]>,
     ) -> Result<FarFieldTicket, GpuError> {
+        gpu_common::profile_scope!("Simulation::eval_ntff_full_phi_cut");
         let n = n_half.max(2);
         let total = 2 * n - 1;
         let mut theta = Vec::with_capacity(total);
@@ -434,6 +448,7 @@ impl Simulation {
         n_phi: usize,
         freq_indices: Option<&[usize]>,
     ) -> Result<FarFieldTicket, GpuError> {
+        gpu_common::profile_scope!("Simulation::eval_ntff_sphere");
         let nt = n_theta.max(3);
         let np = n_phi.max(4);
         let mut theta = Vec::with_capacity(nt * np);
@@ -463,6 +478,7 @@ impl Simulation {
     /// re-bake of `alpha`/`beta` on `axis`; mutating `Inductance(_)` automatically enqueues a
     /// stream-ordered re-bake of `phi`.
     pub fn write_data(&mut self, data: &Array3<f32>, spec: WriteSpec) -> FdtdResult<()> {
+        gpu_common::profile_scope!("Simulation::write_data");
         if !spec.field.is_writable() {
             return Err(FdtdError::ReadOnlyField(spec.field));
         }
@@ -550,10 +566,10 @@ impl Simulation {
                     .kernel_write_subvolume
                     .create_bind_group(&params, &src_buf, target);
             self.stream.with_encoder(|encoder| {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("write_data:scatter"),
-                    timestamp_writes: None,
-                });
+                let mut pass = gpu_common::profiler::begin_compute_pass(
+                    encoder,
+                    Some("write_data:scatter"),
+                );
                 self.engine
                     .kernel_write_subvolume
                     .dispatch_in_pass(&mut pass, &bind_group, total_elems);
@@ -578,6 +594,7 @@ impl Simulation {
     /// Stream-ordered GPU-to-CPU field extraction returning a standalone [`GpuReadback<ArrayD<f32>>`]
     /// ticket (supports full 3D fields, 2D slices, and strided 3D subvolumes on any [`FieldTarget`]).
     pub fn read_data(&self, spec: ReadSpec) -> FdtdResult<GpuReadback<ArrayD<f32>>> {
+        gpu_common::profile_scope!("Simulation::read_data");
         let field_shape = self.field_data.target_shape(spec.field);
         let channel = if let Some(axis) = spec.squeeze_axis {
             let (index, stride_2d) = match axis {
@@ -612,6 +629,7 @@ impl Simulation {
         shader: &mut S,
         target: impl Into<RenderView<'a>>,
     ) -> FdtdResult<()> {
+        gpu_common::profile_scope!("Simulation::render");
         self.field_data.render(&self.stream, shader, target)
     }
 
@@ -619,6 +637,7 @@ impl Simulation {
     /// branch currents in stream order, resets all probe histories/buffers, and resets
     /// `current_step` to 0.
     pub fn reset_fields(&mut self) {
+        gpu_common::profile_scope!("Simulation::reset_fields");
         self.stream.with_encoder(|encoder| {
             self.grid.encode_clear_fields(encoder);
         });
@@ -630,6 +649,7 @@ impl Simulation {
 
     /// Flushes all pending commands recorded on this simulation's [`GpuStream`].
     pub fn flush(&self) {
+        gpu_common::profile_scope!("Simulation::flush");
         self.stream.flush();
     }
 
@@ -640,6 +660,7 @@ impl Simulation {
 
     /// Flushes pending commands and blocks until GPU completion (native only).
     pub fn sync(&self) -> Result<(), GpuError> {
+        gpu_common::profile_scope!("Simulation::sync");
         self.stream.sync()
     }
 }

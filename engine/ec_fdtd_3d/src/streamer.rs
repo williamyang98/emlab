@@ -370,10 +370,10 @@ pub fn encode_read_channel(
 
         let bind_group = kernel.create_bind_group(&params, src, &gpu_dst);
         stream.with_encoder(|encoder| {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("field_readback:extract"),
-                timestamp_writes: None,
-            });
+            let mut pass = gpu_common::profiler::begin_compute_pass(
+                encoder,
+                Some("field_readback:extract"),
+            );
             kernel.dispatch_in_pass(&mut pass, &bind_group, num_elements as u32);
         });
         Ok(stream.read_buffer(&gpu_dst, 0, byte_len, decoder)?)
@@ -570,6 +570,7 @@ impl FieldStreamer {
     /// Encodes extraction + pooled readback of all registered channels onto `self.stream` and
     /// returns the standalone [`GpuReadback<StreamFrame>`] ticket directly (bypassing the ring).
     pub fn capture_ticket(&mut self) -> FdtdResult<Option<GpuReadback<StreamFrame>>> {
+        gpu_common::profile_scope!("FieldStreamer::capture_ticket");
         if self.channels.is_empty() || self.total_elems == 0 {
             return Ok(None);
         }
@@ -619,10 +620,10 @@ impl FieldStreamer {
                 .collect();
 
             self.stream.with_encoder(|encoder| {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("field_streamer:extract_all"),
-                    timestamp_writes: None,
-                });
+                let mut pass = gpu_common::profiler::begin_compute_pass(
+                    encoder,
+                    Some("field_streamer:extract_all"),
+                );
                 for (bg, count) in &bind_groups {
                     self.kernel.dispatch_in_pass(&mut pass, bg, *count);
                 }
@@ -636,6 +637,7 @@ impl FieldStreamer {
 
     /// Captures all registered channels into the bounded ring queue on `self.stream`.
     pub fn capture(&mut self) -> FdtdResult<bool> {
+        gpu_common::profile_scope!("FieldStreamer::capture");
         if self.channels.is_empty() || self.total_elems == 0 {
             return Ok(false);
         }

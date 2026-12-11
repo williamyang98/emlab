@@ -47,6 +47,7 @@ pub async fn get_test_harness_with_limits(limits: wgpu::Limits) -> (wgpu::Device
         .request_device(&wgpu::DeviceDescriptor {
             label: Some("gpu_common_test_device"),
             required_limits: limits,
+            required_features: TEST_ADAPTER.features() & crate::profiler::OPTIONAL_FEATURES,
             ..Default::default()
         })
         .await

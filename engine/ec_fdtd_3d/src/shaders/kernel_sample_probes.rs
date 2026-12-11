@@ -44,6 +44,8 @@ const _: () = {
 pub struct KernelSampleProbes {
     pub device: wgpu::Device,
     pub label: String,
+    /// Compute pass label, built once so encoding allocates nothing.
+    pass_label: String,
     pub shader_source: Cow<'static, str>,
     pub shader_module: wgpu::ShaderModule,
     pub bind_group_layout: wgpu::BindGroupLayout,
@@ -85,6 +87,7 @@ impl KernelSampleProbes {
         Self {
             device,
             label: label.to_owned(),
+            pass_label: format!("{label}:compute_pass"),
             shader_source,
             shader_module,
             bind_group_layout,
@@ -126,10 +129,10 @@ impl KernelSampleProbes {
         if probe_count == 0 {
             return;
         }
-        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:compute_pass", self.label)),
-            timestamp_writes: None,
-        });
+        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+            command_encoder,
+            Some(&self.pass_label),
+        );
         compute_pass.set_pipeline(&self.compute_pipeline);
         compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(probe_count, 1, 1);

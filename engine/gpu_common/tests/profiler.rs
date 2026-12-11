@@ -1,0 +1,323 @@
+//! The profiler records CPU scopes, times compute passes, and places them on the CPU clock.
+//!
+//! Profiling is process-wide and `collect` drains everything, so these tests run one at a time.
+
+use std::{
+    sync::{LazyLock, Mutex, MutexGuard},
+    time::{Duration, Instant},
+};
+
+use gpu_common::{
+    GpuContext, PollMode, profile_scope,
+    profiler::{self, ProfileBatch},
+};
+
+static SHARED_CTX: LazyLock<GpuContext> = LazyLock::new(|| {
+    pollster::block_on(GpuContext::new(None, Some("gpu_common_profiler_test")))
+        .expect("Failed to create shared GpuContext for tests")
+});
+
+static SERIAL: Mutex<()> = Mutex::new(());
+
+/// Holds the test lock and turns profiling off again when the test ends, even on panic.
+struct Profiling(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Profiling {
+    fn start() -> Self {
+        let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+        profiler::set_enabled(false);
+        let _ = profiler::collect();
+        profiler::set_enabled(true);
+        Self(guard)
+    }
+}
+
+impl Drop for Profiling {
+    fn drop(&mut self) {
+        profiler::set_enabled(false);
+        let _ = profiler::collect();
+    }
+}
+
+const BUSY_WGSL: &str = r#"
+@group(0) @binding(0) var<storage, read_write> data: array<f32>;
+
+@compute @workgroup_size(64)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (id.x >= arrayLength(&data)) {
+        return;
+    }
+    var x = data[id.x];
+    for (var i = 0u; i < 256u; i = i + 1u) {
+        x = x * 0.999 + 0.5;
+    }
+    data[id.x] = x;
+}
+"#;
+
+struct Busy {
+    pipeline: wgpu::ComputePipeline,
+    bind_group: wgpu::BindGroup,
+    groups: u32,
+}
+
+fn busy_kernel(ctx: &GpuContext) -> Busy {
+    let elems = 1u32 << 18;
+    let buffer = ctx.device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("profiler_test:data"),
+        size: u64::from(elems) * 4,
+        usage: wgpu::BufferUsages::STORAGE,
+        mapped_at_creation: false,
+    });
+    let module = ctx
+        .device
+        .create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("profiler_test:busy"),
+            source: wgpu::ShaderSource::Wgsl(BUSY_WGSL.into()),
+        });
+    let pipeline = ctx
+        .device
+        .create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            label: Some("profiler_test:busy"),
+            layout: None,
+            module: &module,
+            entry_point: Some("main"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+    let bind_group = ctx.device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("profiler_test:busy"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: buffer.as_entire_binding(),
+        }],
+    });
+    Busy {
+        pipeline,
+        bind_group,
+        groups: elems / 64,
+    }
+}
+
+/// Collects until `done` holds for everything collected so far, or panics after 10 s.
+fn collect_until(ctx: &GpuContext, done: impl Fn(&ProfileBatch) -> bool) -> ProfileBatch {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut all = ProfileBatch::default();
+    loop {
+        ctx.poll_once();
+        let batch = profiler::collect();
+        all.cpu_lanes = batch.cpu_lanes;
+        all.clocks = batch.clocks;
+        all.cpu_scopes.extend(batch.cpu_scopes);
+        all.gpu_scopes.extend(batch.gpu_scopes);
+        all.submissions.extend(batch.submissions);
+        if done(&all) {
+            return all;
+        }
+        assert!(Instant::now() < deadline, "profiler results never arrived");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn cpu_scopes_nest_and_drain_once() {
+    let _profiling = Profiling::start();
+    {
+        profile_scope!("outer");
+        {
+            profile_scope!("inner");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let batch = profiler::collect();
+    let outer = batch.cpu_scopes.iter().find(|s| s.name == "outer").unwrap();
+    let inner = batch.cpu_scopes.iter().find(|s| s.name == "inner").unwrap();
+    assert_eq!(outer.lane, inner.lane);
+    assert_eq!(inner.depth, outer.depth + 1);
+    assert!(outer.start_ns <= inner.start_ns && inner.end_ns <= outer.end_ns);
+    assert!(inner.end_ns - inner.start_ns >= 1_000_000);
+    assert!(batch.cpu_lanes.iter().any(|l| l.lane == outer.lane));
+
+    let again = profiler::collect();
+    assert!(!again.cpu_scopes.iter().any(|s| s.name == "outer"));
+}
+
+#[test]
+fn nothing_is_recorded_while_disabled() {
+    let _profiling = Profiling::start();
+    profiler::set_enabled(false);
+    {
+        profile_scope!("disabled_scope");
+    }
+    let ctx = GpuContext::from_device_queue(
+        SHARED_CTX.device.clone(),
+        SHARED_CTX.queue.clone(),
+        PollMode::Background,
+    );
+    let busy = busy_kernel(&ctx);
+    let stream = ctx.stream(Some("profiler_test:disabled"));
+    stream.with_encoder(|encoder| {
+        let mut pass = profiler::begin_compute_pass(encoder, Some("disabled_pass"));
+        pass.set_pipeline(&busy.pipeline);
+        pass.set_bind_group(0, &busy.bind_group, &[]);
+        pass.dispatch_workgroups(busy.groups, 1, 1);
+    });
+    stream.sync().unwrap();
+    ctx.poll_once();
+
+    let batch = profiler::collect();
+    assert!(!batch.cpu_scopes.iter().any(|s| s.name == "disabled_scope"));
+    assert!(!batch.gpu_scopes.iter().any(|s| &*s.label == "disabled_pass"));
+    assert!(
+        !batch
+            .submissions
+            .iter()
+            .any(|s| &*s.stream == "profiler_test:disabled")
+    );
+}
+
+#[test]
+fn gpu_passes_land_between_submit_and_completion() {
+    let _profiling = Profiling::start();
+    let ctx = GpuContext::from_device_queue(
+        SHARED_CTX.device.clone(),
+        SHARED_CTX.queue.clone(),
+        PollMode::Background,
+    );
+    if !ctx.supports_gpu_timestamps() {
+        eprintln!("skipping: the adapter has no TIMESTAMP_QUERY");
+        return;
+    }
+    let busy = busy_kernel(&ctx);
+    let stream = ctx.stream(Some("profiler_test:stream"));
+
+    const SUBMISSIONS: usize = 6;
+    const PASSES: usize = 3;
+    for _ in 0..SUBMISSIONS {
+        profile_scope!("encode_batch");
+        stream.with_encoder(|encoder| {
+            for _ in 0..PASSES {
+                let mut pass = profiler::begin_compute_pass(encoder, Some("busy"));
+                pass.set_pipeline(&busy.pipeline);
+                pass.set_bind_group(0, &busy.bind_group, &[]);
+                pass.dispatch_workgroups(busy.groups, 1, 1);
+            }
+        });
+        stream.sync().unwrap();
+    }
+
+    let ours = |b: &ProfileBatch| {
+        b.submissions
+            .iter()
+            .filter(|s| &*s.stream == "profiler_test:stream" && s.timed_passes > 0)
+            .count()
+    };
+    let batch = collect_until(&ctx, |b| ours(b) >= SUBMISSIONS);
+
+    let subs: Vec<_> = batch
+        .submissions
+        .iter()
+        .filter(|s| &*s.stream == "profiler_test:stream" && s.timed_passes > 0)
+        .collect();
+    assert_eq!(subs.len(), SUBMISSIONS);
+    let device = subs[0].device;
+    let clock = batch.clocks.iter().find(|c| c.device == device).unwrap();
+    assert!(clock.timestamps_supported && clock.timestamp_period_ns > 0.0);
+    let estimate = clock.estimate.expect("no clock offset estimate");
+    eprintln!(
+        "offset {:.0} ns, uncertainty {:.1} µs over {} samples ({} resets)",
+        estimate.offset_ns,
+        estimate.uncertainty_ns() / 1e3,
+        clock.samples,
+        clock.resets
+    );
+
+    for sub in &subs {
+        assert_eq!(sub.timed_passes, PASSES);
+        assert!(sub.cpu_done_ns >= sub.cpu_submit_ns);
+        let scopes: Vec<_> = batch
+            .gpu_scopes
+            .iter()
+            .filter(|s| s.device == device && s.submission == sub.id)
+            .collect();
+        assert_eq!(scopes.len(), PASSES);
+        for pair in scopes.windows(2) {
+            assert!(pair[0].gpu_begin_ns <= pair[1].gpu_begin_ns, "passes out of order");
+        }
+        for scope in &scopes {
+            assert_eq!(&*scope.label, "busy");
+            assert!(scope.gpu_end_ns > scope.gpu_begin_ns, "pass took no time");
+            // Mapped with the newest estimate, every pass sits inside its submission's CPU
+            // window, allowing for the estimator's tolerance.
+            let slack = profiler::ClockSync::DEFAULT_TOLERANCE_NS + 1.0;
+            let begin = estimate.gpu_to_cpu_ns(scope.gpu_begin_ns);
+            let end = estimate.gpu_to_cpu_ns(scope.gpu_end_ns);
+            assert!(begin + slack >= sub.cpu_submit_ns as f64, "pass starts before submit");
+            assert!(end <= sub.cpu_done_ns as f64 + slack, "pass ends after completion");
+            assert!(scope.cpu_begin_ns.is_some());
+        }
+    }
+
+    // The CPU side saw the same submissions.
+    let lane_flushes = batch
+        .cpu_scopes
+        .iter()
+        .filter(|s| s.name == "GpuStream::flush")
+        .count();
+    assert!(lane_flushes >= SUBMISSIONS);
+    assert!(
+        batch
+            .cpu_scopes
+            .iter()
+            .filter(|s| s.name == "encode_batch")
+            .count()
+            >= SUBMISSIONS
+    );
+}
+
+#[test]
+fn query_sets_span_many_passes_in_one_submission() {
+    let _profiling = Profiling::start();
+    let ctx = GpuContext::from_device_queue(
+        SHARED_CTX.device.clone(),
+        SHARED_CTX.queue.clone(),
+        PollMode::Background,
+    );
+    if !ctx.supports_gpu_timestamps() {
+        eprintln!("skipping: the adapter has no TIMESTAMP_QUERY");
+        return;
+    }
+    let busy = busy_kernel(&ctx);
+    let stream = ctx.stream(Some("profiler_test:many"));
+    // More than one 512-query chunk (256 passes).
+    const PASSES: usize = 600;
+    stream.with_encoder(|encoder| {
+        for _ in 0..PASSES {
+            let mut pass = profiler::begin_compute_pass(encoder, Some("tiny"));
+            pass.set_pipeline(&busy.pipeline);
+            pass.set_bind_group(0, &busy.bind_group, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+    });
+    stream.sync().unwrap();
+
+    let batch = collect_until(&ctx, |b| {
+        b.submissions
+            .iter()
+            .any(|s| &*s.stream == "profiler_test:many")
+    });
+    let sub = batch
+        .submissions
+        .iter()
+        .find(|s| &*s.stream == "profiler_test:many")
+        .unwrap();
+    assert_eq!(sub.timed_passes, PASSES);
+    let scopes = batch
+        .gpu_scopes
+        .iter()
+        .filter(|s| s.submission == sub.id && s.device == sub.device)
+        .count();
+    assert_eq!(scopes, PASSES);
+    assert_eq!(batch.dropped.gpu_passes, 0);
+}

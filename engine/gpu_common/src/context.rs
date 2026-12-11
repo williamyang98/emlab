@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::{
     error::GpuError,
     poller::{PollDriver, PollMode},
+    profiler::{self, DeviceProfiler},
     staging::{
         DEFAULT_STAGING_POOL_BUDGET_BYTES, DEFAULT_UPLOAD_POOL_BUDGET_BYTES, StagingPool,
         StagingPoolStats, UploadArenaPool, UploadPoolStats,
@@ -27,6 +28,7 @@ pub struct GpuContext {
     staging_pool: Arc<StagingPool>,
     upload_pool: Arc<UploadArenaPool>,
     poller: Arc<PollDriver>,
+    profiler: Arc<DeviceProfiler>,
 }
 
 impl GpuContext {
@@ -65,6 +67,7 @@ impl GpuContext {
             .request_device(&wgpu::DeviceDescriptor {
                 label,
                 required_limits,
+                required_features: adapter.features() & profiler::OPTIONAL_FEATURES,
                 ..Default::default()
             })
             .await
@@ -102,6 +105,7 @@ impl GpuContext {
         let staging_pool = StagingPool::new(device.clone(), DEFAULT_STAGING_POOL_BUDGET_BYTES);
         let upload_pool = UploadArenaPool::new(device.clone(), DEFAULT_UPLOAD_POOL_BUDGET_BYTES);
         let poller = PollDriver::new(device.clone(), Arc::clone(&staging_pool), poll_mode);
+        let profiler = DeviceProfiler::for_device(&device, &queue);
         Self {
             instance,
             adapter,
@@ -110,6 +114,7 @@ impl GpuContext {
             staging_pool,
             upload_pool,
             poller,
+            profiler,
         }
     }
 
@@ -146,6 +151,16 @@ impl GpuContext {
 
     pub fn upload_stats(&self) -> UploadPoolStats {
         self.upload_pool.stats()
+    }
+
+    /// Whether compute passes on this device can be timed: the device was created with
+    /// `wgpu::Features::TIMESTAMP_QUERY`. See [`crate::profiler`].
+    pub fn supports_gpu_timestamps(&self) -> bool {
+        self.profiler.supported()
+    }
+
+    pub(crate) fn profiler(&self) -> &Arc<DeviceProfiler> {
+        &self.profiler
     }
 
     pub(crate) fn poller(&self) -> &PollDriver {

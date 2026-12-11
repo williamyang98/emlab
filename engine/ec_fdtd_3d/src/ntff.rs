@@ -1165,10 +1165,10 @@ impl NtffBank {
         stream.stage_write(&probe.trig_buffer, 0, bytemuck::cast_slice(&trig))?;
 
         stream.with_encoder(|encoder| {
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some("ntff_accumulate_dft"),
-                timestamp_writes: None,
-            });
+            let mut pass = gpu_common::profiler::begin_compute_pass(
+                encoder,
+                Some("ntff_accumulate_dft"),
+            );
             for face_gpu in &probe.faces {
                 kernel.dispatch(
                     &mut pass,
@@ -1352,10 +1352,10 @@ impl NtffBank {
 
         stream.with_encoder(|encoder| {
             {
-                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                    label: Some("ntff_eval_far_field"),
-                    timestamp_writes: None,
-                });
+                let mut pass = gpu_common::profiler::begin_compute_pass(
+                    encoder,
+                    Some("ntff_eval_far_field"),
+                );
                 eval_kernel.dispatch_all(&mut pass, &bind_group, na as u32, nf as u32);
             }
             encoder.copy_buffer_to_buffer(&p_rad_out, 0, &packed_out, 0, p_rad_bytes);

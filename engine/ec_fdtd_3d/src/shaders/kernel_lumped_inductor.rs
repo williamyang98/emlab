@@ -34,6 +34,9 @@ const WORKGROUP_SIZE: u32 = 64;
 pub struct KernelLumpedInductor {
     pub device: wgpu::Device,
     pub label: String,
+    /// Compute pass labels, built once so encoding allocates nothing.
+    apply_label: String,
+    update_label: String,
     pub shader_source: Cow<'static, str>,
     pub shader_module: wgpu::ShaderModule,
     pub bind_group_layout: wgpu::BindGroupLayout,
@@ -80,6 +83,8 @@ impl KernelLumpedInductor {
         Self {
             device,
             label: label.to_owned(),
+            apply_label: format!("{label}:apply_to_voltage"),
+            update_label: format!("{label}:update_current"),
             shader_source,
             shader_module,
             bind_group_layout,
@@ -118,10 +123,10 @@ impl KernelLumpedInductor {
             return;
         }
         let workgroups = count.div_ceil(WORKGROUP_SIZE);
-        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:apply_to_voltage", self.label)),
-            timestamp_writes: None,
-        });
+        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+            command_encoder,
+            Some(&self.apply_label),
+        );
         compute_pass.set_pipeline(&self.pipeline_apply_voltage);
         compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(workgroups, 1, 1);
@@ -137,10 +142,10 @@ impl KernelLumpedInductor {
             return;
         }
         let workgroups = count.div_ceil(WORKGROUP_SIZE);
-        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:update_current", self.label)),
-            timestamp_writes: None,
-        });
+        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+            command_encoder,
+            Some(&self.update_label),
+        );
         compute_pass.set_pipeline(&self.pipeline_update_current);
         compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(workgroups, 1, 1);

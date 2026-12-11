@@ -108,10 +108,10 @@ impl KernelApplyEdgeOverrides {
             ],
         });
         let workgroups = count.div_ceil(WORKGROUP_SIZE);
-        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:compute_pass", self.label)),
-            timestamp_writes: None,
-        });
+        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+            command_encoder,
+            Some(&format!("{}:compute_pass", self.label)),
+        );
         compute_pass.set_pipeline(&self.compute_pipeline);
         compute_pass.set_bind_group(0, &bind_group, &[]);
         compute_pass.dispatch_workgroups(workgroups, 1, 1);

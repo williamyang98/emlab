@@ -35,6 +35,8 @@ const _: () = {
 pub struct KernelApplyCurrentSource {
     pub device: wgpu::Device,
     pub label: String,
+    /// Compute pass label, built once so encoding allocates nothing.
+    pass_label: String,
     pub workgroup_size: Vector3<usize>,
     pub shader_source: Cow<'static, str>,
     pub shader_module: wgpu::ShaderModule,
@@ -84,6 +86,7 @@ impl KernelApplyCurrentSource {
         Self {
             device,
             label: label.to_owned(),
+            pass_label: format!("{label}:compute_pass"),
             workgroup_size,
             shader_source,
             shader_module,
@@ -131,10 +134,10 @@ impl KernelApplyCurrentSource {
             y: (source_size.y as f32 / self.workgroup_size.y as f32).ceil() as u32,
             z: (source_size.z as f32 / self.workgroup_size.z as f32).ceil() as u32,
         };
-        let mut compute_pass = command_encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-            label: Some(&format!("{}:compute_pass", self.label)),
-            timestamp_writes: None,
-        });
+        let mut compute_pass = gpu_common::profiler::begin_compute_pass(
+            command_encoder,
+            Some(&self.pass_label),
+        );
         compute_pass.set_pipeline(&self.compute_pipeline);
         compute_pass.set_bind_group(0, bind_group, &[]);
         compute_pass.dispatch_workgroups(dispatch_size.x, dispatch_size.y, dispatch_size.z);

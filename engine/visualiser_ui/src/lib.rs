@@ -40,6 +40,7 @@ pub mod layers;
 pub mod lobe_viewer;
 pub mod overlays;
 pub mod plot_panel;
+pub mod profiler_panel;
 pub mod running_driver;
 pub mod scene_pack;
 pub mod scene_viewport;
