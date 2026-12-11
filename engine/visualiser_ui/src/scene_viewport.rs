@@ -380,6 +380,9 @@ impl SceneViewport {
                     // Compact per-layer opacity slider
                     let mut op = composer.layers[idx].opacity();
                     ui.horizontal(|ui| {
+                        // The slider fills with the selection colour, which is also the selected
+                        // row's background; the accent stands out on every row.
+                        ui.visuals_mut().selection.bg_fill = pal.accent;
                         ui.weak("α");
                         if ui
                             .add(
