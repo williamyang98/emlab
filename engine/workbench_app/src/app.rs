@@ -6,7 +6,7 @@ use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
-use visualiser_ui::ui::{MaterialIcon, icon_text, icons};
+use visualiser_ui::ui::{self, MaterialIcon, icon_text, icons};
 
 /// Registered top-level pages hosted by [`WorkbenchApp`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,25 +147,29 @@ impl eframe::App for WorkbenchApp {
         }
 
         if self.show_native_tabs {
-            egui::Panel::top("workbench_native_tabs").show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("Impedance Lab");
-                    ui.separator();
-                    for &page in PageId::ALL {
-                        let selected = self.active_page == page;
-                        if ui
-                            .selectable_label(selected, icon_text(page.icon(), page.title()))
-                            .clicked()
-                        {
-                            self.active_page = page;
+            // No vertical margin, so the selected tab's underline sits on the panel's edge.
+            let frame =
+                egui::Frame::side_top_panel(ui.style()).inner_margin(egui::Margin::symmetric(8, 0));
+            egui::Panel::top("workbench_native_tabs")
+                .frame(frame)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
+                        ui.strong("Impedance Lab");
+                        ui.add_space(12.0);
+                        for &page in PageId::ALL {
+                            let selected = self.active_page == page;
+                            if ui::tab(ui, selected, icon_text(page.icon(), page.title())).clicked()
+                            {
+                                self.active_page = page;
+                            }
                         }
-                    }
-                    // On the web the Vue header owns the theme choice and posts it in.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        visualiser_ui::ui::theme_picker(ui);
+                        // On the web the Vue header owns the theme choice and posts it in.
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            visualiser_ui::ui::theme_picker(ui);
+                        });
                     });
                 });
-            });
         }
 
         let render_state = frame.wgpu_render_state();

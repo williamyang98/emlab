@@ -325,40 +325,42 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let status = self.driver.status();
         ui.horizontal(|ui| {
-            ui.heading("EC-FDTD 3D Viewer");
-            ui.separator();
+            ui.heading(&status.title);
+            ui.add_space(6.0);
             let sz = status.grid_size;
-            let pml_str = if status.pml_enabled {
-                "CPML On"
+            ui::chip(ui, format!("{} × {} × {}", sz.x, sz.y, sz.z))
+                .on_hover_text("Grid size in cells");
+            let pml = if status.pml_enabled {
+                "CPML on"
             } else {
-                "CPML Off"
+                "CPML off"
             };
-            let mut line = format!(
-                "Active: {} ({}×{}×{}, {pml_str})  ·  Step: {}",
-                status.title, sz.x, sz.y, sz.z, status.current_step,
-            );
+            ui::chip(ui, pml);
+            ui::chip(ui, format!("Step {}", status.current_step));
             if let Some(overlay) = self.driver.scene_overlay()
                 && overlay.metadata.dt > 0.0
             {
                 let t = status.current_step as f64 * overlay.metadata.dt;
-                line.push_str(&format!("  ·  t = {}", format_time_si(t)));
+                ui::chip(ui, format!("t = {}", format_time_si(t)));
             }
-            ui.label(line);
         });
+        ui.add_space(2.0);
 
         ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
             ui::playback_bar(ui, &status, &mut self.steps_per_frame, actions);
-            if status.can_step || status.can_reset {
-                ui.separator();
-            }
             let viewport = &self.scene_viewport;
             ui::camera_bar(ui, viewport.camera_view(), viewport.snap_axis(), actions);
             self.driver.toolbar_ui(ui, actions);
         });
 
         if let Some(err) = &status.last_error {
-            ui.colored_label(Tone::Fail.in_ui(ui), format!("Error: {err}"));
+            ui.colored_label(
+                Tone::Fail.in_ui(ui),
+                ui::icon_text(ui::icons::ICON_ERROR, format!("Error: {err}")),
+            );
         }
+        ui.add_space(2.0);
         ui.separator();
     }
 

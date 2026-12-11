@@ -319,7 +319,7 @@ impl SceneViewport {
             return;
         };
 
-        ui.strong("Layers (top → bottom)");
+        crate::ui::section_header(ui, "Layers, top to bottom");
         ui.add_space(2.0);
 
         let n_layers = composer.layers.len();

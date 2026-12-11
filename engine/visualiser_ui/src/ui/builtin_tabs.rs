@@ -3,6 +3,7 @@
 use egui::Ui;
 
 use super::{
+    chrome::{card, section_header},
     info::{info_grid, sim_setup_grid},
     metrics::{MetricRow, metrics_table, overall_badge},
     overlay_controls::overlay_inspector,
@@ -32,13 +33,13 @@ pub fn setup_tab(
         .id_salt("workbench:setup_scroll")
         .show(ui, |ui| {
             ui.heading(title);
-            ui.separator();
-            ui.strong("Simulation Setup");
-            sim_setup_grid(ui, "workbench:setup_grid", overlay, current_step);
-            ui.add_space(6.0);
-            ui.separator();
-            ui.strong("Overlays & Elements");
-            overlay_inspector(ui, "workbench:setup", overlay, vis);
+            ui.add_space(4.0);
+            card(ui, Some("Simulation setup"), |ui| {
+                sim_setup_grid(ui, "workbench:setup_grid", overlay, current_step);
+            });
+            card(ui, Some("Overlays & elements"), |ui| {
+                overlay_inspector(ui, "workbench:setup", overlay, vis);
+            });
         });
 }
 
@@ -48,31 +49,36 @@ pub fn metrics_tab(ui: &mut Ui, report: &Report) {
         .id_salt("workbench:metrics_scroll")
         .show(ui, |ui| {
             let metrics = &report.metrics;
-            ui.horizontal(|ui| {
-                ui.strong("Diagnostics");
-                if !metrics.is_empty() {
-                    overall_badge(ui, metrics.iter().map(|m| m.status));
+            card(ui, None, |ui| {
+                ui.horizontal(|ui| {
+                    section_header(ui, "Diagnostics");
+                    if !metrics.is_empty() {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            overall_badge(ui, metrics.iter().map(|m| m.status));
+                        });
+                    }
+                });
+                if !report.summary.is_empty() {
+                    ui.label(&report.summary);
+                }
+                if !report.info.is_empty() {
+                    ui.add_space(4.0);
+                    info_grid(
+                        ui,
+                        "workbench:metrics_info",
+                        report.info.iter().map(|r| (&r.label, &r.value)),
+                    );
                 }
             });
-            if !report.summary.is_empty() {
-                ui.label(&report.summary);
-            }
-            if !report.info.is_empty() {
-                ui.add_space(4.0);
-                info_grid(
-                    ui,
-                    "workbench:metrics_info",
-                    report.info.iter().map(|r| (&r.label, &r.value)),
-                );
-            }
             if !metrics.is_empty() {
-                ui.add_space(4.0);
-                metrics_table(
-                    ui,
-                    "workbench:metrics_table",
-                    "Metric",
-                    metrics.iter().map(MetricRow::from),
-                );
+                card(ui, Some("Checks"), |ui| {
+                    metrics_table(
+                        ui,
+                        "workbench:metrics_table",
+                        "Metric",
+                        metrics.iter().map(MetricRow::from),
+                    );
+                });
             }
         });
 }

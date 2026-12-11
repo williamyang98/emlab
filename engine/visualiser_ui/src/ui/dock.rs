@@ -3,6 +3,9 @@
 //! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and
 //! [`DockLayout`] remembers which docks are open and which tab each one shows.
 
+use super::chrome::{tab, tab_bar};
+use super::theme::icons;
+
 /// A panel around the viewport.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Dock {
@@ -154,8 +157,8 @@ impl DockLayout {
         )
     }
 
-    /// Draws `dock` as a resizable panel holding its `tabs`: a tab strip when there is more than
-    /// one, then `body` for the active tab. Draws nothing when the dock is closed or empty.
+    /// Draws `dock` as a resizable panel holding its `tabs`: a tab bar with a hide button, then
+    /// `body` for the active tab. Draws nothing when the dock is closed or empty.
     ///
     /// Only a clicked tab becomes the dock's selection: falling back to the first tab while the
     /// selected one is not offered changes nothing, so a tab that appears later (Geometry once the
@@ -185,22 +188,28 @@ impl DockLayout {
                 .min_size(140.0),
         };
         let mut clicked = None;
+        let mut hide = false;
         panel.resizable(true).show(ui, |ui| {
-            let docked: Vec<&TabSpec> = tabs.iter().filter(|t| t.dock == dock).collect();
-            if docked.len() > 1 {
-                ui.horizontal(|ui| {
-                    for tab in &docked {
-                        if ui.selectable_label(active == tab.id, &tab.title).clicked() {
-                            clicked = Some(tab.id);
-                        }
+            tab_bar(ui, |ui| {
+                for spec in tabs.iter().filter(|t| t.dock == dock) {
+                    if tab(ui, active == spec.id, &spec.title).clicked() {
+                        clicked = Some(spec.id);
                     }
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    hide = ui
+                        .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
+                        .on_hover_text("Hide panel (reopen it from the Panels menu)")
+                        .clicked();
                 });
-                ui.separator();
-            }
+            });
             body(ui, clicked.unwrap_or(active));
         });
         if let Some(id) = clicked {
             self.state_mut(dock).selected = Some(id);
+        }
+        if hide {
+            self.set_open(dock, false);
         }
     }
 }
