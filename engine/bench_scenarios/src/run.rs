@@ -101,7 +101,7 @@ impl Collector {
                 let mut batch = ProfileBatch::default();
                 while !flag.load(Ordering::Relaxed) {
                     thread::sleep(COLLECT_EVERY);
-                    batch.append(profiler::collect());
+                    append(&mut batch, profiler::collect());
                 }
                 batch
             })
@@ -122,10 +122,19 @@ impl Collector {
             if !next.submissions.is_empty() || !next.gpu_scopes.is_empty() {
                 quiet_since = Instant::now();
             }
-            batch.append(next);
+            append(&mut batch, next);
         }
         batch
     }
+}
+
+/// [`ProfileBatch::append`], keeping the names of threads that have since exited (such as an
+/// earlier collector), which a later batch no longer lists.
+fn append(batch: &mut ProfileBatch, later: ProfileBatch) {
+    let mut lanes = std::mem::take(&mut batch.cpu_lanes);
+    batch.append(later);
+    lanes.retain(|l| batch.cpu_lanes.iter().all(|n| n.lane != l.lane));
+    batch.cpu_lanes.extend(lanes);
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {

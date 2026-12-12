@@ -36,6 +36,7 @@ export default defineConfig({
         text: "Guide",
         items: [
           { text: "Contributing", link: "/guide/contributing" },
+          { text: "Benchmarking", link: "/guide/benchmark" },
         ],
       },
       {

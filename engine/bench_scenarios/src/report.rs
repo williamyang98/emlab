@@ -1,21 +1,38 @@
 //! Results as JSON (for scripts, diffs and baselines) and as a Markdown digest rendered from that
 //! JSON (for people and agents), so a saved baseline reads back exactly as a fresh run does.
+//!
+//! The digest does the arithmetic so a reader doesn't have to: times per step (runs of one
+//! scenario can stop after different step counts), a bottleneck verdict per scenario, baseline /
+//! now / change side by side, changes inside the run-to-run noise marked `~`, and CPU scopes as a
+//! call tree with self times, so nested scopes are not counted once per level.
 
 use std::fmt::Write as _;
 
 use ec_fdtd_scenarios::StopRule;
-use gpu_common::profiler::{IdleCause, ProfileSummary, ScopeStats};
+use gpu_common::profiler::{IdleCause, ProfileBatch, ProfileSummary, ScopeStats};
 use serde_json::{Value, json};
 use sim_report::MetricStatus;
 
-use crate::run::ScenarioRun;
+use crate::{
+    run::ScenarioRun,
+    tree::{cpu_tree, tree_json},
+};
 
-/// Bump when a field changes meaning; added fields keep it.
-pub const SCHEMA: u32 = 1;
-/// Passes and scopes listed per scenario.
-const TOP: usize = 8;
+/// The results format's version, stored in every `results.json`. Bump it when a field is removed
+/// or changes meaning, so older results are never compared as if they meant the same; adding a
+/// field keeps it. 2: the run's identity moved under `"run"` and runs are indexed.
+pub const SCHEMA: u32 = 2;
 /// Longest sync stalls listed per device.
 const STALLS: usize = 3;
+/// CPU call paths under this share of the run are folded into "(n other scopes)".
+const TREE_MIN_SHARE: f64 = 0.01;
+/// Timed passes at least this share of the run make a scenario GPU-bound.
+const GPU_BOUND: f64 = 0.85;
+/// Changes smaller than this are noise: with repetitions, or a single run.
+const NOISE_REPEATED: f64 = 0.03;
+/// Single runs of short, submit-bound scenarios vary by up to about this much from run to run
+/// with the same code (measured on the microstrip lines), so only larger changes are flagged.
+const NOISE_SINGLE: f64 = 0.25;
 
 fn stop_json(stop: StopRule) -> Value {
     match stop {
@@ -56,16 +73,21 @@ fn cause_key(c: IdleCause) -> &'static str {
     }
 }
 
-fn scopes_json(scopes: &[ScopeStats]) -> Value {
-    let total: f64 = scopes.iter().map(|s| s.total_ns).sum();
-    scopes
+/// A pass label without the `:compute_pass` suffix every kernel pass carries.
+fn pass_name(label: &str) -> String {
+    label.replace(":compute_pass", "")
+}
+
+fn passes_json(passes: &[ScopeStats], steps: usize) -> Value {
+    let total: f64 = passes.iter().map(|s| s.total_ns).sum();
+    passes
         .iter()
-        .take(TOP)
         .map(|s| {
             json!({
                 "stream": s.stream,
-                "name": s.name,
+                "name": pass_name(&s.name),
                 "count": s.count,
+                "per_step": s.count as f64 / steps.max(1) as f64,
                 "total_s": s.total_ns * 1e-9,
                 "share": if total > 0.0 { s.total_ns / total } else { 0.0 },
                 "mean_us": s.mean_ns * 1e-3,
@@ -75,28 +97,38 @@ fn scopes_json(scopes: &[ScopeStats]) -> Value {
         .collect()
 }
 
-fn profile_json(summary: &ProfileSummary, trace: Option<&str>) -> Value {
+fn profile_json(
+    summary: &ProfileSummary,
+    batch: &ProfileBatch,
+    wall_ns: f64,
+    steps: usize,
+    trace: Option<&str>,
+) -> Value {
     let gpu: Vec<Value> = summary
         .utilisation
         .devices
         .iter()
         .map(|d| {
             let measured = d.measured_ns();
+            let share = |ns: f64| if measured > 0.0 { ns / measured } else { 0.0 };
             let idle: serde_json::Map<String, Value> = IdleCause::ALL
                 .iter()
                 .map(|&c| {
                     let t = d.idle(c);
                     let v = json!({
                         "total_s": t.total_ns * 1e-9,
-                        "share": if measured > 0.0 { t.total_ns / measured } else { 0.0 },
+                        "share": share(t.total_ns),
                         "count": t.count,
                         "max_s": t.max_ns * 1e-9,
                     });
                     (cause_key(c).to_owned(), v)
                 })
                 .collect();
-            let mut stalls: Vec<_> =
-                d.gaps.iter().filter(|g| g.cause == IdleCause::SyncStall).collect();
+            let mut stalls: Vec<_> = d
+                .gaps
+                .iter()
+                .filter(|g| g.cause == IdleCause::SyncStall)
+                .collect();
             stalls.sort_by(|a, b| b.duration_ns().total_cmp(&a.duration_ns()));
             let stalls: Vec<Value> = stalls
                 .into_iter()
@@ -116,6 +148,8 @@ fn profile_json(summary: &ProfileSummary, trace: Option<&str>) -> Value {
                 "measured_s": measured * 1e-9,
                 "busy_share": d.busy_fraction(),
                 "in_passes_share_of_busy": if d.busy_ns > 0.0 { d.pass_ns / d.busy_ns } else { 0.0 },
+                "in_passes_share": share(d.pass_ns),
+                "between_passes_share": share((d.busy_ns - d.pass_ns).max(0.0)),
                 "whole_command_buffers": d.whole_command_buffers,
                 "idle": idle,
                 "longest_sync_stalls": stalls,
@@ -142,10 +176,11 @@ fn profile_json(summary: &ProfileSummary, trace: Option<&str>) -> Value {
     json!({
         "gpu": gpu,
         "cpu_threads": threads,
-        "gpu_passes": scopes_json(&summary.gpu),
-        "cpu_scopes": scopes_json(&summary.cpu),
+        "gpu_passes": passes_json(&summary.gpu, steps),
+        "cpu_tree": tree_json(&cpu_tree(batch), wall_ns, TREE_MIN_SHARE),
         "submissions": {
             "count": subs.count,
+            "per_1000_steps": subs.count as f64 * 1000.0 / steps.max(1) as f64,
             "submit_call_p50_us": p50(&subs.submit_call),
             "queue_wait_p50_us": p50(&subs.queue_wait),
             "gpu_span_p50_us": p50(&subs.gpu_span),
@@ -161,11 +196,55 @@ fn profile_json(summary: &ProfileSummary, trace: Option<&str>) -> Value {
     })
 }
 
-/// One scenario's result. `summary` is the median repetition's profile, `trace` the file it was
+/// What limits a run, from its first GPU's time: GPU-bound if timed passes fill most of it,
+/// otherwise the biggest loss. Shares are of the measured run.
+fn verdict(gpu: &Value) -> Value {
+    let get = |v: &Value| v.as_f64().unwrap_or(0.0);
+    let passes = get(&gpu["in_passes_share"]);
+    if passes >= GPU_BOUND {
+        return json!({
+            "kind": "gpu",
+            "share": passes,
+            "text": format!(
+                "GPU-bound: timed passes fill {} of the run, so faster kernels are what's left",
+                pct(Some(passes))
+            ),
+        });
+    }
+    let losses = [
+        (
+            "sync",
+            get(&gpu["idle"]["sync_stall"]["share"]),
+            "sync-bound: the GPU sat idle {} of the run while the CPU waited on it; queue the next work before waiting",
+        ),
+        (
+            "pass_gaps",
+            get(&gpu["between_passes_share"]),
+            "pass-gap-bound: {} of the run is GPU time between passes inside command buffers (barriers and dispatch overhead); fewer or fused passes would help",
+        ),
+        (
+            "submit",
+            get(&gpu["idle"]["starved"]["share"]),
+            "submit-bound: the GPU sat idle {} of the run with nothing queued and nothing waiting; the CPU isn't feeding it fast enough",
+        ),
+        (
+            "queue",
+            get(&gpu["idle"]["queued"]["share"]),
+            "queue-bound: the GPU sat idle {} of the run with work already queued (untimed work or launch latency)",
+        ),
+    ];
+    let (kind, share, text) = losses
+        .into_iter()
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .expect("four losses");
+    json!({"kind": kind, "share": share, "text": text.replace("{}", &pct(Some(share)))})
+}
+
+/// One scenario's result. `batch` is the median repetition's profile, `trace` the file it was
 /// written to.
 pub fn scenario_json(
     run: &ScenarioRun,
-    summary: Option<&ProfileSummary>,
+    batch: Option<&ProfileBatch>,
     trace: Option<&str>,
 ) -> Value {
     let id = run.id;
@@ -186,6 +265,13 @@ pub fn scenario_json(
     let min = runs.iter().copied().fold(f64::INFINITY, f64::min);
     let max = runs.iter().copied().fold(0.0, f64::max);
     let steps_per_s = median.steps as f64 / median.run_s.max(1e-12);
+    let profile = batch.map(|b| {
+        let summary = b.summary();
+        profile_json(&summary, b, median.run_s * 1e9, median.steps, trace)
+    });
+    let verdict = profile
+        .as_ref()
+        .and_then(|p| p["gpu"].as_array()?.first().map(verdict));
     let fields = json!({
         "cells": cells,
         "steps": median.steps,
@@ -193,8 +279,10 @@ pub fn scenario_json(
         "converged": run.reps.iter().all(|r| r.converged),
         "build_s": median.build_s,
         "run_s": {"median": median.run_s, "min": min, "max": max, "reps": runs},
+        "us_per_step": median.run_s * 1e6 / median.steps.max(1) as f64,
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
+        "verdict": verdict,
         "metrics": median.metrics.iter().map(|m| json!({
             "name": m.name,
             "measured": m.measured,
@@ -202,7 +290,7 @@ pub fn scenario_json(
             "error": m.error,
             "status": status(m.status),
         })).collect::<Vec<_>>(),
-        "profile": summary.map(|s| profile_json(s, trace)),
+        "profile": profile,
     });
     if let (Value::Object(v), Value::Object(f)) = (&mut v, fields) {
         v.extend(f);
@@ -214,6 +302,8 @@ pub fn fmt_s(s: f64) -> String {
     let a = s.abs();
     if a == 0.0 {
         "0 s".to_owned()
+    } else if a < 1e-9 {
+        format!("{:.0} ps", s * 1e12)
     } else if a < 1e-6 {
         format!("{:.0} ns", s * 1e9)
     } else if a < 1e-3 {
@@ -233,6 +323,10 @@ fn f(v: &Value) -> Option<f64> {
     v.as_f64()
 }
 
+fn dash() -> String {
+    "–".to_owned()
+}
+
 /// The baseline's entry for `slug`.
 fn baseline_entry<'a>(baseline: Option<&'a Value>, slug: &str) -> Option<&'a Value> {
     baseline?["scenarios"]
@@ -241,16 +335,63 @@ fn baseline_entry<'a>(baseline: Option<&'a Value>, slug: &str) -> Option<&'a Val
         .find(|s| s["slug"] == slug)
 }
 
-/// Run-time change against the baseline, as text; notes a different step count, which makes
-/// the times incomparable.
+/// Run time per step; older results only have the run time and steps.
+fn us_per_step(s: &Value) -> Option<f64> {
+    f(&s["us_per_step"]).or_else(|| {
+        let steps = s["steps"].as_u64().filter(|&n| n > 0)? as f64;
+        Some(f(&s["run_s"]["median"])? * 1e6 / steps)
+    })
+}
+
+/// How far apart a scenario's repetitions were, relative to their median; `None` for one run.
+fn spread(s: &Value) -> Option<f64> {
+    let r = &s["run_s"];
+    if r["reps"].as_array()?.len() < 2 {
+        return None;
+    }
+    Some((f(&r["max"])? - f(&r["min"])?) / f(&r["median"])?)
+}
+
+/// The change from `base` to `now` that counts as more than noise.
+fn noise(now: &Value, base: &Value) -> f64 {
+    match (spread(now), spread(base)) {
+        (Some(a), Some(b)) => a.max(b).max(NOISE_REPEATED),
+        (Some(a), None) | (None, Some(a)) => a.max(NOISE_SINGLE),
+        (None, None) => NOISE_SINGLE,
+    }
+}
+
+/// `then → now` as a relative change, `~`-prefixed if it is under `noise`.
+fn change(now: f64, then: f64, noise: f64) -> String {
+    if then == 0.0 {
+        return dash();
+    }
+    let rel = now / then - 1.0;
+    let text = format!("{:+.1}%", rel * 100.0);
+    if rel.abs() < noise {
+        format!("~{text}")
+    } else {
+        text
+    }
+}
+
+/// A change in a share (of the run), in percentage points.
+fn change_points(now: Option<f64>, then: Option<f64>) -> String {
+    match (now, then) {
+        (Some(n), Some(t)) => format!("{:+.1} pt", (n - t) * 100.0),
+        _ => dash(),
+    }
+}
+
+/// Time-per-step change against the baseline, noting changes that make runs incomparable.
 fn vs_baseline(s: &Value, base: Option<&Value>) -> String {
     let Some(base) = base else {
-        return "–".to_owned();
+        return dash();
     };
-    let (Some(now), Some(then)) = (f(&s["run_s"]["median"]), f(&base["run_s"]["median"])) else {
-        return "–".to_owned();
+    let (Some(now), Some(then)) = (us_per_step(s), us_per_step(base)) else {
+        return dash();
     };
-    let mut out = format!("{:+.1}%", (now / then - 1.0) * 100.0);
+    let mut out = change(now, then, noise(s, base));
     if s["steps"] != base["steps"] {
         let _ = write!(out, " (steps {} → {})", base["steps"], s["steps"]);
     }
@@ -268,8 +409,20 @@ fn first_gpu(s: &Value) -> Option<&Value> {
     s["profile"]["gpu"].as_array()?.first()
 }
 
-/// The digest: a header, a table of every scenario, the failures, then a short profile of each
-/// scenario unless `brief`.
+fn verdict_short(s: &Value) -> String {
+    let v = &s["verdict"];
+    match (v["kind"].as_str(), f(&v["share"])) {
+        (Some("gpu"), Some(x)) => format!("GPU {}", pct(Some(x))),
+        (Some("sync"), Some(x)) => format!("sync stalls {}", pct(Some(x))),
+        (Some("pass_gaps"), Some(x)) => format!("pass gaps {}", pct(Some(x))),
+        (Some("submit"), Some(x)) => format!("submit {}", pct(Some(x))),
+        (Some("queue"), Some(x)) => format!("queued {}", pct(Some(x))),
+        _ => dash(),
+    }
+}
+
+/// The digest: a header, a table of every scenario, the failures, then each scenario's profile
+/// unless `brief`.
 pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> String {
     let mut out = String::new();
     let scenarios = results["scenarios"].as_array().cloned().unwrap_or_default();
@@ -284,7 +437,12 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
     let git = &results["git"];
     let _ = writeln!(
         out,
-        "{} build · {} ({}, {}) · commit {}{} · {} timed rep(s), {} warm-up · GPU timestamps {}",
+        "Run {}{} · {}\n\n{} build · {} ({}, {}) · commit {}{} · {} timed rep(s), {} warm-up · GPU timestamps {}",
+        results["run"]["id"].as_str().unwrap_or("?"),
+        results["run"]["description"]
+            .as_str()
+            .map_or(String::new(), |d| format!(": {d}")),
+        results["run"]["started"].as_str().unwrap_or("?"),
         results["build"].as_str().unwrap_or("?"),
         a["name"].as_str().unwrap_or("unknown adapter"),
         a["backend"].as_str().unwrap_or("?"),
@@ -293,11 +451,9 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
             .filter(|d| !d.is_empty())
             .unwrap_or("unknown driver"),
         git["commit"].as_str().unwrap_or("?"),
-        if git["dirty"] == true {
-            " (uncommitted changes)"
-        } else {
-            ""
-        },
+        git["changes"]
+            .as_str()
+            .map_or(String::new(), |c| format!(" + uncommitted changes {c}")),
         o["reps"],
         o["warmup"],
         if results["gpu_timestamps"] == true {
@@ -313,17 +469,22 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
         );
     }
     if let Some(b) = baseline {
+        baseline_header(&mut out, b);
         let _ = writeln!(
             out,
-            "\nBaseline: commit {} ({}).",
-            b["git"]["commit"].as_str().unwrap_or("?"),
-            b["source"].as_str().unwrap_or("saved results")
+            "Changes compare time per step; `~` marks a change inside the noise ({:.0}% for single runs, else the spread of the repetitions, at least {:.0}%).",
+            NOISE_SINGLE * 100.0,
+            NOISE_REPEATED * 100.0,
         );
     }
+    let _ = writeln!(
+        out,
+        "\nShares are of each scenario's run time. Bottleneck: what limits the run (GPU = timed passes fill it; otherwise its biggest loss: sync stalls, gaps between passes, submit = nothing queued, or queued but idle)."
+    );
 
     let _ = writeln!(
         out,
-        "\n| scenario | result | steps | run (median) | steps/s | Mcell/s | GPU busy | sync stall | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---:|---|"
+        "\n| scenario | result | steps | run (median) | µs/step | Mcell/s | GPU busy | bottleneck | vs baseline |\n|---|---|---:|---:|---:|---:|---:|---|---|"
     );
     for s in &scenarios {
         let slug = s["slug"].as_str().unwrap_or("?");
@@ -334,18 +495,15 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
         } else {
             "FAIL"
         };
-        let gpu = first_gpu(s);
         let _ = writeln!(
             out,
             "| {slug} | {result} | {} | {} | {} | {} | {} | {} | {} |",
-            s["steps"]
-                .as_u64()
-                .map_or("–".to_owned(), |n| n.to_string()),
-            f(&s["run_s"]["median"]).map_or("–".to_owned(), fmt_s),
-            f(&s["steps_per_s"]).map_or("–".to_owned(), |v| format!("{v:.0}")),
-            f(&s["mcell_updates_per_s"]).map_or("–".to_owned(), |v| format!("{v:.0}")),
-            pct(gpu.and_then(|g| f(&g["busy_share"]))),
-            pct(gpu.and_then(|g| f(&g["idle"]["sync_stall"]["share"]))),
+            s["steps"].as_u64().map_or_else(dash, |n| n.to_string()),
+            f(&s["run_s"]["median"]).map_or_else(dash, fmt_s),
+            us_per_step(s).map_or_else(dash, |v| format!("{v:.1}")),
+            f(&s["mcell_updates_per_s"]).map_or_else(dash, |v| format!("{v:.0}")),
+            pct(first_gpu(s).and_then(|g| f(&g["busy_share"]))),
+            verdict_short(s),
             vs_baseline(s, baseline_entry(baseline, slug)),
         );
     }
@@ -380,13 +538,214 @@ pub fn markdown(results: &Value, baseline: Option<&Value>, brief: bool) -> Strin
 
     if !brief {
         for s in &scenarios {
-            scenario_markdown(&mut out, s);
+            let slug = s["slug"].as_str().unwrap_or("?");
+            scenario_markdown(&mut out, s, baseline_entry(baseline, slug));
         }
     }
     out
 }
 
-fn scenario_markdown(out: &mut String, s: &Value) {
+/// A run, for naming it: its id, description and commit.
+fn run_text(r: &Value) -> String {
+    let mut t = format!("run {}", r["id"].as_str().unwrap_or("?"));
+    if let Some(d) = r["description"].as_str() {
+        let _ = write!(t, " (\"{d}\")");
+    }
+    if let Some(c) = r["changes"].as_str() {
+        let _ = write!(t, ", uncommitted changes {c}");
+    }
+    t
+}
+
+/// Which runs the baseline came from, and anything that makes it not comparable.
+fn baseline_header(out: &mut String, b: &Value) {
+    let runs = b["runs"].as_array().cloned().unwrap_or_default();
+    let count = |id: &Value| {
+        b["scenarios"].as_array().map_or(0, |s| {
+            s.iter().filter(|s| s["baseline_run"]["id"] == *id).count()
+        })
+    };
+    if b["mode"] == "last" {
+        let _ = writeln!(
+            out,
+            "\nBaseline: each scenario's newest earlier compatible run that passed it (same schema, build, GPU, driver, step override and profiling):"
+        );
+        for r in &runs {
+            let _ = writeln!(out, "- {}: {} scenario(s)", run_text(r), count(&r["id"]));
+        }
+    } else if let Some(r) = runs.first() {
+        let _ = writeln!(out, "\nBaseline: {}.", run_text(r));
+    }
+    let mismatches: Vec<&str> = b["mismatches"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    if !mismatches.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n**Warning: the baseline is not comparable**, it differs in {}. Treat its changes as indicative only.",
+            mismatches.join(", ")
+        );
+    }
+    out.push('\n');
+}
+
+/// Baseline / now / change rows for the numbers that say where time went.
+fn comparison_table(out: &mut String, s: &Value, base: &Value) {
+    let n = noise(s, base);
+    let r = &base["baseline_run"];
+    if !r.is_null() {
+        let _ = writeln!(out, "\nCompared with {}.", run_text(r));
+    }
+    let _ = writeln!(
+        out,
+        "\n| vs baseline | baseline | now | change |\n|---|---:|---:|---:|"
+    );
+    if let (Some(now), Some(then)) = (us_per_step(s), us_per_step(base)) {
+        let _ = writeln!(
+            out,
+            "| µs per step | {then:.1} | {now:.1} | {} |",
+            change(now, then, n)
+        );
+    }
+    let _ = writeln!(
+        out,
+        "| steps | {} | {} | {} |",
+        base["steps"],
+        s["steps"],
+        if base["steps"] == s["steps"] {
+            "same"
+        } else {
+            "differs"
+        }
+    );
+    let (g, bg) = (first_gpu(s), first_gpu(base));
+    let share_row = |out: &mut String, label: &str, key: &dyn Fn(&Value) -> Option<f64>| {
+        let (now, then) = (g.and_then(key), bg.and_then(key));
+        if now.is_some() || then.is_some() {
+            let _ = writeln!(
+                out,
+                "| {label} | {} | {} | {} |",
+                pct(then),
+                pct(now),
+                change_points(now, then)
+            );
+        }
+    };
+    share_row(out, "GPU busy", &|g| f(&g["busy_share"]));
+    share_row(out, "in timed passes", &|g| {
+        f(&g["in_passes_share"])
+            .or_else(|| Some(f(&g["busy_share"])? * f(&g["in_passes_share_of_busy"])?))
+    });
+    share_row(out, "between passes", &|g| {
+        f(&g["between_passes_share"])
+            .or_else(|| Some(f(&g["busy_share"])? * (1.0 - f(&g["in_passes_share_of_busy"])?)))
+    });
+    share_row(out, "sync stalls", &|g| {
+        f(&g["idle"]["sync_stall"]["share"])
+    });
+    share_row(out, "nothing queued", &|g| {
+        f(&g["idle"]["starved"]["share"])
+    });
+    share_row(out, "queued, idle", &|g| f(&g["idle"]["queued"]["share"]));
+    let per_k = |v: &Value| {
+        let p = &v["profile"]["submissions"];
+        f(&p["per_1000_steps"]).or_else(|| {
+            Some(p["count"].as_f64()? * 1000.0 / v["steps"].as_f64().filter(|&n| n > 0.0)?)
+        })
+    };
+    if let (Some(now), Some(then)) = (per_k(s), per_k(base)) {
+        let _ = writeln!(
+            out,
+            "| submissions per 1000 steps | {then:.1} | {now:.1} | {} |",
+            change(now, then, 0.0)
+        );
+    }
+}
+
+fn passes_table(out: &mut String, s: &Value, base: Option<&Value>) {
+    let passes = s["profile"]["gpu_passes"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    if passes.is_empty() {
+        return;
+    }
+    let base_passes = base
+        .and_then(|b| b["profile"]["gpu_passes"].as_array())
+        .cloned()
+        .unwrap_or_default();
+    let n = base.map_or(NOISE_SINGLE, |b| noise(s, b));
+    let _ = writeln!(
+        out,
+        "\n| GPU pass | per step | mean | p95 | share of pass time | mean vs baseline |\n|---|---:|---:|---:|---:|---:|"
+    );
+    for p in &passes {
+        let name = p["name"].as_str().unwrap_or("?");
+        let then = base_passes
+            .iter()
+            .find(|b| {
+                b["stream"] == p["stream"]
+                    && b["name"].as_str().map(pass_name).as_deref() == Some(name)
+            })
+            .and_then(|b| f(&b["mean_us"]));
+        let per_step = f(&p["per_step"]).unwrap_or(0.0);
+        let _ = writeln!(
+            out,
+            "| {name} | {} | {} | {} | {} | {} |",
+            if per_step < 0.1 {
+                format!("{} in all", p["count"])
+            } else if (per_step - per_step.round()).abs() < 0.005 {
+                format!("{per_step:.0}")
+            } else {
+                format!("{per_step:.2}")
+            },
+            fmt_s(f(&p["mean_us"]).unwrap_or(0.0) * 1e-6),
+            fmt_s(f(&p["p95_us"]).unwrap_or(0.0) * 1e-6),
+            pct(f(&p["share"])),
+            match (f(&p["mean_us"]), then) {
+                (Some(now), Some(then)) => change(now, then, n),
+                _ => dash(),
+            },
+        );
+    }
+}
+
+fn cpu_tree_block(out: &mut String, p: &Value) {
+    let nodes = p["cpu_tree"].as_array().cloned().unwrap_or_default();
+    if nodes.is_empty() {
+        return;
+    }
+    let _ = writeln!(
+        out,
+        "\nCPU call tree, per thread (share of run | total | self | calls), paths under {:.0}% folded:\n\n```text",
+        TREE_MIN_SHARE * 100.0
+    );
+    let mut thread = "";
+    for n in &nodes {
+        let t = n["thread"].as_str().unwrap_or("?");
+        if t != thread {
+            thread = t;
+            let _ = writeln!(out, "{t}");
+        }
+        let depth = n["depth"].as_u64().unwrap_or(0) as usize;
+        let _ = writeln!(
+            out,
+            "[{:>6} | {:>9} | {:>9} | {:>6}] {}{}",
+            pct(f(&n["share_of_run"])),
+            fmt_s(f(&n["total_s"]).unwrap_or(0.0)),
+            f(&n["self_s"]).map_or_else(dash, fmt_s),
+            n["count"].as_u64().unwrap_or(0),
+            "  ".repeat(depth),
+            n["name"].as_str().unwrap_or("?"),
+        );
+    }
+    let _ = writeln!(out, "```");
+}
+
+fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
     let _ = writeln!(
         out,
         "\n## {}: {}\n",
@@ -411,6 +770,9 @@ fn scenario_markdown(out: &mut String, s: &Value) {
     let Some(median) = f(&s["run_s"]["median"]) else {
         return;
     };
+    if let Some(text) = s["verdict"]["text"].as_str() {
+        let _ = writeln!(out, "\n**Bottleneck:** {text}.");
+    }
     let reps = s["run_s"]["reps"].as_array().map_or(0, Vec::len);
     let spread = if reps > 1 {
         format!(
@@ -423,12 +785,12 @@ fn scenario_markdown(out: &mut String, s: &Value) {
     };
     let _ = writeln!(
         out,
-        "- {} steps ({} simulated) in {}{spread}; build {}; {:.0} steps/s",
+        "\n- run: {} steps ({} simulated) in {}{spread}, {:.1} µs per step; build {}",
         s["steps"],
         fmt_s(f(&s["sim_time_s"]).unwrap_or(0.0)),
         fmt_s(median),
+        us_per_step(s).unwrap_or(0.0),
         fmt_s(f(&s["build_s"]).unwrap_or(0.0)),
-        f(&s["steps_per_s"]).unwrap_or(0.0),
     );
     let metrics: Vec<String> = s["metrics"]
         .as_array()
@@ -455,8 +817,7 @@ fn scenario_markdown(out: &mut String, s: &Value) {
         let idle = |k: &str| {
             let i = &g["idle"][k];
             format!(
-                "{} {} ({} gaps, longest {})",
-                k.replace('_', " "),
+                "{} ({} gaps, longest {})",
                 pct(f(&i["share"])),
                 i["count"],
                 fmt_s(f(&i["max_s"]).unwrap_or(0.0))
@@ -464,18 +825,19 @@ fn scenario_markdown(out: &mut String, s: &Value) {
         };
         let _ = writeln!(
             out,
-            "- GPU {}: busy {} of the run, {} of that inside timed passes{}; idle: {}, {}, {}",
+            "- GPU {}: busy {} = timed passes {} + between passes {}{}; idle: sync stalls {}, nothing queued {}, queued {}",
             g["device"],
             pct(f(&g["busy_share"])),
-            pct(f(&g["in_passes_share_of_busy"])),
+            pct(f(&g["in_passes_share"])),
+            pct(f(&g["between_passes_share"])),
             if g["whole_command_buffers"] == true {
                 ""
             } else {
                 " (busy measured from first to last pass)"
             },
             idle("sync_stall"),
-            idle("queued"),
             idle("starved"),
+            idle("queued"),
         );
         for st in g["longest_sync_stalls"].as_array().into_iter().flatten() {
             let _ = writeln!(
@@ -502,38 +864,14 @@ fn scenario_markdown(out: &mut String, s: &Value) {
             t["wait_stretches"],
         );
     }
-    let list = |key: &str| -> String {
-        p[key]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .map(|x| {
-                format!(
-                    "{} {} ×{} mean {}",
-                    x["name"].as_str().unwrap_or("?"),
-                    pct(f(&x["share"])),
-                    x["count"],
-                    fmt_s(f(&x["mean_us"]).unwrap_or(0.0) * 1e-6),
-                )
-            })
-            .collect::<Vec<_>>()
-            .join("; ")
-    };
-    let passes = list("gpu_passes");
-    if !passes.is_empty() {
-        let _ = writeln!(out, "- GPU passes by time: {passes}");
-    }
-    let scopes = list("cpu_scopes");
-    if !scopes.is_empty() {
-        let _ = writeln!(out, "- CPU scopes by time: {scopes}");
-    }
     let sub = &p["submissions"];
     if sub["count"].as_u64().unwrap_or(0) > 0 {
         let us = |k: &str| fmt_s(f(&sub[k]).unwrap_or(0.0) * 1e-6);
         let _ = writeln!(
             out,
-            "- {} submissions, median: submit call {}, queued {}, on GPU {}, completion seen {} later",
+            "- {} submissions ({:.1} per 1000 steps), median: submit call {}, queued {}, on GPU {}, completion seen {} later",
             sub["count"],
+            f(&sub["per_1000_steps"]).unwrap_or(0.0),
             us("submit_call_p50_us"),
             us("queue_wait_p50_us"),
             us("gpu_span_p50_us"),
@@ -556,6 +894,11 @@ fn scenario_markdown(out: &mut String, s: &Value) {
     if let Some(t) = p["trace"].as_str() {
         let _ = writeln!(out, "- trace: {t}");
     }
+    if let Some(b) = base {
+        comparison_table(out, s, b);
+    }
+    passes_table(out, s, base);
+    cpu_tree_block(out, p);
 }
 
 #[cfg(test)]
@@ -568,35 +911,108 @@ mod tests {
             "stop": {"kind": "recommended_steps"}, "grid": [10, 10, 10],
             "steps": steps, "sim_time_s": 1e-9, "converged": true, "build_s": 0.1,
             "run_s": {"median": run_s, "min": run_s, "max": run_s, "reps": [run_s]},
+            "us_per_step": run_s * 1e6 / steps as f64,
             "steps_per_s": steps as f64 / run_s, "mcell_updates_per_s": 1.0,
+            "verdict": {"kind": "sync", "share": 0.2, "text": "sync-bound: 20.0%"},
             "metrics": [{"name": "Z0", "measured": "49 Ω", "expected": "50 Ω", "error": "2%",
                          "status": if passed { "pass" } else { "fail" }}],
-            "profile": null,
+            "profile": {
+                "gpu": [{"device": 0, "busy_share": 0.7, "in_passes_share": 0.5,
+                         "between_passes_share": 0.2, "whole_command_buffers": true,
+                         "idle": {"sync_stall": {"share": 0.2, "count": 4, "max_s": 0.01},
+                                  "starved": {"share": 0.1, "count": 1, "max_s": 0.01},
+                                  "queued": {"share": 0.0, "count": 0, "max_s": 0.0}},
+                         "longest_sync_stalls": []}],
+                "cpu_threads": [],
+                "gpu_passes": [{"stream": "sim", "name": "update_e", "count": steps,
+                                "per_step": 1.0, "share": 1.0, "mean_us": run_s * 1e3,
+                                "p95_us": run_s * 1e3}],
+                "cpu_tree": [
+                    {"thread": "main", "depth": 0, "name": "step", "count": steps,
+                     "total_s": run_s, "self_s": run_s / 2.0, "share_of_run": 0.9},
+                    {"thread": "main", "depth": 1, "name": "(2 other scopes)", "count": 2,
+                     "total_s": run_s / 2.0, "self_s": null, "share_of_run": 0.004}],
+                "submissions": {"count": 10, "per_1000_steps": 100.0},
+                "dropped": {},
+            },
         })
     }
 
     #[test]
-    fn digest_compares_with_the_baseline_and_lists_failures() {
+    fn digest_compares_per_step_with_the_baseline_and_marks_noise() {
         let results = json!({
             "passed": 1, "build": "release", "adapter": {"name": "Test GPU", "backend": "Vulkan"},
+            "run": {"id": "r2", "started": "2026-12-12T00:00:00Z", "description": "after"},
             "git": {"commit": "abc1234", "dirty": false}, "gpu_timestamps": true,
             "options": {"reps": 1, "warmup": 0, "steps": null},
-            "scenarios": [scenario("a/fast", 0.9, 100, true), scenario("a/broken", 1.0, 120, false)],
+            "scenarios": [
+                scenario("a/fast", 0.7, 100, true),
+                scenario("a/broken", 1.2, 120, false),
+                scenario("a/same", 1.05, 100, true),
+            ],
         });
         let baseline = json!({
-            "git": {"commit": "0ld0001"}, "source": "latest.json",
-            "scenarios": [scenario("a/fast", 1.0, 100, true), scenario("a/broken", 1.0, 100, true)],
+            "mode": "named", "runs": [{"id": "r1", "description": "before"}],
+            "mismatches": ["build debug → release"],
+            "scenarios": [
+                scenario("a/fast", 1.0, 100, true),
+                scenario("a/broken", 1.0, 100, true),
+                scenario("a/same", 1.0, 100, true),
+            ],
         });
         let md = markdown(&results, Some(&baseline), false);
-        assert!(md.starts_with("# bench_scenarios: 1/2 passed"), "{md}");
-        assert!(md.contains("| a/fast | PASS | 100 | 900.0 ms |"), "{md}");
-        assert!(md.contains("-10.0%"), "{md}");
-        assert!(md.contains("+0.0% (steps 100 → 120) (now fails)"), "{md}");
+        assert!(md.starts_with("# bench_scenarios: 1/3 passed"), "{md}");
+        assert!(md.contains("Run r2: after · 2026-12-12T00:00:00Z"), "{md}");
+        assert!(md.contains("Baseline: run r1 (\"before\")."), "{md}");
+        assert!(md.contains("it differs in build debug → release."), "{md}");
+        assert!(
+            md.contains("| a/fast | PASS | 100 | 700.0 ms | 7000.0 | 1 | 70.0% | sync stalls 20.0% | -30.0% |"),
+            "{md}"
+        );
+        // Same time per step despite more steps; 5% on a single run is noise.
+        assert!(
+            md.contains("| ~+0.0% (steps 100 → 120) (now fails) |"),
+            "{md}"
+        );
+        assert!(md.contains("| ~+5.0% |"), "{md}");
         assert!(
             md.contains("- **a/broken**: Z0 fail = 49 Ω (expected 50 Ω, error 2%);"),
             "{md}"
         );
-        assert!(md.contains("## a/fast: PASS"), "{md}");
+        assert!(md.contains("**Bottleneck:** sync-bound: 20.0%."), "{md}");
+        assert!(
+            md.contains("| µs per step | 10000.0 | 7000.0 | -30.0% |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| sync stalls | 20.0% | 20.0% | +0.0 pt |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("| update_e | 1 | 700.0 µs | 700.0 µs | 100.0% | -30.0% |"),
+            "{md}"
+        );
+        assert!(
+            md.contains("[ 90.0% |  700.0 ms |  350.0 ms |    100] step\n"),
+            "{md}"
+        );
+        assert!(
+            md.contains("[  0.4% |  350.0 ms |         – |      2]   (2 other scopes)\n"),
+            "{md}"
+        );
         assert!(!markdown(&results, None, true).contains("## a/fast"));
+    }
+
+    #[test]
+    fn verdict_names_the_biggest_loss_unless_passes_fill_the_run() {
+        let gpu = |passes: f64, gaps: f64, sync: f64, starved: f64| {
+            json!({"in_passes_share": passes, "between_passes_share": gaps,
+                   "idle": {"sync_stall": {"share": sync}, "starved": {"share": starved},
+                            "queued": {"share": 0.0}}})
+        };
+        assert_eq!(verdict(&gpu(0.9, 0.05, 0.03, 0.0))["kind"], "gpu");
+        assert_eq!(verdict(&gpu(0.5, 0.1, 0.3, 0.1))["kind"], "sync");
+        assert_eq!(verdict(&gpu(0.45, 0.45, 0.05, 0.05))["kind"], "pass_gaps");
+        assert_eq!(verdict(&gpu(0.3, 0.1, 0.0, 0.6))["kind"], "submit");
     }
 }

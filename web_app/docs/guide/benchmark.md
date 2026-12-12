@@ -1,0 +1,264 @@
+# Benchmarking the scenarios
+
+`bench_scenarios` (in `engine/bench_scenarios`) runs the RF validation scenarios, checks that
+each still passes, and reports how long it took and where its GPU time went. It writes a Markdown
+summary meant to be read by people and by agents, a JSON file for scripts, and optionally a Chrome
+trace per scenario for [Perfetto](https://ui.perfetto.dev). Every run is kept and indexed, so
+later runs can be compared against it.
+
+Always build it with `--release`: debug timings say little about release performance.
+
+```sh
+cargo run -p bench_scenarios --release                      # every scenario, once
+cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz
+cargo run -p bench_scenarios --release -- --help
+```
+
+## Two ways to use it
+
+**Suite mode** (no selection, or a few namespaces) runs each scenario once, exactly as its
+validation test does, as a regression and timing sweep. All 41 scenarios take about five minutes
+on an RTX 5060 Ti. Use it to check nothing broke or slowed down, and to find where to look next.
+
+**Focus mode** (exactly one scenario) is the optimisation loop: one untimed warm-up run, then
+three timed repetitions, reported as their median with the spread. Make a change, run it again,
+read the comparison, repeat. `--reps` and `--warmup` change the counts.
+
+Pass/fail is checked on every repetition, so a change that is faster but breaks the physics shows
+as `FAIL`, not as a win. The process exits non-zero if any scenario fails.
+
+## Choosing scenarios
+
+Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
+
+| flag | selects |
+|---|---|
+| none | every scenario |
+| `-n microstrip coax_via` | every scenario in those namespaces |
+| `-s microstrip/fr4_50ohm` | that scenario |
+| `-s coax_via/cells_*` | every slug starting with `coax_via/cells_` |
+| `--list` | prints every scenario, its label and its stop rule, and exits |
+
+Each scenario runs until its **stop rule** says stop, the same rule its validation test uses: the
+pulse-driven lines and antennas run until their energy has decayed (in simulated time, so the same
+on any mesh), the rest run their recommended steps. The rules live with the scenarios in
+`ec_fdtd_scenarios` (`ScenarioConfig::stop_rule`), so the tests and the bench can't drift apart.
+A change that alters how quickly a run decays changes its step count, so comparisons are made per
+step. `--steps N` instead runs exactly `N` steps everywhere, for identical work between runs (the
+pass/fail result may then mean little).
+
+## What a run writes
+
+```text
+target/bench/                          or $BENCH_DIR, or --dir
+├── runs.jsonl                         the index: one line per run, oldest first
+├── tags.json                          names for runs: {"before-fusion": "<run id>"}
+└── 2026-12-12T14-34-05Z_42043e8/      one folder per run, named by its id
+    ├── summary.md                     the digest, also printed to stdout
+    ├── results.json                   everything in the digest, and more, as JSON
+    └── antenna__patch_10ghz.trace.json   with --trace
+```
+
+A **run id** is the UTC start time and the commit, with `-dirty` if the working tree had
+uncommitted changes. Benchmarking uncommitted code is the normal case while optimising, so a dirty
+run also records a fingerprint of its changes (a hash of `git diff HEAD` and the untracked file
+names): two runs on one commit with different edits show different fingerprints.
+
+`-m "fused current kernels"` attaches a description, shown in the summary and in `runs`.
+`--format json` prints the JSON instead of the digest, `--format none` prints nothing, and
+`--brief` leaves out each scenario's detailed profile.
+
+`target/` is deleted by `cargo clean`. To keep runs elsewhere, set `BENCH_DIR` or pass `--dir`.
+Don't commit runs to the repository: they depend on the machine, and traces are large (about
+16 MB for the patch antenna).
+
+## Reading the summary
+
+### Header
+
+The run id and description, the build, the GPU and driver, the commit and any uncommitted-changes
+fingerprint, the repetitions and whether GPU timestamps were available. Then which runs the
+baseline came from (see [Comparing runs](#comparing-runs)).
+
+### The table
+
+| column | meaning |
+|---|---|
+| result | `PASS`, `FAIL` (a metric failed, or the energy never decayed) or `ERROR` (the build or run panicked) |
+| steps | steps run by the median repetition |
+| run (median) | wall time of the median repetition, excluding the build |
+| µs/step | run time per step: the number to compare between runs |
+| Mcell/s | million cell updates per second |
+| GPU busy | share of the run the GPU was executing this run's submissions |
+| bottleneck | what limits the run (below) |
+| vs baseline | change in µs per step against the baseline |
+
+Every share is of the scenario's run time. A share that changes is reported in percentage points
+(`+1.2 pt`: from 19.9% to 21.1%); a time or a count in percent (`-30.0%`).
+
+### Bottlenecks
+
+The GPU's time in a run is split into: time inside timed passes; time between passes inside a
+command buffer; and idle time between submissions, which the profiler blames on one of three
+causes. The bottleneck is **GPU-bound** if timed passes fill at least 85% of the run, otherwise
+the biggest loss:
+
+| bottleneck | the GPU was | so look at |
+|---|---|---|
+| GPU | running passes most of the time | the kernels themselves |
+| pass gaps | busy, but between passes (barriers and dispatch overhead) | fewer or fused passes |
+| sync stalls | idle while a CPU thread waited for it | queueing the next work before waiting (the summary names the wait and its call path) |
+| submit | idle with nothing queued and nothing waiting | CPU-side cost of feeding it, often `queue.submit` (see the CPU call tree) |
+| queued | idle with work already queued | untimed work (such as uploads) or launch latency |
+
+### Noise and `~`
+
+A change marked `~` is inside the run-to-run noise and is probably not real. The noise is the
+spread of the repetitions (at least 3%), or 25% when either side is a single run: single runs of
+short, submit-bound scenarios vary by up to that much with the same code. Use focus mode, which
+repeats, for any comparison that matters.
+
+### Each scenario's profile
+
+Unless `--brief`, each scenario gets a section:
+
+- **Bottleneck**, as a sentence.
+- **run**: steps, simulated time, the repetitions' spread, µs per step and the build time.
+- **metrics**: the scenario's validation checks, measured against expected.
+- **GPU**: busy time split into timed passes and gaps between them, and each idle cause's share,
+  gap count and longest gap; then the longest sync stalls, each with the thread, what it waited in
+  and the scopes it was inside.
+- **CPU** threads: time in scopes, blocked and awaiting the GPU.
+- **submissions**: count per 1000 steps, and the median submit call, queue wait, GPU time and
+  completion latency.
+- **Compared with**: the baseline run, then a table of baseline / now / change for µs per step,
+  steps, GPU busy, each part of the GPU's time and submissions per 1000 steps.
+- **GPU passes**: every pass with its count per step, mean and p95 time, share of all pass time
+  and change in mean since the baseline.
+- **CPU call tree**: each thread's profile scopes nested as they ran, with share of the run, total
+  time, self time (total minus the scopes inside it) and call count. Paths under 1% of the run are
+  folded into `(n other scopes)`. Read it top-down: a scope with a large *self* time is where the
+  CPU time actually goes.
+
+```text
+main
+[100.0% |    1.79 s |    2.4 ms |      1] run_scenario_until_decayed
+[ 77.7% |    1.39 s |   52.4 µs |    152]   Simulation::flush
+[ 77.7% |    1.39 s |    8.8 ms |    152]     GpuStream::flush
+[ 77.2% |    1.38 s |    1.38 s |    152]       queue.submit
+[ 19.4% |  347.8 ms |  347.8 ms |     54]   energy decay check
+```
+
+Here, for `microstrip/fr4_50ohm`, `queue.submit` itself spends 77% of the run: the scenario is
+submit-bound. The `energy decay check` is time spent awaiting the decay readback.
+
+The profiler's background collector shows up as the `profiler collector` thread; its cost is real
+but small.
+
+## Comparing runs
+
+By default each run compares against `--baseline last`: for every scenario it runs, the newest
+earlier run that is **compatible** and **passed** that scenario. Compatible means the same results
+schema, build (release or debug), GPU, driver, `--steps` override and profiling setting. A run in
+debug, without profiling or with a step override is therefore never picked as `last` for a normal
+run, and a failed run never becomes a baseline. The summary lists which runs the scenarios came
+from, and each scenario's section names its own.
+
+`--baseline` can also name one run, used for every scenario:
+
+| `--baseline` | means |
+|---|---|
+| `last` | the default, above |
+| `before-fusion` | a tag |
+| `2026-12-12T14-34-05Z_42043e8` | a run id, or any prefix of one that matches a single run |
+| `path/to/results.json` | a results file, even one from another machine or folder |
+
+A named run is used even if it is not compatible; the summary then warns which settings differ.
+`--no-baseline` turns comparison off.
+
+### Tags
+
+Tags name runs you want to keep comparing against, such as the state before an optimisation:
+
+```sh
+cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "before fusion" --tag before-fusion
+cargo run -p bench_scenarios --release -- tag main 2026-12-12T14-34   # tag an earlier run
+cargo run -p bench_scenarios --release -- tag main --remove
+```
+
+Tagging a run with a name that is already in use moves the name. Tagged runs are never pruned.
+
+### Listing and pruning runs
+
+```sh
+cargo run -p bench_scenarios --release -- runs              # the 20 newest runs
+cargo run -p bench_scenarios --release -- prune --keep 20 --dry-run
+cargo run -p bench_scenarios --release -- prune --keep 20
+cargo run -p bench_scenarios --release -- prune --keep 5 --traces-only
+```
+
+`prune` deletes the folders of all but the newest `--keep` runs, sparing tagged runs, and removes
+them from the index; `--traces-only` deletes just their traces. `--dry-run` lists what would go.
+
+### The results schema
+
+Every `results.json` records the version of its format (`"schema"`). Adding a field keeps the
+version; removing a field or changing what one means bumps it (`report::SCHEMA` in
+`bench_scenarios`). Results with a different schema are never used as a baseline: `last` skips
+them, and naming one is refused with an error that gives both versions. When you bump the schema,
+note what changed in the comment on `SCHEMA`.
+
+## Traces
+
+`--trace` writes the median repetition of each scenario as Chrome Trace Event JSON. Open it at
+[ui.perfetto.dev](https://ui.perfetto.dev) (or `chrome://tracing`). It has:
+
+- a **CPU** process with a thread per lane, holding its profile scopes and its waits for the GPU;
+- a **Sessions** row with the run;
+- a **GPU** process per device with, per stream, a thread of submissions and a thread of passes,
+  and an **idle gaps** thread naming each gap's cause, the waiting thread and its call path.
+
+Times are microseconds from the start of the run, with GPU times placed on the CPU clock.
+
+Perfetto's `trace_processor` can query a trace with SQL, which is the quickest way to dig into one
+without loading 100,000 events into a context window:
+
+```sql
+-- GPU passes by total time
+SELECT name, COUNT(*) AS calls, SUM(dur) / 1e6 AS total_ms, AVG(dur) / 1e3 AS mean_us
+FROM slice WHERE category = 'pass' GROUP BY name ORDER BY total_ms DESC;
+
+-- The ten longest idle gaps and what they were blamed on
+SELECT ts / 1e3 AS at_us, dur / 1e3 AS gap_us, name,
+       EXTRACT_ARG(arg_set_id, 'args.waited_in') AS waited_in,
+       EXTRACT_ARG(arg_set_id, 'args.call_path') AS call_path
+FROM slice WHERE category = 'idle' ORDER BY dur DESC LIMIT 10;
+```
+
+The profiler can also produce a trace from code: `gpu_common::profiler::chrome_trace(&batch)`.
+
+## A worked loop
+
+An agent or a person optimising the patch antenna:
+
+1. `cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "baseline" --tag patch-start`
+2. Read the bottleneck: *pass-gap-bound, 48% of the run between passes*. The passes table shows
+   six update kernels of about 100 µs each, every step.
+3. Change the code: for example, fuse passes to cut the gaps between them.
+4. `cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused current updates"`
+5. Read the comparison: µs per step, between passes, and each pass's mean. A `~` change is noise;
+   a `FAIL` means the change broke the physics.
+6. Repeat from 3. Compare against `--baseline patch-start` to see the total gain so far.
+7. Before committing, run the whole suite (`cargo run -p bench_scenarios --release`) to check
+   nothing else broke or slowed down.
+
+For an agent, `--format json` or the run folder's `summary.md` are the inputs; the digest is
+already pre-computed, so there is no need to read the trace except to answer a specific question.
+
+## Adding a scenario
+
+A new scenario appears in the bench once it is in `ScenarioId::ALL` with a `slug` (the slug's
+namespace must match its category; a registry test checks this) and a stop rule in
+`ScenarioConfig::stop_rule` if it shouldn't run its recommended steps. If it is driven by a pulse
+and stops on energy decay, implement `Scenario::pulse_duration_s` so the run never stops before the
+pulse ends.

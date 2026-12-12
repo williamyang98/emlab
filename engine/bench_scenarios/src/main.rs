@@ -4,31 +4,36 @@
 //! With no selection it runs every scenario once, each exactly as its validation test does (the
 //! registry's stop rule), as a regression and timing sweep. Naming one scenario is the
 //! optimisation loop: a warm-up run, then several timed repetitions, compared against the
-//! previous run's results.
+//! newest earlier compatible run of each scenario.
 //!
 //! Every run writes `results.json`, `summary.md` and, with `--trace`, one Chrome trace per
-//! scenario (open in ui.perfetto.dev) to its own folder under `target/bench`, and prints the
-//! summary. Build with `--release`: debug timings mean little.
+//! scenario (open in ui.perfetto.dev) to its own folder, named by its date and commit, and is
+//! added to an index of runs (see [`history`]); it prints the summary. Build with `--release`:
+//! debug timings mean little. The workflow is described in `web_app/docs/guide/benchmark.md`.
 //!
 //! ```text
 //! cargo run -p bench_scenarios --release                         # every scenario
 //! cargo run -p bench_scenarios --release -- -n microstrip coax_via
 //! cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz --trace
+//! cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused kernels" --tag fused
 //! cargo run -p bench_scenarios --release -- --list
+//! cargo run -p bench_scenarios --release -- runs
 //! ```
 
+mod history;
 mod report;
 mod run;
+mod tree;
 
 use std::{
     collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    process::{Command, ExitCode},
+    process::ExitCode,
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use clap::{Parser, ValueEnum, builder::PossibleValuesParser};
+use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
@@ -55,9 +60,49 @@ fn namespaces() -> Vec<&'static str> {
     seen
 }
 
+#[derive(Subcommand, Debug)]
+enum Cmd {
+    /// List recorded runs, newest last.
+    Runs {
+        /// How many of the newest runs to show.
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// `tag NAME RUN` names a run (a run id, a prefix of one, or another tag); `tag NAME --remove`
+    /// removes the name. A tagged run can be a --baseline and survives `prune`. Tagging another
+    /// run with the same name moves it.
+    Tag {
+        name: String,
+        #[arg(required_unless_present = "remove")]
+        run: Option<String>,
+        /// Remove the tag instead.
+        #[arg(long)]
+        remove: bool,
+    },
+    /// Delete old runs' folders, keeping the newest and every tagged run.
+    Prune {
+        /// How many of the newest runs to keep.
+        #[arg(long, default_value_t = 20)]
+        keep: usize,
+        /// Only delete their traces, keeping their results and summaries.
+        #[arg(long)]
+        traces_only: bool,
+        /// List what would be deleted, and delete nothing.
+        #[arg(long)]
+        dry_run: bool,
+    },
+}
+
 #[derive(Parser, Debug)]
 #[command(about = "Runs the RF validation scenarios and reports pass/fail, timing and GPU profile")]
 struct Args {
+    #[command(subcommand)]
+    command: Option<Cmd>,
+
+    /// Where runs are kept [default: $BENCH_DIR, else target/bench].
+    #[arg(long, global = true)]
+    dir: Option<PathBuf>,
+
     /// Run every scenario in these namespaces (the part of a slug before '/'). See --list.
     #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(namespaces()))]
     namespace: Vec<String>,
@@ -92,7 +137,8 @@ struct Args {
     #[arg(long)]
     no_profile: bool,
 
-    /// Results to compare against: a `results.json`, or `last` for the previous run.
+    /// What to compare against: `last` (each scenario's newest earlier compatible run that
+    /// passed it), a tag, a run id or a prefix of one, or a `results.json` file.
     #[arg(long, default_value = "last")]
     baseline: String,
 
@@ -100,7 +146,15 @@ struct Args {
     #[arg(long)]
     no_baseline: bool,
 
-    /// Folder for this run's files [default: target/bench/<unix time>].
+    /// A description of this run, kept with it and shown in its summary and in `runs`.
+    #[arg(short, long)]
+    message: Option<String>,
+
+    /// Tag this run (see the `tag` command).
+    #[arg(long)]
+    tag: Option<String>,
+
+    /// Folder for this run's files [default: <bench dir>/<run id>].
     #[arg(long)]
     out: Option<PathBuf>,
 
@@ -178,67 +232,193 @@ fn list() {
     }
 }
 
-/// `<workspace>/target`, or `CARGO_TARGET_DIR`.
-fn target_dir() -> PathBuf {
+/// `--dir`, else `BENCH_DIR`, else `<workspace>/target/bench` (or `CARGO_TARGET_DIR/bench`).
+fn bench_dir(args: &Args) -> PathBuf {
+    if let Some(dir) = &args.dir {
+        return dir.clone();
+    }
+    if let Some(dir) = std::env::var_os("BENCH_DIR") {
+        return PathBuf::from(dir);
+    }
     std::env::var_os("CARGO_TARGET_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-            let workspace = crate_dir.ancestors().nth(2).unwrap_or(crate_dir);
-            workspace.join("target")
-        })
+        .unwrap_or_else(|| workspace_dir().join("target"))
+        .join("bench")
 }
 
-fn git_info() -> Value {
-    let dir = env!("CARGO_MANIFEST_DIR");
-    let run = |args: &[&str]| {
-        Command::new("git")
-            .args(args)
-            .current_dir(dir)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_owned())
-    };
-    json!({
-        "commit": run(&["rev-parse", "--short", "HEAD"]),
-        "branch": run(&["rev-parse", "--abbrev-ref", "HEAD"]),
-        "dirty": run(&["status", "--porcelain"]).map(|s| !s.is_empty()),
-    })
+fn workspace_dir() -> PathBuf {
+    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    crate_dir
+        .ancestors()
+        .nth(2)
+        .unwrap_or(crate_dir)
+        .to_path_buf()
 }
 
-fn load_baseline(args: &Args, latest: &Path) -> Option<Value> {
-    if args.no_baseline {
-        return None;
+fn show(v: &Value) -> String {
+    match v {
+        Value::Null => String::new(),
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
     }
-    let path = if args.baseline == "last" {
-        latest.to_path_buf()
+}
+
+/// `bench_scenarios runs`: the newest `limit` runs, oldest first.
+fn list_runs(dir: &Path, limit: usize) -> ExitCode {
+    let index = history::read_index(dir);
+    if index.is_empty() {
+        println!("no runs recorded in {}", dir.display());
+        return ExitCode::SUCCESS;
+    }
+    let tags = history::read_tags(dir);
+    println!("| run | passed | build | description | tags |\n|---|---:|---|---|---|");
+    for e in &index[index.len().saturating_sub(limit)..] {
+        let id = show(&e["id"]);
+        let tagged: Vec<&str> = tags
+            .iter()
+            .filter(|(_, run)| **run == id)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let changes = e["git"]["changes"]
+            .as_str()
+            .map_or(String::new(), |c| format!(" (changes {c})"));
+        println!(
+            "| {id}{changes} | {}/{} | {}{}{} | {} | {} |",
+            show(&e["passed"]),
+            show(&e["scenarios"]),
+            show(&e["compat"]["build"]),
+            e["compat"]["steps"]
+                .as_u64()
+                .map_or(String::new(), |n| format!(", {n} steps")),
+            if e["compat"]["profile"] == false {
+                ", no profile"
+            } else {
+                ""
+            },
+            show(&e["description"]),
+            tagged.join(", "),
+        );
+    }
+    println!("\n{} run(s) in {}", index.len(), dir.display());
+    ExitCode::SUCCESS
+}
+
+/// `bench_scenarios tag`.
+fn tag(dir: &Path, run: &str, name: &str, remove: bool) -> ExitCode {
+    let mut tags = history::read_tags(dir);
+    if remove {
+        if tags.remove(name).is_none() {
+            eprintln!("error: no tag `{name}`");
+            return ExitCode::from(2);
+        }
     } else {
-        PathBuf::from(&args.baseline)
-    };
-    let text = match fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) => {
-            if args.baseline != "last" {
-                eprintln!("warning: can't read baseline {}: {e}", path.display());
+        let index = history::read_index(dir);
+        let id = match history::find_run(dir, &index, run) {
+            Ok(e) => show(&e["id"]),
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
             }
-            return None;
-        }
-    };
-    match serde_json::from_str::<Value>(&text) {
-        Ok(mut v) => {
-            v["source"] = json!(path.display().to_string());
-            Some(v)
-        }
+        };
+        println!("{name} → {id}");
+        tags.insert(name.to_owned(), id);
+    }
+    match history::write_tags(dir, &tags) {
+        Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("warning: baseline {} isn't valid JSON: {e}", path.display());
-            None
+            eprintln!("error: can't write tags: {e}");
+            ExitCode::from(2)
         }
+    }
+}
+
+/// `bench_scenarios prune`.
+fn prune(dir: &Path, keep: usize, traces_only: bool, dry_run: bool) -> ExitCode {
+    let index = history::read_index(dir);
+    let doomed = history::prune_candidates(&index, &history::read_tags(dir), keep);
+    if doomed.is_empty() {
+        println!(
+            "nothing to prune: {} run(s), keeping {keep} and every tagged run",
+            index.len()
+        );
+        return ExitCode::SUCCESS;
+    }
+    let folder = |id: &str| {
+        index
+            .iter()
+            .find(|e| e["id"] == id)
+            .and_then(|e| e["folder"].as_str())
+            .map(|f| dir.join(f))
+    };
+    let mut failed = false;
+    for id in &doomed {
+        let Some(path) = folder(id) else { continue };
+        if traces_only {
+            let traces: Vec<PathBuf> = fs::read_dir(&path)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.to_string_lossy().ends_with(".trace.json"))
+                .collect();
+            for t in traces {
+                println!(
+                    "{} {}",
+                    if dry_run { "would delete" } else { "delete" },
+                    t.display()
+                );
+                if !dry_run && let Err(e) = fs::remove_file(&t) {
+                    eprintln!("warning: {}: {e}", t.display());
+                    failed = true;
+                }
+            }
+        } else {
+            println!(
+                "{} {}",
+                if dry_run { "would delete" } else { "delete" },
+                path.display()
+            );
+            if !dry_run
+                && path.exists()
+                && let Err(e) = fs::remove_dir_all(&path)
+            {
+                eprintln!("warning: {}: {e}", path.display());
+                failed = true;
+            }
+        }
+    }
+    if !traces_only && !dry_run {
+        let kept: Vec<Value> = index
+            .into_iter()
+            .filter(|e| !doomed.iter().any(|id| e["id"] == id.as_str()))
+            .collect();
+        if let Err(e) = history::write_index(dir, &kept) {
+            eprintln!("error: can't rewrite the run index: {e}");
+            return ExitCode::from(2);
+        }
+    }
+    if failed {
+        ExitCode::FAILURE
+    } else {
+        ExitCode::SUCCESS
     }
 }
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    let dir = bench_dir(&args);
+    match &args.command {
+        Some(Cmd::Runs { limit }) => return list_runs(&dir, *limit),
+        Some(Cmd::Tag { name, run, remove }) => {
+            return tag(&dir, run.as_deref().unwrap_or_default(), name, *remove);
+        }
+        Some(Cmd::Prune {
+            keep,
+            traces_only,
+            dry_run,
+        }) => return prune(&dir, *keep, *traces_only, *dry_run),
+        None => {}
+    }
     if args.list {
         list();
         return ExitCode::SUCCESS;
@@ -258,21 +438,6 @@ fn main() -> ExitCode {
         profile: !args.no_profile,
     };
 
-    let bench_dir = target_dir().join("bench");
-    let latest = bench_dir.join("latest.json");
-    let baseline = load_baseline(&args, &latest);
-    let started = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs());
-    let out_dir = args
-        .out
-        .clone()
-        .unwrap_or_else(|| bench_dir.join(started.to_string()));
-    if let Err(e) = fs::create_dir_all(&out_dir) {
-        eprintln!("error: can't create {}: {e}", out_dir.display());
-        return ExitCode::from(2);
-    }
-
     let ctx = match pollster::block_on(GpuContext::new(None, Some("bench_scenarios"))) {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -280,10 +445,6 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    if options.profile {
-        profiler::set_sessions_only(true);
-        profiler::set_enabled(true);
-    }
     let adapter = ctx.adapter_info().map_or(Value::Null, |a| {
         json!({
             "name": a.name,
@@ -293,13 +454,61 @@ fn main() -> ExitCode {
             "driver_info": a.driver_info,
         })
     });
+    let started = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let git = history::git_info(&workspace_dir());
+    let run_id = history::run_id(started, &git);
+    let mut results = json!({
+        "tool": "bench_scenarios",
+        "schema": report::SCHEMA,
+        "run": {
+            "id": run_id,
+            "started": history::iso_utc(started),
+            "started_unix_s": started,
+            "description": args.message,
+            "command": std::env::args().skip(1).collect::<Vec<_>>(),
+        },
+        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "git": git,
+        "adapter": adapter,
+        "gpu_timestamps": ctx.supports_gpu_timestamps(),
+        "options": {
+            "warmup": options.warmup,
+            "reps": options.reps,
+            "steps": args.steps,
+            "profile": options.profile,
+        },
+    });
+
+    // Resolve the baseline before running, so a bad name fails fast.
+    let baseline = if args.no_baseline {
+        None
+    } else {
+        let slugs: Vec<&str> = ids.iter().map(|id| id.slug()).collect();
+        match history::resolve_baseline(&dir, &args.baseline, &results, &slugs) {
+            Ok(b) => b,
+            Err(e) => {
+                eprintln!("error: {e}");
+                return ExitCode::from(2);
+            }
+        }
+    };
+    let out_dir = args.out.clone().unwrap_or_else(|| dir.join(&run_id));
+    if let Err(e) = fs::create_dir_all(&out_dir) {
+        eprintln!("error: can't create {}: {e}", out_dir.display());
+        return ExitCode::from(2);
+    }
+    if options.profile {
+        profiler::set_sessions_only(true);
+        profiler::set_enabled(true);
+    }
 
     let mut scenarios = Vec::new();
     let mut passed = 0;
     for (i, &id) in ids.iter().enumerate() {
         eprint!("[{}/{}] {} ... ", i + 1, ids.len(), id.slug());
         let run = run_scenario(&ctx, id, options);
-        let summary = run.profile.as_ref().map(|b| b.summary());
         let trace = match (&run.profile, args.trace) {
             (Some(batch), true) => {
                 let path = out_dir.join(format!("{}.trace.json", id.slug().replace('/', "__")));
@@ -313,7 +522,7 @@ fn main() -> ExitCode {
             }
             _ => None,
         };
-        let entry = report::scenario_json(&run, summary.as_ref(), trace.as_deref());
+        let entry = report::scenario_json(&run, run.profile.as_ref(), trace.as_deref());
         if run.passed() {
             passed += 1;
         }
@@ -327,39 +536,32 @@ fn main() -> ExitCode {
         drop(run);
         scenarios.push(entry);
     }
+    results["passed"] = json!(passed);
+    results["failed"] = json!(ids.len() - passed);
+    results["scenarios"] = Value::Array(scenarios);
 
-    let results = json!({
-        "tool": "bench_scenarios",
-        "schema": report::SCHEMA,
-        "started_unix_s": started,
-        "build": if cfg!(debug_assertions) { "debug" } else { "release" },
-        "git": git_info(),
-        "adapter": adapter,
-        "gpu_timestamps": ctx.supports_gpu_timestamps(),
-        "options": {
-            "warmup": options.warmup,
-            "reps": options.reps,
-            "steps": args.steps,
-            "profile": options.profile,
-        },
-        "passed": passed,
-        "failed": ids.len() - passed,
-        "scenarios": scenarios,
-    });
     let digest = report::markdown(&results, baseline.as_ref(), args.brief);
     let json_text = serde_json::to_string_pretty(&results).unwrap_or_default();
-    for (name, text) in [("results.json", &json_text), ("summary.md", &digest)] {
+    for (name, text) in [(history::RESULTS, &json_text), ("summary.md", &digest)] {
         if let Err(e) = fs::write(out_dir.join(name), text) {
             eprintln!("warning: can't write {name}: {e}");
         }
     }
-    // The next run's default baseline. Partial runs only replace the scenarios they ran.
-    let merged = merge_latest(&latest, &results);
-    if let Err(e) = fs::write(
-        &latest,
-        serde_json::to_string_pretty(&merged).unwrap_or_default(),
-    ) {
-        eprintln!("warning: can't write {}: {e}", latest.display());
+    // Index the run by its folder relative to the bench dir (absolute if --out put it elsewhere).
+    let folder = out_dir
+        .strip_prefix(&dir)
+        .unwrap_or(&out_dir)
+        .to_string_lossy()
+        .into_owned();
+    if let Err(e) = history::append_index(&dir, &history::index_entry(&results, &folder)) {
+        eprintln!("warning: can't add the run to the index: {e}");
+    }
+    if let Some(name) = &args.tag {
+        let mut tags = history::read_tags(&dir);
+        tags.insert(name.clone(), run_id.clone());
+        if let Err(e) = history::write_tags(&dir, &tags) {
+            eprintln!("warning: can't write tags: {e}");
+        }
     }
 
     match args.format {
@@ -373,32 +575,6 @@ fn main() -> ExitCode {
     } else {
         ExitCode::FAILURE
     }
-}
-
-/// `results` over the previous `latest` results: scenarios this run didn't select keep their
-/// older entries, so `--baseline last` still finds them.
-fn merge_latest(latest: &Path, results: &Value) -> Value {
-    let Some(old) = fs::read_to_string(latest)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(|v| v["schema"] == results["schema"])
-    else {
-        return results.clone();
-    };
-    let fresh = results["scenarios"].as_array().cloned().unwrap_or_default();
-    let mut merged: Vec<Value> = old["scenarios"].as_array().cloned().unwrap_or_default();
-    for s in fresh {
-        match merged.iter_mut().find(|m| m["slug"] == s["slug"]) {
-            Some(m) => *m = s,
-            None => merged.push(s),
-        }
-    }
-    let mut out = results.clone();
-    let passed = merged.iter().filter(|s| s["passed"] == true).count();
-    out["passed"] = json!(passed);
-    out["failed"] = json!(merged.len() - passed);
-    out["scenarios"] = Value::Array(merged);
-    out
 }
 
 #[cfg(test)]
@@ -432,20 +608,15 @@ mod tests {
     }
 
     #[test]
-    fn latest_keeps_scenarios_a_partial_run_skipped() {
-        let dir = std::env::temp_dir().join(format!("bench_scenarios_test_{}", std::process::id()));
-        fs::create_dir_all(&dir).unwrap();
-        let latest = dir.join("latest.json");
-        let old = json!({"schema": report::SCHEMA, "scenarios": [
-            {"slug": "a", "passed": true}, {"slug": "b", "passed": true}]});
-        fs::write(&latest, old.to_string()).unwrap();
-        let fresh =
-            json!({"schema": report::SCHEMA, "scenarios": [{"slug": "b", "passed": false}]});
-        let merged = merge_latest(&latest, &fresh);
-        assert_eq!(merged["scenarios"][0]["slug"], "a");
-        assert_eq!(merged["scenarios"][1]["passed"], false);
-        assert_eq!(merged["passed"], 1);
-        assert_eq!(merged["failed"], 1);
-        let _ = fs::remove_dir_all(dir);
+    fn subcommands_and_run_flags_parse_apart() {
+        let tag = args(&["tag", "before", "2026-12"]);
+        assert!(matches!(tag.command, Some(Cmd::Tag { ref name, .. }) if name == "before"));
+        let run = args(&["-s", "core/dipole", "-m", "try fusing", "--tag", "fused"]);
+        assert_eq!(run.message.as_deref(), Some("try fusing"));
+        assert!(run.command.is_none());
+        assert!(Args::try_parse_from(["bench_scenarios", "runs", "-s", "core/dipole"]).is_err());
+        let listed = args(&["--dir", "elsewhere", "runs", "--limit", "3"]);
+        assert_eq!(listed.dir.as_deref(), Some(Path::new("elsewhere")));
+        assert!(matches!(listed.command, Some(Cmd::Runs { limit: 3 })));
     }
 }
