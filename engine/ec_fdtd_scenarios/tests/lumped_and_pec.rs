@@ -4,7 +4,8 @@
 
 use ec_fdtd_scenarios::{
     DecayRunConfig, ScenarioId,
-    cases::lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
+    cases::lumped_load::{LumpedLoad, LumpedLoadSpec},
+    family::FamilyScenario,
     rf_math::{Complex64, compute_port_spectrum},
     run_scenario_until_decayed,
 };
@@ -29,13 +30,13 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
     let ctx = get_test_context().await;
 
     // 1. Reference infinite matched line to extract exact discrete line impedance Z0(f).
-    let (mut ref_sim, ref_sc) = LumpedLoadScenario::build(
-        ctx.stream(Some("infinite_ref")),
+    let (mut ref_sim, ref_sc) = FamilyScenario::<LumpedLoad>::build(
         LumpedLoadSpec::infinite_ref(),
+        ctx.stream(Some("infinite_ref")),
     )
     .unwrap();
     let dt = ref_sim.dt();
-    let pulse_s = ref_sc.pulse_waveform().len() as f64 * dt;
+    let pulse_s = ref_sc.run().pulse_waveform().len() as f64 * dt;
     let ref_stop = run_scenario_until_decayed(
         &mut ref_sim,
         &ref_sc,
@@ -46,7 +47,7 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
         ref_stop.converged,
         "reference line failed to decay: {ref_stop:?}"
     );
-    let (v_ref, i_ref) = ref_sc.port1.extract_vi_from_history();
+    let (v_ref, i_ref) = ref_sc.run().port1.extract_vi_from_history();
 
     let measure_gamma = |spec: LumpedLoadSpec| {
         let ctx = ctx.clone();
@@ -54,7 +55,7 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
         let i_ref = i_ref.clone();
         async move {
             let (mut sim, sc) =
-                LumpedLoadScenario::build(ctx.stream(Some("load")), spec).unwrap();
+                FamilyScenario::<LumpedLoad>::build(spec, ctx.stream(Some("load"))).unwrap();
             let stop = run_scenario_until_decayed(
                 &mut sim,
                 &sc,
@@ -62,7 +63,7 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
             )
             .await;
             assert!(stop.converged, "load scenario failed to converge: {stop:?}");
-            let (v_meas, _) = sc.port1.extract_vi_from_history();
+            let (v_meas, _) = sc.run().port1.extract_vi_from_history();
             let nfft = (v_ref.len().max(v_meas.len()) * 2).next_power_of_two();
             let (_, v_ref_f, i_ref_f) = compute_port_spectrum(&v_ref, &i_ref, dt, 1, nfft);
             let z0_line: Vec<Complex64> = v_ref_f
@@ -76,7 +77,7 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
                     }
                 })
                 .collect();
-            let (_, _, med_gamma) = sc.compute_reflection_spectrum(dt, Some(&z0_line), nfft);
+            let (_, _, med_gamma) = sc.run().compute_reflection_spectrum(dt, Some(&z0_line), nfft);
             med_gamma
         }
     };

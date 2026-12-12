@@ -33,6 +33,7 @@
 //!   `MicrostripPortSpec`s on the graded grid.
 
 pub mod cases;
+pub mod family;
 pub mod line_mesh;
 pub mod materials;
 pub mod report;
@@ -57,7 +58,7 @@ use crate::{
         coupled_microstrip::{CoupledMicrostripScenario, CoupledMicrostripSpec},
         cpml_line::{CpmlLineScenario, CpmlLineSpec},
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
-        lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
+        lumped_load,
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
         patch_antenna::{PatchAntennaScenario, PatchAntennaSpec},
         phased_array::{PhasedArrayScenario, PhasedArraySpec},
@@ -240,6 +241,14 @@ pub trait Scenario {
     fn coax_via(&self) -> Option<CoaxViaPoint> {
         None
     }
+    /// The title of the scenario's own workbench tab, if it has one.
+    #[cfg(feature = "ui")]
+    fn tab_title(&self) -> Option<&'static str> {
+        None
+    }
+    /// Draws the scenario's workbench tab; `draft` is the parameter editor's draft config.
+    #[cfg(feature = "ui")]
+    fn tab_ui(&self, _ui: &mut egui::Ui, _sim: &Simulation, _draft: &mut ScenarioConfig) {}
 }
 
 /// Catalog identifier for every built-in scenario selectable in tests and the visualiser UI.
@@ -334,6 +343,9 @@ impl ScenarioId {
     ];
 
     pub fn category(self) -> &'static str {
+        if let Some(v) = self.variant() {
+            return v.category();
+        }
         match self {
             Self::Dipole
             | Self::SingleEndedMicrostrip
@@ -353,11 +365,7 @@ impl ScenarioId {
             | Self::DiffPair120OhmLooseFr4
             | Self::DiffPair100OhmOddMode => "3. Differential Pairs",
             Self::SteppedImpedanceSParams => "4. 2-Port S-Parameters",
-            Self::LumpedLoad50Ohm
-            | Self::LumpedLoad150Ohm
-            | Self::LumpedLoadPecShort
-            | Self::LumpedRcStep
-            | Self::LumpedLcResonator => "5. Lumped Elements & Loads",
+            Self::LumpedRcStep | Self::LumpedLcResonator => "5. Lumped Elements & Loads",
             Self::PhasedArrayBroadside
             | Self::PhasedArraySteered30
             | Self::PhasedArrayEndFire
@@ -374,12 +382,18 @@ impl ScenarioId {
             Self::CoaxVia200um | Self::CoaxVia100um | Self::CoaxVia50um | Self::CoaxVia25um => {
                 "9. Coaxial Via"
             }
+            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+                unreachable!("declared by its family")
+            }
         }
     }
 
     /// A stable, typeable name: `<namespace>/<case>`, such as `microstrip/fr4_50ohm`. Tools
     /// such as `bench_scenarios` select scenarios by it.
     pub fn slug(self) -> &'static str {
+        if let Some(v) = self.variant() {
+            return v.slug();
+        }
         match self {
             Self::Dipole => "core/dipole",
             Self::SingleEndedMicrostrip => "core/single_ended_microstrip",
@@ -399,9 +413,6 @@ impl ScenarioId {
             Self::DiffPair120OhmLooseFr4 => "diff_pair/fr4_120ohm_loose",
             Self::DiffPair100OhmOddMode => "diff_pair/fr4_100ohm_odd_mode",
             Self::SteppedImpedanceSParams => "sparams/stepped_impedance",
-            Self::LumpedLoad50Ohm => "lumped/load_50ohm",
-            Self::LumpedLoad150Ohm => "lumped/load_150ohm",
-            Self::LumpedLoadPecShort => "lumped/load_pec_short",
             Self::LumpedRcStep => "lumped/rc_step",
             Self::LumpedLcResonator => "lumped/lc_resonator",
             Self::PhasedArrayBroadside => "phased_array/broadside",
@@ -422,6 +433,9 @@ impl ScenarioId {
             Self::CoaxVia100um => "coax_via/cells_100um",
             Self::CoaxVia50um => "coax_via/cells_50um",
             Self::CoaxVia25um => "coax_via/cells_25um",
+            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+                unreachable!("declared by its family")
+            }
         }
     }
 
@@ -436,6 +450,9 @@ impl ScenarioId {
     }
 
     pub fn label(self) -> &'static str {
+        if let Some(v) = self.variant() {
+            return v.label();
+        }
         match self {
             Self::Dipole => "Free-Space Dipole (CPML)",
             Self::SingleEndedMicrostrip => "Single-Ended Microstrip",
@@ -455,9 +472,6 @@ impl ScenarioId {
             Self::DiffPair120OhmLooseFr4 => "Diff Pair: 120 Ω Loose Coupled",
             Self::DiffPair100OhmOddMode => "Diff Pair: 100 Ω Pure Odd Mode",
             Self::SteppedImpedanceSParams => "Stepped-Impedance S11/S21",
-            Self::LumpedLoad50Ohm => "Lumped Load: 50 Ω Matched",
-            Self::LumpedLoad150Ohm => "Lumped Load: 150 Ω Mismatched",
-            Self::LumpedLoadPecShort => "Lumped Load: PEC Short",
             Self::LumpedRcStep => "Lumped RC Step (Ohm's Law)",
             Self::LumpedLcResonator => "Lumped LC Resonator",
             Self::PhasedArrayBroadside => "Phased Array: Broadside (4-Elem, λ/2)",
@@ -478,11 +492,17 @@ impl ScenarioId {
             Self::CoaxVia100um => "Coaxial Via: 0.1 mm cells (4 across the barrel)",
             Self::CoaxVia50um => "Coaxial Via: 0.05 mm cells (8 across the barrel)",
             Self::CoaxVia25um => "Coaxial Via: 0.025 mm cells (16 across the barrel)",
+            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+                unreachable!("declared by its family")
+            }
         }
     }
 
     /// Default editable [`ScenarioConfig`] for interactive use in the visualiser.
     pub fn default_config(self) -> ScenarioConfig {
+        if let Some(v) = self.variant() {
+            return v.config();
+        }
         match self {
             Self::Dipole => ScenarioConfig::Dipole(DipoleConfig {
                 size: Vector3::new(64, 64, 32),
@@ -550,11 +570,6 @@ impl ScenarioId {
             Self::SteppedImpedanceSParams => {
                 ScenarioConfig::SteppedImpedance(SteppedMicrostripSpec::default())
             }
-            Self::LumpedLoad50Ohm => ScenarioConfig::LumpedLoad(LumpedLoadSpec::matched_50ohm()),
-            Self::LumpedLoad150Ohm => {
-                ScenarioConfig::LumpedLoad(LumpedLoadSpec::mismatched_150ohm())
-            }
-            Self::LumpedLoadPecShort => ScenarioConfig::LumpedLoad(LumpedLoadSpec::pec_short()),
             Self::LumpedRcStep => ScenarioConfig::LumpedRc(LumpedRcSpec::default()),
             Self::LumpedLcResonator => ScenarioConfig::LumpedLc(LumpedLcSpec::default()),
             Self::PhasedArrayBroadside => ScenarioConfig::PhasedArray(PhasedArraySpec::broadside()),
@@ -593,8 +608,38 @@ impl ScenarioId {
             Self::CoaxVia100um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[1])),
             Self::CoaxVia50um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[2])),
             Self::CoaxVia25um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[3])),
+            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+                unreachable!("declared by its family")
+            }
         }
     }
+
+    /// The family [`Variant`](family::Variant) declaring this scenario, once its family is
+    /// declared through [`family::ScenarioFamily`].
+    pub fn variant(self) -> Option<&'static dyn AnyVariant> {
+        use lumped_load as ll;
+        Some(match self {
+            Self::LumpedLoad50Ohm => &ll::MATCHED_50OHM,
+            Self::LumpedLoad150Ohm => &ll::MISMATCHED_150OHM,
+            Self::LumpedLoadPecShort => &ll::PEC_SHORT,
+            _ => return None,
+        })
+    }
+
+    /// What the scenario checks, such as `Reflection |Γ| < 0.150`, for declared families.
+    pub fn brief(self) -> Option<String> {
+        self.variant().map(|v| v.brief())
+    }
+
+    /// How `bench_scenarios` treats it.
+    pub fn bench(self) -> BenchDecl {
+        self.variant().map_or_else(BenchDecl::default, |v| v.bench())
+    }
+}
+
+/// Every scenario declared through a [`family::ScenarioFamily`], in catalogue order.
+pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
+    family::entries::<lumped_load::LumpedLoad>().collect()
 }
 
 /// Editable configuration enum covering every built-in scenario family.
@@ -607,7 +652,8 @@ pub enum ScenarioConfig {
     MicrostripZ0(MicrostripSpec),
     CoupledMicrostrip(CoupledMicrostripSpec),
     SteppedImpedance(SteppedMicrostripSpec),
-    LumpedLoad(LumpedLoadSpec),
+    /// A scenario declared through a [`family::ScenarioFamily`].
+    Family(AnySpec),
     LumpedRc(LumpedRcSpec),
     LumpedLc(LumpedLcSpec),
     PhasedArray(PhasedArraySpec),
@@ -638,6 +684,7 @@ impl ScenarioConfig {
                 decay_db: -40.0,
                 max_time_s: 2.0e-9,
             },
+            Self::Family(spec) => spec.stop_rule(),
             Self::PatchAntenna(_) | Self::SlotAntenna(_) => StopRule::EnergyDecay {
                 decay_db: -40.0,
                 max_time_s: 3.0e-9,
@@ -661,7 +708,7 @@ impl ScenarioConfig {
             Self::MicrostripZ0(c) => scene!(c.compile()),
             Self::CoupledMicrostrip(c) => scene!(c.compile()),
             Self::SteppedImpedance(c) => scene!(c.compile()),
-            Self::LumpedLoad(c) => scene!(c.compile()),
+            Self::Family(spec) => return spec.compile_scene(),
             Self::PlanarPhasedArray(c) => scene!(c.compile()),
             Self::PatchAntenna(c) => scene!(c.compile()),
             Self::SlotAntenna(c) => scene!(c.compile()),
@@ -710,10 +757,7 @@ impl ScenarioConfig {
                 let (s, sc) = SteppedMicrostripScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
-            Self::LumpedLoad(c) => {
-                let (s, sc) = LumpedLoadScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
+            Self::Family(spec) => spec.build_on_stream(stream)?,
             Self::LumpedRc(c) => {
                 let (s, sc) = LumpedRcScenario::build(stream, c)?;
                 (s, Box::new(sc))
@@ -1060,6 +1104,7 @@ impl BuiltScenario {
 }
 
 pub use cases::lumped_load::LumpedLoadKind as LoadTerminationKind;
+pub use family::{AnySpec, AnyVariant, BenchDecl, Tier};
 
 #[cfg(test)]
 mod registry_tests {
@@ -1110,5 +1155,20 @@ mod registry_tests {
         }
         assert!(!decays(ScenarioId::CoaxVia50um));
         assert!(!decays(ScenarioId::LumpedRcStep));
+    }
+
+    #[test]
+    fn family_variants_are_catalogued_under_their_namespace() {
+        for v in family_variants() {
+            let id = ScenarioId::from_slug(v.slug())
+                .unwrap_or_else(|| panic!("{} has no ScenarioId", v.slug()));
+            assert_eq!(id.variant().map(|w| w.slug()), Some(v.slug()));
+            assert!(!v.brief().is_empty(), "{} declares no expectations", v.slug());
+        }
+        for id in ScenarioId::ALL {
+            if let Some(v) = id.variant() {
+                assert!(family_variants().iter().any(|w| w.slug() == v.slug()));
+            }
+        }
     }
 }

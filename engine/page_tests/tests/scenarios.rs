@@ -6,13 +6,14 @@ use ec_fdtd_scenarios::{
 };
 use gpu_common::tests::{get_test_context, get_test_harness};
 use page_tests::scenario_ui::{
-    FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SUITE_TAB, ScenarioDriver, ScenarioRunState,
+    FAMILY_TAB, FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SCENARIOS_VIEW, SUITE_TAB, ScenarioDriver,
+    ScenarioRunState,
 };
 use visualiser_ui::{
     app::VisualiserUi,
     driver::SimSource,
     ec_fdtd_3d_viewer::GridViewer,
-    ui::Dock,
+    ui::{Dock, ViewId},
 };
 
 #[pollster::test]
@@ -134,12 +135,15 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     );
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
-    // The suite sits in the left dock and the focused test in the right, both open by default.
+    // The workbench opens on the Scenarios view: the suite in the left dock, the focused test in
+    // the right and the live plots in the middle.
     let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
     out.textures_delta.clear();
+    assert_eq!(ui_app.view(), SCENARIOS_VIEW);
     assert_eq!(ui_app.active_tab(Dock::Left), Some(SUITE_TAB));
     assert_eq!(ui_app.active_tab(Dock::Right), Some(FOCUSED_TAB));
-    assert_eq!(ui_app.active_tab(Dock::Bottom), Some(PLOTS_TAB));
+    assert_eq!(ui_app.active_tab(Dock::Center), Some(PLOTS_TAB));
+    assert_eq!(ui_app.active_tab(Dock::Bottom), None);
     assert_eq!(ui_app.driver().suite_summary().total, ScenarioId::ALL.len());
     assert_eq!(ui_app.driver().suite_summary().completed(), 0);
 
@@ -337,14 +341,14 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
     );
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
-    // Close the bottom dock: starting the comparison must reopen it on the comparison tab.
-    ui_app.set_dock_open(Dock::Bottom, false);
+    // From the workspace, starting the comparison brings up the Scenarios view on its tab.
+    ui_app.set_view(ViewId::WORKSPACE);
     ui_app.driver_mut().start_mesh_comparison();
     assert!(ui_app.driver().is_suite_running());
     let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
     out.textures_delta.clear();
-    assert!(ui_app.dock_open(Dock::Bottom));
-    assert_eq!(ui_app.active_tab(Dock::Bottom), Some(MESH_TAB));
+    assert_eq!(ui_app.view(), SCENARIOS_VIEW);
+    assert_eq!(ui_app.active_tab(Dock::Center), Some(MESH_TAB));
 
     // Every frame draws the comparison tab (table, checks and chart) while the meshes run.
     for _ in 0..2000 {
@@ -359,7 +363,7 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
         }
     }
     assert!(!ui_app.driver().is_suite_running(), "meshes should finish");
-    assert_eq!(ui_app.active_tab(Dock::Bottom), Some(MESH_TAB));
+    assert_eq!(ui_app.active_tab(Dock::Center), Some(MESH_TAB));
 
     for id in mesh_comparison::mesh_scenarios() {
         let rec = ui_app.driver().record_for(id);
@@ -419,4 +423,61 @@ async fn a_focused_run_is_one_profiler_session() {
     assert_eq!(edges, [SessionEdge::Begin, SessionEdge::End]);
     assert!(!driver.status().is_running);
     assert!(driver.status().current_step >= driver.built().target_steps());
+}
+
+/// The lumped-load family declares its own tab: it sits in the middle of the Scenarios view, draws
+/// before and after a run, and the workspace keeps only the 3D scene's tabs.
+#[pollster::test]
+async fn a_family_tab_sits_in_the_scenarios_view() {
+    let (device, queue) = get_test_harness().await;
+    let driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedLoad150Ohm)
+        .expect("lumped load driver");
+    let mut ui_app = VisualiserUi::with_driver(device.clone(), driver);
+    let egui_ctx = egui::Context::default();
+    let mut renderer = egui_wgpu::Renderer::new(
+        &device,
+        wgpu::TextureFormat::Bgra8Unorm,
+        egui_wgpu::RendererOptions::default(),
+    );
+    ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
+    let frame = |ui_app: &mut VisualiserUi<ScenarioDriver>| {
+        let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
+        out.textures_delta.clear();
+    };
+
+    let family = ui_app
+        .tabs()
+        .into_iter()
+        .find(|t| t.id == FAMILY_TAB)
+        .expect("the lumped-load family offers its tab");
+    assert_eq!((family.view, family.dock), (SCENARIOS_VIEW, Dock::Center));
+    assert_eq!(family.title, "Load reflection");
+    assert!(
+        ui_app
+            .tabs()
+            .iter()
+            .filter(|t| t.view == ViewId::WORKSPACE)
+            .all(|t| ![SUITE_TAB, FOCUSED_TAB, PLOTS_TAB, FAMILY_TAB].contains(&t.id))
+    );
+
+    ui_app.focus_tab(FAMILY_TAB);
+    frame(&mut ui_app);
+    assert_eq!(ui_app.active_tab(Dock::Center), Some(FAMILY_TAB));
+
+    // After a run the tab draws the measured reflection too.
+    let target = ui_app.driver().built().scenario.recommended_steps();
+    ui_app.driver_mut().step(target);
+    let report = ui_app.driver_mut().refresh_report().await;
+    report.assert_all_passed("LumpedLoad150Ohm");
+    frame(&mut ui_app);
+
+    // The workspace still has its 3D scene's tabs, and selecting another family drops the tab.
+    ui_app.set_view(ViewId::WORKSPACE);
+    frame(&mut ui_app);
+    assert_eq!(ui_app.active_tab(Dock::Center), None);
+    ui_app
+        .driver_mut()
+        .select_scenario(ScenarioId::LumpedRcStep)
+        .expect("lumped RC");
+    assert!(ui_app.tabs().iter().all(|t| t.id != FAMILY_TAB));
 }

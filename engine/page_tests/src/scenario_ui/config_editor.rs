@@ -3,13 +3,12 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::cpml::{PmlConfig, PmlFaceThickness};
 use ec_fdtd_scenarios::{
-    LoadTerminationKind, ScenarioConfig,
+    ScenarioConfig,
     cases::{
         coax_via::CoaxViaSpec,
         coupled_microstrip::{CoupledExcitationMode, CoupledMicrostripSpec},
         cpml_line::{CpmlLinePulse, CpmlLineSpec},
         lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
-        lumped_load::LumpedLoadSpec,
         microstrip_z0::MicrostripSpec,
         patch_antenna::PatchAntennaSpec,
         phased_array::{ArrayTaper, PhasedArraySpec},
@@ -32,7 +31,7 @@ pub(super) fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfi
         ScenarioConfig::MicrostripZ0(c) => render_microstrip_spec_editor(ui, c),
         ScenarioConfig::CoupledMicrostrip(c) => render_coupled_microstrip_editor(ui, c),
         ScenarioConfig::SteppedImpedance(c) => render_stepped_spec_editor(ui, c),
-        ScenarioConfig::LumpedLoad(c) => render_lumped_load_editor(ui, c),
+        ScenarioConfig::Family(spec) => spec.edit(ui),
         ScenarioConfig::LumpedRc(c) => render_lumped_rc_editor(ui, c),
         ScenarioConfig::LumpedLc(c) => render_lumped_lc_editor(ui, c),
         ScenarioConfig::PhasedArray(c) => render_phased_array_editor(ui, c),
@@ -556,80 +555,6 @@ fn render_stepped_spec_editor(ui: &mut egui::Ui, spec: &mut SteppedMicrostripSpe
                     .speed(0.1)
                     .range(1.0..=30.0),
             );
-            ui.end_row();
-        });
-}
-
-fn render_lumped_load_editor(ui: &mut egui::Ui, spec: &mut LumpedLoadSpec) {
-    egui::Grid::new("cfg:lumped_load")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("Load type");
-            let current_label = spec.load.label();
-            egui::ComboBox::from_id_salt("cfg:lumped_load:kind")
-                .selected_text(current_label)
-                .show_ui(ui, |ui| {
-                    if ui
-                        .selectable_label(
-                            matches!(spec.load, LoadTerminationKind::Resistor(r) if (r - 50.0).abs() < 1.0),
-                            "50 Ω Matched",
-                        )
-                        .clicked()
-                    {
-                        spec.load = LoadTerminationKind::Resistor(50.0);
-                    }
-                    if ui
-                        .selectable_label(
-                            matches!(spec.load, LoadTerminationKind::Resistor(r) if (r - 150.0).abs() < 1.0),
-                            "150 Ω Mismatched",
-                        )
-                        .clicked()
-                    {
-                        spec.load = LoadTerminationKind::Resistor(150.0);
-                    }
-                    if ui
-                        .selectable_label(
-                            matches!(spec.load, LoadTerminationKind::PecShort),
-                            "PEC Short",
-                        )
-                        .clicked()
-                    {
-                        spec.load = LoadTerminationKind::PecShort;
-                    }
-                    if ui
-                        .selectable_label(
-                            matches!(spec.load, LoadTerminationKind::InfiniteCpml),
-                            "Infinite CPML Ref",
-                        )
-                        .clicked()
-                    {
-                        spec.load = LoadTerminationKind::InfiniteCpml;
-                    }
-                });
-            ui.end_row();
-
-            if let LoadTerminationKind::Resistor(ref mut r) = spec.load {
-                ui.label("Load R (Ω)");
-                ui.add(egui::DragValue::new(r).speed(1.0).range(1.0..=5000.0));
-                ui.end_row();
-            }
-
-            ui.label("Source R (Ω)");
-            ui.add(
-                egui::DragValue::new(&mut spec.source_ohms)
-                    .speed(1.0)
-                    .range(1.0..=1000.0),
-            );
-            ui.end_row();
-
-            ui.label("Trace width (mm)");
-            let mut w_mm = spec.trace_width_m * 1e3;
-            if ui
-                .add(egui::DragValue::new(&mut w_mm).speed(0.05).range(0.4..=4.8))
-                .changed()
-            {
-                spec.trace_width_m = w_mm * 1e-3;
-            }
             ui.end_row();
         });
 }

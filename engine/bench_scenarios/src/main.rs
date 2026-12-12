@@ -31,7 +31,7 @@ use std::{
 use bench_scenarios::run::{RunOptions, run_scenario};
 use bench_scenarios::{history, report};
 use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
-use ec_fdtd_scenarios::{ScenarioId, StopRule};
+use ec_fdtd_scenarios::{ScenarioId, StopRule, Tier};
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
 
@@ -126,9 +126,13 @@ struct Args {
     #[arg(short, long, num_args = 1..)]
     scenario: Vec<String>,
 
-    /// List the scenarios by namespace, with their stop rules, and exit.
+    /// List the scenarios by namespace, with their stop rules and tiers, and exit.
     #[arg(long)]
     list: bool,
+
+    /// Leave out scenarios declared slower than this tier.
+    #[arg(long, value_parser = PossibleValuesParser::new(Tier::ALL.map(Tier::name)))]
+    max_tier: Option<String>,
 
     /// Timed repetitions per scenario [default: 1, or 3 for a single scenario].
     #[arg(long)]
@@ -181,8 +185,21 @@ struct Args {
     brief: bool,
 }
 
-/// The scenarios `args` selects, in registry order; all of them if it selects none.
+/// The scenarios `args` selects, in registry order (all of them if it names none), without
+/// those slower than `--max-tier`.
 fn select(args: &Args) -> Result<Vec<ScenarioId>, String> {
+    let max_tier = args
+        .max_tier
+        .as_deref()
+        .and_then(|name| Tier::ALL.into_iter().find(|t| t.name() == name))
+        .unwrap_or(Tier::Long);
+    Ok(select_by_name(args)?
+        .into_iter()
+        .filter(|id| id.bench().tier <= max_tier)
+        .collect())
+}
+
+fn select_by_name(args: &Args) -> Result<Vec<ScenarioId>, String> {
     if args.namespace.is_empty() && args.scenario.is_empty() {
         return Ok(ScenarioId::ALL.to_vec());
     }
@@ -235,9 +252,10 @@ fn list() {
             println!("\n{ns}  ({})", id.category());
         }
         println!(
-            "  {:<36} {:<48} {}",
+            "  {:<36} {:<48} {:<9} {}",
             id.slug(),
             id.label(),
+            id.bench().tier.name(),
             stop_rule_text(id.default_config().stop_rule())
         );
     }

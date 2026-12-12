@@ -3,8 +3,16 @@ name = "ec_fdtd_scenarios"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["ui"]
+# Each family's parameter editor and workbench tab (egui). Headless users such as
+# `bench_scenarios` turn it off.
+ui = ["dep:egui", "dep:egui_plot"]
+
 [dependencies]
 cgmath = { workspace = true }
+egui = { workspace = true, optional = true }
+egui_plot = { workspace = true, optional = true }
 ndarray = { workspace = true }
 rustfft = { workspace = true }
 wgpu = { workspace = true }
@@ -13,5 +21,11 @@ gpu_common = { path = "../gpu_common" }
 sim_report = { path = "../sim_report" }
 
 [dev-dependencies]
+libtest-mimic = "0.8"
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
+
+# One test per declared scenario variant, named by its slug.
+[[test]]
+name = "catalog"
+harness = false

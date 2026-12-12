@@ -11,11 +11,14 @@ use ec_fdtd_3d::{
 };
 use gpu_common::{GpuStream, primitives::Axis3D};
 
+#[cfg(feature = "ui")]
+use crate::family::TabCx;
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::substrate;
 use crate::{
-    Scenario, steps_for,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    CompiledScene, steps_for,
+    family::{BenchDecl, Expect, LiveRun, Pending, ScenarioFamily, Tier, Variant},
+    report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
         Complex64, bipolar_gaussian_pulse_timed, compute_port_spectrum, median,
         microstrip_hammerstad_jensen,
@@ -264,13 +267,7 @@ impl LumpedLoadScenario {
 
         let f_max_hz = spec.f_max_hz;
         let pulse = bipolar_gaussian_pulse_timed(dt, f_max_hz);
-        let z0_hj = microstrip_hammerstad_jensen(
-            spec.trace_width_m,
-            spec.substrate_height_m,
-            spec.epsilon_r as f64,
-            0.0,
-        )?
-        .z0_ohms;
+        let z0_hj = spec.z0_hj()?;
         let sub_z_mid = report
             .grid
             .cell_at(Vector3::new(
@@ -334,17 +331,9 @@ impl LumpedLoadScenario {
     }
 }
 
-impl Scenario for LumpedLoadScenario {
+impl LiveRun for LumpedLoadScenario {
     fn pulse_duration_s(&self, dt: f64) -> Option<f64> {
         Some(self.pulse.len() as f64 * dt)
-    }
-
-    fn title(&self) -> String {
-        format!("Lumped Termination: {}", self.spec.load.label())
-    }
-
-    fn description(&self) -> &'static str {
-        "Zero-thickness 50 Ω PEC microstrip driven from a 50 Ω lumped source port and terminated in a lumped resistor or PEC short."
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -366,105 +355,360 @@ impl Scenario for LumpedLoadScenario {
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
+}
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
-        let (v, i) = self.port1.extract_vi_from_history();
-        let n = v.len();
-        let expected_gamma = self.spec.load.expected_gamma_mag(self.z0_hj);
-        let info = vec![
+// ---------------------------------------------------------------------------------------------
+// The family: its variants, what it measures and expects, its plots, bench tier and UI.
+// ---------------------------------------------------------------------------------------------
+
+/// The lumped-load line, terminated in a resistor, a short or the PML.
+pub struct LumpedLoad;
+
+pub static MATCHED_50OHM: Variant<LumpedLoad> = Variant {
+    slug: "lumped/load_50ohm",
+    label: "Lumped Load: 50 Ω Matched",
+    spec: LumpedLoadSpec::matched_50ohm,
+};
+
+pub static MISMATCHED_150OHM: Variant<LumpedLoad> = Variant {
+    slug: "lumped/load_150ohm",
+    label: "Lumped Load: 150 Ω Mismatched",
+    spec: LumpedLoadSpec::mismatched_150ohm,
+};
+
+pub static PEC_SHORT: Variant<LumpedLoad> = Variant {
+    slug: "lumped/load_pec_short",
+    label: "Lumped Load: PEC Short",
+    spec: LumpedLoadSpec::pec_short,
+};
+
+/// Probe samples needed before the load's reflection has come back to the port.
+const MIN_SAMPLES: usize = 300;
+
+/// What a lumped-load run measured at port 1.
+#[derive(Clone, Debug)]
+pub struct LumpedLoadMeasured {
+    /// Median `|Γ|` over `0.04..0.14 f_max`, referenced to Hammerstad-Jensen's `Z0`.
+    pub gamma_median: f64,
+    /// `[GHz, |Γ|]` over `0.04..0.25 f_max`.
+    pub gamma_f: Vec<[f64; 2]>,
+    pub samples: usize,
+}
+
+impl LumpedLoadSpec {
+    /// The line's Hammerstad-Jensen `Z0` for a zero-thickness trace.
+    pub fn z0_hj(&self) -> Result<f64, String> {
+        Ok(microstrip_hammerstad_jensen(
+            self.trace_width_m,
+            self.substrate_height_m,
+            self.epsilon_r as f64,
+            0.0,
+        )?
+        .z0_ohms)
+    }
+
+    /// `|Γ|` the load should reflect on the Hammerstad-Jensen line.
+    pub fn expected_gamma(&self) -> f64 {
+        self.load
+            .expected_gamma_mag(self.z0_hj().unwrap_or(f64::NAN))
+    }
+}
+
+impl ScenarioFamily for LumpedLoad {
+    type Spec = LumpedLoadSpec;
+    type Run = LumpedLoadScenario;
+    type Measured = LumpedLoadMeasured;
+
+    const NAMESPACE: &'static str = "lumped";
+    const CATEGORY: &'static str = "5. Lumped Elements & Loads";
+    const DESCRIPTION: &'static str = "Zero-thickness 50 Ω PEC microstrip driven from a 50 Ω lumped source port and terminated in a lumped resistor or PEC short.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<LumpedLoad>; 3] = [&MATCHED_50OHM, &MISMATCHED_150OHM, &PEC_SHORT];
+        &VARIANTS
+    }
+
+    fn title(spec: &LumpedLoadSpec) -> String {
+        format!("Lumped Termination: {}", spec.load.label())
+    }
+
+    fn compile_scene(spec: &LumpedLoadSpec) -> Option<Result<CompiledScene, String>> {
+        Some(
+            spec.compile()
+                .map(|(geom, discrete, report)| (geom.scene, discrete, report)),
+        )
+    }
+
+    fn build(
+        spec: &LumpedLoadSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, LumpedLoadScenario), String> {
+        LumpedLoadScenario::build(stream, spec.clone())
+    }
+
+    fn info(spec: &LumpedLoadSpec, run: &LumpedLoadScenario) -> Vec<InfoRow> {
+        vec![
             InfoRow::new(
                 "Source port",
-                format!("{:.0} Ω lumped Norton port", self.spec.source_ohms),
+                format!("{:.0} Ω lumped Norton port", spec.source_ohms),
             ),
-            InfoRow::new("Termination", self.spec.load.label()),
-            InfoRow::new("Line Z0 (HJ t=0)", format!("{:.2} Ω", self.z0_hj)),
-            InfoRow::new("Expected |Γ|", format!("{expected_gamma:.3}")),
-        ];
+            InfoRow::new("Termination", spec.load.label()),
+            InfoRow::new("Line Z0 (HJ t=0)", format!("{:.2} Ω", run.z0_hj)),
+            InfoRow::new("Expected |Γ|", format!("{:.3}", spec.expected_gamma())),
+        ]
+    }
 
-        let v_pts: Vec<[f64; 2]> = v
-            .iter()
-            .enumerate()
-            .map(|(t, &val)| [(t as f64) * dt * 1e12, val])
-            .collect();
-        let iz_pts: Vec<[f64; 2]> = i
-            .iter()
-            .enumerate()
-            .map(|(t, &val)| [(t as f64) * dt * 1e12, val * self.z0_hj])
-            .collect();
+    fn expectations(spec: &LumpedLoadSpec) -> Vec<Expect<LumpedLoadMeasured>> {
+        const NAME: &str = "Reflection |Γ| (band median)";
+        let gamma = |m: &LumpedLoadMeasured| m.gamma_median;
+        let expected = spec.expected_gamma();
+        let check = match spec.load {
+            LumpedLoadKind::InfiniteCpml => Expect::below(NAME, gamma, 0.15),
+            LumpedLoadKind::Resistor(r) if (r - 50.0).abs() < 1.0 => {
+                Expect::below(NAME, gamma, 0.15)
+            }
+            LumpedLoadKind::PecShort => Expect::above(NAME, gamma, 0.90),
+            LumpedLoadKind::Resistor(_) => Expect::near(NAME, gamma, expected, 0.08),
+        };
+        vec![check.reference(expected)]
+    }
 
+    fn measure(
+        _spec: &LumpedLoadSpec,
+        run: &LumpedLoadScenario,
+        dt: f64,
+    ) -> Result<LumpedLoadMeasured, Pending> {
+        let samples = run.port1.extract_vi_from_history().0.len();
+        if samples < MIN_SAMPLES {
+            return Err(Pending(format!(
+                "Waiting for load reflection ({samples} / {MIN_SAMPLES} steps)..."
+            )));
+        }
+        let (freqs, gamma_mag, gamma_median) = run.compute_reflection_spectrum(dt, None, 4096);
+        let (f_lo, f_hi) = (0.04 * run.f_max_hz, 0.25 * run.f_max_hz);
+        let gamma_f = freqs
+            .iter()
+            .zip(&gamma_mag)
+            .filter(|&(&f, _)| f >= f_lo && f <= f_hi)
+            .map(|(&f, &g)| [f * 1e-9, g])
+            .collect();
+        Ok(LumpedLoadMeasured {
+            gamma_median,
+            gamma_f,
+            samples,
+        })
+    }
+
+    fn plots(
+        spec: &LumpedLoadSpec,
+        run: &LumpedLoadScenario,
+        dt: f64,
+        measured: Option<&LumpedLoadMeasured>,
+    ) -> Vec<PlotData> {
+        let (v, i) = run.port1.extract_vi_from_history();
+        let t_ps = |t: usize| (t as f64) * dt * 1e12;
         let mut plots = vec![PlotData {
             title: "Port 1 Incident + Reflected Waveforms".to_owned(),
             x_label: "Time (ps)".to_owned(),
             y_label: "Volts (V1, I1·Z0)".to_owned(),
             series: vec![
-                PlotSeries::solid("V1(t)", v_pts),
-                PlotSeries::dashed("I1(t)·Z0", iz_pts),
+                PlotSeries::solid(
+                    "V1(t)",
+                    v.iter().enumerate().map(|(t, &x)| [t_ps(t), x]).collect(),
+                ),
+                PlotSeries::dashed(
+                    "I1(t)·Z0",
+                    i.iter()
+                        .enumerate()
+                        .map(|(t, &x)| [t_ps(t), x * run.z0_hj])
+                        .collect(),
+                ),
             ],
         }];
-
-        if n < 300 {
-            return Report {
-                summary: format!("Waiting for load reflection ({n} / 300 steps)..."),
-                info,
-                metrics: vec![MetricCheck::pending(
-                    "Reflection |Γ|",
-                    format!("{expected_gamma:.3}"),
-                )],
-                plots,
-            };
+        if let Some(m) = measured {
+            let expected = spec.expected_gamma();
+            plots.push(PlotData {
+                title: "Port 1 Reflection Coefficient |Γ(f)|".to_owned(),
+                x_label: "Frequency (GHz)".to_owned(),
+                y_label: "|Γ|".to_owned(),
+                series: vec![
+                    PlotSeries::solid("FDTD |Γ(f)|", m.gamma_f.clone()),
+                    PlotSeries::dashed(
+                        "Analytical |(Z_L-Z0)/(Z_L+Z0)|",
+                        m.gamma_f.iter().map(|&[f, _]| [f, expected]).collect(),
+                    ),
+                ],
+            });
         }
+        plots
+    }
 
-        let (freqs, gamma_mag, med_gamma) = self.compute_reflection_spectrum(dt, None, 4096);
+    fn summary(spec: &LumpedLoadSpec, m: &LumpedLoadMeasured) -> String {
+        format!(
+            "{}: |Γ|={:.3} vs {:.3} ({} steps)",
+            spec.load.label(),
+            m.gamma_median,
+            spec.expected_gamma(),
+            m.samples
+        )
+    }
 
-        let f_lo = 0.04 * self.f_max_hz;
-        let f_hi = 0.25 * self.f_max_hz;
-        let mut g_pts = Vec::new();
-        let mut g_ref_pts = Vec::new();
-        for k in 0..freqs.len() {
-            if freqs[k] >= f_lo && freqs[k] <= f_hi {
-                let fg = freqs[k] * 1e-9;
-                g_pts.push([fg, gamma_mag[k]]);
-                g_ref_pts.push([fg, expected_gamma]);
+    fn bench() -> BenchDecl {
+        BenchDecl::tier(Tier::Quick)
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut LumpedLoadSpec, ui: &mut egui::Ui) {
+        view::edit(spec, ui);
+    }
+
+    #[cfg(feature = "ui")]
+    const TAB: Option<&'static str> = Some("Load reflection");
+
+    #[cfg(feature = "ui")]
+    fn tab_ui(cx: TabCx<'_, Self>, ui: &mut egui::Ui) {
+        view::tab(cx, ui);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod view {
+    use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints, Points};
+
+    use super::{LumpedLoad, LumpedLoadKind, LumpedLoadSpec};
+    use crate::family::TabCx;
+
+    /// The termination presets the editor offers.
+    const PRESETS: [(&str, LumpedLoadKind); 4] = [
+        ("50 Ω Matched", LumpedLoadKind::Resistor(50.0)),
+        ("150 Ω Mismatched", LumpedLoadKind::Resistor(150.0)),
+        ("PEC Short", LumpedLoadKind::PecShort),
+        ("Infinite CPML Ref", LumpedLoadKind::InfiniteCpml),
+    ];
+
+    /// Largest load the reflection chart spans (Ω).
+    const CHART_MAX_OHMS: f64 = 500.0;
+
+    pub(super) fn edit(spec: &mut LumpedLoadSpec, ui: &mut egui::Ui) {
+        egui::Grid::new("cfg:lumped_load")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Load type");
+                egui::ComboBox::from_id_salt("cfg:lumped_load:kind")
+                    .selected_text(spec.load.label())
+                    .show_ui(ui, |ui| {
+                        for (label, kind) in PRESETS {
+                            if ui.selectable_label(spec.load == kind, label).clicked() {
+                                spec.load = kind;
+                            }
+                        }
+                    });
+                ui.end_row();
+
+                if let LumpedLoadKind::Resistor(ref mut r) = spec.load {
+                    ui.label("Load R (Ω)");
+                    ui.add(egui::DragValue::new(r).speed(1.0).range(1.0..=5000.0));
+                    ui.end_row();
+                }
+
+                ui.label("Source R (Ω)");
+                ui.add(
+                    egui::DragValue::new(&mut spec.source_ohms)
+                        .speed(1.0)
+                        .range(1.0..=1000.0),
+                );
+                ui.end_row();
+
+                ui.label("Trace width (mm)");
+                let mut w_mm = spec.trace_width_m * 1e3;
+                if ui
+                    .add(egui::DragValue::new(&mut w_mm).speed(0.05).range(0.4..=4.8))
+                    .changed()
+                {
+                    spec.trace_width_m = w_mm * 1e-3;
+                }
+                ui.end_row();
+            });
+    }
+
+    /// The load's resistance on the chart: a short is 0 Ω; the PML has none.
+    fn chart_ohms(load: LumpedLoadKind) -> Option<f64> {
+        match load {
+            LumpedLoadKind::Resistor(r) => Some(r as f64),
+            LumpedLoadKind::PecShort => Some(0.0),
+            LumpedLoadKind::InfiniteCpml => None,
+        }
+    }
+
+    /// `|Γ|` against load resistance on this line, the active load's theory and measurement, and
+    /// the draft's load. Clicking the chart sets the draft's load resistance.
+    pub(super) fn tab(cx: TabCx<'_, LumpedLoad>, ui: &mut egui::Ui) {
+        let z0 = cx.run.z0_hj;
+        ui.horizontal(|ui| {
+            ui.strong(cx.spec.load.label());
+            ui.weak(format!("on a {z0:.1} Ω line"));
+            if let Some(m) = cx.measured {
+                ui.separator();
+                ui.label(format!(
+                    "measured |Γ| = {:.3}, theory {:.3}",
+                    m.gamma_median,
+                    cx.spec.expected_gamma()
+                ));
             }
-        }
-        plots.push(PlotData {
-            title: "Port 1 Reflection Coefficient |Γ(f)|".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "|Γ|".to_owned(),
-            series: vec![
-                PlotSeries::solid("FDTD |Γ(f)|", g_pts),
-                PlotSeries::dashed("Analytical |(Z_L-Z0)/(Z_L+Z0)|", g_ref_pts),
-            ],
         });
+        ui.weak("Click the chart to set the draft's load resistance, then Bake & Apply.");
 
-        let (expected_str, passed) = match self.spec.load {
-            LumpedLoadKind::InfiniteCpml => ("< 0.150".to_owned(), med_gamma < 0.15),
-            LumpedLoadKind::Resistor(r) if (r - 50.0).abs() < 1.0 => {
-                ("< 0.150".to_owned(), med_gamma < 0.15)
-            }
-            LumpedLoadKind::PecShort => ("> 0.900".to_owned(), med_gamma > 0.90),
-            LumpedLoadKind::Resistor(_) => (
-                format!("{expected_gamma:.3} (±0.08)"),
-                (med_gamma - expected_gamma).abs() < 0.08,
-            ),
-        };
-
-        let metrics = vec![MetricCheck::evaluated(
-            "Reflection |Γ| (band median)",
-            format!("{med_gamma:.3}"),
-            expected_str,
-            format!("Δ = {:+.3}", med_gamma - expected_gamma),
-            passed,
-        )];
-
-        Report {
-            summary: format!(
-                "{}: |Γ|={med_gamma:.3} vs {expected_gamma:.3} ({n} steps)",
-                self.spec.load.label()
-            ),
-            info,
-            metrics,
-            plots,
+        let theory: Vec<[f64; 2]> = (0..=250)
+            .map(|k| {
+                let r = CHART_MAX_OHMS * k as f64 / 250.0;
+                [r, ((r - z0) / (r + z0)).abs()]
+            })
+            .collect();
+        let active = chart_ohms(cx.spec.load);
+        let draft_r = cx.draft.as_ref().and_then(|d| chart_ohms(d.load));
+        let response = Plot::new("lumped_load:gamma_vs_r")
+            .legend(Legend::default())
+            .x_axis_label("Load R (Ω)")
+            .y_axis_label("|Γ|")
+            .include_y(0.0)
+            .include_y(1.0)
+            .allow_drag(false)
+            .show(ui, |plot| {
+                plot.line(
+                    Line::new("|(R−Z0)/(R+Z0)|", PlotPoints::from(theory))
+                        .style(LineStyle::dashed_dense()),
+                );
+                if let Some(r) = active {
+                    let g = cx.spec.expected_gamma();
+                    plot.points(
+                        Points::new("Theory (active)", PlotPoints::from(vec![[r, g]])).radius(4.0),
+                    );
+                    if let Some(m) = cx.measured {
+                        plot.points(
+                            Points::new("Measured", PlotPoints::from(vec![[r, m.gamma_median]]))
+                                .radius(5.0)
+                                .filled(true),
+                        );
+                    }
+                }
+                if let Some(r) = draft_r.filter(|&r| Some(r) != active) {
+                    plot.points(
+                        Points::new(
+                            "Draft",
+                            PlotPoints::from(vec![[r, ((r - z0) / (r + z0)).abs()]]),
+                        )
+                        .radius(4.0)
+                        .filled(false),
+                    );
+                }
+                plot.pointer_coordinate()
+            });
+        if response.response.clicked()
+            && let Some(pos) = response.inner
+            && let Some(draft) = cx.draft
+        {
+            let r = pos.x.clamp(1.0, CHART_MAX_OHMS) as f32;
+            draft.load = LumpedLoadKind::Resistor(r.round());
         }
     }
 }

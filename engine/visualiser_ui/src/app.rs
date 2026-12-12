@@ -9,10 +9,11 @@ use crate::{
     plot_panel::PolarPlotState,
     profiler_panel::{self, SharedProfiler},
     scene_viewport::SceneViewport,
-    ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, dock_label},
+    ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, ViewId, dock_label},
 };
 
-/// Platform-agnostic EC-FDTD workbench: the layered 3D scene, with docks of tabs around it.
+/// Platform-agnostic EC-FDTD workbench: the layered 3D scene, with docks of tabs around it, and
+/// any full-window views the page adds (see [`WorkbenchPage::views`]).
 ///
 /// Generic over any [`WorkbenchPage`] (e.g., [`crate::running_driver::RunningSimDriver`] for
 /// live Python/Rust simulations or `page_tests::scenario_ui::ScenarioDriver` for the validation
@@ -26,8 +27,10 @@ pub struct VisualiserUi<D: WorkbenchPage> {
     scene_viewport: SceneViewport,
     /// Explains the driver's declared scene and mesh in the 3D scene.
     geometry_inspector: GeometryInspector,
-    /// Which docks are open and which tab each shows.
-    docks: DockLayout,
+    /// The view shown when the profiler is not: [`ViewId::WORKSPACE`] or one of the page's.
+    view: ViewId,
+    /// Each view's docks: which are open and which tab each shows.
+    layouts: Vec<(ViewId, DockLayout)>,
     steps_per_frame: usize,
     /// Which overlay categories are drawn, and which element is highlighted.
     overlay_visibility: OverlayVisibility,
@@ -48,11 +51,16 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         scene_viewport.set_field_data(data);
         scene_viewport.set_suggested_z_slice(suggested_z);
 
+        let view = driver
+            .views()
+            .first()
+            .map_or(ViewId::WORKSPACE, |v| v.id);
         Self {
             driver,
             scene_viewport,
             geometry_inspector: GeometryInspector::default(),
-            docks: DockLayout::default(),
+            view,
+            layouts: Vec::new(),
             steps_per_frame: 16,
             overlay_visibility: OverlayVisibility::default(),
             plot_idx: 0,
@@ -101,15 +109,19 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     /// Whether the geometry inspector is showing: the left dock is open on its Geometry tab,
     /// which is only offered while the 3D scene has a declared scene.
     pub fn show_inspector(&self) -> bool {
-        self.docks.is_open(Dock::Left) && self.active_tab(Dock::Left) == Some(TabId::GEOMETRY)
+        let tabs = self.tabs();
+        let layout = self.layout(ViewId::WORKSPACE);
+        layout.is_open(Dock::Left)
+            && layout.active(Dock::Left, &in_view(&tabs, ViewId::WORKSPACE))
+                == Some(TabId::GEOMETRY)
     }
 
-    /// Opens the left dock on the geometry inspector, or closes the left dock.
+    /// Opens the left dock on the geometry inspector, or closes the workspace's left dock.
     pub fn set_show_inspector(&mut self, show: bool) {
         if show {
             self.focus_tab(TabId::GEOMETRY);
         } else {
-            self.docks.set_open(Dock::Left, false);
+            self.layout_mut(ViewId::WORKSPACE).set_open(Dock::Left, false);
         }
     }
 
@@ -191,17 +203,45 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.steps_per_frame = steps.clamp(1, 256);
     }
 
+    /// Whether `dock` of the view showing is open.
     pub fn dock_open(&self, dock: Dock) -> bool {
-        self.docks.is_open(dock)
+        self.layout(self.view()).is_open(dock)
     }
 
+    /// Opens or hides `dock` of the view showing.
     pub fn set_dock_open(&mut self, dock: Dock, open: bool) {
-        self.docks.set_open(dock, open);
+        let view = self.view();
+        self.layout_mut(view).set_open(dock, open);
     }
 
-    /// Every tab on offer this frame: the page's, then the shell's own, each only when the source
-    /// has something for it: Setup (an overlay), Metrics and Plots (a report), Geometry (a
-    /// declared scene), and always the 3D scene's Layers.
+    /// The view shown when the profiler is not: the one chosen if still offered, else the
+    /// workspace.
+    pub fn view(&self) -> ViewId {
+        let offered = self.view == ViewId::WORKSPACE
+            || self.driver.views().iter().any(|v| v.id == self.view);
+        if offered { self.view } else { ViewId::WORKSPACE }
+    }
+
+    /// Shows `view`: the workspace or one of the page's. The profiler, if showing, stays on top.
+    pub fn set_view(&mut self, view: ViewId) {
+        self.view = view;
+    }
+
+    fn layout(&self, view: ViewId) -> &DockLayout {
+        static DEFAULT: std::sync::LazyLock<DockLayout> = std::sync::LazyLock::new(DockLayout::default);
+        self.layouts
+            .iter()
+            .find(|(v, _)| *v == view)
+            .map_or(&*DEFAULT, |(_, l)| l)
+    }
+
+    fn layout_mut(&mut self, view: ViewId) -> &mut DockLayout {
+        layout_in(&mut self.layouts, view)
+    }
+
+    /// Every tab on offer this frame, in every view: the page's, then the shell's own workspace
+    /// tabs, each only when the source has something for it: Setup (an overlay), Metrics and
+    /// Plots (a report), Geometry (a declared scene), and always the 3D scene's Layers.
     pub fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = self.driver.tabs();
         if self.driver.scene_overlay().is_some() {
@@ -221,23 +261,26 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         tabs
     }
 
-    /// The tab `dock` shows, or `None` when it has no tabs.
+    /// The tab `dock` of the view showing shows, or `None` when it has no tabs.
     pub fn active_tab(&self, dock: Dock) -> Option<TabId> {
-        self.docks.active(dock, &self.tabs())
+        let view = self.view();
+        self.layout(view).active(dock, &in_view(&self.tabs(), view))
     }
 
-    /// Opens the dock offering tab `id` and selects it. A shell tab not on offer yet (Geometry
-    /// before the scene geometry arrives, Metrics before a report) is selected in its own dock and
-    /// shows once it is offered. Does nothing for a page tab no dock offers.
+    /// Shows the view holding tab `id`, opens its dock and selects it. A shell tab not on offer
+    /// yet (Geometry before the scene geometry arrives, Metrics before a report) is selected in
+    /// its own workspace dock and shows once it is offered. Does nothing for a page tab no dock
+    /// offers.
     pub fn focus_tab(&mut self, id: TabId) {
-        let dock = self
+        let place = self
             .tabs()
             .into_iter()
             .find(|t| t.id == id)
-            .map(|t| t.dock)
-            .or_else(|| id.built_in_dock());
-        if let Some(dock) = dock {
-            self.docks.focus(dock, id);
+            .map(|t| (t.view, t.dock))
+            .or_else(|| id.built_in_dock().map(|d| (ViewId::WORKSPACE, d)));
+        if let Some((view, dock)) = place {
+            self.view = view;
+            self.layout_mut(view).focus(dock, id);
         }
     }
 
@@ -287,11 +330,13 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         }
 
         self.sync_scene_geometry();
+        let view = self.view();
         let overlay = self.grouped_overlay();
-        let tabs = self.tabs();
+        let tabs = in_view(&self.tabs(), view);
         // egui lays panels out in the order they are shown: the side docks first, so the bottom
         // dock spans only the space between them.
         for dock in [Dock::Right, Dock::Left, Dock::Bottom] {
+            let layout = layout_in(&mut self.layouts, view);
             let driver = &mut self.driver;
             let inspector = &mut self.geometry_inspector;
             let viewport = &mut self.scene_viewport;
@@ -299,7 +344,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             let plot_idx = &mut self.plot_idx;
             let polar_state = &mut self.polar_state;
             let actions = &mut actions;
-            self.docks.show(ui, dock, &tabs, |ui, id| match id {
+            layout.show(ui, dock, &tabs, |ui, id| match id {
                 TabId::SETUP => {
                     let status = driver.status();
                     if let Some(overlay) = &overlay {
@@ -329,8 +374,23 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             });
         }
 
+        if view != ViewId::WORKSPACE {
+            // A page's view: its centre tabs, under the header.
+            egui::CentralPanel::default().show(ui, |ui| {
+                self.render_header(ui, &mut actions, false);
+                let layout = layout_in(&mut self.layouts, view);
+                let driver = &mut self.driver;
+                layout.show(ui, Dock::Center, &tabs, |ui, id| {
+                    driver.tab_ui(id, ui, &mut actions);
+                });
+                self.apply_actions(actions, ui.ctx());
+                self.poll_driver(ui.ctx());
+            });
+            return;
+        }
+
         egui::CentralPanel::default().show(ui, |ui| {
-            self.render_header(ui, &mut actions);
+            self.render_header(ui, &mut actions, true);
             self.apply_actions(actions, ui.ctx());
             self.poll_driver(ui.ctx());
             self.render_viewport(ui);
@@ -342,9 +402,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.geometry_inspector.geometry().is_some()
     }
 
-    /// Title and status line, then the toolbar: playback, camera views, dock toggles and the
-    /// page's own toolbar widgets.
-    fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+    /// Title and status line, then the toolbar: playback, camera views (with `camera`, in the
+    /// workspace) and the page's own toolbar widgets.
+    fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions, camera: bool) {
         let status = self.driver.status();
         ui.horizontal(|ui| {
             ui.heading(&status.title);
@@ -371,8 +431,10 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui::playback_bar(ui, &status, &mut self.steps_per_frame, actions);
-            let viewport = &self.scene_viewport;
-            ui::camera_bar(ui, viewport.camera_view(), viewport.snap_axis(), actions);
+            if camera {
+                let viewport = &self.scene_viewport;
+                ui::camera_bar(ui, viewport.camera_view(), viewport.snap_axis(), actions);
+            }
             self.driver.toolbar_ui(ui, actions);
         });
 
@@ -397,7 +459,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                 Action::Step(steps) => self.driver.step(steps),
                 Action::Reset => self.driver.reset(),
                 Action::SnapCamera(view) => self.scene_viewport.snap_camera(view),
-                Action::ShowDock(dock, open) => self.docks.set_open(dock, open),
+                Action::ShowDock(dock, open) => self.set_dock_open(dock, open),
                 Action::FocusTab(id) => self.focus_tab(id),
             }
         }
@@ -472,18 +534,45 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                if let Some(profiler) = &self.profiler {
-                    let showing = profiler.showing();
+                let page_views = self.driver.views();
+                if self.profiler.is_some() || !page_views.is_empty() {
+                    let showing = self.profiler.as_ref().is_some_and(SharedProfiler::showing);
+                    let current = self.view();
+                    let mut picked = None;
+                    for v in &page_views {
+                        let tab = ui::tab(
+                            ui,
+                            !showing && current == v.id,
+                            ui::icon_text(v.icon, v.title.as_str()),
+                        );
+                        let tab = if v.hover.is_empty() {
+                            tab
+                        } else {
+                            tab.on_hover_text(&v.hover)
+                        };
+                        if tab.clicked() {
+                            picked = Some(v.id);
+                        }
+                    }
                     if ui::tab(
                         ui,
-                        !showing,
+                        !showing && current == ViewId::WORKSPACE,
                         ui::icon_text(ui::icons::ICON_DASHBOARD, "Workspace"),
                     )
-                    .on_hover_text("The simulation's views and controls")
+                    .on_hover_text("The simulation's 3D scene, views and controls")
                     .clicked()
                     {
-                        profiler.show(false);
+                        picked = Some(ViewId::WORKSPACE);
                     }
+                    if let Some(view) = picked {
+                        self.view = view;
+                        if let Some(profiler) = &self.profiler {
+                            profiler.show(false);
+                        }
+                    }
+                }
+                if let Some(profiler) = &self.profiler {
+                    let showing = profiler.showing();
                     let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
                     if ui::tab(
                         ui,
@@ -505,12 +594,13 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                 }
                 self.driver.menu_ui(ui, actions);
                 ui.menu_button("Panels", |ui| {
-                    let tabs = self.tabs();
+                    let view = self.view();
+                    let tabs = in_view(&self.tabs(), view);
                     for dock in Dock::ALL {
                         let Some(label) = dock_label(&tabs, dock) else {
                             continue;
                         };
-                        let mut open = self.docks.is_open(dock);
+                        let mut open = self.layout(view).is_open(dock);
                         let text = format!("{}: {label}", dock.name());
                         if ui.checkbox(&mut open, text).changed() {
                             actions.push(Action::ShowDock(dock, open));
@@ -520,4 +610,21 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             });
         });
     }
+}
+
+/// The tabs of `tabs` in `view`.
+fn in_view(tabs: &[TabSpec], view: ViewId) -> Vec<TabSpec> {
+    tabs.iter().filter(|t| t.view == view).cloned().collect()
+}
+
+/// `view`'s docks in `layouts`, added with every dock open the first time.
+fn layout_in(layouts: &mut Vec<(ViewId, DockLayout)>, view: ViewId) -> &mut DockLayout {
+    let i = match layouts.iter().position(|(v, _)| *v == view) {
+        Some(i) => i,
+        None => {
+            layouts.push((view, DockLayout::default()));
+            layouts.len() - 1
+        }
+    };
+    &mut layouts[i].1
 }

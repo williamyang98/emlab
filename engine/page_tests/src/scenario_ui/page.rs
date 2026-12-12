@@ -2,10 +2,12 @@
 
 use visualiser_ui::{
     driver::WorkbenchPage,
-    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec},
+    ui::{self, Actions, Dock, PlotItem, TabId, TabSpec, ViewSpec, icons},
 };
 
-use super::{FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SUITE_TAB, ScenarioDriver};
+use super::{
+    FAMILY_TAB, FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SCENARIOS_VIEW, SUITE_TAB, ScenarioDriver,
+};
 use crate::mesh_comparison::{self, MeshRow};
 
 impl WorkbenchPage for ScenarioDriver {
@@ -13,16 +15,28 @@ impl WorkbenchPage for ScenarioDriver {
         std::mem::take(&mut self.pending_focus)
     }
 
+    fn views(&self) -> Vec<ViewSpec> {
+        vec![
+            ViewSpec::new(SCENARIOS_VIEW, icons::ICON_FACT_CHECK, "Scenarios")
+                .hover("The validation suite, the focused test, its plots and its family's views"),
+        ]
+    }
+
+    /// Every tab is in the Scenarios view: the suite and the focused test either side, and the
+    /// plots, the mesh comparison and the family's own tab in the middle.
     fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = vec![
             TabSpec::new(SUITE_TAB, "Test Suite", Dock::Left),
             TabSpec::new(FOCUSED_TAB, "Focused Test", Dock::Right),
-            TabSpec::new(PLOTS_TAB, "Live Plots", Dock::Bottom),
+            TabSpec::new(PLOTS_TAB, "Live Plots", Dock::Center),
         ];
-        if mesh_comparison::is_mesh_scenario(self.selected_id) {
-            tabs.push(TabSpec::new(MESH_TAB, "📊 Mesh comparison", Dock::Bottom));
+        if let Some(title) = self.built.scenario.tab_title() {
+            tabs.push(TabSpec::new(FAMILY_TAB, title, Dock::Center));
         }
-        tabs
+        if mesh_comparison::is_mesh_scenario(self.selected_id) {
+            tabs.push(TabSpec::new(MESH_TAB, "📊 Mesh comparison", Dock::Center));
+        }
+        tabs.into_iter().map(|t| t.in_view(SCENARIOS_VIEW)).collect()
     }
 
     fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
@@ -31,6 +45,11 @@ impl WorkbenchPage for ScenarioDriver {
             FOCUSED_TAB => self.render_focused_test(ui),
             PLOTS_TAB => self.render_plots(ui),
             MESH_TAB => self.render_mesh_comparison(ui),
+            FAMILY_TAB => {
+                self.built
+                    .scenario
+                    .tab_ui(ui, &self.built.sim, &mut self.draft_config);
+            }
             _ => {}
         }
     }

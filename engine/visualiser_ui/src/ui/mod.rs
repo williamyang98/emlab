@@ -21,7 +21,7 @@ pub mod theme;
 pub use actions::{Action, Actions};
 pub use builtin_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab};
 pub use chrome::{card, chip, section_header, tab, tab_bar, toolbar_group};
-pub use dock::{Dock, DockLayout, TabId, TabSpec, dock_label};
+pub use dock::{Dock, DockLayout, TabId, TabSpec, ViewId, ViewSpec, dock_label};
 pub use gallery::StyleGallery;
 pub use info::{info_grid, sim_setup_grid};
 pub use metrics::{MetricRow, metrics_table, overall_badge};

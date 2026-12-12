@@ -279,7 +279,10 @@ impl ScenarioDriver {
                             rec.state,
                             ScenarioRunState::NotRun | ScenarioRunState::Queued
                         ) {
-                            ui.weak(scenario_brief_hint(rec.id));
+                            match rec.id.brief() {
+                                Some(brief) => ui.weak(brief),
+                                None => ui.weak(scenario_brief_hint(rec.id)),
+                            };
                         }
                     });
                 }
@@ -348,11 +351,6 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::SteppedImpedanceSParams => {
             "Stepped-impedance |S11|/|S21| vs analytical ABCD (2000 steps)"
         }
-        ScenarioId::LumpedLoad50Ohm => {
-            "50 Ω lumped matched load on 50 Ω PEC line: |Γ| < 0.15 (1600 steps)"
-        }
-        ScenarioId::LumpedLoad150Ohm => "150 Ω lumped mismatched load: |Γ| ≈ 0.50 (1600 steps)",
-        ScenarioId::LumpedLoadPecShort => "PEC short termination: |Γ| > 0.90 (1600 steps)",
         ScenarioId::LumpedRcStep => "Lumped RC step response: Ohm's law & tau=RC (400 steps)",
         ScenarioId::LumpedLcResonator => {
             "Lossless parallel LC oscillator: f0 = 1/(2π√LC) (800 steps)"
@@ -399,5 +397,7 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::CoaxVia100um => "L1→L4 caged via, 0.1 mm cells: via Z0, TDR & S-params",
         ScenarioId::CoaxVia50um => "L1→L4 caged via, 0.05 mm cells: via Z0, TDR & S-params",
         ScenarioId::CoaxVia25um => "L1→L4 caged via, 0.025 mm cells: via Z0, TDR & S-params",
+        // Declared through a family: shown from `ScenarioId::brief`.
+        ScenarioId::LumpedLoad50Ohm | ScenarioId::LumpedLoad150Ohm | ScenarioId::LumpedLoadPecShort => "",
     }
 }

@@ -19,7 +19,7 @@ gpu_common = { path = "../gpu_common" }
 sim_report = { path = "../sim_report" }
 
 [dev-dependencies]
-ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios", default-features = false }
 egui_kittest = { workspace = true }
 futures = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }

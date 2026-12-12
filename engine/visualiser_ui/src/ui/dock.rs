@@ -1,7 +1,12 @@
-//! Workbench docks: three resizable panels around the viewport, each holding a strip of tabs.
+//! Workbench views and docks.
 //!
-//! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and
-//! [`DockLayout`] remembers which docks are open and which tab each one shows.
+//! The menu bar switches between full-window views: the pages' own (such as the tests page's
+//! Scenarios), the [`ViewId::WORKSPACE`] with its 3D scene, and the profiler. Each view has three
+//! resizable panels, each holding a strip of tabs; a page's view also fills its centre with a
+//! strip of [`Dock::Center`] tabs, where the workspace draws its 3D scene.
+//!
+//! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and a
+//! [`DockLayout`] per view remembers which docks are open and which tab each one shows.
 
 use super::chrome::{tab, tab_bar};
 use super::theme::icons;
@@ -15,9 +20,13 @@ pub enum Dock {
     Right,
     /// Plots and metrics.
     Bottom,
+    /// The middle of a page's own view, between the panels. Always shown; the workspace keeps
+    /// its middle for the 3D scene.
+    Center,
 }
 
 impl Dock {
+    /// The panels, which can be hidden: every dock but [`Dock::Center`].
     pub const ALL: [Dock; 3] = [Dock::Left, Dock::Right, Dock::Bottom];
 
     pub fn name(self) -> &'static str {
@@ -25,7 +34,43 @@ impl Dock {
             Dock::Left => "Left panel",
             Dock::Right => "Right panel",
             Dock::Bottom => "Bottom panel",
+            Dock::Center => "Main area",
         }
+    }
+}
+
+/// Stable identifier of a full-window view in the menu bar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ViewId(pub &'static str);
+
+impl ViewId {
+    /// The 3D scene with the shell's tabs and the pages' workspace tabs around it.
+    pub const WORKSPACE: ViewId = ViewId("workbench:workspace");
+}
+
+/// A full-window view a page adds to the menu bar, before the workspace.
+#[derive(Clone, Debug)]
+pub struct ViewSpec {
+    pub id: ViewId,
+    /// Shown after `icon`, such as "Scenarios".
+    pub title: String,
+    pub icon: super::theme::MaterialIcon,
+    pub hover: String,
+}
+
+impl ViewSpec {
+    pub fn new(id: ViewId, icon: super::theme::MaterialIcon, title: impl Into<String>) -> Self {
+        Self {
+            id,
+            title: title.into(),
+            icon,
+            hover: String::new(),
+        }
+    }
+
+    pub fn hover(mut self, hover: impl Into<String>) -> Self {
+        self.hover = hover.into();
+        self
     }
 }
 
@@ -76,6 +121,8 @@ pub struct TabSpec {
     pub id: TabId,
     pub title: String,
     pub dock: Dock,
+    /// The view it is in: [`ViewId::WORKSPACE`] unless the page moves it to its own.
+    pub view: ViewId,
 }
 
 impl TabSpec {
@@ -84,7 +131,14 @@ impl TabSpec {
             id,
             title: title.into(),
             dock,
+            view: ViewId::WORKSPACE,
         }
+    }
+
+    /// Puts the tab in a page's own `view` instead of the workspace.
+    pub fn in_view(mut self, view: ViewId) -> Self {
+        self.view = view;
+        self
     }
 }
 
@@ -108,7 +162,7 @@ struct DockState {
 /// Which docks are open and which tab each shows.
 #[derive(Clone, Debug)]
 pub struct DockLayout {
-    docks: [DockState; 3],
+    docks: [DockState; 4],
 }
 
 impl Default for DockLayout {
@@ -117,7 +171,7 @@ impl Default for DockLayout {
             open: true,
             selected: None,
         };
-        Self { docks: [state; 3] }
+        Self { docks: [state; 4] }
     }
 }
 
@@ -135,7 +189,8 @@ impl DockLayout {
     }
 
     pub fn set_open(&mut self, dock: Dock, open: bool) {
-        self.state_mut(dock).open = open;
+        // The centre has no panel to hide.
+        self.state_mut(dock).open = open || dock == Dock::Center;
     }
 
     /// Opens `dock` on tab `id`.
@@ -158,7 +213,8 @@ impl DockLayout {
     }
 
     /// Draws `dock` as a resizable panel holding its `tabs`: a tab bar with a hide button, then
-    /// `body` for the active tab. Draws nothing when the dock is closed or empty.
+    /// `body` for the active tab. Draws nothing when the dock is closed or empty. [`Dock::Center`]
+    /// draws its tab bar and body straight into `ui`, with no panel and no hide button.
     ///
     /// Only a clicked tab becomes the dock's selection: falling back to the first tab while the
     /// selected one is not offered changes nothing, so a tab that appears later (Geometry once the
@@ -176,6 +232,21 @@ impl DockLayout {
         let Some(active) = self.active(dock, tabs) else {
             return;
         };
+        let mut clicked = None;
+        if dock == Dock::Center {
+            tab_bar(ui, |ui| {
+                for spec in tabs.iter().filter(|t| t.dock == dock) {
+                    if tab(ui, active == spec.id, &spec.title).clicked() {
+                        clicked = Some(spec.id);
+                    }
+                }
+            });
+            body(ui, clicked.unwrap_or(active));
+            if let Some(id) = clicked {
+                self.state_mut(dock).selected = Some(id);
+            }
+            return;
+        }
         let panel = match dock {
             Dock::Left => egui::Panel::left("workbench:dock_left")
                 .default_size(340.0)
@@ -186,8 +257,8 @@ impl DockLayout {
             Dock::Bottom => egui::Panel::bottom("workbench:dock_bottom")
                 .default_size(240.0)
                 .min_size(140.0),
+            Dock::Center => unreachable!("drawn above"),
         };
-        let mut clicked = None;
         let mut hide = false;
         panel.resizable(true).show(ui, |ui| {
             tab_bar(ui, |ui| {
@@ -270,6 +341,21 @@ mod tests {
         assert!(!layout.is_open(Dock::Bottom));
         layout.focus(Dock::Bottom, C);
         assert!(layout.is_open(Dock::Bottom));
+    }
+
+    #[test]
+    fn the_centre_cannot_be_hidden() {
+        let mut layout = DockLayout::default();
+        layout.set_open(Dock::Center, false);
+        assert!(layout.is_open(Dock::Center));
+        assert!(!Dock::ALL.contains(&Dock::Center));
+    }
+
+    #[test]
+    fn tabs_are_in_the_workspace_unless_moved() {
+        const V: ViewId = ViewId("v");
+        assert_eq!(TabSpec::new(A, "A", Dock::Left).view, ViewId::WORKSPACE);
+        assert_eq!(TabSpec::new(A, "A", Dock::Center).in_view(V).view, V);
     }
 
     #[test]

@@ -21,21 +21,26 @@ use ec_fdtd_scenarios::{
 use gpu_common::{GpuContext, PollMode};
 use visualiser_ui::{
     driver::SimSource, geometry_inspector::SceneGeometry, overlays::SceneOverlay,
-    plot_panel::PolarPlotState, ui::TabId,
+    plot_panel::PolarPlotState,
+    ui::{TabId, ViewId},
 };
 
 use crate::mesh_comparison::MeshChart;
 
 pub use records::{ScenarioRunRecord, ScenarioRunState, SuiteSummary};
 
+/// Everything about the tests: the suite, the focused test, its plots and its family's tab.
+pub const SCENARIOS_VIEW: ViewId = ViewId("tests:scenarios");
 /// Every scenario with its run state, in the left dock.
 pub const SUITE_TAB: TabId = TabId("tests:suite");
 /// The selected scenario's metrics, setup, overlays and parameters, in the right dock.
 pub const FOCUSED_TAB: TabId = TabId("tests:focused");
-/// The selected scenario's live plots, in the bottom dock.
+/// The selected scenario's live plots, in the middle.
 pub const PLOTS_TAB: TabId = TabId("tests:plots");
-/// The terminated line on every mesh, in the bottom dock (mesh scenarios only).
+/// The terminated line on every mesh, in the middle (mesh scenarios only).
 pub const MESH_TAB: TabId = TabId("tests:mesh_comparison");
+/// The selected scenario family's own tab, in the middle (families that declare one).
+pub const FAMILY_TAB: TabId = TabId("tests:family");
 
 const SUITE_MIN_STEPS_PER_FRAME: usize = 64;
 /// Minimum FDTD step before live periodic NTFF lobe/polar refreshes begin.
