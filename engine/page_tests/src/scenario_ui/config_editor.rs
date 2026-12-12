@@ -7,7 +7,6 @@ use ec_fdtd_scenarios::{
     cases::{
         coax_via::CoaxViaSpec,
         coupled_microstrip::{CoupledExcitationMode, CoupledMicrostripSpec},
-        cpml_line::{CpmlLinePulse, CpmlLineSpec},
         lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
         microstrip_z0::MicrostripSpec,
         patch_antenna::PatchAntennaSpec,
@@ -27,7 +26,6 @@ pub(super) fn render_config_editor(ui: &mut egui::Ui, config: &mut ScenarioConfi
         ScenarioConfig::Dipole(c) => render_dipole_editor(ui, c),
         ScenarioConfig::SingleEnded(c) => render_single_ended_editor(ui, c),
         ScenarioConfig::Differential(c) => render_differential_editor(ui, c),
-        ScenarioConfig::CpmlLine(c) => render_cpml_line_editor(ui, c),
         ScenarioConfig::MicrostripZ0(c) => render_microstrip_spec_editor(ui, c),
         ScenarioConfig::CoupledMicrostrip(c) => render_coupled_microstrip_editor(ui, c),
         ScenarioConfig::SteppedImpedance(c) => render_stepped_spec_editor(ui, c),
@@ -231,69 +229,6 @@ fn render_phased_array_editor(ui: &mut egui::Ui, cfg: &mut PhasedArraySpec) {
 
             ui.label("Arc Radius (cells)");
             ui.add(egui::DragValue::new(&mut cfg.arc_radius_cells).range(32..=96));
-            ui.end_row();
-        });
-}
-
-fn render_cpml_line_editor(ui: &mut egui::Ui, cfg: &mut CpmlLineSpec) {
-    egui::Grid::new("cfg:cpml_line")
-        .num_columns(2)
-        .show(ui, |ui| {
-            ui.label("Propagation Axis");
-            egui::ComboBox::from_id_salt("cfg:cpml_line:axis")
-                .selected_text(format!("{:?}", cfg.axis))
-                .show_ui(ui, |ui| {
-                    for axis in Axis3D::ALL {
-                        ui.selectable_value(&mut cfg.axis, axis, format!("{axis:?}"));
-                    }
-                });
-            ui.end_row();
-
-            ui.label("Excitation Pulse");
-            egui::ComboBox::from_id_salt("cfg:cpml_line:pulse")
-                .selected_text(cfg.pulse.label())
-                .show_ui(ui, |ui| {
-                    for pulse in [CpmlLinePulse::GaussianDc, CpmlLinePulse::BipolarZeroDc] {
-                        ui.selectable_value(&mut cfg.pulse, pulse, pulse.label());
-                    }
-                });
-            ui.end_row();
-
-            ui.label("CPML Thickness (cells)");
-            ui.add(egui::DragValue::new(&mut cfg.pml_cells).range(2..=10));
-            ui.end_row();
-
-            ui.label("CPML alpha_factor");
-            ui.add(
-                egui::DragValue::new(&mut cfg.alpha_factor)
-                    .speed(0.0001)
-                    .fixed_decimals(4)
-                    .range(0.0..=0.1),
-            );
-            ui.end_row();
-
-            ui.label("Substrate eps_r");
-            ui.add(
-                egui::DragValue::new(&mut cfg.epsilon_r)
-                    .speed(0.1)
-                    .range(1.0..=16.0),
-            );
-            ui.end_row();
-
-            ui.label("Stop Reflections");
-            ui.add(
-                egui::DragValue::new(&mut cfg.max_reflections)
-                    .speed(0.25)
-                    .range(0.5..=20.0),
-            );
-            ui.end_row();
-
-            ui.label("Energy Spatial Stride");
-            ui.add(egui::DragValue::new(&mut cfg.probe_spatial_stride).range(1..=4));
-            ui.end_row();
-
-            ui.label("Energy Sample Stride");
-            ui.add(egui::DragValue::new(&mut cfg.probe_sample_stride).range(1..=32));
             ui.end_row();
         });
 }

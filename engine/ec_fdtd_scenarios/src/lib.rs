@@ -49,14 +49,14 @@ use ec_fdtd_3d::{
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuStream};
 
 use crate::{
     cases::{
         basic::{DifferentialPairScenario, DipoleScenario, SingleEndedMicrostripScenario},
         coax_via::{CoaxViaPoint, CoaxViaScenario, CoaxViaSpec},
         coupled_microstrip::{CoupledMicrostripScenario, CoupledMicrostripSpec},
-        cpml_line::{CpmlLineScenario, CpmlLineSpec},
+        cpml_line,
         lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
         lumped_load,
         microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
@@ -349,10 +349,7 @@ impl ScenarioId {
         match self {
             Self::Dipole
             | Self::SingleEndedMicrostrip
-            | Self::DifferentialPair
-            | Self::CpmlLineX
-            | Self::CpmlLineY
-            | Self::CpmlLineZ => "1. Core Verification",
+            | Self::DifferentialPair => "1. Core Verification",
             Self::Microstrip50OhmFr4
             | Self::Microstrip33OhmFr4
             | Self::Microstrip80OhmFr4
@@ -382,7 +379,12 @@ impl ScenarioId {
             Self::CoaxVia200um | Self::CoaxVia100um | Self::CoaxVia50um | Self::CoaxVia25um => {
                 "9. Coaxial Via"
             }
-            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+            Self::CpmlLineX
+            | Self::CpmlLineY
+            | Self::CpmlLineZ
+            | Self::LumpedLoad50Ohm
+            | Self::LumpedLoad150Ohm
+            | Self::LumpedLoadPecShort => {
                 unreachable!("declared by its family")
             }
         }
@@ -398,9 +400,6 @@ impl ScenarioId {
             Self::Dipole => "core/dipole",
             Self::SingleEndedMicrostrip => "core/single_ended_microstrip",
             Self::DifferentialPair => "core/differential_pair",
-            Self::CpmlLineX => "core/cpml_line_x",
-            Self::CpmlLineY => "core/cpml_line_y",
-            Self::CpmlLineZ => "core/cpml_line_z",
             Self::Microstrip50OhmFr4 => "microstrip/fr4_50ohm",
             Self::Microstrip33OhmFr4 => "microstrip/fr4_33ohm",
             Self::Microstrip80OhmFr4 => "microstrip/fr4_80ohm",
@@ -433,7 +432,12 @@ impl ScenarioId {
             Self::CoaxVia100um => "coax_via/cells_100um",
             Self::CoaxVia50um => "coax_via/cells_50um",
             Self::CoaxVia25um => "coax_via/cells_25um",
-            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+            Self::CpmlLineX
+            | Self::CpmlLineY
+            | Self::CpmlLineZ
+            | Self::LumpedLoad50Ohm
+            | Self::LumpedLoad150Ohm
+            | Self::LumpedLoadPecShort => {
                 unreachable!("declared by its family")
             }
         }
@@ -457,9 +461,6 @@ impl ScenarioId {
             Self::Dipole => "Free-Space Dipole (CPML)",
             Self::SingleEndedMicrostrip => "Single-Ended Microstrip",
             Self::DifferentialPair => "Differential Microstrip Pair",
-            Self::CpmlLineX => "CPML Decay: X-Axis Line",
-            Self::CpmlLineY => "CPML Decay: Y-Axis Line",
-            Self::CpmlLineZ => "CPML Decay: Z-Axis Line",
             Self::Microstrip50OhmFr4 => "Microstrip Z0: 50 Ω FR-4",
             Self::Microstrip33OhmFr4 => "Microstrip Z0: 33 Ω FR-4",
             Self::Microstrip80OhmFr4 => "Microstrip Z0: 80 Ω FR-4",
@@ -492,7 +493,12 @@ impl ScenarioId {
             Self::CoaxVia100um => "Coaxial Via: 0.1 mm cells (4 across the barrel)",
             Self::CoaxVia50um => "Coaxial Via: 0.05 mm cells (8 across the barrel)",
             Self::CoaxVia25um => "Coaxial Via: 0.025 mm cells (16 across the barrel)",
-            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+            Self::CpmlLineX
+            | Self::CpmlLineY
+            | Self::CpmlLineZ
+            | Self::LumpedLoad50Ohm
+            | Self::LumpedLoad150Ohm
+            | Self::LumpedLoadPecShort => {
                 unreachable!("declared by its family")
             }
         }
@@ -531,9 +537,6 @@ impl ScenarioId {
                 },
                 ..DifferentialPairConfig::default()
             }),
-            Self::CpmlLineX => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::X)),
-            Self::CpmlLineY => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::Y)),
-            Self::CpmlLineZ => ScenarioConfig::CpmlLine(CpmlLineSpec::along_axis(Axis3D::Z)),
             Self::Microstrip50OhmFr4 => {
                 ScenarioConfig::MicrostripZ0(MicrostripSpec::fr4_standard_50ohm())
             }
@@ -608,7 +611,12 @@ impl ScenarioId {
             Self::CoaxVia100um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[1])),
             Self::CoaxVia50um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[2])),
             Self::CoaxVia25um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[3])),
-            Self::LumpedLoad50Ohm | Self::LumpedLoad150Ohm | Self::LumpedLoadPecShort => {
+            Self::CpmlLineX
+            | Self::CpmlLineY
+            | Self::CpmlLineZ
+            | Self::LumpedLoad50Ohm
+            | Self::LumpedLoad150Ohm
+            | Self::LumpedLoadPecShort => {
                 unreachable!("declared by its family")
             }
         }
@@ -617,8 +625,11 @@ impl ScenarioId {
     /// The family [`Variant`](family::Variant) declaring this scenario, once its family is
     /// declared through [`family::ScenarioFamily`].
     pub fn variant(self) -> Option<&'static dyn AnyVariant> {
-        use lumped_load as ll;
+        use {cpml_line as cpml, lumped_load as ll};
         Some(match self {
+            Self::CpmlLineX => &cpml::ALONG_X,
+            Self::CpmlLineY => &cpml::ALONG_Y,
+            Self::CpmlLineZ => &cpml::ALONG_Z,
             Self::LumpedLoad50Ohm => &ll::MATCHED_50OHM,
             Self::LumpedLoad150Ohm => &ll::MISMATCHED_150OHM,
             Self::LumpedLoadPecShort => &ll::PEC_SHORT,
@@ -639,7 +650,9 @@ impl ScenarioId {
 
 /// Every scenario declared through a [`family::ScenarioFamily`], in catalogue order.
 pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
-    family::entries::<lumped_load::LumpedLoad>().collect()
+    family::entries::<cpml_line::CpmlLine>()
+        .chain(family::entries::<lumped_load::LumpedLoad>())
+        .collect()
 }
 
 /// Editable configuration enum covering every built-in scenario family.
@@ -648,7 +661,6 @@ pub enum ScenarioConfig {
     Dipole(DipoleConfig),
     SingleEnded(SingleEndedPairConfig),
     Differential(DifferentialPairConfig),
-    CpmlLine(CpmlLineSpec),
     MicrostripZ0(MicrostripSpec),
     CoupledMicrostrip(CoupledMicrostripSpec),
     SteppedImpedance(SteppedMicrostripSpec),
@@ -715,7 +727,6 @@ impl ScenarioConfig {
             Self::TerminatedLine(c) => scene!(c.compile()),
             Self::CoaxVia(c) => scene!(c.compile()),
             Self::Dipole(_)
-            | Self::CpmlLine(_)
             | Self::LumpedRc(_)
             | Self::LumpedLc(_)
             | Self::PhasedArray(_) => return None,
@@ -739,10 +750,6 @@ impl ScenarioConfig {
             }
             Self::Differential(c) => {
                 let (s, sc) = DifferentialPairScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::CpmlLine(c) => {
-                let (s, sc) = CpmlLineScenario::build(stream, c)?;
                 (s, Box::new(sc))
             }
             Self::MicrostripZ0(c) => {

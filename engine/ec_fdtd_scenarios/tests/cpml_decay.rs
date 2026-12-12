@@ -70,20 +70,3 @@ async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
         );
     }
 }
-
-#[pollster::test]
-async fn cpml_line_xyz_scenarios_pass_unified_evaluator() {
-    let ctx = get_test_context().await;
-    for id in [
-        ScenarioId::CpmlLineX,
-        ScenarioId::CpmlLineY,
-        ScenarioId::CpmlLineZ,
-    ] {
-        let mut built = id
-            .default_config()
-            .build(ctx.clone())
-            .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
-        let (_, report) = built.run_to_stop().await;
-        report.assert_all_passed(id.label());
-    }
-}

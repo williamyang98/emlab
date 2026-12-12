@@ -17,7 +17,7 @@ use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::substrate;
 use crate::{
     CompiledScene, steps_for,
-    family::{BenchDecl, Expect, LiveRun, Pending, ScenarioFamily, Tier, Variant},
+    family::{BenchDecl, Cx, Expect, LiveRun, Pending, ScenarioFamily, Tier, Variant},
     report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
         Complex64, bipolar_gaussian_pulse_timed, compute_port_spectrum, median,
@@ -367,18 +367,21 @@ pub struct LumpedLoad;
 pub static MATCHED_50OHM: Variant<LumpedLoad> = Variant {
     slug: "lumped/load_50ohm",
     label: "Lumped Load: 50 Ω Matched",
+    brief: "50 Ω lumped matched load on a 50 Ω PEC line",
     spec: LumpedLoadSpec::matched_50ohm,
 };
 
 pub static MISMATCHED_150OHM: Variant<LumpedLoad> = Variant {
     slug: "lumped/load_150ohm",
     label: "Lumped Load: 150 Ω Mismatched",
+    brief: "150 Ω lumped mismatched load",
     spec: LumpedLoadSpec::mismatched_150ohm,
 };
 
 pub static PEC_SHORT: Variant<LumpedLoad> = Variant {
     slug: "lumped/load_pec_short",
     label: "Lumped Load: PEC Short",
+    brief: "PEC short termination",
     spec: LumpedLoadSpec::pec_short,
 };
 
@@ -446,7 +449,8 @@ impl ScenarioFamily for LumpedLoad {
         LumpedLoadScenario::build(stream, spec.clone())
     }
 
-    fn info(spec: &LumpedLoadSpec, run: &LumpedLoadScenario) -> Vec<InfoRow> {
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, run) = (cx.spec, cx.run);
         vec![
             InfoRow::new(
                 "Source port",
@@ -473,11 +477,8 @@ impl ScenarioFamily for LumpedLoad {
         vec![check.reference(expected)]
     }
 
-    fn measure(
-        _spec: &LumpedLoadSpec,
-        run: &LumpedLoadScenario,
-        dt: f64,
-    ) -> Result<LumpedLoadMeasured, Pending> {
+    fn measure(cx: Cx<'_, Self>) -> Result<LumpedLoadMeasured, Pending> {
+        let (run, dt) = (cx.run, cx.dt);
         let samples = run.port1.extract_vi_from_history().0.len();
         if samples < MIN_SAMPLES {
             return Err(Pending(format!(
@@ -499,12 +500,8 @@ impl ScenarioFamily for LumpedLoad {
         })
     }
 
-    fn plots(
-        spec: &LumpedLoadSpec,
-        run: &LumpedLoadScenario,
-        dt: f64,
-        measured: Option<&LumpedLoadMeasured>,
-    ) -> Vec<PlotData> {
+    fn plots(cx: Cx<'_, Self>, measured: Option<&LumpedLoadMeasured>) -> Vec<PlotData> {
+        let (spec, run, dt) = (cx.spec, cx.run, cx.dt);
         let (v, i) = run.port1.extract_vi_from_history();
         let t_ps = |t: usize| (t as f64) * dt * 1e12;
         let mut plots = vec![PlotData {
@@ -543,12 +540,12 @@ impl ScenarioFamily for LumpedLoad {
         plots
     }
 
-    fn summary(spec: &LumpedLoadSpec, m: &LumpedLoadMeasured) -> String {
+    fn summary(cx: Cx<'_, Self>, m: &LumpedLoadMeasured) -> String {
         format!(
             "{}: |Γ|={:.3} vs {:.3} ({} steps)",
-            spec.load.label(),
+            cx.spec.load.label(),
             m.gamma_median,
-            spec.expected_gamma(),
+            cx.spec.expected_gamma(),
             m.samples
         )
     }

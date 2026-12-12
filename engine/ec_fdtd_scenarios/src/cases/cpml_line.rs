@@ -19,8 +19,9 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use ndarray::s;
 
 use crate::{
-    Scenario, reflection_steps,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
+    reflection_steps,
+    report::{InfoRow, PlotData, PlotSeries},
 };
 
 const CPML_LINE_PULSE_STEPS: usize = 181;
@@ -229,15 +230,7 @@ impl CpmlLineScenario {
     }
 }
 
-impl Scenario for CpmlLineScenario {
-    fn title(&self) -> String {
-        format!("CPML Decay: {:?}-Axis Line", self.spec.axis)
-    }
-
-    fn description(&self) -> &'static str {
-        "Single-ended FR-4 microstrip extending into both CPML ends along X, Y, or Z to verify full energy absorption with zero boundary lingering or rebound."
-    }
-
+impl LiveRun for CpmlLineScenario {
     fn suggested_z_slice(&self) -> usize {
         match self.spec.axis {
             Axis3D::X | Axis3D::Y => 13,
@@ -288,180 +281,280 @@ impl Scenario for CpmlLineScenario {
             CpmlLinePulse::BipolarZeroDc => -arg * (-0.5 * arg * arg).exp(),
         }
     }
+}
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
-        let int_v_hist = self.int_v.history();
-        let int_i_hist = self.int_i.history();
-        let all_v_hist = self.all_v.history();
-        let n = int_v_hist.len().min(int_i_hist.len()).min(all_v_hist.len());
-        let size = self.spec.grid_size();
-        let target_steps = self.recommended_steps();
+// ---------------------------------------------------------------------------------------------
+// The family: its variants, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
 
-        let (min_int_db, min_late_db, min_all_db) = match self.spec.pulse {
+/// A microstrip running into the CPML at both ends, along one axis.
+pub struct CpmlLine;
+
+pub static ALONG_X: Variant<CpmlLine> = Variant {
+    slug: "core/cpml_line_x",
+    label: "CPML Decay: X-Axis Line",
+    brief: "FR-4 microstrip into ±X CPML: full E/H decay & zero rebound",
+    spec: || CpmlLineSpec::along_axis(Axis3D::X),
+};
+
+pub static ALONG_Y: Variant<CpmlLine> = Variant {
+    slug: "core/cpml_line_y",
+    label: "CPML Decay: Y-Axis Line",
+    brief: "FR-4 microstrip into ±Y CPML: full E/H decay & zero rebound",
+    spec: || CpmlLineSpec::along_axis(Axis3D::Y),
+};
+
+pub static ALONG_Z: Variant<CpmlLine> = Variant {
+    slug: "core/cpml_line_z",
+    label: "CPML Decay: Z-Axis Line",
+    brief: "FR-4 microstrip into ±Z CPML: full E/H decay & zero rebound",
+    spec: || CpmlLineSpec::along_axis(Axis3D::Z),
+};
+
+/// Energy samples needed before the decay can be read.
+const MIN_SAMPLES: usize = 5;
+
+/// The line's energy decay, each in dB relative to its peak.
+#[derive(Clone, Debug)]
+pub struct CpmlLineMeasured {
+    pub all_finite: bool,
+    /// Interior `E` and `H` energy at the last sample.
+    pub interior_e_db: f64,
+    pub interior_h_db: f64,
+    /// The largest interior `E` energy over the last quarter of the run: a CPML rebound.
+    pub late_max_db: f64,
+    /// `E` energy over the whole domain, CPML included, at the last sample.
+    pub domain_e_db: f64,
+    /// `[step, dB]` curves.
+    pub interior_e: Vec<[f64; 2]>,
+    pub interior_h: Vec<[f64; 2]>,
+    pub domain_e: Vec<[f64; 2]>,
+}
+
+impl CpmlLineSpec {
+    /// How far the interior energy must decay, the most a late rebound may reach, and how far
+    /// the whole domain's energy must decay (dB). A zero-DC pulse leaves no slow tail in the
+    /// CPML, so it is held to much deeper decay.
+    fn decay_limits_db(&self) -> (f64, f64, f64) {
+        match self.pulse {
             CpmlLinePulse::GaussianDc => (-50.0, -45.0, -38.0),
             CpmlLinePulse::BipolarZeroDc => (-80.0, -65.0, -70.0),
-        };
+        }
+    }
+}
 
-        let info = vec![
-            InfoRow::new("Axis", format!("{:?}-axis propagation", self.spec.axis)),
+impl ScenarioFamily for CpmlLine {
+    type Spec = CpmlLineSpec;
+    type Run = CpmlLineScenario;
+    type Measured = CpmlLineMeasured;
+
+    const NAMESPACE: &'static str = "core";
+    const CATEGORY: &'static str = "1. Core Verification";
+    const DESCRIPTION: &'static str = "Single-ended FR-4 microstrip extending into both CPML ends along X, Y, or Z to verify full energy absorption with zero boundary lingering or rebound.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<CpmlLine>; 3] = [&ALONG_X, &ALONG_Y, &ALONG_Z];
+        &VARIANTS
+    }
+
+    fn title(spec: &CpmlLineSpec) -> String {
+        format!("CPML Decay: {:?}-Axis Line", spec.axis)
+    }
+
+    fn build(spec: &CpmlLineSpec, stream: GpuStream) -> Result<(Simulation, CpmlLineScenario), String> {
+        CpmlLineScenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let spec = cx.spec;
+        let size = spec.grid_size();
+        vec![
+            InfoRow::new("Axis", format!("{:?}-axis propagation", spec.axis)),
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
-            InfoRow::new("Pulse", self.spec.pulse.label().to_owned()),
+            InfoRow::new("Pulse", spec.pulse.label().to_owned()),
             InfoRow::new(
                 "CPML",
                 format!(
                     "{} cells, alpha_factor={:.4}",
-                    self.spec.pml_cells, self.spec.alpha_factor
+                    spec.pml_cells, spec.alpha_factor
                 ),
             ),
             InfoRow::new(
                 "Probe Stride",
                 format!(
                     "spatial {}³, temporal every {} step(s)",
-                    self.spec.probe_spatial_stride, self.spec.probe_sample_stride
+                    spec.probe_spatial_stride, spec.probe_sample_stride
                 ),
             ),
-        ];
+        ]
+    }
 
-        if n < 5 {
-            return Report {
-                summary: format!(
-                    "Launching pulse along {:?}-axis ({current_step}/{target_steps})...",
-                    self.spec.axis
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Fields finite", "All finite"),
-                    MetricCheck::pending("Interior E decay", format!("< {min_int_db:.0} dB")),
-                    MetricCheck::pending("Interior H decay", format!("< {min_int_db:.0} dB")),
-                    MetricCheck::pending("No late CPML rebound", format!("< {min_late_db:.0} dB")),
-                ],
-                plots: Vec::new(),
-            };
+    fn expectations(spec: &CpmlLineSpec) -> Vec<Expect<CpmlLineMeasured>> {
+        let (interior, late, domain) = spec.decay_limits_db();
+        let db = |e: Expect<CpmlLineMeasured>| e.digits(1).unit("dB");
+        vec![
+            Expect::holds("Fields finite", |m: &CpmlLineMeasured| m.all_finite).live(),
+            db(Expect::below("Interior E decay", |m| m.interior_e_db, interior)),
+            db(Expect::below("Interior H decay", |m| m.interior_h_db, interior)),
+            db(Expect::below("No late CPML rebound", |m| m.late_max_db, late)),
+            db(Expect::below("Full-domain E decay", |m| m.domain_e_db, domain)),
+        ]
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<CpmlLineMeasured, Pending> {
+        let run = cx.run;
+        let (int_v, int_i, all_v) = (run.int_v.history(), run.int_i.history(), run.all_v.history());
+        let n = int_v.len().min(int_i.len()).min(all_v.len());
+        if n < MIN_SAMPLES {
+            return Err(Pending(format!(
+                "Launching pulse along {:?}-axis ({}/{})...",
+                cx.spec.axis,
+                cx.step,
+                run.recommended_steps()
+            )));
         }
 
-        let mut all_finite = true;
-        let mut int_v = Vec::with_capacity(n);
-        let mut int_i = Vec::with_capacity(n);
-        let mut all_v = Vec::with_capacity(n);
-        let mut steps_axis = Vec::with_capacity(n);
-        let mut pk_int_v = 1e-30f64;
-        let mut pk_int_i = 1e-30f64;
-        let mut pk_all_v = 1e-30f64;
-
-        for r in 0..n {
-            let v_vec = int_v_hist[r].value;
-            let i_vec = int_i_hist[r].value;
-            let a_vec = all_v_hist[r].value;
-            let ev = (v_vec.x as f64) + (v_vec.y as f64) + (v_vec.z as f64);
-            let ei = (i_vec.x as f64) + (i_vec.y as f64) + (i_vec.z as f64);
-            let av = (a_vec.x as f64) + (a_vec.y as f64) + (a_vec.z as f64);
-            if !ev.is_finite() || !ei.is_finite() || !av.is_finite() {
-                all_finite = false;
-            }
-            pk_int_v = pk_int_v.max(ev);
-            pk_int_i = pk_int_i.max(ei);
-            pk_all_v = pk_all_v.max(av);
-            int_v.push(ev);
-            int_i.push(ei);
-            all_v.push(av);
-            steps_axis.push((int_v_hist[r].time / dt).round());
-        }
-
-        let to_db = |val: f64, pk: f64| 10.0 * (val.max(1e-30) / pk).log10();
-        let int_v_pts: Vec<[f64; 2]> = int_v
+        let total = |v: cgmath::Vector3<f32>| (v.x as f64) + (v.y as f64) + (v.z as f64);
+        let int_e: Vec<f64> = int_v[..n].iter().map(|s| total(s.value)).collect();
+        let int_h: Vec<f64> = int_i[..n].iter().map(|s| total(s.value)).collect();
+        let dom_e: Vec<f64> = all_v[..n].iter().map(|s| total(s.value)).collect();
+        let steps: Vec<f64> = int_v[..n].iter().map(|s| (s.time / cx.dt).round()).collect();
+        let all_finite = [&int_e, &int_h, &dom_e]
             .iter()
-            .zip(steps_axis.iter())
-            .map(|(&v, &s)| [s, to_db(v, pk_int_v)])
-            .collect();
-        let int_i_pts: Vec<[f64; 2]> = int_i
-            .iter()
-            .zip(steps_axis.iter())
-            .map(|(&v, &s)| [s, to_db(v, pk_int_i)])
-            .collect();
-        let all_v_pts: Vec<[f64; 2]> = all_v
-            .iter()
-            .zip(steps_axis.iter())
-            .map(|(&v, &s)| [s, to_db(v, pk_all_v)])
-            .collect();
+            .all(|curve| curve.iter().all(|v| v.is_finite()));
 
-        let final_int_v_db = int_v_pts.last().map_or(0.0, |p| p[1]);
-        let final_int_i_db = int_i_pts.last().map_or(0.0, |p| p[1]);
-        let final_all_v_db = all_v_pts.last().map_or(0.0, |p| p[1]);
-
-        let late_start = (n * 3) / 4;
-        let late_max_int_v = int_v[late_start..]
-            .iter()
-            .copied()
-            .fold(1e-30f64, f64::max);
-        let late_max_db = to_db(late_max_int_v, pk_int_v);
-
-        let done = current_step >= target_steps;
-        let eval_or_wait = |name: &str, val_db: f64, thresh_db: f64| -> MetricCheck {
-            if !done {
-                MetricCheck::pending(
-                    name,
-                    format!(
-                        "< {thresh_db:.0} dB (now {val_db:.1} dB at {current_step}/{target_steps})"
-                    ),
-                )
-            } else {
-                MetricCheck::evaluated(
-                    name,
-                    format!("{val_db:.1} dB"),
-                    format!("< {thresh_db:.0} dB"),
-                    format!("{:+.1} dB margin", thresh_db - val_db),
-                    val_db < thresh_db,
-                )
-            }
+        let peak = |curve: &[f64]| curve.iter().copied().fold(1e-30f64, f64::max);
+        let to_db = |v: f64, pk: f64| 10.0 * (v.max(1e-30) / pk).log10();
+        let in_db = |curve: &[f64]| -> Vec<[f64; 2]> {
+            let pk = peak(curve);
+            steps
+                .iter()
+                .zip(curve)
+                .map(|(&s, &v)| [s, to_db(v, pk)])
+                .collect()
         };
+        let (interior_e, interior_h, domain_e) = (in_db(&int_e), in_db(&int_h), in_db(&dom_e));
+        let last = |curve: &[[f64; 2]]| curve.last().map_or(0.0, |p| p[1]);
+        let late_max_db = to_db(peak(&int_e[(n * 3) / 4..]), peak(&int_e));
 
-        let metrics = vec![
-            MetricCheck::evaluated(
-                "Fields finite",
-                if all_finite { "Yes" } else { "NaN/Inf" },
-                "All finite",
-                if all_finite {
-                    "0 non-finite"
-                } else {
-                    "diverged"
-                },
-                all_finite,
-            ),
-            eval_or_wait("Interior E decay", final_int_v_db, min_int_db),
-            eval_or_wait("Interior H decay", final_int_i_db, min_int_db),
-            eval_or_wait("No late CPML rebound", late_max_db, min_late_db),
-            eval_or_wait("Full-domain E decay", final_all_v_db, min_all_db),
-        ];
+        Ok(CpmlLineMeasured {
+            all_finite,
+            interior_e_db: last(&interior_e),
+            interior_h_db: last(&interior_h),
+            late_max_db,
+            domain_e_db: last(&domain_e),
+            interior_e,
+            interior_h,
+            domain_e,
+        })
+    }
 
-        let plots = vec![
-            PlotData {
-                title: "Interior E & H Energy Decay (dB)".to_owned(),
-                x_label: "Step".to_owned(),
-                y_label: "Energy (dB rel. peak)".to_owned(),
-                series: vec![
-                    PlotSeries::solid("Interior E (Vx²+Vy²+Vz²)", int_v_pts.clone()),
-                    PlotSeries::dashed("Interior H (Ix²+Iy²+Iz²)", int_i_pts),
+    /// The decay counts once the pulse and its reflections have had their recommended run.
+    fn settled(cx: Cx<'_, Self>, _m: &CpmlLineMeasured) -> bool {
+        cx.step >= cx.run.recommended_steps()
+    }
+
+    fn plots(_cx: Cx<'_, Self>, measured: Option<&CpmlLineMeasured>) -> Vec<PlotData> {
+        let Some(m) = measured else {
+            return Vec::new();
+        };
+        let energy_plot = |title: &str, series| PlotData {
+            title: title.to_owned(),
+            x_label: "Step".to_owned(),
+            y_label: "Energy (dB rel. peak)".to_owned(),
+            series,
+        };
+        vec![
+            energy_plot(
+                "Interior E & H Energy Decay (dB)",
+                vec![
+                    PlotSeries::solid("Interior E (Vx²+Vy²+Vz²)", m.interior_e.clone()),
+                    PlotSeries::dashed("Interior H (Ix²+Iy²+Iz²)", m.interior_h.clone()),
                 ],
-            },
-            PlotData {
-                title: "Interior vs Full-Domain E Energy (dB)".to_owned(),
-                x_label: "Step".to_owned(),
-                y_label: "Energy (dB rel. peak)".to_owned(),
-                series: vec![
-                    PlotSeries::solid("Interior E", int_v_pts),
-                    PlotSeries::dashed("Full Domain E (incl. CPML)", all_v_pts),
-                ],
-            },
-        ];
-
-        Report {
-            summary: format!(
-                "{:?}-axis CPML decay ({current_step}/{target_steps} steps, E_int={final_int_v_db:.1} dB, H_int={final_int_i_db:.1} dB, E_all={final_all_v_db:.1} dB)",
-                self.spec.axis
             ),
-            info,
-            metrics,
-            plots,
-        }
+            energy_plot(
+                "Interior vs Full-Domain E Energy (dB)",
+                vec![
+                    PlotSeries::solid("Interior E", m.interior_e.clone()),
+                    PlotSeries::dashed("Full Domain E (incl. CPML)", m.domain_e.clone()),
+                ],
+            ),
+        ]
+    }
+
+    fn summary(cx: Cx<'_, Self>, m: &CpmlLineMeasured) -> String {
+        format!(
+            "{:?}-axis CPML decay ({}/{} steps, E_int={:.1} dB, H_int={:.1} dB, E_all={:.1} dB)",
+            cx.spec.axis,
+            cx.step,
+            cx.run.recommended_steps(),
+            m.interior_e_db,
+            m.interior_h_db,
+            m.domain_e_db
+        )
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(cfg: &mut CpmlLineSpec, ui: &mut egui::Ui) {
+        egui::Grid::new("cfg:cpml_line")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Propagation Axis");
+                egui::ComboBox::from_id_salt("cfg:cpml_line:axis")
+                    .selected_text(format!("{:?}", cfg.axis))
+                    .show_ui(ui, |ui| {
+                        for axis in Axis3D::ALL {
+                            ui.selectable_value(&mut cfg.axis, axis, format!("{axis:?}"));
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Excitation Pulse");
+                egui::ComboBox::from_id_salt("cfg:cpml_line:pulse")
+                    .selected_text(cfg.pulse.label())
+                    .show_ui(ui, |ui| {
+                        for pulse in [CpmlLinePulse::GaussianDc, CpmlLinePulse::BipolarZeroDc] {
+                            ui.selectable_value(&mut cfg.pulse, pulse, pulse.label());
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("CPML Thickness (cells)");
+                ui.add(egui::DragValue::new(&mut cfg.pml_cells).range(2..=10));
+                ui.end_row();
+
+                ui.label("CPML alpha_factor");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.alpha_factor)
+                        .speed(0.0001)
+                        .fixed_decimals(4)
+                        .range(0.0..=0.1),
+                );
+                ui.end_row();
+
+                ui.label("Substrate eps_r");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.epsilon_r)
+                        .speed(0.1)
+                        .range(1.0..=16.0),
+                );
+                ui.end_row();
+
+                ui.label("Stop Reflections");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.max_reflections)
+                        .speed(0.25)
+                        .range(0.5..=20.0),
+                );
+                ui.end_row();
+
+                ui.label("Energy Spatial Stride");
+                ui.add(egui::DragValue::new(&mut cfg.probe_spatial_stride).range(1..=4));
+                ui.end_row();
+
+                ui.label("Energy Sample Stride");
+                ui.add(egui::DragValue::new(&mut cfg.probe_sample_stride).range(1..=32));
+                ui.end_row();
+            });
     }
 }

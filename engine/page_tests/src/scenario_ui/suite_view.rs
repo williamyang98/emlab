@@ -308,15 +308,6 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::Dipole => "3D dipole radiation & full interior CPML energy absorption",
         ScenarioId::SingleEndedMicrostrip => "Guided wave confinement under copper trace",
         ScenarioId::DifferentialPair => "Anti-symmetric +/- pair & midplane virtual ground",
-        ScenarioId::CpmlLineX => {
-            "FR-4 microstrip into ±X CPML: verifies full E/H decay & zero rebound"
-        }
-        ScenarioId::CpmlLineY => {
-            "FR-4 microstrip into ±Y CPML: verifies full E/H decay & zero rebound"
-        }
-        ScenarioId::CpmlLineZ => {
-            "FR-4 microstrip into ±Z CPML: verifies full E/H decay & zero rebound"
-        }
         ScenarioId::Microstrip50OhmFr4 => {
             "Volumetric 50 Ω FR-4 line: Z0, eps_eff & matched S-params (900 steps)"
         }
@@ -398,6 +389,11 @@ fn scenario_brief_hint(id: ScenarioId) -> &'static str {
         ScenarioId::CoaxVia50um => "L1→L4 caged via, 0.05 mm cells: via Z0, TDR & S-params",
         ScenarioId::CoaxVia25um => "L1→L4 caged via, 0.025 mm cells: via Z0, TDR & S-params",
         // Declared through a family: shown from `ScenarioId::brief`.
-        ScenarioId::LumpedLoad50Ohm | ScenarioId::LumpedLoad150Ohm | ScenarioId::LumpedLoadPecShort => "",
+        ScenarioId::CpmlLineX
+        | ScenarioId::CpmlLineY
+        | ScenarioId::CpmlLineZ
+        | ScenarioId::LumpedLoad50Ohm
+        | ScenarioId::LumpedLoad150Ohm
+        | ScenarioId::LumpedLoadPecShort => "",
     }
 }

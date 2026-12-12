@@ -69,26 +69,54 @@ impl Bound {
             }
     }
 
-    /// Such as `< 0.150` or `0.500 (±0.080)`, to `digits` decimals.
-    pub fn describe(self, digits: usize) -> String {
-        match self {
+    /// Such as `< 0.150`, `0.500 (±0.080)` or `< -50.0 dB`, to `digits` decimals.
+    pub fn describe(self, digits: usize, unit: &str) -> String {
+        let text = match self {
             Self::Below(max) => format!("< {max:.digits$}"),
             Self::Above(min) => format!("> {min:.digits$}"),
             Self::Near { target, tol } => format!("{target:.digits$} (±{tol:.digits$})"),
             Self::Within { lo, hi } => format!("{lo:.digits$} – {hi:.digits$}"),
+        };
+        with_unit(text, unit)
+    }
+
+    /// How far inside the bound `v` is (negative outside), for one-sided bounds.
+    fn margin(self, v: f64) -> Option<f64> {
+        match self {
+            Self::Below(max) => Some(max - v),
+            Self::Above(min) => Some(v - min),
+            Self::Near { .. } | Self::Within { .. } => None,
         }
     }
 }
 
-/// One declared check: a value read from the family's measurements and the [`Bound`] it must
-/// fall in. It becomes one [`MetricCheck`] in the report.
+fn with_unit(text: String, unit: &str) -> String {
+    if unit.is_empty() {
+        text
+    } else {
+        format!("{text} {unit}")
+    }
+}
+
+/// What an [`Expect`] reads from the measurements.
+pub enum Value<M> {
+    Number(fn(&M) -> f64, Bound),
+    /// Passes when `true`, such as "every field is finite".
+    Flag(fn(&M) -> bool),
+}
+
+/// One declared check: a value read from the family's measurements and what it must be. It
+/// becomes one [`MetricCheck`] in the report.
 pub struct Expect<M> {
     pub name: String,
-    pub value: fn(&M) -> f64,
-    pub bound: Bound,
-    /// What the value is compared to in the error column (`Δ = value - reference`).
+    pub value: Value<M>,
+    /// What a number is compared to in the error column (`Δ = value - reference`); a one-sided
+    /// bound without one shows its margin.
     pub reference: Option<f64>,
     pub digits: usize,
+    pub unit: &'static str,
+    /// Checked even while the run is not [`settled`](ScenarioFamily::settled) yet.
+    pub live: bool,
 }
 
 impl<M> Expect<M> {
@@ -99,10 +127,11 @@ impl<M> Expect<M> {
         };
         Self {
             name: name.into(),
-            value,
-            bound,
+            value: Value::Number(value, bound),
             reference,
             digits: 3,
+            unit: "",
+            live: false,
         }
     }
 
@@ -122,6 +151,18 @@ impl<M> Expect<M> {
         Self::new(name, value, Bound::Within { lo, hi })
     }
 
+    /// Passes when `holds` is true.
+    pub fn holds(name: impl Into<String>, holds: fn(&M) -> bool) -> Self {
+        Self {
+            name: name.into(),
+            value: Value::Flag(holds),
+            reference: None,
+            digits: 0,
+            unit: "",
+            live: false,
+        }
+    }
+
     /// Shows `Δ` against `reference` in the error column.
     pub fn reference(mut self, reference: f64) -> Self {
         self.reference = Some(reference);
@@ -133,29 +174,81 @@ impl<M> Expect<M> {
         self
     }
 
-    /// Such as `Reflection |Γ| < 0.150`.
+    pub fn unit(mut self, unit: &'static str) -> Self {
+        self.unit = unit;
+        self
+    }
+
+    /// Checks it as soon as it can be measured, before the run settles.
+    pub fn live(mut self) -> Self {
+        self.live = true;
+        self
+    }
+
+    fn expected(&self) -> String {
+        match self.value {
+            Value::Number(_, bound) => bound.describe(self.digits, self.unit),
+            Value::Flag(_) => "yes".to_owned(),
+        }
+    }
+
+    /// Such as `Reflection |Γ| < 0.150`, or the name alone for a flag.
     pub fn describe(&self) -> String {
-        format!("{} {}", self.name, self.bound.describe(self.digits))
+        match self.value {
+            Value::Number(..) => format!("{} {}", self.name, self.expected()),
+            Value::Flag(_) => self.name.clone(),
+        }
     }
 
     pub fn pending(&self) -> MetricCheck {
-        MetricCheck::pending(self.name.clone(), self.bound.describe(self.digits))
+        MetricCheck::pending(self.name.clone(), self.expected())
+    }
+
+    /// Pending, showing what it reads now.
+    pub fn pending_at(&self, m: &M) -> MetricCheck {
+        let now = match self.value {
+            Value::Number(value, _) => self.number(value(m)),
+            Value::Flag(holds) => (if holds(m) { "yes" } else { "no" }).to_owned(),
+        };
+        MetricCheck::pending(self.name.clone(), format!("{} (now {now})", self.expected()))
+    }
+
+    fn number(&self, v: f64) -> String {
+        let d = self.digits;
+        with_unit(format!("{v:.d$}"), self.unit)
     }
 
     pub fn check(&self, m: &M) -> MetricCheck {
-        let v = (self.value)(m);
-        let d = self.digits;
-        let error = match self.reference {
-            Some(r) => format!("Δ = {:+.d$}", v - r),
-            None => String::new(),
-        };
-        MetricCheck::evaluated(
-            self.name.clone(),
-            format!("{v:.d$}"),
-            self.bound.describe(d),
-            error,
-            self.bound.contains(v),
-        )
+        match self.value {
+            Value::Number(value, bound) => {
+                let v = value(m);
+                let d = self.digits;
+                let error = match (self.reference, bound.margin(v)) {
+                    (Some(r), _) => with_unit(format!("Δ = {:+.d$}", v - r), self.unit),
+                    (None, Some(margin)) => {
+                        format!("{} margin", with_unit(format!("{margin:+.d$}"), self.unit))
+                    }
+                    (None, None) => String::new(),
+                };
+                MetricCheck::evaluated(
+                    self.name.clone(),
+                    self.number(v),
+                    self.expected(),
+                    error,
+                    bound.contains(v),
+                )
+            }
+            Value::Flag(holds) => {
+                let ok = holds(m);
+                MetricCheck::evaluated(
+                    self.name.clone(),
+                    if ok { "yes" } else { "no" },
+                    "yes",
+                    "",
+                    ok,
+                )
+            }
+        }
     }
 }
 
@@ -223,7 +316,7 @@ pub trait ScenarioFamily: Sized + 'static {
     fn build(spec: &Self::Spec, stream: GpuStream) -> Result<(Simulation, Self::Run), String>;
 
     /// Setup rows shown beside the metrics.
-    fn info(_spec: &Self::Spec, _run: &Self::Run) -> Vec<InfoRow> {
+    fn info(_cx: Cx<'_, Self>) -> Vec<InfoRow> {
         Vec::new()
     }
 
@@ -231,20 +324,21 @@ pub trait ScenarioFamily: Sized + 'static {
     fn expectations(spec: &Self::Spec) -> Vec<Expect<Self::Measured>>;
 
     /// Reads the probes recorded so far, or says why it can't yet.
-    fn measure(spec: &Self::Spec, run: &Self::Run, dt: f64) -> Result<Self::Measured, Pending>;
+    fn measure(cx: Cx<'_, Self>) -> Result<Self::Measured, Pending>;
+
+    /// Whether the run has gone far enough for its checks to count. Until then each check that
+    /// is not [`Expect::live`] stays pending, showing what it reads now.
+    fn settled(_cx: Cx<'_, Self>, _measured: &Self::Measured) -> bool {
+        true
+    }
 
     /// Plots of the run, with `measured` once [`Self::measure`] succeeds.
-    fn plots(
-        _spec: &Self::Spec,
-        _run: &Self::Run,
-        _dt: f64,
-        _measured: Option<&Self::Measured>,
-    ) -> Vec<PlotData> {
+    fn plots(_cx: Cx<'_, Self>, _measured: Option<&Self::Measured>) -> Vec<PlotData> {
         Vec::new()
     }
 
     /// The report's one-line summary once measured; empty for the default.
-    fn summary(_spec: &Self::Spec, _measured: &Self::Measured) -> String {
+    fn summary(_cx: Cx<'_, Self>, _measured: &Self::Measured) -> String {
         String::new()
     }
 
@@ -267,6 +361,24 @@ pub trait ScenarioFamily: Sized + 'static {
     fn tab_ui(_cx: TabCx<'_, Self>, _ui: &mut egui::Ui) {}
 }
 
+/// What a built scenario of family `F` is, and how far it has run.
+pub struct Cx<'a, F: ScenarioFamily> {
+    pub spec: &'a F::Spec,
+    pub run: &'a F::Run,
+    /// The time step (s).
+    pub dt: f64,
+    /// Steps run so far.
+    pub step: usize,
+}
+
+impl<F: ScenarioFamily> Clone for Cx<'_, F> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<F: ScenarioFamily> Copy for Cx<'_, F> {}
+
 /// What a family's workbench tab sees.
 #[cfg(feature = "ui")]
 pub struct TabCx<'a, F: ScenarioFamily> {
@@ -285,6 +397,8 @@ pub struct Variant<F: ScenarioFamily> {
     /// `<namespace>/<case>`, such as `lumped/load_pec_short`. Bench history is keyed by it.
     pub slug: &'static str,
     pub label: &'static str,
+    /// What it is, in a few words; the suite adds its checks after it.
+    pub brief: &'static str,
     pub spec: fn() -> F::Spec,
 }
 
@@ -304,7 +418,8 @@ pub trait AnyVariant: Sync {
     fn label(&self) -> &'static str;
     fn category(&self) -> &'static str;
     fn config(&self) -> ScenarioConfig;
-    /// The expectations of its spec, such as `Reflection |Γ| < 0.150`.
+    /// Its [`Variant::brief`] and then its spec's expectations, such as
+    /// `150 Ω lumped mismatched load · Reflection |Γ| 0.500 (±0.080)`.
     fn brief(&self) -> String;
     fn bench(&self) -> BenchDecl;
 }
@@ -331,7 +446,11 @@ impl<F: ScenarioFamily> AnyVariant for Variant<F> {
             .iter()
             .map(Expect::describe)
             .collect();
-        checks.join(", ")
+        match (self.brief.is_empty(), checks.is_empty()) {
+            (_, true) => self.brief.to_owned(),
+            (true, false) => checks.join(", "),
+            (false, false) => format!("{} · {}", self.brief, checks.join(", ")),
+        }
     }
 
     fn bench(&self) -> BenchDecl {
@@ -423,19 +542,42 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
         self.run.source_sample(step, source_idx)
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
+    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
         let _scope = CpuScope::new("scenario evaluate");
-        let info = F::info(&self.spec, &self.run);
+        let cx = Cx::<F> {
+            spec: &self.spec,
+            run: &self.run,
+            dt,
+            step: current_step,
+        };
+        let info = F::info(cx);
         let expectations = F::expectations(&self.spec);
-        match F::measure(&self.spec, &self.run, dt) {
+        match F::measure(cx) {
             Ok(m) => {
-                let metrics: Vec<MetricCheck> = expectations.iter().map(|e| e.check(&m)).collect();
-                let mut summary = F::summary(&self.spec, &m);
+                let settled = F::settled(cx, &m);
+                let metrics: Vec<MetricCheck> = expectations
+                    .iter()
+                    .map(|e| {
+                        if settled || e.live {
+                            e.check(&m)
+                        } else {
+                            e.pending_at(&m)
+                        }
+                    })
+                    .collect();
+                let mut summary = F::summary(cx, &m);
                 if summary.is_empty() {
-                    let passed = metrics.iter().filter(|c| c.status == crate::report::MetricStatus::Pass).count();
-                    summary = format!("{}: {passed}/{} checks pass", F::title(&self.spec), metrics.len());
+                    let passed = metrics
+                        .iter()
+                        .filter(|c| c.status == crate::report::MetricStatus::Pass)
+                        .count();
+                    summary = format!(
+                        "{}: {passed}/{} checks pass",
+                        F::title(&self.spec),
+                        metrics.len()
+                    );
                 }
-                let plots = F::plots(&self.spec, &self.run, dt, Some(&m));
+                let plots = F::plots(cx, Some(&m));
                 self.measured.replace(Some(m));
                 Report {
                     summary,
@@ -450,7 +592,7 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
                     summary,
                     info,
                     metrics: expectations.iter().map(Expect::pending).collect(),
-                    plots: F::plots(&self.spec, &self.run, dt, None),
+                    plots: F::plots(cx, None),
                 }
             }
         }
@@ -607,8 +749,16 @@ mod tests {
         assert_eq!(e.check(&M(0.55)).error, "Δ = +0.050");
         let b = Expect::<M>::below("y", |m| m.0, 0.15);
         assert_eq!(b.check(&M(f64::NAN)).status, crate::report::MetricStatus::Fail);
-        assert_eq!(b.check(&M(0.1)).error, "");
+        assert_eq!(b.check(&M(0.1)).error, "+0.050 margin");
         assert!(Bound::Above(0.9).contains(0.95));
+        let db = Expect::<M>::below("e", |m| m.0, -50.0).digits(1).unit("dB");
+        let c = db.check(&M(-55.04));
+        assert_eq!((c.measured.as_str(), c.expected.as_str()), ("-55.0 dB", "< -50.0 dB"));
+        assert_eq!(c.error, "+5.0 dB margin");
+        assert_eq!(db.pending_at(&M(-30.0)).expected, "< -50.0 dB (now -30.0 dB)");
+        let flag = Expect::<M>::holds("finite", |m| m.0.is_finite());
+        assert_eq!(flag.check(&M(f64::NAN)).status, crate::report::MetricStatus::Fail);
+        assert_eq!(flag.describe(), "finite");
         assert!(Bound::Within { lo: 1.0, hi: 2.0 }.contains(2.0));
     }
 }
