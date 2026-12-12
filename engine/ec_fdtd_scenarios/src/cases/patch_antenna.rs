@@ -22,10 +22,11 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::materials::substrate;
 use crate::{
-    Scenario, steps_for,
+    CompiledScene, StopRule, steps_for,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{
-        InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, Report,
+        InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
+        RadiationPattern3D,
     },
     rf_math::{
         C0_SI, compute_port_spectrum, gaussian_pulse_steps, microstrip_hammerstad_jensen,
@@ -453,23 +454,10 @@ fn measure_hpbw_deg(theta_deg: &[f64], pattern_dbi: &[f64]) -> Option<f64> {
     None
 }
 
-impl Scenario for PatchAntennaScenario {
+impl LiveRun for PatchAntennaScenario {
     fn pulse_duration_s(&self, _dt: f64) -> Option<f64> {
         // The window the antenna tests have always waited out.
         Some(crate::rf_math::gaussian_pulse_window_s(self.spec.f_max_hz, 15.0, 5.0))
-    }
-
-    fn title(&self) -> String {
-        format!(
-            "Inset-Fed Patch Antenna ({:.1} GHz, εr={:.1}, h={:.2} mm)",
-            self.spec.balanis_fr_hz() * 1e-9,
-            self.spec.epsilon_r,
-            self.spec.substrate_height_m * 1e3
-        )
-    }
-
-    fn description(&self) -> &'static str {
-        "10 GHz inset-fed rectangular microstrip patch antenna with matched 50 Ω Norton feed, broadband S11(f) return-loss extraction, and full-GPU NTFF Huygens-box E/H-plane far-field directivity."
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -548,231 +536,10 @@ impl Scenario for PatchAntennaScenario {
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.waveform.get(step).copied().unwrap_or(0.0)
     }
+}
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
-        let f_balanis_ghz = self.spec.balanis_fr_hz() * 1e-9;
-        let sz = self.grid_size;
-
-        let info = vec![
-            InfoRow::new(
-                "Patch",
-                format!(
-                    "L={:.1} mm, W={:.1} mm, inset={:.1} mm",
-                    self.spec.patch_length_m * 1e3,
-                    self.spec.patch_width_m * 1e3,
-                    self.spec.inset_length_m * 1e3
-                ),
-            ),
-            InfoRow::new(
-                "Substrate",
-                format!(
-                    "εr={:.2}, h={:.2} mm, Z0_feed={:.1} Ω",
-                    self.spec.epsilon_r,
-                    self.spec.substrate_height_m * 1e3,
-                    self.spec.feed_z0_ohms()
-                ),
-            ),
-            InfoRow::new("Balanis f_r", format!("{f_balanis_ghz:.2} GHz")),
-            InfoRow::new(
-                "Grid",
-                format!(
-                    "{}×{}×{} (dx={:.2} mm in the substrate)",
-                    sz.x,
-                    sz.y,
-                    sz.z,
-                    self.spec.resolution_m * 1e3
-                ),
-            ),
-        ];
-
-        let band = self.extract_s11_band(dt);
-        let cuts = self
-            .cached_cuts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-
-        let Some((freqs_ghz, s11_db, v_t)) = band else {
-            return Report {
-                summary: format!(
-                    "Stepping {current_step}/{} (collecting port samples & GPU NTFF DFT)...",
-                    self.recommended_steps()
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Resonant Frequency f_r", format!("{f_balanis_ghz:.2} GHz (±8%)")),
-                    MetricCheck::pending("Return Loss |S11(f_r)|", "<= -10.0 dB"),
-                    MetricCheck::pending("Peak Directivity (NTFF)", "5.0 .. 9.5 dBi"),
-                    MetricCheck::pending("Front-to-Back Ratio", ">= 8.0 dB"),
-                    MetricCheck::pending("E/H-Plane HPBW", "~65–95°"),
-                ],
-                plots: Vec::new(),
-            };
-        };
-
-        let min_idx = s11_db
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map(|(i, _)| i)
-            .unwrap_or(0);
-        let f_res_ghz = freqs_ghz[min_idx];
-        let s11_min_db = s11_db[min_idx];
-        let bw_mhz = measure_10db_bandwidth_mhz(&freqs_ghz, &s11_db, min_idx);
-        let fr_err_pct = (f_res_ghz - f_balanis_ghz).abs() / f_balanis_ghz * 100.0;
-
-        let fr_ok = fr_err_pct <= 8.0;
-        let s11_ok = s11_min_db <= -10.0;
-
-        let mut metrics = vec![
-            MetricCheck::evaluated(
-                "Resonant Frequency f_r",
-                format!("{f_res_ghz:.2} GHz"),
-                format!("{f_balanis_ghz:.2} GHz (±8%)"),
-                format!("err {fr_err_pct:.1}% vs Balanis"),
-                fr_ok,
-            ),
-            MetricCheck::evaluated(
-                "Return Loss |S11(f_r)|",
-                format!("{s11_min_db:.1} dB"),
-                "<= -10.0 dB",
-                bw_mhz
-                    .map(|b| format!("BW={b:.0} MHz"))
-                    .unwrap_or_else(|| "no -10 dB BW".to_owned()),
-                s11_ok,
-            ),
-        ];
-
-        let mut plots = vec![PlotData {
-            title: "Input Return Loss |S11(f)|".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "|S11| (dB)".to_owned(),
-            series: vec![
-                PlotSeries::solid(
-                    "|S11| FDTD",
-                    freqs_ghz
-                        .iter()
-                        .zip(s11_db.iter())
-                        .map(|(&f, &db)| [f, db])
-                        .collect(),
-                ),
-                PlotSeries::dashed(
-                    "-10 dB Match",
-                    freqs_ghz.iter().map(|&f| [f, -10.0]).collect(),
-                ),
-            ],
-        }];
-
-        let mut d_summary = String::new();
-        if let Some((e_cut, h_cut, _)) = cuts {
-            let f_ntff_ghz = e_cut.freqs_hz.first().copied().unwrap_or(0.0) * 1e-9;
-            let n_half = PATCH_CUT_HALF_SAMPLES.min(e_cut.directivity_dbi.len()).min(h_cut.directivity_dbi.len());
-            let th_deg: Vec<f64> = e_cut.theta_rad[..n_half].iter().map(|&r| r.to_degrees()).collect();
-            let e_dbi = &e_cut.directivity_dbi[..n_half];
-            let h_dbi = &h_cut.directivity_dbi[..n_half];
-
-            let d_max = e_dbi
-                .iter()
-                .take(91)
-                .chain(h_dbi.iter().take(91))
-                .copied()
-                .fold(f64::NEG_INFINITY, f64::max);
-            let fbr_db = e_dbi.first().copied().unwrap_or(-60.0)
-                - e_dbi.last().copied().unwrap_or(-60.0);
-            let hpbw_e = measure_hpbw_deg(&th_deg, e_dbi);
-            let hpbw_h = measure_hpbw_deg(&th_deg, h_dbi);
-            let p_rad = e_cut.radiated_power.first().copied().unwrap_or(0.0);
-
-            let dir_ok = (5.0..=9.5).contains(&d_max);
-            let fbr_ok = fbr_db >= 8.0;
-            let prad_ok = p_rad > 0.0 && p_rad.is_finite();
-
-            d_summary = format!(", D_max={d_max:.2} dBi");
-
-            metrics.push(MetricCheck::evaluated(
-                "Peak Directivity (NTFF)",
-                format!("{d_max:.2} dBi"),
-                "5.0 .. 9.5 dBi",
-                format!("@ {f_ntff_ghz:.2} GHz"),
-                dir_ok,
-            ));
-            metrics.push(MetricCheck::evaluated(
-                "Front-to-Back Ratio",
-                format!("{fbr_db:.1} dB"),
-                ">= 8.0 dB",
-                "θ=0° vs 180°",
-                fbr_ok,
-            ));
-            metrics.push(MetricCheck::evaluated(
-                "E/H-Plane HPBW",
-                match (hpbw_e, hpbw_h) {
-                    (Some(e), Some(h)) => format!("{e:.0}° / {h:.0}°"),
-                    _ => "N/A".to_owned(),
-                },
-                "~65–95°",
-                "broadside patch lobe",
-                prad_ok,
-            ));
-
-            plots.push(PlotData {
-                title: format!("Far-Field Directivity @ {f_ntff_ghz:.2} GHz (GPU NTFF)"),
-                x_label: "Elevation Angle θ (deg)".to_owned(),
-                y_label: "Directivity (dBi)".to_owned(),
-                series: vec![
-                    PlotSeries::solid(
-                        "E-Plane (φ=0°)",
-                        th_deg
-                            .iter()
-                            .zip(e_dbi.iter())
-                            .map(|(&t, &d)| [t, d])
-                            .collect(),
-                    ),
-                    PlotSeries::dashed(
-                        "H-Plane (φ=90°)",
-                        th_deg
-                            .iter()
-                            .zip(h_dbi.iter())
-                            .map(|(&t, &d)| [t, d])
-                            .collect(),
-                    ),
-                ],
-            });
-        } else {
-            metrics.push(MetricCheck::pending(
-                "Peak Directivity (NTFF)",
-                "5.0 .. 9.5 dBi",
-            ));
-            metrics.push(MetricCheck::pending("Front-to-Back Ratio", ">= 8.0 dB"));
-            metrics.push(MetricCheck::pending("E/H-Plane HPBW", "~65–95°"));
-        }
-
-        plots.push(PlotData {
-            title: "Port 1 Voltage Ring-Down V1(t)".to_owned(),
-            x_label: "Time (ns)".to_owned(),
-            y_label: "Voltage (V)".to_owned(),
-            series: vec![PlotSeries::solid(
-                "V1(t)",
-                v_t.iter()
-                    .enumerate()
-                    .map(|(n, &v)| [(n as f64) * dt * 1e9, v])
-                    .collect(),
-            )],
-        });
-
-        let summary = format!(
-            "f_r={f_res_ghz:.2} GHz, |S11|={s11_min_db:.1} dB{d_summary} ({current_step}/{} steps)",
-            self.recommended_steps()
-        );
-
-        Report {
-            summary,
-            info,
-            metrics,
-            plots,
-        }
-    }
-
-    fn polar_plots(&self) -> Vec<PolarPlotData> {
+impl PatchAntennaScenario {
+    pub(crate) fn polar_plots_now(&self) -> Vec<PolarPlotData> {
         let cuts = self
             .cached_cuts
             .lock()
@@ -806,7 +573,7 @@ impl Scenario for PatchAntennaScenario {
         }]
     }
 
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+    pub(crate) fn radiation_pattern_3d_now(&self) -> Option<RadiationPattern3D> {
         let cuts = self
             .cached_cuts
             .lock()
@@ -836,5 +603,342 @@ impl Scenario for PatchAntennaScenario {
             radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
             origin: Some(self.ntff_probe.center_cells()),
         })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The family: its variant, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// An inset-fed patch: its match against Balanis' resonance and its NTFF far field.
+pub struct PatchAntenna;
+
+pub static PATCH_10GHZ: Variant<PatchAntenna> = Variant {
+    slug: "antenna/patch_10ghz",
+    label: "Patch Antenna: 10 GHz Inset-Fed (NTFF)",
+    brief: "10 GHz inset-fed patch (εr=2.2): S11 <= -10 dB & GPU NTFF directivity ~7.5 dBi",
+    spec: PatchAntennaSpec::rogers_10ghz,
+};
+
+/// The port's match and, once the NTFF cuts are in, the far field. Far-field values are NaN
+/// until then.
+#[derive(Clone, Debug)]
+pub struct PatchAntennaMeasured {
+    pub f_res_ghz: f64,
+    pub s11_min_db: f64,
+    pub bandwidth_10db_mhz: Option<f64>,
+    pub freqs_ghz: Vec<f64>,
+    pub s11_db: Vec<f64>,
+    pub d_max_dbi: f64,
+    pub front_to_back_db: f64,
+    pub hpbw_e_deg: Option<f64>,
+    pub hpbw_h_deg: Option<f64>,
+    pub radiated_power_w: f64,
+    pub ntff_ghz: f64,
+    /// E- and H-plane cuts over θ: θ (deg), dBi.
+    pub cut_theta_deg: Vec<f64>,
+    pub e_plane_dbi: Vec<f64>,
+    pub h_plane_dbi: Vec<f64>,
+}
+
+impl ScenarioFamily for PatchAntenna {
+    type Spec = PatchAntennaSpec;
+    type Run = PatchAntennaScenario;
+    type Measured = PatchAntennaMeasured;
+
+    const NAMESPACE: &'static str = "antenna";
+    const CATEGORY: &'static str = "7. Antennas (NTFF)";
+    const DESCRIPTION: &'static str = "10 GHz inset-fed rectangular microstrip patch antenna with matched 50 Ω Norton feed, broadband S11(f) return-loss extraction, and full-GPU NTFF Huygens-box E/H-plane far-field directivity.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<PatchAntenna>; 1] = [&PATCH_10GHZ];
+        &VARIANTS
+    }
+
+    fn title(spec: &PatchAntennaSpec) -> String {
+        format!(
+            "Inset-Fed Patch Antenna ({:.1} GHz, εr={:.1}, h={:.2} mm)",
+            spec.balanis_fr_hz() * 1e-9,
+            spec.epsilon_r,
+            spec.substrate_height_m * 1e3
+        )
+    }
+
+    fn stop_rule(_spec: &PatchAntennaSpec) -> StopRule {
+        StopRule::EnergyDecay {
+            decay_db: -40.0,
+            max_time_s: 3.0e-9,
+        }
+    }
+
+    fn compile_scene(spec: &PatchAntennaSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &PatchAntennaSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, PatchAntennaScenario), String> {
+        PatchAntennaScenario::build(spec.clone(), stream)
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, sz) = (cx.spec, cx.run.grid_size);
+        vec![
+            InfoRow::new(
+                "Patch",
+                format!(
+                    "L={:.1} mm, W={:.1} mm, inset={:.1} mm",
+                    spec.patch_length_m * 1e3,
+                    spec.patch_width_m * 1e3,
+                    spec.inset_length_m * 1e3
+                ),
+            ),
+            InfoRow::new(
+                "Substrate",
+                format!(
+                    "εr={:.2}, h={:.2} mm, Z0_feed={:.1} Ω",
+                    spec.epsilon_r,
+                    spec.substrate_height_m * 1e3,
+                    spec.feed_z0_ohms()
+                ),
+            ),
+            InfoRow::new(
+                "Balanis f_r",
+                format!("{:.2} GHz", spec.balanis_fr_hz() * 1e-9),
+            ),
+            InfoRow::new(
+                "Grid",
+                format!(
+                    "{}×{}×{} (dx={:.2} mm in the substrate)",
+                    sz.x,
+                    sz.y,
+                    sz.z,
+                    spec.resolution_m * 1e3
+                ),
+            ),
+        ]
+    }
+
+    /// Resonance within 8% of Balanis and matched below -10 dB, read as the port fills; then,
+    /// from the NTFF cuts, a patch's directivity, front-to-back ratio and a radiated power.
+    fn expectations(spec: &PatchAntennaSpec) -> Vec<Expect<PatchAntennaMeasured>> {
+        type M = PatchAntennaMeasured;
+        let f_balanis_ghz = spec.balanis_fr_hz() * 1e-9;
+        vec![
+            Expect::near(
+                "Resonant Frequency f_r",
+                |m: &M| m.f_res_ghz,
+                f_balanis_ghz,
+                0.08 * f_balanis_ghz,
+            )
+            .digits(2)
+            .unit("GHz")
+            .live(),
+            Expect::below("Return Loss |S11(f_r)|", |m: &PatchAntennaMeasured| m.s11_min_db, -10.0)
+                .unit("dB")
+                .live(),
+            Expect::within("Peak Directivity (NTFF)", |m: &PatchAntennaMeasured| m.d_max_dbi, 5.0, 9.5)
+                .digits(2)
+                .unit("dBi"),
+            Expect::above("Front-to-Back Ratio", |m: &PatchAntennaMeasured| m.front_to_back_db, 8.0).unit("dB"),
+            Expect::holds("Radiated power (NTFF) positive", |m| {
+                m.radiated_power_w > 0.0 && m.radiated_power_w.is_finite()
+            }),
+        ]
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<PatchAntennaMeasured, Pending> {
+        let run = cx.run;
+        let Some((freqs_ghz, s11_db, _)) = run.extract_s11_band(cx.dt) else {
+            return Err(Pending(format!(
+                "Stepping {}/{} (collecting port samples & GPU NTFF DFT)...",
+                cx.step,
+                run.recommended_steps()
+            )));
+        };
+        let min_idx = s11_db
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(0, |(i, _)| i);
+        let mut m = PatchAntennaMeasured {
+            f_res_ghz: freqs_ghz[min_idx],
+            s11_min_db: s11_db[min_idx],
+            bandwidth_10db_mhz: measure_10db_bandwidth_mhz(&freqs_ghz, &s11_db, min_idx),
+            freqs_ghz,
+            s11_db,
+            d_max_dbi: f64::NAN,
+            front_to_back_db: f64::NAN,
+            hpbw_e_deg: None,
+            hpbw_h_deg: None,
+            radiated_power_w: f64::NAN,
+            ntff_ghz: f64::NAN,
+            cut_theta_deg: Vec::new(),
+            e_plane_dbi: Vec::new(),
+            h_plane_dbi: Vec::new(),
+        };
+        let cuts = run.cached_cuts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((e_cut, h_cut, _)) = cuts {
+            let n_half = PATCH_CUT_HALF_SAMPLES
+                .min(e_cut.directivity_dbi.len())
+                .min(h_cut.directivity_dbi.len());
+            let th_deg: Vec<f64> = e_cut.theta_rad[..n_half]
+                .iter()
+                .map(|&r| r.to_degrees())
+                .collect();
+            let e_dbi = &e_cut.directivity_dbi[..n_half];
+            let h_dbi = &h_cut.directivity_dbi[..n_half];
+            m.d_max_dbi = e_dbi
+                .iter()
+                .take(91)
+                .chain(h_dbi.iter().take(91))
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            m.front_to_back_db =
+                e_dbi.first().copied().unwrap_or(-60.0) - e_dbi.last().copied().unwrap_or(-60.0);
+            m.hpbw_e_deg = measure_hpbw_deg(&th_deg, e_dbi);
+            m.hpbw_h_deg = measure_hpbw_deg(&th_deg, h_dbi);
+            m.radiated_power_w = e_cut.radiated_power.first().copied().unwrap_or(0.0);
+            m.ntff_ghz = e_cut.freqs_hz.first().copied().unwrap_or(0.0) * 1e-9;
+            m.e_plane_dbi = e_dbi.to_vec();
+            m.h_plane_dbi = h_dbi.to_vec();
+            m.cut_theta_deg = th_deg;
+        }
+        Ok(m)
+    }
+
+    /// The far-field checks wait for the NTFF cuts.
+    fn settled(_cx: Cx<'_, Self>, m: &PatchAntennaMeasured) -> bool {
+        !m.cut_theta_deg.is_empty()
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&PatchAntennaMeasured>) -> Vec<PlotData> {
+        let mut plots = Vec::new();
+        let Some(m) = measured else {
+            return plots;
+        };
+        let zip = |x: &[f64], y: &[f64]| -> Vec<[f64; 2]> {
+            x.iter().zip(y.iter()).map(|(&a, &b)| [a, b]).collect()
+        };
+        plots.push(PlotData {
+            title: "Input Return Loss |S11(f)|".to_owned(),
+            x_label: "Frequency (GHz)".to_owned(),
+            y_label: "|S11| (dB)".to_owned(),
+            series: vec![
+                PlotSeries::solid("|S11| FDTD", zip(&m.freqs_ghz, &m.s11_db)),
+                PlotSeries::dashed(
+                    "-10 dB Match",
+                    m.freqs_ghz.iter().map(|&f| [f, -10.0]).collect(),
+                ),
+            ],
+        });
+        if !m.cut_theta_deg.is_empty() {
+            plots.push(PlotData {
+                title: format!("Far-Field Directivity @ {:.2} GHz (GPU NTFF)", m.ntff_ghz),
+                x_label: "Elevation Angle θ (deg)".to_owned(),
+                y_label: "Directivity (dBi)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("E-Plane (φ=0°)", zip(&m.cut_theta_deg, &m.e_plane_dbi)),
+                    PlotSeries::dashed("H-Plane (φ=90°)", zip(&m.cut_theta_deg, &m.h_plane_dbi)),
+                ],
+            });
+        }
+        let (v_t, _) = cx.run.port1.extract_vi_from_history();
+        plots.push(PlotData {
+            title: "Port 1 Voltage Ring-Down V1(t)".to_owned(),
+            x_label: "Time (ns)".to_owned(),
+            y_label: "Voltage (V)".to_owned(),
+            series: vec![PlotSeries::solid(
+                "V1(t)",
+                v_t.iter()
+                    .enumerate()
+                    .map(|(n, &v)| [(n as f64) * cx.dt * 1e9, v])
+                    .collect(),
+            )],
+        });
+        plots
+    }
+
+    fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
+        cx.run.polar_plots_now()
+    }
+
+    fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
+        cx.run.radiation_pattern_3d_now()
+    }
+
+    fn summary(cx: Cx<'_, Self>, m: &PatchAntennaMeasured) -> String {
+        let bw = m
+            .bandwidth_10db_mhz
+            .map_or_else(|| "no -10 dB BW".to_owned(), |b| format!("BW={b:.0} MHz"));
+        let far = if m.d_max_dbi.is_finite() {
+            let hpbw = match (m.hpbw_e_deg, m.hpbw_h_deg) {
+                (Some(e), Some(h)) => format!(", HPBW E/H={e:.0}°/{h:.0}°"),
+                _ => String::new(),
+            };
+            format!(", D_max={:.2} dBi{hpbw}", m.d_max_dbi)
+        } else {
+            String::new()
+        };
+        format!(
+            "f_r={:.2} GHz, |S11|={:.1} dB ({bw}){far} ({}/{} steps)",
+            m.f_res_ghz,
+            m.s11_min_db,
+            cx.step,
+            cx.run.recommended_steps()
+        )
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut PatchAntennaSpec, ui: &mut egui::Ui) {
+        editor::render_patch_antenna_editor(ui, spec);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
+
+    use super::*;
+    use crate::editors::*;
+
+    pub(super) fn render_patch_antenna_editor(ui: &mut egui::Ui, cfg: &mut PatchAntennaSpec) {
+        egui::Grid::new("cfg:patch_antenna")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Substrate εr");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.epsilon_r)
+                        .speed(0.05)
+                        .range(1.0..=12.0),
+                );
+                ui.end_row();
+
+                let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                    ui.label(label);
+                    let mut v = *m * 1e3;
+                    if ui
+                        .add(egui::DragValue::new(&mut v).speed(0.05).range(range))
+                        .changed()
+                    {
+                        *m = v * 1e-3;
+                    }
+                    ui.end_row();
+                };
+                mm(ui, "Patch Length (mm)", &mut cfg.patch_length_m, 3.0..=20.0);
+                mm(ui, "Patch Width (mm)", &mut cfg.patch_width_m, 3.0..=25.0);
+                mm(ui, "Inset Depth (mm)", &mut cfg.inset_length_m, 0.0..=6.0);
+                mm(
+                    ui,
+                    "Substrate Height (mm)",
+                    &mut cfg.substrate_height_m,
+                    0.2..=3.0,
+                );
+                mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.1..=1.0);
+
+                run_time_ns(ui, &mut cfg.run_duration_s);
+            });
     }
 }

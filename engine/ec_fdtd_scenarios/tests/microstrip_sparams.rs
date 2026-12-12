@@ -2,8 +2,9 @@
 //! (ported from `test_microstrip_sparams.py`).
 
 use ec_fdtd_scenarios::{
-    DecayRunConfig, Scenario, ScenarioConfig, StopRule,
-    cases::stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
+    DecayRunConfig, Scenario, StopRule,
+    cases::stepped_sparams::{SteppedMicrostrip, SteppedMicrostripScenario, SteppedMicrostripSpec},
+    family::{FamilyScenario, ScenarioFamily},
     flush_scenario_probes,
     rf_math::{cascaded_line_sparams, extract_thru_deembedded_sparams},
     run_scenario_until_decayed, step_scenario,
@@ -17,13 +18,13 @@ async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
     // 1. Stepped-impedance DUT, run past its pulse until the domain energy decays as its stop rule
     //    says (in simulated time, so the same on any mesh).
     let (mut sim_dut, sc_dut) =
-        SteppedMicrostripScenario::build(ctx.stream(Some("dut")), step_spec.clone())
+        FamilyScenario::<SteppedMicrostrip>::build(step_spec.clone(), ctx.stream(Some("dut")))
             .unwrap();
     let dt = sim_dut.dt();
     let StopRule::EnergyDecay {
         decay_db,
         max_time_s,
-    } = ScenarioConfig::SteppedImpedance(step_spec.clone()).stop_rule()
+    } = SteppedMicrostrip::stop_rule(&step_spec)
     else {
         unreachable!("the stepped line stops on energy decay")
     };
@@ -38,13 +39,14 @@ async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
 
     // 2. Uniform feed thru line reference on the DUT's grid, run for exactly as many steps so
     //    both spectra share their frequency bins.
-    let (mut sim_thru, sc_thru) =
+    let (mut sim_thru, thru) =
         SteppedMicrostripScenario::build_thru(ctx.stream(Some("thru")), &step_spec).unwrap();
+    let sc_thru = FamilyScenario::<SteppedMicrostrip>::from_run(step_spec.thru_reference(), thru);
     assert_eq!(sim_thru.dt(), dt);
     step_scenario(&mut sim_thru, &sc_thru, stop.steps_run);
     flush_scenario_probes(&mut sim_thru, &sc_thru).await;
-    let net_thru = sc_thru.extract_network(dt, None, 4096);
-    let net_dut = sc_dut.extract_network(dt, Some(net_thru.z_ref_ohms), 4096);
+    let net_thru = sc_thru.run().extract_network(dt, None, 4096);
+    let net_dut = sc_dut.run().extract_network(dt, Some(net_thru.z_ref_ohms), 4096);
 
     let (s11_thru, s21_thru) = extract_thru_deembedded_sparams(&net_dut, &net_thru);
 

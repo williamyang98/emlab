@@ -23,10 +23,11 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
-    Scenario,
+    CompiledScene,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     line_mesh::{LineFeatures, line_mesher},
     materials::substrate,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries},
     rf_math::{
         C0_SI, Complex64, compute_port_spectrum, median, microstrip_hammerstad_jensen,
         recommended_gaussian_pulse,
@@ -437,15 +438,7 @@ impl TerminatedLineScenario {
     }
 }
 
-impl Scenario for TerminatedLineScenario {
-    fn title(&self) -> String {
-        format!("Mesh Convergence: {}", self.spec.label())
-    }
-
-    fn description(&self) -> &'static str {
-        "FR-4 microstrip terminated in 50 Ω at both ends; Z0 read from two planes on the line, compared with Hammerstad-Jensen and with the same line on other meshes."
-    }
-
+impl LiveRun for TerminatedLineScenario {
     fn suggested_z_slice(&self) -> usize {
         self.sub_z_mid
     }
@@ -473,65 +466,176 @@ impl Scenario for TerminatedLineScenario {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
-        let [(v1, i1), (v2, i2)] = [0, 1].map(|k| self.ports[k].extract_vi_from_history());
-        let n = v1.len().min(v2.len());
-        let tolerance = self.spec.z0_tolerance();
-        let expected = format!("{:.2} Ω (±{:.1}%)", self.z0_hj, 100.0 * tolerance);
-        let info = vec![
-            InfoRow::new("Mesh", self.spec.label()),
+    fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
+        let m = self.measurement().clone();
+        Some(MeshConvergencePoint {
+            spec: self.spec.clone(),
+            cells: self.cells,
+            min_cell_m: self.min_cell_m,
+            max_cell_m: self.max_cell_m,
+            theory_ohms: self.z0_hj,
+            measured_ohms: m.z0_ohms,
+            z0_curve: m.z0_curve,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The family: one line on several meshes, what each measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// The 50 Ω-terminated FR-4 line, meshed several ways.
+pub struct MeshConvergence;
+
+macro_rules! mesh_variant {
+    ($name:ident, $slug:literal, $label:literal, $brief:literal, $spec:path) => {
+        pub static $name: Variant<MeshConvergence> = Variant {
+            slug: $slug,
+            label: $label,
+            brief: $brief,
+            spec: $spec,
+        };
+    };
+}
+
+mesh_variant!(
+    GRADED,
+    "mesh_convergence/graded",
+    "Mesh Convergence: Graded 0.2 mm (scenarios)",
+    "The scenarios' graded mesh: 50 Ω-terminated line, Z0 vs Hammerstad-Jensen",
+    TerminatedLineSpec::scenarios_mesh
+);
+mesh_variant!(
+    FINER,
+    "mesh_convergence/finer",
+    "Mesh Convergence: Graded 0.1 mm (finer)",
+    "Graded at 0.1 mm: Z0 against Hammerstad-Jensen",
+    TerminatedLineSpec::finer
+);
+mesh_variant!(
+    COARSER,
+    "mesh_convergence/coarser",
+    "Mesh Convergence: Graded 0.4 mm (coarser)",
+    "Graded at 0.4 mm, two cells across the substrate",
+    TerminatedLineSpec::coarser
+);
+mesh_variant!(
+    AGGRESSIVE,
+    "mesh_convergence/aggressive",
+    "Mesh Convergence: Aggressive grading 0.2 mm",
+    "Ratio-2 grading, 10 cells/λ: same Z0 as the scenarios' mesh with fewer cells",
+    TerminatedLineSpec::aggressive
+);
+mesh_variant!(
+    UNIFORM,
+    "mesh_convergence/uniform",
+    "Mesh Convergence: Uniform 0.2 mm",
+    "Uniform 0.2 mm: same Z0 as the scenarios' mesh",
+    TerminatedLineSpec::uniform
+);
+
+/// The line's two-plane `Z0` and how far it rang down.
+#[derive(Clone, Debug)]
+pub struct MeshConvergenceMeasured {
+    /// Median over the usable bins; NaN with fewer than 8 of them.
+    pub z0_ohms: f64,
+    pub usable_bins: usize,
+    /// Largest `|V1|` over the last 10% of the run, as % of its peak.
+    pub tail_pct_of_peak: f64,
+}
+
+impl ScenarioFamily for MeshConvergence {
+    type Spec = TerminatedLineSpec;
+    type Run = TerminatedLineScenario;
+    type Measured = MeshConvergenceMeasured;
+
+    const NAMESPACE: &'static str = "mesh_convergence";
+    const CATEGORY: &'static str = "8. Mesh Convergence";
+    const DESCRIPTION: &'static str = "FR-4 microstrip terminated in 50 Ω at both ends; Z0 read from two planes on the line, compared with Hammerstad-Jensen and with the same line on other meshes.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<MeshConvergence>; 5] =
+            [&GRADED, &FINER, &COARSER, &AGGRESSIVE, &UNIFORM];
+        &VARIANTS
+    }
+
+    fn title(spec: &TerminatedLineSpec) -> String {
+        format!("Mesh Convergence: {}", spec.label())
+    }
+
+    fn compile_scene(spec: &TerminatedLineSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &TerminatedLineSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, TerminatedLineScenario), String> {
+        TerminatedLineScenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let run = cx.run;
+        vec![
+            InfoRow::new("Mesh", cx.spec.label()),
             InfoRow::new(
                 "Cells",
                 format!(
                     "{} ({:.0}-{:.0} µm)",
-                    self.cells,
-                    self.min_cell_m * 1e6,
-                    self.max_cell_m * 1e6
+                    run.cells,
+                    run.min_cell_m * 1e6,
+                    run.max_cell_m * 1e6
                 ),
             ),
             InfoRow::new("Terminations", "50 Ω source, 50 Ω load"),
             InfoRow::new(
                 "Z0 (Hammerstad-Jensen)",
-                format!("{:.2} Ω, εeff {:.3}", self.z0_hj, self.eps_eff),
+                format!("{:.2} Ω, εeff {:.3}", run.z0_hj, run.eps_eff),
             ),
-        ];
-        let to_ps = |t: usize| t as f64 * dt * 1e12;
-        let mut plots = vec![PlotData {
-            title: "Port voltages".to_owned(),
-            x_label: "Time (ps)".to_owned(),
-            y_label: "V".to_owned(),
-            series: vec![
-                PlotSeries::solid(
-                    "V1(t)",
-                    v1.iter().enumerate().map(|(t, &v)| [to_ps(t), v]).collect(),
-                ),
-                PlotSeries::solid(
-                    "V2(t)",
-                    v2.iter().enumerate().map(|(t, &v)| [to_ps(t), v]).collect(),
-                ),
-            ],
-        }];
+        ]
+    }
 
-        if n < self.pulse.len() {
-            *self.measurement() = Measurement::default();
-            return Report {
-                summary: format!(
-                    "{}: running the line down ({n} / {} steps)...",
-                    self.spec.label(),
-                    self.pulse.len()
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Z0 vs Hammerstad-Jensen", expected),
-                    MetricCheck::pending("Line rang down", "< 1% of peak"),
-                ],
-                plots,
-            };
+    /// `Z0` within the resolution's tolerance of Hammerstad-Jensen (2.5% with 8+ cells across
+    /// the substrate, 5% with 4+, else 10%), and a line that rang down.
+    fn expectations(spec: &TerminatedLineSpec) -> Vec<Expect<MeshConvergenceMeasured>> {
+        let Ok(hj) = microstrip_hammerstad_jensen(
+            TerminatedLineSpec::TRACE_WIDTH_M,
+            TerminatedLineSpec::SUBSTRATE_HEIGHT_M,
+            f64::from(TerminatedLineSpec::EPSILON_R),
+            0.0,
+        ) else {
+            return Vec::new();
+        };
+        vec![
+            Expect::near(
+                "Z0 vs Hammerstad-Jensen",
+                |m: &MeshConvergenceMeasured| m.z0_ohms,
+                hj.z0_ohms,
+                spec.z0_tolerance() * hj.z0_ohms,
+            )
+            .digits(2)
+            .unit("Ω"),
+            Expect::below("Line rang down", |m: &MeshConvergenceMeasured| m.tail_pct_of_peak, 1.0)
+                .digits(2)
+                .unit("% of peak"),
+        ]
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<MeshConvergenceMeasured, Pending> {
+        let (run, dt) = (cx.run, cx.dt);
+        let [(v1, i1), (v2, i2)] = [0, 1].map(|k| run.ports[k].extract_vi_from_history());
+        let n = v1.len().min(v2.len());
+        if n < run.pulse.len() {
+            *run.measurement() = Measurement::default();
+            return Err(Pending(format!(
+                "{}: running the line down ({n} / {} steps)...",
+                cx.spec.label(),
+                run.pulse.len()
+            )));
         }
 
         let peak = v1.iter().fold(0.0f64, |m, v| m.max(v.abs()));
         let tail = v1[n * 9 / 10..n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let rang_down = tail < 1e-2 * peak;
 
         let (freqs, v1f, i1f) = compute_port_spectrum(&v1[..n], &i1[..n], dt, 1, 1 << 14);
         let (_, v2f, i2f) = compute_port_spectrum(&v2[..n], &i2[..n], dt, 1, 1 << 14);
@@ -539,7 +643,7 @@ impl Scenario for TerminatedLineScenario {
         let beta_l = |f: f64| {
             2.0 * std::f64::consts::PI
                 * f
-                * self.eps_eff.sqrt()
+                * run.eps_eff.sqrt()
                 * TerminatedLineSpec::PORT_SEPARATION_M
                 / C0_SI
         };
@@ -558,75 +662,114 @@ impl Scenario for TerminatedLineScenario {
             .collect();
         let values: Vec<f64> = curve.iter().map(|p| p[1]).collect();
         let z0 = (values.len() >= 8).then(|| median(&values));
-
-        let theory_curve = curve.iter().map(|p| [p[0], self.z0_hj]).collect();
-        plots.push(PlotData {
-            title: "Line impedance Z0(f)".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "Z0 (Ω)".to_owned(),
-            series: vec![
-                PlotSeries::solid("FDTD (two-plane)", curve.clone()),
-                PlotSeries::dashed("Hammerstad-Jensen", theory_curve),
-            ],
-        });
-        *self.measurement() = Measurement {
+        *run.measurement() = Measurement {
             z0_ohms: z0,
             z0_curve: curve,
         };
+        Ok(MeshConvergenceMeasured {
+            z0_ohms: z0.unwrap_or(f64::NAN),
+            usable_bins: values.len(),
+            tail_pct_of_peak: 100.0 * tail / peak.max(f64::MIN_POSITIVE),
+        })
+    }
 
-        let z0_check = match z0 {
-            Some(z) => {
-                let err = z / self.z0_hj - 1.0;
-                MetricCheck::evaluated(
-                    "Z0 vs Hammerstad-Jensen",
-                    format!("{z:.2} Ω"),
-                    expected,
-                    format!("{:+.2}%", 100.0 * err),
-                    err.abs() < tolerance,
-                )
-            }
-            None => MetricCheck::evaluated(
-                "Z0 vs Hammerstad-Jensen",
-                format!("{} bins", values.len()),
-                expected,
-                "too few usable frequency bins",
-                false,
-            ),
+    fn plots(cx: Cx<'_, Self>, measured: Option<&MeshConvergenceMeasured>) -> Vec<PlotData> {
+        let (run, dt) = (cx.run, cx.dt);
+        let to_ps = |t: usize| t as f64 * dt * 1e12;
+        let trace = |k: usize| -> Vec<[f64; 2]> {
+            let (v, _) = run.ports[k].extract_vi_from_history();
+            v.iter().enumerate().map(|(t, &v)| [to_ps(t), v]).collect()
         };
-        let ring_check = MetricCheck::evaluated(
-            "Line rang down",
-            format!("{:.2}% of peak", 100.0 * tail / peak.max(f64::MIN_POSITIVE)),
-            "< 1% of peak",
-            "last 10% of the run",
-            rang_down,
-        );
+        let mut plots = vec![PlotData {
+            title: "Port voltages".to_owned(),
+            x_label: "Time (ps)".to_owned(),
+            y_label: "V".to_owned(),
+            series: vec![
+                PlotSeries::solid("V1(t)", trace(0)),
+                PlotSeries::solid("V2(t)", trace(1)),
+            ],
+        }];
+        if measured.is_some() {
+            let curve = run.measurement().z0_curve.clone();
+            let theory = curve.iter().map(|p| [p[0], run.z0_hj]).collect();
+            plots.push(PlotData {
+                title: "Line impedance Z0(f)".to_owned(),
+                x_label: "Frequency (GHz)".to_owned(),
+                y_label: "Z0 (Ω)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("FDTD (two-plane)", curve),
+                    PlotSeries::dashed("Hammerstad-Jensen", theory),
+                ],
+            });
+        }
+        plots
+    }
 
-        Report {
-            summary: match z0 {
-                Some(z) => format!(
-                    "{}: Z0 = {z:.2} Ω vs {:.2} Ω Hammerstad-Jensen ({:+.1}%)",
-                    self.spec.label(),
-                    self.z0_hj,
-                    100.0 * (z / self.z0_hj - 1.0)
-                ),
-                None => format!("{}: Z0 could not be measured", self.spec.label()),
-            },
-            info,
-            metrics: vec![z0_check, ring_check],
-            plots,
+    fn summary(cx: Cx<'_, Self>, m: &MeshConvergenceMeasured) -> String {
+        let z0_hj = cx.run.z0_hj;
+        if m.z0_ohms.is_finite() {
+            format!(
+                "{}: Z0 = {:.2} Ω vs {z0_hj:.2} Ω Hammerstad-Jensen ({:+.1}%)",
+                cx.spec.label(),
+                m.z0_ohms,
+                100.0 * (m.z0_ohms / z0_hj - 1.0)
+            )
+        } else {
+            format!(
+                "{}: Z0 could not be measured ({} usable bins)",
+                cx.spec.label(),
+                m.usable_bins
+            )
         }
     }
 
-    fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
-        let m = self.measurement().clone();
-        Some(MeshConvergencePoint {
-            spec: self.spec.clone(),
-            cells: self.cells,
-            min_cell_m: self.min_cell_m,
-            max_cell_m: self.max_cell_m,
-            theory_ohms: self.z0_hj,
-            measured_ohms: m.z0_ohms,
-            z0_curve: m.z0_curve,
-        })
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut TerminatedLineSpec, ui: &mut egui::Ui) {
+        editor::render_terminated_line_editor(ui, spec);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
+
+    use super::*;
+    use crate::editors::*;
+
+    pub(super) fn render_terminated_line_editor(ui: &mut egui::Ui, spec: &mut TerminatedLineSpec) {
+        egui::Grid::new("cfg:terminated_line")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Mesh");
+                egui::ComboBox::from_id_salt("cfg:terminated_line:mesh")
+                    .selected_text(spec.mesh.label())
+                    .show_ui(ui, |ui| {
+                        for kind in LineMeshKind::ALL {
+                            ui.selectable_value(&mut spec.mesh, kind, kind.label());
+                        }
+                    });
+                ui.end_row();
+
+                ui.label("Resolution (mm)");
+                let mut r_mm = spec.resolution_m * 1e3;
+                if ui
+                    .add(
+                        egui::DragValue::new(&mut r_mm)
+                            .speed(0.01)
+                            .range(0.05..=0.8),
+                    )
+                    .changed()
+                {
+                    spec.resolution_m = r_mm * 1e-3;
+                }
+                ui.end_row();
+            });
+        ui.weak(format!(
+            "FR-4 line, {:.1} mm trace on {:.1} mm substrate, 50 Ω at both ends. Allowed Z0 error at this resolution: ±{:.1}%.",
+            TerminatedLineSpec::TRACE_WIDTH_M * 1e3,
+            TerminatedLineSpec::SUBSTRATE_HEIGHT_M * 1e3,
+            100.0 * spec.z0_tolerance()
+        ));
     }
 }

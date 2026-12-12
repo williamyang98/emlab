@@ -15,8 +15,10 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::{conductor, substrate};
 use crate::{
-    Scenario, steps_for,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    CompiledScene, StopRule,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
+    steps_for,
+    report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
         MicrostripAnalytics, TwoPortNetworkResult, cascaded_line_sparams,
         extract_two_port_network, gaussian_pulse_steps, microstrip_hammerstad_jensen,
@@ -359,17 +361,9 @@ impl SteppedMicrostripScenario {
     }
 }
 
-impl Scenario for SteppedMicrostripScenario {
+impl LiveRun for SteppedMicrostripScenario {
     fn pulse_duration_s(&self, dt: f64) -> Option<f64> {
         Some(self.pulse.len() as f64 * dt)
-    }
-
-    fn title(&self) -> String {
-        "Stepped-Impedance 2-Port S-Params".to_owned()
-    }
-
-    fn description(&self) -> &'static str {
-        "50 Ω feed -> ~28 Ω wide section -> 50 Ω exit microstrip validating |S11(f)| and |S21(f)| against analytical 2-port ABCD."
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -396,191 +390,280 @@ impl Scenario for SteppedMicrostripScenario {
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
+}
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
-        let (v1, i1) = self.port1.extract_vi_from_history();
-        let (v2, i2) = self.port2.extract_vi_from_history();
-        let n = v1.len().min(v2.len());
-        let size = self.grid_size;
-        let info = vec![
+// ---------------------------------------------------------------------------------------------
+// The family: its variant, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// A feed, a wide section and a feed again, read against the cascaded lines' ABCD.
+pub struct SteppedMicrostrip;
+
+pub static STEPPED_IMPEDANCE: Variant<SteppedMicrostrip> = Variant {
+    slug: "sparams/stepped_impedance",
+    label: "Stepped-Impedance S11/S21",
+    brief: "Stepped-impedance |S11|/|S21| vs analytical ABCD",
+    spec: SteppedMicrostripSpec::default,
+};
+
+/// Probe samples needed before the S-parameters can be read.
+const MIN_SAMPLES: usize = 300;
+
+/// The 2-port's S-parameters against the analytical cascade.
+#[derive(Clone, Debug)]
+pub struct SteppedMicrostripMeasured {
+    /// Largest `| |S| FDTD - |S| ABCD |` over 1–7 GHz.
+    pub max_s11_error: f64,
+    pub max_s21_error: f64,
+    /// Largest `|S11|` over 4.5–7 GHz (the quarter-wave section's peak).
+    pub quarter_wave_peak: f64,
+    /// Smallest `|S11|` over 9.5–12.5 GHz (the half-wave section's dip).
+    pub half_wave_dip: f64,
+    /// Smallest and largest `|S11|² + |S21|²` over 1–7 GHz.
+    pub min_power: f64,
+    pub max_power: f64,
+    /// `[GHz, |S|]` over 0.5–14 GHz.
+    pub s11: Vec<[f64; 2]>,
+    pub s21: Vec<[f64; 2]>,
+    pub s11_abcd: Vec<[f64; 2]>,
+    pub s21_abcd: Vec<[f64; 2]>,
+    pub samples: usize,
+}
+
+impl ScenarioFamily for SteppedMicrostrip {
+    type Spec = SteppedMicrostripSpec;
+    type Run = SteppedMicrostripScenario;
+    type Measured = SteppedMicrostripMeasured;
+
+    const NAMESPACE: &'static str = "sparams";
+    const CATEGORY: &'static str = "4. 2-Port S-Parameters";
+    const DESCRIPTION: &'static str = "50 Ω feed -> ~28 Ω wide section -> 50 Ω exit microstrip validating |S11(f)| and |S21(f)| against analytical 2-port ABCD.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<SteppedMicrostrip>; 1] = [&STEPPED_IMPEDANCE];
+        &VARIANTS
+    }
+
+    fn title(_spec: &SteppedMicrostripSpec) -> String {
+        "Stepped-Impedance 2-Port S-Params".to_owned()
+    }
+
+    /// The DC-coupled pulse's low-frequency tail lingers in the CPML well below -50 dB.
+    fn stop_rule(_spec: &SteppedMicrostripSpec) -> StopRule {
+        StopRule::EnergyDecay {
+            decay_db: -40.0,
+            max_time_s: 2.0e-9,
+        }
+    }
+
+    fn compile_scene(spec: &SteppedMicrostripSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &SteppedMicrostripSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, SteppedMicrostripScenario), String> {
+        SteppedMicrostripScenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, run) = (cx.spec, cx.run);
+        let size = run.grid_size;
+        vec![
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
             InfoRow::new(
                 "Feed line",
                 format!(
                     "W={:.2} mm, Z0 ≈ {:.1} Ω",
-                    self.spec.feed_width_m * 1e3,
-                    self.feed_hj.z0_ohms
+                    spec.feed_width_m * 1e3,
+                    run.feed_hj.z0_ohms
                 ),
             ),
             InfoRow::new(
                 "Step section",
                 format!(
                     "W={:.2} mm, L={:.2} mm, Z0 ≈ {:.1} Ω",
-                    self.spec.section_width_m * 1e3,
-                    self.spec.section_length_m * 1e3,
-                    self.section_hj.z0_ohms
+                    spec.section_width_m * 1e3,
+                    spec.section_length_m * 1e3,
+                    run.section_hj.z0_ohms
                 ),
             ),
-            InfoRow::new("Substrate", format!("eps_r = {:.2}", self.spec.epsilon_r)),
-        ];
+            InfoRow::new("Substrate", format!("eps_r = {:.2}", spec.epsilon_r)),
+        ]
+    }
 
-        let v1_pts: Vec<[f64; 2]> = v1
-            .iter()
-            .enumerate()
-            .map(|(t, &v)| [(t as f64) * dt * 1e12, v])
-            .collect();
-        let v2_pts: Vec<[f64; 2]> = v2
-            .iter()
-            .enumerate()
-            .map(|(t, &v)| [(t as f64) * dt * 1e12, v])
-            .collect();
+    fn expectations(_spec: &SteppedMicrostripSpec) -> Vec<Expect<SteppedMicrostripMeasured>> {
+        type M = SteppedMicrostripMeasured;
+        vec![
+            Expect::below("Max |S11| err vs ABCD (1-7 GHz)", |m: &M| m.max_s11_error, 0.07)
+                .digits(4),
+            Expect::below("Max |S21| err vs ABCD (1-7 GHz)", |m: &SteppedMicrostripMeasured| m.max_s21_error, 0.07).digits(4),
+            Expect::above("Quarter-wave |S11| peak (4.5-7 GHz)", |m| m.quarter_wave_peak, 0.48),
+            Expect::below("Half-wave |S11| dip (9.5-12.5 GHz)", |m| m.half_wave_dip, 0.15),
+            Expect::above("Min power |S11|^2+|S21|^2", |m| m.min_power, 0.92),
+            Expect::below("Max power |S11|^2+|S21|^2", |m| m.max_power, 1.09),
+        ]
+    }
 
+    fn measure(cx: Cx<'_, Self>) -> Result<SteppedMicrostripMeasured, Pending> {
+        let (spec, run) = (cx.spec, cx.run);
+        let (v1, _) = run.port1.extract_vi_from_history();
+        let (v2, _) = run.port2.extract_vi_from_history();
+        let n = v1.len().min(v2.len());
+        if n < MIN_SAMPLES {
+            return Err(Pending(format!(
+                "Stepped-impedance ringdown ({n} / {MIN_SAMPLES} steps before S-params)..."
+            )));
+        }
+        let net = run.extract_network(cx.dt, Some(run.feed_hj.z0_ohms), 4096);
+        let (s11_th, s21_th) = cascaded_line_sparams(
+            &net.freqs_hz,
+            run.feed_hj.z0_ohms,
+            run.section_hj.z0_ohms,
+            run.section_hj.eps_eff,
+            spec.section_length_m,
+            spec.feed_length_between_ports_m(),
+            Some(run.feed_hj.eps_eff),
+        );
+
+        let mut m = SteppedMicrostripMeasured {
+            max_s11_error: 0.0,
+            max_s21_error: 0.0,
+            quarter_wave_peak: 0.0,
+            half_wave_dip: f64::INFINITY,
+            min_power: f64::INFINITY,
+            max_power: 0.0,
+            s11: Vec::new(),
+            s21: Vec::new(),
+            s11_abcd: Vec::new(),
+            s21_abcd: Vec::new(),
+            samples: n,
+        };
+        for (k, &f) in net.freqs_hz.iter().enumerate() {
+            let (s11, s21) = (net.s11[k].norm(), net.s21[k].norm());
+            let (s11_t, s21_t) = (s11_th[k].norm(), s21_th[k].norm());
+            if (0.5e9..=14.0e9).contains(&f) {
+                let f_ghz = f * 1e-9;
+                m.s11.push([f_ghz, s11]);
+                m.s21.push([f_ghz, s21]);
+                m.s11_abcd.push([f_ghz, s11_t]);
+                m.s21_abcd.push([f_ghz, s21_t]);
+            }
+            if (1.0e9..=7.0e9).contains(&f) {
+                m.max_s11_error = m.max_s11_error.max((s11 - s11_t).abs());
+                m.max_s21_error = m.max_s21_error.max((s21 - s21_t).abs());
+                let p = s11 * s11 + s21 * s21;
+                m.min_power = m.min_power.min(p);
+                m.max_power = m.max_power.max(p);
+            }
+            if (4.5e9..=7.0e9).contains(&f) {
+                m.quarter_wave_peak = m.quarter_wave_peak.max(s11);
+            }
+            if (9.5e9..=12.5e9).contains(&f) {
+                m.half_wave_dip = m.half_wave_dip.min(s11);
+            }
+        }
+        Ok(m)
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&SteppedMicrostripMeasured>) -> Vec<PlotData> {
+        let (run, dt) = (cx.run, cx.dt);
+        let ps = |v: &[f64]| -> Vec<[f64; 2]> {
+            v.iter()
+                .enumerate()
+                .map(|(t, &x)| [(t as f64) * dt * 1e12, x])
+                .collect()
+        };
         let mut plots = vec![PlotData {
             title: "Port 1 & Port 2 Time Waveforms".to_owned(),
             x_label: "Time (ps)".to_owned(),
             y_label: "Voltage (V)".to_owned(),
             series: vec![
-                PlotSeries::solid("V1(t)", v1_pts),
-                PlotSeries::solid("V2(t)", v2_pts),
+                PlotSeries::solid("V1(t)", ps(&run.port1.extract_vi_from_history().0)),
+                PlotSeries::solid("V2(t)", ps(&run.port2.extract_vi_from_history().0)),
             ],
         }];
-
-        if n < 300 {
-            return Report {
-                summary: format!(
-                    "Stepped-impedance ringdown ({n} / 300 steps before S-params)..."
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Max |S11| error vs ABCD (1-7 GHz)", "< 0.06"),
-                    MetricCheck::pending("Max |S21| error vs ABCD (1-7 GHz)", "< 0.06"),
-                    MetricCheck::pending("Quarter-wave |S11| peak (4.5-7 GHz)", "> 0.48"),
-                    MetricCheck::pending("Half-wave |S11| dip (9.5-12.5 GHz)", "< 0.15"),
-                    MetricCheck::pending("Power |S11|^2+|S21|^2", "0.92..1.09"),
+        if let Some(m) = measured {
+            plots.push(PlotData {
+                title: "2-Port S-Parameters: FDTD vs Analytical ABCD".to_owned(),
+                x_label: "Frequency (GHz)".to_owned(),
+                y_label: "|S| Magnitude".to_owned(),
+                series: vec![
+                    PlotSeries::solid("|S11| FDTD", m.s11.clone()),
+                    PlotSeries::dashed("|S11| ABCD", m.s11_abcd.clone()),
+                    PlotSeries::solid("|S21| FDTD", m.s21.clone()),
+                    PlotSeries::dashed("|S21| ABCD", m.s21_abcd.clone()),
                 ],
-                plots,
-            };
+            });
         }
+        plots
+    }
 
-        let net = extract_two_port_network(
-            &v1,
-            &i1,
-            &v2,
-            &i2,
-            dt,
-            self.spec.port_separation_m(),
-            Some(self.feed_hj.z0_ohms),
-            1,
-            4096,
-        );
-        let (s11_th, s21_th) = cascaded_line_sparams(
-            &net.freqs_hz,
-            self.feed_hj.z0_ohms,
-            self.section_hj.z0_ohms,
-            self.section_hj.eps_eff,
-            self.spec.section_length_m,
-            self.spec.feed_length_between_ports_m(),
-            Some(self.feed_hj.eps_eff),
-        );
+    fn summary(_cx: Cx<'_, Self>, m: &SteppedMicrostripMeasured) -> String {
+        format!(
+            "Stepped microstrip ({} steps, max |S11| err={:.3}, max |S21| err={:.3})",
+            m.samples, m.max_s11_error, m.max_s21_error
+        )
+    }
 
-        let mut s11_sim_pts = Vec::new();
-        let mut s21_sim_pts = Vec::new();
-        let mut s11_th_pts = Vec::new();
-        let mut s21_th_pts = Vec::new();
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut SteppedMicrostripSpec, ui: &mut egui::Ui) {
+        editor::render_stepped_spec_editor(ui, spec);
+    }
+}
 
-        let mut max_s11_err = 0.0f64;
-        let mut max_s21_err = 0.0f64;
-        let mut qtr_peak = 0.0f64;
-        let mut half_dip = f64::INFINITY;
-        let mut min_pow = f64::INFINITY;
-        let mut max_pow = 0.0f64;
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
 
-        for k in 0..net.freqs_hz.len() {
-            let f = net.freqs_hz[k];
-            let s11_m = net.s11[k].norm();
-            let s21_m = net.s21[k].norm();
-            let s11_t = s11_th[k].norm();
-            let s21_t = s21_th[k].norm();
+    use super::*;
+    use crate::editors::*;
 
-            if (0.5e9..=14.0e9).contains(&f) {
-                let f_ghz = f * 1e-9;
-                s11_sim_pts.push([f_ghz, s11_m]);
-                s21_sim_pts.push([f_ghz, s21_m]);
-                s11_th_pts.push([f_ghz, s11_t]);
-                s21_th_pts.push([f_ghz, s21_t]);
-            }
-            if (1.0e9..=7.0e9).contains(&f) {
-                max_s11_err = max_s11_err.max((s11_m - s11_t).abs());
-                max_s21_err = max_s21_err.max((s21_m - s21_t).abs());
-                let p = s11_m * s11_m + s21_m * s21_m;
-                min_pow = min_pow.min(p);
-                max_pow = max_pow.max(p);
-            }
-            if (4.5e9..=7.0e9).contains(&f) {
-                qtr_peak = qtr_peak.max(s11_m);
-            }
-            if (9.5e9..=12.5e9).contains(&f) {
-                half_dip = half_dip.min(s11_m);
-            }
-        }
+    pub(super) fn render_stepped_spec_editor(ui: &mut egui::Ui, spec: &mut SteppedMicrostripSpec) {
+        egui::Grid::new("cfg:stepped")
+            .num_columns(2)
+            .show(ui, |ui| {
+                let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                    ui.label(label);
+                    let mut v = *m * 1e3;
+                    if ui
+                        .add(egui::DragValue::new(&mut v).speed(0.05).range(range))
+                        .changed()
+                    {
+                        *m = v * 1e-3;
+                    }
+                    ui.end_row();
+                };
+                mm(ui, "Feed width (mm)", &mut spec.feed_width_m, 0.2..=5.0);
+                mm(
+                    ui,
+                    "Section width (mm)",
+                    &mut spec.section_width_m,
+                    0.2..=8.0,
+                );
+                mm(
+                    ui,
+                    "Section length (mm)",
+                    &mut spec.section_length_m,
+                    1.0..=20.0,
+                );
+                mm(
+                    ui,
+                    "Sub height (mm)",
+                    &mut spec.substrate_height_m,
+                    0.2..=4.0,
+                );
+                mm(ui, "Resolution (mm)", &mut spec.resolution_m, 0.05..=1.0);
 
-        plots.push(PlotData {
-            title: "2-Port S-Parameters: FDTD vs Analytical ABCD".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "|S| Magnitude".to_owned(),
-            series: vec![
-                PlotSeries::solid("|S11| FDTD", s11_sim_pts),
-                PlotSeries::dashed("|S11| ABCD", s11_th_pts),
-                PlotSeries::solid("|S21| FDTD", s21_sim_pts),
-                PlotSeries::dashed("|S21| ABCD", s21_th_pts),
-            ],
-        });
-
-        let metrics = vec![
-            MetricCheck::evaluated(
-                "Max |S11| err vs ABCD (1-7 GHz)",
-                format!("{max_s11_err:.4}"),
-                "< 0.070",
-                format!("{:.1}% FS", max_s11_err * 100.0),
-                max_s11_err < 0.07,
-            ),
-            MetricCheck::evaluated(
-                "Max |S21| err vs ABCD (1-7 GHz)",
-                format!("{max_s21_err:.4}"),
-                "< 0.070",
-                format!("{:.1}% FS", max_s21_err * 100.0),
-                max_s21_err < 0.07,
-            ),
-            MetricCheck::evaluated(
-                "Quarter-wave |S11| peak",
-                format!("{qtr_peak:.3}"),
-                "> 0.480",
-                "4.5-7.0 GHz",
-                qtr_peak > 0.48,
-            ),
-            MetricCheck::evaluated(
-                "Half-wave |S11| dip",
-                format!("{half_dip:.3}"),
-                "< 0.150",
-                "9.5-12.5 GHz",
-                half_dip < 0.15,
-            ),
-            MetricCheck::evaluated(
-                "Power |S11|^2+|S21|^2",
-                format!("{min_pow:.3}..{max_pow:.3}"),
-                "0.92..1.09",
-                "passivity",
-                min_pow > 0.92 && max_pow < 1.09,
-            ),
-        ];
-
-        Report {
-            summary: format!(
-                "Stepped microstrip ({n} steps, max |S11| err={max_s11_err:.3}, max |S21| err={max_s21_err:.3})"
-            ),
-            info,
-            metrics,
-            plots,
-        }
+                ui.label("Substrate eps_r");
+                ui.add(
+                    egui::DragValue::new(&mut spec.epsilon_r)
+                        .speed(0.1)
+                        .range(1.0..=30.0),
+                );
+                ui.end_row();
+            });
     }
 }

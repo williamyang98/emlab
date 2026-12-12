@@ -2,7 +2,6 @@
 //! pass/fail overview dashboard, live `egui_plot` charts, error metrics, setup inspection,
 //! and parameter editing (desktop and WASM compatible).
 
-mod config_editor;
 mod focused_view;
 mod page;
 mod readback;

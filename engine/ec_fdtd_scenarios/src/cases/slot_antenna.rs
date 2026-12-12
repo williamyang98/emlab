@@ -22,10 +22,11 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
-    Scenario, steps_for,
+    CompiledScene, StopRule, steps_for,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     report::{
-        InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, Report,
+        InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
+        RadiationPattern3D,
     },
     rf_math::{
         C0_SI, Complex64, ETA_0_SI, gaussian_pulse_steps, recommended_gaussian_pulse, rfft_real,
@@ -378,16 +379,18 @@ impl SlotAntennaScenario {
     }
 }
 
-struct SlotSpectrum {
-    freqs_ghz: Vec<f64>,
-    s11_db: Vec<f64>,
-    r_in_ohms: Vec<f64>,
-    x_in_ohms: Vec<f64>,
-    f_res_ghz: f64,
-    s11_min_db: f64,
-    r_res_ohms: f64,
-    x_res_ohms: f64,
-    bw_10db_mhz: Option<f64>,
+/// The slot's input spectrum over the pulse's band, and its resonance.
+#[derive(Clone, Debug)]
+pub struct SlotSpectrum {
+    pub freqs_ghz: Vec<f64>,
+    pub s11_db: Vec<f64>,
+    pub r_in_ohms: Vec<f64>,
+    pub x_in_ohms: Vec<f64>,
+    pub f_res_ghz: f64,
+    pub s11_min_db: f64,
+    pub r_res_ohms: f64,
+    pub x_res_ohms: f64,
+    pub bw_10db_mhz: Option<f64>,
 }
 
 fn measure_bandwidth_mhz(
@@ -418,23 +421,10 @@ fn measure_bandwidth_mhz(
     Some((f_high? - f_low?) * 1e3)
 }
 
-impl Scenario for SlotAntennaScenario {
+impl LiveRun for SlotAntennaScenario {
     fn pulse_duration_s(&self, _dt: f64) -> Option<f64> {
         // The window the antenna tests have always waited out.
         Some(crate::rf_math::gaussian_pulse_window_s(self.spec.f_max_hz, 20.0, 4.5))
-    }
-
-    fn title(&self) -> String {
-        format!(
-            "Half-Wave Slot Antenna ({:.1} GHz, L={:.1} mm, W={:.2} mm)",
-            self.spec.half_wave_fr_hz() * 1e-9,
-            self.spec.slot_length_m * 1e3,
-            self.spec.slot_width_m * 1e3
-        )
-    }
-
-    fn description(&self) -> &'static str {
-        "10 GHz center-fed half-wave rectangular slot antenna in a finite XY PEC sheet (Babinet dual of a half-wave dipole), validating broadband S11(f)/Z_in(f) against Booker's relation and bidirectional GPU NTFF radiation patterns."
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -515,258 +505,10 @@ impl Scenario for SlotAntennaScenario {
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.waveform.get(step).copied().unwrap_or(0.0)
     }
+}
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
-        let f_theory_ghz = self.spec.half_wave_fr_hz() * 1e-9;
-        let booker_r = self.spec.booker_resistance_ohms();
-        let sz = self.grid_size;
-        let (plate_x, plate_y) = self.spec.plate_size_m();
-
-        let info = vec![
-            InfoRow::new(
-                "Grid / dx / dt",
-                format!(
-                    "{}×{}×{}, dx = {:.2} mm, dt = {:.3} ps",
-                    sz.x,
-                    sz.y,
-                    sz.z,
-                    self.spec.resolution_m * 1e3,
-                    dt * 1e12
-                ),
-            ),
-            InfoRow::new(
-                "Slot Geometry",
-                format!(
-                    "L = {:.1} mm, W = {:.2} mm, Plate = {:.1}×{:.1} mm",
-                    self.spec.slot_length_m * 1e3,
-                    self.spec.slot_width_m * 1e3,
-                    plate_x * 1e3,
-                    plate_y * 1e3,
-                ),
-            ),
-            InfoRow::new(
-                "Babinet / Booker Theory",
-                format!(
-                    "f0 = c0/(2L) = {:.2} GHz, R_slot ≈ {:.0} Ω, Z_ref = {:.0} Ω",
-                    f_theory_ghz, booker_r, self.spec.z_ref_ohms
-                ),
-            ),
-        ];
-
-        let Some(spec_data) = self.extract_impedance_spectrum(dt) else {
-            return Report {
-                summary: format!(
-                    "Step {current_step}/{}: collecting slot voltage waveform...",
-                    self.recommended_steps()
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Resonant Freq f_r", format!("{:.2} GHz (±8%)", f_theory_ghz)),
-                    MetricCheck::pending("Return Loss |S11(f_r)|", "<= -10.0 dB"),
-                    MetricCheck::pending(
-                        "Input Resistance Re(Z_in)",
-                        format!("250..750 Ω (Booker {:.0} Ω)", booker_r),
-                    ),
-                    MetricCheck::pending("Peak Directivity D_max", "1.5 .. 6.0 dBi (Babinet 2.15)"),
-                    MetricCheck::pending("Bidirectional Symmetry |D(+Z)-D(-Z)|", "<= 0.5 dB"),
-                    MetricCheck::pending("H-Plane End-Fire Null (θ=90°)", ">= 15.0 dB"),
-                ],
-                plots: Vec::new(),
-            };
-        };
-
-        let fr_err_pct =
-            ((spec_data.f_res_ghz - f_theory_ghz) / f_theory_ghz).abs() * 100.0;
-        let fr_pass = fr_err_pct <= 8.0;
-        let s11_pass = spec_data.s11_min_db <= -10.0;
-        let r_in_pass = (250.0..=750.0).contains(&spec_data.r_res_ohms);
-
-        let mut metrics = vec![
-            MetricCheck::evaluated(
-                "Resonant Freq f_r",
-                format!("{:.3} GHz", spec_data.f_res_ghz),
-                format!("{:.2} GHz (±8%)", f_theory_ghz),
-                format!("{:.2}%", fr_err_pct),
-                fr_pass,
-            ),
-            MetricCheck::evaluated(
-                "Return Loss |S11(f_r)|",
-                format!("{:.2} dB", spec_data.s11_min_db),
-                "<= -10.0 dB",
-                spec_data
-                    .bw_10db_mhz
-                    .map(|bw| format!("BW={bw:.0} MHz"))
-                    .unwrap_or_else(|| "narrow".to_owned()),
-                s11_pass,
-            ),
-            MetricCheck::evaluated(
-                "Input Resistance Re(Z_in)",
-                format!(
-                    "{:.0} {:+.0}j Ω",
-                    spec_data.r_res_ohms, spec_data.x_res_ohms
-                ),
-                format!("250..750 Ω (Booker {:.0} Ω)", booker_r),
-                format!(
-                    "{:.1}%",
-                    ((spec_data.r_res_ohms - booker_r) / booker_r).abs() * 100.0
-                ),
-                r_in_pass,
-            ),
-        ];
-
-        // Plot 1: Broadband |S11(f)| (dB)
-        let s11_pts: Vec<[f64; 2]> = spec_data
-            .freqs_ghz
-            .iter()
-            .zip(spec_data.s11_db.iter())
-            .map(|(&f, &s)| [f, s.max(-40.0)])
-            .collect();
-        let ref_10db = vec![
-            [spec_data.freqs_ghz[0], -10.0],
-            [*spec_data.freqs_ghz.last().unwrap(), -10.0],
-        ];
-        let mut plots = vec![PlotData {
-            title: format!(
-                "Slot Input Return Loss |S11(f)| (Z0 = {:.0} Ω)",
-                self.spec.z_ref_ohms
-            ),
-            x_label: "Frequency (GHz)".into(),
-            y_label: "|S11| (dB)".into(),
-            series: vec![
-                PlotSeries::solid("|S11| (FDTD)", s11_pts),
-                PlotSeries::dashed("-10 dB match", ref_10db),
-            ],
-        }];
-
-        // Plot 2: Input Impedance Re(Z_in) and Im(Z_in)
-        let r_pts: Vec<[f64; 2]> = spec_data
-            .freqs_ghz
-            .iter()
-            .zip(spec_data.r_in_ohms.iter())
-            .map(|(&f, &r)| [f, r.clamp(-100.0, 1200.0)])
-            .collect();
-        let x_pts: Vec<[f64; 2]> = spec_data
-            .freqs_ghz
-            .iter()
-            .zip(spec_data.x_in_ohms.iter())
-            .map(|(&f, &x)| [f, x.clamp(-600.0, 600.0)])
-            .collect();
-        plots.push(PlotData {
-            title: "Slot Input Impedance Z_in(f)".into(),
-            x_label: "Frequency (GHz)".into(),
-            y_label: "Impedance (Ω)".into(),
-            series: vec![
-                PlotSeries::solid("Re(Z_in)", r_pts),
-                PlotSeries::dashed("Im(Z_in)", x_pts),
-            ],
-        });
-
-        // Plot 3 + NTFF metrics (from cached GPU far-field cuts)
-        let cached = self
-            .cached_cuts
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let mut ntff_summary = "NTFF pending".to_owned();
-
-        if let Some((h_cut, e_cut, _)) = cached
-            && !h_cut.freqs_hz.is_empty()
-            && !e_cut.freqs_hz.is_empty()
-        {
-            let n_half = SLOT_CUT_HALF_SAMPLES
-                .min(h_cut.directivity_dbi.len())
-                .min(e_cut.directivity_dbi.len());
-            let h_dbi = &h_cut.directivity_dbi[..n_half];
-            let e_dbi = &e_cut.directivity_dbi[..n_half];
-            let theta_deg: Vec<f64> = h_cut.theta_rad[..n_half]
-                .iter()
-                .map(|t| t.to_degrees())
-                .collect();
-
-            if !h_dbi.is_empty() && !e_dbi.is_empty() {
-                let d_pos_z = h_dbi[0];
-                let d_neg_z = *h_dbi.last().unwrap_or(&-30.0);
-                let d_max = h_dbi
-                    .iter()
-                    .chain(e_dbi.iter())
-                    .copied()
-                    .fold(f64::NEG_INFINITY, f64::max);
-                let sym_err_db = (d_pos_z - d_neg_z).abs();
-
-                // H-plane (XZ, phi=0) end-fire null at theta = 90 deg (middle sample of 0..=180)
-                let mid = h_dbi.len() / 2;
-                let h_null_db = d_pos_z - h_dbi[mid];
-
-                let d_pass = (1.5..=6.0).contains(&d_max);
-                let sym_pass = sym_err_db <= 0.5;
-                let null_pass = h_null_db >= 15.0;
-
-                metrics.push(MetricCheck::evaluated(
-                    "Peak Directivity D_max",
-                    format!("{d_max:.2} dBi"),
-                    "1.5 .. 6.0 dBi (Babinet 2.15)",
-                    format!("f={:.2} GHz", h_cut.freqs_hz[0] * 1e-9),
-                    d_pass,
-                ));
-                metrics.push(MetricCheck::evaluated(
-                    "Bidirectional Symmetry |D(+Z)-D(-Z)|",
-                    format!("{sym_err_db:.3} dB"),
-                    "<= 0.5 dB",
-                    format!("+Z={d_pos_z:.2}, -Z={d_neg_z:.2} dBi"),
-                    sym_pass,
-                ));
-                metrics.push(MetricCheck::evaluated(
-                    "H-Plane End-Fire Null (θ=90°)",
-                    format!("{h_null_db:.1} dB"),
-                    ">= 15.0 dB",
-                    format!("D(90°)={:.1} dBi", h_dbi[mid]),
-                    null_pass,
-                ));
-
-                let h_pts: Vec<[f64; 2]> = theta_deg
-                    .iter()
-                    .zip(h_dbi.iter())
-                    .map(|(&t, &d)| [t, d.max(-30.0)])
-                    .collect();
-                let e_pts: Vec<[f64; 2]> = theta_deg
-                    .iter()
-                    .zip(e_dbi.iter())
-                    .map(|(&t, &d)| [t, d.max(-30.0)])
-                    .collect();
-                plots.push(PlotData {
-                    title: format!(
-                        "GPU NTFF Directivity @ {:.2} GHz (Bidirectional ±Z)",
-                        h_cut.freqs_hz[0] * 1e-9
-                    ),
-                    x_label: "θ (deg, 0°=+Z, 90°=plate, 180°=-Z)".into(),
-                    y_label: "Directivity (dBi)".into(),
-                    series: vec![
-                        PlotSeries::solid("H-plane (XZ, φ=0°)", h_pts),
-                        PlotSeries::dashed("E-plane (YZ, φ=90°)", e_pts),
-                    ],
-                });
-
-                ntff_summary = format!(
-                    "D_max = {d_max:.2} dBi, |D(+Z)-D(-Z)| = {sym_err_db:.2} dB, H-null = {h_null_db:.1} dB"
-                );
-            }
-        }
-
-        Report {
-            summary: format!(
-                "Step {current_step}/{}: f_r = {:.3} GHz (|S11| = {:.1} dB, Z_in = {:.0} Ω) | {ntff_summary}",
-                self.recommended_steps(),
-                spec_data.f_res_ghz,
-                spec_data.s11_min_db,
-                spec_data.r_res_ohms,
-            ),
-            info,
-            metrics,
-            plots,
-        }
-    }
-
-    fn polar_plots(&self) -> Vec<PolarPlotData> {
+impl SlotAntennaScenario {
+    pub(crate) fn polar_plots_now(&self) -> Vec<PolarPlotData> {
         let cached = self
             .cached_cuts
             .lock()
@@ -800,7 +542,7 @@ impl Scenario for SlotAntennaScenario {
         }]
     }
 
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+    pub(crate) fn radiation_pattern_3d_now(&self) -> Option<RadiationPattern3D> {
         let cached = self
             .cached_cuts
             .lock()
@@ -830,5 +572,367 @@ impl Scenario for SlotAntennaScenario {
             radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
             origin: Some(self.ntff_probe.center_cells()),
         })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The family: its variant, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// A centre-fed half-wave slot in a PEC sheet: Booker's impedance and a bidirectional far field.
+pub struct SlotAntenna;
+
+pub static SLOT_10GHZ: Variant<SlotAntenna> = Variant {
+    slug: "antenna/slot_10ghz",
+    label: "Slot Antenna: 10 GHz Half-Wave (NTFF)",
+    brief: "10 GHz half-wave slot (Babinet dual): Booker Z_in ~485 Ω, bidirectional ±Z NTFF",
+    spec: SlotAntennaSpec::free_space_10ghz,
+};
+
+/// The slot's input spectrum and, once the NTFF cuts are in, its far field. Far-field values
+/// are NaN until then.
+#[derive(Clone, Debug)]
+pub struct SlotAntennaMeasured {
+    pub spectrum: SlotSpectrum,
+    pub d_max_dbi: f64,
+    pub d_pos_z_dbi: f64,
+    pub d_neg_z_dbi: f64,
+    /// `|D(+Z) - D(-Z)|`.
+    pub symmetry_error_db: f64,
+    /// `D(+Z) - D(θ = 90°)` on the H-plane.
+    pub h_plane_null_db: f64,
+    pub ntff_ghz: f64,
+    /// H- and E-plane cuts over θ: θ (deg), dBi.
+    pub cut_theta_deg: Vec<f64>,
+    pub h_plane_dbi: Vec<f64>,
+    pub e_plane_dbi: Vec<f64>,
+}
+
+impl ScenarioFamily for SlotAntenna {
+    type Spec = SlotAntennaSpec;
+    type Run = SlotAntennaScenario;
+    type Measured = SlotAntennaMeasured;
+
+    const NAMESPACE: &'static str = "antenna";
+    const CATEGORY: &'static str = "7. Antennas (NTFF)";
+    const DESCRIPTION: &'static str = "10 GHz center-fed half-wave rectangular slot antenna in a finite XY PEC sheet (Babinet dual of a half-wave dipole), validating broadband S11(f)/Z_in(f) against Booker's relation and bidirectional GPU NTFF radiation patterns.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<SlotAntenna>; 1] = [&SLOT_10GHZ];
+        &VARIANTS
+    }
+
+    fn title(spec: &SlotAntennaSpec) -> String {
+        format!(
+            "Half-Wave Slot Antenna ({:.1} GHz, L={:.1} mm, W={:.2} mm)",
+            spec.half_wave_fr_hz() * 1e-9,
+            spec.slot_length_m * 1e3,
+            spec.slot_width_m * 1e3
+        )
+    }
+
+    fn stop_rule(_spec: &SlotAntennaSpec) -> StopRule {
+        StopRule::EnergyDecay {
+            decay_db: -40.0,
+            max_time_s: 3.0e-9,
+        }
+    }
+
+    fn compile_scene(spec: &SlotAntennaSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &SlotAntennaSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, SlotAntennaScenario), String> {
+        SlotAntennaScenario::build(spec.clone(), stream)
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, sz) = (cx.spec, cx.run.grid_size);
+        let (plate_x, plate_y) = spec.plate_size_m();
+        vec![
+            InfoRow::new(
+                "Grid / dx / dt",
+                format!(
+                    "{}×{}×{}, dx = {:.2} mm, dt = {:.3} ps",
+                    sz.x,
+                    sz.y,
+                    sz.z,
+                    spec.resolution_m * 1e3,
+                    cx.dt * 1e12
+                ),
+            ),
+            InfoRow::new(
+                "Slot Geometry",
+                format!(
+                    "L = {:.1} mm, W = {:.2} mm, Plate = {:.1}×{:.1} mm",
+                    spec.slot_length_m * 1e3,
+                    spec.slot_width_m * 1e3,
+                    plate_x * 1e3,
+                    plate_y * 1e3,
+                ),
+            ),
+            InfoRow::new(
+                "Babinet / Booker Theory",
+                format!(
+                    "f0 = c0/(2L) = {:.2} GHz, R_slot ≈ {:.0} Ω, Z_ref = {:.0} Ω",
+                    spec.half_wave_fr_hz() * 1e-9,
+                    spec.booker_resistance_ohms(),
+                    spec.z_ref_ohms
+                ),
+            ),
+        ]
+    }
+
+    /// Resonance within 8% of `c0 / 2L`, matched below -10 dB with a resistance near Booker's,
+    /// read as the port fills; then, from the NTFF cuts, a dipole-like directivity radiated
+    /// equally to ±Z with a null along the plate.
+    fn expectations(spec: &SlotAntennaSpec) -> Vec<Expect<SlotAntennaMeasured>> {
+        type M = SlotAntennaMeasured;
+        let f_ghz = spec.half_wave_fr_hz() * 1e-9;
+        vec![
+            Expect::near("Resonant Freq f_r", |m: &M| m.spectrum.f_res_ghz, f_ghz, 0.08 * f_ghz)
+                .digits(3)
+                .unit("GHz")
+                .live(),
+            Expect::below("Return Loss |S11(f_r)|", |m: &SlotAntennaMeasured| m.spectrum.s11_min_db, -10.0)
+                .digits(2)
+                .unit("dB")
+                .live(),
+            Expect::within("Input Resistance Re(Z_in)", |m: &SlotAntennaMeasured| m.spectrum.r_res_ohms, 250.0, 750.0)
+                .reference(spec.booker_resistance_ohms())
+                .digits(0)
+                .unit("Ω")
+                .live(),
+            Expect::within("Peak Directivity D_max", |m: &SlotAntennaMeasured| m.d_max_dbi, 1.5, 6.0)
+                .reference(2.15)
+                .digits(2)
+                .unit("dBi"),
+            Expect::below(
+                "Bidirectional Symmetry |D(+Z)-D(-Z)|",
+                |m: &SlotAntennaMeasured| m.symmetry_error_db,
+                0.5,
+            )
+            .digits(3)
+            .unit("dB"),
+            Expect::above("H-Plane End-Fire Null (θ=90°)", |m: &SlotAntennaMeasured| m.h_plane_null_db, 15.0)
+                .unit("dB"),
+        ]
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<SlotAntennaMeasured, Pending> {
+        let run = cx.run;
+        let Some(spectrum) = run.extract_impedance_spectrum(cx.dt) else {
+            return Err(Pending(format!(
+                "Step {}/{}: collecting slot voltage waveform...",
+                cx.step,
+                run.recommended_steps()
+            )));
+        };
+        let mut m = SlotAntennaMeasured {
+            spectrum,
+            d_max_dbi: f64::NAN,
+            d_pos_z_dbi: f64::NAN,
+            d_neg_z_dbi: f64::NAN,
+            symmetry_error_db: f64::NAN,
+            h_plane_null_db: f64::NAN,
+            ntff_ghz: f64::NAN,
+            cut_theta_deg: Vec::new(),
+            h_plane_dbi: Vec::new(),
+            e_plane_dbi: Vec::new(),
+        };
+        let cached = run.cached_cuts.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some((h_cut, e_cut, _)) = cached
+            && !h_cut.freqs_hz.is_empty()
+            && !e_cut.freqs_hz.is_empty()
+        {
+            let n_half = SLOT_CUT_HALF_SAMPLES
+                .min(h_cut.directivity_dbi.len())
+                .min(e_cut.directivity_dbi.len());
+            let h_dbi = &h_cut.directivity_dbi[..n_half];
+            let e_dbi = &e_cut.directivity_dbi[..n_half];
+            if !h_dbi.is_empty() && !e_dbi.is_empty() {
+                let d_pos_z = h_dbi[0];
+                let d_neg_z = *h_dbi.last().unwrap_or(&-30.0);
+                // H-plane (XZ, phi=0) end-fire null at theta = 90 deg (middle sample of 0..=180)
+                let mid = h_dbi.len() / 2;
+                m.d_max_dbi = h_dbi
+                    .iter()
+                    .chain(e_dbi.iter())
+                    .copied()
+                    .fold(f64::NEG_INFINITY, f64::max);
+                m.d_pos_z_dbi = d_pos_z;
+                m.d_neg_z_dbi = d_neg_z;
+                m.symmetry_error_db = (d_pos_z - d_neg_z).abs();
+                m.h_plane_null_db = d_pos_z - h_dbi[mid];
+                m.ntff_ghz = h_cut.freqs_hz[0] * 1e-9;
+                m.cut_theta_deg = h_cut.theta_rad[..n_half]
+                    .iter()
+                    .map(|t| t.to_degrees())
+                    .collect();
+                m.h_plane_dbi = h_dbi.to_vec();
+                m.e_plane_dbi = e_dbi.to_vec();
+            }
+        }
+        Ok(m)
+    }
+
+    /// The far-field checks wait for the NTFF cuts.
+    fn settled(_cx: Cx<'_, Self>, m: &SlotAntennaMeasured) -> bool {
+        !m.cut_theta_deg.is_empty()
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&SlotAntennaMeasured>) -> Vec<PlotData> {
+        let Some(m) = measured else {
+            return Vec::new();
+        };
+        let sd = &m.spectrum;
+        let clamp = |y: &[f64], lo: f64, hi: f64| -> Vec<[f64; 2]> {
+            sd.freqs_ghz
+                .iter()
+                .zip(y.iter())
+                .map(|(&f, &v)| [f, v.clamp(lo, hi)])
+                .collect()
+        };
+        let ref_10db = match (sd.freqs_ghz.first(), sd.freqs_ghz.last()) {
+            (Some(&a), Some(&b)) => vec![[a, -10.0], [b, -10.0]],
+            _ => Vec::new(),
+        };
+        let mut plots = vec![
+            PlotData {
+                title: format!(
+                    "Slot Input Return Loss |S11(f)| (Z0 = {:.0} Ω)",
+                    cx.spec.z_ref_ohms
+                ),
+                x_label: "Frequency (GHz)".into(),
+                y_label: "|S11| (dB)".into(),
+                series: vec![
+                    PlotSeries::solid("|S11| (FDTD)", clamp(&sd.s11_db, -40.0, f64::INFINITY)),
+                    PlotSeries::dashed("-10 dB match", ref_10db),
+                ],
+            },
+            PlotData {
+                title: "Slot Input Impedance Z_in(f)".into(),
+                x_label: "Frequency (GHz)".into(),
+                y_label: "Impedance (Ω)".into(),
+                series: vec![
+                    PlotSeries::solid("Re(Z_in)", clamp(&sd.r_in_ohms, -100.0, 1200.0)),
+                    PlotSeries::dashed("Im(Z_in)", clamp(&sd.x_in_ohms, -600.0, 600.0)),
+                ],
+            },
+        ];
+        if !m.cut_theta_deg.is_empty() {
+            let cut = |d: &[f64]| -> Vec<[f64; 2]> {
+                m.cut_theta_deg
+                    .iter()
+                    .zip(d.iter())
+                    .map(|(&t, &d)| [t, d.max(-30.0)])
+                    .collect()
+            };
+            plots.push(PlotData {
+                title: format!(
+                    "GPU NTFF Directivity @ {:.2} GHz (Bidirectional ±Z)",
+                    m.ntff_ghz
+                ),
+                x_label: "θ (deg, 0°=+Z, 90°=plate, 180°=-Z)".into(),
+                y_label: "Directivity (dBi)".into(),
+                series: vec![
+                    PlotSeries::solid("H-plane (XZ, φ=0°)", cut(&m.h_plane_dbi)),
+                    PlotSeries::dashed("E-plane (YZ, φ=90°)", cut(&m.e_plane_dbi)),
+                ],
+            });
+        }
+        plots
+    }
+
+    fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
+        cx.run.polar_plots_now()
+    }
+
+    fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
+        cx.run.radiation_pattern_3d_now()
+    }
+
+    fn summary(cx: Cx<'_, Self>, m: &SlotAntennaMeasured) -> String {
+        let sd = &m.spectrum;
+        let ntff = if m.d_max_dbi.is_finite() {
+            format!(
+                "D_max = {:.2} dBi, |D(+Z)-D(-Z)| = {:.2} dB, H-null = {:.1} dB",
+                m.d_max_dbi, m.symmetry_error_db, m.h_plane_null_db
+            )
+        } else {
+            "NTFF pending".to_owned()
+        };
+        let bw = sd
+            .bw_10db_mhz
+            .map_or_else(|| "narrow".to_owned(), |bw| format!("BW={bw:.0} MHz"));
+        format!(
+            "Step {}/{}: f_r = {:.3} GHz (|S11| = {:.1} dB, {bw}, Z_in = {:.0} {:+.0}j Ω) | {ntff}",
+            cx.step,
+            cx.run.recommended_steps(),
+            sd.f_res_ghz,
+            sd.s11_min_db,
+            sd.r_res_ohms,
+            sd.x_res_ohms,
+        )
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut SlotAntennaSpec, ui: &mut egui::Ui) {
+        editor::render_slot_antenna_editor(ui, spec);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
+
+    use super::*;
+    use crate::editors::*;
+
+    pub(super) fn render_slot_antenna_editor(ui: &mut egui::Ui, cfg: &mut SlotAntennaSpec) {
+        egui::Grid::new("cfg:slot_antenna")
+            .num_columns(2)
+            .show(ui, |ui| {
+                let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                    ui.label(label);
+                    let mut v = *m * 1e3;
+                    if ui
+                        .add(egui::DragValue::new(&mut v).speed(0.1).range(range))
+                        .changed()
+                    {
+                        *m = v * 1e-3;
+                    }
+                    ui.end_row();
+                };
+                mm(ui, "Slot Length (mm)", &mut cfg.slot_length_m, 5.0..=32.0);
+                mm(ui, "Slot Width (mm)", &mut cfg.slot_width_m, 0.1..=3.0);
+                mm(
+                    ui,
+                    "Plate Margin X (mm)",
+                    &mut cfg.plate_margin_x_m,
+                    2.0..=16.0,
+                );
+                mm(
+                    ui,
+                    "Plate Margin Y (mm)",
+                    &mut cfg.plate_margin_y_m,
+                    2.0..=16.0,
+                );
+                mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.1..=1.0);
+
+                ui.label("Feed Z_ref (Ω)");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.z_ref_ohms)
+                        .speed(10.0)
+                        .range(50.0..=1000.0),
+                );
+                ui.end_row();
+
+                run_time_ns(ui, &mut cfg.run_duration_s);
+            });
     }
 }

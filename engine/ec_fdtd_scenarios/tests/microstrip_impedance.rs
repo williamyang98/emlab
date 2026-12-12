@@ -5,7 +5,8 @@
 use ec_fdtd_3d::simulation::Simulation;
 use ec_fdtd_scenarios::{
     DecayRunConfig, Scenario, ScenarioId, StopRule,
-    cases::microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
+    cases::microstrip_z0::{MicrostripSpec, MicrostripZ0},
+    family::FamilyScenario,
     rf_math::median,
     run_scenario_until_decayed,
 };
@@ -13,7 +14,7 @@ use gpu_common::{GpuStream, tests::get_test_context};
 
 /// Runs `scenario` past its pulse until its domain energy decays as every microstrip Z0 scenario's
 /// stop rule says, and flushes its probes.
-async fn run_until_decayed(sim: &mut Simulation, scenario: &MicrostripZ0Scenario, name: &str) {
+async fn run_until_decayed(sim: &mut Simulation, scenario: &Line, name: &str) {
     let StopRule::EnergyDecay {
         decay_db,
         max_time_s,
@@ -31,8 +32,10 @@ async fn run_until_decayed(sim: &mut Simulation, scenario: &MicrostripZ0Scenario
     assert!(stop.converged, "[{name}] failed to decay: {stop:?}");
 }
 
-fn build(stream: GpuStream, spec: MicrostripSpec) -> (Simulation, MicrostripZ0Scenario) {
-    MicrostripZ0Scenario::build(stream, spec).expect("microstrip scenario build")
+type Line = FamilyScenario<MicrostripZ0>;
+
+fn build(stream: GpuStream, spec: MicrostripSpec) -> (Simulation, Line) {
+    Line::build(spec, stream).expect("microstrip scenario build")
 }
 
 #[pollster::test]
@@ -66,7 +69,7 @@ async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion
         let (mut sim, scenario) = build(ctx.stream(Some("width_sweep")), spec);
         let dt = sim.dt();
         run_until_decayed(&mut sim, &scenario, &format!("w={w} mm")).await;
-        let net = scenario.extract_network(dt, 4096);
+        let net = scenario.run().extract_network(dt, 4096);
 
         let low_z: Vec<f64> = net
             .freqs_hz

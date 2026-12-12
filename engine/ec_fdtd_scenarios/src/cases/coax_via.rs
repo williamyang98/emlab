@@ -42,10 +42,11 @@ use ec_fdtd_3d::{
 use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::{
-    Scenario,
+    CompiledScene,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     line_mesh::LINE_CELLS_PER_WAVELENGTH,
     materials::substrate,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    report::{InfoRow, MetricCheck, PlotData, PlotSeries},
     rf_math::{
         C0_SI, Complex64, MicrostripAnalytics, coax_cage_impedance, coax_cage_impedance_2d,
         compute_port_spectrum, median, microstrip_hammerstad_jensen, microstrip_width_for_z0,
@@ -799,7 +800,6 @@ impl CoaxViaScenario {
 /// long gone by then; what is left is the core ringing at its parallel-plate cutoff (a real
 /// resonance of a board stitched only around the via), which the spectra taper away.
 const RING_DOWN_FRACTION: f64 = 0.02;
-const RING_DOWN_EXPECTED: &str = "< 2% of peak";
 
 /// Median of the `[from, to)` part of a (ps, value) trace.
 fn window_median(trace: &[[f64; 2]], from_ps: f64, to_ps: f64) -> Option<f64> {
@@ -811,15 +811,7 @@ fn window_median(trace: &[[f64; 2]], from_ps: f64, to_ps: f64) -> Option<f64> {
     (!values.is_empty()).then(|| median(&values))
 }
 
-impl Scenario for CoaxViaScenario {
-    fn title(&self) -> String {
-        format!("Coaxial Via: {}", self.spec.label())
-    }
-
-    fn description(&self) -> &'static str {
-        "50 Ω microstrip on L1 through a via, caged by 8 stitching vias between the L2/L3 grounds into a coaxial section, to a 50 Ω microstrip on L4. The via's Z0 from two planes in the core against a 2D solve, and a TDR trace from port 1 locating each mismatch."
-    }
-
+impl LiveRun for CoaxViaScenario {
     fn suggested_z_slice(&self) -> usize {
         self.core_z_mid
     }
@@ -850,24 +842,130 @@ impl Scenario for CoaxViaScenario {
         self.port1.source_value(f64::from(v_open))
     }
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
-        let (v1, _) = self.port1.extract_vi_from_history();
-        let (v2, _) = self.port2.extract_vi_from_history();
-        let n = v1.len().min(v2.len()).min(self.pulse.len());
-        let ms = self.microstrip;
-        let coax_tol = self.spec.coax_z0_tolerance();
-        let ms_tol = self.spec.microstrip_tolerance();
-        let coax_expected = format!("{:.2} Ω (±{:.0}%)", self.coax_z0_2d, 100.0 * coax_tol);
-        let ms_expected = format!("{:.2} Ω (±{:.0}%)", ms.z0_ohms, 100.0 * ms_tol);
-        let info = vec![
-            InfoRow::new("Mesh", self.spec.label()),
+    fn coax_via(&self) -> Option<CoaxViaPoint> {
+        let m = self.measurement().clone();
+        Some(CoaxViaPoint {
+            spec: self.spec.clone(),
+            cells: self.cells,
+            min_cell_m: self.min_cell_m,
+            max_cell_m: self.max_cell_m,
+            coax_z0_2d: self.coax_z0_2d,
+            coax_z0_closed_form: self.coax_z0_closed_form,
+            coax_z0: m.coax_z0,
+            microstrip_tdr_ohms: m.microstrip_tdr_ohms,
+            tdr: m.tdr,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The family: the via on several meshes, what each measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// The L1→L4 via caged into a coaxial section, meshed at the sweep's resolutions.
+pub struct CoaxVia;
+
+macro_rules! via_variant {
+    ($name:ident, $slug:literal, $label:literal, $brief:literal, $k:literal) => {
+        pub static $name: Variant<CoaxVia> = Variant {
+            slug: $slug,
+            label: $label,
+            brief: $brief,
+            spec: || CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[$k]),
+        };
+    };
+}
+
+via_variant!(
+    CELLS_200UM,
+    "coax_via/cells_200um",
+    "Coaxial Via: 0.2 mm cells (2 across the barrel)",
+    "L1→L4 caged via, 0.2 mm cells: via Z0, TDR & S-params",
+    0
+);
+via_variant!(
+    CELLS_100UM,
+    "coax_via/cells_100um",
+    "Coaxial Via: 0.1 mm cells (4 across the barrel)",
+    "L1→L4 caged via, 0.1 mm cells: via Z0, TDR & S-params",
+    1
+);
+via_variant!(
+    CELLS_50UM,
+    "coax_via/cells_50um",
+    "Coaxial Via: 0.05 mm cells (8 across the barrel)",
+    "L1→L4 caged via, 0.05 mm cells: via Z0, TDR & S-params",
+    2
+);
+via_variant!(
+    CELLS_25UM,
+    "coax_via/cells_25um",
+    "Coaxial Via: 0.025 mm cells (16 across the barrel)",
+    "L1→L4 caged via, 0.025 mm cells: via Z0, TDR & S-params",
+    3
+);
+
+/// The via's two-plane `Z0`, the reflectometer's section levels, and the traces they came from.
+/// A value that could not be read is NaN, which fails its check.
+#[derive(Clone, Debug)]
+pub struct CoaxViaMeasured {
+    pub coax_z0: f64,
+    /// Median TDR level mid-way along the top microstrip, the coaxial section and the bottom
+    /// microstrip.
+    pub top_microstrip_tdr: f64,
+    pub coax_tdr: f64,
+    pub bottom_microstrip_tdr: f64,
+    /// Largest port voltage over the last tenth of the run, as % of the peak.
+    pub tail_pct_of_peak: f64,
+    /// (ps, Ω) from just before the pulse to past the far port.
+    pub tdr: Vec<[f64; 2]>,
+    pub t_end_ps: f64,
+    /// (GHz, Ω).
+    pub coax_curve: Vec<[f64; 2]>,
+    /// (GHz, dB).
+    pub s11: Vec<[f64; 2]>,
+    pub s21: Vec<[f64; 2]>,
+}
+
+impl ScenarioFamily for CoaxVia {
+    type Spec = CoaxViaSpec;
+    type Run = CoaxViaScenario;
+    type Measured = CoaxViaMeasured;
+
+    const NAMESPACE: &'static str = "coax_via";
+    const CATEGORY: &'static str = "9. Coaxial Via";
+    const DESCRIPTION: &'static str = "50 Ω microstrip on L1 through a via, caged by 8 stitching vias between the L2/L3 grounds into a coaxial section, to a 50 Ω microstrip on L4. The via's Z0 from two planes in the core against a 2D solve, and a TDR trace from port 1 locating each mismatch.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<CoaxVia>; 4] =
+            [&CELLS_200UM, &CELLS_100UM, &CELLS_50UM, &CELLS_25UM];
+        &VARIANTS
+    }
+
+    fn title(spec: &CoaxViaSpec) -> String {
+        format!("Coaxial Via: {}", spec.label())
+    }
+
+    fn compile_scene(spec: &CoaxViaSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(spec: &CoaxViaSpec, stream: GpuStream) -> Result<(Simulation, CoaxViaScenario), String> {
+        CoaxViaScenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, run) = (cx.spec, cx.run);
+        let ms = run.microstrip;
+        vec![
+            InfoRow::new("Mesh", spec.label()),
             InfoRow::new(
                 "Cells",
                 format!(
                     "{} ({:.0}-{:.0} µm)",
-                    self.cells,
-                    self.min_cell_m * 1e6,
-                    self.max_cell_m * 1e6
+                    run.cells,
+                    run.min_cell_m * 1e6,
+                    run.max_cell_m * 1e6
                 ),
             ),
             InfoRow::new(
@@ -896,15 +994,12 @@ impl Scenario for CoaxViaScenario {
                 format!(
                     "Ø{:.2} mm round, {:.0} µm thick",
                     CoaxViaSpec::PAD_DIAMETER_M * 1e3,
-                    self.spec.pad_thickness_m() * 1e6
+                    spec.pad_thickness_m() * 1e6
                 ),
             ),
             InfoRow::new(
                 "Via Z0 (2D solve / closed form)",
-                format!(
-                    "{:.2} Ω / {:.2} Ω",
-                    self.coax_z0_2d, self.coax_z0_closed_form
-                ),
+                format!("{:.2} Ω / {:.2} Ω", run.coax_z0_2d, run.coax_z0_closed_form),
             ),
             InfoRow::new(
                 "Core parallel-plate cutoff",
@@ -923,51 +1018,63 @@ impl Scenario for CoaxViaScenario {
                     ms.eps_eff
                 ),
             ),
-        ];
-        let t_ps = |k: usize| (k as f64 * dt - self.pulse_delay_s) * 1e12;
-        let mut plots = vec![PlotData {
-            title: "Port voltages".to_owned(),
-            x_label: "Time (ps)".to_owned(),
-            y_label: "V".to_owned(),
-            series: vec![
-                PlotSeries::solid(
-                    "V1(t)",
-                    v1.iter().enumerate().map(|(k, &v)| [t_ps(k), v]).collect(),
-                ),
-                PlotSeries::solid(
-                    "V2(t)",
-                    v2.iter().enumerate().map(|(k, &v)| [t_ps(k), v]).collect(),
-                ),
-            ],
-        }];
+        ]
+    }
 
-        if n < self.pulse.len() {
-            *self.measurement() = Measurement::default();
-            return Report {
-                summary: format!(
-                    "{}: running the pulse through the via ({n} / {} steps)...",
-                    self.spec.label(),
-                    self.pulse.len()
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Via Z0 vs 2D solve", coax_expected),
-                    MetricCheck::pending("Top microstrip TDR level", ms_expected.clone()),
-                    MetricCheck::pending("Bottom microstrip TDR level", ms_expected),
-                    MetricCheck::pending("TDR coaxial level vs two-plane Z0", "within 2%"),
-                    MetricCheck::pending("Board rang down", RING_DOWN_EXPECTED),
-                ],
-                plots,
-            };
+    /// The via's `Z0` against the 2D solve and both microstrips' TDR levels against
+    /// Hammerstad-Jensen, within the resolution's tolerances; the reflectometer reading the
+    /// coaxial section where the probes in the core do; and a board that rang down.
+    fn expectations(spec: &CoaxViaSpec) -> Vec<Expect<CoaxViaMeasured>> {
+        type M = CoaxViaMeasured;
+        let (coax, ms) = (CoaxViaSpec::coax_z0_2d(), CoaxViaSpec::microstrip().z0_ohms);
+        let (coax_tol, ms_tol) = (spec.coax_z0_tolerance(), spec.microstrip_tolerance());
+        let ohms = |name: &str, value: fn(&M) -> f64, target: f64, tol: f64| {
+            Expect::near(name, value, target, tol * target).digits(2).unit("Ω")
+        };
+        vec![
+            ohms("Via Z0 vs 2D solve", |m| m.coax_z0, coax, coax_tol),
+            ohms("Top microstrip TDR level", |m| m.top_microstrip_tdr, ms, ms_tol),
+            ohms("Bottom microstrip TDR level", |m| m.bottom_microstrip_tdr, ms, ms_tol),
+            Expect::near(
+                "TDR coaxial level vs two-plane Z0",
+                |m: &M| 100.0 * (m.coax_tdr / m.coax_z0 - 1.0),
+                0.0,
+                2.0,
+            )
+            .digits(2)
+            .unit("%"),
+            Expect::below(
+                "Board rang down",
+                |m: &CoaxViaMeasured| m.tail_pct_of_peak,
+                100.0 * RING_DOWN_FRACTION,
+            )
+            .digits(2)
+            .unit("% of peak"),
+        ]
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<CoaxViaMeasured, Pending> {
+        let (run, dt) = (cx.run, cx.dt);
+        let (v1, _) = run.port1.extract_vi_from_history();
+        let (v2, _) = run.port2.extract_vi_from_history();
+        let n = v1.len().min(v2.len()).min(run.pulse.len());
+        if n < run.pulse.len() {
+            *run.measurement() = Measurement::default();
+            return Err(Pending(format!(
+                "{}: running the pulse through the via ({n} / {} steps)...",
+                cx.spec.label(),
+                run.pulse.len()
+            )));
         }
 
         // Port 1 launches `V_open / 2` into a matched line; whatever else it sees came back.
-        let incident: Vec<f64> = self.pulse[..n]
+        let incident: Vec<f64> = run.pulse[..n]
             .iter()
             .map(|&v| 0.5 * f64::from(v))
             .collect();
         let reflected: Vec<f64> = (0..n).map(|k| v1[k] - incident[k]).collect();
         let (_, z_tdr) = tdr_step_impedance(&incident, &reflected, CoaxViaSpec::PORT_OHMS);
+        let t_ps = |k: usize| (k as f64 * dt - run.pulse_delay_s) * 1e12;
         let tdr: Vec<[f64; 2]> = z_tdr
             .iter()
             .enumerate()
@@ -982,20 +1089,70 @@ impl Scenario for CoaxViaScenario {
             let half = 0.5 * keep * (b - a);
             (c - half, c + half)
         };
-        let (ms_from, ms_to) = mid(at(0), at(1), 0.4);
-        let (cx_from, cx_to) = mid(at(2), at(3), 0.3);
-        let (bm_from, bm_to) = mid(at(4), at(5), 0.4);
-        let ms_level = window_median(&tdr, ms_from, ms_to);
-        let coax_level = window_median(&tdr, cx_from, cx_to);
-        let bottom_level = window_median(&tdr, bm_from, bm_to);
+        let level = |(from, to): (f64, f64)| window_median(&tdr, from, to);
+        let ms_level = level(mid(at(0), at(1), 0.4));
+        let coax_level = level(mid(at(2), at(3), 0.3));
+        let bottom_level = level(mid(at(4), at(5), 0.4));
 
-        let t_end = at(5) + 120.0;
+        let t_end_ps = at(5) + 120.0;
         let shown: Vec<[f64; 2]> = tdr
             .iter()
             .copied()
-            .filter(|p| (-60.0..=t_end).contains(&p[0]))
+            .filter(|p| (-60.0..=t_end_ps).contains(&p[0]))
             .collect();
-        let (z_lo, z_hi) = shown.iter().fold((40.0f64, 60.0f64), |(lo, hi), p| {
+        let (coax_curve, coax_z0) = run.coax_impedance(dt, n);
+        let (s11, s21) = run.sparams(dt, &incident, &reflected, &v2[..n]);
+
+        *run.measurement() = Measurement {
+            coax_z0,
+            microstrip_tdr_ohms: ms_level,
+            tdr: shown.clone(),
+        };
+
+        let peak = v1[..n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let tail = v1[n * 9 / 10..n]
+            .iter()
+            .chain(&v2[n * 9 / 10..n])
+            .fold(0.0f64, |m, v| m.max(v.abs()));
+        let nan = |z: Option<f64>| z.unwrap_or(f64::NAN);
+        Ok(CoaxViaMeasured {
+            coax_z0: nan(coax_z0),
+            top_microstrip_tdr: nan(ms_level),
+            coax_tdr: nan(coax_level),
+            bottom_microstrip_tdr: nan(bottom_level),
+            tail_pct_of_peak: 100.0 * tail / peak.max(f64::MIN_POSITIVE),
+            tdr: shown,
+            t_end_ps,
+            coax_curve,
+            s11,
+            s21,
+        })
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&CoaxViaMeasured>) -> Vec<PlotData> {
+        let (run, dt) = (cx.run, cx.dt);
+        let t_ps = |k: usize| (k as f64 * dt - run.pulse_delay_s) * 1e12;
+        let trace = |p: &LumpedPortHandle| -> Vec<[f64; 2]> {
+            let (v, _) = p.extract_vi_from_history();
+            v.iter().enumerate().map(|(k, &v)| [t_ps(k), v]).collect()
+        };
+        let mut plots = vec![PlotData {
+            title: "Port voltages".to_owned(),
+            x_label: "Time (ps)".to_owned(),
+            y_label: "V".to_owned(),
+            series: vec![
+                PlotSeries::solid("V1(t)", trace(&run.port1)),
+                PlotSeries::solid("V2(t)", trace(&run.port2)),
+            ],
+        }];
+        let Some(m) = measured else {
+            return plots;
+        };
+
+        let ms = run.microstrip;
+        let transitions = CoaxViaSpec::transitions();
+        let at = |k: usize| transitions[k].1 * 1e12;
+        let (z_lo, z_hi) = m.tdr.iter().fold((40.0f64, 60.0f64), |(lo, hi), p| {
             (lo.min(p[1]), hi.max(p[1]))
         });
         let (z_lo, z_hi) = (z_lo - 2.0, z_hi + 2.0);
@@ -1006,15 +1163,15 @@ impl Scenario for CoaxViaScenario {
             [at(0), CoaxViaSpec::PORT_OHMS],
             [at(0), ms.z0_ohms],
             [at(2), ms.z0_ohms],
-            [at(2), self.coax_z0_2d],
-            [at(3), self.coax_z0_2d],
+            [at(2), run.coax_z0_2d],
+            [at(3), run.coax_z0_2d],
             [at(3), ms.z0_ohms],
             [at(5), ms.z0_ohms],
             [at(5), CoaxViaSpec::PORT_OHMS],
-            [t_end, CoaxViaSpec::PORT_OHMS],
+            [m.t_end_ps, CoaxViaSpec::PORT_OHMS],
         ];
         let mut tdr_series = vec![
-            PlotSeries::solid("FDTD Z(t)", shown),
+            PlotSeries::solid("FDTD Z(t)", m.tdr.clone()),
             PlotSeries::dashed("Ideal sections", ideal),
         ];
         for &(name, t) in &transitions {
@@ -1028,142 +1185,89 @@ impl Scenario for CoaxViaScenario {
             series: tdr_series,
         });
 
-        let (coax_curve, coax_z0) = self.coax_impedance(dt, n);
-        let flat = |z: f64| coax_curve.iter().map(|p| [p[0], z]).collect::<Vec<_>>();
+        let flat = |z: f64| m.coax_curve.iter().map(|p| [p[0], z]).collect::<Vec<_>>();
         plots.push(PlotData {
             title: "Via impedance Z0(f), two planes in the core".to_owned(),
             x_label: "Frequency (GHz)".to_owned(),
             y_label: "Z0 (Ω)".to_owned(),
             series: vec![
-                PlotSeries::solid("FDTD (two-plane)", coax_curve.clone()),
-                PlotSeries::dashed("2D solve", flat(self.coax_z0_2d)),
-                PlotSeries::dashed("Closed form", flat(self.coax_z0_closed_form)),
+                PlotSeries::solid("FDTD (two-plane)", m.coax_curve.clone()),
+                PlotSeries::dashed("2D solve", flat(run.coax_z0_2d)),
+                PlotSeries::dashed("Closed form", flat(run.coax_z0_closed_form)),
             ],
         });
 
-        let (s11, s21) = self.sparams(dt, &incident, &reflected, &v2[..n]);
         let cutoff_ghz = CoaxViaSpec::core_cutoff_hz() * 1e-9;
         plots.push(PlotData {
             title: "S-parameters (50 Ω ports)".to_owned(),
             x_label: "Frequency (GHz)".to_owned(),
             y_label: "dB".to_owned(),
             series: vec![
-                PlotSeries::solid("|S11|", s11),
-                PlotSeries::solid("|S21|", s21),
+                PlotSeries::solid("|S11|", m.s11.clone()),
+                PlotSeries::solid("|S21|", m.s21.clone()),
                 PlotSeries::dashed(
                     "Core parallel-plate cutoff",
                     vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]],
                 ),
             ],
         });
-
-        *self.measurement() = Measurement {
-            coax_z0,
-            microstrip_tdr_ohms: ms_level,
-            tdr: tdr
-                .iter()
-                .copied()
-                .filter(|p| (-60.0..=t_end).contains(&p[0]))
-                .collect(),
-        };
-
-        let relative =
-            |measured: Option<f64>, expected: f64, tol: f64, name: &str, what: &str| match measured
-            {
-                Some(z) => {
-                    let err = z / expected - 1.0;
-                    MetricCheck::evaluated(
-                        name,
-                        format!("{z:.2} Ω"),
-                        what.to_owned(),
-                        format!("{:+.2}%", 100.0 * err),
-                        err.abs() < tol,
-                    )
-                }
-                None => MetricCheck::evaluated(name, "—", what.to_owned(), "not measured", false),
-            };
-        let peak = v1[..n].iter().fold(0.0f64, |m, v| m.max(v.abs()));
-        let tail = v1[n * 9 / 10..n]
-            .iter()
-            .chain(&v2[n * 9 / 10..n])
-            .fold(0.0f64, |m, v| m.max(v.abs()));
-        let metrics = vec![
-            relative(
-                coax_z0,
-                self.coax_z0_2d,
-                coax_tol,
-                "Via Z0 vs 2D solve",
-                &coax_expected,
-            ),
-            relative(
-                ms_level,
-                ms.z0_ohms,
-                ms_tol,
-                "Top microstrip TDR level",
-                &ms_expected,
-            ),
-            relative(
-                bottom_level,
-                ms.z0_ohms,
-                ms_tol,
-                "Bottom microstrip TDR level",
-                &ms_expected,
-            ),
-            // The reflectometer must read the coaxial section where the probes in the core do.
-            match coax_z0 {
-                Some(z) => relative(
-                    coax_level,
-                    z,
-                    0.02,
-                    "TDR coaxial level vs two-plane Z0",
-                    &format!("{z:.2} Ω (±2%)"),
-                ),
-                None => MetricCheck::evaluated(
-                    "TDR coaxial level vs two-plane Z0",
-                    "—",
-                    "within 2%",
-                    "the via's Z0 was not measured",
-                    false,
-                ),
-            },
-            MetricCheck::evaluated(
-                "Board rang down",
-                format!("{:.2}% of peak", 100.0 * tail / peak.max(f64::MIN_POSITIVE)),
-                RING_DOWN_EXPECTED,
-                "last 10% of the run; the core rings at its parallel-plate cutoff",
-                tail < RING_DOWN_FRACTION * peak,
-            ),
-        ];
-
-        let fmt = |z: Option<f64>| z.map_or("—".to_owned(), |z| format!("{z:.2} Ω"));
-        Report {
-            summary: format!(
-                "{}: via Z0 {} (2D solve {:.2} Ω), TDR microstrip {} / coax {} / microstrip {}",
-                self.spec.label(),
-                fmt(coax_z0),
-                self.coax_z0_2d,
-                fmt(ms_level),
-                fmt(coax_level),
-                fmt(bottom_level),
-            ),
-            info,
-            metrics,
-            plots,
-        }
+        plots
     }
 
-    fn coax_via(&self) -> Option<CoaxViaPoint> {
-        let m = self.measurement().clone();
-        Some(CoaxViaPoint {
-            spec: self.spec.clone(),
-            cells: self.cells,
-            min_cell_m: self.min_cell_m,
-            max_cell_m: self.max_cell_m,
-            coax_z0_2d: self.coax_z0_2d,
-            coax_z0_closed_form: self.coax_z0_closed_form,
-            coax_z0: m.coax_z0,
-            microstrip_tdr_ohms: m.microstrip_tdr_ohms,
-            tdr: m.tdr,
-        })
+    fn summary(cx: Cx<'_, Self>, m: &CoaxViaMeasured) -> String {
+        let fmt = |z: f64| {
+            if z.is_finite() {
+                format!("{z:.2} Ω")
+            } else {
+                "—".to_owned()
+            }
+        };
+        format!(
+            "{}: via Z0 {} (2D solve {:.2} Ω), TDR microstrip {} / coax {} / microstrip {}",
+            cx.spec.label(),
+            fmt(m.coax_z0),
+            cx.run.coax_z0_2d,
+            fmt(m.top_microstrip_tdr),
+            fmt(m.coax_tdr),
+            fmt(m.bottom_microstrip_tdr),
+        )
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut CoaxViaSpec, ui: &mut egui::Ui) {
+        editor::render_coax_via_editor(ui, spec);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
+
+    use super::*;
+    use crate::editors::*;
+
+    pub(super) fn render_coax_via_editor(ui: &mut egui::Ui, spec: &mut CoaxViaSpec) {
+        egui::Grid::new("cfg:coax_via").num_columns(2).show(ui, |ui| {
+            ui.label("Resolution (mm)");
+            let mut r_mm = spec.resolution_m * 1e3;
+            if ui
+                .add(
+                    egui::DragValue::new(&mut r_mm)
+                        .speed(0.005)
+                        .range(0.02..=0.4),
+                )
+                .changed()
+            {
+                spec.resolution_m = r_mm * 1e-3;
+            }
+            ui.end_row();
+        });
+        ui.weak(format!(
+            "Cells at the via, traces and ports: {:.1} across the Ø{:.1} mm barrel. Allowed via Z0 error at this resolution: ±{:.0}%.",
+            spec.cells_across_barrel(),
+            2e3 * CoaxViaSpec::BARREL_RADIUS_M,
+            100.0 * spec.coax_z0_tolerance()
+        ));
     }
 }

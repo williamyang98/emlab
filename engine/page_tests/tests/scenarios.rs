@@ -302,13 +302,10 @@ async fn scenario_driver_serves_cached_scene_geometry() {
     assert!(std::sync::Arc::ptr_eq(&geometry, &again), "compiled once");
 
     let mut config = driver.active_config().clone();
-    config = match config {
-        ec_fdtd_scenarios::ScenarioConfig::MicrostripZ0(mut spec) => {
-            spec.trace_width_m *= 1.5;
-            ec_fdtd_scenarios::ScenarioConfig::MicrostripZ0(spec)
-        }
-        other => panic!("unexpected config {other:?}"),
-    };
+    config
+        .downcast_mut::<ec_fdtd_scenarios::cases::microstrip_z0::MicrostripZ0>()
+        .expect("a microstrip spec")
+        .trace_width_m *= 1.5;
     driver.load_config(config).unwrap();
     let edited = driver.scene_geometry().unwrap();
     assert!(!std::sync::Arc::ptr_eq(&geometry, &edited), "a new config recompiles");

@@ -33,6 +33,8 @@
 //!   `MicrostripPortSpec`s on the graded grid.
 
 pub mod cases;
+#[cfg(feature = "ui")]
+mod editors;
 pub mod family;
 pub mod line_mesh;
 pub mod materials;
@@ -40,35 +42,23 @@ pub mod report;
 pub mod rf_math;
 pub mod setups;
 
-use cgmath::Vector3;
 use ec_fdtd_3d::{
     FarFieldResult, FarFieldTicket, NtffProbeHandle,
-    cpml::PmlConfig,
     field_component::FieldVector,
     probes::{ProbeHandle, VectorProbeSpec},
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuContext, GpuStream};
+
 
 use crate::{
     cases::{
-        basic::{DifferentialPairScenario, DipoleScenario, SingleEndedMicrostripScenario},
-        coax_via::{CoaxViaPoint, CoaxViaScenario, CoaxViaSpec},
-        coupled_microstrip::{CoupledMicrostripScenario, CoupledMicrostripSpec},
-        cpml_line,
-        lumped_circuits::{LumpedLcScenario, LumpedLcSpec, LumpedRcScenario, LumpedRcSpec},
-        lumped_load,
-        microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
-        patch_antenna::{PatchAntennaScenario, PatchAntennaSpec},
-        phased_array::{PhasedArrayScenario, PhasedArraySpec},
-        planar_phased_array::{PlanarPhasedArrayScenario, PlanarPhasedArraySpec},
-        slot_antenna::{SlotAntennaScenario, SlotAntennaSpec},
-        stepped_sparams::{SteppedMicrostripScenario, SteppedMicrostripSpec},
-        terminated_line::{MeshConvergencePoint, TerminatedLineScenario, TerminatedLineSpec},
+        basic, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, lumped_circuits,
+        lumped_load, microstrip_z0, patch_antenna, phased_array, planar_phased_array,
+        slot_antenna, stepped_sparams, terminated_line,
+        terminated_line::MeshConvergencePoint,
     },
     report::{PolarPlotData, RadiationPattern3D, Report},
-    setups::{DifferentialPairConfig, DipoleConfig, MicrostripBoard, SingleEndedPairConfig},
 };
 
 /// Computes the step count covering `pulse_duration_s` plus `transits` one-way wave transits
@@ -342,105 +332,62 @@ impl ScenarioId {
         Self::CoaxVia25um,
     ];
 
-    pub fn category(self) -> &'static str {
-        if let Some(v) = self.variant() {
-            return v.category();
-        }
+    /// The family [`Variant`](family::Variant) declaring this scenario: its slug, label,
+    /// category, spec, checks and bench tier all come from there.
+    pub fn variant(self) -> &'static dyn AnyVariant {
         match self {
-            Self::Dipole
-            | Self::SingleEndedMicrostrip
-            | Self::DifferentialPair => "1. Core Verification",
-            Self::Microstrip50OhmFr4
-            | Self::Microstrip33OhmFr4
-            | Self::Microstrip80OhmFr4
-            | Self::MicrostripRogers50Ohm
-            | Self::MicrostripAir
-            | Self::PecSheet50OhmFr4
-            | Self::PecSheet85OhmFr4 => "2. Microstrip Impedance",
-            Self::DiffPair100OhmFr4
-            | Self::DiffPair85OhmTightFr4
-            | Self::DiffPair120OhmLooseFr4
-            | Self::DiffPair100OhmOddMode => "3. Differential Pairs",
-            Self::SteppedImpedanceSParams => "4. 2-Port S-Parameters",
-            Self::LumpedRcStep | Self::LumpedLcResonator => "5. Lumped Elements & Loads",
-            Self::PhasedArrayBroadside
-            | Self::PhasedArraySteered30
-            | Self::PhasedArrayEndFire
-            | Self::PhasedArrayBinomial
-            | Self::PhasedArrayGratingLobe
-            | Self::PlanarArrayBroadside
-            | Self::PlanarArraySteered30x45 => "6. Phased Array Antennas",
-            Self::PatchAntenna10Ghz | Self::SlotAntenna10Ghz => "7. Antennas (NTFF)",
-            Self::MeshConvergenceGraded
-            | Self::MeshConvergenceFiner
-            | Self::MeshConvergenceCoarser
-            | Self::MeshConvergenceAggressive
-            | Self::MeshConvergenceUniform => "8. Mesh Convergence",
-            Self::CoaxVia200um | Self::CoaxVia100um | Self::CoaxVia50um | Self::CoaxVia25um => {
-                "9. Coaxial Via"
-            }
-            Self::CpmlLineX
-            | Self::CpmlLineY
-            | Self::CpmlLineZ
-            | Self::LumpedLoad50Ohm
-            | Self::LumpedLoad150Ohm
-            | Self::LumpedLoadPecShort => {
-                unreachable!("declared by its family")
-            }
+            Self::Dipole => &basic::DIPOLE,
+            Self::SingleEndedMicrostrip => &basic::SINGLE_ENDED,
+            Self::DifferentialPair => &basic::DIFFERENTIAL,
+            Self::CpmlLineX => &cpml_line::ALONG_X,
+            Self::CpmlLineY => &cpml_line::ALONG_Y,
+            Self::CpmlLineZ => &cpml_line::ALONG_Z,
+            Self::Microstrip50OhmFr4 => &microstrip_z0::FR4_50OHM,
+            Self::Microstrip33OhmFr4 => &microstrip_z0::FR4_33OHM,
+            Self::Microstrip80OhmFr4 => &microstrip_z0::FR4_80OHM,
+            Self::MicrostripRogers50Ohm => &microstrip_z0::ROGERS_50OHM,
+            Self::MicrostripAir => &microstrip_z0::AIR,
+            Self::PecSheet50OhmFr4 => &microstrip_z0::PEC_SHEET_50OHM,
+            Self::PecSheet85OhmFr4 => &microstrip_z0::PEC_SHEET_85OHM,
+            Self::DiffPair100OhmFr4 => &coupled_microstrip::FR4_100OHM,
+            Self::DiffPair85OhmTightFr4 => &coupled_microstrip::FR4_85OHM_TIGHT,
+            Self::DiffPair120OhmLooseFr4 => &coupled_microstrip::FR4_120OHM_LOOSE,
+            Self::DiffPair100OhmOddMode => &coupled_microstrip::FR4_100OHM_ODD_MODE,
+            Self::SteppedImpedanceSParams => &stepped_sparams::STEPPED_IMPEDANCE,
+            Self::LumpedLoad50Ohm => &lumped_load::MATCHED_50OHM,
+            Self::LumpedLoad150Ohm => &lumped_load::MISMATCHED_150OHM,
+            Self::LumpedLoadPecShort => &lumped_load::PEC_SHORT,
+            Self::LumpedRcStep => &lumped_circuits::RC_STEP,
+            Self::LumpedLcResonator => &lumped_circuits::LC_RESONATOR,
+            Self::PhasedArrayBroadside => &phased_array::BROADSIDE,
+            Self::PhasedArraySteered30 => &phased_array::STEERED_30,
+            Self::PhasedArrayEndFire => &phased_array::END_FIRE,
+            Self::PhasedArrayBinomial => &phased_array::BINOMIAL,
+            Self::PhasedArrayGratingLobe => &phased_array::GRATING_LOBE,
+            Self::PlanarArrayBroadside => &planar_phased_array::PLANAR_BROADSIDE,
+            Self::PlanarArraySteered30x45 => &planar_phased_array::PLANAR_STEERED_30X45,
+            Self::PatchAntenna10Ghz => &patch_antenna::PATCH_10GHZ,
+            Self::SlotAntenna10Ghz => &slot_antenna::SLOT_10GHZ,
+            Self::MeshConvergenceGraded => &terminated_line::GRADED,
+            Self::MeshConvergenceFiner => &terminated_line::FINER,
+            Self::MeshConvergenceCoarser => &terminated_line::COARSER,
+            Self::MeshConvergenceAggressive => &terminated_line::AGGRESSIVE,
+            Self::MeshConvergenceUniform => &terminated_line::UNIFORM,
+            Self::CoaxVia200um => &coax_via::CELLS_200UM,
+            Self::CoaxVia100um => &coax_via::CELLS_100UM,
+            Self::CoaxVia50um => &coax_via::CELLS_50UM,
+            Self::CoaxVia25um => &coax_via::CELLS_25UM,
         }
+    }
+
+    pub fn category(self) -> &'static str {
+        self.variant().category()
     }
 
     /// A stable, typeable name: `<namespace>/<case>`, such as `microstrip/fr4_50ohm`. Tools
     /// such as `bench_scenarios` select scenarios by it.
     pub fn slug(self) -> &'static str {
-        if let Some(v) = self.variant() {
-            return v.slug();
-        }
-        match self {
-            Self::Dipole => "core/dipole",
-            Self::SingleEndedMicrostrip => "core/single_ended_microstrip",
-            Self::DifferentialPair => "core/differential_pair",
-            Self::Microstrip50OhmFr4 => "microstrip/fr4_50ohm",
-            Self::Microstrip33OhmFr4 => "microstrip/fr4_33ohm",
-            Self::Microstrip80OhmFr4 => "microstrip/fr4_80ohm",
-            Self::MicrostripRogers50Ohm => "microstrip/rogers_50ohm",
-            Self::MicrostripAir => "microstrip/air",
-            Self::PecSheet50OhmFr4 => "microstrip/pec_sheet_50ohm",
-            Self::PecSheet85OhmFr4 => "microstrip/pec_sheet_85ohm",
-            Self::DiffPair100OhmFr4 => "diff_pair/fr4_100ohm",
-            Self::DiffPair85OhmTightFr4 => "diff_pair/fr4_85ohm_tight",
-            Self::DiffPair120OhmLooseFr4 => "diff_pair/fr4_120ohm_loose",
-            Self::DiffPair100OhmOddMode => "diff_pair/fr4_100ohm_odd_mode",
-            Self::SteppedImpedanceSParams => "sparams/stepped_impedance",
-            Self::LumpedRcStep => "lumped/rc_step",
-            Self::LumpedLcResonator => "lumped/lc_resonator",
-            Self::PhasedArrayBroadside => "phased_array/broadside",
-            Self::PhasedArraySteered30 => "phased_array/steered_30",
-            Self::PhasedArrayEndFire => "phased_array/end_fire",
-            Self::PhasedArrayBinomial => "phased_array/binomial",
-            Self::PhasedArrayGratingLobe => "phased_array/grating_lobe",
-            Self::PlanarArrayBroadside => "phased_array/planar_broadside",
-            Self::PlanarArraySteered30x45 => "phased_array/planar_steered_30x45",
-            Self::PatchAntenna10Ghz => "antenna/patch_10ghz",
-            Self::SlotAntenna10Ghz => "antenna/slot_10ghz",
-            Self::MeshConvergenceGraded => "mesh_convergence/graded",
-            Self::MeshConvergenceFiner => "mesh_convergence/finer",
-            Self::MeshConvergenceCoarser => "mesh_convergence/coarser",
-            Self::MeshConvergenceAggressive => "mesh_convergence/aggressive",
-            Self::MeshConvergenceUniform => "mesh_convergence/uniform",
-            Self::CoaxVia200um => "coax_via/cells_200um",
-            Self::CoaxVia100um => "coax_via/cells_100um",
-            Self::CoaxVia50um => "coax_via/cells_50um",
-            Self::CoaxVia25um => "coax_via/cells_25um",
-            Self::CpmlLineX
-            | Self::CpmlLineY
-            | Self::CpmlLineZ
-            | Self::LumpedLoad50Ohm
-            | Self::LumpedLoad150Ohm
-            | Self::LumpedLoadPecShort => {
-                unreachable!("declared by its family")
-            }
-        }
+        self.variant().slug()
     }
 
     /// The slug's namespace: the scenario's [`Self::category`] as one word, such as `microstrip`.
@@ -454,357 +401,52 @@ impl ScenarioId {
     }
 
     pub fn label(self) -> &'static str {
-        if let Some(v) = self.variant() {
-            return v.label();
-        }
-        match self {
-            Self::Dipole => "Free-Space Dipole (CPML)",
-            Self::SingleEndedMicrostrip => "Single-Ended Microstrip",
-            Self::DifferentialPair => "Differential Microstrip Pair",
-            Self::Microstrip50OhmFr4 => "Microstrip Z0: 50 Ω FR-4",
-            Self::Microstrip33OhmFr4 => "Microstrip Z0: 33 Ω FR-4",
-            Self::Microstrip80OhmFr4 => "Microstrip Z0: 80 Ω FR-4",
-            Self::MicrostripRogers50Ohm => "Microstrip Z0: 50 Ω Rogers",
-            Self::MicrostripAir => "Microstrip Z0: Air Line",
-            Self::PecSheet50OhmFr4 => "2D PEC Sheet: 50 Ω FR-4",
-            Self::PecSheet85OhmFr4 => "2D PEC Sheet: 85 Ω FR-4",
-            Self::DiffPair100OhmFr4 => "Diff Pair: 100 Ω FR-4 (Even/Odd)",
-            Self::DiffPair85OhmTightFr4 => "Diff Pair: 85 Ω Tight Coupled",
-            Self::DiffPair120OhmLooseFr4 => "Diff Pair: 120 Ω Loose Coupled",
-            Self::DiffPair100OhmOddMode => "Diff Pair: 100 Ω Pure Odd Mode",
-            Self::SteppedImpedanceSParams => "Stepped-Impedance S11/S21",
-            Self::LumpedRcStep => "Lumped RC Step (Ohm's Law)",
-            Self::LumpedLcResonator => "Lumped LC Resonator",
-            Self::PhasedArrayBroadside => "Phased Array: Broadside (4-Elem, λ/2)",
-            Self::PhasedArraySteered30 => "Phased Array: Steered +30° (4-Elem, λ/2)",
-            Self::PhasedArrayEndFire => "Phased Array: End-Fire +90° (4-Elem, λ/4)",
-            Self::PhasedArrayBinomial => "Phased Array: Binomial [1,3,3,1]",
-            Self::PhasedArrayGratingLobe => "Phased Array: Grating Lobe (3-Elem, λ)",
-            Self::PlanarArrayBroadside => "2D Planar Patch Array: Broadside (4×4)",
-            Self::PlanarArraySteered30x45 => "2D Planar Patch Array: Steered (30°, 45°)",
-            Self::PatchAntenna10Ghz => "Patch Antenna: 10 GHz Inset-Fed (NTFF)",
-            Self::SlotAntenna10Ghz => "Slot Antenna: 10 GHz Half-Wave (NTFF)",
-            Self::MeshConvergenceGraded => "Mesh Convergence: Graded 0.2 mm (scenarios)",
-            Self::MeshConvergenceFiner => "Mesh Convergence: Graded 0.1 mm (finer)",
-            Self::MeshConvergenceCoarser => "Mesh Convergence: Graded 0.4 mm (coarser)",
-            Self::MeshConvergenceAggressive => "Mesh Convergence: Aggressive grading 0.2 mm",
-            Self::MeshConvergenceUniform => "Mesh Convergence: Uniform 0.2 mm",
-            Self::CoaxVia200um => "Coaxial Via: 0.2 mm cells (2 across the barrel)",
-            Self::CoaxVia100um => "Coaxial Via: 0.1 mm cells (4 across the barrel)",
-            Self::CoaxVia50um => "Coaxial Via: 0.05 mm cells (8 across the barrel)",
-            Self::CoaxVia25um => "Coaxial Via: 0.025 mm cells (16 across the barrel)",
-            Self::CpmlLineX
-            | Self::CpmlLineY
-            | Self::CpmlLineZ
-            | Self::LumpedLoad50Ohm
-            | Self::LumpedLoad150Ohm
-            | Self::LumpedLoadPecShort => {
-                unreachable!("declared by its family")
-            }
-        }
+        self.variant().label()
     }
 
     /// Default editable [`ScenarioConfig`] for interactive use in the visualiser.
     pub fn default_config(self) -> ScenarioConfig {
-        if let Some(v) = self.variant() {
-            return v.config();
-        }
-        match self {
-            Self::Dipole => ScenarioConfig::Dipole(DipoleConfig {
-                size: Vector3::new(64, 64, 32),
-                cell_spacing: Vector3::new(1.0, 1.0, 1.0),
-                pml: PmlConfig::uniform(8),
-                source_length: 8,
-                ..DipoleConfig::default()
-            }),
-            Self::SingleEndedMicrostrip => ScenarioConfig::SingleEnded(SingleEndedPairConfig {
-                board: MicrostripBoard {
-                    length_m: 12.8e-3,
-                    width_m: 6.4e-3,
-                    air_above_m: 0.8e-3,
-                    pml_cells: [8; 3],
-                    ..MicrostripBoard::default()
-                },
-                ..SingleEndedPairConfig::default()
-            }),
-            Self::DifferentialPair => ScenarioConfig::Differential(DifferentialPairConfig {
-                board: MicrostripBoard {
-                    length_m: 12.8e-3,
-                    width_m: 8.0e-3,
-                    air_above_m: 0.8e-3,
-                    pml_cells: [8; 3],
-                    ..MicrostripBoard::default()
-                },
-                ..DifferentialPairConfig::default()
-            }),
-            Self::Microstrip50OhmFr4 => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::fr4_standard_50ohm())
-            }
-            Self::Microstrip33OhmFr4 => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::fr4_low_z_33ohm())
-            }
-            Self::Microstrip80OhmFr4 => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::fr4_high_z_80ohm())
-            }
-            Self::MicrostripRogers50Ohm => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::rogers_50ohm_fine_scale())
-            }
-            Self::MicrostripAir => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::air_microstrip_coarse_scale())
-            }
-            Self::PecSheet50OhmFr4 => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::pec_sheet_50ohm_fr4())
-            }
-            Self::PecSheet85OhmFr4 => {
-                ScenarioConfig::MicrostripZ0(MicrostripSpec::pec_sheet_high_z_85ohm_fr4())
-            }
-            Self::DiffPair100OhmFr4 => {
-                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_100ohm_modal())
-            }
-            Self::DiffPair85OhmTightFr4 => {
-                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_85ohm_tight_modal())
-            }
-            Self::DiffPair120OhmLooseFr4 => {
-                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_120ohm_loose_modal())
-            }
-            Self::DiffPair100OhmOddMode => {
-                ScenarioConfig::CoupledMicrostrip(CoupledMicrostripSpec::fr4_100ohm_odd_mode())
-            }
-            Self::SteppedImpedanceSParams => {
-                ScenarioConfig::SteppedImpedance(SteppedMicrostripSpec::default())
-            }
-            Self::LumpedRcStep => ScenarioConfig::LumpedRc(LumpedRcSpec::default()),
-            Self::LumpedLcResonator => ScenarioConfig::LumpedLc(LumpedLcSpec::default()),
-            Self::PhasedArrayBroadside => ScenarioConfig::PhasedArray(PhasedArraySpec::broadside()),
-            Self::PhasedArraySteered30 => ScenarioConfig::PhasedArray(PhasedArraySpec::steered30()),
-            Self::PhasedArrayEndFire => ScenarioConfig::PhasedArray(PhasedArraySpec::endfire()),
-            Self::PhasedArrayBinomial => ScenarioConfig::PhasedArray(PhasedArraySpec::binomial()),
-            Self::PhasedArrayGratingLobe => {
-                ScenarioConfig::PhasedArray(PhasedArraySpec::grating_lobe())
-            }
-            Self::PlanarArrayBroadside => {
-                ScenarioConfig::PlanarPhasedArray(PlanarPhasedArraySpec::broadside_4x4())
-            }
-            Self::PlanarArraySteered30x45 => {
-                ScenarioConfig::PlanarPhasedArray(PlanarPhasedArraySpec::steered_30_45_4x4())
-            }
-            Self::PatchAntenna10Ghz => {
-                ScenarioConfig::PatchAntenna(PatchAntennaSpec::rogers_10ghz())
-            }
-            Self::SlotAntenna10Ghz => {
-                ScenarioConfig::SlotAntenna(SlotAntennaSpec::free_space_10ghz())
-            }
-            Self::MeshConvergenceGraded => {
-                ScenarioConfig::TerminatedLine(TerminatedLineSpec::scenarios_mesh())
-            }
-            Self::MeshConvergenceFiner => ScenarioConfig::TerminatedLine(TerminatedLineSpec::finer()),
-            Self::MeshConvergenceCoarser => {
-                ScenarioConfig::TerminatedLine(TerminatedLineSpec::coarser())
-            }
-            Self::MeshConvergenceAggressive => {
-                ScenarioConfig::TerminatedLine(TerminatedLineSpec::aggressive())
-            }
-            Self::MeshConvergenceUniform => {
-                ScenarioConfig::TerminatedLine(TerminatedLineSpec::uniform())
-            }
-            Self::CoaxVia200um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[0])),
-            Self::CoaxVia100um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[1])),
-            Self::CoaxVia50um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[2])),
-            Self::CoaxVia25um => ScenarioConfig::CoaxVia(CoaxViaSpec::new(CoaxViaSpec::SWEEP_M[3])),
-            Self::CpmlLineX
-            | Self::CpmlLineY
-            | Self::CpmlLineZ
-            | Self::LumpedLoad50Ohm
-            | Self::LumpedLoad150Ohm
-            | Self::LumpedLoadPecShort => {
-                unreachable!("declared by its family")
-            }
-        }
+        self.variant().config()
     }
 
-    /// The family [`Variant`](family::Variant) declaring this scenario, once its family is
-    /// declared through [`family::ScenarioFamily`].
-    pub fn variant(self) -> Option<&'static dyn AnyVariant> {
-        use {cpml_line as cpml, lumped_load as ll};
-        Some(match self {
-            Self::CpmlLineX => &cpml::ALONG_X,
-            Self::CpmlLineY => &cpml::ALONG_Y,
-            Self::CpmlLineZ => &cpml::ALONG_Z,
-            Self::LumpedLoad50Ohm => &ll::MATCHED_50OHM,
-            Self::LumpedLoad150Ohm => &ll::MISMATCHED_150OHM,
-            Self::LumpedLoadPecShort => &ll::PEC_SHORT,
-            _ => return None,
-        })
-    }
-
-    /// What the scenario checks, such as `Reflection |Γ| < 0.150`, for declared families.
-    pub fn brief(self) -> Option<String> {
-        self.variant().map(|v| v.brief())
+    /// What the scenario is and checks, such as `150 Ω lumped mismatched load · Reflection |Γ|
+    /// 0.500 (±0.080)`.
+    pub fn brief(self) -> String {
+        self.variant().brief()
     }
 
     /// How `bench_scenarios` treats it.
     pub fn bench(self) -> BenchDecl {
-        self.variant().map_or_else(BenchDecl::default, |v| v.bench())
+        self.variant().bench()
     }
 }
 
-/// Every scenario declared through a [`family::ScenarioFamily`], in catalogue order.
+/// Every scenario, as its family declares it, in catalogue order.
 pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
-    family::entries::<cpml_line::CpmlLine>()
-        .chain(family::entries::<lumped_load::LumpedLoad>())
+    use family::entries;
+    entries::<basic::Dipole>()
+        .chain(entries::<basic::SingleEndedMicrostrip>())
+        .chain(entries::<basic::DifferentialPair>())
+        .chain(entries::<cpml_line::CpmlLine>())
+        .chain(entries::<microstrip_z0::MicrostripZ0>())
+        .chain(entries::<coupled_microstrip::CoupledMicrostrip>())
+        .chain(entries::<stepped_sparams::SteppedMicrostrip>())
+        .chain(entries::<lumped_load::LumpedLoad>())
+        .chain(entries::<lumped_circuits::LumpedRc>())
+        .chain(entries::<lumped_circuits::LumpedLc>())
+        .chain(entries::<phased_array::PhasedArray>())
+        .chain(entries::<planar_phased_array::PlanarPhasedArray>())
+        .chain(entries::<patch_antenna::PatchAntenna>())
+        .chain(entries::<slot_antenna::SlotAntenna>())
+        .chain(entries::<terminated_line::MeshConvergence>())
+        .chain(entries::<coax_via::CoaxVia>())
         .collect()
-}
-
-/// Editable configuration enum covering every built-in scenario family.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ScenarioConfig {
-    Dipole(DipoleConfig),
-    SingleEnded(SingleEndedPairConfig),
-    Differential(DifferentialPairConfig),
-    MicrostripZ0(MicrostripSpec),
-    CoupledMicrostrip(CoupledMicrostripSpec),
-    SteppedImpedance(SteppedMicrostripSpec),
-    /// A scenario declared through a [`family::ScenarioFamily`].
-    Family(AnySpec),
-    LumpedRc(LumpedRcSpec),
-    LumpedLc(LumpedLcSpec),
-    PhasedArray(PhasedArraySpec),
-    PlanarPhasedArray(PlanarPhasedArraySpec),
-    PatchAntenna(PatchAntennaSpec),
-    SlotAntenna(SlotAntennaSpec),
-    TerminatedLine(TerminatedLineSpec),
-    CoaxVia(CoaxViaSpec),
 }
 
 /// A scenario's declared scene with the mesh it bakes: the scene, its discrete form, and the
 /// mesher's report.
 pub type CompiledScene =
     (ec_fdtd_3d::ContinuousScene, ec_fdtd_3d::DiscreteScene, ec_fdtd_3d::MeshReport);
-
-impl ScenarioConfig {
-    /// When a run of this scenario stops: the rule its validation test uses. Lines and antennas
-    /// driven by a pulse stop once their energy has decayed (in simulated time, so the same on any
-    /// mesh); the rest run their recommended steps.
-    pub fn stop_rule(&self) -> StopRule {
-        match self {
-            Self::MicrostripZ0(_) => StopRule::EnergyDecay {
-                decay_db: -50.0,
-                max_time_s: 2.0e-9,
-            },
-            // The DC-coupled pulse's low-frequency tail lingers in the CPML well below -50 dB.
-            Self::SteppedImpedance(_) => StopRule::EnergyDecay {
-                decay_db: -40.0,
-                max_time_s: 2.0e-9,
-            },
-            Self::Family(spec) => spec.stop_rule(),
-            Self::PatchAntenna(_) | Self::SlotAntenna(_) => StopRule::EnergyDecay {
-                decay_db: -40.0,
-                max_time_s: 3.0e-9,
-            },
-            _ => StopRule::RecommendedSteps,
-        }
-    }
-
-    /// The declared scene and its meshing, compiled on the CPU exactly as [`Self::build`] bakes
-    /// it. `None` for the scenarios built cell by cell (dipole, CPML line, lumped RC and LC, the
-    /// 2D phased array).
-    pub fn compile_scene(&self) -> Option<Result<CompiledScene, String>> {
-        macro_rules! scene {
-            ($compiled:expr) => {
-                $compiled.map(|(geom, discrete, report)| (geom.scene, discrete, report))
-            };
-        }
-        Some(match self {
-            Self::SingleEnded(c) => scene!(c.compile()),
-            Self::Differential(c) => scene!(c.compile()),
-            Self::MicrostripZ0(c) => scene!(c.compile()),
-            Self::CoupledMicrostrip(c) => scene!(c.compile()),
-            Self::SteppedImpedance(c) => scene!(c.compile()),
-            Self::Family(spec) => return spec.compile_scene(),
-            Self::PlanarPhasedArray(c) => scene!(c.compile()),
-            Self::PatchAntenna(c) => scene!(c.compile()),
-            Self::SlotAntenna(c) => scene!(c.compile()),
-            Self::TerminatedLine(c) => scene!(c.compile()),
-            Self::CoaxVia(c) => scene!(c.compile()),
-            Self::Dipole(_)
-            | Self::LumpedRc(_)
-            | Self::LumpedLc(_)
-            | Self::PhasedArray(_) => return None,
-        })
-    }
-
-    pub fn build(&self, ctx: GpuContext) -> Result<BuiltScenario, String> {
-        let stream = ctx.stream(Some("scenario"));
-        self.build_on_stream(stream)
-    }
-
-    pub fn build_on_stream(&self, stream: GpuStream) -> Result<BuiltScenario, String> {
-        let (sim, scenario): (Simulation, Box<dyn Scenario>) = match self.clone() {
-            Self::Dipole(c) => {
-                let (s, sc) = DipoleScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::SingleEnded(c) => {
-                let (s, sc) = SingleEndedMicrostripScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::Differential(c) => {
-                let (s, sc) = DifferentialPairScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::MicrostripZ0(c) => {
-                let (s, sc) = MicrostripZ0Scenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::CoupledMicrostrip(c) => {
-                let (s, sc) = CoupledMicrostripScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::SteppedImpedance(c) => {
-                let (s, sc) = SteppedMicrostripScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::Family(spec) => spec.build_on_stream(stream)?,
-            Self::LumpedRc(c) => {
-                let (s, sc) = LumpedRcScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::LumpedLc(c) => {
-                let (s, sc) = LumpedLcScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::PhasedArray(c) => {
-                let (s, sc) = PhasedArrayScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::PlanarPhasedArray(c) => {
-                let (s, sc) = PlanarPhasedArrayScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::PatchAntenna(c) => {
-                let (s, sc) = PatchAntennaScenario::build(c, stream)?;
-                (s, Box::new(sc))
-            }
-            Self::SlotAntenna(c) => {
-                let (s, sc) = SlotAntennaScenario::build(c, stream)?;
-                (s, Box::new(sc))
-            }
-            Self::TerminatedLine(c) => {
-                let (s, sc) = TerminatedLineScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-            Self::CoaxVia(c) => {
-                let (s, sc) = CoaxViaScenario::build(stream, c)?;
-                (s, Box::new(sc))
-            }
-        };
-        Ok(BuiltScenario {
-            sim,
-            scenario,
-            stop_rule: self.stop_rule(),
-        })
-    }
-}
 
 /// Encodes `steps` FDTD iterations for `scenario` onto `sim`'s [`GpuStream`], updating sources,
 /// sampling scenario probes at `scenario.sample_stride()`, and flushing every 64 steps for
@@ -1111,7 +753,7 @@ impl BuiltScenario {
 }
 
 pub use cases::lumped_load::LumpedLoadKind as LoadTerminationKind;
-pub use family::{AnySpec, AnyVariant, BenchDecl, Tier};
+pub use family::{AnyVariant, BenchDecl, ScenarioConfig, Tier};
 
 #[cfg(test)]
 mod registry_tests {
@@ -1169,13 +811,11 @@ mod registry_tests {
         for v in family_variants() {
             let id = ScenarioId::from_slug(v.slug())
                 .unwrap_or_else(|| panic!("{} has no ScenarioId", v.slug()));
-            assert_eq!(id.variant().map(|w| w.slug()), Some(v.slug()));
+            assert_eq!(id.variant().slug(), v.slug());
             assert!(!v.brief().is_empty(), "{} declares no expectations", v.slug());
         }
-        for id in ScenarioId::ALL {
-            if let Some(v) = id.variant() {
-                assert!(family_variants().iter().any(|w| w.slug() == v.slug()));
-            }
-        }
+        let order: Vec<_> = family_variants().iter().map(|v| v.slug()).collect();
+        let ids: Vec<_> = ScenarioId::ALL.iter().map(|id| id.slug()).collect();
+        assert_eq!(order, ids, "family_variants() is out of catalogue order");
     }
 }

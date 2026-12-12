@@ -22,8 +22,10 @@ use ndarray::Array2;
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::materials::{conductor, substrate};
 use crate::{
-    Scenario, reflection_steps,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    CompiledScene,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
+    reflection_steps,
+    report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
         C0_SI, CoupledMicrostripAnalytics, TwoPortNetworkResult,
         coupled_microstrip_kirschning_jensen, extract_two_port_network, median,
@@ -644,15 +646,7 @@ impl CoupledMicrostripScenario {
     }
 }
 
-impl Scenario for CoupledMicrostripScenario {
-    fn title(&self) -> String {
-        format!("Differential Pair: {}", self.spec.label)
-    }
-
-    fn description(&self) -> &'static str {
-        "Edge-coupled differential microstrip pair validating Z0e, Z0o, Z_diff, Z_comm, coupling coefficient k, and modal eps_eff against Kirschning & Jansen (1984)."
-    }
-
+impl LiveRun for CoupledMicrostripScenario {
     fn suggested_z_slice(&self) -> usize {
         self.sub_z_mid
     }
@@ -696,31 +690,110 @@ impl Scenario for CoupledMicrostripScenario {
             _ => 0.0,
         }
     }
+}
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
-        let (va1, _) = self.port_a1.extract_vi_from_history();
-        let (vb1, _) = self.port_b1.extract_vi_from_history();
-        let (va2, _) = self.port_a2.extract_vi_from_history();
-        let (vb2, _) = self.port_b2.extract_vi_from_history();
-        let n = va1.len().min(vb1.len()).min(va2.len()).min(vb2.len());
-        let size = self.grid_size;
-        let exp = &self.expected;
+// ---------------------------------------------------------------------------------------------
+// The family: its variants, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
 
-        let info = vec![
+/// An edge-coupled pair, its modes read against Kirschning & Jansen.
+pub struct CoupledMicrostrip;
+
+pub static FR4_100OHM: Variant<CoupledMicrostrip> = Variant {
+    slug: "diff_pair/fr4_100ohm",
+    label: "Diff Pair: 100 Ω FR-4 (Even/Odd)",
+    brief: "100 Ω FR-4 coupled pair: Z0e/Z0o, Zdiff, k & skew vs Kirschning-Jansen",
+    spec: CoupledMicrostripSpec::fr4_100ohm_modal,
+};
+
+pub static FR4_85OHM_TIGHT: Variant<CoupledMicrostrip> = Variant {
+    slug: "diff_pair/fr4_85ohm_tight",
+    label: "Diff Pair: 85 Ω Tight Coupled",
+    brief: "Tightly coupled ~85 Ω FR-4 pair: strong coupling k & Z0e/Z0o split",
+    spec: CoupledMicrostripSpec::fr4_85ohm_tight_modal,
+};
+
+pub static FR4_120OHM_LOOSE: Variant<CoupledMicrostrip> = Variant {
+    slug: "diff_pair/fr4_120ohm_loose",
+    label: "Diff Pair: 120 Ω Loose Coupled",
+    brief: "Loosely coupled ~120 Ω FR-4 pair: weak coupling k & Z0e≈Z0o",
+    spec: CoupledMicrostripSpec::fr4_120ohm_loose_modal,
+};
+
+pub static FR4_100OHM_ODD_MODE: Variant<CoupledMicrostrip> = Variant {
+    slug: "diff_pair/fr4_100ohm_odd_mode",
+    label: "Diff Pair: 100 Ω Pure Odd Mode",
+    brief: "Pure odd-mode (+I/-I) 100 Ω pair: Zdiff, eps_eff_o & mode balance",
+    spec: CoupledMicrostripSpec::fr4_100ohm_odd_mode,
+};
+
+/// Probe samples needed before the modal spectra can be read.
+const MIN_SAMPLES: usize = 180;
+
+/// The pair's modal extraction. A value its excitation does not excite is `None`.
+#[derive(Clone, Debug)]
+pub struct CoupledMicrostripMeasured {
+    pub summary: CoupledExtractionSummary,
+    pub samples: usize,
+}
+
+/// `v`, or NaN (which fails every check) when the passband held nothing to read.
+fn or_nan(v: Option<f64>) -> f64 {
+    v.unwrap_or(f64::NAN)
+}
+
+impl ScenarioFamily for CoupledMicrostrip {
+    type Spec = CoupledMicrostripSpec;
+    type Run = CoupledMicrostripScenario;
+    type Measured = CoupledMicrostripMeasured;
+
+    const NAMESPACE: &'static str = "diff_pair";
+    const CATEGORY: &'static str = "3. Differential Pairs";
+    const DESCRIPTION: &'static str = "Edge-coupled differential microstrip pair validating Z0e, Z0o, Z_diff, Z_comm, coupling coefficient k, and modal eps_eff against Kirschning & Jansen (1984).";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<CoupledMicrostrip>; 4] = [
+            &FR4_100OHM,
+            &FR4_85OHM_TIGHT,
+            &FR4_120OHM_LOOSE,
+            &FR4_100OHM_ODD_MODE,
+        ];
+        &VARIANTS
+    }
+
+    fn title(spec: &CoupledMicrostripSpec) -> String {
+        format!("Differential Pair: {}", spec.label)
+    }
+
+    fn compile_scene(spec: &CoupledMicrostripSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &CoupledMicrostripSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, CoupledMicrostripScenario), String> {
+        CoupledMicrostripScenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, run) = (cx.spec, cx.run);
+        let (size, exp) = (run.grid_size, &run.expected);
+        vec![
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
-            InfoRow::new("Excitation", self.spec.excitation_mode.label().to_owned()),
+            InfoRow::new("Excitation", spec.excitation_mode.label().to_owned()),
             InfoRow::new(
                 "Geometry",
                 format!(
                     "W={:.2} mm, S={:.2} mm, h={:.2} mm (W/h={:.2}, S/h={:.2})",
-                    self.spec.trace_width_m * 1e3,
-                    self.spec.trace_gap_m * 1e3,
-                    self.spec.substrate_height_m * 1e3,
+                    spec.trace_width_m * 1e3,
+                    spec.trace_gap_m * 1e3,
+                    spec.substrate_height_m * 1e3,
                     exp.width_over_height,
                     exp.gap_over_height,
                 ),
             ),
-            InfoRow::new("Substrate", format!("eps_r = {:.2}", self.spec.epsilon_r)),
+            InfoRow::new("Substrate", format!("eps_r = {:.2}", spec.epsilon_r)),
             InfoRow::new(
                 "KJ Expected Z",
                 format!(
@@ -739,166 +812,134 @@ impl Scenario for CoupledMicrostripScenario {
                     exp.modal_velocity_skew * 100.0,
                 ),
             ),
-        ];
+        ]
+    }
 
+    /// Each mode the excitation drives, within 8% (impedances) and 12% (`eps_eff`) of
+    /// Kirschning & Jansen. Driving one trace reads both modes, their coupling `k` and skew;
+    /// driving a pure mode reads that mode and how little of the other leaks in.
+    fn expectations(spec: &CoupledMicrostripSpec) -> Vec<Expect<CoupledMicrostripMeasured>> {
+        type M = CoupledMicrostripMeasured;
+        let Ok(exp) = spec.expected_analytics() else {
+            return Vec::new();
+        };
+        let z = |name: &str, value: fn(&M) -> f64, target: f64| {
+            Expect::near(name, value, target, 0.08 * target).digits(2).unit("Ω")
+        };
+        let eps = |name: &str, value: fn(&M) -> f64, target: f64| {
+            Expect::near(name, value, target, 0.12 * target)
+        };
+        let even = [
+            z("Z0e (even)", |m| or_nan(m.summary.z0_even_ohms), exp.z0_even_ohms),
+            z("Z_comm (Z0e/2)", |m| or_nan(m.summary.z_common_ohms), exp.z_common_ohms),
+            eps("eps_eff (even)", |m| or_nan(m.summary.eps_eff_even), exp.eps_eff_even),
+        ];
+        let odd = [
+            z("Z0o (odd)", |m| or_nan(m.summary.z0_odd_ohms), exp.z0_odd_ohms),
+            z("Z_diff (2*Z0o)", |m| or_nan(m.summary.z_diff_ohms), exp.z_diff_ohms),
+            eps("eps_eff (odd)", |m| or_nan(m.summary.eps_eff_odd), exp.eps_eff_odd),
+        ];
+        let balance = || {
+            Expect::below("Mode Balance", |m: &M| or_nan(m.summary.balance_ratio), 1e-3)
+                .scientific(2)
+        };
+        match spec.excitation_mode {
+            CoupledExcitationMode::SingleEndedModal => {
+                let k_tol = (0.20 * exp.coupling_k).max(0.025);
+                let mut checks: Vec<Expect<M>> = even.into_iter().chain(odd).collect();
+                checks.push(
+                    Expect::within(
+                        "Coupling k",
+                        |m: &CoupledMicrostripMeasured| or_nan(m.summary.coupling_k),
+                        (exp.coupling_k - k_tol).max(f64::MIN_POSITIVE),
+                        exp.coupling_k + k_tol,
+                    )
+                    .reference(exp.coupling_k)
+                    .digits(4),
+                );
+                if spec.epsilon_r > 1.05 {
+                    checks.push(
+                        Expect::above(
+                            "Modal skew (vp_o > vp_e)",
+                            |m: &CoupledMicrostripMeasured| 100.0 * or_nan(m.summary.modal_velocity_skew),
+                            0.0,
+                        )
+                        .reference(100.0 * exp.modal_velocity_skew)
+                        .digits(2)
+                        .unit("%"),
+                    );
+                }
+                checks
+            }
+            CoupledExcitationMode::OddDifferential => odd.into_iter().chain([balance()]).collect(),
+            CoupledExcitationMode::EvenCommon => even.into_iter().chain([balance()]).collect(),
+        }
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<CoupledMicrostripMeasured, Pending> {
+        let run = cx.run;
+        let n = [&run.port_a1, &run.port_b1, &run.port_a2, &run.port_b2]
+            .iter()
+            .map(|p| p.extract_vi_from_history().0.len())
+            .min()
+            .unwrap_or(0);
+        if n < MIN_SAMPLES {
+            return Err(Pending(format!(
+                "Collecting coupled-line waveforms ({n}/{} steps)...",
+                run.recommended_steps()
+            )));
+        }
+        Ok(CoupledMicrostripMeasured {
+            summary: run.extract_summary(cx.dt, 4096),
+            samples: n,
+        })
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&CoupledMicrostripMeasured>) -> Vec<PlotData> {
+        let (run, dt) = (cx.run, cx.dt);
+        let exp = &run.expected;
         let to_pts = |arr: &[f64]| -> Vec<[f64; 2]> {
             arr.iter()
                 .enumerate()
                 .map(|(k, &v)| [(k as f64) * dt * 1e9, v])
                 .collect()
         };
-
+        let v = |p: &PortProbe| p.extract_vi_from_history().0;
         let mut plots = vec![PlotData {
             title: "Port Voltages V(t)".to_owned(),
             x_label: "Time (ns)".to_owned(),
             y_label: "Voltage (V)".to_owned(),
             series: vec![
-                PlotSeries::solid("V_A1 (port 1)", to_pts(&va1)),
-                PlotSeries::solid("V_B1 (port 1)", to_pts(&vb1)),
-                PlotSeries::dashed("V_A2 (port 2)", to_pts(&va2)),
-                PlotSeries::dashed("V_B2 (port 2)", to_pts(&vb2)),
+                PlotSeries::solid("V_A1 (port 1)", to_pts(&v(&run.port_a1))),
+                PlotSeries::solid("V_B1 (port 1)", to_pts(&v(&run.port_b1))),
+                PlotSeries::dashed("V_A2 (port 2)", to_pts(&v(&run.port_a2))),
+                PlotSeries::dashed("V_B2 (port 2)", to_pts(&v(&run.port_b2))),
             ],
         }];
+        let Some(m) = measured else {
+            return plots;
+        };
 
-        if n < 180 {
-            return Report {
-                summary: format!(
-                    "Collecting coupled-line waveforms ({n}/{} steps)...",
-                    self.recommended_steps()
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending("Z_diff (2*Z0o)", format!("{:.1} Ω", exp.z_diff_ohms)),
-                    MetricCheck::pending("Z0e (even)", format!("{:.1} Ω", exp.z0_even_ohms)),
-                    MetricCheck::pending("Coupling k", format!("{:.3}", exp.coupling_k)),
-                ],
-                plots,
-            };
-        }
-
-        let summary = self.extract_summary(dt, 4096);
-        let mut metrics = Vec::new();
-        let z_tol = 0.08;
-        let eps_tol = 0.12;
-
-        if let Some(ze) = summary.z0_even_ohms {
-            let err = (ze - exp.z0_even_ohms).abs() / exp.z0_even_ohms;
-            metrics.push(MetricCheck::evaluated(
-                "Z0e (even)",
-                format!("{ze:.2} Ω"),
-                format!("{:.2} Ω", exp.z0_even_ohms),
-                format!("{:.2}%", err * 100.0),
-                err < z_tol,
-            ));
-        }
-        if let Some(zo) = summary.z0_odd_ohms {
-            let err = (zo - exp.z0_odd_ohms).abs() / exp.z0_odd_ohms;
-            metrics.push(MetricCheck::evaluated(
-                "Z0o (odd)",
-                format!("{zo:.2} Ω"),
-                format!("{:.2} Ω", exp.z0_odd_ohms),
-                format!("{:.2}%", err * 100.0),
-                err < z_tol,
-            ));
-        }
-        if let Some(zd) = summary.z_diff_ohms {
-            let err = (zd - exp.z_diff_ohms).abs() / exp.z_diff_ohms;
-            metrics.push(MetricCheck::evaluated(
-                "Z_diff (2*Z0o)",
-                format!("{zd:.2} Ω"),
-                format!("{:.2} Ω", exp.z_diff_ohms),
-                format!("{:.2}%", err * 100.0),
-                err < z_tol,
-            ));
-        }
-        if let Some(zc) = summary.z_common_ohms {
-            let err = (zc - exp.z_common_ohms).abs() / exp.z_common_ohms;
-            metrics.push(MetricCheck::evaluated(
-                "Z_comm (Z0e/2)",
-                format!("{zc:.2} Ω"),
-                format!("{:.2} Ω", exp.z_common_ohms),
-                format!("{:.2}%", err * 100.0),
-                err < z_tol,
-            ));
-        }
-        if let Some(k_meas) = summary.coupling_k {
-            let abs_err = (k_meas - exp.coupling_k).abs();
-            let k_tol = (0.20 * exp.coupling_k).max(0.025);
-            metrics.push(MetricCheck::evaluated(
-                "Coupling k",
-                format!(
-                    "{k_meas:.4} ({:.1} dB)",
-                    20.0 * k_meas.abs().max(1e-12).log10()
-                ),
-                format!("{:.4} ({:.1} dB)", exp.coupling_k, exp.coupling_db),
-                format!("{:+.4}", k_meas - exp.coupling_k),
-                k_meas > 0.0 && abs_err < k_tol,
-            ));
-        }
-        if let Some(ee) = summary.eps_eff_even {
-            let err = (ee - exp.eps_eff_even).abs() / exp.eps_eff_even;
-            metrics.push(MetricCheck::evaluated(
-                "eps_eff (even)",
-                format!("{ee:.3}"),
-                format!("{:.3}", exp.eps_eff_even),
-                format!("{:.2}%", err * 100.0),
-                err < eps_tol,
-            ));
-        }
-        if let Some(eo) = summary.eps_eff_odd {
-            let err = (eo - exp.eps_eff_odd).abs() / exp.eps_eff_odd;
-            metrics.push(MetricCheck::evaluated(
-                "eps_eff (odd)",
-                format!("{eo:.3}"),
-                format!("{:.3}", exp.eps_eff_odd),
-                format!("{:.2}%", err * 100.0),
-                err < eps_tol,
-            ));
-        }
-        if let (Some(ee), Some(eo), Some(skew)) = (
-            summary.eps_eff_even,
-            summary.eps_eff_odd,
-            summary.modal_velocity_skew,
-        ) && self.spec.epsilon_r > 1.05
-        {
-            metrics.push(MetricCheck::evaluated(
-                "Modal skew (vp_o > vp_e)",
-                format!("{:+.2}% (eo={eo:.2} < ee={ee:.2})", skew * 100.0),
-                format!("{:+.2}% (> 0)", exp.modal_velocity_skew * 100.0),
-                format!("{:+.2}%", (skew - exp.modal_velocity_skew) * 100.0),
-                eo < ee && skew > 0.0,
-            ));
-        }
-        if let Some(bal) = summary.balance_ratio {
-            metrics.push(MetricCheck::evaluated(
-                "Mode Balance",
-                format!("{bal:.2e}"),
-                "< 1e-3".to_owned(),
-                if bal < 1e-3 { "exact" } else { "asymmetric" }.to_owned(),
-                bal < 1e-3,
-            ));
-        }
-
-        let f_lo = 0.05 * self.f_max_hz;
-        let f_hi = 0.70 * self.f_max_hz;
+        let f_lo = 0.05 * run.f_max_hz;
+        let f_hi = 0.70 * run.f_max_hz;
         let mut z_series = Vec::new();
         let mut k_series = Vec::new();
         let mut eps_series = Vec::new();
 
-        if let Some(even) = &summary.even_net {
-            let peak_e = Self::peak_v1_mag(even);
+        if let Some(even) = &m.summary.even_net {
+            let peak_e = CoupledMicrostripScenario::peak_v1_mag(even);
             let pts_ze: Vec<[f64; 2]> = even
                 .freqs_hz
                 .iter()
                 .enumerate()
-                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && Self::valid_bin(even, k, peak_e))
+                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && CoupledMicrostripScenario::valid_bin(even, k, peak_e))
                 .map(|(k, &f)| [f * 1e-9, even.z0_port1[k].re])
                 .collect();
             let pts_ee: Vec<[f64; 2]> = even
                 .freqs_hz
                 .iter()
                 .enumerate()
-                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && Self::valid_bin(even, k, peak_e))
+                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && CoupledMicrostripScenario::valid_bin(even, k, peak_e))
                 .map(|(k, &f)| [f * 1e-9, even.eps_eff[k]])
                 .collect();
             if !pts_ze.is_empty() {
@@ -921,13 +962,13 @@ impl Scenario for CoupledMicrostripScenario {
             }
         }
 
-        if let Some(odd) = &summary.odd_net {
-            let peak_o = Self::peak_v1_mag(odd);
+        if let Some(odd) = &m.summary.odd_net {
+            let peak_o = CoupledMicrostripScenario::peak_v1_mag(odd);
             let pts_zo: Vec<[f64; 2]> = odd
                 .freqs_hz
                 .iter()
                 .enumerate()
-                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && Self::valid_bin(odd, k, peak_o))
+                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && CoupledMicrostripScenario::valid_bin(odd, k, peak_o))
                 .map(|(k, &f)| [f * 1e-9, odd.z0_port1[k].re])
                 .collect();
             let pts_zd: Vec<[f64; 2]> = pts_zo.iter().map(|&[f, z]| [f, 2.0 * z]).collect();
@@ -935,7 +976,7 @@ impl Scenario for CoupledMicrostripScenario {
                 .freqs_hz
                 .iter()
                 .enumerate()
-                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && Self::valid_bin(odd, k, peak_o))
+                .filter(|&(k, &f)| f >= f_lo && f <= f_hi && CoupledMicrostripScenario::valid_bin(odd, k, peak_o))
                 .map(|(k, &f)| [f * 1e-9, odd.eps_eff[k]])
                 .collect();
             if !pts_zo.is_empty() {
@@ -963,9 +1004,9 @@ impl Scenario for CoupledMicrostripScenario {
             }
         }
 
-        if let (Some(even), Some(odd)) = (&summary.even_net, &summary.odd_net) {
-            let peak_e = Self::peak_v1_mag(even);
-            let peak_o = Self::peak_v1_mag(odd);
+        if let (Some(even), Some(odd)) = (&m.summary.even_net, &m.summary.odd_net) {
+            let peak_e = CoupledMicrostripScenario::peak_v1_mag(even);
+            let peak_o = CoupledMicrostripScenario::peak_v1_mag(odd);
             let pts_k: Vec<[f64; 2]> = even
                 .freqs_hz
                 .iter()
@@ -973,8 +1014,8 @@ impl Scenario for CoupledMicrostripScenario {
                 .filter(|&(k, &f)| {
                     f >= f_lo
                         && f <= f_hi
-                        && Self::valid_bin(even, k, peak_e)
-                        && Self::valid_bin(odd, k, peak_o)
+                        && CoupledMicrostripScenario::valid_bin(even, k, peak_e)
+                        && CoupledMicrostripScenario::valid_bin(odd, k, peak_o)
                 })
                 .filter_map(|(k, &f)| {
                     let ze = even.z0_port1[k].re;
@@ -1018,11 +1059,13 @@ impl Scenario for CoupledMicrostripScenario {
             });
         }
 
-        let summary_text = match (
-            summary.z0_even_ohms,
-            summary.z0_odd_ohms,
-            summary.coupling_k,
-        ) {
+        plots
+    }
+
+    fn summary(cx: Cx<'_, Self>, m: &CoupledMicrostripMeasured) -> String {
+        let exp = &cx.run.expected;
+        let s = &m.summary;
+        match (s.z0_even_ohms, s.z0_odd_ohms, s.coupling_k) {
             (Some(ze), Some(zo), Some(k)) => format!(
                 "Z0e={ze:.1} Ω (KJ {:.1}), Z0o={zo:.1} Ω (KJ {:.1}), Zdiff={:.1} Ω, k={k:.3} (KJ {:.3})",
                 exp.z0_even_ohms,
@@ -1043,13 +1086,84 @@ impl Scenario for CoupledMicrostripScenario {
                 exp.z_common_ohms,
             ),
             _ => "Awaiting sufficient spectral energy in passband...".to_owned(),
-        };
-
-        Report {
-            summary: summary_text,
-            info,
-            metrics,
-            plots,
         }
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut CoupledMicrostripSpec, ui: &mut egui::Ui) {
+        editor::render_coupled_microstrip_editor(ui, spec);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
+
+    use super::*;
+    use crate::editors::*;
+
+    pub(super) fn render_coupled_microstrip_editor(ui: &mut egui::Ui, cfg: &mut CoupledMicrostripSpec) {
+        egui::Grid::new("cfg:coupled_microstrip")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Excitation Mode");
+                egui::ComboBox::from_id_salt("cfg:coupled:mode")
+                    .selected_text(cfg.excitation_mode.label())
+                    .show_ui(ui, |ui| {
+                        for mode in [
+                            CoupledExcitationMode::SingleEndedModal,
+                            CoupledExcitationMode::OddDifferential,
+                            CoupledExcitationMode::EvenCommon,
+                        ] {
+                            ui.selectable_value(&mut cfg.excitation_mode, mode, mode.label());
+                        }
+                    });
+                ui.end_row();
+
+                let mm = |ui: &mut egui::Ui, label: &str, m: &mut f64, range| {
+                    ui.label(label);
+                    let mut v = *m * 1e3;
+                    if ui
+                        .add(egui::DragValue::new(&mut v).speed(0.01).range(range))
+                        .changed()
+                    {
+                        *m = v * 1e-3;
+                    }
+                    ui.end_row();
+                };
+                mm(ui, "Trace Width (mm)", &mut cfg.trace_width_m, 0.05..=5.0);
+                mm(ui, "Trace Gap S (mm)", &mut cfg.trace_gap_m, 0.05..=5.0);
+                mm(
+                    ui,
+                    "Substrate Height h (mm)",
+                    &mut cfg.substrate_height_m,
+                    0.05..=5.0,
+                );
+                mm(ui, "Resolution (mm)", &mut cfg.resolution_m, 0.02..=2.0);
+
+                ui.label("Substrate eps_r");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.epsilon_r)
+                        .speed(0.05)
+                        .range(1.0..=16.0),
+                );
+                ui.end_row();
+
+                ui.label("2D PEC Sheets (t = 0)");
+                let mut pec = cfg.uses_pec_sheets();
+                if ui.checkbox(&mut pec, "").changed() {
+                    cfg.set_pec_sheets(pec);
+                }
+                ui.end_row();
+
+                ui.label("Stop Reflections");
+                ui.add(
+                    egui::DragValue::new(&mut cfg.max_reflections)
+                        .speed(0.1)
+                        .range(0.5..=20.0),
+                );
+                ui.end_row();
+            });
     }
 }

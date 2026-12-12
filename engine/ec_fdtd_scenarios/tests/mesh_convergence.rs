@@ -4,8 +4,8 @@
 //! the grading must not change `Z0`; across resolutions `Z0` must converge on Hammerstad-Jensen.
 
 use ec_fdtd_scenarios::{
-    ScenarioConfig, ScenarioId,
-    cases::terminated_line::{extrapolated_z0, mesh_convergence_checks},
+    ScenarioId,
+    cases::terminated_line::{MeshConvergence, extrapolated_z0, mesh_convergence_checks},
     report::MetricStatus,
 };
 use gpu_common::tests::get_test_context;
@@ -19,7 +19,7 @@ async fn terminated_microstrip_z0_agrees_across_meshes_and_with_hammerstad_jense
         .filter(|id| id.category() == "8. Mesh Convergence")
     {
         let config = id.default_config();
-        assert!(matches!(config, ScenarioConfig::TerminatedLine(_)));
+        assert!(config.downcast_ref::<MeshConvergence>().is_some());
         let mut built = config
             .build_on_stream(ctx.stream(Some(id.label())))
             .unwrap_or_else(|e| panic!("{}: {e}", id.label()));

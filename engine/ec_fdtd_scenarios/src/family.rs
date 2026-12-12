@@ -17,12 +17,16 @@ use std::{
     fmt,
 };
 
-use ec_fdtd_3d::{probes::ProbeHandle, runner::SourceHandle, simulation::Simulation};
+use ec_fdtd_3d::{
+    FarFieldResult, FarFieldTicket, NtffProbeHandle, probes::ProbeHandle, runner::SourceHandle,
+    simulation::Simulation,
+};
 use gpu_common::{GpuContext, GpuStream, profiler::CpuScope};
 
 use crate::{
-    BuiltScenario, CompiledScene, Scenario, ScenarioConfig, StopRule,
-    report::{InfoRow, MetricCheck, PlotData, Report},
+    BuiltScenario, CompiledScene, Scenario, StopRule,
+    cases::{coax_via::CoaxViaPoint, terminated_line::MeshConvergencePoint},
+    report::{InfoRow, MetricCheck, PlotData, PolarPlotData, RadiationPattern3D, Report},
 };
 
 /// What a built scenario does while it runs: its sources, probes and run length. Evaluation is
@@ -42,7 +46,26 @@ pub trait LiveRun {
     fn sample_stride(&self) -> usize {
         1
     }
+    /// Clears what the run has cached from its readbacks.
     fn on_reset(&self) {}
+    /// NTFF Huygens-box probes, sampled with the others.
+    fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
+        Vec::new()
+    }
+    /// Enqueues the far-field reductions to run on a flush.
+    fn enqueue_ntff_eval(&self, _sim: &mut Simulation) -> Vec<FarFieldTicket> {
+        Vec::new()
+    }
+    /// Receives what [`Self::enqueue_ntff_eval`] enqueued.
+    fn on_ntff_eval_ready(&self, _results: Vec<FarFieldResult>) {}
+    /// What this mesh of the terminated line measured, for the mesh comparison.
+    fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
+        None
+    }
+    /// What this mesh of the coaxial via measured, for the via's mesh comparison.
+    fn coax_via(&self) -> Option<CoaxViaPoint> {
+        None
+    }
 }
 
 /// A measurement that can't be made yet, with the summary to show meanwhile.
@@ -69,13 +92,13 @@ impl Bound {
             }
     }
 
-    /// Such as `< 0.150`, `0.500 (±0.080)` or `< -50.0 dB`, to `digits` decimals.
-    pub fn describe(self, digits: usize, unit: &str) -> String {
+    /// Such as `< 0.150`, `0.500 (±0.080)` or `< -50.0 dB`, each number written by `num`.
+    pub fn describe(self, num: impl Fn(f64) -> String, unit: &str) -> String {
         let text = match self {
-            Self::Below(max) => format!("< {max:.digits$}"),
-            Self::Above(min) => format!("> {min:.digits$}"),
-            Self::Near { target, tol } => format!("{target:.digits$} (±{tol:.digits$})"),
-            Self::Within { lo, hi } => format!("{lo:.digits$} – {hi:.digits$}"),
+            Self::Below(max) => format!("< {}", num(max)),
+            Self::Above(min) => format!("> {}", num(min)),
+            Self::Near { target, tol } => format!("{} (±{})", num(target), num(tol)),
+            Self::Within { lo, hi } => format!("{} – {}", num(lo), num(hi)),
         };
         with_unit(text, unit)
     }
@@ -114,6 +137,8 @@ pub struct Expect<M> {
     /// bound without one shows its margin.
     pub reference: Option<f64>,
     pub digits: usize,
+    /// Writes numbers as `1.00e-4` rather than to `digits` decimals.
+    pub scientific: bool,
     pub unit: &'static str,
     /// Checked even while the run is not [`settled`](ScenarioFamily::settled) yet.
     pub live: bool,
@@ -130,6 +155,7 @@ impl<M> Expect<M> {
             value: Value::Number(value, bound),
             reference,
             digits: 3,
+            scientific: false,
             unit: "",
             live: false,
         }
@@ -158,6 +184,7 @@ impl<M> Expect<M> {
             value: Value::Flag(holds),
             reference: None,
             digits: 0,
+            scientific: false,
             unit: "",
             live: false,
         }
@@ -170,6 +197,13 @@ impl<M> Expect<M> {
     }
 
     pub fn digits(mut self, digits: usize) -> Self {
+        self.digits = digits;
+        self
+    }
+
+    /// Writes numbers in scientific notation with `digits` decimals, such as `1.00e-4`.
+    pub fn scientific(mut self, digits: usize) -> Self {
+        self.scientific = true;
         self.digits = digits;
         self
     }
@@ -187,7 +221,7 @@ impl<M> Expect<M> {
 
     fn expected(&self) -> String {
         match self.value {
-            Value::Number(_, bound) => bound.describe(self.digits, self.unit),
+            Value::Number(_, bound) => bound.describe(|v| self.num(v), self.unit),
             Value::Flag(_) => "yes".to_owned(),
         }
     }
@@ -213,20 +247,31 @@ impl<M> Expect<M> {
         MetricCheck::pending(self.name.clone(), format!("{} (now {now})", self.expected()))
     }
 
-    fn number(&self, v: f64) -> String {
+    fn num(&self, v: f64) -> String {
         let d = self.digits;
-        with_unit(format!("{v:.d$}"), self.unit)
+        if self.scientific {
+            format!("{v:.d$e}")
+        } else {
+            format!("{v:.d$}")
+        }
+    }
+
+    fn number(&self, v: f64) -> String {
+        with_unit(self.num(v), self.unit)
     }
 
     pub fn check(&self, m: &M) -> MetricCheck {
         match self.value {
             Value::Number(value, bound) => {
                 let v = value(m);
-                let d = self.digits;
+                let signed = |x: f64| {
+                    let text = self.num(x);
+                    if x >= 0.0 { format!("+{text}") } else { text }
+                };
                 let error = match (self.reference, bound.margin(v)) {
-                    (Some(r), _) => with_unit(format!("Δ = {:+.d$}", v - r), self.unit),
+                    (Some(r), _) => with_unit(format!("Δ = {}", signed(v - r)), self.unit),
                     (None, Some(margin)) => {
-                        format!("{} margin", with_unit(format!("{margin:+.d$}"), self.unit))
+                        format!("{} margin", with_unit(signed(margin), self.unit))
                     }
                     (None, None) => String::new(),
                 };
@@ -337,6 +382,16 @@ pub trait ScenarioFamily: Sized + 'static {
         Vec::new()
     }
 
+    /// Polar radiation-pattern cuts.
+    fn polar_plots(_cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
+        Vec::new()
+    }
+
+    /// The full-sphere far-field pattern, for the 3D lobe.
+    fn radiation_pattern_3d(_cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
+        None
+    }
+
     /// The report's one-line summary once measured; empty for the default.
     fn summary(_cx: Cx<'_, Self>, _measured: &Self::Measured) -> String {
         String::new()
@@ -404,7 +459,7 @@ pub struct Variant<F: ScenarioFamily> {
 
 impl<F: ScenarioFamily> Variant<F> {
     pub fn config(&self) -> ScenarioConfig {
-        ScenarioConfig::Family(AnySpec::new::<F>((self.spec)()))
+        ScenarioConfig::new::<F>((self.spec)())
     }
 
     pub fn build(&self, ctx: GpuContext) -> Result<BuiltScenario, String> {
@@ -476,14 +531,17 @@ impl<F: ScenarioFamily> FamilyScenario<F> {
             let _scope = CpuScope::new("scenario build");
             F::build(&spec, stream)?
         };
-        Ok((
-            sim,
-            Self {
-                spec,
-                run,
-                measured: RefCell::new(None),
-            },
-        ))
+        Ok((sim, Self::from_run(spec, run)))
+    }
+
+    /// A run built some other way, such as the stepped line's thru reference, driven and
+    /// evaluated as this family's.
+    pub fn from_run(spec: F::Spec, run: F::Run) -> Self {
+        Self {
+            spec,
+            run,
+            measured: RefCell::new(None),
+        }
     }
 
     pub fn spec(&self) -> &F::Spec {
@@ -492,6 +550,17 @@ impl<F: ScenarioFamily> FamilyScenario<F> {
 
     pub fn run(&self) -> &F::Run {
         &self.run
+    }
+
+    /// A context for the hooks. `step` and `dt` are only known to [`Scenario::evaluate`]; the
+    /// plot hooks it does not call get zeros.
+    fn cx(&self, step: usize, dt: f64) -> Cx<'_, F> {
+        Cx {
+            spec: &self.spec,
+            run: &self.run,
+            dt,
+            step,
+        }
     }
 
     /// The measurements of the latest [`Scenario::evaluate`], if it could measure.
@@ -542,14 +611,37 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
         self.run.source_sample(step, source_idx)
     }
 
+    fn ntff_probes(&self) -> Vec<&NtffProbeHandle> {
+        self.run.ntff_probes()
+    }
+
+    fn enqueue_ntff_eval(&self, sim: &mut Simulation) -> Vec<FarFieldTicket> {
+        self.run.enqueue_ntff_eval(sim)
+    }
+
+    fn on_ntff_eval_ready(&self, results: Vec<FarFieldResult>) {
+        self.run.on_ntff_eval_ready(results);
+    }
+
+    fn mesh_convergence(&self) -> Option<MeshConvergencePoint> {
+        self.run.mesh_convergence()
+    }
+
+    fn coax_via(&self) -> Option<CoaxViaPoint> {
+        self.run.coax_via()
+    }
+
+    fn polar_plots(&self) -> Vec<PolarPlotData> {
+        F::polar_plots(self.cx(0, 0.0))
+    }
+
+    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+        F::radiation_pattern_3d(self.cx(0, 0.0))
+    }
+
     fn evaluate(&self, current_step: usize, dt: f64) -> Report {
         let _scope = CpuScope::new("scenario evaluate");
-        let cx = Cx::<F> {
-            spec: &self.spec,
-            run: &self.run,
-            dt,
-            step: current_step,
-        };
+        let cx = self.cx(current_step, dt);
         let info = F::info(cx);
         let expectations = F::expectations(&self.spec);
         match F::measure(cx) {
@@ -606,10 +698,7 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
     #[cfg(feature = "ui")]
     fn tab_ui(&self, ui: &mut egui::Ui, sim: &Simulation, draft: &mut ScenarioConfig) {
         let measured = self.measured.borrow();
-        let draft = match draft {
-            ScenarioConfig::Family(any) => any.downcast_mut::<F>(),
-            _ => None,
-        };
+        let draft = draft.downcast_mut::<F>();
         F::tab_ui(
             TabCx {
                 spec: &self.spec,
@@ -623,10 +712,11 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
     }
 }
 
-/// A spec of some family, as [`ScenarioConfig::Family`] holds it.
-pub struct AnySpec(Box<dyn ErasedSpec>);
+/// The editable spec of a scenario, of any family: what the workbench edits and bakes, and
+/// what tests and the bench build.
+pub struct ScenarioConfig(Box<dyn ErasedSpec>);
 
-impl AnySpec {
+impl ScenarioConfig {
     pub fn new<F: ScenarioFamily>(spec: F::Spec) -> Self {
         Self(Box::new(Erased::<F>(spec)))
     }
@@ -639,19 +729,30 @@ impl AnySpec {
         self.0.as_any_mut().downcast_mut::<Erased<F>>().map(|e| &mut e.0)
     }
 
+    /// When a run of this scenario stops: the rule its validation test uses. Lines and antennas
+    /// driven by a pulse stop once their energy has decayed (in simulated time, so the same on
+    /// any mesh); the rest run their recommended steps.
     pub fn stop_rule(&self) -> StopRule {
         self.0.stop_rule()
     }
 
+    /// The declared scene and its meshing, compiled on the CPU exactly as [`Self::build`] bakes
+    /// it. `None` for the scenarios built cell by cell.
     pub fn compile_scene(&self) -> Option<Result<CompiledScene, String>> {
         self.0.compile_scene()
     }
 
-    pub fn build_on_stream(
-        &self,
-        stream: GpuStream,
-    ) -> Result<(Simulation, Box<dyn Scenario>), String> {
-        self.0.build(stream)
+    pub fn build(&self, ctx: GpuContext) -> Result<BuiltScenario, String> {
+        self.build_on_stream(ctx.stream(Some("scenario")))
+    }
+
+    pub fn build_on_stream(&self, stream: GpuStream) -> Result<BuiltScenario, String> {
+        let (sim, scenario) = self.0.build(stream)?;
+        Ok(BuiltScenario {
+            sim,
+            scenario,
+            stop_rule: self.stop_rule(),
+        })
     }
 
     /// The family's editor for this spec.
@@ -661,19 +762,19 @@ impl AnySpec {
     }
 }
 
-impl Clone for AnySpec {
+impl Clone for ScenarioConfig {
     fn clone(&self) -> Self {
         Self(self.0.clone_box())
     }
 }
 
-impl PartialEq for AnySpec {
+impl PartialEq for ScenarioConfig {
     fn eq(&self, other: &Self) -> bool {
         self.0.eq_dyn(other.0.as_any())
     }
 }
 
-impl fmt::Debug for AnySpec {
+impl fmt::Debug for ScenarioConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.debug(f)
     }
@@ -759,6 +860,9 @@ mod tests {
         let flag = Expect::<M>::holds("finite", |m| m.0.is_finite());
         assert_eq!(flag.check(&M(f64::NAN)).status, crate::report::MetricStatus::Fail);
         assert_eq!(flag.describe(), "finite");
+        let sci = Expect::<M>::below("rel", |m| m.0, 1e-4).scientific(2);
+        assert_eq!(sci.describe(), "rel < 1.00e-4");
+        assert_eq!(sci.check(&M(2.5e-6)).measured, "2.50e-6");
         assert!(Bound::Within { lo: 1.0, hi: 2.0 }.contains(2.0));
     }
 }

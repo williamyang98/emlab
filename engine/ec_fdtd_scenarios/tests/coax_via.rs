@@ -9,8 +9,8 @@
 
 use cgmath::Vector3;
 use ec_fdtd_scenarios::{
-    ScenarioConfig, ScenarioId,
-    cases::coax_via::{CoaxViaSpec, coax_via_checks, extrapolated_coax_z0},
+    ScenarioId,
+    cases::coax_via::{CoaxVia, CoaxViaSpec, coax_via_checks, extrapolated_coax_z0},
     report::MetricStatus,
 };
 use gpu_common::tests::get_test_context;
@@ -68,7 +68,7 @@ async fn coaxial_via_z0_converges_on_the_2d_solve_and_the_tdr_locates_each_trans
         .filter(|id| id.category() == "9. Coaxial Via")
     {
         let config = id.default_config();
-        assert!(matches!(config, ScenarioConfig::CoaxVia(_)));
+        assert!(config.downcast_ref::<CoaxVia>().is_some());
         let started = std::time::Instant::now();
         let mut built = config
             .build_on_stream(ctx.stream(Some(id.label())))

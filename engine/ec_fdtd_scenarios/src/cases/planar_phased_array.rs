@@ -22,11 +22,12 @@ use ndarray::Array2;
 
 use crate::materials::substrate;
 use crate::{
-    Scenario,
+    CompiledScene,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
     cases::phased_array::ArrayTaper,
     report::{
-        InfoRow, MetricCheck, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
-        RadiationPattern3D, Report,
+        InfoRow, PlotData, PlotSeries, PolarPlotData, PolarPlotSeries,
+        RadiationPattern3D,
     },
     rf_math::{C0_SI, Complex64},
 };
@@ -508,15 +509,7 @@ impl PlanarPhasedArrayScenario {
     }
 }
 
-impl Scenario for PlanarPhasedArrayScenario {
-    fn title(&self) -> String {
-        self.spec.label.clone()
-    }
-
-    fn description(&self) -> &'static str {
-        "2D planar M×N microstrip patch phased array on a Rogers RO4350B dielectric + finite PEC ground plane with coaxial probe feeds and full-GPU NTFF elevation/azimuth/3D far-field validation."
-    }
-
+impl LiveRun for PlanarPhasedArrayScenario {
     fn suggested_z_slice(&self) -> usize {
         self.z_patch + 2
     }
@@ -602,344 +595,10 @@ impl Scenario for PlanarPhasedArrayScenario {
             0.0
         }
     }
+}
 
-    fn evaluate(&self, current_step: usize, dt: f64) -> Report {
-        let size = self.grid_size;
-        let (bx, by) = self.spec.progressive_phases_rad();
-        let info = vec![
-            InfoRow::new(
-                "Array",
-                format!(
-                    "{}×{} patches, d={:.2}λ ({:.1} mm), β=({:+.1}°, {:+.1}°)",
-                    self.spec.nx_elements,
-                    self.spec.ny_elements,
-                    self.spec.spacing_wavelengths,
-                    self.spec.spacing_m() * 1e3,
-                    bx.to_degrees(),
-                    by.to_degrees()
-                ),
-            ),
-            InfoRow::new(
-                "Target Beam",
-                format!(
-                    "θ₀ = {:.1}°, φ₀ = {:.1}°",
-                    self.spec.steer_theta_deg, self.spec.steer_phi_deg
-                ),
-            ),
-            InfoRow::new(
-                "Substrate",
-                format!(
-                    "ε_r = {:.2}, h = {:.2} mm, patch {:.1}×{:.1} mm",
-                    self.spec.epsilon_r,
-                    self.spec.substrate_height_m * 1e3,
-                    self.spec.patch_length_m * 1e3,
-                    self.spec.patch_width_m * 1e3
-                ),
-            ),
-            InfoRow::new(
-                "Grid",
-                format!(
-                    "{}×{}×{} (dx = {:.2} mm in the substrate, f₀ = {:.1} GHz)",
-                    size.x,
-                    size.y,
-                    size.z,
-                    self.spec.resolution_m * 1e3,
-                    self.spec.freq_hz * 1e-9
-                ),
-            ),
-        ];
-
-        // Near-field wavefront probe waveforms (always available while stepping)
-        let mut plots = Vec::new();
-        let mut wave_series = Vec::new();
-        let wave_labels = ["Center", "+X", "-X", "+Y", "-Y"];
-        for (p, &lbl) in self.nf_probes.iter().zip(wave_labels.iter()) {
-            let hist = p.history();
-            if hist.len() >= 2 {
-                let pts: Vec<[f64; 2]> = hist
-                    .iter()
-                    .enumerate()
-                    .map(|(k, &(_, v))| [(k as f64) * dt * 1e9, v])
-                    .collect();
-                wave_series.push(PlotSeries::solid(lbl, pts));
-            }
-        }
-
-        let guard = self
-            .cached_ntff
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let Some(ref ntff) = *guard else {
-            if !wave_series.is_empty() {
-                plots.push(PlotData {
-                    title: "Near-Field Wavefront Probes Ex(t) Above Array".to_owned(),
-                    x_label: "Time (ns)".to_owned(),
-                    y_label: "Ex (V/m)".to_owned(),
-                    series: wave_series,
-                });
-            }
-            let mut metrics = vec![
-                MetricCheck::pending(
-                    "Elevation Peak θ_peak",
-                    format!("{:.1}° (±4.0°)", self.spec.steer_theta_deg),
-                ),
-                MetricCheck::pending("Peak Directivity D_max", "12.0 .. 20.5 dBi"),
-                MetricCheck::pending("Front-to-Back Ratio", ">= 10.0 dB"),
-                MetricCheck::pending("Elevation Pattern Corr", ">= 0.94"),
-            ];
-            if self.spec.steer_theta_deg >= 8.0 {
-                metrics.insert(
-                    1,
-                    MetricCheck::pending(
-                        "Azimuth Peak φ_peak",
-                        format!("{:.1}° (±5.0°)", self.spec.steer_phi_deg),
-                    ),
-                );
-            }
-            return Report {
-                summary: format!(
-                    "Stepping {current_step}/{} (accumulating GPU NTFF 3D/cut phasors)…",
-                    self.total_steps
-                ),
-                info,
-                metrics,
-                plots,
-            };
-        };
-
-        // 1. Elevation cut at phi = steer_phi_deg: first 181 samples are theta in [0°, 180°] at +phi0,
-        //    next 180 samples are theta in (180°, 0°] at phi0 + 180°. Build signed theta in [-90°, +90°]
-        //    for the +Z hemisphere comparison and Cartesian plot.
-        let n_half = PLANAR_CUT_SAMPLES;
-        let elev_dbi = &ntff.elev_cut.directivity_dbi;
-        let elev_th = &ntff.elev_cut.theta_rad;
-        let elev_ph = &ntff.elev_cut.phi_rad;
-
-        // Signed elevation cut in +Z hemisphere: [-90°, 0°) from phi0+180° half, [0°, +90°] from +phi0 half
-        let mut signed_th_deg = Vec::with_capacity(n_half);
-        let mut signed_th_rad = Vec::with_capacity(n_half);
-        let mut signed_ph_rad = Vec::with_capacity(n_half);
-        let mut signed_sim_dbi = Vec::with_capacity(n_half);
-
-        // Negative side (-90° .. -1°) from the second half (phi = phi0 + pi)
-        let total_elev = elev_dbi.len();
-        let half_90 = (n_half - 1) / 2;
-        for k in (1..=half_90).rev() {
-            let idx = total_elev.saturating_sub(k);
-            if idx < total_elev {
-                signed_th_deg.push(-elev_th[idx].to_degrees());
-                signed_th_rad.push(elev_th[idx]);
-                signed_ph_rad.push(elev_ph[idx]);
-                signed_sim_dbi.push(elev_dbi[idx].max(PATTERN_FLOOR_DB));
-            }
-        }
-        // Positive side (0° .. +90°) from the first half (phi = phi0)
-        for idx in 0..=half_90 {
-            if idx < total_elev {
-                signed_th_deg.push(elev_th[idx].to_degrees());
-                signed_th_rad.push(elev_th[idx]);
-                signed_ph_rad.push(elev_ph[idx]);
-                signed_sim_dbi.push(elev_dbi[idx].max(PATTERN_FLOOR_DB));
-            }
-        }
-
-        let elev_peak_idx = signed_sim_dbi
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map_or(0, |(i, _)| i);
-        let theta_peak_deg = signed_th_deg.get(elev_peak_idx).copied().unwrap_or(0.0);
-        let elev_peak_dbi = signed_sim_dbi
-            .get(elev_peak_idx)
-            .copied()
-            .unwrap_or(PATTERN_FLOOR_DB);
-
-        let elev_ref_dbi =
-            analytical_cut_dbi(&self.spec, &signed_th_rad, &signed_ph_rad, elev_peak_dbi);
-        let sim_lin: Vec<f64> = signed_sim_dbi
-            .iter()
-            .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
-            .collect();
-        let ref_lin: Vec<f64> = elev_ref_dbi
-            .iter()
-            .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
-            .collect();
-        let elev_corr = pearson_corr(&sim_lin, &ref_lin);
-
-        // 2. Azimuth cone cut at theta = azimuth_cut_theta_deg (phi in [0°, 360°])
-        let az_dbi: Vec<f64> = ntff
-            .azim_cut
-            .directivity_dbi
-            .iter()
-            .map(|&d| d.max(PATTERN_FLOOR_DB))
-            .collect();
-        let az_ph_deg: Vec<f64> = ntff
-            .azim_cut
-            .phi_rad
-            .iter()
-            .map(|&p| p.to_degrees())
-            .collect();
-        let az_peak_idx = az_dbi
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map_or(0, |(i, _)| i);
-        let phi_peak_deg = az_ph_deg.get(az_peak_idx).copied().unwrap_or(0.0);
-        let az_peak_dbi = az_dbi.get(az_peak_idx).copied().unwrap_or(PATTERN_FLOOR_DB);
-        let az_ref_dbi = analytical_cut_dbi(
-            &self.spec,
-            &ntff.azim_cut.theta_rad,
-            &ntff.azim_cut.phi_rad,
-            az_peak_dbi,
-        );
-
-        // 3. Global 3D sphere peak directivity and Front-to-Back Ratio (+Z vs -Z hemisphere)
-        let mut d_max_front = f64::NEG_INFINITY;
-        let mut d_max_back = f64::NEG_INFINITY;
-        for (it, &d) in ntff.sphere.directivity_dbi.iter().enumerate() {
-            let row = it / PLANAR_SPHERE_N_PHI;
-            if row <= PLANAR_SPHERE_N_THETA / 2 {
-                d_max_front = d_max_front.max(d);
-            } else if row > (PLANAR_SPHERE_N_THETA * 3) / 4 {
-                d_max_back = d_max_back.max(d);
-            }
-        }
-        let d_max = if d_max_front.is_finite() {
-            d_max_front
-        } else {
-            elev_peak_dbi
-        };
-        let fbr_db = if d_max_back.is_finite() {
-            d_max - d_max_back
-        } else {
-            30.0
-        };
-
-        // Cartesian plots
-        plots.push(PlotData {
-            title: format!(
-                "Elevation Cut (φ = {:.0}°, +Z Hemisphere)",
-                self.spec.steer_phi_deg
-            ),
-            x_label: "Elevation θ (deg)".to_owned(),
-            y_label: "Directivity (dBi)".to_owned(),
-            series: vec![
-                PlotSeries::solid(
-                    "FDTD NTFF (GPU)",
-                    signed_th_deg
-                        .iter()
-                        .copied()
-                        .zip(signed_sim_dbi.iter().copied())
-                        .map(|(a, d)| [a, d])
-                        .collect(),
-                ),
-                PlotSeries::dashed(
-                    "Balanis Planar AF×EF",
-                    signed_th_deg
-                        .iter()
-                        .copied()
-                        .zip(elev_ref_dbi.iter().copied())
-                        .map(|(a, d)| [a, d])
-                        .collect(),
-                ),
-            ],
-        });
-        plots.push(PlotData {
-            title: format!(
-                "Azimuth Cone Cut (θ = {:.0}°)",
-                self.spec.azimuth_cut_theta_deg()
-            ),
-            x_label: "Azimuth φ (deg)".to_owned(),
-            y_label: "Directivity (dBi)".to_owned(),
-            series: vec![
-                PlotSeries::solid(
-                    "FDTD NTFF (GPU)",
-                    az_ph_deg
-                        .iter()
-                        .copied()
-                        .zip(az_dbi.iter().copied())
-                        .map(|(a, d)| [a, d])
-                        .collect(),
-                ),
-                PlotSeries::dashed(
-                    "Balanis Planar AF×EF",
-                    az_ph_deg
-                        .iter()
-                        .copied()
-                        .zip(az_ref_dbi.iter().copied())
-                        .map(|(a, d)| [a, d])
-                        .collect(),
-                ),
-            ],
-        });
-        if !wave_series.is_empty() {
-            plots.push(PlotData {
-                title: "Near-Field Wavefront Probes Ex(t) Above Array".to_owned(),
-                x_label: "Time (ns)".to_owned(),
-                y_label: "Ex (V/m)".to_owned(),
-                series: wave_series,
-            });
-        }
-
-        // Validation metrics
-        let th_err = (theta_peak_deg - self.spec.steer_theta_deg).abs();
-        let mut metrics = vec![MetricCheck::evaluated(
-            "Elevation Peak θ_peak",
-            format!("{theta_peak_deg:+.1}°"),
-            format!("{:+.1}° (±4.0°)", self.spec.steer_theta_deg),
-            format!("err {th_err:.1}° on φ={:.0}° cut", self.spec.steer_phi_deg),
-            th_err <= 4.0,
-        )];
-
-        if self.spec.steer_theta_deg >= 8.0 {
-            let ph_err = wrap_angle_diff_deg(phi_peak_deg, self.spec.steer_phi_deg);
-            metrics.push(MetricCheck::evaluated(
-                "Azimuth Peak φ_peak",
-                format!("{phi_peak_deg:.1}°"),
-                format!("{:.1}° (±5.0°)", self.spec.steer_phi_deg),
-                format!("err {ph_err:.1}° on θ={:.0}° cone", self.spec.azimuth_cut_theta_deg()),
-                ph_err <= 5.0,
-            ));
-        }
-
-        let n_el = (self.spec.nx_elements * self.spec.ny_elements) as f64;
-        let expected_d_min = (10.0 * n_el.log10() + 1.0).max(8.0);
-        let expected_d_max = 10.0 * n_el.log10() + 9.5;
-        metrics.push(MetricCheck::evaluated(
-            "Peak Directivity D_max",
-            format!("{d_max:.2} dBi"),
-            format!("{expected_d_min:.1} .. {expected_d_max:.1} dBi"),
-            format!("{}×{} planar patch array", self.spec.nx_elements, self.spec.ny_elements),
-            (expected_d_min..=expected_d_max).contains(&d_max),
-        ));
-        metrics.push(MetricCheck::evaluated(
-            "Front-to-Back Ratio",
-            format!("{fbr_db:.1} dB"),
-            ">= 10.0 dB",
-            "ground plane +Z reflection",
-            fbr_db >= 10.0,
-        ));
-        metrics.push(MetricCheck::evaluated(
-            "Elevation Pattern Corr",
-            format!("{elev_corr:.4}"),
-            ">= 0.9400",
-            "vs Balanis AF×EF",
-            elev_corr >= 0.94,
-        ));
-
-        let summary = format!(
-            "{} ({current_step} steps | θ_peak={theta_peak_deg:+.1}°, φ_peak={phi_peak_deg:.1}°, D_max={d_max:.2} dBi, FBR={fbr_db:.1} dB)",
-            self.spec.label
-        );
-        Report {
-            summary,
-            info,
-            metrics,
-            plots,
-        }
-    }
-
-    fn polar_plots(&self) -> Vec<PolarPlotData> {
+impl PlanarPhasedArrayScenario {
+    pub(crate) fn polar_plots_now(&self) -> Vec<PolarPlotData> {
         let guard = self
             .cached_ntff
             .lock()
@@ -990,7 +649,7 @@ impl Scenario for PlanarPhasedArrayScenario {
         ]
     }
 
-    fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
+    pub(crate) fn radiation_pattern_3d_now(&self) -> Option<RadiationPattern3D> {
         let guard = self
             .cached_ntff
             .lock()
@@ -1021,5 +680,448 @@ impl Scenario for PlanarPhasedArrayScenario {
             radiated_power_w: ntff.sphere.radiated_power.first().copied().unwrap_or(0.0),
             origin: Some(self.ntff_probe.center_cells()),
         })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The family: its variants, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// A 4×4 patch array over a ground plane, its NTFF cuts read against Balanis' planar AF×EF.
+pub struct PlanarPhasedArray;
+
+pub static PLANAR_BROADSIDE: Variant<PlanarPhasedArray> = Variant {
+    slug: "phased_array/planar_broadside",
+    label: "2D Planar Patch Array: Broadside (4×4)",
+    brief: "4×4 horizontal microstrip patch array on Rogers RO4350B + ground plane: broadside +Z pencil beam",
+    spec: PlanarPhasedArraySpec::broadside_4x4,
+};
+
+pub static PLANAR_STEERED_30X45: Variant<PlanarPhasedArray> = Variant {
+    slug: "phased_array/planar_steered_30x45",
+    label: "2D Planar Patch Array: Steered (30°, 45°)",
+    brief: "4×4 horizontal microstrip patch array on Rogers RO4350B + ground plane: 2D steered (θ₀=30°, φ₀=45°)",
+    spec: PlanarPhasedArraySpec::steered_30_45_4x4,
+};
+
+/// The array's NTFF cuts and the beam read off them.
+#[derive(Clone, Debug)]
+pub struct PlanarPhasedArrayMeasured {
+    pub theta_peak_deg: f64,
+    pub phi_peak_deg: f64,
+    /// `|φ_peak - φ₀|`, wrapped.
+    pub phi_peak_error_deg: f64,
+    pub d_max_dbi: f64,
+    pub front_to_back_db: f64,
+    /// Pearson correlation of the elevation cut with Balanis' AF×EF.
+    pub elevation_corr: f64,
+    /// Elevation cut over the +Z hemisphere: signed θ (deg), FDTD and reference (dBi).
+    pub elevation_deg: Vec<f64>,
+    pub elevation_dbi: Vec<f64>,
+    pub elevation_ref_dbi: Vec<f64>,
+    /// Azimuth cone cut: φ (deg), FDTD and reference (dBi).
+    pub azimuth_deg: Vec<f64>,
+    pub azimuth_dbi: Vec<f64>,
+    pub azimuth_ref_dbi: Vec<f64>,
+}
+
+impl PlanarPhasedArraySpec {
+    /// The directivity band a `nx × ny` patch array should land in.
+    fn directivity_band_dbi(&self) -> (f64, f64) {
+        let n_el = (self.nx_elements * self.ny_elements) as f64;
+        (
+            (10.0 * n_el.log10() + 1.0).max(8.0),
+            10.0 * n_el.log10() + 9.5,
+        )
+    }
+}
+
+impl ScenarioFamily for PlanarPhasedArray {
+    type Spec = PlanarPhasedArraySpec;
+    type Run = PlanarPhasedArrayScenario;
+    type Measured = PlanarPhasedArrayMeasured;
+
+    const NAMESPACE: &'static str = "phased_array";
+    const CATEGORY: &'static str = "6. Phased Array Antennas";
+    const DESCRIPTION: &'static str = "2D planar M×N microstrip patch phased array on a Rogers RO4350B dielectric + finite PEC ground plane with coaxial probe feeds and full-GPU NTFF elevation/azimuth/3D far-field validation.";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<PlanarPhasedArray>; 2] =
+            [&PLANAR_BROADSIDE, &PLANAR_STEERED_30X45];
+        &VARIANTS
+    }
+
+    fn title(spec: &PlanarPhasedArraySpec) -> String {
+        spec.label.clone()
+    }
+
+    fn compile_scene(spec: &PlanarPhasedArraySpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &PlanarPhasedArraySpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, PlanarPhasedArrayScenario), String> {
+        PlanarPhasedArrayScenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, size) = (cx.spec, cx.run.grid_size);
+        let (bx, by) = spec.progressive_phases_rad();
+        vec![
+            InfoRow::new(
+                "Array",
+                format!(
+                    "{}×{} patches, d={:.2}λ ({:.1} mm), β=({:+.1}°, {:+.1}°)",
+                    spec.nx_elements,
+                    spec.ny_elements,
+                    spec.spacing_wavelengths,
+                    spec.spacing_m() * 1e3,
+                    bx.to_degrees(),
+                    by.to_degrees()
+                ),
+            ),
+            InfoRow::new(
+                "Target Beam",
+                format!(
+                    "θ₀ = {:.1}°, φ₀ = {:.1}°",
+                    spec.steer_theta_deg, spec.steer_phi_deg
+                ),
+            ),
+            InfoRow::new(
+                "Substrate",
+                format!(
+                    "ε_r = {:.2}, h = {:.2} mm, patch {:.1}×{:.1} mm",
+                    spec.epsilon_r,
+                    spec.substrate_height_m * 1e3,
+                    spec.patch_length_m * 1e3,
+                    spec.patch_width_m * 1e3
+                ),
+            ),
+            InfoRow::new(
+                "Grid",
+                format!(
+                    "{}×{}×{} (dx = {:.2} mm in the substrate, f₀ = {:.1} GHz)",
+                    size.x,
+                    size.y,
+                    size.z,
+                    spec.resolution_m * 1e3,
+                    spec.freq_hz * 1e-9
+                ),
+            ),
+        ]
+    }
+
+    /// The beam where it was steered (azimuth only when tilted far enough to have one), a
+    /// directivity in the array's band, the ground plane's front-to-back ratio, and the
+    /// elevation cut's shape against Balanis.
+    fn expectations(spec: &PlanarPhasedArraySpec) -> Vec<Expect<PlanarPhasedArrayMeasured>> {
+        type M = PlanarPhasedArrayMeasured;
+        let (d_lo, d_hi) = spec.directivity_band_dbi();
+        let mut checks = vec![
+            Expect::near(
+                "Elevation Peak θ_peak",
+                |m: &M| m.theta_peak_deg,
+                spec.steer_theta_deg,
+                4.0,
+            )
+            .unit("°"),
+        ];
+        if spec.steer_theta_deg >= 8.0 {
+            checks.push(
+                Expect::below("Azimuth Peak φ_peak error", |m: &PlanarPhasedArrayMeasured| m.phi_peak_error_deg, 5.0)
+                    .unit("°"),
+            );
+        }
+        checks.extend([
+            Expect::within("Peak Directivity D_max", |m: &M| m.d_max_dbi, d_lo, d_hi)
+                .digits(2)
+                .unit("dBi"),
+            Expect::above("Front-to-Back Ratio", |m: &PlanarPhasedArrayMeasured| m.front_to_back_db, 10.0).unit("dB"),
+            Expect::above("Elevation Pattern Corr", |m: &PlanarPhasedArrayMeasured| m.elevation_corr, 0.94).digits(4),
+        ]);
+        checks
+    }
+
+    fn measure(cx: Cx<'_, Self>) -> Result<PlanarPhasedArrayMeasured, Pending> {
+        let (spec, run) = (cx.spec, cx.run);
+        let guard = run.cached_ntff.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(ref ntff) = *guard else {
+            return Err(Pending(format!(
+                "Stepping {}/{} (accumulating GPU NTFF 3D/cut phasors)…",
+                cx.step, run.total_steps
+            )));
+        };
+        // 1. Elevation cut at phi = steer_phi_deg: first 181 samples are theta in [0°, 180°] at +phi0,
+        //    next 180 samples are theta in (180°, 0°] at phi0 + 180°. Build signed theta in [-90°, +90°]
+        //    for the +Z hemisphere comparison and Cartesian plot.
+        let n_half = PLANAR_CUT_SAMPLES;
+        let elev_dbi = &ntff.elev_cut.directivity_dbi;
+        let elev_th = &ntff.elev_cut.theta_rad;
+        let elev_ph = &ntff.elev_cut.phi_rad;
+
+        // Signed elevation cut in +Z hemisphere: [-90°, 0°) from phi0+180° half, [0°, +90°] from +phi0 half
+        let mut signed_th_deg = Vec::with_capacity(n_half);
+        let mut signed_th_rad = Vec::with_capacity(n_half);
+        let mut signed_ph_rad = Vec::with_capacity(n_half);
+        let mut signed_sim_dbi = Vec::with_capacity(n_half);
+
+        // Negative side (-90° .. -1°) from the second half (phi = phi0 + pi)
+        let total_elev = elev_dbi.len();
+        let half_90 = (n_half - 1) / 2;
+        for k in (1..=half_90).rev() {
+            let idx = total_elev.saturating_sub(k);
+            if idx < total_elev {
+                signed_th_deg.push(-elev_th[idx].to_degrees());
+                signed_th_rad.push(elev_th[idx]);
+                signed_ph_rad.push(elev_ph[idx]);
+                signed_sim_dbi.push(elev_dbi[idx].max(PATTERN_FLOOR_DB));
+            }
+        }
+        // Positive side (0° .. +90°) from the first half (phi = phi0)
+        for idx in 0..=half_90 {
+            if idx < total_elev {
+                signed_th_deg.push(elev_th[idx].to_degrees());
+                signed_th_rad.push(elev_th[idx]);
+                signed_ph_rad.push(elev_ph[idx]);
+                signed_sim_dbi.push(elev_dbi[idx].max(PATTERN_FLOOR_DB));
+            }
+        }
+
+        let elev_peak_idx = signed_sim_dbi
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(0, |(i, _)| i);
+        let theta_peak_deg = signed_th_deg.get(elev_peak_idx).copied().unwrap_or(0.0);
+        let elev_peak_dbi = signed_sim_dbi
+            .get(elev_peak_idx)
+            .copied()
+            .unwrap_or(PATTERN_FLOOR_DB);
+
+        let elev_ref_dbi =
+            analytical_cut_dbi(spec, &signed_th_rad, &signed_ph_rad, elev_peak_dbi);
+        let sim_lin: Vec<f64> = signed_sim_dbi
+            .iter()
+            .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
+            .collect();
+        let ref_lin: Vec<f64> = elev_ref_dbi
+            .iter()
+            .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
+            .collect();
+        let elev_corr = pearson_corr(&sim_lin, &ref_lin);
+
+        // 2. Azimuth cone cut at theta = azimuth_cut_theta_deg (phi in [0°, 360°])
+        let az_dbi: Vec<f64> = ntff
+            .azim_cut
+            .directivity_dbi
+            .iter()
+            .map(|&d| d.max(PATTERN_FLOOR_DB))
+            .collect();
+        let az_ph_deg: Vec<f64> = ntff
+            .azim_cut
+            .phi_rad
+            .iter()
+            .map(|&p| p.to_degrees())
+            .collect();
+        let az_peak_idx = az_dbi
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.total_cmp(b))
+            .map_or(0, |(i, _)| i);
+        let phi_peak_deg = az_ph_deg.get(az_peak_idx).copied().unwrap_or(0.0);
+        let az_peak_dbi = az_dbi.get(az_peak_idx).copied().unwrap_or(PATTERN_FLOOR_DB);
+        let az_ref_dbi = analytical_cut_dbi(
+            spec,
+            &ntff.azim_cut.theta_rad,
+            &ntff.azim_cut.phi_rad,
+            az_peak_dbi,
+        );
+
+        // 3. Global 3D sphere peak directivity and Front-to-Back Ratio (+Z vs -Z hemisphere)
+        let mut d_max_front = f64::NEG_INFINITY;
+        let mut d_max_back = f64::NEG_INFINITY;
+        for (it, &d) in ntff.sphere.directivity_dbi.iter().enumerate() {
+            let row = it / PLANAR_SPHERE_N_PHI;
+            if row <= PLANAR_SPHERE_N_THETA / 2 {
+                d_max_front = d_max_front.max(d);
+            } else if row > (PLANAR_SPHERE_N_THETA * 3) / 4 {
+                d_max_back = d_max_back.max(d);
+            }
+        }
+        let d_max = if d_max_front.is_finite() {
+            d_max_front
+        } else {
+            elev_peak_dbi
+        };
+        let fbr_db = if d_max_back.is_finite() {
+            d_max - d_max_back
+        } else {
+            30.0
+        };
+
+        Ok(PlanarPhasedArrayMeasured {
+            theta_peak_deg,
+            phi_peak_deg,
+            phi_peak_error_deg: wrap_angle_diff_deg(phi_peak_deg, spec.steer_phi_deg),
+            d_max_dbi: d_max,
+            front_to_back_db: fbr_db,
+            elevation_corr: elev_corr,
+            elevation_deg: signed_th_deg,
+            elevation_dbi: signed_sim_dbi,
+            elevation_ref_dbi: elev_ref_dbi,
+            azimuth_deg: az_ph_deg,
+            azimuth_dbi: az_dbi,
+            azimuth_ref_dbi: az_ref_dbi,
+        })
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&PlanarPhasedArrayMeasured>) -> Vec<PlotData> {
+        let (spec, run, dt) = (cx.spec, cx.run, cx.dt);
+        let zip = |x: &[f64], y: &[f64]| -> Vec<[f64; 2]> {
+            x.iter().copied().zip(y.iter().copied()).map(|(a, d)| [a, d]).collect()
+        };
+        let mut plots = Vec::new();
+        if let Some(m) = measured {
+            plots.push(PlotData {
+                title: format!("Elevation Cut (φ = {:.0}°, +Z Hemisphere)", spec.steer_phi_deg),
+                x_label: "Elevation θ (deg)".to_owned(),
+                y_label: "Directivity (dBi)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("FDTD NTFF (GPU)", zip(&m.elevation_deg, &m.elevation_dbi)),
+                    PlotSeries::dashed(
+                        "Balanis Planar AF×EF",
+                        zip(&m.elevation_deg, &m.elevation_ref_dbi),
+                    ),
+                ],
+            });
+            plots.push(PlotData {
+                title: format!("Azimuth Cone Cut (θ = {:.0}°)", spec.azimuth_cut_theta_deg()),
+                x_label: "Azimuth φ (deg)".to_owned(),
+                y_label: "Directivity (dBi)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("FDTD NTFF (GPU)", zip(&m.azimuth_deg, &m.azimuth_dbi)),
+                    PlotSeries::dashed(
+                        "Balanis Planar AF×EF",
+                        zip(&m.azimuth_deg, &m.azimuth_ref_dbi),
+                    ),
+                ],
+            });
+        }
+        // Near-field wavefront probe waveforms (always available while stepping)
+        let wave_labels = ["Center", "+X", "-X", "+Y", "-Y"];
+        let wave_series: Vec<PlotSeries> = run
+            .nf_probes
+            .iter()
+            .zip(wave_labels.iter())
+            .filter_map(|(p, &lbl)| {
+                let hist = p.history();
+                (hist.len() >= 2).then(|| {
+                    PlotSeries::solid(
+                        lbl,
+                        hist.iter()
+                            .enumerate()
+                            .map(|(k, &(_, v))| [(k as f64) * dt * 1e9, v])
+                            .collect(),
+                    )
+                })
+            })
+            .collect();
+        if !wave_series.is_empty() {
+            plots.push(PlotData {
+                title: "Near-Field Wavefront Probes Ex(t) Above Array".to_owned(),
+                x_label: "Time (ns)".to_owned(),
+                y_label: "Ex (V/m)".to_owned(),
+                series: wave_series,
+            });
+        }
+        plots
+    }
+
+    fn polar_plots(cx: Cx<'_, Self>) -> Vec<PolarPlotData> {
+        cx.run.polar_plots_now()
+    }
+
+    fn radiation_pattern_3d(cx: Cx<'_, Self>) -> Option<RadiationPattern3D> {
+        cx.run.radiation_pattern_3d_now()
+    }
+
+    fn summary(cx: Cx<'_, Self>, m: &PlanarPhasedArrayMeasured) -> String {
+        format!(
+            "{} ({} steps | θ_peak={:+.1}°, φ_peak={:.1}°, D_max={:.2} dBi, FBR={:.1} dB)",
+            cx.spec.label,
+            cx.step,
+            m.theta_peak_deg,
+            m.phi_peak_deg,
+            m.d_max_dbi,
+            m.front_to_back_db
+        )
+    }
+
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut PlanarPhasedArraySpec, ui: &mut egui::Ui) {
+        editor::render_planar_phased_array_editor(ui, spec);
+    }
+}
+
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
+
+    use super::*;
+    use crate::editors::*;
+
+    pub(super) fn render_planar_phased_array_editor(ui: &mut egui::Ui, spec: &mut PlanarPhasedArraySpec) {
+        egui::Grid::new("cfg:planar_array")
+            .num_columns(2)
+            .show(ui, |ui| {
+                ui.label("Array (Nx × Ny)");
+                ui.horizontal(|ui| {
+                    ui.add(
+                        egui::DragValue::new(&mut spec.nx_elements)
+                            .range(2..=6)
+                            .prefix("x:"),
+                    );
+                    ui.add(
+                        egui::DragValue::new(&mut spec.ny_elements)
+                            .range(2..=6)
+                            .prefix("y:"),
+                    );
+                });
+                ui.end_row();
+
+                ui.label("Steer θ₀ (deg)");
+                ui.add(egui::Slider::new(&mut spec.steer_theta_deg, 0.0..=55.0).fixed_decimals(1));
+                ui.end_row();
+
+                ui.label("Steer φ₀ (deg)");
+                ui.add(egui::Slider::new(&mut spec.steer_phi_deg, -180.0..=180.0).fixed_decimals(1));
+                ui.end_row();
+
+                ui.label("Pitch d (λ)");
+                ui.add(
+                    egui::DragValue::new(&mut spec.spacing_wavelengths)
+                        .speed(0.05)
+                        .range(0.35..=1.0),
+                );
+                ui.end_row();
+
+                ui.label("Dielectric ε_r");
+                ui.add(
+                    egui::DragValue::new(&mut spec.epsilon_r)
+                        .speed(0.05)
+                        .range(1.0..=12.0),
+                );
+                ui.end_row();
+
+                ui.label("Taper");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut spec.taper, ArrayTaper::Uniform, "Uniform");
+                    ui.selectable_value(&mut spec.taper, ArrayTaper::Binomial, "Binomial");
+                });
+                ui.end_row();
+            });
     }
 }

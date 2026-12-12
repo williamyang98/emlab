@@ -15,8 +15,10 @@ use gpu_common::{GpuStream, primitives::Axis3D};
 
 use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::{
-    Scenario, transit_steps,
-    report::{InfoRow, MetricCheck, PlotData, PlotSeries, Report},
+    CompiledScene, StopRule,
+    family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
+    transit_steps,
+    report::{InfoRow, PlotData, PlotSeries},
     rf_math::{
         C0_SI, MicrostripAnalytics, TwoPortNetworkResult, bipolar_gaussian_pulse_timed,
         extract_two_port_network, gaussian_pulse_steps, median, microstrip_hammerstad_jensen,
@@ -435,17 +437,9 @@ impl MicrostripZ0Scenario {
     }
 }
 
-impl Scenario for MicrostripZ0Scenario {
+impl LiveRun for MicrostripZ0Scenario {
     fn pulse_duration_s(&self, dt: f64) -> Option<f64> {
         Some(self.pulse.len() as f64 * dt)
-    }
-
-    fn title(&self) -> String {
-        format!("Microstrip Z0: {}", self.spec.label)
-    }
-
-    fn description(&self) -> &'static str {
-        "Uniform microstrip line comparing extracted Z0(f), eps_eff(f), S11(f), and S21(f) against Hammerstad & Jensen (1980)."
     }
 
     fn suggested_z_slice(&self) -> usize {
@@ -475,22 +469,161 @@ impl Scenario for MicrostripZ0Scenario {
     fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
         self.pulse.get(step).copied().unwrap_or(0.0)
     }
+}
 
-    fn evaluate(&self, _current_step: usize, dt: f64) -> Report {
-        let (v1, i1) = self.port1.extract_vi_from_history();
-        let (v2, i2) = self.port2.extract_vi_from_history();
-        let n = v1.len().min(v2.len());
-        let size = self.grid_size;
-        let info = vec![
+// ---------------------------------------------------------------------------------------------
+// The family: its variants, what it measures and expects, its plots and editor.
+// ---------------------------------------------------------------------------------------------
+
+/// A uniform microstrip between two ports, read against Hammerstad-Jensen.
+pub struct MicrostripZ0;
+
+macro_rules! microstrip_variant {
+    ($name:ident, $slug:literal, $label:literal, $brief:literal, $spec:path) => {
+        pub static $name: Variant<MicrostripZ0> = Variant {
+            slug: $slug,
+            label: $label,
+            brief: $brief,
+            spec: $spec,
+        };
+    };
+}
+
+microstrip_variant!(
+    FR4_50OHM,
+    "microstrip/fr4_50ohm",
+    "Microstrip Z0: 50 Ω FR-4",
+    "Volumetric 50 Ω FR-4 line: Z0, eps_eff & matched S-params",
+    MicrostripSpec::fr4_standard_50ohm
+);
+microstrip_variant!(
+    FR4_33OHM,
+    "microstrip/fr4_33ohm",
+    "Microstrip Z0: 33 Ω FR-4",
+    "Wide low-Z (~33 Ω) FR-4 line vs Hammerstad-Jensen",
+    MicrostripSpec::fr4_low_z_33ohm
+);
+microstrip_variant!(
+    FR4_80OHM,
+    "microstrip/fr4_80ohm",
+    "Microstrip Z0: 80 Ω FR-4",
+    "Narrow high-Z (~80 Ω) FR-4 line vs Hammerstad-Jensen",
+    MicrostripSpec::fr4_high_z_80ohm
+);
+microstrip_variant!(
+    ROGERS_50OHM,
+    "microstrip/rogers_50ohm",
+    "Microstrip Z0: 50 Ω Rogers",
+    "Fine-scale Rogers 50 Ω line (eps_r=3.48) vs Hammerstad-Jensen",
+    MicrostripSpec::rogers_50ohm_fine_scale
+);
+microstrip_variant!(
+    AIR,
+    "microstrip/air",
+    "Microstrip Z0: Air Line",
+    "Coarse-scale air microstrip (eps_r=1.0) vs Hammerstad-Jensen",
+    MicrostripSpec::air_microstrip_coarse_scale
+);
+microstrip_variant!(
+    PEC_SHEET_50OHM,
+    "microstrip/pec_sheet_50ohm",
+    "2D PEC Sheet: 50 Ω FR-4",
+    "Zero-thickness 2D PEC 50 Ω FR-4 trace vs Hammerstad-Jensen t=0",
+    MicrostripSpec::pec_sheet_50ohm_fr4
+);
+microstrip_variant!(
+    PEC_SHEET_85OHM,
+    "microstrip/pec_sheet_85ohm",
+    "2D PEC Sheet: 85 Ω FR-4",
+    "Zero-thickness 2D PEC 85 Ω FR-4 trace vs Hammerstad-Jensen t=0",
+    MicrostripSpec::pec_sheet_high_z_85ohm_fr4
+);
+
+/// Probe samples needed before the ports' spectra can be read.
+const MIN_FFT_SAMPLES: usize = 200;
+
+/// Medians over `0.04..0.18 f_max` of the line's extracted 2-port network.
+#[derive(Clone, Debug)]
+pub struct MicrostripZ0Measured {
+    pub z0_ohms: f64,
+    /// `|Im(Z0)| / |Re(Z0)|`.
+    pub z0_imag_ratio: f64,
+    pub eps_eff: f64,
+    pub s11: f64,
+    pub s21: f64,
+    /// `|S11|² + |S21|²`.
+    pub power: f64,
+    /// `[GHz, value]` over `0.04..0.35 f_max`.
+    pub z0_curve: Vec<[f64; 2]>,
+    pub s11_curve: Vec<[f64; 2]>,
+    pub s21_curve: Vec<[f64; 2]>,
+    pub samples: usize,
+}
+
+impl MicrostripSpec {
+    /// How far the measured `Z0` may be from Hammerstad-Jensen's (relative).
+    fn z0_tolerance(&self) -> f64 {
+        if self.uses_pec_sheets() { 0.06 } else { 0.08 }
+    }
+}
+
+impl ScenarioFamily for MicrostripZ0 {
+    type Spec = MicrostripSpec;
+    type Run = MicrostripZ0Scenario;
+    type Measured = MicrostripZ0Measured;
+
+    const NAMESPACE: &'static str = "microstrip";
+    const CATEGORY: &'static str = "2. Microstrip Impedance";
+    const DESCRIPTION: &'static str = "Uniform microstrip line comparing extracted Z0(f), eps_eff(f), S11(f), and S21(f) against Hammerstad & Jensen (1980).";
+
+    fn variants() -> &'static [&'static Variant<Self>] {
+        static VARIANTS: [&Variant<MicrostripZ0>; 7] = [
+            &FR4_50OHM,
+            &FR4_33OHM,
+            &FR4_80OHM,
+            &ROGERS_50OHM,
+            &AIR,
+            &PEC_SHEET_50OHM,
+            &PEC_SHEET_85OHM,
+        ];
+        &VARIANTS
+    }
+
+    fn title(spec: &MicrostripSpec) -> String {
+        format!("Microstrip Z0: {}", spec.label)
+    }
+
+    fn stop_rule(_spec: &MicrostripSpec) -> StopRule {
+        StopRule::EnergyDecay {
+            decay_db: -50.0,
+            max_time_s: 2.0e-9,
+        }
+    }
+
+    fn compile_scene(spec: &MicrostripSpec) -> Option<Result<CompiledScene, String>> {
+        Some(spec.compile().map(|(g, d, r)| (g.scene, d, r)))
+    }
+
+    fn build(
+        spec: &MicrostripSpec,
+        stream: GpuStream,
+    ) -> Result<(Simulation, MicrostripZ0Scenario), String> {
+        MicrostripZ0Scenario::build(stream, spec.clone())
+    }
+
+    fn info(cx: Cx<'_, Self>) -> Vec<InfoRow> {
+        let (spec, run) = (cx.spec, cx.run);
+        let size = run.grid_size;
+        vec![
             InfoRow::new("Grid", format!("{}×{}×{}", size.x, size.y, size.z)),
             InfoRow::new(
                 "Conductor",
-                if self.spec.uses_pec_sheets() {
+                if spec.uses_pec_sheets() {
                     "Zero-thickness 2D PEC sheet (t = 0)".to_owned()
                 } else {
                     format!(
                         "Volumetric copper (t = {:.2} mm)",
-                        self.spec.metal_thickness_m * 1e3
+                        spec.metal_thickness_m * 1e3
                     )
                 },
             ),
@@ -498,205 +631,217 @@ impl Scenario for MicrostripZ0Scenario {
                 "Geometry",
                 format!(
                     "W={:.2} mm, h={:.2} mm, W/h={:.2}",
-                    self.spec.trace_width_m * 1e3,
-                    self.spec.substrate_height_m * 1e3,
-                    self.expected.width_over_height
+                    spec.trace_width_m * 1e3,
+                    spec.substrate_height_m * 1e3,
+                    run.expected.width_over_height
                 ),
             ),
-            InfoRow::new("Substrate", format!("eps_r = {:.2}", self.spec.epsilon_r)),
+            InfoRow::new("Substrate", format!("eps_r = {:.2}", spec.epsilon_r)),
             InfoRow::new(
                 "HJ Expected",
                 format!(
                     "Z0 = {:.2} Ω, eps_eff = {:.3}",
-                    self.expected.z0_ohms, self.expected.eps_eff
+                    run.expected.z0_ohms, run.expected.eps_eff
                 ),
             ),
+        ]
+    }
+
+    /// `Z0` within 8% of Hammerstad-Jensen (6% for PEC sheets), `eps_eff` within 10% (not for
+    /// sheets, whose zero thickness HJ's `eps_eff` does not model), and a matched line's S-params.
+    fn expectations(spec: &MicrostripSpec) -> Vec<Expect<MicrostripZ0Measured>> {
+        let Ok(hj) = spec.hammerstad_jensen() else {
+            return Vec::new();
+        };
+        let mut checks = vec![
+            Expect::near(
+                "Z0 vs Hammerstad-Jensen",
+                |m: &MicrostripZ0Measured| m.z0_ohms,
+                hj.z0_ohms,
+                spec.z0_tolerance() * hj.z0_ohms,
+            )
+            .digits(2)
+            .unit("Ω"),
+            Expect::below("Im(Z0) / Re(Z0)", |m| m.z0_imag_ratio, 0.08),
         ];
+        if !spec.uses_pec_sheets() {
+            checks.push(Expect::near("eps_eff vs HJ", |m| m.eps_eff, hj.eps_eff, 0.10 * hj.eps_eff));
+        }
+        checks.extend([
+            Expect::below("Matched |S11|", |m: &MicrostripZ0Measured| m.s11, 0.10),
+            Expect::within("Matched |S21|", |m| m.s21, 0.94, 1.05),
+            Expect::within("Power |S11|^2+|S21|^2", |m| m.power, 0.90, 1.10),
+        ]);
+        checks
+    }
 
-        let v1_pts: Vec<[f64; 2]> = v1
-            .iter()
-            .enumerate()
-            .map(|(t, &v)| [(t as f64) * dt * 1e12, v])
-            .collect();
-        let v2_pts: Vec<[f64; 2]> = v2
-            .iter()
-            .enumerate()
-            .map(|(t, &v)| [(t as f64) * dt * 1e12, v])
-            .collect();
+    fn measure(cx: Cx<'_, Self>) -> Result<MicrostripZ0Measured, Pending> {
+        let (run, dt) = (cx.run, cx.dt);
+        let (v1, _) = run.port1.extract_vi_from_history();
+        let (v2, _) = run.port2.extract_vi_from_history();
+        let n = v1.len().min(v2.len());
+        if n < MIN_FFT_SAMPLES {
+            return Err(Pending(format!(
+                "Propagating pulse ({n} / {MIN_FFT_SAMPLES} steps before FFT)..."
+            )));
+        }
+        let net = run.extract_network(dt, 4096);
+        let (f_lo, f_hi, f_plot_hi) = (0.04 * run.f_max_hz, 0.18 * run.f_max_hz, 0.35 * run.f_max_hz);
 
+        let (mut z_re, mut imag_ratio, mut eps, mut s11, mut s21, mut power) =
+            (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+        let (mut z0_curve, mut s11_curve, mut s21_curve) = (Vec::new(), Vec::new(), Vec::new());
+        for (k, &f) in net.freqs_hz.iter().enumerate() {
+            let (z, s11_k, s21_k) = (net.z0_port1[k], net.s11[k].norm(), net.s21[k].norm());
+            if f >= f_lo && f <= f_plot_hi {
+                let f_ghz = f * 1e-9;
+                z0_curve.push([f_ghz, z.re]);
+                s11_curve.push([f_ghz, s11_k]);
+                s21_curve.push([f_ghz, s21_k]);
+            }
+            if f >= f_lo && f <= f_hi {
+                z_re.push(z.re);
+                imag_ratio.push(z.im.abs() / z.re.abs().max(1e-6));
+                eps.push(net.eps_eff[k]);
+                s11.push(s11_k);
+                s21.push(s21_k);
+                power.push(s11_k * s11_k + s21_k * s21_k);
+            }
+        }
+        Ok(MicrostripZ0Measured {
+            z0_ohms: median(&z_re),
+            z0_imag_ratio: median(&imag_ratio),
+            eps_eff: median(&eps),
+            s11: median(&s11),
+            s21: median(&s21),
+            power: median(&power),
+            z0_curve,
+            s11_curve,
+            s21_curve,
+            samples: n,
+        })
+    }
+
+    fn plots(cx: Cx<'_, Self>, measured: Option<&MicrostripZ0Measured>) -> Vec<PlotData> {
+        let (run, dt) = (cx.run, cx.dt);
+        let (v1, _) = run.port1.extract_vi_from_history();
+        let (v2, _) = run.port2.extract_vi_from_history();
+        let ps = |v: &[f64]| -> Vec<[f64; 2]> {
+            v.iter()
+                .enumerate()
+                .map(|(t, &x)| [(t as f64) * dt * 1e12, x])
+                .collect()
+        };
         let mut plots = vec![PlotData {
             title: "Port Voltages V1(t), V2(t)".to_owned(),
             x_label: "Time (ps)".to_owned(),
             y_label: "Voltage (V)".to_owned(),
             series: vec![
-                PlotSeries::solid("V1(t) [Port 1]", v1_pts),
-                PlotSeries::solid("V2(t) [Port 2]", v2_pts),
+                PlotSeries::solid("V1(t) [Port 1]", ps(&v1)),
+                PlotSeries::solid("V2(t) [Port 2]", ps(&v2)),
             ],
         }];
-
-        let min_steps_for_fft = 200;
-        if n < min_steps_for_fft {
-            return Report {
-                summary: format!(
-                    "Propagating pulse ({n} / {min_steps_for_fft} steps before FFT)..."
-                ),
-                info,
-                metrics: vec![
-                    MetricCheck::pending(
-                        "Z0 vs Hammerstad-Jensen",
-                        format!("{:.2} Ω", self.expected.z0_ohms),
+        if let Some(m) = measured {
+            let z0_hj = run.expected.z0_ohms;
+            plots.push(PlotData {
+                title: "Characteristic Impedance Re(Z0(f))".to_owned(),
+                x_label: "Frequency (GHz)".to_owned(),
+                y_label: "Z0 (Ω)".to_owned(),
+                series: vec![
+                    PlotSeries::solid("FDTD Z0(f)", m.z0_curve.clone()),
+                    PlotSeries::dashed(
+                        "Hammerstad-Jensen",
+                        m.z0_curve.iter().map(|&[f, _]| [f, z0_hj]).collect(),
                     ),
-                    MetricCheck::pending("Im(Z0) / Re(Z0)", "< 8%"),
-                    MetricCheck::pending("eps_eff vs HJ", format!("{:.3}", self.expected.eps_eff)),
-                    MetricCheck::pending("Matched |S11|", "< 0.10"),
-                    MetricCheck::pending("Matched |S21|", "0.94..1.05"),
                 ],
-                plots,
-            };
+            });
+            plots.push(PlotData {
+                title: "Matched 2-Port |S11|, |S21|".to_owned(),
+                x_label: "Frequency (GHz)".to_owned(),
+                y_label: "Magnitude".to_owned(),
+                series: vec![
+                    PlotSeries::solid("|S11|", m.s11_curve.clone()),
+                    PlotSeries::solid("|S21|", m.s21_curve.clone()),
+                ],
+            });
         }
+        plots
+    }
 
-        let net = extract_two_port_network(
-            &v1,
-            &i1,
-            &v2,
-            &i2,
-            dt,
-            self.spec.port_separation_m,
-            Some(self.expected.z0_ohms),
-            1,
-            4096,
-        );
+    fn summary(cx: Cx<'_, Self>, m: &MicrostripZ0Measured) -> String {
+        let z0_hj = cx.run.expected.z0_ohms;
+        format!(
+            "{}: Z0={:.2} Ω vs {z0_hj:.2} Ω ({:.2}% err) at {} steps",
+            cx.spec.label,
+            m.z0_ohms,
+            100.0 * (m.z0_ohms - z0_hj).abs() / z0_hj,
+            m.samples
+        )
+    }
 
-        let f_lo = 0.04 * self.f_max_hz;
-        let f_hi = 0.18 * self.f_max_hz;
-        let f_plot_hi = 0.35 * self.f_max_hz;
+    #[cfg(feature = "ui")]
+    fn edit(spec: &mut MicrostripSpec, ui: &mut egui::Ui) {
+        editor::render_microstrip_spec_editor(ui, spec);
+    }
+}
 
-        let mut z_re_band = Vec::new();
-        let mut imag_ratio_band = Vec::new();
-        let mut eps_band = Vec::new();
-        let mut s11_band = Vec::new();
-        let mut s21_band = Vec::new();
-        let mut power_band = Vec::new();
+#[cfg(feature = "ui")]
+mod editor {
+    #![allow(unused_imports)]
+    use gpu_common::primitives::Axis3D;
 
-        let mut z0_curve = Vec::new();
-        let mut z0_ref_curve = Vec::new();
-        let mut s11_curve = Vec::new();
-        let mut s21_curve = Vec::new();
+    use super::*;
+    use crate::editors::*;
 
-        for k in 0..net.freqs_hz.len() {
-            let f = net.freqs_hz[k];
-            if f >= f_lo && f <= f_plot_hi {
-                let f_ghz = f * 1e-9;
-                z0_curve.push([f_ghz, net.z0_port1[k].re]);
-                z0_ref_curve.push([f_ghz, self.expected.z0_ohms]);
-                s11_curve.push([f_ghz, net.s11[k].norm()]);
-                s21_curve.push([f_ghz, net.s21[k].norm()]);
-            }
-            if f >= f_lo && f <= f_hi {
-                let zr = net.z0_port1[k].re;
-                let zi = net.z0_port1[k].im;
-                z_re_band.push(zr);
-                imag_ratio_band.push(zi.abs() / zr.abs().max(1e-6));
-                eps_band.push(net.eps_eff[k]);
-                let s11_m = net.s11[k].norm();
-                let s21_m = net.s21[k].norm();
-                s11_band.push(s11_m);
-                s21_band.push(s21_m);
-                power_band.push(s11_m * s11_m + s21_m * s21_m);
-            }
-        }
+    pub(super) fn render_microstrip_spec_editor(ui: &mut egui::Ui, spec: &mut MicrostripSpec) {
+        egui::Grid::new("cfg:microstrip")
+            .num_columns(2)
+            .show(ui, |ui| {
+                let mm = |ui: &mut egui::Ui, label: &str, metres: &mut f64, max_mm: f64| {
+                    ui.label(label);
+                    let mut v = *metres * 1e3;
+                    if ui
+                        .add(
+                            egui::DragValue::new(&mut v)
+                                .speed(0.01)
+                                .range(0.02..=max_mm),
+                        )
+                        .changed()
+                    {
+                        *metres = v * 1e-3;
+                    }
+                    ui.end_row();
+                };
+                mm(ui, "Trace width (mm)", &mut spec.trace_width_m, 20.0);
+                mm(ui, "Sub height (mm)", &mut spec.substrate_height_m, 10.0);
+                mm(ui, "Resolution (mm)", &mut spec.resolution_m, 5.0);
 
-        plots.push(PlotData {
-            title: "Characteristic Impedance Re(Z0(f))".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "Z0 (Ω)".to_owned(),
-            series: vec![
-                PlotSeries::solid("FDTD Z0(f)", z0_curve),
-                PlotSeries::dashed("Hammerstad-Jensen", z0_ref_curve),
-            ],
-        });
-        plots.push(PlotData {
-            title: "Matched 2-Port |S11|, |S21|".to_owned(),
-            x_label: "Frequency (GHz)".to_owned(),
-            y_label: "Magnitude".to_owned(),
-            series: vec![
-                PlotSeries::solid("|S11|", s11_curve),
-                PlotSeries::solid("|S21|", s21_curve),
-            ],
-        });
+                ui.label("f_max (GHz)");
+                let mut ghz = spec.f_max_hz * 1e-9;
+                if ui
+                    .add(egui::DragValue::new(&mut ghz).speed(0.5).range(1.0..=200.0))
+                    .changed()
+                {
+                    spec.f_max_hz = ghz * 1e9;
+                }
+                ui.end_row();
 
-        let z_sim = median(&z_re_band);
-        let imag_ratio = median(&imag_ratio_band);
-        let eps_sim = median(&eps_band);
-        let s11_mag = median(&s11_band);
-        let s21_mag = median(&s21_band);
-        let total_power = median(&power_band);
+                ui.label("Substrate eps_r");
+                ui.add(
+                    egui::DragValue::new(&mut spec.epsilon_r)
+                        .speed(0.1)
+                        .range(1.0..=30.0),
+                );
+                ui.end_row();
 
-        let z_tol = if self.spec.uses_pec_sheets() {
-            0.06
-        } else {
-            0.08
-        };
-        let rel_z_err = (z_sim - self.expected.z0_ohms).abs() / self.expected.z0_ohms;
-        let rel_eps_err = (eps_sim - self.expected.eps_eff).abs() / self.expected.eps_eff;
+                ui.label("2D PEC sheet (t=0)");
+                let mut sheets = spec.uses_pec_sheets();
+                if ui.checkbox(&mut sheets, "").changed() {
+                    spec.set_pec_sheets(sheets);
+                }
+                ui.end_row();
 
-        let mut metrics = vec![
-            MetricCheck::evaluated(
-                "Z0 vs Hammerstad-Jensen",
-                format!("{z_sim:.2} Ω"),
-                format!("{:.2} Ω (±{:.0}%)", self.expected.z0_ohms, z_tol * 100.0),
-                format!("{:.2}%", rel_z_err * 100.0),
-                rel_z_err < z_tol,
-            ),
-            MetricCheck::evaluated(
-                "Im(Z0) / Re(Z0)",
-                format!("{imag_ratio:.3}"),
-                "< 0.080",
-                format!("{:.1}%", imag_ratio * 100.0),
-                imag_ratio < 0.08,
-            ),
-        ];
-        if !self.spec.uses_pec_sheets() {
-            metrics.push(MetricCheck::evaluated(
-                "eps_eff vs HJ",
-                format!("{eps_sim:.3}"),
-                format!("{:.3} (±10%)", self.expected.eps_eff),
-                format!("{:.2}%", rel_eps_err * 100.0),
-                rel_eps_err < 0.10,
-            ));
-        }
-        metrics.push(MetricCheck::evaluated(
-            "Matched |S11|",
-            format!("{s11_mag:.3}"),
-            "< 0.100",
-            format!("{:.1} dB", 20.0 * s11_mag.max(1e-12).log10()),
-            s11_mag < 0.10,
-        ));
-        metrics.push(MetricCheck::evaluated(
-            "Matched |S21|",
-            format!("{s21_mag:.3}"),
-            "0.94..1.05",
-            format!("{:+.2} dB", 20.0 * s21_mag.max(1e-12).log10()),
-            (0.94..=1.05).contains(&s21_mag),
-        ));
-        metrics.push(MetricCheck::evaluated(
-            "Power |S11|^2+|S21|^2",
-            format!("{total_power:.3}"),
-            "0.90..1.10",
-            format!("{:+.1}%", (total_power - 1.0) * 100.0),
-            (0.90..=1.10).contains(&total_power),
-        ));
-
-        Report {
-            summary: format!(
-                "{}: Z0={z_sim:.2} Ω vs {:.2} Ω ({:.2}% err) at {n} steps",
-                self.spec.label,
-                self.expected.z0_ohms,
-                rel_z_err * 100.0
-            ),
-            info,
-            metrics,
-            plots,
-        }
+                mm(ui, "Port spacing (mm)", &mut spec.port_separation_m, 40.0);
+            });
     }
 }

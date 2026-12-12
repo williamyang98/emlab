@@ -9,7 +9,6 @@ use visualiser_ui::{
 use super::{MESH_TAB, ScenarioDriver, ScenarioRunState};
 use crate::mesh_comparison::{self, MeshRow};
 
-use super::config_editor::render_config_editor;
 
 impl ScenarioDriver {
     pub(super) fn render_focused_test(&mut self, ui: &mut egui::Ui) {
@@ -157,7 +156,7 @@ impl ScenarioDriver {
                     .id_salt("scenario_driver:params")
                     .default_open(false)
                     .show(ui, |ui| {
-                        render_config_editor(ui, &mut self.draft_config);
+                        self.draft_config.edit(ui);
 
                         let dirty = self.draft_config != self.active_config;
                         if dirty {

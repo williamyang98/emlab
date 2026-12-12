@@ -3,10 +3,10 @@
 //! scenarios' mesh, the cross-mesh checks, and charts of `Z0` against cell size and frequency.
 
 use ec_fdtd_scenarios::{
-    ScenarioConfig, ScenarioId,
+    ScenarioId,
     cases::terminated_line::{
-        LineMeshKind, MeshConvergencePoint, TerminatedLineSpec, extrapolated_z0,
-        mesh_convergence_checks,
+        LineMeshKind, MeshConvergence, MeshConvergencePoint, TerminatedLineSpec,
+        extrapolated_z0, mesh_convergence_checks,
     },
     rf_math::microstrip_hammerstad_jensen,
 };
@@ -56,10 +56,11 @@ impl MeshRow<'_> {
         state: &'a ScenarioRunState,
         point: Option<&'a MeshConvergencePoint>,
     ) -> MeshRow<'a> {
-        let spec = match id.default_config() {
-            ScenarioConfig::TerminatedLine(spec) => spec,
-            _ => TerminatedLineSpec::default(),
-        };
+        let spec = id
+            .default_config()
+            .downcast_ref::<MeshConvergence>()
+            .cloned()
+            .unwrap_or_default();
         MeshRow {
             id,
             spec: point.map_or(spec, |p| p.spec.clone()),
@@ -507,10 +508,7 @@ mod tests {
         let colors: Vec<Color32> = ids
             .iter()
             .map(|&id| {
-                assert!(matches!(
-                    id.default_config(),
-                    ScenarioConfig::TerminatedLine(_)
-                ));
+                assert!(id.default_config().downcast_ref::<MeshConvergence>().is_some());
                 mesh_color(&MeshRow::new(id, &state, None).spec)
             })
             .collect();

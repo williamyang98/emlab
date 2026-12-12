@@ -5,6 +5,7 @@ use cgmath::Vector3;
 use ec_fdtd_3d::cpml::PmlConfig;
 use ec_fdtd_scenarios::{
     ScenarioConfig,
+    cases::basic::{DifferentialPair, Dipole, SingleEndedMicrostrip},
     setups::{
         AIR_EPSILON_R, COPPER_SIGMA, DifferentialPairConfig, DipoleConfig, FR4_EPSILON_R,
         MicrostripBoard, SingleEndedPairConfig, VACUUM_MU_R, create_dipole,
@@ -156,7 +157,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     let ctx = get_test_context().await;
 
     // 1. Dipole scenario (runs until pulse + k * max_dist_to_cpml / c0 to verify full CPML absorption)
-    let mut dipole = ScenarioConfig::Dipole(DipoleConfig {
+    let mut dipole = ScenarioConfig::new::<Dipole>(DipoleConfig {
         size: Vector3::new(28, 28, 24),
         cell_spacing: Vector3::new(1.0, 1.0, 1.0),
         pml: PmlConfig::uniform(6),
@@ -181,7 +182,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     rep_default.assert_all_passed("dipole_default");
 
     // 2. Single-ended microstrip confinement
-    let mut single = ScenarioConfig::SingleEnded(SingleEndedPairConfig {
+    let mut single = ScenarioConfig::new::<SingleEndedMicrostrip>(SingleEndedPairConfig {
         board: small_board(8.8e-3, 3.2e-3),
         trace_width_m: 0.4e-3,
         source_amplitude: 1.0,
@@ -193,7 +194,7 @@ async fn basic_scenarios_pass_through_unified_evaluator() {
     rep.assert_all_passed("single_ended_microstrip");
 
     // 3. Differential pair antisymmetry & virtual ground
-    let mut diff = ScenarioConfig::Differential(DifferentialPairConfig {
+    let mut diff = ScenarioConfig::new::<DifferentialPair>(DifferentialPairConfig {
         board: small_board(8.8e-3, 4.0e-3),
         trace_width_m: 0.4e-3,
         trace_gap_m: 0.4e-3,

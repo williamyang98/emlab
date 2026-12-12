@@ -10,11 +10,20 @@
 use ec_fdtd_scenarios::{
     ScenarioId,
     cases::coupled_microstrip::{
-        CoupledExcitationMode, CoupledMicrostripScenario, CoupledMicrostripSpec,
+        CoupledExcitationMode, CoupledMicrostrip, CoupledMicrostripSpec,
     },
     flush_scenario_probes, step_scenario,
 };
 use gpu_common::tests::get_test_context;
+
+type Pair = ec_fdtd_scenarios::family::FamilyScenario<CoupledMicrostrip>;
+
+fn build(
+    stream: gpu_common::GpuStream,
+    spec: CoupledMicrostripSpec,
+) -> Result<(ec_fdtd_3d::simulation::Simulation, Pair), String> {
+    Pair::build(spec, stream)
+}
 
 #[pollster::test]
 async fn differential_pair_scenarios_match_kirschning_jensen() {
@@ -59,11 +68,11 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
             cell,
         );
         let (mut sim, scenario) =
-            CoupledMicrostripScenario::build(ctx.stream(Some("gap")), spec).unwrap();
+            build(ctx.stream(Some("gap")), spec).unwrap();
         let dt = sim.dt();
         step_scenario(&mut sim, &scenario, 1100);
         flush_scenario_probes(&mut sim, &scenario).await;
-        let sum = scenario.extract_summary(dt, 4096);
+        let sum = scenario.run().extract_summary(dt, 4096);
 
         let ze = sum.z0_even_ohms.expect("Z0e extracted");
         let zo = sum.z0_odd_ohms.expect("Z0o extracted");
@@ -103,30 +112,30 @@ async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
 
     // 2. Cross-check pure Even (+I/+I) and pure Odd (+I/-I) runs against Single-Ended modal
     //    decomposition on the exact same 100-ohm FR-4 geometry.
-    let (mut modal_sim, modal_sc) = CoupledMicrostripScenario::build(
+    let (mut modal_sim, modal_sc) = build(
         ctx.stream(Some("modal")),
         CoupledMicrostripSpec::fr4_100ohm_modal(),
     )
     .unwrap();
     step_scenario(&mut modal_sim, &modal_sc, 1100);
     flush_scenario_probes(&mut modal_sim, &modal_sc).await;
-    let modal_sum = modal_sc.extract_summary(modal_sim.dt(), 4096);
+    let modal_sum = modal_sc.run().extract_summary(modal_sim.dt(), 4096);
 
     let mut odd_spec = CoupledMicrostripSpec::fr4_100ohm_modal();
     odd_spec.excitation_mode = CoupledExcitationMode::OddDifferential;
     let (mut odd_sim, odd_sc) =
-        CoupledMicrostripScenario::build(ctx.stream(Some("odd")), odd_spec).unwrap();
+        build(ctx.stream(Some("odd")), odd_spec).unwrap();
     step_scenario(&mut odd_sim, &odd_sc, 1100);
     flush_scenario_probes(&mut odd_sim, &odd_sc).await;
-    let odd_sum = odd_sc.extract_summary(odd_sim.dt(), 4096);
+    let odd_sum = odd_sc.run().extract_summary(odd_sim.dt(), 4096);
 
     let mut even_spec = CoupledMicrostripSpec::fr4_100ohm_modal();
     even_spec.excitation_mode = CoupledExcitationMode::EvenCommon;
     let (mut even_sim, even_sc) =
-        CoupledMicrostripScenario::build(ctx.stream(Some("even")), even_spec).unwrap();
+        build(ctx.stream(Some("even")), even_spec).unwrap();
     step_scenario(&mut even_sim, &even_sc, 1100);
     flush_scenario_probes(&mut even_sim, &even_sc).await;
-    let even_sum = even_sc.extract_summary(even_sim.dt(), 4096);
+    let even_sum = even_sc.run().extract_summary(even_sim.dt(), 4096);
 
     let ze_modal = modal_sum.z0_even_ohms.unwrap();
     let ze_pure = even_sum.z0_even_ohms.unwrap();
