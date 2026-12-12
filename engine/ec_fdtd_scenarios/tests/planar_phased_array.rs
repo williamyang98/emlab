@@ -20,8 +20,7 @@ async fn planar_2d_patch_phased_array_steers_in_elevation_and_azimuth() {
             .default_config()
             .build(ctx.clone())
             .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
-        let steps = built.target_steps();
-        let report = built.run_and_evaluate(steps).await;
+        let (_, report) = built.run_to_stop().await;
         println!("\n=== {} ===\n{}", id.label(), report.summary);
         for m in &report.metrics {
             println!(

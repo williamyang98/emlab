@@ -454,6 +454,11 @@ fn measure_hpbw_deg(theta_deg: &[f64], pattern_dbi: &[f64]) -> Option<f64> {
 }
 
 impl Scenario for PatchAntennaScenario {
+    fn pulse_duration_s(&self, _dt: f64) -> Option<f64> {
+        // The window the antenna tests have always waited out.
+        Some(crate::rf_math::gaussian_pulse_window_s(self.spec.f_max_hz, 15.0, 5.0))
+    }
+
     fn title(&self) -> String {
         format!(
             "Inset-Fed Patch Antenna ({:.1} GHz, εr={:.1}, h={:.2} mm)",

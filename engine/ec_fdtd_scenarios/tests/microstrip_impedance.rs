@@ -4,20 +4,30 @@
 
 use ec_fdtd_3d::simulation::Simulation;
 use ec_fdtd_scenarios::{
-    DecayRunConfig, Scenario,
+    DecayRunConfig, Scenario, ScenarioId, StopRule,
     cases::microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
     rf_math::median,
     run_scenario_until_decayed,
 };
 use gpu_common::{GpuStream, tests::get_test_context};
 
-/// Runs `scenario` past its pulse until the domain energy is 50 dB below its peak (at most 2 ns
-/// of simulated time), and flushes its probes.
+/// Runs `scenario` past its pulse until its domain energy decays as every microstrip Z0 scenario's
+/// stop rule says, and flushes its probes.
 async fn run_until_decayed(sim: &mut Simulation, scenario: &MicrostripZ0Scenario, name: &str) {
-    let pulse_s = scenario.pulse_waveform().len() as f64 * sim.dt();
-    let stop =
-        run_scenario_until_decayed(sim, scenario, DecayRunConfig::after(pulse_s, -50.0, 2.0e-9))
-            .await;
+    let StopRule::EnergyDecay {
+        decay_db,
+        max_time_s,
+    } = ScenarioId::Microstrip50OhmFr4.default_config().stop_rule()
+    else {
+        unreachable!("microstrip Z0 scenarios stop on energy decay")
+    };
+    let pulse_s = scenario.pulse_duration_s(sim.dt()).unwrap_or(0.0);
+    let stop = run_scenario_until_decayed(
+        sim,
+        scenario,
+        DecayRunConfig::after(pulse_s, decay_db, max_time_s),
+    )
+    .await;
     assert!(stop.converged, "[{name}] failed to decay: {stop:?}");
 }
 
@@ -28,20 +38,17 @@ fn build(stream: GpuStream, spec: MicrostripSpec) -> (Simulation, MicrostripZ0Sc
 #[pollster::test]
 async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
     let ctx = get_test_context().await;
-    let specs = [
-        MicrostripSpec::fr4_low_z_33ohm(),
-        MicrostripSpec::fr4_standard_50ohm(),
-        MicrostripSpec::fr4_high_z_80ohm(),
-        MicrostripSpec::rogers_50ohm_fine_scale(),
-        MicrostripSpec::air_microstrip_coarse_scale(),
-    ];
-
-    for spec in specs {
-        let name = spec.label.clone();
-        let (mut sim, scenario) = build(ctx.stream(Some("z0")), spec);
-        run_until_decayed(&mut sim, &scenario, &name).await;
-        let report = scenario.evaluate(sim.current_step(), sim.dt());
-        report.assert_all_passed(&name);
+    for id in [
+        ScenarioId::Microstrip33OhmFr4,
+        ScenarioId::Microstrip50OhmFr4,
+        ScenarioId::Microstrip80OhmFr4,
+        ScenarioId::MicrostripRogers50Ohm,
+        ScenarioId::MicrostripAir,
+    ] {
+        let mut built = id.default_config().build(ctx.clone()).expect("microstrip build");
+        let (stop, report) = built.run_to_stop().await;
+        assert!(stop.converged(), "[{}] failed to decay: {stop:?}", id.label());
+        report.assert_all_passed(id.label());
     }
 }
 

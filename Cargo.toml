@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "engine/bench_scenarios",
     "engine/ec_fdtd_3d",
     "engine/ec_fdtd_py",
     "engine/ec_fdtd_scenarios",
@@ -14,6 +15,7 @@ members = [
     "engine/workbench_app",
 ]
 default-members = [
+    "engine/bench_scenarios",
     "engine/ec_fdtd_3d",
     "engine/ec_fdtd_py",
     "engine/ec_fdtd_scenarios",
@@ -48,6 +50,8 @@ ndarray = { version = "0.17.2" }
 num-complex = { version = "0.4.6" }
 numpy = { version = "0.30.0" }
 pollster = { version = "1.0.3", features = ["macro"] }
+serde_json = "1"
+clap = { version = "4", features = ["derive"] }
 pyo3 = { version = "0.30.1" }
 rustfft = { version = "6.4" }
 thiserror = { version = "2.0.21" }

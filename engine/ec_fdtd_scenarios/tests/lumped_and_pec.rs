@@ -3,12 +3,8 @@
 //! `test_lumped_and_pec_microstrip.py`).
 
 use ec_fdtd_scenarios::{
-    DecayRunConfig, Scenario, ScenarioConfig,
-    cases::{
-        lumped_circuits::{LumpedLcSpec, LumpedRcSpec},
-        lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
-        microstrip_z0::{MicrostripSpec, MicrostripZ0Scenario},
-    },
+    DecayRunConfig, ScenarioId,
+    cases::lumped_load::{LumpedLoadScenario, LumpedLoadSpec},
     rf_math::{Complex64, compute_port_spectrum},
     run_scenario_until_decayed,
 };
@@ -20,28 +16,11 @@ const MAX_TIME_S: f64 = 2.0e-9;
 #[pollster::test]
 async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
     let ctx = get_test_context().await;
-    let specs = [
-        MicrostripSpec::pec_sheet_50ohm_fr4(),
-        MicrostripSpec::pec_sheet_high_z_85ohm_fr4(),
-    ];
-
-    for spec in specs {
-        let name = spec.label.clone();
-        let (mut sim, scenario) =
-            MicrostripZ0Scenario::build(ctx.stream(Some("pec")), spec).unwrap();
-        let dt = sim.dt();
-        let pulse_s = scenario.pulse_waveform().len() as f64 * dt;
-
-        let stop = run_scenario_until_decayed(
-            &mut sim,
-            &scenario,
-            DecayRunConfig::after(pulse_s, -50.0, MAX_TIME_S),
-        )
-        .await;
-        assert!(stop.converged, "[{name}] failed to decay: {stop:?}");
-
-        let report = scenario.evaluate(sim.current_step(), dt);
-        report.assert_all_passed(&name);
+    for id in [ScenarioId::PecSheet50OhmFr4, ScenarioId::PecSheet85OhmFr4] {
+        let mut built = id.default_config().build(ctx.clone()).expect("PEC sheet build");
+        let (stop, report) = built.run_to_stop().await;
+        assert!(stop.converged(), "[{}] failed to decay: {stop:?}", id.label());
+        report.assert_all_passed(id.label());
     }
 }
 
@@ -128,15 +107,9 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
 async fn lumped_rc_and_lc_scenarios_pass_evaluator() {
     let ctx = get_test_context().await;
 
-    let mut rc = ScenarioConfig::LumpedRc(LumpedRcSpec::default())
-        .build(ctx.clone())
-        .unwrap();
-    let rc_report = rc.run_and_evaluate(400).await;
-    rc_report.assert_all_passed("lumped_rc");
-
-    let mut lc = ScenarioConfig::LumpedLc(LumpedLcSpec::default())
-        .build(ctx)
-        .unwrap();
-    let lc_report = lc.run_and_evaluate(1024).await;
-    lc_report.assert_all_passed("lumped_lc");
+    for id in [ScenarioId::LumpedRcStep, ScenarioId::LumpedLcResonator] {
+        let mut built = id.default_config().build(ctx.clone()).unwrap();
+        let (_, report) = built.run_to_stop().await;
+        report.assert_all_passed(id.label());
+    }
 }

@@ -360,6 +360,10 @@ impl SteppedMicrostripScenario {
 }
 
 impl Scenario for SteppedMicrostripScenario {
+    fn pulse_duration_s(&self, dt: f64) -> Option<f64> {
+        Some(self.pulse.len() as f64 * dt)
+    }
+
     fn title(&self) -> String {
         "Stepped-Impedance 2-Port S-Params".to_owned()
     }

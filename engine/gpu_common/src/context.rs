@@ -159,6 +159,12 @@ impl GpuContext {
         self.profiler.supported()
     }
 
+    /// The adapter this context created its device on; `None` for an adopted device
+    /// ([`Self::from_device_queue`]).
+    pub fn adapter_info(&self) -> Option<wgpu::AdapterInfo> {
+        self.adapter.as_ref().map(|a| a.get_info())
+    }
+
     pub(crate) fn profiler(&self) -> &Arc<DeviceProfiler> {
         &self.profiler
     }

@@ -83,8 +83,7 @@ async fn cpml_line_xyz_scenarios_pass_unified_evaluator() {
             .default_config()
             .build(ctx.clone())
             .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
-        let steps = built.target_steps();
-        let report = built.run_and_evaluate(steps).await;
+        let (_, report) = built.run_to_stop().await;
         report.assert_all_passed(id.label());
     }
 }

@@ -73,8 +73,8 @@ async fn coaxial_via_z0_converges_on_the_2d_solve_and_the_tdr_locates_each_trans
         let mut built = config
             .build_on_stream(ctx.stream(Some(id.label())))
             .unwrap_or_else(|e| panic!("{}: {e}", id.label()));
-        let steps = built.target_steps();
-        let report = built.run_and_evaluate(steps).await;
+        let (outcome, report) = built.run_to_stop().await;
+        let steps = outcome.steps_run;
         println!(
             "{} ({steps} steps, {:.1} s)\n  {}",
             id.label(),

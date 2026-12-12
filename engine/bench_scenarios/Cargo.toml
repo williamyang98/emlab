@@ -1,0 +1,14 @@
+[package]
+name = "bench_scenarios"
+version = "0.1.0"
+edition = "2024"
+description = "Runs the RF validation scenarios, checks each passes, and reports their timing and GPU profile as text, JSON and Chrome traces"
+
+[dependencies]
+clap = { workspace = true }
+pollster = { workspace = true }
+serde_json = { workspace = true }
+# workspace crates
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+gpu_common = { path = "../gpu_common" }
+sim_report = { path = "../sim_report" }

@@ -25,8 +25,7 @@ async fn phased_array_canonical_configurations_match_balanis_and_exact_3d_theory
             .default_config()
             .build(ctx.clone())
             .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
-        let steps = built.target_steps();
-        let report = built.run_and_evaluate(steps).await;
+        let (_, report) = built.run_to_stop().await;
         report.assert_all_passed(id.label());
     }
 }

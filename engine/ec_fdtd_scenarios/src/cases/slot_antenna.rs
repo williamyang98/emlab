@@ -419,6 +419,11 @@ fn measure_bandwidth_mhz(
 }
 
 impl Scenario for SlotAntennaScenario {
+    fn pulse_duration_s(&self, _dt: f64) -> Option<f64> {
+        // The window the antenna tests have always waited out.
+        Some(crate::rf_math::gaussian_pulse_window_s(self.spec.f_max_hz, 20.0, 4.5))
+    }
+
     fn title(&self) -> String {
         format!(
             "Half-Wave Slot Antenna ({:.1} GHz, L={:.1} mm, W={:.2} mm)",

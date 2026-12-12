@@ -436,6 +436,10 @@ impl MicrostripZ0Scenario {
 }
 
 impl Scenario for MicrostripZ0Scenario {
+    fn pulse_duration_s(&self, dt: f64) -> Option<f64> {
+        Some(self.pulse.len() as f64 * dt)
+    }
+
     fn title(&self) -> String {
         format!("Microstrip Z0: {}", self.spec.label)
     }

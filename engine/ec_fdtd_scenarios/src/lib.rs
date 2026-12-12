@@ -140,6 +140,37 @@ impl DecayRunConfig {
     }
 }
 
+/// When a scenario run stops. [`ScenarioConfig::stop_rule`] gives every built-in scenario the rule
+/// its validation test uses, so the tests and `bench_scenarios` run the same thing.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum StopRule {
+    /// The scenario's [`Scenario::recommended_steps`].
+    RecommendedSteps,
+    /// Exactly this many steps.
+    Steps(usize),
+    /// Past the excitation pulse ([`Scenario::pulse_duration_s`]) until the domain energy is
+    /// `decay_db` below its peak (see [`DecayRunConfig::after`]), giving up after `max_time_s` of
+    /// simulated time.
+    EnergyDecay { decay_db: f64, max_time_s: f64 },
+}
+
+/// How a [`BuiltScenario::run`] ended.
+#[derive(Clone, Copy, Debug)]
+pub struct RunOutcome {
+    pub steps_run: usize,
+    /// `steps_run` in simulated seconds.
+    pub time_s: f64,
+    /// The energy-decay result, for [`StopRule::EnergyDecay`].
+    pub decay: Option<DecayRunResult>,
+}
+
+impl RunOutcome {
+    /// `false` only if an energy-decay run gave up before the energy decayed.
+    pub fn converged(&self) -> bool {
+        self.decay.is_none_or(|d| d.converged)
+    }
+}
+
 /// Outcome returned by [`BuiltScenario::run_until_decayed`].
 #[derive(Clone, Copy, Debug)]
 pub struct DecayRunResult {
@@ -165,6 +196,12 @@ pub trait Scenario {
     fn description(&self) -> &'static str;
     fn suggested_z_slice(&self) -> usize;
     fn recommended_steps(&self) -> usize;
+    /// How long the excitation pulse lasts, in simulated seconds, on a grid with time step `dt`.
+    /// A run stopped by [`StopRule::EnergyDecay`] never stops before it ends; scenarios without
+    /// a pulse (or never stopped that way) leave it `None`.
+    fn pulse_duration_s(&self, _dt: f64) -> Option<f64> {
+        None
+    }
     /// Dynamic source handles attached to the simulation in `source_idx` order.
     fn sources(&self) -> &[SourceHandle];
     /// Scalar probe handles sampled on each cadence step and awaited on evaluation.
@@ -338,6 +375,64 @@ impl ScenarioId {
                 "9. Coaxial Via"
             }
         }
+    }
+
+    /// A stable, typeable name: `<namespace>/<case>`, such as `microstrip/fr4_50ohm`. Tools
+    /// such as `bench_scenarios` select scenarios by it.
+    pub fn slug(self) -> &'static str {
+        match self {
+            Self::Dipole => "core/dipole",
+            Self::SingleEndedMicrostrip => "core/single_ended_microstrip",
+            Self::DifferentialPair => "core/differential_pair",
+            Self::CpmlLineX => "core/cpml_line_x",
+            Self::CpmlLineY => "core/cpml_line_y",
+            Self::CpmlLineZ => "core/cpml_line_z",
+            Self::Microstrip50OhmFr4 => "microstrip/fr4_50ohm",
+            Self::Microstrip33OhmFr4 => "microstrip/fr4_33ohm",
+            Self::Microstrip80OhmFr4 => "microstrip/fr4_80ohm",
+            Self::MicrostripRogers50Ohm => "microstrip/rogers_50ohm",
+            Self::MicrostripAir => "microstrip/air",
+            Self::PecSheet50OhmFr4 => "microstrip/pec_sheet_50ohm",
+            Self::PecSheet85OhmFr4 => "microstrip/pec_sheet_85ohm",
+            Self::DiffPair100OhmFr4 => "diff_pair/fr4_100ohm",
+            Self::DiffPair85OhmTightFr4 => "diff_pair/fr4_85ohm_tight",
+            Self::DiffPair120OhmLooseFr4 => "diff_pair/fr4_120ohm_loose",
+            Self::DiffPair100OhmOddMode => "diff_pair/fr4_100ohm_odd_mode",
+            Self::SteppedImpedanceSParams => "sparams/stepped_impedance",
+            Self::LumpedLoad50Ohm => "lumped/load_50ohm",
+            Self::LumpedLoad150Ohm => "lumped/load_150ohm",
+            Self::LumpedLoadPecShort => "lumped/load_pec_short",
+            Self::LumpedRcStep => "lumped/rc_step",
+            Self::LumpedLcResonator => "lumped/lc_resonator",
+            Self::PhasedArrayBroadside => "phased_array/broadside",
+            Self::PhasedArraySteered30 => "phased_array/steered_30",
+            Self::PhasedArrayEndFire => "phased_array/end_fire",
+            Self::PhasedArrayBinomial => "phased_array/binomial",
+            Self::PhasedArrayGratingLobe => "phased_array/grating_lobe",
+            Self::PlanarArrayBroadside => "phased_array/planar_broadside",
+            Self::PlanarArraySteered30x45 => "phased_array/planar_steered_30x45",
+            Self::PatchAntenna10Ghz => "antenna/patch_10ghz",
+            Self::SlotAntenna10Ghz => "antenna/slot_10ghz",
+            Self::MeshConvergenceGraded => "mesh_convergence/graded",
+            Self::MeshConvergenceFiner => "mesh_convergence/finer",
+            Self::MeshConvergenceCoarser => "mesh_convergence/coarser",
+            Self::MeshConvergenceAggressive => "mesh_convergence/aggressive",
+            Self::MeshConvergenceUniform => "mesh_convergence/uniform",
+            Self::CoaxVia200um => "coax_via/cells_200um",
+            Self::CoaxVia100um => "coax_via/cells_100um",
+            Self::CoaxVia50um => "coax_via/cells_50um",
+            Self::CoaxVia25um => "coax_via/cells_25um",
+        }
+    }
+
+    /// The slug's namespace: the scenario's [`Self::category`] as one word, such as `microstrip`.
+    pub fn namespace(self) -> &'static str {
+        self.slug().split_once('/').map_or(self.slug(), |(ns, _)| ns)
+    }
+
+    /// The scenario whose [`Self::slug`] is `slug`.
+    pub fn from_slug(slug: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|id| id.slug() == slug)
     }
 
     pub fn label(self) -> &'static str {
@@ -529,6 +624,28 @@ pub type CompiledScene =
     (ec_fdtd_3d::ContinuousScene, ec_fdtd_3d::DiscreteScene, ec_fdtd_3d::MeshReport);
 
 impl ScenarioConfig {
+    /// When a run of this scenario stops: the rule its validation test uses. Lines and antennas
+    /// driven by a pulse stop once their energy has decayed (in simulated time, so the same on any
+    /// mesh); the rest run their recommended steps.
+    pub fn stop_rule(&self) -> StopRule {
+        match self {
+            Self::MicrostripZ0(_) => StopRule::EnergyDecay {
+                decay_db: -50.0,
+                max_time_s: 2.0e-9,
+            },
+            // The DC-coupled pulse's low-frequency tail lingers in the CPML well below -50 dB.
+            Self::SteppedImpedance(_) => StopRule::EnergyDecay {
+                decay_db: -40.0,
+                max_time_s: 2.0e-9,
+            },
+            Self::PatchAntenna(_) | Self::SlotAntenna(_) => StopRule::EnergyDecay {
+                decay_db: -40.0,
+                max_time_s: 3.0e-9,
+            },
+            _ => StopRule::RecommendedSteps,
+        }
+    }
+
     /// The declared scene and its meshing, compiled on the CPU exactly as [`Self::build`] bakes
     /// it. `None` for the scenarios built cell by cell (dipole, CPML line, lumped RC and LC, the
     /// 2D phased array).
@@ -630,7 +747,11 @@ impl ScenarioConfig {
                 (s, Box::new(sc))
             }
         };
-        Ok(BuiltScenario { sim, scenario })
+        Ok(BuiltScenario {
+            sim,
+            scenario,
+            stop_rule: self.stop_rule(),
+        })
     }
 }
 
@@ -742,6 +863,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
     let mut quiet_streak = 0usize;
     let mut converged = false;
 
+    let _scope = gpu_common::profiler::CpuScope::new("run_scenario_until_decayed");
     while steps_run < max_steps {
         let chunk = check_interval.min(max_steps - steps_run);
         encode_scenario_steps(sim, scenario, chunk);
@@ -751,6 +873,7 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
             .sample_probe(&energy_probe)
             .expect("valid energy probe sample");
         sim.flush();
+        let _check = gpu_common::profiler::CpuScope::new("energy decay check");
         if let Ok(Some(batch)) = ticket.await
             && let Some(sample) = batch.last()
         {
@@ -787,6 +910,8 @@ pub async fn run_scenario_until_decayed<S: Scenario + ?Sized>(
 pub struct BuiltScenario {
     pub sim: Simulation,
     pub scenario: Box<dyn Scenario>,
+    /// Its config's [`ScenarioConfig::stop_rule`], which [`Self::run_to_stop`] runs to.
+    pub stop_rule: StopRule,
 }
 
 impl BuiltScenario {
@@ -888,6 +1013,44 @@ impl BuiltScenario {
         self.flush_and_evaluate().await
     }
 
+    /// Runs to [`Self::stop_rule`], the rule the scenario's validation test uses, and evaluates the
+    /// report.
+    pub async fn run_to_stop(&mut self) -> (RunOutcome, Report) {
+        let outcome = self.run(self.stop_rule).await;
+        (outcome, self.evaluate())
+    }
+
+    /// Runs until `rule` says stop, then flushes and awaits the scenario's probes. Call
+    /// [`Self::evaluate`] for the report.
+    pub async fn run(&mut self, rule: StopRule) -> RunOutcome {
+        let dt = self.sim.dt();
+        let steps = match rule {
+            StopRule::RecommendedSteps => self.target_steps(),
+            StopRule::Steps(steps) => steps,
+            StopRule::EnergyDecay {
+                decay_db,
+                max_time_s,
+            } => {
+                let pulse_s = self.scenario.pulse_duration_s(dt).unwrap_or(0.0);
+                let decay = self
+                    .run_until_decayed(DecayRunConfig::after(pulse_s, decay_db, max_time_s))
+                    .await;
+                return RunOutcome {
+                    steps_run: decay.steps_run,
+                    time_s: decay.time_s,
+                    decay: Some(decay),
+                };
+            }
+        };
+        self.step(steps);
+        flush_scenario_probes(&mut self.sim, self.scenario.as_ref()).await;
+        RunOutcome {
+            steps_run: steps,
+            time_s: steps as f64 * dt,
+            decay: None,
+        }
+    }
+
     /// Runs until a dynamically attached 3-axis domain energy probe (`batch_size = 1`) decays
     /// `cfg.decay_db` below peak energy for `cfg.consecutive_checks` consecutive checks (or until
     /// `cfg.max_time_s` of simulated time has run).
@@ -897,3 +1060,55 @@ impl BuiltScenario {
 }
 
 pub use cases::lumped_load::LumpedLoadKind as LoadTerminationKind;
+
+#[cfg(test)]
+mod registry_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn slugs_are_unique_round_trip_and_follow_categories() {
+        let slugs: HashSet<_> = ScenarioId::ALL.iter().map(|id| id.slug()).collect();
+        assert_eq!(slugs.len(), ScenarioId::ALL.len());
+        // One namespace per category, in the same order.
+        let mut seen: Vec<(&str, &str)> = Vec::new();
+        for id in ScenarioId::ALL {
+            assert_eq!(ScenarioId::from_slug(id.slug()), Some(id));
+            let slug = id.slug();
+            assert!(
+                slug.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '/'),
+                "{slug}"
+            );
+            let pair = (id.namespace(), id.category());
+            if seen.last() != Some(&pair) {
+                assert!(!seen.contains(&pair), "{slug} splits its category");
+                seen.push(pair);
+            }
+        }
+        let namespaces: HashSet<_> = seen.iter().map(|(ns, _)| ns).collect();
+        assert_eq!(namespaces.len(), seen.len(), "two categories share a namespace");
+    }
+
+    #[test]
+    fn pulse_driven_lines_and_antennas_stop_on_energy_decay() {
+        let decays = |id: ScenarioId| {
+            matches!(
+                id.default_config().stop_rule(),
+                StopRule::EnergyDecay { .. }
+            )
+        };
+        for id in [
+            ScenarioId::Microstrip50OhmFr4,
+            ScenarioId::PecSheet85OhmFr4,
+            ScenarioId::SteppedImpedanceSParams,
+            ScenarioId::PatchAntenna10Ghz,
+            ScenarioId::SlotAntenna10Ghz,
+        ] {
+            assert!(decays(id), "{id:?}");
+        }
+        assert!(!decays(ScenarioId::CoaxVia50um));
+        assert!(!decays(ScenarioId::LumpedRcStep));
+    }
+}

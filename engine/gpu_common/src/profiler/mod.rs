@@ -25,6 +25,7 @@
 
 mod clock;
 mod cpu;
+mod export;
 mod gpu;
 mod summary;
 mod sync;
@@ -38,6 +39,7 @@ use std::sync::{
 pub use clock::now_ns;
 pub(crate) use cpu::record_wait;
 pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord};
+pub use export::{chrome_trace, write_chrome_trace};
 pub(crate) use gpu::{ActiveStreamGuard, DeviceProfiler, StreamTimings};
 pub use gpu::{ClockStatus, GpuScopeRecord, SubmissionRecord, begin_compute_pass};
 pub use summary::{ProfileSummary, ScopeStats, SubmissionStats};
