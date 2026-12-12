@@ -295,22 +295,36 @@ pub fn resolve_baseline(
         })));
     }
 
+    let results = load_named(dir, &index, name)?;
+    Ok(Some(baseline_from(&results, now)))
+}
+
+/// The results `name` means: a `results.json` path, or an indexed run (a tag, a run id or a
+/// unique prefix of one). Results in another schema are refused: their fields may mean something
+/// else.
+pub fn load_named(dir: &Path, index: &[Value], name: &str) -> Result<Value, String> {
     let path = PathBuf::from(name);
     let results = if path.is_file() {
         load_results(&path)?
     } else {
-        let e = find_run(dir, &index, name)?;
+        let e = find_run(dir, index, name)?;
         let folder = e["folder"].as_str().unwrap_or_default();
         load_results(&dir.join(folder).join(RESULTS))?
     };
     if results["schema"] != json!(SCHEMA) {
         return Err(format!(
-            "baseline `{name}` has results schema {}, this bench writes schema {SCHEMA}; \
+            "`{name}` has results schema {}, this bench reads schema {SCHEMA}; \
              its fields may mean something else, so it can't be compared",
             results["schema"]
         ));
     }
-    Ok(Some(baseline_from(&results, now)))
+    Ok(results)
+}
+
+/// `base` as the baseline of `new`, for comparing two saved runs: every scenario is compared
+/// with `base`'s, and anything that makes them incomparable is listed.
+pub fn diff_baseline(base: &Value, new: &Value) -> Value {
+    baseline_from(base, new)
 }
 
 /// Run ids to delete to keep the `keep` newest runs and every tagged one, oldest first.

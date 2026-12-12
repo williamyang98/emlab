@@ -176,6 +176,24 @@ from, and each scenario's section names its own.
 A named run is used even if it is not compatible; the summary then warns which settings differ.
 `--no-baseline` turns comparison off.
 
+### Comparing two saved runs
+
+`diff` compares two runs you already have, without running anything or touching the GPU. It
+prints the summary of the second run against the first, in about a second:
+
+```sh
+cargo run -p bench_scenarios --release -- diff before-fusion 2026-12-12T14-34
+cargo run -p bench_scenarios --release -- diff before-fusion after-fusion -n microstrip --brief
+cargo run -p bench_scenarios --release -- diff old/results.json new/results.json --format json
+```
+
+Each side is a tag, a run id or a unique prefix of one, or a `results.json` path. `-n` and `-s`
+limit the summary to some scenarios, as for a run. Unlike `--baseline last`, every scenario is
+compared with the first run's, even where it failed there. The same rules apply: a run in another
+schema is refused, and the summary warns if the two differ in build, GPU, driver, `--steps` or
+profiling. `--format json` prints the second run's results with the first run's matching scenario
+under each one's `"baseline"`. Nothing is written or added to the index.
+
 ### Tags
 
 Tags name runs you want to keep comparing against, such as the state before an optimisation:
@@ -248,7 +266,8 @@ An agent or a person optimising the patch antenna:
 4. `cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused current updates"`
 5. Read the comparison: µs per step, between passes, and each pass's mean. A `~` change is noise;
    a `FAIL` means the change broke the physics.
-6. Repeat from 3. Compare against `--baseline patch-start` to see the total gain so far.
+6. Repeat from 3. Compare against `--baseline patch-start` to see the total gain so far, or
+   `diff patch-start <run>` to compare any two runs again without rerunning them.
 7. Before committing, run the whole suite (`cargo run -p bench_scenarios --release`) to check
    nothing else broke or slowed down.
 

@@ -18,6 +18,7 @@
 //! cargo run -p bench_scenarios --release -- -s antenna/patch_10ghz -m "fused kernels" --tag fused
 //! cargo run -p bench_scenarios --release -- --list
 //! cargo run -p bench_scenarios --release -- runs
+//! cargo run -p bench_scenarios --release -- diff before-fusion fused   # two saved runs, no GPU
 //! ```
 use std::{
     collections::BTreeSet,
@@ -27,12 +28,12 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+use bench_scenarios::run::{RunOptions, run_scenario};
+use bench_scenarios::{history, report};
 use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
-use bench_scenarios::run::{RunOptions, run_scenario};
-use bench_scenarios::{history, report};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
@@ -84,6 +85,25 @@ enum Cmd {
         /// List what would be deleted, and delete nothing.
         #[arg(long)]
         dry_run: bool,
+    },
+    /// Compare two saved runs without running anything: the summary of NEW against BASE. Each is
+    /// a tag, a run id or a unique prefix of one, or a `results.json` path.
+    Diff {
+        base: String,
+        new: String,
+        /// Only these namespaces.
+        #[arg(short, long, num_args = 1.., value_parser = PossibleValuesParser::new(namespaces()))]
+        namespace: Vec<String>,
+        /// Only these scenarios, by slug; a trailing `*` matches a prefix.
+        #[arg(short, long, num_args = 1..)]
+        scenario: Vec<String>,
+        /// Only the table and failures, without each scenario's profile.
+        #[arg(long)]
+        brief: bool,
+        /// What to print: the summary, or NEW's results with BASE's matching scenario under
+        /// each one's `"baseline"`.
+        #[arg(long, value_enum, default_value_t = Format::Md)]
+        format: Format,
     },
 }
 
@@ -180,10 +200,7 @@ fn select(args: &Args) -> Result<Vec<ScenarioId>, String> {
         let matches: Vec<usize> = ScenarioId::ALL
             .iter()
             .enumerate()
-            .filter(|(_, id)| match pattern.strip_suffix('*') {
-                Some(prefix) => id.slug().starts_with(prefix),
-                None => id.slug() == pattern,
-            })
+            .filter(|(_, id)| slug_matches(id.slug(), pattern))
             .map(|(i, _)| i)
             .collect();
         if matches.is_empty() {
@@ -398,6 +415,95 @@ fn prune(dir: &Path, keep: usize, traces_only: bool, dry_run: bool) -> ExitCode 
     }
 }
 
+/// Whether `slug` is `pattern`, or starts with it when it ends in `*`.
+fn slug_matches(slug: &str, pattern: &str) -> bool {
+    match pattern.strip_suffix('*') {
+        Some(prefix) => slug.starts_with(prefix),
+        None => slug == pattern,
+    }
+}
+
+/// `new`'s results cut to the scenarios selected by namespace and slug (all if neither is
+/// given).
+fn filter_scenarios(results: &mut Value, namespaces: &[String], patterns: &[String]) {
+    if namespaces.is_empty() && patterns.is_empty() {
+        return;
+    }
+    let keep = |s: &Value| {
+        let slug = s["slug"].as_str().unwrap_or_default();
+        let ns = slug.split_once('/').map_or(slug, |(ns, _)| ns);
+        namespaces.iter().any(|n| n == ns) || patterns.iter().any(|p| slug_matches(slug, p))
+    };
+    let kept: Vec<Value> = results["scenarios"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| keep(s))
+        .cloned()
+        .collect();
+    let passed = kept.iter().filter(|s| s["passed"] == true).count();
+    results["passed"] = json!(passed);
+    results["failed"] = json!(kept.len() - passed);
+    results["scenarios"] = Value::Array(kept);
+}
+
+/// `bench_scenarios diff`: `new` summarised against `base`, from their saved results.
+fn diff(
+    dir: &Path,
+    base: &str,
+    new: &str,
+    namespaces: &[String],
+    patterns: &[String],
+    brief: bool,
+    format: Format,
+) -> ExitCode {
+    let index = history::read_index(dir);
+    let load = |name: &str| history::load_named(dir, &index, name);
+    let (base, mut new) = match (load(base), load(new)) {
+        (Ok(b), Ok(n)) => (b, n),
+        (Err(e), _) | (_, Err(e)) => {
+            eprintln!("error: {e}");
+            return ExitCode::from(2);
+        }
+    };
+    let all = slugs(&new);
+    filter_scenarios(&mut new, namespaces, patterns);
+    if new["scenarios"].as_array().is_none_or(Vec::is_empty) {
+        eprintln!(
+            "error: no scenarios selected; the run has: {}",
+            all.join(", ")
+        );
+        return ExitCode::from(2);
+    }
+    let baseline = history::diff_baseline(&base, &new);
+    match format {
+        Format::Md => print!("{}", report::markdown(&new, Some(&baseline), brief)),
+        Format::Json => {
+            let mut out = new.clone();
+            for s in out["scenarios"].as_array_mut().into_iter().flatten() {
+                s["baseline"] = baseline["scenarios"]
+                    .as_array()
+                    .and_then(|b| b.iter().find(|b| b["slug"] == s["slug"]))
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+            out["baseline_mismatches"] = baseline["mismatches"].clone();
+            println!("{}", serde_json::to_string_pretty(&out).unwrap_or_default());
+        }
+        Format::None => {}
+    }
+    ExitCode::SUCCESS
+}
+
+fn slugs(results: &Value) -> Vec<String> {
+    results["scenarios"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| s["slug"].as_str().map(str::to_owned))
+        .collect()
+}
+
 fn main() -> ExitCode {
     let args = Args::parse();
     let dir = bench_dir(&args);
@@ -411,6 +517,14 @@ fn main() -> ExitCode {
             traces_only,
             dry_run,
         }) => return prune(&dir, *keep, *traces_only, *dry_run),
+        Some(Cmd::Diff {
+            base,
+            new,
+            namespace,
+            scenario,
+            brief,
+            format,
+        }) => return diff(&dir, base, new, namespace, scenario, *brief, *format),
         None => {}
     }
     if args.list {
@@ -612,5 +726,36 @@ mod tests {
         let listed = args(&["--dir", "elsewhere", "runs", "--limit", "3"]);
         assert_eq!(listed.dir.as_deref(), Some(Path::new("elsewhere")));
         assert!(matches!(listed.command, Some(Cmd::Runs { limit: 3 })));
+        let d = args(&["diff", "before", "after", "-n", "lumped", "--brief"]);
+        assert!(
+            matches!(d.command, Some(Cmd::Diff { ref base, brief: true, .. }) if base == "before")
+        );
+    }
+
+    #[test]
+    fn diff_selects_by_namespace_and_slug_and_recounts() {
+        let mut results = json!({"scenarios": [
+            {"slug": "lumped/rc_step", "passed": true},
+            {"slug": "lumped/lc_resonator", "passed": false},
+            {"slug": "core/dipole", "passed": true},
+            {"slug": "coax_via/cells_50um", "passed": true},
+        ]});
+        filter_scenarios(
+            &mut results,
+            &["lumped".to_owned()],
+            &["coax_via/*".to_owned()],
+        );
+        assert_eq!(
+            slugs(&results),
+            [
+                "lumped/rc_step",
+                "lumped/lc_resonator",
+                "coax_via/cells_50um"
+            ]
+        );
+        assert_eq!(
+            (results["passed"].clone(), results["failed"].clone()),
+            (json!(2), json!(1))
+        );
     }
 }
