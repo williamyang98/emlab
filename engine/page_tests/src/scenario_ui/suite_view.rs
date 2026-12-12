@@ -1,6 +1,6 @@
 //! The Test Suite tab: totals, filters, and every scenario with its run state.
 
-use ec_fdtd_scenarios::{ScenarioId, report::MetricStatus};
+use ec_fdtd_scenarios::ScenarioId;
 use visualiser_ui::ui::{self, Tone, icons};
 
 use super::{ScenarioDriver, ScenarioRunState, SuiteFilter};
@@ -194,13 +194,6 @@ impl ScenarioDriver {
 
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui
-                                    .small_button(format!("Focus {}", icons::ICON_ARROW_FORWARD.codepoint))
-                                    .on_hover_text("Inspect plots, error metrics, and parameters")
-                                    .clicked()
-                                {
-                                    focus_request = Some(rec.id);
-                                }
-                                if ui
                                     .small_button(icons::ICON_PLAY_ARROW)
                                     .on_hover_text("Focus and run this test")
                                     .clicked()
@@ -245,42 +238,6 @@ impl ScenarioDriver {
                             _ => {}
                         }
 
-                        if let Some(rep) = &rec.report {
-                            if !rep.summary.is_empty() {
-                                ui.small(&rep.summary);
-                            }
-                            // Surface any failed metrics prominently; otherwise show concise key metrics.
-                            let failed: Vec<_> = rep
-                                .metrics
-                                .iter()
-                                .filter(|m| m.status == MetricStatus::Fail)
-                                .collect();
-                            if !failed.is_empty() {
-                                for m in failed.iter().take(2) {
-                                    ui.colored_label(
-                                        Tone::Fail.in_ui(ui),
-                                        format!(
-                                            "{} {}: {} (exp {}, {})",
-                                            icons::ICON_CLOSE.codepoint,
-                                            m.name, m.measured, m.expected, m.error
-                                        ),
-                                    );
-                                }
-                            } else if !rep.metrics.is_empty() {
-                                let snippet: Vec<String> = rep
-                                    .metrics
-                                    .iter()
-                                    .take(3)
-                                    .map(|m| format!("{}: {} ({})", m.name, m.measured, m.error))
-                                    .collect();
-                                ui.weak(snippet.join("  ·  "));
-                            }
-                        } else if matches!(
-                            rec.state,
-                            ScenarioRunState::NotRun | ScenarioRunState::Queued
-                        ) {
-                            ui.weak(rec.id.brief());
-                        }
                     });
                 }
             });

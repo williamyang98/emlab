@@ -1,6 +1,6 @@
 //! The Focused Test tab: the selected scenario's metrics, setup information and parameters.
 
-use ec_fdtd_scenarios::ScenarioId;
+use ec_fdtd_scenarios::report::MetricStatus;
 use visualiser_ui::{
     driver::SimSource,
     ui::{self, MetricRow, Tone, icons},
@@ -13,51 +13,10 @@ use crate::mesh_comparison::{self, MeshRow};
 impl ScenarioDriver {
     pub(super) fn render_focused_test(&mut self, ui: &mut egui::Ui) {
         let mut compare_meshes = false;
-        let mut picked = self.selected_id;
-        egui::ComboBox::from_id_salt("scenario_driver:selector")
-            .width(ui.available_width().max(180.0))
-            .selected_text(self.selected_id.label())
-            .show_ui(ui, |ui| {
-                let mut last_category = "";
-                for id in ScenarioId::ALL {
-                    let cat = id.category();
-                    if cat != last_category {
-                        if !last_category.is_empty() {
-                            ui.separator();
-                        }
-                        ui.weak(cat);
-                        last_category = cat;
-                    }
-                    let badge = match self.record_for(id).state {
-                        ScenarioRunState::Passed => "[PASS] ",
-                        ScenarioRunState::Failed | ScenarioRunState::Error(_) => "[FAIL] ",
-                        _ => "",
-                    };
-                    ui.selectable_value(&mut picked, id, format!("{badge}{}", id.label()));
-                }
-            });
-        // A build failure is recorded in `last_error` and shown in the toolbar.
-        if picked != self.selected_id {
-            let _ = self.select_scenario(picked);
-        }
-
-        ui.small(self.built.scenario.description());
-        ui.add_space(4.0);
-
         let cur = self.built.sim.current_step();
         let dt = self.built.sim.dt();
         let target = self.built.target_steps().max(1);
         let frac = (cur as f32 / target as f32).clamp(0.0, 1.0);
-        ui.add(
-            ui::progress_bar(frac)
-                .text(format!("Step {cur} / {target} (target)"))
-                .animate(self.is_running),
-        );
-        ui.small(format!(
-            "Target: {target} steps ({:.3} ns, dt={:.2} ps)",
-            (target as f64) * dt * 1e9,
-            dt * 1e12,
-        ));
 
         ui.horizontal(|ui| {
             if ui
@@ -75,6 +34,56 @@ impl ScenarioDriver {
             }
             ui.checkbox(&mut self.auto_stop_at_target, "Auto-stop");
         });
+
+        ui.add(
+            ui::progress_bar(frac)
+                .text(format!("Step {cur} / {target} (target)"))
+                .animate(self.is_running),
+        );
+        ui.small(format!(
+            "Target: {target} steps ({:.3} ns, dt={:.2} ps)",
+            (target as f64) * dt * 1e9,
+            dt * 1e12,
+        ));
+
+        ui.small(self.built.scenario.description());
+        ui.add_space(4.0);
+
+        ui.separator();
+        if !self.last_report.summary.is_empty() {
+            ui.small(&self.last_report.summary);
+        }
+        // Surface any failed metrics prominently; otherwise show concise key metrics.
+        let failed: Vec<_> = self.last_report
+            .metrics
+            .iter()
+            .filter(|m| m.status == MetricStatus::Fail)
+            .collect();
+        if !failed.is_empty() {
+            for m in failed.iter().take(2) {
+                ui.colored_label(
+                    Tone::Fail.in_ui(ui),
+                    format!(
+                        "{} {}: {} (exp {}, {})",
+                        icons::ICON_CLOSE.codepoint,
+                        m.name, m.measured, m.expected, m.error
+                    ),
+                );
+            }
+        } else if !self.last_report.metrics.is_empty() {
+            let snippet: Vec<String> = self.last_report
+                .metrics
+                .iter()
+                .take(3)
+                .map(|m| format!("{}: {} ({})", m.name, m.measured, m.error))
+                .collect();
+            ui.weak(snippet.join("  ·  "));
+        } else if matches!(
+            self.record_for(self.selected_id).state,
+            ScenarioRunState::NotRun | ScenarioRunState::Queued
+        ) {
+            ui.weak(self.selected_id.brief());
+        }
 
         ui.separator();
 

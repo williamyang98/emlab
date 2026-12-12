@@ -36,14 +36,16 @@ pub fn tab_strip<'a>(
     selected: &mut usize,
     active: bool,
 ) -> bool {
-    let mut clicked = false;
-    for (idx, title) in titles.into_iter().enumerate() {
-        if tab(ui, active && *selected == idx, title).clicked() {
-            *selected = idx;
-            clicked = true;
+    egui::ScrollArea::horizontal().id_salt("plot_tab_strip").show(ui, |ui| {
+        let mut clicked = false;
+        for (idx, title) in titles.into_iter().enumerate() {
+            if tab(ui, active && *selected == idx, title).clicked() {
+                *selected = idx;
+                clicked = true;
+            }
         }
-    }
-    clicked
+        clicked
+    }).inner
 }
 
 /// Line chart of `plot`, filling the available height. Dashed series draw dashed.
