@@ -19,12 +19,6 @@
 //! cargo run -p bench_scenarios --release -- --list
 //! cargo run -p bench_scenarios --release -- runs
 //! ```
-
-mod history;
-mod report;
-mod run;
-mod tree;
-
 use std::{
     collections::BTreeSet,
     fs,
@@ -37,8 +31,8 @@ use clap::{Parser, Subcommand, ValueEnum, builder::PossibleValuesParser};
 use ec_fdtd_scenarios::{ScenarioId, StopRule};
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
-
-use crate::run::{RunOptions, run_scenario};
+use bench_scenarios::run::{RunOptions, run_scenario};
+use bench_scenarios::{history, report};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
