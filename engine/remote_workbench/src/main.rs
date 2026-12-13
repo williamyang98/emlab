@@ -107,6 +107,7 @@ fn main() -> anyhow::Result<()> {
     let mut excitation_pts: Vec<[f64; 2]> = Vec::new();
     let mut step_idx = 0usize;
     let mut last_step = Instant::now();
+    let _profile = gpu_common::profiler::session("Remote Workbench Demo");
     while win.is_open() {
         if last_step.elapsed() >= Duration::from_millis(16) {
             last_step = Instant::now();

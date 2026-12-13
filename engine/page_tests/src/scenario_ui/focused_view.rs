@@ -33,6 +33,14 @@ impl ScenarioDriver {
                 ui.ctx().request_repaint();
             }
             ui.checkbox(&mut self.auto_stop_at_target, "Auto-stop");
+            if ui
+                .checkbox(&mut self.profile_runs, "Profile runs")
+                .on_hover_text("Automatically start and stop the profiler when a scenario runs")
+                .changed()
+                && !self.profile_runs
+            {
+                self.profile_session = None;
+            }
         });
 
         ui.add(

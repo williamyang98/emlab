@@ -587,65 +587,66 @@ async def run_patch_antenna_demo(
     latest_sphere: ec_fdtd.FarFieldResult | None = None
     sphere_shape = (49, 97)
 
-    for start in range(0, spec.total_steps, chunk):
-        end = min(start + chunk, spec.total_steps)
-        for step in range(start, end):
-            sim.update_source(source, float(pulse[step]))
-            sim.step()
-            sim.sample_probes(step_probes)
+    with ec_fdtd.profile_session("10 GHz Patch Antenna"):
+        for start in range(0, spec.total_steps, chunk):
+            end = min(start + chunk, spec.total_steps)
+            for step in range(start, end):
+                sim.update_source(source, float(pulse[step]))
+                sim.step()
+                sim.sample_probes(step_probes)
 
-        # Periodically check interior energy decay for early stop after ring-down
-        if end >= 400 and end % 128 == 0:
-            e_res = await sim.sample_probe(energy_probe)
-            if e_res is not None:
-                e_now = float(np.sum(e_res[1][0]))
-                peak_energy = max(peak_energy, e_now)
-                if peak_energy > 0.0 and (e_now / peak_energy) < 1e-4:
-                    break
+            # Periodically check interior energy decay for early stop after ring-down
+            if end >= 400 and end % 128 == 0:
+                e_res = await sim.sample_probe(energy_probe)
+                if e_res is not None:
+                    e_now = float(np.sum(e_res[1][0]))
+                    peak_energy = max(peak_energy, e_now)
+                    if peak_energy > 0.0 and (e_now / peak_energy) < 1e-4:
+                        break
 
-        sim.flush()
-        if win is not None and win.is_open:
-            v_live, i_live = port1.extract_vi()
-            if end % 128 == 0:
-                # Full-GPU far-field reduction directly from VRAM (~3 KB readback, < 1 ms)
-                k_live = k_balanis
-                if len(v_live) >= 64:
-                    fg_live, s11_live, _ = extract_s11_and_zin(
-                        v_live, i_live, float(sim.dt), spec.z_ref_ohms
+            sim.flush()
+            if win is not None and win.is_open:
+                v_live, i_live = port1.extract_vi()
+                if end % 128 == 0:
+                    # Full-GPU far-field reduction directly from VRAM (~3 KB readback, < 1 ms)
+                    k_live = k_balanis
+                    if len(v_live) >= 64:
+                        fg_live, s11_live, _ = extract_s11_and_zin(
+                            v_live, i_live, float(sim.dt), spec.z_ref_ohms
+                        )
+                        f_res_live = float(fg_live[int(np.argmin(s11_live))])
+                        k_live = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_live)))
+                    e_t = sim.eval_ntff_full_phi_cut(ntff_probe, 0.0, n_half=181, freq_indices=[k_live])
+                    h_t = sim.eval_ntff_full_phi_cut(
+                        ntff_probe, 0.5 * math.pi, n_half=181, freq_indices=[k_live]
                     )
-                    f_res_live = float(fg_live[int(np.argmin(s11_live))])
-                    k_live = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_live)))
-                e_t = sim.eval_ntff_full_phi_cut(ntff_probe, 0.0, n_half=181, freq_indices=[k_live])
-                h_t = sim.eval_ntff_full_phi_cut(
-                    ntff_probe, 0.5 * math.pi, n_half=181, freq_indices=[k_live]
+                    s_t = sim.eval_ntff_sphere(
+                        ntff_probe,
+                        n_theta=sphere_shape[0],
+                        n_phi=sphere_shape[1],
+                        freq_indices=[k_live],
+                    )
+                    sim.flush()
+                    e_cut_live, h_cut_live, sphere_live = await asyncio.gather(e_t, h_t, s_t)
+                    latest_cuts = (e_cut_live, h_cut_live)
+                    latest_sphere = sphere_live
+                push_live_report(
+                    win,
+                    spec,
+                    sim,
+                    v_live,
+                    i_live,
+                    far_field_cuts=latest_cuts,
+                    far_field_sphere=latest_sphere,
+                    sphere_shape=sphere_shape,
                 )
-                s_t = sim.eval_ntff_sphere(
-                    ntff_probe,
-                    n_theta=sphere_shape[0],
-                    n_phi=sphere_shape[1],
-                    freq_indices=[k_live],
-                )
-                sim.flush()
-                e_cut_live, h_cut_live, sphere_live = await asyncio.gather(e_t, h_t, s_t)
-                latest_cuts = (e_cut_live, h_cut_live)
-                latest_sphere = sphere_live
-            push_live_report(
-                win,
-                spec,
-                sim,
-                v_live,
-                i_live,
-                far_field_cuts=latest_cuts,
-                far_field_sphere=latest_sphere,
-                sphere_shape=sphere_shape,
-            )
-            if not win.poll(sim, timeout_ms=0.0, redraw=True):
-                break
-        await asyncio.sleep(0.0)
+                if not win.poll(sim, timeout_ms=0.0, redraw=True):
+                    break
+            await asyncio.sleep(0.0)
 
-    sim.flush_probes(port1.handles())
-    sim.flush()
-    v_t, i_t = port1.wait_vi()
+        sim.flush_probes(port1.handles())
+        sim.flush()
+        v_t, i_t = port1.wait_vi()
 
     # Determine resonant frequency from S11(f) and evaluate E/H-plane cuts directly on GPU
     freqs_ghz, s11_db, _ = extract_s11_and_zin(v_t, i_t, float(sim.dt), spec.z_ref_ohms)
@@ -725,7 +726,7 @@ async def run_patch_antenna_demo(
             sphere_shape=sphere_shape,
             final_result=result,
         )
-        win.focus_tab("metrics")
+        win.focus_tab("overview")
         win.poll(sim, timeout_ms=0.0, redraw=True)
 
     badge = "PASS" if result.passed else "FAIL"

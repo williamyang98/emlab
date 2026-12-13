@@ -1170,6 +1170,27 @@ class FieldStreamer:
     def reset_stream(self) -> None: ...
 
 
+class ProfileSession:
+    """RAII profiler session guard; use via `with ec_fdtd.profile_session("run"):`."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def active(self) -> bool: ...
+    def stop(self) -> None: ...
+    def close(self) -> None: ...
+    def __enter__(self) -> ProfileSession: ...
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_val: BaseException | None,
+        exc_tb: TracebackType | None,
+    ) -> None: ...
+
+
+def profile_session(name: str = "python") -> ProfileSession: ...
+
+
 class DockState(TypedDict):
     """One dock of a `Window`: whether it is open, the tab it shows, and the tabs it offers."""
 

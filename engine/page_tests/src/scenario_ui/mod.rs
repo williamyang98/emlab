@@ -111,6 +111,8 @@ pub struct ScenarioDriver {
     overlay: SceneOverlay,
     /// The active config's declared scene, compiled on first request.
     scene_geometry: Option<(ScenarioConfig, Option<Arc<SceneGeometry>>)>,
+    /// Whether to automatically open a profiler session while a scenario is running.
+    profile_runs: bool,
     /// The profiler session marking the current run, and the scenario it is for.
     profile_session: Option<(ScenarioId, gpu_common::profiler::ProfileSession)>,
 }
@@ -174,6 +176,7 @@ impl ScenarioDriver {
             suite_filter: SuiteFilter::All,
             overlay,
             scene_geometry: None,
+            profile_runs: true,
             profile_session: None,
         })
     }
@@ -221,6 +224,17 @@ impl ScenarioDriver {
 
     pub fn set_auto_stop_at_target(&mut self, auto_stop: bool) {
         self.auto_stop_at_target = auto_stop;
+    }
+
+    pub fn profile_runs(&self) -> bool {
+        self.profile_runs
+    }
+
+    pub fn set_profile_runs(&mut self, enabled: bool) {
+        self.profile_runs = enabled;
+        if !enabled {
+            self.profile_session = None;
+        }
     }
 
     /// Switches to `scenario_id` using its default configuration and rebuilds the GPU simulation.

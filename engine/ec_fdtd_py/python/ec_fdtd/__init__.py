@@ -45,6 +45,7 @@ from ._ec_fdtd import (
     ProbeHandle,
     ProbeSpec,
     ProbeTicket,
+    ProfileSession,
     ReadSpec,
     RenderTarget,
     DiscreteScene,
@@ -62,6 +63,7 @@ from ._ec_fdtd import (
     VolumeRenderer,
     Window,
     WriteSpec,
+    profile_session,
 )
 
 
@@ -137,6 +139,7 @@ __all__ = [
     "ProbeHandle",
     "ProbeSpec",
     "ProbeTicket",
+    "ProfileSession",
     "ReadSpec",
     "RenderTarget",
     "DiscreteScene",
@@ -156,6 +159,7 @@ __all__ = [
     "WriteSpec",
     "gaussian_pulse",
     "modulated_gaussian",
+    "profile_session",
     "pump_window_until_closed",
     "rf",
     "sine_wave",

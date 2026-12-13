@@ -761,48 +761,49 @@ async def run_single_config(
     last_ntff_step = 0
     pending_ntff: ec_fdtd.FarFieldTicket | None = None
 
-    for start in range(0, total_steps, chunk):
-        end = min(start + chunk, total_steps)
-        for step in range(start, end):
-            sim.update_sources([(sources[m], float(waveforms[m, step])) for m in range(len(sources))])
-            sim.step()
-            sim.sample_probes(step_probes)
+    with ec_fdtd.profile_session(cfg.title):
+        for start in range(0, total_steps, chunk):
+            end = min(start + chunk, total_steps)
+            for step in range(start, end):
+                sim.update_sources([(sources[m], float(waveforms[m, step])) for m in range(len(sources))])
+                sim.step()
+                sim.sample_probes(step_probes)
 
-        if win is not None and win.is_open:
-            if pending_ntff is not None:
-                ready = pending_ntff.try_take()
-                if ready is not None:
-                    push_live_ntff(win, cfg, ready, ntff_probe.center_cells)
-                    pending_ntff = None
-            if (
-                pending_ntff is None
-                and sim.current_step >= LIVE_NTFF_STEP_INTERVAL
-                and sim.current_step >= last_ntff_step + LIVE_NTFF_STEP_INTERVAL
-            ):
-                pending_ntff = sim.eval_ntff_sphere(
-                    ntff_probe, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI, freq_indices=[0]
-                )
-                last_ntff_step = sim.current_step
+            if win is not None and win.is_open:
+                if pending_ntff is not None:
+                    ready = pending_ntff.try_take()
+                    if ready is not None:
+                        push_live_ntff(win, cfg, ready, ntff_probe.center_cells)
+                        pending_ntff = None
+                if (
+                    pending_ntff is None
+                    and sim.current_step >= LIVE_NTFF_STEP_INTERVAL
+                    and sim.current_step >= last_ntff_step + LIVE_NTFF_STEP_INTERVAL
+                ):
+                    pending_ntff = sim.eval_ntff_sphere(
+                        ntff_probe, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI, freq_indices=[0]
+                    )
+                    last_ntff_step = sim.current_step
 
+            sim.flush()
+            if win is not None and win.is_open:
+                # Non-blocking snapshot from probes' accumulated circular-buffer histories
+                histories = [p.history()[1] for p in probes]
+                min_len = min(len(h) for h in histories)
+                if min_len >= 2:
+                    live_samples = np.column_stack([h[:min_len] for h in histories])
+                    push_live_report(win, cfg, sim, geom, live_samples)
+                if not win.poll(sim, timeout_ms=0.0, redraw=True):
+                    break
+            await asyncio.sleep(0.0)
+
+        sim.flush_probes(probes)
+        sphere_ticket = sim.eval_ntff_sphere(
+            ntff_probe, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI, freq_indices=[0]
+        )
         sim.flush()
-        if win is not None and win.is_open:
-            # Non-blocking snapshot from probes' accumulated circular-buffer histories
-            histories = [p.history()[1] for p in probes]
-            min_len = min(len(h) for h in histories)
-            if min_len >= 2:
-                live_samples = np.column_stack([h[:min_len] for h in histories])
-                push_live_report(win, cfg, sim, geom, live_samples)
-            if not win.poll(sim, timeout_ms=0.0, redraw=True):
-                break
-        await asyncio.sleep(0.0)
-
-    sim.flush_probes(probes)
-    sphere_ticket = sim.eval_ntff_sphere(
-        ntff_probe, n_theta=SPHERE_N_THETA, n_phi=SPHERE_N_PHI, freq_indices=[0]
-    )
-    sim.flush()
-    final_samples = np.column_stack([p.wait_history()[1] for p in probes])
-    final_sphere = await sphere_ticket
+        final_samples = np.column_stack([p.wait_history()[1] for p in probes])
+        final_sphere = await sphere_ticket
     elapsed = time.perf_counter() - t0
 
     if save_scene_png is not None:
@@ -848,7 +849,7 @@ async def run_single_config(
     if win is not None and win.is_open:
         push_live_ntff(win, cfg, final_sphere, ntff_probe.center_cells)
         push_live_report(win, cfg, sim, geom, final_samples, final_result=result)
-        win.focus_tab("metrics")
+        win.focus_tab("overview")
         win.poll(sim, timeout_ms=0.0, redraw=True)
     return result, win
 

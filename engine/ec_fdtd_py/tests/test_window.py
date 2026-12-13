@@ -50,12 +50,17 @@ def _dock(win: ec_fdtd.Window, name: DockName) -> DockState:
     """One dock, read afresh (a direct `win.docks[...]` would let mypy narrow it across calls)."""
     return win.docks[name]
 
+
+def _view(win: ec_fdtd.Window) -> str:
+    """Active view, read afresh so mypy does not narrow `win.view` across mutating calls."""
+    return win.view
+
 def test_window_docks_tabs_report_and_camera() -> None:
     sim, geometry = _board()
     with _open_window(sim, geometry) as win:
         # Starts on Remote View with Overview on Right and Plots in Center.
         assert win.poll(sim)
-        assert win.view == "remote"
+        assert _view(win) == "remote"
         docks = win.docks
         assert set(docks) == {"left", "right", "bottom", "center"}
         assert docks["right"] == {"open": True, "active": "overview", "tabs": ["overview"]}
@@ -82,20 +87,20 @@ def test_window_docks_tabs_report_and_camera() -> None:
 
         # Focusing a Workbench tab switches to the Workbench view.
         win.focus_tab("geometry")
-        assert win.view == "workbench"
+        assert _view(win) == "workbench"
         assert _dock(win, "left") == {"open": True, "active": "geometry", "tabs": ["geometry", "layers"]}
         assert _dock(win, "right") == {"open": True, "active": "setup", "tabs": ["setup"]}
         assert _dock(win, "bottom")["tabs"] == []
 
         # Focusing Plots switches back to Remote View.
         win.focus_tab("plots")
-        assert win.view == "remote"
+        assert _view(win) == "remote"
         assert _dock(win, "center")["active"] == "plots"
         assert win.poll(sim)
 
         # Profiler tab is always available.
         win.set_view("profiler")
-        assert win.view == "profiler"
+        assert _view(win) == "profiler"
         assert win.poll(sim)
 
         with pytest.raises(ValueError, match="Invalid tab"):
@@ -107,7 +112,7 @@ def test_window_docks_tabs_report_and_camera() -> None:
 
         # The inspector toggle switches to Workbench and opens/closes the left dock on Geometry.
         win.focus_tab("layers")
-        assert win.view == "workbench"
+        assert _view(win) == "workbench"
         win.set_inspector(visible=False)
         assert not _dock(win, "left")["open"]
         win.set_inspector(visible=True)
@@ -120,9 +125,14 @@ def test_window_docks_tabs_report_and_camera() -> None:
             win.set_camera_view("top")  # type: ignore[arg-type]
 
         # Stepping while the window is open keeps it in step.
-        for _ in range(8):
-            sim.step()
-        sim.flush()
-        win.sync(sim)
+        with ec_fdtd.profile_session("window_test") as session:
+            assert session.name == "window_test"
+            assert session.active
+            for _ in range(8):
+                sim.step()
+            sim.flush()
+            win.sync(sim)
+            assert win.poll(sim)
+        assert not session.active
         assert win.poll(sim)
     assert not win.is_open

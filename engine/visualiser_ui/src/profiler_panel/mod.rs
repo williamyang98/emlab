@@ -144,13 +144,14 @@ impl Default for ProfilerPanel {
 
 impl ProfilerPanel {
     pub fn new() -> Self {
+        profiler::set_sessions_only(true);
         profiler::set_enabled(true);
         Self {
             live: ProfileHistory::new(DEFAULT_RETENTION_NS),
             captures: Captures::default(),
             selected: None,
             show_runs: true,
-            sessions_only: false,
+            sessions_only: true,
             timeline: TimelineView::default(),
             view: View::Timeline,
             span: Span::Visible,
@@ -167,6 +168,7 @@ impl ProfilerPanel {
     pub fn with_history(history: ProfileHistory) -> Self {
         let mut panel = Self::new();
         panel.set_recording(false);
+        panel.set_sessions_only(false);
         panel.live = history;
         panel
     }
@@ -271,14 +273,19 @@ impl ProfilerPanel {
     fn toolbar(&mut self, ui: &mut Ui) {
         ui.horizontal_wrapped(|ui| {
             let palette = Palette::of_ui(ui);
-            let record = if self.recording {
-                RichText::new("● Recording").color(palette.fail)
-            } else {
+            let record = if !self.recording {
                 RichText::new("○ Record")
+            } else if self.sessions_only && !profiler::is_enabled() {
+                RichText::new("● Armed (runs)").color(palette.warn)
+            } else {
+                RichText::new("● Recording").color(palette.fail)
             };
             if ui
                 .selectable_label(self.recording, record)
-                .on_hover_text("Turn the profiler on or off for the whole process")
+                .on_hover_text(
+                    "Turn the profiler on or off for the whole process (when 'Only during runs' \
+                     is active, stays armed until a run begins)",
+                )
                 .clicked()
             {
                 self.set_recording(!self.recording);

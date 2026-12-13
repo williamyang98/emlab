@@ -186,28 +186,29 @@ async def run_async_demo(
     offscreen_frames = 0
 
     try:
-        for start in range(0, len(pulse), chunk):
-            for v in pulse[start : start + chunk]:
-                sim.update_source(src, float(v))
-                sim.step()
-                sim.sample_probes(probes)
+        with ec_fdtd.profile_session("Microstrip Demo"):
+            for start in range(0, len(pulse), chunk):
+                for v in pulse[start : start + chunk]:
+                    sim.update_source(src, float(v))
+                    sim.step()
+                    sim.sample_probes(probes)
 
-            if start % 64 == 0:
-                target.clear(sim.stream())
-                sim.render(vol_renderer, target)
-                img = await target.read_to_cpu(sim.stream())
-                assert img.shape == (180, 320, 4)
-                offscreen_frames += 1
+                if start % 64 == 0:
+                    target.clear(sim.stream())
+                    sim.render(vol_renderer, target)
+                    img = await target.read_to_cpu(sim.stream())
+                    assert img.shape == (180, 320, 4)
+                    offscreen_frames += 1
 
+                sim.flush()
+                if win is not None and not win.poll(sim, timeout_ms=0.0, redraw=True):
+                    break
+                await asyncio.sleep(0.0)
+
+            sim.flush_probes(probes)
             sim.flush()
-            if win is not None and not win.poll(sim, timeout_ms=0.0, redraw=True):
-                break
-            await asyncio.sleep(0.0)
-
-        sim.flush_probes(probes)
-        sim.flush()
-        samples = [p.wait_history() for p in probes]
-        histories = [values for _, values in samples]
+            samples = [p.wait_history() for p in probes]
+            histories = [values for _, values in samples]
     finally:
         done = True
         await hb

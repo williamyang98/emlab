@@ -219,6 +219,9 @@ pub struct PhasedArray2dDriver {
     azim_plot_state: PolarPlotState,
     /// Set when a rebake replaced the simulation grid; reported once by `poll`.
     grid_replaced: bool,
+    /// Whether to automatically open a profiler session while the array is running/settling.
+    profile_runs: bool,
+    profile_session: Option<gpu_common::profiler::ProfileSession>,
 }
 
 impl PhasedArray2dDriver {
@@ -262,12 +265,25 @@ impl PhasedArray2dDriver {
             elev_plot_state: PolarPlotState::default(),
             azim_plot_state: PolarPlotState::default(),
             grid_replaced: false,
+            profile_runs: true,
+            profile_session: None,
         })
     }
 
     /// The GPU context the phased array simulation runs on.
     pub fn gpu_context(&self) -> &GpuContext {
         &self.ctx
+    }
+
+    /// Keeps a profiler session open while the array is running or waiting on NTFF readbacks.
+    fn sync_profile_session(&mut self) {
+        let active = self.profile_runs && (self.is_running || !self.pending_ntff.is_empty());
+        if !active {
+            self.profile_session = None;
+        } else if self.profile_session.is_none() {
+            let name = self.status().title;
+            self.profile_session = Some(gpu_common::profiler::session(name));
+        }
     }
 
     fn compute_settle_steps(freq_hz: f64, dt: f64) -> usize {
@@ -761,6 +777,7 @@ impl SimSource for PhasedArray2dDriver {
         if steps == 0 {
             return;
         }
+        self.sync_profile_session();
         let dt = self.sim.dt();
         let omega = 2.0 * PI * self.spec.freq_hz;
         let t_ramp = RAMP_CYCLES / self.spec.freq_hz;
@@ -830,8 +847,10 @@ impl SimSource for PhasedArray2dDriver {
     }
 
     fn poll(&mut self) -> SourceEvents {
+        let repaint = self.poll_ntff();
+        self.sync_profile_session();
         SourceEvents {
-            repaint: self.poll_ntff(),
+            repaint,
             grid_replaced: std::mem::take(&mut self.grid_replaced),
         }
     }
@@ -970,6 +989,13 @@ impl PhasedArray2dDriver {
                     && self.steps_until_auto_stop == 0
                 {
                     self.steps_until_auto_stop = self.settle_steps();
+                }
+                if ui
+                    .checkbox(&mut self.profile_runs, "Profile runs")
+                    .on_hover_text("Automatically start and stop the profiler while settling/running")
+                    .changed()
+                {
+                    self.sync_profile_session();
                 }
                 let status_hint = if self.is_running {
                     if self.auto_stop_on_settle {

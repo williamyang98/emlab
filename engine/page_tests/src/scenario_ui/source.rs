@@ -246,10 +246,11 @@ impl ScenarioDriver {
                 .is_some_and(|r| r.awaiting_final_readback)
     }
 
-    /// Keeps one profiler session open per run, so the profiler panel can keep each run's
-    /// capture (and, if asked, record only during runs). A suite opens one per scenario.
+    /// Keeps one profiler session open per run (when `profile_runs` is checked), so the profiler
+    /// panel can keep each run's capture and record only during runs. A suite opens one per
+    /// scenario.
     fn sync_profile_session(&mut self) {
-        let active = self.run_active();
+        let active = self.profile_runs && self.run_active();
         let current = self.profile_session.as_ref().map(|(id, _)| *id);
         if current.is_some() && (!active || current != Some(self.selected_id)) {
             self.profile_session = None;

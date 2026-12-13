@@ -46,13 +46,12 @@ impl SharedProfiler {
         self.show(!showing);
     }
 
-    /// Takes what the profiler recorded since the last call, once it has been started. Call
-    /// once per frame whichever view is showing, so a run profiled from the workspace is there
-    /// when the profiler is opened.
+    /// Takes what the profiler recorded since the last call, arming the panel on the first frame
+    /// so session-gated runs are captured even before the Profiler tab is opened. Call once per
+    /// frame whichever view is showing.
     pub fn collect(&self) {
-        if let Some(panel) = &mut self.state().panel {
-            panel.collect();
-        }
+        let mut state = self.state();
+        state.panel.get_or_insert_with(ProfilerPanel::new).collect();
     }
 
     /// Draws the panel, starting it if needed.
