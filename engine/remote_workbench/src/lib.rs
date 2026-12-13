@@ -6,10 +6,10 @@
 //! - **Remote View**: plots, tables, descriptions, info rows, and pass/fail metrics pushed by the
 //!   caller.
 //! - **Workbench**: live 3D/2D GPU fields together with the simulation setup, overlays, and
-//!   optional declared `SceneGeometry` (`RunningWindow::set_scene_geometry`).
+//!   optional declared `SceneGeometry` (`RemoteWindow::set_scene_geometry`).
 //! - **Profiler**: CPU/GPU timeline, flamegraph, and utilisation.
 //!
-//! `RunningWindow` and `PumpWindow` (on `winit`) host the window; `cargo run -p
+//! `RemoteWindow` and `PumpWindow` (on `winit`) host the window; `cargo run -p
 //! remote_workbench` runs a demo.
 
 pub mod window;
@@ -330,11 +330,11 @@ impl<D: WorkbenchPage + 'static> Drop for PumpWindow<D> {
 /// Wraps [`PumpWindow<RemoteViewer>`] and keeps setup metadata, step/time, field probe
 /// locations/sizes, current sources, PEC sheets, and lumped RLC overlays synchronized with the
 /// live simulation while never taking ownership of `sim`.
-pub struct RunningWindow {
+pub struct RemoteWindow {
     inner: PumpWindow<RemoteViewer>,
 }
 
-impl RunningWindow {
+impl RemoteWindow {
     pub fn open(
         ctx: &GpuContext,
         sim: &mut Simulation,
@@ -371,7 +371,7 @@ impl RunningWindow {
     }
 
     /// Attaches the declared scene and the mesh the displayed simulation was baked from (see
-    /// [`RunningSimDriver::set_scene_geometry`]); `None` detaches it.
+    /// [`RemoteViewer::set_scene_geometry`]); `None` detaches it.
     pub fn set_scene_geometry(&mut self, geometry: Option<Arc<SceneGeometry>>) -> anyhow::Result<()> {
         self.inner
             .with_driver_mut(|d| d.set_scene_geometry(geometry))

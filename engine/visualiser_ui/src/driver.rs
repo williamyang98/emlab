@@ -7,7 +7,7 @@ use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 use crate::{
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
-    report::{PolarPlotData, RadiationPattern3D, Report},
+    report::RadiationPattern3D,
     ui::{Actions, TabId, TabSpec, ViewId, ViewSpec},
 };
 
@@ -36,9 +36,8 @@ pub struct SourceEvents {
 /// Where the workbench's fields come from: a simulation, or a snapshot of one.
 ///
 /// Implement only [`Self::field_data`] and [`Self::status`] for a read-only view. Everything
-/// the source can also describe — its setup overlay, a report of metrics and plots, a radiation
-/// pattern, a declared scene — the shell shows in its own Setup, Metrics and Plots tabs and in
-/// the 3D scene's layers, so a source needs no UI code of its own.
+/// the source can also describe — its setup overlay, a radiation pattern, a declared scene — the
+/// shell shows in its Workbench tab (`Setup`, `Geometry`, `Layers`) and in the 3D scene's layers.
 pub trait SimSource {
     fn field_data(&self) -> FieldData;
     fn status(&self) -> SourceStatus;
@@ -64,17 +63,6 @@ pub trait SimSource {
     /// cell.
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
         None
-    }
-
-    /// Diagnostics for the Metrics tab (summary, info rows, metric checks) and the Plots tab
-    /// (its cartesian plots).
-    fn report(&self) -> Option<&Report> {
-        None
-    }
-
-    /// Polar plots, shown in the Plots tab after the report's cartesian plots.
-    fn polar_plots(&self) -> &[PolarPlotData] {
-        &[]
     }
 
     /// Starts or pauses stepping. Ignored unless [`SourceStatus::can_step`].

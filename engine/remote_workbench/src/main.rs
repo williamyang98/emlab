@@ -1,7 +1,7 @@
 //! Standalone demo binary for `remote_workbench`.
 //!
 //! Builds a sample 3D FR-4 microstrip simulation with PEC sheets, a 50-ohm lumped load, a current
-//! source, and labeled field probes, then steps it live inside [`RunningWindow`] showcasing all
+//! source, and labeled field probes, then steps it live inside [`RemoteWindow`] showcasing all
 //! three standardised page tabs (`[Remote View, Workbench, Profiler]`).
 
 use std::time::{Duration, Instant};
@@ -18,7 +18,7 @@ use ec_fdtd_3d::{
 use gpu_common::primitives::Axis3D;
 use ndarray::s;
 use remote_workbench::{
-    LaunchOptions, RunningWindow, init_wgpu_blocking,
+    LaunchOptions, RemoteWindow, init_wgpu_blocking,
     visualiser_ui::report::{
         DescriptionSection, InfoRow, PlotData, PlotSeries, Report, TableData,
     },
@@ -101,7 +101,7 @@ fn main() -> anyhow::Result<()> {
         suggested_z_slice: Some(z_gnd + 2),
         ..Default::default()
     };
-    let mut win = RunningWindow::open(&ctx, &mut sim, options)?;
+    let mut win = RemoteWindow::open(&ctx, &mut sim, options)?;
 
     let dt_ns = sim.dt() * 1e9;
     let mut excitation_pts: Vec<[f64; 2]> = Vec::new();

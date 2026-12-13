@@ -25,8 +25,9 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
 | `engine/page_phased_array_2d` | Workbench page that steers a 2D patch array live |
+| `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the `page_*` crates |
-| `engine/visualise_running` | Native window for a running simulation, used by the Python bindings |
+| `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
 | `engine/ec_fdtd_py` | Python / NumPy bindings (the `ec_fdtd` package) |
 | `engine/electrostatic_3d` | Placeholder for an electrostatic solver; empty for now |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
@@ -75,7 +76,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly, or Safari 18+.
 
 ```bash
 cargo run --release -p workbench_app    # the workbench (Tests and Phased Array 2D pages)
-cargo run -p visualise_running          # the standalone running-simulation window demo
+cargo run -p remote_workbench           # the standalone remote workbench window demo
 
 cargo test                              # everything
 cargo test -p ec_fdtd_scenarios         # the RF validation suite
@@ -104,7 +105,7 @@ loading screen shows the error.
 
 `import ec_fdtd` loads a compiled extension, so build it into the venv first, and again after
 any Rust change in `ec_fdtd_py` or the crates it uses (`ec_fdtd_3d`, `gpu_common`,
-`visualiser_ui`, `visualise_running`):
+`visualiser_ui`, `page_remote`, `remote_workbench`):
 
 ```bash
 python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml            # debug

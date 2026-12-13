@@ -18,7 +18,7 @@ struct State {
 ///
 /// The profiler is process-wide, so a host with several pages gives each page's
 /// [`crate::app::VisualiserUi`] a clone of one handle: every page then shows the same panel,
-/// and the Workspace / Profiler choice carries over between pages.
+/// and the Workbench / Profiler choice carries over between pages.
 #[derive(Clone, Default)]
 pub struct SharedProfiler(Arc<Mutex<State>>);
 

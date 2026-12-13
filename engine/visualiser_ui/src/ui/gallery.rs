@@ -36,6 +36,32 @@ impl Default for StyleGallery {
 }
 
 impl StyleGallery {
+    /// Toggles the floating style gallery window on `shortcut` and draws it while open.
+    pub fn window_ui(
+        slot: &mut Option<Self>,
+        ctx: &egui::Context,
+        shortcut: &egui::KeyboardShortcut,
+    ) {
+        if ctx.input_mut(|i| i.consume_shortcut(shortcut)) {
+            *slot = match slot {
+                Some(_) => None,
+                None => Some(Self::default()),
+            };
+        }
+        let Some(gallery) = slot else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Style gallery")
+            .open(&mut open)
+            .default_size([960.0, 720.0])
+            .vscroll(true)
+            .show(ctx, |ui| gallery.ui(ui));
+        if !open {
+            *slot = None;
+        }
+    }
+
     /// Draws the gallery twice, dark on the left and light on the right.
     pub fn ui(&mut self, ui: &mut Ui) {
         ui.columns(2, |columns| {

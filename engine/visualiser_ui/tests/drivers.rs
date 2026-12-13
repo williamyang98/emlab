@@ -250,7 +250,7 @@ fn frame_labels<D: WorkbenchPage>(
 }
 
 #[pollster::test]
-async fn profiler_tab_replaces_the_workspace_while_the_run_continues() {
+async fn profiler_tab_replaces_the_workbench_while_the_run_continues() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let sim = build_dipole_sim(ctx, &compact_dipole_cfg());

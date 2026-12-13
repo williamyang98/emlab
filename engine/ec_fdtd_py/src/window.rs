@@ -6,7 +6,7 @@ use pyo3::{
     types::{PyDict, PySequence},
 };
 use remote_workbench::{
-    LaunchOptions, RunningWindow,
+    LaunchOptions, RemoteWindow,
     page_remote::REMOTE_VIEW,
     visualiser_ui::{
         geometry_inspector::SceneGeometry,
@@ -89,11 +89,11 @@ fn extract_plot_series(series_obj: &Bound<'_, PySequence>) -> PyResult<Vec<PlotS
 /// alongside your own stepping loop, `asyncio`, or `FieldStreamer`.
 #[pyclass(name = "Window", module = "ec_fdtd._ec_fdtd", unsendable)]
 pub struct PyWindow {
-    inner: Option<RunningWindow>,
+    inner: Option<RemoteWindow>,
 }
 
 impl PyWindow {
-    fn win_mut(&mut self) -> PyResult<&mut RunningWindow> {
+    fn win_mut(&mut self) -> PyResult<&mut RemoteWindow> {
         self.inner
             .as_mut()
             .ok_or_else(|| PyRuntimeError::new_err("Window has already been closed"))
@@ -125,7 +125,7 @@ impl PyWindow {
             suggested_z_slice,
         };
         let ctx = sim.sim().context().clone();
-        let mut win = RunningWindow::open(&ctx, sim.sim_mut(), options)
+        let mut win = RemoteWindow::open(&ctx, sim.sim_mut(), options)
             .map_err(|e| PyRuntimeError::new_err(e.to_string()))?;
         if let Some(g) = &geometry {
             win.set_scene_geometry(Some(scene_geometry(py, g)))
@@ -248,9 +248,8 @@ impl PyWindow {
         Ok(())
     }
 
-    /// Opens the view and dock holding `tab` and selects it: `"overview"` (or `"metrics"`),
-    /// `"plots"`, `"tables"` (in Remote View), or `"setup"`, `"geometry"`, `"layers"` (in
-    /// Workbench).
+    /// Opens the view and dock holding `tab` and selects it: `"overview"`, `"plots"`,
+    /// `"tables"` (in Remote View), or `"setup"`, `"geometry"`, `"layers"` (in Workbench).
     fn focus_tab(&mut self, tab: &str) -> PyResult<()> {
         let id = parse_tab(tab)?;
         self.win_mut()?.focus_tab(id);
@@ -323,7 +322,7 @@ impl PyWindow {
 
     #[getter]
     fn is_open(&self) -> bool {
-        self.inner.as_ref().is_some_and(RunningWindow::is_open)
+        self.inner.as_ref().is_some_and(RemoteWindow::is_open)
     }
 
     fn set_title(&mut self, title: &str) -> PyResult<()> {

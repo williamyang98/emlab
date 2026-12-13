@@ -123,24 +123,7 @@ pub struct WorkbenchApp {
 impl WorkbenchApp {
     /// Toggles the style gallery on [`GALLERY_SHORTCUT`] and draws it while open.
     fn gallery_ui(&mut self, ctx: &egui::Context) {
-        if ctx.input_mut(|i| i.consume_shortcut(&GALLERY_SHORTCUT)) {
-            self.gallery = match self.gallery {
-                Some(_) => None,
-                None => Some(StyleGallery::default()),
-            };
-        }
-        let Some(gallery) = &mut self.gallery else {
-            return;
-        };
-        let mut open = true;
-        egui::Window::new("Style gallery")
-            .open(&mut open)
-            .default_size([960.0, 720.0])
-            .vscroll(true)
-            .show(ctx, |ui| gallery.ui(ui));
-        if !open {
-            self.gallery = None;
-        }
+        StyleGallery::window_ui(&mut self.gallery, ctx, &GALLERY_SHORTCUT);
     }
 
     pub fn new(initial_page: PageId, route_handle: RouteHandle, show_native_tabs: bool) -> Self {

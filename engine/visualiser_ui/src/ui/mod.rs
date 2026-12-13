@@ -7,7 +7,6 @@
 //! strips, so every workbench page looks and behaves the same.
 
 pub mod actions;
-pub mod builtin_tabs;
 pub mod chrome;
 pub mod dock;
 pub mod gallery;
@@ -16,10 +15,10 @@ pub mod metrics;
 pub mod overlay_controls;
 pub mod plots;
 pub mod shell;
+pub mod standard_tabs;
 pub mod theme;
 
 pub use actions::{Action, Actions};
-pub use builtin_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
 pub use chrome::{card, chip, section_header, tab, tab_bar, toolbar_group};
 pub use dock::{Dock, DockLayout, TabId, TabSpec, ViewId, ViewSpec, dock_label};
 pub use gallery::StyleGallery;
@@ -28,6 +27,7 @@ pub use metrics::{MetricRow, metrics_table, overall_badge};
 pub use overlay_controls::{overlay_inspector, overlay_menu};
 pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
 pub use shell::{CAMERA_VIEWS, camera_bar, playback_bar};
+pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
     progress_bar, series, slider, theme_picker, tone_button, tone_label, tone_text, with_alpha,

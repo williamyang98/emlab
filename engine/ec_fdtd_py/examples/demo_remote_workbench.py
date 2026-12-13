@@ -18,10 +18,10 @@ Demonstrates using the optional live running-simulation workbench alongside a Py
     how `VolumeRenderer` + `RenderTarget` work identically with or without an active `Window`).
 
 Run from the repository root:
-    python engine/ec_fdtd_py/examples/demo_running_visualiser.py
-    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --mesh --no-wait
-    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --no-geometry
-    python engine/ec_fdtd_py/examples/demo_running_visualiser.py --headless
+    python engine/ec_fdtd_py/examples/demo_remote_workbench.py
+    python engine/ec_fdtd_py/examples/demo_remote_workbench.py --mesh --no-wait
+    python engine/ec_fdtd_py/examples/demo_remote_workbench.py --no-geometry
+    python engine/ec_fdtd_py/examples/demo_remote_workbench.py --headless
 """
 
 from __future__ import annotations

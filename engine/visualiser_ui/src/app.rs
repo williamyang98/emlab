@@ -335,26 +335,8 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     fn standalone_gallery_ui(&mut self, ctx: &egui::Context) {
-        if !self.standalone_chrome {
-            return;
-        }
-        if ctx.input_mut(|i| i.consume_shortcut(&GALLERY_SHORTCUT)) {
-            self.gallery = match self.gallery {
-                Some(_) => None,
-                None => Some(StyleGallery::default()),
-            };
-        }
-        let Some(gallery) = &mut self.gallery else {
-            return;
-        };
-        let mut open = true;
-        egui::Window::new("Style gallery")
-            .open(&mut open)
-            .default_size([960.0, 720.0])
-            .vscroll(true)
-            .show(ctx, |ui| gallery.ui(ui));
-        if !open {
-            self.gallery = None;
+        if self.standalone_chrome {
+            StyleGallery::window_ui(&mut self.gallery, ctx, &GALLERY_SHORTCUT);
         }
     }
 

@@ -161,6 +161,14 @@ impl RemoteViewer {
         self.report = report;
     }
 
+    pub fn report(&self) -> Option<&Report> {
+        (!self.report.is_empty()).then_some(&self.report)
+    }
+
+    pub fn polar_plots(&self) -> &[PolarPlotData] {
+        &self.polar_plots
+    }
+
     pub fn report_data(&self) -> &Report {
         &self.report
     }
@@ -272,14 +280,6 @@ impl SimSource for RemoteViewer {
 
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
         self.geometry.clone()
-    }
-
-    fn report(&self) -> Option<&Report> {
-        (!self.report.is_empty()).then_some(&self.report)
-    }
-
-    fn polar_plots(&self) -> &[PolarPlotData] {
-        &self.polar_plots
     }
 
     fn poll(&mut self) -> SourceEvents {
