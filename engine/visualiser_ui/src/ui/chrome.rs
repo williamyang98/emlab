@@ -77,6 +77,35 @@ pub fn tab_bar<R>(ui: &mut Ui, add_tabs: impl FnOnce(&mut Ui) -> R) -> InnerResp
     inner
 }
 
+/// A row of [`tab`]s on the left and auxiliary controls on the right, over a full-width hairline.
+/// Reserves space for the right side first so it never overlaps the tabs or a scrollable strip.
+pub fn tab_bar_sides(
+    ui: &mut Ui,
+    add_left: impl FnOnce(&mut Ui),
+    add_right: impl FnOnce(&mut Ui),
+) {
+    let hairline = ui.painter().add(Shape::Noop);
+    let (left_bottom, right_bottom) = egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            add_left(ui);
+            ui.min_rect().bottom()
+        },
+        |ui| {
+            add_right(ui);
+            ui.min_rect().bottom()
+        },
+    );
+    let pal = Palette::of_ui(ui);
+    let y = left_bottom.max(right_bottom) - 0.5;
+    ui.painter().set(
+        hairline,
+        Shape::hline(ui.max_rect().x_range(), y, Stroke::new(1.0, pal.border)),
+    );
+    ui.add_space(4.0);
+}
+
 /// A small muted, upper-case heading for a group of controls.
 pub fn section_header(ui: &mut Ui, text: &str) -> Response {
     let pal = Palette::of_ui(ui);

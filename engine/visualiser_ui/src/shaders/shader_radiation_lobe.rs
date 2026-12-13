@@ -41,8 +41,7 @@ pub struct LobeUniforms {
 }
 
 /// Reusable WGPU pipelines and offscreen `Depth32Float` + color target cache for
-/// `shaders/shader_radiation_lobe.wgsl`, shared by both [`crate::layers::Lobe3DLayer`] and
-/// [`crate::lobe_viewer::RadiationLobeViewer`].
+/// `shaders/shader_radiation_lobe.wgsl`, used by [`crate::layers::Lobe3DLayer`].
 pub struct ShaderRadiationLobe {
     device: wgpu::Device,
     target_format: wgpu::TextureFormat,

@@ -18,10 +18,8 @@ use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
 
 use crate::{
     camera::{CameraView, PhysicalView},
-    ec_fdtd_3d_viewer::Quantity,
     frame::WorldFrame,
-    layers::{SceneComposer, SceneLayer},
-    lobe_viewer::LobeScaleMode,
+    layers::{LobeScaleMode, Quantity, SceneComposer, SceneLayer},
     overlays::{OverlayVisibility, SceneOverlay},
     report::RadiationPattern3D,
     shaders::shader_scene_blit::ShaderSceneBlit,
@@ -344,16 +342,22 @@ impl SceneViewport {
                 .corner_radius(3.0)
                 .inner_margin(egui::Margin::symmetric(5, 4))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        let mut vis = composer.layers[idx].visible();
-                        if ui.checkbox(&mut vis, "").changed() {
-                            composer.layers[idx].set_visible(vis);
-                        }
-                        let name = composer.layers[idx].name();
-                        if ui.selectable_label(is_selected, name).clicked() {
-                            self.selected_layer_idx = idx;
-                        }
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Sides::new().shrink_left().truncate().show(
+                        ui,
+                        |ui| {
+                            let mut vis = composer.layers[idx].visible();
+                            if ui.checkbox(&mut vis, "").changed() {
+                                composer.layers[idx].set_visible(vis);
+                            }
+                            let name = composer.layers[idx].name();
+                            if ui
+                                .add(egui::Button::selectable(is_selected, name).truncate())
+                                .clicked()
+                            {
+                                self.selected_layer_idx = idx;
+                            }
+                        },
+                        |ui| {
                             if ui
                                 .add_enabled(
                                     idx > 0,
@@ -374,8 +378,8 @@ impl SceneViewport {
                             {
                                 move_up = Some(idx);
                             }
-                        });
-                    });
+                        },
+                    );
 
                     // Compact per-layer opacity slider
                     let mut op = composer.layers[idx].opacity();

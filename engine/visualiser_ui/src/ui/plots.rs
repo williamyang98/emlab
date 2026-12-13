@@ -32,20 +32,24 @@ impl PlotItem<'_> {
 /// [`tab_bar`](super::chrome::tab_bar) for the hairline underneath.
 pub fn tab_strip<'a>(
     ui: &mut Ui,
+    id_salt: impl AsIdSalt,
     titles: impl IntoIterator<Item = &'a str>,
     selected: &mut usize,
     active: bool,
 ) -> bool {
-    egui::ScrollArea::horizontal().id_salt("plot_tab_strip").show(ui, |ui| {
-        let mut clicked = false;
-        for (idx, title) in titles.into_iter().enumerate() {
-            if tab(ui, active && *selected == idx, title).clicked() {
-                *selected = idx;
-                clicked = true;
+    egui::ScrollArea::horizontal()
+        .id_salt(id_salt)
+        .show(ui, |ui| {
+            let mut clicked = false;
+            for (idx, title) in titles.into_iter().enumerate() {
+                if tab(ui, active && *selected == idx, title).clicked() {
+                    *selected = idx;
+                    clicked = true;
+                }
             }
-        }
-        clicked
-    }).inner
+            clicked
+        })
+        .inner
 }
 
 /// Line chart of `plot`, filling the available height. Dashed series draw dashed.
@@ -85,7 +89,7 @@ pub fn plot_view(
 /// Tab strip over `items` and the selected plot below it, or `empty_hint` when there are none.
 pub fn plot_tabs(
     ui: &mut Ui,
-    id_salt: impl AsIdSalt,
+    id_salt: impl AsIdSalt + Copy,
     items: &[PlotItem<'_>],
     selected: &mut usize,
     polar: &mut PolarPlotState,
@@ -101,7 +105,13 @@ pub fn plot_tabs(
         *selected = 0;
     }
     tab_bar(ui, |ui| {
-        tab_strip(ui, items.iter().map(PlotItem::title), selected, true);
+        tab_strip(
+            ui,
+            (id_salt, "tab_strip"),
+            items.iter().map(PlotItem::title),
+            selected,
+            true,
+        );
     });
     plot_view(ui, id_salt, items[*selected], polar);
 }

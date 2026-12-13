@@ -169,14 +169,6 @@ impl RemoteViewer {
         &self.polar_plots
     }
 
-    pub fn report_data(&self) -> &Report {
-        &self.report
-    }
-
-    pub fn report_data_mut(&mut self) -> &mut Report {
-        &mut self.report
-    }
-
     pub fn set_summary(&mut self, summary: impl Into<String>) {
         self.report.summary = summary.into();
     }

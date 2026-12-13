@@ -6,8 +6,7 @@ use ec_fdtd_3d::{DiscreteScene, RenderTarget, SourceSpec};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use visualiser_ui::{
     camera::Camera3D,
-    ec_fdtd_3d_viewer::Quantity,
-    layers::{Slice3DLayer, VolumeLayer},
+    layers::{Quantity, Slice3DLayer, VolumeLayer},
 };
 
 fn non_background_pixels(pixels: &[u8], bg: [u8; 3]) -> usize {

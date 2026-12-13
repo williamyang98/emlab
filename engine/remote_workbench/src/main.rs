@@ -122,7 +122,7 @@ fn main() -> anyhow::Result<()> {
             }
             sim.flush();
 
-            if step_idx % 8 == 0 {
+            if step_idx.is_multiple_of(8) {
                 let peak_i = excitation_pts
                     .iter()
                     .map(|p| p[1].abs())

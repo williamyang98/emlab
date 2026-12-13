@@ -8,14 +8,6 @@ use super::chrome::toolbar_group;
 use super::theme::{Tone, icon_text, icons, tone_button};
 use crate::{camera::CameraView, driver::SourceStatus};
 
-/// Every standard camera view, in menu order.
-pub const CAMERA_VIEWS: [CameraView; 4] = [
-    CameraView::Iso,
-    CameraView::Axis(Axis3D::X),
-    CameraView::Axis(Axis3D::Y),
-    CameraView::Axis(Axis3D::Z),
-];
-
 /// Start/Stop, Step and Reset as one segmented group, then steps-per-frame, shown only for what
 /// `status` allows.
 pub fn playback_bar(

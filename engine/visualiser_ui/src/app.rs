@@ -562,81 +562,86 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     fn render_menu_bar(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+        let standalone_chrome = self.standalone_chrome;
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
-                let page_views = self.driver.views();
-                let showing_profiler = self.profiler.showing();
-                let current = self.view();
-                let mut picked = None;
-                for v in &page_views {
-                    let tab = ui::tab(
-                        ui,
-                        !showing_profiler && current == v.id,
-                        ui::icon_text(v.icon, v.title.as_str()),
-                    );
-                    let tab = if v.hover.is_empty() {
-                        tab
-                    } else {
-                        tab.on_hover_text(&v.hover)
-                    };
-                    if tab.clicked() {
-                        picked = Some(v.id);
-                    }
-                }
-                if ui::tab(
+                egui::Sides::new().shrink_left().show(
                     ui,
-                    !showing_profiler && current == ViewId::WORKBENCH,
-                    ui::icon_text(ui::icons::ICON_DASHBOARD, "Workbench"),
-                )
-                .on_hover_text("The simulation's 3D scene, geometry, layers and setup")
-                .clicked()
-                {
-                    picked = Some(ViewId::WORKBENCH);
-                }
-                if let Some(view) = picked {
-                    self.view = view;
-                    self.profiler.show(false);
-                }
-
-                let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
-                if ui::tab(
-                    ui,
-                    showing_profiler,
-                    ui::icon_text(ui::icons::ICON_SPEED, "Profiler"),
-                )
-                .on_hover_text(format!(
-                    "CPU and GPU time on one timeline, a flamegraph, and why the GPU sat \
-                         idle: {shortcut}"
-                ))
-                .clicked()
-                {
-                    self.profiler.show(true);
-                }
-
-                if !showing_profiler {
-                    ui.separator();
-                    self.driver.menu_ui(ui, actions);
-                    ui.menu_button("Panels", |ui| {
-                        let view = self.view();
-                        let tabs = in_view(&self.tabs(), view);
-                        for dock in Dock::ALL {
-                            let Some(label) = dock_label(&tabs, dock) else {
-                                continue;
+                    |ui| {
+                        let page_views = self.driver.views();
+                        let showing_profiler = self.profiler.showing();
+                        let current = self.view();
+                        let mut picked = None;
+                        for v in &page_views {
+                            let tab = ui::tab(
+                                ui,
+                                !showing_profiler && current == v.id,
+                                ui::icon_text(v.icon, v.title.as_str()),
+                            );
+                            let tab = if v.hover.is_empty() {
+                                tab
+                            } else {
+                                tab.on_hover_text(&v.hover)
                             };
-                            let mut open = self.layout(view).is_open(dock);
-                            let text = format!("{}: {label}", dock.name());
-                            if ui.checkbox(&mut open, text).changed() {
-                                actions.push(Action::ShowDock(dock, open));
+                            if tab.clicked() {
+                                picked = Some(v.id);
                             }
                         }
-                    });
-                }
+                        if ui::tab(
+                            ui,
+                            !showing_profiler && current == ViewId::WORKBENCH,
+                            ui::icon_text(ui::icons::ICON_DASHBOARD, "Workbench"),
+                        )
+                        .on_hover_text("The simulation's 3D scene, geometry, layers and setup")
+                        .clicked()
+                        {
+                            picked = Some(ViewId::WORKBENCH);
+                        }
+                        if let Some(view) = picked {
+                            self.view = view;
+                            self.profiler.show(false);
+                        }
 
-                if self.standalone_chrome {
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui::theme_picker(ui);
-                    });
-                }
+                        let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
+                        if ui::tab(
+                            ui,
+                            showing_profiler,
+                            ui::icon_text(ui::icons::ICON_SPEED, "Profiler"),
+                        )
+                        .on_hover_text(format!(
+                            "CPU and GPU time on one timeline, a flamegraph, and why the GPU sat \
+                             idle: {shortcut}"
+                        ))
+                        .clicked()
+                        {
+                            self.profiler.show(true);
+                        }
+
+                        if !showing_profiler {
+                            ui.separator();
+                            self.driver.menu_ui(ui, actions);
+                            ui.menu_button("Panels", |ui| {
+                                let view = self.view();
+                                let tabs = in_view(&self.tabs(), view);
+                                for dock in Dock::ALL {
+                                    let Some(label) = dock_label(&tabs, dock) else {
+                                        continue;
+                                    };
+                                    let mut open = self.layout(view).is_open(dock);
+                                    let text = format!("{}: {label}", dock.name());
+                                    if ui.checkbox(&mut open, text).changed() {
+                                        actions.push(Action::ShowDock(dock, open));
+                                    }
+                                }
+                            });
+                        }
+                    },
+                    |ui| {
+                        if standalone_chrome {
+                            ui::theme_picker(ui);
+                        }
+                    },
+                );
             });
         });
     }

@@ -6,7 +6,7 @@ use super::{
     chrome::{card, section_header, tab_bar},
     info::{data_table, info_grid, sim_setup_grid},
     metrics::{MetricRow, metrics_table, overall_badge},
-    overlay_controls::overlay_inspector,
+    overlay_inspector,
     plots::{PlotItem, plot_tabs, tab_strip},
 };
 use crate::{
@@ -55,17 +55,17 @@ pub fn metrics_tab(ui: &mut Ui, report: &Report) {
             let metrics = &report.metrics;
             if !report.summary.is_empty() || !report.info.is_empty() || !metrics.is_empty() {
                 card(ui, None, |ui| {
-                    ui.horizontal(|ui| {
-                        section_header(ui, "Diagnostics");
-                        if !metrics.is_empty() {
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    overall_badge(ui, metrics.iter().map(|m| m.status));
-                                },
-                            );
-                        }
-                    });
+                    egui::Sides::new().shrink_left().show(
+                        ui,
+                        |ui| {
+                            section_header(ui, "Diagnostics");
+                        },
+                        |ui| {
+                            if !metrics.is_empty() {
+                                overall_badge(ui, metrics.iter().map(|m| m.status));
+                            }
+                        },
+                    );
                     if !report.summary.is_empty() {
                         ui.label(&report.summary);
                     }
@@ -113,6 +113,7 @@ pub fn tables_tab(ui: &mut Ui, tables: &[TableData], selected: &mut usize) {
         tab_bar(ui, |ui| {
             tab_strip(
                 ui,
+                "workbench:tables_tab_strip",
                 tables.iter().map(|t| t.title.as_str()),
                 selected,
                 true,

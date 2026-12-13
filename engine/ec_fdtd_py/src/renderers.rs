@@ -8,9 +8,7 @@ use pyo3::{
 };
 use remote_workbench::visualiser_ui::{
     camera::Camera3D,
-    ec_fdtd_3d_viewer::Quantity,
-    layers::{Lobe3DLayer, OverlayLayer, Slice3DLayer, VolumeLayer},
-    lobe_viewer::LobeScaleMode,
+    layers::{Lobe3DLayer, LobeScaleMode, OverlayLayer, Quantity, Slice3DLayer, VolumeLayer},
     overlays::SceneOverlay,
     report::RadiationPattern3D,
 };

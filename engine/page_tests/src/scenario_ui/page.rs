@@ -68,23 +68,28 @@ impl ScenarioDriver {
             self.selected_plot_idx = 0;
         }
 
-        ui::tab_bar(ui, |ui| {
-            ui.strong(self.selected_id.label());
-            ui.add_space(10.0);
-            let titles = self.last_report.plots.iter().map(|p| p.title.as_str());
-            let polar_titles = self.last_polar_plots.iter().map(|p| p.title.as_str());
-            ui::tab_strip(
-                ui,
-                titles.chain(polar_titles),
-                &mut self.selected_plot_idx,
-                true,
-            );
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        let samples = self.recorded_samples();
+        ui::tab_bar_sides(
+            ui,
+            |ui| {
+                ui.strong(self.selected_id.label());
+                ui.add_space(10.0);
+                let titles = self.last_report.plots.iter().map(|p| p.title.as_str());
+                let polar_titles = self.last_polar_plots.iter().map(|p| p.title.as_str());
+                ui::tab_strip(
+                    ui,
+                    "scenario_plots_tab_strip",
+                    titles.chain(polar_titles),
+                    &mut self.selected_plot_idx,
+                    true,
+                );
+            },
+            |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 ui::overall_badge(ui, self.last_report.metrics.iter().map(|m| m.status));
-                ui.weak(format!("{} samples", self.recorded_samples()));
-            });
-        });
+                ui.weak(format!("{samples} samples"));
+            },
+        );
 
         let id_salt = format!("scenario_plot:{:?}", self.selected_id);
         let idx = self.selected_plot_idx;

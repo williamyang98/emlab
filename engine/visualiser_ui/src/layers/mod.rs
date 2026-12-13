@@ -15,7 +15,7 @@ pub mod yee_grid;
 
 pub use csg_geom::CsgGeomLayer;
 pub use gizmo::GizmoLayer;
-pub use lobe_3d::Lobe3DLayer;
+pub use lobe_3d::{Lobe3DLayer, LobeScaleMode};
 pub use overlay::OverlayLayer;
 pub use slice_3d::Slice3DLayer;
 pub use volume::VolumeLayer;
@@ -26,7 +26,80 @@ use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, FdtdResult, FieldRenderShader, MeshReport, TextureSpec,
     grid::FieldData,
 };
-use gpu_common::GpuStream;
+use gpu_common::{
+    GpuStream,
+    ndgpuarray::NdGpuArray,
+    primitives::{Axis3D, HasAxis3D, Topology3D},
+};
+
+/// User-facing field quantity. The layers convert this to a shader-facing [`Topology3D`] plus
+/// the shader/buffer that knows how to obtain the value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Quantity {
+    Voltage,
+    FaceCurrent,
+    EdgeCurrent,
+    EpsilonR,
+    SigmaK,
+    MuR,
+}
+
+impl Quantity {
+    pub const ALL: [Self; 6] = [
+        Self::Voltage,
+        Self::FaceCurrent,
+        Self::EdgeCurrent,
+        Self::EpsilonR,
+        Self::SigmaK,
+        Self::MuR,
+    ];
+
+    pub fn topology(self, axis: Axis3D) -> Topology3D {
+        match self {
+            Self::Voltage | Self::EdgeCurrent => axis.edge_topology(),
+            Self::FaceCurrent => axis.face_topology(),
+            Self::EpsilonR | Self::SigmaK | Self::MuR => Topology3D::Cell,
+        }
+    }
+
+    pub fn uses_axis(self) -> bool {
+        !matches!(self, Self::EpsilonR | Self::SigmaK | Self::MuR)
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Voltage => "Voltage (E)",
+            Self::FaceCurrent => "Face Current (H)",
+            Self::EdgeCurrent => "Edge Current (J)",
+            Self::EpsilonR => "Permittivity (εr)",
+            Self::SigmaK => "Conductivity (σ)",
+            Self::MuR => "Permeability (μr)",
+        }
+    }
+
+    pub fn is_direct(self) -> bool {
+        !matches!(self, Self::EdgeCurrent)
+    }
+
+    pub fn cell_array(self, data: &FieldData) -> Option<&NdGpuArray<f32, 3>> {
+        match self {
+            Self::EpsilonR => Some(&data.epsilon_r),
+            Self::SigmaK => Some(&data.sigma_k),
+            Self::MuR => Some(&data.mu_r),
+            _ => None,
+        }
+    }
+
+    /// Buffer for quantities that can be read directly by a topology shader.
+    pub fn direct_data(self, data: &FieldData, axis: Axis3D) -> Option<&NdGpuArray<f32, 3>> {
+        match self {
+            Self::Voltage => Some(data.voltage.get_axis(axis)),
+            Self::FaceCurrent => Some(data.current.get_axis(axis)),
+            Self::EpsilonR | Self::SigmaK | Self::MuR => self.cell_array(data),
+            Self::EdgeCurrent => None,
+        }
+    }
+}
 
 use crate::{
     camera::Camera3D,
@@ -464,5 +537,33 @@ impl FieldRenderShader for SceneComposer {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn quantity_maps_to_shader_topology() {
+        let topology = |quantity: Quantity, axis: Axis3D| quantity.topology(axis);
+
+        assert_eq!(topology(Quantity::Voltage, Axis3D::X), Topology3D::EdgeX);
+        assert_eq!(topology(Quantity::Voltage, Axis3D::Y), Topology3D::EdgeY);
+        assert_eq!(topology(Quantity::Voltage, Axis3D::Z), Topology3D::EdgeZ);
+        assert_eq!(topology(Quantity::FaceCurrent, Axis3D::X), Topology3D::FaceX);
+        assert_eq!(topology(Quantity::FaceCurrent, Axis3D::Y), Topology3D::FaceY);
+        assert_eq!(topology(Quantity::FaceCurrent, Axis3D::Z), Topology3D::FaceZ);
+        assert_eq!(topology(Quantity::EdgeCurrent, Axis3D::X), Topology3D::EdgeX);
+        assert_eq!(topology(Quantity::EdgeCurrent, Axis3D::Y), Topology3D::EdgeY);
+        assert_eq!(topology(Quantity::EdgeCurrent, Axis3D::Z), Topology3D::EdgeZ);
+        assert_eq!(topology(Quantity::EpsilonR, Axis3D::Z), Topology3D::Cell);
+        assert_eq!(topology(Quantity::SigmaK, Axis3D::X), Topology3D::Cell);
+        assert_eq!(topology(Quantity::MuR, Axis3D::Y), Topology3D::Cell);
+
+        assert!(Quantity::Voltage.uses_axis());
+        assert!(!Quantity::MuR.uses_axis());
+        assert!(!Quantity::EdgeCurrent.is_direct());
+        assert!(Quantity::EpsilonR.is_direct());
     }
 }

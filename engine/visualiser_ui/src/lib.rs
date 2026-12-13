@@ -24,7 +24,7 @@
 //! outlines, mesh colour modes, cutaways, the selection's `MeshReport` trace, the hovered cell,
 //! and the equivalent circuit's R, C and L read back from a bake.
 //!
-//! Also here: `SceneViewport`, `RadiationLobeViewer`, polar plots (drawing `sim_report` data),
+//! Also here: `SceneViewport`, polar plots (drawing `sim_report` data),
 //! `SceneOverlay` and the theme. All visualisation shaders live in `shaders/*.wgsl`, each with a
 //! binding in `src/shaders/`.
 
@@ -33,10 +33,8 @@ pub mod camera;
 pub mod driver;
 pub mod geometry_inspector;
 pub mod gizmos;
-pub mod ec_fdtd_3d_viewer;
 pub mod frame;
 pub mod layers;
-pub mod lobe_viewer;
 pub mod overlays;
 pub mod plot_panel;
 pub mod profiler_panel;
@@ -44,7 +42,6 @@ pub mod scene_pack;
 pub mod scene_viewport;
 pub mod shaders;
 pub mod ui;
-pub mod volume_viewer;
 
 /// Report data drawn by the workbench: metrics, info rows, plots and radiation patterns.
 pub use sim_report as report;

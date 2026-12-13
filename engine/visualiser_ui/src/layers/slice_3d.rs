@@ -11,7 +11,7 @@ use gpu_common::{
 use crate::{
     camera::Camera3D,
     frame::WorldFrame,
-    ec_fdtd_3d_viewer::Quantity,
+    layers::Quantity,
     shaders::{
         compute_copy_to_texture_3d_edge::{
             ComputeCopyToTexture3DEdge, Params as ComputeEdgeParams,

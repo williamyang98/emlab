@@ -43,19 +43,24 @@ pub(crate) fn scene_geometry(py: Python<'_>, geometry: &PyGeometry<'_>) -> Arc<S
 }
 
 type PyMetricRow = (String, String, String, String, Option<bool>);
+type PyTableRow = (String, Vec<String>, Vec<Vec<String>>);
+type ParsedSeries = (String, Vec<[f64; 2]>, bool);
 
-fn extract_plot_series(series_obj: &Bound<'_, PySequence>) -> PyResult<Vec<PlotSeries>> {
+fn extract_xy_series(
+    series_obj: &Bound<'_, PySequence>,
+    kind: &str,
+) -> PyResult<Vec<ParsedSeries>> {
     let mut series = Vec::with_capacity(series_obj.len()?);
     for s_idx in 0..series_obj.len()? {
         let s_item = series_obj.get_item(s_idx)?;
         let s_seq = s_item.cast::<PySequence>().map_err(|_| {
-            PyValueError::new_err("Each plot series must be a (name, xs, ys[, dashed]) tuple")
+            PyValueError::new_err(format!("Each {kind} must be a 3-tuple or 4-tuple"))
         })?;
         let len = s_seq.len()?;
         if len != 3 && len != 4 {
-            return Err(PyValueError::new_err(
-                "Each plot series must be a 3-tuple (name, xs, ys) or 4-tuple (name, xs, ys, dashed)",
-            ));
+            return Err(PyValueError::new_err(format!(
+                "Each {kind} must be a 3-tuple or 4-tuple"
+            )));
         }
         let name: String = s_seq.get_item(0)?.extract()?;
         let xs = extract_array1_f32(&s_seq.get_item(1)?)?;
@@ -70,13 +75,20 @@ fn extract_plot_series(series_obj: &Bound<'_, PySequence>) -> PyResult<Vec<PlotS
         for k in 0..n {
             points.push([xs[k] as f64, ys[k] as f64]);
         }
-        series.push(PlotSeries {
+        series.push((name, points, dashed));
+    }
+    Ok(series)
+}
+
+fn extract_plot_series(series_obj: &Bound<'_, PySequence>) -> PyResult<Vec<PlotSeries>> {
+    Ok(extract_xy_series(series_obj, "plot series")?
+        .into_iter()
+        .map(|(name, points, dashed)| PlotSeries {
             name,
             points,
             dashed,
-        });
-    }
-    Ok(series)
+        })
+        .collect())
 }
 
 /// Non-blocking native workbench window bound zero-copy to a live `Simulation`: the layered 3D
@@ -426,7 +438,7 @@ impl PyWindow {
         info: Option<Vec<(String, String)>>,
         metrics: Option<Vec<PyMetricRow>>,
         plots: Option<&Bound<'_, PySequence>>,
-        tables: Option<Vec<(String, Vec<String>, Vec<Vec<String>>)>>,
+        tables: Option<Vec<PyTableRow>>,
         descriptions: Option<Vec<(String, String)>>,
     ) -> PyResult<()> {
         let mut report = Report {
@@ -581,39 +593,14 @@ impl PyWindow {
         for idx in 0..polar_plots.len()? {
             let item = polar_plots.get_item(idx)?;
             let (title, series_obj): (String, Bound<'_, PySequence>) = item.extract()?;
-            let mut series = Vec::with_capacity(series_obj.len()?);
-            for s_idx in 0..series_obj.len()? {
-                let s_item = series_obj.get_item(s_idx)?;
-                let s_seq = s_item.cast::<PySequence>().map_err(|_| {
-                    PyValueError::new_err(
-                        "Each polar series must be (name, angles_deg, values_dbi[, dashed])",
-                    )
-                })?;
-                let len = s_seq.len()?;
-                if len != 3 && len != 4 {
-                    return Err(PyValueError::new_err(
-                        "Each polar series must be a 3-tuple or 4-tuple",
-                    ));
-                }
-                let name: String = s_seq.get_item(0)?.extract()?;
-                let angs = extract_array1_f32(&s_seq.get_item(1)?)?;
-                let vals = extract_array1_f32(&s_seq.get_item(2)?)?;
-                let dashed = if len == 4 {
-                    s_seq.get_item(3)?.extract::<bool>()?
-                } else {
-                    false
-                };
-                let n = angs.len().min(vals.len());
-                let mut pts = Vec::with_capacity(n);
-                for k in 0..n {
-                    pts.push([angs[k] as f64, vals[k] as f64]);
-                }
-                series.push(PolarPlotSeries {
+            let series = extract_xy_series(&series_obj, "polar series")?
+                .into_iter()
+                .map(|(name, points_deg_dbi, dashed)| PolarPlotSeries {
                     name,
-                    points_deg_dbi: pts,
+                    points_deg_dbi,
                     dashed,
-                });
-            }
+                })
+                .collect();
             out.push(PolarPlotData {
                 title,
                 unit_label: "dBi".to_owned(),

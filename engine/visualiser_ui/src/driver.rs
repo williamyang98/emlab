@@ -119,7 +119,7 @@ pub trait WorkbenchPage: SimSource {
         Vec::new()
     }
 
-    /// Page menus, shown before the shell's "Overlays" and "View" menus.
+    /// Page menus, shown before the shell's "Panels" menu.
     fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
     /// Compact widgets (e.g. a "Run All Tests" button and a suite pass/fail pill) at the end of

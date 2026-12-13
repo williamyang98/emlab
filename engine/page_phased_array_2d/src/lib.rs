@@ -1057,12 +1057,15 @@ impl PhasedArray2dDriver {
             .id_salt("phased_array:metrics_scroll")
             .show(ui, |ui| {
                 ui::card(ui, None, |ui| {
-                    ui.horizontal(|ui| {
-                        ui::section_header(ui, "Live vs. Theoretical Errors");
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    egui::Sides::new().shrink_left().show(
+                        ui,
+                        |ui| {
+                            ui::section_header(ui, "Live vs. Theoretical Errors");
+                        },
+                        |ui| {
                             ui::overall_badge(ui, metrics.iter().map(|m| m.status));
-                        });
-                    });
+                        },
+                    );
                     ui.add_space(4.0);
                     ui::metrics_table(
                         ui,

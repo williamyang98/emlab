@@ -3784,7 +3784,6 @@ dependencies = [
  "ec_fdtd_scenarios",
  "egui",
  "egui-wgpu",
- "egui_extras",
  "egui_kittest",
  "egui_material_icons",
  "egui_plot",

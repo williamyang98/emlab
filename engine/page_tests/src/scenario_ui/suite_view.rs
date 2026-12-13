@@ -179,20 +179,29 @@ impl ScenarioDriver {
                     }
 
                     frame.show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            run_state_view::run_state_badge(ui, &rec.state);
-                            if ui
-                                .add(
-                                    egui::Button::new(egui::RichText::new(rec.id.label()).strong())
-                                        .frame(false),
-                                )
-                                .on_hover_text("Focus this scenario to view full plots, metrics, and parameters")
-                                .clicked()
-                            {
-                                focus_request = Some(rec.id);
-                            }
-
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        egui::Sides::new().shrink_left().truncate().show(
+                            ui,
+                            |ui| {
+                                run_state_view::run_state_badge(ui, &rec.state);
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            egui::RichText::new(rec.id.label()).strong(),
+                                        )
+                                        .frame(false)
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(format!(
+                                        "{}\nFocus this scenario to view full plots, metrics, and \
+                                         parameters",
+                                        rec.id.label()
+                                    ))
+                                    .clicked()
+                                {
+                                    focus_request = Some(rec.id);
+                                }
+                            },
+                            |ui| {
                                 if ui
                                     .small_button(icons::ICON_PLAY_ARROW)
                                     .on_hover_text("Focus and run this test")
@@ -215,8 +224,8 @@ impl ScenarioDriver {
                                     };
                                     ui.colored_label(tone.in_ui(ui), ratio);
                                 }
-                            });
-                        });
+                            },
+                        );
 
                         // Compact per-test summary & key metrics before clicking in
                         match &rec.state {

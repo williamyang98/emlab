@@ -106,6 +106,32 @@ pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = visualiser_ui::app::GALLERY
 /// flamegraph, and why the GPU sat idle.
 pub const PROFILER_SHORTCUT: egui::KeyboardShortcut = profiler_panel::SHORTCUT;
 
+/// Common interface for `page_*` crates hosted by [`WorkbenchApp`].
+trait HostedPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler);
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>);
+}
+
+impl HostedPage for TestsPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
+    }
+}
+
+impl HostedPage for PhasedArray2dPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
+    }
+}
+
 /// Standalone multi-page `eframe::App` hosting `page_tests`, `page_phased_array_2d`, and future `page_*` crates.
 pub struct WorkbenchApp {
     active_page: PageId,
@@ -147,37 +173,33 @@ impl WorkbenchApp {
         self.profiler.collect();
     }
 
-    fn ensure_tests_page(&mut self, render_state: Option<&eframe::egui_wgpu::RenderState>) {
-        if self.tests_page.is_some() {
-            return;
-        }
-        let result = match render_state {
-            Some(rs) => TestsPage::new(rs, ScenarioId::Microstrip50OhmFr4),
-            None => Err("eframe was not initialized with a WebGPU/wgpu render state".to_owned()),
-        };
-        let result = result.map(|mut page| {
-            page.set_profiler(self.profiler.clone());
-            page
-        });
-        self.tests_page = Some(result);
-    }
-
-    fn ensure_phased_array_2d_page(
-        &mut self,
+    /// Renders a lazily-initialized page slot, constructing it on first visit and showing an
+    /// error panel if WebGPU/driver initialization failed.
+    fn render_page_slot<P: HostedPage>(
+        slot: &mut Option<Result<P, String>>,
+        profiler: &SharedProfiler,
         render_state: Option<&eframe::egui_wgpu::RenderState>,
+        ui: &mut egui::Ui,
+        error_heading: &str,
+        init: impl FnOnce(&eframe::egui_wgpu::RenderState) -> Result<P, String>,
     ) {
-        if self.phased_array_2d_page.is_some() {
-            return;
-        }
-        let result = match render_state {
-            Some(rs) => PhasedArray2dPage::new(rs),
+        let entry = slot.get_or_insert_with(|| match render_state {
+            Some(rs) => init(rs).map(|mut page| {
+                page.set_profiler(profiler.clone());
+                page
+            }),
             None => Err("eframe was not initialized with a WebGPU/wgpu render state".to_owned()),
-        };
-        let result = result.map(|mut page| {
-            page.set_profiler(self.profiler.clone());
-            page
         });
-        self.phased_array_2d_page = Some(result);
+        match entry {
+            Ok(page) => page.ui(ui, render_state),
+            Err(err) => {
+                let msg = err.clone();
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.heading(error_heading);
+                    ui.label(msg);
+                });
+            }
+        }
     }
 }
 
@@ -196,57 +218,49 @@ impl eframe::App for WorkbenchApp {
             egui::Panel::top("workbench_native_tabs")
                 .frame(frame)
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 2.0;
-                        let shortcut = ui.ctx().format_shortcut(&GALLERY_SHORTCUT);
-                        ui.strong("Impedance Lab")
-                            .on_hover_text(format!("Style gallery: {shortcut}"));
-                        ui.add_space(12.0);
-                        for &page in PageId::ALL {
-                            let selected = self.active_page == page;
-                            if ui::tab(ui, selected, icon_text(page.icon(), page.title())).clicked()
-                            {
-                                self.active_page = page;
+                    egui::Sides::new().shrink_left().show(
+                        ui,
+                        |ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let shortcut = ui.ctx().format_shortcut(&GALLERY_SHORTCUT);
+                            ui.strong("Impedance Lab")
+                                .on_hover_text(format!("Style gallery: {shortcut}"));
+                            ui.add_space(12.0);
+                            for &page in PageId::ALL {
+                                let selected = self.active_page == page;
+                                if ui::tab(ui, selected, icon_text(page.icon(), page.title()))
+                                    .clicked()
+                                {
+                                    self.active_page = page;
+                                }
                             }
-                        }
-                        // On the web the Vue header owns the theme choice and posts it in.
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        },
+                        |ui| {
+                            // On the web the Vue header owns the theme choice and posts it in.
                             visualiser_ui::ui::theme_picker(ui);
-                        });
-                    });
+                        },
+                    );
                 });
         }
 
         let render_state = frame.wgpu_render_state();
         match self.active_page {
-            PageId::Tests => {
-                self.ensure_tests_page(render_state);
-                match self.tests_page.as_mut() {
-                    Some(Ok(page)) => page.ui(ui, render_state),
-                    Some(Err(err)) => {
-                        let msg = err.clone();
-                        egui::CentralPanel::default().show(ui, |ui| {
-                            ui.heading("Failed to initialize Tests Workbench");
-                            ui.label(msg);
-                        });
-                    }
-                    None => {}
-                }
-            }
-            PageId::PhasedArray2d => {
-                self.ensure_phased_array_2d_page(render_state);
-                match self.phased_array_2d_page.as_mut() {
-                    Some(Ok(page)) => page.ui(ui, render_state),
-                    Some(Err(err)) => {
-                        let msg = err.clone();
-                        egui::CentralPanel::default().show(ui, |ui| {
-                            ui.heading("Failed to initialize 2D Phased Array");
-                            ui.label(msg);
-                        });
-                    }
-                    None => {}
-                }
-            }
+            PageId::Tests => Self::render_page_slot(
+                &mut self.tests_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize Tests Workbench",
+                |rs| TestsPage::new(rs, ScenarioId::Microstrip50OhmFr4),
+            ),
+            PageId::PhasedArray2d => Self::render_page_slot(
+                &mut self.phased_array_2d_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize 2D Phased Array",
+                PhasedArray2dPage::new,
+            ),
         }
     }
 }

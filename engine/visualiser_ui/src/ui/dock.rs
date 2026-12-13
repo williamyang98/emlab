@@ -9,7 +9,7 @@
 //! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and a
 //! [`DockLayout`] per view remembers which docks are open and which tab each one shows.
 
-use super::chrome::{tab, tab_bar};
+use super::chrome::{tab, tab_bar, tab_bar_sides};
 use super::theme::icons;
 
 /// A panel around the viewport.
@@ -252,19 +252,22 @@ impl DockLayout {
         };
         let mut hide = false;
         panel.resizable(true).show(ui, |ui| {
-            tab_bar(ui, |ui| {
-                for spec in tabs.iter().filter(|t| t.dock == dock) {
-                    if tab(ui, active == spec.id, &spec.title).clicked() {
-                        clicked = Some(spec.id);
+            tab_bar_sides(
+                ui,
+                |ui| {
+                    for spec in tabs.iter().filter(|t| t.dock == dock) {
+                        if tab(ui, active == spec.id, &spec.title).clicked() {
+                            clicked = Some(spec.id);
+                        }
                     }
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                },
+                |ui| {
                     hide = ui
                         .add(egui::Button::new(icons::ICON_CLOSE).frame(false))
                         .on_hover_text("Hide panel (reopen it from the Panels menu)")
                         .clicked();
-                });
-            });
+                },
+            );
             body(ui, clicked.unwrap_or(active));
         });
         if let Some(id) = clicked {
