@@ -2156,39 +2156,68 @@ impl GeometryInspector {
             let item_aabb = self.painter_ops[idx].aabb;
             let id = SceneId::from(self.painter_ops[idx].id);
 
-            let row_resp = ui.horizontal(|ui| {
-                ui.checkbox(&mut self.painter_ops[idx].visible, "");
-                let badge = if is_add { "+" } else { "-" };
-                ui.colored_label(rgba_to_color32(item_color), badge);
-                let lbl = ui
-                    .selectable_label(is_selected, format!("{id} {}", self.painter_ops[idx].label))
-                    .on_hover_text(format!("{id}, painter position {idx}"));
-                if lbl.clicked() {
-                    self.select((!is_selected).then_some(id));
-                }
-                if lbl.hovered() {
-                    self.hovered_op = Some(idx);
-                }
-                if ui
-                    .small_button(icons::ICON_ADJUST)
-                    .on_hover_text("Focus camera on this primitive")
-                    .clicked()
-                {
-                    self.focus = Some(item_aabb);
-                    self.select(Some(id));
-                }
-                if is_add {
-                    let solo_btn = ui
-                        .selectable_label(is_solo, "S")
-                        .on_hover_text("Solo / isolate this primitive");
-                    if solo_btn.clicked() {
-                        self.solo_op = if is_solo { None } else { Some(idx) };
+            let mut is_clicked = false;
+            let mut is_hovered = false;
+            let mut is_focused = false;
+            let mut is_solo_view = false;
+
+            let responses = egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| ui.horizontal(|ui| {
+                    ui.checkbox(&mut self.painter_ops[idx].visible, "");
+                    let badge = if is_add { "+" } else { "-" };
+                    ui.colored_label(rgba_to_color32(item_color), badge);
+                    let label = ui
+                        .selectable_label(is_selected, format!("{id} {}", self.painter_ops[idx].label))
+                        .on_hover_text(format!("{id}, painter position {idx}"));
+                    if label.clicked() {
+                        is_clicked = true;
                     }
-                }
-            });
-            if row_resp.response.hovered() {
+                    if label.hovered() {
+                        is_hovered = true;
+                    }
+                }),
+                |ui| ui.horizontal(|ui| {
+                    if ui
+                        .small_button(icons::ICON_VISIBILITY)
+                        .on_hover_text("Focus camera on this primitive")
+                        .clicked()
+                    {
+                        is_focused = true;
+                    }
+                    if is_add {
+                        let solo_btn = ui
+                            .selectable_label(is_solo, icons::ICON_CROP_FREE)
+                            .on_hover_text("Solo / isolate this primitive");
+                        if solo_btn.clicked() {
+                            is_solo_view = true;
+                        }
+                    }
+                }),
+            );
+
+            if is_clicked {
+                self.select((!is_selected).then_some(id));
+            }
+
+            if is_hovered {
                 self.hovered_op = Some(idx);
             }
+
+            if is_focused {
+                self.focus = Some(item_aabb);
+                self.select(Some(id));
+            }
+
+            if is_solo_view {
+                self.solo_op = if is_solo { None } else { Some(idx) };
+            }
+
+            let responses = [responses.0, responses.1];
+            if responses.iter().any(|res| res.response.hovered()) {
+                self.hovered_op = Some(idx);
+            }
+
             if is_selected && is_add {
                 ui.indent(format!("op_opacity_{idx}"), |ui| {
                     ui.add(

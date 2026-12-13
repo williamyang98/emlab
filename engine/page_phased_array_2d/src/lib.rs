@@ -217,6 +217,7 @@ pub struct PhasedArray2dDriver {
     cached_ntff: Option<CachedNtff>,
     elev_plot_state: PolarPlotState,
     azim_plot_state: PolarPlotState,
+    selected_plot_index: usize,
     /// Set when a rebake replaced the simulation grid; reported once by `poll`.
     grid_replaced: bool,
     /// Whether to automatically open a profiler session while the array is running/settling.
@@ -264,6 +265,7 @@ impl PhasedArray2dDriver {
             cached_ntff: None,
             elev_plot_state: PolarPlotState::default(),
             azim_plot_state: PolarPlotState::default(),
+            selected_plot_index: 0,
             grid_replaced: false,
             profile_runs: true,
             profile_session: None,
@@ -1086,11 +1088,19 @@ impl PhasedArray2dDriver {
 
     fn pattern_ui(&mut self, ui: &mut egui::Ui) {
         let (elev_plot, azim_plot, _) = self.build_plots_and_metrics();
-
-        ui.columns(2, |cols| {
-            render_polar_plot(&mut cols[0], &elev_plot, &mut self.elev_plot_state);
-            render_polar_plot(&mut cols[1], &azim_plot, &mut self.azim_plot_state);
+        ui.horizontal(|ui| {
+            ui::tab_strip(
+                ui, 
+                "polar_plots_tab_strip",
+                ["Elevation", "Azimuth"],
+                &mut self.selected_plot_index,
+                true,
+            );
         });
+        match self.selected_plot_index {
+            0 => render_polar_plot(ui, &elev_plot, &mut self.elev_plot_state),
+            1 | _ => render_polar_plot(ui, &azim_plot, &mut self.azim_plot_state),
+        };
     }
 }
 

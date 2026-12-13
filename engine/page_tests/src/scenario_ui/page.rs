@@ -8,7 +8,7 @@ use visualiser_ui::{
 use super::{
     FAMILY_TAB, FOCUSED_TAB, MESH_TAB, PLOTS_TAB, SCENARIOS_VIEW, SUITE_TAB, ScenarioDriver,
 };
-use crate::mesh_comparison::{self, MeshRow};
+use crate::mesh_comparison::{self, MeshRow, MeshChart};
 
 impl WorkbenchPage for ScenarioDriver {
     fn take_focus_requests(&mut self) -> Vec<TabId> {
@@ -127,8 +127,39 @@ impl ScenarioDriver {
             .filter(|r| mesh_comparison::is_mesh_scenario(r.id))
             .map(|r| MeshRow::new(r.id, &r.state, r.mesh_convergence.as_ref()))
             .collect();
-        let focus =
-            mesh_comparison::render_comparison(ui, &rows, self.selected_id, &mut self.mesh_chart);
+
+        let mut focus = None;
+        ui.horizontal(|ui| {
+            ui::tab_strip(
+                ui,
+                "mesh_comparison_tab_strip",
+                ["Table", "Chart"],
+                &mut self.selected_mesh_tab_index, 
+                true,
+            );
+        });
+        match self.selected_mesh_tab_index {
+            0 => {
+                egui::ScrollArea::vertical()
+                    .id_salt("mesh_comparison:left")
+                    .show(ui, |ui| {
+                        focus = mesh_comparison::render_table(ui, &rows, self.selected_id);
+                        ui.add_space(6.0);
+                        mesh_comparison::render_checks(ui, &rows);
+                    });
+            },
+            1 | _ => {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.mesh_chart, MeshChart::CellSize, "Z0 vs cell size");
+                    ui.selectable_value(&mut self.mesh_chart, MeshChart::Spectrum, "Z0(f) per mesh");
+                });
+                match self.mesh_chart {
+                    MeshChart::CellSize => mesh_comparison::render_cell_size_chart(ui, &rows),
+                    MeshChart::Spectrum => mesh_comparison::render_spectrum_chart(ui, &rows),
+                }
+            },
+        }
+
         if let Some(id) = focus
             && id != self.selected_id
             && self.focus_scenario(id).is_ok()

@@ -106,36 +106,6 @@ fn theory_color(ui: &egui::Ui) -> Color32 {
     Tone::Neutral.in_ui(ui)
 }
 
-/// The whole comparison: table and checks on the left, the chart on the right. Returns the mesh
-/// the user asked to focus.
-pub fn render_comparison(
-    ui: &mut egui::Ui,
-    rows: &[MeshRow<'_>],
-    selected: ScenarioId,
-    chart: &mut MeshChart,
-) -> Option<ScenarioId> {
-    let mut focus = None;
-    ui.columns(2, |cols| {
-        egui::ScrollArea::vertical()
-            .id_salt("mesh_comparison:left")
-            .show(&mut cols[0], |ui| {
-                focus = render_table(ui, rows, selected);
-                ui.add_space(6.0);
-                render_checks(ui, rows);
-            });
-        let ui = &mut cols[1];
-        ui.horizontal(|ui| {
-            ui.selectable_value(chart, MeshChart::CellSize, "Z0 vs cell size");
-            ui.selectable_value(chart, MeshChart::Spectrum, "Z0(f) per mesh");
-        });
-        match chart {
-            MeshChart::CellSize => render_cell_size_chart(ui, rows),
-            MeshChart::Spectrum => render_spectrum_chart(ui, rows),
-        }
-    });
-    focus
-}
-
 /// What each mesh measured, against Hammerstad-Jensen and the scenarios' mesh. Returns the mesh
 /// whose name was clicked.
 pub fn render_table(
@@ -364,7 +334,7 @@ pub fn render_checks(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
 
 /// `Z0` against the cell size at the conductors: the graded sweep with its extrapolation to zero,
 /// the other gradings at the scenarios' resolution, and Hammerstad-Jensen.
-fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
+pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let theory = theory_ohms();
     let mut sweep: Vec<[f64; 2]> = rows
         .iter()
@@ -435,7 +405,7 @@ fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
 }
 
 /// `Z0(f)` over the measured band for every mesh, with Hammerstad-Jensen.
-fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
+pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let theory = theory_ohms();
     let theory_col = theory_color(ui);
     Plot::new("mesh_comparison:spectrum")
