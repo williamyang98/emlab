@@ -676,6 +676,7 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
                     info,
                     metrics,
                     plots,
+                    ..Report::default()
                 }
             }
             Err(Pending(summary)) => {
@@ -685,6 +686,7 @@ impl<F: ScenarioFamily> Scenario for FamilyScenario<F> {
                     info,
                     metrics: expectations.iter().map(Expect::pending).collect(),
                     plots: F::plots(cx, None),
+                    ..Report::default()
                 }
             }
         }

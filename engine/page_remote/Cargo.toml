@@ -1,0 +1,18 @@
+[package]
+name = "page_remote"
+version = "0.1.0"
+edition = "2024"
+description = "Remote viewer workbench page for live externally-driven EC-FDTD simulations"
+
+[dependencies]
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+visualiser_ui = { path = "../visualiser_ui" }
+
+[dev-dependencies]
+cgmath = { workspace = true }
+ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
+egui-wgpu = { workspace = true }
+gpu_common = { path = "../gpu_common" }
+pollster = { workspace = true, features = ["macro"] }
+wgpu = { workspace = true }

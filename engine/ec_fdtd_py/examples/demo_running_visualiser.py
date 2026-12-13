@@ -1,4 +1,4 @@
-"""Dedicated demo for `visualise_running` via `ec_fdtd.Window`.
+"""Dedicated demo for `remote_workbench` via `ec_fdtd.Window`.
 
 Demonstrates using the optional live running-simulation workbench alongside a Python/NumPy
 + `asyncio` workflow (the same pattern used by KiCad 9+ IPC plugins and custom scripts):
@@ -234,7 +234,7 @@ async def run_async_demo(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Dedicated visualise_running demo for Python bindings")
+    parser = argparse.ArgumentParser(description="Dedicated remote_workbench demo for Python bindings")
     parser.add_argument("--headless", action="store_true", help="Run without opening a native window")
     parser.add_argument("--no-wait", action="store_true", help="Close window immediately after run completes")
     parser.add_argument(

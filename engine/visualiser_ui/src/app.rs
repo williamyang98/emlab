@@ -6,40 +6,52 @@ use crate::{
     geometry_inspector::{GeometryInspector, GeometryViews, InspectorDisplay},
     layers::SceneLayer,
     overlays::{OverlayVisibility, SceneOverlay, format_time_si},
-    plot_panel::PolarPlotState,
     profiler_panel::{self, SharedProfiler},
     scene_viewport::SceneViewport,
-    ui::{self, Action, Actions, Dock, DockLayout, TabId, TabSpec, Tone, ViewId, dock_label},
+    ui::{
+        self, Action, Actions, Dock, DockLayout, StyleGallery, TabId, TabSpec, Tone, ViewId,
+        dock_label,
+    },
 };
 
-/// Platform-agnostic EC-FDTD workbench: the layered 3D scene, with docks of tabs around it, and
-/// any full-window views the page adds (see [`WorkbenchPage::views`]).
+/// Opens and closes the style gallery: every palette colour and widget in both themes.
+pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
+    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
+    egui::Key::G,
+);
+
+/// Platform-agnostic EC-FDTD workbench shell: standardised `[<Page View>, Workbench, Profiler]`
+/// tabs, with docks of tabs around the 3D scene in `Workbench` and page-specific tabs (plots,
+/// tables, metrics, descriptions, controls) in the page's own view.
 ///
-/// Generic over any [`WorkbenchPage`] (e.g., [`crate::running_driver::RunningSimDriver`] for
-/// live Python/Rust simulations or `page_tests::scenario_ui::ScenarioDriver` for the validation
-/// workbench). The shell adds Setup, Metrics, Plots, Geometry and Layers tabs for whatever the
-/// page's source describes, around the page's own tabs.
-/// Contains no windowing (`winit`), threading (`std::thread`), or async runtime dependencies, so
-/// the same struct works in a native desktop host, an `eframe` app, or a `wasm32` canvas.
+/// Generic over any [`WorkbenchPage`] (e.g., `page_remote::RemoteViewer` for live Python/Rust
+/// simulations, `page_tests::scenario_ui::ScenarioDriver` for the validation workbench, or
+/// `page_phased_array_2d::PhasedArray2dDriver`). Contains no windowing (`winit`), threading
+/// (`std::thread`), or async runtime dependencies, so the same struct works in a native desktop
+/// host, an `eframe` app, or a `wasm32` canvas.
 pub struct VisualiserUi<D: WorkbenchPage> {
     driver: D,
     /// The layered 3D scene: field volume, slices, radiation lobe, geometry and overlays.
     scene_viewport: SceneViewport,
     /// Explains the driver's declared scene and mesh in the 3D scene.
     geometry_inspector: GeometryInspector,
-    /// The view shown when the profiler is not: [`ViewId::WORKSPACE`] or one of the page's.
+    /// The view shown when the profiler is not: [`ViewId::WORKBENCH`] or one of the page's.
     view: ViewId,
     /// Each view's docks: which are open and which tab each shows.
     layouts: Vec<(ViewId, DockLayout)>,
     steps_per_frame: usize,
     /// Which overlay categories are drawn, and which element is highlighted.
     overlay_visibility: OverlayVisibility,
-    /// The Plots tab's selected plot and polar-plot view.
-    plot_idx: usize,
-    polar_state: PolarPlotState,
-    /// The host's profiler, if it offers one: the menu bar then switches between the workspace
-    /// and the profiler.
-    profiler: Option<SharedProfiler>,
+    /// Always-available profiler tab. Standalone hosts use the default per-instance handle;
+    /// multi-page hosts inject a shared handle via [`Self::set_profiler`].
+    profiler: SharedProfiler,
+    /// When `true`, an outer multi-page host handles [`profiler_panel::SHORTCUT`] and calls
+    /// [`SharedProfiler::collect`] once per frame.
+    profiler_managed_by_host: bool,
+    /// When `true` (standalone windows with no outer host bar), the menu bar shows a right-aligned
+    /// theme picker and handles [`GALLERY_SHORTCUT`].
+    standalone_chrome: bool,
+    gallery: Option<StyleGallery>,
 }
 
 impl<D: WorkbenchPage> VisualiserUi<D> {
@@ -51,10 +63,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         scene_viewport.set_field_data(data);
         scene_viewport.set_suggested_z_slice(suggested_z);
 
-        let view = driver
-            .views()
-            .first()
-            .map_or(ViewId::WORKSPACE, |v| v.id);
+        let view = driver.initial_view();
         Self {
             driver,
             scene_viewport,
@@ -63,9 +72,10 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             layouts: Vec::new(),
             steps_per_frame: 16,
             overlay_visibility: OverlayVisibility::default(),
-            plot_idx: 0,
-            polar_state: PolarPlotState::default(),
-            profiler: None,
+            profiler: SharedProfiler::default(),
+            profiler_managed_by_host: false,
+            standalone_chrome: false,
+            gallery: None,
         }
     }
 
@@ -110,18 +120,19 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     /// which is only offered while the 3D scene has a declared scene.
     pub fn show_inspector(&self) -> bool {
         let tabs = self.tabs();
-        let layout = self.layout(ViewId::WORKSPACE);
+        let layout = self.layout(ViewId::WORKBENCH);
         layout.is_open(Dock::Left)
-            && layout.active(Dock::Left, &in_view(&tabs, ViewId::WORKSPACE))
+            && layout.active(Dock::Left, &in_view(&tabs, ViewId::WORKBENCH))
                 == Some(TabId::GEOMETRY)
     }
 
-    /// Opens the left dock on the geometry inspector, or closes the workspace's left dock.
+    /// Opens the left dock on the geometry inspector, or closes the workbench's left dock.
     pub fn set_show_inspector(&mut self, show: bool) {
         if show {
             self.focus_tab(TabId::GEOMETRY);
         } else {
-            self.layout_mut(ViewId::WORKSPACE).set_open(Dock::Left, false);
+            self.layout_mut(ViewId::WORKBENCH)
+                .set_open(Dock::Left, false);
         }
     }
 
@@ -215,16 +226,37 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     /// The view shown when the profiler is not: the one chosen if still offered, else the
-    /// workspace.
+    /// workbench.
     pub fn view(&self) -> ViewId {
-        let offered = self.view == ViewId::WORKSPACE
+        let offered = self.view == ViewId::WORKBENCH
             || self.driver.views().iter().any(|v| v.id == self.view);
-        if offered { self.view } else { ViewId::WORKSPACE }
+        if offered {
+            self.view
+        } else {
+            ViewId::WORKBENCH
+        }
     }
 
-    /// Shows `view`: the workspace or one of the page's. The profiler, if showing, stays on top.
+    /// Shows `view`: the workbench or one of the page's views, hiding the profiler if it was open.
     pub fn set_view(&mut self, view: ViewId) {
         self.view = view;
+        self.profiler.show(false);
+    }
+
+    /// Whether the Profiler tab is currently showing.
+    pub fn showing_profiler(&self) -> bool {
+        self.profiler.showing()
+    }
+
+    /// Switches to or away from the Profiler tab.
+    pub fn set_showing_profiler(&mut self, show: bool) {
+        self.profiler.show(show);
+    }
+
+    /// Enables or disables standalone window chrome (right-aligned theme picker and style gallery
+    /// shortcut) for single-page hosts that have no outer `workbench_app` top bar.
+    pub fn set_standalone_chrome(&mut self, enabled: bool) {
+        self.standalone_chrome = enabled;
     }
 
     fn layout(&self, view: ViewId) -> &DockLayout {
@@ -239,20 +271,13 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         layout_in(&mut self.layouts, view)
     }
 
-    /// Every tab on offer this frame, in every view: the page's, then the shell's own workspace
-    /// tabs, each only when the source has something for it: Setup (an overlay), Metrics and
-    /// Plots (a report), Geometry (a declared scene), and always the 3D scene's Layers.
+    /// Every tab on offer this frame, in every view: the page's own tabs, then the shell's
+    /// workbench tabs: Setup (when an overlay exists), Geometry (when a declared scene is
+    /// attached), and always the 3D scene's Layers.
     pub fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = self.driver.tabs();
         if self.driver.scene_overlay().is_some() {
             tabs.push(TabSpec::new(TabId::SETUP, "Setup", Dock::Right));
-        }
-        let report = self.driver.report();
-        if report.is_some_and(ui::has_metrics) {
-            tabs.push(TabSpec::new(TabId::METRICS, "Metrics", Dock::Right));
-        }
-        if report.is_some_and(|r| !r.plots.is_empty()) || !self.driver.polar_plots().is_empty() {
-            tabs.push(TabSpec::new(TabId::PLOTS, "Plots", Dock::Bottom));
         }
         if self.inspecting() {
             tabs.push(TabSpec::new(TabId::GEOMETRY, "Geometry", Dock::Left));
@@ -267,9 +292,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.layout(view).active(dock, &in_view(&self.tabs(), view))
     }
 
-    /// Shows the view holding tab `id`, opens its dock and selects it. A shell tab not on offer
-    /// yet (Geometry before the scene geometry arrives, Metrics before a report) is selected in
-    /// its own workspace dock and shows once it is offered. Does nothing for a page tab no dock
+    /// Shows the view holding tab `id`, hides the profiler if open, opens its dock and selects
+    /// it. A shell tab not on offer yet (Geometry before the scene geometry arrives) is selected
+    /// in its own workbench dock and shows once it is offered. Does nothing for a page tab no dock
     /// offers.
     pub fn focus_tab(&mut self, id: TabId) {
         let place = self
@@ -277,9 +302,10 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             .into_iter()
             .find(|t| t.id == id)
             .map(|t| (t.view, t.dock))
-            .or_else(|| id.built_in_dock().map(|d| (ViewId::WORKSPACE, d)));
+            .or_else(|| id.built_in_dock().map(|d| (ViewId::WORKBENCH, d)));
         if let Some((view, dock)) = place {
             self.view = view;
+            self.profiler.show(false);
             self.layout_mut(view).focus(dock, id);
         }
     }
@@ -300,15 +326,47 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.scene_viewport.on_egui_init(renderer, target_format);
     }
 
-    /// Draws one frame: steps a running source, lets the menus and tabs queue [`Action`]s,
-    /// applies them, polls the source once, then draws the viewport.
-    /// Offers `profiler` in the menu bar, as a tab beside the workspace. Give every page of a
-    /// host a clone of the same handle.
+    /// Replaces the default per-instance profiler with a host-shared handle so multi-page hosts
+    /// share one profiler state across pages. The host is then responsible for calling
+    /// [`SharedProfiler::collect`] and handling [`profiler_panel::SHORTCUT`] once per frame.
     pub fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self.profiler = Some(profiler);
+        self.profiler = profiler;
+        self.profiler_managed_by_host = true;
+    }
+
+    fn standalone_gallery_ui(&mut self, ctx: &egui::Context) {
+        if !self.standalone_chrome {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_shortcut(&GALLERY_SHORTCUT)) {
+            self.gallery = match self.gallery {
+                Some(_) => None,
+                None => Some(StyleGallery::default()),
+            };
+        }
+        let Some(gallery) = &mut self.gallery else {
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Style gallery")
+            .open(&mut open)
+            .default_size([960.0, 720.0])
+            .vscroll(true)
+            .show(ctx, |ui| gallery.ui(ui));
+        if !open {
+            self.gallery = None;
+        }
     }
 
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
+        self.standalone_gallery_ui(ui.ctx());
+        if !self.profiler_managed_by_host {
+            if ui.ctx().input_mut(|i| i.consume_shortcut(&profiler_panel::SHORTCUT)) {
+                self.profiler.toggle();
+            }
+            self.profiler.collect();
+        }
+
         if self.driver.status().is_running {
             self.driver.step(self.steps_per_frame.max(1));
             if self.driver.status().is_running {
@@ -319,8 +377,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         let mut actions = Actions::default();
         self.render_menu_bar(ui, &mut actions);
 
-        if let Some(profiler) = self.profiler.clone().filter(SharedProfiler::showing) {
-            // The simulation keeps running behind the profiler; only the workspace is not drawn.
+        if self.profiler.showing() {
+            // The simulation keeps running behind the profiler; only the workbench is not drawn.
+            let profiler = self.profiler.clone();
             egui::CentralPanel::default().show(ui, |ui| {
                 self.apply_actions(actions, ui.ctx());
                 self.poll_driver(ui.ctx());
@@ -341,8 +400,6 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             let inspector = &mut self.geometry_inspector;
             let viewport = &mut self.scene_viewport;
             let vis = &mut self.overlay_visibility;
-            let plot_idx = &mut self.plot_idx;
-            let polar_state = &mut self.polar_state;
             let actions = &mut actions;
             layout.show(ui, dock, &tabs, |ui, id| match id {
                 TabId::SETUP => {
@@ -350,15 +407,6 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                     if let Some(overlay) = &overlay {
                         ui::setup_tab(ui, &status.title, overlay, status.current_step, vis);
                     }
-                }
-                TabId::METRICS => {
-                    if let Some(report) = driver.report() {
-                        ui::metrics_tab(ui, report);
-                    }
-                }
-                TabId::PLOTS => {
-                    let polar = driver.polar_plots();
-                    ui::plots_tab(ui, driver.report(), polar, plot_idx, polar_state);
                 }
                 TabId::LAYERS => {
                     egui::ScrollArea::vertical()
@@ -374,7 +422,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             });
         }
 
-        if view != ViewId::WORKSPACE {
+        if view != ViewId::WORKBENCH {
             // A page's view: its centre tabs, under the header.
             egui::CentralPanel::default().show(ui, |ui| {
                 self.render_header(ui, &mut actions, false);
@@ -535,78 +583,78 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         egui::Panel::top("visualiser:menu_bar").show(ui, |ui| {
             egui::MenuBar::new().ui(ui, |ui| {
                 let page_views = self.driver.views();
-                if self.profiler.is_some() || !page_views.is_empty() {
-                    let showing = self.profiler.as_ref().is_some_and(SharedProfiler::showing);
-                    let current = self.view();
-                    let mut picked = None;
-                    for v in &page_views {
-                        let tab = ui::tab(
-                            ui,
-                            !showing && current == v.id,
-                            ui::icon_text(v.icon, v.title.as_str()),
-                        );
-                        let tab = if v.hover.is_empty() {
-                            tab
-                        } else {
-                            tab.on_hover_text(&v.hover)
-                        };
-                        if tab.clicked() {
-                            picked = Some(v.id);
-                        }
-                    }
-                    if ui::tab(
+                let showing_profiler = self.profiler.showing();
+                let current = self.view();
+                let mut picked = None;
+                for v in &page_views {
+                    let tab = ui::tab(
                         ui,
-                        !showing && current == ViewId::WORKSPACE,
-                        ui::icon_text(ui::icons::ICON_DASHBOARD, "Workspace"),
-                    )
-                    .on_hover_text("The simulation's 3D scene, views and controls")
-                    .clicked()
-                    {
-                        picked = Some(ViewId::WORKSPACE);
-                    }
-                    if let Some(view) = picked {
-                        self.view = view;
-                        if let Some(profiler) = &self.profiler {
-                            profiler.show(false);
-                        }
+                        !showing_profiler && current == v.id,
+                        ui::icon_text(v.icon, v.title.as_str()),
+                    );
+                    let tab = if v.hover.is_empty() {
+                        tab
+                    } else {
+                        tab.on_hover_text(&v.hover)
+                    };
+                    if tab.clicked() {
+                        picked = Some(v.id);
                     }
                 }
-                if let Some(profiler) = &self.profiler {
-                    let showing = profiler.showing();
-                    let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
-                    if ui::tab(
-                        ui,
-                        showing,
-                        ui::icon_text(ui::icons::ICON_SPEED, "Profiler"),
-                    )
-                    .on_hover_text(format!(
-                        "CPU and GPU time on one timeline, a flamegraph, and why the GPU sat \
-                             idle: {shortcut}"
-                    ))
-                    .clicked()
-                    {
-                        profiler.show(true);
-                    }
-                    if showing {
-                        return;
-                    }
+                if ui::tab(
+                    ui,
+                    !showing_profiler && current == ViewId::WORKBENCH,
+                    ui::icon_text(ui::icons::ICON_DASHBOARD, "Workbench"),
+                )
+                .on_hover_text("The simulation's 3D scene, geometry, layers and setup")
+                .clicked()
+                {
+                    picked = Some(ViewId::WORKBENCH);
+                }
+                if let Some(view) = picked {
+                    self.view = view;
+                    self.profiler.show(false);
+                }
+
+                let shortcut = ui.ctx().format_shortcut(&profiler_panel::SHORTCUT);
+                if ui::tab(
+                    ui,
+                    showing_profiler,
+                    ui::icon_text(ui::icons::ICON_SPEED, "Profiler"),
+                )
+                .on_hover_text(format!(
+                    "CPU and GPU time on one timeline, a flamegraph, and why the GPU sat \
+                         idle: {shortcut}"
+                ))
+                .clicked()
+                {
+                    self.profiler.show(true);
+                }
+
+                if !showing_profiler {
                     ui.separator();
-                }
-                self.driver.menu_ui(ui, actions);
-                ui.menu_button("Panels", |ui| {
-                    let view = self.view();
-                    let tabs = in_view(&self.tabs(), view);
-                    for dock in Dock::ALL {
-                        let Some(label) = dock_label(&tabs, dock) else {
-                            continue;
-                        };
-                        let mut open = self.layout(view).is_open(dock);
-                        let text = format!("{}: {label}", dock.name());
-                        if ui.checkbox(&mut open, text).changed() {
-                            actions.push(Action::ShowDock(dock, open));
+                    self.driver.menu_ui(ui, actions);
+                    ui.menu_button("Panels", |ui| {
+                        let view = self.view();
+                        let tabs = in_view(&self.tabs(), view);
+                        for dock in Dock::ALL {
+                            let Some(label) = dock_label(&tabs, dock) else {
+                                continue;
+                            };
+                            let mut open = self.layout(view).is_open(dock);
+                            let text = format!("{}: {label}", dock.name());
+                            if ui.checkbox(&mut open, text).changed() {
+                                actions.push(Action::ShowDock(dock, open));
+                            }
                         }
-                    }
-                });
+                    });
+                }
+
+                if self.standalone_chrome {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui::theme_picker(ui);
+                    });
+                }
             });
         });
     }

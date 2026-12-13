@@ -8,7 +8,7 @@ use crate::{
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     report::{PolarPlotData, RadiationPattern3D, Report},
-    ui::{Actions, TabId, TabSpec, ViewSpec},
+    ui::{Actions, TabId, TabSpec, ViewId, ViewSpec},
 };
 
 /// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
@@ -101,10 +101,19 @@ pub trait SimSource {
 /// Pages with their own controls (the validation suite, the phased array) add tabs, menus and
 /// toolbar widgets, and change shell state by pushing [`crate::ui::Action`]s.
 pub trait WorkbenchPage: SimSource {
-    /// Full-window views the page adds to the menu bar, before the workspace; the first one is
-    /// shown at start. Fill one with tabs placed in it with [`TabSpec::in_view`].
+    /// Full-window views the page adds to the menu bar, before the workbench; the first one is
+    /// shown at start (unless [`Self::initial_view`] overrides it). Fill one with tabs placed in
+    /// it with [`TabSpec::in_view`].
     fn views(&self) -> Vec<ViewSpec> {
         Vec::new()
+    }
+
+    /// The view shown when the page first opens. Defaults to the first view in [`Self::views`],
+    /// or [`ViewId::WORKBENCH`] if the page declares none.
+    fn initial_view(&self) -> ViewId {
+        self.views()
+            .first()
+            .map_or(ViewId::WORKBENCH, |v| v.id)
     }
 
     /// The tabs this page adds to the docks, in order, before the shell's own. Called every

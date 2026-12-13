@@ -1300,7 +1300,7 @@ fn toggle_highlight(vis: &mut OverlayVisibility, target: OverlayHighlight) {
 /// Reusable `egui` inspector widget for toggling 3D/2D setup overlays and interactively
 /// highlighting individual field probes, current sources, PEC sheets, and lumped elements.
 ///
-/// Used by both [`crate::running_driver::RunningSimDriver`] (`visualise_running`) and
+/// Used by both `page_remote::RemoteViewer` (`remote_workbench`) and
 /// `page_tests::scenario_ui::ScenarioDriver`.
 pub fn render_overlays_widget(
     ui: &mut egui::Ui,

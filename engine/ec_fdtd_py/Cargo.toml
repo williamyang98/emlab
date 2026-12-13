@@ -23,5 +23,5 @@ wgpu = { workspace = true }
 # local workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
-visualise_running = { path = "../visualise_running" }
+remote_workbench = { path = "../remote_workbench" }
 visualiser_ui = { path = "../visualiser_ui" }

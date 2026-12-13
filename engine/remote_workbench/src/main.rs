@@ -1,8 +1,8 @@
-//! Standalone demo binary for `visualise_running`.
+//! Standalone demo binary for `remote_workbench`.
 //!
 //! Builds a sample 3D FR-4 microstrip simulation with PEC sheets, a 50-ohm lumped load, a current
-//! source, and labeled field probes, then steps it live inside [`RunningWindow`] showing the
-//! 3D/2D field probe, source, PEC, lumped, and CPML overlays.
+//! source, and labeled field probes, then steps it live inside [`RunningWindow`] showcasing all
+//! three standardised page tabs (`[Remote View, Workbench, Profiler]`).
 
 use std::time::{Duration, Instant};
 
@@ -17,7 +17,12 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::Axis3D;
 use ndarray::s;
-use visualise_running::{LaunchOptions, RunningWindow, init_wgpu_blocking};
+use remote_workbench::{
+    LaunchOptions, RunningWindow, init_wgpu_blocking,
+    visualiser_ui::report::{
+        DescriptionSection, InfoRow, PlotData, PlotSeries, Report, TableData,
+    },
+};
 
 fn main() -> anyhow::Result<()> {
     env_logger::init();
@@ -92,12 +97,14 @@ fn main() -> anyhow::Result<()> {
         .map_err(anyhow::Error::msg)?;
 
     let options = LaunchOptions {
-        window_title: "EC-FDTD Running Simulation Demo".to_owned(),
+        window_title: "EC-FDTD Remote Workbench Demo".to_owned(),
         suggested_z_slice: Some(z_gnd + 2),
         ..Default::default()
     };
     let mut win = RunningWindow::open(&ctx, &mut sim, options)?;
 
+    let dt_ns = sim.dt() * 1e9;
+    let mut excitation_pts: Vec<[f64; 2]> = Vec::new();
     let mut step_idx = 0usize;
     let mut last_step = Instant::now();
     while win.is_open() {
@@ -109,9 +116,49 @@ fn main() -> anyhow::Result<()> {
                 let _ = sim.update_source(launch_src, val);
                 sim.step();
                 let _ = sim.sample_probes(&[&p1, &p2, &p3]);
+                excitation_pts.push([step_idx as f64 * dt_ns, val as f64]);
                 step_idx += 1;
             }
             sim.flush();
+
+            if step_idx % 8 == 0 {
+                let peak_i = excitation_pts
+                    .iter()
+                    .map(|p| p[1].abs())
+                    .fold(0.0_f64, f64::max);
+                win.set_report(Report {
+                    summary: "Live 50-ohm FR-4 microstrip trace driven by a Gaussian-derivative \
+                              pulse with CPML boundaries."
+                        .to_owned(),
+                    descriptions: vec![DescriptionSection::new(
+                        "Demo Notes",
+                        "Switch to the Workbench tab to inspect the live 3D fields, slices, and \
+                         probe/source/PEC/lumped overlays, or Profiler for CPU/GPU timings.",
+                    )],
+                    info: vec![
+                        InfoRow::new("Steps", step_idx.to_string()),
+                        InfoRow::new("Sim Time", format!("{:.3} ns", step_idx as f64 * dt_ns)),
+                        InfoRow::new("Peak Launch Current", format!("{peak_i:.3} A")),
+                    ],
+                    tables: vec![TableData::new(
+                        "Probes",
+                        ["Name", "Type", "Location (cells)"],
+                        [
+                            ["port1_v", "Line Voltage (Z)", "(22, 24, 5..9)"],
+                            ["port2_v", "Line Voltage (Z)", "(76, 24, 5..9)"],
+                            ["near_field", "Point Voltage (Z)", "(48, 30, 9)"],
+                        ],
+                    )],
+                    plots: vec![PlotData {
+                        title: "Launch Excitation".to_owned(),
+                        x_label: "t (ns)".to_owned(),
+                        y_label: "I (A)".to_owned(),
+                        series: vec![PlotSeries::solid("launch", excitation_pts.clone())],
+                    }],
+                    ..Report::default()
+                });
+            }
+
             if !win.poll(Some(&mut sim), Duration::ZERO, true)? {
                 break;
             }

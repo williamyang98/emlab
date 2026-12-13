@@ -22,8 +22,8 @@ FieldTargetName: TypeAlias = Literal[
 ]
 ReductionName: TypeAlias = Literal["sum", "mean", "max_abs", "sum_squares"]
 CameraViewName: TypeAlias = Literal["iso", "x", "y", "z"]
-DockName: TypeAlias = Literal["left", "right", "bottom"]
-TabName: TypeAlias = Literal["setup", "metrics", "plots", "geometry", "layers"]
+DockName: TypeAlias = Literal["left", "right", "bottom", "center"]
+TabName: TypeAlias = Literal["overview", "metrics", "plots", "tables", "setup", "geometry", "layers"]
 LobeScaleModeName: TypeAlias = Literal["dbi", "linear"]
 OverflowPolicyName: TypeAlias = Literal["drop_oldest", "drop_newest", "block"]
 QuantityName: TypeAlias = Literal[
@@ -1222,6 +1222,10 @@ class Window:
     ) -> None: ...
     def focus_tab(self, tab: TabName) -> None: ...
     @property
+    def view(self) -> Literal["remote", "workbench", "profiler"]: ...
+    def set_view(self, view: Literal["remote", "workbench", "profiler"]) -> None: ...
+    def set_view_title(self, title: str) -> None: ...
+    @property
     def docks(self) -> dict[DockName, DockState]: ...
     def set_title(self, title: str) -> None: ...
     def set_step(self, step: int) -> None: ...
@@ -1250,6 +1254,32 @@ class Window:
         info: Sequence[tuple[str, str]] | None = None,
         metrics: Sequence[tuple[str, str, str, str, bool | None]] | None = None,
         plots: Sequence[Any] | None = None,
+        tables: Sequence[tuple[str, Sequence[str], Sequence[Sequence[str]]]] | None = None,
+        descriptions: Sequence[tuple[str, str]] | None = None,
+    ) -> None: ...
+    def set_summary(self, summary: str) -> None: ...
+    def add_description(self, title: str, body: str) -> None: ...
+    def add_info(self, label: str, value: str) -> None: ...
+    def add_metric(
+        self,
+        name: str,
+        measured: str,
+        expected: str,
+        error: str = "",
+        passed: bool | None = None,
+    ) -> None: ...
+    def add_table(
+        self,
+        title: str,
+        columns: Sequence[str],
+        rows: Sequence[Sequence[str]],
+    ) -> None: ...
+    def add_plot(
+        self,
+        title: str,
+        x_label: str,
+        y_label: str,
+        series: Sequence[Any],
     ) -> None: ...
     def set_polar_plots(
         self,

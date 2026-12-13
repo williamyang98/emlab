@@ -28,7 +28,7 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     plot_panel::{PolarPlotState, render_polar_plot},
     report::{MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
-    ui::{self, Actions, Dock, MetricRow, TabId, TabSpec},
+    ui::{self, Actions, Dock, MetricRow, TabId, TabSpec, ViewId, ViewSpec, icons},
 };
 
 const CUT_SAMPLES: usize = 181;
@@ -263,6 +263,11 @@ impl PhasedArray2dDriver {
             azim_plot_state: PolarPlotState::default(),
             grid_replaced: false,
         })
+    }
+
+    /// The GPU context the phased array simulation runs on.
+    pub fn gpu_context(&self) -> &GpuContext {
+        &self.ctx
     }
 
     fn compute_settle_steps(freq_hz: f64, dt: f64) -> usize {
@@ -832,185 +837,230 @@ impl SimSource for PhasedArray2dDriver {
     }
 }
 
-/// The array controls beside the scene; the radiation pattern and its error metrics below.
-const CONTROLS_TAB: TabId = TabId("phased_array:controls");
-const PATTERN_TAB: TabId = TabId("phased_array:pattern");
+/// The phased array's page-specific view: controls, polar radiation patterns, and error metrics.
+pub const PHASED_ARRAY_VIEW: ViewId = ViewId("phased_array:view");
+/// Array controls (playback, steering, taper, M×N rebake) in the left dock of [`PHASED_ARRAY_VIEW`].
+pub const CONTROLS_TAB: TabId = TabId("phased_array:controls");
+/// Live vs. theoretical error metrics and description in the right dock of [`PHASED_ARRAY_VIEW`].
+pub const METRICS_TAB: TabId = TabId("phased_array:metrics");
+/// Elevation and azimuth polar radiation patterns in the centre of [`PHASED_ARRAY_VIEW`].
+pub const PATTERN_TAB: TabId = TabId("phased_array:pattern");
+/// Compact live beam steering controls pinned in [`ViewId::WORKBENCH`]'s right dock beside the 3D scene.
+pub const LIVE_STEERING_TAB: TabId = TabId("phased_array:live_steering");
 
 impl WorkbenchPage for PhasedArray2dDriver {
+    fn views(&self) -> Vec<ViewSpec> {
+        vec![
+            ViewSpec::new(
+                PHASED_ARRAY_VIEW,
+                icons::ICON_SETTINGS_INPUT_ANTENNA,
+                "Phased Array",
+            )
+            .hover("Array controls, elevation & azimuth polar patterns, and theoretical error metrics"),
+        ]
+    }
+
     fn tabs(&self) -> Vec<TabSpec> {
         vec![
-            TabSpec::new(CONTROLS_TAB, "Phased Array Controls", Dock::Right),
-            TabSpec::new(PATTERN_TAB, "Radiation Pattern & Error Metrics", Dock::Bottom),
+            TabSpec::new(CONTROLS_TAB, "Array Controls", Dock::Left).in_view(PHASED_ARRAY_VIEW),
+            TabSpec::new(METRICS_TAB, "Error Metrics", Dock::Right).in_view(PHASED_ARRAY_VIEW),
+            TabSpec::new(PATTERN_TAB, "Radiation Pattern", Dock::Center).in_view(PHASED_ARRAY_VIEW),
+            TabSpec::new(LIVE_STEERING_TAB, "Beam Steering", Dock::Right),
         ]
     }
 
     fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
         match id {
             CONTROLS_TAB => self.controls_ui(ui),
+            METRICS_TAB => self.metrics_ui(ui),
             PATTERN_TAB => self.pattern_ui(ui),
+            LIVE_STEERING_TAB => self.live_steering_ui(ui),
             _ => {}
         }
     }
 }
 
 impl PhasedArray2dDriver {
-    fn controls_ui(&mut self, ui: &mut egui::Ui) {
+    fn steering_controls_ui(&mut self, ui: &mut egui::Ui) {
+        ui.heading("Live Beam Steering (No Rebake)");
+        let mut steering_changed = false;
+        steering_changed |= ui
+            .add(
+                ui::slider(&mut self.spec.steer_theta_deg, 0.0..=60.0)
+                    .text("Elevation θ₀ (°)")
+                    .step_by(1.0),
+            )
+            .changed();
+        steering_changed |= ui
+            .add(
+                ui::slider(&mut self.spec.steer_phi_deg, -180.0..=180.0)
+                    .text("Azimuth φ₀ (°)")
+                    .step_by(1.0),
+            )
+            .changed();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            ui.heading("Playback");
-            ui.horizontal(|ui| {
-                let label = if self.is_running {
-                    ui::icon_text(ui::icons::ICON_PAUSE, "Pause")
-                } else {
-                    ui::icon_text(ui::icons::ICON_PLAY_ARROW, "Play")
-                };
-                if ui.button(label).clicked() {
-                    self.set_running(!self.is_running);
-                }
+        ui.horizontal(|ui| {
+            ui.label("Taper:");
+            steering_changed |= ui
+                .selectable_value(&mut self.spec.taper, ArrayTaper::Uniform, "Uniform")
+                .changed();
+            steering_changed |= ui
+                .selectable_value(&mut self.spec.taper, ArrayTaper::Binomial, "Binomial")
+                .changed();
+        });
+
+        let (bx, by) = self.spec.progressive_phases_rad();
+        ui.small(format!(
+            "Phase shift: βx = {:+.1}°, βy = {:+.1}°",
+            bx.to_degrees(),
+            by.to_degrees()
+        ));
+
+        ui.horizontal(|ui| {
+            if ui.button("Broadside (0°, 0°)").clicked() {
+                self.spec.steer_theta_deg = 0.0;
+                self.spec.steer_phi_deg = 0.0;
+                steering_changed = true;
+            }
+            if ui.button("30°, 45°").clicked() {
+                self.spec.steer_theta_deg = 30.0;
+                self.spec.steer_phi_deg = 45.0;
+                steering_changed = true;
+            }
+        });
+        if steering_changed {
+            self.mark_dirty();
+        }
+    }
+
+    fn live_steering_ui(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("phased_array:live_steering_scroll")
+            .show(ui, |ui| {
+                self.steering_controls_ui(ui);
+            });
+    }
+
+    fn controls_ui(&mut self, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical()
+            .id_salt("phased_array:controls_scroll")
+            .show(ui, |ui| {
+                ui.heading("Playback");
+                ui.horizontal(|ui| {
+                    let label = if self.is_running {
+                        ui::icon_text(ui::icons::ICON_PAUSE, "Pause")
+                    } else {
+                        ui::icon_text(ui::icons::ICON_PLAY_ARROW, "Play")
+                    };
+                    if ui.button(label).clicked() {
+                        self.set_running(!self.is_running);
+                    }
+                    if ui
+                        .button(ui::icon_text(ui::icons::ICON_RESTART_ALT, "Reset"))
+                        .clicked()
+                    {
+                        self.reset();
+                    }
+                });
                 if ui
-                    .button(ui::icon_text(ui::icons::ICON_RESTART_ALT, "Reset"))
+                    .checkbox(&mut self.auto_stop_on_settle, "Auto-pause when settled")
+                    .changed()
+                    && self.auto_stop_on_settle
+                    && self.is_running
+                    && self.steps_until_auto_stop == 0
+                {
+                    self.steps_until_auto_stop = self.settle_steps();
+                }
+                let status_hint = if self.is_running {
+                    if self.auto_stop_on_settle {
+                        format!("Settling ({} steps left)", self.steps_until_auto_stop)
+                    } else {
+                        "Running continuously".to_owned()
+                    }
+                } else if self.auto_stop_on_settle
+                    && !self.manually_paused
+                    && self.steps_until_auto_stop == 0
+                {
+                    "Settled (auto-paused)".to_owned()
+                } else {
+                    "Paused".to_owned()
+                };
+                ui.label(format!(
+                    "Step: {}  |  dt = {:.3} ps  |  {}",
+                    self.sim.current_step(),
+                    self.sim.dt() * 1e12,
+                    status_hint
+                ));
+
+                ui.separator();
+                self.steering_controls_ui(ui);
+
+                ui.separator();
+                ui.heading("Array Geometry (Rebakes Grid)");
+                ui.add(ui::slider(&mut self.pending_nx, 2..=6).text("M (X elements)"));
+                ui.add(ui::slider(&mut self.pending_ny, 2..=6).text("N (Y elements)"));
+                let size_changed = self.pending_nx != self.spec.nx_elements
+                    || self.pending_ny != self.spec.ny_elements;
+                if ui
+                    .add_enabled(
+                        size_changed,
+                        egui::Button::new(format!(
+                            "Apply & Rebake {}×{} Array",
+                            self.pending_nx, self.pending_ny
+                        )),
+                    )
                     .clicked()
                 {
-                    self.reset();
+                    self.rebake_array(self.pending_nx, self.pending_ny);
                 }
+                let gs = self.sim.size();
+                ui.small(format!(
+                    "Grid: {}×{}×{}  |  f₀ = {:.1} GHz  |  Leaky NTFF τ = {:.1} cycles",
+                    gs.x,
+                    gs.y,
+                    gs.z,
+                    self.spec.freq_hz * 1e-9,
+                    self.decay_cycles
+                ));
             });
-            if ui
-                .checkbox(&mut self.auto_stop_on_settle, "Auto-pause when settled")
-                .changed()
-                && self.auto_stop_on_settle
-                && self.is_running
-                && self.steps_until_auto_stop == 0
-            {
-                self.steps_until_auto_stop = self.settle_steps();
-            }
-            let status_hint = if self.is_running {
-                if self.auto_stop_on_settle {
-                    format!("Settling ({} steps left)", self.steps_until_auto_stop)
-                } else {
-                    "Running continuously".to_owned()
-                }
-            } else if self.auto_stop_on_settle
-                && !self.manually_paused
-                && self.steps_until_auto_stop == 0
-            {
-                "Settled (auto-paused)".to_owned()
-            } else {
-                "Paused".to_owned()
-            };
-            ui.label(format!(
-                "Step: {}  |  dt = {:.3} ps  |  {}",
-                self.sim.current_step(),
-                self.sim.dt() * 1e12,
-                status_hint
-            ));
+    }
 
-            ui.separator();
-            ui.heading("Live Beam Steering (No Rebake)");
-            let mut steering_changed = false;
-            steering_changed |= ui
-                .add(
-                    ui::slider(&mut self.spec.steer_theta_deg, 0.0..=60.0)
-                        .text("Elevation θ₀ (°)")
-                        .step_by(1.0),
-                )
-                .changed();
-            steering_changed |= ui
-                .add(
-                    ui::slider(&mut self.spec.steer_phi_deg, -180.0..=180.0)
-                        .text("Azimuth φ₀ (°)")
-                        .step_by(1.0),
-                )
-                .changed();
-
-            ui.horizontal(|ui| {
-                ui.label("Taper:");
-                steering_changed |= ui
-                    .selectable_value(&mut self.spec.taper, ArrayTaper::Uniform, "Uniform")
-                    .changed();
-                steering_changed |= ui
-                    .selectable_value(&mut self.spec.taper, ArrayTaper::Binomial, "Binomial")
-                    .changed();
+    fn metrics_ui(&mut self, ui: &mut egui::Ui) {
+        let (_, _, metrics) = self.build_plots_and_metrics();
+        egui::ScrollArea::vertical()
+            .id_salt("phased_array:metrics_scroll")
+            .show(ui, |ui| {
+                ui::card(ui, None, |ui| {
+                    ui.horizontal(|ui| {
+                        ui::section_header(ui, "Live vs. Theoretical Errors");
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            ui::overall_badge(ui, metrics.iter().map(|m| m.status));
+                        });
+                    });
+                    ui.add_space(4.0);
+                    ui::metrics_table(
+                        ui,
+                        "phased_array_2d_metrics",
+                        "Metric",
+                        metrics.iter().map(MetricRow::from),
+                    );
+                });
+                ui::card(ui, Some("Model Notes"), |ui| {
+                    ui.small(
+                        "Solid: live leaky-NTFF (finite ground plane, includes back-lobe edge \
+                         diffraction). Dashed: analytical Balanis AF × patch EF (infinite ground \
+                         plane, |θ| ≤ 90°).",
+                    );
+                });
             });
-
-            let (bx, by) = self.spec.progressive_phases_rad();
-            ui.small(format!(
-                "Phase shift: βx = {:+.1}°, βy = {:+.1}°",
-                bx.to_degrees(),
-                by.to_degrees()
-            ));
-
-            ui.horizontal(|ui| {
-                if ui.button("Broadside (0°, 0°)").clicked() {
-                    self.spec.steer_theta_deg = 0.0;
-                    self.spec.steer_phi_deg = 0.0;
-                    steering_changed = true;
-                }
-                if ui.button("30°, 45°").clicked() {
-                    self.spec.steer_theta_deg = 30.0;
-                    self.spec.steer_phi_deg = 45.0;
-                    steering_changed = true;
-                }
-            });
-            if steering_changed {
-                self.mark_dirty();
-            }
-
-            ui.separator();
-            ui.heading("Array Geometry (Rebakes Grid)");
-            ui.add(ui::slider(&mut self.pending_nx, 2..=6).text("M (X elements)"));
-            ui.add(ui::slider(&mut self.pending_ny, 2..=6).text("N (Y elements)"));
-            let size_changed = self.pending_nx != self.spec.nx_elements
-                || self.pending_ny != self.spec.ny_elements;
-            if ui
-                .add_enabled(
-                    size_changed,
-                    egui::Button::new(format!(
-                        "Apply & Rebake {}×{} Array",
-                        self.pending_nx, self.pending_ny
-                    )),
-                )
-                .clicked()
-            {
-                self.rebake_array(self.pending_nx, self.pending_ny);
-            }
-            let gs = self.sim.size();
-            ui.small(format!(
-                "Grid: {}×{}×{}  |  f₀ = {:.1} GHz  |  Leaky NTFF τ = {:.1} cycles",
-                gs.x,
-                gs.y,
-                gs.z,
-                self.spec.freq_hz * 1e-9,
-                self.decay_cycles
-            ));
-
-        });
     }
 
     fn pattern_ui(&mut self, ui: &mut egui::Ui) {
-        let (elev_plot, azim_plot, metrics) = self.build_plots_and_metrics();
+        let (elev_plot, azim_plot, _) = self.build_plots_and_metrics();
 
-        ui.columns(3, |cols| {
+        ui.columns(2, |cols| {
             render_polar_plot(&mut cols[0], &elev_plot, &mut self.elev_plot_state);
             render_polar_plot(&mut cols[1], &azim_plot, &mut self.azim_plot_state);
-
-            cols[2].vertical(|ui| {
-                ui.horizontal(|ui| {
-                    ui.strong("Live vs. Theoretical Errors");
-                    ui.separator();
-                    ui::overall_badge(ui, metrics.iter().map(|m| m.status));
-                });
-                ui.add_space(6.0);
-                ui::metrics_table(
-                    ui,
-                    "phased_array_2d_metrics",
-                    "Metric",
-                    metrics.iter().map(MetricRow::from),
-                );
-                ui.add_space(8.0);
-                ui.small(
-                    "Solid: live leaky-NTFF (finite ground plane, includes back-lobe edge diffraction). Dashed: analytical Balanis AF × patch EF (infinite ground plane, |θ| ≤ 90°).",
-                );
-            });
         });
     }
 }
@@ -1024,7 +1074,9 @@ impl PhasedArray2dPage {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Result<Self, String> {
         let driver =
             PhasedArray2dDriver::new(render_state.device.clone(), render_state.queue.clone())?;
+        let gpu = driver.gpu_context().clone();
         let mut ui_app = VisualiserUi::with_driver(render_state.device.clone(), driver);
+        ui_app.set_inspector_gpu(gpu);
         ui_app.on_egui_init(
             &mut render_state.renderer.write(),
             render_state.target_format,

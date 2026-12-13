@@ -6,7 +6,7 @@ use pyo3::{
     exceptions::{PyRuntimeError, PyTypeError, PyValueError},
     prelude::*,
 };
-use visualise_running::visualiser_ui::{
+use remote_workbench::visualiser_ui::{
     camera::Camera3D,
     ec_fdtd_3d_viewer::Quantity,
     layers::{Lobe3DLayer, OverlayLayer, Slice3DLayer, VolumeLayer},

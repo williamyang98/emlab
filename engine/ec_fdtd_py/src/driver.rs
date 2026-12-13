@@ -3,7 +3,7 @@ use std::sync::Arc;
 use cgmath::Vector3;
 use ec_fdtd_3d::FieldData;
 use pyo3::prelude::*;
-use visualise_running::visualiser_ui::{
+use remote_workbench::visualiser_ui::{
     driver::{SimSource, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,

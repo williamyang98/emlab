@@ -1,5 +1,5 @@
 [package]
-name = "visualise_running"
+name = "remote_workbench"
 version = "0.1.0"
 edition = "2024"
 
@@ -18,4 +18,5 @@ winit = { workspace = true }
 # workspace crates (no ec_fdtd_scenarios / no eframe)
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
+page_remote = { path = "../page_remote" }
 visualiser_ui = { path = "../visualiser_ui" }

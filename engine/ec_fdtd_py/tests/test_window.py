@@ -53,45 +53,61 @@ def _dock(win: ec_fdtd.Window, name: DockName) -> DockState:
 def test_window_docks_tabs_report_and_camera() -> None:
     sim, geometry = _board()
     with _open_window(sim, geometry) as win:
-        # One frame loads the geometry, which offers the Geometry tab.
+        # Starts on Remote View with Overview on Right and Plots in Center.
         assert win.poll(sim)
+        assert win.view == "remote"
         docks = win.docks
-        assert set(docks) == {"left", "right", "bottom"}
-        assert docks["left"] == {"open": True, "active": "geometry", "tabs": ["geometry", "layers"]}
-        assert docks["right"] == {"open": True, "active": "setup", "tabs": ["setup"]}
+        assert set(docks) == {"left", "right", "bottom", "center"}
+        assert docks["right"] == {"open": True, "active": "overview", "tabs": ["overview"]}
+        assert docks["center"] == {"open": True, "active": "plots", "tabs": ["plots"]}
+        assert docks["left"]["tabs"] == []
         assert docks["bottom"]["tabs"] == []
 
-        # A report adds Metrics beside Setup and Plots below the scene.
+        # Pushing a report with tables adds the Tables tab to Remote View's center.
         t = np.linspace(0.0, 1.0, 32)
         win.set_report(
             summary="window test",
+            descriptions=[("Notes", "Grounded FR-4 microstrip.")],
             info=[("Board", "6 x 3.2 mm")],
             metrics=[("Peak", "1.0", "> 0", "0%", True), ("Pending", "-", "> 0", "pending", None)],
+            tables=[("Probes", ["Name", "Value"], [["p0", "1.0 V"]])],
             plots=[("Sine", "t", "V", [("sin", t, np.sin(t)), ("cos", t, np.cos(t), True)])],
         )
         assert win.poll(sim)
-        assert _dock(win, "right")["tabs"] == ["setup", "metrics"]
-        assert _dock(win, "bottom")["tabs"] == ["plots"]
+        assert _dock(win, "right")["tabs"] == ["overview"]
+        assert _dock(win, "center")["tabs"] == ["plots", "tables"]
 
-        win.focus_tab("metrics")
-        assert _dock(win, "right")["active"] == "metrics"
+        win.focus_tab("tables")
+        assert _dock(win, "center")["active"] == "tables"
 
-        # Focusing a tab reopens its dock.
-        win.show_docks(bottom=False)
-        assert not _dock(win, "bottom")["open"]
+        # Focusing a Workbench tab switches to the Workbench view.
+        win.focus_tab("geometry")
+        assert win.view == "workbench"
+        assert _dock(win, "left") == {"open": True, "active": "geometry", "tabs": ["geometry", "layers"]}
+        assert _dock(win, "right") == {"open": True, "active": "setup", "tabs": ["setup"]}
+        assert _dock(win, "bottom")["tabs"] == []
+
+        # Focusing Plots switches back to Remote View.
         win.focus_tab("plots")
-        assert _dock(win, "bottom") == {"open": True, "active": "plots", "tabs": ["plots"]}
+        assert win.view == "remote"
+        assert _dock(win, "center")["active"] == "plots"
+        assert win.poll(sim)
+
+        # Profiler tab is always available.
+        win.set_view("profiler")
+        assert win.view == "profiler"
         assert win.poll(sim)
 
         with pytest.raises(ValueError, match="Invalid tab"):
             win.focus_tab("slice")  # type: ignore[arg-type]
 
         win.clear_report()
-        assert _dock(win, "right")["tabs"] == ["setup"]
-        assert _dock(win, "bottom")["tabs"] == []
+        win.set_view("remote")
+        assert _dock(win, "center")["tabs"] == ["plots"]
 
-        # The inspector toggle is the left dock on the Geometry tab.
+        # The inspector toggle switches to Workbench and opens/closes the left dock on Geometry.
         win.focus_tab("layers")
+        assert win.view == "workbench"
         win.set_inspector(visible=False)
         assert not _dock(win, "left")["open"]
         win.set_inspector(visible=True)

@@ -160,21 +160,66 @@ impl InfoRow {
     }
 }
 
+/// A titled general-purpose table (arbitrary columns and string rows).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TableData {
+    pub title: String,
+    pub columns: Vec<String>,
+    pub rows: Vec<Vec<String>>,
+}
+
+impl TableData {
+    pub fn new(
+        title: impl Into<String>,
+        columns: impl IntoIterator<Item = impl Into<String>>,
+        rows: impl IntoIterator<Item = impl IntoIterator<Item = impl Into<String>>>,
+    ) -> Self {
+        Self {
+            title: title.into(),
+            columns: columns.into_iter().map(Into::into).collect(),
+            rows: rows
+                .into_iter()
+                .map(|r| r.into_iter().map(Into::into).collect())
+                .collect(),
+        }
+    }
+}
+
+/// A titled prose / notes section displayed in a page's overview.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DescriptionSection {
+    pub title: String,
+    pub body: String,
+}
+
+impl DescriptionSection {
+    pub fn new(title: impl Into<String>, body: impl Into<String>) -> Self {
+        Self {
+            title: title.into(),
+            body: body.into(),
+        }
+    }
+}
+
 /// A diagnostic snapshot: from a validation scenario at any step, or supplied by a caller.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub summary: String,
+    pub descriptions: Vec<DescriptionSection>,
     pub info: Vec<InfoRow>,
     pub metrics: Vec<MetricCheck>,
+    pub tables: Vec<TableData>,
     pub plots: Vec<PlotData>,
 }
 
 impl Report {
-    /// Whether there is nothing to show: no summary, info rows, metrics or plots.
+    /// Whether there is nothing to show: no summary, descriptions, info rows, metrics, tables or plots.
     pub fn is_empty(&self) -> bool {
         self.summary.is_empty()
+            && self.descriptions.is_empty()
             && self.info.is_empty()
             && self.metrics.is_empty()
+            && self.tables.is_empty()
             && self.plots.is_empty()
     }
 

@@ -5,15 +5,16 @@ use pyo3::{
     prelude::*,
     types::{PyDict, PySequence},
 };
-use visualise_running::{
+use remote_workbench::{
     LaunchOptions, RunningWindow,
+    page_remote::REMOTE_VIEW,
     visualiser_ui::{
         geometry_inspector::SceneGeometry,
         report::{
-            InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries, PolarPlotData,
-            PolarPlotSeries, Report,
+            DescriptionSection, InfoRow, MetricCheck, MetricStatus, PlotData, PlotSeries,
+            PolarPlotData, PolarPlotSeries, Report, TableData,
         },
-        ui::{Dock, TabId},
+        ui::{Dock, TabId, ViewId},
     },
 };
 
@@ -42,6 +43,41 @@ pub(crate) fn scene_geometry(py: Python<'_>, geometry: &PyGeometry<'_>) -> Arc<S
 }
 
 type PyMetricRow = (String, String, String, String, Option<bool>);
+
+fn extract_plot_series(series_obj: &Bound<'_, PySequence>) -> PyResult<Vec<PlotSeries>> {
+    let mut series = Vec::with_capacity(series_obj.len()?);
+    for s_idx in 0..series_obj.len()? {
+        let s_item = series_obj.get_item(s_idx)?;
+        let s_seq = s_item.cast::<PySequence>().map_err(|_| {
+            PyValueError::new_err("Each plot series must be a (name, xs, ys[, dashed]) tuple")
+        })?;
+        let len = s_seq.len()?;
+        if len != 3 && len != 4 {
+            return Err(PyValueError::new_err(
+                "Each plot series must be a 3-tuple (name, xs, ys) or 4-tuple (name, xs, ys, dashed)",
+            ));
+        }
+        let name: String = s_seq.get_item(0)?.extract()?;
+        let xs = extract_array1_f32(&s_seq.get_item(1)?)?;
+        let ys = extract_array1_f32(&s_seq.get_item(2)?)?;
+        let dashed = if len == 4 {
+            s_seq.get_item(3)?.extract::<bool>()?
+        } else {
+            false
+        };
+        let n = xs.len().min(ys.len());
+        let mut points = Vec::with_capacity(n);
+        for k in 0..n {
+            points.push([xs[k] as f64, ys[k] as f64]);
+        }
+        series.push(PlotSeries {
+            name,
+            points,
+            dashed,
+        });
+    }
+    Ok(series)
+}
 
 /// Non-blocking native workbench window bound zero-copy to a live `Simulation`: the layered 3D
 /// scene with docks of tabs around it. Setup (grid, timing, probes and sources) on the right, the
@@ -212,26 +248,68 @@ impl PyWindow {
         Ok(())
     }
 
-    /// Opens the dock holding `tab` and selects it: `"setup"`, `"metrics"`, `"plots"` (from
-    /// `set_report` / `set_polar_plots`), `"geometry"` or `"layers"`. A tab with nothing to show
-    /// yet is selected now and appears once it has.
+    /// Opens the view and dock holding `tab` and selects it: `"overview"` (or `"metrics"`),
+    /// `"plots"`, `"tables"` (in Remote View), or `"setup"`, `"geometry"`, `"layers"` (in
+    /// Workbench).
     fn focus_tab(&mut self, tab: &str) -> PyResult<()> {
         let id = parse_tab(tab)?;
         self.win_mut()?.focus_tab(id);
         Ok(())
     }
 
-    /// `{"left" | "right" | "bottom": {"open": bool, "active": str | None, "tabs": list[str]}}`:
-    /// each dock's state, the tab it shows, and the tabs it offers.
+    /// The active page tab: `"remote"`, `"workbench"`, or `"profiler"`.
+    #[getter]
+    fn view(&mut self) -> PyResult<&'static str> {
+        let win = self.win_mut()?;
+        if win.showing_profiler() {
+            return Ok("profiler");
+        }
+        if win.view() == REMOTE_VIEW {
+            Ok("remote")
+        } else {
+            Ok("workbench")
+        }
+    }
+
+    /// Switches the active page tab: `"remote"` (Remote View), `"workbench"`, or `"profiler"`.
+    fn set_view(&mut self, view: &str) -> PyResult<()> {
+        let win = self.win_mut()?;
+        match view.to_ascii_lowercase().as_str() {
+            "remote" | "remote_view" | "overview" => win.set_view(REMOTE_VIEW),
+            "workbench" | "workspace" => win.set_view(ViewId::WORKBENCH),
+            "profiler" => win.set_showing_profiler(true),
+            _ => {
+                return Err(PyValueError::new_err(format!(
+                    "Invalid view '{view}': expected 'remote', 'workbench', or 'profiler'"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Sets the label of the page-specific tab (defaults to `"Remote View"`).
+    fn set_view_title(&mut self, title: &str) -> PyResult<()> {
+        self.win_mut()?.set_view_title(title);
+        Ok(())
+    }
+
+    /// `{"left" | "right" | "bottom" | "center": {"open": bool, "active": str | None, "tabs": list[str]}}`:
+    /// each dock's state in the active view, the tab it shows, and the tabs it offers.
     #[getter]
     fn docks<'py>(&mut self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let win = self.win_mut()?;
+        let active_view = win.view();
         let tabs = win.tabs();
         let out = PyDict::new(py);
-        for (key, dock) in [("left", Dock::Left), ("right", Dock::Right), ("bottom", Dock::Bottom)] {
+        for (key, dock) in [
+            ("left", Dock::Left),
+            ("right", Dock::Right),
+            ("bottom", Dock::Bottom),
+            ("center", Dock::Center),
+        ] {
             let names: Vec<&str> = tabs
                 .iter()
-                .filter(|t| t.dock == dock)
+                .filter(|t| t.view == active_view && t.dock == dock)
                 .map(|t| t.id.short_name())
                 .collect();
             let entry = PyDict::new(py);
@@ -330,20 +408,35 @@ impl PyWindow {
         Ok(())
     }
 
-    /// Sets the report: the summary, `info` rows `(label, value)` and `metrics` rows
-    /// `(name, measured, expected, error, passed)` (`passed=None` for pending) fill the Metrics tab
-    /// under a pass/fail badge; each of `plots`, `(title, x_label, y_label, series)` with series
-    /// `(name, xs, ys[, dashed])`, is a tab in the Plots tab. Replaces the previous report.
-    #[pyo3(signature = (summary = "", info = None, metrics = None, plots = None))]
+    /// Sets the report shown in Remote View: `summary`, `descriptions` `(title, body)`, `info`
+    /// rows `(label, value)`, `metrics` rows `(name, measured, expected, error, passed)`
+    /// (`passed=None` for pending), `tables` `(title, columns, rows)`, and `plots`
+    /// `(title, x_label, y_label, series)` with series `(name, xs, ys[, dashed])`. Replaces the
+    /// previous report.
+    #[pyo3(signature = (
+        summary = "",
+        info = None,
+        metrics = None,
+        plots = None,
+        tables = None,
+        descriptions = None
+    ))]
     fn set_report(
         &mut self,
         summary: &str,
         info: Option<Vec<(String, String)>>,
         metrics: Option<Vec<PyMetricRow>>,
         plots: Option<&Bound<'_, PySequence>>,
+        tables: Option<Vec<(String, Vec<String>, Vec<Vec<String>>)>>,
+        descriptions: Option<Vec<(String, String)>>,
     ) -> PyResult<()> {
         let mut report = Report {
             summary: summary.to_owned(),
+            descriptions: descriptions
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(title, body)| DescriptionSection { title, body })
+                .collect(),
             info: info
                 .unwrap_or_default()
                 .into_iter()
@@ -364,6 +457,15 @@ impl PyWindow {
                     },
                 })
                 .collect(),
+            tables: tables
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(title, columns, rows)| TableData {
+                    title,
+                    columns,
+                    rows,
+                })
+                .collect(),
             plots: Vec::new(),
         };
 
@@ -376,37 +478,7 @@ impl PyWindow {
                     String,
                     Bound<'_, PySequence>,
                 ) = item.extract()?;
-                let mut series = Vec::with_capacity(series_obj.len()?);
-                for s_idx in 0..series_obj.len()? {
-                    let s_item = series_obj.get_item(s_idx)?;
-                    let s_seq = s_item.cast::<PySequence>().map_err(|_| {
-                        PyValueError::new_err("Each plot series must be a (name, xs, ys[, dashed]) tuple")
-                    })?;
-                    let len = s_seq.len()?;
-                    if len != 3 && len != 4 {
-                        return Err(PyValueError::new_err(
-                            "Each plot series must be a 3-tuple (name, xs, ys) or 4-tuple (name, xs, ys, dashed)",
-                        ));
-                    }
-                    let name: String = s_seq.get_item(0)?.extract()?;
-                    let xs = extract_array1_f32(&s_seq.get_item(1)?)?;
-                    let ys = extract_array1_f32(&s_seq.get_item(2)?)?;
-                    let dashed = if len == 4 {
-                        s_seq.get_item(3)?.extract::<bool>()?
-                    } else {
-                        false
-                    };
-                    let n = xs.len().min(ys.len());
-                    let mut points = Vec::with_capacity(n);
-                    for k in 0..n {
-                        points.push([xs[k] as f64, ys[k] as f64]);
-                    }
-                    series.push(PlotSeries {
-                        name,
-                        points,
-                        dashed,
-                    });
-                }
+                let series = extract_plot_series(&series_obj)?;
                 report.plots.push(PlotData {
                     title,
                     x_label,
@@ -417,6 +489,82 @@ impl PyWindow {
         }
 
         self.win_mut()?.set_report(report);
+        Ok(())
+    }
+
+    /// Sets the summary text in Remote View without clearing other report sections.
+    fn set_summary(&mut self, summary: &str) -> PyResult<()> {
+        self.win_mut()?.set_summary(summary);
+        Ok(())
+    }
+
+    /// Appends a titled description card to Remote View's Overview dock.
+    fn add_description(&mut self, title: &str, body: &str) -> PyResult<()> {
+        self.win_mut()?
+            .add_description(DescriptionSection::new(title, body));
+        Ok(())
+    }
+
+    /// Appends a key/value info row to Remote View's Overview dock.
+    fn add_info(&mut self, label: &str, value: &str) -> PyResult<()> {
+        self.win_mut()?.add_info(InfoRow::new(label, value));
+        Ok(())
+    }
+
+    /// Appends a pass/fail metric check to Remote View's Overview dock.
+    #[pyo3(signature = (name, measured, expected, error = "", passed = None))]
+    fn add_metric(
+        &mut self,
+        name: &str,
+        measured: &str,
+        expected: &str,
+        error: &str,
+        passed: Option<bool>,
+    ) -> PyResult<()> {
+        self.win_mut()?.add_metric(MetricCheck {
+            name: name.to_owned(),
+            measured: measured.to_owned(),
+            expected: expected.to_owned(),
+            error: error.to_owned(),
+            status: match passed {
+                Some(true) => MetricStatus::Pass,
+                Some(false) => MetricStatus::Fail,
+                None => MetricStatus::Pending,
+            },
+        });
+        Ok(())
+    }
+
+    /// Appends a structured table to Remote View's Tables tab.
+    fn add_table(
+        &mut self,
+        title: &str,
+        columns: Vec<String>,
+        rows: Vec<Vec<String>>,
+    ) -> PyResult<()> {
+        self.win_mut()?.add_table(TableData {
+            title: title.to_owned(),
+            columns,
+            rows,
+        });
+        Ok(())
+    }
+
+    /// Appends a cartesian plot to Remote View's Plots tab.
+    fn add_plot(
+        &mut self,
+        title: &str,
+        x_label: &str,
+        y_label: &str,
+        series: &Bound<'_, PySequence>,
+    ) -> PyResult<()> {
+        let series = extract_plot_series(series)?;
+        self.win_mut()?.add_plot(PlotData {
+            title: title.to_owned(),
+            x_label: x_label.to_owned(),
+            y_label: y_label.to_owned(),
+            series,
+        });
         Ok(())
     }
 

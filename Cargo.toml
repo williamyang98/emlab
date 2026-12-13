@@ -8,9 +8,10 @@ members = [
     "engine/electrostatic_3d",
     "engine/gpu_common",
     "engine/page_phased_array_2d",
+    "engine/page_remote",
     "engine/page_tests",
+    "engine/remote_workbench",
     "engine/sim_report",
-    "engine/visualise_running",
     "engine/visualiser_ui",
     "engine/workbench_app",
 ]
@@ -22,9 +23,10 @@ default-members = [
     "engine/electrostatic_3d",
     "engine/gpu_common",
     "engine/page_phased_array_2d",
+    "engine/page_remote",
     "engine/page_tests",
+    "engine/remote_workbench",
     "engine/sim_report",
-    "engine/visualise_running",
     "engine/visualiser_ui",
     "engine/workbench_app",
 ]

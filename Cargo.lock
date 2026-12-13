@@ -708,7 +708,7 @@ dependencies = [
  "numpy",
  "pollster",
  "pyo3",
- "visualise_running",
+ "remote_workbench",
  "visualiser_ui",
  "wgpu",
 ]
@@ -2521,6 +2521,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "page_remote"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "ec_fdtd_scenarios",
+ "egui",
+ "egui-wgpu",
+ "gpu_common",
+ "pollster",
+ "visualiser_ui",
+ "wgpu",
+]
+
+[[package]]
 name = "page_tests"
 version = "0.1.0"
 dependencies = [
@@ -3017,6 +3032,27 @@ name = "regex-syntax"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+
+[[package]]
+name = "remote_workbench"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "egui-winit",
+ "env_logger",
+ "gpu_common",
+ "log",
+ "ndarray",
+ "page_remote",
+ "pollster",
+ "visualiser_ui",
+ "wgpu",
+ "winit",
+]
 
 [[package]]
 name = "renderdoc-sys"
@@ -3737,26 +3773,6 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
-
-[[package]]
-name = "visualise_running"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "cgmath",
- "ec_fdtd_3d",
- "egui",
- "egui-wgpu",
- "egui-winit",
- "env_logger",
- "gpu_common",
- "log",
- "ndarray",
- "pollster",
- "visualiser_ui",
- "wgpu",
- "winit",
-]
 
 [[package]]
 name = "visualiser_ui"

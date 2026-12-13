@@ -1,15 +1,16 @@
-//! Dedicated native visualiser for live running EC-FDTD simulations (`visualise_running`).
+//! Dedicated native workbench host for live running EC-FDTD simulations (`remote_workbench`).
 //!
 //! Designed to be driven zero-copy by the Python bindings (`ec_fdtd_py`) or custom Rust loops
-//! without test-suite boilerplate. Displays the live 3D/2D GPU fields together with the exact
-//! simulation setup (grid dimensions, physical size, spacing, `dt`, step/time, CPML slabs) and
-//! 3D/2D bounding-box overlays for field probes, current sources, PEC sheets, and lumped elements.
+//! without test-suite boilerplate. Presents the standardised `[Remote View, Workbench, Profiler]`
+//! page tabs via [`page_remote::RemoteViewer`] and [`visualiser_ui::app::VisualiserUi`]:
+//! - **Remote View**: plots, tables, descriptions, info rows, and pass/fail metrics pushed by the
+//!   caller.
+//! - **Workbench**: live 3D/2D GPU fields together with the simulation setup, overlays, and
+//!   optional declared `SceneGeometry` (`RunningWindow::set_scene_geometry`).
+//! - **Profiler**: CPU/GPU timeline, flamegraph, and utilisation.
 //!
 //! `RunningWindow` and `PumpWindow` (on `winit`) host the window; `cargo run -p
-//! visualise_running` runs a demo. An attached `SceneGeometry`
-//! (`RunningWindow::set_scene_geometry`, checked against the simulation's grid and dropped on
-//! `set_simulation`) fills the Geometry and Mesh layers and the geometry inspector, as in the
-//! workbench; the inspector can bake the equivalent circuit on the window's GPU.
+//! remote_workbench` runs a demo.
 
 pub mod window;
 
@@ -17,6 +18,8 @@ use std::{cell::RefCell, rc::Rc, sync::Arc, time::Duration};
 
 use ec_fdtd_3d::{grid::FieldData, simulation::Simulation};
 pub use gpu_common::GpuContext;
+pub use page_remote;
+use page_remote::RemoteViewer;
 pub use visualiser_ui;
 use visualiser_ui::{
     app::VisualiserUi,
@@ -24,9 +27,11 @@ use visualiser_ui::{
     driver::{CustomSimulationDriver, FieldDataInspector, StepAction, WorkbenchPage},
     geometry_inspector::{InspectorDisplay, SceneGeometry},
     overlays::OverlayVisibility,
-    report::{PolarPlotData, RadiationPattern3D, Report},
-    running_driver::RunningSimDriver,
-    ui::{Dock, TabId, TabSpec},
+    report::{
+        DescriptionSection, InfoRow, MetricCheck, PlotData, PolarPlotData, RadiationPattern3D,
+        Report, TableData,
+    },
+    ui::{Dock, TabId, TabSpec, ViewId},
 };
 use window::{EguiApp, WinitApplication};
 use winit::platform::{
@@ -34,7 +39,7 @@ use winit::platform::{
     run_on_demand::EventLoopExtRunOnDemand,
 };
 
-/// Window and initial workbench settings for launching `visualise_running`.
+/// Window and initial workbench settings for launching `remote_workbench`.
 #[derive(Clone, Debug)]
 pub struct LaunchOptions {
     pub window_title: String,
@@ -46,7 +51,7 @@ pub struct LaunchOptions {
 impl Default for LaunchOptions {
     fn default() -> Self {
         Self {
-            window_title: "EC-FDTD 3D Running Visualiser".to_owned(),
+            window_title: "EC-FDTD 3D Remote Workbench".to_owned(),
             initial_size: Some([1440.0, 900.0]),
             steps_per_frame: 16,
             suggested_z_slice: None,
@@ -107,6 +112,7 @@ pub fn launch_ui<'a, D: WorkbenchPage + 'a>(
 ) -> anyhow::Result<VisualiserUi<D>> {
     let (instance, adapter) = require_surface_handles(ctx)?;
     ui_app.set_inspector_gpu(ctx.clone());
+    ui_app.set_standalone_chrome(true);
     ui_app.set_steps_per_frame(options.steps_per_frame);
 
     let desktop_app = Rc::new(RefCell::new(DesktopApp(ui_app)));
@@ -217,6 +223,7 @@ impl<D: WorkbenchPage + 'static> PumpWindow<D> {
         let (instance, adapter) = require_surface_handles(ctx)?;
         let mut ui_app = VisualiserUi::with_driver(ctx.device.clone(), driver);
         ui_app.set_inspector_gpu(ctx.clone());
+        ui_app.set_standalone_chrome(true);
         ui_app.set_steps_per_frame(options.steps_per_frame);
 
         let desktop_app = Rc::new(RefCell::new(DesktopApp(ui_app)));
@@ -320,11 +327,11 @@ impl<D: WorkbenchPage + 'static> Drop for PumpWindow<D> {
 
 /// Dedicated zero-copy native window for inspecting a live running [`Simulation`].
 ///
-/// Wraps [`PumpWindow<RunningSimDriver>`] and keeps setup metadata, step/time, field probe
+/// Wraps [`PumpWindow<RemoteViewer>`] and keeps setup metadata, step/time, field probe
 /// locations/sizes, current sources, PEC sheets, and lumped RLC overlays synchronized with the
 /// live simulation while never taking ownership of `sim`.
 pub struct RunningWindow {
-    inner: PumpWindow<RunningSimDriver>,
+    inner: PumpWindow<RemoteViewer>,
 }
 
 impl RunningWindow {
@@ -335,7 +342,7 @@ impl RunningWindow {
     ) -> anyhow::Result<Self> {
         sim.flush();
         let driver =
-            RunningSimDriver::from_simulation(&options.window_title, sim, options.suggested_z_slice);
+            RemoteViewer::from_simulation(&options.window_title, sim, options.suggested_z_slice);
         let inner = PumpWindow::open(ctx, driver, options)?;
         Ok(Self { inner })
     }
@@ -428,6 +435,31 @@ impl RunningWindow {
         self.inner.with_ui_mut(|ui| ui.focus_tab(id));
     }
 
+    /// The non-profiler view currently selected (`REMOTE_VIEW` or `ViewId::WORKBENCH`).
+    pub fn view(&mut self) -> ViewId {
+        self.inner.with_ui_mut(|ui| ui.view())
+    }
+
+    /// Switches to `view` (`REMOTE_VIEW` or `ViewId::WORKBENCH`), hiding the profiler if open.
+    pub fn set_view(&mut self, view: ViewId) {
+        self.inner.with_ui_mut(|ui| ui.set_view(view));
+    }
+
+    /// Whether the Profiler tab is currently showing.
+    pub fn showing_profiler(&mut self) -> bool {
+        self.inner.with_ui_mut(|ui| ui.showing_profiler())
+    }
+
+    /// Shows or hides the Profiler tab.
+    pub fn set_showing_profiler(&mut self, show: bool) {
+        self.inner.with_ui_mut(|ui| ui.set_showing_profiler(show));
+    }
+
+    /// Sets the label of the page-specific tab (defaults to `"Remote View"`).
+    pub fn set_view_title(&mut self, title: &str) {
+        self.inner.with_driver_mut(|d| d.set_view_title(title));
+    }
+
     pub fn set_title(&mut self, title: &str) {
         self.inner.with_driver_mut(|d| d.set_title(title));
         self.inner.set_window_title(title);
@@ -458,6 +490,34 @@ impl RunningWindow {
 
     pub fn set_report(&mut self, report: Report) {
         self.inner.with_driver_mut(|d| d.set_report(report));
+    }
+
+    pub fn set_summary(&mut self, summary: impl Into<String>) {
+        self.inner.with_driver_mut(|d| d.set_summary(summary));
+    }
+
+    pub fn add_description(&mut self, section: DescriptionSection) {
+        self.inner.with_driver_mut(|d| d.add_description(section));
+    }
+
+    pub fn add_info(&mut self, row: InfoRow) {
+        self.inner.with_driver_mut(|d| d.add_info(row));
+    }
+
+    pub fn add_metric(&mut self, check: MetricCheck) {
+        self.inner.with_driver_mut(|d| d.add_metric(check));
+    }
+
+    pub fn add_table(&mut self, table: TableData) {
+        self.inner.with_driver_mut(|d| d.add_table(table));
+    }
+
+    pub fn add_plot(&mut self, plot: PlotData) {
+        self.inner.with_driver_mut(|d| d.add_plot(plot));
+    }
+
+    pub fn add_polar_plot(&mut self, plot: PolarPlotData) {
+        self.inner.with_driver_mut(|d| d.add_polar_plot(plot));
     }
 
     pub fn set_polar_plots(

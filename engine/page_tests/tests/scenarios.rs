@@ -339,7 +339,7 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
     ui_app.on_egui_init(&mut renderer, wgpu::TextureFormat::Bgra8Unorm);
 
     // From the workspace, starting the comparison brings up the Scenarios view on its tab.
-    ui_app.set_view(ViewId::WORKSPACE);
+    ui_app.set_view(ViewId::WORKBENCH);
     ui_app.driver_mut().start_mesh_comparison();
     assert!(ui_app.driver().is_suite_running());
     let mut out = egui_ctx.run_ui(egui::RawInput::default(), |ui| ui_app.render_ui(ui));
@@ -453,7 +453,7 @@ async fn a_family_tab_sits_in_the_scenarios_view() {
         ui_app
             .tabs()
             .iter()
-            .filter(|t| t.view == ViewId::WORKSPACE)
+            .filter(|t| t.view == ViewId::WORKBENCH)
             .all(|t| ![SUITE_TAB, FOCUSED_TAB, PLOTS_TAB, FAMILY_TAB].contains(&t.id))
     );
 
@@ -469,7 +469,7 @@ async fn a_family_tab_sits_in_the_scenarios_view() {
     frame(&mut ui_app);
 
     // The workspace still has its 3D scene's tabs, and selecting another family drops the tab.
-    ui_app.set_view(ViewId::WORKSPACE);
+    ui_app.set_view(ViewId::WORKBENCH);
     frame(&mut ui_app);
     assert_eq!(ui_app.active_tab(Dock::Center), None);
     ui_app

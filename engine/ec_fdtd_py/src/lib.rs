@@ -13,7 +13,7 @@
 //! - **GPU**: `GpuContext`, `GpuStream`, `GpuEvent` and `FieldData`.
 //! - **Rendering**: a shared `Camera3D`, `VolumeRenderer` / `SliceRenderer` / `LobeRenderer` /
 //!   `OverlayRenderer` composited onto a `RenderTarget`, and `FieldStreamer`.
-//! - **Live window**: `Window` (through `visualise_running`) shows a running simulation in the
+//! - **Live window**: `Window` (through `remote_workbench`) shows a running simulation in the
 //!   workbench UI. `geometry=` / `set_geometry(scene, discrete, report)` adds the Geometry and
 //!   Mesh layers and the inspector; `set_layers`, `set_inspector`, `show_docks`, `focus_tab`,
 //!   `docks` and `set_camera_view` control what is shown. `Simulation.inspect` and
@@ -52,7 +52,7 @@ pub(crate) fn fdtd_err_to_py(err: FdtdError) -> PyErr {
         other => PyValueError::new_err(other.to_string()),
     }
 }
-use visualise_running::LaunchOptions;
+use remote_workbench::LaunchOptions;
 
 use crate::{
     driver::PyCallbackDriver,
@@ -2558,9 +2558,9 @@ impl PySimulation {
         py.detach(|| {
             if read_only {
                 let fd = sim.field_data();
-                visualise_running::inspect_field_data(&ctx, fd, title_owned, geometry, options)
+                remote_workbench::inspect_field_data(&ctx, fd, title_owned, geometry, options)
             } else {
-                visualise_running::inspect_simulation(
+                remote_workbench::inspect_simulation(
                     &ctx,
                     sim,
                     title_owned,
@@ -2614,7 +2614,7 @@ impl PySimulation {
                 .with_scene_geometry(scene_geometry(slf.py(), g))
                 .map_err(PyValueError::new_err)?;
         }
-        visualise_running::launch_driver(&ctx, driver, options)
+        remote_workbench::launch_driver(&ctx, driver, options)
             .map(|_| ())
             .map_err(|err| PyRuntimeError::new_err(err.to_string()))
     }

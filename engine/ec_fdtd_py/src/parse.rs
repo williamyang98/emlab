@@ -11,7 +11,10 @@ use pyo3::{
     prelude::*,
     types::PyAny,
 };
-use visualise_running::visualiser_ui::{camera::CameraView, ui::TabId};
+use remote_workbench::{
+    page_remote::{OVERVIEW_TAB, PLOTS_TAB, TABLES_TAB},
+    visualiser_ui::{camera::CameraView, ui::TabId},
+};
 
 pub(crate) fn parse_axis(s: &str) -> PyResult<Axis3D> {
     match s.to_ascii_lowercase().as_str() {
@@ -122,17 +125,20 @@ pub(crate) fn parse_camera_view(s: &str) -> PyResult<CameraView> {
     }
 }
 
-/// A shell tab by its short name: `"setup"`, `"metrics"`, `"plots"`, `"geometry"` or `"layers"`.
+/// A tab by its short name: `"overview"` (or `"metrics"`), `"plots"`, `"tables"` (in Remote
+/// View), or `"setup"`, `"geometry"`, `"layers"` (in Workbench).
 pub(crate) fn parse_tab(s: &str) -> PyResult<TabId> {
-    let name = s.to_ascii_lowercase();
-    TabId::BUILT_IN
-        .into_iter()
-        .find(|id| id.short_name() == name)
-        .ok_or_else(|| {
-            PyValueError::new_err(format!(
-                "Invalid tab '{s}': expected 'setup', 'metrics', 'plots', 'geometry', or 'layers'"
-            ))
-        })
+    match s.to_ascii_lowercase().as_str() {
+        "overview" | "metrics" => Ok(OVERVIEW_TAB),
+        "plots" => Ok(PLOTS_TAB),
+        "tables" => Ok(TABLES_TAB),
+        "setup" => Ok(TabId::SETUP),
+        "geometry" => Ok(TabId::GEOMETRY),
+        "layers" => Ok(TabId::LAYERS),
+        _ => Err(PyValueError::new_err(format!(
+            "Invalid tab '{s}': expected 'overview', 'metrics', 'plots', 'tables', 'setup', 'geometry', or 'layers'"
+        ))),
+    }
 }
 
 pub(crate) fn parse_pml_config(pml: Option<&Bound<'_, PyAny>>) -> PyResult<PmlConfig> {

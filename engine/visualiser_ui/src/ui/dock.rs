@@ -1,9 +1,10 @@
 //! Workbench views and docks.
 //!
-//! The menu bar switches between full-window views: the pages' own (such as the tests page's
-//! Scenarios), the [`ViewId::WORKSPACE`] with its 3D scene, and the profiler. Each view has three
-//! resizable panels, each holding a strip of tabs; a page's view also fills its centre with a
-//! strip of [`Dock::Center`] tabs, where the workspace draws its 3D scene.
+//! The menu bar switches between full-window views: the page's own view (such as the tests page's
+//! Scenarios, Phased Array, or Remote View), the [`ViewId::WORKBENCH`] with its 3D scene, and the
+//! profiler. Each view has three resizable panels, each holding a strip of tabs; a page's view
+//! also fills its centre with a strip of [`Dock::Center`] tabs, where the workbench draws its 3D
+//! scene.
 //!
 //! The shell gathers [`TabSpec`]s from the driver and its own built-in tabs every frame, and a
 //! [`DockLayout`] per view remembers which docks are open and which tab each one shows.
@@ -44,8 +45,9 @@ impl Dock {
 pub struct ViewId(pub &'static str);
 
 impl ViewId {
-    /// The 3D scene with the shell's tabs and the pages' workspace tabs around it.
-    pub const WORKSPACE: ViewId = ViewId("workbench:workspace");
+    /// The 3D scene with the shell's tabs (Geometry, Layers, Setup) and any compact live controls
+    /// a page pins beside it.
+    pub const WORKBENCH: ViewId = ViewId("workbench:workbench");
 }
 
 /// A full-window view a page adds to the menu bar, before the workspace.
@@ -85,26 +87,15 @@ impl TabId {
     pub const GEOMETRY: TabId = TabId("workbench:geometry");
     /// The source's grid, timing, boundaries and overlay elements.
     pub const SETUP: TabId = TabId("workbench:setup");
-    /// The source's report: summary, info rows and metric checks.
-    pub const METRICS: TabId = TabId("workbench:metrics");
-    /// The source's cartesian and polar plots.
-    pub const PLOTS: TabId = TabId("workbench:plots");
 
-    /// Every tab the shell adds itself, whichever source it shows.
-    pub const BUILT_IN: [TabId; 5] = [
-        TabId::SETUP,
-        TabId::METRICS,
-        TabId::PLOTS,
-        TabId::GEOMETRY,
-        TabId::LAYERS,
-    ];
+    /// Every tab the shell adds itself in [`ViewId::WORKBENCH`], whichever source it shows.
+    pub const BUILT_IN: [TabId; 3] = [TabId::SETUP, TabId::GEOMETRY, TabId::LAYERS];
 
     /// The dock a shell tab always lives in, or `None` for a page's own tab.
     pub fn built_in_dock(self) -> Option<Dock> {
         match self {
             TabId::GEOMETRY | TabId::LAYERS => Some(Dock::Left),
-            TabId::SETUP | TabId::METRICS => Some(Dock::Right),
-            TabId::PLOTS => Some(Dock::Bottom),
+            TabId::SETUP => Some(Dock::Right),
             _ => None,
         }
     }
@@ -121,7 +112,7 @@ pub struct TabSpec {
     pub id: TabId,
     pub title: String,
     pub dock: Dock,
-    /// The view it is in: [`ViewId::WORKSPACE`] unless the page moves it to its own.
+    /// The view it is in: [`ViewId::WORKBENCH`] unless the page moves it to its own.
     pub view: ViewId,
 }
 
@@ -131,7 +122,7 @@ impl TabSpec {
             id,
             title: title.into(),
             dock,
-            view: ViewId::WORKSPACE,
+            view: ViewId::WORKBENCH,
         }
     }
 
@@ -352,9 +343,9 @@ mod tests {
     }
 
     #[test]
-    fn tabs_are_in_the_workspace_unless_moved() {
+    fn tabs_are_in_the_workbench_unless_moved() {
         const V: ViewId = ViewId("v");
-        assert_eq!(TabSpec::new(A, "A", Dock::Left).view, ViewId::WORKSPACE);
+        assert_eq!(TabSpec::new(A, "A", Dock::Left).view, ViewId::WORKBENCH);
         assert_eq!(TabSpec::new(A, "A", Dock::Center).in_view(V).view, V);
     }
 
@@ -372,7 +363,7 @@ mod tests {
         for id in TabId::BUILT_IN {
             assert!(id.built_in_dock().is_some(), "{id:?}");
         }
-        assert_eq!(TabId::PLOTS.built_in_dock(), Some(Dock::Bottom));
+        assert_eq!(TabId::GEOMETRY.built_in_dock(), Some(Dock::Left));
         assert_eq!(A.built_in_dock(), None);
     }
 }

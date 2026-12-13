@@ -3,11 +3,10 @@
 //!
 //! # The workbench
 //!
-//! `VisualiserUi` is the shell: docks of tabs around the 3D scene, with built-in Setup,
-//! Metrics, Plots, Geometry and Layers tabs. What it shows comes from two traits in `driver`:
-//! `SimSource` (fields, status, stepping, overlay, report and the scene geometry) and
-//! `WorkbenchPage` (a page's own tabs, menus and toolbar). `RunningSimDriver` drives a live
-//! `Simulation` from a Rust or Python loop.
+//! `VisualiserUi` is the shell: standardised `[<Page View>, Workbench, Profiler]` tabs, with
+//! Geometry, Layers and Setup docks around the 3D scene in `Workbench`. What it shows comes from
+//! two traits in `driver`: `SimSource` (fields, status, stepping, overlay, report and the scene
+//! geometry) and `WorkbenchPage` (a page's own views, tabs, menus and toolbar).
 //!
 //! # The 3D scene
 //!
@@ -41,7 +40,6 @@ pub mod lobe_viewer;
 pub mod overlays;
 pub mod plot_panel;
 pub mod profiler_panel;
-pub mod running_driver;
 pub mod scene_pack;
 pub mod scene_viewport;
 pub mod shaders;

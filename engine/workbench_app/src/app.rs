@@ -100,10 +100,7 @@ pub fn wgpu_configuration() -> WgpuConfiguration {
 }
 
 /// Opens and closes the style gallery: every palette colour and widget in both themes.
-pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new(
-    egui::Modifiers::COMMAND.plus(egui::Modifiers::SHIFT),
-    egui::Key::G,
-);
+pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = visualiser_ui::app::GALLERY_SHORTCUT;
 
 /// Switches between the workspace and the profiler: CPU and GPU time on one timeline, a
 /// flamegraph, and why the GPU sat idle.
