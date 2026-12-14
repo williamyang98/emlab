@@ -390,22 +390,22 @@ impl Via3dDriver {
             return metrics;
         }
 
-        if let Some(via_z) = &res.via_impedance {
-            if let (Some(z0), Some(theory)) = (via_z.median_z0_ohms, via_z.theory_2d_ohms) {
-                let err = z0 / theory - 1.0;
-                let tol = cfg.coax_z0_tolerance();
-                metrics.push(MetricCheck {
-                    name: "Via Z0 (two-plane)".to_owned(),
-                    measured: format!("{z0:.2} Ω"),
-                    expected: format!("{theory:.2} Ω (±{:.0}%)", 100.0 * tol),
-                    error: format!("{:+.2}%", 100.0 * err),
-                    status: if err.abs() <= tol {
-                        MetricStatus::Pass
-                    } else {
-                        MetricStatus::Fail
-                    },
-                });
-            }
+        if let Some(via_z) = &res.via_impedance
+            && let (Some(z0), Some(theory)) = (via_z.median_z0_ohms, via_z.theory_2d_ohms)
+        {
+            let err = z0 / theory - 1.0;
+            let tol = cfg.coax_z0_tolerance();
+            metrics.push(MetricCheck {
+                name: "Via Z0 (two-plane)".to_owned(),
+                measured: format!("{z0:.2} Ω"),
+                expected: format!("{theory:.2} Ω (±{:.0}%)", 100.0 * tol),
+                error: format!("{:+.2}%", 100.0 * err),
+                status: if err.abs() <= tol {
+                    MetricStatus::Pass
+                } else {
+                    MetricStatus::Fail
+                },
+            });
         }
 
         if let Some(tdr) = &res.tdr {

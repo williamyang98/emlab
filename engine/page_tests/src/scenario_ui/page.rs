@@ -148,7 +148,7 @@ impl ScenarioDriver {
                         mesh_comparison::render_checks(ui, &rows);
                     });
             },
-            1 | _ => {
+            _ => {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.mesh_chart, MeshChart::CellSize, "Z0 vs cell size");
                     ui.selectable_value(&mut self.mesh_chart, MeshChart::Spectrum, "Z0(f) per mesh");

@@ -200,6 +200,8 @@ pub(crate) fn window_median(trace: &[[f64; 2]], from_ps: f64, to_ps: f64) -> Opt
     (!values.is_empty()).then(|| median(&values))
 }
 
+pub(crate) type CoaxPlaneSamples = ([[Vec<f64>; 4]; 2], [Vec<f64>; 2]);
+
 /// Raw probe samples extracted from a [`ViaSimulation`](crate::ViaSimulation) for pure-CPU
 /// post-processing.
 pub(crate) struct RawViaSamples {
@@ -208,7 +210,7 @@ pub(crate) struct RawViaSamples {
     pub v2: Vec<f64>,
     pub i2: Vec<f64>,
     /// Optional two-plane core probes: `(v_planes[2][4], i_planes[2])`.
-    pub coax: Option<([[Vec<f64>; 4]; 2], [Vec<f64>; 2])>,
+    pub coax: Option<CoaxPlaneSamples>,
 }
 
 /// Computes [`ViaResults`] from raw port/probe histories and the originating [`ViaConfig`].

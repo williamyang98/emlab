@@ -407,7 +407,7 @@ def print_upml_derivation(writer: LatexWriter, namespace: Namespace, config: Con
 
     for axis in AXES:
         writer.write_subsection_header(f"Basic {axis}-axis UPML definition (\\kappa = 1, \\alpha = 0)")
-        upml: UpmlLaws = upmls_basic[axis]
+        upml = upmls_basic[axis]
         for axis in AXES:
             writer.write_equation(fmt_latex(sp.Eq(upml.ampere_maxwell[axis], 0)))
         for axis in AXES:

@@ -326,7 +326,7 @@ impl ViaConfig {
         let cage = self.stitching?;
         let inner = self.barrel_radius_m;
         let outer = (cage.cage_radius_m - cage.rod_radius_m) / 2f64.sqrt();
-        (outer > inner).then(|| 0.5 * (inner + outer))
+        (outer > inner).then_some(0.5 * (inner + outer))
     }
 
     /// Predicted round-trip times and cumulative physical path distances from port 1 to every

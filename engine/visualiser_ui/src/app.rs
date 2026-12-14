@@ -279,10 +279,10 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         if self.driver.scene_overlay().is_some() {
             tabs.push(TabSpec::new(TabId::SETUP, "Setup", Dock::Right));
         }
+        tabs.push(TabSpec::new(TabId::LAYERS, "Layers", Dock::Left));
         if self.inspecting() {
             tabs.push(TabSpec::new(TabId::GEOMETRY, "Geometry", Dock::Left));
         }
-        tabs.push(TabSpec::new(TabId::LAYERS, "Layers", Dock::Left));
         tabs
     }
 

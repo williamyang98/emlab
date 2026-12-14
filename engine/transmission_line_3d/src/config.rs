@@ -614,10 +614,10 @@ impl TransmissionLineConfig {
             if !guard.gap_m.is_finite() || guard.gap_m <= 0.0 {
                 return Err("coplanar guard gap_m must be positive".to_owned());
             }
-            if let Some(w) = guard.guard_width_m {
-                if !w.is_finite() || w <= 0.0 {
-                    return Err("guard_width_m must be positive".to_owned());
-                }
+            if let Some(w) = guard.guard_width_m
+                && (!w.is_finite() || w <= 0.0)
+            {
+                return Err("guard_width_m must be positive".to_owned());
             }
             if let Some(vias) = guard.stitching {
                 if !vias.pitch_m.is_finite()
@@ -635,10 +635,10 @@ impl TransmissionLineConfig {
                 if vias.pitch_m <= 2.0 * vias.via_radius_m {
                     return Err("stitching via pitch_m must exceed 2 * via_radius_m".to_owned());
                 }
-                if let Some(w) = guard.guard_width_m {
-                    if vias.inset_from_edge_m + vias.via_radius_m > w {
-                        return Err("stitching vias extend outside guard_width_m".to_owned());
-                    }
+                if let Some(w) = guard.guard_width_m
+                    && vias.inset_from_edge_m + vias.via_radius_m > w
+                {
+                    return Err("stitching vias extend outside guard_width_m".to_owned());
                 }
             }
         }

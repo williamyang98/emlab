@@ -911,7 +911,7 @@ impl PhasedArray2dDriver {
         });
         match self.selected_plot_index {
             0 => render_polar_plot(ui, &elev_plot, &mut self.elev_plot_state),
-            1 | _ => render_polar_plot(ui, &azim_plot, &mut self.azim_plot_state),
+            _ => render_polar_plot(ui, &azim_plot, &mut self.azim_plot_state),
         };
     }
 }

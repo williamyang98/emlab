@@ -94,8 +94,8 @@ pub struct CoupledLineResult {
 /// Topology-specific extracted results.
 #[derive(Clone, Debug)]
 pub enum LineResultKind {
-    SingleEnded(SingleEndedLineResult),
-    Coupled(CoupledLineResult),
+    SingleEnded(Box<SingleEndedLineResult>),
+    Coupled(Box<CoupledLineResult>),
 }
 
 /// Complete post-processed output of a 3D transmission-line simulation.
@@ -110,6 +110,7 @@ pub struct TransmissionLineResults {
     pub kind: LineResultKind,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_single_ended(
     config: &TransmissionLineConfig,
     mesh: LineMeshSummary,
@@ -197,7 +198,7 @@ pub(crate) fn extract_single_ended(
         complete,
         mesh,
         analytics,
-        kind: LineResultKind::SingleEnded(SingleEndedLineResult {
+        kind: LineResultKind::SingleEnded(Box::new(SingleEndedLineResult {
             network,
             time_ns,
             v1,
@@ -212,7 +213,7 @@ pub(crate) fn extract_single_ended(
             median_eps_eff,
             max_s11_db,
             min_s21_db,
-        }),
+        })),
     }
 }
 
@@ -384,7 +385,7 @@ pub(crate) fn extract_coupled(
         complete,
         mesh,
         analytics,
-        kind: LineResultKind::Coupled(CoupledLineResult {
+        kind: LineResultKind::Coupled(Box::new(CoupledLineResult {
             excitation,
             time_ns,
             v1_a,
@@ -408,6 +409,6 @@ pub(crate) fn extract_coupled(
             coupling_k,
             modal_velocity_skew,
             mode_balance_ratio,
-        }),
+        })),
     }
 }

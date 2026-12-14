@@ -194,7 +194,7 @@ class UpmlLaws:
             self.faraday.map(lambda _,value: value.subs(*args, **kwargs)),
         )
 
-def get_upml_laws_along_axis(axis: Axis) -> Self:
+def get_upml_laws_along_axis(axis: Axis) -> UpmlLaws:
     upml_stretched_coords = get_upml_stretched_coordinates_along_axis(axis)
 
     upml_ampere_maxwell_law = ampere_maxwell_law.subs(upml_stretched_coords)

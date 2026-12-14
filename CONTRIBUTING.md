@@ -19,14 +19,18 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | Path | What it is |
 | --- | --- |
 | `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling |
+| `engine/rf_math` | Shared textbook RF & antenna formulas (Hammerstad–Jensen, Kirschning–Jansen, Cohn stripline, Balanis arrays, TDR, S-parameters, FFT) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
-| `engine/ec_fdtd_scenarios` | The 41 validation scenarios, RF formulas and end-to-end tests |
+| `engine/via_3d` | 3D PCB via pipeline (`ViaConfig` → `ViaResults`) and `ui`-gated Via 3D page |
+| `engine/phased_array_2d` | 1D/2D planar patch phased-array pipeline and `ui`-gated Phased Array 2D page |
+| `engine/transmission_line_3d` | Composable microstrip/stripline/differential/guard-trace pipeline and `ui`-gated page |
+| `engine/ec_fdtd_scenarios` | The 40 validation scenarios and end-to-end tests |
+| `engine/bench_scenarios` | Scenario benchmark runner and history tracking |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
-| `engine/page_phased_array_2d` | Workbench page that steers a 2D patch array live |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
-| `engine/workbench_app` | Desktop and browser app hosting the `page_*` crates |
+| `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
 | `engine/ec_fdtd_py` | Python / NumPy bindings (the `ec_fdtd` package) |
 | `engine/electrostatic_3d` | Placeholder for an electrostatic solver; empty for now |
@@ -75,7 +79,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly, or Safari 18+.
 ## Rust
 
 ```bash
-cargo run --release -p workbench_app    # the workbench (Tests and Phased Array 2D pages)
+cargo run --release -p workbench_app    # the workbench (Tests, Phased Array 2D, Via 3D, Transmission Line 3D)
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
 cargo test                              # everything
@@ -85,6 +89,27 @@ cargo test -p ec_fdtd_3d --test mesher  # one test file: <crate>/tests/<name>.rs
 
 Most tests need a GPU. The RF validation suite is the slow part; while iterating, run the test
 file for what you changed.
+
+### Adding a new workbench page
+
+Feature pages (`via_3d`, `phased_array_2d`, `transmission_line_3d`) follow one self-contained
+crate layout built directly on `ec_fdtd_3d`'s stable types:
+
+```text
+Config ──► ContinuousScene ──► Mesher ──► (DiscreteScene, MeshReport) ──► Simulation ──► Results
+```
+
+1. **Create `engine/<name>`** with `default = []` (headless) and
+   `ui = ["dep:egui", "dep:egui-wgpu", "dep:visualiser_ui"]`:
+   - `src/config.rs`: plain data descriptor with `validate()`, `build() -> Result<ContinuousScene, String>`, and `mesher() -> Result<Mesher, String>`. Label ports/probes/sources on `ContinuousScene` so downstream stages need no wrapper structs.
+   - `src/runner.rs`: resolves handles by label from `ContinuousScene`, bakes `Simulation`, exposes headless `run_to_completion().await` (for tests) and non-blocking stepping (for UI/WASM).
+   - `src/results.rs`: GPU-free result struct and post-processing. Put reusable textbook equations in `engine/rf_math` with citations.
+   - `src/page.rs` (`#[cfg(feature = "ui")]`): `Driver` (`SimSource` + `WorkbenchPage`) and `Page` (`VisualiserUi<Driver>`), keeping the egui editor co-located with `Config`.
+   - `tests/`: pure-CPU meshing tests on `(DiscreteScene, MeshReport)` plus a GPU end-to-end test.
+2. **Register the page**:
+   - Add `"engine/<name>"` to `Cargo.toml` (`members` and `default-members`).
+   - Add `<name> = { path = "../<name>", features = ["ui"] }` to `engine/workbench_app/Cargo.toml` and register a `PageId` variant in `engine/workbench_app/src/app.rs`.
+   - Add the route slug in `web_app/src/workbenchPages.ts` and a card in `web_app/src/views/HomeView.vue`.
 
 ### Browser build (`wasm32`)
 
