@@ -1,245 +1,513 @@
 //! Interactive 2D Single-Ended Via Side Cross-Section Designer page (`SingleEndedVia2dPage`),
-//! hosted inside [`electrostatic_2d_ui::Workbench2dUi`] (`Calculator | Workbench | Profiler`).
+//! hosted inside [`electrostatic_2d_ui::Workbench2dUi`] (`Single-Ended Via | Workbench | Profiler`).
+//!
+//! Layout matches `transmission_line_2d` / `transmission_line_3d`:
+//! - `Calculator` (default): full-width 3-column workspace — **Stackup** (presets + compact layer
+//!   list + 2D axisymmetric schematic cross-section), **Parameters** (2-column symbolic inputs with
+//!   orange dirty outlines, dielectric presets, and inline `🔍` goal-seek buttons + collapsible
+//!   mesh & inductance settings), and **Impedance** (`Z0 target` + key-value readout + explicit
+//!   `Calculate`).
+//! - `Parameter Search (N)`: non-blocking weighted binary search over antipad/pad/barrel/stackup
+//!   parameters, convergence graph, and saved search-point table (`Inspect` in Workbench / `Apply`).
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
-use electrostatic_2d_ui::{Page2d, Workbench2dData, Workbench2dUi, record_worker_profile};
-use visualiser_ui::profiler_panel::SharedProfiler;
+use egui_extras::{Size, StripBuilder};
+use electrostatic_2d_ui::{
+    Page2d, Workbench2dData, Workbench2dUi, param_dielectric_er_row, param_length_row,
+    record_worker_profile, sub_tab_bar, with_dirty_outline,
+};
+use pcb_stackup::{CopperUnit, LengthUnit};
+use visualiser_ui::{
+    profiler_panel::SharedProfiler,
+    report::{PlotData, PlotSeries},
+    ui::{self, MaterialIcon, Tone, icons},
+};
 
 use crate::{
-    InductanceModel, SingleEndedVia2dConfig, SingleEndedVia2dResults, SingleEndedVia2dRunner,
-    ViaLayerKind, ViaStackLayer, config::ViaDielectricLayer,
+    InductanceModel, Monotonicity, SearchStatus, SingleEndedVia2dConfig, SingleEndedVia2dResults,
+    SingleEndedVia2dRunner, ViaLayerKind, ViaParametricSearchSpec, ViaSearchParam, ViaSearchPoint,
+    ViaSearchTarget, ViaStackLayer, WeightedBinarySearch, build_via_search,
+    config::ViaDielectricLayer,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum SizeUnit {
-    Mm,
-    Mil,
-    Um,
+enum PageSubTab {
+    Calculator,
+    Search,
 }
 
-impl SizeUnit {
-    const ALL: [Self; 3] = [Self::Mm, Self::Mil, Self::Um];
+/// UI-editable state for via parametric search (shared between inline `🔍` buttons and the
+/// `Parameter Search` tab).
+struct ViaSearchFormState {
+    param: ViaSearchParam,
+    target: ViaSearchTarget,
+    target_value: f64,
+    tolerance: f64,
+    bound_min: f64,
+    bound_max: f64,
+    monotonicity: Monotonicity,
+    max_iterations: usize,
+}
 
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Mm => "mm",
-            Self::Mil => "mil",
-            Self::Um => "µm",
+impl ViaSearchFormState {
+    fn from_config(config: &SingleEndedVia2dConfig) -> Self {
+        let target = ViaSearchTarget::Z0;
+        let avail = ViaSearchParam::available_for(config);
+        let param = avail
+            .iter()
+            .copied()
+            .find(|p| matches!(p, ViaSearchParam::AntipadDiameter(_)))
+            .unwrap_or(ViaSearchParam::BarrelDiameter);
+        let (bound_min, bound_max) = param.default_bounds(config);
+        let monotonicity = param.default_monotonicity(target);
+        Self {
+            param,
+            target,
+            target_value: target.default_target(),
+            tolerance: target.default_tolerance(),
+            bound_min,
+            bound_max,
+            monotonicity,
+            max_iterations: 10,
         }
     }
 
-    const fn meters_per_unit(self) -> f64 {
-        match self {
-            Self::Mm => 1e-3,
-            Self::Mil => 25.4e-6,
-            Self::Um => 1e-6,
+    fn sync_with_config(&mut self, config: &SingleEndedVia2dConfig) {
+        let avail = ViaSearchParam::available_for(config);
+        if !avail.contains(&self.param) {
+            self.param = avail
+                .first()
+                .copied()
+                .unwrap_or(ViaSearchParam::BarrelDiameter);
+            let (lo, hi) = self.param.default_bounds(config);
+            self.bound_min = lo;
+            self.bound_max = hi;
+            self.monotonicity = self.param.default_monotonicity(self.target);
+        }
+    }
+
+    fn select_param(&mut self, param: ViaSearchParam, config: &SingleEndedVia2dConfig) {
+        self.param = param;
+        let (lo, hi) = param.default_bounds(config);
+        self.bound_min = lo;
+        self.bound_max = hi;
+        self.monotonicity = param.default_monotonicity(self.target);
+    }
+
+    fn to_spec(&self) -> ViaParametricSearchSpec {
+        let min_step = if self.param.is_length() { 2e-6 } else { 1e-3 };
+        ViaParametricSearchSpec {
+            param: self.param,
+            target: self.target,
+            target_value: self.target_value,
+            tolerance: self.tolerance,
+            bounds: (self.bound_min, self.bound_max),
+            monotonicity: self.monotonicity,
+            max_iterations: self.max_iterations,
+            min_param_step: min_step,
         }
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum CopperPourUnit {
-    Oz,
-    Um,
-    Mil,
-}
-
-impl CopperPourUnit {
-    const ALL: [Self; 3] = [Self::Oz, Self::Um, Self::Mil];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Oz => "oz",
-            Self::Um => "µm",
-            Self::Mil => "mil",
-        }
-    }
-
-    const fn meters_per_unit(self) -> f64 {
-        match self {
-            Self::Oz => 0.035e-3,
-            Self::Um => 1e-6,
-            Self::Mil => 25.4e-6,
-        }
-    }
+struct ActiveViaSearch {
+    base_config: SingleEndedVia2dConfig,
+    spec: ViaParametricSearchSpec,
+    engine: WeightedBinarySearch,
+    current_x: f64,
+    current_config: SingleEndedVia2dConfig,
 }
 
 struct SingleEndedVia2dDriver {
-    config: SingleEndedVia2dConfig,
-    size_unit: SizeUnit,
-    copper_unit: CopperPourUnit,
-    z0_target_ohms: f64,
+    active_config: SingleEndedVia2dConfig,
+    draft_config: SingleEndedVia2dConfig,
     runner: Option<SingleEndedVia2dRunner>,
     results: Option<SingleEndedVia2dResults>,
     last_error: Option<String>,
     auto_started: bool,
+
+    // Page & Calculator UI state
+    sub_tab: PageSubTab,
+    unit: LengthUnit,
+    copper_unit: CopperUnit,
+    show_numeric_diagram: bool,
+    show_advanced_params: bool,
+
+    // Parametric search state
+    search_form: ViaSearchFormState,
+    active_search: Option<ActiveViaSearch>,
+    search_points: Vec<ViaSearchPoint>,
+    search_status: Option<SearchStatus>,
+    search_spec_snapshot: Option<ViaParametricSearchSpec>,
+    inspected_search_point: Option<usize>,
 }
 
 impl SingleEndedVia2dDriver {
     fn new() -> Self {
+        let config = SingleEndedVia2dConfig::standard_3layer_fr4();
+        let search_form = ViaSearchFormState::from_config(&config);
         Self {
-            config: SingleEndedVia2dConfig::standard_3layer_fr4(),
-            size_unit: SizeUnit::Mm,
-            copper_unit: CopperPourUnit::Oz,
-            z0_target_ohms: 50.0,
+            active_config: config.clone(),
+            draft_config: config,
             runner: None,
             results: None,
             last_error: None,
             auto_started: false,
+            sub_tab: PageSubTab::Calculator,
+            unit: LengthUnit::Mm,
+            copper_unit: CopperUnit::Oz,
+            show_numeric_diagram: false,
+            show_advanced_params: false,
+            search_form,
+            active_search: None,
+            search_points: Vec::new(),
+            search_status: None,
+            search_spec_snapshot: None,
+            inspected_search_point: None,
         }
     }
 
-    fn trigger_solve(&mut self, ctx: &egui::Context) {
+    fn is_dirty(&self) -> bool {
+        self.results.is_none() || self.draft_config != self.active_config
+    }
+
+    fn field_dirty_f64(&self, a: f64, b: f64) -> bool {
+        self.results.is_none() || (a - b).abs() > 1e-12
+    }
+
+    fn spawn_solve(&mut self, cfg: &SingleEndedVia2dConfig, ctx: &egui::Context) -> bool {
         let repaint_ctx = ctx.clone();
-        match SingleEndedVia2dRunner::start(&self.config, move || {
+        match SingleEndedVia2dRunner::start(cfg, move || {
             repaint_ctx.request_repaint();
         }) {
             Ok(runner) => {
                 self.runner = Some(runner);
                 self.last_error = None;
+                true
             }
             Err(err) => {
                 self.runner = None;
                 self.last_error = Some(err);
+                false
             }
         }
     }
 
-    fn calculator_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, is_running: bool) {
-        egui::Panel::left("via_side_2d_stackup")
-            .resizable(true)
-            .default_size(360.0)
-            .min_size(280.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.stackup_panel_ui(ui, ctx);
-                });
-            });
-
-        egui::Panel::right("via_side_2d_impedance")
-            .resizable(true)
-            .default_size(320.0)
-            .min_size(260.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.impedance_panel_ui(ui, ctx, is_running);
-                });
-            });
-
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                self.parameters_panel_ui(ui);
-            });
-        });
+    fn trigger_solve(&mut self, ctx: &egui::Context) {
+        self.active_search = None;
+        self.inspected_search_point = None;
+        let next = self.draft_config.clone();
+        if self.spawn_solve(&next, ctx) {
+            self.active_config = next;
+        }
     }
 
-    fn stackup_panel_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        ui.heading("Stackup");
-        ui.separator();
+    fn trigger_param_search(&mut self, param: Option<ViaSearchParam>, ctx: &egui::Context) {
+        if let Some(p) = param {
+            self.search_form.select_param(p, &self.draft_config);
+        }
+        if let Err(err) = self.draft_config.validate() {
+            self.last_error = Some(err);
+            return;
+        }
+        let spec = self.search_form.to_spec();
 
-        ui.horizontal(|ui| {
-            ui.label("Preset:");
-            egui::ComboBox::from_id_salt("via_side_2d_preset")
-                .selected_text(&self.config.label)
-                .show_ui(ui, |ui| {
-                    for preset in SingleEndedVia2dConfig::presets() {
-                        let selected = preset.label == self.config.label;
-                        if ui.selectable_label(selected, &preset.label).clicked() {
-                            self.config = preset;
-                            self.trigger_solve(ctx);
+        match build_via_search(&self.draft_config, &spec) {
+            Ok(engine) => {
+                let Some(first_x) = engine.next_candidate() else {
+                    self.last_error = Some("search produced no initial candidate".to_owned());
+                    return;
+                };
+                let base_config = self.draft_config.clone();
+                let mut first_cfg = base_config.clone();
+                spec.param.set(&mut first_cfg, first_x);
+
+                self.search_points.clear();
+                self.search_status = Some(SearchStatus::Running);
+                self.search_spec_snapshot = Some(spec.clone());
+                self.inspected_search_point = None;
+
+                if self.spawn_solve(&first_cfg, ctx) {
+                    self.active_config = first_cfg.clone();
+                    self.active_search = Some(ActiveViaSearch {
+                        base_config,
+                        spec,
+                        engine,
+                        current_x: first_x,
+                        current_config: first_cfg,
+                    });
+                } else {
+                    self.search_status = Some(SearchStatus::Failed(
+                        self.last_error.clone().unwrap_or_default(),
+                    ));
+                }
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                self.search_status = Some(SearchStatus::Failed(err));
+            }
+        }
+    }
+
+    fn stop_search(&mut self) {
+        if let Some(active) = self.active_search.take() {
+            self.runner = None;
+            if let Some(best) = active.engine.best_eval_index() {
+                self.search_status = Some(SearchStatus::MaxIterationsReached { best_index: best });
+            } else {
+                self.search_status = None;
+            }
+        }
+    }
+
+    fn handle_search_result(&mut self, res: SingleEndedVia2dResults, ctx: &egui::Context) {
+        let Some(mut active) = self.active_search.take() else {
+            self.results = Some(res);
+            return;
+        };
+
+        let measured = active.spec.target.extract(&res);
+        let status = active.engine.record(active.current_x, measured);
+        let point = ViaSearchPoint {
+            iteration: self.search_points.len() + 1,
+            param_value: active.current_x,
+            measured_value: measured,
+            target_error: measured - active.spec.target_value,
+            bracket: active.engine.current_bracket(),
+            config: active.current_config.clone(),
+            results: Some(res.clone()),
+        };
+        self.search_points.push(point);
+        self.search_status = Some(status.clone());
+        self.results = Some(res);
+
+        if !status.is_finished()
+            && let Some(next_x) = active.engine.next_candidate()
+        {
+            let mut next_cfg = active.base_config.clone();
+            active.spec.param.set(&mut next_cfg, next_x);
+            active.current_x = next_x;
+            active.current_config = next_cfg.clone();
+            if self.spawn_solve(&next_cfg, ctx) {
+                self.active_config = next_cfg;
+                self.active_search = Some(active);
+            } else {
+                self.search_status = Some(SearchStatus::Failed(
+                    self.last_error.clone().unwrap_or_default(),
+                ));
+            }
+        } else if let Some(best_idx) = status.best_index()
+            && let Some(best_pt) = self.search_points.get(best_idx)
+        {
+            self.draft_config = best_pt.config.clone();
+            self.active_config = best_pt.config.clone();
+            if let Some(best_res) = &best_pt.results {
+                self.results = Some(best_res.clone());
+            }
+            self.inspected_search_point = Some(best_idx);
+        }
+    }
+
+    // =========================================================================
+    // CALCULATOR TAB (3-Column StripBuilder + Cards)
+    // =========================================================================
+
+    fn calculator_ui(&mut self, ui: &mut egui::Ui) {
+        self.search_form.sync_with_config(&self.draft_config);
+        let ctx = ui.ctx().clone();
+        let mut pending_search_param: Option<ViaSearchParam> = None;
+
+        StripBuilder::new(ui)
+            .size(Size::relative(0.34).at_least(220.0))
+            .size(Size::exact(8.0))
+            .size(Size::relative(0.37).at_least(240.0))
+            .size(Size::exact(8.0))
+            .size(Size::remainder().at_least(200.0))
+            .clip(true)
+            .horizontal(|mut strip| {
+                strip.cell(|ui| {
+                    self.stackup_card_ui(ui, &ctx);
+                });
+
+                strip.empty();
+
+                strip.cell(|ui| {
+                    self.parameters_card_ui(ui, &mut pending_search_param);
+                });
+
+                strip.empty();
+
+                strip.cell(|ui| {
+                    self.impedance_card_ui(ui, &ctx);
+                });
+            });
+
+        if let Some(param) = pending_search_param {
+            self.trigger_param_search(Some(param), &ctx);
+        }
+    }
+
+    fn stackup_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        ui::card(ui, None, |ui| {
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui.strong(egui::RichText::new("Stackup").size(15.0));
+                },
+                |ui| {
+                    let eye = if self.show_numeric_diagram {
+                        icons::ICON_VISIBILITY
+                    } else {
+                        icons::ICON_VISIBILITY_OFF
+                    };
+                    if ui
+                        .button(ui::icon_text(eye, ""))
+                        .on_hover_text(if self.show_numeric_diagram {
+                            "Showing numeric values (click for symbolic H0/DPn/DAn/DB)"
+                        } else {
+                            "Showing symbolic labels (click for numeric values)"
+                        })
+                        .clicked()
+                    {
+                        self.show_numeric_diagram = !self.show_numeric_diagram;
+                    }
+                },
+            );
+            ui.add_space(6.0);
+
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Preset").small().weak());
+                egui::ComboBox::from_id_salt("via_side_2d:preset")
+                    .width((ui.available_width() - 4.0).max(120.0))
+                    .selected_text(&self.draft_config.label)
+                    .show_ui(ui, |ui| {
+                        for preset in SingleEndedVia2dConfig::presets() {
+                            let selected = preset.label == self.draft_config.label;
+                            if ui.selectable_label(selected, &preset.label).clicked() {
+                                self.draft_config = preset;
+                                self.search_form.sync_with_config(&self.draft_config);
+                                self.trigger_solve(ctx);
+                            }
                         }
+                    });
+            });
+            ui.add_space(6.0);
+
+            // Compact scrollable layer list with role selector and delete button
+            let n_layers = self.draft_config.copper_layers.len();
+            let mut remove_idx: Option<usize> = None;
+
+            egui::ScrollArea::vertical()
+                .id_salt("via_side_2d:layers_scroll")
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    for i in 0..n_layers {
+                        let role_dirty = self.results.is_none()
+                            || self.active_config.copper_layers.get(i).map(|l| &l.kind)
+                                != Some(&self.draft_config.copper_layers[i].kind);
+                        ui.horizontal(|ui| {
+                            ui.add_sized(
+                                [26.0, 20.0],
+                                egui::Label::new(
+                                    egui::RichText::new(format!("L{i}")).monospace().small(),
+                                ),
+                            );
+                            let is_plane = matches!(
+                                self.draft_config.copper_layers[i].kind,
+                                ViaLayerKind::Plane { .. }
+                            );
+                            let mut role_plane = is_plane;
+                            with_dirty_outline(ui, role_dirty, |ui| {
+                                egui::ComboBox::from_id_salt(("via_layer_role", i))
+                                    .selected_text(if role_plane {
+                                        "plane (inner)"
+                                    } else if i == 0 || i + 1 == n_layers {
+                                        "surface (pad)"
+                                    } else {
+                                        "inner (pad)"
+                                    })
+                                    .width((ui.available_width() - 32.0).max(110.0))
+                                    .show_ui(ui, |ui| {
+                                        ui.selectable_value(&mut role_plane, false, "pad");
+                                        ui.selectable_value(
+                                            &mut role_plane,
+                                            true,
+                                            "plane (antipad)",
+                                        );
+                                    });
+                            });
+
+                            if role_plane != is_plane {
+                                let db = self.draft_config.barrel_diameter_m;
+                                self.draft_config.copper_layers[i].kind = if role_plane {
+                                    ViaLayerKind::Plane {
+                                        antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
+                                        pad_diameter_m: Some((db + 0.10e-3).max(0.25e-3)),
+                                    }
+                                } else {
+                                    ViaLayerKind::Pad {
+                                        pad_diameter_m: (db + 0.10e-3).max(0.25e-3),
+                                        antipad_diameter_m: None,
+                                    }
+                                };
+                            }
+
+                            if n_layers > 2
+                                && ui.small_button("×").on_hover_text("Remove layer").clicked()
+                            {
+                                remove_idx = Some(i);
+                            }
+                        });
                     }
                 });
-        });
-        ui.add_space(6.0);
 
-        // Compact layer list with role selector and delete button
-        let n_layers = self.config.copper_layers.len();
-        let mut remove_idx: Option<usize> = None;
+            if let Some(idx) = remove_idx {
+                self.draft_config.copper_layers.remove(idx);
+                let diel_idx = idx.min(self.draft_config.dielectrics.len().saturating_sub(1));
+                self.draft_config.dielectrics.remove(diel_idx);
+                self.search_form.sync_with_config(&self.draft_config);
+            }
 
-        for i in 0..n_layers {
-            ui.horizontal(|ui| {
-                ui.label(format!("L{i}:"));
-                let is_plane = matches!(self.config.copper_layers[i].kind, ViaLayerKind::Plane { .. });
-                let mut role_plane = is_plane;
-                egui::ComboBox::from_id_salt(("via_layer_role", i))
-                    .selected_text(if role_plane {
-                        "plane (inner)"
-                    } else if i == 0 || i + 1 == n_layers {
-                        "surface (pad)"
-                    } else {
-                        "inner (pad)"
-                    })
-                    .width(170.0)
-                    .show_ui(ui, |ui| {
-                        ui.selectable_value(&mut role_plane, false, "pad");
-                        ui.selectable_value(&mut role_plane, true, "plane (antipad)");
-                    });
-
-                if role_plane != is_plane {
-                    let db = self.config.barrel_diameter_m;
-                    self.config.copper_layers[i].kind = if role_plane {
-                        ViaLayerKind::Plane {
+            ui.add_space(4.0);
+            if ui.small_button("+ Add Inner Plane Layer").clicked() {
+                let insert_at = self.draft_config.copper_layers.len() - 1;
+                let db = self.draft_config.barrel_diameter_m;
+                self.draft_config.copper_layers.insert(
+                    insert_at,
+                    ViaStackLayer {
+                        name: format!("L{insert_at} (plane)"),
+                        thickness_m: 0.035e-3,
+                        kind: ViaLayerKind::Plane {
                             antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
-                            pad_diameter_m: Some((db + 0.10e-3).max(0.25e-3)),
-                        }
-                    } else {
-                        ViaLayerKind::Pad {
-                            pad_diameter_m: (db + 0.10e-3).max(0.25e-3),
-                            antipad_diameter_m: None,
-                        }
-                    };
-                }
-
-                if n_layers > 2 && ui.small_button("×").on_hover_text("Remove layer").clicked() {
-                    remove_idx = Some(i);
-                }
-            });
-        }
-
-        if let Some(idx) = remove_idx {
-            self.config.copper_layers.remove(idx);
-            let diel_idx = idx.min(self.config.dielectrics.len().saturating_sub(1));
-            self.config.dielectrics.remove(diel_idx);
-        }
-
-        if ui.small_button("+ Add Inner Plane Layer").clicked() {
-            let insert_at = self.config.copper_layers.len() - 1;
-            let db = self.config.barrel_diameter_m;
-            self.config.copper_layers.insert(
-                insert_at,
-                ViaStackLayer {
-                    name: format!("L{insert_at} (plane)"),
-                    thickness_m: 0.035e-3,
-                    kind: ViaLayerKind::Plane {
-                        antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
-                        pad_diameter_m: None,
+                            pad_diameter_m: None,
+                        },
                     },
-                },
-            );
-            self.config.dielectrics.insert(
-                insert_at.saturating_sub(1),
-                ViaDielectricLayer {
-                    name: format!("H{insert_at}"),
-                    height_m: 0.15e-3,
-                    epsilon_r: 4.1,
-                },
-            );
-        }
+                );
+                self.draft_config.dielectrics.insert(
+                    insert_at.saturating_sub(1),
+                    ViaDielectricLayer {
+                        name: format!("H{insert_at}"),
+                        height_m: 0.15e-3,
+                        epsilon_r: 4.1,
+                    },
+                );
+            }
 
-        ui.add_space(10.0);
-        self.draw_via_schematic(ui);
+            ui.add_space(8.0);
+            self.draw_via_schematic(ui);
+        });
     }
 
     fn draw_via_schematic(&self, ui: &mut egui::Ui) {
-        let avail_w = ui.available_width().max(240.0);
-        let desired = Vec2::new(avail_w, 300.0);
+        let cfg = &self.draft_config;
+        let avail_w = ui.available_width().max(220.0);
+        let avail_h = ui.available_height().clamp(240.0, 360.0);
+        let desired = Vec2::new(avail_w, avail_h);
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let p = ui.painter_at(rect);
 
         p.rect_filled(rect, 4.0, Color32::from_rgb(245, 248, 245));
 
-        let left_margin = 42.0;
+        let left_margin = if self.show_numeric_diagram { 56.0 } else { 42.0 };
         let right_margin = 14.0;
         let top_margin = 10.0;
         let bottom_margin = 62.0;
@@ -248,16 +516,15 @@ impl SingleEndedVia2dDriver {
             Pos2::new(rect.right() - right_margin, rect.bottom() - bottom_margin),
         );
 
-        let (cu_spans, diel_spans) = self.config.z_spans();
-        let z_min = -self.config.bottom_soldermask_height_m;
-        let z_max = self.config.barrel_height_m() + self.config.top_soldermask_height_m;
+        let (cu_spans, diel_spans) = cfg.z_spans();
+        let z_min = -cfg.bottom_soldermask_height_m;
+        let z_max = cfg.barrel_height_m() + cfg.top_soldermask_height_m;
         let z_total = (z_max - z_min).max(1e-6);
 
         let cx = draw_rect.center().x;
         let half_w = 0.5 * draw_rect.width();
-        let r_display_max = self.config.board_radius_m.min(
-            self.config
-                .copper_layers
+        let r_display_max = cfg.board_radius_m.min(
+            cfg.copper_layers
                 .iter()
                 .map(|l| match l.kind {
                     ViaLayerKind::Pad {
@@ -268,7 +535,7 @@ impl SingleEndedVia2dDriver {
                         antipad_diameter_m, ..
                     } => antipad_diameter_m,
                 })
-                .fold(self.config.barrel_diameter_m * 2.0, f64::max)
+                .fold(cfg.barrel_diameter_m * 2.0, f64::max)
                 * 0.9,
         );
         let r_scale = half_w as f64 / r_display_max.max(1e-6);
@@ -284,69 +551,104 @@ impl SingleEndedVia2dDriver {
         let fill_col = Color32::from_rgb(168, 232, 148);
         let cu_col = Color32::from_rgb(232, 186, 46);
         let plane_col = Color32::from_rgb(214, 162, 34);
+        let dim_color = Color32::from_rgb(30, 41, 59);
 
         // Dielectrics
         for (i, &(z0, z1)) in diel_spans.iter().enumerate() {
             let y0 = z_to_y(z1);
             let y1 = z_to_y(z0);
-            let r = Rect::from_min_max(Pos2::new(draw_rect.left(), y0), Pos2::new(draw_rect.right(), y1));
+            let r = Rect::from_min_max(
+                Pos2::new(draw_rect.left(), y0),
+                Pos2::new(draw_rect.right(), y1),
+            );
             p.rect_filled(r, 0.0, if i % 2 == 0 { diel_col_a } else { diel_col_b });
+            let er_lbl = if self.show_numeric_diagram {
+                format!("{:.2}", cfg.dielectrics[i].epsilon_r)
+            } else {
+                format!("ER{}", i + 1)
+            };
+            let h_lbl = if self.show_numeric_diagram {
+                self.unit.format(cfg.dielectrics[i].height_m)
+            } else {
+                format!("H{}", i + 1)
+            };
             p.text(
                 Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
                 Align2::LEFT_CENTER,
-                format!("ER{}", i + 1),
+                er_lbl,
                 FontId::proportional(10.0),
                 Color32::BLACK,
             );
             p.text(
                 Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
                 Align2::RIGHT_CENTER,
-                format!("H{}", i + 1),
-                FontId::proportional(10.0),
-                Color32::from_rgb(30, 41, 59),
+                h_lbl,
+                FontId::proportional(9.5),
+                dim_color,
             );
         }
 
         // Top & bottom soldermask
-        if self.config.top_soldermask_height_m > 0.0 {
+        if cfg.top_soldermask_height_m > 0.0 {
             let y0 = z_to_y(z_max);
             let y1 = z_to_y(cu_spans[0].0);
-            let r = Rect::from_min_max(Pos2::new(draw_rect.left(), y0), Pos2::new(draw_rect.right(), y1));
+            let r = Rect::from_min_max(
+                Pos2::new(draw_rect.left(), y0),
+                Pos2::new(draw_rect.right(), y1),
+            );
             p.rect_filled(r, 0.0, mask_col);
+            let er_lbl = if self.show_numeric_diagram {
+                format!("{:.2}", cfg.top_soldermask_er)
+            } else {
+                "ER0".to_owned()
+            };
+            let h_lbl = if self.show_numeric_diagram {
+                self.unit.format(cfg.top_soldermask_height_m)
+            } else {
+                "H0".to_owned()
+            };
             p.text(
                 Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
                 Align2::LEFT_CENTER,
-                "ER0",
+                er_lbl,
                 FontId::proportional(10.0),
                 Color32::WHITE,
             );
             p.text(
                 Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
                 Align2::RIGHT_CENTER,
-                "H0",
-                FontId::proportional(10.0),
-                Color32::from_rgb(30, 41, 59),
+                h_lbl,
+                FontId::proportional(9.5),
+                dim_color,
             );
         }
-        if self.config.bottom_soldermask_height_m > 0.0 {
+        if cfg.bottom_soldermask_height_m > 0.0 {
             let last = cu_spans.len() - 1;
             let y0 = z_to_y(cu_spans[last].1);
             let y1 = z_to_y(z_min);
-            let r = Rect::from_min_max(Pos2::new(draw_rect.left(), y0), Pos2::new(draw_rect.right(), y1));
+            let r = Rect::from_min_max(
+                Pos2::new(draw_rect.left(), y0),
+                Pos2::new(draw_rect.right(), y1),
+            );
             p.rect_filled(r, 0.0, mask_col);
+            let h_lbl = if self.show_numeric_diagram {
+                self.unit.format(cfg.bottom_soldermask_height_m)
+            } else {
+                format!("H{}", last + 1)
+            };
             p.text(
                 Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
                 Align2::RIGHT_CENTER,
-                format!("H{}", last + 1),
-                FontId::proportional(10.0),
-                Color32::from_rgb(30, 41, 59),
+                h_lbl,
+                FontId::proportional(9.5),
+                dim_color,
             );
         }
 
         // Hollow barrel fill (ERB)
-        let r_out = r_to_dx(0.5 * self.config.barrel_diameter_m);
-        let r_in = r_to_dx(0.5 * self.config.inner_barrel_diameter_m());
-        let y_b_top = z_to_y(self.config.barrel_height_m());
+        let r_out = r_to_dx(0.5 * cfg.barrel_diameter_m);
+        let r_in = r_to_dx(0.5 * cfg.inner_barrel_diameter_m());
+        let y_b_top = z_to_y(cfg.barrel_height_m());
         let y_b_bot = z_to_y(0.0);
 
         if r_in > 1.0 {
@@ -355,16 +657,21 @@ impl SingleEndedVia2dDriver {
                 Pos2::new(cx + r_in, y_b_bot),
             );
             p.rect_filled(fill_rect, 0.0, fill_col);
+            let erb_lbl = if self.show_numeric_diagram {
+                format!("{:.2}", cfg.barrel_fill_er)
+            } else {
+                "ERB".to_owned()
+            };
             p.text(
                 fill_rect.center(),
                 Align2::CENTER_CENTER,
-                "ERB",
+                erb_lbl,
                 FontId::proportional(10.0),
                 Color32::BLACK,
             );
         }
 
-        // Copper barrel walls (left and right mirrored)
+        // Copper barrel walls (mirrored)
         for sign in [-1.0_f32, 1.0_f32] {
             let x0 = (cx + sign * r_in).min(cx + sign * r_out);
             let x1 = (cx + sign * r_in).max(cx + sign * r_out);
@@ -376,18 +683,29 @@ impl SingleEndedVia2dDriver {
         }
 
         // Pads and planes on each copper layer
+        let mut max_pad_d = 0.0_f64;
+        let mut max_anti_d = 0.0_f64;
         let mut max_pad_dx = r_out;
         let mut max_anti_dx = r_out;
-        for (i, layer) in self.config.copper_layers.iter().enumerate() {
+        for (i, layer) in cfg.copper_layers.iter().enumerate() {
             let (z0, z1) = cu_spans[i];
             let y0 = z_to_y(z1);
             let y1 = z_to_y(z0);
+            let t_lbl = if self.show_numeric_diagram {
+                format!(
+                    "{:.2}{}",
+                    self.copper_unit.from_m(layer.thickness_m),
+                    self.copper_unit.label()
+                )
+            } else {
+                format!("T{i}")
+            };
             p.text(
                 Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
                 Align2::RIGHT_CENTER,
-                format!("T{i}"),
-                FontId::proportional(10.0),
-                Color32::from_rgb(30, 41, 59),
+                t_lbl,
+                FontId::proportional(9.5),
+                dim_color,
             );
 
             let (pad_d, anti_d) = match layer.kind {
@@ -402,6 +720,7 @@ impl SingleEndedVia2dDriver {
             };
 
             if let Some(dp) = pad_d {
+                max_pad_d = max_pad_d.max(dp);
                 let r_pad = r_to_dx(0.5 * dp);
                 max_pad_dx = max_pad_dx.max(r_pad);
                 for sign in [-1.0_f32, 1.0_f32] {
@@ -416,20 +735,25 @@ impl SingleEndedVia2dDriver {
             }
 
             if let Some(da) = anti_d {
+                max_anti_d = max_anti_d.max(da);
                 let r_anti = r_to_dx(0.5 * da);
                 max_anti_dx = max_anti_dx.max(r_anti);
-                // Left plane
                 if cx - r_anti > draw_rect.left() {
                     p.rect_filled(
-                        Rect::from_min_max(Pos2::new(draw_rect.left(), y0), Pos2::new(cx - r_anti, y1)),
+                        Rect::from_min_max(
+                            Pos2::new(draw_rect.left(), y0),
+                            Pos2::new(cx - r_anti, y1),
+                        ),
                         0.0,
                         plane_col,
                     );
                 }
-                // Right plane
                 if cx + r_anti < draw_rect.right() {
                     p.rect_filled(
-                        Rect::from_min_max(Pos2::new(cx + r_anti, y0), Pos2::new(draw_rect.right(), y1)),
+                        Rect::from_min_max(
+                            Pos2::new(cx + r_anti, y0),
+                            Pos2::new(draw_rect.right(), y1),
+                        ),
                         0.0,
                         plane_col,
                     );
@@ -437,13 +761,44 @@ impl SingleEndedVia2dDriver {
             }
         }
 
-        // Bottom horizontal dimension callouts: DB-2TB, DB, DPn, DAn
-        let dim_color = Color32::from_rgb(30, 41, 59);
+        // Bottom horizontal dimension callouts
         let callouts = [
-            (r_in, "DB-2TB", 12.0_f32),
-            (r_out, "DB", 26.0),
-            (max_pad_dx, "DPn", 40.0),
-            (max_anti_dx, "DAn", 54.0),
+            (
+                r_in,
+                if self.show_numeric_diagram {
+                    self.unit.format(cfg.inner_barrel_diameter_m())
+                } else {
+                    "DB-2TB".to_owned()
+                },
+                12.0_f32,
+            ),
+            (
+                r_out,
+                if self.show_numeric_diagram {
+                    self.unit.format(cfg.barrel_diameter_m)
+                } else {
+                    "DB".to_owned()
+                },
+                26.0,
+            ),
+            (
+                max_pad_dx,
+                if self.show_numeric_diagram && max_pad_d > 0.0 {
+                    self.unit.format(max_pad_d)
+                } else {
+                    "DPn".to_owned()
+                },
+                40.0,
+            ),
+            (
+                max_anti_dx,
+                if self.show_numeric_diagram && max_anti_d > 0.0 {
+                    self.unit.format(max_anti_d)
+                } else {
+                    "DAn".to_owned()
+                },
+                54.0,
+            ),
         ];
         for (half_span, label, dy) in callouts {
             if half_span < 2.0 {
@@ -464,284 +819,1292 @@ impl SingleEndedVia2dDriver {
         }
     }
 
-    fn parameters_panel_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Parameters");
-        ui.separator();
+    fn parameters_card_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        pending_search_param: &mut Option<ViaSearchParam>,
+    ) {
+        let is_searching = self.active_search.is_some();
+        let active_search_param = self
+            .active_search
+            .as_ref()
+            .map(|a| a.spec.param)
+            .or_else(|| self.search_spec_snapshot.as_ref().map(|s| s.param));
 
-        ui.columns(2, |cols| {
-            // Left sub-column: Size Unit + Soldermask / Dielectric / Copper / Er
-            let left = &mut cols[0];
-            left.horizontal(|ui| {
-                ui.label("Size Unit:");
-                egui::ComboBox::from_id_salt("via_size_unit")
-                    .selected_text(self.size_unit.label())
-                    .show_ui(ui, |ui| {
-                        for u in SizeUnit::ALL {
-                            ui.selectable_value(&mut self.size_unit, u, u.label());
-                        }
-                    });
-            });
-            left.add_space(6.0);
-
-            let s_scale = self.size_unit.meters_per_unit();
-            let s_lbl = self.size_unit.label();
-            let c_scale = self.copper_unit.meters_per_unit();
-            let c_lbl = self.copper_unit.label();
-
-            left.strong(format!("Soldermask Height ({s_lbl})"));
-            edit_scaled_value(left, "H0 (top)", &mut self.config.top_soldermask_height_m, s_scale, 0.0..=0.5e-3);
-            edit_scaled_value(
-                left,
-                "H_bot",
-                &mut self.config.bottom_soldermask_height_m,
-                s_scale,
-                0.0..=0.5e-3,
+        let adv_dirty = self.results.is_none()
+            || self.draft_config.inductance_model != self.active_config.inductance_model
+            || self.field_dirty_f64(
+                self.draft_config.resolution_m,
+                self.active_config.resolution_m,
+            )
+            || self.field_dirty_f64(self.draft_config.max_cell_m, self.active_config.max_cell_m)
+            || self.field_dirty_f64(self.draft_config.max_ratio, self.active_config.max_ratio)
+            || self.field_dirty_f64(
+                self.draft_config.board_radius_m,
+                self.active_config.board_radius_m,
+            )
+            || self.field_dirty_f64(
+                self.draft_config.air_vertical_m,
+                self.active_config.air_vertical_m,
+            )
+            || self.field_dirty_f64(
+                self.draft_config.air_radial_m,
+                self.active_config.air_radial_m,
             );
 
-            left.add_space(6.0);
-            left.strong(format!("Dielectric Height ({s_lbl})"));
-            for (i, d) in self.config.dielectrics.iter_mut().enumerate() {
-                edit_scaled_value(left, &format!("H{}", i + 1), &mut d.height_m, s_scale, 0.01e-3..=5.0e-3);
-            }
-
-            left.add_space(6.0);
-            left.strong(format!("Copper Thickness ({c_lbl})"));
-            for (i, layer) in self.config.copper_layers.iter_mut().enumerate() {
-                edit_scaled_value(
-                    left,
-                    &format!("T{i}"),
-                    &mut layer.thickness_m,
-                    c_scale,
-                    0.005e-3..=0.5e-3,
-                );
-            }
-
-            left.add_space(6.0);
-            left.strong("Dielectric Constant");
-            edit_plain_value(left, "ER0 (top)", &mut self.config.top_soldermask_er, 1.0..=20.0);
-            for (i, d) in self.config.dielectrics.iter_mut().enumerate() {
-                edit_plain_value(left, &format!("ER{}", i + 1), &mut d.epsilon_r, 1.0..=20.0);
-            }
-            edit_plain_value(left, "ER_bot", &mut self.config.bottom_soldermask_er, 1.0..=20.0);
-
-            // Right sub-column: Copper Pour Unit + Pads / Antipads / Barrel / Mesh
-            let right = &mut cols[1];
-            right.horizontal(|ui| {
-                ui.label("Copper Pour Unit:");
-                egui::ComboBox::from_id_salt("via_copper_unit")
-                    .selected_text(self.copper_unit.label())
-                    .show_ui(ui, |ui| {
-                        for u in CopperPourUnit::ALL {
-                            ui.selectable_value(&mut self.copper_unit, u, u.label());
-                        }
-                    });
-            });
-            right.add_space(6.0);
-
-            right.strong(format!("Via Pad Diameter ({s_lbl})"));
-            for (i, layer) in self.config.copper_layers.iter_mut().enumerate() {
-                match &mut layer.kind {
-                    ViaLayerKind::Pad { pad_diameter_m, .. } => {
-                        edit_scaled_value(
-                            right,
-                            &format!("DP{i}"),
-                            pad_diameter_m,
-                            s_scale,
-                            0.05e-3..=3.0e-3,
-                        );
-                    }
-                    ViaLayerKind::Plane {
-                        pad_diameter_m: Some(dp),
-                        ..
-                    } => {
-                        edit_scaled_value(right, &format!("DP{i}"), dp, s_scale, 0.05e-3..=3.0e-3);
-                    }
-                    ViaLayerKind::Plane {
-                        pad_diameter_m: None,
-                        ..
-                    } => {}
-                }
-            }
-
-            right.add_space(6.0);
-            right.strong(format!("Plane Antipad Diameter ({s_lbl})"));
-            for (i, layer) in self.config.copper_layers.iter_mut().enumerate() {
-                match &mut layer.kind {
+        // Snapshot dirty flags before borrowing draft_config mutably inside ui.columns
+        let h_top_dirty = self.field_dirty_f64(
+            self.draft_config.top_soldermask_height_m,
+            self.active_config.top_soldermask_height_m,
+        );
+        let h_bot_dirty = self.field_dirty_f64(
+            self.draft_config.bottom_soldermask_height_m,
+            self.active_config.bottom_soldermask_height_m,
+        );
+        let er_top_dirty = self.field_dirty_f64(
+            self.draft_config.top_soldermask_er,
+            self.active_config.top_soldermask_er,
+        );
+        let er_bot_dirty = self.field_dirty_f64(
+            self.draft_config.bottom_soldermask_er,
+            self.active_config.bottom_soldermask_er,
+        );
+        let db_dirty = self.field_dirty_f64(
+            self.draft_config.barrel_diameter_m,
+            self.active_config.barrel_diameter_m,
+        );
+        let tb_dirty = self.field_dirty_f64(
+            self.draft_config.barrel_thickness_m,
+            self.active_config.barrel_thickness_m,
+        );
+        let erb_dirty = self.field_dirty_f64(
+            self.draft_config.barrel_fill_er,
+            self.active_config.barrel_fill_er,
+        );
+        let diel_h_dirty: Vec<bool> = self
+            .draft_config
+            .dielectrics
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                self.active_config
+                    .dielectrics
+                    .get(i)
+                    .is_none_or(|ad| self.field_dirty_f64(d.height_m, ad.height_m))
+            })
+            .collect();
+        let diel_er_dirty: Vec<bool> = self
+            .draft_config
+            .dielectrics
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                self.active_config
+                    .dielectrics
+                    .get(i)
+                    .is_none_or(|ad| self.field_dirty_f64(d.epsilon_r, ad.epsilon_r))
+            })
+            .collect();
+        let cu_t_dirty: Vec<bool> = self
+            .draft_config
+            .copper_layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                self.active_config
+                    .copper_layers
+                    .get(i)
+                    .is_none_or(|al| self.field_dirty_f64(l.thickness_m, al.thickness_m))
+            })
+            .collect();
+        let pad_dirty: Vec<bool> = self
+            .draft_config
+            .copper_layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let d_cur = match l.kind {
+                    ViaLayerKind::Pad { pad_diameter_m, .. } => Some(pad_diameter_m),
+                    ViaLayerKind::Plane { pad_diameter_m, .. } => pad_diameter_m,
+                };
+                let d_act = self.active_config.copper_layers.get(i).and_then(|al| match al.kind {
+                    ViaLayerKind::Pad { pad_diameter_m, .. } => Some(pad_diameter_m),
+                    ViaLayerKind::Plane { pad_diameter_m, .. } => pad_diameter_m,
+                });
+                self.results.is_none() || d_cur != d_act
+            })
+            .collect();
+        let antipad_dirty: Vec<bool> = self
+            .draft_config
+            .copper_layers
+            .iter()
+            .enumerate()
+            .map(|(i, l)| {
+                let a_cur = match l.kind {
                     ViaLayerKind::Plane {
                         antipad_diameter_m, ..
-                    } => {
-                        edit_scaled_value(
-                            right,
-                            &format!("DA{i}"),
-                            antipad_diameter_m,
-                            s_scale,
-                            0.10e-3..=5.0e-3,
+                    } => Some(antipad_diameter_m),
+                    ViaLayerKind::Pad {
+                        antipad_diameter_m, ..
+                    } => antipad_diameter_m,
+                };
+                let a_act = self.active_config.copper_layers.get(i).and_then(|al| match al.kind {
+                    ViaLayerKind::Plane {
+                        antipad_diameter_m, ..
+                    } => Some(antipad_diameter_m),
+                    ViaLayerKind::Pad {
+                        antipad_diameter_m, ..
+                    } => antipad_diameter_m,
+                });
+                self.results.is_none() || a_cur != a_act
+            })
+            .collect();
+
+        ui::card(ui, None, |ui| {
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui.strong(egui::RichText::new("Parameters").size(15.0));
+                },
+                |ui| {
+                    with_dirty_outline(ui, adv_dirty, |ui| {
+                        let gear_btn = ui
+                            .selectable_label(
+                                self.show_advanced_params,
+                                ui::icon_text(icons::ICON_SETTINGS, ""),
+                            )
+                            .on_hover_text("Inductance model & mesh settings");
+                        if gear_btn.clicked() {
+                            self.show_advanced_params = !self.show_advanced_params;
+                        }
+                    });
+                },
+            );
+            ui.add_space(6.0);
+
+            egui::ScrollArea::vertical()
+                .id_salt("via_side_2d:params_scroll")
+                .show(ui, |ui| {
+                    ui.columns(2, |cols| {
+                        // --- LEFT SUB-COLUMN: Size Unit, Soldermask, Dielectrics, Copper T, ER ---
+                        {
+                            let ui = &mut cols[0];
+                            ui.label(egui::RichText::new("Size Unit").strong().small());
+                            egui::ComboBox::from_id_salt("via_side_2d:size_unit")
+                                .width(ui.available_width())
+                                .selected_text(self.unit.label())
+                                .show_ui(ui, |ui| {
+                                    for &u in &LengthUnit::ALL {
+                                        ui.selectable_value(&mut self.unit, u, u.label());
+                                    }
+                                });
+                            ui.add_space(8.0);
+
+                            // Soldermask Height
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Soldermask Height ({})",
+                                    self.unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            let (_, s0) = param_length_row(
+                                ui,
+                                "H0",
+                                &mut self.draft_config.top_soldermask_height_m,
+                                self.unit,
+                                0.0..=0.5e-3,
+                                active_search_param == Some(ViaSearchParam::TopSoldermaskHeight),
+                                !is_searching,
+                                h_top_dirty,
+                            );
+                            if s0 {
+                                *pending_search_param = Some(ViaSearchParam::TopSoldermaskHeight);
+                            }
+                            ui.add_space(3.0);
+                            let (_, sb) = param_length_row(
+                                ui,
+                                "H_bot",
+                                &mut self.draft_config.bottom_soldermask_height_m,
+                                self.unit,
+                                0.0..=0.5e-3,
+                                active_search_param == Some(ViaSearchParam::BottomSoldermaskHeight),
+                                !is_searching,
+                                h_bot_dirty,
+                            );
+                            if sb {
+                                *pending_search_param =
+                                    Some(ViaSearchParam::BottomSoldermaskHeight);
+                            }
+                            ui.add_space(6.0);
+
+                            // Dielectric Heights
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Dielectric Height ({})",
+                                    self.unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            for (i, d) in self.draft_config.dielectrics.iter_mut().enumerate() {
+                                let param = ViaSearchParam::DielectricHeight(i);
+                                let (_, sc) = param_length_row(
+                                    ui,
+                                    &format!("H{}", i + 1),
+                                    &mut d.height_m,
+                                    self.unit,
+                                    0.01e-3..=5.0e-3,
+                                    active_search_param == Some(param),
+                                    !is_searching,
+                                    diel_h_dirty[i],
+                                );
+                                if sc {
+                                    *pending_search_param = Some(param);
+                                }
+                                ui.add_space(3.0);
+                            }
+                            ui.add_space(4.0);
+
+                            // Copper Thickness
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Copper Thickness ({})",
+                                    self.copper_unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
+                            {
+                                copper_thickness_row(
+                                    ui,
+                                    &format!("T{i}"),
+                                    &mut layer.thickness_m,
+                                    self.copper_unit,
+                                    cu_t_dirty[i],
+                                );
+                                ui.add_space(3.0);
+                            }
+                            ui.add_space(4.0);
+
+                            // Dielectric Constants
+                            ui.label(egui::RichText::new("Dielectric Constant").strong().small());
+                            {
+                                let mut er = self.draft_config.top_soldermask_er as f32;
+                                let mut mat = "Soldermask".to_owned();
+                                let (ch, sc) = param_dielectric_er_row(
+                                    ui,
+                                    "ER0",
+                                    &mut er,
+                                    &mut mat,
+                                    active_search_param == Some(ViaSearchParam::TopSoldermaskEr),
+                                    !is_searching,
+                                    er_top_dirty,
+                                );
+                                if ch {
+                                    self.draft_config.top_soldermask_er = f64::from(er);
+                                }
+                                if sc {
+                                    *pending_search_param = Some(ViaSearchParam::TopSoldermaskEr);
+                                }
+                                ui.add_space(3.0);
+                            }
+                            for (i, d) in self.draft_config.dielectrics.iter_mut().enumerate() {
+                                let param = ViaSearchParam::DielectricEr(i);
+                                let mut er = d.epsilon_r as f32;
+                                let mut mat = d.name.clone();
+                                let (ch, sc) = param_dielectric_er_row(
+                                    ui,
+                                    &format!("ER{}", i + 1),
+                                    &mut er,
+                                    &mut mat,
+                                    active_search_param == Some(param),
+                                    !is_searching,
+                                    diel_er_dirty[i],
+                                );
+                                if ch {
+                                    d.epsilon_r = f64::from(er);
+                                }
+                                if sc {
+                                    *pending_search_param = Some(param);
+                                }
+                                ui.add_space(3.0);
+                            }
+                            {
+                                let mut er = self.draft_config.bottom_soldermask_er as f32;
+                                let mut mat = "Soldermask".to_owned();
+                                let (ch, sc) = param_dielectric_er_row(
+                                    ui,
+                                    "ER_b",
+                                    &mut er,
+                                    &mut mat,
+                                    active_search_param == Some(ViaSearchParam::BottomSoldermaskEr),
+                                    !is_searching,
+                                    er_bot_dirty,
+                                );
+                                if ch {
+                                    self.draft_config.bottom_soldermask_er = f64::from(er);
+                                }
+                                if sc {
+                                    *pending_search_param =
+                                        Some(ViaSearchParam::BottomSoldermaskEr);
+                                }
+                            }
+                        }
+
+                        // --- RIGHT SUB-COLUMN: Copper Unit, DPn, DAn, DB, TB, ERB ---
+                        {
+                            let ui = &mut cols[1];
+                            ui.label(egui::RichText::new("Copper Pour Unit").strong().small());
+                            egui::ComboBox::from_id_salt("via_side_2d:copper_unit")
+                                .width(ui.available_width())
+                                .selected_text(self.copper_unit.label())
+                                .show_ui(ui, |ui| {
+                                    for &u in &CopperUnit::ALL {
+                                        ui.selectable_value(&mut self.copper_unit, u, u.label());
+                                    }
+                                });
+                            ui.add_space(8.0);
+
+                            // Via Pad Diameters
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Via Pad Diameter ({})",
+                                    self.unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
+                            {
+                                let param = ViaSearchParam::PadDiameter(i);
+                                match &mut layer.kind {
+                                    ViaLayerKind::Pad { pad_diameter_m, .. } => {
+                                        let (_, sc) = param_length_row(
+                                            ui,
+                                            &format!("DP{i}"),
+                                            pad_diameter_m,
+                                            self.unit,
+                                            0.05e-3..=3.0e-3,
+                                            active_search_param == Some(param),
+                                            !is_searching,
+                                            pad_dirty[i],
+                                        );
+                                        if sc {
+                                            *pending_search_param = Some(param);
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+                                    ViaLayerKind::Plane {
+                                        pad_diameter_m: Some(dp),
+                                        ..
+                                    } => {
+                                        let (_, sc) = param_length_row(
+                                            ui,
+                                            &format!("DP{i}"),
+                                            dp,
+                                            self.unit,
+                                            0.05e-3..=3.0e-3,
+                                            active_search_param == Some(param),
+                                            !is_searching,
+                                            pad_dirty[i],
+                                        );
+                                        if sc {
+                                            *pending_search_param = Some(param);
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+                                    ViaLayerKind::Plane {
+                                        pad_diameter_m: None,
+                                        ..
+                                    } => {}
+                                }
+                            }
+                            ui.add_space(4.0);
+
+                            // Plane Antipad Diameters
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Plane Antipad Diameter ({})",
+                                    self.unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
+                            {
+                                let param = ViaSearchParam::AntipadDiameter(i);
+                                match &mut layer.kind {
+                                    ViaLayerKind::Plane {
+                                        antipad_diameter_m, ..
+                                    } => {
+                                        let (_, sc) = param_length_row(
+                                            ui,
+                                            &format!("DA{i}"),
+                                            antipad_diameter_m,
+                                            self.unit,
+                                            0.10e-3..=5.0e-3,
+                                            active_search_param == Some(param),
+                                            !is_searching,
+                                            antipad_dirty[i],
+                                        );
+                                        if sc {
+                                            *pending_search_param = Some(param);
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+                                    ViaLayerKind::Pad {
+                                        antipad_diameter_m: Some(da),
+                                        ..
+                                    } => {
+                                        let (_, sc) = param_length_row(
+                                            ui,
+                                            &format!("DA{i}"),
+                                            da,
+                                            self.unit,
+                                            0.10e-3..=5.0e-3,
+                                            active_search_param == Some(param),
+                                            !is_searching,
+                                            antipad_dirty[i],
+                                        );
+                                        if sc {
+                                            *pending_search_param = Some(param);
+                                        }
+                                        ui.add_space(3.0);
+                                    }
+                                    ViaLayerKind::Pad {
+                                        antipad_diameter_m: None,
+                                        ..
+                                    } => {}
+                                }
+                            }
+                            ui.add_space(4.0);
+
+                            // Barrel Diameter (DB)
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Barrel Diameter ({})",
+                                    self.unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            let (_, sc_db) = param_length_row(
+                                ui,
+                                "DB",
+                                &mut self.draft_config.barrel_diameter_m,
+                                self.unit,
+                                0.05e-3..=2.0e-3,
+                                active_search_param == Some(ViaSearchParam::BarrelDiameter),
+                                !is_searching,
+                                db_dirty,
+                            );
+                            if sc_db {
+                                *pending_search_param = Some(ViaSearchParam::BarrelDiameter);
+                            }
+                            ui.add_space(6.0);
+
+                            // Barrel Thickness (TB)
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Barrel Thickness ({})",
+                                    self.copper_unit.label()
+                                ))
+                                .strong()
+                                .small(),
+                            );
+                            copper_thickness_row(
+                                ui,
+                                "TB",
+                                &mut self.draft_config.barrel_thickness_m,
+                                self.copper_unit,
+                                tb_dirty,
+                            );
+                            ui.add_space(6.0);
+
+                            // Barrel Dielectric Constant (ERB)
+                            ui.label(
+                                egui::RichText::new("Barrel Dielectric Constant")
+                                    .strong()
+                                    .small(),
+                            );
+                            let mut erb = self.draft_config.barrel_fill_er as f32;
+                            let mut mat = "Barrel Fill".to_owned();
+                            let (ch, sc) = param_dielectric_er_row(
+                                ui,
+                                "ERB",
+                                &mut erb,
+                                &mut mat,
+                                active_search_param == Some(ViaSearchParam::BarrelFillEr),
+                                !is_searching,
+                                erb_dirty,
+                            );
+                            if ch {
+                                self.draft_config.barrel_fill_er = f64::from(erb);
+                            }
+                            if sc {
+                                *pending_search_param = Some(ViaSearchParam::BarrelFillEr);
+                            }
+                        }
+                    });
+
+                    // Collapsible Solver, Inductance & Mesh Options
+                    if self.show_advanced_params {
+                        ui.add_space(8.0);
+                        ui.separator();
+                        ui.strong("Inductance Model & Mesh Options");
+                        ui.add_space(4.0);
+
+                        let d_ind = self.results.is_none()
+                            || self.draft_config.inductance_model
+                                != self.active_config.inductance_model;
+                        let d_res = self.field_dirty_f64(
+                            self.draft_config.resolution_m,
+                            self.active_config.resolution_m,
                         );
-                    }
-                    ViaLayerKind::Pad {
-                        antipad_diameter_m: Some(da),
-                        ..
-                    } => {
-                        edit_scaled_value(right, &format!("DA{i}"), da, s_scale, 0.10e-3..=5.0e-3);
-                    }
-                    ViaLayerKind::Pad {
-                        antipad_diameter_m: None,
-                        ..
-                    } => {}
-                }
-            }
+                        let d_max = self.field_dirty_f64(
+                            self.draft_config.max_cell_m,
+                            self.active_config.max_cell_m,
+                        );
+                        let d_rat = self.field_dirty_f64(
+                            self.draft_config.max_ratio,
+                            self.active_config.max_ratio,
+                        );
+                        let d_rad = self.field_dirty_f64(
+                            self.draft_config.board_radius_m,
+                            self.active_config.board_radius_m,
+                        );
+                        let d_air = self.field_dirty_f64(
+                            self.draft_config.air_vertical_m,
+                            self.active_config.air_vertical_m,
+                        ) || self.field_dirty_f64(
+                            self.draft_config.air_radial_m,
+                            self.active_config.air_radial_m,
+                        );
 
-            right.add_space(6.0);
-            right.strong(format!("Barrel Diameter ({s_lbl})"));
-            edit_scaled_value(
-                right,
-                "DB",
-                &mut self.config.barrel_diameter_m,
-                s_scale,
-                0.05e-3..=2.0e-3,
-            );
+                        egui::Grid::new("via_side_2d:adv_grid")
+                            .num_columns(2)
+                            .spacing([10.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.label("Inductance model");
+                                with_dirty_outline(ui, d_ind, |ui| {
+                                    egui::ComboBox::from_id_salt("via_inductance_model")
+                                        .selected_text(self.draft_config.inductance_model.label())
+                                        .show_ui(ui, |ui| {
+                                            for m in InductanceModel::ALL {
+                                                ui.selectable_value(
+                                                    &mut self.draft_config.inductance_model,
+                                                    m,
+                                                    m.label(),
+                                                );
+                                            }
+                                        });
+                                });
+                                ui.end_row();
 
-            right.add_space(6.0);
-            right.strong(format!("Barrel Thickness ({c_lbl})"));
-            edit_scaled_value(
-                right,
-                "TB",
-                &mut self.config.barrel_thickness_m,
-                c_scale,
-                0.005e-3..=0.5e-3,
-            );
+                                ui.label("Fine step");
+                                let mut res = self.unit.from_m(self.draft_config.resolution_m);
+                                if with_dirty_outline(ui, d_res, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut res)
+                                            .speed(self.unit.drag_speed_in_unit() * 0.2)
+                                            .range(
+                                                self.unit.from_m(2.0e-6)
+                                                    ..=self.unit.from_m(100.0e-6),
+                                            )
+                                            .suffix(format!(" {}", self.unit.label())),
+                                    )
+                                })
+                                .changed()
+                                {
+                                    self.draft_config.resolution_m = self.unit.to_m(res);
+                                    if self.draft_config.max_cell_m < self.draft_config.resolution_m
+                                    {
+                                        self.draft_config.max_cell_m =
+                                            self.draft_config.resolution_m;
+                                    }
+                                }
+                                ui.end_row();
 
-            right.add_space(6.0);
-            right.strong("Barrel Dielectric Constant");
-            edit_plain_value(right, "ERB", &mut self.config.barrel_fill_er, 1.0..=20.0);
+                                ui.label("Max outer cell");
+                                let mut max_c = self.unit.from_m(self.draft_config.max_cell_m);
+                                if with_dirty_outline(ui, d_max, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut max_c)
+                                            .speed(self.unit.drag_speed_in_unit())
+                                            .range(
+                                                self.unit.from_m(self.draft_config.resolution_m)
+                                                    ..=self.unit.from_m(2.0e-3),
+                                            )
+                                            .suffix(format!(" {}", self.unit.label())),
+                                    )
+                                })
+                                .changed()
+                                {
+                                    self.draft_config.max_cell_m = self.unit.to_m(max_c);
+                                }
+                                ui.end_row();
 
-            right.add_space(8.0);
-            right.strong("Solver & Inductance Model");
-            egui::ComboBox::from_id_salt("via_inductance_model")
-                .selected_text(self.config.inductance_model.label())
-                .show_ui(right, |ui| {
-                    for m in InductanceModel::ALL {
-                        ui.selectable_value(&mut self.config.inductance_model, m, m.label());
+                                ui.label("Grading ratio");
+                                with_dirty_outline(ui, d_rat, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.draft_config.max_ratio)
+                                            .speed(0.01)
+                                            .range(1.05..=1.6)
+                                            .fixed_decimals(2),
+                                    )
+                                });
+                                ui.end_row();
+
+                                ui.label("Board radius");
+                                let mut br = self.unit.from_m(self.draft_config.board_radius_m);
+                                if with_dirty_outline(ui, d_rad, |ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut br)
+                                            .speed(self.unit.drag_speed_in_unit())
+                                            .range(
+                                                self.unit.from_m(0.4e-3)
+                                                    ..=self.unit.from_m(10.0e-3),
+                                            )
+                                            .suffix(format!(" {}", self.unit.label())),
+                                    )
+                                })
+                                .changed()
+                                {
+                                    self.draft_config.board_radius_m = self.unit.to_m(br);
+                                }
+                                ui.end_row();
+
+                                ui.label("Air vert / radial");
+                                ui.horizontal(|ui| {
+                                    let mut av =
+                                        self.unit.from_m(self.draft_config.air_vertical_m);
+                                    let mut ar = self.unit.from_m(self.draft_config.air_radial_m);
+                                    if with_dirty_outline(ui, d_air, |ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut av)
+                                                .speed(self.unit.drag_speed_in_unit())
+                                                .range(0.0..=self.unit.from_m(5.0e-3))
+                                                .suffix(format!(" {}", self.unit.label())),
+                                        )
+                                    })
+                                    .changed()
+                                    {
+                                        self.draft_config.air_vertical_m = self.unit.to_m(av);
+                                    }
+                                    ui.label("/");
+                                    if with_dirty_outline(ui, d_air, |ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut ar)
+                                                .speed(self.unit.drag_speed_in_unit())
+                                                .range(0.0..=self.unit.from_m(5.0e-3))
+                                                .suffix(format!(" {}", self.unit.label())),
+                                        )
+                                    })
+                                    .changed()
+                                    {
+                                        self.draft_config.air_radial_m = self.unit.to_m(ar);
+                                    }
+                                });
+                                ui.end_row();
+                            });
                     }
                 });
-            edit_scaled_value(
-                right,
-                "Fine step",
-                &mut self.config.resolution_m,
-                SizeUnit::Um.meters_per_unit(),
-                2.0e-6..=100.0e-6,
-            );
         });
     }
 
-    fn impedance_panel_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, is_running: bool) {
-        ui.heading("Impedance");
-        ui.separator();
+    fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let is_searching = self.active_search.is_some();
+        let is_running = self.runner.is_some();
+        let dirty = self.is_dirty();
+        let validation = self.draft_config.validate();
 
-        ui.horizontal(|ui| {
-            ui.label("Z0 target (Ω)");
-            ui.add(
-                egui::DragValue::new(&mut self.z0_target_ohms)
-                    .range(5.0..=200.0)
-                    .speed(0.5),
-            );
-        });
-        ui.add_space(6.0);
-
-        if let Some(err) = &self.last_error {
-            ui.colored_label(Color32::from_rgb(239, 68, 68), err);
-            ui.add_space(6.0);
-        }
-
-        if let Some(res) = &self.results {
-            egui::Grid::new("via_side_2d_results")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label("Z0");
-                    ui.strong(format!("{:.2} Ω", res.z0_ohms));
-                    ui.end_row();
-
-                    ui.label("Capacitance");
-                    ui.label(format!("{:.2} fF", res.capacitance_f * 1e15));
-                    ui.end_row();
-
-                    ui.label("Inductance");
-                    ui.label(format!("{:.2} pH", res.inductance_h * 1e12));
-                    ui.end_row();
-
-                    ui.label("Propagation Delay");
-                    ui.label(format!("{:.3} ps", res.propagation_delay_s * 1e12));
-                    ui.end_row();
-
-                    ui.label("Resonant Frequency");
-                    ui.label(format!("{:.2} GHz", res.resonant_freq_hz * 1e-9));
-                    ui.end_row();
-
-                    ui.label("DC Resistance");
-                    if res.dc_resistance_ohms < 1e-3 {
-                        ui.label(format!("{:.1} µΩ", res.dc_resistance_ohms * 1e6));
+        ui::card(ui, None, |ui| {
+            // Header + status badge
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui.strong(egui::RichText::new("Impedance").size(15.0));
+                },
+                |ui| {
+                    let (badge, warn_badge) = if is_searching {
+                        ("Searching (2D)", false)
+                    } else if is_running {
+                        ("Solving...", false)
+                    } else if !dirty {
+                        ("2D Cylindrical", false)
                     } else {
-                        ui.label(format!("{:.3} mΩ", res.dc_resistance_ohms * 1e3));
+                        ("Outdated — Solve Required", true)
+                    };
+                    if warn_badge {
+                        ui.colored_label(
+                            Tone::Warn.in_ui(ui),
+                            egui::RichText::new(badge).small().strong(),
+                        );
+                    } else {
+                        ui::chip(ui, badge);
                     }
-                    ui.end_row();
+                },
+            );
+            ui.add_space(6.0);
 
-                    ui.label("Effective Er");
-                    ui.label(format!("{:.3}", res.eps_eff));
-                    ui.end_row();
-                });
-
-            ui.add_space(10.0);
-            ui.strong("Mesh Summary");
-            egui::Grid::new("via_side_2d_mesh")
-                .num_columns(2)
-                .striped(true)
-                .show(ui, |ui| {
-                    ui.label("Grid (r × z)");
-                    ui.label(format!(
-                        "{} × {} ({} nodes)",
-                        res.mesh.nx, res.mesh.ny, res.mesh.num_nodes
-                    ));
-                    ui.end_row();
-                    ui.label("dr range");
-                    ui.label(format!(
-                        "{:.1} – {:.1} µm",
-                        res.mesh.min_dx * 1e6,
-                        res.mesh.max_dx * 1e6
-                    ));
-                    ui.end_row();
-                    ui.label("dz range");
-                    ui.label(format!(
-                        "{:.1} – {:.1} µm",
-                        res.mesh.min_dy * 1e6,
-                        res.mesh.max_dy * 1e6
-                    ));
-                    ui.end_row();
-                });
-        } else {
-            ui.label(if is_running {
-                "Solving axisymmetric cylindrical system..."
-            } else {
-                "Click Run to compute via impedance."
+            // Target value input (drives every inline 🔍 button)
+            ui.horizontal(|ui| {
+                let target_lbl = match self.search_form.target {
+                    ViaSearchTarget::Z0 => "Z0 target",
+                    other => other.label(),
+                };
+                ui.label(egui::RichText::new(target_lbl).weak());
+                ui.add_sized(
+                    [ui.available_width(), 24.0],
+                    egui::DragValue::new(&mut self.search_form.target_value)
+                        .speed(0.5)
+                        .range(0.01..=5000.0)
+                        .suffix(format!(" {}", self.search_form.target.unit())),
+                );
             });
-        }
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
-        ui.add_space(10.0);
-        if ui
-            .add_enabled(
-                !is_running,
-                egui::Button::new("Run").min_size(Vec2::new(ui.available_width(), 30.0)),
-            )
-            .clicked()
-        {
-            self.trigger_solve(ctx);
+            // Key-value readout table
+            let rows = self.build_impedance_readout_rows();
+            egui::ScrollArea::vertical()
+                .id_salt("via_side_2d:impedance_rows")
+                .max_height((ui.available_height() - 104.0).max(120.0))
+                .show(ui, |ui| {
+                    for (label, value) in rows {
+                        egui::Sides::new().show(
+                            ui,
+                            |ui| {
+                                ui.label(egui::RichText::new(label).strong().small());
+                            },
+                            |ui| {
+                                ui.monospace(egui::RichText::new(value).small());
+                            },
+                        );
+                        ui.add_space(4.0);
+                    }
+                });
+
+            if let Some(err) = &self.last_error {
+                ui.add_space(4.0);
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            } else if let Err(msg) = &validation {
+                ui.add_space(4.0);
+                ui.colored_label(ui.visuals().error_fg_color, msg);
+            } else if dirty && !is_running && !is_searching {
+                ui.add_space(4.0);
+                ui.colored_label(
+                    Tone::Warn.in_ui(ui),
+                    egui::RichText::new("Parameters modified — click Calculate to re-solve 2D.")
+                        .small(),
+                );
+            }
+
+            if let Some(active) = &self.active_search {
+                ui.add_space(6.0);
+                let done = self.search_points.len();
+                let max_it = active.spec.max_iterations.max(1);
+                let frac = (done as f32 / max_it as f32).clamp(0.05, 1.0);
+                ui.add(egui::ProgressBar::new(frac).text(format!("Search #{}/{}", done + 1, max_it)));
+            }
+
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if is_searching {
+                    if ui
+                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
+                        .clicked()
+                    {
+                        self.stop_search();
+                    }
+                } else {
+                    let clicked = with_dirty_outline(ui, dirty && validation.is_ok(), |ui| {
+                        ui.add_enabled(
+                            validation.is_ok() && !is_running,
+                            egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
+                        )
+                    })
+                    .clicked();
+                    if clicked {
+                        self.trigger_solve(ctx);
+                    }
+                }
+            });
+        });
+    }
+
+    fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
+        let mut rows = Vec::new();
+        let Some(res) = &self.results else {
+            return vec![
+                ("Z0".to_owned(), "—".to_owned()),
+                ("Capacitance".to_owned(), "—".to_owned()),
+                ("Inductance".to_owned(), "—".to_owned()),
+                ("Propagation Delay".to_owned(), "—".to_owned()),
+                ("Resonant Frequency".to_owned(), "—".to_owned()),
+                ("DC Resistance".to_owned(), "—".to_owned()),
+                ("Effective Er".to_owned(), "—".to_owned()),
+            ];
+        };
+
+        rows.push(("Z0".to_owned(), format!("{:.2} Ω", res.z0_ohms)));
+        rows.push((
+            "Capacitance".to_owned(),
+            format!("{:.2} fF", res.capacitance_f * 1e15),
+        ));
+        rows.push((
+            "Inductance".to_owned(),
+            format!("{:.2} pH", res.inductance_h * 1e12),
+        ));
+        rows.push((
+            "Propagation Delay".to_owned(),
+            format!("{:.3} ps", res.propagation_delay_s * 1e12),
+        ));
+        rows.push((
+            "Resonant Frequency".to_owned(),
+            format!("{:.2} GHz", res.resonant_freq_hz * 1e-9),
+        ));
+        let r_dc = if res.dc_resistance_ohms < 1e-3 {
+            format!("{:.1} µΩ", res.dc_resistance_ohms * 1e6)
+        } else {
+            format!("{:.3} mΩ", res.dc_resistance_ohms * 1e3)
+        };
+        rows.push(("DC Resistance".to_owned(), r_dc));
+        rows.push(("Effective Er".to_owned(), format!("{:.3}", res.eps_eff)));
+        rows.push((
+            "Inductance Model".to_owned(),
+            self.active_config.inductance_model.label().to_owned(),
+        ));
+        let total_ms: f64 = res.profiles.iter().map(|p| p.total_ns as f64 * 1e-6).sum();
+        rows.push(("Worker Time".to_owned(), format!("{total_ms:.2} ms")));
+
+        rows
+    }
+
+    // =========================================================================
+    // PARAMETER SEARCH TAB
+    // =========================================================================
+
+    fn build_search_plot(&self) -> Option<PlotData> {
+        let spec = self.search_spec_snapshot.as_ref()?;
+        let x_unit = if spec.param.is_length() {
+            self.unit.label()
+        } else {
+            ""
+        };
+        let to_display_x = |x: f64| -> f64 {
+            if spec.param.is_length() {
+                self.unit.from_m(x)
+            } else {
+                x
+            }
+        };
+
+        let mut pts: Vec<[f64; 2]> = self
+            .search_points
+            .iter()
+            .map(|p| [to_display_x(p.param_value), p.measured_value])
+            .collect();
+        pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+
+        let x_lo = to_display_x(spec.bounds.0);
+        let x_hi = to_display_x(spec.bounds.1);
+
+        let mut series = Vec::new();
+        if !pts.is_empty() {
+            series.push(PlotSeries::solid("2D Cylindrical Search", pts));
         }
+        series.push(PlotSeries::dashed(
+            format!("Target ({:.2})", spec.target_value),
+            vec![[x_lo, spec.target_value], [x_hi, spec.target_value]],
+        ));
+
+        let x_label = if x_unit.is_empty() {
+            spec.param.label(&self.draft_config)
+        } else {
+            format!("{} ({x_unit})", spec.param.label(&self.draft_config))
+        };
+        let y_unit = spec.target.unit();
+        let y_label = if y_unit.is_empty() {
+            spec.target.label().to_owned()
+        } else {
+            format!("{} ({y_unit})", spec.target.label())
+        };
+
+        Some(PlotData {
+            title: format!("Parametric Search: {}", spec.target.label()),
+            x_label,
+            y_label,
+            series,
+        })
+    }
+
+    fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
+        self.search_form.sync_with_config(&self.draft_config);
+        let ctx = ui.ctx().clone();
+        let is_searching = self.active_search.is_some();
+
+        egui::ScrollArea::vertical()
+            .id_salt("via_side_2d:search_scroll")
+            .show(ui, |ui| {
+                ui::card(ui, Some("Weighted Binary Parametric Search"), |ui| {
+                    ui.add_enabled_ui(!is_searching, |ui| {
+                        egui::Grid::new("via_side_2d:search_form")
+                            .num_columns(4)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label("Target metric");
+                                egui::ComboBox::from_id_salt("via_side_2d:search_target")
+                                    .selected_text(self.search_form.target.label())
+                                    .show_ui(ui, |ui| {
+                                        for t in ViaSearchTarget::ALL {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.search_form.target,
+                                                    t,
+                                                    t.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                self.search_form.target_value = t.default_target();
+                                                self.search_form.tolerance = t.default_tolerance();
+                                                self.search_form.monotonicity =
+                                                    self.search_form.param.default_monotonicity(t);
+                                            }
+                                        }
+                                    });
+
+                                ui.label("Target value");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.search_form.target_value)
+                                            .speed(0.5)
+                                            .suffix(format!(" {}", self.search_form.target.unit())),
+                                    );
+                                    ui.label("±");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.search_form.tolerance)
+                                            .speed(0.05)
+                                            .range(0.001..=50.0)
+                                            .suffix(format!(" {}", self.search_form.target.unit())),
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("Search parameter");
+                                let params = ViaSearchParam::available_for(&self.draft_config);
+                                let cur_param_label =
+                                    self.search_form.param.label(&self.draft_config);
+                                egui::ComboBox::from_id_salt("via_side_2d:search_param")
+                                    .selected_text(cur_param_label)
+                                    .show_ui(ui, |ui| {
+                                        for p in params {
+                                            let lbl = p.label(&self.draft_config);
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.search_form.param,
+                                                    p,
+                                                    lbl,
+                                                )
+                                                .changed()
+                                            {
+                                                self.search_form
+                                                    .select_param(p, &self.draft_config);
+                                            }
+                                        }
+                                    });
+
+                                ui.label("Monotonicity");
+                                egui::ComboBox::from_id_salt("via_side_2d:search_mono")
+                                    .selected_text(self.search_form.monotonicity.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in [
+                                            Monotonicity::Increasing,
+                                            Monotonicity::Decreasing,
+                                            Monotonicity::AutoDetect,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.search_form.monotonicity,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Search bounds");
+                                ui.horizontal(|ui| {
+                                    if self.search_form.param.is_length() {
+                                        let mut lo = self.unit.from_m(self.search_form.bound_min);
+                                        let mut hi = self.unit.from_m(self.search_form.bound_max);
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut lo)
+                                                    .speed(self.unit.drag_speed_in_unit())
+                                                    .range(0.001..=1000.0)
+                                                    .suffix(format!(" {}", self.unit.label())),
+                                            )
+                                            .changed()
+                                        {
+                                            self.search_form.bound_min = self.unit.to_m(lo);
+                                        }
+                                        ui.label("to");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut hi)
+                                                    .speed(self.unit.drag_speed_in_unit())
+                                                    .range(0.001..=1000.0)
+                                                    .suffix(format!(" {}", self.unit.label())),
+                                            )
+                                            .changed()
+                                        {
+                                            self.search_form.bound_max = self.unit.to_m(hi);
+                                        }
+                                    } else {
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.search_form.bound_min)
+                                                .speed(0.05)
+                                                .range(1.0..=20.0),
+                                        );
+                                        ui.label("to");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.search_form.bound_max)
+                                                .speed(0.05)
+                                                .range(1.0..=20.0),
+                                        );
+                                    }
+                                });
+
+                                ui.label("Max 2D runs");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.search_form.max_iterations)
+                                        .range(2..=24),
+                                );
+                                ui.end_row();
+                            });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if is_searching {
+                            if ui
+                                .button(ui::icon_text(icons::ICON_STOP, "Stop Search"))
+                                .clicked()
+                            {
+                                self.stop_search();
+                            }
+                            if let Some(active) = &self.active_search {
+                                let x_str = format_param_val(
+                                    active.spec.param,
+                                    active.current_x,
+                                    self.unit,
+                                );
+                                ui.small(format!(
+                                    "Running #{}/{} ({x_str})...",
+                                    self.search_points.len() + 1,
+                                    active.spec.max_iterations,
+                                ));
+                            }
+                        } else {
+                            let valid = self.draft_config.validate().is_ok();
+                            if ui
+                                .add_enabled(
+                                    valid,
+                                    egui::Button::new(ui::icon_text(
+                                        icons::ICON_SEARCH,
+                                        "Search (2D Cylindrical)",
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                self.trigger_param_search(None, &ctx);
+                            }
+                        }
+                    });
+
+                    if let Some(status) = &self.search_status {
+                        match status {
+                            SearchStatus::Running => {}
+                            SearchStatus::Converged { best_index } => {
+                                if let Some(pt) = self.search_points.get(*best_index)
+                                    && let Some(spec) = &self.search_spec_snapshot
+                                {
+                                    ui.colored_label(
+                                        Tone::Pass.in_ui(ui),
+                                        format!(
+                                            "Converged at #{}: {} = {} → {:.2} {} (Δ {:+.2})",
+                                            pt.iteration,
+                                            spec.param.label(&pt.config),
+                                            format_param_val(spec.param, pt.param_value, self.unit),
+                                            pt.measured_value,
+                                            spec.target.unit(),
+                                            pt.target_error
+                                        ),
+                                    );
+                                }
+                            }
+                            SearchStatus::MaxIterationsReached { best_index } => {
+                                if let Some(pt) = self.search_points.get(*best_index)
+                                    && let Some(spec) = &self.search_spec_snapshot
+                                {
+                                    ui.colored_label(
+                                        Tone::Warn.in_ui(ui),
+                                        format!(
+                                            "Max iterations — best #{}: {} = {} → {:.2} {} (Δ {:+.2})",
+                                            pt.iteration,
+                                            spec.param.label(&pt.config),
+                                            format_param_val(spec.param, pt.param_value, self.unit),
+                                            pt.measured_value,
+                                            spec.target.unit(),
+                                            pt.target_error
+                                        ),
+                                    );
+                                }
+                            }
+                            SearchStatus::OutOfBounds { message, .. } => {
+                                ui.colored_label(Tone::Warn.in_ui(ui), message);
+                            }
+                            SearchStatus::Failed(err) => {
+                                ui.colored_label(Tone::Fail.in_ui(ui), err);
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+
+                if let Some(plot) = self.build_search_plot() {
+                    ui::card(ui, Some("Search Results Graph"), |ui| {
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(ui.available_width(), 240.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui::cartesian_plot(ui, "via_side_2d_search_plot", &plot);
+                            },
+                        );
+                    });
+                    ui.add_space(6.0);
+                }
+
+                if !self.search_points.is_empty()
+                    && let Some(spec) = self.search_spec_snapshot.clone()
+                {
+                    let mut apply_idx: Option<usize> = None;
+                    let mut inspect_idx: Option<usize> = None;
+                    ui::card(ui, Some("Evaluated Search Points (Saved Configs)"), |ui| {
+                        egui::Grid::new("via_side_2d:search_points_table")
+                            .striped(true)
+                            .num_columns(6)
+                            .spacing([10.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.strong("#");
+                                ui.strong(spec.param.label(&self.draft_config));
+                                ui.strong(spec.target.label());
+                                ui.strong("Δ Target");
+                                ui.strong("Bracket");
+                                ui.strong("Actions");
+                                ui.end_row();
+
+                                for (i, pt) in self.search_points.iter().enumerate() {
+                                    let is_inspected = self.inspected_search_point == Some(i);
+                                    if ui
+                                        .selectable_label(is_inspected, format!("#{}", pt.iteration))
+                                        .clicked()
+                                    {
+                                        inspect_idx = Some(i);
+                                    }
+                                    ui.monospace(format_param_val(
+                                        spec.param,
+                                        pt.param_value,
+                                        self.unit,
+                                    ));
+                                    ui.monospace(format!(
+                                        "{:.2} {}",
+                                        pt.measured_value,
+                                        spec.target.unit()
+                                    ));
+                                    ui.monospace(format!("{:+.2}", pt.target_error));
+                                    ui.small(format!(
+                                        "[{} .. {}]",
+                                        format_param_val(spec.param, pt.bracket.0, self.unit),
+                                        format_param_val(spec.param, pt.bracket.1, self.unit)
+                                    ));
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Inspect").clicked() {
+                                            inspect_idx = Some(i);
+                                        }
+                                        if ui.small_button("Apply").clicked() {
+                                            apply_idx = Some(i);
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                    if let Some(i) = inspect_idx {
+                        self.inspected_search_point = Some(i);
+                    }
+                    if let Some(i) = apply_idx
+                        && let Some(pt) = self.search_points.get(i)
+                    {
+                        self.draft_config = pt.config.clone();
+                        if let Some(res) = &pt.results {
+                            self.active_config = pt.config.clone();
+                            self.results = Some(res.clone());
+                        }
+                    }
+
+                    if let Some(i) = self.inspected_search_point
+                        && let Some(pt) = self.search_points.get(i)
+                    {
+                        ui.add_space(6.0);
+                        ui::card(
+                            ui,
+                            Some(&format!("Saved Config — Search Point #{}", pt.iteration)),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.small(format!(
+                                        "{} = {}  |  {} = {:.2} {}  |  Grid: {}×{}",
+                                        spec.param.label(&pt.config),
+                                        format_param_val(spec.param, pt.param_value, self.unit),
+                                        spec.target.label(),
+                                        pt.measured_value,
+                                        spec.target.unit(),
+                                        pt.results.as_ref().map_or(0, |r| r.mesh.nx),
+                                        pt.results.as_ref().map_or(0, |r| r.mesh.ny),
+                                    ));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Clear Inspection").clicked() {
+                                                self.inspected_search_point = None;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.small(
+                                    "Switch to the Workbench tab to inspect this point's 2D cylindrical V / E fields and graded mesh.",
+                                );
+                            },
+                        );
+                    }
+                }
+            });
     }
 }
 
 impl Page2d for SingleEndedVia2dDriver {
     fn page_title(&self) -> &'static str {
-        "Calculator"
+        "Single-Ended Via"
+    }
+
+    fn page_icon(&self) -> MaterialIcon {
+        icons::ICON_TUNE
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -758,33 +2121,105 @@ impl Page2d for SingleEndedVia2dDriver {
                     for p in &res.profiles {
                         record_worker_profile(p);
                     }
-                    self.results = Some(res);
                     self.last_error = None;
+                    if self.active_search.is_some() {
+                        self.handle_search_result(res, ctx);
+                    } else {
+                        self.results = Some(res);
+                    }
                 }
                 Err(err) => {
-                    self.last_error = Some(err);
+                    self.last_error = Some(err.clone());
+                    if self.active_search.take().is_some() {
+                        self.search_status = Some(SearchStatus::Failed(err));
+                    }
                 }
             }
         }
     }
 
     fn is_running(&self) -> bool {
-        self.runner.is_some()
+        self.runner.is_some() || self.active_search.is_some()
     }
 
     fn page_ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-        let is_running = self.runner.is_some();
-        self.calculator_ui(ui, &ctx, is_running);
+        egui::CentralPanel::default().show(ui, |ui| {
+            let search_title = if self.search_points.is_empty() {
+                "Parameter Search".to_owned()
+            } else {
+                format!("Parameter Search ({})", self.search_points.len())
+            };
+            sub_tab_bar(
+                ui,
+                &mut self.sub_tab,
+                &[
+                    (PageSubTab::Calculator, "Calculator"),
+                    (PageSubTab::Search, &search_title),
+                ],
+            );
+
+            match self.sub_tab {
+                PageSubTab::Calculator => self.calculator_ui(ui),
+                PageSubTab::Search => self.search_tab_ui(ui),
+            }
+        });
     }
 
     fn workbench_data(&self) -> Option<Workbench2dData<'_>> {
-        let res = self.results.as_ref()?;
+        let res = if let Some(idx) = self.inspected_search_point
+            && let Some(pt) = self.search_points.get(idx)
+            && let Some(r) = &pt.results
+        {
+            r
+        } else {
+            self.results.as_ref()?
+        };
         Some(Workbench2dData {
             discrete: &res.discrete,
             report: &res.mesh,
             solutions: &res.solutions,
         })
+    }
+}
+
+fn copper_thickness_row(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    value_m: &mut f64,
+    unit: CopperUnit,
+    is_dirty: bool,
+) {
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add_sized(
+                [36.0, 22.0],
+                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+            );
+            let mut val = unit.from_m(*value_m);
+            let input_w = ui.available_width().max(54.0);
+            if with_dirty_outline(ui, is_dirty, |ui| {
+                ui.add_sized(
+                    [input_w, 22.0],
+                    egui::DragValue::new(&mut val)
+                        .speed(unit.drag_speed_in_unit())
+                        .range(unit.from_m(0.005e-3)..=unit.from_m(0.5e-3)),
+                )
+            })
+            .changed()
+            {
+                *value_m = unit.to_m(val).max(1e-6);
+            }
+        },
+        |_ui| {},
+    );
+}
+
+fn format_param_val(param: ViaSearchParam, value: f64, unit: LengthUnit) -> String {
+    if param.is_length() {
+        unit.format(value)
+    } else {
+        format!("{value:.3}")
     }
 }
 
@@ -814,47 +2249,4 @@ impl SingleEndedVia2dPage {
     pub fn ui(&mut self, ui: &mut egui::Ui) {
         self.shell.ui(ui);
     }
-}
-
-fn edit_scaled_value(
-    ui: &mut egui::Ui,
-    label: &str,
-    value_m: &mut f64,
-    meters_per_unit: f64,
-    range_m: std::ops::RangeInclusive<f64>,
-) {
-    let mut display = *value_m / meters_per_unit;
-    let lo = *range_m.start() / meters_per_unit;
-    let hi = *range_m.end() / meters_per_unit;
-    ui.horizontal(|ui| {
-        ui.label(label);
-        if ui
-            .add(
-                egui::DragValue::new(&mut display)
-                    .range(lo..=hi)
-                    .speed((hi - lo) * 0.002)
-                    .max_decimals(4),
-            )
-            .changed()
-        {
-            *value_m = display * meters_per_unit;
-        }
-    });
-}
-
-fn edit_plain_value(
-    ui: &mut egui::Ui,
-    label: &str,
-    value: &mut f64,
-    range: std::ops::RangeInclusive<f64>,
-) {
-    ui.horizontal(|ui| {
-        ui.label(label);
-        ui.add(
-            egui::DragValue::new(value)
-                .range(range)
-                .speed(0.05)
-                .max_decimals(3),
-        );
-    });
 }

@@ -3714,8 +3714,11 @@ name = "single_ended_via_side_2d"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui_extras",
  "electrostatic_2d",
  "electrostatic_2d_ui",
+ "pcb_stackup",
+ "rf_math",
  "visualiser_ui",
 ]
 
