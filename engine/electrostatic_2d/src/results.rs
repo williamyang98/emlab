@@ -1,5 +1,6 @@
 use faer::Mat;
 use faer::linalg::solvers::DenseSolveCore;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     C_0, CoordSystem2d, DiscreteScene2d, ElectrostaticError, FactorizedSolver, Solution2d,
@@ -106,7 +107,7 @@ impl SceneSolver {
 ///
 /// Diagonal entries $C_{ii} > 0$ are total self-capacitances (with all other conductors grounded);
 /// off-diagonal entries $C_{ij} \le 0$ ($i \neq j$) are negative mutual capacitances.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct CapacitanceMatrix {
     pub nets: Vec<(NetId, String)>,
     pub reference: Option<NetId>,
@@ -147,7 +148,7 @@ impl CapacitanceMatrix {
 
 /// Quasi-TEM transmission-line parameters extracted from a Cartesian [`DiscreteScene2d`]
 /// via dielectric ($C$) and vacuum ($C_0$) electrostatic solves.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TemParameters {
     /// Dielectric Maxwell capacitance matrix $C$ ($\mathrm{F/m}$).
     pub capacitance: CapacitanceMatrix,

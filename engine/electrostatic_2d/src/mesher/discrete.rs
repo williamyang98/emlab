@@ -1,10 +1,12 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{
     CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary, Problem2d,
     scene::NetId,
 };
 
 /// A rasterised 2D electrostatic scene ready for sparse LU factorisation and solving.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiscreteScene2d {
     pub(crate) grid: Grid2d,
     pub(crate) coord_system: CoordSystem2d,

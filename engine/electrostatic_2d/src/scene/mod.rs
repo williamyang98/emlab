@@ -11,6 +11,8 @@ mod shape;
 use std::collections::HashMap;
 use std::fmt;
 
+use serde::{Deserialize, Serialize};
+
 pub use material::{Material2d, MaterialId, MaterialVisual};
 pub use shape::{Aabb2d, Shape2d};
 
@@ -28,7 +30,7 @@ impl ShapeId {
 }
 
 /// Handle to an electrical net (equipotential conductor group) in [`ContinuousScene2d`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct NetId(pub u32);
 
 impl NetId {

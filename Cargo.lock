@@ -954,7 +954,13 @@ name = "electrostatic_2d"
 version = "0.1.0"
 dependencies = [
  "faer",
+ "js-sys",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]
@@ -4085,6 +4091,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 
 [[package]]
+name = "transmission_line_2d"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "electrostatic_2d",
+ "pcb_stackup",
+ "rf_math",
+ "visualiser_ui",
+]
+
+[[package]]
 name = "transmission_line_3d"
 version = "0.1.0"
 dependencies = [
@@ -5011,6 +5028,7 @@ dependencies = [
  "log",
  "page_tests",
  "phased_array_2d",
+ "transmission_line_2d",
  "transmission_line_3d",
  "via_3d",
  "visualiser_ui",

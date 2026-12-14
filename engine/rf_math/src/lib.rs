@@ -1369,14 +1369,14 @@ fn symmetric_stripline_z0_air(w: f64, b: f64, t: f64) -> f64 {
     let b_minus_t = (b - t).max(1e-15);
     let w_over_bt = w / b_minus_t;
     if w_over_bt >= 0.35 {
-        // Cohn 1954 wide-strip formula
-        (ETA_0_SI / 4.0) / (w_over_bt + 0.5 * cf)
+        // Cohn 1954 wide-strip formula (Eq. 5): C / eps = 4 * (w / (b - t) + C_f' / eps)
+        (ETA_0_SI / 4.0) / (w_over_bt + cf)
     } else {
         // Narrow-strip correction blending smoothly into zero-thickness conformal mapping
         let z_zero = (ETA_0_SI / 4.0) * elliptic_k_ratio(1.0 / (0.5 * PI * w / b).cosh());
         let cf0 = cohn_fringing_cf(0.0);
-        let z_wide_0 = (ETA_0_SI / 4.0) / (w / b + 0.5 * cf0);
-        let z_wide_t = (ETA_0_SI / 4.0) / (w_over_bt + 0.5 * cf);
+        let z_wide_0 = (ETA_0_SI / 4.0) / (w / b + cf0);
+        let z_wide_t = (ETA_0_SI / 4.0) / (w_over_bt + cf);
         z_zero * (z_wide_t / z_wide_0)
     }
 }
@@ -1564,5 +1564,15 @@ mod diff_coax_tests {
         let w = coupled_microstrip_width_for_zdiff(100.0, 0.25e-3, 0.4e-3, 4.4, 0.0).unwrap();
         let res = coupled_microstrip_kirschning_jensen(w, 0.25e-3, 0.4e-3, 4.4, 0.0).unwrap();
         assert!((res.z_diff_ohms - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn stripline_cohn_is_continuous_at_zero_thickness() {
+        let z_zero = stripline_cohn(0.5e-3, 0.4e-3, 4.4, 0.4e-3, 4.4, 0.0).unwrap().z0_ohms;
+        let z_tiny = stripline_cohn(0.5e-3, 0.4e-3, 4.4, 0.4e-3, 4.4, 1e-9).unwrap().z0_ohms;
+        assert!(
+            ((z_tiny - z_zero) / z_zero).abs() < 0.005,
+            "discontinuity at t->0: z_zero={z_zero:.3}, z_tiny={z_tiny:.3}"
+        );
     }
 }

@@ -21,6 +21,7 @@ mod results;
 pub mod scene;
 mod solution;
 mod solver;
+pub mod worker;
 
 pub use error::ElectrostaticError;
 pub use grid::{Axis2d, CoordSystem2d, EdgeSpec, Grid2d};
@@ -33,6 +34,7 @@ pub use scene::{
 };
 pub use solution::Solution2d;
 pub use solver::{FactorizedSolver, solve};
+pub use worker::{BackgroundSolve, SolveJob, SolveOutput};
 
 /// Vacuum permittivity $\varepsilon_0$ in $\mathrm{F/m}$ (CODATA 2018 / SI exact).
 pub const EPSILON_0: f64 = 8.854_187_812_8e-12;

@@ -117,6 +117,12 @@ fn install_web_bridges(window: &web_sys::Window, ctx: egui::Context, route_handl
 fn main() {
     use wasm_bindgen::JsCast as _;
 
+    // When loaded inside a Dedicated Web Worker (no `window`), skip starting the egui app;
+    // the worker invokes `electrostatic_2d::worker::run_electrostatic_job` directly.
+    if web_sys::window().is_none() {
+        return;
+    }
+
     eframe::WebLogger::init(log::LevelFilter::Info).ok();
 
     let web_options = eframe::WebOptions {

@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::ElectrostaticError;
 
 /// One of the two axes of a 2D grid (`X`/`R` or `Y`/`Z`).
@@ -28,7 +30,7 @@ impl Axis2d {
 }
 
 /// A value per outer edge of a 2D domain (`-X`, `+X`, `-Y`, `+Y`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EdgeSpec<T> {
     pub neg_x: T,
     pub pos_x: T,
@@ -77,7 +79,7 @@ impl<T: Copy> EdgeSpec<T> {
 }
 
 /// Coordinate system / symmetry of a 2D electrostatic domain.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CoordSystem2d {
     /// Planar $(x, y)$ cross-section infinitely extruded along $z$.
     ///
@@ -97,7 +99,7 @@ pub enum CoordSystem2d {
 /// Cell `(i, j)` spans `[x_coords[i], x_coords[i + 1]] x [y_coords[j], y_coords[j + 1]]`
 /// with widths `dx[i]` and `dy[j]`. Nodes are stored in row-major order (`x` fastest):
 /// `m = i + j * (nx + 1)`.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Grid2d {
     origin: [f64; 2],
     dx: Vec<f64>,

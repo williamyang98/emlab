@@ -15,6 +15,7 @@ members = [
     "engine/remote_workbench",
     "engine/rf_math",
     "engine/sim_report",
+    "engine/transmission_line_2d",
     "engine/transmission_line_3d",
     "engine/via_3d",
     "engine/visualiser_ui",
@@ -35,6 +36,7 @@ default-members = [
     "engine/remote_workbench",
     "engine/rf_math",
     "engine/sim_report",
+    "engine/transmission_line_2d",
     "engine/transmission_line_3d",
     "engine/via_3d",
     "engine/visualiser_ui",
@@ -63,6 +65,7 @@ ndarray = { version = "0.17.2" }
 num-complex = { version = "0.4.6" }
 numpy = { version = "0.30.0" }
 pollster = { version = "1.0.3", features = ["macro"] }
+serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clap = { version = "4", features = ["derive"] }
 pyo3 = { version = "0.30.1" }

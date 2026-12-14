@@ -1,7 +1,9 @@
+use serde::{Deserialize, Serialize};
+
 use crate::{EPSILON_0, Grid2d, OuterBoundary, Problem2d};
 
 /// Solved 2D electrostatic scalar potential field and derived field/charge/energy queries.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Solution2d {
     problem: Problem2d,
     voltage: Vec<f64>,

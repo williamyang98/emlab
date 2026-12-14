@@ -1,10 +1,12 @@
 use std::f64::consts::PI;
 use std::ops::RangeInclusive;
 
+use serde::{Deserialize, Serialize};
+
 use crate::{CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d};
 
 /// Boundary condition applied to unforced nodes on an outer edge of the domain.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub enum OuterBoundary {
     /// Homogeneous Neumann ($\partial V / \partial n = 0$, zero normal flux across the wall).
     ///
@@ -20,7 +22,7 @@ pub enum OuterBoundary {
 }
 
 /// Complete specification of a 2D inhomogeneous electrostatic boundary-value problem.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Problem2d {
     grid: Grid2d,
     coord_system: CoordSystem2d,
