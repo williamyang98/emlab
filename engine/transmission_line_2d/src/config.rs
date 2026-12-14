@@ -267,10 +267,10 @@ impl TransmissionLine2dConfig {
                 self.stackup.layers.len()
             ));
         }
-        if !self.stackup.layers[self.signal_layer_index].is_copper() {
+        if !self.stackup.layers[self.signal_layer_index].is_signal() {
             return Err(format!(
-                "signal_layer_index {} is not a copper layer",
-                self.signal_layer_index
+                "signal_layer_index {} ('{}') is not a Signal layer",
+                self.signal_layer_index, self.stackup.layers[self.signal_layer_index].name
             ));
         }
 

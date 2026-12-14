@@ -605,6 +605,9 @@ impl TransmissionLine2dDriver {
                     if let Some(new_sig) = table_resp.remapped_active_signal {
                         self.draft_config.signal_layer_index = new_sig;
                     }
+                    if table_resp.changed {
+                        self.search_form.sync_with_config(&self.draft_config);
+                    }
                 });
 
             // Active signal layer selector when multiple signal layers exist

@@ -3,8 +3,9 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use pcb_stackup::{CopperRole, DielectricKind, StackupLayer, StackupLayerKind};
 use transmission_line_2d::{
-    LineAnalytics2d, TransmissionLine2dConfig, TransmissionLine2dRunner, run_sync,
+    LineAnalytics2d, SignalTopology2d, TransmissionLine2dConfig, TransmissionLine2dRunner, run_sync,
 };
 
 #[test]
@@ -150,4 +151,116 @@ fn background_runner_completes_non_blockingly_and_matches_sync() {
     assert!(notified.load(Ordering::SeqCst));
     assert!((res.z0_ohms().unwrap() - expected.z0_ohms().unwrap()).abs() < 1e-12);
     assert!((res.eps_eff().unwrap() - expected.eps_eff().unwrap()).abs() < 1e-12);
+}
+
+#[test]
+fn rejects_invalid_signal_layer_index_and_missing_reference_plane() {
+    // 1. signal_layer_index pointing to a Ground plane must be rejected
+    let mut cfg = TransmissionLine2dConfig::stripline_50ohm_fr4();
+    cfg.signal_layer_index = 0; // L0 is Ground
+    assert!(cfg.validate().is_err());
+    assert!(cfg.build().is_err());
+
+    // 2. signal_layer_index pointing to a Dielectric layer must be rejected
+    cfg.signal_layer_index = 1;
+    assert!(cfg.validate().is_err());
+    assert!(cfg.build().is_err());
+
+    // 3. signal_layer_index out of bounds must be rejected
+    cfg.signal_layer_index = 99;
+    assert!(cfg.validate().is_err());
+    assert!(cfg.build().is_err());
+
+    // 4. Signal layer with no reference Ground plane below it must be rejected
+    let mut no_gnd = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+    let mut active = Some(no_gnd.signal_layer_index);
+    no_gnd.stackup.set_copper_role(2, CopperRole::Signal, &mut active);
+    assert!(no_gnd.validate().is_err());
+    assert!(no_gnd.build().is_err());
+}
+
+#[test]
+fn stripline_continuous_scene_places_planes_trace_and_dielectrics_accurately() {
+    let cfg = TransmissionLine2dConfig::stripline_50ohm_fr4();
+    let levels = cfg.stack_y_levels().unwrap();
+    let scene = cfg.build().unwrap();
+
+    let gnd = scene.net_by_name("gnd").expect("gnd net");
+    let sig = scene.net_by_name("sig").expect("sig net");
+    let mid_y = |idx: usize| 0.5 * (levels.layer_spans[idx].0 + levels.layer_spans[idx].1);
+
+    // Top ground plane (L0) and bottom ground plane (L4) must both be gnd conductors
+    assert_eq!(scene.eval_conductor([0.0, mid_y(0)], 0.0, 0.0), Some(gnd));
+    assert_eq!(scene.eval_conductor([0.0, mid_y(4)], 0.0, 0.0), Some(gnd));
+
+    // Signal trace must sit at L2 (x = 0), and NOT outside the trace width
+    assert_eq!(scene.eval_conductor([0.0, mid_y(2)], 0.0, 0.0), Some(sig));
+    let x_beside_trace = 0.5e-3; // well outside 0.36 mm trace width, inside board
+    assert_eq!(scene.eval_conductor([x_beside_trace, mid_y(2)], 0.0, 0.0), None);
+
+    // Buried signal layer L2 must be backfilled with L1's dielectric (no accidental air slit)
+    for idx in [1, 2, 3] {
+        let mat_id = scene.eval_dielectric([x_beside_trace, mid_y(idx)]);
+        let er = scene.material(mat_id).unwrap().epsilon_r;
+        assert!(
+            (er - 4.4).abs() < 1e-4,
+            "layer L{idx} at x={x_beside_trace} expected er=4.4, got {er}"
+        );
+    }
+}
+
+#[test]
+fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
+    // Reproduce the user workflow: start from FR-4 Microstrip preset, edit layers into a
+    // 5-layer stripline (L0 Ground, L1 Dielectric, L2 Signal, L3 Dielectric, L4 Ground).
+    let mut edited = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+    let mut active_sig = Some(edited.signal_layer_index);
+    assert!(edited.stackup.set_copper_role(0, CopperRole::Plane, &mut active_sig));
+    edited.stackup.insert_copper_safely(
+        2,
+        StackupLayer::signal("Signal", 0.035e-3),
+        &mut active_sig,
+    );
+    edited.signal_layer_index = active_sig.unwrap();
+    assert_eq!(edited.signal_layer_index, 2);
+
+    // Match stripline_50ohm_fr4 physical parameters
+    for idx in [1, 3] {
+        edited.stackup.layers[idx].thickness_m = 0.4e-3;
+        edited.stackup.layers[idx].kind = StackupLayerKind::Dielectric {
+            material: "FR-4".to_owned(),
+            epsilon_r: 4.4,
+            kind: DielectricKind::Dielectric,
+        };
+    }
+    edited.topology = SignalTopology2d::SingleEnded { width_m: 0.36e-3 };
+    edited.side_margin_m = 2.0e-3;
+
+    let preset = TransmissionLine2dConfig::stripline_50ohm_fr4();
+    let levels_edited = edited.stack_y_levels().unwrap();
+    let levels_preset = preset.stack_y_levels().unwrap();
+    assert_eq!(levels_edited, levels_preset);
+
+    let scene_edited = edited.build().unwrap();
+    let scene_preset = preset.build().unwrap();
+
+    for idx in 0..5 {
+        let y = 0.5 * (levels_preset.layer_spans[idx].0 + levels_preset.layer_spans[idx].1);
+        for x in [0.0, 0.5e-3] {
+            let c_e = scene_edited
+                .eval_conductor([x, y], 0.0, 0.0)
+                .and_then(|n| scene_edited.net_name(n));
+            let c_p = scene_preset
+                .eval_conductor([x, y], 0.0, 0.0)
+                .and_then(|n| scene_preset.net_name(n));
+            assert_eq!(c_e, c_p, "conductor net mismatch at L{idx} ({x}, {y})");
+
+            let er_e = scene_edited.material(scene_edited.eval_dielectric([x, y])).unwrap().epsilon_r;
+            let er_p = scene_preset.material(scene_preset.eval_dielectric([x, y])).unwrap().epsilon_r;
+            assert!(
+                (er_e - er_p).abs() < 1e-6,
+                "dielectric er mismatch at L{idx} ({x}, {y}): edited={er_e}, preset={er_p}"
+            );
+        }
+    }
 }

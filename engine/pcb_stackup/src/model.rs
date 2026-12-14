@@ -823,6 +823,270 @@ impl PcbStackup {
             idx
         }
     }
+
+    /// Ensures `active_signal` (when `Some`) points to an actual [`CopperRole::Signal`] layer,
+    /// retargeting to the first available signal layer if it drifted (e.g. after changing a layer
+    /// from `Signal` to `Ground` or inserting a `Signal` layer).
+    pub fn reconcile_active_signal(&self, active_signal: &mut Option<usize>) {
+        if let Some(sig) = *active_signal
+            && !self.layers.get(sig).is_some_and(|l| l.is_signal())
+            && let Some(&first_sig) = self.signal_layer_indices().first()
+        {
+            *active_signal = Some(first_sig);
+        }
+    }
+
+    /// Changes the [`CopperRole`] of copper layer `idx`, reconciling `active_signal`.
+    /// Returns `true` if the layer was a copper layer and its role changed.
+    pub fn set_copper_role(
+        &mut self,
+        idx: usize,
+        new_role: CopperRole,
+        active_signal: &mut Option<usize>,
+    ) -> bool {
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return false;
+        };
+        let StackupLayerKind::Copper { role, .. } = &mut layer.kind else {
+            return false;
+        };
+        if *role == new_role {
+            return false;
+        }
+        *role = new_role;
+        layer.name = match new_role {
+            CopperRole::Signal => "Signal".to_owned(),
+            CopperRole::Plane => "GND Plane".to_owned(),
+        };
+        if layer.thickness_m > 0.5e-3 {
+            layer.thickness_m = 0.035e-3;
+        }
+        self.reconcile_active_signal(active_signal);
+        true
+    }
+
+    /// Changes the [`DielectricKind`] of dielectric layer `idx` (`SolderMask` is only permitted on
+    /// surface indices `0` and `len - 1`). Returns `true` if modified.
+    pub fn set_dielectric_kind(&mut self, idx: usize, new_kind: DielectricKind) -> bool {
+        let is_surface = self.is_surface_index(idx);
+        if new_kind == DielectricKind::SolderMask && !is_surface {
+            return false;
+        }
+        let Some(layer) = self.layers.get_mut(idx) else {
+            return false;
+        };
+        let StackupLayerKind::Dielectric {
+            material,
+            epsilon_r,
+            kind,
+        } = &mut layer.kind
+        else {
+            return false;
+        };
+        if *kind == new_kind {
+            return false;
+        }
+        *kind = new_kind;
+        match new_kind {
+            DielectricKind::SolderMask => {
+                *material = "Solder Mask".to_owned();
+                *epsilon_r = 3.5;
+                if layer.thickness_m <= 0.0 || layer.thickness_m > 0.3e-3 {
+                    layer.thickness_m = 0.025e-3;
+                }
+                layer.name = "Solder Mask".to_owned();
+            }
+            DielectricKind::Dielectric => {
+                *material = "FR-4".to_owned();
+                if layer.thickness_m <= 0.0 {
+                    layer.thickness_m = 0.25e-3;
+                }
+                layer.name = "Dielectric".to_owned();
+            }
+        }
+        true
+    }
+
+    /// Inserts a copper layer at `insert_at`, automatically inserting a separating dielectric layer
+    /// before or after it whenever an adjacent layer is already copper. Keeps `active_signal`
+    /// synchronized and reconciled. Returns `(copper_idx, total_inserted_count)`.
+    pub fn insert_copper_safely(
+        &mut self,
+        insert_at: usize,
+        copper_layer: StackupLayer,
+        active_signal: &mut Option<usize>,
+    ) -> (usize, usize) {
+        let idx = insert_at.min(self.layers.len());
+        let prev_is_cu = idx > 0 && self.layers[idx - 1].is_copper();
+        let next_is_cu = idx < self.layers.len() && self.layers[idx].is_copper();
+        let mut cu_idx = idx;
+        let mut added = 0;
+
+        if prev_is_cu {
+            self.layers.insert(
+                cu_idx,
+                StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+            );
+            cu_idx += 1;
+            added += 1;
+        }
+        self.layers.insert(cu_idx, copper_layer);
+        added += 1;
+        if next_is_cu {
+            self.layers.insert(
+                cu_idx + 1,
+                StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+            );
+            added += 1;
+        }
+        self.normalize_soldermasks();
+        if let Some(sig) = active_signal
+            && idx <= *sig
+        {
+            *sig += added;
+        }
+        self.reconcile_active_signal(active_signal);
+        (cu_idx, added)
+    }
+
+    /// Inserts a dielectric layer at `insert_at`, demoting any displaced interior soldermasks and
+    /// shifting `active_signal`. Returns the inserted index.
+    pub fn insert_dielectric(
+        &mut self,
+        insert_at: usize,
+        layer: StackupLayer,
+        active_signal: &mut Option<usize>,
+    ) -> usize {
+        let idx = insert_at.min(self.layers.len());
+        self.layers.insert(idx, layer);
+        self.normalize_soldermasks();
+        if let Some(sig) = active_signal
+            && idx <= *sig
+        {
+            *sig += 1;
+        }
+        self.reconcile_active_signal(active_signal);
+        idx
+    }
+
+    /// Inserts a top surface [`DielectricKind::SolderMask`] at index `0` if one is not already
+    /// present. Returns `true` if inserted.
+    pub fn insert_top_soldermask(
+        &mut self,
+        thickness_m: f64,
+        epsilon_r: f32,
+        active_signal: &mut Option<usize>,
+    ) -> bool {
+        let has_top = matches!(
+            self.layers.first().map(|l| &l.kind),
+            Some(StackupLayerKind::Dielectric {
+                kind: DielectricKind::SolderMask,
+                ..
+            })
+        );
+        if has_top {
+            return false;
+        }
+        self.layers.insert(
+            0,
+            StackupLayer::dielectric(
+                "Solder Mask",
+                "Solder Mask",
+                thickness_m,
+                epsilon_r,
+                DielectricKind::SolderMask,
+            ),
+        );
+        if let Some(sig) = active_signal {
+            *sig += 1;
+        }
+        true
+    }
+
+    /// Appends a bottom surface [`DielectricKind::SolderMask`] if one is not already present.
+    /// Returns `true` if inserted.
+    pub fn insert_bottom_soldermask(&mut self, thickness_m: f64, epsilon_r: f32) -> bool {
+        let has_bot = self.layers.len() > 1
+            && matches!(
+                self.layers.last().map(|l| &l.kind),
+                Some(StackupLayerKind::Dielectric {
+                    kind: DielectricKind::SolderMask,
+                    ..
+                })
+            );
+        if has_bot {
+            return false;
+        }
+        self.layers.push(StackupLayer::dielectric(
+            "Solder Mask",
+            "Solder Mask",
+            thickness_m,
+            epsilon_r,
+            DielectricKind::SolderMask,
+        ));
+        true
+    }
+
+    /// Removes layer `idx` when [`Self::can_remove_layer`] permits, normalizing soldermasks and
+    /// remapping `active_signal`. Returns `true` if removed.
+    pub fn remove_layer(&mut self, idx: usize, active_signal: &mut Option<usize>) -> bool {
+        if !self.can_remove_layer(idx) {
+            return false;
+        }
+        self.layers.remove(idx);
+        self.normalize_soldermasks();
+        if let Some(sig) = active_signal {
+            if *sig == idx {
+                *sig = self.signal_layer_indices().first().copied().unwrap_or(0);
+            } else if *sig > idx {
+                *sig -= 1;
+            }
+        }
+        self.reconcile_active_signal(active_signal);
+        true
+    }
+
+    /// Moves `idx` one step up (toward top) if [`Self::can_move_up`], updating `active_signal`.
+    /// Returns `Some(new_idx)` when moved.
+    pub fn move_up_tracking(
+        &mut self,
+        idx: usize,
+        active_signal: &mut Option<usize>,
+    ) -> Option<usize> {
+        if !self.can_move_up(idx) {
+            return None;
+        }
+        let new_idx = self.move_up(idx);
+        if let Some(sig) = active_signal {
+            if *sig == idx {
+                *sig = new_idx;
+            } else if *sig == new_idx {
+                *sig = idx;
+            }
+        }
+        Some(new_idx)
+    }
+
+    /// Moves `idx` one step down (toward bottom) if [`Self::can_move_down`], updating
+    /// `active_signal`. Returns `Some(new_idx)` when moved.
+    pub fn move_down_tracking(
+        &mut self,
+        idx: usize,
+        active_signal: &mut Option<usize>,
+    ) -> Option<usize> {
+        if !self.can_move_down(idx) {
+            return None;
+        }
+        let new_idx = self.move_down(idx);
+        if let Some(sig) = active_signal {
+            if *sig == idx {
+                *sig = new_idx;
+            } else if *sig == new_idx {
+                *sig = idx;
+            }
+        }
+        Some(new_idx)
+    }
 }
 
 #[cfg(test)]
@@ -881,5 +1145,121 @@ mod tests {
         assert!(sm.validate().is_err());
         sm.normalize_soldermasks();
         assert!(sm.validate().is_ok());
+    }
+
+    #[test]
+    fn microstrip_to_stripline_edit_retargets_active_signal() {
+        // Reproduces the exact UI edit sequence that previously left active_sig stuck on L0 (Ground):
+        // Start with 2-layer microstrip: L0 Signal, L1 Dielectric, L2 Ground (active_sig = 0)
+        let mut s = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.035e-3, None);
+        let mut active_sig = Some(0usize);
+
+        // User changes L0 from Signal to Ground
+        assert!(s.set_copper_role(0, CopperRole::Plane, &mut active_sig));
+        assert!(s.validate().is_ok());
+
+        // User selects L1 (Dielectric) and clicks "+ Signal" -> inserts at index 2,
+        // auto-inserting a separating dielectric between the new Signal (L2) and L2 Ground (now L4).
+        let (cu_idx, _added) =
+            s.insert_copper_safely(2, StackupLayer::signal("Signal", 0.035e-3), &mut active_sig);
+        assert_eq!(cu_idx, 2);
+        assert_eq!(s.layers.len(), 5);
+        assert!(s.layers[0].is_plane());
+        assert!(s.layers[1].is_dielectric());
+        assert!(s.layers[2].is_signal());
+        assert!(s.layers[3].is_dielectric());
+        assert!(s.layers[4].is_plane());
+        assert_eq!(active_sig, Some(2));
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn edit_sequence_preserves_invariants_and_active_signal() {
+        let mut s = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.035e-3, None);
+        let mut active_sig = Some(0usize);
+        // Simple deterministic LCG (no external rand crate needed)
+        let mut rng: u64 = 0x5EED_CAFE_1234_5678;
+        let mut next_u32 = || {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (rng >> 32) as u32
+        };
+
+        for step in 0..300 {
+            let len = s.layers.len();
+            let idx = (next_u32() as usize) % len.max(1);
+            match next_u32() % 9 {
+                0 => {
+                    let role = if next_u32().is_multiple_of(2) {
+                        CopperRole::Signal
+                    } else {
+                        CopperRole::Plane
+                    };
+                    s.set_copper_role(idx, role, &mut active_sig);
+                }
+                1 => {
+                    let kind = if next_u32().is_multiple_of(2) {
+                        DielectricKind::SolderMask
+                    } else {
+                        DielectricKind::Dielectric
+                    };
+                    s.set_dielectric_kind(idx, kind);
+                }
+                2 if len < 14 => {
+                    let insert_at = (next_u32() as usize) % (len + 1);
+                    s.insert_copper_safely(
+                        insert_at,
+                        StackupLayer::signal("Signal", 0.035e-3),
+                        &mut active_sig,
+                    );
+                }
+                3 if len < 14 => {
+                    let insert_at = (next_u32() as usize) % (len + 1);
+                    s.insert_copper_safely(
+                        insert_at,
+                        StackupLayer::plane("GND Plane", 0.035e-3),
+                        &mut active_sig,
+                    );
+                }
+                4 if len < 14 => {
+                    let insert_at = (next_u32() as usize) % (len + 1);
+                    s.insert_dielectric(
+                        insert_at,
+                        StackupLayer::dielectric("Dielectric", "FR-4", 0.2e-3, 4.2, DielectricKind::Dielectric),
+                        &mut active_sig,
+                    );
+                }
+                5 if len < 14 => {
+                    s.insert_top_soldermask(0.025e-3, 3.5, &mut active_sig);
+                }
+                6 if len < 14 => {
+                    s.insert_bottom_soldermask(0.025e-3, 3.5);
+                }
+                7 => {
+                    if next_u32().is_multiple_of(2) {
+                        s.move_up_tracking(idx, &mut active_sig);
+                    } else {
+                        s.move_down_tracking(idx, &mut active_sig);
+                    }
+                }
+                _ => {
+                    s.remove_layer(idx, &mut active_sig);
+                }
+            }
+
+            assert!(
+                s.validate().is_ok(),
+                "stackup invalid at step {step}: {:?}\nlayers={:?}",
+                s.validate(),
+                s.layers
+            );
+            let sigs = s.signal_layer_indices();
+            if !sigs.is_empty() {
+                let tracked = active_sig.expect("active_sig should remain Some");
+                assert!(
+                    s.layers.get(tracked).is_some_and(|l| l.is_signal()),
+                    "step {step}: active_sig={tracked} does not point to a Signal layer (sigs={sigs:?})"
+                );
+            }
+        }
     }
 }
