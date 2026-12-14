@@ -29,6 +29,10 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/bench_scenarios` | Scenario benchmark runner and history tracking |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
+| `engine/electrostatic_2d` | Pure-CPU 2D inhomogeneous Cartesian & cylindrical electrostatic solver (`faer` sparse LU) and non-blocking native/WASM worker |
+| `engine/electrostatic_2d_ui` | Shared 2D workbench UI shell (`Workbench2dUi`), theme-aware 4-layer 2D viewport, inspector, and reusable form widgets |
+| `engine/transmission_line_2d` | 2D quasi-TEM PCB transmission-line solver, parametric search, and `ui`-gated page |
+| `engine/single_ended_via_side_2d` | 2D axisymmetric single-ended via side cross-section solver, parametric search, and `ui`-gated page |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
@@ -114,6 +118,10 @@ Config ──► ContinuousScene ──► Mesher ──► (DiscreteScene, Mesh
    - Add `"engine/<name>"` to `Cargo.toml` (`members` and `default-members`).
    - Add `<name> = { path = "../<name>", features = ["ui"] }` to `engine/workbench_app/Cargo.toml` and register a `PageId` variant in `engine/workbench_app/src/app.rs`.
    - Add the route slug in `web_app/src/workbenchPages.ts` and a card in `web_app/src/views/HomeView.vue`.
+
+For UI layout, typography, theme palettes, icons, dirty-field feedback, and Workbench layer
+conventions (for both 3D `VisualiserUi` and 2D `Workbench2dUi` pages), follow
+`web_app/docs/guide/egui_style_guide.md` (egui Style Guide on the docs site).
 
 ### Browser build (`wasm32`)
 

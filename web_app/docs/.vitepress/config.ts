@@ -37,6 +37,7 @@ export default defineConfig({
         items: [
           { text: "Contributing", link: "/guide/contributing" },
           { text: "Benchmarking", link: "/guide/benchmark" },
+          { text: "egui Style Guide", link: "/guide/egui_style_guide" },
         ],
       },
       {
