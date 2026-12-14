@@ -6,7 +6,6 @@ pub mod lumped_circuits;
 pub mod lumped_load;
 pub mod microstrip_z0;
 pub mod patch_antenna;
-pub mod phased_array;
 pub mod planar_phased_array;
 pub mod slot_antenna;
 pub mod stepped_sparams;

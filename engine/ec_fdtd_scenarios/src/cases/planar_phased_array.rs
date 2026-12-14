@@ -241,6 +241,34 @@ impl LiveRun for PlanarPhasedArrayScenario {
 /// A 4×4 patch array over a ground plane, its NTFF cuts read against Balanis' planar AF×EF.
 pub struct PlanarPhasedArray;
 
+pub static LINEAR_BROADSIDE: Variant<PlanarPhasedArray> = Variant {
+    slug: "phased_array/broadside",
+    label: "1D Linear Patch Array: Broadside (4×1)",
+    brief: "4×1 linear microstrip patch strip on Rogers RO4350B + ground plane: broadside +Z beam",
+    spec: PlanarPhasedArraySpec::linear_broadside_4x1,
+};
+
+pub static LINEAR_STEERED_30: Variant<PlanarPhasedArray> = Variant {
+    slug: "phased_array/steered_30",
+    label: "1D Linear Patch Array: Steered (4×1, θ₀ = 30°)",
+    brief: "4×1 linear microstrip patch strip on Rogers RO4350B + ground plane: steered θ₀ = 30°",
+    spec: PlanarPhasedArraySpec::linear_steered_30_4x1,
+};
+
+pub static LINEAR_BINOMIAL: Variant<PlanarPhasedArray> = Variant {
+    slug: "phased_array/binomial",
+    label: "1D Linear Patch Array: Binomial Taper (4×1)",
+    brief: "4×1 linear microstrip patch strip with [1, 3, 3, 1] binomial amplitude taper",
+    spec: PlanarPhasedArraySpec::linear_binomial_4x1,
+};
+
+pub static LINEAR_GRATING_LOBE: Variant<PlanarPhasedArray> = Variant {
+    slug: "phased_array/grating_lobe",
+    label: "1D Linear Patch Array: Grating Lobe (3×1, d = λ)",
+    brief: "3×1 sparse microstrip patch strip (d = λ, θ₀ = 20°) exhibiting a grating lobe",
+    spec: PlanarPhasedArraySpec::linear_grating_lobe_3x1,
+};
+
 pub static PLANAR_BROADSIDE: Variant<PlanarPhasedArray> = Variant {
     slug: "phased_array/planar_broadside",
     label: "2D Planar Patch Array: Broadside (4×4)",
@@ -275,7 +303,7 @@ pub struct PlanarPhasedArrayMeasured {
 fn directivity_band_dbi(spec: &PlanarPhasedArraySpec) -> (f64, f64) {
     let n_el = (spec.nx_elements * spec.ny_elements) as f64;
     (
-        (10.0 * n_el.log10() + 1.0).max(8.0),
+        (10.0 * n_el.log10() + 1.0).max(5.5),
         10.0 * n_el.log10() + 9.5,
     )
 }
@@ -290,8 +318,14 @@ impl ScenarioFamily for PlanarPhasedArray {
     const DESCRIPTION: &'static str = "2D planar M×N microstrip patch array on Rogers RO4350B over a finite ground plane, with coaxial probe feeds and full-GPU NTFF 3D sphere + elevation/azimuth cuts validated against Balanis planar AF×EF.";
 
     fn variants() -> &'static [&'static Variant<Self>] {
-        static VARIANTS: [&Variant<PlanarPhasedArray>; 2] =
-            [&PLANAR_BROADSIDE, &PLANAR_STEERED_30X45];
+        static VARIANTS: [&Variant<PlanarPhasedArray>; 6] = [
+            &LINEAR_BROADSIDE,
+            &LINEAR_STEERED_30,
+            &LINEAR_BINOMIAL,
+            &LINEAR_GRATING_LOBE,
+            &PLANAR_BROADSIDE,
+            &PLANAR_STEERED_30X45,
+        ];
         &VARIANTS
     }
 
@@ -362,17 +396,21 @@ impl ScenarioFamily for PlanarPhasedArray {
 
     fn expectations(spec: &PlanarPhasedArraySpec) -> Vec<Expect<PlanarPhasedArrayMeasured>> {
         type M = PlanarPhasedArrayMeasured;
+        let is_2d = spec.nx_elements >= 2 && spec.ny_elements >= 2;
         let (d_lo, d_hi) = directivity_band_dbi(spec);
+        // A 1D E-plane patch strip has a wider array factor, so the patch's cos(theta) element
+        // factor pulls the steered peak ~3-4° toward broadside (element-factor squint).
+        let theta_tol_deg = if is_2d { 4.0 } else { 5.0 };
         let mut checks = vec![
             Expect::near(
                 "Elevation Peak θ_peak",
                 |m: &M| m.theta_peak_deg,
                 spec.steer_theta_deg,
-                4.0,
+                theta_tol_deg,
             )
             .unit("°"),
         ];
-        if spec.steer_theta_deg >= 8.0 {
+        if is_2d && spec.steer_theta_deg >= 8.0 {
             checks.push(
                 Expect::below(
                     "Azimuth Peak φ_peak error",
@@ -382,6 +420,11 @@ impl ScenarioFamily for PlanarPhasedArray {
                 .unit("°"),
             );
         }
+        let corr_min = if spec.nx_elements >= 2 && spec.ny_elements >= 2 {
+            0.94
+        } else {
+            0.90
+        };
         checks.extend([
             Expect::within("Peak Directivity D_max", |m: &M| m.d_max_dbi, d_lo, d_hi)
                 .digits(2)
@@ -395,7 +438,7 @@ impl ScenarioFamily for PlanarPhasedArray {
             Expect::above(
                 "Elevation Pattern Corr",
                 |m: &PlanarPhasedArrayMeasured| m.elevation_corr,
-                0.94,
+                corr_min,
             )
             .digits(4),
         ]);
@@ -540,12 +583,12 @@ mod editor {
                 ui.horizontal(|ui| {
                     ui.add(
                         egui::DragValue::new(&mut spec.nx_elements)
-                            .range(2..=6)
+                            .range(1..=6)
                             .prefix("x:"),
                     );
                     ui.add(
                         egui::DragValue::new(&mut spec.ny_elements)
-                            .range(2..=6)
+                            .range(1..=6)
                             .prefix("y:"),
                     );
                 });

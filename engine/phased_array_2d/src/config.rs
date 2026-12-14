@@ -98,6 +98,48 @@ impl PhasedArrayConfig {
         }
     }
 
+    pub fn linear_broadside_4x1() -> Self {
+        Self {
+            label: "4×1 Linear Patch Array — Broadside (θ₀ = 0°)".to_owned(),
+            nx_elements: 4,
+            ny_elements: 1,
+            ..Self::broadside_4x4()
+        }
+    }
+
+    pub fn linear_steered_30_4x1() -> Self {
+        Self {
+            label: "4×1 Linear Patch Array — Steered (θ₀ = 30°)".to_owned(),
+            nx_elements: 4,
+            ny_elements: 1,
+            steer_theta_deg: 30.0,
+            steer_phi_deg: 0.0,
+            ..Self::broadside_4x4()
+        }
+    }
+
+    pub fn linear_binomial_4x1() -> Self {
+        Self {
+            label: "4×1 Linear Patch Array — Binomial Taper (θ₀ = 0°)".to_owned(),
+            nx_elements: 4,
+            ny_elements: 1,
+            taper: ArrayTaper::Binomial,
+            ..Self::broadside_4x4()
+        }
+    }
+
+    pub fn linear_grating_lobe_3x1() -> Self {
+        Self {
+            label: "3×1 Linear Patch Array — Sparse Grating Lobe (d = λ, θ₀ = 20°)".to_owned(),
+            nx_elements: 3,
+            ny_elements: 1,
+            spacing_wavelengths: 1.0,
+            steer_theta_deg: 20.0,
+            steer_phi_deg: 0.0,
+            ..Self::broadside_4x4()
+        }
+    }
+
     pub fn with_ntff_decay_cycles(mut self, cycles: Option<f64>) -> Self {
         self.ntff_decay_cycles = cycles;
         self
@@ -178,12 +220,13 @@ impl PhasedArrayConfig {
         if !(0.0..self.patch_length_m).contains(&self.feed_inset_m) {
             return Err("feed_inset_m must be in 0..patch_length_m".to_owned());
         }
-        if self.nx_elements < 2
+        if self.nx_elements < 1
             || self.nx_elements > 6
-            || self.ny_elements < 2
+            || self.ny_elements < 1
             || self.ny_elements > 6
+            || self.nx_elements * self.ny_elements < 2
         {
-            return Err("nx_elements and ny_elements must be in 2..=6".to_owned());
+            return Err("nx_elements and ny_elements must be in 1..=6 with at least 2 elements".to_owned());
         }
         if !self.steer_theta_deg.is_finite() || !(0.0..=60.0).contains(&self.steer_theta_deg) {
             return Err("steer_theta_deg must be in [0, 60]".to_owned());

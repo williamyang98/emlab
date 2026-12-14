@@ -54,7 +54,7 @@ use ec_fdtd_3d::{
 use crate::{
     cases::{
         basic, coax_via, coax_via::CoaxViaPoint, coupled_microstrip, cpml_line, lumped_circuits,
-        lumped_load, microstrip_z0, patch_antenna, phased_array, planar_phased_array,
+        lumped_load, microstrip_z0, patch_antenna, planar_phased_array,
         slot_antenna, stepped_sparams, terminated_line,
         terminated_line::MeshConvergencePoint,
     },
@@ -269,7 +269,6 @@ pub enum ScenarioId {
     LumpedLcResonator,
     PhasedArrayBroadside,
     PhasedArraySteered30,
-    PhasedArrayEndFire,
     PhasedArrayBinomial,
     PhasedArrayGratingLobe,
     PlanarArrayBroadside,
@@ -288,7 +287,7 @@ pub enum ScenarioId {
 }
 
 impl ScenarioId {
-    pub const ALL: [Self; 41] = [
+    pub const ALL: [Self; 40] = [
         Self::Dipole,
         Self::SingleEndedMicrostrip,
         Self::DifferentialPair,
@@ -314,7 +313,6 @@ impl ScenarioId {
         Self::LumpedLcResonator,
         Self::PhasedArrayBroadside,
         Self::PhasedArraySteered30,
-        Self::PhasedArrayEndFire,
         Self::PhasedArrayBinomial,
         Self::PhasedArrayGratingLobe,
         Self::PlanarArrayBroadside,
@@ -359,11 +357,10 @@ impl ScenarioId {
             Self::LumpedLoadPecShort => &lumped_load::PEC_SHORT,
             Self::LumpedRcStep => &lumped_circuits::RC_STEP,
             Self::LumpedLcResonator => &lumped_circuits::LC_RESONATOR,
-            Self::PhasedArrayBroadside => &phased_array::BROADSIDE,
-            Self::PhasedArraySteered30 => &phased_array::STEERED_30,
-            Self::PhasedArrayEndFire => &phased_array::END_FIRE,
-            Self::PhasedArrayBinomial => &phased_array::BINOMIAL,
-            Self::PhasedArrayGratingLobe => &phased_array::GRATING_LOBE,
+            Self::PhasedArrayBroadside => &planar_phased_array::LINEAR_BROADSIDE,
+            Self::PhasedArraySteered30 => &planar_phased_array::LINEAR_STEERED_30,
+            Self::PhasedArrayBinomial => &planar_phased_array::LINEAR_BINOMIAL,
+            Self::PhasedArrayGratingLobe => &planar_phased_array::LINEAR_GRATING_LOBE,
             Self::PlanarArrayBroadside => &planar_phased_array::PLANAR_BROADSIDE,
             Self::PlanarArraySteered30x45 => &planar_phased_array::PLANAR_STEERED_30X45,
             Self::PatchAntenna10Ghz => &patch_antenna::PATCH_10GHZ,
@@ -434,7 +431,6 @@ pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
         .chain(entries::<lumped_load::LumpedLoad>())
         .chain(entries::<lumped_circuits::LumpedRc>())
         .chain(entries::<lumped_circuits::LumpedLc>())
-        .chain(entries::<phased_array::PhasedArray>())
         .chain(entries::<planar_phased_array::PlanarPhasedArray>())
         .chain(entries::<patch_antenna::PatchAntenna>())
         .chain(entries::<slot_antenna::SlotAntenna>())

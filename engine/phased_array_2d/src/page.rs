@@ -170,8 +170,11 @@ impl PhasedArray2dDriver {
     /// Rebuilds the simulation for an `nx × ny` array, replacing the grid on success.
     pub fn rebake_array(&mut self, nx: usize, ny: usize) {
         let mut next_cfg = self.runner.config().clone();
-        next_cfg.nx_elements = nx.clamp(2, 6);
-        next_cfg.ny_elements = ny.clamp(2, 6);
+        next_cfg.nx_elements = nx.clamp(1, 6);
+        next_cfg.ny_elements = ny.clamp(1, 6);
+        if next_cfg.nx_elements * next_cfg.ny_elements < 2 {
+            next_cfg.nx_elements = 2;
+        }
         next_cfg.label = format!(
             "{}×{} Planar Patch Array (θ₀ = {:.0}°, φ₀ = {:.0}°)",
             next_cfg.nx_elements,
@@ -833,13 +836,14 @@ impl PhasedArray2dDriver {
 
                 ui.separator();
                 ui.heading("Array Geometry (Rebakes Grid)");
-                ui.add(ui::slider(&mut self.pending_nx, 2..=6).text("M (X elements)"));
-                ui.add(ui::slider(&mut self.pending_ny, 2..=6).text("N (Y elements)"));
+                ui.add(ui::slider(&mut self.pending_nx, 1..=6).text("M (X elements)"));
+                ui.add(ui::slider(&mut self.pending_ny, 1..=6).text("N (Y elements)"));
+                let size_valid = self.pending_nx * self.pending_ny >= 2;
                 let size_changed = self.pending_nx != self.runner.config().nx_elements
                     || self.pending_ny != self.runner.config().ny_elements;
                 if ui
                     .add_enabled(
-                        size_changed,
+                        size_changed && size_valid,
                         egui::Button::new(format!(
                             "Apply & Rebake {}×{} Array",
                             self.pending_nx, self.pending_ny

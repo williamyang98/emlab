@@ -8,7 +8,12 @@ use phased_array_2d::{PhasedArrayConfig, simulate_phased_array};
 fn config_validation_rejects_invalid_array_parameters() {
     let mut bad = PhasedArrayConfig::broadside_4x4();
     bad.nx_elements = 1;
+    bad.ny_elements = 1;
     assert!(bad.validate().is_err());
+
+    let mut bad_zero = PhasedArrayConfig::broadside_4x4();
+    bad_zero.nx_elements = 0;
+    assert!(bad_zero.validate().is_err());
 
     let mut bad_steer = PhasedArrayConfig::broadside_4x4();
     bad_steer.steer_theta_deg = 75.0;
@@ -17,6 +22,21 @@ fn config_validation_rejects_invalid_array_parameters() {
     let mut bad_inset = PhasedArrayConfig::broadside_4x4();
     bad_inset.feed_inset_m = bad_inset.patch_length_m;
     assert!(bad_inset.validate().is_err());
+}
+
+#[test]
+fn cpu_mesh_supports_1d_linear_patch_strips() {
+    for cfg in [
+        PhasedArrayConfig::linear_broadside_4x1(),
+        PhasedArrayConfig::linear_steered_30_4x1(),
+        PhasedArrayConfig::linear_binomial_4x1(),
+        PhasedArrayConfig::linear_grating_lobe_3x1(),
+    ] {
+        let (_, discrete, _) = cfg.mesh().unwrap();
+        assert_eq!(discrete.sources.len(), cfg.nx_elements * cfg.ny_elements);
+        assert_eq!(discrete.probes.len(), 5);
+        assert_eq!(discrete.far_fields.len(), 1);
+    }
 }
 
 #[test]
