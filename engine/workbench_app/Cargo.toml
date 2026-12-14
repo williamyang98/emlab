@@ -12,8 +12,8 @@ wgpu = { workspace = true }
 # workspace crates
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
-page_phased_array_2d = { path = "../page_phased_array_2d" }
 page_tests = { path = "../page_tests" }
+phased_array_2d = { path = "../phased_array_2d", features = ["ui"] }
 via_3d = { path = "../via_3d", features = ["ui"] }
 visualiser_ui = { path = "../visualiser_ui" }
 

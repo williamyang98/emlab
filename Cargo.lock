@@ -724,6 +724,7 @@ dependencies = [
  "gpu_common",
  "libtest-mimic",
  "ndarray",
+ "phased_array_2d",
  "pollster",
  "rf_math",
  "rustfft",
@@ -2507,22 +2508,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "page_phased_array_2d"
-version = "0.1.0"
-dependencies = [
- "cgmath",
- "ec_fdtd_3d",
- "ec_fdtd_scenarios",
- "egui",
- "egui-wgpu",
- "gpu_common",
- "ndarray",
- "pollster",
- "visualiser_ui",
- "wgpu",
-]
-
-[[package]]
 name = "page_remote"
 version = "0.1.0"
 dependencies = [
@@ -2607,6 +2592,22 @@ dependencies = [
  "fixedbitset",
  "hashbrown 0.15.5",
  "indexmap",
+]
+
+[[package]]
+name = "phased_array_2d"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "gpu_common",
+ "ndarray",
+ "pollster",
+ "rf_math",
+ "visualiser_ui",
+ "wgpu",
 ]
 
 [[package]]
@@ -4545,8 +4546,8 @@ dependencies = [
  "gpu_common",
  "js-sys",
  "log",
- "page_phased_array_2d",
  "page_tests",
+ "phased_array_2d",
  "via_3d",
  "visualiser_ui",
  "wasm-bindgen",

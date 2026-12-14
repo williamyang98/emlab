@@ -957,3 +957,167 @@ pub fn microstrip_width_for_z0(
     }
     Ok(0.5 * (lo + hi))
 }
+
+// ---------------------------------------------------------------------------------------------
+// Antenna array & microstrip patch analytical formulas (Balanis 4e Ch. 6 & Ch. 14)
+// ---------------------------------------------------------------------------------------------
+
+/// Amplitude excitation taper across an antenna array axis.
+///
+/// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 6.8.2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArrayTaper {
+    /// Equal excitation amplitude across all elements.
+    Uniform,
+    /// Binomial (Pascal's triangle) weights: `C(N - 1, k)` for zero sidelobes at `d <= lambda/2`.
+    Binomial,
+}
+
+/// Computes the unnormalized element amplitude weights along one axis of length `n` for `taper`.
+///
+/// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 6.8.2
+/// ("Binomial Array").
+pub fn array_taper_weights(n: usize, taper: ArrayTaper) -> Vec<f64> {
+    let n = n.max(1);
+    match taper {
+        ArrayTaper::Uniform => vec![1.0; n],
+        ArrayTaper::Binomial => {
+            let mut row = vec![1.0; n];
+            let mut c = 1.0f64;
+            for (k, slot) in row.iter_mut().enumerate().skip(1) {
+                c = c * ((n - k) as f64) / (k as f64);
+                *slot = c;
+            }
+            row
+        }
+    }
+}
+
+/// Progressive inter-element phase shifts `(beta_x, beta_y)` (radians) to steer a 2D planar array
+/// with spacings `(dx_m, dy_m)` and free-space wavenumber `k0 = 2 * pi / lambda_0` toward
+/// `(theta_0_rad, phi_0_rad)`.
+///
+/// ```text
+/// beta_x = -k0 * dx * sin(theta_0) * cos(phi_0)
+/// beta_y = -k0 * dy * sin(theta_0) * sin(phi_0)
+/// ```
+///
+/// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 6.10.1,
+/// Eq. (6-88a)–(6-88b).
+pub fn planar_array_progressive_phases(
+    k0: f64,
+    dx_m: f64,
+    dy_m: f64,
+    theta_0_rad: f64,
+    phi_0_rad: f64,
+) -> (f64, f64) {
+    let st = theta_0_rad.sin();
+    let (sp, cp) = phi_0_rad.sin_cos();
+    (-k0 * dx_m * st * cp, -k0 * dy_m * st * sp)
+}
+
+/// Separable 2D planar array factor power `|AF_x(theta, phi)|^2 * |AF_y(theta, phi)|^2` for an
+/// `Mx × My` rectangular lattice with spacings `(dx_m, dy_m)`, progressive phases `(beta_x, beta_y)`,
+/// and per-axis amplitude weights `(weights_x, weights_y)`.
+///
+/// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 6.10.1,
+/// Eq. (6-85)–(6-87).
+#[allow(clippy::too_many_arguments)]
+pub fn planar_array_factor_power(
+    dx_m: f64,
+    dy_m: f64,
+    k0: f64,
+    beta_x: f64,
+    beta_y: f64,
+    weights_x: &[f64],
+    weights_y: &[f64],
+    theta_rad: f64,
+    phi_rad: f64,
+) -> f64 {
+    let st = theta_rad.sin();
+    let (sp, cp) = phi_rad.sin_cos();
+    let cx = 0.5 * ((weights_x.len() as f64) - 1.0);
+    let cy = 0.5 * ((weights_y.len() as f64) - 1.0);
+
+    let psi_x = k0 * dx_m * st * cp + beta_x;
+    let psi_y = k0 * dy_m * st * sp + beta_y;
+
+    let mut af_x = Complex64::ZERO;
+    for (m, &w) in weights_x.iter().enumerate() {
+        af_x += Complex64::from_polar(w, ((m as f64) - cx) * psi_x);
+    }
+    let mut af_y = Complex64::ZERO;
+    for (n, &w) in weights_y.iter().enumerate() {
+        af_y += Complex64::from_polar(w, ((n as f64) - cy) * psi_y);
+    }
+    af_x.norm_sqr() * af_y.norm_sqr()
+}
+
+/// Two-slot cavity-model element factor (linear power) for a rectangular microstrip patch of
+/// resonant length `length_m` (along `X`, E-plane) and width `width_m` (along `Y`, H-plane) over
+/// an infinite ground plane (`+Z` upper hemisphere, `0` for `cos(theta) <= 0`).
+///
+/// ```text
+/// EF^2(theta, phi) = cos^2((k0 L / 2) sin(theta) cos(phi))
+///                  * sinc^2((k0 W / 2) sin(theta) sin(phi))
+///                  * (cos^2(theta) cos^2(phi) + sin^2(phi))
+/// ```
+///
+/// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 14.2.2,
+/// Eq. (14-43)–(14-50).
+pub fn rectangular_patch_element_factor_power(
+    length_m: f64,
+    width_m: f64,
+    k0: f64,
+    theta_rad: f64,
+    phi_rad: f64,
+) -> f64 {
+    let ct = theta_rad.cos();
+    if ct <= 0.0 {
+        return 0.0;
+    }
+    let st = theta_rad.sin();
+    let (sp, cp) = phi_rad.sin_cos();
+    let u_x = 0.5 * k0 * length_m * st * cp;
+    let u_y = 0.5 * k0 * width_m * st * sp;
+    let sinc_y = if u_y.abs() < 1e-9 {
+        1.0
+    } else {
+        u_y.sin() / u_y
+    };
+    u_x.cos().powi(2) * sinc_y.powi(2) * (ct * ct * cp * cp + sp * sp)
+}
+
+/// Sample Pearson correlation coefficient between `a` and `b` (`0.0` if fewer than 2 samples or
+/// zero variance).
+pub fn pearson_correlation(a: &[f64], b: &[f64]) -> f64 {
+    let n = a.len().min(b.len());
+    if n < 2 {
+        return 0.0;
+    }
+    let mean_a = a[..n].iter().sum::<f64>() / (n as f64);
+    let mean_b = b[..n].iter().sum::<f64>() / (n as f64);
+    let mut num = 0.0;
+    let mut den_a = 0.0;
+    let mut den_b = 0.0;
+    for i in 0..n {
+        let da = a[i] - mean_a;
+        let db = b[i] - mean_b;
+        num += da * db;
+        den_a += da * da;
+        den_b += db * db;
+    }
+    let denom = (den_a * den_b).sqrt();
+    if denom > 1e-15 { num / denom } else { 0.0 }
+}
+
+/// Shortest unsigned angular separation between `a_deg` and `b_deg` in `[0°, 180°]`.
+pub fn wrap_angle_diff_deg(a_deg: f64, b_deg: f64) -> f64 {
+    let mut d = (a_deg - b_deg) % 360.0;
+    if d > 180.0 {
+        d -= 360.0;
+    } else if d < -180.0 {
+        d += 360.0;
+    }
+    d.abs()
+}

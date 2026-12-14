@@ -1,0 +1,25 @@
+[package]
+name = "phased_array_2d"
+version = "0.1.0"
+edition = "2024"
+description = "Headless 2D planar microstrip patch phased array pipeline and interactive WorkbenchPage"
+
+[features]
+default = []
+ui = ["dep:egui", "dep:egui-wgpu", "dep:visualiser_ui"]
+
+[dependencies]
+cgmath = { workspace = true }
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui-wgpu = { workspace = true, optional = true }
+ndarray = { workspace = true }
+wgpu = { workspace = true }
+# workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+rf_math = { path = "../rf_math" }
+visualiser_ui = { path = "../visualiser_ui", optional = true }
+
+[dev-dependencies]
+pollster = { workspace = true, features = ["macro"] }
+gpu_common = { path = "../gpu_common", features = ["tests"] }

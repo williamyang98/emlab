@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
-use page_phased_array_2d::PhasedArray2dPage;
 use page_tests::TestsPage;
+use phased_array_2d::PhasedArray2dPage;
 use via_3d::Via3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
@@ -148,7 +148,7 @@ impl HostedPage for Via3dPage {
     }
 }
 
-/// Standalone multi-page `eframe::App` hosting `page_tests`, `page_phased_array_2d`, `via_3d`, and future pages.
+/// Standalone multi-page `eframe::App` hosting `page_tests`, `phased_array_2d`, `via_3d`, and future pages.
 pub struct WorkbenchApp {
     active_page: PageId,
     route_handle: RouteHandle,

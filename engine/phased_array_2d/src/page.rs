@@ -1,9 +1,8 @@
 //! Interactive real-time steerable 2D planar microstrip patch phased array page
-//! (`page_phased_array_2d`).
+//! (`PhasedArray2dDriver` + `PhasedArray2dPage`), enabled by the `ui` feature.
 //!
 //! Features:
-//! - Live elevation (`theta_0`) and azimuth (`phi_0`) beam steering without rebaking the grid
-//!   using `Simulation::update_sources` on the async `GpuStream`.
+//! - Live elevation (`theta_0`) and azimuth (`phi_0`) beam steering without rebaking the grid.
 //! - Leaky (exponentially decaying) GPU NTFF DFT accumulator so the 3D radiation lobe and
 //!   elevation/azimuth polar cuts smoothly track the steered beam in real time.
 //! - Configurable `M × N` array dimensions (`M >= 2, N >= 2`, rebaking on demand).
@@ -12,15 +11,9 @@
 
 use std::{f64::consts::PI, sync::Arc};
 
-use ec_fdtd_3d::{
-    FarFieldResult, FarFieldTicket, NtffProbeHandle, grid::FieldData, runner::SourceHandle,
-    simulation::Simulation,
-};
-use ec_fdtd_scenarios::{
-    cases::{phased_array::ArrayTaper, planar_phased_array::PlanarPhasedArraySpec},
-    rf_math::Complex64,
-};
-use gpu_common::{GpuContext, PollMode, primitives::Axis3D};
+use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, grid::FieldData};
+use gpu_common::{GpuContext, PollMode};
+use rf_math::{ArrayTaper, pearson_correlation, wrap_angle_diff_deg};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
@@ -31,6 +24,10 @@ use visualiser_ui::{
     ui::{self, Actions, Dock, MetricRow, TabId, TabSpec, ViewId, ViewSpec, icons},
 };
 
+use crate::{
+    PATTERN_FLOOR_DB, PhasedArrayConfig, PhasedArraySimulation, analytical_cut_dbi,
+};
+
 const CUT_SAMPLES: usize = 181;
 const SPHERE_N_THETA: usize = 37;
 const SPHERE_N_PHI: usize = 73;
@@ -38,7 +35,6 @@ const RAMP_CYCLES: f64 = 1.5;
 const DEFAULT_NTFF_DECAY_CYCLES: f64 = 3.0;
 const AUTO_STOP_SETTLE_CYCLES: f64 = 10.0;
 const NTFF_EVAL_STEP_INTERVAL: usize = 24;
-const PATTERN_FLOOR_DB: f64 = -35.0;
 
 #[derive(Clone, Debug)]
 struct CachedNtff {
@@ -47,164 +43,40 @@ struct CachedNtff {
     sphere: FarFieldResult,
 }
 
-/// Analytical Balanis planar Array Factor × rectangular patch Element Factor (linear power).
-fn analytical_planar_pattern_linear(
-    spec: &PlanarPhasedArraySpec,
-    theta_rad: f64,
-    phi_rad: f64,
-) -> f64 {
-    let ct = theta_rad.cos();
-    if ct <= 0.0 {
-        return 0.0;
-    }
-    let st = theta_rad.sin();
-    let (sp, cp) = phi_rad.sin_cos();
-
-    let k0 = 2.0 * PI / spec.wavelength_m();
-    let d_m = spec.spacing_m();
-    let (beta_x, beta_y) = spec.progressive_phases_rad();
-    let wx = spec.axis_weights(spec.nx_elements);
-    let wy = spec.axis_weights(spec.ny_elements);
-    let cx = 0.5 * ((spec.nx_elements as f64) - 1.0);
-    let cy = 0.5 * ((spec.ny_elements as f64) - 1.0);
-
-    let psi_x = k0 * d_m * st * cp + beta_x;
-    let psi_y = k0 * d_m * st * sp + beta_y;
-
-    let mut af_x = Complex64::ZERO;
-    for (m, &w) in wx.iter().enumerate() {
-        af_x += Complex64::from_polar(w, ((m as f64) - cx) * psi_x);
-    }
-    let mut af_y = Complex64::ZERO;
-    for (n, &w) in wy.iter().enumerate() {
-        af_y += Complex64::from_polar(w, ((n as f64) - cy) * psi_y);
-    }
-    let af_pow = af_x.norm_sqr() * af_y.norm_sqr();
-
-    let l_m = spec.patch_length_m;
-    let w_m = spec.patch_width_m;
-    let u_x = 0.5 * k0 * l_m * st * cp;
-    let u_y = 0.5 * k0 * w_m * st * sp;
-    let sinc_y = if u_y.abs() < 1e-9 {
-        1.0
-    } else {
-        u_y.sin() / u_y
-    };
-    let ef_pow = u_x.cos().powi(2) * sinc_y.powi(2) * (ct * ct * cp * cp + sp * sp);
-
-    af_pow * ef_pow
-}
-
-fn analytical_cut_dbi(
-    spec: &PlanarPhasedArraySpec,
-    theta_rad: &[f64],
-    phi_rad: &[f64],
-    peak_ref_dbi: f64,
-) -> Vec<f64> {
-    let lin: Vec<f64> = theta_rad
-        .iter()
-        .zip(phi_rad.iter())
-        .map(|(&th, &ph)| analytical_planar_pattern_linear(spec, th, ph))
-        .collect();
-    let max_lin = lin.iter().copied().fold(1e-18_f64, f64::max);
-    lin.into_iter()
-        .map(|v| {
-            let rel_db = 10.0 * (v / max_lin).max(1e-12).log10();
-            (peak_ref_dbi + rel_db).max(PATTERN_FLOOR_DB)
-        })
-        .collect()
-}
-
-fn pearson_corr(a: &[f64], b: &[f64]) -> f64 {
-    let n = a.len().min(b.len());
-    if n < 2 {
-        return 0.0;
-    }
-    let mean_a = a[..n].iter().sum::<f64>() / (n as f64);
-    let mean_b = b[..n].iter().sum::<f64>() / (n as f64);
-    let mut num = 0.0;
-    let mut den_a = 0.0;
-    let mut den_b = 0.0;
-    for i in 0..n {
-        let da = a[i] - mean_a;
-        let db = b[i] - mean_b;
-        num += da * db;
-        den_a += da * da;
-        den_b += db * db;
-    }
-    let denom = (den_a * den_b).sqrt();
-    if denom > 1e-15 { num / denom } else { 0.0 }
-}
-
-fn wrap_angle_diff_deg(a: f64, b: f64) -> f64 {
-    let mut d = (a - b) % 360.0;
-    if d > 180.0 {
-        d -= 360.0;
-    } else if d < -180.0 {
-        d += 360.0;
-    }
-    d.abs()
-}
-
 struct BuiltPhasedArray {
-    sim: Simulation,
-    sources: Vec<(usize, usize, SourceHandle)>,
-    ntff_probe: NtffProbeHandle,
-    z_patch: usize,
-    /// The declared scene and its mesh, for the Geometry tab.
+    runner: PhasedArraySimulation,
     geometry: Arc<SceneGeometry>,
+    overlay: SceneOverlay,
 }
 
 fn build_phased_array_sim(
     ctx: &GpuContext,
-    spec: &PlanarPhasedArraySpec,
+    config: &PhasedArrayConfig,
     decay_cycles: f64,
 ) -> Result<BuiltPhasedArray, String> {
-    let mut geom = spec.geometry()?;
-    // Leaky (exponentially decaying) GPU NTFF accumulator, so the far field tracks the steered beam
-    let tau_s = decay_cycles.max(0.5) / spec.freq_hz;
-    geom.scene.far_field_decay_time(geom.far_field, tau_s);
-    let (discrete, report) = spec.mesher().mesh(&geom.scene).map_err(|e| e.to_string())?;
-
+    let leaky_cfg = config.clone().with_ntff_decay_cycles(Some(decay_cycles));
     let stream = ctx.stream(Some("phased_array_2d"));
-    let sim = discrete.bake_simulation(stream).map_err(|e| e.to_string())?;
-    let sources = geom
-        .feeds
-        .iter()
-        .map(|&(mx, my, id)| Some((mx, my, sim.source(id)?)))
-        .collect::<Option<Vec<_>>>()
-        .ok_or("a feed was not baked")?;
-    let ntff_probe = sim
-        .far_field(geom.far_field)
-        .cloned()
-        .ok_or("far-field box was not baked")?;
-    let z_patch = report.grid.nearest_line(Axis3D::Z, spec.substrate_height_m).0;
+    let (runner, scene, discrete, report) = PhasedArraySimulation::from_config(stream, leaky_cfg)?;
+    let overlay = SceneOverlay::from_simulation(runner.sim());
     let geometry = Arc::new(SceneGeometry {
-        scene: geom.scene,
+        scene,
         discrete,
         report,
     });
-
     Ok(BuiltPhasedArray {
-        sim,
-        sources,
-        ntff_probe,
-        z_patch,
+        runner,
         geometry,
+        overlay,
     })
 }
 
 /// Interactive [`WorkbenchPage`] for the real-time steerable 2D planar phased array.
 pub struct PhasedArray2dDriver {
     ctx: GpuContext,
-    spec: PlanarPhasedArraySpec,
     pending_nx: usize,
     pending_ny: usize,
     decay_cycles: f64,
-    sim: Simulation,
-    sources: Vec<(usize, usize, SourceHandle)>,
-    ntff_probe: NtffProbeHandle,
-    z_patch: usize,
+    runner: PhasedArraySimulation,
     geometry: Arc<SceneGeometry>,
     is_running: bool,
     auto_stop_on_settle: bool,
@@ -228,31 +100,23 @@ pub struct PhasedArray2dDriver {
 impl PhasedArray2dDriver {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        let spec = PlanarPhasedArraySpec::broadside_4x4();
+        let config = PhasedArrayConfig::broadside_4x4();
         let decay_cycles = DEFAULT_NTFF_DECAY_CYCLES;
         let BuiltPhasedArray {
-            sim,
-            sources,
-            ntff_probe,
-            z_patch,
+            runner,
             geometry,
-        } = build_phased_array_sim(&ctx, &spec, decay_cycles)?;
-        let overlay = SceneOverlay::from_simulation(&sim);
-        let pending_nx = spec.nx_elements;
-        let pending_ny = spec.ny_elements;
-
-        let settle_steps = Self::compute_settle_steps(spec.freq_hz, sim.dt());
+            overlay,
+        } = build_phased_array_sim(&ctx, &config, decay_cycles)?;
+        let pending_nx = runner.config().nx_elements;
+        let pending_ny = runner.config().ny_elements;
+        let settle_steps = Self::compute_settle_steps(runner.config().freq_hz, runner.sim().dt());
 
         Ok(Self {
             ctx,
-            spec,
             pending_nx,
             pending_ny,
             decay_cycles,
-            sim,
-            sources,
-            ntff_probe,
-            z_patch,
+            runner,
             geometry,
             is_running: true,
             auto_stop_on_settle: true,
@@ -277,7 +141,6 @@ impl PhasedArray2dDriver {
         &self.ctx
     }
 
-    /// Keeps a profiler session open while the array is running or waiting on NTFF readbacks.
     fn sync_profile_session(&mut self) {
         let active = self.profile_runs && (self.is_running || !self.pending_ntff.is_empty());
         if !active {
@@ -293,7 +156,7 @@ impl PhasedArray2dDriver {
     }
 
     fn settle_steps(&self) -> usize {
-        Self::compute_settle_steps(self.spec.freq_hz, self.sim.dt())
+        Self::compute_settle_steps(self.runner.config().freq_hz, self.runner.sim().dt())
     }
 
     fn mark_dirty(&mut self) {
@@ -305,33 +168,27 @@ impl PhasedArray2dDriver {
     }
 
     /// Rebuilds the simulation for an `nx × ny` array, replacing the grid on success.
-    fn rebake_array(&mut self, nx: usize, ny: usize) {
-        let mut next_spec = self.spec.clone();
-        next_spec.nx_elements = nx.clamp(2, 6);
-        next_spec.ny_elements = ny.clamp(2, 6);
-        next_spec.label = format!(
+    pub fn rebake_array(&mut self, nx: usize, ny: usize) {
+        let mut next_cfg = self.runner.config().clone();
+        next_cfg.nx_elements = nx.clamp(2, 6);
+        next_cfg.ny_elements = ny.clamp(2, 6);
+        next_cfg.label = format!(
             "{}×{} Planar Patch Array (θ₀ = {:.0}°, φ₀ = {:.0}°)",
-            next_spec.nx_elements,
-            next_spec.ny_elements,
-            next_spec.steer_theta_deg,
-            next_spec.steer_phi_deg
+            next_cfg.nx_elements,
+            next_cfg.ny_elements,
+            next_cfg.steer_theta_deg,
+            next_cfg.steer_phi_deg
         );
-        match build_phased_array_sim(&self.ctx, &next_spec, self.decay_cycles) {
+        match build_phased_array_sim(&self.ctx, &next_cfg, self.decay_cycles) {
             Ok(BuiltPhasedArray {
-                sim,
-                sources,
-                ntff_probe,
-                z_patch,
+                runner,
                 geometry,
+                overlay,
             }) => {
-                self.spec = next_spec;
-                self.pending_nx = self.spec.nx_elements;
-                self.pending_ny = self.spec.ny_elements;
-                self.overlay = SceneOverlay::from_simulation(&sim);
-                self.sim = sim;
-                self.sources = sources;
-                self.ntff_probe = ntff_probe;
-                self.z_patch = z_patch;
+                self.pending_nx = runner.config().nx_elements;
+                self.pending_ny = runner.config().ny_elements;
+                self.overlay = overlay;
+                self.runner = runner;
                 self.geometry = geometry;
                 self.pending_ntff.clear();
                 self.last_ntff_eval_step = 0;
@@ -347,45 +204,34 @@ impl PhasedArray2dDriver {
     }
 
     fn enqueue_ntff_eval(&mut self) {
-        if !self.pending_ntff.is_empty() || self.sim.current_step() == 0 {
+        if !self.pending_ntff.is_empty() || self.runner.sim().current_step() == 0 {
             return;
         }
-        let phi0_rad = self.spec.steer_phi_deg.to_radians();
-        let theta_cut_rad = self.spec.azimuth_cut_theta_deg().to_radians();
+        let phi0_rad = self.runner.config().steer_phi_deg.to_radians();
+        let theta_cut_rad = self.runner.config().azimuth_cut_theta_deg().to_radians();
+        let ntff_probe = self.runner.handles().ntff_probe.clone();
+        let sim = self.runner.sim_mut();
         let mut tickets = Vec::with_capacity(3);
-        if let Ok(t) = self.sim.eval_ntff_full_phi_cut(
-            &self.ntff_probe,
-            phi0_rad,
-            CUT_SAMPLES,
-            Some(&[0]),
-        ) {
+        if let Ok(t) = sim.eval_ntff_full_phi_cut(&ntff_probe, phi0_rad, CUT_SAMPLES, Some(&[0])) {
             tickets.push((Some(t), None));
         }
-        if let Ok(t) = self.sim.eval_ntff_theta_cut(
-            &self.ntff_probe,
-            theta_cut_rad,
-            CUT_SAMPLES,
-            Some(&[0]),
-        ) {
+        if let Ok(t) =
+            sim.eval_ntff_theta_cut(&ntff_probe, theta_cut_rad, CUT_SAMPLES, Some(&[0]))
+        {
             tickets.push((Some(t), None));
         }
-        if let Ok(t) = self.sim.eval_ntff_sphere(
-            &self.ntff_probe,
-            SPHERE_N_THETA,
-            SPHERE_N_PHI,
-            Some(&[0]),
-        ) {
+        if let Ok(t) =
+            sim.eval_ntff_sphere(&ntff_probe, SPHERE_N_THETA, SPHERE_N_PHI, Some(&[0]))
+        {
             tickets.push((Some(t), None));
         }
         if tickets.len() == 3 {
-            self.sim.flush();
+            sim.flush();
             self.pending_ntff = tickets;
-            self.last_ntff_eval_step = self.sim.current_step();
+            self.last_ntff_eval_step = self.runner.sim().current_step();
         }
     }
 
-    /// Collects finished far-field readbacks into the cached cuts and sphere. Returns `true`
-    /// while there is anything to show or wait for.
     fn poll_ntff(&mut self) -> bool {
         if self.pending_ntff.is_empty() {
             return false;
@@ -431,12 +277,12 @@ impl PhasedArray2dDriver {
     }
 
     fn build_plots_and_metrics(&self) -> (PolarPlotData, PolarPlotData, Vec<MetricCheck>) {
-        let phi0_deg = self.spec.steer_phi_deg;
+        let cfg = self.runner.config();
+        let phi0_deg = cfg.steer_phi_deg;
         let phi0_rad = phi0_deg.to_radians();
-        let theta_cut_deg = self.spec.azimuth_cut_theta_deg();
+        let theta_cut_deg = cfg.azimuth_cut_theta_deg();
         let theta_cut_rad = theta_cut_deg.to_radians();
 
-        // Elevation angles [-180, 180] in 2-degree steps (181 points) for theoretical reference
         let default_signed_theta: Vec<f64> = (0..CUT_SAMPLES)
             .map(|i| -180.0 + 360.0 * (i as f64) / ((CUT_SAMPLES - 1) as f64))
             .collect();
@@ -447,7 +293,6 @@ impl PhasedArray2dDriver {
                 let peak_dbi = d_sphere.iter().copied().fold(f64::NEG_INFINITY, f64::max);
                 let peak_ref = if peak_dbi.is_finite() { peak_dbi } else { 12.0 };
 
-                // Full phi cut: first half is +phi0 (theta 0..180), second half is phi0+180 (signed -theta)
                 let elev_d = &ntff.elev_cut.directivity_dbi;
                 let n_elev = ntff.elev_cut.theta_rad.len();
                 let mut signed_pairs: Vec<(f64, f64)> = Vec::with_capacity(n_elev);
@@ -482,18 +327,16 @@ impl PhasedArray2dDriver {
                 (default_signed_theta, None, 12.0, a_ang, None)
             };
 
-        // Theoretical elevation curve at exact same signed angles
         let elev_th_rad: Vec<f64> = elev_angles_deg.iter().map(|a| a.abs().to_radians()).collect();
         let elev_ph_rad: Vec<f64> = elev_angles_deg
             .iter()
             .map(|&a| if a >= 0.0 { phi0_rad } else { phi0_rad + PI })
             .collect();
-        let elev_theory = analytical_cut_dbi(&self.spec, &elev_th_rad, &elev_ph_rad, peak_ref_dbi);
+        let elev_theory = analytical_cut_dbi(cfg, &elev_th_rad, &elev_ph_rad, peak_ref_dbi);
 
-        // Theoretical azimuth curve
         let azim_th_rad = vec![theta_cut_rad; azim_angles_deg.len()];
         let azim_ph_rad: Vec<f64> = azim_angles_deg.iter().map(|&p| p.to_radians()).collect();
-        let azim_theory = analytical_cut_dbi(&self.spec, &azim_th_rad, &azim_ph_rad, peak_ref_dbi);
+        let azim_theory = analytical_cut_dbi(cfg, &azim_th_rad, &azim_ph_rad, peak_ref_dbi);
 
         let mut elev_series = Vec::new();
         if let Some(ref live) = elev_live_dbi {
@@ -555,11 +398,9 @@ impl PhasedArray2dDriver {
             series: azim_series,
         };
 
-        // Compute live vs. theoretical error metrics
         let mut metrics = Vec::new();
         if let (Some(elev_live), Some(azim_live)) = (elev_live_dbi.as_ref(), azim_live_dbi.as_ref())
         {
-            // Upper-hemisphere (-75..+75 deg) elevation peak & RMS/correlation
             let mut live_upper = Vec::new();
             let mut theory_upper = Vec::new();
             let mut peak_theta_live = 0.0_f64;
@@ -578,11 +419,11 @@ impl PhasedArray2dDriver {
                     }
                 }
             }
-            let theta_err = (peak_theta_live - self.spec.steer_theta_deg).abs();
+            let theta_err = (peak_theta_live - cfg.steer_theta_deg).abs();
             metrics.push(MetricCheck {
                 name: "Elevation Peak θ".to_owned(),
                 measured: format!("{peak_theta_live:+.1}°"),
-                expected: format!("{:+.1}°", self.spec.steer_theta_deg),
+                expected: format!("{:+.1}°", cfg.steer_theta_deg),
                 error: format!("{theta_err:.1}°"),
                 status: if theta_err <= 5.0 {
                     MetricStatus::Pass
@@ -591,7 +432,6 @@ impl PhasedArray2dDriver {
                 },
             });
 
-            // Azimuth peak error (meaningful when steered off broadside)
             let mut peak_phi_live = 0.0_f64;
             let mut peak_az_val = f64::NEG_INFINITY;
             for (&ang, &lv) in azim_angles_deg.iter().zip(azim_live.iter()) {
@@ -603,7 +443,7 @@ impl PhasedArray2dDriver {
             if peak_phi_live > 180.0 {
                 peak_phi_live -= 360.0;
             }
-            if self.spec.steer_theta_deg >= 8.0 {
+            if cfg.steer_theta_deg >= 8.0 {
                 let phi_err = wrap_angle_diff_deg(peak_phi_live, phi0_deg);
                 metrics.push(MetricCheck {
                     name: "Azimuth Peak φ".to_owned(),
@@ -640,7 +480,7 @@ impl PhasedArray2dDriver {
                 },
             });
 
-            let corr = pearson_corr(&live_upper, &theory_upper);
+            let corr = pearson_correlation(&live_upper, &theory_upper);
             metrics.push(MetricCheck {
                 name: "Pattern Correlation".to_owned(),
                 measured: format!("{corr:.3}"),
@@ -691,22 +531,20 @@ impl PhasedArray2dDriver {
 
 impl SimSource for PhasedArray2dDriver {
     fn field_data(&self) -> FieldData {
-        self.sim.field_data()
+        self.runner.sim().field_data()
     }
 
     fn status(&self) -> SourceStatus {
+        let cfg = self.runner.config();
         SourceStatus {
             title: format!(
                 "{}×{} 2D Phased Array (θ₀={:.0}°, φ₀={:.0}°)",
-                self.spec.nx_elements,
-                self.spec.ny_elements,
-                self.spec.steer_theta_deg,
-                self.spec.steer_phi_deg
+                cfg.nx_elements, cfg.ny_elements, cfg.steer_theta_deg, cfg.steer_phi_deg
             ),
-            current_step: self.sim.current_step(),
+            current_step: self.runner.sim().current_step(),
             is_running: self.is_running,
-            pml_enabled: self.sim.pml().is_enabled(),
-            grid_size: self.sim.size(),
+            pml_enabled: self.runner.sim().pml().is_enabled(),
+            grid_size: self.runner.sim().size(),
             can_step: true,
             can_reset: true,
             last_error: self.last_error.clone(),
@@ -714,7 +552,7 @@ impl SimSource for PhasedArray2dDriver {
     }
 
     fn suggested_z_slice(&self) -> usize {
-        self.z_patch + 2
+        self.runner.handles().z_patch + 2
     }
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
@@ -737,21 +575,19 @@ impl SimSource for PhasedArray2dDriver {
             .map(|it| ntff.sphere.theta_rad[it * n_phi])
             .collect();
         let phi_rad: Vec<f64> = (0..n_phi).map(|ip| ntff.sphere.phi_rad[ip]).collect();
-        let gs = self.sim.size();
+        let gs = self.runner.sim().size();
+        let cfg = self.runner.config();
         let origin = [
             0.5 * (gs.x as f32),
             0.5 * (gs.y as f32),
-            self.z_patch as f32,
+            self.runner.handles().z_patch as f32,
         ];
         Some(RadiationPattern3D {
             title: format!(
                 "3D Lobe ({}×{}, θ₀={:.0}°, φ₀={:.0}°)",
-                self.spec.nx_elements,
-                self.spec.ny_elements,
-                self.spec.steer_theta_deg,
-                self.spec.steer_phi_deg
+                cfg.nx_elements, cfg.ny_elements, cfg.steer_theta_deg, cfg.steer_phi_deg
             ),
-            freq_hz: self.spec.freq_hz,
+            freq_hz: cfg.freq_hz,
             n_theta,
             n_phi,
             theta_rad,
@@ -780,43 +616,11 @@ impl SimSource for PhasedArray2dDriver {
             return;
         }
         self.sync_profile_session();
-        let dt = self.sim.dt();
-        let omega = 2.0 * PI * self.spec.freq_hz;
-        let t_ramp = RAMP_CYCLES / self.spec.freq_hz;
-        let (beta_x, beta_y) = self.spec.progressive_phases_rad();
-        let wx = self.spec.axis_weights(self.spec.nx_elements);
-        let wy = self.spec.axis_weights(self.spec.ny_elements);
-        let cx = 0.5 * ((self.spec.nx_elements as f64) - 1.0);
-        let cy = 0.5 * ((self.spec.ny_elements as f64) - 1.0);
-        let w_max = wx.iter().copied().fold(1e-12_f64, f64::max)
-            * wy.iter().copied().fold(1e-12_f64, f64::max);
-
-        let mut updates = Vec::with_capacity(self.sources.len());
-        for _ in 0..steps {
-            let step_idx = self.sim.current_step();
-            let t = (step_idx as f64) * dt;
-            let ramp = 0.5 * (1.0 - (PI * (t / t_ramp).min(1.0)).cos());
-
-            updates.clear();
-            for &(mx, my, handle) in &self.sources {
-                let w = (wx[mx] * wy[my]) / w_max;
-                let phase = ((mx as f64) - cx) * beta_x + ((my as f64) - cy) * beta_y;
-                let value = (w * ramp * (omega * t + phase).sin()) as f32;
-                updates.push((handle, value));
-            }
-            if let Err(err) = self.sim.update_sources(&updates) {
-                self.is_running = false;
-                self.last_error = Some(err.to_string());
-                break;
-            }
-            self.sim.step();
-            if let Err(err) = self.sim.sample_probe(&self.ntff_probe) {
-                self.is_running = false;
-                self.last_error = Some(err.to_string());
-                break;
-            }
+        if let Err(err) = self.runner.step_live(steps, RAMP_CYCLES) {
+            self.is_running = false;
+            self.last_error = Some(err);
+            return;
         }
-        self.sim.flush();
 
         let mut settled_now = false;
         if self.auto_stop_on_settle {
@@ -829,7 +633,8 @@ impl SimSource for PhasedArray2dDriver {
 
         if settled_now
             || self
-                .sim
+                .runner
+                .sim()
                 .current_step()
                 .saturating_sub(self.last_ntff_eval_step)
                 >= NTFF_EVAL_STEP_INTERVAL
@@ -839,7 +644,7 @@ impl SimSource for PhasedArray2dDriver {
     }
 
     fn reset(&mut self) {
-        self.sim.reset_fields();
+        self.runner.sim_mut().reset_fields();
         self.pending_ntff.clear();
         self.last_ntff_eval_step = 0;
         self.cached_ntff = None;
@@ -905,50 +710,53 @@ impl PhasedArray2dDriver {
     fn steering_controls_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Live Beam Steering (No Rebake)");
         let mut steering_changed = false;
-        steering_changed |= ui
-            .add(
-                ui::slider(&mut self.spec.steer_theta_deg, 0.0..=60.0)
-                    .text("Elevation θ₀ (°)")
-                    .step_by(1.0),
-            )
-            .changed();
-        steering_changed |= ui
-            .add(
-                ui::slider(&mut self.spec.steer_phi_deg, -180.0..=180.0)
-                    .text("Azimuth φ₀ (°)")
-                    .step_by(1.0),
-            )
-            .changed();
-
-        ui.horizontal(|ui| {
-            ui.label("Taper:");
+        {
+            let cfg = self.runner.config_mut();
             steering_changed |= ui
-                .selectable_value(&mut self.spec.taper, ArrayTaper::Uniform, "Uniform")
+                .add(
+                    ui::slider(&mut cfg.steer_theta_deg, 0.0..=60.0)
+                        .text("Elevation θ₀ (°)")
+                        .step_by(1.0),
+                )
                 .changed();
             steering_changed |= ui
-                .selectable_value(&mut self.spec.taper, ArrayTaper::Binomial, "Binomial")
+                .add(
+                    ui::slider(&mut cfg.steer_phi_deg, -180.0..=180.0)
+                        .text("Azimuth φ₀ (°)")
+                        .step_by(1.0),
+                )
                 .changed();
-        });
 
-        let (bx, by) = self.spec.progressive_phases_rad();
-        ui.small(format!(
-            "Phase shift: βx = {:+.1}°, βy = {:+.1}°",
-            bx.to_degrees(),
-            by.to_degrees()
-        ));
+            ui.horizontal(|ui| {
+                ui.label("Taper:");
+                steering_changed |= ui
+                    .selectable_value(&mut cfg.taper, ArrayTaper::Uniform, "Uniform")
+                    .changed();
+                steering_changed |= ui
+                    .selectable_value(&mut cfg.taper, ArrayTaper::Binomial, "Binomial")
+                    .changed();
+            });
 
-        ui.horizontal(|ui| {
-            if ui.button("Broadside (0°, 0°)").clicked() {
-                self.spec.steer_theta_deg = 0.0;
-                self.spec.steer_phi_deg = 0.0;
-                steering_changed = true;
-            }
-            if ui.button("30°, 45°").clicked() {
-                self.spec.steer_theta_deg = 30.0;
-                self.spec.steer_phi_deg = 45.0;
-                steering_changed = true;
-            }
-        });
+            let (bx, by) = cfg.progressive_phases_rad();
+            ui.small(format!(
+                "Phase shift: βx = {:+.1}°, βy = {:+.1}°",
+                bx.to_degrees(),
+                by.to_degrees()
+            ));
+
+            ui.horizontal(|ui| {
+                if ui.button("Broadside (0°, 0°)").clicked() {
+                    cfg.steer_theta_deg = 0.0;
+                    cfg.steer_phi_deg = 0.0;
+                    steering_changed = true;
+                }
+                if ui.button("30°, 45°").clicked() {
+                    cfg.steer_theta_deg = 30.0;
+                    cfg.steer_phi_deg = 45.0;
+                    steering_changed = true;
+                }
+            });
+        }
         if steering_changed {
             self.mark_dirty();
         }
@@ -1015,8 +823,8 @@ impl PhasedArray2dDriver {
                 };
                 ui.label(format!(
                     "Step: {}  |  dt = {:.3} ps  |  {}",
-                    self.sim.current_step(),
-                    self.sim.dt() * 1e12,
+                    self.runner.sim().current_step(),
+                    self.runner.sim().dt() * 1e12,
                     status_hint
                 ));
 
@@ -1027,8 +835,8 @@ impl PhasedArray2dDriver {
                 ui.heading("Array Geometry (Rebakes Grid)");
                 ui.add(ui::slider(&mut self.pending_nx, 2..=6).text("M (X elements)"));
                 ui.add(ui::slider(&mut self.pending_ny, 2..=6).text("N (Y elements)"));
-                let size_changed = self.pending_nx != self.spec.nx_elements
-                    || self.pending_ny != self.spec.ny_elements;
+                let size_changed = self.pending_nx != self.runner.config().nx_elements
+                    || self.pending_ny != self.runner.config().ny_elements;
                 if ui
                     .add_enabled(
                         size_changed,
@@ -1041,13 +849,13 @@ impl PhasedArray2dDriver {
                 {
                     self.rebake_array(self.pending_nx, self.pending_ny);
                 }
-                let gs = self.sim.size();
+                let gs = self.runner.sim().size();
                 ui.small(format!(
                     "Grid: {}×{}×{}  |  f₀ = {:.1} GHz  |  Leaky NTFF τ = {:.1} cycles",
                     gs.x,
                     gs.y,
                     gs.z,
-                    self.spec.freq_hz * 1e-9,
+                    self.runner.config().freq_hz * 1e-9,
                     self.decay_cycles
                 ));
             });
@@ -1090,7 +898,7 @@ impl PhasedArray2dDriver {
         let (elev_plot, azim_plot, _) = self.build_plots_and_metrics();
         ui.horizontal(|ui| {
             ui::tab_strip(
-                ui, 
+                ui,
                 "polar_plots_tab_strip",
                 ["Elevation", "Azimuth"],
                 &mut self.selected_plot_index,

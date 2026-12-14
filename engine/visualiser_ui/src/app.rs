@@ -26,7 +26,7 @@ pub const GALLERY_SHORTCUT: egui::KeyboardShortcut = egui::KeyboardShortcut::new
 ///
 /// Generic over any [`WorkbenchPage`] (e.g., `page_remote::RemoteViewer` for live Python/Rust
 /// simulations, `page_tests::scenario_ui::ScenarioDriver` for the validation workbench, or
-/// `page_phased_array_2d::PhasedArray2dDriver`). Contains no windowing (`winit`), threading
+/// `phased_array_2d::PhasedArray2dDriver`). Contains no windowing (`winit`), threading
 /// (`std::thread`), or async runtime dependencies, so the same struct works in a native desktop
 /// host, an `eframe` app, or a `wasm32` canvas.
 pub struct VisualiserUi<D: WorkbenchPage> {

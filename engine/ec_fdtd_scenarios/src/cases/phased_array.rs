@@ -42,11 +42,7 @@ const ARRAY_SPHERE_N_THETA: usize = 49;
 const ARRAY_SPHERE_N_PHI: usize = 97;
 
 /// Amplitude taper preset for editing in the visualiser UI.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ArrayTaper {
-    Uniform,
-    Binomial,
-}
+pub use rf_math::ArrayTaper;
 
 /// Editable specification for a Uniform Linear Phased Array (ULA) in free space.
 #[derive(Clone, Debug, PartialEq)]

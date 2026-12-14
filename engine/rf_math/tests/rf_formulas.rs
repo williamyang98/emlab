@@ -211,3 +211,32 @@ fn tdr_step_impedance_reads_matched_short_and_stepped_loads() {
     let (_, z) = tdr_step_impedance(&pulse, &delayed(-1.0, 50), 50.0);
     assert!(z[300] > 0.0 && z[300] < 0.1);
 }
+
+#[test]
+fn balanis_planar_array_and_patch_formulas_match_textbook_identities() {
+    use rf_math::{
+        ArrayTaper, array_taper_weights, pearson_correlation, planar_array_factor_power,
+        planar_array_progressive_phases, rectangular_patch_element_factor_power,
+        wrap_angle_diff_deg,
+    };
+
+    assert_eq!(array_taper_weights(4, ArrayTaper::Uniform), vec![1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(array_taper_weights(4, ArrayTaper::Binomial), vec![1.0, 3.0, 3.0, 1.0]);
+
+    // Steered planar array factor must attain its exact maximum (sum(wx)*sum(wy))^2 at (theta_0, phi_0)
+    let k0 = 2.0 * std::f64::consts::PI / 0.03;
+    let d = 0.015;
+    let th0 = 30.0_f64.to_radians();
+    let ph0 = 45.0_f64.to_radians();
+    let (bx, by) = planar_array_progressive_phases(k0, d, d, th0, ph0);
+    let w = array_taper_weights(4, ArrayTaper::Uniform);
+    let af_peak = planar_array_factor_power(d, d, k0, bx, by, &w, &w, th0, ph0);
+    assert!((af_peak - 256.0).abs() < 1e-9, "got {af_peak}");
+
+    // Patch element factor is 1.0 at broadside (theta = 0) and 0.0 in the lower hemisphere
+    assert!((rectangular_patch_element_factor_power(7.5e-3, 9.0e-3, k0, 0.0, 0.0) - 1.0).abs() < 1e-12);
+    assert_eq!(rectangular_patch_element_factor_power(7.5e-3, 9.0e-3, k0, std::f64::consts::PI, 0.0), 0.0);
+
+    assert!((pearson_correlation(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]) - 1.0).abs() < 1e-12);
+    assert!((wrap_angle_diff_deg(350.0, 10.0) - 20.0).abs() < 1e-12);
+}
