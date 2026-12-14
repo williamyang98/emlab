@@ -70,7 +70,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             geometry_inspector: GeometryInspector::default(),
             view,
             layouts: Vec::new(),
-            steps_per_frame: 16,
+            steps_per_frame: 64,
             overlay_visibility: OverlayVisibility::default(),
             profiler: SharedProfiler::default(),
             profiler_managed_by_host: false,
