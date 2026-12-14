@@ -1090,10 +1090,32 @@ impl Via3dDriver {
                         }
                         ui.add_space(6.0);
 
-                        // Top View (X–Y) on top, Side View (X–Z) on bottom
+                        // Compact coloured-accent 4-layer stackup summary + Top & Side diagrams
                         egui::ScrollArea::vertical()
                             .id_salt("via_3d:diagrams_scroll")
                             .show(ui, |ui| {
+                                let pcb = pcb_stackup::ui::PcbMaterialPalette::of_ui(ui);
+                                let layers = [
+                                    ("L1:", "Signal (Entry)", "Dp", pcb.copper_signal),
+                                    ("L2:", "Ground Plane", "Ra", pcb.copper_plane),
+                                    ("L3:", "Ground Plane", "Ra", pcb.copper_plane),
+                                    ("L4:", "Signal (Exit)", "Dp", pcb.copper_signal),
+                                ];
+                                for (idx_lbl, role, sym, accent) in layers {
+                                    pcb_stackup::ui::stackup_layer_row(
+                                        ui,
+                                        accent,
+                                        false,
+                                        |ui| {
+                                            ui.weak(idx_lbl);
+                                            ui.label(role);
+                                        },
+                                        |ui| {
+                                            ui.weak(sym);
+                                        },
+                                    );
+                                }
+                                ui.add_space(6.0);
                                 via_top_diagram_ui(
                                     ui,
                                     &self.draft_config,

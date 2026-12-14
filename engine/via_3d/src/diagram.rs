@@ -7,7 +7,8 @@
 use std::f64::consts::PI;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
-use pcb_stackup::LengthUnit;
+use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
+use visualiser_ui::ui::Palette;
 
 use crate::{ViaConfig, ViaTopology};
 
@@ -19,56 +20,39 @@ pub fn via_top_diagram_ui(
     show_numeric: bool,
 ) {
     let avail = ui.available_size();
-    let desired = Vec2::new(avail.x.max(200.0), avail.y.clamp(165.0, 215.0));
+    let desired = Vec2::new(avail.x.max(200.0), avail.y.clamp(180.0, 225.0));
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
-    let dark = ui.visuals().dark_mode;
+    let pal = Palette::of_ui(ui);
+    let pcb = PcbMaterialPalette::of_ui(ui);
 
-    let bg = if dark {
-        Color32::from_rgb(22, 25, 31)
-    } else {
-        Color32::from_rgb(252, 253, 254)
-    };
-    let ink = if dark {
-        Color32::from_rgb(232, 236, 242)
-    } else {
-        Color32::from_rgb(24, 28, 34)
-    };
-    let border_col = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    let core_fill = if dark {
-        Color32::from_rgb(56, 134, 48)
-    } else {
-        Color32::from_rgb(122, 230, 56)
-    };
-    let plane_fill = if dark {
-        Color32::from_rgb(168, 132, 42)
-    } else {
-        Color32::from_rgb(226, 186, 56)
-    };
-    let cu_fill = if dark {
-        Color32::from_rgb(235, 190, 58)
-    } else {
-        Color32::from_rgb(240, 200, 56)
-    };
-    let cu_stroke = if dark {
-        Color32::from_rgb(120, 86, 16)
-    } else {
-        Color32::from_rgb(132, 92, 14)
-    };
+    let bg = pal.well;
+    let ink = pal.text;
+    let border_col = pal.border;
+    let core_fill = pcb.core;
+    let cu_fill = pcb.copper_signal;
+    let plane_cu = pcb.copper_plane;
+    let cu_stroke = pcb.copper_stroke;
 
-    painter.rect_filled(rect, 5.0, bg);
-    painter.rect_stroke(rect, 5.0, Stroke::new(0.8, border_col), StrokeKind::Inside);
+    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, border_col), StrokeKind::Inside);
 
-    // Corner label
+    // Header row (kept cleanly above board_box)
     painter.text(
-        Pos2::new(rect.left() + 8.0, rect.top() + 8.0),
+        Pos2::new(rect.left() + 8.0, rect.top() + 6.0),
         Align2::LEFT_TOP,
         "Top View (X–Y)",
-        FontId::proportional(11.0),
-        ui.visuals().weak_text_color(),
+        FontId::proportional(10.5),
+        pal.text_muted,
     );
 
-    let center = rect.center();
+    let top_header_h = 22.0;
+    let bot_footer_h = if config.is_differential() { 18.0 } else { 10.0 };
+    let board_box = Rect::from_min_max(
+        Pos2::new(rect.left() + 10.0, rect.top() + top_header_h),
+        Pos2::new(rect.right() - 10.0, rect.bottom() - bot_footer_h),
+    );
+    let center = board_box.center();
     let half_p_m = 0.5 * config.via_pitch_m().unwrap_or(0.0);
     let dogbone_dx_m = config.dogbone_dx_m().unwrap_or(0.0);
     let radial_m = config
@@ -83,21 +67,17 @@ pub fn via_top_diagram_ui(
         .max(0.5e-3);
     let max_y_m = half_p_m + radial_m;
     let max_x_m = radial_m.max(dogbone_dx_m + 0.5 * config.pad_diameter_m + 0.2e-3);
-    let px_per_m_y = ((rect.height() * 0.39).max(32.0) as f64) / max_y_m;
-    let px_per_m_x = ((rect.width() * 0.36).max(32.0) as f64) / max_x_m;
+    let px_per_m_y = ((board_box.height() * 0.42).max(28.0) as f64) / max_y_m;
+    let px_per_m_x = ((board_box.width() * 0.36).max(28.0) as f64) / max_x_m;
     let px_per_m = px_per_m_y.min(px_per_m_x);
-    let max_px = (rect.width().min(rect.height()) * 0.42).max(32.0);
+    let max_px = (board_box.width().min(board_box.height()) * 0.45).max(28.0);
 
-    let board_box = Rect::from_center_size(
-        center,
-        Vec2::new((rect.width() - 24.0).max(80.0), (rect.height() - 28.0).max(80.0)),
-    );
     // Subtle ground plane background with antipad cutout(s) showing core dielectric
-    painter.rect_filled(board_box, 3.0, plane_fill.gamma_multiply(0.32));
+    painter.rect_filled(board_box, 3.0, pcb.plane_top_flood);
     painter.rect_stroke(
         board_box,
         3.0,
-        Stroke::new(0.7, cu_stroke.gamma_multiply(0.45)),
+        Stroke::new(0.8, cu_stroke.gamma_multiply(0.55)),
         StrokeKind::Inside,
     );
 
@@ -278,9 +258,9 @@ pub fn via_top_diagram_ui(
 
         let invalid = config.validate().is_err();
         let rod_col = if invalid {
-            Color32::from_rgb(220, 62, 62)
+            pal.fail
         } else {
-            cu_fill
+            plane_cu
         };
 
         for (dx, dy) in config.stitching_rod_positions_rel() {
@@ -364,14 +344,14 @@ pub fn via_top_diagram_ui(
         );
     }
 
-    // Barrel radius label top-right
+    // Barrel radius label top-right (in header row, cleanly above board_box)
     let rb_lbl = if show_numeric {
         format!("Rb {}", unit.format(config.barrel_radius_m))
     } else {
         "Rb".to_owned()
     };
     painter.text(
-        Pos2::new(rect.right() - 8.0, rect.top() + 8.0),
+        Pos2::new(rect.right() - 8.0, rect.top() + 6.0),
         Align2::RIGHT_TOP,
         rb_lbl,
         FontId::proportional(10.5),
@@ -387,45 +367,25 @@ pub fn via_side_diagram_ui(
     show_numeric: bool,
 ) {
     let avail = ui.available_size();
-    let desired = Vec2::new(avail.x.max(200.0), avail.y.clamp(195.0, 260.0));
+    let desired = Vec2::new(avail.x.max(200.0), avail.y.clamp(245.0, 310.0));
     let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
     let painter = ui.painter_at(rect);
-    let dark = ui.visuals().dark_mode;
+    let pal = Palette::of_ui(ui);
+    let pcb = PcbMaterialPalette::of_ui(ui);
 
-    let bg = if dark {
-        Color32::from_rgb(22, 25, 31)
-    } else {
-        Color32::from_rgb(252, 253, 254)
-    };
-    let ink = if dark {
-        Color32::from_rgb(232, 236, 242)
-    } else {
-        Color32::from_rgb(24, 28, 34)
-    };
-    let border_col = ui.visuals().widgets.noninteractive.bg_stroke.color;
-    let prepreg_fill = if dark {
-        Color32::from_rgb(72, 152, 60)
-    } else {
-        Color32::from_rgb(148, 238, 84)
-    };
-    let core_fill = if dark {
-        Color32::from_rgb(56, 134, 48)
-    } else {
-        Color32::from_rgb(122, 230, 56)
-    };
-    let cu_fill = if dark {
-        Color32::from_rgb(235, 190, 58)
-    } else {
-        Color32::from_rgb(240, 200, 56)
-    };
-    let cu_stroke = if dark {
-        Color32::from_rgb(120, 86, 16)
-    } else {
-        Color32::from_rgb(132, 92, 14)
-    };
+    let bg = pal.well;
+    let ink = pal.text;
+    let witness_col = pal.text_muted;
+    let border_col = pal.border;
+    let prepreg_fill = pcb.prepreg;
+    let core_fill = pcb.core;
+    let antipad_fill = pcb.antipad_fill;
+    let cu_fill = pcb.copper_signal;
+    let plane_fill = pcb.copper_plane;
+    let cu_stroke = pcb.copper_stroke;
 
-    painter.rect_filled(rect, 5.0, bg);
-    painter.rect_stroke(rect, 5.0, Stroke::new(0.8, border_col), StrokeKind::Inside);
+    painter.rect_filled(rect, 4.0, bg);
+    painter.rect_stroke(rect, 4.0, Stroke::new(1.0, border_col), StrokeKind::Inside);
 
     let is_diff = config.is_differential();
     painter.text(
@@ -436,14 +396,14 @@ pub fn via_side_diagram_ui(
         } else {
             "Side View (X–Z)"
         },
-        FontId::proportional(11.0),
-        ui.visuals().weak_text_color(),
+        FontId::proportional(10.5),
+        pal.text_muted,
     );
 
     let left_m = if show_numeric { 68.0 } else { 44.0 };
     let right_m = 14.0;
-    let top_m = 26.0;
-    let bot_m = 22.0;
+    let top_m = 24.0;
+    let bot_m = if config.stitching.is_some() { 68.0 } else { 52.0 };
 
     let board = Rect::from_min_max(
         Pos2::new(rect.left() + left_m, rect.top() + top_m),
@@ -498,20 +458,20 @@ pub fn via_side_diagram_ui(
     painter.rect_filled(core_rect, 0.0, core_fill);
     painter.rect_filled(bot_prep, 0.0, prepreg_fill);
 
-    // Fill antipad gaps on L2 and L3 with core dielectric so cutouts are obvious
+    // Fill antipad gaps on L2 and L3 with lighter resin fill so cutouts are unmistakable
     let l2_band = Rect::from_min_max(Pos2::new(board.left(), y_l2_top), Pos2::new(board.right(), y_l2_bot));
     let l3_band = Rect::from_min_max(Pos2::new(board.left(), y_l3_top), Pos2::new(board.right(), y_l3_bot));
-    painter.rect_filled(l2_band, 0.0, core_fill);
-    painter.rect_filled(l3_band, 0.0, core_fill);
+    painter.rect_filled(l2_band, 0.0, antipad_fill);
+    painter.rect_filled(l3_band, 0.0, antipad_fill);
 
-    // 2. L2 and L3 GND planes (with antipad cutout(s))
+    // 2. L2 and L3 GND planes (with antipad cutout(s), using ground plane bronze-gold)
     let outer_ra_px = (half_p_px + ra_px).min(board.width() * 0.42);
     for (yt, yb) in [(y_l2_top, y_l2_bot), (y_l3_top, y_l3_bot)] {
         let left_gnd = Rect::from_min_max(Pos2::new(board.left(), yt), Pos2::new(cx - outer_ra_px, yb));
         let right_gnd = Rect::from_min_max(Pos2::new(cx + outer_ra_px, yt), Pos2::new(board.right(), yb));
         for g in [left_gnd, right_gnd] {
             if g.width() > 1.0 {
-                painter.rect_filled(g, 0.0, cu_fill);
+                painter.rect_filled(g, 0.0, plane_fill);
                 painter.rect_stroke(g, 0.0, Stroke::new(0.9, cu_stroke), StrokeKind::Inside);
             }
         }
@@ -521,7 +481,7 @@ pub fn via_side_diagram_ui(
                 Pos2::new(cx - (half_p_px - ra_px), yt),
                 Pos2::new(cx + (half_p_px - ra_px), yb),
             );
-            painter.rect_filled(mid_gnd, 0.0, cu_fill);
+            painter.rect_filled(mid_gnd, 0.0, plane_fill);
             painter.rect_stroke(mid_gnd, 0.0, Stroke::new(0.9, cu_stroke), StrokeKind::Inside);
         }
     }
@@ -546,16 +506,18 @@ pub fn via_side_diagram_ui(
     }
 
     // 4. Stitching via rods (connecting L2 to L3 at outer ±(half_p + Rc))
+    let mut rc_outer_px: Option<f32> = None;
     if let Some(cage) = config.stitching {
         let rc_px = ((cage.cage_radius_m * px_per_m) as f32).clamp(rb_px + 6.0, board.width() * 0.44 - half_p_px);
         let rr_px = ((cage.rod_radius_m * px_per_m) as f32).clamp(2.5, 8.0);
+        rc_outer_px = Some(half_p_px + rc_px);
         for side in [-1.0_f32, 1.0_f32] {
             let rx = cx + side * (half_p_px + rc_px);
             let rod = Rect::from_min_max(
                 Pos2::new(rx - rr_px, y_l2_top),
                 Pos2::new(rx + rr_px, y_l3_bot),
             );
-            painter.rect_filled(rod, 0.5, cu_fill);
+            painter.rect_filled(rod, 0.5, plane_fill);
             painter.rect_stroke(rod, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
         }
     }
@@ -585,11 +547,7 @@ pub fn via_side_diagram_ui(
     }
 
     // 6. Dielectric ER labels inside Prepreg and Core
-    let er_col = if dark {
-        Color32::from_rgb(235, 248, 235)
-    } else {
-        Color32::from_rgb(14, 24, 14)
-    };
+    let er_col = pcb.on_dielectric_text;
     let erp_lbl = if show_numeric {
         format!("εr {:.2}", config.prepreg_er)
     } else {
@@ -604,14 +562,14 @@ pub fn via_side_diagram_ui(
         Pos2::new(board.left() + 6.0, top_prep.center().y),
         Align2::LEFT_CENTER,
         erp_lbl,
-        FontId::proportional(11.0),
+        FontId::proportional(10.5),
         er_col,
     );
     painter.text(
         Pos2::new(board.left() + 6.0, core_rect.center().y),
         Align2::LEFT_CENTER,
         erc_lbl,
-        FontId::proportional(11.5),
+        FontId::proportional(10.5),
         er_col,
     );
 
@@ -630,14 +588,128 @@ pub fn via_side_diagram_ui(
     draw_v_dim(&painter, dim_x, y_l1_bot, y_l2_top, &hp_lbl, ink);
     draw_v_dim(&painter, dim_x, y_l2_bot, y_l3_top, &hc_lbl, ink);
 
-    // Layer name tags on the right side
-    let tag_col = ui.visuals().weak_text_color();
+    // 8. Bottom horizontal dimension callouts with dashed witness lines, arrowheads & masked labels
+    let mut callouts: Vec<(f32, String, f32)> = Vec::new();
+    if !is_diff {
+        callouts.push((
+            rb_px,
+            if show_numeric {
+                unit.format(2.0 * config.barrel_radius_m)
+            } else {
+                "2Rb".to_owned()
+            },
+            14.0,
+        ));
+        callouts.push((
+            pad_r_px,
+            if show_numeric {
+                unit.format(config.pad_diameter_m)
+            } else {
+                "Dp".to_owned()
+            },
+            29.0,
+        ));
+        callouts.push((
+            outer_ra_px,
+            if show_numeric {
+                unit.format(2.0 * config.antipad_radius_m)
+            } else {
+                "2Ra".to_owned()
+            },
+            44.0,
+        ));
+        if let Some(rc_px) = rc_outer_px
+            && let Some(cage) = config.stitching
+        {
+            callouts.push((
+                rc_px,
+                if show_numeric {
+                    unit.format(2.0 * cage.cage_radius_m)
+                } else {
+                    "2Rc".to_owned()
+                },
+                59.0,
+            ));
+        }
+    } else {
+        callouts.push((
+            half_p_px,
+            if show_numeric {
+                unit.format(config.via_pitch_m().unwrap_or(0.0))
+            } else {
+                "P".to_owned()
+            },
+            16.0,
+        ));
+        callouts.push((
+            outer_ra_px,
+            if show_numeric {
+                format!("Ra {}", unit.format(config.antipad_radius_m))
+            } else {
+                "P + 2Ra".to_owned()
+            },
+            34.0,
+        ));
+        if let Some(rc_px) = rc_outer_px
+            && let Some(cage) = config.stitching
+        {
+            callouts.push((
+                rc_px,
+                if show_numeric {
+                    format!("Rc {}", unit.format(cage.cage_radius_m))
+                } else {
+                    "P + 2Rc".to_owned()
+                },
+                52.0,
+            ));
+        }
+    }
+
+    let dim_stroke = Stroke::new(1.0, ink);
+    let dash_stroke = Stroke::new(0.8, visualiser_ui::ui::with_alpha(witness_col, 150));
+    let callout_font = FontId::proportional(9.5);
+    for (half_span, label, dy) in callouts {
+        if half_span < 3.0 {
+            continue;
+        }
+        let y = y_l4_bot + dy;
+        let xl = cx - half_span;
+        let xr = cx + half_span;
+        for x in [xl, xr] {
+            let mut wy = y_l4_bot + 2.0;
+            while wy < y {
+                let wy_end = (wy + 3.0).min(y);
+                painter.line_segment([Pos2::new(x, wy), Pos2::new(x, wy_end)], dash_stroke);
+                wy += 5.5;
+            }
+        }
+        painter.line_segment([Pos2::new(xl, y), Pos2::new(xr, y)], dim_stroke);
+        let ah = 3.5_f32;
+        painter.line_segment([Pos2::new(xl, y), Pos2::new(xl + ah, y - ah * 0.6)], dim_stroke);
+        painter.line_segment([Pos2::new(xl, y), Pos2::new(xl + ah, y + ah * 0.6)], dim_stroke);
+        painter.line_segment([Pos2::new(xr, y), Pos2::new(xr - ah, y - ah * 0.6)], dim_stroke);
+        painter.line_segment([Pos2::new(xr, y), Pos2::new(xr - ah, y + ah * 0.6)], dim_stroke);
+
+        let galley = painter.layout_no_wrap(label, callout_font.clone(), ink);
+        let bg_rect = Rect::from_center_size(
+            Pos2::new(cx, y),
+            Vec2::new(galley.size().x + 6.0, galley.size().y + 2.0),
+        );
+        painter.rect_filled(bg_rect, 2.0, bg);
+        painter.galley(
+            Pos2::new(cx - 0.5 * galley.size().x, y - 0.5 * galley.size().y),
+            galley,
+            ink,
+        );
+    }
+
+    // Layer transition tag top-right
     painter.text(
-        Pos2::new(board.right() - 4.0, y_l1_top - 6.0),
-        Align2::RIGHT_BOTTOM,
+        Pos2::new(rect.right() - 8.0, rect.top() + 6.0),
+        Align2::RIGHT_TOP,
         "L1 → L4",
-        FontId::monospace(9.5),
-        tag_col,
+        FontId::proportional(10.0),
+        pal.text_muted,
     );
 }
 

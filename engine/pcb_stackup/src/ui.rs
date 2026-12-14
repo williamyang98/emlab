@@ -12,6 +12,125 @@ use crate::model::{
     LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 
+/// Canonical PCB material colour palette shared by all 2D/3D schematics and stackup layer-row
+/// accent bars (`transmission_line_2d`, `transmission_line_3d`, `single_ended_via_side_2d`,
+/// `via_3d`, and future PCB pages).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PcbMaterialPalette {
+    /// Active signal copper (traces, via barrel walls, signal pads).
+    pub copper_signal: Color32,
+    /// Reference / ground planes and stitching vias (distinct from active signal copper).
+    pub copper_plane: Color32,
+    /// Unused / floating copper layers.
+    pub copper_unused: Color32,
+    /// Crisp outline stroke around copper shapes.
+    pub copper_stroke: Color32,
+    /// Core / primary substrate dielectric.
+    pub core: Color32,
+    /// Prepreg / alternating substrate dielectric.
+    pub prepreg: Color32,
+    /// Resin/prepreg fill inside antipad cutouts on inner plane layers.
+    pub antipad_fill: Color32,
+    /// Via barrel fill (`ERB`, e.g. epoxy plug / air) — visually distinct from board dielectrics.
+    pub barrel_fill: Color32,
+    /// Top / bottom solder mask.
+    pub soldermask: Color32,
+    /// Conformal solder mask band surrounding surface copper layers.
+    pub soldermask_copper: Color32,
+    /// Translucent ground-plane flood for top-down X–Y PCB views.
+    pub plane_top_flood: Color32,
+    /// High-contrast text colour over core/prepreg/barrel-fill green regions.
+    pub on_dielectric_text: Color32,
+}
+
+impl PcbMaterialPalette {
+    pub const LIGHT: Self = Self {
+        copper_signal: Color32::from_rgb(232, 184, 42),
+        copper_plane: Color32::from_rgb(212, 160, 32),
+        copper_unused: Color32::from_rgb(184, 152, 82),
+        copper_stroke: Color32::from_rgb(148, 106, 14),
+        core: Color32::from_rgb(84, 194, 52),
+        prepreg: Color32::from_rgb(108, 212, 72),
+        antipad_fill: Color32::from_rgb(138, 218, 102),
+        barrel_fill: Color32::from_rgb(166, 230, 146),
+        soldermask: Color32::from_rgb(16, 132, 28),
+        soldermask_copper: Color32::from_rgb(38, 152, 46),
+        plane_top_flood: Color32::from_rgba_unmultiplied_const(212, 160, 32, 82),
+        on_dielectric_text: Color32::from_rgb(15, 23, 42),
+    };
+
+    pub const DARK: Self = Self {
+        copper_signal: Color32::from_rgb(235, 191, 58),
+        copper_plane: Color32::from_rgb(194, 147, 40),
+        copper_unused: Color32::from_rgb(154, 130, 76),
+        copper_stroke: Color32::from_rgb(120, 86, 16),
+        core: Color32::from_rgb(61, 142, 52),
+        prepreg: Color32::from_rgb(75, 158, 62),
+        antipad_fill: Color32::from_rgb(90, 168, 78),
+        barrel_fill: Color32::from_rgb(110, 181, 104),
+        soldermask: Color32::from_rgb(22, 104, 36),
+        soldermask_copper: Color32::from_rgb(34, 120, 48),
+        plane_top_flood: Color32::from_rgba_unmultiplied_const(194, 147, 40, 76),
+        on_dielectric_text: Color32::from_rgb(235, 248, 235),
+    };
+
+    #[inline]
+    pub const fn of(dark_mode: bool) -> &'static Self {
+        if dark_mode { &Self::DARK } else { &Self::LIGHT }
+    }
+
+    #[inline]
+    pub fn of_ui(ui: &egui::Ui) -> &'static Self {
+        Self::of(ui.visuals().dark_mode)
+    }
+}
+
+/// Renders a standardised stackup layer row with a 6×16 px coloured material accent bar on the
+/// left, matching `compact_stackup_list_ui`.
+///
+/// Returns `true` if the accent bar was clicked.
+pub fn stackup_layer_row(
+    ui: &mut egui::Ui,
+    accent: Color32,
+    is_selected: bool,
+    add_left: impl FnOnce(&mut egui::Ui),
+    add_right: impl FnOnce(&mut egui::Ui),
+) -> bool {
+    let fill = if is_selected {
+        ui.visuals().selection.bg_fill.gamma_multiply(0.28)
+    } else {
+        ui.visuals().extreme_bg_color
+    };
+    let stroke = if is_selected {
+        Stroke::new(1.0, ui.visuals().selection.stroke.color)
+    } else {
+        Stroke::new(0.8, ui.visuals().widgets.noninteractive.bg_stroke.color)
+    };
+    let mut accent_clicked = false;
+    egui::Frame::new()
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(4.0)
+        .inner_margin(egui::Margin::symmetric(6, 3))
+        .show(ui, |ui| {
+            egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    let (swatch_rect, swatch_resp) =
+                        ui.allocate_exact_size(Vec2::new(6.0, 16.0), Sense::click());
+                    ui.painter().rect_filled(swatch_rect, 2.0, accent);
+                    if swatch_resp.clicked() {
+                        accent_clicked = true;
+                    }
+                    add_left(ui);
+                },
+                add_right,
+            );
+        });
+    ui.add_space(2.0);
+    accent_clicked
+}
+
 /// Optional coplanar guard + stitching via schematic details for [`DiagramOverlay`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagramGuard {
@@ -202,92 +321,66 @@ pub fn compact_stackup_list_ui(
             "—".to_owned()
         };
 
-        let fill = if is_selected {
-            ui.visuals().selection.bg_fill.gamma_multiply(0.28)
-        } else {
-            ui.visuals().extreme_bg_color
-        };
-        let stroke = if is_selected {
-            Stroke::new(1.0, ui.visuals().selection.stroke.color)
-        } else {
-            Stroke::new(0.8, ui.visuals().widgets.noninteractive.bg_stroke.color)
-        };
+        let accent_clicked = stackup_layer_row(
+            ui,
+            swatch,
+            is_selected,
+            |ui| {
+                let prefix = format!("L{idx}:");
+                if ui
+                    .selectable_label(is_selected, egui::RichText::new(prefix).weak())
+                    .clicked()
+                {
+                    *selected_layer = Some(idx);
+                }
 
-        egui::Frame::new()
-            .fill(fill)
-            .stroke(stroke)
-            .corner_radius(4.0)
-            .inner_margin(egui::Margin::symmetric(6, 3))
-            .show(ui, |ui| {
-                egui::Sides::new().shrink_left().show(
-                    ui,
-                    |ui| {
-                        let (swatch_rect, swatch_resp) =
-                            ui.allocate_exact_size(Vec2::new(6.0, 16.0), Sense::click());
-                        ui.painter().rect_filled(swatch_rect, 2.0, swatch);
-                        if swatch_resp.clicked() {
-                            *selected_layer = Some(idx);
+                let mut cur_type = CompactLayerType::from_kind(&stackup.layers[idx].kind);
+                let combo_w = (ui.available_width() - 4.0).clamp(80.0, 180.0);
+                egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
+                    .width(combo_w)
+                    .selected_text(cur_type.label())
+                    .show_ui(ui, |ui| {
+                        for &t in &CompactLayerType::ALL {
+                            if ui.selectable_value(&mut cur_type, t, t.label()).changed() {
+                                t.apply_to(&mut stackup.layers[idx]);
+                                resp.changed = true;
+                                *selected_layer = Some(idx);
+                            }
                         }
-
-                        let prefix = format!("L{idx}:");
-                        if ui
-                            .selectable_label(
-                                is_selected,
-                                egui::RichText::new(prefix).monospace().small().weak(),
-                            )
-                            .clicked()
-                        {
-                            *selected_layer = Some(idx);
-                        }
-
-                        let mut cur_type = CompactLayerType::from_kind(&stackup.layers[idx].kind);
-                        let combo_w = (ui.available_width() - 4.0).clamp(80.0, 180.0);
-                        egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
-                            .width(combo_w)
-                            .selected_text(cur_type.label())
-                            .show_ui(ui, |ui| {
-                                for &t in &CompactLayerType::ALL {
-                                    if ui.selectable_value(&mut cur_type, t, t.label()).changed() {
-                                        t.apply_to(&mut stackup.layers[idx]);
-                                        resp.changed = true;
-                                        *selected_layer = Some(idx);
-                                    }
-                                }
-                            });
-                    },
-                    |ui| {
-                        ui.spacing_mut().item_spacing.x = 3.0;
-                        ui.add_sized(
-                            [42.0, 18.0],
-                            egui::Label::new(
-                                egui::RichText::new(sym_tag).monospace().small().weak(),
-                            ),
-                        );
-                        if ui
-                            .add_enabled(idx > 0, egui::Button::new("↑").small())
-                            .on_hover_text("Move up")
-                            .clicked()
-                        {
-                            pending_move_up = Some(idx);
-                        }
-                        if ui
-                            .add_enabled(idx + 1 < layer_count, egui::Button::new("↓").small())
-                            .on_hover_text("Move down")
-                            .clicked()
-                        {
-                            pending_move_down = Some(idx);
-                        }
-                        if ui
-                            .add_enabled(layer_count > 1, egui::Button::new("×").small())
-                            .on_hover_text("Remove layer")
-                            .clicked()
-                        {
-                            pending_delete = Some(idx);
-                        }
-                    },
+                    });
+            },
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                ui.add_sized(
+                    [44.0, 18.0],
+                    egui::Label::new(egui::RichText::new(sym_tag).weak()),
                 );
-            });
-        ui.add_space(2.0);
+                if ui
+                    .add_enabled(idx > 0, egui::Button::new("↑").small())
+                    .on_hover_text("Move up")
+                    .clicked()
+                {
+                    pending_move_up = Some(idx);
+                }
+                if ui
+                    .add_enabled(idx + 1 < layer_count, egui::Button::new("↓").small())
+                    .on_hover_text("Move down")
+                    .clicked()
+                {
+                    pending_move_down = Some(idx);
+                }
+                if ui
+                    .add_enabled(layer_count > 1, egui::Button::new("×").small())
+                    .on_hover_text("Remove layer")
+                    .clicked()
+                {
+                    pending_delete = Some(idx);
+                }
+            },
+        );
+        if accent_clicked {
+            *selected_layer = Some(idx);
+        }
     }
 
     // Apply structural edits after iteration
@@ -1541,23 +1634,22 @@ fn draw_h_arrow_dimension(
 }
 
 fn dielectric_fill(kind: DielectricKind, dark: bool) -> Color32 {
-    match (kind, dark) {
-        (DielectricKind::Core, true) => Color32::from_rgb(56, 134, 48),
-        (DielectricKind::Core, false) => Color32::from_rgb(122, 230, 56),
-        (DielectricKind::Prepreg, true) => Color32::from_rgb(72, 152, 60),
-        (DielectricKind::Prepreg, false) => Color32::from_rgb(148, 238, 84),
-        (DielectricKind::SolderMask, true) => Color32::from_rgb(18, 118, 38),
-        (DielectricKind::SolderMask, false) => Color32::from_rgb(14, 158, 22),
+    let pal = PcbMaterialPalette::of(dark);
+    match kind {
+        DielectricKind::Core => pal.core,
+        DielectricKind::Prepreg => pal.prepreg,
+        DielectricKind::SolderMask => pal.soldermask,
     }
 }
 
 fn layer_swatch_color(kind: &StackupLayerKind, is_active_sig: bool, dark: bool) -> Color32 {
+    let pal = PcbMaterialPalette::of(dark);
     match kind {
         StackupLayerKind::Copper { role, .. } => match role {
-            CopperRole::Signal if is_active_sig => Color32::from_rgb(235, 190, 48),
-            CopperRole::Signal => Color32::from_rgb(212, 166, 48),
-            CopperRole::Plane => Color32::from_rgb(188, 144, 38),
-            CopperRole::Unused => Color32::from_rgb(120, 120, 128),
+            CopperRole::Signal if is_active_sig => pal.copper_signal,
+            CopperRole::Signal => pal.copper_signal.gamma_multiply(0.88),
+            CopperRole::Plane => pal.copper_plane,
+            CopperRole::Unused => pal.copper_unused,
         },
         StackupLayerKind::Dielectric { kind, .. } => dielectric_fill(*kind, dark),
     }

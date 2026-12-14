@@ -16,7 +16,10 @@ use electrostatic_2d_ui::{
     Page2d, Workbench2dData, Workbench2dUi, param_dielectric_er_row, param_length_row,
     record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
-use pcb_stackup::{CopperUnit, LengthUnit};
+use pcb_stackup::{
+    CopperUnit, LengthUnit,
+    ui::{PcbMaterialPalette, stackup_layer_row},
+};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     report::{PlotData, PlotSeries},
@@ -398,65 +401,83 @@ impl SingleEndedVia2dDriver {
 
             egui::ScrollArea::vertical()
                 .id_salt("via_side_2d:layers_scroll")
-                .max_height(150.0)
+                .max_height(175.0)
                 .show(ui, |ui| {
+                    let pcb_pal = PcbMaterialPalette::of_ui(ui);
                     for i in 0..n_layers {
                         let role_dirty = self.results.is_none()
                             || self.active_config.copper_layers.get(i).map(|l| &l.kind)
                                 != Some(&self.draft_config.copper_layers[i].kind);
-                        ui.horizontal(|ui| {
-                            ui.add_sized(
-                                [26.0, 20.0],
-                                egui::Label::new(
-                                    egui::RichText::new(format!("L{i}")),
-                                ),
-                            );
-                            let is_plane = matches!(
-                                self.draft_config.copper_layers[i].kind,
-                                ViaLayerKind::Plane { .. }
-                            );
-                            let mut role_plane = is_plane;
-                            with_dirty_outline(ui, role_dirty, |ui| {
-                                egui::ComboBox::from_id_salt(("via_layer_role", i))
-                                    .selected_text(if role_plane {
-                                        "plane (inner)"
-                                    } else if i == 0 || i + 1 == n_layers {
-                                        "surface (pad)"
-                                    } else {
-                                        "inner (pad)"
-                                    })
-                                    .width((ui.available_width() - 32.0).max(110.0))
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut role_plane, false, "pad");
-                                        ui.selectable_value(
-                                            &mut role_plane,
-                                            true,
-                                            "plane (antipad)",
-                                        );
-                                    });
-                            });
+                        let is_plane = matches!(
+                            self.draft_config.copper_layers[i].kind,
+                            ViaLayerKind::Plane { .. }
+                        );
+                        let accent = if is_plane {
+                            pcb_pal.copper_plane
+                        } else {
+                            pcb_pal.copper_signal
+                        };
+                        let sym_tag = if is_plane {
+                            format!("DA{i}")
+                        } else {
+                            format!("DP{i}")
+                        };
+                        let mut role_plane = is_plane;
+                        stackup_layer_row(
+                            ui,
+                            accent,
+                            false,
+                            |ui| {
+                                ui.weak(format!("L{i}:"));
+                                let combo_w = (ui.available_width() - 4.0).clamp(90.0, 170.0);
+                                with_dirty_outline(ui, role_dirty, |ui| {
+                                    egui::ComboBox::from_id_salt(("via_layer_role", i))
+                                        .selected_text(if role_plane {
+                                            "Ground Plane"
+                                        } else if i == 0 || i + 1 == n_layers {
+                                            "Surface Pad"
+                                        } else {
+                                            "Inner Pad"
+                                        })
+                                        .width(combo_w)
+                                        .show_ui(ui, |ui| {
+                                            ui.selectable_value(&mut role_plane, false, "Pad");
+                                            ui.selectable_value(
+                                                &mut role_plane,
+                                                true,
+                                                "Ground Plane",
+                                            );
+                                        });
+                                });
+                            },
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.weak(sym_tag);
+                                if n_layers > 2
+                                    && ui
+                                        .add(egui::Button::new("×").small())
+                                        .on_hover_text("Remove layer")
+                                        .clicked()
+                                {
+                                    remove_idx = Some(i);
+                                }
+                            },
+                        );
 
-                            if role_plane != is_plane {
-                                let db = self.draft_config.barrel_diameter_m;
-                                self.draft_config.copper_layers[i].kind = if role_plane {
-                                    ViaLayerKind::Plane {
-                                        antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
-                                        pad_diameter_m: Some((db + 0.10e-3).max(0.25e-3)),
-                                    }
-                                } else {
-                                    ViaLayerKind::Pad {
-                                        pad_diameter_m: (db + 0.10e-3).max(0.25e-3),
-                                        antipad_diameter_m: None,
-                                    }
-                                };
-                            }
-
-                            if n_layers > 2
-                                && ui.small_button("×").on_hover_text("Remove layer").clicked()
-                            {
-                                remove_idx = Some(i);
-                            }
-                        });
+                        if role_plane != is_plane {
+                            let db = self.draft_config.barrel_diameter_m;
+                            self.draft_config.copper_layers[i].kind = if role_plane {
+                                ViaLayerKind::Plane {
+                                    antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
+                                    pad_diameter_m: Some((db + 0.10e-3).max(0.25e-3)),
+                                }
+                            } else {
+                                ViaLayerKind::Pad {
+                                    pad_diameter_m: (db + 0.10e-3).max(0.25e-3),
+                                    antipad_diameter_m: None,
+                                }
+                            };
+                        }
                     }
                 });
 
@@ -599,15 +620,16 @@ impl SingleEndedVia2dDriver {
         let r_scale = half_w as f64 / r_display_max;
         let r_to_dx = |r: f64| -> f32 { (r * r_scale).min(half_w as f64) as f32 };
 
-        let mask_col = Color32::from_rgb(16, 132, 28);
-        let mask_cu_col = Color32::from_rgb(38, 152, 46);
-        let diel_col_a = Color32::from_rgb(84, 194, 52);
-        let diel_col_b = Color32::from_rgb(108, 212, 72);
-        let antipad_fill = Color32::from_rgb(138, 218, 102);
-        let fill_col = Color32::from_rgb(166, 230, 146);
-        let cu_col = Color32::from_rgb(232, 184, 42);
-        let cu_stroke = Stroke::new(0.8, Color32::from_rgb(168, 126, 18));
-        let plane_col = Color32::from_rgb(212, 160, 32);
+        let pcb = PcbMaterialPalette::of_ui(ui);
+        let mask_col = pcb.soldermask;
+        let mask_cu_col = pcb.soldermask_copper;
+        let diel_col_a = pcb.core;
+        let diel_col_b = pcb.prepreg;
+        let antipad_fill = pcb.antipad_fill;
+        let fill_col = pcb.barrel_fill;
+        let cu_col = pcb.copper_signal;
+        let cu_stroke = Stroke::new(0.8, pcb.copper_stroke);
+        let plane_col = pcb.copper_plane;
         let dim_col = pal.text;
         let witness_col = pal.text_muted;
 
@@ -642,7 +664,7 @@ impl SingleEndedVia2dDriver {
                 Align2::LEFT_CENTER,
                 er_lbl,
                 FontId::proportional(10.0),
-                Color32::from_rgb(15, 23, 42),
+                pcb.on_dielectric_text,
             );
         }
 
@@ -725,7 +747,7 @@ impl SingleEndedVia2dDriver {
                 Align2::CENTER_CENTER,
                 erb_lbl,
                 FontId::proportional(10.0),
-                Color32::from_rgb(15, 23, 42),
+                pcb.on_dielectric_text,
             );
         }
 
