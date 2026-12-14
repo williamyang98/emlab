@@ -357,7 +357,7 @@ impl Viewport2d {
                         {
                             self.layers[idx].set_opacity(op);
                         }
-                        ui.monospace(format!("{:.0}%", op * 100.0));
+                        ui.label(format!("{:.0}%", op * 100.0));
                     });
                 });
             ui.add_space(2.0);
@@ -531,7 +531,7 @@ impl Viewport2d {
             {
                 self.reset_camera();
             }
-            ui.monospace(format!("{:.0}%", self.zoom * 100.0));
+            ui.label(format!("{:.0}%", self.zoom * 100.0));
         });
         if coord == CoordSystem2d::Cylindrical {
             ui.checkbox(&mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
@@ -561,16 +561,16 @@ impl Viewport2d {
                     .spacing([10.0, 3.0])
                     .show(ui, |ui| {
                         ui.label(format!("({ax}, {ay})"));
-                        ui.monospace(format!("{:.3}, {:.3} mm", p.x_m * 1e3, p.y_m * 1e3));
+                        ui.label(format!("{:.3}, {:.3} mm", p.x_m * 1e3, p.y_m * 1e3));
                         ui.end_row();
                         ui.label("Cell (i, j)");
-                        ui.monospace(format!("({}, {})", p.i, p.j));
+                        ui.label(format!("({}, {})", p.i, p.j));
                         ui.end_row();
                         ui.label("Cell size");
-                        ui.monospace(format!("{:.1} × {:.1} µm", p.dx_m * 1e6, p.dy_m * 1e6));
+                        ui.label(format!("{:.1} × {:.1} µm", p.dx_m * 1e6, p.dy_m * 1e6));
                         ui.end_row();
                         ui.label("ε_r");
-                        ui.monospace(format!("{:.2}", p.eps_r));
+                        ui.label(format!("{:.2}", p.eps_r));
                         ui.end_row();
                         ui.label("Net");
                         let net_name = p
@@ -578,16 +578,16 @@ impl Viewport2d {
                             .and_then(|idx| data.discrete.net_names().get(idx))
                             .map(String::as_str)
                             .unwrap_or("— (free)");
-                        ui.monospace(net_name);
+                        ui.label(net_name);
                         ui.end_row();
                         ui.label("Voltage V");
-                        ui.monospace(egui::RichText::new(format!("{:.4} V", p.v)).strong());
+                        ui.label(egui::RichText::new(format!("{:.4} V", p.v)).strong());
                         ui.end_row();
                         ui.label("|E|");
-                        ui.monospace(format!("{:.2} kV/m", p.ex.hypot(p.ey) * 1e-3));
+                        ui.label(format!("{:.2} kV/m", p.ex.hypot(p.ey) * 1e-3));
                         ui.end_row();
                         ui.label(format!("E_{ax} / E_{ay}"));
-                        ui.monospace(format!("{:.1} / {:.1} kV/m", p.ex * 1e-3, p.ey * 1e-3));
+                        ui.label(format!("{:.1} / {:.1} kV/m", p.ex * 1e-3, p.ey * 1e-3));
                         ui.end_row();
                     });
             } else {
@@ -622,12 +622,12 @@ impl Viewport2d {
                                 .rect_filled(r, 2.0, ui::legible(ui, net_color(id.index())));
                             ui.label(name);
                         });
-                        ui.monospace(format!("{count}"));
+                        ui.label(format!("{count}"));
                         if let Some(s) = sol {
                             let q = s.conductor_charge(data.discrete.net_nodes(*id).iter().copied());
-                            ui.monospace(format!("{:.2}", q * q_scale));
+                            ui.label(format!("{:.2}", q * q_scale));
                         } else {
-                            ui.monospace("—");
+                            ui.label("—");
                         }
                         ui.end_row();
                     }
@@ -642,36 +642,36 @@ impl Viewport2d {
                 .spacing([10.0, 3.0])
                 .show(ui, |ui| {
                     ui.label("Coords");
-                    ui.monospace(match coord {
+                    ui.label(match coord {
                         CoordSystem2d::Cartesian => "Cartesian (x, y)",
                         CoordSystem2d::Cylindrical => "Cylindrical (r, z)",
                     });
                     ui.end_row();
                     ui.label("Cells");
-                    ui.monospace(format!(
+                    ui.label(format!(
                         "{} × {} ({})",
                         data.report.nx, data.report.ny, data.report.num_cells
                     ));
                     ui.end_row();
                     ui.label("Nodes");
-                    ui.monospace(format!("{}", data.report.num_nodes));
+                    ui.label(format!("{}", data.report.num_nodes));
                     ui.end_row();
                     ui.label("dx / dr");
-                    ui.monospace(format!(
+                    ui.label(format!(
                         "{:.1} – {:.1} µm",
                         data.report.min_dx * 1e6,
                         data.report.max_dx * 1e6
                     ));
                     ui.end_row();
                     ui.label("dy / dz");
-                    ui.monospace(format!(
+                    ui.label(format!(
                         "{:.1} – {:.1} µm",
                         data.report.min_dy * 1e6,
                         data.report.max_dy * 1e6
                     ));
                     ui.end_row();
                     ui.label("Max aspect");
-                    ui.monospace(format!("{:.1}×", data.report.max_aspect_ratio));
+                    ui.label(format!("{:.1}×", data.report.max_aspect_ratio));
                     ui.end_row();
                 });
         });
@@ -1443,7 +1443,7 @@ fn draw_colorbar(
         StrokeKind::Inside,
     );
 
-    let font = FontId::monospace(10.0);
+    let font = FontId::proportional(10.0);
     painter.text(
         Pos2::new(plate_rect.left() + 8.0, plate_rect.top() + 6.0),
         Align2::LEFT_TOP,

@@ -991,7 +991,7 @@ impl Via3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.strong(egui::RichText::new("Via Stackup (4-Layer)").size(15.0));
+                                ui::section_header(ui, "Via Stackup (4-Layer)");
                             },
                             |ui| {
                                 let eye = if self.show_numeric_diagrams {
@@ -1121,7 +1121,7 @@ impl Via3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.strong(egui::RichText::new("Parameters").size(15.0));
+                                ui::section_header(ui, "Parameters");
                             },
                             |ui| {
                                 if ui
@@ -1154,7 +1154,7 @@ impl Via3dDriver {
                                     // --- LEFT SUB-COLUMN: Unit, Stackup Heights, Dielectrics, Feed Trace ---
                                     {
                                         let ui = &mut cols[0];
-                                        ui.label(egui::RichText::new("Size Unit").strong().small());
+                                        ui.label(egui::RichText::new("Size Unit").strong());
                                         egui::ComboBox::from_id_salt("via_3d:size_unit")
                                             .width(ui.available_width())
                                             .selected_text(self.unit.label())
@@ -1170,8 +1170,7 @@ impl Via3dDriver {
                                                 "Prepreg Height ({})",
                                                 self.unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         let (_, hp_search) = param_length_row(
                                             ui,
@@ -1194,8 +1193,7 @@ impl Via3dDriver {
                                                 "Core Height ({})",
                                                 self.unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         let (_, hc_search) = param_length_row(
                                             ui,
@@ -1215,8 +1213,7 @@ impl Via3dDriver {
 
                                         ui.label(
                                             egui::RichText::new("Dielectric Constant")
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                         );
                                         let (_, erp_search) = param_dielectric_er_row(
                                             ui,
@@ -1250,8 +1247,7 @@ impl Via3dDriver {
                                         // Feed microstrip trace width (Auto Z0 or Fixed)
                                         ui.label(
                                             egui::RichText::new("Feed Trace Width")
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                         );
                                         let was_auto = matches!(
                                             self.draft_config.trace_width,
@@ -1271,8 +1267,6 @@ impl Via3dDriver {
                                                     [36.0, 22.0],
                                                     egui::Label::new(
                                                         egui::RichText::new("W")
-                                                            .monospace()
-                                                            .small()
                                                             .weak(),
                                                     ),
                                                 );
@@ -1283,9 +1277,7 @@ impl Via3dDriver {
                                                         egui::Label::new(
                                                             egui::RichText::new(
                                                                 self.unit.format(fixed_w),
-                                                            )
-                                                            .monospace()
-                                                            .small(),
+                                                            ),
                                                         ),
                                                     );
                                                 } else {
@@ -1346,8 +1338,7 @@ impl Via3dDriver {
                                                     "Trace Gap ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             )
                                             .on_hover_text(
                                                 "Edge-to-edge gap between the parallel entry/exit differential microstrips (45° dogbone fanout connects to the via pads)",
@@ -1380,8 +1371,7 @@ impl Via3dDriver {
                                                     "Via Pitch ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             )
                                             .on_hover_text(
                                                 "Centre-to-centre spacing between the + and − differential via barrels",
@@ -1408,8 +1398,7 @@ impl Via3dDriver {
                                                 "Barrel Radius ({})",
                                                 self.unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         let (_, rb_search) = param_length_row(
                                             ui,
@@ -1432,8 +1421,7 @@ impl Via3dDriver {
                                                 "Pad Diameter ({})",
                                                 self.unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         egui::Sides::new().shrink_left().show(
                                             ui,
@@ -1442,8 +1430,6 @@ impl Via3dDriver {
                                                     [36.0, 22.0],
                                                     egui::Label::new(
                                                         egui::RichText::new("Dp")
-                                                            .monospace()
-                                                            .small()
                                                             .weak(),
                                                     ),
                                                 );
@@ -1476,8 +1462,7 @@ impl Via3dDriver {
                                                 "Antipad Radius ({})",
                                                 self.unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         let (_, ra_search) = param_length_row(
                                             ui,
@@ -1502,8 +1487,7 @@ impl Via3dDriver {
                                                     "Cage Radius ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             );
                                             let (_, rc_search) = param_length_row(
                                                 ui,
@@ -1526,8 +1510,7 @@ impl Via3dDriver {
                                                     "Rod Radius ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             );
                                             let (_, rr_search) = param_length_row(
                                                 ui,
@@ -1551,8 +1534,7 @@ impl Via3dDriver {
                                                 } else {
                                                     "Stitching Vias (N)"
                                                 })
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             )
                                             .on_hover_text(if is_diff_cage {
                                                 "Number of ground stitching vias per outer cylindrical arc (total ground vias = 2 × N)"
@@ -1576,8 +1558,6 @@ impl Via3dDriver {
                                                             } else {
                                                                 "N"
                                                             })
-                                                            .monospace()
-                                                            .small()
                                                             .weak(),
                                                         ),
                                                     );
@@ -1599,8 +1579,6 @@ impl Via3dDriver {
                                                             egui::RichText::new(format!(
                                                                 "({total_rods} tot)"
                                                             ))
-                                                            .monospace()
-                                                            .small()
                                                             .weak(),
                                                         );
                                                     }
@@ -1617,7 +1595,7 @@ impl Via3dDriver {
                                     ui.strong("Mesh & Solver Settings");
                                     ui.add_space(4.0);
                                     ui.horizontal_wrapped(|ui| {
-                                        ui.small("Quick resolution:");
+                                        ui.weak("Quick resolution:");
                                         for &r in &ViaConfig::SWEEP_M {
                                             let selected =
                                                 (self.draft_config.resolution_m - r).abs() < 1e-9;
@@ -1702,7 +1680,7 @@ impl Via3dDriver {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.strong(egui::RichText::new("Impedance").size(15.0));
+                    ui::section_header(ui, "Impedance");
                 },
                 |ui| {
                     let badge = if is_searching {
@@ -1762,10 +1740,10 @@ impl Via3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.label(egui::RichText::new(label).strong().small());
+                                ui.label(egui::RichText::new(label).strong());
                             },
                             |ui| {
-                                ui.monospace(egui::RichText::new(value).small());
+                                ui.label(egui::RichText::new(value));
                             },
                         );
                         ui.add_space(4.0);
@@ -1776,7 +1754,7 @@ impl Via3dDriver {
                 && let Some(spec) = &self.search_spec_snapshot
             {
                 ui.separator();
-                ui.small(format!(
+                ui.weak(format!(
                     "2D Coax ref: {} = {} → {:.2} Ω",
                     spec.param.label(),
                     format_param_val(spec.param, ref_solve.param_value, self.unit),
@@ -2157,7 +2135,7 @@ impl Via3dDriver {
                                 );
                                 let cur = self.runner.sim().current_step();
                                 let tot = self.runner.total_steps();
-                                ui.small(format!(
+                                ui.weak(format!(
                                     "Running #{}/{} ({x_str}) — step {cur}/{tot}",
                                     self.search_points.len() + 1,
                                     active.spec.max_iterations,
@@ -2183,7 +2161,7 @@ impl Via3dDriver {
                     if let Some(ref_solve) = self.analytical_reference
                         && let Some(spec) = &self.search_spec_snapshot
                     {
-                        ui.small(format!(
+                        ui.weak(format!(
                             "2D Coax reference: {} = {} → {:.2} Ω",
                             spec.param.label(),
                             format_param_val(spec.param, ref_solve.param_value, self.unit),
@@ -2279,14 +2257,14 @@ impl Via3dDriver {
                                     {
                                         inspect_idx = Some(i);
                                     }
-                                    ui.monospace(format_param_val(
+                                    ui.label(format_param_val(
                                         spec.param,
                                         pt.param_value,
                                         self.unit,
                                     ));
-                                    ui.monospace(format!("{:.2} Ω", pt.measured_value));
-                                    ui.monospace(format!("{:+.2}", pt.target_error));
-                                    ui.small(format!(
+                                    ui.label(format!("{:.2} Ω", pt.measured_value));
+                                    ui.label(format!("{:+.2}", pt.target_error));
+                                    ui.weak(format!(
                                         "[{} .. {}]",
                                         format_param_val(spec.param, pt.bracket.0, self.unit),
                                         format_param_val(spec.param, pt.bracket.1, self.unit)
@@ -2322,7 +2300,7 @@ impl Via3dDriver {
                             Some(&format!("Saved Config — Search Point #{}", pt.iteration)),
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.small(format!(
+                                    ui.weak(format!(
                                         "{} = {}  |  {} = {:.2} Ω  |  Resolution: {}",
                                         spec.param.label(),
                                         format_param_val(spec.param, pt.param_value, self.unit),
@@ -2339,7 +2317,7 @@ impl Via3dDriver {
                                         },
                                     );
                                 });
-                                ui.small(
+                                ui.weak(
                                     "Switch to the Measurements tab to inspect this point's full TDR, Via Z0(f), and S-parameters.",
                                 );
                             },
@@ -2413,7 +2391,7 @@ impl Via3dDriver {
                         .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
                 );
                 let m = self.runner.mesh_summary();
-                ui.small(format!(
+                ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
                     m.grid_size[0],
                     m.grid_size[1],
@@ -2449,7 +2427,7 @@ fn param_length_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let mut display = unit.from_m(*value_m);
             let lo = unit.from_m(*range_m.start());
@@ -2507,7 +2485,7 @@ fn param_dielectric_er_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let input_w = ui.available_width().max(54.0);
             if ui
@@ -2544,7 +2522,7 @@ fn param_dielectric_er_row(
             }
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.menu_button("▾", |ui| {
-                ui.label(egui::RichText::new("Common PCB Dielectrics").strong().small());
+                ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
                 ui.separator();
                 for &p in &DielectricPreset::ALL {
                     let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());

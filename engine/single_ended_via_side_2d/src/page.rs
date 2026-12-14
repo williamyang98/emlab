@@ -351,7 +351,7 @@ impl SingleEndedVia2dDriver {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.strong(egui::RichText::new("Stackup").size(15.0));
+                    ui::section_header(ui, "Stackup");
                 },
                 |ui| {
                     let eye = if self.show_numeric_diagram {
@@ -375,7 +375,7 @@ impl SingleEndedVia2dDriver {
             ui.add_space(6.0);
 
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Preset").small().weak());
+                ui.label(egui::RichText::new("Preset").weak());
                 egui::ComboBox::from_id_salt("via_side_2d:preset")
                     .width((ui.available_width() - 4.0).max(120.0))
                     .selected_text(&self.draft_config.label)
@@ -408,7 +408,7 @@ impl SingleEndedVia2dDriver {
                             ui.add_sized(
                                 [26.0, 20.0],
                                 egui::Label::new(
-                                    egui::RichText::new(format!("L{i}")).monospace().small(),
+                                    egui::RichText::new(format!("L{i}")),
                                 ),
                             );
                             let is_plane = matches!(
@@ -1073,7 +1073,7 @@ impl SingleEndedVia2dDriver {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.strong(egui::RichText::new("Parameters").size(15.0));
+                    ui::section_header(ui, "Parameters");
                 },
                 |ui| {
                     with_dirty_outline(ui, adv_dirty, |ui| {
@@ -1098,7 +1098,7 @@ impl SingleEndedVia2dDriver {
                         // --- LEFT SUB-COLUMN: Size Unit, Soldermask, Dielectrics, Copper T, ER ---
                         {
                             let ui = &mut cols[0];
-                            ui.label(egui::RichText::new("Size Unit").strong().small());
+                            ui.label(egui::RichText::new("Size Unit").strong());
                             egui::ComboBox::from_id_salt("via_side_2d:size_unit")
                                 .width(ui.available_width())
                                 .selected_text(self.unit.label())
@@ -1115,8 +1115,7 @@ impl SingleEndedVia2dDriver {
                                     "Soldermask Height ({})",
                                     self.unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             let (_, s0) = param_length_row(
                                 ui,
@@ -1154,8 +1153,7 @@ impl SingleEndedVia2dDriver {
                                     "Dielectric Height ({})",
                                     self.unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             for (i, d) in self.draft_config.dielectrics.iter_mut().enumerate() {
                                 let param = ViaSearchParam::DielectricHeight(i);
@@ -1182,8 +1180,7 @@ impl SingleEndedVia2dDriver {
                                     "Copper Thickness ({})",
                                     self.copper_unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
                             {
@@ -1199,7 +1196,7 @@ impl SingleEndedVia2dDriver {
                             ui.add_space(4.0);
 
                             // Dielectric Constants
-                            ui.label(egui::RichText::new("Dielectric Constant").strong().small());
+                            ui.label(egui::RichText::new("Dielectric Constant").strong());
                             {
                                 let mut er = self.draft_config.top_soldermask_er as f32;
                                 let mut mat = "Soldermask".to_owned();
@@ -1266,7 +1263,7 @@ impl SingleEndedVia2dDriver {
                         // --- RIGHT SUB-COLUMN: Copper Unit, DPn, DAn, DB, TB, ERB ---
                         {
                             let ui = &mut cols[1];
-                            ui.label(egui::RichText::new("Copper Pour Unit").strong().small());
+                            ui.label(egui::RichText::new("Copper Pour Unit").strong());
                             egui::ComboBox::from_id_salt("via_side_2d:copper_unit")
                                 .width(ui.available_width())
                                 .selected_text(self.copper_unit.label())
@@ -1283,8 +1280,7 @@ impl SingleEndedVia2dDriver {
                                     "Via Pad Diameter ({})",
                                     self.unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
                             {
@@ -1339,8 +1335,7 @@ impl SingleEndedVia2dDriver {
                                     "Plane Antipad Diameter ({})",
                                     self.unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
                             {
@@ -1397,8 +1392,7 @@ impl SingleEndedVia2dDriver {
                                     "Barrel Diameter ({})",
                                     self.unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             let (_, sc_db) = param_length_row(
                                 ui,
@@ -1421,8 +1415,7 @@ impl SingleEndedVia2dDriver {
                                     "Barrel Thickness ({})",
                                     self.copper_unit.label()
                                 ))
-                                .strong()
-                                .small(),
+                                .strong(),
                             );
                             copper_thickness_row(
                                 ui,
@@ -1436,8 +1429,7 @@ impl SingleEndedVia2dDriver {
                             // Barrel Dielectric Constant (ERB)
                             ui.label(
                                 egui::RichText::new("Barrel Dielectric Constant")
-                                    .strong()
-                                    .small(),
+                                    .strong(),
                             );
                             let mut erb = self.draft_config.barrel_fill_er as f32;
                             let mut mat = "Barrel Fill".to_owned();
@@ -1635,7 +1627,7 @@ impl SingleEndedVia2dDriver {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.strong(egui::RichText::new("Impedance").size(15.0));
+                    ui::section_header(ui, "Impedance");
                 },
                 |ui| {
                     let (badge, warn_badge) = if is_searching {
@@ -1650,7 +1642,7 @@ impl SingleEndedVia2dDriver {
                     if warn_badge {
                         ui.colored_label(
                             Tone::Warn.in_ui(ui),
-                            egui::RichText::new(badge).small().strong(),
+                            egui::RichText::new(badge).strong(),
                         );
                     } else {
                         ui::chip(ui, badge);
@@ -1688,10 +1680,10 @@ impl SingleEndedVia2dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.label(egui::RichText::new(label).strong().small());
+                                ui.label(egui::RichText::new(label).strong());
                             },
                             |ui| {
-                                ui.monospace(egui::RichText::new(value).small());
+                                ui.label(egui::RichText::new(value));
                             },
                         );
                         ui.add_space(4.0);
@@ -1708,8 +1700,7 @@ impl SingleEndedVia2dDriver {
                 ui.add_space(4.0);
                 ui.colored_label(
                     Tone::Warn.in_ui(ui),
-                    egui::RichText::new("Parameters modified — click Calculate to re-solve 2D.")
-                        .small(),
+                    egui::RichText::new("Parameters modified — click Calculate to re-solve 2D."),
                 );
             }
 
@@ -2012,7 +2003,7 @@ impl SingleEndedVia2dDriver {
                                     active.current_x,
                                     self.unit,
                                 );
-                                ui.small(format!(
+                                ui.weak(format!(
                                     "Running #{}/{} ({x_str})...",
                                     self.search_points.len() + 1,
                                     active.spec.max_iterations,
@@ -2126,18 +2117,18 @@ impl SingleEndedVia2dDriver {
                                     {
                                         inspect_idx = Some(i);
                                     }
-                                    ui.monospace(format_param_val(
+                                    ui.label(format_param_val(
                                         spec.param,
                                         pt.param_value,
                                         self.unit,
                                     ));
-                                    ui.monospace(format!(
+                                    ui.label(format!(
                                         "{:.2} {}",
                                         pt.measured_value,
                                         spec.target.unit()
                                     ));
-                                    ui.monospace(format!("{:+.2}", pt.target_error));
-                                    ui.small(format!(
+                                    ui.label(format!("{:+.2}", pt.target_error));
+                                    ui.weak(format!(
                                         "[{} .. {}]",
                                         format_param_val(spec.param, pt.bracket.0, self.unit),
                                         format_param_val(spec.param, pt.bracket.1, self.unit)
@@ -2177,7 +2168,7 @@ impl SingleEndedVia2dDriver {
                             Some(&format!("Saved Config — Search Point #{}", pt.iteration)),
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.small(format!(
+                                    ui.weak(format!(
                                         "{} = {}  |  {} = {:.2} {}  |  Grid: {}×{}",
                                         spec.param.label(&pt.config),
                                         format_param_val(spec.param, pt.param_value, self.unit),
@@ -2196,7 +2187,7 @@ impl SingleEndedVia2dDriver {
                                         },
                                     );
                                 });
-                                ui.small(
+                                ui.weak(
                                     "Switch to the Workbench tab to inspect this point's 2D cylindrical V / E fields and graded mesh.",
                                 );
                             },
@@ -2304,7 +2295,7 @@ fn copper_thickness_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let mut val = unit.from_m(*value_m);
             let input_w = ui.available_width().max(54.0);

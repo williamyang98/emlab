@@ -64,7 +64,7 @@ pub fn param_length_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let mut display = unit.from_m(*value_m);
             let lo = unit.from_m(*range_m.start());
@@ -133,7 +133,7 @@ pub fn param_dielectric_er_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let input_w = ui.available_width().max(54.0);
             let hover = if is_dirty {
@@ -176,7 +176,7 @@ pub fn param_dielectric_er_row(
             }
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.menu_button(icons::ICON_ARROW_DROP_DOWN, |ui| {
-                ui.label(egui::RichText::new("Common PCB Dielectrics").strong().small());
+                ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
                 ui.separator();
                 for &p in &DielectricPreset::ALL {
                     let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());

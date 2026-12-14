@@ -1114,7 +1114,7 @@ impl TransmissionLine3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.strong(egui::RichText::new("Stackup").size(15.0));
+                                ui::section_header(ui, "Stackup");
                             },
                             |ui| {
                                 let eye = if self.show_numeric_diagram {
@@ -1237,7 +1237,7 @@ impl TransmissionLine3dDriver {
                         if sig_indices.len() > 1 {
                             ui.add_space(4.0);
                             ui.horizontal(|ui| {
-                                ui.small("Active signal:");
+                                ui.weak("Active signal:");
                                 let cur_name = self
                                     .draft_config
                                     .active_signal_layer()
@@ -1288,7 +1288,7 @@ impl TransmissionLine3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.strong(egui::RichText::new("Parameters").size(15.0));
+                                ui::section_header(ui, "Parameters");
                             },
                             |ui| {
                                 let gear_btn = ui
@@ -1321,7 +1321,7 @@ impl TransmissionLine3dDriver {
                                     {
                                         let ui = &mut cols[0];
                                         ui.label(
-                                            egui::RichText::new("Size Unit").strong().small(),
+                                            egui::RichText::new("Size Unit").strong(),
                                         );
                                         egui::ComboBox::from_id_salt("tline_3d:size_unit")
                                             .width(ui.available_width())
@@ -1355,7 +1355,7 @@ impl TransmissionLine3dDriver {
                                         for (layer_idx, di, name) in &diel_indices {
                                             let title =
                                                 format!("{name} Height ({})", self.unit.label());
-                                            ui.label(egui::RichText::new(title).strong().small());
+                                            ui.label(egui::RichText::new(title).strong());
                                             let param = SearchParam::LayerThickness(*layer_idx);
                                             let mut val_m = self.draft_config.stackup.layers
                                                 [*layer_idx]
@@ -1383,8 +1383,7 @@ impl TransmissionLine3dDriver {
                                         if !diel_indices.is_empty() {
                                             ui.label(
                                                 egui::RichText::new("Dielectric Constant")
-                                                    .strong()
-                                                    .small(),
+                                                    .strong(),
                                             );
                                             for (layer_idx, di, _) in &diel_indices {
                                                 let param = SearchParam::LayerEpsilonR(*layer_idx);
@@ -1436,8 +1435,7 @@ impl TransmissionLine3dDriver {
                                         let ui = &mut cols[1];
                                         ui.label(
                                             egui::RichText::new("Copper Pour Unit")
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                         );
                                         egui::ComboBox::from_id_salt("tline_3d:copper_unit")
                                             .width(ui.available_width())
@@ -1459,8 +1457,7 @@ impl TransmissionLine3dDriver {
                                                 "Trace Width ({})",
                                                 self.unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         let mut w_m = match self.draft_config.topology {
                                             SignalTopology::SingleEnded { width_m } => width_m,
@@ -1502,8 +1499,7 @@ impl TransmissionLine3dDriver {
                                                     "Spacing ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             );
                                             let (_, s_search) = param_length_row(
                                                 ui,
@@ -1527,8 +1523,7 @@ impl TransmissionLine3dDriver {
                                                     "Guard Gap ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             );
                                             let (_, g_search) = param_length_row(
                                                 ui,
@@ -1549,8 +1544,7 @@ impl TransmissionLine3dDriver {
                                                     "Via Spacing ({})",
                                                     self.unit.label()
                                                 ))
-                                                .strong()
-                                                .small(),
+                                                .strong(),
                                             );
                                             let mut has_vias = guard.stitching.is_some();
                                             let mut vias_toggled = false;
@@ -1562,8 +1556,6 @@ impl TransmissionLine3dDriver {
                                                         [36.0, 22.0],
                                                         egui::Label::new(
                                                             egui::RichText::new("VP")
-                                                                .monospace()
-                                                                .small()
                                                                 .weak(),
                                                         ),
                                                     );
@@ -1594,8 +1586,7 @@ impl TransmissionLine3dDriver {
                                                             [input_w, 22.0],
                                                             egui::Label::new(
                                                                 egui::RichText::new("disabled")
-                                                                    .weak()
-                                                                    .small(),
+                                                                    .weak(),
                                                             ),
                                                         );
                                                     }
@@ -1635,8 +1626,7 @@ impl TransmissionLine3dDriver {
                                                 "Trace Height ({})",
                                                 self.copper_unit.label()
                                             ))
-                                            .strong()
-                                            .small(),
+                                            .strong(),
                                         );
                                         if let Some(cur_t_m) = self
                                             .draft_config
@@ -1655,8 +1645,6 @@ impl TransmissionLine3dDriver {
                                                         [36.0, 22.0],
                                                         egui::Label::new(
                                                             egui::RichText::new(format!("T{si}"))
-                                                                .monospace()
-                                                                .small()
                                                                 .weak(),
                                                         ),
                                                     );
@@ -1825,7 +1813,7 @@ impl TransmissionLine3dDriver {
             egui::Sides::new().show(
                 ui,
                 |ui| {
-                    ui.strong(egui::RichText::new("Impedance").size(15.0));
+                    ui::section_header(ui, "Impedance");
                 },
                 |ui| {
                     let badge = if is_searching {
@@ -1871,10 +1859,10 @@ impl TransmissionLine3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui.label(egui::RichText::new(label).strong().small());
+                                ui.label(egui::RichText::new(label).strong());
                             },
                             |ui| {
-                                ui.monospace(egui::RichText::new(value).small());
+                                ui.label(egui::RichText::new(value));
                             },
                         );
                         ui.add_space(4.0);
@@ -1885,7 +1873,7 @@ impl TransmissionLine3dDriver {
                 && let Some(spec) = &self.search_spec_snapshot
             {
                 ui.separator();
-                ui.small(format!(
+                ui.weak(format!(
                     "Theory ref: {} = {} → {:.2} {}",
                     spec.param.label(&self.draft_config),
                     format_param_val(spec.param, ref_solve.param_value, self.unit),
@@ -2331,7 +2319,7 @@ impl TransmissionLine3dDriver {
                                 );
                                 let cur = self.runner.sim().current_step();
                                 let tot = self.runner.total_steps();
-                                ui.small(format!(
+                                ui.weak(format!(
                                     "Running #{}/{} ({x_str}) — step {cur}/{tot}",
                                     self.search_points.len() + 1,
                                     active.spec.max_iterations,
@@ -2357,7 +2345,7 @@ impl TransmissionLine3dDriver {
                     if let Some(ref_solve) = self.analytical_reference
                         && let Some(spec) = &self.search_spec_snapshot
                     {
-                        ui.small(format!(
+                        ui.weak(format!(
                             "Analytical reference: {} = {} → {:.2} {}",
                             spec.param.label(&self.draft_config),
                             format_param_val(spec.param, ref_solve.param_value, self.unit),
@@ -2456,18 +2444,18 @@ impl TransmissionLine3dDriver {
                                     {
                                         inspect_idx = Some(i);
                                     }
-                                    ui.monospace(format_param_val(
+                                    ui.label(format_param_val(
                                         spec.param,
                                         pt.param_value,
                                         self.unit,
                                     ));
-                                    ui.monospace(format!(
+                                    ui.label(format!(
                                         "{:.2} {}",
                                         pt.measured_value,
                                         spec.target.unit()
                                     ));
-                                    ui.monospace(format!("{:+.2}", pt.target_error));
-                                    ui.small(format!(
+                                    ui.label(format!("{:+.2}", pt.target_error));
+                                    ui.weak(format!(
                                         "[{} .. {}]",
                                         format_param_val(spec.param, pt.bracket.0, self.unit),
                                         format_param_val(spec.param, pt.bracket.1, self.unit)
@@ -2504,7 +2492,7 @@ impl TransmissionLine3dDriver {
                             Some(&format!("Saved Config — Search Point #{}", pt.iteration)),
                             |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.small(format!(
+                                    ui.weak(format!(
                                         "{} = {}  |  {} = {:.2} {}  |  Grid: {}×{}×{}",
                                         spec.param.label(&pt.config),
                                         format_param_val(spec.param, pt.param_value, self.unit),
@@ -2530,7 +2518,7 @@ impl TransmissionLine3dDriver {
                                         },
                                     );
                                 });
-                                ui.small(
+                                ui.weak(
                                     "Switch to the Measurements tab to inspect this point's full Z(f), ε_eff(f), and waveforms.",
                                 );
                             },
@@ -2594,7 +2582,7 @@ impl TransmissionLine3dDriver {
                         .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
                 );
                 let m = &self.runner.handles().mesh;
-                ui.small(format!(
+                ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
                     m.grid_size[0],
                     m.grid_size[1],
@@ -2632,7 +2620,7 @@ fn param_length_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let mut display = unit.from_m(*value_m);
             let lo = unit.from_m(*range_m.start());
@@ -2692,7 +2680,7 @@ fn param_dielectric_er_row(
         |ui| {
             ui.add_sized(
                 [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+                egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let input_w = ui.available_width().max(54.0);
             if ui
@@ -2729,7 +2717,7 @@ fn param_dielectric_er_row(
             }
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.menu_button("▾", |ui| {
-                ui.label(egui::RichText::new("Common PCB Dielectrics").strong().small());
+                ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
                 ui.separator();
                 for &p in &DielectricPreset::ALL {
                     let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());
