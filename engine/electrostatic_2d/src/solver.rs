@@ -116,37 +116,38 @@ fn assemble_matrix(problem: &Problem2d) -> Result<SparseColMat<usize, f64>, Elec
             }
 
             // Free node row in integrated flux form: @equation(6.2.4)
+            let bounds = problem.outer_boundaries();
             let mut diag = 0.0;
 
             if i < nx {
-                let w = problem.flux_weight_x(i, j); // @equation(6.2.2)
+                let w = problem.flux_weight_x(i, j); // @equation(6.2.2), @equation(6.2.8)
                 triplets.push(Triplet::new(row, grid.node_index(i + 1, j), w));
                 diag -= w;
-            } else if problem.outer_boundary() == OuterBoundary::GhostZero {
+            } else if bounds.pos_x == OuterBoundary::GhostZero {
                 diag -= problem.flux_weight_x(nx - 1, j);
             }
 
             if i > 0 {
-                let w = problem.flux_weight_x(i - 1, j); // @equation(6.2.2)
+                let w = problem.flux_weight_x(i - 1, j); // @equation(6.2.2), @equation(6.2.8)
                 triplets.push(Triplet::new(row, grid.node_index(i - 1, j), w));
                 diag -= w;
-            } else if problem.outer_boundary() == OuterBoundary::GhostZero {
+            } else if bounds.neg_x == OuterBoundary::GhostZero {
                 diag -= problem.flux_weight_x(0, j);
             }
 
             if j < ny {
-                let w = problem.flux_weight_y(i, j); // @equation(6.2.3)
+                let w = problem.flux_weight_y(i, j); // @equation(6.2.3), @equation(6.2.9)
                 triplets.push(Triplet::new(row, grid.node_index(i, j + 1), w));
                 diag -= w;
-            } else if problem.outer_boundary() == OuterBoundary::GhostZero {
+            } else if bounds.pos_y == OuterBoundary::GhostZero {
                 diag -= problem.flux_weight_y(i, ny - 1);
             }
 
             if j > 0 {
-                let w = problem.flux_weight_y(i, j - 1); // @equation(6.2.3)
+                let w = problem.flux_weight_y(i, j - 1); // @equation(6.2.3), @equation(6.2.9)
                 triplets.push(Triplet::new(row, grid.node_index(i, j - 1), w));
                 diag -= w;
-            } else if problem.outer_boundary() == OuterBoundary::GhostZero {
+            } else if bounds.neg_y == OuterBoundary::GhostZero {
                 diag -= problem.flux_weight_y(i, 0);
             }
 

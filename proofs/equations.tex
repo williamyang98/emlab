@@ -600,6 +600,12 @@ a_{m,n} = \begin{cases} 1 & \text{if } n = m \\ 0 & \text{otherwise} \end{cases}
 \begin{dmath}[number={6.2.7}]
 b_m = V_{in,m}
 \end{dmath}
+\begin{dmath}[number={6.2.8}]
+{w_{r}}_{i + \frac{1}{2},j} = \frac{2 \pi {\Delta z}_{j} {\bar{\varepsilon}_r}_{i + \frac{1}{2},j} {r}_{i + \frac{1}{2}}}{{\Delta r}_{i + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={6.2.9}]
+{w_{z}}_{i,j + \frac{1}{2}} = \frac{\pi \left({r}_{i + \frac{1}{2}}^{2} - {r}_{i}^{2}\right) {\varepsilon}_{i + \frac{1}{2},j + \frac{1}{2}} + \pi \left(- {r}_{i - \frac{1}{2}}^{2} + {r}_{i}^{2}\right) {\varepsilon}_{i - \frac{1}{2},j + \frac{1}{2}}}{{\Delta z}_{j + \frac{1}{2}}}
+\end{dmath}
 \subsection{Iterative solver}
 \begin{dmath}[number={6.3.1}]
 r_m^k = b_m - \sum_n a_{m,n} v_n^k

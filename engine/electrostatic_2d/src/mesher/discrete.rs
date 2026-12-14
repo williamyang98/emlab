@@ -1,0 +1,111 @@
+use crate::{
+    CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary, Problem2d,
+    scene::NetId,
+};
+
+/// A rasterised 2D electrostatic scene ready for sparse LU factorisation and solving.
+#[derive(Clone, Debug)]
+pub struct DiscreteScene2d {
+    pub(crate) grid: Grid2d,
+    pub(crate) coord_system: CoordSystem2d,
+    pub(crate) outer_boundaries: EdgeSpec<OuterBoundary>,
+    /// Per-cell relative permittivity in row-major cell order (`nx * ny`).
+    pub(crate) eps_r: Vec<f64>,
+    /// Net names indexed by [`NetId`].
+    pub(crate) net_names: Vec<String>,
+    /// Per-node conductor net ownership in row-major node order (`(nx + 1) * (ny + 1)`).
+    pub(crate) node_net: Vec<Option<NetId>>,
+    /// Pre-indexed `(i, j)` node lists per [`NetId`].
+    pub(crate) net_nodes: Vec<Vec<(usize, usize)>>,
+}
+
+impl DiscreteScene2d {
+    #[inline]
+    pub fn grid(&self) -> &Grid2d {
+        &self.grid
+    }
+
+    #[inline]
+    pub fn coord_system(&self) -> CoordSystem2d {
+        self.coord_system
+    }
+
+    #[inline]
+    pub fn outer_boundaries(&self) -> EdgeSpec<OuterBoundary> {
+        self.outer_boundaries
+    }
+
+    #[inline]
+    pub fn eps_r(&self) -> &[f64] {
+        &self.eps_r
+    }
+
+    #[inline]
+    pub fn cell_eps_r(&self, i: usize, j: usize) -> f64 {
+        self.eps_r[self.grid.cell_index(i, j)]
+    }
+
+    #[inline]
+    pub fn net_names(&self) -> &[String] {
+        &self.net_names
+    }
+
+    #[inline]
+    pub fn num_nets(&self) -> usize {
+        self.net_names.len()
+    }
+
+    #[inline]
+    pub fn node_net(&self, i: usize, j: usize) -> Option<NetId> {
+        self.node_net[self.grid.node_index(i, j)]
+    }
+
+    #[inline]
+    pub fn net_nodes(&self, net: NetId) -> &[(usize, usize)] {
+        &self.net_nodes[net.index()]
+    }
+
+    /// Returns a vacuum ($\varepsilon_r = 1$) clone of this discrete scene for quasi-TEM
+    /// free-space capacitance ($C_0$) extraction.
+    pub fn with_vacuum_dielectric(&self) -> Self {
+        let mut copy = self.clone();
+        copy.eps_r.fill(1.0);
+        copy
+    }
+
+    /// Builds a [`Problem2d`] assigning the given voltages to each [`NetId`].
+    /// Any declared net not listed in `net_voltages` defaults to `0.0` V (grounded).
+    pub fn to_problem(&self, net_voltages: &[(NetId, f64)]) -> Result<Problem2d, ElectrostaticError> {
+        let mut voltages = vec![0.0; self.net_names.len()];
+        for &(net, v) in net_voltages {
+            if net.index() >= voltages.len() {
+                return Err(ElectrostaticError::InvalidScene(format!(
+                    "unknown net #{}",
+                    net.0
+                )));
+            }
+            if !v.is_finite() {
+                return Err(ElectrostaticError::InvalidForcingPotential { i: 0, j: 0, value: v });
+            }
+            voltages[net.index()] = v;
+        }
+
+        let mut problem = Problem2d::with_coord_system(self.grid.clone(), self.coord_system);
+        problem.set_outer_boundaries(self.outer_boundaries);
+
+        let nx = self.grid.nx();
+        let ny = self.grid.ny();
+        for j in 0..ny {
+            for i in 0..nx {
+                problem.set_cell_eps_r(i, j, self.cell_eps_r(i, j));
+            }
+        }
+        for (net_idx, nodes) in self.net_nodes.iter().enumerate() {
+            let v = voltages[net_idx];
+            for &(i, j) in nodes {
+                problem.set_forcing(i, j, v);
+            }
+        }
+        Ok(problem)
+    }
+}

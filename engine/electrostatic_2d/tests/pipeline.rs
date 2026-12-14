@@ -1,0 +1,236 @@
+use std::f64::consts::PI;
+
+use electrostatic_2d::{
+    Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, Grid2d, Material2d, Mesher2d, Problem2d,
+    SceneSolver, Shape2d, solve, solve_tem,
+};
+
+#[test]
+fn cylindrical_coaxial_capacitor_converges_second_order_and_matches_energy() {
+    // Analytical coaxial cylinder: inner radius a, outer radius b, length L, dielectric eps_r.
+    //   V(r) = V0 * ln(b / r) / ln(b / a)
+    //   C    = 2 * pi * eps_0 * eps_r * L / ln(b / a)
+    let a: f64 = 0.5e-3;
+    let b: f64 = 2.0e-3;
+    let length = 1.6e-3;
+    let eps_r = 4.4;
+    let v0 = 1.0;
+    let c_exact = 2.0 * PI * EPSILON_0 * eps_r * length / (b / a).ln();
+
+    let mut v_errors = Vec::new();
+    for &nr in &[16_usize, 32, 64] {
+        let nz = 8;
+        let grid = Grid2d::uniform_at([a, 0.0], nr, nz, (b - a) / nr as f64, length / nz as f64)
+            .unwrap();
+        let mut problem = Problem2d::with_coord_system(grid, CoordSystem2d::Cylindrical);
+        problem.fill_cells_eps_r(0..=nr - 1, 0..=nz - 1, eps_r);
+        problem.set_forcing_rect(0..=0, 0..=nz, v0);
+        problem.set_forcing_rect(nr..=nr, 0..=nz, 0.0);
+
+        let sol = solve(&problem).unwrap();
+        assert!(sol.max_residual() < 1e-12);
+
+        let mut max_v_err = 0.0_f64;
+        for i in 0..=nr {
+            let r = sol.grid().node_x(i);
+            let exact = v0 * (b / r).ln() / (b / a).ln();
+            max_v_err = max_v_err.max((sol.voltage(i, nz / 2) - exact).abs());
+        }
+        v_errors.push(max_v_err);
+
+        // Charge-derived capacitance and energy-derived capacitance must agree to machine precision
+        let q_inner = sol.conductor_charge((0..=nz).map(|j| (0, j)));
+        let q_outer = sol.conductor_charge((0..=nz).map(|j| (nr, j)));
+        let c_charge = q_inner / v0;
+        let c_energy = 2.0 * sol.field_energy() / (v0 * v0);
+        assert!(
+            ((c_charge - c_energy) / c_charge).abs() < 1e-12,
+            "charge C={c_charge} vs energy C={c_energy}"
+        );
+        assert!(((q_inner + q_outer) / q_inner).abs() < 1e-12);
+
+        if nr == 64 {
+            assert!(
+                ((c_charge - c_exact) / c_exact).abs() < 1e-3,
+                "coax C={c_charge}, exact={c_exact}"
+            );
+        }
+    }
+
+    let order1 = (v_errors[0] / v_errors[1]).log2();
+    let order2 = (v_errors[1] / v_errors[2]).log2();
+    assert!(
+        (order1 - 2.0).abs() < 0.05 && (order2 - 2.0).abs() < 0.05,
+        "expected O(h^2), got orders {order1:.3}, {order2:.3}"
+    );
+}
+
+#[test]
+fn pipeline_tapered_trapezoid_microstrip_cartesian() {
+    // 50-ohm-ish FR-4 microstrip cross-section with an etched trapezoidal trace:
+    //   substrate h = 0.2 mm (eps_r = 4.4), trace bottom w = 0.36 mm, top w = 0.32 mm, t = 0.035 mm
+    let h = 0.2e-3;
+    let t = 0.035e-3;
+    let w_bot = 0.36e-3;
+    let w_top = 0.32e-3;
+    let board_half_w = 1.5e-3;
+
+    let mut scene = ContinuousScene2d::cartesian();
+    let gnd = scene.add_net("gnd");
+    let sig = scene.add_net("sig");
+
+    let sub = scene.add_dielectric(
+        Material2d::fr4(),
+        Shape2d::rect([-board_half_w, 0.0], [board_half_w, h]),
+    );
+    let _gnd_plane = scene.add_conductor(gnd, Shape2d::segment([-board_half_w, 0.0], [board_half_w, 0.0]));
+    let trace = scene.add_conductor(sig, Shape2d::trapezoid(0.0, h, h + t, w_bot, w_top));
+
+    let mesher = Mesher2d::new()
+        .max_cell(0.15e-3)
+        .max_ratio(1.3)
+        .padding_axis(Axis2d::X, 1.0e-3, 1.0e-3)
+        .padding_axis(Axis2d::Y, 0.0, 1.5e-3)
+        .refine(trace, 0.015e-3)
+        .min_cells(sub, Axis2d::Y, 10);
+
+    let (discrete, report) = mesher.mesh(&scene).unwrap();
+    assert!(report.warnings.is_empty(), "unexpected warnings: {:?}", report.warnings);
+    assert!(discrete.net_nodes(gnd).len() > 10);
+    assert!(discrete.net_nodes(sig).len() > 10);
+
+    let tem = solve_tem(&discrete, gnd).unwrap();
+    let z0 = tem.z0_single().unwrap();
+    let eps_eff = tem.eps_eff_single().unwrap();
+
+    // For w/h ~ 1.7 on FR-4 (eps_r = 4.4), Hammerstad-Jensen gives Z0 ~ 49-54 ohm, eps_eff ~ 3.2-3.5
+    assert!(
+        (45.0..=58.0).contains(&z0),
+        "unexpected microstrip Z0 = {z0:.2} ohm"
+    );
+    assert!(
+        (2.8..=3.8).contains(&eps_eff),
+        "unexpected microstrip eps_eff = {eps_eff:.3}"
+    );
+}
+
+#[test]
+fn pipeline_single_ended_via_side_cross_section_cylindrical() {
+    // Axisymmetric (r, z) single-ended via barrel through a 2-layer FR-4 stackup with ground plane
+    // and circular antipad cutout.
+    let r_drill = 0.15e-3;
+    let r_barrel = 0.175e-3;
+    let r_pad = 0.30e-3;
+    let r_antipad = 0.55e-3;
+    let r_outer = 1.5e-3;
+    let h_sub = 0.4e-3;
+    let t_cu = 0.035e-3;
+
+    let mut scene = ContinuousScene2d::cylindrical();
+    let gnd = scene.add_net("gnd");
+    let via = scene.add_net("via");
+
+    // FR-4 dielectric spanning r in [r_barrel, r_outer]
+    scene.add_dielectric(
+        Material2d::fr4(),
+        Shape2d::rect([r_barrel, 0.0], [r_outer, h_sub]),
+    );
+    // Ground plane at bottom with antipad cutout [0, r_antipad]
+    scene.add_conductor(gnd, Shape2d::rect([0.0, 0.0], [r_outer, t_cu]));
+    scene.remove_conductor(gnd, Shape2d::rect([0.0, 0.0], [r_antipad, t_cu]));
+
+    // Via barrel + top pad on the same net
+    let barrel = scene.add_conductor(via, Shape2d::rect([r_drill, 0.0], [r_barrel, h_sub + t_cu]));
+    let pad = scene.add_conductor(via, Shape2d::rect([r_drill, h_sub], [r_pad, h_sub + t_cu]));
+
+    let mesher = Mesher2d::new()
+        .max_cell(0.1e-3)
+        .max_ratio(1.3)
+        .padding_axis(Axis2d::X, 0.0, 0.5e-3)
+        .padding_axis(Axis2d::Y, 0.5e-3, 0.5e-3)
+        .refine(barrel, 0.025e-3)
+        .refine(pad, 0.025e-3);
+
+    let (discrete, report) = mesher.mesh(&scene).unwrap();
+    assert_eq!(discrete.coord_system(), CoordSystem2d::Cylindrical);
+    assert!(discrete.grid().node_x(0) >= 0.0);
+    assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+
+    let solver = SceneSolver::new(discrete.clone()).unwrap();
+    let cap = solver.capacitance_matrix(Some(gnd)).unwrap();
+    let c_via = cap.get(0, 0);
+
+    // Typical PCB via pad/barrel-to-plane capacitance is on the order of tens to hundreds of fF
+    assert!(
+        c_via > 1e-15 && c_via < 1e-11,
+        "unexpected cylindrical via capacitance C = {c_via:.3e} F"
+    );
+
+    // Verify exact charge conservation Q_via + Q_gnd = 0 and energy consistency
+    let sol = solver.solve_nets(&[(via, 1.0)]).unwrap();
+    let q_via = sol.conductor_charge(discrete.net_nodes(via).iter().copied());
+    let q_gnd = sol.conductor_charge(discrete.net_nodes(gnd).iter().copied());
+    assert!(((q_via + q_gnd) / q_via).abs() < 1e-10);
+    assert!(((2.0 * sol.field_energy() - c_via) / c_via).abs() < 1e-10);
+}
+
+#[test]
+fn pipeline_differential_via_top_cross_section_cartesian() {
+    // Top cross-section (infinite via length) of a symmetric differential via pair inside a
+    // ground plane with two circular antipads carved out.
+    let pitch = 1.0e-3;
+    let r_barrel = 0.15e-3;
+    let r_antipad = 0.40e-3;
+    let half_w = 1.2e-3;
+    let half_h = 0.9e-3;
+
+    let mut scene = ContinuousScene2d::cartesian();
+    let gnd = scene.add_net("gnd");
+    let via_p = scene.add_net("via_p");
+    let via_n = scene.add_net("via_n");
+
+    // Background FR-4 dielectric + ground plane with two circular antipad cutouts
+    scene.add_dielectric(
+        Material2d::fr4(),
+        Shape2d::rect([-half_w, -half_h], [half_w, half_h]),
+    );
+    scene.add_conductor(gnd, Shape2d::rect([-half_w, -half_h], [half_w, half_h]));
+    let ap_p = scene.remove_conductor(gnd, Shape2d::circle([-0.5 * pitch, 0.0], r_antipad));
+    let ap_n = scene.remove_conductor(gnd, Shape2d::circle([0.5 * pitch, 0.0], r_antipad));
+
+    // Differential via barrels inside the antipads
+    scene.add_conductor(via_p, Shape2d::circle([-0.5 * pitch, 0.0], r_barrel));
+    scene.add_conductor(via_n, Shape2d::circle([0.5 * pitch, 0.0], r_barrel));
+
+    let mesher = Mesher2d::new()
+        .max_cell(0.08e-3)
+        .max_ratio(1.25)
+        .refine(ap_p, 0.03e-3)
+        .refine(ap_n, 0.03e-3);
+
+    let (discrete, report) = mesher.mesh(&scene).unwrap();
+    assert!(report.warnings.is_empty(), "warnings: {:?}", report.warnings);
+
+    let tem = solve_tem(&discrete, gnd).unwrap();
+    assert_eq!(tem.len(), 2);
+    assert!(
+        tem.capacitance.max_asymmetry() / tem.capacitance.get(0, 0) < 1e-10,
+        "capacitance matrix not symmetric"
+    );
+
+    // Symmetric pair: C_00 == C_11, C_01 < 0 (coupled through shared antipad / surrounding field),
+    // and Z_odd <= Z_even.
+    let c00 = tem.capacitance.get(0, 0);
+    let c11 = tem.capacitance.get(1, 1);
+    let c01 = tem.capacitance.get(0, 1);
+    assert!(((c00 - c11) / c00).abs() < 1e-9, "c00={c00} vs c11={c11}");
+    assert!(c01 <= 0.0, "mutual capacitance entry must be <= 0, got {c01}");
+
+    let z_even = tem.z_even().unwrap();
+    let z_odd = tem.z_odd().unwrap();
+    let z_diff = tem.z_diff().unwrap();
+    assert!(z_odd <= z_even + 1e-9, "z_odd={z_odd}, z_even={z_even}");
+    assert!((z_diff - 2.0 * z_odd).abs() < 1e-12);
+    // In homogeneous FR-4 (eps_r = 4.4), eps_eff must be ~4.4
+    assert!((tem.eps_eff_odd().unwrap() - 4.4).abs() < 1e-6);
+}

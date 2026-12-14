@@ -1,10 +1,16 @@
 use thiserror::Error;
 
-/// Errors returned while constructing or solving a 2D electrostatic problem.
+/// Errors returned while declaring, meshing, or solving a 2D electrostatic problem.
 #[derive(Debug, Error)]
 pub enum ElectrostaticError {
     #[error("grid must have at least 1 cell along each axis (got {nx}x{ny})")]
     EmptyGrid { nx: usize, ny: usize },
+
+    #[error("grid origin must be finite (got [{x}, {y}])")]
+    InvalidOrigin { x: f64, y: f64 },
+
+    #[error("cylindrical axisymmetric grid requires r_min >= 0 (got {r_min})")]
+    NegativeCylindricalRadius { r_min: f64 },
 
     #[error("cell spacing along {axis} at index {index} must be finite and positive (got {value})")]
     InvalidSpacing {
@@ -29,6 +35,12 @@ pub enum ElectrostaticError {
 
     #[error("problem has no Dirichlet forcing nodes and Neumann outer boundaries (matrix is singular)")]
     NoForcingNodes,
+
+    #[error("invalid scene: {0}")]
+    InvalidScene(String),
+
+    #[error("meshing error: {0}")]
+    Meshing(String),
 
     #[error("failed to assemble sparse matrix: {0}")]
     SparseAssembly(String),

@@ -150,6 +150,16 @@ Keeping the integrated flux form preserves symmetric edge weights ($w_{m,n} = w_
 
 On unforced outer domain boundaries with **homogeneous Neumann** ($\frac{\partial V}{\partial n} = 0$) conditions, the dual control volume is clipped to the half-cell inside the domain (so tangential edge weights use the single interior cell's permittivity and half-width $\frac{1}{2}\Delta y$ or $\frac{1}{2}\Delta x$, and the out-of-domain normal neighbour is omitted from both off-diagonal and diagonal).
 
+### Axisymmetric cylindrical $(r, z)$ reduction
+For rotationally symmetric geometries (such as a single-ended PCB via barrel, pads, and antipads revolved $2\pi$ around $r = 0$), Gauss's law becomes $\frac{1}{r}\frac{\partial}{\partial r}\!\left(r\varepsilon\frac{\partial V}{\partial r}\right) + \frac{\partial}{\partial z}\!\left(\varepsilon\frac{\partial V}{\partial z}\right) = -\rho$. Integrating over the annular dual control volume around node $(i, j)$ at radius $r_i \ge 0$ preserves the exact same 5-point sparse structure `(6.2.4)` with cylindrical flux weights:
+$$
+\begin{align}
+w_r^{i+\frac{1}{2},j} &= 2\pi r^{i+\frac{1}{2}} \bar{\varepsilon}_r^{i+\frac{1}{2},j}\frac{\Delta z^j}{\Delta r^{i+\frac{1}{2}}} \tag{6.2.8} \\
+w_z^{i,j+\frac{1}{2}} &= \frac{\pi\!\left((r^{i+\frac{1}{2}})^2 - (r^i)^2\right)\varepsilon^{i+\frac{1}{2},j+\frac{1}{2}} + \pi\!\left((r^i)^2 - (r^{i-\frac{1}{2}})^2\right)\varepsilon^{i-\frac{1}{2},j+\frac{1}{2}}}{\Delta z^{j+\frac{1}{2}}} \tag{6.2.9} \\
+\end{align}
+$$
+At the symmetry axis $r^0 = 0$, the inner radial face has zero circumference ($2\pi \cdot 0 = 0$) so $\frac{\partial V}{\partial r} = 0$ holds automatically with no $1/r$ singularity, and the axial face reduces to the solid disk area $\pi (r^{\frac{1}{2}})^2$. Evaluating the flux operator at conductor nodes yields the total 3D charge $Q$ ($\mathrm{C}$) directly.
+
 ## Matrix form
 Using the voltage equation we can express the electrostatic problem in the form $A \mathbf{v} = \mathbf{b}$.
 

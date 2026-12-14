@@ -253,12 +253,68 @@ def test_2d_convergence() -> list[str]:
     return lines
 
 
+def test_cylindrical_convergence() -> list[str]:
+    # Test axisymmetric cylindrical (r, z) discretisation at (r0, z0) with r0 > 0
+    r0 = sp.Rational(7, 10)
+    z0 = sp.Rational(1, 2)
+    point_rz = {es.r_cont: r0, cont.z: z0}
+
+    fields_rz: dict[str, FieldFn] = {
+        "V": lambda r, z: sp.sin(r + 2 * z) + r**2 * z - z**3 / 3,
+        "\\varepsilon": lambda r, z: 2 + sp.sin(r) * sp.cos(z) / 2,
+        "\\rho": lambda r, z: sp.cos(r + z) + r * z,
+    }
+
+    ref_expr = _concretise(es.gauss_cyl_cont, fields_rz, None).subs(point_rz)
+    ref_val = mp.mpf(str(sp.N(ref_expr, 50)))
+    assert abs(ref_val) > mp.mpf("1e-3"), "Cylindrical electrostatic test residual must be non-trivial"
+
+    hr, hz_s = sp.symbols("h_r h_z_cyl", positive=True)
+    # Replace r[idx] -> idx * hr, dr[...] -> hr, dz[...] -> hz_s
+    def is_r_coord(e: sp.Expr) -> bool:
+        return isinstance(e, sp.Indexed) and e.base == es.r_i.base
+
+    def repl_r_coord(e: sp.Indexed) -> sp.Expr:
+        return e.indices[0] * hr
+
+    def is_cyl_spacing(e: sp.Expr) -> bool:
+        return isinstance(e, sp.Indexed) and e.base in {es.dr.base, es.dz_j.base}
+
+    def repl_cyl_spacing(e: sp.Indexed) -> sp.Expr:
+        return hr if e.base == es.dr.base else hz_s
+
+    disc_expr = _concretise(es.gauss_cyl_disc, fields_rz, (hr, hz_s))
+    disc_expr = disc_expr.replace(is_r_coord, repl_r_coord)
+    disc_expr = disc_expr.replace(is_cyl_spacing, repl_cyl_spacing)
+    disc_expr = disc_expr.subs({grid.i: r0 / hr, grid.j: z0 / hz_s})
+
+    free = disc_expr.free_symbols - {hr, hz_s}
+    assert not free, f"unresolved symbols in cylindrical electrostatic law: {free}"
+    fn = sp.lambdify((hr, hz_s), disc_expr, "mpmath")
+
+    ratios = (mp.mpf(1), mp.mpf("1.3"))
+    cases = [
+        ("2D cylindrical (r,z) / all (dr,dz)", (True, True)),
+        ("2D cylindrical (r,z) / dr only", (True, False)),
+        ("2D cylindrical (r,z) / dz only", (False, True)),
+    ]
+    lines: list[str] = []
+    for label, active in cases:
+        errs = [
+            abs(fn(*[s * r if a else TINY for a, r in zip(active, ratios)]) - ref_val)
+            for s in SCALES
+        ]
+        lines.append("PASS " + _check_orders(label, errs, 2))
+    return lines
+
+
 def test() -> int:
     total_failures = 0
     for suite_name, suite_fn in (
         ("symbolic identities", test_symbolic_identities),
         ("3D convergence", test_3d_convergence),
         ("2D convergence", test_2d_convergence),
+        ("2D cylindrical convergence", test_cylindrical_convergence),
     ):
         try:
             for line in suite_fn():
@@ -267,7 +323,7 @@ def test() -> int:
             total_failures += 1
             print(f"FAIL {suite_name}\n", e)
 
-    total_suites = 3
+    total_suites = 4
     print(f"\n{total_suites - total_failures}/{total_suites} electrostatic verification suites passed")
     return total_failures
 

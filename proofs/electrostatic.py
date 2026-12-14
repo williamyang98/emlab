@@ -185,6 +185,75 @@ a_2d_ym: sp.Expr = w_y_sym.subs(j, j - HALF)
 a_2d_diag: sp.Expr = -(a_2d_xp + a_2d_xm + a_2d_yp + a_2d_ym)
 
 # =============================================================================
+# 3b. Discrete 2D cylindrical axisymmetric (r, z) form
+# =============================================================================
+# Revolution by 2*pi around r = 0:
+#   (1/r) * d/dr(r * eps * dV/dr) + d/dz(eps * dV/dz) + rho = 0
+# Integrated over the annular dual control volume around node (i, j) at radius r[i]:
+#   radial face at r[i+1/2] has circumference 2*pi*r[i+1/2] and height dz[j]
+#   axial face spans [r[i-1/2], r[i+1/2]] with exact annular areas
+#     pi*(r[i+1/2]^2 - r[i]^2) in cell (i, j) and pi*(r[i]^2 - r[i-1/2]^2) in cell (i-1, j).
+
+r_cont: sp.Symbol = sp.Symbol("r", positive=True)
+V_cyl_cont: sp.Expr = sp.Function("V")(r_cont, cont.z)
+eps_cyl_cont: sp.Expr = sp.Function("\\varepsilon")(r_cont, cont.z)
+rho_cyl_cont: sp.Expr = sp.Function("\\rho")(r_cont, cont.z)
+
+gauss_cyl_cont: sp.Expr = (
+    sp.diff(r_cont * eps_cyl_cont * sp.diff(V_cyl_cont, r_cont), r_cont) / r_cont
+    + sp.diff(eps_cyl_cont * sp.diff(V_cyl_cont, cont.z), cont.z)
+    + rho_cyl_cont
+)
+
+r_i: sp.Indexed = sp.IndexedBase("r")[i]
+dr: sp.Indexed = sp.IndexedBase("\\Delta r")[i]
+dz_j: sp.Indexed = sp.IndexedBase("\\Delta z")[j]
+V_cyl: sp.Indexed = sp.IndexedBase("V")[i, j]
+eps_cyl: sp.Indexed = sp.IndexedBase("\\varepsilon")[i, j]
+rho_cyl: sp.Indexed = sp.IndexedBase("\\rho")[i, j]
+eps_bar_cyl_r_sym: sp.Indexed = sp.IndexedBase("\\bar{\\varepsilon}_r")[i, j]
+w_r_sym: sp.Indexed = sp.IndexedBase("w_r")[i, j]
+w_z_sym: sp.Indexed = sp.IndexedBase("w_z")[i, j]
+
+# Radial flux weight across face r[i+1/2]
+w_r_expr: sp.Expr = 2 * sp.pi * r_i.subs(i, i + HALF) * eps_bar_cyl_r_sym.subs(i, i + HALF) * dz_j / dr.subs(i, i + HALF)
+
+# Axial flux weight across face z[j+1/2] using exact annular ring areas
+w_z_expr: sp.Expr = (
+    sp.pi * (r_i.subs(i, i + HALF)**2 - r_i**2) * eps_cyl.subs({i: i + HALF, j: j + HALF})
+    + sp.pi * (r_i**2 - r_i.subs(i, i - HALF)**2) * eps_cyl.subs({i: i - HALF, j: j + HALF})
+) / dz_j.subs(j, j + HALF)
+
+# Dual annular volume around node (i, j): pi * (r[i+1/2]^2 - r[i-1/2]^2) * dz[j]
+vol_cyl_dual: sp.Expr = sp.pi * (r_i.subs(i, i + HALF)**2 - r_i.subs(i, i - HALF)**2) * dz_j
+
+flux_cyl_lhs: sp.Expr = (
+    w_r_sym.subs(i, i + HALF) * (V_cyl.subs(i, i + 1) - V_cyl)
+    + w_r_sym.subs(i, i - HALF) * (V_cyl.subs(i, i - 1) - V_cyl)
+    + w_z_sym.subs(j, j + HALF) * (V_cyl.subs(j, j + 1) - V_cyl)
+    + w_z_sym.subs(j, j - HALF) * (V_cyl.subs(j, j - 1) - V_cyl)
+)
+
+# Divergence form for convergence verification: flux / dual_volume + rho = 0
+eps_bar_cyl_r_expr: sp.Expr = (
+    eps_cyl.subs({i: i + HALF, j: j + HALF}) * dz_j.subs(j, j + HALF)
+    + eps_cyl.subs({i: i + HALF, j: j - HALF}) * dz_j.subs(j, j - HALF)
+) / (2 * dz_j)
+
+gauss_cyl_disc: sp.Expr = (
+    flux_cyl_lhs.subs({
+        w_r_sym.subs(i, i + HALF): w_r_expr,
+        w_r_sym.subs(i, i - HALF): w_r_expr.subs(i, i - 1),
+        w_z_sym.subs(j, j + HALF): w_z_expr,
+        w_z_sym.subs(j, j - HALF): w_z_expr.subs(j, j - 1),
+    }).subs({
+        eps_bar_cyl_r_sym.subs(i, i + HALF): eps_bar_cyl_r_expr,
+        eps_bar_cyl_r_sym.subs(i, i - HALF): eps_bar_cyl_r_expr.subs(i, i - 1),
+    }) / vol_cyl_dual
+    + rho_cyl
+)
+
+# =============================================================================
 # 4. Damped Jacobi equivalence (standard form vs residual form)
 # =============================================================================
 omega: sp.Symbol = sp.Symbol("\\omega", positive=True)

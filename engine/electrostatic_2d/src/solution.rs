@@ -1,6 +1,6 @@
 use crate::{EPSILON_0, Grid2d, OuterBoundary, Problem2d};
 
-/// Solved 2D electrostatic scalar potential field and derived field/charge queries.
+/// Solved 2D electrostatic scalar potential field and derived field/charge/energy queries.
 #[derive(Clone, Debug)]
 pub struct Solution2d {
     problem: Problem2d,
@@ -52,57 +52,94 @@ impl Solution2d {
         -(self.voltage(i, j + 1) - self.voltage(i, j)) / self.grid().dy()[j]
     }
 
-    /// Free charge per unit length $Q'_{i,j} = \oint_{\partial \Omega_{i,j}} \vec{D}\cdot\vec{n}\,dl$
-    /// (in $\mathrm{C/m}$) enclosed by the dual cell around node `(i, j)`.
+    /// Free charge enclosed by the dual cell around node `(i, j)`:
+    /// - Cartesian: charge per unit length $Q'_{i,j}$ in $\mathrm{C/m}$.
+    /// - Cylindrical: total 3D charge $Q_{i,j}$ in $\mathrm{C}$.
     ///
-    /// From @equation(6.1.7), $Q'_{i,j} = \sum_{\text{nbr}} w_{m,n}(V_m - V_n)$.
-    /// At charge-free interior nodes this is ~0; summed over all nodes of a conductor it yields
-    /// the total charge per unit length on that conductor (for capacitance $C' = Q' / \Delta V$).
-    pub fn node_charge_per_meter(&self, i: usize, j: usize) -> f64 {
+    /// From @equation(6.1.7), $Q_m = \sum_{\text{nbr}} w_{m,n}(V_m - V_n)$.
+    pub fn node_charge(&self, i: usize, j: usize) -> f64 {
         let grid = self.grid();
         let nx = grid.nx();
         let ny = grid.ny();
+        let bounds = self.problem.outer_boundaries();
         let v_center = self.voltage(i, j);
         let mut flux_over_eps0 = 0.0;
 
         if i < nx {
             flux_over_eps0 += self.problem.flux_weight_x(i, j) * (v_center - self.voltage(i + 1, j));
-        } else if self.problem.outer_boundary() == OuterBoundary::GhostZero {
+        } else if bounds.pos_x == OuterBoundary::GhostZero {
             flux_over_eps0 += self.problem.flux_weight_x(nx - 1, j) * v_center;
         }
         if i > 0 {
             flux_over_eps0 += self.problem.flux_weight_x(i - 1, j) * (v_center - self.voltage(i - 1, j));
-        } else if self.problem.outer_boundary() == OuterBoundary::GhostZero {
+        } else if bounds.neg_x == OuterBoundary::GhostZero {
             flux_over_eps0 += self.problem.flux_weight_x(0, j) * v_center;
         }
         if j < ny {
             flux_over_eps0 += self.problem.flux_weight_y(i, j) * (v_center - self.voltage(i, j + 1));
-        } else if self.problem.outer_boundary() == OuterBoundary::GhostZero {
+        } else if bounds.pos_y == OuterBoundary::GhostZero {
             flux_over_eps0 += self.problem.flux_weight_y(i, ny - 1) * v_center;
         }
         if j > 0 {
             flux_over_eps0 += self.problem.flux_weight_y(i, j - 1) * (v_center - self.voltage(i, j - 1));
-        } else if self.problem.outer_boundary() == OuterBoundary::GhostZero {
+        } else if bounds.neg_y == OuterBoundary::GhostZero {
             flux_over_eps0 += self.problem.flux_weight_y(i, 0) * v_center;
         }
 
         EPSILON_0 * flux_over_eps0
     }
 
-    /// Total free charge per unit length ($\mathrm{C/m}$) summed over an iterator of `(i, j)` nodes.
+    /// Alias for [`node_charge`](Self::node_charge) (in $\mathrm{C/m}$ for Cartesian grids).
+    #[inline]
+    pub fn node_charge_per_meter(&self, i: usize, j: usize) -> f64 {
+        self.node_charge(i, j)
+    }
+
+    /// Total free charge summed over an iterator of `(i, j)` nodes ($\mathrm{C/m}$ for Cartesian,
+    /// $\mathrm{C}$ for Cylindrical).
+    pub fn conductor_charge(&self, nodes: impl IntoIterator<Item = (usize, usize)>) -> f64 {
+        nodes.into_iter().map(|(i, j)| self.node_charge(i, j)).sum()
+    }
+
+    /// Alias for [`conductor_charge`](Self::conductor_charge).
+    #[inline]
     pub fn conductor_charge_per_meter(&self, nodes: impl IntoIterator<Item = (usize, usize)>) -> f64 {
-        nodes
-            .into_iter()
-            .map(|(i, j)| self.node_charge_per_meter(i, j))
-            .sum()
+        self.conductor_charge(nodes)
+    }
+
+    /// Total discrete electrostatic field energy $W = \frac{1}{2} \int \varepsilon |\vec{E}|^2 d\Omega$:
+    /// - Cartesian: energy per unit length in $\mathrm{J/m}$.
+    /// - Cylindrical: total 3D energy in $\mathrm{J}$.
+    ///
+    /// Computed directly from the edge flux weights as
+    /// $W = \frac{1}{2} \sum_{\text{edges } e} w_e (\Delta V_e)^2$, which matches
+    /// $\frac{1}{2} \sum_m Q_m V_m$ to machine precision by the discrete divergence theorem.
+    pub fn field_energy(&self) -> f64 {
+        let grid = self.grid();
+        let nx = grid.nx();
+        let ny = grid.ny();
+        let mut energy_over_eps0 = 0.0;
+
+        for j in 0..=ny {
+            for i in 0..nx {
+                let dv = self.voltage(i + 1, j) - self.voltage(i, j);
+                energy_over_eps0 += self.problem.flux_weight_x(i, j) * dv * dv;
+            }
+        }
+        for j in 0..ny {
+            for i in 0..=nx {
+                let dv = self.voltage(i, j + 1) - self.voltage(i, j);
+                energy_over_eps0 += self.problem.flux_weight_y(i, j) * dv * dv;
+            }
+        }
+
+        0.5 * EPSILON_0 * energy_over_eps0
     }
 
     /// Infinity-norm residual $\|A\mathbf{v} - \mathbf{b}\|_\infty$ across all nodes (dimensionless
     /// flux units on free nodes, volts on Dirichlet nodes).
     pub fn max_residual(&self) -> f64 {
         let grid = self.grid();
-        let nx = grid.nx();
-        let ny = grid.ny();
         let mut max_res = 0.0_f64;
 
         for j in 0..grid.my() {
@@ -110,12 +147,11 @@ impl Solution2d {
                 let res = if let Some(v_in) = self.problem.effective_forcing(i, j) {
                     (self.voltage(i, j) - v_in).abs()
                 } else {
-                    (self.node_charge_per_meter(i, j) / EPSILON_0).abs()
+                    (self.node_charge(i, j) / EPSILON_0).abs()
                 };
                 max_res = max_res.max(res);
             }
         }
-        let _ = (nx, ny);
         max_res
     }
 }
