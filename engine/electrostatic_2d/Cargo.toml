@@ -14,4 +14,4 @@ js-sys = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen = { workspace = true }
 wasm-bindgen-futures = { workspace = true }
-web-sys = { workspace = true, features = ["Document", "Element", "Location", "MessageEvent", "Url", "Window", "Worker", "WorkerOptions", "WorkerType"] }
+web-sys = { workspace = true, features = ["Document", "Element", "ErrorEvent", "Location", "MessageEvent", "Url", "Window", "Worker", "WorkerOptions", "WorkerType", "console"] }

@@ -11,6 +11,7 @@ use visualiser_ui::{
     ui::{self, MaterialIcon, icon_text, icons},
 };
 
+pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
 pub use viewport::{FieldComponent2d, Viewport2d};
 pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar, with_dirty_outline};
 

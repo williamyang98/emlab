@@ -11,14 +11,24 @@ self.onmessage = async (ev) => {
   if (msg.type === "init") {
     try {
       const mod = await import(msg.moduleUrl);
-      await mod.default();
+      if (msg.wasmUrl) {
+        await mod.default({ module_or_path: msg.wasmUrl });
+      } else {
+        await mod.default();
+      }
+      if (typeof mod.run_electrostatic_job !== "function") {
+        throw new Error(
+          `WASM module at ${msg.moduleUrl} does not export run_electrostatic_job`
+        );
+      }
       runJob = mod.run_electrostatic_job;
       self.postMessage({ type: "ready" });
     } catch (err) {
+      console.error("[electrostatic_worker] init failed:", err);
       self.postMessage({
         type: "error",
         id: 0,
-        message: `worker init failed: ${String(err)}`,
+        message: `worker init failed (${msg.moduleUrl}): ${String(err)}`,
       });
     }
     return;

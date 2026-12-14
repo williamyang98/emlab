@@ -305,7 +305,7 @@ pub fn run_electrostatic_job(input: &[u8]) -> Vec<u8> {
 
 #[cfg(target_arch = "wasm32")]
 mod wasm_worker {
-    use std::cell::RefCell;
+    use std::cell::{Cell, RefCell};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -313,7 +313,7 @@ mod wasm_worker {
     use wasm_bindgen::JsCast as _;
     use wasm_bindgen::JsValue;
     use wasm_bindgen::closure::Closure;
-    use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
+    use web_sys::{ErrorEvent, MessageEvent, Worker, WorkerOptions, WorkerType, console};
 
     use super::{ProfiledSolveOutput, SolveJob};
 
@@ -321,6 +321,7 @@ mod wasm_worker {
     type OnDone = Box<dyn FnOnce() + Send + 'static>;
 
     struct PendingJob {
+        bytes: Vec<u8>,
         slot: Slot,
         on_done: OnDone,
     }
@@ -329,25 +330,72 @@ mod wasm_worker {
         worker: Worker,
         ready: bool,
         next_id: u64,
-        queued: Vec<(u64, Vec<u8>)>,
+        queued: Vec<u64>,
         pending: HashMap<u64, PendingJob>,
     }
 
     thread_local! {
         static WORKER_STATE: RefCell<Option<WorkerState>> = const { RefCell::new(None) };
+        static WORKER_DISABLED: Cell<bool> = const { Cell::new(false) };
+    }
+
+    fn log_warn(msg: &str) {
+        console::warn_1(&JsValue::from_str(msg));
+    }
+
+    fn log_error(msg: &str) {
+        console::error_1(&JsValue::from_str(msg));
     }
 
     fn discover_module_url() -> Option<String> {
         let window = web_sys::window()?;
         let document = window.document()?;
-        let link = document
+        let base = window.location().href().ok()?;
+
+        // Primary: Trunk emits `<link rel="modulepreload" href="...workbench_app-xxxx.js">`
+        if let Some(link) = document
             .query_selector("link[rel='modulepreload'][href*='workbench_app']")
             .ok()
-            .flatten()?;
-        let href = link.get_attribute("href")?;
+            .flatten()
+            && let Some(href) = link.get_attribute("href")
+            && let Ok(url) = web_sys::Url::new_with_base(&href, &base)
+        {
+            return Some(url.href());
+        }
+
+        // Fallback: any `<script src="...workbench_app...">`
+        if let Some(script) = document
+            .query_selector("script[src*='workbench_app']")
+            .ok()
+            .flatten()
+            && let Some(src) = script.get_attribute("src")
+            && let Ok(url) = web_sys::Url::new_with_base(&src, &base)
+        {
+            return Some(url.href());
+        }
+
+        None
+    }
+
+    fn discover_wasm_url() -> Option<String> {
+        let window = web_sys::window()?;
+        let document = window.document()?;
         let base = window.location().href().ok()?;
-        let url = web_sys::Url::new_with_base(&href, &base).ok()?;
-        Some(url.href())
+
+        // Trunk emits `<link rel="preload" href="./workbench_app-<hash>_bg.wasm" as="fetch" type="application/wasm">`
+        for selector in [
+            "link[rel='preload'][href$='.wasm']",
+            "link[href*='_bg.wasm']",
+            "link[href$='.wasm']",
+        ] {
+            if let Some(link) = document.query_selector(selector).ok().flatten()
+                && let Some(href) = link.get_attribute("href")
+                && let Ok(url) = web_sys::Url::new_with_base(&href, &base)
+            {
+                return Some(url.href());
+            }
+        }
+        None
     }
 
     fn post_job_to_worker(worker: &Worker, id: u64, bytes: &[u8]) -> Result<(), JsValue> {
@@ -361,19 +409,94 @@ mod wasm_worker {
         worker.post_message_with_transfer(&msg, &transfer)
     }
 
+    /// Disables the broken worker, logs `reason` to the browser console, and drains all pending
+    /// jobs onto `wasm_bindgen_futures::spawn_local` so the UI never hangs indefinitely.
+    fn fail_worker_and_fallback(reason: &str) {
+        log_error(&format!(
+            "[electrostatic_2d] Dedicated Web Worker failed ({reason}); falling back to main-thread async solve."
+        ));
+        WORKER_DISABLED.with(|d| d.set(true));
+
+        let drained: Vec<PendingJob> = WORKER_STATE.with(|c| {
+            let Some(state) = c.borrow_mut().take() else {
+                return Vec::new();
+            };
+            state.worker.terminate();
+            state.pending.into_values().collect()
+        });
+
+        for job in drained {
+            wasm_bindgen_futures::spawn_local(async move {
+                let res = match serde_json::from_slice::<SolveJob>(&job.bytes) {
+                    Ok(decoded) => decoded.execute_profiled(),
+                    Err(e) => Err(format!("fallback decode error: {e}")),
+                };
+                if let Ok(mut guard) = job.slot.lock() {
+                    *guard = Some(res);
+                }
+                (job.on_done)();
+            });
+        }
+    }
+
     fn ensure_worker() -> bool {
+        if WORKER_DISABLED.with(Cell::get) {
+            return false;
+        }
         WORKER_STATE.with(|cell| {
             if cell.borrow().is_some() {
                 return true;
             }
             let Some(module_url) = discover_module_url() else {
+                log_warn(
+                    "[electrostatic_2d] Could not locate workbench_app JS module URL in DOM; running 2D solves on main thread.",
+                );
+                WORKER_DISABLED.with(|d| d.set(true));
                 return false;
             };
+            // @pitfall(PIT-008)
+            let cache_tag = module_url
+                .rsplit('/')
+                .next()
+                .unwrap_or("v1");
+            let worker_rel = format!("electrostatic_worker.js?v={cache_tag}");
+            let worker_url = web_sys::Url::new_with_base(&worker_rel, &module_url)
+                .map(|u| u.href())
+                .unwrap_or_else(|_| format!("./{worker_rel}"));
+
             let opts = WorkerOptions::new();
             opts.set_type(WorkerType::Module);
-            let Ok(worker) = Worker::new_with_options("./electrostatic_worker.js", &opts) else {
-                return false;
+            let worker = match Worker::new_with_options(&worker_url, &opts) {
+                Ok(w) => w,
+                Err(err) => {
+                    log_warn(&format!(
+                        "[electrostatic_2d] Worker::new({worker_url}) failed: {err:?}; running 2D solves on main thread."
+                    ));
+                    WORKER_DISABLED.with(|d| d.set(true));
+                    return false;
+                }
             };
+
+            let err_worker_url = worker_url.clone();
+            let err_module_url = module_url.clone();
+            let on_error = Closure::<dyn FnMut(ErrorEvent)>::new(move |ev: ErrorEvent| {
+                let detail = ev.message();
+                let filename = ev.filename();
+                fail_worker_and_fallback(&format!(
+                    "worker error event (worker_url={err_worker_url}, module_url={err_module_url}, file={filename}, msg={detail})"
+                ));
+            });
+            worker.set_onerror(Some(on_error.as_ref().unchecked_ref()));
+            on_error.forget();
+
+            let msg_err_url = worker_url.clone();
+            let on_message_error = Closure::<dyn FnMut(MessageEvent)>::new(move |_ev: MessageEvent| {
+                fail_worker_and_fallback(&format!(
+                    "worker messageerror event (worker_url={msg_err_url})"
+                ));
+            });
+            worker.set_onmessageerror(Some(on_message_error.as_ref().unchecked_ref()));
+            on_message_error.forget();
 
             let on_message = Closure::<dyn FnMut(MessageEvent)>::new(move |ev: MessageEvent| {
                 let data = ev.data();
@@ -382,15 +505,24 @@ mod wasm_worker {
                     .and_then(|v| v.as_string());
                 match msg_type.as_deref() {
                     Some("ready") => {
-                        WORKER_STATE.with(|c| {
+                        let send_err = WORKER_STATE.with(|c| {
                             if let Some(state) = c.borrow_mut().as_mut() {
                                 state.ready = true;
                                 let queued = std::mem::take(&mut state.queued);
-                                for (id, bytes) in queued {
-                                    let _ = post_job_to_worker(&state.worker, id, &bytes);
+                                for id in queued {
+                                    if let Some(job) = state.pending.get(&id)
+                                        && let Err(e) =
+                                            post_job_to_worker(&state.worker, id, &job.bytes)
+                                    {
+                                        return Some(format!("postMessage failed: {e:?}"));
+                                    }
                                 }
                             }
+                            None
                         });
+                        if let Some(err) = send_err {
+                            fail_worker_and_fallback(&err);
+                        }
                     }
                     Some("result") => {
                         let id = Reflect::get(&data, &JsValue::from_str("id"))
@@ -416,8 +548,16 @@ mod wasm_worker {
                             .ok()
                             .and_then(|v| v.as_string())
                             .unwrap_or_else(|| "unknown worker error".to_owned());
-                        if let Some(id) = id {
-                            complete_job(id, Err(message));
+                        match id {
+                            Some(0) | None => {
+                                fail_worker_and_fallback(&message);
+                            }
+                            Some(job_id) => {
+                                log_error(&format!(
+                                    "[electrostatic_2d] Worker job #{job_id} error: {message}"
+                                ));
+                                complete_job(job_id, Err(message));
+                            }
                         }
                     }
                     _ => {}
@@ -437,7 +577,19 @@ mod wasm_worker {
                 &JsValue::from_str("moduleUrl"),
                 &JsValue::from_str(&module_url),
             );
-            if worker.post_message(&init_msg).is_err() {
+            if let Some(wasm_url) = discover_wasm_url() {
+                let _ = Reflect::set(
+                    &init_msg,
+                    &JsValue::from_str("wasmUrl"),
+                    &JsValue::from_str(&wasm_url),
+                );
+            }
+            if let Err(err) = worker.post_message(&init_msg) {
+                log_warn(&format!(
+                    "[electrostatic_2d] Failed to post init to worker ({worker_url}): {err:?}; running 2D solves on main thread."
+                ));
+                worker.terminate();
+                WORKER_DISABLED.with(|d| d.set(true));
                 return false;
             }
 
@@ -471,28 +623,39 @@ mod wasm_worker {
         if ensure_worker()
             && let Ok(bytes) = serde_json::to_vec(&job)
         {
+            let mut post_err: Option<String> = None;
             let dispatched = WORKER_STATE.with(|c| {
                 if let Some(state) = c.borrow_mut().as_mut() {
                     let id = state.next_id;
                     state.next_id += 1;
+                    let is_ready = state.ready;
                     if let Some(cb) = on_done.take() {
                         state.pending.insert(
                             id,
                             PendingJob {
+                                bytes,
                                 slot: Arc::clone(&slot),
                                 on_done: cb,
                             },
                         );
                     }
-                    if state.ready {
-                        let _ = post_job_to_worker(&state.worker, id, &bytes);
+                    if is_ready {
+                        if let Some(p) = state.pending.get(&id)
+                            && let Err(e) = post_job_to_worker(&state.worker, id, &p.bytes)
+                        {
+                            post_err = Some(format!("postMessage failed: {e:?}"));
+                        }
                     } else {
-                        state.queued.push((id, bytes));
+                        state.queued.push(id);
                     }
                     return true;
                 }
                 false
             });
+            if let Some(err) = post_err {
+                fail_worker_and_fallback(&err);
+                return;
+            }
             if dispatched {
                 return;
             }

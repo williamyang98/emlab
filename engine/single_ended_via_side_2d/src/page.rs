@@ -13,8 +13,8 @@
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_extras::{Size, StripBuilder};
 use electrostatic_2d_ui::{
-    Page2d, Workbench2dData, Workbench2dUi, param_dielectric_er_row, param_length_row,
-    record_worker_profile, sub_tab_bar, with_dirty_outline,
+    CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
+    param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, DielectricKind, LengthUnit, StackupLayerKind,
@@ -125,7 +125,7 @@ struct SingleEndedVia2dDriver {
     runner: Option<SingleEndedVia2dRunner>,
     results: Option<SingleEndedVia2dResults>,
     last_error: Option<String>,
-    auto_started: bool,
+    profile_session: Option<ProfileSession>,
 
     // Page & Calculator UI state
     sub_tab: PageSubTab,
@@ -154,7 +154,7 @@ impl SingleEndedVia2dDriver {
             runner: None,
             results: None,
             last_error: None,
-            auto_started: false,
+            profile_session: None,
             sub_tab: PageSubTab::Calculator,
             unit: LengthUnit::Mm,
             copper_unit: CopperUnit::Oz,
@@ -179,6 +179,7 @@ impl SingleEndedVia2dDriver {
     }
 
     fn spawn_solve(&mut self, cfg: &SingleEndedVia2dConfig, ctx: &egui::Context) -> bool {
+        let _mesh_scope = CpuScope::new("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
         match SingleEndedVia2dRunner::start(cfg, move || {
             repaint_ctx.request_repaint();
@@ -200,8 +201,11 @@ impl SingleEndedVia2dDriver {
         self.active_search = None;
         self.inspected_search_point = None;
         let next = self.draft_config.clone();
+        self.profile_session = Some(profile_session(format!("2D Via: {}", next.label)));
         if self.spawn_solve(&next, ctx) {
             self.active_config = next;
+        } else {
+            self.profile_session = None;
         }
     }
 
@@ -214,11 +218,17 @@ impl SingleEndedVia2dDriver {
             return;
         }
         let spec = self.search_form.to_spec();
+        self.profile_session = Some(profile_session(format!(
+            "2D Via Search: {} → {}",
+            spec.param.label(&self.draft_config),
+            spec.target.label()
+        )));
 
         match build_via_search(&self.draft_config, &spec) {
             Ok(engine) => {
                 let Some(first_x) = engine.next_candidate() else {
                     self.last_error = Some("search produced no initial candidate".to_owned());
+                    self.profile_session = None;
                     return;
                 };
                 let base_config = self.draft_config.clone();
@@ -243,11 +253,13 @@ impl SingleEndedVia2dDriver {
                     self.search_status = Some(SearchStatus::Failed(
                         self.last_error.clone().unwrap_or_default(),
                     ));
+                    self.profile_session = None;
                 }
             }
             Err(err) => {
                 self.last_error = Some(err.clone());
                 self.search_status = Some(SearchStatus::Failed(err));
+                self.profile_session = None;
             }
         }
     }
@@ -255,6 +267,7 @@ impl SingleEndedVia2dDriver {
     fn stop_search(&mut self) {
         if let Some(active) = self.active_search.take() {
             self.runner = None;
+            self.profile_session = None;
             if let Some(best) = active.engine.best_eval_index() {
                 self.search_status = Some(SearchStatus::MaxIterationsReached { best_index: best });
             } else {
@@ -1994,10 +2007,6 @@ impl Page2d for SingleEndedVia2dDriver {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if !self.auto_started {
-            self.auto_started = true;
-            self.trigger_solve(ctx);
-        }
         if let Some(runner) = self.runner.as_mut()
             && let Some(outcome) = runner.poll()
         {
@@ -2010,8 +2019,12 @@ impl Page2d for SingleEndedVia2dDriver {
                     self.last_error = None;
                     if self.active_search.is_some() {
                         self.handle_search_result(res, ctx);
+                        if self.active_search.is_none() {
+                            self.profile_session = None;
+                        }
                     } else {
                         self.results = Some(res);
+                        self.profile_session = None;
                     }
                 }
                 Err(err) => {
@@ -2019,6 +2032,7 @@ impl Page2d for SingleEndedVia2dDriver {
                     if self.active_search.take().is_some() {
                         self.search_status = Some(SearchStatus::Failed(err));
                     }
+                    self.profile_session = None;
                 }
             }
         }

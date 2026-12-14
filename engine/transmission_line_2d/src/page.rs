@@ -13,8 +13,8 @@
 
 use egui_extras::{Size, StripBuilder};
 use electrostatic_2d_ui::{
-    Page2d, Workbench2dData, Workbench2dUi, param_dielectric_er_row, param_length_row,
-    record_worker_profile, sub_tab_bar, with_dirty_outline,
+    CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
+    param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
@@ -131,7 +131,7 @@ struct TransmissionLine2dDriver {
     runner: Option<TransmissionLine2dRunner>,
     results: Option<TransmissionLine2dResults>,
     last_error: Option<String>,
-    auto_started: bool,
+    profile_session: Option<ProfileSession>,
 
     // Page & Calculator UI state
     sub_tab: PageSubTab,
@@ -162,7 +162,7 @@ impl TransmissionLine2dDriver {
             runner: None,
             results: None,
             last_error: None,
-            auto_started: false,
+            profile_session: None,
             sub_tab: PageSubTab::Calculator,
             unit: LengthUnit::Mm,
             copper_unit: CopperUnit::Oz,
@@ -184,6 +184,7 @@ impl TransmissionLine2dDriver {
     }
 
     fn spawn_solve(&mut self, cfg: &TransmissionLine2dConfig, ctx: &egui::Context) -> bool {
+        let _mesh_scope = CpuScope::new("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
         match TransmissionLine2dRunner::start(cfg, move || {
             repaint_ctx.request_repaint();
@@ -205,8 +206,11 @@ impl TransmissionLine2dDriver {
         self.active_search = None;
         self.inspected_search_point = None;
         let next = self.draft_config.clone();
+        self.profile_session = Some(profile_session(format!("2D TLine: {}", next.label)));
         if self.spawn_solve(&next, ctx) {
             self.active_config = next;
+        } else {
+            self.profile_session = None;
         }
     }
 
@@ -219,15 +223,24 @@ impl TransmissionLine2dDriver {
             return;
         }
         let spec = self.search_form.to_spec();
+        self.profile_session = Some(profile_session(format!(
+            "2D TLine Search: {} → {}",
+            spec.param.label(&self.draft_config),
+            spec.target.label()
+        )));
 
         // 1. Instant analytical reference when a closed-form model applies
-        self.analytical_reference = solve_analytical_2d(&self.draft_config, &spec);
+        {
+            let _analytic_scope = CpuScope::new("analytical_warm_start");
+            self.analytical_reference = solve_analytical_2d(&self.draft_config, &spec);
+        }
 
         // 2. Launch non-blocking 2D weighted binary search (warm-started from analytical solve)
         match build_2d_search(&self.draft_config, &spec) {
             Ok(engine) => {
                 let Some(first_x) = engine.next_candidate() else {
                     self.last_error = Some("search produced no initial candidate".to_owned());
+                    self.profile_session = None;
                     return;
                 };
                 let base_config = self.draft_config.clone();
@@ -252,11 +265,13 @@ impl TransmissionLine2dDriver {
                     self.search_status = Some(SearchStatus::Failed(
                         self.last_error.clone().unwrap_or_default(),
                     ));
+                    self.profile_session = None;
                 }
             }
             Err(err) => {
                 self.last_error = Some(err.clone());
                 self.search_status = Some(SearchStatus::Failed(err));
+                self.profile_session = None;
             }
         }
     }
@@ -264,6 +279,7 @@ impl TransmissionLine2dDriver {
     fn stop_search(&mut self) {
         if let Some(active) = self.active_search.take() {
             self.runner = None;
+            self.profile_session = None;
             if let Some(best) = active.engine.best_eval_index() {
                 self.search_status = Some(SearchStatus::MaxIterationsReached { best_index: best });
             } else {
@@ -1941,10 +1957,6 @@ impl Page2d for TransmissionLine2dDriver {
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
-        if !self.auto_started {
-            self.auto_started = true;
-            self.trigger_solve(ctx);
-        }
         if let Some(runner) = self.runner.as_mut()
             && let Some(outcome) = runner.poll()
         {
@@ -1955,8 +1967,12 @@ impl Page2d for TransmissionLine2dDriver {
                     self.last_error = None;
                     if self.active_search.is_some() {
                         self.handle_search_result(res, ctx);
+                        if self.active_search.is_none() {
+                            self.profile_session = None;
+                        }
                     } else {
                         self.results = Some(res);
+                        self.profile_session = None;
                     }
                 }
                 Err(err) => {
@@ -1964,6 +1980,7 @@ impl Page2d for TransmissionLine2dDriver {
                     if self.active_search.take().is_some() {
                         self.search_status = Some(SearchStatus::Failed(err));
                     }
+                    self.profile_session = None;
                 }
             }
         }
