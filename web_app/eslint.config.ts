@@ -16,6 +16,8 @@ export default defineConfigWithVueTs(
     'docs/.vitepress/cache/**',
     // @pitfall(PIT-006): trunk wasm build output (avoid mutating generated JS / breaking SRI)
     'public/app/**',
+    // cargo doc output copied in by build:rustdocs
+    'public/rustdocs/**',
   ]),
   vueTsConfigs.strictTypeChecked,
   pluginVue.configs['flat/essential'],
