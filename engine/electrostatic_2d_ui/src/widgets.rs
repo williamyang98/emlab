@@ -175,7 +175,7 @@ pub fn param_dielectric_er_row(
                 search_clicked = true;
             }
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.menu_button("▾", |ui| {
+            ui.menu_button(icons::ICON_ARROW_DROP_DOWN, |ui| {
                 ui.label(egui::RichText::new("Common PCB Dielectrics").strong().small());
                 ui.separator();
                 for &p in &DielectricPreset::ALL {

@@ -499,162 +499,220 @@ impl SingleEndedVia2dDriver {
 
     fn draw_via_schematic(&self, ui: &mut egui::Ui) {
         let cfg = &self.draft_config;
-        let avail_w = ui.available_width().max(220.0);
-        let avail_h = ui.available_height().clamp(240.0, 360.0);
+        let pal = ui::Palette::of_ui(ui);
+        let avail_w = ui.available_width().max(240.0);
+        let avail_h = ui.available_height().clamp(280.0, 420.0);
         let desired = Vec2::new(avail_w, avail_h);
         let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
         let p = ui.painter_at(rect);
 
-        p.rect_filled(rect, 4.0, Color32::from_rgb(245, 248, 245));
+        // Theme-aware recessed well background + subtle border
+        p.rect_filled(rect, 4.0, pal.well);
+        p.rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0, pal.border),
+            egui::StrokeKind::Inside,
+        );
 
-        let left_margin = if self.show_numeric_diagram { 56.0 } else { 42.0 };
+        let left_margin = if self.show_numeric_diagram { 66.0 } else { 48.0 };
         let right_margin = 14.0;
-        let top_margin = 10.0;
-        let bottom_margin = 62.0;
+        let top_margin = 12.0;
+        let bottom_margin = 76.0;
         let draw_rect = Rect::from_min_max(
             Pos2::new(rect.left() + left_margin, rect.top() + top_margin),
             Pos2::new(rect.right() - right_margin, rect.bottom() - bottom_margin),
         );
 
-        let (cu_spans, diel_spans) = cfg.z_spans();
-        let z_min = -cfg.bottom_soldermask_height_m;
-        let z_max = cfg.barrel_height_m() + cfg.top_soldermask_height_m;
-        let z_total = (z_max - z_min).max(1e-6);
+        // Build top-to-bottom visual band list with clamped minimum heights so thin layers
+        // (H0, T0, T1, ...) never squash or overlap labels.
+        #[derive(Clone, Copy)]
+        enum BandKind {
+            TopMask,
+            Copper(usize),
+            Dielectric(usize),
+            BottomMask,
+        }
+        let mut bands: Vec<(BandKind, f64, f32)> = Vec::new();
+        if cfg.top_soldermask_height_m > 0.0 {
+            bands.push((BandKind::TopMask, cfg.top_soldermask_height_m, 15.0));
+        }
+        for i in 0..cfg.copper_layers.len() {
+            bands.push((BandKind::Copper(i), cfg.copper_layers[i].thickness_m, 16.0));
+            if i < cfg.dielectrics.len() {
+                bands.push((BandKind::Dielectric(i), cfg.dielectrics[i].height_m, 30.0));
+            }
+        }
+        if cfg.bottom_soldermask_height_m > 0.0 {
+            bands.push((BandKind::BottomMask, cfg.bottom_soldermask_height_m, 15.0));
+        }
+
+        let total_min_h: f32 = bands.iter().map(|b| b.2).sum();
+        let total_phys: f64 = bands.iter().map(|b| b.1).sum::<f64>().max(1e-9);
+        let extra_h = (draw_rect.height() - total_min_h).max(0.0);
+        let scale_down = if total_min_h > draw_rect.height() {
+            draw_rect.height() / total_min_h
+        } else {
+            1.0
+        };
+
+        let mut band_ys: Vec<(BandKind, f32, f32)> = Vec::with_capacity(bands.len());
+        let mut cur_y = draw_rect.top();
+        for &(kind, phys, min_h) in &bands {
+            let h = min_h * scale_down + extra_h * (phys / total_phys) as f32;
+            band_ys.push((kind, cur_y, cur_y + h));
+            cur_y += h;
+        }
+
+        let mut cu_ys = vec![(0.0_f32, 0.0_f32); cfg.copper_layers.len()];
+        let mut diel_ys = vec![(0.0_f32, 0.0_f32); cfg.dielectrics.len()];
+        let mut top_mask_y: Option<(f32, f32)> = None;
+        let mut bot_mask_y: Option<(f32, f32)> = None;
+        for &(kind, y0, y1) in &band_ys {
+            match kind {
+                BandKind::TopMask => top_mask_y = Some((y0, y1)),
+                BandKind::Copper(i) => cu_ys[i] = (y0, y1),
+                BandKind::Dielectric(i) => diel_ys[i] = (y0, y1),
+                BandKind::BottomMask => bot_mask_y = Some((y0, y1)),
+            }
+        }
+
+        let y_barrel_top = cu_ys.first().map_or(draw_rect.top(), |s| s.0);
+        let y_barrel_bot = cu_ys.last().map_or(draw_rect.bottom(), |s| s.1);
 
         let cx = draw_rect.center().x;
         let half_w = 0.5 * draw_rect.width();
-        let r_display_max = cfg.board_radius_m.min(
-            cfg.copper_layers
-                .iter()
-                .map(|l| match l.kind {
-                    ViaLayerKind::Pad {
-                        pad_diameter_m,
-                        antipad_diameter_m,
-                    } => antipad_diameter_m.unwrap_or(pad_diameter_m),
-                    ViaLayerKind::Plane {
-                        antipad_diameter_m, ..
-                    } => antipad_diameter_m,
-                })
-                .fold(cfg.barrel_diameter_m * 2.0, f64::max)
-                * 0.9,
-        );
-        let r_scale = half_w as f64 / r_display_max.max(1e-6);
-
-        let z_to_y = |z: f64| -> f32 {
-            draw_rect.bottom() - (((z - z_min) / z_total) as f32) * draw_rect.height()
-        };
+        let max_feature_d = cfg
+            .copper_layers
+            .iter()
+            .map(|l| match l.kind {
+                ViaLayerKind::Pad {
+                    pad_diameter_m,
+                    antipad_diameter_m,
+                } => antipad_diameter_m.unwrap_or(pad_diameter_m),
+                ViaLayerKind::Plane {
+                    antipad_diameter_m, ..
+                } => antipad_diameter_m,
+            })
+            .fold(cfg.barrel_diameter_m * 2.0, f64::max);
+        let r_display_max = (0.5 * max_feature_d * 1.45).min(cfg.board_radius_m).max(1e-6);
+        let r_scale = half_w as f64 / r_display_max;
         let r_to_dx = |r: f64| -> f32 { (r * r_scale).min(half_w as f64) as f32 };
 
-        let mask_col = Color32::from_rgb(18, 138, 28);
-        let diel_col_a = Color32::from_rgb(86, 198, 52);
-        let diel_col_b = Color32::from_rgb(112, 214, 72);
-        let fill_col = Color32::from_rgb(168, 232, 148);
-        let cu_col = Color32::from_rgb(232, 186, 46);
-        let plane_col = Color32::from_rgb(214, 162, 34);
-        let dim_color = Color32::from_rgb(30, 41, 59);
+        let mask_col = Color32::from_rgb(16, 132, 28);
+        let mask_cu_col = Color32::from_rgb(38, 152, 46);
+        let diel_col_a = Color32::from_rgb(84, 194, 52);
+        let diel_col_b = Color32::from_rgb(108, 212, 72);
+        let antipad_fill = Color32::from_rgb(138, 218, 102);
+        let fill_col = Color32::from_rgb(166, 230, 146);
+        let cu_col = Color32::from_rgb(232, 184, 42);
+        let cu_stroke = Stroke::new(0.8, Color32::from_rgb(168, 126, 18));
+        let plane_col = Color32::from_rgb(212, 160, 32);
+        let dim_col = pal.text;
+        let witness_col = pal.text_muted;
 
-        // Dielectrics
-        for (i, &(z0, z1)) in diel_spans.iter().enumerate() {
-            let y0 = z_to_y(z1);
-            let y1 = z_to_y(z0);
+        // 1. Continuous dielectric background across inner copper layers (eliminates white antipad voids)
+        if !diel_ys.is_empty() {
+            let y_inner_top = diel_ys.first().map_or(y_barrel_top, |s| s.0);
+            let y_inner_bot = diel_ys.last().map_or(y_barrel_bot, |s| s.1);
+            p.rect_filled(
+                Rect::from_min_max(
+                    Pos2::new(draw_rect.left(), y_inner_top),
+                    Pos2::new(draw_rect.right(), y_inner_bot),
+                ),
+                0.0,
+                antipad_fill,
+            );
+        }
+
+        // 2. Individual dielectric slabs + ER labels
+        for (i, &(y0, y1)) in diel_ys.iter().enumerate() {
             let r = Rect::from_min_max(
                 Pos2::new(draw_rect.left(), y0),
                 Pos2::new(draw_rect.right(), y1),
             );
             p.rect_filled(r, 0.0, if i % 2 == 0 { diel_col_a } else { diel_col_b });
             let er_lbl = if self.show_numeric_diagram {
-                format!("{:.2}", cfg.dielectrics[i].epsilon_r)
+                format!("εr {:.2}", cfg.dielectrics[i].epsilon_r)
             } else {
                 format!("ER{}", i + 1)
             };
-            let h_lbl = if self.show_numeric_diagram {
-                self.unit.format(cfg.dielectrics[i].height_m)
-            } else {
-                format!("H{}", i + 1)
-            };
             p.text(
                 Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
                 Align2::LEFT_CENTER,
                 er_lbl,
                 FontId::proportional(10.0),
-                Color32::BLACK,
-            );
-            p.text(
-                Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
-                Align2::RIGHT_CENTER,
-                h_lbl,
-                FontId::proportional(9.5),
-                dim_color,
+                Color32::from_rgb(15, 23, 42),
             );
         }
 
-        // Top & bottom soldermask
-        if cfg.top_soldermask_height_m > 0.0 {
-            let y0 = z_to_y(z_max);
-            let y1 = z_to_y(cu_spans[0].0);
-            let r = Rect::from_min_max(
+        // 3. Top & bottom soldermask (including surface copper surround)
+        if let Some((y0, y1)) = top_mask_y {
+            let r_top = Rect::from_min_max(
                 Pos2::new(draw_rect.left(), y0),
                 Pos2::new(draw_rect.right(), y1),
             );
-            p.rect_filled(r, 0.0, mask_col);
+            p.rect_filled(r_top, 0.0, mask_col);
+            if let Some(&(cy0, cy1)) = cu_ys.first() {
+                p.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(draw_rect.left(), cy0),
+                        Pos2::new(draw_rect.right(), cy1),
+                    ),
+                    0.0,
+                    mask_cu_col,
+                );
+            }
             let er_lbl = if self.show_numeric_diagram {
-                format!("{:.2}", cfg.top_soldermask_er)
+                format!("εr {:.2}", cfg.top_soldermask_er)
             } else {
                 "ER0".to_owned()
             };
-            let h_lbl = if self.show_numeric_diagram {
-                self.unit.format(cfg.top_soldermask_height_m)
+            p.text(
+                Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
+                Align2::LEFT_CENTER,
+                er_lbl,
+                FontId::proportional(9.5),
+                Color32::WHITE,
+            );
+        }
+        if let Some((y0, y1)) = bot_mask_y {
+            if let Some(&(cy0, cy1)) = cu_ys.last() {
+                p.rect_filled(
+                    Rect::from_min_max(
+                        Pos2::new(draw_rect.left(), cy0),
+                        Pos2::new(draw_rect.right(), cy1),
+                    ),
+                    0.0,
+                    mask_cu_col,
+                );
+            }
+            let r_bot = Rect::from_min_max(
+                Pos2::new(draw_rect.left(), y0),
+                Pos2::new(draw_rect.right(), y1),
+            );
+            p.rect_filled(r_bot, 0.0, mask_col);
+            let er_lbl = if self.show_numeric_diagram {
+                format!("εr {:.2}", cfg.bottom_soldermask_er)
             } else {
-                "H0".to_owned()
+                format!("ER{}", cfg.dielectrics.len() + 1)
             };
             p.text(
                 Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
                 Align2::LEFT_CENTER,
                 er_lbl,
-                FontId::proportional(10.0),
+                FontId::proportional(9.5),
                 Color32::WHITE,
             );
-            p.text(
-                Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
-                Align2::RIGHT_CENTER,
-                h_lbl,
-                FontId::proportional(9.5),
-                dim_color,
-            );
-        }
-        if cfg.bottom_soldermask_height_m > 0.0 {
-            let last = cu_spans.len() - 1;
-            let y0 = z_to_y(cu_spans[last].1);
-            let y1 = z_to_y(z_min);
-            let r = Rect::from_min_max(
-                Pos2::new(draw_rect.left(), y0),
-                Pos2::new(draw_rect.right(), y1),
-            );
-            p.rect_filled(r, 0.0, mask_col);
-            let h_lbl = if self.show_numeric_diagram {
-                self.unit.format(cfg.bottom_soldermask_height_m)
-            } else {
-                format!("H{}", last + 1)
-            };
-            p.text(
-                Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
-                Align2::RIGHT_CENTER,
-                h_lbl,
-                FontId::proportional(9.5),
-                dim_color,
-            );
         }
 
-        // Hollow barrel fill (ERB)
+        // 4. Hollow barrel fill (ERB)
         let r_out = r_to_dx(0.5 * cfg.barrel_diameter_m);
         let r_in = r_to_dx(0.5 * cfg.inner_barrel_diameter_m());
-        let y_b_top = z_to_y(cfg.barrel_height_m());
-        let y_b_bot = z_to_y(0.0);
-
         if r_in > 1.0 {
             let fill_rect = Rect::from_min_max(
-                Pos2::new(cx - r_in, y_b_top),
-                Pos2::new(cx + r_in, y_b_bot),
+                Pos2::new(cx - r_in, y_barrel_top),
+                Pos2::new(cx + r_in, y_barrel_bot),
             );
             p.rect_filled(fill_rect, 0.0, fill_col);
             let erb_lbl = if self.show_numeric_diagram {
@@ -667,47 +725,26 @@ impl SingleEndedVia2dDriver {
                 Align2::CENTER_CENTER,
                 erb_lbl,
                 FontId::proportional(10.0),
-                Color32::BLACK,
+                Color32::from_rgb(15, 23, 42),
             );
         }
 
-        // Copper barrel walls (mirrored)
+        // 5. Copper barrel walls (mirrored)
         for sign in [-1.0_f32, 1.0_f32] {
             let x0 = (cx + sign * r_in).min(cx + sign * r_out);
             let x1 = (cx + sign * r_in).max(cx + sign * r_out);
-            p.rect_filled(
-                Rect::from_min_max(Pos2::new(x0, y_b_top), Pos2::new(x1, y_b_bot)),
-                0.0,
-                cu_col,
-            );
+            let r = Rect::from_min_max(Pos2::new(x0, y_barrel_top), Pos2::new(x1, y_barrel_bot));
+            p.rect_filled(r, 0.0, cu_col);
+            p.rect_stroke(r, 0.0, cu_stroke, egui::StrokeKind::Inside);
         }
 
-        // Pads and planes on each copper layer
+        // 6. Pads and reference planes on each copper layer
         let mut max_pad_d = 0.0_f64;
         let mut max_anti_d = 0.0_f64;
         let mut max_pad_dx = r_out;
         let mut max_anti_dx = r_out;
         for (i, layer) in cfg.copper_layers.iter().enumerate() {
-            let (z0, z1) = cu_spans[i];
-            let y0 = z_to_y(z1);
-            let y1 = z_to_y(z0);
-            let t_lbl = if self.show_numeric_diagram {
-                format!(
-                    "{:.2}{}",
-                    self.copper_unit.from_m(layer.thickness_m),
-                    self.copper_unit.label()
-                )
-            } else {
-                format!("T{i}")
-            };
-            p.text(
-                Pos2::new(draw_rect.left() - 4.0, 0.5 * (y0 + y1)),
-                Align2::RIGHT_CENTER,
-                t_lbl,
-                FontId::proportional(9.5),
-                dim_color,
-            );
-
+            let (y0, y1) = cu_ys[i];
             let (pad_d, anti_d) = match layer.kind {
                 ViaLayerKind::Pad {
                     pad_diameter_m,
@@ -726,11 +763,9 @@ impl SingleEndedVia2dDriver {
                 for sign in [-1.0_f32, 1.0_f32] {
                     let x0 = (cx + sign * r_out).min(cx + sign * r_pad);
                     let x1 = (cx + sign * r_out).max(cx + sign * r_pad);
-                    p.rect_filled(
-                        Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1)),
-                        0.0,
-                        cu_col,
-                    );
+                    let r = Rect::from_min_max(Pos2::new(x0, y0), Pos2::new(x1, y1));
+                    p.rect_filled(r, 0.0, cu_col);
+                    p.rect_stroke(r, 0.0, cu_stroke, egui::StrokeKind::Inside);
                 }
             }
 
@@ -739,29 +774,78 @@ impl SingleEndedVia2dDriver {
                 let r_anti = r_to_dx(0.5 * da);
                 max_anti_dx = max_anti_dx.max(r_anti);
                 if cx - r_anti > draw_rect.left() {
-                    p.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(draw_rect.left(), y0),
-                            Pos2::new(cx - r_anti, y1),
-                        ),
-                        0.0,
-                        plane_col,
+                    let r = Rect::from_min_max(
+                        Pos2::new(draw_rect.left(), y0),
+                        Pos2::new(cx - r_anti, y1),
                     );
+                    p.rect_filled(r, 0.0, plane_col);
+                    p.rect_stroke(r, 0.0, cu_stroke, egui::StrokeKind::Inside);
                 }
                 if cx + r_anti < draw_rect.right() {
-                    p.rect_filled(
-                        Rect::from_min_max(
-                            Pos2::new(cx + r_anti, y0),
-                            Pos2::new(draw_rect.right(), y1),
-                        ),
-                        0.0,
-                        plane_col,
+                    let r = Rect::from_min_max(
+                        Pos2::new(cx + r_anti, y0),
+                        Pos2::new(draw_rect.right(), y1),
                     );
+                    p.rect_filled(r, 0.0, plane_col);
+                    p.rect_stroke(r, 0.0, cu_stroke, egui::StrokeKind::Inside);
                 }
             }
         }
 
-        // Bottom horizontal dimension callouts
+        // 7. Left-side vertical dimension brackets & non-overlapping labels
+        let tick_x = draw_rect.left() - 6.0;
+        let tick_stroke = Stroke::new(1.0, witness_col);
+        for &(kind, y0, y1) in &band_ys {
+            let ym = 0.5 * (y0 + y1);
+            p.line_segment([Pos2::new(tick_x, y0 + 1.5), Pos2::new(tick_x, y1 - 1.5)], tick_stroke);
+            p.line_segment([Pos2::new(tick_x - 2.5, y0 + 1.0), Pos2::new(tick_x + 2.5, y0 + 1.0)], tick_stroke);
+            p.line_segment([Pos2::new(tick_x - 2.5, y1 - 1.0), Pos2::new(tick_x + 2.5, y1 - 1.0)], tick_stroke);
+
+            let lbl = match kind {
+                BandKind::TopMask => {
+                    if self.show_numeric_diagram {
+                        self.unit.format(cfg.top_soldermask_height_m)
+                    } else {
+                        "H0".to_owned()
+                    }
+                }
+                BandKind::BottomMask => {
+                    if self.show_numeric_diagram {
+                        self.unit.format(cfg.bottom_soldermask_height_m)
+                    } else {
+                        format!("H{}", cfg.dielectrics.len() + 1)
+                    }
+                }
+                BandKind::Dielectric(i) => {
+                    if self.show_numeric_diagram {
+                        self.unit.format(cfg.dielectrics[i].height_m)
+                    } else {
+                        format!("H{}", i + 1)
+                    }
+                }
+                BandKind::Copper(i) => {
+                    if self.show_numeric_diagram {
+                        format!(
+                            "{:.1}{}",
+                            self.copper_unit.from_m(cfg.copper_layers[i].thickness_m),
+                            self.copper_unit.label()
+                        )
+                    } else {
+                        format!("T{i}")
+                    }
+                }
+            };
+            p.text(
+                Pos2::new(tick_x - 5.0, ym),
+                Align2::RIGHT_CENTER,
+                lbl,
+                FontId::proportional(9.5),
+                dim_col,
+            );
+        }
+
+        // 8. Bottom horizontal dimension callouts with dashed vertical witness lines, arrowheads,
+        //    and masked label boxes so lines never strike through text.
         let callouts = [
             (
                 r_in,
@@ -770,7 +854,7 @@ impl SingleEndedVia2dDriver {
                 } else {
                     "DB-2TB".to_owned()
                 },
-                12.0_f32,
+                14.0_f32,
             ),
             (
                 r_out,
@@ -779,7 +863,7 @@ impl SingleEndedVia2dDriver {
                 } else {
                     "DB".to_owned()
                 },
-                26.0,
+                30.0,
             ),
             (
                 max_pad_dx,
@@ -788,7 +872,7 @@ impl SingleEndedVia2dDriver {
                 } else {
                     "DPn".to_owned()
                 },
-                40.0,
+                46.0,
             ),
             (
                 max_anti_dx,
@@ -797,24 +881,49 @@ impl SingleEndedVia2dDriver {
                 } else {
                     "DAn".to_owned()
                 },
-                54.0,
+                62.0,
             ),
         ];
+
+        let dim_stroke = Stroke::new(1.0, dim_col);
+        let dash_stroke = Stroke::new(0.8, ui::with_alpha(witness_col, 150));
+        let font = FontId::proportional(9.5);
         for (half_span, label, dy) in callouts {
             if half_span < 2.0 {
                 continue;
             }
             let y = draw_rect.bottom() + dy;
-            p.line_segment(
-                [Pos2::new(cx - half_span, y), Pos2::new(cx + half_span, y)],
-                Stroke::new(1.0, dim_color),
-            );
-            p.text(
-                Pos2::new(cx, y),
-                Align2::CENTER_CENTER,
-                label,
-                FontId::proportional(9.5),
-                dim_color,
+            let xl = cx - half_span;
+            let xr = cx + half_span;
+
+            // Vertical dashed witness lines from board bottom down to dimension line
+            for x in [xl, xr] {
+                let mut wy = draw_rect.bottom() + 2.0;
+                while wy < y {
+                    let wy_end = (wy + 3.0).min(y);
+                    p.line_segment([Pos2::new(x, wy), Pos2::new(x, wy_end)], dash_stroke);
+                    wy += 5.5;
+                }
+            }
+
+            // Horizontal dimension line + arrowheads
+            p.line_segment([Pos2::new(xl, y), Pos2::new(xr, y)], dim_stroke);
+            let ah = 3.5_f32;
+            p.line_segment([Pos2::new(xl, y), Pos2::new(xl + ah, y - ah * 0.6)], dim_stroke);
+            p.line_segment([Pos2::new(xl, y), Pos2::new(xl + ah, y + ah * 0.6)], dim_stroke);
+            p.line_segment([Pos2::new(xr, y), Pos2::new(xr - ah, y - ah * 0.6)], dim_stroke);
+            p.line_segment([Pos2::new(xr, y), Pos2::new(xr - ah, y + ah * 0.6)], dim_stroke);
+
+            // Masked background behind text so the line doesn't strike through the label
+            let galley = p.layout_no_wrap(label, font.clone(), dim_col);
+            let text_w = galley.size().x + 6.0;
+            let text_h = galley.size().y + 2.0;
+            let bg_rect = Rect::from_center_size(Pos2::new(cx, y), Vec2::new(text_w, text_h));
+            p.rect_filled(bg_rect, 2.0, pal.well);
+            p.galley(
+                Pos2::new(cx - 0.5 * galley.size().x, y - 0.5 * galley.size().y),
+                galley,
+                dim_col,
             );
         }
     }

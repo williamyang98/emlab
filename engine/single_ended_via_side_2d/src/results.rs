@@ -42,23 +42,59 @@ pub struct SingleEndedVia2dResults {
 pub fn compute_via_inductance_h(
     height_m: f64,
     outer_diameter_m: f64,
+    inner_diameter_m: f64,
     c0_vacuum_f: f64,
     model: InductanceModel,
 ) -> f64 {
     let h = height_m;
-    let r = 0.5 * outer_diameter_m;
+    let r2 = 0.5 * outer_diameter_m;
+    let r1 = (0.5 * inner_diameter_m).clamp(0.0, r2 * 0.9999);
     match model {
-        InductanceModel::GoldfarbPucel => {
-            // Goldfarb & Pucel (1991), IEEE MGWL:
-            //   L = (mu_0 / (2*pi)) * [h * ln((h + sqrt(r^2 + h^2)) / r) + 1.5 * (r - sqrt(r^2 + h^2))]
-            let hyp = r.hypot(h);
-            (MU_0 / (2.0 * PI)) * (h * ((h + hyp) / r).ln() + 1.5 * (r - hyp))
+        InductanceModel::HowardJohnson => {
+            // Howard Johnson / Bogatin through-signal via rule of thumb:
+            //   L = (mu_0 * h / (2*pi)) * [ln(4*h / d) + 1]
+            let ratio = (2.0 * h / r2).max(1.001);
+            (MU_0 * h / (2.0 * PI)) * (ratio.ln() + 1.0)
         }
         InductanceModel::Grover => {
-            // Grover (1946) finite cylinder self-inductance (including 1/4 internal term):
-            //   L = (mu_0 * h / (2*pi)) * [ln((h + sqrt(h^2 + r^2)) / r) - sqrt(1 + (r/h)^2) + r/h + 0.25]
-            let hyp = r.hypot(h);
-            (MU_0 * h / (2.0 * PI)) * (((h + hyp) / r).ln() - (hyp / h) + (r / h) + 0.25)
+            // Grover (1946) / Rosa finite hollow-cylinder partial self-inductance:
+            //   L_int = 1/4 for solid (r1 -> 0); hollow-tube DC internal term for r1 > 0
+            let hyp = r2.hypot(h);
+            let l_int = if r1 <= 1e-6 * r2 {
+                0.25
+            } else {
+                let d2 = r2 * r2 - r1 * r1;
+                let a = r1 / r2;
+                let a2 = a * a;
+                let term = (r1.powi(4) / (d2 * d2)) * (r2 / r1).ln()
+                    + (3.0 * r1 * r1 - r2 * r2) / (4.0 * d2);
+                // Smoothly bounded in (0, 0.25]
+                let _ = a2;
+                term.clamp(0.0, 0.25)
+            };
+            (MU_0 * h / (2.0 * PI)) * (((h + hyp) / r2).ln() - (hyp / h) + (r2 / h) + l_int)
+        }
+        InductanceModel::GoldfarbPucel => {
+            // Goldfarb & Pucel (1991), IEEE MGWL (empirical ground-shunt via):
+            //   L = (mu_0 / (2*pi)) * [h * ln((h + sqrt(r^2 + h^2)) / r) + 1.5 * (r - sqrt(r^2 + h^2))]
+            let hyp = r2.hypot(h);
+            (MU_0 / (2.0 * PI)) * (h * ((h + hyp) / r2).ln() + 1.5 * (r2 - hyp))
+        }
+        InductanceModel::SaponginProkopenko => {
+            // Sapongin & Prokopenko tubular conductor with virtual return R = 10 * max(h, r2)
+            // (matches legacy Impedance Lab):
+            let r_virt = h.max(r2) * 10.0;
+            let a0 = r1 / r2;
+            let a1 = a0 * a0;
+            let inner_term = if a0 < 0.05 {
+                0.5
+            } else if a0 > 0.95 {
+                let t = 1.0 - a0;
+                t + t * t / 6.0 - t.powi(4) / 30.0
+            } else {
+                (1.0 - a1 + 2.0 * a1 * a0.ln()) / (1.0 - a1)
+            };
+            (MU_0 * h / (4.0 * PI)) * (inner_term + 2.0 * (r_virt / r2).ln())
         }
         InductanceModel::QuasiTemVacuum => {
             // Pure quasi-TEM relation from cylindrical vacuum capacitance: L = h^2 / (c_0^2 * C_0)
@@ -98,6 +134,7 @@ impl SingleEndedVia2dResults {
         let inductance_h = compute_via_inductance_h(
             height_m,
             config.barrel_diameter_m,
+            config.inner_barrel_diameter_m(),
             capacitance_vacuum_f,
             config.inductance_model,
         );

@@ -13,22 +13,36 @@ pub const COPPER_SIGMA_S_M: f64 = 5.96e7;
 /// Model used to compute the via barrel inductance $L$ alongside the 2D cylindrical electrostatic $C$.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum InductanceModel {
-    /// Goldfarb & Pucel (1991) closed-form cylindrical via barrel inductance.
+    /// Howard Johnson / Bogatin through-signal via inductance:
+    /// $L = \frac{\mu_0 h}{2\pi}\left[\ln\left(\frac{4h}{d}\right) + 1\right]$.
     #[default]
-    GoldfarbPucel,
-    /// Grover (1946) finite-cylinder self-inductance (including $1/4$ internal inductance term).
+    HowardJohnson,
+    /// Grover (1946) / Rosa finite hollow-tube partial self-inductance.
     Grover,
+    /// Goldfarb & Pucel (1991) empirical shunt-to-ground via inductance.
+    GoldfarbPucel,
+    /// Sapongin & Prokopenko tubular inductance with virtual return cylinder $R = 10\max(h, r_2)$
+    /// (matches legacy Impedance Lab).
+    SaponginProkopenko,
     /// Quasi-TEM inductance derived purely from the vacuum cylindrical capacitance $L = h^2 / (c_0^2 C_0)$.
     QuasiTemVacuum,
 }
 
 impl InductanceModel {
-    pub const ALL: [Self; 3] = [Self::GoldfarbPucel, Self::Grover, Self::QuasiTemVacuum];
+    pub const ALL: [Self; 5] = [
+        Self::HowardJohnson,
+        Self::Grover,
+        Self::GoldfarbPucel,
+        Self::SaponginProkopenko,
+        Self::QuasiTemVacuum,
+    ];
 
     pub const fn label(self) -> &'static str {
         match self {
-            Self::GoldfarbPucel => "Goldfarb–Pucel (1991)",
-            Self::Grover => "Grover (1946)",
+            Self::HowardJohnson => "Howard Johnson / Bogatin",
+            Self::Grover => "Grover (Finite Tube)",
+            Self::GoldfarbPucel => "Goldfarb–Pucel (Shunt Via)",
+            Self::SaponginProkopenko => "Sapongin–Prokopenko (R=10h)",
             Self::QuasiTemVacuum => "Quasi-TEM (from C0)",
         }
     }
@@ -170,7 +184,7 @@ impl SingleEndedVia2dConfig {
             resolution_m: 0.012e-3,
             max_cell_m: 0.12e-3,
             max_ratio: 1.25,
-            inductance_model: InductanceModel::GoldfarbPucel,
+            inductance_model: InductanceModel::HowardJohnson,
         }
     }
 
@@ -244,7 +258,7 @@ impl SingleEndedVia2dConfig {
             resolution_m: 0.020e-3,
             max_cell_m: 0.20e-3,
             max_ratio: 1.25,
-            inductance_model: InductanceModel::GoldfarbPucel,
+            inductance_model: InductanceModel::HowardJohnson,
         }
     }
 

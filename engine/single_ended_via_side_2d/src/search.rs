@@ -432,7 +432,7 @@ mod tests {
         let mut cfg = SingleEndedVia2dConfig::standard_3layer_fr4();
         cfg.resolution_m = 0.025e-3;
         let param = ViaSearchParam::AntipadDiameter(1);
-        let target_z0 = 34.0;
+        let target_z0 = 50.0;
         let spec = ViaParametricSearchSpec {
             param,
             target: ViaSearchTarget::Z0,
