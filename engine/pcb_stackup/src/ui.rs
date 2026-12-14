@@ -179,33 +179,20 @@ pub struct StackupTableResponse {
 enum CompactLayerType {
     SolderMask,
     Signal,
-    Core,
-    Prepreg,
+    Dielectric,
     Plane,
-    Unused,
 }
 
 impl CompactLayerType {
-    const ALL: [Self; 6] = [
-        Self::SolderMask,
-        Self::Signal,
-        Self::Prepreg,
-        Self::Core,
-        Self::Plane,
-        Self::Unused,
-    ];
-
     fn from_kind(kind: &StackupLayerKind) -> Self {
         match kind {
             StackupLayerKind::Copper { role, .. } => match role {
                 CopperRole::Signal => Self::Signal,
                 CopperRole::Plane => Self::Plane,
-                CopperRole::Unused => Self::Unused,
             },
             StackupLayerKind::Dielectric { kind, .. } => match kind {
                 DielectricKind::SolderMask => Self::SolderMask,
-                DielectricKind::Prepreg => Self::Prepreg,
-                DielectricKind::Core => Self::Core,
+                DielectricKind::Dielectric => Self::Dielectric,
             },
         }
     }
@@ -213,11 +200,9 @@ impl CompactLayerType {
     fn label(self) -> &'static str {
         match self {
             Self::SolderMask => "Solder Mask",
-            Self::Signal => "Signal Layer",
-            Self::Prepreg => "Prepreg",
-            Self::Core => "Core / Substrate",
-            Self::Plane => "Ground Plane",
-            Self::Unused => "Unused Copper",
+            Self::Signal => "Signal",
+            Self::Dielectric => "Dielectric",
+            Self::Plane => "Ground",
         }
     }
 
@@ -244,29 +229,17 @@ impl CompactLayerType {
                 }
                 layer.name = "Signal".to_owned();
             }
-            Self::Prepreg => {
+            Self::Dielectric => {
                 let er = layer.epsilon_r().unwrap_or(4.2);
                 layer.kind = StackupLayerKind::Dielectric {
                     material: "FR-4".to_owned(),
                     epsilon_r: er,
-                    kind: DielectricKind::Prepreg,
+                    kind: DielectricKind::Dielectric,
                 };
                 if layer.thickness_m <= 0.0 {
-                    layer.thickness_m = 0.2e-3;
+                    layer.thickness_m = 0.25e-3;
                 }
-                layer.name = "Prepreg".to_owned();
-            }
-            Self::Core => {
-                let er = layer.epsilon_r().unwrap_or(4.4);
-                layer.kind = StackupLayerKind::Dielectric {
-                    material: "FR-4".to_owned(),
-                    epsilon_r: er,
-                    kind: DielectricKind::Core,
-                };
-                if layer.thickness_m <= 0.0 {
-                    layer.thickness_m = 0.8e-3;
-                }
-                layer.name = "Substrate".to_owned();
+                layer.name = "Dielectric".to_owned();
             }
             Self::Plane => {
                 layer.kind = StackupLayerKind::Copper {
@@ -278,19 +251,46 @@ impl CompactLayerType {
                 }
                 layer.name = "GND Plane".to_owned();
             }
-            Self::Unused => {
-                layer.kind = StackupLayerKind::Copper {
-                    role: CopperRole::Unused,
-                    conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
-                };
-                layer.name = "Unused Cu".to_owned();
-            }
         }
     }
 }
 
-/// Sleek single-line ordered PCB layer list (Impedance Lab style), designed to sit directly above
-/// [`stackup_diagram_ui`] inside the Stackup card.
+/// Inserts a copper layer at `insert_at`, automatically inserting a separating dielectric layer
+/// before or after it whenever an adjacent layer is already copper. Returns `(copper_idx, inserted_count)`.
+fn insert_copper_safely(
+    stackup: &mut PcbStackup,
+    insert_at: usize,
+    copper_layer: StackupLayer,
+) -> (usize, usize) {
+    let idx = insert_at.min(stackup.layers.len());
+    let prev_is_cu = idx > 0 && stackup.layers[idx - 1].is_copper();
+    let next_is_cu = idx < stackup.layers.len() && stackup.layers[idx].is_copper();
+    let mut cu_idx = idx;
+    let mut added = 0;
+
+    if prev_is_cu {
+        stackup.layers.insert(
+            cu_idx,
+            StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+        );
+        cu_idx += 1;
+        added += 1;
+    }
+    stackup.layers.insert(cu_idx, copper_layer);
+    added += 1;
+    if next_is_cu {
+        stackup.layers.insert(
+            cu_idx + 1,
+            StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
+        );
+        added += 1;
+    }
+    stackup.normalize_soldermasks();
+    (cu_idx, added)
+}
+
+/// Sleek single-line ordered PCB layer list enforcing non-adjacent copper layers, automatic
+/// dielectric striping, and surface-only solder mask.
 pub fn compact_stackup_list_ui(
     ui: &mut egui::Ui,
     stackup: &mut PcbStackup,
@@ -306,10 +306,23 @@ pub fn compact_stackup_list_ui(
     let layer_count = stackup.layers.len();
     let dark = ui.visuals().dark_mode;
 
+    let mut diel_stripe = 0usize;
     for idx in 0..layer_count {
         let is_selected = *selected_layer == Some(idx);
         let is_active_sig = tracked_sig == Some(idx);
-        let swatch = layer_swatch_color(&stackup.layers[idx].kind, is_active_sig, dark);
+        let is_surface = stackup.is_surface_index(idx);
+        let is_non_mask_diel = matches!(
+            stackup.layers[idx].kind,
+            StackupLayerKind::Dielectric {
+                kind: DielectricKind::Dielectric,
+                ..
+            }
+        );
+        let stripe_idx = diel_stripe;
+        if is_non_mask_diel {
+            diel_stripe += 1;
+        }
+        let swatch = layer_swatch_color(&stackup.layers[idx].kind, stripe_idx, is_active_sig, dark);
 
         let sym_tag = if let Some(di) = stackup.dielectric_symbol_index(idx) {
             format!("H{di}/ER{di}")
@@ -320,6 +333,10 @@ pub fn compact_stackup_list_ui(
         } else {
             "—".to_owned()
         };
+
+        let can_up = stackup.can_move_up(idx);
+        let can_down = stackup.can_move_down(idx);
+        let can_del = stackup.can_remove_layer(idx);
 
         let accent_clicked = stackup_layer_row(
             ui,
@@ -335,19 +352,31 @@ pub fn compact_stackup_list_ui(
                 }
 
                 let mut cur_type = CompactLayerType::from_kind(&stackup.layers[idx].kind);
-                let combo_w = (ui.available_width() - 4.0).clamp(80.0, 180.0);
-                egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
-                    .width(combo_w)
-                    .selected_text(cur_type.label())
-                    .show_ui(ui, |ui| {
-                        for &t in &CompactLayerType::ALL {
-                            if ui.selectable_value(&mut cur_type, t, t.label()).changed() {
-                                t.apply_to(&mut stackup.layers[idx]);
-                                resp.changed = true;
-                                *selected_layer = Some(idx);
+                let options: &[CompactLayerType] = if stackup.layers[idx].is_copper() {
+                    &[CompactLayerType::Signal, CompactLayerType::Plane]
+                } else if is_surface {
+                    &[CompactLayerType::Dielectric, CompactLayerType::SolderMask]
+                } else {
+                    &[CompactLayerType::Dielectric]
+                };
+
+                if options.len() == 1 {
+                    ui.label(cur_type.label());
+                } else {
+                    let combo_w = (ui.available_width() - 4.0).clamp(80.0, 165.0);
+                    egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
+                        .width(combo_w)
+                        .selected_text(cur_type.label())
+                        .show_ui(ui, |ui| {
+                            for &t in options {
+                                if ui.selectable_value(&mut cur_type, t, t.label()).changed() {
+                                    t.apply_to(&mut stackup.layers[idx]);
+                                    resp.changed = true;
+                                    *selected_layer = Some(idx);
+                                }
                             }
-                        }
-                    });
+                        });
+                }
             },
             |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
@@ -356,22 +385,34 @@ pub fn compact_stackup_list_ui(
                     egui::Label::new(egui::RichText::new(sym_tag).weak()),
                 );
                 if ui
-                    .add_enabled(idx > 0, egui::Button::new("↑").small())
-                    .on_hover_text("Move up")
+                    .add_enabled(can_up, egui::Button::new("↑").small())
+                    .on_hover_text(if can_up {
+                        "Move up"
+                    } else {
+                        "Cannot place two copper layers directly adjacent"
+                    })
                     .clicked()
                 {
                     pending_move_up = Some(idx);
                 }
                 if ui
-                    .add_enabled(idx + 1 < layer_count, egui::Button::new("↓").small())
-                    .on_hover_text("Move down")
+                    .add_enabled(can_down, egui::Button::new("↓").small())
+                    .on_hover_text(if can_down {
+                        "Move down"
+                    } else {
+                        "Cannot place two copper layers directly adjacent"
+                    })
                     .clicked()
                 {
                     pending_move_down = Some(idx);
                 }
                 if ui
-                    .add_enabled(layer_count > 1, egui::Button::new("×").small())
-                    .on_hover_text("Remove layer")
+                    .add_enabled(can_del, egui::Button::new("×").small())
+                    .on_hover_text(if can_del {
+                        "Remove layer"
+                    } else {
+                        "Copper layers need a dielectric between them"
+                    })
                     .clicked()
                 {
                     pending_delete = Some(idx);
@@ -385,7 +426,7 @@ pub fn compact_stackup_list_ui(
 
     // Apply structural edits after iteration
     if let Some(idx) = pending_move_up
-        && idx > 0
+        && stackup.can_move_up(idx)
     {
         let new_idx = stackup.move_up(idx);
         if *selected_layer == Some(idx) {
@@ -400,7 +441,7 @@ pub fn compact_stackup_list_ui(
         }
         resp.changed = true;
     } else if let Some(idx) = pending_move_down
-        && idx + 1 < stackup.layers.len()
+        && stackup.can_move_down(idx)
     {
         let new_idx = stackup.move_down(idx);
         if *selected_layer == Some(idx) {
@@ -415,9 +456,10 @@ pub fn compact_stackup_list_ui(
         }
         resp.changed = true;
     } else if let Some(idx) = pending_delete
-        && stackup.layers.len() > 1
+        && stackup.can_remove_layer(idx)
     {
         stackup.layers.remove(idx);
+        stackup.normalize_soldermasks();
         *selected_layer = selected_layer.and_then(|s| {
             if s == idx {
                 None
@@ -439,8 +481,23 @@ pub fn compact_stackup_list_ui(
 
     // Compact add-layer strip
     ui.add_space(2.0);
+    let has_top_mask = matches!(
+        stackup.layers.first().map(|l| &l.kind),
+        Some(StackupLayerKind::Dielectric {
+            kind: DielectricKind::SolderMask,
+            ..
+        })
+    );
+    let has_bot_mask = stackup.layers.len() > 1
+        && matches!(
+            stackup.layers.last().map(|l| &l.kind),
+            Some(StackupLayerKind::Dielectric {
+                kind: DielectricKind::SolderMask,
+                ..
+            })
+        );
     ui.horizontal_wrapped(|ui| {
-        if ui.small_button("+ Mask").clicked() {
+        if !has_top_mask && ui.small_button("+ Top Mask").clicked() {
             stackup.layers.insert(
                 0,
                 StackupLayer::dielectric(
@@ -457,14 +514,27 @@ pub fn compact_stackup_list_ui(
             *selected_layer = Some(0);
             resp.changed = true;
         }
+        if !has_bot_mask && ui.small_button("+ Bot Mask").clicked() {
+            let at = stackup.layers.len();
+            stackup.layers.push(StackupLayer::dielectric(
+                "Solder Mask",
+                "Solder Mask",
+                0.025e-3,
+                3.5,
+                DielectricKind::SolderMask,
+            ));
+            *selected_layer = Some(at);
+            resp.changed = true;
+        }
         if ui.small_button("+ Dielectric").clicked() {
             let insert_at = selected_layer
                 .map(|i| (i + 1).min(stackup.layers.len()))
                 .unwrap_or(stackup.layers.len());
             stackup.layers.insert(
                 insert_at,
-                StackupLayer::dielectric("Prepreg", "FR-4", 0.25e-3, 4.2, DielectricKind::Prepreg),
+                StackupLayer::dielectric("Dielectric", "FR-4", 0.25e-3, 4.2, DielectricKind::Dielectric),
             );
+            stackup.normalize_soldermasks();
             if let Some(sig) = &mut tracked_sig
                 && insert_at <= *sig
             {
@@ -482,18 +552,17 @@ pub fn compact_stackup_list_ui(
                 .iter()
                 .find(|l| l.is_copper())
                 .map_or(0.035e-3, |l| l.thickness_m);
-            stackup
-                .layers
-                .insert(insert_at, StackupLayer::signal("Signal", default_t));
+            let (cu_idx, added) =
+                insert_copper_safely(stackup, insert_at, StackupLayer::signal("Signal", default_t));
             if let Some(sig) = &mut tracked_sig
                 && insert_at <= *sig
             {
-                *sig += 1;
+                *sig += added;
             }
-            *selected_layer = Some(insert_at);
+            *selected_layer = Some(cu_idx);
             resp.changed = true;
         }
-        if ui.small_button("+ GND Plane").clicked() {
+        if ui.small_button("+ Ground").clicked() {
             let insert_at = selected_layer
                 .map(|i| (i + 1).min(stackup.layers.len()))
                 .unwrap_or(stackup.layers.len());
@@ -502,15 +571,17 @@ pub fn compact_stackup_list_ui(
                 .iter()
                 .find(|l| l.is_copper())
                 .map_or(0.035e-3, |l| l.thickness_m);
-            stackup
-                .layers
-                .insert(insert_at, StackupLayer::plane("GND Plane", default_t));
+            let (cu_idx, added) = insert_copper_safely(
+                stackup,
+                insert_at,
+                StackupLayer::plane("GND Plane", default_t),
+            );
             if let Some(sig) = &mut tracked_sig
                 && insert_at <= *sig
             {
-                *sig += 1;
+                *sig += added;
             }
-            *selected_layer = Some(insert_at);
+            *selected_layer = Some(cu_idx);
             resp.changed = true;
         }
     });
@@ -545,7 +616,7 @@ pub fn stackup_table_ui(
                     "FR-4",
                     0.4e-3,
                     4.4,
-                    DielectricKind::Prepreg,
+                    DielectricKind::Dielectric,
                 ),
             );
             if let Some(sig) = &mut tracked_sig
@@ -630,7 +701,7 @@ pub fn stackup_table_ui(
     for idx in 0..layer_count {
         let is_selected = *selected_layer == Some(idx);
         let is_active_sig = tracked_sig == Some(idx);
-        let swatch = layer_swatch_color(&stackup.layers[idx].kind, is_active_sig, dark);
+        let swatch = layer_swatch_color(&stackup.layers[idx].kind, idx, is_active_sig, dark);
 
         let frame_fill = if is_selected {
             ui.visuals().selection.bg_fill.gamma_multiply(0.35)
@@ -990,7 +1061,6 @@ pub fn stackup_diagram_ui(
                     StackupLayerKind::Copper { role, .. } => match role {
                         CopperRole::Signal => 34.0,
                         CopperRole::Plane => 16.0,
-                        CopperRole::Unused => 12.0,
                     },
                     StackupLayerKind::Dielectric { kind, .. } => {
                         let base = ((l.thickness_m * 1e3) as f32).max(0.05);
@@ -1045,10 +1115,11 @@ pub fn stackup_diagram_ui(
     } else {
         Color32::from_rgb(136, 98, 16)
     };
-    let mask_fill = dielectric_fill(DielectricKind::SolderMask, dark);
+    let mask_fill = dielectric_stripe_fill(DielectricKind::SolderMask, 0, dark);
     let sig_layout = compute_signal_x_layout(board_rect, overlay);
 
     // 1. Draw layers
+    let mut diel_stripe = 0usize;
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
         let is_selected = *selected_layer == Some(idx);
         let is_hovered = hovered_layer == Some(idx);
@@ -1063,7 +1134,11 @@ pub fn stackup_diagram_ui(
             StackupLayerKind::Dielectric {
                 epsilon_r, kind, ..
             } => {
-                let fill = dielectric_fill(*kind, dark);
+                let stripe = diel_stripe;
+                if *kind == DielectricKind::Dielectric {
+                    diel_stripe += 1;
+                }
+                let fill = dielectric_stripe_fill(*kind, stripe, dark);
                 painter.rect_filled(*rect, 0.0, fill);
                 let outline = if is_selected {
                     Stroke::new(2.0, ui.visuals().selection.stroke.color)
@@ -1173,7 +1248,7 @@ pub fn stackup_diagram_ui(
                             if let StackupLayerKind::Dielectric { kind, .. } =
                                 stackup.layers[idx + 1].kind
                             {
-                                dielectric_fill(kind, dark)
+                                dielectric_stripe_fill(kind, idx, dark)
                             } else {
                                 bg
                             }
@@ -1249,14 +1324,6 @@ pub fn stackup_diagram_ui(
                             StrokeKind::Inside,
                         );
                     }
-                }
-                CopperRole::Unused => {
-                    painter.rect_stroke(
-                        *rect,
-                        0.0,
-                        Stroke::new(0.8, border_col),
-                        StrokeKind::Inside,
-                    );
                 }
             },
         }
@@ -1633,24 +1700,33 @@ fn draw_h_arrow_dimension(
     );
 }
 
-fn dielectric_fill(kind: DielectricKind, dark: bool) -> Color32 {
+fn dielectric_stripe_fill(kind: DielectricKind, stripe_idx: usize, dark: bool) -> Color32 {
     let pal = PcbMaterialPalette::of(dark);
     match kind {
-        DielectricKind::Core => pal.core,
-        DielectricKind::Prepreg => pal.prepreg,
         DielectricKind::SolderMask => pal.soldermask,
+        DielectricKind::Dielectric => {
+            if stripe_idx.is_multiple_of(2) {
+                pal.core
+            } else {
+                pal.prepreg
+            }
+        }
     }
 }
 
-fn layer_swatch_color(kind: &StackupLayerKind, is_active_sig: bool, dark: bool) -> Color32 {
+fn layer_swatch_color(
+    kind: &StackupLayerKind,
+    stripe_idx: usize,
+    is_active_sig: bool,
+    dark: bool,
+) -> Color32 {
     let pal = PcbMaterialPalette::of(dark);
     match kind {
         StackupLayerKind::Copper { role, .. } => match role {
             CopperRole::Signal if is_active_sig => pal.copper_signal,
             CopperRole::Signal => pal.copper_signal.gamma_multiply(0.88),
             CopperRole::Plane => pal.copper_plane,
-            CopperRole::Unused => pal.copper_unused,
         },
-        StackupLayerKind::Dielectric { kind, .. } => dielectric_fill(*kind, dark),
+        StackupLayerKind::Dielectric { kind, .. } => dielectric_stripe_fill(*kind, stripe_idx, dark),
     }
 }

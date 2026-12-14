@@ -69,10 +69,10 @@ pub struct StackYLevels {
     pub y_gnd_top_hi: Option<f64>,
 }
 
-fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind) -> Material2d {
+fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind, stripe_idx: usize) -> Material2d {
     let color = match kind {
-        DielectricKind::Core => [0.16, 0.45, 0.24, 0.55],
-        DielectricKind::Prepreg => [0.22, 0.54, 0.30, 0.50],
+        DielectricKind::Dielectric if stripe_idx.is_multiple_of(2) => [0.16, 0.45, 0.24, 0.55],
+        DielectricKind::Dielectric => [0.22, 0.54, 0.30, 0.50],
         DielectricKind::SolderMask => [0.10, 0.52, 0.42, 0.45],
     };
     Material2d::dielectric(label, f64::from(epsilon_r), color)
@@ -490,6 +490,7 @@ impl TransmissionLine2dConfig {
 
         // 1. Dielectric layers across the board width (including prepreg/resin filling buried
         //    copper signal layers when a dielectric layer sits directly above the signal layer).
+        let mut diel_stripe = 0usize;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
             if let StackupLayerKind::Dielectric {
                 epsilon_r, kind, ..
@@ -499,8 +500,12 @@ impl TransmissionLine2dConfig {
                 if idx + 1 == self.signal_layer_index && levels.y_sig_hi > levels.y_sig_lo {
                     y0 = levels.y_sig_lo;
                 }
+                let stripe = diel_stripe;
+                if kind == DielectricKind::Dielectric {
+                    diel_stripe += 1;
+                }
                 if y1 > y0 {
-                    let mat = dielectric_material(&layer.name, epsilon_r, kind);
+                    let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);
                     let id = scene.add_dielectric(
                         mat,
                         Shape2d::rect([-board_half_x, y0], [board_half_x, y1]),

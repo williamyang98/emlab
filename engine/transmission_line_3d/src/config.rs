@@ -123,8 +123,7 @@ pub struct StackZLevels {
 
 fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind) -> Material {
     let color = match kind {
-        DielectricKind::Core => [0.16, 0.45, 0.24, 0.45],
-        DielectricKind::Prepreg => [0.22, 0.54, 0.30, 0.40],
+        DielectricKind::Dielectric => [0.16, 0.45, 0.24, 0.45],
         DielectricKind::SolderMask => [0.10, 0.52, 0.42, 0.35],
     };
     Material::dielectric(label, epsilon_r, 0.0, 1.0, color)

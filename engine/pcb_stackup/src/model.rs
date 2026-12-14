@@ -179,10 +179,7 @@ impl DielectricPreset {
     pub fn default_kind(self) -> DielectricKind {
         match self {
             Self::SolderMask => DielectricKind::SolderMask,
-            Self::Fr4 | Self::Rogers4350B | Self::Rogers4003C | Self::Megtron6 => {
-                DielectricKind::Core
-            }
-            Self::Polyimide | Self::Air => DielectricKind::Prepreg,
+            _ => DielectricKind::Dielectric,
         }
     }
 }
@@ -225,37 +222,35 @@ pub enum CopperRole {
     Signal,
     /// Solid reference plane (GND / PWR).
     Plane,
-    /// Unpopulated / mechanical copper layer (ignored as an active plane).
-    Unused,
 }
 
 impl CopperRole {
-    pub const ALL: [Self; 3] = [Self::Signal, Self::Plane, Self::Unused];
+    pub const ALL: [Self; 2] = [Self::Signal, Self::Plane];
 
     pub fn label(self) -> &'static str {
         match self {
             Self::Signal => "Signal",
-            Self::Plane => "Plane (GND)",
-            Self::Unused => "Unused",
+            Self::Plane => "Ground",
         }
     }
 }
 
-/// Classification of a dielectric layer for diagram styling and PCB conventions.
+/// Classification of a dielectric layer.
+///
+/// Interior dielectrics are always [`Self::Dielectric`] (automatically striped in diagrams);
+/// [`Self::SolderMask`] is permitted only on the top or bottom surface of the stackup.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DielectricKind {
-    Core,
-    Prepreg,
+    Dielectric,
     SolderMask,
 }
 
 impl DielectricKind {
-    pub const ALL: [Self; 3] = [Self::Core, Self::Prepreg, Self::SolderMask];
+    pub const ALL: [Self; 2] = [Self::Dielectric, Self::SolderMask];
 
     pub fn label(self) -> &'static str {
         match self {
-            Self::Core => "Core",
-            Self::Prepreg => "Prepreg",
+            Self::Dielectric => "Dielectric",
             Self::SolderMask => "Solder Mask",
         }
     }
@@ -412,7 +407,7 @@ impl PcbStackup {
             "FR-4",
             substrate_height_m,
             epsilon_r,
-            DielectricKind::Core,
+            DielectricKind::Dielectric,
         ));
         layers.push(StackupLayer::plane("L2 GND", copper_thickness_m));
         Self { layers }
@@ -434,7 +429,7 @@ impl PcbStackup {
                     "FR-4",
                     height_above_m,
                     er_above,
-                    DielectricKind::Prepreg,
+                    DielectricKind::Dielectric,
                 ),
                 StackupLayer::signal("L2 Signal", copper_thickness_m),
                 StackupLayer::dielectric(
@@ -442,7 +437,7 @@ impl PcbStackup {
                     "FR-4",
                     height_below_m,
                     er_below,
-                    DielectricKind::Core,
+                    DielectricKind::Dielectric,
                 ),
                 StackupLayer::plane("L3 GND", copper_thickness_m),
             ],
@@ -465,7 +460,7 @@ impl PcbStackup {
                     "FR-4",
                     prepreg_h_m,
                     prepreg_er,
-                    DielectricKind::Prepreg,
+                    DielectricKind::Dielectric,
                 ),
                 StackupLayer::plane("L2 GND", copper_thickness_m),
                 StackupLayer::dielectric(
@@ -473,7 +468,7 @@ impl PcbStackup {
                     "FR-4",
                     core_h_m,
                     core_er,
-                    DielectricKind::Core,
+                    DielectricKind::Dielectric,
                 ),
                 StackupLayer::plane("L3 GND", copper_thickness_m),
                 StackupLayer::dielectric(
@@ -481,7 +476,7 @@ impl PcbStackup {
                     "FR-4",
                     prepreg_h_m,
                     prepreg_er,
-                    DielectricKind::Prepreg,
+                    DielectricKind::Dielectric,
                 ),
                 StackupLayer::signal("L4 Bot Signal", copper_thickness_m),
             ],
@@ -493,15 +488,15 @@ impl PcbStackup {
         Self {
             layers: vec![
                 StackupLayer::signal("L1 Top Signal", copper_thickness_m),
-                StackupLayer::dielectric("Prepreg 1", "FR-4", 0.2e-3, 4.2, DielectricKind::Prepreg),
+                StackupLayer::dielectric("Dielectric 1", "FR-4", 0.2e-3, 4.2, DielectricKind::Dielectric),
                 StackupLayer::plane("L2 GND", copper_thickness_m),
-                StackupLayer::dielectric("Core 1", "FR-4", 0.35e-3, 4.4, DielectricKind::Core),
+                StackupLayer::dielectric("Dielectric 2", "FR-4", 0.35e-3, 4.4, DielectricKind::Dielectric),
                 StackupLayer::signal("L3 Inner Signal", copper_thickness_m),
-                StackupLayer::dielectric("Prepreg 2", "FR-4", 0.35e-3, 4.2, DielectricKind::Prepreg),
+                StackupLayer::dielectric("Dielectric 3", "FR-4", 0.35e-3, 4.2, DielectricKind::Dielectric),
                 StackupLayer::plane("L4 GND", copper_thickness_m),
-                StackupLayer::dielectric("Core 2", "FR-4", 0.35e-3, 4.4, DielectricKind::Core),
+                StackupLayer::dielectric("Dielectric 4", "FR-4", 0.35e-3, 4.4, DielectricKind::Dielectric),
                 StackupLayer::signal("L5 Inner Signal", copper_thickness_m),
-                StackupLayer::dielectric("Prepreg 3", "FR-4", 0.2e-3, 4.2, DielectricKind::Prepreg),
+                StackupLayer::dielectric("Dielectric 5", "FR-4", 0.2e-3, 4.2, DielectricKind::Dielectric),
                 StackupLayer::plane("L6 Bot GND", copper_thickness_m),
             ],
         }
@@ -696,7 +691,7 @@ impl PcbStackup {
                         ));
                     }
                 }
-                StackupLayerKind::Dielectric { epsilon_r, .. } => {
+                StackupLayerKind::Dielectric { epsilon_r, kind, .. } => {
                     if layer.thickness_m <= 0.0 {
                         return Err(format!(
                             "dielectric layer {} ('{}') thickness must be positive",
@@ -711,10 +706,91 @@ impl PcbStackup {
                             layer.name
                         ));
                     }
+                    if *kind == DielectricKind::SolderMask && !self.is_surface_index(i) {
+                        return Err(format!(
+                            "solder mask layer {} ('{}') is only allowed on top or bottom surface",
+                            i + 1,
+                            layer.name
+                        ));
+                    }
                 }
+            }
+            if i + 1 < self.layers.len()
+                && layer.is_copper()
+                && self.layers[i + 1].is_copper()
+            {
+                return Err(format!(
+                    "copper layers {} ('{}') and {} ('{}') cannot be directly adjacent; insert a dielectric between them",
+                    i + 1,
+                    layer.name,
+                    i + 2,
+                    self.layers[i + 1].name
+                ));
             }
         }
         Ok(())
+    }
+
+    /// Returns `true` when `idx` is the top-most (`0`) or bottom-most (`len - 1`) layer.
+    #[inline]
+    pub fn is_surface_index(&self, idx: usize) -> bool {
+        !self.layers.is_empty() && (idx == 0 || idx + 1 == self.layers.len())
+    }
+
+    /// Demotes any interior [`DielectricKind::SolderMask`] layer back to
+    /// [`DielectricKind::Dielectric`] (solder mask is only valid on top or bottom surfaces).
+    pub fn normalize_soldermasks(&mut self) {
+        let len = self.layers.len();
+        for (i, layer) in self.layers.iter_mut().enumerate() {
+            let is_surface = i == 0 || i + 1 == len;
+            if !is_surface
+                && let StackupLayerKind::Dielectric { kind, .. } = &mut layer.kind
+                && *kind == DielectricKind::SolderMask
+            {
+                *kind = DielectricKind::Dielectric;
+                if layer.name == "Solder Mask" {
+                    layer.name = "Dielectric".to_owned();
+                }
+            }
+        }
+    }
+
+    /// Returns `true` if removing layer `idx` leaves at least one layer and does not place two
+    /// copper layers directly adjacent.
+    pub fn can_remove_layer(&self, idx: usize) -> bool {
+        if self.layers.len() <= 1 || idx >= self.layers.len() {
+            return false;
+        }
+        if idx > 0 && idx + 1 < self.layers.len() {
+            !(self.layers[idx - 1].is_copper() && self.layers[idx + 1].is_copper())
+        } else {
+            true
+        }
+    }
+
+    /// Returns `true` if swapping `idx` with `idx - 1` keeps copper layers non-adjacent.
+    pub fn can_move_up(&self, idx: usize) -> bool {
+        if idx == 0 || idx >= self.layers.len() {
+            return false;
+        }
+        let a_cu = self.layers[idx].is_copper();
+        let b_cu = self.layers[idx - 1].is_copper();
+        // After swap: `idx - 1` has `a_cu`, `idx` has `b_cu`
+        if a_cu && b_cu {
+            return false;
+        }
+        if a_cu && idx >= 2 && self.layers[idx - 2].is_copper() {
+            return false;
+        }
+        if b_cu && idx + 1 < self.layers.len() && self.layers[idx + 1].is_copper() {
+            return false;
+        }
+        true
+    }
+
+    /// Returns `true` if swapping `idx` with `idx + 1` keeps copper layers non-adjacent.
+    pub fn can_move_down(&self, idx: usize) -> bool {
+        idx + 1 < self.layers.len() && self.can_move_up(idx + 1)
     }
 
     /// Sets every copper layer's thickness to `thickness_m`.
@@ -728,8 +804,9 @@ impl PcbStackup {
 
     /// Moves `idx` one step up (toward top, lower index). Returns the new index.
     pub fn move_up(&mut self, idx: usize) -> usize {
-        if idx > 0 && idx < self.layers.len() {
+        if self.can_move_up(idx) {
             self.layers.swap(idx, idx - 1);
+            self.normalize_soldermasks();
             idx - 1
         } else {
             idx
@@ -738,8 +815,9 @@ impl PcbStackup {
 
     /// Moves `idx` one step down (toward bottom, higher index). Returns the new index.
     pub fn move_down(&mut self, idx: usize) -> usize {
-        if idx + 1 < self.layers.len() {
+        if self.can_move_down(idx) {
             self.layers.swap(idx, idx + 1);
+            self.normalize_soldermasks();
             idx + 1
         } else {
             idx
@@ -776,12 +854,32 @@ mod tests {
         let mut s = PcbStackup::microstrip_2layer(0.5e-3, 4.0, 0.0, None);
         s.layers.insert(
             2,
-            StackupLayer::dielectric("Prepreg", "RO4350B", 0.5e-3, 2.0, DielectricKind::Prepreg),
+            StackupLayer::dielectric("Dielectric 2", "RO4350B", 0.5e-3, 2.0, DielectricKind::Dielectric),
         );
+        assert!(s.validate().is_ok());
         let d = s.dielectric_between(0, 3).unwrap();
         assert!((d.total_thickness_m - 1.0e-3).abs() < 1e-12);
         // 1.0 / (0.5/4.0 + 0.5/2.0) = 1.0 / 0.375 = 8/3
         assert!((d.effective_er - 8.0 / 3.0).abs() < 1e-9);
         assert!(!d.is_homogeneous);
+    }
+
+    #[test]
+    fn rejects_adjacent_copper_and_interior_soldermask() {
+        let mut s = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.035e-3, None);
+        // Inserting copper directly below copper violates non-adjacent copper invariant
+        s.layers.insert(1, StackupLayer::plane("Shorted", 0.035e-3));
+        assert!(s.validate().is_err());
+
+        // Surface soldermask is valid, interior soldermask is rejected
+        let mut sm = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.035e-3, Some((0.025e-3, 3.5)));
+        assert!(sm.validate().is_ok());
+        sm.layers.insert(
+            2,
+            StackupLayer::dielectric("Bad Mask", "Solder Mask", 0.025e-3, 3.5, DielectricKind::SolderMask),
+        );
+        assert!(sm.validate().is_err());
+        sm.normalize_soldermasks();
+        assert!(sm.validate().is_ok());
     }
 }
