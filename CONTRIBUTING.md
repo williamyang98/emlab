@@ -24,7 +24,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/via_3d` | 3D PCB via pipeline (`ViaConfig` → `ViaResults`) and `ui`-gated Via 3D page |
 | `engine/phased_array_2d` | 1D/2D planar patch phased-array pipeline and `ui`-gated Phased Array 2D page |
 | `engine/transmission_line_3d` | Composable microstrip/stripline/differential/guard-trace pipeline and `ui`-gated page |
-| `engine/ec_fdtd_scenarios` | The 40 validation scenarios and end-to-end tests |
+| `engine/pcb_stackup` | Reusable PCB stackup descriptor, material/copper presets, and `ui`-gated table editor and 2D diagram |
+| `engine/ec_fdtd_scenarios` | The 41 validation scenarios and end-to-end tests |
 | `engine/bench_scenarios` | Scenario benchmark runner and history tracking |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
 | `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
@@ -33,7 +34,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
 | `engine/ec_fdtd_py` | Python / NumPy bindings (the `ec_fdtd` package) |
-| `engine/electrostatic_3d` | Placeholder for an electrostatic solver; empty for now |
+| `engine/electrostatic_3d` | Placeholder for an electrostatic solver; only draft shaders so far |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`) |
 | `pdfs/` | Reference papers and lecture notes |
@@ -45,7 +46,7 @@ Each crate's own documentation (`cargo doc --open`) describes its parts in detai
 | You need | For |
 | --- | --- |
 | Rust 1.85+ (edition 2024) and a GPU with Vulkan, DirectX 12, Metal or OpenGL | Everything |
-| Python 3.13+ in a `venv` | `cargo test` (see below), the Python bindings and `proofs/` |
+| Python 3.13+ in a `venv` (the `ec_fdtd` package itself supports 3.10+) | `cargo test` (see below), the Python bindings and `proofs/` |
 | `wasm32-unknown-unknown` target and [Trunk](https://trunkrs.dev/) | The browser build |
 | Node.js (version in `web_app/package.json`) and npm 10+ | The website and docs |
 
@@ -72,7 +73,7 @@ Activate it before running `cargo`: `ec_fdtd_py` is a default workspace member, 
 so they use the venv.
 
 **Browser build.** `rustup target add wasm32-unknown-unknown` and `cargo install trunk`. It
-needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly, or Safari 18+.
+needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 
 **Website.** `npm install` in `web_app/`.
 
@@ -89,6 +90,9 @@ cargo test -p ec_fdtd_3d --test mesher  # one test file: <crate>/tests/<name>.rs
 
 Most tests need a GPU. The RF validation suite is the slow part; while iterating, run the test
 file for what you changed.
+
+To time the scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
+`web_app/docs/guide/benchmark.md` (Benchmarking on the docs site).
 
 ### Adding a new workbench page
 
@@ -176,7 +180,7 @@ npm run dev          # all dev servers at once (see the dev:* scripts in package
 npm run build        # the full site into dist/; set VITE_BASE_URL=/<repo>/ for a subpath
 npm run preview      # serve dist/ at http://localhost:4173
 npm run type-check
-npm run lint
+npm run lint         # fixes what it can; lint:check only reports
 npm run test
 ```
 
@@ -208,7 +212,7 @@ python -m proofs.run_tests
 python -m mypy
 
 npm --prefix web_app run type-check
-npm --prefix web_app run lint
+npm --prefix web_app run lint:check
 npm --prefix web_app run build
 ```
 

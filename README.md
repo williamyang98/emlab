@@ -3,7 +3,7 @@
 A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,
 and it simulates how signals travel along it and radiate off it, then shows the fields, the
 impedance and the radiation pattern live in 3D. It runs on the desktop, in the browser (WebGPU)
-and from Python, and it is validated against textbook formulas in 40 built-in scenarios.
+and from Python, and it is validated against textbook formulas in 41 built-in scenarios.
 
 Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
 written in Rust on WebGPU compute shaders.
@@ -26,19 +26,19 @@ space.
 
 ## Try it
 
-You need a recent stable Rust toolchain and a GPU with Vulkan, DirectX 12 or Metal.
+You need Rust 1.85+ and a GPU with Vulkan, DirectX 12, Metal or OpenGL.
 
 ```bash
 cargo run --release -p workbench_app
 ```
 
-This opens the workbench with four pages: **Tests** (runs any or all of the 40 validation
+This opens the workbench with four pages: **Tests** (runs any or all of the 41 validation
 scenarios), **Phased Array 2D** (real-time 1D/2D patch beam steering), **Via 3D** (via stackup
 designer with TDR, `Z0(f)` and S-parameters), and **Transmission Line 3D** (composable microstrip,
 stripline, differential pair and coplanar guard designer).
 
-To run the same workbench in a WebGPU browser (Chrome or Edge 113+, Safari 18+), see
-[Browser build](CONTRIBUTING.md#browser-build-wasm32).
+To run the same workbench in a WebGPU browser (Chrome or Edge 113+, Firefox Nightly or
+Safari 18+), see [Browser build](CONTRIBUTING.md#browser-build-wasm32).
 
 ## From Python
 
@@ -94,11 +94,12 @@ To watch it run, use `sim.run_visualiser(on_step, geometry=(scene, discrete, rep
 opens the workbench window with the fields, geometry and mesh, and calls `on_step(sim, n)`,
 which should advance the simulation `n` steps (the loop body above, `n` times).
 [`engine/ec_fdtd_py/examples/`](engine/ec_fdtd_py/examples/) has fuller demos: a patch antenna,
-a phased array, a live visualiser and headless video.
+a phased array, a live remote workbench window, headless video, and a benchmark of GPU-to-CPU
+streaming strategies.
 
 ## How results are checked
 
-The same 40 scenarios run headless as integration tests (`cargo test -p ec_fdtd_scenarios`) and
+The same 41 scenarios run headless as integration tests (`cargo test -p ec_fdtd_scenarios`) and
 interactively in the workbench, each checked against a closed-form reference:
 
 | Group | Scenarios | Checked against |
