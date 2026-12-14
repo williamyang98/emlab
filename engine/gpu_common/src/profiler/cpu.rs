@@ -41,6 +41,7 @@ struct Lane {
 }
 
 static LANES: Mutex<Vec<Arc<Lane>>> = Mutex::new(Vec::new());
+static EXTERNAL_LANES: Mutex<Vec<Arc<Lane>>> = Mutex::new(Vec::new());
 static NEXT_LANE: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
@@ -183,6 +184,51 @@ impl Drop for CpuScope {
                 start_ns: self.start_ns,
                 end_ns,
             });
+        });
+    }
+}
+
+/// Records pre-timed CPU scopes (for example from a background worker thread or a browser
+/// Dedicated Web Worker) onto a persistent named profiler lane.
+///
+/// Each tuple is `(name, depth, start_ns, end_ns)` in the host [`now_ns`] clock domain.
+pub fn record_external_spans(lane_name: &'static str, spans: &[(&'static str, u16, u64, u64)]) {
+    if !is_enabled() || spans.is_empty() {
+        return;
+    }
+    let lane = {
+        let mut ext = EXTERNAL_LANES.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = ext.iter().find(|l| l.name.as_ref() == lane_name) {
+            Arc::clone(existing)
+        } else {
+            let id = NEXT_LANE.fetch_add(1, Ordering::Relaxed);
+            let lane = Arc::new(Lane {
+                id,
+                name: Arc::from(lane_name),
+                records: Mutex::new(VecDeque::new()),
+                dropped: AtomicU64::new(0),
+            });
+            LANES
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(Arc::clone(&lane));
+            ext.push(Arc::clone(&lane));
+            lane
+        }
+    };
+
+    let mut records = lane.records.lock().unwrap_or_else(|e| e.into_inner());
+    for &(name, depth, start_ns, end_ns) in spans {
+        if records.len() >= LANE_CAPACITY {
+            records.pop_front();
+            lane.dropped.fetch_add(1, Ordering::Relaxed);
+        }
+        records.push_back(CpuScopeRecord {
+            lane: lane.id,
+            name,
+            depth,
+            start_ns,
+            end_ns: end_ns.max(start_ns),
         });
     }
 }

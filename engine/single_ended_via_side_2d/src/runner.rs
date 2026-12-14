@@ -2,7 +2,8 @@
 //! Dedicated Web Worker) runner for [`SingleEndedVia2dConfig`].
 
 use electrostatic_2d::{
-    BackgroundSolve, DiscreteScene2d, MeshReport2d, NetId, SolveJob, SolveOutput,
+    BackgroundSolve, DiscreteScene2d, MeshReport2d, NetId, ProfiledSolveOutput, SolveJob,
+    SolveOutput,
 };
 
 use crate::{SingleEndedVia2dConfig, SingleEndedVia2dResults};
@@ -29,21 +30,29 @@ fn build_jobs(
 /// Runs the axisymmetric 2D via solve synchronously on the calling thread (for tests and CLI).
 pub fn run_sync(config: &SingleEndedVia2dConfig) -> Result<SingleEndedVia2dResults, String> {
     let (diel_job, vac_job, mesh, discrete, via) = build_jobs(config)?;
-    let via_nodes = discrete.net_nodes(via);
 
-    let diel_sol = match diel_job.execute()? {
+    let diel_p = diel_job.execute_profiled()?;
+    let vac_p = vac_job.execute_profiled()?;
+
+    let diel_sol = match diel_p.output {
         SolveOutput::Solutions(mut sols) => sols.pop().ok_or("missing dielectric solution")?,
         _ => return Err("unexpected SolveOutput variant".to_owned()),
     };
-    let vac_sol = match vac_job.execute()? {
+    let vac_sol = match vac_p.output {
         SolveOutput::Solutions(mut sols) => sols.pop().ok_or("missing vacuum solution")?,
         _ => return Err("unexpected SolveOutput variant".to_owned()),
     };
 
-    let c_diel = diel_sol.conductor_charge(via_nodes.iter().copied());
-    let c_vac = vac_sol.conductor_charge(via_nodes.iter().copied());
+    let c_diel = diel_sol.conductor_charge(discrete.net_nodes(via).iter().copied());
+    let c_vac = vac_sol.conductor_charge(discrete.net_nodes(via).iter().copied());
     Ok(SingleEndedVia2dResults::from_solves(
-        config, mesh, c_diel, c_vac, diel_sol,
+        config,
+        discrete,
+        mesh,
+        c_diel,
+        c_vac,
+        diel_sol,
+        vec![diel_p.profile, vac_p.profile],
     ))
 }
 
@@ -56,8 +65,8 @@ pub struct SingleEndedVia2dRunner {
     via: NetId,
     diel_handle: BackgroundSolve,
     vac_handle: BackgroundSolve,
-    diel_done: Option<Result<SolveOutput, String>>,
-    vac_done: Option<Result<SolveOutput, String>>,
+    diel_done: Option<Result<ProfiledSolveOutput, String>>,
+    vac_done: Option<Result<ProfiledSolveOutput, String>>,
 }
 
 impl SingleEndedVia2dRunner {
@@ -89,12 +98,12 @@ impl SingleEndedVia2dRunner {
 
     pub fn poll(&mut self) -> Option<Result<SingleEndedVia2dResults, String>> {
         if self.diel_done.is_none()
-            && let Some(r) = self.diel_handle.try_take()
+            && let Some(r) = self.diel_handle.try_take_profiled()
         {
             self.diel_done = Some(r);
         }
         if self.vac_done.is_none()
-            && let Some(r) = self.vac_handle.try_take()
+            && let Some(r) = self.vac_handle.try_take_profiled()
         {
             self.vac_done = Some(r);
         }
@@ -105,33 +114,40 @@ impl SingleEndedVia2dRunner {
         let diel_res = self.diel_done.take()?;
         let vac_res = self.vac_done.take()?;
 
-        let diel_sol = match diel_res {
-            Ok(SolveOutput::Solutions(mut s)) => match s.pop() {
-                Some(sol) => sol,
+        let (diel_sol, diel_profile) = match diel_res {
+            Ok(ProfiledSolveOutput {
+                output: SolveOutput::Solutions(mut s),
+                profile,
+            }) => match s.pop() {
+                Some(sol) => (sol, profile),
                 None => return Some(Err("missing dielectric solution".to_owned())),
             },
             Ok(_) => return Some(Err("unexpected SolveOutput variant".to_owned())),
             Err(e) => return Some(Err(e)),
         };
-        let vac_sol = match vac_res {
-            Ok(SolveOutput::Solutions(mut s)) => match s.pop() {
-                Some(sol) => sol,
+        let (vac_sol, vac_profile) = match vac_res {
+            Ok(ProfiledSolveOutput {
+                output: SolveOutput::Solutions(mut s),
+                profile,
+            }) => match s.pop() {
+                Some(sol) => (sol, profile),
                 None => return Some(Err("missing vacuum solution".to_owned())),
             },
             Ok(_) => return Some(Err("unexpected SolveOutput variant".to_owned())),
             Err(e) => return Some(Err(e)),
         };
 
-        let via_nodes = self.discrete.net_nodes(self.via);
-        let c_diel = diel_sol.conductor_charge(via_nodes.iter().copied());
-        let c_vac = vac_sol.conductor_charge(via_nodes.iter().copied());
+        let c_diel = diel_sol.conductor_charge(self.discrete.net_nodes(self.via).iter().copied());
+        let c_vac = vac_sol.conductor_charge(self.discrete.net_nodes(self.via).iter().copied());
 
         Some(Ok(SingleEndedVia2dResults::from_solves(
             &self.config,
+            self.discrete.clone(),
             self.mesh.clone(),
             c_diel,
             c_vac,
             diel_sol,
+            vec![diel_profile, vac_profile],
         )))
     }
 }

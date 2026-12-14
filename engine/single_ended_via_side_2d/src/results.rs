@@ -2,13 +2,14 @@
 
 use std::f64::consts::PI;
 
-use electrostatic_2d::{C_0, MU_0, MeshReport2d, Solution2d};
+use electrostatic_2d::{C_0, DiscreteScene2d, MU_0, MeshReport2d, Solution2d, SolveProfile};
 
 use crate::config::{COPPER_SIGMA_S_M, InductanceModel, SingleEndedVia2dConfig};
 
 /// Complete post-processed output of a 2D axisymmetric single-ended via solve.
 #[derive(Clone, Debug)]
 pub struct SingleEndedVia2dResults {
+    pub discrete: DiscreteScene2d,
     pub mesh: MeshReport2d,
     /// Total via capacitance $C$ in Farads ($\mathrm{F}$).
     pub capacitance_f: f64,
@@ -28,6 +29,10 @@ pub struct SingleEndedVia2dResults {
     pub eps_eff: f64,
     /// Solved axisymmetric 2D potential field $V(r, z)$ for `via = 1 V`, `gnd = 0 V`.
     pub solution: Solution2d,
+    /// Named solutions slice for the shared 2D Workbench viewport.
+    pub solutions: Vec<(String, Solution2d)>,
+    /// Worker-side timing profiles (dielectric + vacuum solves) for `SharedProfiler`.
+    pub profiles: Vec<SolveProfile>,
 }
 
 /// Computes via barrel inductance in Henries using `model`.
@@ -77,10 +82,12 @@ pub fn compute_barrel_dc_resistance_ohms(
 impl SingleEndedVia2dResults {
     pub(crate) fn from_solves(
         config: &SingleEndedVia2dConfig,
+        discrete: DiscreteScene2d,
         mesh: MeshReport2d,
         capacitance_f: f64,
         capacitance_vacuum_f: f64,
         solution: Solution2d,
+        profiles: Vec<SolveProfile>,
     ) -> Self {
         let height_m = config.barrel_height_m();
         let inductance_h = compute_via_inductance_h(
@@ -98,8 +105,10 @@ impl SingleEndedVia2dResults {
             config.inner_barrel_diameter_m(),
         );
         let eps_eff = capacitance_f / capacitance_vacuum_f;
+        let solutions = vec![("Via (+1 V)".to_owned(), solution.clone())];
 
         Self {
+            discrete,
             mesh,
             capacitance_f,
             capacitance_vacuum_f,
@@ -110,6 +119,8 @@ impl SingleEndedVia2dResults {
             dc_resistance_ohms,
             eps_eff,
             solution,
+            solutions,
+            profiles,
         }
     }
 }

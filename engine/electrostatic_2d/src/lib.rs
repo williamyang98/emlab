@@ -34,7 +34,10 @@ pub use scene::{
 };
 pub use solution::Solution2d;
 pub use solver::{FactorizedSolver, solve};
-pub use worker::{BackgroundSolve, SolveJob, SolveOutput};
+pub use worker::{
+    BackgroundSolve, ProfiledSolveOutput, SolveJob, SolveOutput, SolveProfile, WorkerSpan,
+    WorkerSpanKind,
+};
 
 /// Vacuum permittivity $\varepsilon_0$ in $\mathrm{F/m}$ (CODATA 2018 / SI exact).
 pub const EPSILON_0: f64 = 8.854_187_812_8e-12;

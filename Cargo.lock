@@ -964,6 +964,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "electrostatic_2d_ui"
+version = "0.1.0"
+dependencies = [
+ "egui",
+ "electrostatic_2d",
+ "gpu_common",
+ "visualiser_ui",
+]
+
+[[package]]
 name = "electrostatic_3d"
 version = "0.1.0"
 
@@ -3704,6 +3714,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "electrostatic_2d",
+ "electrostatic_2d_ui",
  "visualiser_ui",
 ]
 
@@ -4105,6 +4116,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "electrostatic_2d",
+ "electrostatic_2d_ui",
  "pcb_stackup",
  "rf_math",
  "visualiser_ui",

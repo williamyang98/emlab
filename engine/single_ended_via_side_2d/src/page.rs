@@ -1,30 +1,14 @@
 //! Interactive 2D Single-Ended Via Side Cross-Section Designer page (`SingleEndedVia2dPage`),
-//! enabled by the `ui` feature.
-//!
-//! Matches the Impedance Lab 3-column Calculator layout (`Stackup` + schematic via diagram |
-//! 2-column `Parameters` with Size & Copper Pour units | `Impedance` readout + `Run`), plus
-//! mirrored axisymmetric `Viewer` and `Mesh` tabs.
+//! hosted inside [`electrostatic_2d_ui::Workbench2dUi`] (`Calculator | Workbench | Profiler`).
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
+use electrostatic_2d_ui::{Page2d, Workbench2dData, Workbench2dUi, record_worker_profile};
 use visualiser_ui::profiler_panel::SharedProfiler;
 
 use crate::{
     InductanceModel, SingleEndedVia2dConfig, SingleEndedVia2dResults, SingleEndedVia2dRunner,
     ViaLayerKind, ViaStackLayer, config::ViaDielectricLayer,
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PageTab {
-    Calculator,
-    Viewer,
-    Mesh,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FieldViewMode {
-    Voltage,
-    ElectricFieldMag,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SizeUnit {
@@ -80,46 +64,29 @@ impl CopperPourUnit {
     }
 }
 
-/// Interactive `egui` page for axisymmetric 2D single-ended via side cross-section design.
-pub struct SingleEndedVia2dPage {
+struct SingleEndedVia2dDriver {
     config: SingleEndedVia2dConfig,
-    tab: PageTab,
     size_unit: SizeUnit,
     copper_unit: CopperPourUnit,
     z0_target_ohms: f64,
-    field_mode: FieldViewMode,
     runner: Option<SingleEndedVia2dRunner>,
     results: Option<SingleEndedVia2dResults>,
     last_error: Option<String>,
     auto_started: bool,
-    _profiler: Option<SharedProfiler>,
 }
 
-impl Default for SingleEndedVia2dPage {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl SingleEndedVia2dPage {
-    pub fn new() -> Self {
+impl SingleEndedVia2dDriver {
+    fn new() -> Self {
         Self {
             config: SingleEndedVia2dConfig::standard_3layer_fr4(),
-            tab: PageTab::Calculator,
             size_unit: SizeUnit::Mm,
             copper_unit: CopperPourUnit::Oz,
             z0_target_ohms: 50.0,
-            field_mode: FieldViewMode::Voltage,
             runner: None,
             results: None,
             last_error: None,
             auto_started: false,
-            _profiler: None,
         }
-    }
-
-    pub fn set_profiler(&mut self, profiler: SharedProfiler) {
-        self._profiler = Some(profiler);
     }
 
     fn trigger_solve(&mut self, ctx: &egui::Context) {
@@ -138,64 +105,6 @@ impl SingleEndedVia2dPage {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) {
-        let ctx = ui.ctx().clone();
-
-        if !self.auto_started {
-            self.auto_started = true;
-            self.trigger_solve(&ctx);
-        }
-
-        if let Some(runner) = self.runner.as_mut()
-            && let Some(outcome) = runner.poll()
-        {
-            self.runner = None;
-            match outcome {
-                Ok(res) => {
-                    self.results = Some(res);
-                    self.last_error = None;
-                }
-                Err(err) => {
-                    self.last_error = Some(err);
-                }
-            }
-        }
-
-        let is_running = self.runner.is_some();
-
-        // Top sub-tab bar matching Impedance Lab (`Calculator` | `Viewer` | `Mesh`)
-        egui::Panel::top("via_side_2d_tabs").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.tab, PageTab::Calculator, "Calculator");
-                ui.selectable_value(&mut self.tab, PageTab::Viewer, "Viewer");
-                ui.selectable_value(&mut self.tab, PageTab::Mesh, "Mesh");
-                ui.separator();
-                ui.label("Preset:");
-                egui::ComboBox::from_id_salt("via_side_2d_preset")
-                    .selected_text(&self.config.label)
-                    .show_ui(ui, |ui| {
-                        for preset in SingleEndedVia2dConfig::presets() {
-                            let selected = preset.label == self.config.label;
-                            if ui.selectable_label(selected, &preset.label).clicked() {
-                                self.config = preset;
-                                self.trigger_solve(&ctx);
-                            }
-                        }
-                    });
-                if is_running {
-                    ui.spinner();
-                    ui.label("Solving...");
-                }
-            });
-        });
-
-        match self.tab {
-            PageTab::Calculator => self.calculator_ui(ui, &ctx, is_running),
-            PageTab::Viewer => self.viewer_ui(ui, false, is_running),
-            PageTab::Mesh => self.viewer_ui(ui, true, is_running),
-        }
-    }
-
     fn calculator_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, is_running: bool) {
         egui::Panel::left("via_side_2d_stackup")
             .resizable(true)
@@ -203,7 +112,7 @@ impl SingleEndedVia2dPage {
             .min_size(280.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
-                    self.stackup_panel_ui(ui);
+                    self.stackup_panel_ui(ui, ctx);
                 });
             });
 
@@ -224,9 +133,25 @@ impl SingleEndedVia2dPage {
         });
     }
 
-    fn stackup_panel_ui(&mut self, ui: &mut egui::Ui) {
+    fn stackup_panel_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         ui.heading("Stackup");
         ui.separator();
+
+        ui.horizontal(|ui| {
+            ui.label("Preset:");
+            egui::ComboBox::from_id_salt("via_side_2d_preset")
+                .selected_text(&self.config.label)
+                .show_ui(ui, |ui| {
+                    for preset in SingleEndedVia2dConfig::presets() {
+                        let selected = preset.label == self.config.label;
+                        if ui.selectable_label(selected, &preset.label).clicked() {
+                            self.config = preset;
+                            self.trigger_solve(ctx);
+                        }
+                    }
+                });
+        });
+        ui.add_space(6.0);
 
         // Compact layer list with role selector and delete button
         let n_layers = self.config.copper_layers.len();
@@ -812,144 +737,82 @@ impl SingleEndedVia2dPage {
             self.trigger_solve(ctx);
         }
     }
+}
 
-    fn viewer_ui(&mut self, ui: &mut egui::Ui, show_mesh: bool, is_running: bool) {
-        egui::CentralPanel::default().show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.selectable_value(&mut self.field_mode, FieldViewMode::Voltage, "Voltage V");
-                ui.selectable_value(
-                    &mut self.field_mode,
-                    FieldViewMode::ElectricFieldMag,
-                    "|E| Field",
-                );
-                if is_running {
-                    ui.spinner();
-                }
-            });
-            ui.separator();
+impl Page2d for SingleEndedVia2dDriver {
+    fn page_title(&self) -> &'static str {
+        "Calculator"
+    }
 
-            let Some(res) = &self.results else {
-                ui.centered_and_justified(|ui| {
-                    ui.label("Waiting for cylindrical electrostatic solution...");
-                });
-                return;
-            };
-            let sol = &res.solution;
-            let grid = sol.grid();
-            let nr = grid.nx();
-            let nz = grid.ny();
-            let r_max = grid.node_x(nr).max(1e-12);
-            let z0 = grid.node_y(0);
-            let z_h = grid.height().max(1e-12);
-
-            let avail = ui.available_size();
-            let (rect, response) =
-                ui.allocate_exact_size(Vec2::new(avail.x.max(200.0), avail.y.max(200.0)), Sense::hover());
-            let painter = ui.painter_at(rect);
-            painter.rect_filled(rect, 4.0, Color32::from_rgb(15, 23, 42));
-
-            let inner = rect.shrink(16.0);
-            // Mirrored full width: [-r_max, +r_max]
-            let full_w = 2.0 * r_max;
-            let scale = (inner.width() as f64 / full_w).min(inner.height() as f64 / z_h);
-            let cx = inner.center().x;
-            let draw_h = (z_h * scale) as f32;
-            let bottom_y = inner.center().y + 0.5 * draw_h;
-
-            let (v_min, v_max) = match self.field_mode {
-                FieldViewMode::Voltage => (0.0_f64, 1.0_f64),
-                FieldViewMode::ElectricFieldMag => {
-                    let mut hi = 0.0_f64;
-                    for j in 0..nz {
-                        for i in 0..nr {
-                            let er = 0.5 * (sol.ex(i, j) + sol.ex(i, j + 1));
-                            let ez = 0.5 * (sol.ey(i, j) + sol.ey(i + 1, j));
-                            hi = hi.max(er.hypot(ez));
-                        }
+    fn poll(&mut self, ctx: &egui::Context) {
+        if !self.auto_started {
+            self.auto_started = true;
+            self.trigger_solve(ctx);
+        }
+        if let Some(runner) = self.runner.as_mut()
+            && let Some(outcome) = runner.poll()
+        {
+            self.runner = None;
+            match outcome {
+                Ok(res) => {
+                    for p in &res.profiles {
+                        record_worker_profile(p);
                     }
-                    (0.0, hi.max(1.0))
+                    self.results = Some(res);
+                    self.last_error = None;
                 }
-            };
-
-            for j in 0..nz {
-                let py0 = bottom_y - ((grid.node_y(j + 1) - z0) * scale) as f32;
-                let py1 = bottom_y - ((grid.node_y(j) - z0) * scale) as f32;
-                for i in 0..nr {
-                    let dx0 = (grid.node_x(i) * scale) as f32;
-                    let dx1 = (grid.node_x(i + 1) * scale) as f32;
-
-                    let val = match self.field_mode {
-                        FieldViewMode::Voltage => {
-                            0.25 * (sol.voltage(i, j)
-                                + sol.voltage(i + 1, j)
-                                + sol.voltage(i, j + 1)
-                                + sol.voltage(i + 1, j + 1))
-                        }
-                        FieldViewMode::ElectricFieldMag => {
-                            let er = 0.5 * (sol.ex(i, j) + sol.ex(i, j + 1));
-                            let ez = 0.5 * (sol.ey(i, j) + sol.ey(i + 1, j));
-                            er.hypot(ez)
-                        }
-                    };
-                    let t = ((val - v_min) / (v_max - v_min)).clamp(0.0, 1.0);
-                    let color = colormap(t, self.field_mode);
-
-                    // Draw mirrored on both +r and -r sides around r = 0
-                    for cell_rect in [
-                        Rect::from_min_max(Pos2::new(cx + dx0, py0), Pos2::new(cx + dx1, py1)),
-                        Rect::from_min_max(Pos2::new(cx - dx1, py0), Pos2::new(cx - dx0, py1)),
-                    ] {
-                        painter.rect_filled(cell_rect, 0.0, color);
-                        if show_mesh {
-                            painter.rect_stroke(
-                                cell_rect,
-                                0.0,
-                                Stroke::new(0.5, Color32::from_rgba_unmultiplied(255, 255, 255, 40)),
-                                StrokeKind::Inside,
-                            );
-                        }
-                    }
+                Err(err) => {
+                    self.last_error = Some(err);
                 }
             }
+        }
+    }
 
-            // Symmetry axis line r = 0
-            painter.line_segment(
-                [Pos2::new(cx, bottom_y - draw_h), Pos2::new(cx, bottom_y)],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 90)),
-            );
+    fn is_running(&self) -> bool {
+        self.runner.is_some()
+    }
 
-            if let Some(pos) = response.hover_pos() {
-                let wr = ((pos.x - cx) as f64 / scale).abs();
-                let wz = z0 + (bottom_y - pos.y) as f64 / scale;
-                if wr <= r_max && wz >= z0 && wz <= z0 + z_h {
-                    let ir = grid
-                        .x_lines()
-                        .partition_point(|&r| r < wr)
-                        .saturating_sub(1)
-                        .min(nr - 1);
-                    let iz = grid
-                        .y_lines()
-                        .partition_point(|&z| z < wz)
-                        .saturating_sub(1)
-                        .min(nz - 1);
-                    let v = sol.voltage(ir, iz);
-                    let er = 0.5 * (sol.ex(ir, iz) + sol.ex(ir, iz + 1));
-                    let ez = 0.5 * (sol.ey(ir, iz) + sol.ey(ir + 1, iz));
-                    let emag_kv_m = er.hypot(ez) * 1e-3;
-                    painter.text(
-                        Pos2::new(rect.left() + 10.0, rect.bottom() - 10.0),
-                        Align2::LEFT_BOTTOM,
-                        format!(
-                            "r={:.3} mm, z={:.3} mm | V={v:.3} V | |E|={emag_kv_m:.1} kV/m",
-                            wr * 1e3,
-                            wz * 1e3
-                        ),
-                        FontId::monospace(11.0),
-                        Color32::WHITE,
-                    );
-                }
-            }
-        });
+    fn page_ui(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let is_running = self.runner.is_some();
+        self.calculator_ui(ui, &ctx, is_running);
+    }
+
+    fn workbench_data(&self) -> Option<Workbench2dData<'_>> {
+        let res = self.results.as_ref()?;
+        Some(Workbench2dData {
+            discrete: &res.discrete,
+            report: &res.mesh,
+            solutions: &res.solutions,
+        })
+    }
+}
+
+/// Interactive `egui` page for axisymmetric 2D single-ended via side cross-section design,
+/// wrapped in [`Workbench2dUi`].
+pub struct SingleEndedVia2dPage {
+    shell: Workbench2dUi<SingleEndedVia2dDriver>,
+}
+
+impl Default for SingleEndedVia2dPage {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SingleEndedVia2dPage {
+    pub fn new() -> Self {
+        Self {
+            shell: Workbench2dUi::new(SingleEndedVia2dDriver::new()),
+        }
+    }
+
+    pub fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.shell.set_profiler(profiler);
+    }
+
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        self.shell.ui(ui);
     }
 }
 
@@ -994,22 +857,4 @@ fn edit_plain_value(
                 .max_decimals(3),
         );
     });
-}
-
-fn colormap(t: f64, mode: FieldViewMode) -> Color32 {
-    let t = t.clamp(0.0, 1.0) as f32;
-    match mode {
-        FieldViewMode::Voltage => {
-            let r = (255.0 * (1.5 * t - 0.25).clamp(0.0, 1.0)) as u8;
-            let g = (255.0 * (1.0 - (2.0 * t - 1.0).abs()).clamp(0.0, 1.0)) as u8;
-            let b = (255.0 * (1.25 - 1.5 * t).clamp(0.0, 1.0)) as u8;
-            Color32::from_rgb(r, g, b)
-        }
-        FieldViewMode::ElectricFieldMag => {
-            let r = (255.0 * t.powf(0.55)) as u8;
-            let g = (255.0 * (t * t)) as u8;
-            let b = (255.0 * (0.65 * (1.0 - t) * t * 4.0).clamp(0.0, 1.0)) as u8;
-            Color32::from_rgb(r, g, b)
-        }
-    }
 }

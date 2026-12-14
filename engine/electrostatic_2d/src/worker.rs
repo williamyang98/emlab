@@ -1,5 +1,6 @@
 //! Non-blocking background execution for 2D electrostatic solves on both native (`std::thread`)
-//! and browser `wasm32` (persistent Dedicated Web Worker via `postMessage`).
+//! and browser `wasm32` (persistent Dedicated Web Worker via `postMessage`), with built-in
+//! per-phase worker profiling spans.
 
 use std::sync::{Arc, Mutex};
 
@@ -8,6 +9,102 @@ use serde::{Deserialize, Serialize};
 use crate::{
     CapacitanceMatrix, DiscreteScene2d, NetId, SceneSolver, Solution2d, TemParameters, solve_tem,
 };
+
+/// Named phase timed inside a 2D electrostatic worker solve.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkerSpanKind {
+    SolveNetsJob,
+    CapacitanceJob,
+    SolveTemJob,
+    FactoriseDielectric,
+    SolveExcitations,
+    ExtractCapacitance,
+    SolveTemParams,
+    SolveFieldPlots,
+}
+
+impl WorkerSpanKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::SolveNetsJob => "es2d::solve_nets",
+            Self::CapacitanceJob => "es2d::capacitance_matrix",
+            Self::SolveTemJob => "es2d::solve_tem",
+            Self::FactoriseDielectric => "es2d::sp_lu_factorise",
+            Self::SolveExcitations => "es2d::lu_solve",
+            Self::ExtractCapacitance => "es2d::extract_capacitance",
+            Self::SolveTemParams => "es2d::solve_tem_c_c0_l",
+            Self::SolveFieldPlots => "es2d::solve_field_plots",
+        }
+    }
+}
+
+/// One timed phase recorded inside the background worker (native thread or WASM Web Worker),
+/// with nanosecond offsets relative to the start of the job.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct WorkerSpan {
+    pub kind: WorkerSpanKind,
+    pub depth: u16,
+    pub start_offset_ns: u64,
+    pub end_offset_ns: u64,
+}
+
+/// Complete timing breakdown of one worker solve.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct SolveProfile {
+    pub total_ns: u64,
+    pub spans: Vec<WorkerSpan>,
+}
+
+struct SpanRecorder {
+    #[cfg(not(target_arch = "wasm32"))]
+    origin: std::time::Instant,
+    #[cfg(target_arch = "wasm32")]
+    origin_ms: f64,
+    spans: Vec<WorkerSpan>,
+}
+
+impl SpanRecorder {
+    fn new() -> Self {
+        Self {
+            #[cfg(not(target_arch = "wasm32"))]
+            origin: std::time::Instant::now(),
+            #[cfg(target_arch = "wasm32")]
+            origin_ms: js_sys::Date::now(),
+            spans: Vec::with_capacity(8),
+        }
+    }
+
+    fn elapsed_ns(&self) -> u64 {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.origin.elapsed().as_nanos().min(u64::MAX as u128) as u64
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            ((js_sys::Date::now() - self.origin_ms).max(0.0) * 1_000_000.0) as u64
+        }
+    }
+
+    fn record<T>(&mut self, kind: WorkerSpanKind, depth: u16, f: impl FnOnce() -> T) -> T {
+        let start = self.elapsed_ns();
+        let out = f();
+        let end = self.elapsed_ns();
+        self.spans.push(WorkerSpan {
+            kind,
+            depth,
+            start_offset_ns: start,
+            end_offset_ns: end.max(start),
+        });
+        out
+    }
+
+    fn finish(self) -> SolveProfile {
+        SolveProfile {
+            total_ns: self.elapsed_ns(),
+            spans: self.spans,
+        }
+    }
+}
 
 /// A self-contained, serialisable 2D electrostatic compute job.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -42,47 +139,104 @@ pub enum SolveOutput {
     },
 }
 
+/// Output paired with its worker-side timing breakdown.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProfiledSolveOutput {
+    pub output: SolveOutput,
+    pub profile: SolveProfile,
+}
+
 impl SolveJob {
     /// Executes the job synchronously on the current thread.
     pub fn execute(self) -> Result<SolveOutput, String> {
-        match self {
+        self.execute_profiled().map(|p| p.output)
+    }
+
+    /// Executes the job synchronously and returns both the output and worker-side timing spans.
+    pub fn execute_profiled(self) -> Result<ProfiledSolveOutput, String> {
+        let mut rec = SpanRecorder::new();
+        let job_start = rec.elapsed_ns();
+        let (job_kind, output) = match self {
             Self::SolveNets { scene, excitations } => {
-                let solver = SceneSolver::new(scene).map_err(|e| e.to_string())?;
-                let mut solutions = Vec::with_capacity(excitations.len());
-                for exc in &excitations {
-                    solutions.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
-                }
-                Ok(SolveOutput::Solutions(solutions))
+                let solver = rec
+                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
+                        SceneSolver::new(scene)
+                    })
+                    .map_err(|e| e.to_string())?;
+                let solutions = rec.record(WorkerSpanKind::SolveExcitations, 1, || {
+                    let mut sols = Vec::with_capacity(excitations.len());
+                    for exc in &excitations {
+                        sols.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
+                    }
+                    Ok::<_, String>(sols)
+                })?;
+                (WorkerSpanKind::SolveNetsJob, SolveOutput::Solutions(solutions))
             }
             Self::CapacitanceMatrix { scene, reference } => {
-                let solver = SceneSolver::new(scene).map_err(|e| e.to_string())?;
-                let cap = solver
-                    .capacitance_matrix(reference)
+                let solver = rec
+                    .record(WorkerSpanKind::FactoriseDielectric, 1, || {
+                        SceneSolver::new(scene)
+                    })
                     .map_err(|e| e.to_string())?;
-                Ok(SolveOutput::Capacitance(cap))
+                let cap = rec
+                    .record(WorkerSpanKind::ExtractCapacitance, 1, || {
+                        solver.capacitance_matrix(reference)
+                    })
+                    .map_err(|e| e.to_string())?;
+                (WorkerSpanKind::CapacitanceJob, SolveOutput::Capacitance(cap))
             }
             Self::SolveTem {
                 scene,
                 reference,
                 field_excitations,
             } => {
-                let tem = solve_tem(&scene, reference).map_err(|e| e.to_string())?;
+                let tem = rec
+                    .record(WorkerSpanKind::SolveTemParams, 1, || {
+                        solve_tem(&scene, reference)
+                    })
+                    .map_err(|e| e.to_string())?;
                 let mut solutions = Vec::with_capacity(field_excitations.len());
                 if !field_excitations.is_empty() {
-                    let solver = SceneSolver::new(scene).map_err(|e| e.to_string())?;
-                    for exc in &field_excitations {
-                        solutions.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
-                    }
+                    let solver = rec
+                        .record(WorkerSpanKind::FactoriseDielectric, 1, || {
+                            SceneSolver::new(scene)
+                        })
+                        .map_err(|e| e.to_string())?;
+                    solutions = rec.record(WorkerSpanKind::SolveFieldPlots, 1, || {
+                        let mut sols = Vec::with_capacity(field_excitations.len());
+                        for exc in &field_excitations {
+                            sols.push(solver.solve_nets(exc).map_err(|e| e.to_string())?);
+                        }
+                        Ok::<_, String>(sols)
+                    })?;
                 }
-                Ok(SolveOutput::Tem { tem, solutions })
+                (
+                    WorkerSpanKind::SolveTemJob,
+                    SolveOutput::Tem { tem, solutions },
+                )
             }
-        }
+        };
+        let job_end = rec.elapsed_ns();
+        rec.spans.insert(
+            0,
+            WorkerSpan {
+                kind: job_kind,
+                depth: 0,
+                start_offset_ns: job_start,
+                end_offset_ns: job_end.max(job_start),
+            },
+        );
+        Ok(ProfiledSolveOutput {
+            output,
+            profile: rec.finish(),
+        })
     }
 }
 
-/// Handle to an in-flight background solve. Poll non-blockingly via [`try_take`](Self::try_take).
+/// Handle to an in-flight background solve. Poll non-blockingly via [`try_take`](Self::try_take)
+/// or [`try_take_profiled`](Self::try_take_profiled).
 pub struct BackgroundSolve {
-    slot: Arc<Mutex<Option<Result<SolveOutput, String>>>>,
+    slot: Arc<Mutex<Option<Result<ProfiledSolveOutput, String>>>>,
 }
 
 impl BackgroundSolve {
@@ -92,18 +246,21 @@ impl BackgroundSolve {
     where
         F: FnOnce() + Send + 'static,
     {
-        let slot: Arc<Mutex<Option<Result<SolveOutput, String>>>> = Arc::new(Mutex::new(None));
+        let slot: Arc<Mutex<Option<Result<ProfiledSolveOutput, String>>>> =
+            Arc::new(Mutex::new(None));
 
         #[cfg(not(target_arch = "wasm32"))]
         {
             let slot_tx = Arc::clone(&slot);
-            std::thread::spawn(move || {
-                let res = job.execute();
-                if let Ok(mut guard) = slot_tx.lock() {
-                    *guard = Some(res);
-                }
-                on_done();
-            });
+            let _ = std::thread::Builder::new()
+                .name("electrostatic_2d".to_owned())
+                .spawn(move || {
+                    let res = job.execute_profiled();
+                    if let Ok(mut guard) = slot_tx.lock() {
+                        *guard = Some(res);
+                    }
+                    on_done();
+                });
         }
 
         #[cfg(target_arch = "wasm32")]
@@ -119,8 +276,13 @@ impl BackgroundSolve {
         self.slot.lock().map(|g| g.is_some()).unwrap_or(false)
     }
 
-    /// Takes the finished result if ready, returning `None` while the solve is still running.
+    /// Takes the finished output if ready, discarding the worker profile.
     pub fn try_take(&mut self) -> Option<Result<SolveOutput, String>> {
+        self.try_take_profiled().map(|r| r.map(|p| p.output))
+    }
+
+    /// Takes the finished output together with its worker-side [`SolveProfile`].
+    pub fn try_take_profiled(&mut self) -> Option<Result<ProfiledSolveOutput, String>> {
         self.slot.lock().ok().and_then(|mut g| g.take())
     }
 }
@@ -129,13 +291,14 @@ impl BackgroundSolve {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn run_electrostatic_job(input: &[u8]) -> Vec<u8> {
-    let result: Result<SolveOutput, String> = match serde_json::from_slice::<SolveJob>(input) {
-        Ok(job) => job.execute(),
-        Err(err) => Err(format!("failed to decode SolveJob: {err}")),
-    };
+    let result: Result<ProfiledSolveOutput, String> =
+        match serde_json::from_slice::<SolveJob>(input) {
+            Ok(job) => job.execute_profiled(),
+            Err(err) => Err(format!("failed to decode SolveJob: {err}")),
+        };
     serde_json::to_vec(&result).unwrap_or_else(|err| {
-        let fallback: Result<SolveOutput, String> =
-            Err(format!("failed to encode SolveOutput: {err}"));
+        let fallback: Result<ProfiledSolveOutput, String> =
+            Err(format!("failed to encode ProfiledSolveOutput: {err}"));
         serde_json::to_vec(&fallback).unwrap_or_default()
     })
 }
@@ -152,9 +315,9 @@ mod wasm_worker {
     use wasm_bindgen::closure::Closure;
     use web_sys::{MessageEvent, Worker, WorkerOptions, WorkerType};
 
-    use super::{SolveJob, SolveOutput};
+    use super::{ProfiledSolveOutput, SolveJob};
 
-    type Slot = Arc<Mutex<Option<Result<SolveOutput, String>>>>;
+    type Slot = Arc<Mutex<Option<Result<ProfiledSolveOutput, String>>>>;
     type OnDone = Box<dyn FnOnce() + Send + 'static>;
 
     struct PendingJob {
@@ -238,7 +401,7 @@ mod wasm_worker {
                             .ok()
                             .map(|v| Uint8Array::new(&v).to_vec());
                         if let (Some(id), Some(bytes)) = (id, bytes) {
-                            let res: Result<SolveOutput, String> =
+                            let res: Result<ProfiledSolveOutput, String> =
                                 serde_json::from_slice(&bytes)
                                     .unwrap_or_else(|e| Err(format!("decode error: {e}")));
                             complete_job(id, res);
@@ -289,7 +452,7 @@ mod wasm_worker {
         })
     }
 
-    fn complete_job(id: u64, res: Result<SolveOutput, String>) {
+    fn complete_job(id: u64, res: Result<ProfiledSolveOutput, String>) {
         let pending = WORKER_STATE.with(|c| {
             c.borrow_mut()
                 .as_mut()
@@ -335,9 +498,8 @@ mod wasm_worker {
             }
         }
 
-        // Graceful fallback if Worker cannot be created (e.g. non-browser WASM harness):
         wasm_bindgen_futures::spawn_local(async move {
-            let res = job.execute();
+            let res = job.execute_profiled();
             if let Ok(mut guard) = slot.lock() {
                 *guard = Some(res);
             }

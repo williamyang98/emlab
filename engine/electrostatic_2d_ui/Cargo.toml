@@ -1,0 +1,11 @@
+[package]
+name = "electrostatic_2d_ui"
+version = "0.1.0"
+edition = "2024"
+description = "Reusable 2D electrostatic Workbench UI shell, layered pan/zoom 2D viewport, inspector, and SharedProfiler bridge"
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+electrostatic_2d = { path = "../electrostatic_2d" }
+gpu_common = { path = "../gpu_common" }
+visualiser_ui = { path = "../visualiser_ui" }

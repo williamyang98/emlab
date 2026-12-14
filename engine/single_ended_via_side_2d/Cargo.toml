@@ -6,9 +6,10 @@ description = "Axisymmetric 2D cylindrical side cross-section electrostatic solv
 
 [features]
 default = []
-ui = ["dep:egui", "dep:visualiser_ui"]
+ui = ["dep:egui", "dep:electrostatic_2d_ui", "dep:visualiser_ui"]
 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 visualiser_ui = { path = "../visualiser_ui", optional = true }

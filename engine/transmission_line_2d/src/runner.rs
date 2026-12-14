@@ -1,13 +1,25 @@
 //! Synchronous (headless/test) and non-blocking background (native `std::thread` + browser
 //! Dedicated Web Worker) runner for [`TransmissionLine2dConfig`].
 
-use electrostatic_2d::{BackgroundSolve, MeshReport2d, NetId, SolveJob, SolveOutput};
+use electrostatic_2d::{
+    BackgroundSolve, DiscreteScene2d, MeshReport2d, NetId, SolveJob, SolveOutput,
+};
 
 use crate::{LineAnalytics2d, TransmissionLine2dConfig, TransmissionLine2dResults};
 
+#[allow(clippy::type_complexity)]
 fn build_job(
     config: &TransmissionLine2dConfig,
-) -> Result<(SolveJob, MeshReport2d, Option<LineAnalytics2d>, Vec<String>), String> {
+) -> Result<
+    (
+        SolveJob,
+        DiscreteScene2d,
+        MeshReport2d,
+        Option<LineAnalytics2d>,
+        Vec<String>,
+    ),
+    String,
+> {
     let (scene, discrete, report) = config.mesh()?;
     let gnd = scene
         .net_by_name("gnd")
@@ -40,22 +52,25 @@ fn build_job(
 
     let analytics = config.analytics().and_then(Result::ok);
     let job = SolveJob::SolveTem {
-        scene: discrete,
+        scene: discrete.clone(),
         reference: gnd,
         field_excitations,
     };
-    Ok((job, report, analytics, field_labels))
+    Ok((job, discrete, report, analytics, field_labels))
 }
 
 /// Runs a 2D transmission-line solve synchronously on the calling thread (ideal for tests and CLI).
 pub fn run_sync(config: &TransmissionLine2dConfig) -> Result<TransmissionLine2dResults, String> {
-    let (job, mesh, analytics, labels) = build_job(config)?;
-    match job.execute()? {
+    let (job, discrete, mesh, analytics, labels) = build_job(config)?;
+    let profiled = job.execute_profiled()?;
+    match profiled.output {
         SolveOutput::Tem { tem, solutions } => Ok(TransmissionLine2dResults {
+            discrete,
             mesh,
             analytics,
             tem,
             solutions: labels.into_iter().zip(solutions).collect(),
+            profile: profiled.profile,
         }),
         _ => Err("unexpected SolveOutput variant".to_owned()),
     }
@@ -65,6 +80,7 @@ pub fn run_sync(config: &TransmissionLine2dConfig) -> Result<TransmissionLine2dR
 /// (`std::thread` on native, Dedicated Web Worker on browser `wasm32`).
 pub struct TransmissionLine2dRunner {
     handle: BackgroundSolve,
+    discrete: DiscreteScene2d,
     mesh: MeshReport2d,
     analytics: Option<LineAnalytics2d>,
     field_labels: Vec<String>,
@@ -77,10 +93,11 @@ impl TransmissionLine2dRunner {
     where
         F: FnOnce() + Send + 'static,
     {
-        let (job, mesh, analytics, field_labels) = build_job(config)?;
+        let (job, discrete, mesh, analytics, field_labels) = build_job(config)?;
         let handle = BackgroundSolve::spawn(job, on_done);
         Ok(Self {
             handle,
+            discrete,
             mesh,
             analytics,
             field_labels,
@@ -95,13 +112,15 @@ impl TransmissionLine2dRunner {
 
     /// Non-blockingly checks whether the background solve finished and takes its result.
     pub fn poll(&mut self) -> Option<Result<TransmissionLine2dResults, String>> {
-        let output = self.handle.try_take()?;
-        Some(output.and_then(|out| match out {
+        let profiled = self.handle.try_take_profiled()?;
+        Some(profiled.and_then(|p| match p.output {
             SolveOutput::Tem { tem, solutions } => Ok(TransmissionLine2dResults {
+                discrete: self.discrete.clone(),
                 mesh: self.mesh.clone(),
                 analytics: self.analytics,
                 tem,
                 solutions: self.field_labels.clone().into_iter().zip(solutions).collect(),
+                profile: p.profile,
             }),
             _ => Err("unexpected SolveOutput variant".to_owned()),
         }))
