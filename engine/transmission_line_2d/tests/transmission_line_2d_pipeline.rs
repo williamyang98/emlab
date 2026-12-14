@@ -244,8 +244,8 @@ fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
     let scene_edited = edited.build().unwrap();
     let scene_preset = preset.build().unwrap();
 
-    for idx in 0..5 {
-        let y = 0.5 * (levels_preset.layer_spans[idx].0 + levels_preset.layer_spans[idx].1);
+    for (idx, &(y0, y1)) in levels_preset.layer_spans.iter().enumerate() {
+        let y = 0.5 * (y0 + y1);
         for x in [0.0, 0.5e-3] {
             let c_e = scene_edited
                 .eval_conductor([x, y], 0.0, 0.0)

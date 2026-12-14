@@ -599,18 +599,18 @@ impl PcbStackup {
         let mut count = 0usize;
 
         for layer in &self.layers[(idx_top + 1)..idx_bot] {
-            if let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind {
-                if layer.thickness_m > 0.0 {
-                    total_h += layer.thickness_m;
-                    inv_cap_sum += layer.thickness_m / f64::from(epsilon_r);
-                    max_er = max_er.max(epsilon_r);
-                    match first_er {
-                        None => first_er = Some(epsilon_r),
-                        Some(f) if (f - epsilon_r).abs() > 1e-6 => is_homogeneous = false,
-                        _ => {}
-                    }
-                    count += 1;
+            if let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind
+                && layer.thickness_m > 0.0
+            {
+                total_h += layer.thickness_m;
+                inv_cap_sum += layer.thickness_m / f64::from(epsilon_r);
+                max_er = max_er.max(epsilon_r);
+                match first_er {
+                    None => first_er = Some(epsilon_r),
+                    Some(f) if (f - epsilon_r).abs() > 1e-6 => is_homogeneous = false,
+                    _ => {}
                 }
+                count += 1;
             }
         }
         if count == 0 || total_h <= 0.0 || inv_cap_sum <= 0.0 {
@@ -639,18 +639,18 @@ impl PcbStackup {
         let mut count = 0usize;
 
         for layer in &self.layers[0..signal_idx] {
-            if let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind {
-                if layer.thickness_m > 0.0 {
-                    total_h += layer.thickness_m;
-                    inv_cap_sum += layer.thickness_m / f64::from(epsilon_r);
-                    max_er = max_er.max(epsilon_r);
-                    match first_er {
-                        None => first_er = Some(epsilon_r),
-                        Some(f) if (f - epsilon_r).abs() > 1e-6 => is_homogeneous = false,
-                        _ => {}
-                    }
-                    count += 1;
+            if let StackupLayerKind::Dielectric { epsilon_r, .. } = layer.kind
+                && layer.thickness_m > 0.0
+            {
+                total_h += layer.thickness_m;
+                inv_cap_sum += layer.thickness_m / f64::from(epsilon_r);
+                max_er = max_er.max(epsilon_r);
+                match first_er {
+                    None => first_er = Some(epsilon_r),
+                    Some(f) if (f - epsilon_r).abs() > 1e-6 => is_homogeneous = false,
+                    _ => {}
                 }
+                count += 1;
             }
         }
         if count == 0 || total_h <= 0.0 || inv_cap_sum <= 0.0 {

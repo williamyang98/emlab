@@ -581,10 +581,10 @@ pub fn stackup_table_ui(
     let layer_count = stackup.layers.len();
     let dark = ui.visuals().dark_mode;
 
-    for idx in 0..layer_count {
+    for (idx, layer) in stackup.layers.iter_mut().enumerate() {
         let is_selected = *selected_layer == Some(idx);
         let is_active_sig = tracked_sig == Some(idx);
-        let swatch = layer_swatch_color(&stackup.layers[idx].kind, idx, is_active_sig, dark);
+        let swatch = layer_swatch_color(&layer.kind, idx, is_active_sig, dark);
 
         let frame_fill = if is_selected {
             ui.visuals().selection.bg_fill.gamma_multiply(0.35)
@@ -622,7 +622,7 @@ pub fn stackup_table_ui(
                     }
 
                     let name_edit = ui.add(
-                        egui::TextEdit::singleline(&mut stackup.layers[idx].name)
+                        egui::TextEdit::singleline(&mut layer.name)
                             .desired_width(110.0),
                     );
                     if name_edit.gained_focus() {
@@ -658,7 +658,6 @@ pub fn stackup_table_ui(
                 });
 
                 ui.horizontal_wrapped(|ui| {
-                    let layer = &mut stackup.layers[idx];
                     match &mut layer.kind {
                         StackupLayerKind::Copper { role, .. } => {
                             egui::ComboBox::from_id_salt(("pcb_stackup_role", idx))
