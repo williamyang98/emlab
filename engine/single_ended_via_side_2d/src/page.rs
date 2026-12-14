@@ -2175,6 +2175,7 @@ impl Page2d for SingleEndedVia2dDriver {
             self.results.as_ref()?
         };
         Some(Workbench2dData {
+            scene: Some(&res.scene),
             discrete: &res.discrete,
             report: &res.mesh,
             solutions: &res.solutions,

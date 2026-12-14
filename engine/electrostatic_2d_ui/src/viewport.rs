@@ -1,11 +1,15 @@
-//! Layered, pan/zoom 2D electrostatic viewport & inspector for the `Workbench` tab.
+//! Layered, theme-aware pan/zoom 2D electrostatic viewport & inspector for the `Workbench` tab,
+//! mirroring `visualiser_ui::SceneViewport`'s Photoshop-style layer stack and `ViewportPalette`.
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
-use electrostatic_2d::{CoordSystem2d, DiscreteScene2d, Solution2d};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use electrostatic_2d::{
+    ContinuousScene2d, CoordSystem2d, CsgOp2d, DiscreteScene2d, Shape2d, Solution2d,
+};
+use visualiser_ui::ui::{self, Palette, ViewportPalette, icon_text, icons};
 
 use crate::Workbench2dData;
 
-/// Field quantity plotted in the 2D Field layer.
+/// Field quantity plotted in the `Voltage / Electric Scalar` layer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldComponent2d {
     Voltage,
@@ -35,6 +39,11 @@ impl FieldComponent2d {
             (Self::Ey, CoordSystem2d::Cylindrical) => "Ez (V/m)",
         }
     }
+
+    /// Whether this quantity is signed around `0` (used for symmetric zero-transparency).
+    const fn is_signed(self) -> bool {
+        matches!(self, Self::Voltage | Self::Ex | Self::Ey)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,26 +52,103 @@ enum Colormap2d {
     Inferno,
 }
 
-/// Interactive 2D Workbench viewport with pan/zoom camera, toggleable layers, and Inspector dock.
+/// One composable layer in the 2D Workbench viewport (rendered bottom-to-top in painter's order,
+/// listed top-to-bottom in the left `Layers` dock).
+enum Layer2d {
+    AnalyticalGeometry {
+        visible: bool,
+        opacity: f32,
+        show_dielectrics: bool,
+        show_conductors: bool,
+        show_outlines: bool,
+        show_labels: bool,
+    },
+    MeshedGeometry {
+        visible: bool,
+        opacity: f32,
+        show_gridlines: bool,
+        gridline_width: f32,
+        show_dielectric_cells: bool,
+        show_conductor_cells: bool,
+    },
+    ScalarField {
+        visible: bool,
+        opacity: f32,
+        component: FieldComponent2d,
+        colormap: Colormap2d,
+        xray_transparent_zero: bool,
+    },
+    VectorField {
+        visible: bool,
+        opacity: f32,
+        density: usize,
+        arrow_scale: f32,
+        color_by_magnitude: bool,
+    },
+}
+
+impl Layer2d {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::AnalyticalGeometry { .. } => "Analytical Geometry",
+            Self::MeshedGeometry { .. } => "Meshed Geometry",
+            Self::ScalarField { .. } => "Voltage / Electric Scalar",
+            Self::VectorField { .. } => "Electric Field Vectors",
+        }
+    }
+
+    const fn visible(&self) -> bool {
+        match *self {
+            Self::AnalyticalGeometry { visible, .. }
+            | Self::MeshedGeometry { visible, .. }
+            | Self::ScalarField { visible, .. }
+            | Self::VectorField { visible, .. } => visible,
+        }
+    }
+
+    fn set_visible(&mut self, v: bool) {
+        match self {
+            Self::AnalyticalGeometry { visible, .. }
+            | Self::MeshedGeometry { visible, .. }
+            | Self::ScalarField { visible, .. }
+            | Self::VectorField { visible, .. } => *visible = v,
+        }
+    }
+
+    const fn opacity(&self) -> f32 {
+        match *self {
+            Self::AnalyticalGeometry { opacity, .. }
+            | Self::MeshedGeometry { opacity, .. }
+            | Self::ScalarField { opacity, .. }
+            | Self::VectorField { opacity, .. } => opacity,
+        }
+    }
+
+    fn set_opacity(&mut self, a: f32) {
+        let a = a.clamp(0.0, 1.0);
+        match self {
+            Self::AnalyticalGeometry { opacity, .. }
+            | Self::MeshedGeometry { opacity, .. }
+            | Self::ScalarField { opacity, .. }
+            | Self::VectorField { opacity, .. } => *opacity = a,
+        }
+    }
+}
+
+/// Interactive 2D Workbench viewport with pan/zoom camera, theme-aware rendering, reorderable
+/// Photoshop-style 4-layer stack, and Inspector dock.
 pub struct Viewport2d {
-    // Camera state (pan in normalised viewport units, zoom multiplier)
+    // Camera state
     zoom: f32,
     pan: Vec2,
     mirror_cylindrical: bool,
 
-    // Layer toggles & settings
-    show_field: bool,
-    field_opacity: f32,
-    field_component: FieldComponent2d,
-    colormap: Colormap2d,
+    // Shared excitation selection (e.g. Differential vs Common)
     selected_solution: usize,
 
-    show_vectors: bool,
-    show_dielectrics: bool,
-    dielectric_opacity: f32,
-    show_conductors: bool,
-    show_mesh: bool,
-    mesh_opacity: f32,
+    // Ordered bottom-to-top render layers
+    layers: Vec<Layer2d>,
+    selected_layer_idx: usize,
 
     // Last hovered sample for right-dock Inspector
     hover_probe: Option<ProbeSample>,
@@ -85,21 +171,50 @@ struct ProbeSample {
 
 impl Default for Viewport2d {
     fn default() -> Self {
+        // Default stack (bottom -> top), all 4 layers ON by default:
+        // 0. Analytical Geometry
+        // 1. Meshed Geometry (graded mesh gridlines ON)
+        // 2. Voltage / Electric Scalar (with Transparent zero enabled)
+        // 3. Electric Field Vectors
+        let layers = vec![
+            Layer2d::AnalyticalGeometry {
+                visible: true,
+                opacity: 0.85,
+                show_dielectrics: true,
+                show_conductors: true,
+                show_outlines: true,
+                show_labels: false,
+            },
+            Layer2d::MeshedGeometry {
+                visible: true,
+                opacity: 0.65,
+                show_gridlines: true,
+                gridline_width: 0.75,
+                show_dielectric_cells: false,
+                show_conductor_cells: false,
+            },
+            Layer2d::ScalarField {
+                visible: true,
+                opacity: 0.80,
+                component: FieldComponent2d::Voltage,
+                colormap: Colormap2d::Coolwarm,
+                xray_transparent_zero: true,
+            },
+            Layer2d::VectorField {
+                visible: true,
+                opacity: 0.80,
+                density: 18,
+                arrow_scale: 1.0,
+                color_by_magnitude: false,
+            },
+        ];
         Self {
             zoom: 1.0,
             pan: Vec2::ZERO,
             mirror_cylindrical: true,
-            show_field: true,
-            field_opacity: 0.90,
-            field_component: FieldComponent2d::Voltage,
-            colormap: Colormap2d::Coolwarm,
             selected_solution: 0,
-            show_vectors: false,
-            show_dielectrics: true,
-            dielectric_opacity: 0.25,
-            show_conductors: true,
-            show_mesh: false,
-            mesh_opacity: 0.22,
+            selected_layer_idx: 2, // Scalar field selected initially
+            layers,
             hover_probe: None,
         }
     }
@@ -130,11 +245,11 @@ impl Viewport2d {
         }
         let coord = data.discrete.coord_system();
 
-        // Left dock: Layers & Display Controls
+        // Left dock: Photoshop-style Layers & Camera
         egui::Panel::left("workbench_2d_layers")
             .resizable(true)
-            .default_size(250.0)
-            .min_size(200.0)
+            .default_size(265.0)
+            .min_size(220.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     self.layers_dock_ui(ui, &data, coord);
@@ -144,7 +259,7 @@ impl Viewport2d {
         // Right dock: Probe & Scene Inspector
         egui::Panel::right("workbench_2d_inspector")
             .resizable(true)
-            .default_size(260.0)
+            .default_size(265.0)
             .min_size(210.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
@@ -164,71 +279,264 @@ impl Viewport2d {
         data: &Workbench2dData<'_>,
         coord: CoordSystem2d,
     ) {
-        ui.heading("Layers");
+        ui::section_header(ui, "Layers, top to bottom");
+        ui.add_space(2.0);
+
+        let n_layers = self.layers.len();
+        if self.selected_layer_idx >= n_layers {
+            self.selected_layer_idx = n_layers.saturating_sub(1);
+        }
+
+        let mut move_up: Option<usize> = None;
+        let mut move_down: Option<usize> = None;
+
+        // Photoshop convention: top-most composited layer (last index) shown at the top.
+        for idx in (0..n_layers).rev() {
+            let is_selected = self.selected_layer_idx == idx;
+            let pal = Palette::of_ui(ui);
+            let frame_fill = if is_selected {
+                pal.selection
+            } else {
+                pal.stripe
+            };
+            egui::Frame::new()
+                .fill(frame_fill)
+                .corner_radius(3.0)
+                .inner_margin(egui::Margin::symmetric(5, 4))
+                .show(ui, |ui| {
+                    egui::Sides::new().shrink_left().truncate().show(
+                        ui,
+                        |ui| {
+                            let mut vis = self.layers[idx].visible();
+                            if ui.checkbox(&mut vis, "").changed() {
+                                self.layers[idx].set_visible(vis);
+                            }
+                            let name = self.layers[idx].name();
+                            if ui
+                                .add(egui::Button::selectable(is_selected, name).truncate())
+                                .clicked()
+                            {
+                                self.selected_layer_idx = idx;
+                            }
+                        },
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    idx > 0,
+                                    egui::Button::new(icons::ICON_ARROW_DOWNWARD).small(),
+                                )
+                                .on_hover_text("Move layer down")
+                                .clicked()
+                            {
+                                move_down = Some(idx);
+                            }
+                            if ui
+                                .add_enabled(
+                                    idx + 1 < n_layers,
+                                    egui::Button::new(icons::ICON_ARROW_UPWARD).small(),
+                                )
+                                .on_hover_text("Move layer up")
+                                .clicked()
+                            {
+                                move_up = Some(idx);
+                            }
+                        },
+                    );
+
+                    // Compact per-layer opacity slider (AccentSlider stays visible on selection)
+                    let mut op = self.layers[idx].opacity();
+                    ui.horizontal(|ui| {
+                        ui.weak("α");
+                        if ui
+                            .add(
+                                ui::slider(&mut op, 0.0..=1.0)
+                                    .show_value(false)
+                                    .clamping(egui::SliderClamping::Always),
+                            )
+                            .changed()
+                        {
+                            self.layers[idx].set_opacity(op);
+                        }
+                        ui.monospace(format!("{:.0}%", op * 100.0));
+                    });
+                });
+            ui.add_space(2.0);
+        }
+
+        if let Some(idx) = move_up
+            && idx + 1 < n_layers
+        {
+            self.layers.swap(idx, idx + 1);
+            if self.selected_layer_idx == idx {
+                self.selected_layer_idx = idx + 1;
+            } else if self.selected_layer_idx == idx + 1 {
+                self.selected_layer_idx = idx;
+            }
+        }
+        if let Some(idx) = move_down
+            && idx > 0
+        {
+            self.layers.swap(idx, idx - 1);
+            if self.selected_layer_idx == idx {
+                self.selected_layer_idx = idx - 1;
+            } else if self.selected_layer_idx == idx - 1 {
+                self.selected_layer_idx = idx;
+            }
+        }
+
         ui.separator();
 
-        // Camera controls
+        // Selected Layer Controls (matching SceneViewport::layers_ui)
+        if let Some(layer) = self.layers.get_mut(self.selected_layer_idx) {
+            ui.strong(format!("{} Controls", layer.name()));
+            ui.add_space(4.0);
+            match layer {
+                Layer2d::AnalyticalGeometry {
+                    show_dielectrics,
+                    show_conductors,
+                    show_outlines,
+                    show_labels,
+                    ..
+                } => {
+                    if data.scene.is_none() {
+                        ui.weak("No analytical ContinuousScene2d attached.");
+                    } else {
+                        ui.weak("Exact declared shapes in metres before meshing.");
+                    }
+                    ui.checkbox(show_dielectrics, "Dielectrics");
+                    ui.checkbox(show_conductors, "Conductors / Nets");
+                    ui.checkbox(show_outlines, "Shape outlines");
+                    ui.checkbox(show_labels, "Shape labels");
+                }
+                Layer2d::MeshedGeometry {
+                    show_gridlines,
+                    gridline_width,
+                    show_dielectric_cells,
+                    show_conductor_cells,
+                    ..
+                } => {
+                    ui.weak("Graded finite-volume mesh and discretized cells.");
+                    ui.checkbox(show_gridlines, "Graded mesh lines");
+                    if *show_gridlines {
+                        ui.add(
+                            ui::slider(gridline_width, 0.4..=2.0)
+                                .text("Line width")
+                                .fixed_decimals(2),
+                        );
+                    }
+                    ui.checkbox(show_dielectric_cells, "Discretized ε_r cells");
+                    ui.checkbox(show_conductor_cells, "Snapped conductor cells");
+                }
+                Layer2d::ScalarField {
+                    component,
+                    colormap,
+                    xray_transparent_zero,
+                    ..
+                } => {
+                    egui::Grid::new("wb2d:scalar_ctrl")
+                        .num_columns(2)
+                        .spacing([6.0, 4.0])
+                        .show(ui, |ui| {
+                            if data.solutions.len() > 1 {
+                                ui.label("Excitation");
+                                egui::ComboBox::from_id_salt("wb2d:exc")
+                                    .selected_text(&data.solutions[self.selected_solution].0)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, (label, _)) in data.solutions.iter().enumerate() {
+                                            ui.selectable_value(
+                                                &mut self.selected_solution,
+                                                idx,
+                                                label,
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                            }
+
+                            ui.label("Quantity");
+                            egui::ComboBox::from_id_salt("wb2d:comp")
+                                .selected_text(component.label(coord))
+                                .show_ui(ui, |ui| {
+                                    for c in FieldComponent2d::ALL {
+                                        ui.selectable_value(component, c, c.label(coord));
+                                    }
+                                });
+                            ui.end_row();
+
+                            ui.label("Colormap");
+                            ui.horizontal(|ui| {
+                                ui.selectable_value(colormap, Colormap2d::Coolwarm, "Coolwarm");
+                                ui.selectable_value(colormap, Colormap2d::Inferno, "Inferno");
+                            });
+                            ui.end_row();
+
+                            ui.label("X-Ray");
+                            ui.checkbox(xray_transparent_zero, "Transparent zero")
+                                .on_hover_text(
+                                    "Fade near-zero field regions to transparent so underlying geometry & mesh stay visible",
+                                );
+                            ui.end_row();
+                        });
+                }
+                Layer2d::VectorField {
+                    density,
+                    arrow_scale,
+                    color_by_magnitude,
+                    ..
+                } => {
+                    egui::Grid::new("wb2d:vec_ctrl")
+                        .num_columns(2)
+                        .spacing([6.0, 4.0])
+                        .show(ui, |ui| {
+                            if data.solutions.len() > 1 {
+                                ui.label("Excitation");
+                                egui::ComboBox::from_id_salt("wb2d:vec_exc")
+                                    .selected_text(&data.solutions[self.selected_solution].0)
+                                    .show_ui(ui, |ui| {
+                                        for (idx, (label, _)) in data.solutions.iter().enumerate() {
+                                            ui.selectable_value(
+                                                &mut self.selected_solution,
+                                                idx,
+                                                label,
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+                            }
+
+                            ui.label("Density");
+                            ui.add(ui::slider(density, 8..=36));
+                            ui.end_row();
+
+                            ui.label("Scale");
+                            ui.add(ui::slider(arrow_scale, 0.4..=2.2).fixed_decimals(2));
+                            ui.end_row();
+
+                            ui.label("Color");
+                            ui.checkbox(color_by_magnitude, "Color by |E|");
+                            ui.end_row();
+                        });
+                }
+            }
+        }
+
+        ui.separator();
+        ui.strong("Camera");
+        ui.add_space(2.0);
         ui.horizontal(|ui| {
-            if ui.button("Fit View").clicked() {
+            if ui
+                .small_button(icon_text(icons::ICON_FIT_SCREEN, "Fit"))
+                .on_hover_text("Frame the whole 2D cross-section")
+                .clicked()
+            {
                 self.reset_camera();
             }
-            ui.label(format!("{:.0}%", self.zoom * 100.0));
+            ui.monospace(format!("{:.0}%", self.zoom * 100.0));
         });
         if coord == CoordSystem2d::Cylindrical {
             ui.checkbox(&mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
         }
-        ui.separator();
-
-        // 1. Field layer
-        ui.checkbox(&mut self.show_field, "Field");
-        if self.show_field {
-            ui.indent("field_opts", |ui| {
-                if data.solutions.len() > 1 {
-                    egui::ComboBox::from_id_salt("wb2d_exc")
-                        .selected_text(&data.solutions[self.selected_solution].0)
-                        .show_ui(ui, |ui| {
-                            for (idx, (label, _)) in data.solutions.iter().enumerate() {
-                                ui.selectable_value(&mut self.selected_solution, idx, label);
-                            }
-                        });
-                }
-                egui::ComboBox::from_id_salt("wb2d_comp")
-                    .selected_text(self.field_component.label(coord))
-                    .show_ui(ui, |ui| {
-                        for comp in FieldComponent2d::ALL {
-                            ui.selectable_value(&mut self.field_component, comp, comp.label(coord));
-                        }
-                    });
-                ui.horizontal(|ui| {
-                    ui.selectable_value(&mut self.colormap, Colormap2d::Coolwarm, "Coolwarm");
-                    ui.selectable_value(&mut self.colormap, Colormap2d::Inferno, "Inferno");
-                });
-                ui.add(egui::Slider::new(&mut self.field_opacity, 0.1..=1.0).text("Opacity"));
-            });
-        }
-
-        ui.separator();
-        // 2. E-field vectors
-        ui.checkbox(&mut self.show_vectors, "E-Field Vectors");
-
-        // 3. Dielectrics
-        ui.checkbox(&mut self.show_dielectrics, "Dielectrics (ε_r)");
-        if self.show_dielectrics {
-            ui.indent("diel_opts", |ui| {
-                ui.add(egui::Slider::new(&mut self.dielectric_opacity, 0.05..=0.8).text("Opacity"));
-            });
-        }
-
-        // 4. Conductors / Nets
-        ui.checkbox(&mut self.show_conductors, "Conductors / Nets");
-
-        // 5. Graded Mesh
-        ui.checkbox(&mut self.show_mesh, "Graded Mesh");
-        if self.show_mesh {
-            ui.indent("mesh_opts", |ui| {
-                ui.add(egui::Slider::new(&mut self.mesh_opacity, 0.05..=0.8).text("Opacity"));
-            });
-        }
+        ui.weak("Drag: pan  ·  Scroll: zoom  ·  Double-click: fit");
     }
 
     fn inspector_dock_ui(
@@ -237,129 +545,136 @@ impl Viewport2d {
         data: &Workbench2dData<'_>,
         coord: CoordSystem2d,
     ) {
-        ui.heading("Inspector");
-        ui.separator();
+        ui::section_header(ui, "Inspector");
+        ui.add_space(4.0);
 
         // Cursor probe
-        ui.strong("Cursor Probe");
-        if let Some(p) = self.hover_probe {
-            let (ax, ay) = match coord {
-                CoordSystem2d::Cartesian => ("x", "y"),
-                CoordSystem2d::Cylindrical => ("r", "z"),
+        ui::card(ui, Some("Cursor Probe"), |ui| {
+            if let Some(p) = self.hover_probe {
+                let (ax, ay) = match coord {
+                    CoordSystem2d::Cartesian => ("x", "y"),
+                    CoordSystem2d::Cylindrical => ("r", "z"),
+                };
+                egui::Grid::new("wb2d_probe")
+                    .num_columns(2)
+                    .striped(true)
+                    .spacing([10.0, 3.0])
+                    .show(ui, |ui| {
+                        ui.label(format!("({ax}, {ay})"));
+                        ui.monospace(format!("{:.3}, {:.3} mm", p.x_m * 1e3, p.y_m * 1e3));
+                        ui.end_row();
+                        ui.label("Cell (i, j)");
+                        ui.monospace(format!("({}, {})", p.i, p.j));
+                        ui.end_row();
+                        ui.label("Cell size");
+                        ui.monospace(format!("{:.1} × {:.1} µm", p.dx_m * 1e6, p.dy_m * 1e6));
+                        ui.end_row();
+                        ui.label("ε_r");
+                        ui.monospace(format!("{:.2}", p.eps_r));
+                        ui.end_row();
+                        ui.label("Net");
+                        let net_name = p
+                            .net_idx
+                            .and_then(|idx| data.discrete.net_names().get(idx))
+                            .map(String::as_str)
+                            .unwrap_or("— (free)");
+                        ui.monospace(net_name);
+                        ui.end_row();
+                        ui.label("Voltage V");
+                        ui.monospace(egui::RichText::new(format!("{:.4} V", p.v)).strong());
+                        ui.end_row();
+                        ui.label("|E|");
+                        ui.monospace(format!("{:.2} kV/m", p.ex.hypot(p.ey) * 1e-3));
+                        ui.end_row();
+                        ui.label(format!("E_{ax} / E_{ay}"));
+                        ui.monospace(format!("{:.1} / {:.1} kV/m", p.ex * 1e-3, p.ey * 1e-3));
+                        ui.end_row();
+                    });
+            } else {
+                ui.weak("Hover over the 2D canvas to sample fields.");
+            }
+        });
+
+        ui.add_space(6.0);
+        ui::card(ui, Some("Conductor Nets"), |ui| {
+            let sol = data.solutions.get(self.selected_solution).map(|(_, s)| s);
+            let q_unit = match coord {
+                CoordSystem2d::Cartesian => "pC/m",
+                CoordSystem2d::Cylindrical => "fC",
             };
-            egui::Grid::new("wb2d_probe")
+            let q_scale = match coord {
+                CoordSystem2d::Cartesian => 1e12,
+                CoordSystem2d::Cylindrical => 1e15,
+            };
+            egui::Grid::new("wb2d_nets")
+                .num_columns(3)
+                .striped(true)
+                .spacing([8.0, 3.0])
+                .show(ui, |ui| {
+                    ui.strong("Net");
+                    ui.strong("Nodes");
+                    ui.strong(format!("Q ({q_unit})"));
+                    ui.end_row();
+                    for (id, name, count) in &data.report.net_node_counts {
+                        ui.horizontal(|ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
+                            ui.painter()
+                                .rect_filled(r, 2.0, ui::legible(ui, net_color(id.index())));
+                            ui.label(name);
+                        });
+                        ui.monospace(format!("{count}"));
+                        if let Some(s) = sol {
+                            let q = s.conductor_charge(data.discrete.net_nodes(*id).iter().copied());
+                            ui.monospace(format!("{:.2}", q * q_scale));
+                        } else {
+                            ui.monospace("—");
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
+
+        ui.add_space(6.0);
+        ui::card(ui, Some("Mesh"), |ui| {
+            egui::Grid::new("wb2d_mesh_info")
                 .num_columns(2)
                 .striped(true)
+                .spacing([10.0, 3.0])
                 .show(ui, |ui| {
-                    ui.label(format!("({ax}, {ay})"));
-                    ui.label(format!("{:.3}, {:.3} mm", p.x_m * 1e3, p.y_m * 1e3));
-                    ui.end_row();
-                    ui.label("Cell (i, j)");
-                    ui.label(format!("({}, {})", p.i, p.j));
-                    ui.end_row();
-                    ui.label("Cell size");
-                    ui.label(format!("{:.1} × {:.1} µm", p.dx_m * 1e6, p.dy_m * 1e6));
-                    ui.end_row();
-                    ui.label("ε_r");
-                    ui.label(format!("{:.2}", p.eps_r));
-                    ui.end_row();
-                    ui.label("Net");
-                    let net_name = p
-                        .net_idx
-                        .and_then(|idx| data.discrete.net_names().get(idx))
-                        .map(String::as_str)
-                        .unwrap_or("— (free)");
-                    ui.label(net_name);
-                    ui.end_row();
-                    ui.label("Voltage V");
-                    ui.strong(format!("{:.4} V", p.v));
-                    ui.end_row();
-                    ui.label("|E|");
-                    ui.label(format!("{:.2} kV/m", p.ex.hypot(p.ey) * 1e-3));
-                    ui.end_row();
-                    ui.label(format!("E_{ax} / E_{ay}"));
-                    ui.label(format!("{:.1} / {:.1} kV/m", p.ex * 1e-3, p.ey * 1e-3));
-                    ui.end_row();
-                });
-        } else {
-            ui.label("Hover over the 2D canvas to sample fields.");
-        }
-
-        ui.add_space(10.0);
-        ui.strong("Conductor Nets");
-        let sol = data.solutions.get(self.selected_solution).map(|(_, s)| s);
-        let q_unit = match coord {
-            CoordSystem2d::Cartesian => "pC/m",
-            CoordSystem2d::Cylindrical => "fC",
-        };
-        let q_scale = match coord {
-            CoordSystem2d::Cartesian => 1e12,
-            CoordSystem2d::Cylindrical => 1e15,
-        };
-        egui::Grid::new("wb2d_nets")
-            .num_columns(3)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.strong("Net");
-                ui.strong("Nodes");
-                ui.strong(format!("Q ({q_unit})"));
-                ui.end_row();
-                for (id, name, count) in &data.report.net_node_counts {
-                    ui.horizontal(|ui| {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
-                        ui.painter().rect_filled(r, 2.0, net_color(id.index()));
-                        ui.label(name);
+                    ui.label("Coords");
+                    ui.monospace(match coord {
+                        CoordSystem2d::Cartesian => "Cartesian (x, y)",
+                        CoordSystem2d::Cylindrical => "Cylindrical (r, z)",
                     });
-                    ui.label(format!("{count}"));
-                    if let Some(s) = sol {
-                        let q = s.conductor_charge(data.discrete.net_nodes(*id).iter().copied());
-                        ui.label(format!("{:.2}", q * q_scale));
-                    } else {
-                        ui.label("—");
-                    }
                     ui.end_row();
-                }
-            });
-
-        ui.add_space(10.0);
-        ui.strong("Mesh");
-        egui::Grid::new("wb2d_mesh_info")
-            .num_columns(2)
-            .striped(true)
-            .show(ui, |ui| {
-                ui.label("Coords");
-                ui.label(match coord {
-                    CoordSystem2d::Cartesian => "Cartesian (x, y)",
-                    CoordSystem2d::Cylindrical => "Cylindrical (r, z)",
+                    ui.label("Cells");
+                    ui.monospace(format!(
+                        "{} × {} ({})",
+                        data.report.nx, data.report.ny, data.report.num_cells
+                    ));
+                    ui.end_row();
+                    ui.label("Nodes");
+                    ui.monospace(format!("{}", data.report.num_nodes));
+                    ui.end_row();
+                    ui.label("dx / dr");
+                    ui.monospace(format!(
+                        "{:.1} – {:.1} µm",
+                        data.report.min_dx * 1e6,
+                        data.report.max_dx * 1e6
+                    ));
+                    ui.end_row();
+                    ui.label("dy / dz");
+                    ui.monospace(format!(
+                        "{:.1} – {:.1} µm",
+                        data.report.min_dy * 1e6,
+                        data.report.max_dy * 1e6
+                    ));
+                    ui.end_row();
+                    ui.label("Max aspect");
+                    ui.monospace(format!("{:.1}×", data.report.max_aspect_ratio));
+                    ui.end_row();
                 });
-                ui.end_row();
-                ui.label("Cells");
-                ui.label(format!(
-                    "{} × {} ({})",
-                    data.report.nx, data.report.ny, data.report.num_cells
-                ));
-                ui.end_row();
-                ui.label("Nodes");
-                ui.label(format!("{}", data.report.num_nodes));
-                ui.end_row();
-                ui.label("dx / dr");
-                ui.label(format!(
-                    "{:.1} – {:.1} µm",
-                    data.report.min_dx * 1e6,
-                    data.report.max_dx * 1e6
-                ));
-                ui.end_row();
-                ui.label("dy / dz");
-                ui.label(format!(
-                    "{:.1} – {:.1} µm",
-                    data.report.min_dy * 1e6,
-                    data.report.max_dy * 1e6
-                ));
-                ui.end_row();
-                ui.label("Max aspect");
-                ui.label(format!("{:.1}×", data.report.max_aspect_ratio));
-                ui.end_row();
-            });
+        });
     }
 
     fn canvas_ui(
@@ -395,8 +710,12 @@ impl Viewport2d {
             self.reset_camera();
         }
 
+        let pal = Palette::of_ui(ui);
+        let vp = ViewportPalette::of_ui(ui);
+        let dark_mode = ui.visuals().dark_mode;
+
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, 4.0, Color32::from_rgb(15, 23, 42));
+        painter.rect_filled(rect, 0.0, vp.canvas());
 
         let grid = data.discrete.grid();
         let nx = grid.nx();
@@ -430,115 +749,111 @@ impl Viewport2d {
 
         let sol = data.solutions.get(self.selected_solution).map(|(_, s)| s);
 
-        // Compute dynamic range for active field component
-        let (v_min, v_max) = if let (true, Some(s)) = (self.show_field, sol) {
-            field_range(s, self.field_component)
-        } else {
-            (0.0, 1.0)
-        };
+        // Track active scalar field info for the colorbar HUD
+        let mut colorbar_info: Option<(f64, f64, Colormap2d, FieldComponent2d)> = None;
 
-        // 1. Field & Dielectric cell layers
-        if self.show_field || self.show_dielectrics {
-            let field_a = (self.field_opacity * 255.0).round() as u8;
-            let diel_a = (self.dielectric_opacity * 255.0).round() as u8;
-            for j in 0..ny {
-                let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
-                let sy1 = to_screen(0.0, grid.node_y(j)).y;
-                if sy1 < rect.top() || sy0 > rect.bottom() {
-                    continue;
-                }
-                for i in 0..nx {
-                    let x0 = grid.node_x(i);
-                    let x1 = grid.node_x(i + 1);
-                    let rects_to_draw: [Option<Rect>; 2] = if mirror {
-                        [
-                            Some(Rect::from_min_max(
-                                Pos2::new(to_screen(x0, 0.0).x, sy0),
-                                Pos2::new(to_screen(x1, 0.0).x, sy1),
-                            )),
-                            Some(Rect::from_min_max(
-                                Pos2::new(to_screen(-x1, 0.0).x, sy0),
-                                Pos2::new(to_screen(-x0, 0.0).x, sy1),
-                            )),
-                        ]
-                    } else {
-                        [
-                            Some(Rect::from_min_max(
-                                Pos2::new(to_screen(x0, 0.0).x, sy0),
-                                Pos2::new(to_screen(x1, 0.0).x, sy1),
-                            )),
-                            None,
-                        ]
-                    };
-
-                    if self.show_field
-                        && let Some(s) = sol
-                    {
-                        let val = sample_cell_field(s, i, j, self.field_component);
-                        let t = ((val - v_min) / (v_max - v_min).max(1e-18)).clamp(0.0, 1.0);
-                        let c = colormap(t, self.colormap, field_a);
-                        for cr in rects_to_draw.into_iter().flatten() {
-                            if cr.right() >= rect.left() && cr.left() <= rect.right() {
-                                painter.rect_filled(cr, 0.0, c);
-                            }
-                        }
+        // Render visible layers in painter's order (bottom -> top)
+        for layer in &self.layers {
+            if !layer.visible() || layer.opacity() <= 1e-3 {
+                continue;
+            }
+            match *layer {
+                Layer2d::AnalyticalGeometry {
+                    opacity,
+                    show_dielectrics,
+                    show_conductors,
+                    show_outlines,
+                    show_labels,
+                    ..
+                } => {
+                    if let Some(scene) = data.scene {
+                        draw_analytical_geometry(
+                            &painter,
+                            rect,
+                            scene,
+                            opacity,
+                            show_dielectrics,
+                            show_conductors,
+                            show_outlines,
+                            show_labels,
+                            mirror,
+                            scale,
+                            dark_mode,
+                            vp,
+                            &to_screen,
+                        );
                     }
-
-                    if self.show_dielectrics {
-                        let er = data.discrete.cell_eps_r(i, j);
-                        if er > 1.05 {
-                            let c = dielectric_tint(er, diel_a);
-                            for cr in rects_to_draw.into_iter().flatten() {
-                                if cr.right() >= rect.left() && cr.left() <= rect.right() {
-                                    painter.rect_filled(cr, 0.0, c);
-                                }
-                            }
-                        }
+                }
+                Layer2d::MeshedGeometry {
+                    opacity,
+                    show_gridlines,
+                    gridline_width,
+                    show_dielectric_cells,
+                    show_conductor_cells,
+                    ..
+                } => {
+                    draw_meshed_geometry(
+                        &painter,
+                        rect,
+                        data.discrete,
+                        opacity,
+                        show_gridlines,
+                        gridline_width,
+                        show_dielectric_cells,
+                        show_conductor_cells,
+                        mirror,
+                        vp,
+                        &to_screen,
+                    );
+                }
+                Layer2d::ScalarField {
+                    opacity,
+                    component,
+                    colormap: cmap,
+                    xray_transparent_zero,
+                    ..
+                } => {
+                    if let Some(s) = sol {
+                        let (v_min, v_max) = field_range(s, component);
+                        draw_scalar_field(
+                            &painter,
+                            rect,
+                            s,
+                            component,
+                            cmap,
+                            opacity,
+                            xray_transparent_zero,
+                            v_min,
+                            v_max,
+                            mirror,
+                            &to_screen,
+                        );
+                        colorbar_info = Some((v_min, v_max, cmap, component));
+                    }
+                }
+                Layer2d::VectorField {
+                    opacity,
+                    density,
+                    arrow_scale,
+                    color_by_magnitude,
+                    ..
+                } => {
+                    if let Some(s) = sol {
+                        draw_e_vectors(
+                            &painter,
+                            rect,
+                            s,
+                            opacity,
+                            density,
+                            arrow_scale,
+                            color_by_magnitude,
+                            mirror,
+                            vp,
+                            &to_screen,
+                        );
                     }
                 }
             }
-        }
-
-        // 2. Graded mesh lines
-        if self.show_mesh {
-            let a = (self.mesh_opacity * 255.0).round() as u8;
-            let stroke = Stroke::new(0.75, Color32::from_rgba_unmultiplied(226, 232, 240, a));
-            let top_y = to_screen(0.0, y_hi).y;
-            let bot_y = to_screen(0.0, y_lo).y;
-            let left_x = to_screen(x_lo, 0.0).x;
-            let right_x = to_screen(x_hi, 0.0).x;
-
-            for &x in grid.x_lines() {
-                let sx = to_screen(x, 0.0).x;
-                if sx >= rect.left() && sx <= rect.right() {
-                    painter.line_segment([Pos2::new(sx, top_y), Pos2::new(sx, bot_y)], stroke);
-                }
-                if mirror && x > 0.0 {
-                    let sx_m = to_screen(-x, 0.0).x;
-                    if sx_m >= rect.left() && sx_m <= rect.right() {
-                        painter
-                            .line_segment([Pos2::new(sx_m, top_y), Pos2::new(sx_m, bot_y)], stroke);
-                    }
-                }
-            }
-            for &y in grid.y_lines() {
-                let sy = to_screen(0.0, y).y;
-                if sy >= rect.top() && sy <= rect.bottom() {
-                    painter.line_segment([Pos2::new(left_x, sy), Pos2::new(right_x, sy)], stroke);
-                }
-            }
-        }
-
-        // 3. Conductors / Nets overlay
-        if self.show_conductors {
-            draw_conductors(&painter, rect, data.discrete, mirror, &to_screen);
-        }
-
-        // 4. E-Field quiver arrows
-        if self.show_vectors
-            && let Some(s) = sol
-        {
-            draw_e_vectors(&painter, rect, s, mirror, &to_screen);
         }
 
         // Axisymmetric symmetry line r = 0
@@ -549,14 +864,22 @@ impl Viewport2d {
                     Pos2::new(sx0, to_screen(0.0, y_hi).y),
                     Pos2::new(sx0, to_screen(0.0, y_lo).y),
                 ],
-                Stroke::new(1.0, Color32::from_rgba_unmultiplied(255, 255, 255, 110)),
+                Stroke::new(1.0, ui::with_alpha(vp.axis_y, 140)),
             );
         }
 
-        // Colorbar legend (top-right)
-        if self.show_field && sol.is_some() {
-            draw_colorbar(&painter, rect, v_min, v_max, self.colormap, self.field_component, coord);
+        // Colorbar HUD plate (top-right, theme-aware)
+        if let Some((v_min, v_max, cmap, comp)) = colorbar_info {
+            draw_colorbar(&painter, rect, v_min, v_max, cmap, comp, coord, vp);
         }
+
+        // 1 px viewport border matching SceneViewport::render_canvas
+        painter.rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(1.0, pal.border_strong),
+            StrokeKind::Inside,
+        );
 
         // Hover probe sampling
         self.hover_probe = None;
@@ -604,16 +927,281 @@ impl Viewport2d {
     }
 }
 
+// =============================================================================
+// Layer 1: Analytical Geometry (exact ContinuousScene2d shapes)
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_analytical_geometry(
+    painter: &egui::Painter,
+    clip: Rect,
+    scene: &ContinuousScene2d,
+    opacity: f32,
+    show_dielectrics: bool,
+    show_conductors: bool,
+    show_outlines: bool,
+    show_labels: bool,
+    mirror: bool,
+    scale: f64,
+    dark_mode: bool,
+    vp: &ViewportPalette,
+    to_screen: &impl Fn(f64, f64) -> Pos2,
+) {
+    let outline_alpha = (opacity * 220.0).round().clamp(0.0, 255.0) as u8;
+    let label_font = FontId::proportional(10.0);
+
+    for (shape_id, op) in scene.shapes() {
+        let (fill, stroke_col, is_visible) = match op {
+            CsgOp2d::AddDielectric { material, .. } => {
+                if !show_dielectrics {
+                    continue;
+                }
+                let Some(mat) = scene.material(*material) else {
+                    continue;
+                };
+                if !mat.visual.visible {
+                    continue;
+                }
+                let [r, g, b, a] = mat.visual.color;
+                let alpha = (a * opacity * 255.0).round().clamp(0.0, 255.0) as u8;
+                let base = Color32::from_rgba_unmultiplied(
+                    (r.clamp(0.0, 1.0) * 255.0) as u8,
+                    (g.clamp(0.0, 1.0) * 255.0) as u8,
+                    (b.clamp(0.0, 1.0) * 255.0) as u8,
+                    alpha,
+                );
+                let stroke = Color32::from_rgba_unmultiplied(
+                    (r.clamp(0.0, 1.0) * 255.0) as u8,
+                    (g.clamp(0.0, 1.0) * 255.0) as u8,
+                    (b.clamp(0.0, 1.0) * 255.0) as u8,
+                    outline_alpha,
+                );
+                (base, stroke, true)
+            }
+            CsgOp2d::AddConductor { net, .. } => {
+                if !show_conductors {
+                    continue;
+                }
+                let c = net_color(net.index());
+                let c = if dark_mode {
+                    c
+                } else {
+                    c.lerp_to_gamma(Color32::BLACK, 0.15)
+                };
+                let fill = ui::with_alpha(c, (opacity * 235.0).round().clamp(0.0, 255.0) as u8);
+                let stroke = ui::with_alpha(c, outline_alpha);
+                (fill, stroke, true)
+            }
+            CsgOp2d::Remove { .. } => {
+                // Carve visual using background canvas colour
+                let bg = vp.canvas();
+                let fill = ui::with_alpha(bg, (opacity * 240.0).round().clamp(0.0, 255.0) as u8);
+                (fill, ui::with_alpha(vp.guide, outline_alpha), true)
+            }
+        };
+
+        if !is_visible {
+            continue;
+        }
+
+        let outline = if show_outlines {
+            Stroke::new(1.1, stroke_col)
+        } else {
+            Stroke::NONE
+        };
+
+        let signs: &[f64] = if mirror { &[1.0, -1.0] } else { &[1.0] };
+        for &sx in signs {
+            paint_shape_2d(
+                painter,
+                clip,
+                op.shape(),
+                sx,
+                scale,
+                fill,
+                outline,
+                to_screen,
+            );
+        }
+
+        if show_labels
+            && let Some(lbl) = scene.label_of(shape_id)
+        {
+            let [cx, cy] = op.shape().aabb().center();
+            let pos = to_screen(cx, cy);
+            if clip.contains(pos) {
+                painter.text(pos, Align2::CENTER_CENTER, lbl, label_font.clone(), vp.text);
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn paint_shape_2d(
+    painter: &egui::Painter,
+    clip: Rect,
+    shape: &Shape2d,
+    x_sign: f64,
+    scale: f64,
+    fill: Color32,
+    outline: Stroke,
+    to_screen: &impl Fn(f64, f64) -> Pos2,
+) {
+    match shape {
+        Shape2d::Rect { min, max } => {
+            let p0 = to_screen(x_sign * min[0], max[1]);
+            let p1 = to_screen(x_sign * max[0], min[1]);
+            let r = Rect::from_two_pos(p0, p1);
+            if r.intersects(clip) {
+                painter.rect_filled(r, 0.0, fill);
+                if outline.width > 0.0 {
+                    painter.rect_stroke(r, 0.0, outline, StrokeKind::Inside);
+                }
+            }
+        }
+        Shape2d::Circle { center, radius } => {
+            let c = to_screen(x_sign * center[0], center[1]);
+            let r_px = (*radius * scale) as f32;
+            if r_px > 0.5 {
+                painter.circle(c, r_px, fill, outline);
+            }
+        }
+        Shape2d::Polygon { vertices } => {
+            if vertices.len() >= 3 {
+                let mut pts: Vec<Pos2> = vertices
+                    .iter()
+                    .map(|&[x, y]| to_screen(x_sign * x, y))
+                    .collect();
+                if x_sign < 0.0 {
+                    pts.reverse();
+                }
+                painter.add(Shape::convex_polygon(pts, fill, outline));
+            }
+        }
+        Shape2d::Segment { a, b } => {
+            let p0 = to_screen(x_sign * a[0], a[1]);
+            let p1 = to_screen(x_sign * b[0], b[1]);
+            let w = outline.width.max(2.0);
+            painter.line_segment([p0, p1], Stroke::new(w, fill));
+        }
+    }
+}
+
+// =============================================================================
+// Layer 2: Meshed Geometry (Graded mesh lines + optional discretized cells)
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_meshed_geometry(
+    painter: &egui::Painter,
+    clip: Rect,
+    discrete: &DiscreteScene2d,
+    opacity: f32,
+    show_gridlines: bool,
+    gridline_width: f32,
+    show_dielectric_cells: bool,
+    show_conductor_cells: bool,
+    mirror: bool,
+    vp: &ViewportPalette,
+    to_screen: &impl Fn(f64, f64) -> Pos2,
+) {
+    let grid = discrete.grid();
+    let nx = grid.nx();
+    let ny = grid.ny();
+
+    // Optional discretized cell ε_r fill
+    if show_dielectric_cells {
+        let cell_a = (opacity * 0.45 * 255.0).round().clamp(0.0, 255.0) as u8;
+        for j in 0..ny {
+            let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
+            let sy1 = to_screen(0.0, grid.node_y(j)).y;
+            if sy1 < clip.top() || sy0 > clip.bottom() {
+                continue;
+            }
+            for i in 0..nx {
+                let er = discrete.cell_eps_r(i, j);
+                if er <= 1.05 {
+                    continue;
+                }
+                let c = dielectric_tint(er, cell_a);
+                let x0 = grid.node_x(i);
+                let x1 = grid.node_x(i + 1);
+                let r1 = Rect::from_min_max(
+                    Pos2::new(to_screen(x0, 0.0).x, sy0),
+                    Pos2::new(to_screen(x1, 0.0).x, sy1),
+                );
+                if r1.right() >= clip.left() && r1.left() <= clip.right() {
+                    painter.rect_filled(r1, 0.0, c);
+                }
+                if mirror {
+                    let r2 = Rect::from_min_max(
+                        Pos2::new(to_screen(-x1, 0.0).x, sy0),
+                        Pos2::new(to_screen(-x0, 0.0).x, sy1),
+                    );
+                    if r2.right() >= clip.left() && r2.left() <= clip.right() {
+                        painter.rect_filled(r2, 0.0, c);
+                    }
+                }
+            }
+        }
+    }
+
+    // Optional snapped conductor cells & edges
+    if show_conductor_cells {
+        draw_conductors(painter, clip, discrete, opacity, mirror, to_screen);
+    }
+
+    // Graded mesh gridlines (ON by default, theme-aware via ViewportPalette::guide)
+    if show_gridlines {
+        let base_a = vp.guide.a() as f32;
+        let a = (base_a * opacity * 1.4).round().clamp(12.0, 220.0) as u8;
+        let stroke = Stroke::new(gridline_width, ui::with_alpha(vp.guide, a));
+
+        let x_lo = if mirror {
+            -grid.node_x(nx)
+        } else {
+            grid.node_x(0)
+        };
+        let x_hi = grid.node_x(nx);
+        let top_y = to_screen(0.0, grid.node_y(ny)).y;
+        let bot_y = to_screen(0.0, grid.node_y(0)).y;
+        let left_x = to_screen(x_lo, 0.0).x;
+        let right_x = to_screen(x_hi, 0.0).x;
+
+        for &x in grid.x_lines() {
+            let sx = to_screen(x, 0.0).x;
+            if sx >= clip.left() && sx <= clip.right() {
+                painter.line_segment([Pos2::new(sx, top_y), Pos2::new(sx, bot_y)], stroke);
+            }
+            if mirror && x > 0.0 {
+                let sx_m = to_screen(-x, 0.0).x;
+                if sx_m >= clip.left() && sx_m <= clip.right() {
+                    painter.line_segment([Pos2::new(sx_m, top_y), Pos2::new(sx_m, bot_y)], stroke);
+                }
+            }
+        }
+        for &y in grid.y_lines() {
+            let sy = to_screen(0.0, y).y;
+            if sy >= clip.top() && sy <= clip.bottom() {
+                painter.line_segment([Pos2::new(left_x, sy), Pos2::new(right_x, sy)], stroke);
+            }
+        }
+    }
+}
+
 fn draw_conductors(
     painter: &egui::Painter,
     clip: Rect,
     discrete: &DiscreteScene2d,
+    opacity: f32,
     mirror: bool,
     to_screen: &impl Fn(f64, f64) -> Pos2,
 ) {
     let grid = discrete.grid();
     let nx = grid.nx();
     let ny = grid.ny();
+    let alpha = (opacity * 230.0).round().clamp(0.0, 255.0) as u8;
+
     for j in 0..ny {
         let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
         let sy1 = to_screen(0.0, grid.node_y(j)).y;
@@ -625,13 +1213,12 @@ fn draw_conductors(
             let n10 = discrete.node_net(i + 1, j);
             let n01 = discrete.node_net(i, j + 1);
             let n11 = discrete.node_net(i + 1, j + 1);
-            // Highlight cells where all 4 corners belong to the same conductor net
             if let Some(net) = n00
                 && n10 == Some(net)
                 && n01 == Some(net)
                 && n11 == Some(net)
             {
-                let c = net_color(net.index());
+                let c = ui::with_alpha(net_color(net.index()), alpha);
                 let x0 = grid.node_x(i);
                 let x1 = grid.node_x(i + 1);
                 let r1 = Rect::from_min_max(
@@ -650,10 +1237,9 @@ fn draw_conductors(
         }
     }
 
-    // Also draw thin segment conductors (where a horizontal or vertical edge shares a net)
     for net_idx in 0..discrete.num_nets() {
         let net_id = electrostatic_2d::NetId(net_idx as u32);
-        let stroke = Stroke::new(2.0, net_color(net_idx));
+        let stroke = Stroke::new(2.0, ui::with_alpha(net_color(net_idx), alpha));
         for &(i, j) in discrete.net_nodes(net_id) {
             if i < nx && discrete.node_net(i + 1, j) == Some(net_id) {
                 let p0 = to_screen(grid.node_x(i), grid.node_y(j));
@@ -669,18 +1255,102 @@ fn draw_conductors(
     }
 }
 
-fn draw_e_vectors(
+// =============================================================================
+// Layer 3: Voltage / Electric Scalar (with Transparent Zero / X-Ray mode)
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_scalar_field(
     painter: &egui::Painter,
     clip: Rect,
     sol: &Solution2d,
+    comp: FieldComponent2d,
+    cmap: Colormap2d,
+    opacity: f32,
+    xray_transparent_zero: bool,
+    v_min: f64,
+    v_max: f64,
     mirror: bool,
     to_screen: &impl Fn(f64, f64) -> Pos2,
 ) {
     let grid = sol.grid();
     let nx = grid.nx();
     let ny = grid.ny();
-    let step_x = (nx / 18).max(1);
-    let step_y = (ny / 18).max(1);
+    let span = (v_max - v_min).max(1e-18);
+    let abs_max = v_min.abs().max(v_max.abs()).max(1e-18);
+
+    for j in 0..ny {
+        let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
+        let sy1 = to_screen(0.0, grid.node_y(j)).y;
+        if sy1 < clip.top() || sy0 > clip.bottom() {
+            continue;
+        }
+        for i in 0..nx {
+            let val = sample_cell_field(sol, i, j, comp);
+            let t = ((val - v_min) / span).clamp(0.0, 1.0);
+
+            let cell_alpha = if xray_transparent_zero {
+                // Smoothly fade near-zero regions to transparent (matching 3D Slice3DLayer X-Ray)
+                let strength = if comp.is_signed() {
+                    (val.abs() / abs_max).clamp(0.0, 1.0)
+                } else {
+                    t
+                };
+                let fade = (strength.sqrt() as f32).clamp(0.0, 1.0);
+                (opacity * fade * 255.0).round() as u8
+            } else {
+                (opacity * 255.0).round() as u8
+            };
+
+            if cell_alpha < 3 {
+                continue;
+            }
+
+            let c = colormap(t, cmap, cell_alpha);
+            let x0 = grid.node_x(i);
+            let x1 = grid.node_x(i + 1);
+            let r1 = Rect::from_min_max(
+                Pos2::new(to_screen(x0, 0.0).x, sy0),
+                Pos2::new(to_screen(x1, 0.0).x, sy1),
+            );
+            if r1.right() >= clip.left() && r1.left() <= clip.right() {
+                painter.rect_filled(r1, 0.0, c);
+            }
+            if mirror {
+                let r2 = Rect::from_min_max(
+                    Pos2::new(to_screen(-x1, 0.0).x, sy0),
+                    Pos2::new(to_screen(-x0, 0.0).x, sy1),
+                );
+                if r2.right() >= clip.left() && r2.left() <= clip.right() {
+                    painter.rect_filled(r2, 0.0, c);
+                }
+            }
+        }
+    }
+}
+
+// =============================================================================
+// Layer 4: Electric Field Vectors (Quiver arrows with arrowheads)
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_e_vectors(
+    painter: &egui::Painter,
+    clip: Rect,
+    sol: &Solution2d,
+    opacity: f32,
+    density: usize,
+    arrow_scale: f32,
+    color_by_magnitude: bool,
+    mirror: bool,
+    vp: &ViewportPalette,
+    to_screen: &impl Fn(f64, f64) -> Pos2,
+) {
+    let grid = sol.grid();
+    let nx = grid.nx();
+    let ny = grid.ny();
+    let step_x = (nx / density.max(4)).max(1);
+    let step_y = (ny / density.max(4)).max(1);
 
     let mut max_e = 0.0_f64;
     for j in (0..ny).step_by(step_y) {
@@ -694,25 +1364,36 @@ fn draw_e_vectors(
         return;
     }
 
-    let stroke = Stroke::new(1.1, Color32::from_rgba_unmultiplied(255, 255, 255, 190));
+    let alpha = (opacity * 225.0).round().clamp(0.0, 255.0) as u8;
+    let base_ink = ui::with_alpha(vp.text, alpha);
+
     for j in (0..ny).step_by(step_y) {
         for i in (0..nx).step_by(step_x) {
             let ex = 0.5 * (sol.ex(i, j) + sol.ex(i, j + 1));
             let ey = 0.5 * (sol.ey(i, j) + sol.ey(i + 1, j));
             let mag = ex.hypot(ey);
-            if mag < 1e-3 * max_e {
+            if mag < 1.5e-3 * max_e {
                 continue;
             }
-            let len = (14.0 * (mag / max_e).sqrt() as f32).clamp(4.0, 16.0);
+            let norm = (mag / max_e).sqrt();
+            let len = (14.0 * arrow_scale * norm as f32).clamp(4.0, 26.0);
             let ux = (ex / mag) as f32;
             let uy = -(ey / mag) as f32; // screen y is flipped
             let [cx, cy] = grid.cell_center(i, j);
 
-            for (sx_sign, x_val) in if mirror {
-                vec![(1.0_f32, cx), (-1.0_f32, -cx)]
+            let col = if color_by_magnitude {
+                colormap(norm.clamp(0.0, 1.0), Colormap2d::Inferno, alpha)
             } else {
-                vec![(1.0_f32, cx)]
-            } {
+                base_ink
+            };
+            let stroke = Stroke::new(1.15, col);
+
+            let copies: &[(f32, f64)] = if mirror {
+                &[(1.0, cx), (-1.0, -cx)]
+            } else {
+                &[(1.0, cx)]
+            };
+            for &(sx_sign, x_val) in copies {
                 let p0 = to_screen(x_val, cy);
                 if !clip.contains(p0) {
                     continue;
@@ -720,11 +1401,24 @@ fn draw_e_vectors(
                 let dir = Vec2::new(ux * sx_sign, uy);
                 let p1 = p0 + dir * len;
                 painter.line_segment([p0, p1], stroke);
+
+                // Arrowhead wings
+                let head = (len * 0.30).clamp(2.5, 5.5);
+                let perp = Vec2::new(-dir.y, dir.x);
+                let w1 = p1 - dir * head + perp * (head * 0.55);
+                let w2 = p1 - dir * head - perp * (head * 0.55);
+                painter.line_segment([p1, w1], stroke);
+                painter.line_segment([p1, w2], stroke);
             }
         }
     }
 }
 
+// =============================================================================
+// Theme-aware Colorbar HUD Plate
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
 fn draw_colorbar(
     painter: &egui::Painter,
     rect: Rect,
@@ -733,11 +1427,35 @@ fn draw_colorbar(
     cmap: Colormap2d,
     comp: FieldComponent2d,
     coord: CoordSystem2d,
+    vp: &ViewportPalette,
 ) {
+    let plate_w = 108.0;
+    let plate_h = 152.0;
+    let plate_rect = Rect::from_min_size(
+        Pos2::new(rect.right() - plate_w - 10.0, rect.top() + 10.0),
+        Vec2::new(plate_w, plate_h),
+    );
+    painter.rect_filled(plate_rect, 6.0, vp.plate);
+    painter.rect_stroke(
+        plate_rect,
+        6.0,
+        Stroke::new(1.0, vp.plate_border),
+        StrokeKind::Inside,
+    );
+
+    let font = FontId::monospace(10.0);
+    painter.text(
+        Pos2::new(plate_rect.left() + 8.0, plate_rect.top() + 6.0),
+        Align2::LEFT_TOP,
+        comp.label(coord),
+        font.clone(),
+        vp.text,
+    );
+
     let bar_w = 14.0;
-    let bar_h = 120.0;
+    let bar_h = 116.0;
     let bar_rect = Rect::from_min_size(
-        Pos2::new(rect.right() - bar_w - 68.0, rect.top() + 26.0),
+        Pos2::new(plate_rect.left() + 8.0, plate_rect.top() + 24.0),
         Vec2::new(bar_w, bar_h),
     );
     let steps = 24;
@@ -746,23 +1464,19 @@ fn draw_colorbar(
         let t1 = (s + 1) as f64 / steps as f64;
         let y0 = bar_rect.bottom() - (t1 as f32) * bar_h;
         let y1 = bar_rect.bottom() - (t0 as f32) * bar_h;
-        let r = Rect::from_min_max(Pos2::new(bar_rect.left(), y0), Pos2::new(bar_rect.right(), y1));
+        let r = Rect::from_min_max(
+            Pos2::new(bar_rect.left(), y0),
+            Pos2::new(bar_rect.right(), y1),
+        );
         painter.rect_filled(r, 0.0, colormap(0.5 * (t0 + t1), cmap, 255));
     }
     painter.rect_stroke(
         bar_rect,
         0.0,
-        Stroke::new(1.0, Color32::from_gray(200)),
+        Stroke::new(1.0, vp.colorbar_frame),
         StrokeKind::Outside,
     );
-    let font = FontId::monospace(10.0);
-    painter.text(
-        Pos2::new(bar_rect.left(), bar_rect.top() - 4.0),
-        Align2::LEFT_BOTTOM,
-        comp.label(coord),
-        font.clone(),
-        Color32::WHITE,
-    );
+
     let fmt_val = |v: f64| {
         if v.abs() >= 1e4 || (v != 0.0 && v.abs() < 1e-2) {
             format!("{v:.2e}")
@@ -771,18 +1485,25 @@ fn draw_colorbar(
         }
     };
     painter.text(
-        Pos2::new(bar_rect.right() + 5.0, bar_rect.top()),
+        Pos2::new(bar_rect.right() + 6.0, bar_rect.top()),
         Align2::LEFT_TOP,
         fmt_val(v_max),
         font.clone(),
-        Color32::WHITE,
+        vp.text,
     );
     painter.text(
-        Pos2::new(bar_rect.right() + 5.0, bar_rect.bottom()),
+        Pos2::new(bar_rect.right() + 6.0, bar_rect.center().y),
+        Align2::LEFT_CENTER,
+        fmt_val(0.5 * (v_min + v_max)),
+        font.clone(),
+        vp.text_muted,
+    );
+    painter.text(
+        Pos2::new(bar_rect.right() + 6.0, bar_rect.bottom()),
         Align2::LEFT_BOTTOM,
         fmt_val(v_min),
         font,
-        Color32::WHITE,
+        vp.text,
     );
 }
 
@@ -810,56 +1531,75 @@ fn sample_cell_field(sol: &Solution2d, i: usize, j: usize, comp: FieldComponent2
 }
 
 fn field_range(sol: &Solution2d, comp: FieldComponent2d) -> (f64, f64) {
-    let grid = sol.grid();
+    let nx = sol.grid().nx();
+    let ny = sol.grid().ny();
     let mut lo = f64::INFINITY;
     let mut hi = f64::NEG_INFINITY;
-    for j in 0..grid.ny() {
-        for i in 0..grid.nx() {
+    for j in 0..ny {
+        for i in 0..nx {
             let v = sample_cell_field(sol, i, j, comp);
-            lo = lo.min(v);
-            hi = hi.max(v);
+            if v.is_finite() {
+                lo = lo.min(v);
+                hi = hi.max(v);
+            }
         }
     }
-    if !lo.is_finite() || !hi.is_finite() || (hi - lo).abs() < 1e-12 {
+    if !lo.is_finite() || !hi.is_finite() || (hi - lo).abs() < 1e-18 {
         (0.0, 1.0)
     } else {
         (lo, hi)
     }
 }
 
-fn net_color(idx: usize) -> Color32 {
-    const PALETTE: [Color32; 6] = [
-        Color32::from_rgb(148, 163, 184), // net 0 (typically gnd): slate
-        Color32::from_rgb(245, 158, 11),  // net 1 (sig / via / sig_p): amber/copper
-        Color32::from_rgb(56, 189, 248),  // net 2 (sig_n): sky blue
-        Color32::from_rgb(168, 85, 247),  // net 3: purple
-        Color32::from_rgb(34, 197, 94),   // net 4: green
-        Color32::from_rgb(244, 63, 94),   // net 5: rose
-    ];
-    PALETTE[idx % PALETTE.len()]
-}
-
-fn dielectric_tint(er: f64, alpha: u8) -> Color32 {
-    let t = ((er - 1.0) / 8.0).clamp(0.0, 1.0) as f32;
-    let r = (40.0 + 30.0 * (1.0 - t)) as u8;
-    let g = (140.0 + 70.0 * t) as u8;
-    let b = (70.0 + 50.0 * (1.0 - t)) as u8;
-    Color32::from_rgba_unmultiplied(r, g, b, alpha)
-}
-
 fn colormap(t: f64, cmap: Colormap2d, alpha: u8) -> Color32 {
     let t = t.clamp(0.0, 1.0) as f32;
     let (r, g, b) = match cmap {
-        Colormap2d::Coolwarm => (
-            (255.0 * (1.5 * t - 0.25).clamp(0.0, 1.0)) as u8,
-            (255.0 * (1.0 - (2.0 * t - 1.0).abs()).clamp(0.0, 1.0)) as u8,
-            (255.0 * (1.25 - 1.5 * t).clamp(0.0, 1.0)) as u8,
-        ),
-        Colormap2d::Inferno => (
-            (255.0 * t.powf(0.55)) as u8,
-            (255.0 * (t * t)) as u8,
-            (255.0 * (0.65 * (1.0 - t) * t * 4.0).clamp(0.0, 1.0)) as u8,
-        ),
+        Colormap2d::Coolwarm => {
+            if t < 0.5 {
+                let u = t * 2.0;
+                (0.23 + 0.63 * u, 0.30 + 0.56 * u, 0.75 + 0.12 * u)
+            } else {
+                let u = (t - 0.5) * 2.0;
+                (0.86 - 0.15 * u, 0.86 - 0.74 * u, 0.87 - 0.72 * u)
+            }
+        }
+        Colormap2d::Inferno => {
+            if t < 0.33 {
+                let u = t / 0.33;
+                (0.04 + 0.44 * u, 0.03 + 0.09 * u, 0.10 + 0.38 * u)
+            } else if t < 0.66 {
+                let u = (t - 0.33) / 0.33;
+                (0.48 + 0.44 * u, 0.12 + 0.32 * u, 0.48 - 0.28 * u)
+            } else {
+                let u = (t - 0.66) / 0.34;
+                (0.92 + 0.07 * u, 0.44 + 0.54 * u, 0.20 + 0.45 * u)
+            }
+        }
     };
+    Color32::from_rgba_unmultiplied(
+        (r.clamp(0.0, 1.0) * 255.0) as u8,
+        (g.clamp(0.0, 1.0) * 255.0) as u8,
+        (b.clamp(0.0, 1.0) * 255.0) as u8,
+        alpha,
+    )
+}
+
+fn dielectric_tint(er: f64, alpha: u8) -> Color32 {
+    let t = ((er - 1.0) / 9.0).clamp(0.0, 1.0) as f32;
+    let r = (34.0 + 30.0 * t) as u8;
+    let g = (197.0 - 50.0 * t) as u8;
+    let b = (94.0 + 110.0 * t) as u8;
     Color32::from_rgba_unmultiplied(r, g, b, alpha)
+}
+
+fn net_color(idx: usize) -> Color32 {
+    const PALETTE: [Color32; 6] = [
+        Color32::from_rgb(245, 158, 11), // amber (gnd)
+        Color32::from_rgb(56, 189, 248), // sky (sig / via)
+        Color32::from_rgb(244, 63, 94),  // rose (sig_n)
+        Color32::from_rgb(168, 85, 247), // purple
+        Color32::from_rgb(34, 197, 94),  // green
+        Color32::from_rgb(251, 146, 60), // orange
+    ];
+    PALETTE[idx % PALETTE.len()]
 }

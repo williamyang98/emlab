@@ -5,7 +5,7 @@
 mod viewport;
 pub mod widgets;
 
-use electrostatic_2d::{DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile};
+use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     ui::{self, MaterialIcon, icon_text, icons},
@@ -37,8 +37,10 @@ pub fn record_worker_profile(profile: &SolveProfile) {
     gpu_common::profiler::record_external_spans("electrostatic_worker", &spans);
 }
 
-/// Snapshot of the latest meshed 2D scene and solved fields exposed to the shared `Workbench` tab.
+/// Snapshot of the latest declared & meshed 2D scene and solved fields exposed to the shared
+/// `Workbench` tab.
 pub struct Workbench2dData<'a> {
+    pub scene: Option<&'a ContinuousScene2d>,
     pub discrete: &'a DiscreteScene2d,
     pub report: &'a MeshReport2d,
     pub solutions: &'a [(String, Solution2d)],

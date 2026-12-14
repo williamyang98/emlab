@@ -1,12 +1,15 @@
 //! Pure-CPU result structures for 2D electrostatic transmission-line solves.
 
-use electrostatic_2d::{DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile, TemParameters};
+use electrostatic_2d::{
+    ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile, TemParameters,
+};
 
 use crate::config::LineAnalytics2d;
 
 /// Complete output of a 2D quasi-TEM transmission-line electrostatic solve.
 #[derive(Clone, Debug)]
 pub struct TransmissionLine2dResults {
+    pub scene: ContinuousScene2d,
     pub discrete: DiscreteScene2d,
     pub mesh: MeshReport2d,
     pub analytics: Option<LineAnalytics2d>,

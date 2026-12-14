@@ -2,15 +2,26 @@
 //! Dedicated Web Worker) runner for [`SingleEndedVia2dConfig`].
 
 use electrostatic_2d::{
-    BackgroundSolve, DiscreteScene2d, MeshReport2d, NetId, ProfiledSolveOutput, SolveJob,
-    SolveOutput,
+    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, NetId, ProfiledSolveOutput,
+    SolveJob, SolveOutput,
 };
 
 use crate::{SingleEndedVia2dConfig, SingleEndedVia2dResults};
 
+#[allow(clippy::type_complexity)]
 fn build_jobs(
     config: &SingleEndedVia2dConfig,
-) -> Result<(SolveJob, SolveJob, MeshReport2d, DiscreteScene2d, NetId), String> {
+) -> Result<
+    (
+        SolveJob,
+        SolveJob,
+        ContinuousScene2d,
+        MeshReport2d,
+        DiscreteScene2d,
+        NetId,
+    ),
+    String,
+> {
     let (scene, discrete, report) = config.mesh()?;
     let via = scene
         .net_by_name("via")
@@ -24,12 +35,12 @@ fn build_jobs(
         scene: discrete.with_vacuum_dielectric(),
         excitations: vec![vec![(via, 1.0)]],
     };
-    Ok((diel_job, vac_job, report, discrete, via))
+    Ok((diel_job, vac_job, scene, report, discrete, via))
 }
 
 /// Runs the axisymmetric 2D via solve synchronously on the calling thread (for tests and CLI).
 pub fn run_sync(config: &SingleEndedVia2dConfig) -> Result<SingleEndedVia2dResults, String> {
-    let (diel_job, vac_job, mesh, discrete, via) = build_jobs(config)?;
+    let (diel_job, vac_job, scene, mesh, discrete, via) = build_jobs(config)?;
 
     let diel_p = diel_job.execute_profiled()?;
     let vac_p = vac_job.execute_profiled()?;
@@ -47,6 +58,7 @@ pub fn run_sync(config: &SingleEndedVia2dConfig) -> Result<SingleEndedVia2dResul
     let c_vac = vac_sol.conductor_charge(discrete.net_nodes(via).iter().copied());
     Ok(SingleEndedVia2dResults::from_solves(
         config,
+        scene,
         discrete,
         mesh,
         c_diel,
@@ -60,6 +72,7 @@ pub fn run_sync(config: &SingleEndedVia2dConfig) -> Result<SingleEndedVia2dResul
 /// thread (`std::thread` on native, Dedicated Web Worker on browser `wasm32`).
 pub struct SingleEndedVia2dRunner {
     config: SingleEndedVia2dConfig,
+    scene: ContinuousScene2d,
     mesh: MeshReport2d,
     discrete: DiscreteScene2d,
     via: NetId,
@@ -74,7 +87,7 @@ impl SingleEndedVia2dRunner {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        let (diel_job, vac_job, mesh, discrete, via) = build_jobs(config)?;
+        let (diel_job, vac_job, scene, mesh, discrete, via) = build_jobs(config)?;
         let cb = std::sync::Arc::new(on_done);
         let cb1 = std::sync::Arc::clone(&cb);
         let cb2 = cb;
@@ -82,6 +95,7 @@ impl SingleEndedVia2dRunner {
         let vac_handle = BackgroundSolve::spawn(vac_job, move || cb2());
         Ok(Self {
             config: config.clone(),
+            scene,
             mesh,
             discrete,
             via,
@@ -142,6 +156,7 @@ impl SingleEndedVia2dRunner {
 
         Some(Ok(SingleEndedVia2dResults::from_solves(
             &self.config,
+            self.scene.clone(),
             self.discrete.clone(),
             self.mesh.clone(),
             c_diel,

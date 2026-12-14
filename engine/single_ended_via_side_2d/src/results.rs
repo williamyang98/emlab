@@ -2,13 +2,16 @@
 
 use std::f64::consts::PI;
 
-use electrostatic_2d::{C_0, DiscreteScene2d, MU_0, MeshReport2d, Solution2d, SolveProfile};
+use electrostatic_2d::{
+    C_0, ContinuousScene2d, DiscreteScene2d, MU_0, MeshReport2d, Solution2d, SolveProfile,
+};
 
 use crate::config::{COPPER_SIGMA_S_M, InductanceModel, SingleEndedVia2dConfig};
 
 /// Complete post-processed output of a 2D axisymmetric single-ended via solve.
 #[derive(Clone, Debug)]
 pub struct SingleEndedVia2dResults {
+    pub scene: ContinuousScene2d,
     pub discrete: DiscreteScene2d,
     pub mesh: MeshReport2d,
     /// Total via capacitance $C$ in Farads ($\mathrm{F}$).
@@ -80,8 +83,10 @@ pub fn compute_barrel_dc_resistance_ohms(
 }
 
 impl SingleEndedVia2dResults {
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_solves(
         config: &SingleEndedVia2dConfig,
+        scene: ContinuousScene2d,
         discrete: DiscreteScene2d,
         mesh: MeshReport2d,
         capacitance_f: f64,
@@ -108,6 +113,7 @@ impl SingleEndedVia2dResults {
         let solutions = vec![("Via (+1 V)".to_owned(), solution.clone())];
 
         Self {
+            scene,
             discrete,
             mesh,
             capacitance_f,

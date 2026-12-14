@@ -2,7 +2,7 @@
 //! Dedicated Web Worker) runner for [`TransmissionLine2dConfig`].
 
 use electrostatic_2d::{
-    BackgroundSolve, DiscreteScene2d, MeshReport2d, NetId, SolveJob, SolveOutput,
+    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, NetId, SolveJob, SolveOutput,
 };
 
 use crate::{LineAnalytics2d, TransmissionLine2dConfig, TransmissionLine2dResults};
@@ -13,6 +13,7 @@ fn build_job(
 ) -> Result<
     (
         SolveJob,
+        ContinuousScene2d,
         DiscreteScene2d,
         MeshReport2d,
         Option<LineAnalytics2d>,
@@ -56,15 +57,16 @@ fn build_job(
         reference: gnd,
         field_excitations,
     };
-    Ok((job, discrete, report, analytics, field_labels))
+    Ok((job, scene, discrete, report, analytics, field_labels))
 }
 
 /// Runs a 2D transmission-line solve synchronously on the calling thread (ideal for tests and CLI).
 pub fn run_sync(config: &TransmissionLine2dConfig) -> Result<TransmissionLine2dResults, String> {
-    let (job, discrete, mesh, analytics, labels) = build_job(config)?;
+    let (job, scene, discrete, mesh, analytics, labels) = build_job(config)?;
     let profiled = job.execute_profiled()?;
     match profiled.output {
         SolveOutput::Tem { tem, solutions } => Ok(TransmissionLine2dResults {
+            scene,
             discrete,
             mesh,
             analytics,
@@ -80,6 +82,7 @@ pub fn run_sync(config: &TransmissionLine2dConfig) -> Result<TransmissionLine2dR
 /// (`std::thread` on native, Dedicated Web Worker on browser `wasm32`).
 pub struct TransmissionLine2dRunner {
     handle: BackgroundSolve,
+    scene: ContinuousScene2d,
     discrete: DiscreteScene2d,
     mesh: MeshReport2d,
     analytics: Option<LineAnalytics2d>,
@@ -93,10 +96,11 @@ impl TransmissionLine2dRunner {
     where
         F: FnOnce() + Send + 'static,
     {
-        let (job, discrete, mesh, analytics, field_labels) = build_job(config)?;
+        let (job, scene, discrete, mesh, analytics, field_labels) = build_job(config)?;
         let handle = BackgroundSolve::spawn(job, on_done);
         Ok(Self {
             handle,
+            scene,
             discrete,
             mesh,
             analytics,
@@ -115,6 +119,7 @@ impl TransmissionLine2dRunner {
         let profiled = self.handle.try_take_profiled()?;
         Some(profiled.and_then(|p| match p.output {
             SolveOutput::Tem { tem, solutions } => Ok(TransmissionLine2dResults {
+                scene: self.scene.clone(),
                 discrete: self.discrete.clone(),
                 mesh: self.mesh.clone(),
                 analytics: self.analytics,
