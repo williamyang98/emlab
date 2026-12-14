@@ -6,10 +6,11 @@ description = "Composable 2D PCB transmission-line electrostatic solver (microst
 
 [features]
 default = []
-ui = ["dep:egui", "dep:electrostatic_2d_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:egui", "dep:egui_extras", "dep:electrostatic_2d_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_extras = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 pcb_stackup = { path = "../pcb_stackup" }

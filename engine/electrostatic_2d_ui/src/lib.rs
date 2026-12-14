@@ -3,6 +3,7 @@
 //! (`transmission_line_2d`, `single_ended_via_side_2d`, and future `via_top_2d`).
 
 mod viewport;
+pub mod widgets;
 
 use electrostatic_2d::{DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile};
 use visualiser_ui::{
@@ -11,6 +12,7 @@ use visualiser_ui::{
 };
 
 pub use viewport::{FieldComponent2d, Viewport2d};
+pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar, with_dirty_outline};
 
 /// Replays a finished worker [`SolveProfile`] (from a native `std::thread` or a browser Dedicated
 /// Web Worker) onto the `"electrostatic_worker"` lane of [`gpu_common::profiler`].

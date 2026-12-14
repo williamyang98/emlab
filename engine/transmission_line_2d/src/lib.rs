@@ -11,6 +11,7 @@ pub mod config;
 pub mod page;
 pub mod results;
 pub mod runner;
+pub mod search;
 
 pub use config::{
     CoplanarGuard2d, LineAnalytics2d, SignalTopology2d, StackYLevels, TransmissionLine2dConfig,
@@ -19,3 +20,8 @@ pub use config::{
 pub use page::TransmissionLine2dPage;
 pub use results::TransmissionLine2dResults;
 pub use runner::{TransmissionLine2dRunner, run_sync};
+pub use search::{
+    AnalyticalSolveResult2d, DomainSpace, Monotonicity, ParametricSearchSpec2d, SearchParam2d,
+    SearchPoint2d, SearchStatus, SearchTarget2d, WeightedBinarySearch, build_2d_search,
+    parametric_search_sync, solve_analytical_2d,
+};

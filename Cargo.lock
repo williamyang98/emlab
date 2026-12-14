@@ -970,6 +970,7 @@ dependencies = [
  "egui",
  "electrostatic_2d",
  "gpu_common",
+ "pcb_stackup",
  "visualiser_ui",
 ]
 
@@ -4115,6 +4116,7 @@ name = "transmission_line_2d"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui_extras",
  "electrostatic_2d",
  "electrostatic_2d_ui",
  "pcb_stackup",

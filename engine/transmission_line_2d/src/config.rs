@@ -220,6 +220,43 @@ impl TransmissionLine2dConfig {
         matches!(self.topology, SignalTopology2d::DifferentialPair { .. })
     }
 
+    /// Reference to the active signal copper layer, if valid.
+    pub fn active_signal_layer(&self) -> Option<&pcb_stackup::StackupLayer> {
+        self.stackup.layers.get(self.signal_layer_index)
+    }
+
+    /// Index of the nearest reference `Plane` below `signal_layer_index`.
+    pub fn plane_below_index(&self) -> Option<usize> {
+        ((self.signal_layer_index + 1)..self.stackup.layers.len()).find(|&i| {
+            matches!(
+                self.stackup.layers[i].kind,
+                StackupLayerKind::Copper {
+                    role: CopperRole::Plane,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Index of the nearest reference `Plane` above `signal_layer_index`, if any.
+    pub fn plane_above_index(&self) -> Option<usize> {
+        (0..self.signal_layer_index).rev().find(|&i| {
+            matches!(
+                self.stackup.layers[i].kind,
+                StackupLayerKind::Copper {
+                    role: CopperRole::Plane,
+                    ..
+                }
+            )
+        })
+    }
+
+    /// Returns `true` when the active signal layer has zero thickness (2D PEC sheet).
+    pub fn uses_pec_sheets(&self) -> bool {
+        self.active_signal_layer()
+            .is_some_and(|l| l.thickness_m.abs() <= 1e-12)
+    }
+
     /// Computes shifted `y` levels (`plane_below` top face at `y = 0.0`).
     pub fn stack_y_levels(&self) -> Result<StackYLevels, String> {
         let spans = self.stackup.z_spans_from_bottom();
