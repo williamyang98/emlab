@@ -211,11 +211,20 @@ impl PhasedArrayConfig {
             ("substrate_height_m", self.substrate_height_m),
             ("patch_length_m", self.patch_length_m),
             ("patch_width_m", self.patch_width_m),
+            ("spacing_wavelengths", self.spacing_wavelengths),
         ];
         for (name, v) in positive {
             if !v.is_finite() || v <= 0.0 {
                 return Err(format!("{name} must be finite and positive (got {v})"));
             }
+        }
+        if !self.gnd_margin_m.is_finite() || self.gnd_margin_m < 0.0 {
+            return Err("gnd_margin_m must be finite and >= 0".to_owned());
+        }
+        if let Some(cycles) = self.ntff_decay_cycles
+            && (!cycles.is_finite() || cycles <= 0.0)
+        {
+            return Err("ntff_decay_cycles must be finite and > 0".to_owned());
         }
         if !(0.0..self.patch_length_m).contains(&self.feed_inset_m) {
             return Err("feed_inset_m must be in 0..patch_length_m".to_owned());
@@ -227,6 +236,21 @@ impl PhasedArrayConfig {
             || self.nx_elements * self.ny_elements < 2
         {
             return Err("nx_elements and ny_elements must be in 1..=6 with at least 2 elements".to_owned());
+        }
+        let requested_d = self.spacing_wavelengths * self.wavelength_m();
+        if self.nx_elements > 1 && requested_d <= self.patch_length_m {
+            return Err(format!(
+                "adjacent patches overlap along X (spacing {:.2} mm <= patch_length {:.2} mm)",
+                requested_d * 1e3,
+                self.patch_length_m * 1e3
+            ));
+        }
+        if self.ny_elements > 1 && requested_d <= self.patch_width_m {
+            return Err(format!(
+                "adjacent patches overlap along Y (spacing {:.2} mm <= patch_width {:.2} mm)",
+                requested_d * 1e3,
+                self.patch_width_m * 1e3
+            ));
         }
         if !self.steer_theta_deg.is_finite() || !(0.0..=60.0).contains(&self.steer_theta_deg) {
             return Err("steer_theta_deg must be in [0, 60]".to_owned());

@@ -2,9 +2,9 @@
 //! `ViaConfig -> ContinuousScene -> Mesher -> (DiscreteScene, MeshReport) -> Simulation -> ViaResults`.
 
 use cgmath::Vector3;
-use ec_fdtd_3d::ShapeId;
-use gpu_common::tests::get_test_context;
-use via_3d::{StitchingCage, ViaConfig, simulate_via};
+use ec_fdtd_3d::{MaterialKind, MeshReport, ShapeId};
+use gpu_common::{primitives::Axis3D, tests::get_test_context};
+use via_3d::{StitchingCage, TraceWidth, ViaConfig, ViaTopology, simulate_via};
 
 fn find_shape(scene: &ec_fdtd_3d::ContinuousScene, label: &str) -> ShapeId {
     scene
@@ -13,24 +13,181 @@ fn find_shape(scene: &ec_fdtd_3d::ContinuousScene, label: &str) -> ShapeId {
         .unwrap_or_else(|| panic!("missing shape '{label}'"))
 }
 
+fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
+    let (z_line, _) = report.grid.nearest_line(Axis3D::Z, z_m);
+    let Some(plane) = report
+        .sheet_planes
+        .iter()
+        .find(|s| s.normal == Axis3D::Z && s.plane_index == z_line)
+    else {
+        return false;
+    };
+    let cell = report
+        .grid
+        .cell_at(Vector3::new(x_m, y_m, z_m))
+        .expect("point inside grid");
+    plane.get(cell.x, cell.y).is_some()
+}
+
 #[test]
 fn config_validation_rejects_invalid_geometries() {
-    let mut bad = ViaConfig::coax_4layer_default();
-    bad.antipad_radius_m = bad.barrel_radius_m;
-    assert!(bad.validate().is_err());
+    // --- Single-ended invalid cases ---
+    let mut bad_antipad = ViaConfig::coax_4layer_default();
+    bad_antipad.antipad_radius_m = bad_antipad.barrel_radius_m;
+    assert!(bad_antipad.validate().is_err());
 
-    let mut bad_cage = ViaConfig::coax_4layer_default();
-    bad_cage.stitching = Some(StitchingCage {
+    let mut bad_pad = ViaConfig::coax_4layer_default();
+    bad_pad.pad_diameter_m = 1.5 * bad_pad.barrel_radius_m;
+    assert!(bad_pad.validate().is_err());
+
+    // Stitching rod touching barrel
+    let mut rod_hits_barrel = ViaConfig::coax_4layer_default();
+    rod_hits_barrel.stitching = Some(StitchingCage {
         count: 8,
         cage_radius_m: 0.3e-3,
         rod_radius_m: 0.15e-3,
         angle_offset_rad: 0.0,
     });
-    assert!(bad_cage.validate().is_err());
+    assert!(rod_hits_barrel.validate().is_err());
+
+    // Stitching rod overflowing into antipad clearance (cage_radius - rod_radius <= antipad_radius)
+    let mut rod_hits_antipad = ViaConfig::coax_4layer_default();
+    rod_hits_antipad.antipad_radius_m = 0.9e-3;
+    rod_hits_antipad.stitching = Some(StitchingCage {
+        count: 8,
+        cage_radius_m: 1.0e-3,
+        rod_radius_m: 0.15e-3,
+        angle_offset_rad: 0.0,
+    });
+    assert!(rod_hits_antipad.validate().is_err());
+
+    // Neighbouring stitching rods overlapping
+    let mut rods_overlap = ViaConfig::coax_4layer_default();
+    rods_overlap.stitching = Some(StitchingCage {
+        count: 16,
+        cage_radius_m: 1.15e-3,
+        rod_radius_m: 0.3e-3,
+        angle_offset_rad: 0.0,
+    });
+    assert!(rods_overlap.validate().is_err());
+
+    // Zero stitching rods when Some
+    let mut zero_rods = ViaConfig::coax_4layer_default();
+    zero_rods.stitching.as_mut().unwrap().count = 0;
+    assert!(zero_rods.validate().is_err());
+
+    // Cage overflowing board width
+    let mut overflow_board = ViaConfig::coax_4layer_default();
+    overflow_board.board_width_m = 2.0e-3;
+    assert!(overflow_board.validate().is_err());
+
+    // Cage overlapping port 1
+    let mut overlap_port = ViaConfig::coax_4layer_default();
+    overlap_port.entry_length_m = 1.0e-3;
+    assert!(overlap_port.validate().is_err());
+
+    // Trace wider than board
+    let mut wide_trace = ViaConfig::coax_4layer_default();
+    wide_trace.trace_width = TraceWidth::FixedM(wide_trace.board_width_m + 1e-3);
+    assert!(wide_trace.validate().is_err());
 
     let mut bad_er = ViaConfig::coax_4layer_default();
     bad_er.core_er = 0.5;
     assert!(bad_er.validate().is_err());
+
+    // --- Differential invalid cases ---
+    // Barrels overlapping (via_pitch <= 2 * barrel_radius)
+    let mut diff_barrel_overlap = ViaConfig::diff_coax_4layer_default();
+    diff_barrel_overlap.topology = ViaTopology::Differential {
+        via_pitch_m: 2.0 * diff_barrel_overlap.barrel_radius_m,
+        trace_gap_m: 0.25e-3,
+    };
+    assert!(diff_barrel_overlap.validate().is_err());
+
+    // Pads overlapping (via_pitch <= pad_diameter)
+    let mut diff_pad_overlap = ViaConfig::diff_coax_4layer_default();
+    diff_pad_overlap.topology = ViaTopology::Differential {
+        via_pitch_m: diff_pad_overlap.pad_diameter_m,
+        trace_gap_m: 0.25e-3,
+    };
+    assert!(diff_pad_overlap.validate().is_err());
+
+    // Two-arc stitching rods colliding (too many rods / too fat for the arcs)
+    let mut diff_rod_collide = ViaConfig::diff_coax_4layer_default();
+    diff_rod_collide.stitching = Some(StitchingCage {
+        count: 12,
+        cage_radius_m: 1.05e-3,
+        rod_radius_m: 0.25e-3,
+        angle_offset_rad: 0.0,
+    });
+    assert!(diff_rod_collide.validate().is_err());
+
+    // Rod encroaching on antipad clearance in differential mode
+    let mut diff_rod_antipad = ViaConfig::diff_coax_4layer_default();
+    diff_rod_antipad.antipad_radius_m = 0.95e-3;
+    assert!(diff_rod_antipad.validate().is_err());
+
+    // Differential pair overflowing board_width_m
+    let mut diff_overflow_board = ViaConfig::diff_coax_4layer_default();
+    diff_overflow_board.board_width_m = 2.5e-3;
+    assert!(diff_overflow_board.validate().is_err());
+
+    // Non-positive trace_gap_m
+    let mut diff_bad_gap = ViaConfig::diff_coax_4layer_default();
+    diff_bad_gap.topology = ViaTopology::Differential {
+        via_pitch_m: 1.0e-3,
+        trace_gap_m: 0.0,
+    };
+    assert!(diff_bad_gap.validate().is_err());
+}
+
+#[test]
+fn discrete_scene_verifies_antipad_cutout_barrel_and_rods_single_ended() {
+    let cfg = ViaConfig::coax_4layer(0.1e-3);
+    let (scene, discrete, report) = cfg.mesh().unwrap();
+    let [l4, l3, l2, l1] = cfg.layers_z();
+    let (vx, yc) = cfg.via_centre();
+
+    // 1. L2 and L3 ground sheets: cleared inside antipad annulus, PEC outside antipad
+    let annulus_x = vx + 0.5 * (cfg.barrel_radius_m + cfg.antipad_radius_m);
+    let outside_x = vx + cfg.antipad_radius_m + 0.5e-3;
+    for z in [l3, l2] {
+        assert!(
+            !sheet_has_pec_at(&report, z, annulus_x, yc),
+            "antipad at z={z} should carve out ground plane PEC"
+        );
+        assert!(
+            sheet_has_pec_at(&report, z, outside_x, yc),
+            "ground plane at z={z} should remain PEC outside antipad"
+        );
+    }
+
+    // 2. Central barrel owns PEC inside the core
+    let barrel_id = find_shape(&scene, "barrel");
+    let core_z = 0.5 * (l3 + l2);
+    let barrel_cell = report.grid.cell_at(Vector3::new(vx, yc, core_z)).unwrap();
+    assert_eq!(report.owner(barrel_cell), Some(barrel_id));
+
+    // 3. Stitching rods own PEC in the core, and do NOT protrude into outer prepreg
+    let prepreg_z = 0.5 * (l2 + l1);
+    let rods = cfg.stitching_rod_positions();
+    assert_eq!(rods.len(), 8);
+    for (k, (rx, ry)) in rods.into_iter().enumerate() {
+        let rod_id = find_shape(&scene, &format!("stitching_via_{k}"));
+        let core_cell = report.grid.cell_at(Vector3::new(rx, ry, core_z)).unwrap();
+        assert_eq!(report.owner(core_cell), Some(rod_id));
+        let prep_cell = report.grid.cell_at(Vector3::new(rx, ry, prepreg_z)).unwrap();
+        assert_ne!(
+            report.owner(prep_cell),
+            Some(rod_id),
+            "stitching rod {k} must not protrude into top prepreg"
+        );
+        assert!(
+            (discrete.epsilon_r[[prep_cell.z, prep_cell.y, prep_cell.x]] - cfg.prepreg_er).abs()
+                < 0.2
+        );
+    }
+    let _ = l4;
 }
 
 #[test]
@@ -130,16 +287,21 @@ async fn simulate_via_e2e_returns_tdr_z0_and_sparams() {
 fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
     let mut cfg = ViaConfig::diff_coax_4layer(0.05e-3);
     // Widen pitch to 1.6 mm so the 45° dogbone fanout extends clearly outside the pads.
-    cfg.topology = via_3d::ViaTopology::Differential {
+    cfg.topology = ViaTopology::Differential {
         via_pitch_m: 1.6e-3,
         trace_gap_m: 0.25e-3,
     };
-    assert!(cfg.dogbone_dx_m().unwrap() > 0.3e-3, "wide-pitch diff via has 45° dogbone fanout");
-    assert_eq!(cfg.stitching_rod_positions().len(), 8, "4 vias per arc = 8 total");
+    let dogbone_dx = cfg.dogbone_dx_m().unwrap();
+    assert!(dogbone_dx > 0.3e-3, "wide-pitch diff via has 45° dogbone fanout");
+    let rods = cfg.stitching_rod_positions();
+    assert_eq!(rods.len(), 8, "4 vias per arc = 8 total");
 
-    let (_scene, discrete, report) = cfg.mesh().unwrap();
-    // 4 lumped ports (port1_p/n, port2_p/n) + 6 core probes (2 planes * (vdiff, ip, in))
+    let (scene, discrete, report) = cfg.mesh().unwrap();
+    // 4 lumped ports (port1_p/n, port2_p/n at port_ohms / 2 per leg) + 6 core probes
     assert_eq!(discrete.ports.len(), 4);
+    for port in &discrete.ports {
+        assert!((f64::from(port.impedance_ohms) - 0.5 * cfg.port_ohms).abs() < 1e-4);
+    }
     assert_eq!(discrete.probes.len(), 6);
     assert!(discrete.dt > 0.0 && discrete.dt.is_finite());
 
@@ -149,6 +311,71 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
         .filter(|w| !w.contains("PML clearance"))
         .collect();
     assert!(unexpected.is_empty(), "{unexpected:?}");
+
+    // Verify both barrels own PEC, midpoint between them is core dielectric (not shorted)
+    let [l4, l3, l2, l1] = cfg.layers_z();
+    let (vx, yc) = cfg.via_centre();
+    let core_z = 0.5 * (l3 + l2);
+    let barrels = cfg.barrel_centres();
+    let bp = find_shape(&scene, "barrel_p");
+    let bn = find_shape(&scene, "barrel_n");
+    let bp_cell = report
+        .grid
+        .cell_at(Vector3::new(barrels[0].0, barrels[0].1, core_z))
+        .unwrap();
+    let bn_cell = report
+        .grid
+        .cell_at(Vector3::new(barrels[1].0, barrels[1].1, core_z))
+        .unwrap();
+    assert_eq!(report.owner(bp_cell), Some(bp));
+    assert_eq!(report.owner(bn_cell), Some(bn));
+    let mid_cell = report.grid.cell_at(Vector3::new(vx, yc, core_z)).unwrap();
+    assert!(
+        !report.cell_composition(mid_cell).into_iter().any(|(mat_id, frac)| {
+            frac > 0.5
+                && scene
+                    .material(mat_id)
+                    .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
+        })
+    );
+    assert!((discrete.epsilon_r[[mid_cell.z, mid_cell.y, mid_cell.x]] - cfg.core_er).abs() < 0.2);
+
+    // Verify antipads clear L2/L3 around both barrels, while ground outside remains PEC
+    for &(bx, by) in &barrels {
+        let ann_x = bx + 0.5 * (cfg.barrel_radius_m + cfg.antipad_radius_m);
+        for z in [l3, l2] {
+            assert!(!sheet_has_pec_at(&report, z, ann_x, by));
+        }
+    }
+    assert!(sheet_has_pec_at(
+        &report,
+        l2,
+        vx + cfg.antipad_radius_m + 0.5e-3,
+        yc
+    ));
+
+    // Verify all 8 two-arc stitching rods own PEC in the core and not in prepreg
+    let prepreg_z = 0.5 * (l2 + l1);
+    for (k, (rx, ry)) in rods.into_iter().enumerate() {
+        let rod_id = find_shape(&scene, &format!("stitching_via_{k}"));
+        let c = report.grid.cell_at(Vector3::new(rx, ry, core_z)).unwrap();
+        assert_eq!(report.owner(c), Some(rod_id));
+        let p = report.grid.cell_at(Vector3::new(rx, ry, prepreg_z)).unwrap();
+        assert_ne!(report.owner(p), Some(rod_id));
+    }
+
+    // Verify 45° dogbone copper owns cells outside the pad along the diagonal on L1
+    let trace_ys = cfg.trace_centres_y().unwrap();
+    let t = cfg.effective_pad_thickness_m();
+    let dog_x_in = vx - 0.75 * dogbone_dx;
+    let dog_y_p = trace_ys[0] + 0.25 * (barrels[0].1 - trace_ys[0]);
+    let dog_top_p = find_shape(&scene, "dogbone_top_p");
+    let dog_cell = report
+        .grid
+        .cell_at(Vector3::new(dog_x_in, dog_y_p, l1 + 0.5 * t))
+        .unwrap();
+    assert_eq!(report.owner(dog_cell), Some(dog_top_p));
+    let _ = l4;
 }
 
 #[pollster::test]
