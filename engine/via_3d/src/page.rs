@@ -201,10 +201,9 @@ pub struct Via3dDriver {
 
     // Calculator UI state
     unit: LengthUnit,
+    selected_layer: Option<usize>,
     show_numeric_diagrams: bool,
     show_advanced_params: bool,
-    prepreg_material: String,
-    core_material: String,
 
     // Parametric search state
     search_form: ViaSearchFormState,
@@ -258,10 +257,9 @@ impl Via3dDriver {
             profile_runs: true,
             profile_session: None,
             unit: LengthUnit::Mm,
+            selected_layer: Some(0),
             show_numeric_diagrams: false,
             show_advanced_params: false,
-            prepreg_material: "FR-4".to_owned(),
-            core_material: "FR-4".to_owned(),
             search_form,
             active_search: None,
             search_points: Vec::new(),
@@ -710,7 +708,7 @@ impl Via3dDriver {
             ViaSearchParam::CageRadius
                 | ViaSearchParam::BarrelRadius
                 | ViaSearchParam::RodRadius
-                | ViaSearchParam::CoreEpsilonR
+                | ViaSearchParam::LayerEpsilonR(_)
         ) {
             let mut analytic_curve = Vec::new();
             let mut probe = self.draft_config.clone();
@@ -735,10 +733,11 @@ impl Via3dDriver {
             vec![[x_lo, spec.target_value], [x_hi, spec.target_value]],
         ));
 
+        let param_lbl = spec.param.label(&self.draft_config);
         let x_label = if x_unit.is_empty() {
-            spec.param.label().to_owned()
+            param_lbl
         } else {
-            format!("{} ({x_unit})", spec.param.label())
+            format!("{param_lbl} ({x_unit})")
         };
 
         Some(PlotData {
@@ -991,7 +990,7 @@ impl Via3dDriver {
                         egui::Sides::new().show(
                             ui,
                             |ui| {
-                                ui::section_header(ui, "Via Stackup (4-Layer)");
+                                ui::section_header(ui, "Stackup");
                             },
                             |ui| {
                                 let eye = if self.show_numeric_diagrams {
@@ -1032,10 +1031,7 @@ impl Via3dDriver {
                             let res = self.draft_config.resolution_m;
                             if want_diff {
                                 let mut next = ViaConfig::diff_coax_4layer(res);
-                                next.prepreg_thickness_m = self.draft_config.prepreg_thickness_m;
-                                next.core_thickness_m = self.draft_config.core_thickness_m;
-                                next.prepreg_er = self.draft_config.prepreg_er;
-                                next.core_er = self.draft_config.core_er;
+                                next.stackup = self.draft_config.stackup.clone();
                                 next.barrel_radius_m = self.draft_config.barrel_radius_m;
                                 if self.draft_config.stitching.is_none() {
                                     next.stitching = None;
@@ -1044,10 +1040,7 @@ impl Via3dDriver {
                                 self.search_form.target_value = 100.0;
                             } else {
                                 let mut next = ViaConfig::coax_4layer(res);
-                                next.prepreg_thickness_m = self.draft_config.prepreg_thickness_m;
-                                next.core_thickness_m = self.draft_config.core_thickness_m;
-                                next.prepreg_er = self.draft_config.prepreg_er;
-                                next.core_er = self.draft_config.core_er;
+                                next.stackup = self.draft_config.stackup.clone();
                                 next.barrel_radius_m = self.draft_config.barrel_radius_m;
                                 if self.draft_config.stitching.is_none() {
                                     next.stitching = None;
@@ -1090,30 +1083,18 @@ impl Via3dDriver {
                         }
                         ui.add_space(6.0);
 
-                        // Compact coloured-accent 4-layer stackup summary + Top & Side diagrams
+                        // Shared compact stackup editor + Top & Side diagrams
                         egui::ScrollArea::vertical()
                             .id_salt("via_3d:diagrams_scroll")
                             .show(ui, |ui| {
-                                let pcb = pcb_stackup::ui::PcbMaterialPalette::of_ui(ui);
-                                let layers = [
-                                    ("L1:", "Signal (Entry)", "Dp", pcb.copper_signal),
-                                    ("L2:", "Ground Plane", "Ra", pcb.copper_plane),
-                                    ("L3:", "Ground Plane", "Ra", pcb.copper_plane),
-                                    ("L4:", "Signal (Exit)", "Dp", pcb.copper_signal),
-                                ];
-                                for (idx_lbl, role, sym, accent) in layers {
-                                    pcb_stackup::ui::stackup_layer_row(
-                                        ui,
-                                        accent,
-                                        false,
-                                        |ui| {
-                                            ui.weak(idx_lbl);
-                                            ui.label(role);
-                                        },
-                                        |ui| {
-                                            ui.weak(sym);
-                                        },
-                                    );
+                                let table_resp = pcb_stackup::ui::compact_stackup_list_ui(
+                                    ui,
+                                    &mut self.draft_config.stackup,
+                                    &mut self.selected_layer,
+                                    None,
+                                );
+                                if table_resp.changed {
+                                    self.search_form.sync_with_config(&self.draft_config);
                                 }
                                 ui.add_space(6.0);
                                 via_top_diagram_ui(
@@ -1187,84 +1168,92 @@ impl Via3dDriver {
                                             });
                                         ui.add_space(8.0);
 
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Prepreg Height ({})",
-                                                self.unit.label()
-                                            ))
-                                            .strong(),
-                                        );
-                                        let (_, hp_search) = param_length_row(
-                                            ui,
-                                            "Hp",
-                                            &mut self.draft_config.prepreg_thickness_m,
-                                            self.unit,
-                                            0.1e-3..=2.0e-3,
-                                            active_search_param
-                                                == Some(ViaSearchParam::PrepregThickness),
-                                            !is_searching,
-                                        );
-                                        if hp_search {
-                                            pending_search_param =
-                                                Some(ViaSearchParam::PrepregThickness);
-                                        }
-                                        ui.add_space(6.0);
+                                        let diel_rows: Vec<(usize, usize, String)> = self
+                                            .draft_config
+                                            .stackup
+                                            .layers
+                                            .iter()
+                                            .enumerate()
+                                            .filter_map(|(idx, l)| {
+                                                let di = self
+                                                    .draft_config
+                                                    .stackup
+                                                    .dielectric_symbol_index(idx)?;
+                                                Some((idx, di, l.name.clone()))
+                                            })
+                                            .collect();
 
-                                        ui.label(
-                                            egui::RichText::new(format!(
-                                                "Core Height ({})",
-                                                self.unit.label()
-                                            ))
-                                            .strong(),
-                                        );
-                                        let (_, hc_search) = param_length_row(
-                                            ui,
-                                            "Hc",
-                                            &mut self.draft_config.core_thickness_m,
-                                            self.unit,
-                                            0.4e-3..=6.0e-3,
-                                            active_search_param
-                                                == Some(ViaSearchParam::CoreThickness),
-                                            !is_searching,
-                                        );
-                                        if hc_search {
-                                            pending_search_param =
-                                                Some(ViaSearchParam::CoreThickness);
-                                        }
-                                        ui.add_space(6.0);
-
-                                        ui.label(
-                                            egui::RichText::new("Dielectric Constant")
+                                        for (layer_idx, di, name) in &diel_rows {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "{name} Height ({})",
+                                                    self.unit.label()
+                                                ))
                                                 .strong(),
-                                        );
-                                        let (_, erp_search) = param_dielectric_er_row(
-                                            ui,
-                                            "ERp",
-                                            &mut self.draft_config.prepreg_er,
-                                            &mut self.prepreg_material,
-                                            active_search_param
-                                                == Some(ViaSearchParam::PrepregEpsilonR),
-                                            !is_searching,
-                                        );
-                                        if erp_search {
-                                            pending_search_param =
-                                                Some(ViaSearchParam::PrepregEpsilonR);
+                                            );
+                                            let param = ViaSearchParam::LayerThickness(*layer_idx);
+                                            let (_, h_search) = param_length_row(
+                                                ui,
+                                                &format!("H{di}"),
+                                                &mut self.draft_config.stackup.layers[*layer_idx]
+                                                    .thickness_m,
+                                                self.unit,
+                                                0.01e-3..=6.0e-3,
+                                                active_search_param == Some(param),
+                                                !is_searching,
+                                            );
+                                            if h_search {
+                                                pending_search_param = Some(param);
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+
+                                        if !diel_rows.is_empty() {
+                                            ui.label(
+                                                egui::RichText::new("Dielectric Constant").strong(),
+                                            );
+                                            for (layer_idx, di, _) in &diel_rows {
+                                                let param = ViaSearchParam::LayerEpsilonR(*layer_idx);
+                                                let (mut er, mut mat_name) = match &self
+                                                    .draft_config
+                                                    .stackup
+                                                    .layers[*layer_idx]
+                                                    .kind
+                                                {
+                                                    pcb_stackup::StackupLayerKind::Dielectric {
+                                                        epsilon_r,
+                                                        material,
+                                                        ..
+                                                    } => (*epsilon_r, material.clone()),
+                                                    _ => continue,
+                                                };
+                                                let (changed, er_search) = param_dielectric_er_row(
+                                                    ui,
+                                                    &format!("ER{di}"),
+                                                    &mut er,
+                                                    &mut mat_name,
+                                                    active_search_param == Some(param),
+                                                    !is_searching,
+                                                );
+                                                if changed
+                                                    && let pcb_stackup::StackupLayerKind::Dielectric {
+                                                        epsilon_r,
+                                                        material,
+                                                        ..
+                                                    } = &mut self.draft_config.stackup.layers
+                                                        [*layer_idx]
+                                                        .kind
+                                                {
+                                                    *epsilon_r = er;
+                                                    *material = mat_name;
+                                                }
+                                                if er_search {
+                                                    pending_search_param = Some(param);
+                                                }
+                                                ui.add_space(4.0);
+                                            }
                                         }
                                         ui.add_space(4.0);
-                                        let (_, erc_search) = param_dielectric_er_row(
-                                            ui,
-                                            "ERc",
-                                            &mut self.draft_config.core_er,
-                                            &mut self.core_material,
-                                            active_search_param
-                                                == Some(ViaSearchParam::CoreEpsilonR),
-                                            !is_searching,
-                                        );
-                                        if erc_search {
-                                            pending_search_param =
-                                                Some(ViaSearchParam::CoreEpsilonR);
-                                        }
-                                        ui.add_space(8.0);
 
                                         // Feed microstrip trace width (Auto Z0 or Fixed)
                                         ui.label(
@@ -1778,7 +1767,7 @@ impl Via3dDriver {
                 ui.separator();
                 ui.weak(format!(
                     "2D Coax ref: {} = {} → {:.2} Ω",
-                    spec.param.label(),
+                    spec.param.label(&self.draft_config),
                     format_param_val(spec.param, ref_solve.param_value, self.unit),
                     ref_solve.target_value,
                 ));
@@ -2012,14 +2001,14 @@ impl Via3dDriver {
                                 ui.label("Search parameter");
                                 let params = ViaSearchParam::available_for(&self.draft_config);
                                 egui::ComboBox::from_id_salt("via_3d:search_param")
-                                    .selected_text(self.search_form.param.label())
+                                    .selected_text(self.search_form.param.label(&self.draft_config))
                                     .show_ui(ui, |ui| {
                                         for p in params {
                                             if ui
                                                 .selectable_value(
                                                     &mut self.search_form.param,
                                                     p,
-                                                    p.label(),
+                                                    p.label(&self.draft_config),
                                                 )
                                                 .changed()
                                             {
@@ -2185,7 +2174,7 @@ impl Via3dDriver {
                     {
                         ui.weak(format!(
                             "2D Coax reference: {} = {} → {:.2} Ω",
-                            spec.param.label(),
+                            spec.param.label(&self.draft_config),
                             format_param_val(spec.param, ref_solve.param_value, self.unit),
                             ref_solve.target_value,
                         ));
@@ -2202,7 +2191,7 @@ impl Via3dDriver {
                                         format!(
                                             "Converged at #{}: {} = {} → {:.2} Ω (Δ {:+.2})",
                                             pt.iteration,
-                                            spec.param.label(),
+                                            spec.param.label(&self.draft_config),
                                             format_param_val(spec.param, pt.param_value, self.unit),
                                             pt.measured_value,
                                             pt.target_error
@@ -2219,7 +2208,7 @@ impl Via3dDriver {
                                         format!(
                                             "Stopped at budget — best #{}: {} = {} → {:.2} Ω (Δ {:+.2})",
                                             pt.iteration,
-                                            spec.param.label(),
+                                            spec.param.label(&self.draft_config),
                                             format_param_val(spec.param, pt.param_value, self.unit),
                                             pt.measured_value,
                                             pt.target_error
@@ -2264,7 +2253,7 @@ impl Via3dDriver {
                             .spacing([10.0, 4.0])
                             .show(ui, |ui| {
                                 ui.strong("#");
-                                ui.strong(spec.param.label());
+                                ui.strong(spec.param.label(&self.draft_config));
                                 ui.strong(spec.target.label());
                                 ui.strong("Δ Target");
                                 ui.strong("Bracket");
@@ -2324,7 +2313,7 @@ impl Via3dDriver {
                                 ui.horizontal(|ui| {
                                     ui.weak(format!(
                                         "{} = {}  |  {} = {:.2} Ω  |  Resolution: {}",
-                                        spec.param.label(),
+                                        spec.param.label(&self.draft_config),
                                         format_param_val(spec.param, pt.param_value, self.unit),
                                         spec.target.label(),
                                         pt.measured_value,

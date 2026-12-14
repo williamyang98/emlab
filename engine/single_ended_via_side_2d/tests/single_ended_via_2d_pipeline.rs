@@ -3,8 +3,9 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use pcb_stackup::{CopperRole, StackupLayer, StackupLayerKind};
 use single_ended_via_side_2d::{
-    InductanceModel, SingleEndedVia2dConfig, SingleEndedVia2dRunner, ViaLayerKind, run_sync,
+    InductanceModel, SingleEndedVia2dConfig, SingleEndedVia2dRunner, run_sync,
 };
 
 #[test]
@@ -48,12 +49,7 @@ fn via_geometry_sensitivity_trends() {
 
     // 1. Larger antipad -> lower capacitance -> higher Z0
     let mut wide_antipad = base.clone();
-    if let ViaLayerKind::Plane {
-        antipad_diameter_m, ..
-    } = &mut wide_antipad.copper_layers[1].kind
-    {
-        *antipad_diameter_m = 0.55e-3;
-    }
+    wide_antipad.copper_specs[1].antipad_diameter_m = 0.55e-3;
     let wide_res = run_sync(&wide_antipad).unwrap();
     assert!(
         wide_res.capacitance_f < base_res.capacitance_f,
@@ -65,24 +61,19 @@ fn via_geometry_sensitivity_trends() {
 
     // 2. Larger pads -> higher capacitance -> lower Z0
     let mut big_pads = base.clone();
-    for layer in &mut big_pads.copper_layers {
-        match &mut layer.kind {
-            ViaLayerKind::Pad { pad_diameter_m, .. } => *pad_diameter_m = 0.35e-3,
-            ViaLayerKind::Plane {
-                pad_diameter_m: Some(dp),
-                ..
-            } => *dp = 0.30e-3,
-            _ => {}
-        }
-    }
+    big_pads.copper_specs[0].pad_diameter_m = Some(0.35e-3);
+    big_pads.copper_specs[1].pad_diameter_m = Some(0.30e-3);
+    big_pads.copper_specs[2].pad_diameter_m = Some(0.35e-3);
     let pad_res = run_sync(&big_pads).unwrap();
     assert!(pad_res.capacitance_f > base_res.capacitance_f);
     assert!(pad_res.z0_ohms < base_res.z0_ohms);
 
     // 3. Higher dielectric er -> higher C and higher eps_eff
     let mut high_er = base;
-    for d in &mut high_er.dielectrics {
-        d.epsilon_r = 8.0;
+    for l in &mut high_er.stackup.layers {
+        if let StackupLayerKind::Dielectric { epsilon_r, .. } = &mut l.kind {
+            *epsilon_r = 8.0;
+        }
     }
     let er_res = run_sync(&high_er).unwrap();
     assert!(er_res.capacitance_f > base_res.capacitance_f);
@@ -122,4 +113,43 @@ fn background_runner_completes_non_blockingly_and_matches_sync() {
     assert!(calls.load(Ordering::SeqCst) >= 2);
     assert!((res.capacitance_f - expected.capacitance_f).abs() < 1e-24);
     assert!((res.z0_ohms - expected.z0_ohms).abs() < 1e-12);
+}
+
+#[test]
+fn via_rejects_invalid_stackup_and_preserves_scene_geometry() {
+    // Negative validation: no Ground plane -> rejected
+    let mut no_plane = SingleEndedVia2dConfig::standard_3layer_fr4();
+    let mut active = None;
+    no_plane.stackup.set_copper_role(3, CopperRole::Signal, &mut active);
+    assert!(no_plane.validate().is_err());
+
+    // Negative validation: antipad <= pad -> rejected
+    let mut bad_anti = SingleEndedVia2dConfig::standard_3layer_fr4();
+    bad_anti.copper_specs[1].antipad_diameter_m = 0.20e-3;
+    assert!(bad_anti.validate().is_err());
+
+    // ContinuousScene2d geometric invariants on standard_3layer_fr4:
+    let cfg = SingleEndedVia2dConfig::standard_3layer_fr4();
+    let spans = cfg.layer_z_spans().unwrap();
+    let scene = cfg.build().unwrap();
+    let gnd = scene.net_by_name("gnd").unwrap();
+    let via = scene.net_by_name("via").unwrap();
+    let mid_z = |idx: usize| 0.5 * (spans[idx].0 + spans[idx].1);
+
+    // Barrel wall at r = 0.068 mm (between r_in=0.0575 and r_out=0.075) is `via` across height
+    assert_eq!(scene.eval_conductor([0.068e-3, mid_z(3)], 0.0, 0.0), Some(via));
+    // Inner plane (L3): inside antipad (r=0.15 mm) is dielectric (no conductor), outside (r=0.5 mm) is `gnd`
+    assert_eq!(scene.eval_conductor([0.15e-3, mid_z(3)], 0.0, 0.0), None);
+    assert_eq!(scene.eval_conductor([0.50e-3, mid_z(3)], 0.0, 0.0), Some(gnd));
+    let er_antipad = scene.material(scene.eval_dielectric([0.15e-3, mid_z(3)])).unwrap().epsilon_r;
+    assert!((er_antipad - 4.1).abs() < 1e-4, "antipad void must be filled with dielectric, got {er_antipad}");
+
+    // Structural edit: insert another Ground plane and sync_copper_specs -> still valid and builds cleanly
+    let mut edited = cfg.clone();
+    edited
+        .stackup
+        .insert_copper_safely(4, StackupLayer::plane("GND Plane", 0.035e-3), &mut active);
+    edited.sync_copper_specs();
+    assert!(edited.validate().is_ok());
+    assert!(edited.build().is_ok());
 }

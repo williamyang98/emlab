@@ -4,10 +4,11 @@
 //! permittivity `ε_eff` by varying antipad diameter, pad diameter, barrel diameter, dielectric
 //! heights, or dielectric constants using the axisymmetric 2D cylindrical solver.
 
+use pcb_stackup::{DielectricKind, StackupLayerKind};
 pub use rf_math::{DomainSpace, Monotonicity, SearchStatus, WeightedBinarySearch};
 
 use crate::{
-    config::{SingleEndedVia2dConfig, ViaLayerKind},
+    config::SingleEndedVia2dConfig,
     results::SingleEndedVia2dResults,
     runner::run_sync,
 };
@@ -76,91 +77,85 @@ impl ViaSearchTarget {
 }
 
 /// Design parameter on [`SingleEndedVia2dConfig`] that can be varied during parametric search.
+/// All `usize` indices refer to indices in `config.stackup.layers`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViaSearchParam {
     AntipadDiameter(usize),
     PadDiameter(usize),
     BarrelDiameter,
-    DielectricHeight(usize),
-    DielectricEr(usize),
-    TopSoldermaskHeight,
-    BottomSoldermaskHeight,
-    TopSoldermaskEr,
-    BottomSoldermaskEr,
+    LayerThickness(usize),
+    LayerEpsilonR(usize),
     BarrelFillEr,
 }
 
 impl ViaSearchParam {
     pub fn available_for(config: &SingleEndedVia2dConfig) -> Vec<Self> {
         let mut params = Vec::new();
-        for (i, layer) in config.copper_layers.iter().enumerate() {
-            match layer.kind {
-                ViaLayerKind::Plane {
-                    pad_diameter_m, ..
-                } => {
+        for (i, layer) in config.stackup.layers.iter().enumerate() {
+            if layer.is_copper() {
+                if layer.is_plane() {
                     params.push(Self::AntipadDiameter(i));
-                    if pad_diameter_m.is_some() {
-                        params.push(Self::PadDiameter(i));
-                    }
                 }
-                ViaLayerKind::Pad {
-                    antipad_diameter_m, ..
-                } => {
+                if config
+                    .copper_spec(i)
+                    .is_some_and(|s| s.pad_diameter_m.is_some())
+                {
                     params.push(Self::PadDiameter(i));
-                    if antipad_diameter_m.is_some() {
-                        params.push(Self::AntipadDiameter(i));
-                    }
                 }
             }
         }
         params.push(Self::BarrelDiameter);
-        for i in 0..config.dielectrics.len() {
-            params.push(Self::DielectricHeight(i));
-            params.push(Self::DielectricEr(i));
+        for (i, layer) in config.stackup.layers.iter().enumerate() {
+            if layer.is_dielectric() {
+                params.push(Self::LayerThickness(i));
+                params.push(Self::LayerEpsilonR(i));
+            }
         }
-        params.push(Self::TopSoldermaskHeight);
-        params.push(Self::BottomSoldermaskHeight);
-        params.push(Self::TopSoldermaskEr);
-        params.push(Self::BottomSoldermaskEr);
         params.push(Self::BarrelFillEr);
         params
     }
 
     pub fn label(self, config: &SingleEndedVia2dConfig) -> String {
         match self {
-            Self::AntipadDiameter(i) => format!("Antipad DA{i}"),
-            Self::PadDiameter(i) => format!("Via Pad DP{i}"),
+            Self::AntipadDiameter(layer_idx) => {
+                let ord = config.copper_ordinal(layer_idx).unwrap_or(layer_idx);
+                format!("Antipad DA{ord} (L{layer_idx})")
+            }
+            Self::PadDiameter(layer_idx) => {
+                let ord = config.copper_ordinal(layer_idx).unwrap_or(layer_idx);
+                format!("Via Pad DP{ord} (L{layer_idx})")
+            }
             Self::BarrelDiameter => "Barrel Diameter DB".to_owned(),
-            Self::DielectricHeight(i) => {
+            Self::LayerThickness(layer_idx) => {
                 let name = config
-                    .dielectrics
-                    .get(i)
-                    .map_or("Dielectric", |d| d.name.as_str());
-                format!("{name} Height H{}", i + 1)
+                    .stackup
+                    .layers
+                    .get(layer_idx)
+                    .map_or("Dielectric", |l| l.name.as_str());
+                let di = config
+                    .stackup
+                    .dielectric_symbol_index(layer_idx)
+                    .unwrap_or(layer_idx);
+                format!("{name} Height H{di}")
             }
-            Self::DielectricEr(i) => {
+            Self::LayerEpsilonR(layer_idx) => {
                 let name = config
-                    .dielectrics
-                    .get(i)
-                    .map_or("Dielectric", |d| d.name.as_str());
-                format!("{name} ER{}", i + 1)
+                    .stackup
+                    .layers
+                    .get(layer_idx)
+                    .map_or("Dielectric", |l| l.name.as_str());
+                let di = config
+                    .stackup
+                    .dielectric_symbol_index(layer_idx)
+                    .unwrap_or(layer_idx);
+                format!("{name} ER{di}")
             }
-            Self::TopSoldermaskHeight => "Top Soldermask H0".to_owned(),
-            Self::BottomSoldermaskHeight => "Bottom Soldermask H_bot".to_owned(),
-            Self::TopSoldermaskEr => "Top Soldermask ER0".to_owned(),
-            Self::BottomSoldermaskEr => "Bottom Soldermask ER_bot".to_owned(),
             Self::BarrelFillEr => "Barrel Fill ERB".to_owned(),
         }
     }
 
     pub const fn is_length(self) -> bool {
-        !matches!(
-            self,
-            Self::DielectricEr(_)
-                | Self::TopSoldermaskEr
-                | Self::BottomSoldermaskEr
-                | Self::BarrelFillEr
-        )
+        !matches!(self, Self::LayerEpsilonR(_) | Self::BarrelFillEr)
     }
 
     pub const fn domain_space(self) -> DomainSpace {
@@ -173,25 +168,21 @@ impl ViaSearchParam {
 
     pub fn get(self, config: &SingleEndedVia2dConfig) -> Option<f64> {
         match self {
-            Self::AntipadDiameter(i) => config.copper_layers.get(i).and_then(|l| match l.kind {
-                ViaLayerKind::Plane {
-                    antipad_diameter_m, ..
-                } => Some(antipad_diameter_m),
-                ViaLayerKind::Pad {
-                    antipad_diameter_m, ..
-                } => antipad_diameter_m,
-            }),
-            Self::PadDiameter(i) => config.copper_layers.get(i).and_then(|l| match l.kind {
-                ViaLayerKind::Pad { pad_diameter_m, .. } => Some(pad_diameter_m),
-                ViaLayerKind::Plane { pad_diameter_m, .. } => pad_diameter_m,
-            }),
+            Self::AntipadDiameter(i) => {
+                if config.stackup.layers.get(i)?.is_plane() {
+                    config.copper_spec(i).map(|s| s.antipad_diameter_m)
+                } else {
+                    None
+                }
+            }
+            Self::PadDiameter(i) => config.copper_spec(i).and_then(|s| s.pad_diameter_m),
             Self::BarrelDiameter => Some(config.barrel_diameter_m),
-            Self::DielectricHeight(i) => config.dielectrics.get(i).map(|d| d.height_m),
-            Self::DielectricEr(i) => config.dielectrics.get(i).map(|d| d.epsilon_r),
-            Self::TopSoldermaskHeight => Some(config.top_soldermask_height_m),
-            Self::BottomSoldermaskHeight => Some(config.bottom_soldermask_height_m),
-            Self::TopSoldermaskEr => Some(config.top_soldermask_er),
-            Self::BottomSoldermaskEr => Some(config.bottom_soldermask_er),
+            Self::LayerThickness(i) => config.stackup.layers.get(i).map(|l| l.thickness_m),
+            Self::LayerEpsilonR(i) => config
+                .stackup
+                .layers
+                .get(i)
+                .and_then(|l| l.epsilon_r().map(f64::from)),
             Self::BarrelFillEr => Some(config.barrel_fill_er),
         }
     }
@@ -199,46 +190,28 @@ impl ViaSearchParam {
     pub fn set(self, config: &mut SingleEndedVia2dConfig, value: f64) {
         match self {
             Self::AntipadDiameter(i) => {
-                if let Some(l) = config.copper_layers.get_mut(i) {
-                    match &mut l.kind {
-                        ViaLayerKind::Plane {
-                            antipad_diameter_m, ..
-                        } => *antipad_diameter_m = value,
-                        ViaLayerKind::Pad {
-                            antipad_diameter_m: Some(da),
-                            ..
-                        } => *da = value,
-                        _ => {}
-                    }
+                if let Some(spec) = config.copper_spec_mut(i) {
+                    spec.antipad_diameter_m = value;
                 }
             }
             Self::PadDiameter(i) => {
-                if let Some(l) = config.copper_layers.get_mut(i) {
-                    match &mut l.kind {
-                        ViaLayerKind::Pad { pad_diameter_m, .. } => *pad_diameter_m = value,
-                        ViaLayerKind::Plane {
-                            pad_diameter_m: Some(dp),
-                            ..
-                        } => *dp = value,
-                        _ => {}
-                    }
+                if let Some(spec) = config.copper_spec_mut(i) {
+                    spec.pad_diameter_m = Some(value);
                 }
             }
             Self::BarrelDiameter => config.barrel_diameter_m = value,
-            Self::DielectricHeight(i) => {
-                if let Some(d) = config.dielectrics.get_mut(i) {
-                    d.height_m = value;
+            Self::LayerThickness(i) => {
+                if let Some(l) = config.stackup.layers.get_mut(i) {
+                    l.thickness_m = value;
                 }
             }
-            Self::DielectricEr(i) => {
-                if let Some(d) = config.dielectrics.get_mut(i) {
-                    d.epsilon_r = value;
+            Self::LayerEpsilonR(i) => {
+                if let Some(l) = config.stackup.layers.get_mut(i)
+                    && let StackupLayerKind::Dielectric { epsilon_r, .. } = &mut l.kind
+                {
+                    *epsilon_r = value as f32;
                 }
             }
-            Self::TopSoldermaskHeight => config.top_soldermask_height_m = value,
-            Self::BottomSoldermaskHeight => config.bottom_soldermask_height_m = value,
-            Self::TopSoldermaskEr => config.top_soldermask_er = value,
-            Self::BottomSoldermaskEr => config.bottom_soldermask_er = value,
             Self::BarrelFillEr => config.barrel_fill_er = value,
         }
     }
@@ -250,12 +223,8 @@ impl ViaSearchParam {
         match self {
             Self::AntipadDiameter(i) => {
                 let min_inner = config
-                    .copper_layers
-                    .get(i)
-                    .and_then(|l| match l.kind {
-                        ViaLayerKind::Plane { pad_diameter_m, .. } => pad_diameter_m,
-                        ViaLayerKind::Pad { pad_diameter_m, .. } => Some(pad_diameter_m),
-                    })
+                    .copper_spec(i)
+                    .and_then(|s| s.pad_diameter_m)
                     .unwrap_or(config.barrel_diameter_m);
                 let lo = (min_inner + 0.03e-3).max(cur * 0.5);
                 let hi = (cur * 3.0).min(max_d).max(lo + 0.05e-3);
@@ -263,36 +232,26 @@ impl ViaSearchParam {
             }
             Self::PadDiameter(i) => {
                 let min_d = config.barrel_diameter_m;
-                let max_clear = config
-                    .copper_layers
-                    .get(i)
-                    .and_then(|l| match l.kind {
-                        ViaLayerKind::Plane {
-                            antipad_diameter_m, ..
-                        } => Some(antipad_diameter_m - 0.03e-3),
-                        ViaLayerKind::Pad {
-                            antipad_diameter_m, ..
-                        } => antipad_diameter_m.map(|da| da - 0.03e-3),
-                    })
-                    .unwrap_or(max_d);
+                let max_clear = if config.stackup.layers.get(i).is_some_and(|l| l.is_plane()) {
+                    config
+                        .copper_spec(i)
+                        .map_or(max_d, |s| s.antipad_diameter_m - 0.03e-3)
+                } else {
+                    max_d
+                };
                 let lo = min_d.max(cur * 0.5);
                 let hi = (cur * 2.5).min(max_clear).max(lo + 0.02e-3);
                 (lo, hi)
             }
             Self::BarrelDiameter => {
                 let mut upper = max_d;
-                for l in &config.copper_layers {
-                    match l.kind {
-                        ViaLayerKind::Pad { pad_diameter_m, .. } => {
-                            upper = upper.min(pad_diameter_m);
+                for (ord, &layer_idx) in config.copper_layer_indices().iter().enumerate() {
+                    if let Some(spec) = config.copper_specs.get(ord) {
+                        if let Some(dp) = spec.pad_diameter_m {
+                            upper = upper.min(dp);
                         }
-                        ViaLayerKind::Plane {
-                            antipad_diameter_m,
-                            pad_diameter_m,
-                        } => {
-                            upper = upper.min(
-                                pad_diameter_m.unwrap_or(antipad_diameter_m - 0.03e-3),
-                            );
+                        if config.stackup.layers[layer_idx].is_plane() {
+                            upper = upper.min(spec.antipad_diameter_m - 0.03e-3);
                         }
                     }
                 }
@@ -300,48 +259,45 @@ impl ViaSearchParam {
                 let hi = upper.min(cur * 2.5).max(lo + 0.02e-3);
                 (lo, hi)
             }
-            Self::DielectricHeight(_) => ((cur * 0.3).max(0.02e-3), (cur * 3.0).min(3.0e-3)),
-            Self::TopSoldermaskHeight | Self::BottomSoldermaskHeight => (0.005e-3, 0.15e-3),
-            Self::DielectricEr(_)
-            | Self::TopSoldermaskEr
-            | Self::BottomSoldermaskEr
-            | Self::BarrelFillEr => (1.5, 12.0),
+            Self::LayerThickness(i) => {
+                let is_mask = matches!(
+                    config.stackup.layers.get(i).map(|l| &l.kind),
+                    Some(StackupLayerKind::Dielectric {
+                        kind: DielectricKind::SolderMask,
+                        ..
+                    })
+                );
+                if is_mask {
+                    (0.005e-3, 0.15e-3)
+                } else {
+                    ((cur * 0.3).max(0.02e-3), (cur * 3.0).min(3.0e-3))
+                }
+            }
+            Self::LayerEpsilonR(_) | Self::BarrelFillEr => (1.5, 12.0),
         }
     }
 
     pub const fn default_monotonicity(self, target: ViaSearchTarget) -> Monotonicity {
         match (self, target) {
-            // Larger antipad -> lower capacitance -> higher Z0
             (Self::AntipadDiameter(_), ViaSearchTarget::Z0) => Monotonicity::Increasing,
             (Self::AntipadDiameter(_), ViaSearchTarget::CapacitanceFf) => Monotonicity::Decreasing,
 
-            // Larger pad -> higher capacitance -> lower Z0
             (Self::PadDiameter(_), ViaSearchTarget::Z0) => Monotonicity::Decreasing,
             (Self::PadDiameter(_), ViaSearchTarget::CapacitanceFf) => Monotonicity::Increasing,
 
-            // Larger barrel -> higher C and lower L -> lower Z0
             (Self::BarrelDiameter, ViaSearchTarget::Z0) => Monotonicity::Decreasing,
             (Self::BarrelDiameter, ViaSearchTarget::CapacitanceFf) => Monotonicity::Increasing,
             (Self::BarrelDiameter, ViaSearchTarget::InductancePh) => Monotonicity::Decreasing,
 
-            // Higher dielectric constant -> higher C & eps_eff -> lower Z0
+            (Self::LayerEpsilonR(_) | Self::BarrelFillEr, ViaSearchTarget::Z0) => {
+                Monotonicity::Decreasing
+            }
             (
-                Self::DielectricEr(_)
-                | Self::TopSoldermaskEr
-                | Self::BottomSoldermaskEr
-                | Self::BarrelFillEr,
-                ViaSearchTarget::Z0,
-            ) => Monotonicity::Decreasing,
-            (
-                Self::DielectricEr(_)
-                | Self::TopSoldermaskEr
-                | Self::BottomSoldermaskEr
-                | Self::BarrelFillEr,
+                Self::LayerEpsilonR(_) | Self::BarrelFillEr,
                 ViaSearchTarget::CapacitanceFf | ViaSearchTarget::EpsEff,
             ) => Monotonicity::Increasing,
 
-            // Taller dielectric -> higher L -> typically higher Z0
-            (Self::DielectricHeight(_), ViaSearchTarget::InductancePh) => Monotonicity::Increasing,
+            (Self::LayerThickness(_), ViaSearchTarget::InductancePh) => Monotonicity::Increasing,
 
             _ => Monotonicity::AutoDetect,
         }
@@ -431,7 +387,8 @@ mod tests {
     fn antipad_search_hits_target_impedance_on_3layer_via() {
         let mut cfg = SingleEndedVia2dConfig::standard_3layer_fr4();
         cfg.resolution_m = 0.025e-3;
-        let param = ViaSearchParam::AntipadDiameter(1);
+        // L3 is the inner Ground plane in standard_3layer_fr4()
+        let param = ViaSearchParam::AntipadDiameter(3);
         let target_z0 = 50.0;
         let spec = ViaParametricSearchSpec {
             param,

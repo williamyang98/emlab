@@ -6,6 +6,7 @@
 use std::f64::consts::PI;
 
 use gpu_common::GpuContext;
+use pcb_stackup::{DielectricKind, StackupLayerKind};
 pub use rf_math::{
     DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch,
 };
@@ -97,10 +98,8 @@ pub enum ViaSearchParam {
     BarrelRadius,
     RodRadius,
     AntipadRadius,
-    CoreEpsilonR,
-    PrepregEpsilonR,
-    CoreThickness,
-    PrepregThickness,
+    LayerThickness(usize),
+    LayerEpsilonR(usize),
 }
 
 impl ViaSearchParam {
@@ -118,35 +117,57 @@ impl ViaSearchParam {
             params.push(Self::BarrelRadius);
         }
         params.push(Self::AntipadRadius);
-        params.push(Self::CoreEpsilonR);
-        params.push(Self::PrepregEpsilonR);
-        params.push(Self::CoreThickness);
-        params.push(Self::PrepregThickness);
+        for (i, layer) in config.stackup.layers.iter().enumerate() {
+            if layer.is_dielectric() {
+                params.push(Self::LayerThickness(i));
+                params.push(Self::LayerEpsilonR(i));
+            }
+        }
         params
     }
 
-    pub fn label(self) -> &'static str {
+    pub fn label(self, config: &ViaConfig) -> String {
         match self {
-            Self::ViaPitch => "Via pitch P",
-            Self::TraceGap => "Trace gap S",
-            Self::CageRadius => "Cage radius Rc",
-            Self::BarrelRadius => "Barrel radius Rb",
-            Self::RodRadius => "Stitching rod radius Rr",
-            Self::AntipadRadius => "Antipad radius Ra",
-            Self::CoreEpsilonR => "Core εr",
-            Self::PrepregEpsilonR => "Prepreg εr",
-            Self::CoreThickness => "Core height Hc",
-            Self::PrepregThickness => "Prepreg height Hp",
+            Self::ViaPitch => "Via pitch P".to_owned(),
+            Self::TraceGap => "Trace gap S".to_owned(),
+            Self::CageRadius => "Cage radius Rc".to_owned(),
+            Self::BarrelRadius => "Barrel radius Rb".to_owned(),
+            Self::RodRadius => "Stitching rod radius Rr".to_owned(),
+            Self::AntipadRadius => "Antipad radius Ra".to_owned(),
+            Self::LayerThickness(idx) => {
+                let name = config
+                    .stackup
+                    .layers
+                    .get(idx)
+                    .map_or("Dielectric", |l| l.name.as_str());
+                let di = config
+                    .stackup
+                    .dielectric_symbol_index(idx)
+                    .unwrap_or(idx);
+                format!("{name} Height H{di}")
+            }
+            Self::LayerEpsilonR(idx) => {
+                let name = config
+                    .stackup
+                    .layers
+                    .get(idx)
+                    .map_or("Dielectric", |l| l.name.as_str());
+                let di = config
+                    .stackup
+                    .dielectric_symbol_index(idx)
+                    .unwrap_or(idx);
+                format!("{name} ER{di}")
+            }
         }
     }
 
     pub fn is_length(self) -> bool {
-        !matches!(self, Self::CoreEpsilonR | Self::PrepregEpsilonR)
+        !matches!(self, Self::LayerEpsilonR(_))
     }
 
     pub fn domain_space(self) -> DomainSpace {
         match self {
-            Self::CoreEpsilonR | Self::PrepregEpsilonR => DomainSpace::Linear,
+            Self::LayerEpsilonR(_) => DomainSpace::Linear,
             _ => DomainSpace::Log,
         }
     }
@@ -159,10 +180,12 @@ impl ViaSearchParam {
             Self::BarrelRadius => Some(config.barrel_radius_m),
             Self::RodRadius => config.stitching.map(|c| c.rod_radius_m),
             Self::AntipadRadius => Some(config.antipad_radius_m),
-            Self::CoreEpsilonR => Some(f64::from(config.core_er)),
-            Self::PrepregEpsilonR => Some(f64::from(config.prepreg_er)),
-            Self::CoreThickness => Some(config.core_thickness_m),
-            Self::PrepregThickness => Some(config.prepreg_thickness_m),
+            Self::LayerThickness(i) => config.stackup.layers.get(i).map(|l| l.thickness_m),
+            Self::LayerEpsilonR(i) => config
+                .stackup
+                .layers
+                .get(i)
+                .and_then(|l| l.epsilon_r().map(f64::from)),
         }
     }
 
@@ -190,10 +213,18 @@ impl ViaSearchParam {
                 }
             }
             Self::AntipadRadius => config.antipad_radius_m = value,
-            Self::CoreEpsilonR => config.core_er = value as f32,
-            Self::PrepregEpsilonR => config.prepreg_er = value as f32,
-            Self::CoreThickness => config.core_thickness_m = value,
-            Self::PrepregThickness => config.prepreg_thickness_m = value,
+            Self::LayerThickness(i) => {
+                if let Some(l) = config.stackup.layers.get_mut(i) {
+                    l.thickness_m = value;
+                }
+            }
+            Self::LayerEpsilonR(i) => {
+                if let Some(l) = config.stackup.layers.get_mut(i)
+                    && let StackupLayerKind::Dielectric { epsilon_r, .. } = &mut l.kind
+                {
+                    *epsilon_r = value as f32;
+                }
+            }
         }
     }
 
@@ -261,8 +292,7 @@ impl ViaSearchParam {
                         by_barrel
                             .min(by_antipad)
                             .min(by_neigh)
-                            .min(0.5e-3)
-                            .max(0.08e-3)
+                            .clamp(0.08e-3, 0.5e-3)
                     }
                     None => 0.4e-3,
                 };
@@ -276,9 +306,21 @@ impl ViaSearchParam {
                     .min(2.5e-3);
                 (lo, hi.max(lo + 0.1e-3))
             }
-            Self::CoreEpsilonR | Self::PrepregEpsilonR => (1.5, 12.0),
-            Self::CoreThickness => ((cur * 0.35).max(0.4e-3), (cur * 2.0).min(6.0e-3)),
-            Self::PrepregThickness => ((cur * 0.35).max(0.1e-3), (cur * 2.5).min(2.0e-3)),
+            Self::LayerEpsilonR(_) => (1.5, 12.0),
+            Self::LayerThickness(i) => {
+                let is_mask = matches!(
+                    config.stackup.layers.get(i).map(|l| &l.kind),
+                    Some(StackupLayerKind::Dielectric {
+                        kind: DielectricKind::SolderMask,
+                        ..
+                    })
+                );
+                if is_mask {
+                    (0.005e-3, 0.2e-3)
+                } else {
+                    ((cur * 0.35).max(0.1e-3), (cur * 2.5).min(6.0e-3))
+                }
+            }
         }
     }
 
@@ -288,7 +330,7 @@ impl ViaSearchParam {
             (Self::CageRadius, _) => Monotonicity::Increasing,
             (Self::BarrelRadius, _) => Monotonicity::Decreasing,
             (Self::RodRadius, _) => Monotonicity::Decreasing,
-            (Self::CoreEpsilonR, _) => Monotonicity::Decreasing,
+            (Self::LayerEpsilonR(_), _) => Monotonicity::Decreasing,
             (Self::AntipadRadius, ViaSearchTarget::TdrMinZ | ViaSearchTarget::TdrCoaxZ) => {
                 Monotonicity::Increasing
             }
@@ -344,7 +386,7 @@ pub fn solve_via_analytical(
             | ViaSearchParam::CageRadius
             | ViaSearchParam::BarrelRadius
             | ViaSearchParam::RodRadius
-            | ViaSearchParam::CoreEpsilonR
+            | ViaSearchParam::LayerEpsilonR(_)
     ) {
         return None;
     }

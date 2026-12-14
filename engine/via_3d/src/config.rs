@@ -9,6 +9,7 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
 };
 use gpu_common::primitives::Axis3D;
+use pcb_stackup::{DielectricKind, DielectricSummary, PcbStackup, StackupLayerKind};
 use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_cage_impedance_2d, coupled_microstrip_kirschning_jensen,
@@ -97,12 +98,18 @@ pub struct TransitionMarker {
     pub distance_m: f64,
 }
 
-fn substrate_material(label: &'static str, epsilon_r: f32) -> Material {
-    Material::dielectric(label, epsilon_r, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45])
+fn substrate_material(label: &str, epsilon_r: f32, kind: DielectricKind, stripe_idx: usize) -> Material {
+    let color = match kind {
+        DielectricKind::Dielectric if stripe_idx.is_multiple_of(2) => [0.16, 0.45, 0.24, 0.45],
+        DielectricKind::Dielectric => [0.22, 0.54, 0.30, 0.42],
+        DielectricKind::SolderMask => [0.08, 0.48, 0.20, 0.40],
+    };
+    Material::dielectric(label, epsilon_r, 0.0, 1.0, color)
 }
 
-/// Complete physical and solver descriptor for a 4-layer microstrip-to-via-to-microstrip
-/// transition (L1 top microstrip → via through L2/L3 reference planes → L4 bottom microstrip).
+/// Complete physical and solver descriptor for a 3D multi-layer microstrip-to-via-to-microstrip
+/// transition backed by [`PcbStackup`] (top entry microstrip → via through inner ground plane(s) →
+/// bottom exit microstrip).
 ///
 /// Designed as the stable front-end of the pipeline:
 /// `ViaConfig::validate()` + `ViaConfig::build()` → [`ContinuousScene`].
@@ -110,15 +117,8 @@ fn substrate_material(label: &'static str, epsilon_r: f32) -> Material {
 pub struct ViaConfig {
     /// Single-ended or differential via pair topology.
     pub topology: ViaTopology,
-    /// Dielectric thickness between each outer layer (`L1`/`L4`) and its adjacent ground plane
-    /// (`L2`/`L3`), in metres.
-    pub prepreg_thickness_m: f64,
-    /// Dielectric thickness between the two inner ground planes (`L2` and `L3`), in metres.
-    pub core_thickness_m: f64,
-    /// Relative permittivity of the outer prepreg layers.
-    pub prepreg_er: f32,
-    /// Relative permittivity of the inner core layer.
-    pub core_er: f32,
+    /// Ordered top-to-bottom PCB stackup (`Copper: Signal/Ground`, `Dielectric`, surface `SolderMask`).
+    pub stackup: PcbStackup,
 
     /// Radius of the signal via barrel (metres).
     pub barrel_radius_m: f64,
@@ -172,10 +172,7 @@ impl ViaConfig {
     pub fn coax_4layer(resolution_m: f64) -> Self {
         Self {
             topology: ViaTopology::SingleEnded,
-            prepreg_thickness_m: 0.4e-3,
-            core_thickness_m: 3.2e-3,
-            prepreg_er: 4.4,
-            core_er: 4.4,
+            stackup: PcbStackup::standard_4layer(0.4e-3, 4.4, 3.2e-3, 4.4, 0.0),
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
             pad_thickness_m: 0.05e-3,
@@ -216,10 +213,7 @@ impl ViaConfig {
                 via_pitch_m: 1.0e-3,
                 trace_gap_m: 0.25e-3,
             },
-            prepreg_thickness_m: 0.4e-3,
-            core_thickness_m: 3.2e-3,
-            prepreg_er: 4.4,
-            core_er: 4.4,
+            stackup: PcbStackup::standard_4layer(0.4e-3, 4.4, 3.2e-3, 4.4, 0.0),
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.7e-3,
             pad_thickness_m: 0.05e-3,
@@ -401,19 +395,115 @@ impl ViaConfig {
         self.pad_thickness_m.max(self.z_step_m())
     }
 
-    /// `z` coordinates of the four copper layers, bottom to top: `[L4, L3, L2, L1]`.
+    /// Top-most `Signal` copper layer index in `self.stackup.layers` (Port 1 entry microstrip).
+    pub fn entry_signal_idx(&self) -> Option<usize> {
+        self.stackup.signal_layer_indices().first().copied()
+    }
+
+    /// Bottom-most `Signal` copper layer index in `self.stackup.layers` (Port 2 exit microstrip).
+    /// Returns `None` if fewer than 2 `Signal` layers exist.
+    pub fn exit_signal_idx(&self) -> Option<usize> {
+        let sigs = self.stackup.signal_layer_indices();
+        (sigs.len() >= 2).then(|| *sigs.last().unwrap())
+    }
+
+    /// All `Ground` (`Plane`) copper layer indices strictly between `entry_signal_idx` and
+    /// `exit_signal_idx`, ordered top-to-bottom.
+    pub fn inner_plane_indices(&self) -> Vec<usize> {
+        let (Some(entry), Some(exit)) = (self.entry_signal_idx(), self.exit_signal_idx()) else {
+            return Vec::new();
+        };
+        ((entry + 1)..exit)
+            .filter(|&i| self.stackup.layers[i].is_plane())
+            .collect()
+    }
+
+    /// Shifted `z` spans `(z_lo, z_hi)` for every layer in `self.stackup.layers`, with the bottom
+    /// of `exit_signal_idx` sitting at `z = 0.0`.
+    pub fn layer_z_spans(&self) -> Option<Vec<(f64, f64)>> {
+        let exit = self.exit_signal_idx()?;
+        let raw = self.stackup.z_spans_from_bottom();
+        let z_ref = raw[exit].0;
+        Some(raw.into_iter().map(|(a, b)| (a - z_ref, b - z_ref)).collect())
+    }
+
+    /// Dielectric summary between the top entry signal layer and the highest inner ground plane.
+    pub fn top_prepreg_summary(&self) -> Option<DielectricSummary> {
+        let entry = self.entry_signal_idx()?;
+        let planes = self.inner_plane_indices();
+        let top_plane = *planes.first()?;
+        self.stackup.dielectric_between(entry, top_plane)
+    }
+
+    /// Dielectric summary between the lowest inner ground plane and the bottom exit signal layer.
+    pub fn bot_prepreg_summary(&self) -> Option<DielectricSummary> {
+        let exit = self.exit_signal_idx()?;
+        let planes = self.inner_plane_indices();
+        let bot_plane = *planes.last()?;
+        self.stackup.dielectric_between(bot_plane, exit)
+    }
+
+    /// Dielectric summary across the core between the highest and lowest inner ground planes.
+    pub fn core_summary(&self) -> Option<DielectricSummary> {
+        let planes = self.inner_plane_indices();
+        if planes.len() < 2 {
+            return None;
+        }
+        self.stackup
+            .dielectric_between(*planes.first().unwrap(), *planes.last().unwrap())
+    }
+
+    /// Effective outer prepreg thickness (between top entry signal and top-most inner ground plane).
+    pub fn prepreg_thickness_m(&self) -> f64 {
+        self.top_prepreg_summary()
+            .map_or(0.4e-3, |d| d.total_thickness_m)
+    }
+
+    /// Effective outer prepreg relative permittivity.
+    pub fn prepreg_er(&self) -> f32 {
+        self.top_prepreg_summary()
+            .map_or(4.4, |d| d.effective_er as f32)
+    }
+
+    /// Total core dielectric thickness between top-most and bottom-most inner ground planes.
+    pub fn core_thickness_m(&self) -> f64 {
+        self.core_summary()
+            .map_or(3.2e-3, |d| d.total_thickness_m)
+    }
+
+    /// Effective core relative permittivity between top-most and bottom-most inner ground planes.
+    pub fn core_er(&self) -> f32 {
+        self.core_summary().map_or(4.4, |d| d.effective_er as f32)
+    }
+
+    /// `z` coordinates of `[exit_signal, bottom_plane, top_plane, entry_signal]`, bottom to top.
     pub fn layers_z(&self) -> [f64; 4] {
-        let (h, c) = (self.prepreg_thickness_m, self.core_thickness_m);
+        if let (Some(spans), Some(entry), Some(exit)) = (
+            self.layer_z_spans(),
+            self.entry_signal_idx(),
+            self.exit_signal_idx(),
+        ) {
+            let planes = self.inner_plane_indices();
+            if planes.len() >= 2 {
+                let top_p = *planes.first().unwrap();
+                let bot_p = *planes.last().unwrap();
+                return [
+                    spans[exit].0,
+                    spans[bot_p].0,
+                    spans[top_p].1,
+                    spans[entry].1,
+                ];
+            }
+        }
+        let (h, c) = (self.prepreg_thickness_m(), self.core_thickness_m());
         [0.0, h, h + c, 2.0 * h + c]
     }
 
     /// The coaxial section's two measurement planes, a quarter of the core in from each ground.
     pub fn coax_planes_z(&self) -> [f64; 2] {
-        let [_, l3, _, _] = self.layers_z();
-        [
-            l3 + 0.25 * self.core_thickness_m,
-            l3 + 0.75 * self.core_thickness_m,
-        ]
+        let [_, l3, l2, _] = self.layers_z();
+        let c = (l2 - l3).max(1e-9);
+        [l3 + 0.25 * c, l3 + 0.75 * c]
     }
 
     pub fn port1_x_m(&self) -> f64 {
@@ -439,7 +529,7 @@ impl ViaConfig {
     /// Cutoff of the first higher parallel-plate mode between `L2` and `L3`:
     /// `c / (2 * h_core * sqrt(core_er))`.
     pub fn core_cutoff_hz(&self) -> f64 {
-        C0_SI / (2.0 * self.core_thickness_m * f64::from(self.core_er).sqrt())
+        C0_SI / (2.0 * self.core_thickness_m() * f64::from(self.core_er()).sqrt())
     }
 
     /// Resolved microstrip trace width (metres), either solved for target impedance or fixed.
@@ -448,16 +538,16 @@ impl ViaConfig {
             TraceWidth::AutoTargetOhms(z_target) => match self.topology {
                 ViaTopology::SingleEnded => microstrip_width_for_z0(
                     z_target,
-                    self.prepreg_thickness_m,
-                    f64::from(self.prepreg_er),
+                    self.prepreg_thickness_m(),
+                    f64::from(self.prepreg_er()),
                     0.0,
                 ),
                 ViaTopology::Differential { trace_gap_m, .. } => {
                     coupled_microstrip_width_for_zdiff(
                         z_target,
                         trace_gap_m,
-                        self.prepreg_thickness_m,
-                        f64::from(self.prepreg_er),
+                        self.prepreg_thickness_m(),
+                        f64::from(self.prepreg_er()),
                         0.0,
                     )
                 }
@@ -475,7 +565,12 @@ impl ViaConfig {
     /// Hammerstad–Jensen analytical parameters of the outer microstrips (single-ended).
     pub fn microstrip_analytics(&self) -> Result<MicrostripAnalytics, String> {
         let w = self.resolved_trace_width_m()?;
-        microstrip_hammerstad_jensen(w, self.prepreg_thickness_m, f64::from(self.prepreg_er), 0.0)
+        microstrip_hammerstad_jensen(
+            w,
+            self.prepreg_thickness_m(),
+            f64::from(self.prepreg_er()),
+            0.0,
+        )
     }
 
     /// Kirschning–Jensen analytical parameters of the outer edge-coupled differential microstrips
@@ -491,8 +586,8 @@ impl ViaConfig {
         Some(coupled_microstrip_kirschning_jensen(
             w,
             trace_gap_m,
-            self.prepreg_thickness_m,
-            f64::from(self.prepreg_er),
+            self.prepreg_thickness_m(),
+            f64::from(self.prepreg_er()),
             0.0,
         ))
     }
@@ -520,7 +615,7 @@ impl ViaConfig {
                     cage.cage_radius_m,
                     cage.rod_radius_m,
                     cage.count,
-                    f64::from(self.core_er),
+                    f64::from(self.core_er()),
                     64,
                 ))
             }
@@ -543,7 +638,7 @@ impl ViaConfig {
             via_pitch_m,
             &rods,
             rod_r,
-            f64::from(self.core_er),
+            f64::from(self.core_er()),
             32,
         ))
     }
@@ -559,7 +654,7 @@ impl ViaConfig {
             cage.cage_radius_m,
             cage.rod_radius_m,
             cage.count,
-            f64::from(self.core_er),
+            f64::from(self.core_er()),
         ))
     }
 
@@ -579,7 +674,7 @@ impl ViaConfig {
 
     /// Allowed relative error of the microstrips' TDR level against Hammerstad–Jensen.
     pub fn microstrip_tolerance(&self) -> f64 {
-        let cells = self.prepreg_thickness_m / self.z_step_m();
+        let cells = self.prepreg_thickness_m() / self.z_step_m();
         if cells >= 8.0 {
             0.05
         } else if cells >= 4.0 {
@@ -619,8 +714,17 @@ impl ViaConfig {
                 self.coupled_microstrip_analytics().unwrap()?.vp_odd_m_s
             }
         };
-        let v_prepreg = C0_SI / f64::from(self.prepreg_er).sqrt();
-        let v_core = C0_SI / f64::from(self.core_er).sqrt();
+        let top_h = self.prepreg_thickness_m();
+        let bot_h = self
+            .bot_prepreg_summary()
+            .map_or(top_h, |d| d.total_thickness_m);
+        let bot_er = self
+            .bot_prepreg_summary()
+            .map_or(self.prepreg_er(), |d| d.effective_er as f32);
+        let core_h = self.core_thickness_m();
+        let v_prepreg_top = C0_SI / f64::from(self.prepreg_er()).sqrt();
+        let v_prepreg_bot = C0_SI / f64::from(bot_er).sqrt();
+        let v_core = C0_SI / f64::from(self.core_er()).sqrt();
         let dogbone_extra = self.dogbone_dx_m()? * (2f64.sqrt() - 1.0);
         let entry_path = self.entry_length_m + dogbone_extra;
         let exit_path = self.exit_length_m + dogbone_extra;
@@ -633,18 +737,18 @@ impl ViaConfig {
             ),
             (
                 "Via → coaxial section (L2)",
-                2.0 * self.prepreg_thickness_m / v_prepreg,
-                self.prepreg_thickness_m,
+                2.0 * top_h / v_prepreg_top,
+                top_h,
             ),
             (
                 "Coaxial section → via (L3)",
-                2.0 * self.core_thickness_m / v_core,
-                self.core_thickness_m,
+                2.0 * core_h / v_core,
+                core_h,
             ),
             (
                 "Via (bottom pad) → microstrip",
-                2.0 * self.prepreg_thickness_m / v_prepreg,
-                self.prepreg_thickness_m,
+                2.0 * bot_h / v_prepreg_bot,
+                bot_h,
             ),
             (
                 "Microstrip → port 2",
@@ -698,9 +802,30 @@ impl ViaConfig {
 
     /// Validates all physical and numerical invariants of this via configuration.
     pub fn validate(&self) -> Result<(), String> {
+        self.stackup.validate()?;
+        if self.entry_signal_idx().is_none() || self.exit_signal_idx().is_none() {
+            return Err(
+                "3D via stackup requires at least two Signal copper layers (entry and exit)"
+                    .to_owned(),
+            );
+        }
+        if self.inner_plane_indices().len() < 2 {
+            return Err(
+                "3D via stackup requires at least two Ground plane layers between entry and exit Signal layers"
+                    .to_owned(),
+            );
+        }
+        if self.top_prepreg_summary().is_none()
+            || self.core_summary().is_none()
+            || self.bot_prepreg_summary().is_none()
+        {
+            return Err(
+                "3D via stackup requires dielectric layers separating signal and ground layers"
+                    .to_owned(),
+            );
+        }
+
         let positive_checks = [
-            ("prepreg_thickness_m", self.prepreg_thickness_m),
-            ("core_thickness_m", self.core_thickness_m),
             ("barrel_radius_m", self.barrel_radius_m),
             ("pad_diameter_m", self.pad_diameter_m),
             ("pad_thickness_m", self.pad_thickness_m),
@@ -720,12 +845,6 @@ impl ViaConfig {
             if !v.is_finite() || v <= 0.0 {
                 return Err(format!("{name} must be finite and positive (got {v})"));
             }
-        }
-        if !self.prepreg_er.is_finite() || self.prepreg_er < 1.0 {
-            return Err(format!("prepreg_er must be >= 1.0 (got {})", self.prepreg_er));
-        }
-        if !self.core_er.is_finite() || self.core_er < 1.0 {
-            return Err(format!("core_er must be >= 1.0 (got {})", self.core_er));
         }
         if self.antipad_radius_m <= self.barrel_radius_m {
             return Err("antipad_radius_m must be larger than barrel_radius_m".to_owned());
@@ -854,6 +973,10 @@ impl ViaConfig {
     pub fn build(&self) -> Result<ContinuousScene, String> {
         self.validate()?;
 
+        let spans = self
+            .layer_z_spans()
+            .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;
+        let planes = self.inner_plane_indices();
         let [l4, l3, l2, l1] = self.layers_z();
         let (bx, by) = (self.board_length_m(), self.board_width_m);
         let (vx, yc) = self.via_centre();
@@ -864,41 +987,51 @@ impl ViaConfig {
         let dogbone_dx = self.dogbone_dx_m()?;
         let mut scene = ContinuousScene::new();
 
-        if (self.prepreg_er - self.core_er).abs() < 1e-6 {
-            let id = scene.add(
-                substrate_material("Substrate", self.prepreg_er),
-                Shape::cuboid([0.0, 0.0, l4], [bx, by, l1]),
-            );
-            scene.label(id, "substrate");
-        } else {
-            let bot = scene.add(
-                substrate_material("Prepreg (Bottom)", self.prepreg_er),
-                Shape::cuboid([0.0, 0.0, l4], [bx, by, l3]),
-            );
-            scene.label(bot, "prepreg_bottom");
-            let core = scene.add(
-                substrate_material("Core", self.core_er),
-                Shape::cuboid([0.0, 0.0, l3], [bx, by, l2]),
-            );
-            scene.label(core, "core");
-            let top = scene.add(
-                substrate_material("Prepreg (Top)", self.prepreg_er),
-                Shape::cuboid([0.0, 0.0, l2], [bx, by, l1]),
-            );
-            scene.label(top, "prepreg_top");
+        // 1. Dielectric and optional surface soldermask layers across the full stackup.
+        let mut diel_stripe = 0usize;
+        for (idx, layer) in self.stackup.layers.iter().enumerate() {
+            let StackupLayerKind::Dielectric {
+                epsilon_r, kind, ..
+            } = layer.kind
+            else {
+                continue;
+            };
+            let (z0, z1) = spans[idx];
+            let stripe = diel_stripe;
+            if kind == DielectricKind::Dielectric {
+                diel_stripe += 1;
+            }
+            if z1 > z0 {
+                let id = scene.add(
+                    substrate_material(&layer.name, epsilon_r, kind, stripe),
+                    Shape::cuboid([0.0, 0.0, z0], [bx, by, z1]),
+                );
+                scene.label(id, format!("diel_L{idx}"));
+            }
         }
 
-        // Antipad carve height straddles each ground sheet without touching any other copper layer.
-        // In differential mode, carving a cylinder around each barrel produces a figure-8 / oval
-        // shared antipad automatically.
-        let antipad_h = 2.0 * self.prepreg_thickness_m.min(0.5 * self.core_thickness_m);
-        for (z, name) in [(l3, "ground_l3"), (l2, "ground_l2")] {
+        // 2. Inner reference ground planes + antipad cutouts (all Plane layers between entry & exit).
+        let antipad_h = 2.0
+            * self
+                .prepreg_thickness_m()
+                .min(0.5 * self.core_thickness_m());
+        for (ord, &plane_idx) in planes.iter().enumerate() {
+            let z = 0.5 * (spans[plane_idx].0 + spans[plane_idx].1);
+            let name = format!("ground_L{plane_idx}");
             let id = scene.add(Material::pec(), Shape::sheet_xy(z, (0.0, bx), (0.0, by)));
-            scene.label(id, name);
+            scene.label(id, name.clone());
+            // Clamp antipad carve height so it never reaches adjacent copper layers
+            let local_h = antipad_h.min(
+                self.stackup
+                    .layers
+                    .get(plane_idx.saturating_sub(1))
+                    .map_or(antipad_h, |l| l.thickness_m),
+            );
+            let _ = ord;
             for (idx, &(cx, cy)) in barrels.iter().enumerate() {
                 let id = scene.remove_from(
                     Material::pec(),
-                    Shape::cylinder(Axis3D::Z, [cx, cy, z], self.antipad_radius_m, antipad_h),
+                    Shape::cylinder(Axis3D::Z, [cx, cy, z], self.antipad_radius_m, local_h),
                 );
                 let suffix = if barrels.len() == 1 {
                     String::new()
@@ -1121,12 +1254,12 @@ impl ViaConfig {
 
         let r = self.resolution_m;
         let rz = self.z_step_m();
-        let max_er = f64::from(self.prepreg_er.max(self.core_er));
+        let max_er = f64::from(self.stackup.max_epsilon_r());
         let n = max_er.sqrt();
         let at_resolution = C0_SI / (self.f_max_hz * n * r);
         let [l4, l3, l2, l1] = self.layers_z();
         let (vx, yc) = self.via_centre();
-        let reach = self.prepreg_thickness_m;
+        let reach = self.prepreg_thickness_m();
         let w = self.resolved_trace_width_m()?;
         let half_w = 0.5 * w;
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
@@ -1173,7 +1306,7 @@ impl ViaConfig {
             mesher = mesher.max_step(span(Axis3D::X, x - reach, x + reach), Axis3D::X, r);
         }
         mesher.snap_tolerance = 0.4 * r;
-        let pml_er_eff = 0.5 * (self.prepreg_er + 1.0);
+        let pml_er_eff = 0.5 * (self.prepreg_er() + 1.0);
         Ok(mesher
             .pml(10)
             .thirds_rule(true)

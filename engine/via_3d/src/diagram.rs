@@ -7,7 +7,7 @@
 use std::f64::consts::PI;
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
-use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
+use pcb_stackup::{DielectricKind, LengthUnit, StackupLayerKind, ui::PcbMaterialPalette};
 use visualiser_ui::ui::Palette;
 
 use crate::{ViaConfig, ViaTopology};
@@ -413,23 +413,53 @@ pub fn via_side_diagram_ui(
         return;
     }
 
-    // Proportional schematic layer heights: L1, Top Prepreg, L2, Core, L3, Bot Prepreg, L4
-    let cu_h = 8.0_f32;
-    let prep_w = ((config.prepreg_thickness_m * 1e3) as f32).clamp(0.15, 1.5);
-    let core_w = ((config.core_thickness_m * 1e3) as f32).clamp(0.4, 4.0);
-    let diel_avail = (board.height() - 4.0 * cu_h).max(40.0);
-    let total_diel = (2.0 * prep_w + core_w).max(0.1);
-    let prep_h = (diel_avail * (prep_w / total_diel)).clamp(18.0, diel_avail * 0.30);
-    let core_h = (diel_avail - 2.0 * prep_h).max(28.0);
+    // Dynamic top-to-bottom visual band heights for arbitrary N-layer `config.stackup.layers`.
+    let n_layers = config.stackup.layers.len();
+    if n_layers == 0 {
+        return;
+    }
+    let bands: Vec<(usize, f64, f32)> = config
+        .stackup
+        .layers
+        .iter()
+        .enumerate()
+        .map(|(idx, layer)| {
+            let (phys, min_h) = match layer.kind {
+                StackupLayerKind::Copper { .. } => (0.04e-3_f64, 8.0_f32),
+                StackupLayerKind::Dielectric {
+                    kind: DielectricKind::SolderMask,
+                    ..
+                } => (layer.thickness_m.clamp(0.01e-3, 0.2e-3), 12.0_f32),
+                StackupLayerKind::Dielectric { .. } => {
+                    (layer.thickness_m.clamp(0.15e-3, 4.0e-3), 20.0_f32)
+                }
+            };
+            (idx, phys, min_h)
+        })
+        .collect();
 
-    let y_l1_top = board.top();
-    let y_l1_bot = y_l1_top + cu_h;
-    let y_l2_top = y_l1_bot + prep_h;
-    let y_l2_bot = y_l2_top + cu_h;
-    let y_l3_top = y_l2_bot + core_h;
-    let y_l3_bot = y_l3_top + cu_h;
-    let y_l4_top = y_l3_bot + prep_h;
-    let y_l4_bot = y_l4_top + cu_h;
+    let total_min_h: f32 = bands.iter().map(|b| b.2).sum();
+    let total_phys: f64 = bands.iter().map(|b| b.1).sum::<f64>().max(1e-9);
+    let extra_h = (board.height() - total_min_h).max(0.0);
+    let scale_down = if total_min_h > board.height() {
+        board.height() / total_min_h
+    } else {
+        1.0
+    };
+
+    let mut layer_ys: Vec<(f32, f32)> = Vec::with_capacity(n_layers);
+    let mut cur_y = board.top();
+    for &(_, phys, min_h) in &bands {
+        let h = min_h * scale_down + extra_h * (phys / total_phys) as f32;
+        layer_ys.push((cur_y, cur_y + h));
+        cur_y += h;
+    }
+
+    let entry_idx = config.entry_signal_idx();
+    let exit_idx = config.exit_signal_idx();
+    let planes = config.inner_plane_indices();
+    let y_barrel_top = entry_idx.map_or(board.top(), |i| layer_ys[i].0);
+    let y_barrel_bot = exit_idx.map_or(board.bottom(), |i| layer_ys[i].1);
 
     let cx = board.center().x;
     let half_p_m = 0.5 * config.via_pitch_m().unwrap_or(0.0);
@@ -450,23 +480,60 @@ pub fn via_side_diagram_ui(
     let ra_px = ((config.antipad_radius_m * px_per_m) as f32).clamp(rb_px + 5.0, board.width() * 0.34);
     let half_p_px = (half_p_m * px_per_m) as f32;
 
-    // 1. Dielectrics (Top Prepreg, Core, Bottom Prepreg)
-    let top_prep = Rect::from_min_max(Pos2::new(board.left(), y_l1_bot), Pos2::new(board.right(), y_l2_top));
-    let core_rect = Rect::from_min_max(Pos2::new(board.left(), y_l2_bot), Pos2::new(board.right(), y_l3_top));
-    let bot_prep = Rect::from_min_max(Pos2::new(board.left(), y_l3_bot), Pos2::new(board.right(), y_l4_top));
-    painter.rect_filled(top_prep, 0.0, prepreg_fill);
-    painter.rect_filled(core_rect, 0.0, core_fill);
-    painter.rect_filled(bot_prep, 0.0, prepreg_fill);
+    // 1. Dielectrics & optional surface soldermask bands + ER labels
+    let er_col = pcb.on_dielectric_text;
+    let mut diel_stripe = 0usize;
+    for (idx, layer) in config.stackup.layers.iter().enumerate() {
+        let (yt, yb) = layer_ys[idx];
+        let band = Rect::from_min_max(Pos2::new(board.left(), yt), Pos2::new(board.right(), yb));
+        match layer.kind {
+            StackupLayerKind::Dielectric {
+                epsilon_r, kind, ..
+            } => {
+                let di = config.stackup.dielectric_symbol_index(idx).unwrap_or(idx);
+                let er_lbl = if show_numeric {
+                    format!("εr {:.2}", epsilon_r)
+                } else {
+                    format!("ER{di}")
+                };
+                if kind == DielectricKind::SolderMask {
+                    painter.rect_filled(band, 0.0, pcb.soldermask);
+                    painter.text(
+                        Pos2::new(board.left() + 6.0, band.center().y),
+                        Align2::LEFT_CENTER,
+                        er_lbl,
+                        FontId::proportional(9.5),
+                        Color32::WHITE,
+                    );
+                } else {
+                    let fill = if diel_stripe.is_multiple_of(2) {
+                        prepreg_fill
+                    } else {
+                        core_fill
+                    };
+                    diel_stripe += 1;
+                    painter.rect_filled(band, 0.0, fill);
+                    painter.text(
+                        Pos2::new(board.left() + 6.0, band.center().y),
+                        Align2::LEFT_CENTER,
+                        er_lbl,
+                        FontId::proportional(10.0),
+                        er_col,
+                    );
+                }
+            }
+            StackupLayerKind::Copper { .. } => {
+                if Some(idx) != entry_idx && Some(idx) != exit_idx {
+                    painter.rect_filled(band, 0.0, antipad_fill);
+                }
+            }
+        }
+    }
 
-    // Fill antipad gaps on L2 and L3 with lighter resin fill so cutouts are unmistakable
-    let l2_band = Rect::from_min_max(Pos2::new(board.left(), y_l2_top), Pos2::new(board.right(), y_l2_bot));
-    let l3_band = Rect::from_min_max(Pos2::new(board.left(), y_l3_top), Pos2::new(board.right(), y_l3_bot));
-    painter.rect_filled(l2_band, 0.0, antipad_fill);
-    painter.rect_filled(l3_band, 0.0, antipad_fill);
-
-    // 2. L2 and L3 GND planes (with antipad cutout(s), using ground plane bronze-gold)
+    // 2. Inner GND planes (with antipad cutout(s), using ground plane bronze-gold)
     let outer_ra_px = (half_p_px + ra_px).min(board.width() * 0.42);
-    for (yt, yb) in [(y_l2_top, y_l2_bot), (y_l3_top, y_l3_bot)] {
+    for &p_idx in &planes {
+        let (yt, yb) = layer_ys[p_idx];
         let left_gnd = Rect::from_min_max(Pos2::new(board.left(), yt), Pos2::new(cx - outer_ra_px, yb));
         let right_gnd = Rect::from_min_max(Pos2::new(cx + outer_ra_px, yt), Pos2::new(board.right(), yb));
         for g in [left_gnd, right_gnd] {
@@ -475,7 +542,6 @@ pub fn via_side_diagram_ui(
                 painter.rect_stroke(g, 0.0, Stroke::new(0.9, cu_stroke), StrokeKind::Inside);
             }
         }
-        // In differential Y–Z view, if antipads don't overlap, draw the copper bridge between them
         if is_diff && half_p_px > ra_px + 1.5 {
             let mid_gnd = Rect::from_min_max(
                 Pos2::new(cx - (half_p_px - ra_px), yt),
@@ -486,43 +552,51 @@ pub fn via_side_diagram_ui(
         }
     }
 
-    // 3. L1 top & L4 bottom copper (traces + pads in X–Z, or twin pads in Y–Z)
-    if is_diff {
-        for side in [-1.0_f32, 1.0_f32] {
-            let bx = cx + side * half_p_px;
-            for (yt, yb) in [(y_l1_top, y_l1_bot), (y_l4_top, y_l4_bot)] {
-                let pad = Rect::from_min_max(Pos2::new(bx - pad_r_px, yt), Pos2::new(bx + pad_r_px, yb));
-                painter.rect_filled(pad, 0.5, cu_fill);
-                painter.rect_stroke(pad, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+    // 3. Entry & exit signal copper (traces + pads in X–Z, or twin pads in Y–Z)
+    if let (Some(e_idx), Some(x_idx)) = (entry_idx, exit_idx) {
+        let (y_e_top, y_e_bot) = layer_ys[e_idx];
+        let (y_x_top, y_x_bot) = layer_ys[x_idx];
+        if is_diff {
+            for side in [-1.0_f32, 1.0_f32] {
+                let bx = cx + side * half_p_px;
+                for (yt, yb) in [(y_e_top, y_e_bot), (y_x_top, y_x_bot)] {
+                    let pad = Rect::from_min_max(Pos2::new(bx - pad_r_px, yt), Pos2::new(bx + pad_r_px, yb));
+                    painter.rect_filled(pad, 0.5, cu_fill);
+                    painter.rect_stroke(pad, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+                }
             }
-        }
-    } else {
-        let l1_trace = Rect::from_min_max(Pos2::new(board.left(), y_l1_top), Pos2::new(cx + pad_r_px, y_l1_bot));
-        let l4_trace = Rect::from_min_max(Pos2::new(cx - pad_r_px, y_l4_top), Pos2::new(board.right(), y_l4_bot));
-        for tr in [l1_trace, l4_trace] {
-            painter.rect_filled(tr, 0.0, cu_fill);
-            painter.rect_stroke(tr, 0.0, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+        } else {
+            let l1_trace = Rect::from_min_max(Pos2::new(board.left(), y_e_top), Pos2::new(cx + pad_r_px, y_e_bot));
+            let l4_trace = Rect::from_min_max(Pos2::new(cx - pad_r_px, y_x_top), Pos2::new(board.right(), y_x_bot));
+            for tr in [l1_trace, l4_trace] {
+                painter.rect_filled(tr, 0.0, cu_fill);
+                painter.rect_stroke(tr, 0.0, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+            }
         }
     }
 
-    // 4. Stitching via rods (connecting L2 to L3 at outer ±(half_p + Rc))
+    // 4. Stitching via rods (connecting outermost inner ground planes at ±(half_p + Rc))
     let mut rc_outer_px: Option<f32> = None;
-    if let Some(cage) = config.stitching {
+    if let Some(cage) = config.stitching
+        && planes.len() >= 2
+    {
+        let y_p_top = layer_ys[*planes.first().unwrap()].0;
+        let y_p_bot = layer_ys[*planes.last().unwrap()].1;
         let rc_px = ((cage.cage_radius_m * px_per_m) as f32).clamp(rb_px + 6.0, board.width() * 0.44 - half_p_px);
         let rr_px = ((cage.rod_radius_m * px_per_m) as f32).clamp(2.5, 8.0);
         rc_outer_px = Some(half_p_px + rc_px);
         for side in [-1.0_f32, 1.0_f32] {
             let rx = cx + side * (half_p_px + rc_px);
             let rod = Rect::from_min_max(
-                Pos2::new(rx - rr_px, y_l2_top),
-                Pos2::new(rx + rr_px, y_l3_bot),
+                Pos2::new(rx - rr_px, y_p_top),
+                Pos2::new(rx + rr_px, y_p_bot),
             );
             painter.rect_filled(rod, 0.5, plane_fill);
             painter.rect_stroke(rod, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
         }
     }
 
-    // 5. Signal via barrel(s) (L1 through L4)
+    // 5. Signal via barrel(s) (entry through exit)
     let barrel_xs: Vec<(f32, Option<&'static str>)> = if is_diff {
         vec![(cx - half_p_px, Some("−")), (cx + half_p_px, Some("+"))]
     } else {
@@ -530,14 +604,14 @@ pub fn via_side_diagram_ui(
     };
     for (bx, sym) in barrel_xs {
         let barrel = Rect::from_min_max(
-            Pos2::new(bx - rb_px, y_l1_top),
-            Pos2::new(bx + rb_px, y_l4_bot),
+            Pos2::new(bx - rb_px, y_barrel_top),
+            Pos2::new(bx + rb_px, y_barrel_bot),
         );
         painter.rect_filled(barrel, 0.5, cu_fill);
         painter.rect_stroke(barrel, 0.5, Stroke::new(1.2, cu_stroke), StrokeKind::Inside);
         if let Some(s) = sym {
             painter.text(
-                Pos2::new(bx, y_l1_top - 4.0),
+                Pos2::new(bx, y_barrel_top - 4.0),
                 Align2::CENTER_BOTTOM,
                 s,
                 FontId::proportional(11.0),
@@ -546,47 +620,20 @@ pub fn via_side_diagram_ui(
         }
     }
 
-    // 6. Dielectric ER labels inside Prepreg and Core
-    let er_col = pcb.on_dielectric_text;
-    let erp_lbl = if show_numeric {
-        format!("εr {:.2}", config.prepreg_er)
-    } else {
-        "ERp".to_owned()
-    };
-    let erc_lbl = if show_numeric {
-        format!("εr {:.2}", config.core_er)
-    } else {
-        "ERc".to_owned()
-    };
-    painter.text(
-        Pos2::new(board.left() + 6.0, top_prep.center().y),
-        Align2::LEFT_CENTER,
-        erp_lbl,
-        FontId::proportional(10.5),
-        er_col,
-    );
-    painter.text(
-        Pos2::new(board.left() + 6.0, core_rect.center().y),
-        Align2::LEFT_CENTER,
-        erc_lbl,
-        FontId::proportional(10.5),
-        er_col,
-    );
-
-    // 7. Left-margin vertical dimension arrows (Hp, Hc)
+    // 6. Left-margin vertical dimension arrows for every dielectric / soldermask layer
     let dim_x = board.left() - 8.0;
-    let hp_lbl = if show_numeric {
-        unit.format(config.prepreg_thickness_m)
-    } else {
-        "Hp".to_owned()
-    };
-    let hc_lbl = if show_numeric {
-        unit.format(config.core_thickness_m)
-    } else {
-        "Hc".to_owned()
-    };
-    draw_v_dim(&painter, dim_x, y_l1_bot, y_l2_top, &hp_lbl, ink);
-    draw_v_dim(&painter, dim_x, y_l2_bot, y_l3_top, &hc_lbl, ink);
+    for (idx, layer) in config.stackup.layers.iter().enumerate() {
+        let Some(di) = config.stackup.dielectric_symbol_index(idx) else {
+            continue;
+        };
+        let (yt, yb) = layer_ys[idx];
+        let lbl = if show_numeric {
+            unit.format(layer.thickness_m)
+        } else {
+            format!("H{di}")
+        };
+        draw_v_dim(&painter, dim_x, yt, yb, &lbl, ink);
+    }
 
     // 8. Bottom horizontal dimension callouts with dashed witness lines, arrowheads & masked labels
     let mut callouts: Vec<(f32, String, f32)> = Vec::new();
@@ -672,11 +719,11 @@ pub fn via_side_diagram_ui(
         if half_span < 3.0 {
             continue;
         }
-        let y = y_l4_bot + dy;
+        let y = board.bottom() + dy;
         let xl = cx - half_span;
         let xr = cx + half_span;
         for x in [xl, xr] {
-            let mut wy = y_l4_bot + 2.0;
+            let mut wy = board.bottom() + 2.0;
             while wy < y {
                 let wy_end = (wy + 3.0).min(y);
                 painter.line_segment([Pos2::new(x, wy), Pos2::new(x, wy_end)], dash_stroke);

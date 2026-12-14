@@ -417,9 +417,9 @@ pub(crate) fn compute_results(
         let (curve_ghz_ohms, median_z0_ohms) = if let Some((v1, v2, i1, i2)) = tapered_pair {
             let (freqs, v1f, i1f) = compute_port_spectrum(&v1, &i1, dt, 1, 1 << 15);
             let (_, v2f, i2f) = compute_port_spectrum(&v2, &i2, dt, 1, 1 << 15);
-            let separation = config.core_thickness_m / 2.0;
+            let separation = config.core_thickness_m() / 2.0;
             let beta_l = |f: f64| {
-                2.0 * PI * f * f64::from(config.core_er).sqrt() * separation / C0_SI
+                2.0 * PI * f * f64::from(config.core_er()).sqrt() * separation / C0_SI
             };
             let band = 0.05 * config.f_max_hz..=0.85 * core_cutoff_hz;
             let sq = |c: Complex64| c * c;

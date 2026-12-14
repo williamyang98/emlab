@@ -92,8 +92,18 @@ fn config_validation_rejects_invalid_geometries() {
     assert!(wide_trace.validate().is_err());
 
     let mut bad_er = ViaConfig::coax_4layer_default();
-    bad_er.core_er = 0.5;
+    if let pcb_stackup::StackupLayerKind::Dielectric { epsilon_r, .. } =
+        &mut bad_er.stackup.layers[3].kind
+    {
+        *epsilon_r = 0.5;
+    }
     assert!(bad_er.validate().is_err());
+
+    // Missing inner ground plane (only 1 plane between entry & exit) must be rejected
+    let mut one_plane = ViaConfig::coax_4layer_default();
+    let mut active = None;
+    one_plane.stackup.remove_layer(4, &mut active);
+    assert!(one_plane.validate().is_err());
 
     // --- Differential invalid cases ---
     // Barrels overlapping (via_pitch <= 2 * barrel_radius)
@@ -183,7 +193,7 @@ fn discrete_scene_verifies_antipad_cutout_barrel_and_rods_single_ended() {
             "stitching rod {k} must not protrude into top prepreg"
         );
         assert!(
-            (discrete.epsilon_r[[prep_cell.z, prep_cell.y, prep_cell.x]] - cfg.prepreg_er).abs()
+            (discrete.epsilon_r[[prep_cell.z, prep_cell.y, prep_cell.x]] - cfg.prepreg_er()).abs()
                 < 0.2
         );
     }
@@ -338,7 +348,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
                     .is_some_and(|m| matches!(m.kind, MaterialKind::Pec))
         })
     );
-    assert!((discrete.epsilon_r[[mid_cell.z, mid_cell.y, mid_cell.x]] - cfg.core_er).abs() < 0.2);
+    assert!((discrete.epsilon_r[[mid_cell.z, mid_cell.y, mid_cell.x]] - cfg.core_er()).abs() < 0.2);
 
     // Verify antipads clear L2/L3 around both barrels, while ground outside remains PEC
     for &(bx, by) in &barrels {

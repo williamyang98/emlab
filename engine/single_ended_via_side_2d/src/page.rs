@@ -17,8 +17,8 @@ use electrostatic_2d_ui::{
     record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
-    CopperUnit, LengthUnit,
-    ui::{PcbMaterialPalette, stackup_layer_row},
+    CopperUnit, DielectricKind, LengthUnit, StackupLayerKind,
+    ui::{PcbMaterialPalette, compact_stackup_list_ui},
 };
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
@@ -28,9 +28,8 @@ use visualiser_ui::{
 
 use crate::{
     InductanceModel, Monotonicity, SearchStatus, SingleEndedVia2dConfig, SingleEndedVia2dResults,
-    SingleEndedVia2dRunner, ViaLayerKind, ViaParametricSearchSpec, ViaSearchParam, ViaSearchPoint,
-    ViaSearchTarget, ViaStackLayer, WeightedBinarySearch, build_via_search,
-    config::ViaDielectricLayer,
+    SingleEndedVia2dRunner, ViaParametricSearchSpec, ViaSearchParam, ViaSearchPoint,
+    ViaSearchTarget, WeightedBinarySearch, build_via_search,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -132,6 +131,7 @@ struct SingleEndedVia2dDriver {
     sub_tab: PageSubTab,
     unit: LengthUnit,
     copper_unit: CopperUnit,
+    selected_layer: Option<usize>,
     show_numeric_diagram: bool,
     show_advanced_params: bool,
 
@@ -158,6 +158,7 @@ impl SingleEndedVia2dDriver {
             sub_tab: PageSubTab::Calculator,
             unit: LengthUnit::Mm,
             copper_unit: CopperUnit::Oz,
+            selected_layer: Some(1),
             show_numeric_diagram: false,
             show_advanced_params: false,
             search_form,
@@ -395,123 +396,22 @@ impl SingleEndedVia2dDriver {
             });
             ui.add_space(6.0);
 
-            // Compact scrollable layer list with role selector and delete button
-            let n_layers = self.draft_config.copper_layers.len();
-            let mut remove_idx: Option<usize> = None;
-
+            // Compact ordered stackup list (shared with transmission_line_2d / 3d)
             egui::ScrollArea::vertical()
                 .id_salt("via_side_2d:layers_scroll")
                 .max_height(175.0)
                 .show(ui, |ui| {
-                    let pcb_pal = PcbMaterialPalette::of_ui(ui);
-                    for i in 0..n_layers {
-                        let role_dirty = self.results.is_none()
-                            || self.active_config.copper_layers.get(i).map(|l| &l.kind)
-                                != Some(&self.draft_config.copper_layers[i].kind);
-                        let is_plane = matches!(
-                            self.draft_config.copper_layers[i].kind,
-                            ViaLayerKind::Plane { .. }
-                        );
-                        let accent = if is_plane {
-                            pcb_pal.copper_plane
-                        } else {
-                            pcb_pal.copper_signal
-                        };
-                        let sym_tag = if is_plane {
-                            format!("DA{i}")
-                        } else {
-                            format!("DP{i}")
-                        };
-                        let mut role_plane = is_plane;
-                        stackup_layer_row(
-                            ui,
-                            accent,
-                            false,
-                            |ui| {
-                                ui.weak(format!("L{i}:"));
-                                let combo_w = (ui.available_width() - 4.0).clamp(90.0, 170.0);
-                                with_dirty_outline(ui, role_dirty, |ui| {
-                                    egui::ComboBox::from_id_salt(("via_layer_role", i))
-                                        .selected_text(if role_plane {
-                                            "Ground Plane"
-                                        } else if i == 0 || i + 1 == n_layers {
-                                            "Surface Pad"
-                                        } else {
-                                            "Inner Pad"
-                                        })
-                                        .width(combo_w)
-                                        .show_ui(ui, |ui| {
-                                            ui.selectable_value(&mut role_plane, false, "Pad");
-                                            ui.selectable_value(
-                                                &mut role_plane,
-                                                true,
-                                                "Ground Plane",
-                                            );
-                                        });
-                                });
-                            },
-                            |ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
-                                ui.weak(sym_tag);
-                                if n_layers > 2
-                                    && ui
-                                        .add(egui::Button::new("×").small())
-                                        .on_hover_text("Remove layer")
-                                        .clicked()
-                                {
-                                    remove_idx = Some(i);
-                                }
-                            },
-                        );
-
-                        if role_plane != is_plane {
-                            let db = self.draft_config.barrel_diameter_m;
-                            self.draft_config.copper_layers[i].kind = if role_plane {
-                                ViaLayerKind::Plane {
-                                    antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
-                                    pad_diameter_m: Some((db + 0.10e-3).max(0.25e-3)),
-                                }
-                            } else {
-                                ViaLayerKind::Pad {
-                                    pad_diameter_m: (db + 0.10e-3).max(0.25e-3),
-                                    antipad_diameter_m: None,
-                                }
-                            };
-                        }
+                    let table_resp = compact_stackup_list_ui(
+                        ui,
+                        &mut self.draft_config.stackup,
+                        &mut self.selected_layer,
+                        None,
+                    );
+                    if table_resp.changed {
+                        self.draft_config.sync_copper_specs();
+                        self.search_form.sync_with_config(&self.draft_config);
                     }
                 });
-
-            if let Some(idx) = remove_idx {
-                self.draft_config.copper_layers.remove(idx);
-                let diel_idx = idx.min(self.draft_config.dielectrics.len().saturating_sub(1));
-                self.draft_config.dielectrics.remove(diel_idx);
-                self.search_form.sync_with_config(&self.draft_config);
-            }
-
-            ui.add_space(4.0);
-            if ui.small_button("+ Add Inner Plane Layer").clicked() {
-                let insert_at = self.draft_config.copper_layers.len() - 1;
-                let db = self.draft_config.barrel_diameter_m;
-                self.draft_config.copper_layers.insert(
-                    insert_at,
-                    ViaStackLayer {
-                        name: format!("L{insert_at} (plane)"),
-                        thickness_m: 0.035e-3,
-                        kind: ViaLayerKind::Plane {
-                            antipad_diameter_m: (db + 0.20e-3).max(0.35e-3),
-                            pad_diameter_m: None,
-                        },
-                    },
-                );
-                self.draft_config.dielectrics.insert(
-                    insert_at.saturating_sub(1),
-                    ViaDielectricLayer {
-                        name: format!("H{insert_at}"),
-                        height_m: 0.15e-3,
-                        epsilon_r: 4.1,
-                    },
-                );
-            }
 
             ui.add_space(8.0);
             self.draw_via_schematic(ui);
@@ -545,28 +445,29 @@ impl SingleEndedVia2dDriver {
             Pos2::new(rect.right() - right_margin, rect.bottom() - bottom_margin),
         );
 
-        // Build top-to-bottom visual band list with clamped minimum heights so thin layers
-        // (H0, T0, T1, ...) never squash or overlap labels.
-        #[derive(Clone, Copy)]
-        enum BandKind {
-            TopMask,
-            Copper(usize),
-            Dielectric(usize),
-            BottomMask,
+        // Build top-to-bottom visual band list directly from `cfg.stackup.layers` with clamped
+        // minimum heights so thin layers (H0, T0, T1, ...) never squash or overlap labels.
+        let n_layers = cfg.stackup.layers.len();
+        if n_layers == 0 {
+            return;
         }
-        let mut bands: Vec<(BandKind, f64, f32)> = Vec::new();
-        if cfg.top_soldermask_height_m > 0.0 {
-            bands.push((BandKind::TopMask, cfg.top_soldermask_height_m, 15.0));
-        }
-        for i in 0..cfg.copper_layers.len() {
-            bands.push((BandKind::Copper(i), cfg.copper_layers[i].thickness_m, 16.0));
-            if i < cfg.dielectrics.len() {
-                bands.push((BandKind::Dielectric(i), cfg.dielectrics[i].height_m, 30.0));
-            }
-        }
-        if cfg.bottom_soldermask_height_m > 0.0 {
-            bands.push((BandKind::BottomMask, cfg.bottom_soldermask_height_m, 15.0));
-        }
+        let bands: Vec<(usize, f64, f32)> = cfg
+            .stackup
+            .layers
+            .iter()
+            .enumerate()
+            .map(|(idx, layer)| {
+                let min_h = match layer.kind {
+                    StackupLayerKind::Dielectric {
+                        kind: DielectricKind::SolderMask,
+                        ..
+                    } => 15.0_f32,
+                    StackupLayerKind::Dielectric { .. } => 30.0_f32,
+                    StackupLayerKind::Copper { .. } => 16.0_f32,
+                };
+                (idx, layer.thickness_m.max(1e-9), min_h)
+            })
+            .collect();
 
         let total_min_h: f32 = bands.iter().map(|b| b.2).sum();
         let total_phys: f64 = bands.iter().map(|b| b.1).sum::<f64>().max(1e-9);
@@ -577,43 +478,34 @@ impl SingleEndedVia2dDriver {
             1.0
         };
 
-        let mut band_ys: Vec<(BandKind, f32, f32)> = Vec::with_capacity(bands.len());
+        let mut layer_ys: Vec<(f32, f32)> = Vec::with_capacity(n_layers);
         let mut cur_y = draw_rect.top();
-        for &(kind, phys, min_h) in &bands {
+        for &(_, phys, min_h) in &bands {
             let h = min_h * scale_down + extra_h * (phys / total_phys) as f32;
-            band_ys.push((kind, cur_y, cur_y + h));
+            layer_ys.push((cur_y, cur_y + h));
             cur_y += h;
         }
 
-        let mut cu_ys = vec![(0.0_f32, 0.0_f32); cfg.copper_layers.len()];
-        let mut diel_ys = vec![(0.0_f32, 0.0_f32); cfg.dielectrics.len()];
-        let mut top_mask_y: Option<(f32, f32)> = None;
-        let mut bot_mask_y: Option<(f32, f32)> = None;
-        for &(kind, y0, y1) in &band_ys {
-            match kind {
-                BandKind::TopMask => top_mask_y = Some((y0, y1)),
-                BandKind::Copper(i) => cu_ys[i] = (y0, y1),
-                BandKind::Dielectric(i) => diel_ys[i] = (y0, y1),
-                BandKind::BottomMask => bot_mask_y = Some((y0, y1)),
-            }
-        }
-
-        let y_barrel_top = cu_ys.first().map_or(draw_rect.top(), |s| s.0);
-        let y_barrel_bot = cu_ys.last().map_or(draw_rect.bottom(), |s| s.1);
+        let cu_indices = cfg.copper_layer_indices();
+        let first_cu = cu_indices.first().copied();
+        let last_cu = cu_indices.last().copied();
+        let y_barrel_top = first_cu.map_or(draw_rect.top(), |i| layer_ys[i].0);
+        let y_barrel_bot = last_cu.map_or(draw_rect.bottom(), |i| layer_ys[i].1);
 
         let cx = draw_rect.center().x;
         let half_w = 0.5 * draw_rect.width();
-        let max_feature_d = cfg
-            .copper_layers
+        let max_feature_d = cu_indices
             .iter()
-            .map(|l| match l.kind {
-                ViaLayerKind::Pad {
-                    pad_diameter_m,
-                    antipad_diameter_m,
-                } => antipad_diameter_m.unwrap_or(pad_diameter_m),
-                ViaLayerKind::Plane {
-                    antipad_diameter_m, ..
-                } => antipad_diameter_m,
+            .enumerate()
+            .map(|(ord, &layer_idx)| {
+                let Some(spec) = cfg.copper_specs.get(ord) else {
+                    return cfg.barrel_diameter_m;
+                };
+                let mut d = spec.pad_diameter_m.unwrap_or(cfg.barrel_diameter_m);
+                if cfg.stackup.layers[layer_idx].is_plane() {
+                    d = d.max(spec.antipad_diameter_m);
+                }
+                d
             })
             .fold(cfg.barrel_diameter_m * 2.0, f64::max);
         let r_display_max = (0.5 * max_feature_d * 1.45).min(cfg.board_radius_m).max(1e-6);
@@ -634,101 +526,94 @@ impl SingleEndedVia2dDriver {
         let witness_col = pal.text_muted;
 
         // 1. Continuous dielectric background across inner copper layers (eliminates white antipad voids)
-        if !diel_ys.is_empty() {
-            let y_inner_top = diel_ys.first().map_or(y_barrel_top, |s| s.0);
-            let y_inner_bot = diel_ys.last().map_or(y_barrel_bot, |s| s.1);
+        if let (Some(f_cu), Some(l_cu)) = (first_cu, last_cu) {
             p.rect_filled(
                 Rect::from_min_max(
-                    Pos2::new(draw_rect.left(), y_inner_top),
-                    Pos2::new(draw_rect.right(), y_inner_bot),
+                    Pos2::new(draw_rect.left(), layer_ys[f_cu].0),
+                    Pos2::new(draw_rect.right(), layer_ys[l_cu].1),
                 ),
                 0.0,
                 antipad_fill,
             );
         }
 
-        // 2. Individual dielectric slabs + ER labels
-        for (i, &(y0, y1)) in diel_ys.iter().enumerate() {
+        // 2. Individual dielectric & surface soldermask bands + ER labels
+        let mut diel_stripe = 0usize;
+        for (idx, layer) in cfg.stackup.layers.iter().enumerate() {
+            let StackupLayerKind::Dielectric {
+                epsilon_r, kind, ..
+            } = layer.kind
+            else {
+                continue;
+            };
+            let (y0, y1) = layer_ys[idx];
             let r = Rect::from_min_max(
                 Pos2::new(draw_rect.left(), y0),
                 Pos2::new(draw_rect.right(), y1),
             );
-            p.rect_filled(r, 0.0, if i % 2 == 0 { diel_col_a } else { diel_col_b });
+            let di = cfg.stackup.dielectric_symbol_index(idx).unwrap_or(idx);
             let er_lbl = if self.show_numeric_diagram {
-                format!("εr {:.2}", cfg.dielectrics[i].epsilon_r)
+                format!("εr {:.2}", epsilon_r)
             } else {
-                format!("ER{}", i + 1)
+                format!("ER{di}")
             };
-            p.text(
-                Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
-                Align2::LEFT_CENTER,
-                er_lbl,
-                FontId::proportional(10.0),
-                pcb.on_dielectric_text,
-            );
-        }
 
-        // 3. Top & bottom soldermask (including surface copper surround)
-        if let Some((y0, y1)) = top_mask_y {
-            let r_top = Rect::from_min_max(
-                Pos2::new(draw_rect.left(), y0),
-                Pos2::new(draw_rect.right(), y1),
-            );
-            p.rect_filled(r_top, 0.0, mask_col);
-            if let Some(&(cy0, cy1)) = cu_ys.first() {
-                p.rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(draw_rect.left(), cy0),
-                        Pos2::new(draw_rect.right(), cy1),
-                    ),
-                    0.0,
-                    mask_cu_col,
+            if kind == DielectricKind::SolderMask {
+                p.rect_filled(r, 0.0, mask_col);
+                // Surface soldermask surround on adjacent surface copper layer
+                if idx == 0
+                    && let Some(f_cu) = first_cu
+                    && f_cu == 1
+                {
+                    let (cy0, cy1) = layer_ys[f_cu];
+                    p.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(draw_rect.left(), cy0),
+                            Pos2::new(draw_rect.right(), cy1),
+                        ),
+                        0.0,
+                        mask_cu_col,
+                    );
+                } else if idx + 1 == n_layers
+                    && let Some(l_cu) = last_cu
+                    && l_cu + 1 == idx
+                {
+                    let (cy0, cy1) = layer_ys[l_cu];
+                    p.rect_filled(
+                        Rect::from_min_max(
+                            Pos2::new(draw_rect.left(), cy0),
+                            Pos2::new(draw_rect.right(), cy1),
+                        ),
+                        0.0,
+                        mask_cu_col,
+                    );
+                }
+                p.text(
+                    Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
+                    Align2::LEFT_CENTER,
+                    er_lbl,
+                    FontId::proportional(9.5),
+                    Color32::WHITE,
+                );
+            } else {
+                let col = if diel_stripe.is_multiple_of(2) {
+                    diel_col_a
+                } else {
+                    diel_col_b
+                };
+                diel_stripe += 1;
+                p.rect_filled(r, 0.0, col);
+                p.text(
+                    Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
+                    Align2::LEFT_CENTER,
+                    er_lbl,
+                    FontId::proportional(10.0),
+                    pcb.on_dielectric_text,
                 );
             }
-            let er_lbl = if self.show_numeric_diagram {
-                format!("εr {:.2}", cfg.top_soldermask_er)
-            } else {
-                "ER0".to_owned()
-            };
-            p.text(
-                Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
-                Align2::LEFT_CENTER,
-                er_lbl,
-                FontId::proportional(9.5),
-                Color32::WHITE,
-            );
-        }
-        if let Some((y0, y1)) = bot_mask_y {
-            if let Some(&(cy0, cy1)) = cu_ys.last() {
-                p.rect_filled(
-                    Rect::from_min_max(
-                        Pos2::new(draw_rect.left(), cy0),
-                        Pos2::new(draw_rect.right(), cy1),
-                    ),
-                    0.0,
-                    mask_cu_col,
-                );
-            }
-            let r_bot = Rect::from_min_max(
-                Pos2::new(draw_rect.left(), y0),
-                Pos2::new(draw_rect.right(), y1),
-            );
-            p.rect_filled(r_bot, 0.0, mask_col);
-            let er_lbl = if self.show_numeric_diagram {
-                format!("εr {:.2}", cfg.bottom_soldermask_er)
-            } else {
-                format!("ER{}", cfg.dielectrics.len() + 1)
-            };
-            p.text(
-                Pos2::new(draw_rect.left() + 6.0, 0.5 * (y0 + y1)),
-                Align2::LEFT_CENTER,
-                er_lbl,
-                FontId::proportional(9.5),
-                Color32::WHITE,
-            );
         }
 
-        // 4. Hollow barrel fill (ERB)
+        // 3. Hollow barrel fill (ERB)
         let r_out = r_to_dx(0.5 * cfg.barrel_diameter_m);
         let r_in = r_to_dx(0.5 * cfg.inner_barrel_diameter_m());
         if r_in > 1.0 {
@@ -751,7 +636,7 @@ impl SingleEndedVia2dDriver {
             );
         }
 
-        // 5. Copper barrel walls (mirrored)
+        // 4. Copper barrel walls (mirrored)
         for sign in [-1.0_f32, 1.0_f32] {
             let x0 = (cx + sign * r_in).min(cx + sign * r_out);
             let x1 = (cx + sign * r_in).max(cx + sign * r_out);
@@ -760,25 +645,18 @@ impl SingleEndedVia2dDriver {
             p.rect_stroke(r, 0.0, cu_stroke, egui::StrokeKind::Inside);
         }
 
-        // 6. Pads and reference planes on each copper layer
+        // 5. Pads and reference planes on each copper layer
         let mut max_pad_d = 0.0_f64;
         let mut max_anti_d = 0.0_f64;
         let mut max_pad_dx = r_out;
         let mut max_anti_dx = r_out;
-        for (i, layer) in cfg.copper_layers.iter().enumerate() {
-            let (y0, y1) = cu_ys[i];
-            let (pad_d, anti_d) = match layer.kind {
-                ViaLayerKind::Pad {
-                    pad_diameter_m,
-                    antipad_diameter_m,
-                } => (Some(pad_diameter_m), antipad_diameter_m),
-                ViaLayerKind::Plane {
-                    antipad_diameter_m,
-                    pad_diameter_m,
-                } => (pad_diameter_m, Some(antipad_diameter_m)),
+        for (ord, &layer_idx) in cu_indices.iter().enumerate() {
+            let (y0, y1) = layer_ys[layer_idx];
+            let Some(spec) = cfg.copper_specs.get(ord) else {
+                continue;
             };
 
-            if let Some(dp) = pad_d {
+            if let Some(dp) = spec.pad_diameter_m {
                 max_pad_d = max_pad_d.max(dp);
                 let r_pad = r_to_dx(0.5 * dp);
                 max_pad_dx = max_pad_dx.max(r_pad);
@@ -791,7 +669,8 @@ impl SingleEndedVia2dDriver {
                 }
             }
 
-            if let Some(da) = anti_d {
+            if cfg.stackup.layers[layer_idx].is_plane() {
+                let da = spec.antipad_diameter_m;
                 max_anti_d = max_anti_d.max(da);
                 let r_anti = r_to_dx(0.5 * da);
                 max_anti_dx = max_anti_dx.max(r_anti);
@@ -814,47 +693,32 @@ impl SingleEndedVia2dDriver {
             }
         }
 
-        // 7. Left-side vertical dimension brackets & non-overlapping labels
+        // 6. Left-side vertical dimension brackets & non-overlapping labels
         let tick_x = draw_rect.left() - 6.0;
         let tick_stroke = Stroke::new(1.0, witness_col);
-        for &(kind, y0, y1) in &band_ys {
+        for (idx, layer) in cfg.stackup.layers.iter().enumerate() {
+            let (y0, y1) = layer_ys[idx];
             let ym = 0.5 * (y0 + y1);
             p.line_segment([Pos2::new(tick_x, y0 + 1.5), Pos2::new(tick_x, y1 - 1.5)], tick_stroke);
             p.line_segment([Pos2::new(tick_x - 2.5, y0 + 1.0), Pos2::new(tick_x + 2.5, y0 + 1.0)], tick_stroke);
             p.line_segment([Pos2::new(tick_x - 2.5, y1 - 1.0), Pos2::new(tick_x + 2.5, y1 - 1.0)], tick_stroke);
 
-            let lbl = match kind {
-                BandKind::TopMask => {
-                    if self.show_numeric_diagram {
-                        self.unit.format(cfg.top_soldermask_height_m)
-                    } else {
-                        "H0".to_owned()
-                    }
+            let lbl = if let Some(di) = cfg.stackup.dielectric_symbol_index(idx) {
+                if self.show_numeric_diagram {
+                    self.unit.format(layer.thickness_m)
+                } else {
+                    format!("H{di}")
                 }
-                BandKind::BottomMask => {
-                    if self.show_numeric_diagram {
-                        self.unit.format(cfg.bottom_soldermask_height_m)
-                    } else {
-                        format!("H{}", cfg.dielectrics.len() + 1)
-                    }
-                }
-                BandKind::Dielectric(i) => {
-                    if self.show_numeric_diagram {
-                        self.unit.format(cfg.dielectrics[i].height_m)
-                    } else {
-                        format!("H{}", i + 1)
-                    }
-                }
-                BandKind::Copper(i) => {
-                    if self.show_numeric_diagram {
-                        format!(
-                            "{:.1}{}",
-                            self.copper_unit.from_m(cfg.copper_layers[i].thickness_m),
-                            self.copper_unit.label()
-                        )
-                    } else {
-                        format!("T{i}")
-                    }
+            } else {
+                let ord = cfg.copper_ordinal(idx).unwrap_or(0);
+                if self.show_numeric_diagram {
+                    format!(
+                        "{:.1}{}",
+                        self.copper_unit.from_m(layer.thickness_m),
+                        self.copper_unit.label()
+                    )
+                } else {
+                    format!("T{ord}")
                 }
             };
             p.text(
@@ -984,22 +848,6 @@ impl SingleEndedVia2dDriver {
             );
 
         // Snapshot dirty flags before borrowing draft_config mutably inside ui.columns
-        let h_top_dirty = self.field_dirty_f64(
-            self.draft_config.top_soldermask_height_m,
-            self.active_config.top_soldermask_height_m,
-        );
-        let h_bot_dirty = self.field_dirty_f64(
-            self.draft_config.bottom_soldermask_height_m,
-            self.active_config.bottom_soldermask_height_m,
-        );
-        let er_top_dirty = self.field_dirty_f64(
-            self.draft_config.top_soldermask_er,
-            self.active_config.top_soldermask_er,
-        );
-        let er_bot_dirty = self.field_dirty_f64(
-            self.draft_config.bottom_soldermask_er,
-            self.active_config.bottom_soldermask_er,
-        );
         let db_dirty = self.field_dirty_f64(
             self.draft_config.barrel_diameter_m,
             self.active_config.barrel_diameter_m,
@@ -1012,82 +860,64 @@ impl SingleEndedVia2dDriver {
             self.draft_config.barrel_fill_er,
             self.active_config.barrel_fill_er,
         );
-        let diel_h_dirty: Vec<bool> = self
+
+        let diel_rows: Vec<(usize, usize, bool, bool, bool)> = self
             .draft_config
-            .dielectrics
+            .stackup
+            .layers
             .iter()
             .enumerate()
-            .map(|(i, d)| {
-                self.active_config
-                    .dielectrics
-                    .get(i)
-                    .is_none_or(|ad| self.field_dirty_f64(d.height_m, ad.height_m))
+            .filter_map(|(idx, l)| {
+                let di = self.draft_config.stackup.dielectric_symbol_index(idx)?;
+                let is_mask = matches!(
+                    l.kind,
+                    StackupLayerKind::Dielectric {
+                        kind: DielectricKind::SolderMask,
+                        ..
+                    }
+                );
+                let h_dirty = self
+                    .active_config
+                    .stackup
+                    .layers
+                    .get(idx)
+                    .is_none_or(|al| self.field_dirty_f64(l.thickness_m, al.thickness_m));
+                let er_dirty = self
+                    .active_config
+                    .stackup
+                    .layers
+                    .get(idx)
+                    .and_then(|al| al.epsilon_r())
+                    .is_none_or(|aer| {
+                        l.epsilon_r()
+                            .is_none_or(|er| self.field_dirty_f64(f64::from(er), f64::from(aer)))
+                    });
+                Some((idx, di, is_mask, h_dirty, er_dirty))
             })
             .collect();
-        let diel_er_dirty: Vec<bool> = self
+
+        let cu_rows: Vec<(usize, usize, bool, bool, bool, bool)> = self
             .draft_config
-            .dielectrics
-            .iter()
+            .copper_layer_indices()
+            .into_iter()
             .enumerate()
-            .map(|(i, d)| {
-                self.active_config
-                    .dielectrics
-                    .get(i)
-                    .is_none_or(|ad| self.field_dirty_f64(d.epsilon_r, ad.epsilon_r))
-            })
-            .collect();
-        let cu_t_dirty: Vec<bool> = self
-            .draft_config
-            .copper_layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                self.active_config
-                    .copper_layers
-                    .get(i)
-                    .is_none_or(|al| self.field_dirty_f64(l.thickness_m, al.thickness_m))
-            })
-            .collect();
-        let pad_dirty: Vec<bool> = self
-            .draft_config
-            .copper_layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let d_cur = match l.kind {
-                    ViaLayerKind::Pad { pad_diameter_m, .. } => Some(pad_diameter_m),
-                    ViaLayerKind::Plane { pad_diameter_m, .. } => pad_diameter_m,
-                };
-                let d_act = self.active_config.copper_layers.get(i).and_then(|al| match al.kind {
-                    ViaLayerKind::Pad { pad_diameter_m, .. } => Some(pad_diameter_m),
-                    ViaLayerKind::Plane { pad_diameter_m, .. } => pad_diameter_m,
-                });
-                self.results.is_none() || d_cur != d_act
-            })
-            .collect();
-        let antipad_dirty: Vec<bool> = self
-            .draft_config
-            .copper_layers
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let a_cur = match l.kind {
-                    ViaLayerKind::Plane {
-                        antipad_diameter_m, ..
-                    } => Some(antipad_diameter_m),
-                    ViaLayerKind::Pad {
-                        antipad_diameter_m, ..
-                    } => antipad_diameter_m,
-                };
-                let a_act = self.active_config.copper_layers.get(i).and_then(|al| match al.kind {
-                    ViaLayerKind::Plane {
-                        antipad_diameter_m, ..
-                    } => Some(antipad_diameter_m),
-                    ViaLayerKind::Pad {
-                        antipad_diameter_m, ..
-                    } => antipad_diameter_m,
-                });
-                self.results.is_none() || a_cur != a_act
+            .map(|(ord, idx)| {
+                let l = &self.draft_config.stackup.layers[idx];
+                let is_plane = l.is_plane();
+                let t_dirty = self
+                    .active_config
+                    .stackup
+                    .layers
+                    .get(idx)
+                    .is_none_or(|al| self.field_dirty_f64(l.thickness_m, al.thickness_m));
+                let spec = self.draft_config.copper_specs.get(ord).copied();
+                let act_spec = self.active_config.copper_specs.get(ord).copied();
+                let pad_dirty = self.results.is_none()
+                    || spec.map(|s| s.pad_diameter_m) != act_spec.map(|s| s.pad_diameter_m);
+                let anti_dirty = self.results.is_none()
+                    || spec.map(|s| s.antipad_diameter_m)
+                        != act_spec.map(|s| s.antipad_diameter_m);
+                (idx, ord, is_plane, t_dirty, pad_dirty, anti_dirty)
             })
             .collect();
 
@@ -1131,70 +961,71 @@ impl SingleEndedVia2dDriver {
                                 });
                             ui.add_space(8.0);
 
-                            // Soldermask Height
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Soldermask Height ({})",
-                                    self.unit.label()
-                                ))
-                                .strong(),
-                            );
-                            let (_, s0) = param_length_row(
-                                ui,
-                                "H0",
-                                &mut self.draft_config.top_soldermask_height_m,
-                                self.unit,
-                                0.0..=0.5e-3,
-                                active_search_param == Some(ViaSearchParam::TopSoldermaskHeight),
-                                !is_searching,
-                                h_top_dirty,
-                            );
-                            if s0 {
-                                *pending_search_param = Some(ViaSearchParam::TopSoldermaskHeight);
+                            // Soldermask Height (only when surface soldermask layers exist)
+                            if diel_rows.iter().any(|r| r.2) {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Soldermask Height ({})",
+                                        self.unit.label()
+                                    ))
+                                    .strong(),
+                                );
+                                for &(layer_idx, di, is_mask, h_dirty, _) in &diel_rows {
+                                    if !is_mask {
+                                        continue;
+                                    }
+                                    let param = ViaSearchParam::LayerThickness(layer_idx);
+                                    let (_, sc) = param_length_row(
+                                        ui,
+                                        &format!("H{di}"),
+                                        &mut self.draft_config.stackup.layers[layer_idx]
+                                            .thickness_m,
+                                        self.unit,
+                                        0.005e-3..=0.5e-3,
+                                        active_search_param == Some(param),
+                                        !is_searching,
+                                        h_dirty,
+                                    );
+                                    if sc {
+                                        *pending_search_param = Some(param);
+                                    }
+                                    ui.add_space(3.0);
+                                }
+                                ui.add_space(4.0);
                             }
-                            ui.add_space(3.0);
-                            let (_, sb) = param_length_row(
-                                ui,
-                                "H_bot",
-                                &mut self.draft_config.bottom_soldermask_height_m,
-                                self.unit,
-                                0.0..=0.5e-3,
-                                active_search_param == Some(ViaSearchParam::BottomSoldermaskHeight),
-                                !is_searching,
-                                h_bot_dirty,
-                            );
-                            if sb {
-                                *pending_search_param =
-                                    Some(ViaSearchParam::BottomSoldermaskHeight);
-                            }
-                            ui.add_space(6.0);
 
                             // Dielectric Heights
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Dielectric Height ({})",
-                                    self.unit.label()
-                                ))
-                                .strong(),
-                            );
-                            for (i, d) in self.draft_config.dielectrics.iter_mut().enumerate() {
-                                let param = ViaSearchParam::DielectricHeight(i);
-                                let (_, sc) = param_length_row(
-                                    ui,
-                                    &format!("H{}", i + 1),
-                                    &mut d.height_m,
-                                    self.unit,
-                                    0.01e-3..=5.0e-3,
-                                    active_search_param == Some(param),
-                                    !is_searching,
-                                    diel_h_dirty[i],
+                            if diel_rows.iter().any(|r| !r.2) {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Dielectric Height ({})",
+                                        self.unit.label()
+                                    ))
+                                    .strong(),
                                 );
-                                if sc {
-                                    *pending_search_param = Some(param);
+                                for &(layer_idx, di, is_mask, h_dirty, _) in &diel_rows {
+                                    if is_mask {
+                                        continue;
+                                    }
+                                    let param = ViaSearchParam::LayerThickness(layer_idx);
+                                    let (_, sc) = param_length_row(
+                                        ui,
+                                        &format!("H{di}"),
+                                        &mut self.draft_config.stackup.layers[layer_idx]
+                                            .thickness_m,
+                                        self.unit,
+                                        0.01e-3..=5.0e-3,
+                                        active_search_param == Some(param),
+                                        !is_searching,
+                                        h_dirty,
+                                    );
+                                    if sc {
+                                        *pending_search_param = Some(param);
+                                    }
+                                    ui.add_space(3.0);
                                 }
-                                ui.add_space(3.0);
+                                ui.add_space(4.0);
                             }
-                            ui.add_space(4.0);
 
                             // Copper Thickness
                             ui.label(
@@ -1204,80 +1035,60 @@ impl SingleEndedVia2dDriver {
                                 ))
                                 .strong(),
                             );
-                            for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
-                            {
+                            for &(layer_idx, ord, _, t_dirty, _, _) in &cu_rows {
                                 copper_thickness_row(
                                     ui,
-                                    &format!("T{i}"),
-                                    &mut layer.thickness_m,
+                                    &format!("T{ord}"),
+                                    &mut self.draft_config.stackup.layers[layer_idx].thickness_m,
                                     self.copper_unit,
-                                    cu_t_dirty[i],
+                                    t_dirty,
                                 );
                                 ui.add_space(3.0);
                             }
                             ui.add_space(4.0);
 
                             // Dielectric Constants
-                            ui.label(egui::RichText::new("Dielectric Constant").strong());
-                            {
-                                let mut er = self.draft_config.top_soldermask_er as f32;
-                                let mut mat = "Soldermask".to_owned();
-                                let (ch, sc) = param_dielectric_er_row(
-                                    ui,
-                                    "ER0",
-                                    &mut er,
-                                    &mut mat,
-                                    active_search_param == Some(ViaSearchParam::TopSoldermaskEr),
-                                    !is_searching,
-                                    er_top_dirty,
-                                );
-                                if ch {
-                                    self.draft_config.top_soldermask_er = f64::from(er);
-                                }
-                                if sc {
-                                    *pending_search_param = Some(ViaSearchParam::TopSoldermaskEr);
-                                }
-                                ui.add_space(3.0);
-                            }
-                            for (i, d) in self.draft_config.dielectrics.iter_mut().enumerate() {
-                                let param = ViaSearchParam::DielectricEr(i);
-                                let mut er = d.epsilon_r as f32;
-                                let mut mat = d.name.clone();
-                                let (ch, sc) = param_dielectric_er_row(
-                                    ui,
-                                    &format!("ER{}", i + 1),
-                                    &mut er,
-                                    &mut mat,
-                                    active_search_param == Some(param),
-                                    !is_searching,
-                                    diel_er_dirty[i],
-                                );
-                                if ch {
-                                    d.epsilon_r = f64::from(er);
-                                }
-                                if sc {
-                                    *pending_search_param = Some(param);
-                                }
-                                ui.add_space(3.0);
-                            }
-                            {
-                                let mut er = self.draft_config.bottom_soldermask_er as f32;
-                                let mut mat = "Soldermask".to_owned();
-                                let (ch, sc) = param_dielectric_er_row(
-                                    ui,
-                                    "ER_b",
-                                    &mut er,
-                                    &mut mat,
-                                    active_search_param == Some(ViaSearchParam::BottomSoldermaskEr),
-                                    !is_searching,
-                                    er_bot_dirty,
-                                );
-                                if ch {
-                                    self.draft_config.bottom_soldermask_er = f64::from(er);
-                                }
-                                if sc {
-                                    *pending_search_param =
-                                        Some(ViaSearchParam::BottomSoldermaskEr);
+                            if !diel_rows.is_empty() {
+                                ui.label(egui::RichText::new("Dielectric Constant").strong());
+                                for &(layer_idx, di, _, _, er_dirty) in &diel_rows {
+                                    let param = ViaSearchParam::LayerEpsilonR(layer_idx);
+                                    let (mut er, mut mat_name) = match &self
+                                        .draft_config
+                                        .stackup
+                                        .layers[layer_idx]
+                                        .kind
+                                    {
+                                        StackupLayerKind::Dielectric {
+                                            epsilon_r,
+                                            material,
+                                            ..
+                                        } => (*epsilon_r, material.clone()),
+                                        _ => continue,
+                                    };
+                                    let (ch, sc) = param_dielectric_er_row(
+                                        ui,
+                                        &format!("ER{di}"),
+                                        &mut er,
+                                        &mut mat_name,
+                                        active_search_param == Some(param),
+                                        !is_searching,
+                                        er_dirty,
+                                    );
+                                    if ch
+                                        && let StackupLayerKind::Dielectric {
+                                            epsilon_r,
+                                            material,
+                                            ..
+                                        } =
+                                            &mut self.draft_config.stackup.layers[layer_idx].kind
+                                    {
+                                        *epsilon_r = er;
+                                        *material = mat_name;
+                                    }
+                                    if sc {
+                                        *pending_search_param = Some(param);
+                                    }
+                                    ui.add_space(3.0);
                                 }
                             }
                         }
@@ -1304,49 +1115,26 @@ impl SingleEndedVia2dDriver {
                                 ))
                                 .strong(),
                             );
-                            for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
-                            {
-                                let param = ViaSearchParam::PadDiameter(i);
-                                match &mut layer.kind {
-                                    ViaLayerKind::Pad { pad_diameter_m, .. } => {
-                                        let (_, sc) = param_length_row(
-                                            ui,
-                                            &format!("DP{i}"),
-                                            pad_diameter_m,
-                                            self.unit,
-                                            0.05e-3..=3.0e-3,
-                                            active_search_param == Some(param),
-                                            !is_searching,
-                                            pad_dirty[i],
-                                        );
-                                        if sc {
-                                            *pending_search_param = Some(param);
-                                        }
-                                        ui.add_space(3.0);
+                            for &(layer_idx, ord, _, _, pad_dirty, _) in &cu_rows {
+                                let Some(spec) = self.draft_config.copper_specs.get_mut(ord) else {
+                                    continue;
+                                };
+                                if let Some(dp) = &mut spec.pad_diameter_m {
+                                    let param = ViaSearchParam::PadDiameter(layer_idx);
+                                    let (_, sc) = param_length_row(
+                                        ui,
+                                        &format!("DP{ord}"),
+                                        dp,
+                                        self.unit,
+                                        0.05e-3..=3.0e-3,
+                                        active_search_param == Some(param),
+                                        !is_searching,
+                                        pad_dirty,
+                                    );
+                                    if sc {
+                                        *pending_search_param = Some(param);
                                     }
-                                    ViaLayerKind::Plane {
-                                        pad_diameter_m: Some(dp),
-                                        ..
-                                    } => {
-                                        let (_, sc) = param_length_row(
-                                            ui,
-                                            &format!("DP{i}"),
-                                            dp,
-                                            self.unit,
-                                            0.05e-3..=3.0e-3,
-                                            active_search_param == Some(param),
-                                            !is_searching,
-                                            pad_dirty[i],
-                                        );
-                                        if sc {
-                                            *pending_search_param = Some(param);
-                                        }
-                                        ui.add_space(3.0);
-                                    }
-                                    ViaLayerKind::Plane {
-                                        pad_diameter_m: None,
-                                        ..
-                                    } => {}
+                                    ui.add_space(3.0);
                                 }
                             }
                             ui.add_space(4.0);
@@ -1359,52 +1147,28 @@ impl SingleEndedVia2dDriver {
                                 ))
                                 .strong(),
                             );
-                            for (i, layer) in self.draft_config.copper_layers.iter_mut().enumerate()
-                            {
-                                let param = ViaSearchParam::AntipadDiameter(i);
-                                match &mut layer.kind {
-                                    ViaLayerKind::Plane {
-                                        antipad_diameter_m, ..
-                                    } => {
-                                        let (_, sc) = param_length_row(
-                                            ui,
-                                            &format!("DA{i}"),
-                                            antipad_diameter_m,
-                                            self.unit,
-                                            0.10e-3..=5.0e-3,
-                                            active_search_param == Some(param),
-                                            !is_searching,
-                                            antipad_dirty[i],
-                                        );
-                                        if sc {
-                                            *pending_search_param = Some(param);
-                                        }
-                                        ui.add_space(3.0);
-                                    }
-                                    ViaLayerKind::Pad {
-                                        antipad_diameter_m: Some(da),
-                                        ..
-                                    } => {
-                                        let (_, sc) = param_length_row(
-                                            ui,
-                                            &format!("DA{i}"),
-                                            da,
-                                            self.unit,
-                                            0.10e-3..=5.0e-3,
-                                            active_search_param == Some(param),
-                                            !is_searching,
-                                            antipad_dirty[i],
-                                        );
-                                        if sc {
-                                            *pending_search_param = Some(param);
-                                        }
-                                        ui.add_space(3.0);
-                                    }
-                                    ViaLayerKind::Pad {
-                                        antipad_diameter_m: None,
-                                        ..
-                                    } => {}
+                            for &(layer_idx, ord, is_plane, _, _, anti_dirty) in &cu_rows {
+                                if !is_plane {
+                                    continue;
                                 }
+                                let Some(spec) = self.draft_config.copper_specs.get_mut(ord) else {
+                                    continue;
+                                };
+                                let param = ViaSearchParam::AntipadDiameter(layer_idx);
+                                let (_, sc) = param_length_row(
+                                    ui,
+                                    &format!("DA{ord}"),
+                                    &mut spec.antipad_diameter_m,
+                                    self.unit,
+                                    0.10e-3..=5.0e-3,
+                                    active_search_param == Some(param),
+                                    !is_searching,
+                                    anti_dirty,
+                                );
+                                if sc {
+                                    *pending_search_param = Some(param);
+                                }
+                                ui.add_space(3.0);
                             }
                             ui.add_space(4.0);
 

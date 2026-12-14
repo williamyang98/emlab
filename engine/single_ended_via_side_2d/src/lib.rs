@@ -12,7 +12,7 @@ pub mod results;
 pub mod runner;
 pub mod search;
 
-pub use config::{InductanceModel, SingleEndedVia2dConfig, ViaLayerKind, ViaStackLayer};
+pub use config::{InductanceModel, SingleEndedVia2dConfig, ViaCopperSpec};
 #[cfg(feature = "ui")]
 pub use page::SingleEndedVia2dPage;
 pub use results::SingleEndedVia2dResults;

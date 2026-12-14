@@ -432,10 +432,10 @@ impl ScenarioFamily for CoaxVia {
                 "Stack",
                 format!(
                     "FR-4 εr {:.1}: {:.1} mm prepreg / {:.1} mm core / {:.1} mm prepreg",
-                    cfg.prepreg_er,
-                    cfg.prepreg_thickness_m * 1e3,
-                    cfg.core_thickness_m * 1e3,
-                    cfg.prepreg_thickness_m * 1e3
+                    cfg.prepreg_er(),
+                    cfg.prepreg_thickness_m() * 1e3,
+                    cfg.core_thickness_m() * 1e3,
+                    cfg.prepreg_thickness_m() * 1e3
                 ),
             ),
             InfoRow::new(

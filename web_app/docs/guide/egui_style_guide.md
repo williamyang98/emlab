@@ -153,17 +153,27 @@ When drawing schematic cross-sections or diagrams with `egui::Painter`:
 - Provide a symbolic vs numeric display toggle (`ICON_VISIBILITY` / `ICON_VISIBILITY_OFF`) that
   formats numeric callouts in the user's selected display units.
 
-### PCB Material Palette & Stackup Layer Rows
-For PCB-specific pages (transmission lines, vias, multi-layer stackups), pull all physical material
-fills and layer-row accent colours from `pcb_stackup::ui::PcbMaterialPalette::of_ui(ui)` instead of
-redefining per-page RGBs:
-- `copper_signal` / `copper_plane` / `copper_unused` + `copper_stroke` distinguish active signal
-  copper from ground planes and stitching vias.
-- `core`, `prepreg`, `antipad_fill`, `barrel_fill`, `soldermask`, and `soldermask_copper` keep
-  dielectrics, antipad resin clearances, via fills, and solder mask visually distinct across every
-  diagram.
-- Render stackup layer lists with `pcb_stackup::ui::stackup_layer_row` so every layer row shares
-  the same rounded card chrome and 6×16 px coloured material accent bar on the left.
+### PCB Material Palette & Stackup Editor
+For PCB-specific pages (transmission lines, vias, multi-layer stackups), share both the material
+palette and the stackup model/editor from `pcb_stackup`:
+- Pull all physical material fills and layer-row accent colours from
+  `pcb_stackup::ui::PcbMaterialPalette::of_ui(ui)` instead of redefining per-page RGBs:
+  - `copper_signal` / `copper_plane` / `copper_unused` + `copper_stroke` distinguish active signal
+    copper from ground planes and stitching vias.
+  - `core`, `prepreg`, `antipad_fill`, `barrel_fill`, `soldermask`, and `soldermask_copper` keep
+    dielectrics, antipad resin clearances, via fills, and solder mask visually distinct across every
+    diagram.
+- Render stackup layer lists with `pcb_stackup::ui::compact_stackup_list_ui` (which builds on
+  `stackup_layer_row`, giving every row the same rounded card chrome and 6×16 px coloured material
+  accent bar) backed by `pcb_stackup::PcbStackup`:
+  - **Two physical layer types**: `Copper` (`Signal` or `Ground`) and `Dielectric` (`Dielectric`
+    with automatic alternating `core` / `prepreg` colour striping, or surface-only `SolderMask` on
+    top/bottom).
+  - **Non-adjacent copper invariant**: copper layers can never be placed directly adjacent — a
+    dielectric layer must separate them (adjacent dielectric layers are allowed). Use the pure
+    mutation helpers on `PcbStackup` (`set_copper_role`, `insert_copper_safely`, `remove_layer`,
+    `move_up_tracking`, `move_down_tracking`, `reconcile_active_signal`) so edits automatically
+    preserve validity and keep active signal indices synchronized.
 
 ---
 
