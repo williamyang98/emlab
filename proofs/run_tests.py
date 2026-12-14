@@ -26,6 +26,11 @@ def test_cpml() -> int:
     from .test_cpml import test
     return test()
 
+@register_test("electrostatic")
+def test_electrostatic() -> int:
+    from .test_electrostatic import test
+    return test()
+
 @register_test("equations")
 def test_equations() -> int:
     from .test_equation_refs import test

@@ -554,4 +554,70 @@ a_{z} = \frac{\sigma_{\text{pml},z} \left(b_{z} - 1\right)}{\alpha_{\text{pml},z
 \begin{dmath}[number={5.5.24}]
 \Delta {\Psi_{I_z,y}}_{i + \frac{1}{2},j + \frac{1}{2},k,n} = 0
 \end{dmath}
+\setcounter{section}{5}
+\section{Electrostatic (3D and 2D)}
+\subsection{Discrete field and voltage equations}
+\begin{dmath}[number={6.1.1}]
+{E_{x}}_{i + \frac{1}{2},j,k} = \frac{- {V}_{i + 1,j,k} + {V}_{i,j,k}}{{\Delta x}_{i + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={6.1.2}]
+{E_{y}}_{i,j + \frac{1}{2},k} = \frac{- {V}_{i,j + 1,k} + {V}_{i,j,k}}{{\Delta y}_{j + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={6.1.3}]
+{E_{z}}_{i,j,k + \frac{1}{2}} = \frac{- {V}_{i,j,k + 1} + {V}_{i,j,k}}{{\Delta z}_{k + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={6.1.4}]
+\frac{\frac{\left({V}_{i + 1,j,k} - {V}_{i,j,k}\right) {\bar{\varepsilon}_x}_{i + \frac{1}{2},j,k}}{{\Delta x}_{i + \frac{1}{2}}} - \frac{\left(- {V}_{i - 1,j,k} + {V}_{i,j,k}\right) {\bar{\varepsilon}_x}_{i - \frac{1}{2},j,k}}{{\Delta x}_{i - \frac{1}{2}}}}{{\Delta x}_{i}} + \frac{\frac{\left({V}_{i,j + 1,k} - {V}_{i,j,k}\right) {\bar{\varepsilon}_y}_{i,j + \frac{1}{2},k}}{{\Delta y}_{j + \frac{1}{2}}} - \frac{\left(- {V}_{i,j - 1,k} + {V}_{i,j,k}\right) {\bar{\varepsilon}_y}_{i,j - \frac{1}{2},k}}{{\Delta y}_{j - \frac{1}{2}}}}{{\Delta y}_{j}} + \frac{\frac{\left({V}_{i,j,k + 1} - {V}_{i,j,k}\right) {\bar{\varepsilon}_z}_{i,j,k + \frac{1}{2}}}{{\Delta z}_{k + \frac{1}{2}}} - \frac{\left(- {V}_{i,j,k - 1} + {V}_{i,j,k}\right) {\bar{\varepsilon}_z}_{i,j,k - \frac{1}{2}}}{{\Delta z}_{k - \frac{1}{2}}}}{{\Delta z}_{k}} = -{\rho}_{i,j,k}
+\end{dmath}
+\begin{dmath}[number={6.1.5}]
+{\bar{\varepsilon}_x}_{i + \frac{1}{2},j} = \frac{{\Delta y}_{j + \frac{1}{2}} {\varepsilon}_{i + \frac{1}{2},j + \frac{1}{2}} + {\Delta y}_{j - \frac{1}{2}} {\varepsilon}_{i + \frac{1}{2},j - \frac{1}{2}}}{2 {\Delta y}_{j}}
+\end{dmath}
+\begin{dmath}[number={6.1.6}]
+{\bar{\varepsilon}_y}_{i,j + \frac{1}{2}} = \frac{{\Delta x}_{i + \frac{1}{2}} {\varepsilon}_{i + \frac{1}{2},j + \frac{1}{2}} + {\Delta x}_{i - \frac{1}{2}} {\varepsilon}_{i - \frac{1}{2},j + \frac{1}{2}}}{2 {\Delta x}_{i}}
+\end{dmath}
+\begin{dmath}[number={6.1.7}]
+\left({V}_{i + 1,j} - {V}_{i,j}\right) {w_{x}}_{i + \frac{1}{2},j} + \left({V}_{i - 1,j} - {V}_{i,j}\right) {w_{x}}_{i - \frac{1}{2},j} + \left({V}_{i,j + 1} - {V}_{i,j}\right) {w_{y}}_{i,j + \frac{1}{2}} + \left({V}_{i,j - 1} - {V}_{i,j}\right) {w_{y}}_{i,j - \frac{1}{2}} = -{Q'}_{i,j}
+\end{dmath}
+\subsection{Matrix form}
+\begin{dmath}[number={6.2.1}]
+a_{m,n} = \begin{cases} - \frac{{\bar{\varepsilon}_z}_{i,j,k - \frac{1}{2}}}{{\Delta z}_{k - \frac{1}{2}} {\Delta z}_{k}} - \frac{{\bar{\varepsilon}_z}_{i,j,k + \frac{1}{2}}}{{\Delta z}_{k + \frac{1}{2}} {\Delta z}_{k}} - \frac{{\bar{\varepsilon}_y}_{i,j - \frac{1}{2},k}}{{\Delta y}_{j - \frac{1}{2}} {\Delta y}_{j}} - \frac{{\bar{\varepsilon}_y}_{i,j + \frac{1}{2},k}}{{\Delta y}_{j + \frac{1}{2}} {\Delta y}_{j}} - \frac{{\bar{\varepsilon}_x}_{i - \frac{1}{2},j,k}}{{\Delta x}_{i - \frac{1}{2}} {\Delta x}_{i}} - \frac{{\bar{\varepsilon}_x}_{i + \frac{1}{2},j,k}}{{\Delta x}_{i + \frac{1}{2}} {\Delta x}_{i}} & \text{if } n = m = (i,j,k) \\ \frac{{\bar{\varepsilon}_x}_{i + \frac{1}{2},j,k}}{{\Delta x}_{i + \frac{1}{2}} {\Delta x}_{i}} & \text{if } n = (i+1,j,k) \text{ and } i < N_x \\ \frac{{\bar{\varepsilon}_x}_{i - \frac{1}{2},j,k}}{{\Delta x}_{i - \frac{1}{2}} {\Delta x}_{i}} & \text{if } n = (i-1,j,k) \text{ and } i > 0 \\ \frac{{\bar{\varepsilon}_y}_{i,j + \frac{1}{2},k}}{{\Delta y}_{j + \frac{1}{2}} {\Delta y}_{j}} & \text{if } n = (i,j+1,k) \text{ and } j < N_y \\ \frac{{\bar{\varepsilon}_y}_{i,j - \frac{1}{2},k}}{{\Delta y}_{j - \frac{1}{2}} {\Delta y}_{j}} & \text{if } n = (i,j-1,k) \text{ and } j > 0 \\ \frac{{\bar{\varepsilon}_z}_{i,j,k + \frac{1}{2}}}{{\Delta z}_{k + \frac{1}{2}} {\Delta z}_{k}} & \text{if } n = (i,j,k+1) \text{ and } k < N_z \\ \frac{{\bar{\varepsilon}_z}_{i,j,k - \frac{1}{2}}}{{\Delta z}_{k - \frac{1}{2}} {\Delta z}_{k}} & \text{if } n = (i,j,k-1) \text{ and } k > 0 \\ 0 & \text{otherwise} \end{cases}
+\end{dmath}
+\begin{dmath}[number={6.2.2}]
+{w_{x}}_{i + \frac{1}{2},j} = \frac{{\Delta y}_{j} {\bar{\varepsilon}_x}_{i + \frac{1}{2},j}}{{\Delta x}_{i + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={6.2.3}]
+{w_{y}}_{i,j + \frac{1}{2}} = \frac{{\Delta x}_{i} {\bar{\varepsilon}_y}_{i,j + \frac{1}{2}}}{{\Delta y}_{j + \frac{1}{2}}}
+\end{dmath}
+\begin{dmath}[number={6.2.4}]
+a_{m,n} = \begin{cases} - {w_{x}}_{i + \frac{1}{2},j} - {w_{x}}_{i - \frac{1}{2},j} - {w_{y}}_{i,j + \frac{1}{2}} - {w_{y}}_{i,j - \frac{1}{2}} & \text{if } n = m = (i,j) \\ {w_{x}}_{i + \frac{1}{2},j} & \text{if } n = (i+1,j) \text{ and } i < N_x \\ {w_{x}}_{i - \frac{1}{2},j} & \text{if } n = (i-1,j) \text{ and } i > 0 \\ {w_{y}}_{i,j + \frac{1}{2}} & \text{if } n = (i,j+1) \text{ and } j < N_y \\ {w_{y}}_{i,j - \frac{1}{2}} & \text{if } n = (i,j-1) \text{ and } j > 0 \\ 0 & \text{otherwise} \end{cases}
+\end{dmath}
+\begin{dmath}[number={6.2.5}]
+b_m = 0
+\end{dmath}
+\begin{dmath}[number={6.2.6}]
+a_{m,n} = \begin{cases} 1 & \text{if } n = m \\ 0 & \text{otherwise} \end{cases}
+\end{dmath}
+\begin{dmath}[number={6.2.7}]
+b_m = V_{in,m}
+\end{dmath}
+\subsection{Iterative solver}
+\begin{dmath}[number={6.3.1}]
+r_m^k = b_m - \sum_n a_{m,n} v_n^k
+\end{dmath}
+\begin{dmath}[number={6.3.2}]
+v_m^{k+1} = v_m^k + \omega \frac{r_m^k}{a_{m,m}}
+\end{dmath}
+\subsection{Errors}
+\begin{dmath}[number={6.4.1}]
+\Delta_{3D \to 2D} = 0
+\end{dmath}
+\begin{dmath}[number={6.4.2}]
+\Delta_{\text{flux}} = 0
+\end{dmath}
+\begin{dmath}[number={6.4.3}]
+\Delta_{\text{row}} = 0
+\end{dmath}
+\begin{dmath}[number={6.4.4}]
+\Delta_{\text{Jacobi}} = 0
+\end{dmath}
 \end{document}

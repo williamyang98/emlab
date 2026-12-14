@@ -5,6 +5,7 @@ members = [
     "engine/ec_fdtd_3d",
     "engine/ec_fdtd_py",
     "engine/ec_fdtd_scenarios",
+    "engine/electrostatic_2d",
     "engine/electrostatic_3d",
     "engine/gpu_common",
     "engine/page_remote",
@@ -24,6 +25,7 @@ default-members = [
     "engine/ec_fdtd_3d",
     "engine/ec_fdtd_py",
     "engine/ec_fdtd_scenarios",
+    "engine/electrostatic_2d",
     "engine/electrostatic_3d",
     "engine/gpu_common",
     "engine/page_remote",
@@ -53,6 +55,7 @@ egui-winit = { version = "0.37.0" }
 egui-wgpu = { version = "0.37.0", features = ["winit"] }
 enum-map = { version = "3.1.0" }
 env_logger = { version = "0.11.12" }
+faer = { version = "0.24.4", default-features = false, features = ["std", "sparse-linalg"] }
 futures = { version = "0.3.34" }
 js-sys = { version = "0.3.107" }
 log = { version = "0.4.35" }

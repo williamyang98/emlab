@@ -1,0 +1,9 @@
+[package]
+name = "electrostatic_2d"
+version = "0.1.0"
+edition = "2024"
+description = "2D inhomogeneous electrostatic finite-volume solver backed by faer sparse LU"
+
+[dependencies]
+faer = { workspace = true }
+thiserror = { workspace = true }

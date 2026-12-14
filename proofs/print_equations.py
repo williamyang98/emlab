@@ -622,6 +622,116 @@ def print_cpml(writer: LatexWriter, namespace: Namespace, config: Config) -> Non
                 psi_i_raw = solve(Psi_I_recurrence_ec[pair], Psi_I_staggered[pair])
                 psi_i_err = sp.simplify(psi_i_raw - Psi_I_update_expr[pair].subs(diff_symbols))
                 writer.write_equation(f"\\Delta {fmt_latex(Psi_I_staggered[pair])} = {fmt_latex(psi_i_err)}")
+
+
+@register_namespace("electrostatic", "Electrostatic (3D and 2D)", 6)
+def print_electrostatic(writer: LatexWriter, namespace: Namespace, config: Config) -> None:
+    from .yee_grid import i, j, k, HALF, dx, dy
+    from . import electrostatic as es
+
+    writer.write_section_header(namespace.title, namespace.section_id)
+
+    # 6.1 Discrete field & voltage equations (3D and 2D)
+    writer.write_subsection_header("Discrete field and voltage equations")
+    if config.print_full:
+        e_lhs = (
+            sp.IndexedBase("E_x")[i + HALF, j, k],
+            sp.IndexedBase("E_y")[i, j + HALF, k],
+            sp.IndexedBase("E_z")[i, j, k + HALF],
+        )
+        # 6.1.1 - 6.1.3: E = -grad(V) on edges
+        for lhs, rhs in zip(e_lhs, (es.E_3d_edges.x, es.E_3d_edges.y, es.E_3d_edges.z)):
+            writer.write_equation(f"{sp.latex(lhs)} = {sp.latex(rhs)}")
+        # 6.1.4: 3D discrete Gauss's law in voltage form
+        writer.write_equation(f"{sp.latex(es.div_eps_grad_V_3d)} = -{sp.latex(es.rho_3d)}")
+        # 6.1.5 - 6.1.6: 2D edge-averaged permittivities
+        writer.write_equation(
+            f"{sp.latex(es.eps_bar_2d_x_sym.subs(i, i + HALF))} = {sp.latex(es.eps_bar_2d_x_expr)}"
+        )
+        writer.write_equation(
+            f"{sp.latex(es.eps_bar_2d_y_sym.subs(j, j + HALF))} = {sp.latex(es.eps_bar_2d_y_expr)}"
+        )
+        # 6.1.7: 2D discrete Gauss's law in integrated flux form
+        writer.write_equation(f"{sp.latex(es.flux_2d_lhs)} = -{sp.latex(es.Q_prime_2d)}")
+
+    # 6.2 Matrix form A*v = b
+    writer.write_subsection_header("Matrix form")
+    if config.print_formatted:
+        # 6.2.1: 3D free-node matrix row (divergence form)
+        writer.write_equation(
+            "a_{m,n} = \\begin{cases} "
+            f"{sp.latex(es.a_3d_diag)} & \\text{{if }} n = m = (i,j,k) \\\\ "
+            f"{sp.latex(es.a_3d_xp)} & \\text{{if }} n = (i+1,j,k) \\text{{ and }} i < N_x \\\\ "
+            f"{sp.latex(es.a_3d_xm)} & \\text{{if }} n = (i-1,j,k) \\text{{ and }} i > 0 \\\\ "
+            f"{sp.latex(es.a_3d_yp)} & \\text{{if }} n = (i,j+1,k) \\text{{ and }} j < N_y \\\\ "
+            f"{sp.latex(es.a_3d_ym)} & \\text{{if }} n = (i,j-1,k) \\text{{ and }} j > 0 \\\\ "
+            f"{sp.latex(es.a_3d_zp)} & \\text{{if }} n = (i,j,k+1) \\text{{ and }} k < N_z \\\\ "
+            f"{sp.latex(es.a_3d_zm)} & \\text{{if }} n = (i,j,k-1) \\text{{ and }} k > 0 \\\\ "
+            "0 & \\text{otherwise} \\end{cases}"
+        )
+        # 6.2.2 - 6.2.3: 2D flux weights
+        writer.write_equation(f"{sp.latex(es.w_x_sym.subs(i, i + HALF))} = {sp.latex(es.w_x_expr)}")
+        writer.write_equation(f"{sp.latex(es.w_y_sym.subs(j, j + HALF))} = {sp.latex(es.w_y_expr)}")
+        # 6.2.4: 2D free-node matrix row (integrated flux form)
+        writer.write_equation(
+            "a_{m,n} = \\begin{cases} "
+            f"{sp.latex(es.a_2d_diag)} & \\text{{if }} n = m = (i,j) \\\\ "
+            f"{sp.latex(es.a_2d_xp)} & \\text{{if }} n = (i+1,j) \\text{{ and }} i < N_x \\\\ "
+            f"{sp.latex(es.a_2d_xm)} & \\text{{if }} n = (i-1,j) \\text{{ and }} i > 0 \\\\ "
+            f"{sp.latex(es.a_2d_yp)} & \\text{{if }} n = (i,j+1) \\text{{ and }} j < N_y \\\\ "
+            f"{sp.latex(es.a_2d_ym)} & \\text{{if }} n = (i,j-1) \\text{{ and }} j > 0 \\\\ "
+            "0 & \\text{otherwise} \\end{cases}"
+        )
+        # 6.2.5: Charge-free RHS
+        writer.write_equation("b_m = 0")
+        # 6.2.6: Forcing voltage (Dirichlet) row
+        writer.write_equation(
+            "a_{m,n} = \\begin{cases} 1 & \\text{if } n = m \\\\ 0 & \\text{otherwise} \\end{cases}"
+        )
+        # 6.2.7: Forcing voltage RHS
+        writer.write_equation("b_m = V_{in,m}")
+
+    # 6.3 Iterative solver (damped Jacobi with residuals)
+    writer.write_subsection_header("Iterative solver")
+    if config.print_formatted:
+        # 6.3.1: Residual
+        writer.write_equation("r_m^k = b_m - \\sum_n a_{m,n} v_n^k")
+        # 6.3.2: Damped Jacobi update
+        writer.write_equation("v_m^{k+1} = v_m^k + \\omega \\frac{r_m^k}{a_{m,m}}")
+
+    # 6.4 Symbolic verification errors
+    writer.write_subsection_header("Errors")
+    if config.print_error:
+        v_z_inv = es.div_eps_grad_V_3d.subs({
+            es.V_3d.subs(k, k + 1): es.V_2d,
+            es.V_3d.subs(k, k - 1): es.V_2d,
+            es.V_3d.subs(i, i + 1): es.V_2d.subs(i, i + 1),
+            es.V_3d.subs(i, i - 1): es.V_2d.subs(i, i - 1),
+            es.V_3d.subs(j, j + 1): es.V_2d.subs(j, j + 1),
+            es.V_3d.subs(j, j - 1): es.V_2d.subs(j, j - 1),
+            es.V_3d: es.V_2d,
+            es.eps_bar_3d.x.subs(i, i + HALF): es.eps_bar_2d_x_sym.subs(i, i + HALF),
+            es.eps_bar_3d.x.subs(i, i - HALF): es.eps_bar_2d_x_sym.subs(i, i - HALF),
+            es.eps_bar_3d.y.subs(j, j + HALF): es.eps_bar_2d_y_sym.subs(j, j + HALF),
+            es.eps_bar_3d.y.subs(j, j - HALF): es.eps_bar_2d_y_sym.subs(j, j - HALF),
+        })
+        err_3d_2d = sp.simplify(v_z_inv - es.div_eps_grad_V_2d)
+        writer.write_equation(f"\\Delta_{{3D \\to 2D}} = {sp.latex(err_3d_2d)}")
+
+        flux_sub = es.flux_2d_lhs.subs({
+            es.w_x_sym.subs(i, i + HALF): es.w_x_expr,
+            es.w_x_sym.subs(i, i - HALF): es.w_x_expr.subs(i, i - 1),
+            es.w_y_sym.subs(j, j + HALF): es.w_y_expr,
+            es.w_y_sym.subs(j, j - HALF): es.w_y_expr.subs(j, j - 1),
+        })
+        err_flux = sp.simplify(flux_sub - dx * dy * es.div_eps_grad_V_2d)
+        writer.write_equation(f"\\Delta_{{\\text{{flux}}}} = {sp.latex(err_flux)}")
+
+        err_row_sum = sp.simplify(es.a_2d_diag + es.a_2d_xp + es.a_2d_xm + es.a_2d_yp + es.a_2d_ym)
+        writer.write_equation(f"\\Delta_{{\\text{{row}}}} = {sp.latex(err_row_sum)}")
+
+        err_jacobi = sp.simplify(es.jacobi_standard - es.jacobi_residual)
+        writer.write_equation(f"\\Delta_{{\\text{{Jacobi}}}} = {sp.latex(err_jacobi)}")
     
 
 def main() -> None:
