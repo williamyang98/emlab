@@ -211,3 +211,64 @@ npm --prefix web_app run type-check
 npm --prefix web_app run lint
 npm --prefix web_app run build
 ```
+
+## Commit messages
+
+A summary line, in the form:
+
+```text
+type(scope, scope) Summary in the imperative mood
+```
+
+- **Scope** is the crate or area touched (`ec_fdtd_3d`, `visualiser_ui`, `docs`, …); list
+  several separated by commas. Leave it out only when the change has no clear home.
+- **No colon** after the scope. Start the summary with a capital letter and an imperative
+  verb ("Add", "Fix", "Declare"), not past tense ("Added", "Fixed"). No trailing full stop.
+- Say what the change does for the project, not how the diff looks.
+
+| Type | Use for |
+| --- | --- |
+| `feat` | A new feature or user-visible behaviour |
+| `fix` | A bug fix |
+| `fixup` | A follow-up correction to a recent commit |
+| `clean` | Removing dead code, leftover files or stale names |
+| `refactor` | Restructuring that neither fixes a bug nor adds a feature |
+| `perf` | Performance improvements |
+| `test` | Adding or correcting tests |
+| `docs` | Documentation-only changes |
+| `style` | Formatting only, no logic change |
+| `build` | Build system or dependency changes (Cargo, Trunk, npm, maturin) |
+| `ci` | CI configuration and scripts |
+| `chore` | Maintenance that touches neither code nor tests (lint fixes, tooling) |
+| `revert` | Reverting a previous commit |
+
+Examples:
+
+```text
+feat(via_3d) Add differential vias support
+fix(visualiser_ui) Keep layer opacity sliders visible on the selected row
+refactor(phased_array_2d, rf_math) Unify the phased_array_2d pipeline and move Balanis math to rf_math
+```
+
+### Body
+
+Add a body, after a blank line, whenever the summary alone would leave a reader asking why
+or what else changed. Most commits need one; skip it only for small changes the summary
+fully explains. Size it to the change: a short paragraph for a small fix, two to five for
+a large feature. Wrap lines at about 80 characters.
+
+- Start with the cause or motivation, then what the change does, in plain prose.
+- Call out anything a reader could trip over: renamed or removed types, changed defaults,
+  tests whose checks or tolerances moved, and measured numbers that shifted (with values).
+- Use a bulleted list when the change is a set of separate parts.
+- End by pointing at related docs or pitfalls (`PIT-NNN`) if there are any.
+- Don't list every file, restate the diff or narrate how you got there.
+
+```text
+fix(visualiser_ui) Keep layer opacity sliders visible on the selected row
+
+The slider's trailing fill uses the selection colour, which is also the
+selected layer row's background, so the fill vanished on that row. The
+layer opacity sliders now fill with the accent colour, which stands out
+on every row in both light and dark mode.
+```
