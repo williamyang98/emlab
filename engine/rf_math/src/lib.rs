@@ -5,6 +5,11 @@
 use std::cell::RefCell;
 use std::f64::consts::{E, PI};
 
+pub mod search;
+pub use search::{
+    DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch,
+};
+
 use rustfft::FftPlanner;
 pub use rustfft::num_complex::Complex64;
 

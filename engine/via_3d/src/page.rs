@@ -1,15 +1,21 @@
 //! Interactive 3D Via Designer page (`Via3dDriver` + `Via3dPage`), enabled by the `ui` feature.
 //!
-//! Layout mirrors `page_phased_array_2d`:
-//! - `VIA_DESIGN_VIEW`: stackup/via editor (left), tabbed TDR / S-parameter / `Z0(f)` / port
-//!   voltage plots (centre), and impedance & mesh summary metrics (right).
-//! - Built-in `ViewId::WORKBENCH`: 3D E-field propagation, CSG/mesh Geometry Inspector, Setup
-//!   overlay, plus a compact live summary tab.
+//! Layout mirrors `transmission_line_3d`:
+//! - `Calculator` (default, starts paused): 3-column workspace (`Via Stackup` with Top `X–Y` +
+//!   Side `X–Z` 2D schematic views | `Parameters` with `egui::Sides`-aligned inputs, inline `▾`
+//!   dielectric preset pickers, and inline `🔍` goal-seek buttons | `Impedance` with `Z0 target`,
+//!   live 2D coax / FDTD readout table, `Preview 3D`, and `Calculate`).
+//! - `Parameter Search (N)`: convergence graph (FDTD + 2D coax theoretical curve + target),
+//!   frequency evaluation settings, and saved per-point configs/results for inspection.
+//! - `Measurements`: Port voltages, TDR (time or distance), Via `Z0(f)`, and S-parameters.
+//! - Built-in `Workbench` & `Profiler` views for 3D FDTD / Geometry / Mesh inspection.
 
 use std::sync::Arc;
 
 use ec_fdtd_3d::{grid::FieldData, probes::ProbeTicket};
+use egui_extras::{Size, StripBuilder};
 use gpu_common::{GpuContext, GpuError, PollMode};
+use pcb_stackup::{DielectricPreset, LengthUnit};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
@@ -21,17 +27,21 @@ use visualiser_ui::{
 };
 
 use crate::{
-    StitchingCage, TraceWidth, ViaConfig, ViaResults, ViaSimulation,
+    FrequencyEval, Monotonicity, SearchStatus, StitchingCage, TraceWidth,
+    ViaAnalyticalSolve, ViaConfig, ViaResults, ViaSearchParam, ViaSearchPoint, ViaSearchSpec,
+    ViaSearchTarget, ViaSimulation, WeightedBinarySearch, build_via_fdtd_search,
+    diagram::{via_side_diagram_ui, via_top_diagram_ui},
+    solve_via_analytical,
 };
 
-/// The via designer's page-specific view: stackup controls, plots, and impedance summary.
+/// The via designer's page-specific view.
 pub const VIA_DESIGN_VIEW: ViewId = ViewId("via_3d:view");
-/// Stackup & via geometry controls in the left dock of [`VIA_DESIGN_VIEW`].
-pub const CONTROLS_TAB: TabId = TabId("via_3d:controls");
-/// Port voltages, TDR, `Z0(f)` and S-parameters in the centre of [`VIA_DESIGN_VIEW`].
+/// Full-width 3-column Via Stackup + Parameters + Impedance calculator.
+pub const CALCULATOR_TAB: TabId = TabId("via_3d:calculator");
+/// Parametric weighted binary search & convergence graph.
+pub const SEARCH_TAB: TabId = TabId("via_3d:search");
+/// Port voltages, TDR, `Z0(f)` and S-parameters.
 pub const PLOTS_TAB: TabId = TabId("via_3d:plots");
-/// Measured vs. analytical impedance metrics in the right dock of [`VIA_DESIGN_VIEW`].
-pub const METRICS_TAB: TabId = TabId("via_3d:metrics");
 /// Compact playback and impedance readout pinned in [`ViewId::WORKBENCH`]'s right dock.
 pub const LIVE_SUMMARY_TAB: TabId = TabId("via_3d:live_summary");
 
@@ -60,6 +70,113 @@ fn build_via_sim(ctx: &GpuContext, config: &ViaConfig) -> Result<BuiltVia, Strin
     })
 }
 
+struct ViaSearchFormState {
+    param: ViaSearchParam,
+    target: ViaSearchTarget,
+    target_value: f64,
+    tolerance: f64,
+    bound_min: f64,
+    bound_max: f64,
+    monotonicity: Monotonicity,
+    use_single_freq: bool,
+    single_freq_ghz: f64,
+    band_lo_ghz: f64,
+    band_hi_ghz: f64,
+    max_iterations: usize,
+}
+
+impl ViaSearchFormState {
+    fn from_config(config: &ViaConfig) -> Self {
+        let target = if config.stitching.is_some() {
+            ViaSearchTarget::CoaxViaZ0
+        } else {
+            ViaSearchTarget::TdrCoaxZ
+        };
+        let param = if config.stitching.is_some() {
+            ViaSearchParam::CageRadius
+        } else {
+            ViaSearchParam::AntipadRadius
+        };
+        let (bound_min, bound_max) = param.default_bounds(config);
+        let monotonicity = param.default_monotonicity(target);
+        let cutoff_ghz = (config.core_cutoff_hz() * 1e-9).max(2.0);
+        Self {
+            param,
+            target,
+            target_value: config.port_ohms,
+            tolerance: target.default_tolerance(),
+            bound_min,
+            bound_max,
+            monotonicity,
+            use_single_freq: false,
+            single_freq_ghz: (0.4 * cutoff_ghz).max(1.0),
+            band_lo_ghz: (0.15 * cutoff_ghz).max(0.5),
+            band_hi_ghz: (0.75 * cutoff_ghz).max(1.5),
+            max_iterations: 8,
+        }
+    }
+
+    fn sync_with_config(&mut self, config: &ViaConfig) {
+        let avail_targets = ViaSearchTarget::available_for(config);
+        if !avail_targets.contains(&self.target) {
+            self.target = avail_targets[0];
+            self.tolerance = self.target.default_tolerance();
+            self.monotonicity = self.param.default_monotonicity(self.target);
+        }
+        let avail_params = ViaSearchParam::available_for(config);
+        if !avail_params.contains(&self.param) {
+            self.param = avail_params[0];
+            let (lo, hi) = self.param.default_bounds(config);
+            self.bound_min = lo;
+            self.bound_max = hi;
+            self.monotonicity = self.param.default_monotonicity(self.target);
+        }
+    }
+
+    fn select_param(&mut self, param: ViaSearchParam, config: &ViaConfig) {
+        self.param = param;
+        let (lo, hi) = param.default_bounds(config);
+        self.bound_min = lo;
+        self.bound_max = hi;
+        self.monotonicity = param.default_monotonicity(self.target);
+    }
+
+    fn freq_eval(&self) -> FrequencyEval {
+        if self.use_single_freq {
+            FrequencyEval::SingleFrequency {
+                freq_ghz: self.single_freq_ghz,
+            }
+        } else {
+            FrequencyEval::BandAverage {
+                f_lo_ghz: self.band_lo_ghz,
+                f_hi_ghz: self.band_hi_ghz,
+            }
+        }
+    }
+
+    fn to_spec(&self) -> ViaSearchSpec {
+        let min_step = if self.param.is_length() { 5e-6 } else { 1e-3 };
+        ViaSearchSpec {
+            param: self.param,
+            target: self.target,
+            target_value: self.target_value,
+            tolerance: self.tolerance,
+            bounds: (self.bound_min, self.bound_max),
+            monotonicity: self.monotonicity,
+            freq_eval: self.freq_eval(),
+            max_iterations: self.max_iterations,
+            min_param_step: min_step,
+        }
+    }
+}
+
+struct ActiveViaSearch {
+    base_config: ViaConfig,
+    spec: ViaSearchSpec,
+    engine: WeightedBinarySearch,
+    current_x: f64,
+}
+
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB vias.
 pub struct Via3dDriver {
     ctx: GpuContext,
@@ -81,11 +198,27 @@ pub struct Via3dDriver {
     grid_replaced: bool,
     profile_runs: bool,
     profile_session: Option<gpu_common::profiler::ProfileSession>,
+
+    // Calculator UI state
+    unit: LengthUnit,
+    show_numeric_diagrams: bool,
+    show_advanced_params: bool,
+    prepreg_material: String,
+    core_material: String,
+
+    // Parametric search state
+    search_form: ViaSearchFormState,
+    active_search: Option<ActiveViaSearch>,
+    search_points: Vec<ViaSearchPoint>,
+    search_status: Option<SearchStatus>,
+    search_spec_snapshot: Option<ViaSearchSpec>,
+    analytical_reference: Option<ViaAnalyticalSolve>,
+    inspected_search_point: Option<usize>,
 }
 
 impl Via3dDriver {
-    /// Creates a new driver initialized with the 0.1 mm 4-layer coaxial via preset (fast
-    /// interactive run; finer resolutions are one click away in the controls panel).
+    /// Creates a new driver initialized with the 0.1 mm 4-layer coaxial via preset, starting
+    /// paused in design/preview mode.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
         Self::with_config(device, queue, ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]))
     }
@@ -102,6 +235,7 @@ impl Via3dDriver {
             overlay,
         } = build_via_sim(&ctx, &config)?;
         let cached_results = runner.results();
+        let search_form = ViaSearchFormState::from_config(&config);
         Ok(Self {
             ctx,
             active_config: config.clone(),
@@ -109,7 +243,8 @@ impl Via3dDriver {
             runner,
             geometry,
             overlay,
-            is_running: true,
+            // Start paused so users can design & inspect top/side diagrams before running FDTD.
+            is_running: false,
             last_error: None,
             pending_flush_tickets: Vec::new(),
             needs_final_flush: false,
@@ -122,6 +257,18 @@ impl Via3dDriver {
             grid_replaced: false,
             profile_runs: true,
             profile_session: None,
+            unit: LengthUnit::Mm,
+            show_numeric_diagrams: false,
+            show_advanced_params: false,
+            prepreg_material: "FR-4".to_owned(),
+            core_material: "FR-4".to_owned(),
+            search_form,
+            active_search: None,
+            search_points: Vec::new(),
+            search_status: None,
+            search_spec_snapshot: None,
+            analytical_reference: None,
+            inspected_search_point: None,
         })
     }
 
@@ -137,8 +284,22 @@ impl Via3dDriver {
         &self.cached_results
     }
 
-    /// Applies `next_config`, rebuilding and rebaking the FDTD grid.
+    /// Applies `next_config`, rebuilding and rebaking the FDTD grid and starting simulation.
     pub fn rebake(&mut self, next_config: ViaConfig) {
+        self.rebake_with_run_state(next_config, true, true);
+    }
+
+    /// Rebuilds the simulation from `next_config` without starting FDTD stepping.
+    pub fn rebake_paused(&mut self, next_config: ViaConfig) {
+        self.rebake_with_run_state(next_config, false, true);
+    }
+
+    fn rebake_with_run_state(
+        &mut self,
+        next_config: ViaConfig,
+        start_running: bool,
+        sync_draft: bool,
+    ) {
         match build_via_sim(&self.ctx, &next_config) {
             Ok(BuiltVia {
                 runner,
@@ -147,7 +308,9 @@ impl Via3dDriver {
             }) => {
                 self.cached_results = runner.results();
                 self.active_config = next_config.clone();
-                self.draft_config = next_config;
+                if sync_draft {
+                    self.draft_config = next_config;
+                }
                 self.runner = runner;
                 self.geometry = geometry;
                 self.overlay = overlay;
@@ -156,11 +319,136 @@ impl Via3dDriver {
                 self.last_readback_samples = 0;
                 self.last_readback_step = 0;
                 self.last_error = None;
-                self.is_running = true;
+                self.is_running = start_running;
                 self.grid_replaced = true;
             }
             Err(err) => {
                 self.last_error = Some(err);
+                self.is_running = false;
+            }
+        }
+    }
+
+    /// Analytical-first (2D coax solve) → non-blocking 3D FDTD weighted binary search.
+    fn trigger_param_search(&mut self, param: Option<ViaSearchParam>) {
+        if let Some(p) = param {
+            self.search_form.select_param(p, &self.draft_config);
+        }
+        if let Err(err) = self.draft_config.validate() {
+            self.last_error = Some(err);
+            return;
+        }
+        let spec = self.search_form.to_spec();
+
+        // 1. Instant 2D quasi-static coax solve first for immediate theoretical reference
+        self.analytical_reference = solve_via_analytical(&self.draft_config, &spec);
+
+        // 2. Launch non-blocking 3D FDTD weighted binary search
+        match build_via_fdtd_search(&self.draft_config, &spec) {
+            Ok(engine) => {
+                let Some(first_x) = engine.next_candidate() else {
+                    self.last_error = Some("search produced no initial candidate".to_owned());
+                    return;
+                };
+                let base_config = self.draft_config.clone();
+                let mut first_cfg = base_config.clone();
+                spec.param.set(&mut first_cfg, first_x);
+
+                self.search_points.clear();
+                self.search_status = Some(SearchStatus::Running);
+                self.search_spec_snapshot = Some(spec.clone());
+                self.inspected_search_point = None;
+
+                self.rebake_with_run_state(first_cfg, true, false);
+                if self.last_error.is_none() {
+                    self.active_search = Some(ActiveViaSearch {
+                        base_config,
+                        spec,
+                        engine,
+                        current_x: first_x,
+                    });
+                } else {
+                    self.search_status = Some(SearchStatus::Failed(
+                        self.last_error.clone().unwrap_or_default(),
+                    ));
+                }
+            }
+            Err(err) => {
+                self.last_error = Some(err.clone());
+                self.search_status = Some(SearchStatus::Failed(err));
+            }
+        }
+    }
+
+    fn stop_fdtd_search(&mut self) {
+        if let Some(active) = self.active_search.take() {
+            self.is_running = false;
+            if let Some(best) = active.engine.best_eval_index() {
+                self.search_status = Some(SearchStatus::MaxIterationsReached { best_index: best });
+            } else {
+                self.search_status = None;
+            }
+        }
+    }
+
+    fn advance_search_if_ready(&mut self) {
+        let Some(mut active) = self.active_search.take() else {
+            return;
+        };
+        if !self.cached_results.complete {
+            self.active_search = Some(active);
+            return;
+        }
+
+        let measured = active
+            .spec
+            .target
+            .extract_from_results(&self.cached_results, active.spec.freq_eval);
+        let Some(measured) = measured else {
+            let msg = format!(
+                "Could not extract {} from via FDTD run",
+                active.spec.target.label()
+            );
+            self.last_error = Some(msg.clone());
+            self.search_status = Some(SearchStatus::Failed(msg));
+            self.is_running = false;
+            return;
+        };
+
+        let status = active.engine.record(active.current_x, measured);
+        let point = ViaSearchPoint {
+            iteration: self.search_points.len() + 1,
+            param_value: active.current_x,
+            measured_value: measured,
+            target_error: measured - active.spec.target_value,
+            bracket: active.engine.current_bracket(),
+            config: self.active_config.clone(),
+            results: Some(self.cached_results.clone()),
+        };
+        self.search_points.push(point);
+        self.search_status = Some(status.clone());
+
+        if !status.is_finished()
+            && let Some(next_x) = active.engine.next_candidate()
+        {
+            let mut next_cfg = active.base_config.clone();
+            active.spec.param.set(&mut next_cfg, next_x);
+            active.current_x = next_x;
+            self.rebake_with_run_state(next_cfg, true, false);
+            if self.last_error.is_none() {
+                self.active_search = Some(active);
+            } else {
+                self.search_status = Some(SearchStatus::Failed(
+                    self.last_error.clone().unwrap_or_default(),
+                ));
+            }
+        } else {
+            self.is_running = false;
+            if let Some(best_idx) = status.best_index()
+                && let Some(best_pt) = self.search_points.get(best_idx)
+            {
+                self.draft_config = best_pt.config.clone();
+                self.inspected_search_point = Some(best_idx);
             }
         }
     }
@@ -249,11 +537,26 @@ impl Via3dDriver {
             updated = true;
         }
 
-        updated || !all_drained
+        if all_drained && self.active_search.is_some() && self.cached_results.complete {
+            self.advance_search_if_ready();
+            updated = true;
+        }
+
+        updated || !all_drained || self.active_search.is_some()
+    }
+
+    fn displayed_results(&self) -> &ViaResults {
+        if let Some(idx) = self.inspected_search_point
+            && let Some(pt) = self.search_points.get(idx)
+            && let Some(res) = &pt.results
+        {
+            return res;
+        }
+        &self.cached_results
     }
 
     fn build_plots(&self) -> Vec<PlotData> {
-        let res = &self.cached_results;
+        let res = self.displayed_results();
         let mut plots = vec![PlotData {
             title: "Port voltages".to_owned(),
             x_label: "Time (ps)".to_owned(),
@@ -264,7 +567,6 @@ impl Via3dDriver {
             ],
         }];
 
-        // Reflectometer (TDR) from port 1
         let tdr_plot = if let Some(tdr) = &res.tdr {
             let (x_label, main_series, ideal_series, markers) = if self.tdr_x_distance {
                 let markers: Vec<(&'static str, f64)> = tdr
@@ -318,7 +620,6 @@ impl Via3dDriver {
         };
         plots.push(tdr_plot);
 
-        // Two-plane core impedance Z0(f), when present
         if let Some(via_z) = &res.via_impedance {
             let flat = |z: f64| {
                 via_z
@@ -345,7 +646,6 @@ impl Via3dDriver {
             });
         }
 
-        // S-parameters
         let sp_plot = if let Some(sp) = &res.sparams {
             let cutoff_ghz = res.core_cutoff_hz * 1e-9;
             PlotData {
@@ -374,8 +674,83 @@ impl Via3dDriver {
         plots
     }
 
+    fn build_search_plot(&self) -> Option<PlotData> {
+        let spec = self.search_spec_snapshot.as_ref()?;
+        let x_unit = if spec.param.is_length() {
+            self.unit.label()
+        } else {
+            ""
+        };
+        let to_display_x = |x: f64| -> f64 {
+            if spec.param.is_length() {
+                self.unit.from_m(x)
+            } else {
+                x
+            }
+        };
+
+        let mut pts: Vec<[f64; 2]> = self
+            .search_points
+            .iter()
+            .map(|p| [to_display_x(p.param_value), p.measured_value])
+            .collect();
+        pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
+
+        let x_lo = to_display_x(spec.bounds.0);
+        let x_hi = to_display_x(spec.bounds.1);
+
+        let mut series = Vec::new();
+        if !pts.is_empty() {
+            series.push(PlotSeries::solid("FDTD Search", pts));
+        }
+
+        // 2D coax analytical curve across bounds when applicable
+        if matches!(
+            spec.param,
+            ViaSearchParam::CageRadius
+                | ViaSearchParam::BarrelRadius
+                | ViaSearchParam::RodRadius
+                | ViaSearchParam::CoreEpsilonR
+        ) {
+            let mut analytic_curve = Vec::new();
+            let mut probe = self.draft_config.clone();
+            let samples = 24usize;
+            for i in 0..=samples {
+                let t = i as f64 / samples as f64;
+                let x = spec.bounds.0 + t * (spec.bounds.1 - spec.bounds.0);
+                spec.param.set(&mut probe, x);
+                if let Some(y) = spec.target.extract_analytical(&probe)
+                    && y.is_finite()
+                {
+                    analytic_curve.push([to_display_x(x), y]);
+                }
+            }
+            if analytic_curve.len() >= 2 {
+                series.push(PlotSeries::dashed("2D Coax Solve", analytic_curve));
+            }
+        }
+
+        series.push(PlotSeries::dashed(
+            format!("Target ({:.2} Ω)", spec.target_value),
+            vec![[x_lo, spec.target_value], [x_hi, spec.target_value]],
+        ));
+
+        let x_label = if x_unit.is_empty() {
+            spec.param.label().to_owned()
+        } else {
+            format!("{} ({x_unit})", spec.param.label())
+        };
+
+        Some(PlotData {
+            title: format!("Parametric Search: {}", spec.target.label()),
+            x_label,
+            y_label: format!("{} (Ω)", spec.target.label()),
+            series,
+        })
+    }
+
     fn build_metrics(&self) -> Vec<MetricCheck> {
-        let res = &self.cached_results;
+        let res = self.displayed_results();
         let cfg = &self.active_config;
         let mut metrics = Vec::new();
 
@@ -409,79 +784,22 @@ impl Via3dDriver {
         }
 
         if let Some(tdr) = &res.tdr {
-            let ms_target = res.microstrip_z0_ohms.unwrap_or(cfg.port_ohms);
-            let ms_tol = cfg.microstrip_tolerance();
-            for (label, val) in [
-                ("Top microstrip TDR", tdr.top_microstrip_ohms),
-                ("Bottom microstrip TDR", tdr.bottom_microstrip_ohms),
-            ] {
-                if let Some(v) = val {
-                    let err = v - ms_target;
-                    metrics.push(MetricCheck {
-                        name: label.to_owned(),
-                        measured: format!("{v:.2} Ω"),
-                        expected: format!("{ms_target:.2} Ω (±{:.0}%)", 100.0 * ms_tol),
-                        error: format!("{err:+.2} Ω"),
-                        status: if err.abs() <= ms_tol * ms_target {
-                            MetricStatus::Pass
-                        } else {
-                            MetricStatus::Fail
-                        },
-                    });
-                }
-            }
             if let Some(coax_tdr) = tdr.coax_section_ohms {
-                let target_str = res
-                    .via_impedance
-                    .as_ref()
-                    .and_then(|z| z.median_z0_ohms)
-                    .map(|z| format!("{z:.2} Ω"))
-                    .unwrap_or_else(|| "—".to_owned());
                 metrics.push(MetricCheck {
                     name: "Core TDR level".to_owned(),
                     measured: format!("{coax_tdr:.2} Ω"),
-                    expected: target_str,
+                    expected: format!("{:.1} Ω nom.", cfg.port_ohms),
                     error: "—".to_owned(),
                     status: MetricStatus::Pass,
                 });
             }
             if let (Some(lo), Some(hi)) = (tdr.z_min_ohms, tdr.z_max_ohms) {
                 metrics.push(MetricCheck {
-                    name: "TDR range (port 1 → 2)".to_owned(),
+                    name: "TDR range".to_owned(),
                     measured: format!("{lo:.1} – {hi:.1} Ω"),
                     expected: format!("{:.1} Ω nom.", cfg.port_ohms),
                     error: format!("Δ {:.1} Ω", hi - lo),
                     status: MetricStatus::Pass,
-                });
-            }
-        }
-
-        if let Some(sp) = &res.sparams {
-            let band_ghz = (0.85 * res.core_cutoff_hz * 1e-9).min(cfg.f_max_hz * 1e-9);
-            if let Some(s11) = sp.worst_s11_db_below(band_ghz) {
-                metrics.push(MetricCheck {
-                    name: format!("Worst |S11| (≤ {band_ghz:.1} GHz)"),
-                    measured: format!("{s11:.1} dB"),
-                    expected: "< -10 dB".to_owned(),
-                    error: "—".to_owned(),
-                    status: if s11 < -10.0 {
-                        MetricStatus::Pass
-                    } else {
-                        MetricStatus::Fail
-                    },
-                });
-            }
-            if let Some(s21) = sp.worst_s21_db_below(band_ghz) {
-                metrics.push(MetricCheck {
-                    name: format!("Min |S21| (≤ {band_ghz:.1} GHz)"),
-                    measured: format!("{s21:.2} dB"),
-                    expected: "> -1.0 dB".to_owned(),
-                    error: "—".to_owned(),
-                    status: if s21 > -1.0 {
-                        MetricStatus::Pass
-                    } else {
-                        MetricStatus::Fail
-                    },
                 });
             }
         }
@@ -585,6 +903,7 @@ impl SimSource for Via3dDriver {
 
         if let Err(err) = result {
             self.is_running = false;
+            self.active_search = None;
             self.last_error = Some(err);
             return;
         }
@@ -621,14 +940,19 @@ impl WorkbenchPage for Via3dDriver {
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(VIA_DESIGN_VIEW, icons::ICON_LAYERS, "Via Designer")
-                .hover("Via stackup controls, TDR impedance profile, Z0(f), and S-parameters"),
+                .hover("3D via stackup calculator, top/side 2D diagrams, and parametric FDTD search"),
         ]
     }
 
     fn tabs(&self) -> Vec<TabSpec> {
+        let search_title = if self.search_points.is_empty() {
+            "Parameter Search".to_owned()
+        } else {
+            format!("Parameter Search ({})", self.search_points.len())
+        };
         vec![
-            TabSpec::new(CONTROLS_TAB, "Via Stackup", Dock::Left).in_view(VIA_DESIGN_VIEW),
-            TabSpec::new(METRICS_TAB, "Impedance Summary", Dock::Right).in_view(VIA_DESIGN_VIEW),
+            TabSpec::new(CALCULATOR_TAB, "Calculator", Dock::Center).in_view(VIA_DESIGN_VIEW),
+            TabSpec::new(SEARCH_TAB, search_title, Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(PLOTS_TAB, "Measurements", Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(LIVE_SUMMARY_TAB, "Via Run", Dock::Right),
         ]
@@ -636,8 +960,8 @@ impl WorkbenchPage for Via3dDriver {
 
     fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
         match id {
-            CONTROLS_TAB => self.controls_ui(ui),
-            METRICS_TAB => self.metrics_ui(ui),
+            CALCULATOR_TAB => self.calculator_ui(ui),
+            SEARCH_TAB => self.search_tab_ui(ui),
             PLOTS_TAB => self.plots_ui(ui),
             LIVE_SUMMARY_TAB => self.live_summary_ui(ui),
             _ => {}
@@ -646,245 +970,1176 @@ impl WorkbenchPage for Via3dDriver {
 }
 
 impl Via3dDriver {
-    fn playback_ui(&mut self, ui: &mut egui::Ui) {
-        ui.heading("Simulation");
-        ui.horizontal(|ui| {
-            let label = if self.is_running {
-                ui::icon_text(icons::ICON_PAUSE, "Pause")
-            } else {
-                ui::icon_text(icons::ICON_PLAY_ARROW, "Run")
-            };
-            if ui.button(label).clicked() {
-                self.set_running(!self.is_running);
-            }
-            if ui
-                .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
-                .clicked()
-            {
-                self.reset();
-            }
-        });
-        let cur = self.runner.sim().current_step();
-        let total = self.runner.total_steps().max(1);
-        let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
-        ui.add(
-            egui::ProgressBar::new(frac)
-                .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
-        );
-        let m = self.runner.mesh_summary();
-        ui.small(format!(
-            "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
-            m.grid_size[0],
-            m.grid_size[1],
-            m.grid_size[2],
-            m.cells,
-            m.dt_s * 1e15
-        ));
+    /// Full-width 3-column Calculator layout: Via Stackup (Top + Side 2D views) | Parameters | Impedance.
+    fn calculator_ui(&mut self, ui: &mut egui::Ui) {
+        self.search_form.sync_with_config(&self.draft_config);
+        let mut pending_search_param: Option<ViaSearchParam> = None;
+
+        StripBuilder::new(ui)
+            .size(Size::relative(0.35).at_least(220.0))
+            .size(Size::exact(8.0))
+            .size(Size::relative(0.37).at_least(240.0))
+            .size(Size::exact(8.0))
+            .size(Size::remainder().at_least(200.0))
+            .clip(true)
+            .horizontal(|mut strip| {
+                // =====================================================================
+                // COLUMN 1: VIA STACKUP (Top X–Y Diagram on top + Side X–Z Diagram below)
+                // =====================================================================
+                strip.cell(|ui| {
+                    ui::card(ui, None, |ui| {
+                        egui::Sides::new().show(
+                            ui,
+                            |ui| {
+                                ui.strong(egui::RichText::new("Via Stackup (4-Layer)").size(15.0));
+                            },
+                            |ui| {
+                                let eye = if self.show_numeric_diagrams {
+                                    icons::ICON_VISIBILITY
+                                } else {
+                                    icons::ICON_VISIBILITY_OFF
+                                };
+                                if ui
+                                    .button(ui::icon_text(eye, ""))
+                                    .on_hover_text(if self.show_numeric_diagrams {
+                                        "Showing numeric values (click for symbolic labels)"
+                                    } else {
+                                        "Showing symbolic labels (click for numeric values)"
+                                    })
+                                    .clicked()
+                                {
+                                    self.show_numeric_diagrams = !self.show_numeric_diagrams;
+                                }
+                            },
+                        );
+                        ui.add_space(4.0);
+
+                        let mut has_cage = self.draft_config.stitching.is_some();
+                        if ui.checkbox(&mut has_cage, "Ground stitching via cage").changed() {
+                            self.draft_config.stitching = has_cage.then(StitchingCage::default);
+                            self.search_form.sync_with_config(&self.draft_config);
+                        }
+                        ui.add_space(6.0);
+
+                        // Top View (X–Y) on top, Side View (X–Z) on bottom
+                        egui::ScrollArea::vertical()
+                            .id_salt("via_3d:diagrams_scroll")
+                            .show(ui, |ui| {
+                                via_top_diagram_ui(
+                                    ui,
+                                    &self.draft_config,
+                                    self.unit,
+                                    self.show_numeric_diagrams,
+                                );
+                                ui.add_space(8.0);
+                                via_side_diagram_ui(
+                                    ui,
+                                    &self.draft_config,
+                                    self.unit,
+                                    self.show_numeric_diagrams,
+                                );
+                            });
+                    });
+                });
+
+                strip.empty();
+
+                // =====================================================================
+                // COLUMN 2: PARAMETERS (2-column aligned grid + inline 🔍)
+                // =====================================================================
+                strip.cell(|ui| {
+                    ui::card(ui, None, |ui| {
+                        egui::Sides::new().show(
+                            ui,
+                            |ui| {
+                                ui.strong(egui::RichText::new("Parameters").size(15.0));
+                            },
+                            |ui| {
+                                if ui
+                                    .selectable_label(
+                                        self.show_advanced_params,
+                                        ui::icon_text(icons::ICON_SETTINGS, ""),
+                                    )
+                                    .on_hover_text("Mesh resolution & simulation settings")
+                                    .clicked()
+                                {
+                                    self.show_advanced_params = !self.show_advanced_params;
+                                }
+                            },
+                        );
+                        ui.add_space(6.0);
+
+                        egui::ScrollArea::vertical()
+                            .id_salt("via_3d:params_scroll")
+                            .show(ui, |ui| {
+                                let is_searching = self.active_search.is_some();
+                                let active_search_param = self
+                                    .active_search
+                                    .as_ref()
+                                    .map(|a| a.spec.param)
+                                    .or_else(|| {
+                                        self.search_spec_snapshot.as_ref().map(|s| s.param)
+                                    });
+
+                                ui.columns(2, |cols| {
+                                    // --- LEFT SUB-COLUMN: Unit, Stackup Heights, Dielectrics, Feed Trace ---
+                                    {
+                                        let ui = &mut cols[0];
+                                        ui.label(egui::RichText::new("Size Unit").strong().small());
+                                        egui::ComboBox::from_id_salt("via_3d:size_unit")
+                                            .width(ui.available_width())
+                                            .selected_text(self.unit.label())
+                                            .show_ui(ui, |ui| {
+                                                for &u in &LengthUnit::ALL {
+                                                    ui.selectable_value(&mut self.unit, u, u.label());
+                                                }
+                                            });
+                                        ui.add_space(8.0);
+
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Prepreg Height ({})",
+                                                self.unit.label()
+                                            ))
+                                            .strong()
+                                            .small(),
+                                        );
+                                        let (_, hp_search) = param_length_row(
+                                            ui,
+                                            "Hp",
+                                            &mut self.draft_config.prepreg_thickness_m,
+                                            self.unit,
+                                            0.1e-3..=2.0e-3,
+                                            active_search_param
+                                                == Some(ViaSearchParam::PrepregThickness),
+                                            !is_searching,
+                                        );
+                                        if hp_search {
+                                            pending_search_param =
+                                                Some(ViaSearchParam::PrepregThickness);
+                                        }
+                                        ui.add_space(6.0);
+
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Core Height ({})",
+                                                self.unit.label()
+                                            ))
+                                            .strong()
+                                            .small(),
+                                        );
+                                        let (_, hc_search) = param_length_row(
+                                            ui,
+                                            "Hc",
+                                            &mut self.draft_config.core_thickness_m,
+                                            self.unit,
+                                            0.4e-3..=6.0e-3,
+                                            active_search_param
+                                                == Some(ViaSearchParam::CoreThickness),
+                                            !is_searching,
+                                        );
+                                        if hc_search {
+                                            pending_search_param =
+                                                Some(ViaSearchParam::CoreThickness);
+                                        }
+                                        ui.add_space(6.0);
+
+                                        ui.label(
+                                            egui::RichText::new("Dielectric Constant")
+                                                .strong()
+                                                .small(),
+                                        );
+                                        let (_, erp_search) = param_dielectric_er_row(
+                                            ui,
+                                            "ERp",
+                                            &mut self.draft_config.prepreg_er,
+                                            &mut self.prepreg_material,
+                                            active_search_param
+                                                == Some(ViaSearchParam::PrepregEpsilonR),
+                                            !is_searching,
+                                        );
+                                        if erp_search {
+                                            pending_search_param =
+                                                Some(ViaSearchParam::PrepregEpsilonR);
+                                        }
+                                        ui.add_space(4.0);
+                                        let (_, erc_search) = param_dielectric_er_row(
+                                            ui,
+                                            "ERc",
+                                            &mut self.draft_config.core_er,
+                                            &mut self.core_material,
+                                            active_search_param
+                                                == Some(ViaSearchParam::CoreEpsilonR),
+                                            !is_searching,
+                                        );
+                                        if erc_search {
+                                            pending_search_param =
+                                                Some(ViaSearchParam::CoreEpsilonR);
+                                        }
+                                        ui.add_space(8.0);
+
+                                        // Feed microstrip trace width (Auto Z0 or Fixed)
+                                        ui.label(
+                                            egui::RichText::new("Feed Trace Width")
+                                                .strong()
+                                                .small(),
+                                        );
+                                        let was_auto = matches!(
+                                            self.draft_config.trace_width,
+                                            TraceWidth::AutoTargetOhms(_)
+                                        );
+                                        let mut is_auto = was_auto;
+                                        let mut toggled = false;
+                                        let mut fixed_w = self
+                                            .draft_config
+                                            .resolved_trace_width_m()
+                                            .unwrap_or(0.75e-3);
+                                        let mut fixed_changed = false;
+                                        egui::Sides::new().shrink_left().show(
+                                            ui,
+                                            |ui| {
+                                                ui.add_sized(
+                                                    [36.0, 22.0],
+                                                    egui::Label::new(
+                                                        egui::RichText::new("W")
+                                                            .monospace()
+                                                            .small()
+                                                            .weak(),
+                                                    ),
+                                                );
+                                                let input_w = ui.available_width().max(54.0);
+                                                if was_auto {
+                                                    ui.add_sized(
+                                                        [input_w, 22.0],
+                                                        egui::Label::new(
+                                                            egui::RichText::new(
+                                                                self.unit.format(fixed_w),
+                                                            )
+                                                            .monospace()
+                                                            .small(),
+                                                        ),
+                                                    );
+                                                } else {
+                                                    let mut d = self.unit.from_m(fixed_w);
+                                                    if ui
+                                                        .add_sized(
+                                                            [input_w, 22.0],
+                                                            egui::DragValue::new(&mut d)
+                                                                .speed(
+                                                                    self.unit.drag_speed_in_unit(),
+                                                                )
+                                                                .range(
+                                                                    self.unit.from_m(0.05e-3)
+                                                                        ..=self
+                                                                            .unit
+                                                                            .from_m(4.0e-3),
+                                                                ),
+                                                        )
+                                                        .changed()
+                                                    {
+                                                        fixed_w = self.unit.to_m(d);
+                                                        fixed_changed = true;
+                                                    }
+                                                }
+                                            },
+                                            |ui| {
+                                                if ui
+                                                    .checkbox(&mut is_auto, "Auto")
+                                                    .on_hover_text(
+                                                        "Solve microstrip width automatically for Z0 target",
+                                                    )
+                                                    .changed()
+                                                {
+                                                    toggled = true;
+                                                }
+                                            },
+                                        );
+                                        if toggled {
+                                            self.draft_config.trace_width = if is_auto {
+                                                TraceWidth::AutoTargetOhms(
+                                                    self.draft_config.port_ohms,
+                                                )
+                                            } else {
+                                                TraceWidth::FixedM(fixed_w)
+                                            };
+                                        } else if fixed_changed {
+                                            self.draft_config.trace_width =
+                                                TraceWidth::FixedM(fixed_w);
+                                        }
+                                    }
+
+                                    // --- RIGHT SUB-COLUMN: Via Barrel, Pad, Antipad, Stitching Cage ---
+                                    {
+                                        let ui = &mut cols[1];
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Barrel Radius ({})",
+                                                self.unit.label()
+                                            ))
+                                            .strong()
+                                            .small(),
+                                        );
+                                        let (_, rb_search) = param_length_row(
+                                            ui,
+                                            "Rb",
+                                            &mut self.draft_config.barrel_radius_m,
+                                            self.unit,
+                                            0.05e-3..=1.0e-3,
+                                            active_search_param
+                                                == Some(ViaSearchParam::BarrelRadius),
+                                            !is_searching,
+                                        );
+                                        if rb_search {
+                                            pending_search_param =
+                                                Some(ViaSearchParam::BarrelRadius);
+                                        }
+                                        ui.add_space(6.0);
+
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Pad Diameter ({})",
+                                                self.unit.label()
+                                            ))
+                                            .strong()
+                                            .small(),
+                                        );
+                                        egui::Sides::new().shrink_left().show(
+                                            ui,
+                                            |ui| {
+                                                ui.add_sized(
+                                                    [36.0, 22.0],
+                                                    egui::Label::new(
+                                                        egui::RichText::new("Dp")
+                                                            .monospace()
+                                                            .small()
+                                                            .weak(),
+                                                    ),
+                                                );
+                                                let mut d = self
+                                                    .unit
+                                                    .from_m(self.draft_config.pad_diameter_m);
+                                                let input_w = ui.available_width().max(54.0);
+                                                if ui
+                                                    .add_sized(
+                                                        [input_w, 22.0],
+                                                        egui::DragValue::new(&mut d)
+                                                            .speed(self.unit.drag_speed_in_unit())
+                                                            .range(
+                                                                self.unit.from_m(0.2e-3)
+                                                                    ..=self.unit.from_m(2.5e-3),
+                                                            ),
+                                                    )
+                                                    .changed()
+                                                {
+                                                    self.draft_config.pad_diameter_m =
+                                                        self.unit.to_m(d);
+                                                }
+                                            },
+                                            |_| {},
+                                        );
+                                        ui.add_space(6.0);
+
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "Antipad Radius ({})",
+                                                self.unit.label()
+                                            ))
+                                            .strong()
+                                            .small(),
+                                        );
+                                        let (_, ra_search) = param_length_row(
+                                            ui,
+                                            "Ra",
+                                            &mut self.draft_config.antipad_radius_m,
+                                            self.unit,
+                                            0.15e-3..=2.5e-3,
+                                            active_search_param
+                                                == Some(ViaSearchParam::AntipadRadius),
+                                            !is_searching,
+                                        );
+                                        if ra_search {
+                                            pending_search_param =
+                                                Some(ViaSearchParam::AntipadRadius);
+                                        }
+                                        ui.add_space(6.0);
+
+                                        if let Some(cage) = &mut self.draft_config.stitching {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Cage Radius ({})",
+                                                    self.unit.label()
+                                                ))
+                                                .strong()
+                                                .small(),
+                                            );
+                                            let (_, rc_search) = param_length_row(
+                                                ui,
+                                                "Rc",
+                                                &mut cage.cage_radius_m,
+                                                self.unit,
+                                                0.3e-3..=3.0e-3,
+                                                active_search_param
+                                                    == Some(ViaSearchParam::CageRadius),
+                                                !is_searching,
+                                            );
+                                            if rc_search {
+                                                pending_search_param =
+                                                    Some(ViaSearchParam::CageRadius);
+                                            }
+                                            ui.add_space(6.0);
+
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Rod Radius ({})",
+                                                    self.unit.label()
+                                                ))
+                                                .strong()
+                                                .small(),
+                                            );
+                                            let (_, rr_search) = param_length_row(
+                                                ui,
+                                                "Rr",
+                                                &mut cage.rod_radius_m,
+                                                self.unit,
+                                                0.05e-3..=0.5e-3,
+                                                active_search_param
+                                                    == Some(ViaSearchParam::RodRadius),
+                                                !is_searching,
+                                            );
+                                            if rr_search {
+                                                pending_search_param =
+                                                    Some(ViaSearchParam::RodRadius);
+                                            }
+                                            ui.add_space(6.0);
+
+                                            ui.label(
+                                                egui::RichText::new("Stitching Vias (N)")
+                                                    .strong()
+                                                    .small(),
+                                            );
+                                            egui::Sides::new().shrink_left().show(
+                                                ui,
+                                                |ui| {
+                                                    ui.add_sized(
+                                                        [36.0, 22.0],
+                                                        egui::Label::new(
+                                                            egui::RichText::new("N")
+                                                                .monospace()
+                                                                .small()
+                                                                .weak(),
+                                                        ),
+                                                    );
+                                                    let input_w = ui.available_width().max(54.0);
+                                                    ui.add_sized(
+                                                        [input_w, 22.0],
+                                                        egui::DragValue::new(&mut cage.count)
+                                                            .range(2..=16),
+                                                    );
+                                                },
+                                                |_| {},
+                                            );
+                                        }
+                                    }
+                                });
+
+                                // Collapsible Mesh & Solver Settings (gear button)
+                                if self.show_advanced_params {
+                                    ui.add_space(8.0);
+                                    ui.separator();
+                                    ui.strong("Mesh & Solver Settings");
+                                    ui.add_space(4.0);
+                                    ui.horizontal_wrapped(|ui| {
+                                        ui.small("Quick resolution:");
+                                        for &r in &ViaConfig::SWEEP_M {
+                                            let selected =
+                                                (self.draft_config.resolution_m - r).abs() < 1e-9;
+                                            if ui
+                                                .selectable_label(selected, self.unit.format(r))
+                                                .clicked()
+                                            {
+                                                self.draft_config.resolution_m = r;
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(4.0);
+                                    egui::Grid::new("via_3d:adv_grid")
+                                        .num_columns(2)
+                                        .spacing([10.0, 4.0])
+                                        .show(ui, |ui| {
+                                            ui.label("Resolution");
+                                            let mut res =
+                                                self.unit.from_m(self.draft_config.resolution_m);
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut res)
+                                                        .speed(self.unit.drag_speed_in_unit() * 0.5)
+                                                        .range(
+                                                            self.unit.from_m(0.025e-3)
+                                                                ..=self.unit.from_m(0.4e-3),
+                                                        )
+                                                        .suffix(format!(" {}", self.unit.label())),
+                                                )
+                                                .changed()
+                                            {
+                                                self.draft_config.resolution_m =
+                                                    self.unit.to_m(res);
+                                            }
+                                            ui.end_row();
+
+                                            ui.label("Pulse f_max (GHz)");
+                                            let mut f_ghz = self.draft_config.f_max_hz * 1e-9;
+                                            if ui
+                                                .add(
+                                                    egui::DragValue::new(&mut f_ghz)
+                                                        .speed(1.0)
+                                                        .range(5.0..=100.0),
+                                                )
+                                                .changed()
+                                            {
+                                                self.draft_config.f_max_hz = f_ghz * 1e9;
+                                            }
+                                            ui.end_row();
+
+                                            ui.label("Profile runs");
+                                            if ui.checkbox(&mut self.profile_runs, "").changed() {
+                                                self.sync_profile_session();
+                                            }
+                                            ui.end_row();
+                                        });
+                                }
+                            });
+                    });
+                });
+
+                strip.empty();
+
+                // =====================================================================
+                // COLUMN 3: IMPEDANCE (Z0 target + Key-Value Readout + Calculate)
+                // =====================================================================
+                strip.cell(|ui| {
+                    self.impedance_card_ui(ui);
+                });
+            });
+
+        if let Some(param) = pending_search_param {
+            self.trigger_param_search(Some(param));
+        }
     }
 
-    fn controls_ui(&mut self, ui: &mut egui::Ui) {
-        egui::ScrollArea::vertical()
-            .id_salt("via_3d:controls_scroll")
-            .show(ui, |ui| {
-                self.playback_ui(ui);
+    fn impedance_card_ui(&mut self, ui: &mut egui::Ui) {
+        let is_searching = self.active_search.is_some();
+        let validation = self.draft_config.validate();
+
+        ui::card(ui, None, |ui| {
+            egui::Sides::new().show(
+                ui,
+                |ui| {
+                    ui.strong(egui::RichText::new("Impedance").size(15.0));
+                },
+                |ui| {
+                    let badge = if is_searching {
+                        "Searching (FDTD)"
+                    } else if self.is_running {
+                        "Simulating..."
+                    } else if self.cached_results.complete
+                        && self.draft_config == self.active_config
+                    {
+                        "3D FDTD"
+                    } else if self.draft_config.stitching.is_some() {
+                        "2D Coax Solve"
+                    } else {
+                        "FDTD Required"
+                    };
+                    ui::chip(ui, badge);
+                },
+            );
+            ui.add_space(6.0);
+
+            // Z0 target input (syncs port_ohms, Auto Z0 feed width, and inline 🔍 buttons!)
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Z0 target").weak());
                 if ui
-                    .checkbox(&mut self.profile_runs, "Profile runs")
-                    .on_hover_text("Automatically record profiler sessions while simulating")
+                    .add_sized(
+                        [ui.available_width(), 24.0],
+                        egui::DragValue::new(&mut self.search_form.target_value)
+                            .speed(0.5)
+                            .range(10.0..=150.0)
+                            .suffix(" Ω"),
+                    )
                     .changed()
                 {
-                    self.sync_profile_session();
+                    self.draft_config.port_ohms = self.search_form.target_value;
+                    if let TraceWidth::AutoTargetOhms(z) = &mut self.draft_config.trace_width {
+                        *z = self.search_form.target_value;
+                    }
                 }
+            });
+            ui.add_space(8.0);
+            ui.separator();
+            ui.add_space(4.0);
 
-                ui.separator();
-                ui.heading("Presets");
-                ui.horizontal_wrapped(|ui| {
-                    if ui.button("4-Layer Coax (0.1 mm)").clicked() {
-                        self.draft_config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
-                    }
-                    if ui.button("4-Layer Coax (0.05 mm)").clicked() {
-                        self.draft_config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[2]);
-                    }
-                    if ui.button("Unstitched Via").clicked() {
-                        let mut cfg = ViaConfig::unstitched_4layer_default();
-                        cfg.resolution_m = self.draft_config.resolution_m;
-                        self.draft_config = cfg;
+            let rows = self.build_impedance_readout_rows();
+            egui::ScrollArea::vertical()
+                .id_salt("via_3d:impedance_rows")
+                .max_height((ui.available_height() - 96.0).max(120.0))
+                .show(ui, |ui| {
+                    for (label, value) in rows {
+                        egui::Sides::new().show(
+                            ui,
+                            |ui| {
+                                ui.label(egui::RichText::new(label).strong().small());
+                            },
+                            |ui| {
+                                ui.monospace(egui::RichText::new(value).small());
+                            },
+                        );
+                        ui.add_space(4.0);
                     }
                 });
 
+            if let Some(ref_solve) = self.analytical_reference
+                && let Some(spec) = &self.search_spec_snapshot
+            {
                 ui.separator();
-                ui.heading("Stackup (4-Layer)");
-                egui::Grid::new("via_3d:stackup_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        mm_field(ui, "Prepreg h (mm)", &mut self.draft_config.prepreg_thickness_m, 0.1..=2.0, 0.01);
-                        mm_field(ui, "Core h (mm)", &mut self.draft_config.core_thickness_m, 0.4..=6.0, 0.05);
+                ui.small(format!(
+                    "2D Coax ref: {} = {} → {:.2} Ω",
+                    spec.param.label(),
+                    format_param_val(spec.param, ref_solve.param_value, self.unit),
+                    ref_solve.target_value,
+                ));
+            }
 
-                        ui.label("Prepreg εr");
-                        ui.add(
-                            egui::DragValue::new(&mut self.draft_config.prepreg_er)
-                                .speed(0.05)
-                                .range(1.0..=12.0),
-                        );
-                        ui.end_row();
+            if let Err(msg) = &validation {
+                ui.add_space(4.0);
+                ui.colored_label(ui.visuals().error_fg_color, msg);
+            }
 
-                        ui.label("Core εr");
-                        ui.add(
-                            egui::DragValue::new(&mut self.draft_config.core_er)
-                                .speed(0.05)
-                                .range(1.0..=12.0),
-                        );
-                        ui.end_row();
-                    });
+            if self.is_running || is_searching {
+                ui.add_space(6.0);
+                let cur = self.runner.sim().current_step();
+                let tot = self.runner.total_steps().max(1);
+                let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
+                let text = if let Some(active) = &self.active_search {
+                    format!(
+                        "Search #{}/{} — {cur}/{tot} steps",
+                        self.search_points.len() + 1,
+                        active.spec.max_iterations
+                    )
+                } else {
+                    format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
+                };
+                ui.add(egui::ProgressBar::new(frac).text(text));
+            }
 
-                ui.separator();
-                ui.heading("Via Geometry");
-                egui::Grid::new("via_3d:via_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        mm_field(ui, "Barrel radius (mm)", &mut self.draft_config.barrel_radius_m, 0.05..=1.0, 0.01);
-                        mm_field(ui, "Pad diameter (mm)", &mut self.draft_config.pad_diameter_m, 0.2..=2.5, 0.02);
-                        mm_field(ui, "Antipad radius (mm)", &mut self.draft_config.antipad_radius_m, 0.15..=2.5, 0.02);
-                    });
-
-                let mut has_cage = self.draft_config.stitching.is_some();
-                if ui.checkbox(&mut has_cage, "Ground stitching via cage").changed() {
-                    self.draft_config.stitching = has_cage.then(StitchingCage::default);
-                }
-                if let Some(cage) = &mut self.draft_config.stitching {
-                    egui::Grid::new("via_3d:cage_grid")
-                        .num_columns(2)
-                        .show(ui, |ui| {
-                            ui.label("Stitching vias");
-                            ui.add(egui::DragValue::new(&mut cage.count).range(2..=16));
-                            ui.end_row();
-                            mm_field(ui, "Cage radius (mm)", &mut cage.cage_radius_m, 0.3..=3.0, 0.02);
-                            mm_field(ui, "Rod radius (mm)", &mut cage.rod_radius_m, 0.05..=0.5, 0.01);
-                        });
-                }
-
-                ui.separator();
-                ui.heading("Traces & Mesh");
-                egui::Grid::new("via_3d:mesh_grid")
-                    .num_columns(2)
-                    .show(ui, |ui| {
-                        ui.label("Port Z0 (Ω)");
-                        ui.add(
-                            egui::DragValue::new(&mut self.draft_config.port_ohms)
-                                .speed(1.0)
-                                .range(10.0..=150.0),
-                        );
-                        ui.end_row();
-
-                        ui.label("Trace width");
-                        ui.horizontal(|ui| {
-                            let is_auto = matches!(self.draft_config.trace_width, TraceWidth::AutoTargetOhms(_));
-                            if ui.selectable_label(is_auto, "Auto Z0").clicked() && !is_auto {
-                                self.draft_config.trace_width =
-                                    TraceWidth::AutoTargetOhms(self.draft_config.port_ohms);
-                            }
-                            if ui.selectable_label(!is_auto, "Fixed").clicked() && is_auto {
-                                let w = self.draft_config.resolved_trace_width_m().unwrap_or(0.75e-3);
-                                self.draft_config.trace_width = TraceWidth::FixedM(w);
-                            }
-                        });
-                        ui.end_row();
-
-                        match &mut self.draft_config.trace_width {
-                            TraceWidth::AutoTargetOhms(z) => {
-                                ui.label("Target trace Z0 (Ω)");
-                                ui.add(egui::DragValue::new(z).speed(0.5).range(15.0..=150.0));
-                                ui.end_row();
-                            }
-                            TraceWidth::FixedM(w) => {
-                                mm_field(ui, "Trace width (mm)", w, 0.05..=4.0, 0.02);
-                            }
-                        }
-
-                        mm_field(ui, "Resolution (mm)", &mut self.draft_config.resolution_m, 0.025..=0.4, 0.005);
-                    });
-
-                // Live analytical preview before rebaking
-                ui.separator();
-                let validation = self.draft_config.validate();
-                match &validation {
-                    Ok(()) => {
-                        if let Ok(ms) = self.draft_config.microstrip_analytics() {
-                            let w_mm = self.draft_config.resolved_trace_width_m().unwrap_or(0.0) * 1e3;
-                            ui.small(format!(
-                                "Microstrip: W = {w_mm:.3} mm → Z0 = {:.2} Ω (εeff {:.2})",
-                                ms.z0_ohms, ms.eps_eff
-                            ));
-                        }
-                        if let Some(Ok(z2d)) = self.draft_config.coax_z0_2d() {
-                            ui.small(format!(
-                                "Coax cage 2D Z0 = {z2d:.2} Ω  |  Core cutoff = {:.1} GHz",
-                                self.draft_config.core_cutoff_hz() * 1e-9
-                            ));
-                        }
-                        ui.small(format!(
-                            "Mesh density: {:.1} cells across Ø{:.2} mm barrel",
-                            self.draft_config.cells_across_barrel(),
-                            2e3 * self.draft_config.barrel_radius_m
-                        ));
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if self.is_running || is_searching {
+                    if ui
+                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
+                        .clicked()
+                    {
+                        self.stop_fdtd_search();
+                        self.set_running(false);
                     }
-                    Err(msg) => {
-                        ui.colored_label(ui.visuals().error_fg_color, msg);
-                    }
+                } else if ui
+                    .add_enabled(
+                        validation.is_ok(),
+                        egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
+                    )
+                    .clicked()
+                {
+                    self.inspected_search_point = None;
+                    let next = self.draft_config.clone();
+                    self.rebake(next);
                 }
 
                 let dirty = self.draft_config != self.active_config;
                 if ui
                     .add_enabled(
-                        dirty && validation.is_ok(),
-                        egui::Button::new("Apply & Simulate"),
+                        dirty && validation.is_ok() && !is_searching,
+                        egui::Button::new("Preview 3D"),
                     )
+                    .on_hover_text("Bake into the 3D Workbench without starting FDTD")
                     .clicked()
                 {
                     let next = self.draft_config.clone();
-                    self.rebake(next);
+                    self.rebake_paused(next);
+                }
+            });
+        });
+    }
+
+    fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
+        let mut rows = Vec::new();
+        let cfg = &self.draft_config;
+        let use_fdtd = self.cached_results.complete && self.draft_config == self.active_config;
+
+        rows.push((
+            "Via Type".to_owned(),
+            if cfg.stitching.is_some() {
+                "Coaxial (Stitched)".to_owned()
+            } else {
+                "Unstitched".to_owned()
+            },
+        ));
+
+        if let Some(Ok(z2d)) = cfg.coax_z0_2d() {
+            rows.push(("Coax Cage Z0 (2D)".to_owned(), format!("{z2d:.2} Ω")));
+        }
+
+        if use_fdtd {
+            if let Some(vz) = &self.cached_results.via_impedance
+                && let Some(z0) = vz.median_z0_ohms
+            {
+                rows.push(("FDTD Via Z0".to_owned(), format!("{z0:.2} Ω")));
+            }
+            if let Some(tdr) = &self.cached_results.tdr {
+                if let Some(c) = tdr.coax_section_ohms {
+                    rows.push(("TDR Core Z".to_owned(), format!("{c:.2} Ω")));
+                }
+                if let (Some(lo), Some(hi)) = (tdr.z_min_ohms, tdr.z_max_ohms) {
+                    rows.push(("TDR Min / Max".to_owned(), format!("{lo:.1} / {hi:.1} Ω")));
+                }
+            }
+            if let Some(sp) = &self.cached_results.sparams {
+                let band_ghz = (0.85 * cfg.core_cutoff_hz() * 1e-9).min(cfg.f_max_hz * 1e-9);
+                if let Some(s11) = sp.worst_s11_db_below(band_ghz) {
+                    rows.push((format!("Worst |S11| (≤{band_ghz:.0}G)"), format!("{s11:.1} dB")));
+                }
+                if let Some(s21) = sp.worst_s21_db_below(band_ghz) {
+                    rows.push((format!("Min |S21| (≤{band_ghz:.0}G)"), format!("{s21:.2} dB")));
+                }
+            }
+            if let Some(tail) = self.cached_results.tail_pct_of_peak {
+                rows.push(("Ring-Down Tail".to_owned(), format!("{tail:.2} %")));
+            }
+        }
+
+        if let Ok(ms) = cfg.microstrip_analytics() {
+            rows.push(("Feed Microstrip Z0".to_owned(), format!("{:.2} Ω", ms.z0_ohms)));
+        }
+        if let Ok(w) = cfg.resolved_trace_width_m() {
+            rows.push(("Feed Trace Width".to_owned(), self.unit.format(w)));
+        }
+        rows.push((
+            "Core Cavity Cutoff".to_owned(),
+            format!("{:.1} GHz", cfg.core_cutoff_hz() * 1e-9),
+        ));
+        rows.push((
+            "Mesh Density".to_owned(),
+            format!("{:.1} cells / Ø", cfg.cells_across_barrel()),
+        ));
+
+        rows
+    }
+
+    fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
+        self.search_form.sync_with_config(&self.draft_config);
+        let is_searching = self.active_search.is_some();
+
+        egui::ScrollArea::vertical()
+            .id_salt("via_3d:search_scroll")
+            .show(ui, |ui| {
+                ui::card(ui, Some("Weighted Binary Parametric Search"), |ui| {
+                    ui.add_enabled_ui(!is_searching, |ui| {
+                        egui::Grid::new("via_3d:search_form")
+                            .num_columns(4)
+                            .spacing([12.0, 6.0])
+                            .show(ui, |ui| {
+                                ui.label("Target metric");
+                                let targets = ViaSearchTarget::available_for(&self.draft_config);
+                                egui::ComboBox::from_id_salt("via_3d:search_target")
+                                    .selected_text(self.search_form.target.label())
+                                    .show_ui(ui, |ui| {
+                                        for t in targets {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.search_form.target,
+                                                    t,
+                                                    t.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                self.search_form.tolerance = t.default_tolerance();
+                                                self.search_form.monotonicity =
+                                                    self.search_form.param.default_monotonicity(t);
+                                            }
+                                        }
+                                    });
+
+                                ui.label("Target value");
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.search_form.target_value)
+                                            .speed(0.5)
+                                            .suffix(" Ω"),
+                                    );
+                                    ui.label("±");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.search_form.tolerance)
+                                            .speed(0.05)
+                                            .range(0.05..=20.0)
+                                            .suffix(" Ω"),
+                                    );
+                                });
+                                ui.end_row();
+
+                                ui.label("Search parameter");
+                                let params = ViaSearchParam::available_for(&self.draft_config);
+                                egui::ComboBox::from_id_salt("via_3d:search_param")
+                                    .selected_text(self.search_form.param.label())
+                                    .show_ui(ui, |ui| {
+                                        for p in params {
+                                            if ui
+                                                .selectable_value(
+                                                    &mut self.search_form.param,
+                                                    p,
+                                                    p.label(),
+                                                )
+                                                .changed()
+                                            {
+                                                self.search_form
+                                                    .select_param(p, &self.draft_config);
+                                            }
+                                        }
+                                    });
+
+                                ui.label("Monotonicity");
+                                egui::ComboBox::from_id_salt("via_3d:search_mono")
+                                    .selected_text(self.search_form.monotonicity.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in [
+                                            Monotonicity::Increasing,
+                                            Monotonicity::Decreasing,
+                                            Monotonicity::AutoDetect,
+                                        ] {
+                                            ui.selectable_value(
+                                                &mut self.search_form.monotonicity,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
+                                    });
+                                ui.end_row();
+
+                                ui.label("Search bounds");
+                                ui.horizontal(|ui| {
+                                    if self.search_form.param.is_length() {
+                                        let mut lo = self.unit.from_m(self.search_form.bound_min);
+                                        let mut hi = self.unit.from_m(self.search_form.bound_max);
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut lo)
+                                                    .speed(self.unit.drag_speed_in_unit())
+                                                    .range(0.01..=1000.0)
+                                                    .suffix(format!(" {}", self.unit.label())),
+                                            )
+                                            .changed()
+                                        {
+                                            self.search_form.bound_min = self.unit.to_m(lo);
+                                        }
+                                        ui.label("to");
+                                        if ui
+                                            .add(
+                                                egui::DragValue::new(&mut hi)
+                                                    .speed(self.unit.drag_speed_in_unit())
+                                                    .range(0.01..=1000.0)
+                                                    .suffix(format!(" {}", self.unit.label())),
+                                            )
+                                            .changed()
+                                        {
+                                            self.search_form.bound_max = self.unit.to_m(hi);
+                                        }
+                                    } else {
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.search_form.bound_min)
+                                                .speed(0.05)
+                                                .range(1.0..=20.0),
+                                        );
+                                        ui.label("to");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.search_form.bound_max)
+                                                .speed(0.05)
+                                                .range(1.0..=20.0),
+                                        );
+                                    }
+                                });
+
+                                ui.label("Max FDTD runs");
+                                ui.add(
+                                    egui::DragValue::new(&mut self.search_form.max_iterations)
+                                        .range(2..=20),
+                                );
+                                ui.end_row();
+
+                                ui.label("Frequency eval");
+                                ui.horizontal(|ui| {
+                                    ui.selectable_value(
+                                        &mut self.search_form.use_single_freq,
+                                        false,
+                                        "Band Average",
+                                    );
+                                    ui.selectable_value(
+                                        &mut self.search_form.use_single_freq,
+                                        true,
+                                        "Single Freq",
+                                    );
+                                });
+
+                                if self.search_form.use_single_freq {
+                                    ui.label("Frequency (GHz)");
+                                    ui.add(
+                                        egui::DragValue::new(&mut self.search_form.single_freq_ghz)
+                                            .speed(0.2)
+                                            .range(0.1..=100.0)
+                                            .suffix(" GHz"),
+                                    );
+                                } else {
+                                    ui.label("Band (GHz)");
+                                    ui.horizontal(|ui| {
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.search_form.band_lo_ghz)
+                                                .speed(0.2)
+                                                .range(0.1..=100.0),
+                                        );
+                                        ui.label("–");
+                                        ui.add(
+                                            egui::DragValue::new(&mut self.search_form.band_hi_ghz)
+                                                .speed(0.2)
+                                                .range(0.1..=100.0)
+                                                .suffix(" GHz"),
+                                        );
+                                    });
+                                }
+                                ui.end_row();
+                            });
+                    });
+
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        if is_searching {
+                            if ui
+                                .button(ui::icon_text(icons::ICON_STOP, "Stop Search"))
+                                .clicked()
+                            {
+                                self.stop_fdtd_search();
+                            }
+                            if let Some(active) = &self.active_search {
+                                let x_str = format_param_val(
+                                    active.spec.param,
+                                    active.current_x,
+                                    self.unit,
+                                );
+                                let cur = self.runner.sim().current_step();
+                                let tot = self.runner.total_steps();
+                                ui.small(format!(
+                                    "Running #{}/{} ({x_str}) — step {cur}/{tot}",
+                                    self.search_points.len() + 1,
+                                    active.spec.max_iterations,
+                                ));
+                            }
+                        } else {
+                            let valid = self.draft_config.validate().is_ok();
+                            if ui
+                                .add_enabled(
+                                    valid,
+                                    egui::Button::new(ui::icon_text(
+                                        icons::ICON_SEARCH,
+                                        "Search (2D + FDTD)",
+                                    )),
+                                )
+                                .clicked()
+                            {
+                                self.trigger_param_search(None);
+                            }
+                        }
+                    });
+
+                    if let Some(ref_solve) = self.analytical_reference
+                        && let Some(spec) = &self.search_spec_snapshot
+                    {
+                        ui.small(format!(
+                            "2D Coax reference: {} = {} → {:.2} Ω",
+                            spec.param.label(),
+                            format_param_val(spec.param, ref_solve.param_value, self.unit),
+                            ref_solve.target_value,
+                        ));
+                    }
+                    if let Some(status) = &self.search_status {
+                        match status {
+                            SearchStatus::Running => {}
+                            SearchStatus::Converged { best_index } => {
+                                if let Some(pt) = self.search_points.get(*best_index)
+                                    && let Some(spec) = &self.search_spec_snapshot
+                                {
+                                    ui.colored_label(
+                                        ui::Tone::Pass.in_ui(ui),
+                                        format!(
+                                            "Converged at #{}: {} = {} → {:.2} Ω (Δ {:+.2})",
+                                            pt.iteration,
+                                            spec.param.label(),
+                                            format_param_val(spec.param, pt.param_value, self.unit),
+                                            pt.measured_value,
+                                            pt.target_error
+                                        ),
+                                    );
+                                }
+                            }
+                            SearchStatus::MaxIterationsReached { best_index } => {
+                                if let Some(pt) = self.search_points.get(*best_index)
+                                    && let Some(spec) = &self.search_spec_snapshot
+                                {
+                                    ui.colored_label(
+                                        ui::Tone::Warn.in_ui(ui),
+                                        format!(
+                                            "Stopped at budget — best #{}: {} = {} → {:.2} Ω (Δ {:+.2})",
+                                            pt.iteration,
+                                            spec.param.label(),
+                                            format_param_val(spec.param, pt.param_value, self.unit),
+                                            pt.measured_value,
+                                            pt.target_error
+                                        ),
+                                    );
+                                }
+                            }
+                            SearchStatus::OutOfBounds { message, .. } => {
+                                ui.colored_label(ui::Tone::Warn.in_ui(ui), message);
+                            }
+                            SearchStatus::Failed(err) => {
+                                ui.colored_label(ui::Tone::Fail.in_ui(ui), err);
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(6.0);
+
+                if let Some(plot) = self.build_search_plot() {
+                    ui::card(ui, Some("Search Results Graph"), |ui| {
+                        ui.allocate_ui_with_layout(
+                            egui::Vec2::new(ui.available_width(), 240.0),
+                            egui::Layout::top_down(egui::Align::LEFT),
+                            |ui| {
+                                ui::cartesian_plot(ui, "via_3d_search_plot", &plot);
+                            },
+                        );
+                    });
+                    ui.add_space(6.0);
+                }
+
+                if !self.search_points.is_empty()
+                    && let Some(spec) = self.search_spec_snapshot.clone()
+                {
+                    let mut apply_idx: Option<usize> = None;
+                    let mut inspect_idx: Option<usize> = None;
+                    ui::card(ui, Some("Evaluated Search Points (Saved Configs)"), |ui| {
+                        egui::Grid::new("via_3d:search_points_table")
+                            .striped(true)
+                            .num_columns(6)
+                            .spacing([10.0, 4.0])
+                            .show(ui, |ui| {
+                                ui.strong("#");
+                                ui.strong(spec.param.label());
+                                ui.strong(spec.target.label());
+                                ui.strong("Δ Target");
+                                ui.strong("Bracket");
+                                ui.strong("Actions");
+                                ui.end_row();
+
+                                for (i, pt) in self.search_points.iter().enumerate() {
+                                    let is_inspected = self.inspected_search_point == Some(i);
+                                    if ui
+                                        .selectable_label(is_inspected, format!("#{}", pt.iteration))
+                                        .clicked()
+                                    {
+                                        inspect_idx = Some(i);
+                                    }
+                                    ui.monospace(format_param_val(
+                                        spec.param,
+                                        pt.param_value,
+                                        self.unit,
+                                    ));
+                                    ui.monospace(format!("{:.2} Ω", pt.measured_value));
+                                    ui.monospace(format!("{:+.2}", pt.target_error));
+                                    ui.small(format!(
+                                        "[{} .. {}]",
+                                        format_param_val(spec.param, pt.bracket.0, self.unit),
+                                        format_param_val(spec.param, pt.bracket.1, self.unit)
+                                    ));
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Inspect").clicked() {
+                                            inspect_idx = Some(i);
+                                        }
+                                        if ui.small_button("Apply").clicked() {
+                                            apply_idx = Some(i);
+                                        }
+                                    });
+                                    ui.end_row();
+                                }
+                            });
+                    });
+
+                    if let Some(i) = inspect_idx {
+                        self.inspected_search_point = Some(i);
+                    }
+                    if let Some(i) = apply_idx
+                        && let Some(pt) = self.search_points.get(i)
+                    {
+                        self.draft_config = pt.config.clone();
+                    }
+
+                    if let Some(i) = self.inspected_search_point
+                        && let Some(pt) = self.search_points.get(i)
+                    {
+                        ui.add_space(6.0);
+                        ui::card(
+                            ui,
+                            Some(&format!("Saved Config — Search Point #{}", pt.iteration)),
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.small(format!(
+                                        "{} = {}  |  {} = {:.2} Ω  |  Resolution: {}",
+                                        spec.param.label(),
+                                        format_param_val(spec.param, pt.param_value, self.unit),
+                                        spec.target.label(),
+                                        pt.measured_value,
+                                        self.unit.format(pt.config.resolution_m),
+                                    ));
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            if ui.small_button("Clear Inspection").clicked() {
+                                                self.inspected_search_point = None;
+                                            }
+                                        },
+                                    );
+                                });
+                                ui.small(
+                                    "Switch to the Measurements tab to inspect this point's full TDR, Via Z0(f), and S-parameters.",
+                                );
+                            },
+                        );
+                    }
                 }
             });
     }
 
-    fn metrics_ui(&mut self, ui: &mut egui::Ui) {
-        let metrics = self.build_metrics();
-        egui::ScrollArea::vertical()
-            .id_salt("via_3d:metrics_scroll")
-            .show(ui, |ui| {
-                ui::card(ui, None, |ui| {
-                    egui::Sides::new().shrink_left().show(
-                        ui,
-                        |ui| {
-                            ui::section_header(ui, "Impedance & S-Parameter Summary");
-                        },
-                        |ui| {
-                            ui::overall_badge(ui, metrics.iter().map(|m| m.status));
-                        },
-                    );
-                    ui.add_space(4.0);
-                    ui::metrics_table(
-                        ui,
-                        "via_3d_metrics",
-                        "Metric",
-                        metrics.iter().map(MetricRow::from),
-                    );
-                });
-                ui::card(ui, Some("Pipeline Notes"), |ui| {
-                    ui.small(
-                        "TDR integrates the reflected port-1 pulse into a step impedance Z(t) \
-                         along the entire line (port 1 → top microstrip → via → bottom microstrip \
-                         → port 2). When a stitching cage is enabled, two (V, I) planes inside \
-                         the core independently isolate the coaxial section's Z0(f).",
-                    );
-                });
-            });
-    }
-
     fn plots_ui(&mut self, ui: &mut egui::Ui) {
+        if let Some(idx) = self.inspected_search_point
+            && let Some(pt) = self.search_points.get(idx)
+        {
+            ui.horizontal(|ui| {
+                ui::chip(ui, format!("Inspecting Search Point #{}", pt.iteration));
+                if ui.small_button("Return to Live Run").clicked() {
+                    self.inspected_search_point = None;
+                }
+            });
+            ui.add_space(4.0);
+        }
+
         let plots = self.build_plots();
         let items: Vec<PlotItem<'_>> = plots.iter().map(PlotItem::Cartesian).collect();
 
-        // Offer a time vs. distance X-axis toggle when viewing the TDR tab.
         if self.selected_plot_index == 1 {
             ui.horizontal(|ui| {
                 ui.label("TDR X-axis:");
@@ -899,7 +2154,7 @@ impl Via3dDriver {
             &items,
             &mut self.selected_plot_index,
             &mut self.polar_state,
-            "Run the simulation to populate measurements.",
+            "Click Calculate in the Calculator tab to populate measurements.",
         );
     }
 
@@ -907,7 +2162,40 @@ impl Via3dDriver {
         egui::ScrollArea::vertical()
             .id_salt("via_3d:live_summary_scroll")
             .show(ui, |ui| {
-                self.playback_ui(ui);
+                ui.heading("Simulation");
+                ui.horizontal(|ui| {
+                    let label = if self.is_running {
+                        ui::icon_text(icons::ICON_PAUSE, "Pause")
+                    } else {
+                        ui::icon_text(icons::ICON_PLAY_ARROW, "Run")
+                    };
+                    if ui.button(label).clicked() {
+                        self.set_running(!self.is_running);
+                    }
+                    if ui
+                        .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
+                        .clicked()
+                    {
+                        self.stop_fdtd_search();
+                        self.reset();
+                    }
+                });
+                let cur = self.runner.sim().current_step();
+                let total = self.runner.total_steps().max(1);
+                let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
+                ui.add(
+                    egui::ProgressBar::new(frac)
+                        .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
+                );
+                let m = self.runner.mesh_summary();
+                ui.small(format!(
+                    "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
+                    m.grid_size[0],
+                    m.grid_size[1],
+                    m.grid_size[2],
+                    m.cells,
+                    m.dt_s * 1e15
+                ));
                 ui.separator();
                 let metrics = self.build_metrics();
                 ui::metrics_table(
@@ -920,22 +2208,147 @@ impl Via3dDriver {
     }
 }
 
-fn mm_field(
+fn param_length_row(
     ui: &mut egui::Ui,
-    label: &str,
+    symbol: &str,
     value_m: &mut f64,
-    range_mm: std::ops::RangeInclusive<f64>,
-    speed_mm: f64,
-) {
-    ui.label(label);
-    let mut mm = *value_m * 1e3;
-    if ui
-        .add(egui::DragValue::new(&mut mm).speed(speed_mm).range(range_mm))
-        .changed()
-    {
-        *value_m = mm * 1e-3;
+    unit: LengthUnit,
+    range_m: std::ops::RangeInclusive<f64>,
+    is_active_search: bool,
+    search_enabled: bool,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut search_clicked = false;
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add_sized(
+                [36.0, 22.0],
+                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+            );
+            let mut display = unit.from_m(*value_m);
+            let lo = unit.from_m(*range_m.start());
+            let hi = unit.from_m(*range_m.end());
+            let input_w = ui.available_width().max(54.0);
+            if ui
+                .add_sized(
+                    [input_w, 22.0],
+                    egui::DragValue::new(&mut display)
+                        .speed(unit.drag_speed_in_unit())
+                        .range(lo..=hi),
+                )
+                .changed()
+            {
+                *value_m = unit.to_m(display);
+                changed = true;
+            }
+        },
+        |ui| {
+            let btn = if is_active_search {
+                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
+                    .fill(ui.visuals().selection.bg_fill)
+            } else {
+                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
+            };
+            if ui
+                .add_enabled(search_enabled, btn)
+                .on_hover_text(format!(
+                    "Solve {symbol} for Z0 target (2D coax reference + FDTD weighted binary search)"
+                ))
+                .clicked()
+            {
+                search_clicked = true;
+            }
+        },
+    );
+    (changed, search_clicked)
+}
+
+fn param_dielectric_er_row(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    epsilon_r: &mut f32,
+    material_name: &mut String,
+    is_active_search: bool,
+    search_enabled: bool,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut search_clicked = false;
+    let mut picked_preset: Option<DielectricPreset> = None;
+    let cur_mat_hover = material_name.clone();
+
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add_sized(
+                [36.0, 22.0],
+                egui::Label::new(egui::RichText::new(symbol).monospace().small().weak()),
+            );
+            let input_w = ui.available_width().max(54.0);
+            if ui
+                .add_sized(
+                    [input_w, 22.0],
+                    egui::DragValue::new(epsilon_r)
+                        .speed(0.05)
+                        .range(1.0..=20.0),
+                )
+                .on_hover_text(format!(
+                    "Material: {cur_mat_hover} (drag/type custom εr or pick a preset from ▾)"
+                ))
+                .changed()
+            {
+                *material_name = "Custom".to_owned();
+                changed = true;
+            }
+        },
+        |ui| {
+            let btn = if is_active_search {
+                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
+                    .fill(ui.visuals().selection.bg_fill)
+            } else {
+                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
+            };
+            if ui
+                .add_enabled(search_enabled, btn)
+                .on_hover_text(format!(
+                    "Solve {symbol} for Z0 target (2D coax reference + FDTD weighted binary search)"
+                ))
+                .clicked()
+            {
+                search_clicked = true;
+            }
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.menu_button("▾", |ui| {
+                ui.label(egui::RichText::new("Common PCB Dielectrics").strong().small());
+                ui.separator();
+                for &p in &DielectricPreset::ALL {
+                    let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());
+                    if ui.button(lbl).clicked() {
+                        picked_preset = Some(p);
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text(format!("Select dielectric preset (current: {cur_mat_hover})"));
+        },
+    );
+
+    if let Some(p) = picked_preset {
+        *epsilon_r = p.epsilon_r();
+        *material_name = p.name().to_owned();
+        changed = true;
     }
-    ui.end_row();
+
+    (changed, search_clicked)
+}
+
+fn format_param_val(param: ViaSearchParam, value: f64, unit: LengthUnit) -> String {
+    if param.is_length() {
+        unit.format(value)
+    } else {
+        format!("{value:.3}")
+    }
 }
 
 /// Host-agnostic 3D Via Designer page wrapping [`VisualiserUi<Via3dDriver>`].
@@ -977,9 +2390,14 @@ mod tests {
     use super::*;
 
     #[pollster::test]
-    async fn driver_serves_scene_geometry_and_rebakes() {
+    async fn driver_starts_paused_serves_scene_geometry_and_rebakes() {
         let ctx = get_test_context().await;
         let mut driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+
+        assert!(
+            !driver.status().is_running,
+            "via driver should start paused in design/preview mode"
+        );
 
         let first = driver
             .scene_geometry()
@@ -991,6 +2409,7 @@ mod tests {
         next.stitching = None;
         driver.rebake(next);
         assert_eq!(driver.last_error, None);
+        assert!(driver.status().is_running);
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
