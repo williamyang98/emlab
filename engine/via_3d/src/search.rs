@@ -11,7 +11,7 @@ pub use rf_math::{
 };
 
 use crate::{
-    config::ViaConfig,
+    config::{ViaConfig, ViaTopology},
     results::ViaResults,
     runner::simulate_via,
 };
@@ -31,7 +31,7 @@ pub enum ViaSearchTarget {
 
 impl ViaSearchTarget {
     pub fn available_for(config: &ViaConfig) -> Vec<Self> {
-        if config.stitching.is_some() {
+        if config.stitching.is_some() || config.is_differential() {
             vec![Self::CoaxViaZ0, Self::TdrCoaxZ, Self::TdrMinZ, Self::TdrMaxZ]
         } else {
             vec![Self::TdrCoaxZ, Self::TdrMinZ, Self::TdrMaxZ]
@@ -39,11 +39,19 @@ impl ViaSearchTarget {
     }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::CoaxViaZ0 => "Coax Via Z0(f)",
-            Self::TdrCoaxZ => "TDR Core Z",
-            Self::TdrMinZ => "TDR Min Z",
-            Self::TdrMaxZ => "TDR Max Z",
+        self.label_for(false)
+    }
+
+    pub fn label_for(self, is_diff: bool) -> &'static str {
+        match (self, is_diff) {
+            (Self::CoaxViaZ0, false) => "Coax Via Z0(f)",
+            (Self::CoaxViaZ0, true) => "Via Core Zdiff(f)",
+            (Self::TdrCoaxZ, false) => "TDR Core Z",
+            (Self::TdrCoaxZ, true) => "TDR Core Zdiff",
+            (Self::TdrMinZ, false) => "TDR Min Z",
+            (Self::TdrMinZ, true) => "TDR Min Zdiff",
+            (Self::TdrMaxZ, false) => "TDR Max Z",
+            (Self::TdrMaxZ, true) => "TDR Max Zdiff",
         }
     }
 
@@ -83,6 +91,8 @@ impl ViaSearchTarget {
 /// Design parameter on [`ViaConfig`] that can be varied during parametric search.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViaSearchParam {
+    ViaPitch,
+    TraceGap,
     CageRadius,
     BarrelRadius,
     RodRadius,
@@ -96,6 +106,10 @@ pub enum ViaSearchParam {
 impl ViaSearchParam {
     pub fn available_for(config: &ViaConfig) -> Vec<Self> {
         let mut params = Vec::new();
+        if config.is_differential() {
+            params.push(Self::ViaPitch);
+            params.push(Self::TraceGap);
+        }
         if config.stitching.is_some() {
             params.push(Self::CageRadius);
             params.push(Self::BarrelRadius);
@@ -113,6 +127,8 @@ impl ViaSearchParam {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::ViaPitch => "Via pitch P",
+            Self::TraceGap => "Trace gap S",
             Self::CageRadius => "Cage radius Rc",
             Self::BarrelRadius => "Barrel radius Rb",
             Self::RodRadius => "Stitching rod radius Rr",
@@ -137,6 +153,8 @@ impl ViaSearchParam {
 
     pub fn get(self, config: &ViaConfig) -> Option<f64> {
         match self {
+            Self::ViaPitch => config.via_pitch_m(),
+            Self::TraceGap => config.trace_gap_m(),
             Self::CageRadius => config.stitching.map(|c| c.cage_radius_m),
             Self::BarrelRadius => Some(config.barrel_radius_m),
             Self::RodRadius => config.stitching.map(|c| c.rod_radius_m),
@@ -150,6 +168,16 @@ impl ViaSearchParam {
 
     pub fn set(self, config: &mut ViaConfig, value: f64) {
         match self {
+            Self::ViaPitch => {
+                if let ViaTopology::Differential { via_pitch_m, .. } = &mut config.topology {
+                    *via_pitch_m = value;
+                }
+            }
+            Self::TraceGap => {
+                if let ViaTopology::Differential { trace_gap_m, .. } = &mut config.topology {
+                    *trace_gap_m = value;
+                }
+            }
             Self::CageRadius => {
                 if let Some(c) = &mut config.stitching {
                     c.cage_radius_m = value;
@@ -169,32 +197,53 @@ impl ViaSearchParam {
         }
     }
 
-    /// Safe geometric default search bounds respecting barrel/rod/antipad clearances.
+    /// Safe geometric default search bounds respecting barrel/rod/antipad/pitch clearances.
     pub fn default_bounds(self, config: &ViaConfig) -> (f64, f64) {
         let cur = self.get(config).unwrap_or(0.5e-3);
+        let half_p = 0.5 * config.via_pitch_m().unwrap_or(0.0);
         match self {
+            Self::ViaPitch => {
+                let lo = (config.pad_diameter_m + 0.05e-3)
+                    .max(2.0 * config.barrel_radius_m + 0.10e-3)
+                    .max(0.45e-3);
+                let cage_r = config
+                    .stitching
+                    .map_or(config.antipad_radius_m, |c| c.cage_radius_m + c.rod_radius_m);
+                let hi = (config.board_width_m - 2.0 * cage_r - 0.4e-3)
+                    .min(3.5e-3)
+                    .max(lo + 0.3e-3);
+                (lo, hi)
+            }
+            Self::TraceGap => (0.08e-3, 1.5e-3),
             Self::CageRadius => {
                 let min_clear = match config.stitching {
                     Some(c) => {
                         let min_barrel = config.barrel_radius_m + c.rod_radius_m + 0.08e-3;
-                        let min_neigh = if c.count > 1 {
+                        let min_antipad = config.antipad_radius_m + c.rod_radius_m + 0.05e-3;
+                        let min_neigh = if c.count > 1 && !config.is_differential() {
                             (c.rod_radius_m / (PI / c.count as f64).sin()) + 0.05e-3
                         } else {
                             0.0
                         };
-                        min_barrel.max(min_neigh).max(0.25e-3)
+                        min_barrel.max(min_antipad).max(min_neigh).max(0.25e-3)
                     }
                     None => 0.3e-3,
                 };
-                let max_board = (0.42 * config.board_width_m).min(3.0e-3);
+                let max_board = (0.44 * config.board_width_m - half_p).min(3.0e-3);
                 (min_clear, max_board.max(min_clear + 0.2e-3))
             }
             Self::BarrelRadius => {
+                let pitch_cap = config
+                    .via_pitch_m()
+                    .map_or(f64::INFINITY, |p| 0.5 * p - 0.05e-3);
                 let max_clear = match config.stitching {
                     Some(c) => (c.cage_radius_m - c.rod_radius_m - 0.08e-3)
                         .min(config.antipad_radius_m - 0.05e-3)
-                        .min(0.5 * config.pad_diameter_m),
-                    None => (config.antipad_radius_m - 0.05e-3).min(0.5 * config.pad_diameter_m),
+                        .min(0.5 * config.pad_diameter_m)
+                        .min(pitch_cap),
+                    None => (config.antipad_radius_m - 0.05e-3)
+                        .min(0.5 * config.pad_diameter_m)
+                        .min(pitch_cap),
                 }
                 .max(0.1e-3);
                 (0.05e-3_f64.min(max_clear * 0.5), max_clear)
@@ -203,12 +252,17 @@ impl ViaSearchParam {
                 let max_clear = match config.stitching {
                     Some(c) => {
                         let by_barrel = c.cage_radius_m - config.barrel_radius_m - 0.08e-3;
-                        let by_neigh = if c.count > 1 {
+                        let by_antipad = c.cage_radius_m - config.antipad_radius_m - 0.04e-3;
+                        let by_neigh = if c.count > 1 && !config.is_differential() {
                             c.cage_radius_m * (PI / c.count as f64).sin() - 0.04e-3
                         } else {
-                            0.5e-3
+                            0.4e-3
                         };
-                        by_barrel.min(by_neigh).min(0.5e-3).max(0.08e-3)
+                        by_barrel
+                            .min(by_antipad)
+                            .min(by_neigh)
+                            .min(0.5e-3)
+                            .max(0.08e-3)
                     }
                     None => 0.4e-3,
                 };
@@ -230,6 +284,7 @@ impl ViaSearchParam {
 
     pub fn default_monotonicity(self, target: ViaSearchTarget) -> Monotonicity {
         match (self, target) {
+            (Self::ViaPitch, _) => Monotonicity::Increasing,
             (Self::CageRadius, _) => Monotonicity::Increasing,
             (Self::BarrelRadius, _) => Monotonicity::Decreasing,
             (Self::RodRadius, _) => Monotonicity::Decreasing,
@@ -285,7 +340,8 @@ pub fn solve_via_analytical(
     // Only parameters that affect the 2D coax cross-section have a non-constant 2D response
     if !matches!(
         spec.param,
-        ViaSearchParam::CageRadius
+        ViaSearchParam::ViaPitch
+            | ViaSearchParam::CageRadius
             | ViaSearchParam::BarrelRadius
             | ViaSearchParam::RodRadius
             | ViaSearchParam::CoreEpsilonR
@@ -429,6 +485,29 @@ mod tests {
         };
         let solved = solve_via_analytical(&cfg, &spec).expect("2D coax solve");
         assert!((solved.target_value - 50.0).abs() < 0.1);
+        assert!(solved.local_slope.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn analytical_2d_diff_coax_solve_hits_100ohm_via_pitch() {
+        let cfg = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[1]);
+        let param = ViaSearchParam::ViaPitch;
+        let spec = ViaSearchSpec {
+            param,
+            target: ViaSearchTarget::CoaxViaZ0,
+            target_value: 100.0,
+            tolerance: 0.25,
+            bounds: param.default_bounds(&cfg),
+            monotonicity: param.default_monotonicity(ViaSearchTarget::CoaxViaZ0),
+            freq_eval: FrequencyEval::BandAverage {
+                f_lo_ghz: 2.0,
+                f_hi_ghz: 15.0,
+            },
+            max_iterations: 8,
+            min_param_step: 5e-6,
+        };
+        let solved = solve_via_analytical(&cfg, &spec).expect("2D diff coax solve");
+        assert!((solved.target_value - 100.0).abs() < 0.2);
         assert!(solved.local_slope.unwrap() > 0.0);
     }
 }

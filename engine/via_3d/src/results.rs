@@ -200,7 +200,14 @@ pub(crate) fn window_median(trace: &[[f64; 2]], from_ps: f64, to_ps: f64) -> Opt
     (!values.is_empty()).then(|| median(&values))
 }
 
-pub(crate) type CoaxPlaneSamples = ([[Vec<f64>; 4]; 2], [Vec<f64>; 2]);
+pub(crate) enum RawCoaxSamples {
+    SingleEnded([[Vec<f64>; 4]; 2], [Vec<f64>; 2]),
+    Differential {
+        v_diff: [Vec<f64>; 2],
+        i_p: [Vec<f64>; 2],
+        i_n: [Vec<f64>; 2],
+    },
+}
 
 /// Raw probe samples extracted from a [`ViaSimulation`](crate::ViaSimulation) for pure-CPU
 /// post-processing.
@@ -209,8 +216,8 @@ pub(crate) struct RawViaSamples {
     pub i1: Vec<f64>,
     pub v2: Vec<f64>,
     pub i2: Vec<f64>,
-    /// Optional two-plane core probes: `(v_planes[2][4], i_planes[2])`.
-    pub coax: Option<CoaxPlaneSamples>,
+    /// Optional two-plane core probes.
+    pub coax: Option<RawCoaxSamples>,
 }
 
 /// Computes [`ViaResults`] from raw port/probe histories and the originating [`ViaConfig`].
@@ -228,7 +235,13 @@ pub(crate) fn compute_results(
     let t_ps = |k: usize| (k as f64 * dt - pulse_delay_s) * 1e12;
 
     let time_ps: Vec<f64> = (0..n).map(t_ps).collect();
-    let incident: Vec<f64> = pulse[..n].iter().map(|&v| 0.5 * f64::from(v)).collect();
+    // Single-ended: V_inc = 0.5 * V_open.
+    // Differential (+V_open on P, -V_open on N): V_inc_diff = V_inc_p - V_inc_n = 1.0 * V_open.
+    let inc_scale = if config.is_differential() { 1.0 } else { 0.5 };
+    let incident: Vec<f64> = pulse[..n]
+        .iter()
+        .map(|&v| inc_scale * f64::from(v))
+        .collect();
     let reflected: Vec<f64> = (0..n).map(|k| raw.v1[k] - incident[k]).collect();
     let port_voltages = PortVoltages {
         time_ps,
@@ -240,7 +253,7 @@ pub(crate) fn compute_results(
         reflected,
     };
 
-    let microstrip_z0_ohms = config.microstrip_analytics().ok().map(|m| m.z0_ohms);
+    let microstrip_z0_ohms = config.feed_impedance_ohms().ok();
     let core_cutoff_hz = config.core_cutoff_hz();
     let complete = n >= total_steps && total_steps > 0;
 
@@ -360,26 +373,48 @@ pub(crate) fn compute_results(
         z_max_ohms,
     };
 
-    // 2. Two-plane core impedance Z0(f), when core probes were present
-    let via_impedance = raw.coax.map(|([p1, p2], [i1, i2])| {
-        let has_samples = !p1.iter().chain(&p2).chain([&i1, &i2]).any(|s| s.len() < n);
-        let (curve_ghz_ohms, median_z0_ohms) = if has_samples {
-            let taper = tail_taper(n);
-            let average = |p: &[Vec<f64>; 4]| -> Vec<f64> {
-                (0..n)
-                    .map(|t| {
-                        let sum: f64 = VOLTAGE_PATHS
-                            .iter()
-                            .zip(p)
-                            .map(|(&(_, sign), v)| sign * v[t])
-                            .sum();
-                        0.25 * sum * taper(t)
-                    })
-                    .collect()
-            };
-            let tapered = |i: &[f64]| -> Vec<f64> { (0..n).map(|t| i[t] * taper(t)).collect() };
-            let (v1, v2) = (average(&p1), average(&p2));
-            let (i1, i2) = (tapered(&i1), tapered(&i2));
+    // 2. Two-plane core impedance Z0(f) (or Z_diff(f)), when core probes were present
+    let via_impedance = raw.coax.map(|coax_raw| {
+        let taper = tail_taper(n);
+        let tapered_pair = match coax_raw {
+            RawCoaxSamples::SingleEnded([p1, p2], [i1, i2]) => {
+                let ok = !p1.iter().chain(&p2).chain([&i1, &i2]).any(|s| s.len() < n);
+                ok.then(|| {
+                    let average = |p: &[Vec<f64>; 4]| -> Vec<f64> {
+                        (0..n)
+                            .map(|t| {
+                                let sum: f64 = VOLTAGE_PATHS
+                                    .iter()
+                                    .zip(p)
+                                    .map(|(&(_, sign), v)| sign * v[t])
+                                    .sum();
+                                0.25 * sum * taper(t)
+                            })
+                            .collect()
+                    };
+                    let tapered = |i: &[f64]| -> Vec<f64> { (0..n).map(|t| i[t] * taper(t)).collect() };
+                    (average(&p1), average(&p2), tapered(&i1), tapered(&i2))
+                })
+            }
+            RawCoaxSamples::Differential { v_diff, i_p, i_n } => {
+                let ok = ![&v_diff[0], &v_diff[1], &i_p[0], &i_p[1], &i_n[0], &i_n[1]]
+                    .into_iter()
+                    .any(|s| s.len() < n);
+                ok.then(|| {
+                    let v1: Vec<f64> = (0..n).map(|t| -v_diff[0][t] * taper(t)).collect();
+                    let v2: Vec<f64> = (0..n).map(|t| -v_diff[1][t] * taper(t)).collect();
+                    let i1: Vec<f64> = (0..n)
+                        .map(|t| 0.5 * (i_p[0][t] - i_n[0][t]) * taper(t))
+                        .collect();
+                    let i2: Vec<f64> = (0..n)
+                        .map(|t| 0.5 * (i_p[1][t] - i_n[1][t]) * taper(t))
+                        .collect();
+                    (v1, v2, i1, i2)
+                })
+            }
+        };
+
+        let (curve_ghz_ohms, median_z0_ohms) = if let Some((v1, v2, i1, i2)) = tapered_pair {
             let (freqs, v1f, i1f) = compute_port_spectrum(&v1, &i1, dt, 1, 1 << 15);
             let (_, v2f, i2f) = compute_port_spectrum(&v2, &i2, dt, 1, 1 << 15);
             let separation = config.core_thickness_m / 2.0;

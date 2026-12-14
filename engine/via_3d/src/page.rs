@@ -29,7 +29,7 @@ use visualiser_ui::{
 use crate::{
     FrequencyEval, Monotonicity, SearchStatus, StitchingCage, TraceWidth,
     ViaAnalyticalSolve, ViaConfig, ViaResults, ViaSearchParam, ViaSearchPoint, ViaSearchSpec,
-    ViaSearchTarget, ViaSimulation, WeightedBinarySearch, build_via_fdtd_search,
+    ViaSearchTarget, ViaSimulation, ViaTopology, WeightedBinarySearch, build_via_fdtd_search,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     solve_via_analytical,
 };
@@ -1014,9 +1014,78 @@ impl Via3dDriver {
                         );
                         ui.add_space(4.0);
 
+                        // Single-ended / Differential selector + Stitching cage toggle
+                        let was_diff = self.draft_config.is_differential();
+                        let mut want_diff = was_diff;
+                        egui::ComboBox::from_id_salt("via_3d:topology")
+                            .width(ui.available_width())
+                            .selected_text(if want_diff {
+                                "differential"
+                            } else {
+                                "single-ended"
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut want_diff, false, "single-ended");
+                                ui.selectable_value(&mut want_diff, true, "differential");
+                            });
+                        if want_diff != was_diff {
+                            let res = self.draft_config.resolution_m;
+                            if want_diff {
+                                let mut next = ViaConfig::diff_coax_4layer(res);
+                                next.prepreg_thickness_m = self.draft_config.prepreg_thickness_m;
+                                next.core_thickness_m = self.draft_config.core_thickness_m;
+                                next.prepreg_er = self.draft_config.prepreg_er;
+                                next.core_er = self.draft_config.core_er;
+                                next.barrel_radius_m = self.draft_config.barrel_radius_m;
+                                if self.draft_config.stitching.is_none() {
+                                    next.stitching = None;
+                                }
+                                self.draft_config = next;
+                                self.search_form.target_value = 100.0;
+                            } else {
+                                let mut next = ViaConfig::coax_4layer(res);
+                                next.prepreg_thickness_m = self.draft_config.prepreg_thickness_m;
+                                next.core_thickness_m = self.draft_config.core_thickness_m;
+                                next.prepreg_er = self.draft_config.prepreg_er;
+                                next.core_er = self.draft_config.core_er;
+                                next.barrel_radius_m = self.draft_config.barrel_radius_m;
+                                if self.draft_config.stitching.is_none() {
+                                    next.stitching = None;
+                                }
+                                self.draft_config = next;
+                                self.search_form.target_value = 50.0;
+                            }
+                            self.search_form.sync_with_config(&self.draft_config);
+                        }
+                        ui.add_space(4.0);
+
                         let mut has_cage = self.draft_config.stitching.is_some();
-                        if ui.checkbox(&mut has_cage, "Ground stitching via cage").changed() {
-                            self.draft_config.stitching = has_cage.then(StitchingCage::default);
+                        let cage_label = if self.draft_config.is_differential() {
+                            "Two-arc ground stitching cage"
+                        } else {
+                            "Ground stitching via cage"
+                        };
+                        if ui
+                            .checkbox(&mut has_cage, cage_label)
+                            .on_hover_text(if self.draft_config.is_differential() {
+                                "Surrounds the differential via pair with two outer cylindrical arcs of ground stitching vias (N vias per arc)"
+                            } else {
+                                "Surrounds the signal via barrel with a circular ring of ground stitching vias"
+                            })
+                            .changed()
+                        {
+                            self.draft_config.stitching = has_cage.then(|| {
+                                if self.draft_config.is_differential() {
+                                    StitchingCage {
+                                        count: 4,
+                                        cage_radius_m: 1.05e-3,
+                                        rod_radius_m: 0.15e-3,
+                                        angle_offset_rad: 0.0,
+                                    }
+                                } else {
+                                    StitchingCage::default()
+                                }
+                            });
                             self.search_form.sync_with_config(&self.draft_config);
                         }
                         ui.add_space(6.0);
@@ -1266,11 +1335,74 @@ impl Via3dDriver {
                                             self.draft_config.trace_width =
                                                 TraceWidth::FixedM(fixed_w);
                                         }
+
+                                        // Differential Trace Gap S (with 45° dogbone fanout)
+                                        if let ViaTopology::Differential { trace_gap_m, .. } =
+                                            &mut self.draft_config.topology
+                                        {
+                                            ui.add_space(6.0);
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Trace Gap ({})",
+                                                    self.unit.label()
+                                                ))
+                                                .strong()
+                                                .small(),
+                                            )
+                                            .on_hover_text(
+                                                "Edge-to-edge gap between the parallel entry/exit differential microstrips (45° dogbone fanout connects to the via pads)",
+                                            );
+                                            let (_, gap_search) = param_length_row(
+                                                ui,
+                                                "S",
+                                                trace_gap_m,
+                                                self.unit,
+                                                0.05e-3..=2.0e-3,
+                                                active_search_param
+                                                    == Some(ViaSearchParam::TraceGap),
+                                                !is_searching,
+                                            );
+                                            if gap_search {
+                                                pending_search_param =
+                                                    Some(ViaSearchParam::TraceGap);
+                                            }
+                                        }
                                     }
 
-                                    // --- RIGHT SUB-COLUMN: Via Barrel, Pad, Antipad, Stitching Cage ---
+                                    // --- RIGHT SUB-COLUMN: Via Pitch (diff), Barrel, Pad, Antipad, Stitching Cage ---
                                     {
                                         let ui = &mut cols[1];
+                                        if let ViaTopology::Differential { via_pitch_m, .. } =
+                                            &mut self.draft_config.topology
+                                        {
+                                            ui.label(
+                                                egui::RichText::new(format!(
+                                                    "Via Pitch ({})",
+                                                    self.unit.label()
+                                                ))
+                                                .strong()
+                                                .small(),
+                                            )
+                                            .on_hover_text(
+                                                "Centre-to-centre spacing between the + and − differential via barrels",
+                                            );
+                                            let (_, p_search) = param_length_row(
+                                                ui,
+                                                "P",
+                                                via_pitch_m,
+                                                self.unit,
+                                                0.4e-3..=3.5e-3,
+                                                active_search_param
+                                                    == Some(ViaSearchParam::ViaPitch),
+                                                !is_searching,
+                                            );
+                                            if p_search {
+                                                pending_search_param =
+                                                    Some(ViaSearchParam::ViaPitch);
+                                            }
+                                            ui.add_space(6.0);
+                                        }
+
                                         ui.label(
                                             egui::RichText::new(format!(
                                                 "Barrel Radius ({})",
@@ -1363,6 +1495,7 @@ impl Via3dDriver {
                                         }
                                         ui.add_space(6.0);
 
+                                        let is_diff_cage = self.draft_config.is_differential();
                                         if let Some(cage) = &mut self.draft_config.stitching {
                                             ui.label(
                                                 egui::RichText::new(format!(
@@ -1413,30 +1546,65 @@ impl Via3dDriver {
                                             ui.add_space(6.0);
 
                                             ui.label(
-                                                egui::RichText::new("Stitching Vias (N)")
-                                                    .strong()
-                                                    .small(),
-                                            );
+                                                egui::RichText::new(if is_diff_cage {
+                                                    "Stitching Vias / Arc (N)"
+                                                } else {
+                                                    "Stitching Vias (N)"
+                                                })
+                                                .strong()
+                                                .small(),
+                                            )
+                                            .on_hover_text(if is_diff_cage {
+                                                "Number of ground stitching vias per outer cylindrical arc (total ground vias = 2 × N)"
+                                            } else {
+                                                "Number of evenly-spaced ground stitching vias around the circular ring"
+                                            });
+                                            let count_range = if is_diff_cage { 1..=12 } else { 2..=16 };
+                                            let total_rods = if is_diff_cage {
+                                                cage.count * 2
+                                            } else {
+                                                cage.count
+                                            };
                                             egui::Sides::new().shrink_left().show(
                                                 ui,
                                                 |ui| {
                                                     ui.add_sized(
                                                         [36.0, 22.0],
                                                         egui::Label::new(
-                                                            egui::RichText::new("N")
-                                                                .monospace()
-                                                                .small()
-                                                                .weak(),
+                                                            egui::RichText::new(if is_diff_cage {
+                                                                "N/arc"
+                                                            } else {
+                                                                "N"
+                                                            })
+                                                            .monospace()
+                                                            .small()
+                                                            .weak(),
                                                         ),
                                                     );
                                                     let input_w = ui.available_width().max(54.0);
                                                     ui.add_sized(
                                                         [input_w, 22.0],
                                                         egui::DragValue::new(&mut cage.count)
-                                                            .range(2..=16),
-                                                    );
+                                                            .range(count_range),
+                                                    )
+                                                    .on_hover_text(if is_diff_cage {
+                                                        "Vias along each of the two outer arcs (2 × N total)"
+                                                    } else {
+                                                        "Total stitching vias in the ring"
+                                                    });
                                                 },
-                                                |_| {},
+                                                |ui| {
+                                                    if is_diff_cage {
+                                                        ui.label(
+                                                            egui::RichText::new(format!(
+                                                                "({total_rods} tot)"
+                                                            ))
+                                                            .monospace()
+                                                            .small()
+                                                            .weak(),
+                                                        );
+                                                    }
+                                                },
                                             );
                                         }
                                     }
@@ -1545,6 +1713,8 @@ impl Via3dDriver {
                         && self.draft_config == self.active_config
                     {
                         "3D FDTD"
+                    } else if self.draft_config.is_differential() {
+                        "2D Diff Solve"
                     } else if self.draft_config.stitching.is_some() {
                         "2D Coax Solve"
                     } else {
@@ -1555,15 +1725,20 @@ impl Via3dDriver {
             );
             ui.add_space(6.0);
 
-            // Z0 target input (syncs port_ohms, Auto Z0 feed width, and inline 🔍 buttons!)
+            // Z0 / Zdiff target input (syncs port_ohms, Auto feed width, and inline 🔍 buttons!)
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Z0 target").weak());
+                let target_lbl = if self.draft_config.is_differential() {
+                    "Zdiff target"
+                } else {
+                    "Z0 target"
+                };
+                ui.label(egui::RichText::new(target_lbl).weak());
                 if ui
                     .add_sized(
                         [ui.available_width(), 24.0],
                         egui::DragValue::new(&mut self.search_form.target_value)
                             .speed(0.5)
-                            .range(10.0..=150.0)
+                            .range(10.0..=200.0)
                             .suffix(" Ω"),
                     )
                     .changed()
@@ -1672,18 +1847,38 @@ impl Via3dDriver {
     fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
         let mut rows = Vec::new();
         let cfg = &self.draft_config;
+        let is_diff = cfg.is_differential();
         let use_fdtd = self.cached_results.complete && self.draft_config == self.active_config;
 
         rows.push((
             "Via Type".to_owned(),
-            if cfg.stitching.is_some() {
-                "Coaxial (Stitched)".to_owned()
-            } else {
-                "Unstitched".to_owned()
+            match (is_diff, cfg.stitching.is_some()) {
+                (false, true) => "Single-Ended Coax".to_owned(),
+                (false, false) => "Single-Ended Unstitched".to_owned(),
+                (true, true) => "Differential (Two-Arc Cage)".to_owned(),
+                (true, false) => "Differential (Unstitched)".to_owned(),
             },
         ));
 
-        if let Some(Ok(z2d)) = cfg.coax_z0_2d() {
+        if is_diff {
+            if let Some(Ok(d)) = cfg.diff_coax_2d() {
+                rows.push(("Via Core Zdiff (2D)".to_owned(), format!("{:.2} Ω", d.z_diff_ohms)));
+                if let Some(z0e) = d.z0_even_ohms {
+                    rows.push((
+                        "Odd / Even Z0 (2D)".to_owned(),
+                        format!("{:.2} / {:.2} Ω", d.z0_odd_ohms, z0e),
+                    ));
+                } else {
+                    rows.push(("Odd Mode Z0 (2D)".to_owned(), format!("{:.2} Ω", d.z0_odd_ohms)));
+                }
+                if let Some(zc) = d.z_common_ohms {
+                    rows.push(("Common Mode Z (2D)".to_owned(), format!("{zc:.2} Ω")));
+                }
+                if let Some(k) = d.coupling_k {
+                    rows.push(("Coupling k (2D)".to_owned(), format!("{:.1} %", 100.0 * k)));
+                }
+            }
+        } else if let Some(Ok(z2d)) = cfg.coax_z0_2d() {
             rows.push(("Coax Cage Z0 (2D)".to_owned(), format!("{z2d:.2} Ω")));
         }
 
@@ -1691,11 +1886,13 @@ impl Via3dDriver {
             if let Some(vz) = &self.cached_results.via_impedance
                 && let Some(z0) = vz.median_z0_ohms
             {
-                rows.push(("FDTD Via Z0".to_owned(), format!("{z0:.2} Ω")));
+                let lbl = if is_diff { "FDTD Via Zdiff" } else { "FDTD Via Z0" };
+                rows.push((lbl.to_owned(), format!("{z0:.2} Ω")));
             }
             if let Some(tdr) = &self.cached_results.tdr {
                 if let Some(c) = tdr.coax_section_ohms {
-                    rows.push(("TDR Core Z".to_owned(), format!("{c:.2} Ω")));
+                    let lbl = if is_diff { "TDR Core Zdiff" } else { "TDR Core Z" };
+                    rows.push((lbl.to_owned(), format!("{c:.2} Ω")));
                 }
                 if let (Some(lo), Some(hi)) = (tdr.z_min_ohms, tdr.z_max_ohms) {
                     rows.push(("TDR Min / Max".to_owned(), format!("{lo:.1} / {hi:.1} Ω")));
@@ -1703,11 +1900,22 @@ impl Via3dDriver {
             }
             if let Some(sp) = &self.cached_results.sparams {
                 let band_ghz = (0.85 * cfg.core_cutoff_hz() * 1e-9).min(cfg.f_max_hz * 1e-9);
+                let (s11_name, s21_name) = if is_diff {
+                    ("Sdd11", "Sdd21")
+                } else {
+                    ("S11", "S21")
+                };
                 if let Some(s11) = sp.worst_s11_db_below(band_ghz) {
-                    rows.push((format!("Worst |S11| (≤{band_ghz:.0}G)"), format!("{s11:.1} dB")));
+                    rows.push((
+                        format!("Worst |{s11_name}| (≤{band_ghz:.0}G)"),
+                        format!("{s11:.1} dB"),
+                    ));
                 }
                 if let Some(s21) = sp.worst_s21_db_below(band_ghz) {
-                    rows.push((format!("Min |S21| (≤{band_ghz:.0}G)"), format!("{s21:.2} dB")));
+                    rows.push((
+                        format!("Min |{s21_name}| (≤{band_ghz:.0}G)"),
+                        format!("{s21:.2} dB"),
+                    ));
                 }
             }
             if let Some(tail) = self.cached_results.tail_pct_of_peak {
@@ -1715,7 +1923,24 @@ impl Via3dDriver {
             }
         }
 
-        if let Ok(ms) = cfg.microstrip_analytics() {
+        if is_diff {
+            if let Some(Ok(cm)) = cfg.coupled_microstrip_analytics() {
+                rows.push((
+                    "Feed Pair Zdiff".to_owned(),
+                    format!("{:.2} Ω", cm.z_diff_ohms),
+                ));
+            }
+            if let Ok(dx) = cfg.dogbone_dx_m() {
+                rows.push((
+                    "Dogbone Fanout".to_owned(),
+                    if dx > 1e-9 {
+                        format!("45° ({})", self.unit.format(dx))
+                    } else {
+                        "Straight".to_owned()
+                    },
+                ));
+            }
+        } else if let Ok(ms) = cfg.microstrip_analytics() {
             rows.push(("Feed Microstrip Z0".to_owned(), format!("{:.2} Ω", ms.z0_ohms)));
         }
         if let Ok(w) = cfg.resolved_trace_width_m() {

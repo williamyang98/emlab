@@ -125,3 +125,64 @@ async fn simulate_via_e2e_returns_tdr_z0_and_sparams() {
 
     assert!(res.tail_pct_of_peak.unwrap() < 2.0);
 }
+
+#[test]
+fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
+    let mut cfg = ViaConfig::diff_coax_4layer(0.05e-3);
+    // Widen pitch to 1.6 mm so the 45° dogbone fanout extends clearly outside the pads.
+    cfg.topology = via_3d::ViaTopology::Differential {
+        via_pitch_m: 1.6e-3,
+        trace_gap_m: 0.25e-3,
+    };
+    assert!(cfg.dogbone_dx_m().unwrap() > 0.3e-3, "wide-pitch diff via has 45° dogbone fanout");
+    assert_eq!(cfg.stitching_rod_positions().len(), 8, "4 vias per arc = 8 total");
+
+    let (_scene, discrete, report) = cfg.mesh().unwrap();
+    // 4 lumped ports (port1_p/n, port2_p/n) + 6 core probes (2 planes * (vdiff, ip, in))
+    assert_eq!(discrete.ports.len(), 4);
+    assert_eq!(discrete.probes.len(), 6);
+    assert!(discrete.dt > 0.0 && discrete.dt.is_finite());
+
+    let unexpected: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| !w.contains("PML clearance"))
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[pollster::test]
+async fn simulate_diff_via_e2e_matches_2d_zdiff() {
+    let ctx = get_test_context().await;
+    let cfg = ViaConfig::diff_coax_4layer(0.1e-3);
+    let res = simulate_via(&ctx, &cfg).await.unwrap();
+
+    assert!(res.complete);
+    assert_eq!(res.steps_completed, res.total_steps);
+
+    let tdr = res.tdr.as_ref().expect("differential TDR computed");
+    let feed_zdiff = res.microstrip_z0_ohms.unwrap();
+    let ms_tol = cfg.microstrip_tolerance() * feed_zdiff;
+    let top_tdr = tdr.top_microstrip_ohms.expect("top diff microstrip TDR");
+    let bot_tdr = tdr.bottom_microstrip_ohms.expect("bottom diff microstrip TDR");
+    assert!(
+        (top_tdr - feed_zdiff).abs() < ms_tol,
+        "top diff TDR {top_tdr:.2} vs {feed_zdiff:.2} (±{ms_tol:.2})"
+    );
+    assert!(
+        (bot_tdr - feed_zdiff).abs() < ms_tol,
+        "bottom diff TDR {bot_tdr:.2} vs {feed_zdiff:.2} (±{ms_tol:.2})"
+    );
+
+    let via_z = res.via_impedance.as_ref().expect("two-plane diff via Zdiff");
+    let zdiff = via_z.median_z0_ohms.expect("median Zdiff");
+    let theory = via_z.theory_2d_ohms.expect("2D theory Zdiff");
+    assert!(
+        (zdiff / theory - 1.0).abs() < cfg.coax_z0_tolerance(),
+        "diff via Zdiff {zdiff:.2} vs 2D {theory:.2}"
+    );
+
+    let sp = res.sparams.as_ref().expect("Sdd parameters");
+    assert!(!sp.freqs_ghz.is_empty());
+    assert!(res.tail_pct_of_peak.unwrap() < 2.0);
+}

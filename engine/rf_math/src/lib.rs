@@ -808,6 +808,85 @@ pub fn coax_cage_impedance(
     Ok(ETA_0_SI / (2.0 * PI * epsilon_r.sqrt()) * geometry)
 }
 
+/// Analytical 2D quasi-static TEM parameters for a differential via pair (optionally enclosed by
+/// a ground stitching cage of arbitrary rod positions).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiffCoaxAnalytics {
+    /// Differential characteristic impedance (`Z_diff = 2 * Z0_odd`).
+    pub z_diff_ohms: f64,
+    /// Common-mode characteristic impedance (`Z_comm = Z0_even / 2`), `None` if unstitched.
+    pub z_common_ohms: Option<f64>,
+    /// Odd-mode per-leg impedance (`Z0_odd`).
+    pub z0_odd_ohms: f64,
+    /// Even-mode per-leg impedance (`Z0_even`), `None` if unstitched.
+    pub z0_even_ohms: Option<f64>,
+    /// Voltage coupling coefficient `k = (Z0_even - Z0_odd) / (Z0_even + Z0_odd)`, `None` if
+    /// unstitched.
+    pub coupling_k: Option<f64>,
+}
+
+/// 2D point-matched line-charge solver for circular conductors `(x, y, radius)` at `n_rhs`
+/// sets of conductor potentials. Returns, for each RHS, the per-conductor charge per unit length
+/// in free space (C/m).
+fn solve_2d_circular_charges(
+    conductors: &[(f64, f64, f64)],
+    potentials: &[Vec<f64>],
+    points: usize,
+) -> Result<Vec<Vec<f64>>, String> {
+    if points < 4 {
+        return Err("needs at least 4 points per conductor".to_owned());
+    }
+    if conductors.len() < 2 {
+        return Err("needs at least 2 conductors".to_owned());
+    }
+    let mut charges = Vec::with_capacity(conductors.len() * points);
+    let mut match_xy = Vec::with_capacity(conductors.len() * points);
+    for &(x, y, r) in conductors {
+        for m in 0..points {
+            let t = 2.0 * PI * m as f64 / points as f64;
+            let (st, ct) = t.sin_cos();
+            charges.push((x + 0.85 * r * ct, y + 0.85 * r * st));
+            match_xy.push((x + r * ct, y + r * st));
+        }
+    }
+    let n = charges.len();
+    let dim = n + 1;
+    let mut a = vec![0.0f64; dim * dim];
+    for (i, &(px, py)) in match_xy.iter().enumerate() {
+        for (j, &(qx, qy)) in charges.iter().enumerate() {
+            a[i * dim + j] = -(px - qx).hypot(py - qy).ln();
+        }
+        a[i * dim + n] = 1.0;
+    }
+    for j in 0..n {
+        a[n * dim + j] = 1.0;
+    }
+
+    let mut rhs_cols: Vec<Vec<f64>> = potentials
+        .iter()
+        .map(|vs| {
+            let mut rhs = vec![0.0f64; dim];
+            for (c_idx, &v) in vs.iter().enumerate() {
+                for m in 0..points {
+                    rhs[c_idx * points + m] = v;
+                }
+            }
+            rhs
+        })
+        .collect();
+
+    let sols = solve_dense_multi(&mut a, &mut rhs_cols, dim)?;
+    let scale = 2.0 * PI * EPSILON_0_SI;
+    Ok(sols
+        .into_iter()
+        .map(|sol| {
+            (0..conductors.len())
+                .map(|c| sol[c * points..(c + 1) * points].iter().sum::<f64>() * scale)
+                .collect()
+        })
+        .collect())
+}
+
 /// TEM impedance of the coaxial via of [`coax_cage_impedance`], solved numerically in 2D: the
 /// capacitance per unit length of the barrel against the grounded return vias, by point-matched
 /// line charges (`points` per conductor, set just inside each surface and matched on it), then
@@ -824,56 +903,131 @@ pub fn coax_cage_impedance_2d(
     if epsilon_r < 1.0 {
         return Err("epsilon_r must be >= 1.0".to_owned());
     }
-    if points < 4 {
-        return Err("needs at least 4 points per conductor".to_owned());
-    }
-    // (centre x, centre y, radius, potential) of the barrel and each return via.
-    let mut conductors = vec![(0.0, 0.0, barrel_radius_m, 1.0)];
+    let mut conductors = vec![(0.0, 0.0, barrel_radius_m)];
+    let mut pots = vec![1.0];
     for k in 0..rods {
         let phi = 2.0 * PI * k as f64 / rods as f64;
         conductors.push((
             cage_radius_m * phi.cos(),
             cage_radius_m * phi.sin(),
             rod_radius_m,
-            0.0,
         ));
+        pots.push(0.0);
     }
-    let mut charges = Vec::new();
-    let mut matches = Vec::new();
-    for &(x, y, r, v) in &conductors {
-        for m in 0..points {
-            let t = 2.0 * PI * m as f64 / points as f64;
-            charges.push((x + 0.85 * r * t.cos(), y + 0.85 * r * t.sin()));
-            matches.push((x + r * t.cos(), y + r * t.sin(), v));
-        }
-    }
-    // Unknowns: every line charge (scaled by 1 / (2 pi eps0)) and the potential offset, with the
-    // total charge held at zero so the logarithmic potentials are well defined.
-    let n = charges.len();
-    let dim = n + 1;
-    let mut a = vec![0.0f64; dim * dim];
-    let mut rhs = vec![0.0f64; dim];
-    for (i, &(px, py, v)) in matches.iter().enumerate() {
-        for (j, &(qx, qy)) in charges.iter().enumerate() {
-            a[i * dim + j] = -(px - qx).hypot(py - qy).ln();
-        }
-        a[i * dim + n] = 1.0;
-        rhs[i] = v;
-    }
-    for j in 0..n {
-        a[n * dim + j] = 1.0;
-    }
-    let solution = solve_dense(&mut a, &mut rhs, dim)?;
-    let barrel_charge: f64 = solution[..points].iter().sum::<f64>() * 2.0 * PI * EPSILON_0_SI;
+    let qs = solve_2d_circular_charges(&conductors, &[pots], points)?;
+    let barrel_charge = qs[0][0];
     if !(barrel_charge.is_finite() && barrel_charge > 0.0) {
         return Err("the 2D solve gave no barrel charge".to_owned());
     }
     Ok(1.0 / (C0_SI * barrel_charge * epsilon_r.sqrt()))
 }
 
-/// Solves the dense `dim x dim` row-major system `a x = rhs` by Gaussian elimination with
-/// partial pivoting, overwriting both.
-fn solve_dense(a: &mut [f64], rhs: &mut [f64], dim: usize) -> Result<Vec<f64>, String> {
+/// 2D quasi-static TEM modal impedances of a differential via pair of barrel radius
+/// `barrel_radius_m` separated centre-to-centre by `via_pitch_m` along `Y` (`±via_pitch_m / 2`),
+/// optionally surrounded by grounded stitching rods at `rod_positions` (relative to the pair
+/// midpoint) of radius `rod_radius_m`, in a dielectric of `epsilon_r`.
+///
+/// When `rod_positions` is empty (unstitched twin-lead via pair), odd-mode / differential
+/// impedance is still solved exactly; even-mode / common-mode fields are `None`.
+pub fn diff_coax_cage_impedance_2d(
+    barrel_radius_m: f64,
+    via_pitch_m: f64,
+    rod_positions: &[(f64, f64)],
+    rod_radius_m: f64,
+    epsilon_r: f64,
+    points: usize,
+) -> Result<DiffCoaxAnalytics, String> {
+    if !(barrel_radius_m.is_finite() && barrel_radius_m > 0.0)
+        || !(via_pitch_m.is_finite() && via_pitch_m > 0.0)
+    {
+        return Err("barrel_radius_m and via_pitch_m must be positive".to_owned());
+    }
+    if via_pitch_m <= 2.0 * barrel_radius_m {
+        return Err("differential via barrels overlap (via_pitch_m <= 2 * barrel_radius_m)".to_owned());
+    }
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    let half_p = 0.5 * via_pitch_m;
+    let mut conductors = vec![
+        (0.0, half_p, barrel_radius_m),
+        (0.0, -half_p, barrel_radius_m),
+    ];
+    if !rod_positions.is_empty() {
+        if !(rod_radius_m.is_finite() && rod_radius_m > 0.0) {
+            return Err("rod_radius_m must be positive".to_owned());
+        }
+        for &(rx, ry) in rod_positions {
+            let d_p = rx.hypot(ry - half_p);
+            let d_n = rx.hypot(ry + half_p);
+            if d_p <= barrel_radius_m + rod_radius_m || d_n <= barrel_radius_m + rod_radius_m {
+                return Err("stitching rod touches a differential via barrel".to_owned());
+            }
+            conductors.push((rx, ry, rod_radius_m));
+        }
+        for i in 0..rod_positions.len() {
+            for j in (i + 1)..rod_positions.len() {
+                let d = (rod_positions[i].0 - rod_positions[j].0)
+                    .hypot(rod_positions[i].1 - rod_positions[j].1);
+                if d <= 2.0 * rod_radius_m {
+                    return Err("stitching rods overlap".to_owned());
+                }
+            }
+        }
+    }
+
+    let n_cond = conductors.len();
+    let mut odd_pots = vec![0.0; n_cond];
+    odd_pots[0] = 1.0;
+    odd_pots[1] = -1.0;
+
+    let mut rhs_list = vec![odd_pots];
+    let has_ground = !rod_positions.is_empty();
+    if has_ground {
+        let mut even_pots = vec![0.0; n_cond];
+        even_pots[0] = 1.0;
+        even_pots[1] = 1.0;
+        rhs_list.push(even_pots);
+    }
+
+    let qs = solve_2d_circular_charges(&conductors, &rhs_list, points)?;
+    let q_odd = qs[0][0];
+    if !(q_odd.is_finite() && q_odd > 0.0) {
+        return Err("the 2D differential solve gave no odd-mode barrel charge".to_owned());
+    }
+    let sqrt_er = epsilon_r.sqrt();
+    let z0_odd_ohms = 1.0 / (C0_SI * q_odd * sqrt_er);
+    let z_diff_ohms = 2.0 * z0_odd_ohms;
+
+    let (z0_even_ohms, z_common_ohms, coupling_k) = if has_ground {
+        let q_even = qs[1][0];
+        if q_even.is_finite() && q_even > 0.0 {
+            let z0e = 1.0 / (C0_SI * q_even * sqrt_er);
+            let k = (z0e - z0_odd_ohms) / (z0e + z0_odd_ohms);
+            (Some(z0e), Some(0.5 * z0e), Some(k))
+        } else {
+            (None, None, None)
+        }
+    } else {
+        (None, None, None)
+    };
+
+    Ok(DiffCoaxAnalytics {
+        z_diff_ohms,
+        z_common_ohms,
+        z0_odd_ohms,
+        z0_even_ohms,
+        coupling_k,
+    })
+}
+
+/// Solves the dense `dim x dim` row-major system `a x_k = rhs_k` for multiple right-hand sides
+/// by Gaussian elimination with partial pivoting, overwriting `a` and `rhs_cols`.
+fn solve_dense_multi(
+    a: &mut [f64],
+    rhs_cols: &mut [Vec<f64>],
+    dim: usize,
+) -> Result<Vec<Vec<f64>>, String> {
     for col in 0..dim {
         let pivot = (col..dim)
             .max_by(|&i, &j| a[i * dim + col].abs().total_cmp(&a[j * dim + col].abs()))
@@ -885,7 +1039,9 @@ fn solve_dense(a: &mut [f64], rhs: &mut [f64], dim: usize) -> Result<Vec<f64>, S
             for k in 0..dim {
                 a.swap(col * dim + k, pivot * dim + k);
             }
-            rhs.swap(col, pivot);
+            for rhs in rhs_cols.iter_mut() {
+                rhs.swap(col, pivot);
+            }
         }
         let inv = 1.0 / a[col * dim + col];
         for row in col + 1..dim {
@@ -896,15 +1052,21 @@ fn solve_dense(a: &mut [f64], rhs: &mut [f64], dim: usize) -> Result<Vec<f64>, S
             for k in col..dim {
                 a[row * dim + k] -= factor * a[col * dim + k];
             }
-            rhs[row] -= factor * rhs[col];
+            for rhs in rhs_cols.iter_mut() {
+                rhs[row] -= factor * rhs[col];
+            }
         }
     }
-    let mut x = vec![0.0f64; dim];
-    for row in (0..dim).rev() {
-        let tail: f64 = (row + 1..dim).map(|k| a[row * dim + k] * x[k]).sum();
-        x[row] = (rhs[row] - tail) / a[row * dim + row];
+    let mut sols = Vec::with_capacity(rhs_cols.len());
+    for rhs in rhs_cols.iter() {
+        let mut x = vec![0.0f64; dim];
+        for row in (0..dim).rev() {
+            let tail: f64 = (row + 1..dim).map(|k| a[row * dim + k] * x[k]).sum();
+            x[row] = (rhs[row] - tail) / a[row * dim + row];
+        }
+        sols.push(x);
     }
-    Ok(x)
+    Ok(sols)
 }
 
 /// Time-domain reflectometry: the impedance a step launched from a `z_ref_ohms` port sees,
@@ -955,6 +1117,34 @@ pub fn microstrip_width_for_z0(
     for _ in 0..100 {
         let mid = 0.5 * (lo + hi);
         if z(mid)?.z0_ohms > z0_ohms {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(0.5 * (lo + hi))
+}
+
+/// The trace width giving a Kirschning-Jensen differential impedance of `z_diff_ohms` for a
+/// fixed edge-to-edge gap `gap_m`, by bisection over `W / h` in `0.01..50`.
+pub fn coupled_microstrip_width_for_zdiff(
+    z_diff_ohms: f64,
+    gap_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> Result<f64, String> {
+    let z = |w: f64| coupled_microstrip_kirschning_jensen(w, gap_m, height_m, epsilon_r, thickness_m);
+    let (mut lo, mut hi) = (0.01 * height_m, 50.0 * height_m);
+    if !(z(hi)?.z_diff_ohms..=z(lo)?.z_diff_ohms).contains(&z_diff_ohms) {
+        return Err(format!(
+            "{z_diff_ohms} ohm differential is out of reach for W/h in 0.01..50 at gap {:.3} mm",
+            gap_m * 1e3
+        ));
+    }
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if z(mid)?.z_diff_ohms > z_diff_ohms {
             lo = mid;
         } else {
             hi = mid;
@@ -1320,4 +1510,59 @@ pub fn coupled_stripline_cohn(
         eps_eff: epsilon_r,
         phase_velocity_m_s: C0_SI / epsilon_r.sqrt(),
     })
+}
+
+#[cfg(test)]
+mod diff_coax_tests {
+    use super::*;
+
+    #[test]
+    fn unstitched_diff_via_matches_twin_lead_closed_form() {
+        let rb = 0.2e-3;
+        let pitch = 1.0e-3;
+        let er = 4.4;
+        let res = diff_coax_cage_impedance_2d(rb, pitch, &[], 0.0, er, 32)
+            .expect("twin-lead 2D solve");
+        let exact = (ETA_0_SI / (PI * er.sqrt())) * (pitch / (2.0 * rb)).acosh();
+        assert!(
+            (res.z_diff_ohms - exact).abs() / exact < 1e-3,
+            "got {}, exact {}",
+            res.z_diff_ohms,
+            exact
+        );
+        assert!(res.z_common_ohms.is_none());
+    }
+
+    #[test]
+    fn stitched_diff_via_lowers_zdiff_and_computes_even_mode() {
+        let rb = 0.2e-3;
+        let pitch = 1.0e-3;
+        let rc = 1.0e-3;
+        let rr = 0.15e-3;
+        let er = 4.4;
+        let unstitched = diff_coax_cage_impedance_2d(rb, pitch, &[], 0.0, er, 24).unwrap();
+        // Place 4 rods per arc on the two outer arcs
+        let alpha = (0.5 * pitch / rc).asin();
+        let n_per_arc = 4usize;
+        let span = PI + 2.0 * alpha;
+        let mut rods = Vec::new();
+        for k in 0..n_per_arc {
+            let frac = (k as f64 + 0.5) / n_per_arc as f64;
+            let phi_p = -alpha + frac * span;
+            rods.push((rc * phi_p.cos(), 0.5 * pitch + rc * phi_p.sin()));
+            let phi_n = PI - alpha + frac * span;
+            rods.push((rc * phi_n.cos(), -0.5 * pitch + rc * phi_n.sin()));
+        }
+        let stitched = diff_coax_cage_impedance_2d(rb, pitch, &rods, rr, er, 24).unwrap();
+        assert!(stitched.z_diff_ohms < unstitched.z_diff_ohms);
+        assert!(stitched.z_common_ohms.is_some());
+        assert!(stitched.coupling_k.unwrap() > 0.0 && stitched.coupling_k.unwrap() < 1.0);
+    }
+
+    #[test]
+    fn coupled_microstrip_width_solver_hits_100ohm() {
+        let w = coupled_microstrip_width_for_zdiff(100.0, 0.25e-3, 0.4e-3, 4.4, 0.0).unwrap();
+        let res = coupled_microstrip_kirschning_jensen(w, 0.25e-3, 0.4e-3, 4.4, 0.0).unwrap();
+        assert!((res.z_diff_ohms - 100.0).abs() < 1e-3);
+    }
 }

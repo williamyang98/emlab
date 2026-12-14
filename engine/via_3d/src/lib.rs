@@ -19,12 +19,12 @@ pub mod page;
 
 pub use config::{
     LINE_CELLS_PER_WAVELENGTH, StitchingCage, TraceWidth, TransitionMarker, VOLTAGE_PATHS,
-    ViaConfig,
+    ViaConfig, ViaTopology,
 };
 pub use results::{
     PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaMeshSummary, ViaResults,
 };
-pub use runner::{ViaProbeSet, ViaSimulation, simulate_via};
+pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};
 pub use search::{
     DomainSpace, FrequencyEval, Monotonicity, SearchStatus, ViaAnalyticalSolve, ViaSearchParam,
     ViaSearchPoint, ViaSearchSpec, ViaSearchTarget, WeightedBinarySearch, build_via_fdtd_search,
