@@ -1045,9 +1045,75 @@ impl ViaTop2dDriver {
         });
     }
 
+    fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
+        let is_diff = self.draft_config.is_differential();
+        let dash = || "—".to_owned();
+        let fmt_opt = |v: Option<f64>, f: fn(f64) -> String| v.map_or_else(dash, f);
+
+        let res = self.results.as_ref().filter(|r| r.is_differential() == is_diff);
+        let analytic_ref = res.and_then(|r| r.analytics);
+
+        let mut rows = Vec::new();
+        if is_diff {
+            rows.push((
+                "Zdiff".to_owned(),
+                fmt_opt(res.and_then(|r| r.z_diff_ohms()), |v| format!("{v:.2} Ω")),
+            ));
+            rows.push((
+                "Zcomm".to_owned(),
+                fmt_opt(res.and_then(|r| r.z_comm_ohms()), |v| format!("{v:.2} Ω")),
+            ));
+            rows.push((
+                "Zodd".to_owned(),
+                fmt_opt(res.and_then(|r| r.z_odd_ohms()), |v| format!("{v:.2} Ω")),
+            ));
+            rows.push((
+                "Zeven".to_owned(),
+                fmt_opt(res.and_then(|r| r.z_even_ohms()), |v| format!("{v:.2} Ω")),
+            ));
+            rows.push((
+                "Coupling k".to_owned(),
+                fmt_opt(res.and_then(|r| r.coupling_k()), |v| format!("{v:.4}")),
+            ));
+        } else {
+            rows.push((
+                "Z0".to_owned(),
+                fmt_opt(res.and_then(|r| r.z0_ohms()), |v| format!("{v:.2} Ω")),
+            ));
+        }
+
+        rows.push((
+            "Capacitance".to_owned(),
+            fmt_opt(res.and_then(|r| r.c_per_m()), |v| {
+                format!("{:.2} pF/m", v * 1e12)
+            }),
+        ));
+        rows.push((
+            "Inductance".to_owned(),
+            fmt_opt(res.and_then(|r| r.l_per_m()), |v| {
+                format!("{:.2} nH/m", v * 1e9)
+            }),
+        ));
+        let eps = res.and_then(|r| r.eps_eff().or_else(|| r.eps_eff_odd()));
+        rows.push((
+            "Propagation Delay".to_owned(),
+            fmt_opt(eps, |e| format!("{:.3} ns/m", e.sqrt() / C0_SI * 1e9)),
+        ));
+        rows.push((
+            "Effective Er".to_owned(),
+            fmt_opt(eps, |e| format!("{e:.3}")),
+        ));
+        rows.push((
+            "2D Analytical Ref".to_owned(),
+            analytic_ref.map_or_else(dash, |a| format!("{:.2} Ω", a.nominal_z_ohms())),
+        ));
+        rows
+    }
+
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let dirty = self.is_dirty();
         let is_running = self.runner.is_some();
+        let is_searching = self.active_search.is_some();
         let validation = self.draft_config.validate();
 
         ui::card(ui, None, |ui| {
@@ -1063,106 +1129,74 @@ impl ViaTop2dDriver {
                         .suffix(" Ω"),
                 );
             });
-            ui.add_space(6.0);
+            ui.add_space(8.0);
             ui.separator();
             ui.add_space(4.0);
 
-            if let Some(res) = &self.results {
-                egui::Grid::new("via_top_2d:results_grid")
-                    .num_columns(2)
-                    .striped(true)
-                    .spacing([12.0, 4.0])
-                    .show(ui, |ui| {
-                        if res.is_differential() {
-                            if let Some(zd) = res.z_diff_ohms() {
-                                ui.strong("Zdiff");
-                                ui.label(format!("{zd:.2} Ω"));
-                                ui.end_row();
-                            }
-                            if let Some(zc) = res.z_comm_ohms() {
-                                ui.label("Zcomm");
-                                ui.label(format!("{zc:.2} Ω"));
-                                ui.end_row();
-                            }
-                            if let Some(zo) = res.z_odd_ohms() {
-                                ui.label("Zodd");
-                                ui.label(format!("{zo:.2} Ω"));
-                                ui.end_row();
-                            }
-                            if let Some(ze) = res.z_even_ohms() {
-                                ui.label("Zeven");
-                                ui.label(format!("{ze:.2} Ω"));
-                                ui.end_row();
-                            }
-                            if let Some(k) = res.coupling_k() {
-                                ui.label("Coupling k");
-                                ui.label(format!("{k:.4}"));
-                                ui.end_row();
-                            }
-                        } else if let Some(z0) = res.z0_ohms() {
-                            ui.strong("Z0");
-                            ui.label(format!("{z0:.2} Ω"));
-                            ui.end_row();
-                        }
+            let rows = self.build_impedance_readout_rows();
+            egui::ScrollArea::vertical()
+                .id_salt("via_top_2d:impedance_rows")
+                .auto_shrink([false, true])
+                .max_height((ui.available_height() - 104.0).max(120.0))
+                .show(ui, |ui| {
+                    for (label, value) in rows {
+                        egui::Sides::new().show(
+                            ui,
+                            |ui| {
+                                ui.label(egui::RichText::new(label).strong());
+                            },
+                            |ui| {
+                                ui.label(egui::RichText::new(value));
+                            },
+                        );
+                        ui.add_space(4.0);
+                    }
+                });
 
-                        if let Some(c) = res.c_per_m() {
-                            ui.label("Capacitance");
-                            ui.label(format!("{:.2} pF/m", c * 1e12));
-                            ui.end_row();
-                        }
-                        if let Some(l) = res.l_per_m() {
-                            ui.label("Inductance");
-                            ui.label(format!("{:.2} nH/m", l * 1e9));
-                            ui.end_row();
-                        }
-                        if let Some(eps) = res.eps_eff().or_else(|| res.eps_eff_odd()) {
-                            let td_ns_m = eps.sqrt() / C0_SI * 1e9;
-                            ui.label("Delay");
-                            ui.label(format!("{td_ns_m:.3} ns/m"));
-                            ui.end_row();
-                            ui.label("Effective εr");
-                            ui.label(format!("{eps:.3}"));
-                            ui.end_row();
-                        }
-                        if let Some(a) = res.analytics {
-                            ui.label("2D Analytical Ref");
-                            ui.label(format!("{:.2} Ω", a.nominal_z_ohms()));
-                            ui.end_row();
-                        }
-                        ui.label("Mesh");
-                        ui.label(format!(
-                            "{} × {} ({} nodes)",
-                            res.mesh.nx, res.mesh.ny, res.mesh.num_nodes
-                        ));
-                        ui.end_row();
-                    });
-            } else {
-                ui.weak("Click Calculate to solve the 2D cross-section.");
-            }
-
-            if let Err(msg) = &validation {
-                ui.add_space(6.0);
-                ui.colored_label(Tone::Fail.in_ui(ui), msg);
-            } else if let Some(err) = &self.last_error {
-                ui.add_space(6.0);
+            if let Some(err) = &self.last_error {
+                ui.add_space(4.0);
                 ui.colored_label(Tone::Fail.in_ui(ui), err);
+            } else if let Err(msg) = &validation {
+                ui.add_space(4.0);
+                ui.colored_label(Tone::Fail.in_ui(ui), msg);
+            } else if dirty && !is_running && !is_searching {
+                ui.add_space(4.0);
+                ui.colored_label(
+                    Tone::Warn.in_ui(ui),
+                    "Parameters modified — click Calculate to re-solve 2D.",
+                );
             }
 
-            ui.add_space(10.0);
-            let btn_label = if is_running {
-                "Solving..."
-            } else if dirty && self.results.is_some() {
-                "Calculate (out of date)"
-            } else {
-                "Calculate"
-            };
-            let btn = ui.add_enabled(
-                !is_running && validation.is_ok(),
-                egui::Button::new(btn_label).min_size(Vec2::new(ui.available_width(), 28.0)),
-            );
-            if btn.clicked() {
-                self.trigger_solve(ctx);
+            if let Some(active) = &self.active_search {
+                ui.add_space(6.0);
+                let done = self.search_points.len();
+                let max_it = active.spec.max_iterations.max(1);
+                let frac = (done as f32 / max_it as f32).clamp(0.05, 1.0);
+                ui.add(egui::ProgressBar::new(frac).text(format!("Search #{}/{}", done + 1, max_it)));
             }
+
+            ui.add_space(8.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if is_searching {
+                    if ui
+                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
+                        .clicked()
+                    {
+                        self.stop_search();
+                    }
+                } else {
+                    let clicked = with_dirty_outline(ui, dirty && validation.is_ok(), |ui| {
+                        ui.add_enabled(
+                            validation.is_ok() && !is_running,
+                            egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
+                        )
+                    })
+                    .clicked();
+                    if clicked {
+                        self.trigger_solve(ctx);
+                    }
+                }
+            });
         });
     }
 

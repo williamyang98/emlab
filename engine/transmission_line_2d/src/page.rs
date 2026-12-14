@@ -1251,6 +1251,7 @@ impl TransmissionLine2dDriver {
             let rows = self.build_impedance_readout_rows();
             egui::ScrollArea::vertical()
                 .id_salt("tline_2d:impedance_rows")
+                .auto_shrink([false, true])
                 .max_height((ui.available_height() - 104.0).max(120.0))
                 .show(ui, |ui| {
                     for (label, value) in rows {
@@ -1305,7 +1306,7 @@ impl TransmissionLine2dDriver {
             }
 
             ui.add_space(8.0);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if is_searching {
                     if ui
                         .button(ui::icon_text(icons::ICON_STOP, "Stop"))

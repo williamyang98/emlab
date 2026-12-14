@@ -1853,6 +1853,7 @@ impl TransmissionLine3dDriver {
             let rows = self.build_impedance_readout_rows();
             egui::ScrollArea::vertical()
                 .id_salt("tline_3d:impedance_rows")
+                .auto_shrink([false, true])
                 .max_height((ui.available_height() - 96.0).max(120.0))
                 .show(ui, |ui| {
                     for (label, value) in rows {
@@ -1907,7 +1908,7 @@ impl TransmissionLine3dDriver {
 
             ui.add_space(8.0);
             // Bottom action bar: Preview 3D | Calculate / Stop
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if self.is_running || is_searching {
                     if ui
                         .button(ui::icon_text(icons::ICON_STOP, "Stop"))
