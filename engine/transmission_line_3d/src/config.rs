@@ -695,7 +695,14 @@ impl TransmissionLineConfig {
                 kind,
             } = &layer.kind
             {
-                let (z0, z1) = z.layer_spans[idx];
+                let (mut z0, mut z1) = z.layer_spans[idx];
+                // Adjacent solder mask flows around the signal trace (copper is painted on top)
+                if *kind == DielectricKind::SolderMask
+                    && (idx + 1 == self.signal_layer_index || idx == self.signal_layer_index + 1)
+                {
+                    z0 = z0.min(z.z_sig_lo);
+                    z1 = z1.max(z.z_sig_hi);
+                }
                 if z1 <= z0 {
                     continue;
                 }

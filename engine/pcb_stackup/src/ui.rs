@@ -1,8 +1,11 @@
 //! Reusable egui widgets for editing and visualising an ordered multi-layer [`PcbStackup`]:
-//! - [`stackup_table_ui`]: compact top-to-bottom PCB stackup table editor.
-//! - [`stackup_diagram_ui`]: clean 2D schematic cross-section diagram (non-scene CAD visualiser).
+//! - [`compact_stackup_list_ui`]: sleek single-line top-to-bottom layer list (Impedance Lab style).
+//! - [`stackup_table_ui`]: detailed inline table editor for standalone stackup editing.
+//! - [`stackup_diagram_ui`]: clean 2D schematic cross-section diagram with symbolic dimension
+//!   callouts (`H0`, `H1`, `T0`, `ER0`, `ER1`, `W`, `S`, `G`), dashed extension lines, arrows,
+//!   conformal top solder mask draping, and differential polarity circles.
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
 
 use crate::model::{
     COPPER_CONDUCTIVITY_S_M, CopperRole, CopperWeight, DielectricKind, DielectricPreset,
@@ -29,19 +32,22 @@ pub struct DiagramOverlay {
     pub trace_widths_m: Vec<f64>,
     /// Edge-to-edge gap between traces (when `trace_widths_m.len() >= 2`).
     pub pair_gap_m: Option<f64>,
-    /// Optional per-trace polarity/mode label (e.g. `"+I"`, `"-I"`, `"0"`).
-    pub trace_labels: Vec<String>,
+    /// Optional per-trace polarity (`Some('+')`, `Some('-')`, `Some('0')`, or `None`).
+    pub trace_polarities: Vec<Option<char>>,
     /// Optional coplanar guard traces / flood and stitching vias on the signal layer.
     pub guard: Option<DiagramGuard>,
-    /// Nearest reference plane below `signal_layer` (for stitching via span & callout).
+    /// Nearest reference plane below `signal_layer` (for stitching via span).
     pub ref_plane_below: Option<usize>,
     /// Nearest reference plane above `signal_layer` (for stripline stitching via span).
     pub ref_plane_above: Option<usize>,
-    /// Optional short status/header text (e.g. `"Microstrip • Z0 ≈ 50.1 Ω"`).
+    /// When `false` (default), draws crisp symbolic callouts (`H0`, `T0`, `H1`, `ER0`, `W`, `S`).
+    /// When `true`, displays numeric values in the active unit.
+    pub show_numeric_values: bool,
+    /// Optional short status/header text.
     pub subtitle: Option<String>,
 }
 
-/// Output from [`stackup_table_ui`].
+/// Output from [`compact_stackup_list_ui`] or [`stackup_table_ui`].
 #[derive(Clone, Copy, Debug, Default)]
 pub struct StackupTableResponse {
     /// `true` if any layer property, ordering, or count was modified.
@@ -50,10 +56,379 @@ pub struct StackupTableResponse {
     pub remapped_active_signal: Option<usize>,
 }
 
-/// Renders an interactive top-to-bottom PCB stackup table editor.
-///
-/// `active_signal_layer` is optional (pass `Some(idx)` when a caller tracks a specific active
-/// signal layer, so reordering/inserting/deleting layers keeps the index synced).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompactLayerType {
+    SolderMask,
+    Signal,
+    Core,
+    Prepreg,
+    Plane,
+    Unused,
+}
+
+impl CompactLayerType {
+    const ALL: [Self; 6] = [
+        Self::SolderMask,
+        Self::Signal,
+        Self::Prepreg,
+        Self::Core,
+        Self::Plane,
+        Self::Unused,
+    ];
+
+    fn from_kind(kind: &StackupLayerKind) -> Self {
+        match kind {
+            StackupLayerKind::Copper { role, .. } => match role {
+                CopperRole::Signal => Self::Signal,
+                CopperRole::Plane => Self::Plane,
+                CopperRole::Unused => Self::Unused,
+            },
+            StackupLayerKind::Dielectric { kind, .. } => match kind {
+                DielectricKind::SolderMask => Self::SolderMask,
+                DielectricKind::Prepreg => Self::Prepreg,
+                DielectricKind::Core => Self::Core,
+            },
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::SolderMask => "Solder Mask",
+            Self::Signal => "Signal Layer",
+            Self::Prepreg => "Prepreg",
+            Self::Core => "Core / Substrate",
+            Self::Plane => "Ground Plane",
+            Self::Unused => "Unused Copper",
+        }
+    }
+
+    fn apply_to(self, layer: &mut StackupLayer) {
+        match self {
+            Self::SolderMask => {
+                layer.kind = StackupLayerKind::Dielectric {
+                    material: "Solder Mask".to_owned(),
+                    epsilon_r: 3.5,
+                    kind: DielectricKind::SolderMask,
+                };
+                if layer.thickness_m <= 0.0 || layer.thickness_m > 0.3e-3 {
+                    layer.thickness_m = 0.025e-3;
+                }
+                layer.name = "Solder Mask".to_owned();
+            }
+            Self::Signal => {
+                layer.kind = StackupLayerKind::Copper {
+                    role: CopperRole::Signal,
+                    conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
+                };
+                if layer.thickness_m > 0.5e-3 {
+                    layer.thickness_m = 0.035e-3;
+                }
+                layer.name = "Signal".to_owned();
+            }
+            Self::Prepreg => {
+                let er = layer.epsilon_r().unwrap_or(4.2);
+                layer.kind = StackupLayerKind::Dielectric {
+                    material: "FR-4".to_owned(),
+                    epsilon_r: er,
+                    kind: DielectricKind::Prepreg,
+                };
+                if layer.thickness_m <= 0.0 {
+                    layer.thickness_m = 0.2e-3;
+                }
+                layer.name = "Prepreg".to_owned();
+            }
+            Self::Core => {
+                let er = layer.epsilon_r().unwrap_or(4.4);
+                layer.kind = StackupLayerKind::Dielectric {
+                    material: "FR-4".to_owned(),
+                    epsilon_r: er,
+                    kind: DielectricKind::Core,
+                };
+                if layer.thickness_m <= 0.0 {
+                    layer.thickness_m = 0.8e-3;
+                }
+                layer.name = "Substrate".to_owned();
+            }
+            Self::Plane => {
+                layer.kind = StackupLayerKind::Copper {
+                    role: CopperRole::Plane,
+                    conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
+                };
+                if layer.thickness_m > 0.5e-3 {
+                    layer.thickness_m = 0.035e-3;
+                }
+                layer.name = "GND Plane".to_owned();
+            }
+            Self::Unused => {
+                layer.kind = StackupLayerKind::Copper {
+                    role: CopperRole::Unused,
+                    conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
+                };
+                layer.name = "Unused Cu".to_owned();
+            }
+        }
+    }
+}
+
+/// Sleek single-line ordered PCB layer list (Impedance Lab style), designed to sit directly above
+/// [`stackup_diagram_ui`] inside the Stackup card.
+pub fn compact_stackup_list_ui(
+    ui: &mut egui::Ui,
+    stackup: &mut PcbStackup,
+    selected_layer: &mut Option<usize>,
+    active_signal_layer: Option<usize>,
+) -> StackupTableResponse {
+    let mut resp = StackupTableResponse::default();
+    let mut tracked_sig = active_signal_layer;
+    let mut pending_move_up: Option<usize> = None;
+    let mut pending_move_down: Option<usize> = None;
+    let mut pending_delete: Option<usize> = None;
+
+    let layer_count = stackup.layers.len();
+    let dark = ui.visuals().dark_mode;
+
+    for idx in 0..layer_count {
+        let is_selected = *selected_layer == Some(idx);
+        let is_active_sig = tracked_sig == Some(idx);
+        let swatch = layer_swatch_color(&stackup.layers[idx].kind, is_active_sig, dark);
+
+        let sym_tag = if let Some(di) = stackup.dielectric_symbol_index(idx) {
+            format!("H{di}/ER{di}")
+        } else if let Some(si) = stackup.signal_symbol_index(idx) {
+            format!("T{si}")
+        } else if stackup.layers[idx].is_plane() {
+            "GND".to_owned()
+        } else {
+            "—".to_owned()
+        };
+
+        let fill = if is_selected {
+            ui.visuals().selection.bg_fill.gamma_multiply(0.28)
+        } else {
+            ui.visuals().extreme_bg_color
+        };
+        let stroke = if is_selected {
+            Stroke::new(1.0, ui.visuals().selection.stroke.color)
+        } else {
+            Stroke::new(0.8, ui.visuals().widgets.noninteractive.bg_stroke.color)
+        };
+
+        egui::Frame::new()
+            .fill(fill)
+            .stroke(stroke)
+            .corner_radius(4.0)
+            .inner_margin(egui::Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                egui::Sides::new().shrink_left().show(
+                    ui,
+                    |ui| {
+                        let (swatch_rect, swatch_resp) =
+                            ui.allocate_exact_size(Vec2::new(6.0, 16.0), Sense::click());
+                        ui.painter().rect_filled(swatch_rect, 2.0, swatch);
+                        if swatch_resp.clicked() {
+                            *selected_layer = Some(idx);
+                        }
+
+                        let prefix = format!("L{idx}:");
+                        if ui
+                            .selectable_label(
+                                is_selected,
+                                egui::RichText::new(prefix).monospace().small().weak(),
+                            )
+                            .clicked()
+                        {
+                            *selected_layer = Some(idx);
+                        }
+
+                        let mut cur_type = CompactLayerType::from_kind(&stackup.layers[idx].kind);
+                        let combo_w = (ui.available_width() - 4.0).clamp(80.0, 180.0);
+                        egui::ComboBox::from_id_salt(("pcb_compact_type", idx))
+                            .width(combo_w)
+                            .selected_text(cur_type.label())
+                            .show_ui(ui, |ui| {
+                                for &t in &CompactLayerType::ALL {
+                                    if ui.selectable_value(&mut cur_type, t, t.label()).changed() {
+                                        t.apply_to(&mut stackup.layers[idx]);
+                                        resp.changed = true;
+                                        *selected_layer = Some(idx);
+                                    }
+                                }
+                            });
+                    },
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 3.0;
+                        ui.add_sized(
+                            [42.0, 18.0],
+                            egui::Label::new(
+                                egui::RichText::new(sym_tag).monospace().small().weak(),
+                            ),
+                        );
+                        if ui
+                            .add_enabled(idx > 0, egui::Button::new("↑").small())
+                            .on_hover_text("Move up")
+                            .clicked()
+                        {
+                            pending_move_up = Some(idx);
+                        }
+                        if ui
+                            .add_enabled(idx + 1 < layer_count, egui::Button::new("↓").small())
+                            .on_hover_text("Move down")
+                            .clicked()
+                        {
+                            pending_move_down = Some(idx);
+                        }
+                        if ui
+                            .add_enabled(layer_count > 1, egui::Button::new("×").small())
+                            .on_hover_text("Remove layer")
+                            .clicked()
+                        {
+                            pending_delete = Some(idx);
+                        }
+                    },
+                );
+            });
+        ui.add_space(2.0);
+    }
+
+    // Apply structural edits after iteration
+    if let Some(idx) = pending_move_up
+        && idx > 0
+    {
+        let new_idx = stackup.move_up(idx);
+        if *selected_layer == Some(idx) {
+            *selected_layer = Some(new_idx);
+        }
+        if let Some(sig) = &mut tracked_sig {
+            if *sig == idx {
+                *sig = new_idx;
+            } else if *sig == new_idx {
+                *sig = idx;
+            }
+        }
+        resp.changed = true;
+    } else if let Some(idx) = pending_move_down
+        && idx + 1 < stackup.layers.len()
+    {
+        let new_idx = stackup.move_down(idx);
+        if *selected_layer == Some(idx) {
+            *selected_layer = Some(new_idx);
+        }
+        if let Some(sig) = &mut tracked_sig {
+            if *sig == idx {
+                *sig = new_idx;
+            } else if *sig == new_idx {
+                *sig = idx;
+            }
+        }
+        resp.changed = true;
+    } else if let Some(idx) = pending_delete
+        && stackup.layers.len() > 1
+    {
+        stackup.layers.remove(idx);
+        *selected_layer = selected_layer.and_then(|s| {
+            if s == idx {
+                None
+            } else if s > idx {
+                Some(s - 1)
+            } else {
+                Some(s)
+            }
+        });
+        if let Some(sig) = &mut tracked_sig {
+            if *sig == idx {
+                *sig = stackup.signal_layer_indices().first().copied().unwrap_or(0);
+            } else if *sig > idx {
+                *sig -= 1;
+            }
+        }
+        resp.changed = true;
+    }
+
+    // Compact add-layer strip
+    ui.add_space(2.0);
+    ui.horizontal_wrapped(|ui| {
+        if ui.small_button("+ Mask").clicked() {
+            stackup.layers.insert(
+                0,
+                StackupLayer::dielectric(
+                    "Solder Mask",
+                    "Solder Mask",
+                    0.025e-3,
+                    3.5,
+                    DielectricKind::SolderMask,
+                ),
+            );
+            if let Some(sig) = &mut tracked_sig {
+                *sig += 1;
+            }
+            *selected_layer = Some(0);
+            resp.changed = true;
+        }
+        if ui.small_button("+ Dielectric").clicked() {
+            let insert_at = selected_layer
+                .map(|i| (i + 1).min(stackup.layers.len()))
+                .unwrap_or(stackup.layers.len());
+            stackup.layers.insert(
+                insert_at,
+                StackupLayer::dielectric("Prepreg", "FR-4", 0.25e-3, 4.2, DielectricKind::Prepreg),
+            );
+            if let Some(sig) = &mut tracked_sig
+                && insert_at <= *sig
+            {
+                *sig += 1;
+            }
+            *selected_layer = Some(insert_at);
+            resp.changed = true;
+        }
+        if ui.small_button("+ Signal").clicked() {
+            let insert_at = selected_layer
+                .map(|i| (i + 1).min(stackup.layers.len()))
+                .unwrap_or(0);
+            let default_t = stackup
+                .layers
+                .iter()
+                .find(|l| l.is_copper())
+                .map_or(0.035e-3, |l| l.thickness_m);
+            stackup
+                .layers
+                .insert(insert_at, StackupLayer::signal("Signal", default_t));
+            if let Some(sig) = &mut tracked_sig
+                && insert_at <= *sig
+            {
+                *sig += 1;
+            }
+            *selected_layer = Some(insert_at);
+            resp.changed = true;
+        }
+        if ui.small_button("+ GND Plane").clicked() {
+            let insert_at = selected_layer
+                .map(|i| (i + 1).min(stackup.layers.len()))
+                .unwrap_or(stackup.layers.len());
+            let default_t = stackup
+                .layers
+                .iter()
+                .find(|l| l.is_copper())
+                .map_or(0.035e-3, |l| l.thickness_m);
+            stackup
+                .layers
+                .insert(insert_at, StackupLayer::plane("GND Plane", default_t));
+            if let Some(sig) = &mut tracked_sig
+                && insert_at <= *sig
+            {
+                *sig += 1;
+            }
+            *selected_layer = Some(insert_at);
+            resp.changed = true;
+        }
+    });
+
+    if tracked_sig != active_signal_layer {
+        resp.remapped_active_signal = tracked_sig;
+    }
+    resp
+}
+
+/// Renders an interactive top-to-bottom PCB stackup table editor with inline numeric fields.
 pub fn stackup_table_ui(
     ui: &mut egui::Ui,
     stackup: &mut PcbStackup,
@@ -64,7 +439,6 @@ pub fn stackup_table_ui(
     let mut resp = StackupTableResponse::default();
     let mut tracked_sig = active_signal_layer;
 
-    // Quick-add & bulk copper weight bar
     ui.horizontal_wrapped(|ui| {
         if ui.small_button("+ Dielectric").clicked() {
             let insert_at = selected_layer
@@ -139,7 +513,7 @@ pub fn stackup_table_ui(
                 StackupLayer::dielectric(
                     "Solder Mask",
                     "Solder Mask",
-                    0.05e-3,
+                    0.025e-3,
                     3.5,
                     DielectricKind::SolderMask,
                 ),
@@ -154,7 +528,6 @@ pub fn stackup_table_ui(
 
     ui.add_space(4.0);
 
-    // Ordered layer list (top to bottom)
     let mut pending_move_up: Option<usize> = None;
     let mut pending_move_down: Option<usize> = None;
     let mut pending_delete: Option<usize> = None;
@@ -185,7 +558,6 @@ pub fn stackup_table_ui(
             .corner_radius(3.0)
             .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
-                // Row 1: Swatch, index/name, move/delete buttons
                 ui.horizontal(|ui| {
                     let (swatch_rect, swatch_resp) =
                         ui.allocate_exact_size(Vec2::new(10.0, 14.0), Sense::click());
@@ -194,7 +566,7 @@ pub fn stackup_table_ui(
                         *selected_layer = Some(idx);
                     }
 
-                    let tag = format!("#{}", idx + 1);
+                    let tag = format!("L{idx}");
                     if ui
                         .selectable_label(is_selected, egui::RichText::new(tag).monospace().small())
                         .clicked()
@@ -238,14 +610,10 @@ pub fn stackup_table_ui(
                     });
                 });
 
-                // Row 2: Type/Role, thickness, and dielectric εr or copper weight
                 ui.horizontal_wrapped(|ui| {
                     let layer = &mut stackup.layers[idx];
                     match &mut layer.kind {
-                        StackupLayerKind::Copper {
-                            role,
-                            conductivity_s_m: _,
-                        } => {
+                        StackupLayerKind::Copper { role, .. } => {
                             egui::ComboBox::from_id_salt(("pcb_stackup_role", idx))
                                 .width(84.0)
                                 .selected_text(role.label())
@@ -355,7 +723,6 @@ pub fn stackup_table_ui(
         ui.add_space(2.0);
     }
 
-    // Apply structural edits safely after loop
     if let Some(idx) = pending_move_up
         && idx > 0
     {
@@ -409,47 +776,15 @@ pub fn stackup_table_ui(
         resp.changed = true;
     }
 
-    // Footer: total thickness + bulk copper weight helper
-    ui.add_space(2.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.small(format!(
-            "Total thickness: {}  ({} layers)",
-            unit.format(stackup.total_thickness_m()),
-            stackup.layers.len()
-        ));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            egui::ComboBox::from_id_salt("pcb_stackup_all_cu")
-                .width(96.0)
-                .selected_text("All Cu...")
-                .show_ui(ui, |ui| {
-                    for &w in &CopperWeight::ALL {
-                        if ui.selectable_label(false, w.label()).clicked() {
-                            stackup.set_all_copper_thickness_m(w.thickness_m());
-                            resp.changed = true;
-                        }
-                    }
-                    // Also ensure all copper layers have valid conductivity
-                    for layer in &mut stackup.layers {
-                        if let StackupLayerKind::Copper {
-                            conductivity_s_m, ..
-                        } = &mut layer.kind
-                            && *conductivity_s_m <= 0.0
-                        {
-                            *conductivity_s_m = COPPER_CONDUCTIVITY_S_M;
-                        }
-                    }
-                });
-        });
-    });
-
     if tracked_sig != active_signal_layer {
         resp.remapped_active_signal = tracked_sig;
     }
     resp
 }
 
-/// Renders a clean 2D schematic cross-section diagram of `stackup` with optional trace/guard
-/// overlay. Clicking a layer updates `selected_layer`.
+/// Renders a clean, high-contrast 2D schematic cross-section diagram of `stackup` with symbolic
+/// dimension callouts (`H0`, `T0`, `H1`, `ER0`, `ER1`, `W`, `S`, `G`), dashed extension lines,
+/// double-headed arrows, conformal top solder mask draping, and differential polarity circles.
 pub fn stackup_diagram_ui(
     ui: &mut egui::Ui,
     stackup: &PcbStackup,
@@ -458,25 +793,29 @@ pub fn stackup_diagram_ui(
     selected_layer: &mut Option<usize>,
 ) {
     let available = ui.available_size();
-    let desired = Vec2::new(available.x.max(280.0), available.y.max(260.0));
+    let desired = Vec2::new(available.x.max(240.0), available.y.clamp(220.0, 360.0));
     let (canvas_rect, response) = ui.allocate_exact_size(desired, Sense::click());
     let painter = ui.painter_at(canvas_rect);
     let dark = ui.visuals().dark_mode;
 
-    // Background
     let bg = if dark {
-        Color32::from_rgb(20, 23, 29)
+        Color32::from_rgb(22, 25, 31)
     } else {
-        Color32::from_rgb(246, 248, 251)
+        Color32::from_rgb(252, 253, 254)
     };
-    let text_primary = ui.visuals().text_color();
-    let text_muted = ui.visuals().weak_text_color();
+    let ink = if dark {
+        Color32::from_rgb(232, 236, 242)
+    } else {
+        Color32::from_rgb(24, 28, 34)
+    };
+    let muted = ui.visuals().weak_text_color();
     let border_col = ui.visuals().widgets.noninteractive.bg_stroke.color;
+
     painter.rect_filled(canvas_rect, 6.0, bg);
     painter.rect_stroke(
         canvas_rect,
         6.0,
-        Stroke::new(1.0, border_col),
+        Stroke::new(0.8, border_col),
         StrokeKind::Inside,
     );
 
@@ -485,29 +824,17 @@ pub fn stackup_diagram_ui(
             canvas_rect.center(),
             Align2::CENTER_CENTER,
             "No layers in stackup",
-            FontId::proportional(14.0),
-            text_muted,
+            FontId::proportional(13.0),
+            muted,
         );
         return;
     }
 
-    // Header
-    let header_y = canvas_rect.top() + 14.0;
-    if let Some(sub) = &overlay.subtitle {
-        painter.text(
-            Pos2::new(canvas_rect.center().x, header_y),
-            Align2::CENTER_CENTER,
-            sub,
-            FontId::proportional(13.0),
-            text_primary,
-        );
-    }
-
-    // Reserve margins for left layer labels, right thickness callouts, and top trace callouts
-    let left_margin = (canvas_rect.width() * 0.22).clamp(90.0, 155.0);
-    let right_margin = (canvas_rect.width() * 0.22).clamp(90.0, 155.0);
-    let top_margin = if overlay.subtitle.is_some() { 54.0 } else { 36.0 };
-    let bottom_margin = 34.0;
+    // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask cap
+    let left_margin = if overlay.show_numeric_values { 74.0 } else { 48.0 };
+    let right_margin = 14.0;
+    let top_margin = 28.0;
+    let bottom_margin = 18.0;
 
     let board_rect = Rect::from_min_max(
         Pos2::new(canvas_rect.left() + left_margin, canvas_rect.top() + top_margin),
@@ -516,35 +843,77 @@ pub fn stackup_diagram_ui(
             canvas_rect.bottom() - bottom_margin,
         ),
     );
-    if board_rect.width() < 40.0 || board_rect.height() < 40.0 {
+    if board_rect.width() < 60.0 || board_rect.height() < 60.0 {
         return;
     }
 
-    // Compute legible schematic heights per layer:
-    // Each copper layer gets a clean minimum band; dielectric layers scale proportionally to thickness.
+    // Detect if a SolderMask sits directly adjacent (above OR below) to the active signal layer
+    // so it flows conformally around the trace(s).
+    let mask_above_idx = overlay.signal_layer.and_then(|sig_idx| {
+        if sig_idx > 0
+            && matches!(
+                stackup.layers.get(sig_idx - 1).map(|l| &l.kind),
+                Some(StackupLayerKind::Dielectric {
+                    kind: DielectricKind::SolderMask,
+                    ..
+                })
+            )
+        {
+            Some(sig_idx - 1)
+        } else {
+            None
+        }
+    });
+    let mask_below_idx = overlay.signal_layer.and_then(|sig_idx| {
+        if mask_above_idx.is_none()
+            && matches!(
+                stackup.layers.get(sig_idx + 1).map(|l| &l.kind),
+                Some(StackupLayerKind::Dielectric {
+                    kind: DielectricKind::SolderMask,
+                    ..
+                })
+            )
+        {
+            Some(sig_idx + 1)
+        } else {
+            None
+        }
+    });
+    let conformal_mask_idx = mask_above_idx.or(mask_below_idx);
+    let mask_is_above = mask_above_idx.is_some();
+
+    // Compute clean schematic heights per layer
     let n = stackup.layers.len();
-    let min_cu_px = 14.0_f32;
-    let min_diel_px = 24.0_f32;
     let raw_weights: Vec<f32> = stackup
         .layers
         .iter()
-        .map(|l| match l.kind {
-            StackupLayerKind::Copper { .. } => {
-                // Slight thickness visual cue without letting thin copper disappear
-                (min_cu_px + (l.thickness_m * 1e3) as f32 * 20.0).clamp(min_cu_px, 28.0)
-            }
-            StackupLayerKind::Dielectric { kind, .. } => {
-                let base = ((l.thickness_m * 1e3) as f32).max(0.05);
-                if kind == DielectricKind::SolderMask {
-                    (base * 45.0).clamp(18.0, 34.0)
-                } else {
-                    (base * 80.0).clamp(min_diel_px, 140.0)
+        .enumerate()
+        .map(|(i, l)| {
+            if Some(i) == conformal_mask_idx {
+                // Conformal mask height above the trace is shown as a clean top band
+                26.0
+            } else {
+                match l.kind {
+                    StackupLayerKind::Copper { role, .. } => match role {
+                        CopperRole::Signal => 34.0,
+                        CopperRole::Plane => 16.0,
+                        CopperRole::Unused => 12.0,
+                    },
+                    StackupLayerKind::Dielectric { kind, .. } => {
+                        let base = ((l.thickness_m * 1e3) as f32).max(0.05);
+                        if kind == DielectricKind::SolderMask {
+                            24.0
+                        } else {
+                            (base * 95.0).clamp(38.0, 110.0)
+                        }
+                    }
                 }
             }
         })
         .collect();
+
     let total_w: f32 = raw_weights.iter().sum::<f32>().max(1.0);
-    let scale_y = (board_rect.height() / total_w).min(1.6);
+    let scale_y = (board_rect.height() / total_w).min(1.45);
     let rendered_h = total_w * scale_y;
     let y_start = board_rect.center().y - 0.5 * rendered_h;
 
@@ -559,7 +928,7 @@ pub fn stackup_diagram_ui(
         cur_y += h;
     }
 
-    // Hit-test pointer for hover and click
+    // Pointer hit-test for layer selection & hover tooltips
     let hover_pos = response.hover_pos();
     let hovered_layer = hover_pos.and_then(|p| {
         layer_rects
@@ -572,235 +941,235 @@ pub fn stackup_diagram_ui(
         *selected_layer = hovered_layer;
     }
 
-    // 1. Draw dielectric and copper layers
+    // High-contrast Impedance Lab PCB palette
     let cu_fill = if dark {
-        Color32::from_rgb(218, 138, 62)
+        Color32::from_rgb(230, 184, 58)
     } else {
-        Color32::from_rgb(198, 114, 40)
+        Color32::from_rgb(235, 194, 52)
     };
     let cu_stroke = if dark {
-        Color32::from_rgb(245, 185, 118)
+        Color32::from_rgb(120, 86, 16)
     } else {
-        Color32::from_rgb(138, 74, 20)
+        Color32::from_rgb(136, 98, 16)
     };
-    let plane_fill = if dark {
-        Color32::from_rgb(184, 114, 52)
-    } else {
-        Color32::from_rgb(176, 102, 38)
-    };
-
-    // Precompute horizontal layout for signal traces & guards if present
+    let mask_fill = dielectric_fill(DielectricKind::SolderMask, dark);
     let sig_layout = compute_signal_x_layout(board_rect, overlay);
 
+    // 1. Draw layers
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
         let is_selected = *selected_layer == Some(idx);
         let is_hovered = hovered_layer == Some(idx);
         let is_active_sig = overlay.signal_layer == Some(idx);
 
+        if Some(idx) == conformal_mask_idx {
+            // Drawn together with the signal layer below so the mask wraps conformally around traces!
+            continue;
+        }
+
         match &layer.kind {
             StackupLayerKind::Dielectric {
-                material,
-                epsilon_r,
-                kind,
+                epsilon_r, kind, ..
             } => {
                 let fill = dielectric_fill(*kind, dark);
                 painter.rect_filled(*rect, 0.0, fill);
-                // Subtle diagonal hatch for core vs prepreg visual distinction
-                if *kind == DielectricKind::Prepreg {
-                    draw_subtle_hatch(&painter, *rect, fill, dark);
-                }
                 let outline = if is_selected {
                     Stroke::new(2.0, ui.visuals().selection.stroke.color)
                 } else if is_hovered {
-                    Stroke::new(1.5, text_primary.gamma_multiply(0.6))
+                    Stroke::new(1.2, ink.gamma_multiply(0.5))
                 } else {
-                    Stroke::new(0.8, border_col)
+                    Stroke::new(0.6, fill.linear_multiply(0.75))
                 };
                 painter.rect_stroke(*rect, 0.0, outline, StrokeKind::Inside);
 
-                if rect.height() >= 16.0 {
-                    let info = format!("{material}  •  εr = {epsilon_r:.2}");
+                // Left-aligned symbolic ER tag inside dielectric (like "ER1" in reference)
+                if rect.height() >= 16.0
+                    && let Some(di) = stackup.dielectric_symbol_index(idx)
+                {
+                    let er_text = if overlay.show_numeric_values {
+                        format!("εr = {epsilon_r:.2}")
+                    } else {
+                        format!("ER{di}")
+                    };
+                    let er_col = if dark {
+                        Color32::from_rgb(235, 248, 235)
+                    } else {
+                        Color32::from_rgb(14, 24, 14)
+                    };
                     painter.text(
-                        rect.center(),
-                        Align2::CENTER_CENTER,
-                        info,
-                        FontId::proportional(11.5),
-                        if dark {
-                            Color32::from_rgb(225, 240, 230)
-                        } else {
-                            Color32::from_rgb(26, 48, 34)
-                        },
+                        Pos2::new(rect.left() + 8.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        er_text,
+                        FontId::proportional(13.0),
+                        er_col,
                     );
                 }
             }
-            StackupLayerKind::Copper { role, .. } => {
-                // Background air/mask behind copper traces
-                let row_bg = if dark {
-                    Color32::from_rgb(28, 32, 40)
-                } else {
-                    Color32::from_rgb(235, 239, 245)
-                };
-                painter.rect_filled(*rect, 0.0, row_bg);
-
-                match role {
-                    CopperRole::Plane => {
-                        painter.rect_filled(*rect, 0.0, plane_fill);
-                        painter.rect_stroke(
-                            *rect,
-                            0.0,
-                            Stroke::new(
-                                if is_selected { 2.0 } else { 1.0 },
-                                if is_selected {
-                                    ui.visuals().selection.stroke.color
-                                } else {
-                                    cu_stroke
-                                },
-                            ),
-                            StrokeKind::Inside,
-                        );
-                        if rect.height() >= 12.0 {
-                            painter.text(
-                                rect.center(),
-                                Align2::CENTER_CENTER,
-                                "REF PLANE (GND)",
-                                FontId::proportional(10.0),
-                                Color32::from_rgb(255, 246, 234),
-                            );
-                        }
-                    }
-                    CopperRole::Signal => {
-                        if is_active_sig && let Some(layout) = &sig_layout {
-                            // Draw coplanar guards first
+            StackupLayerKind::Copper { role, .. } => match role {
+                CopperRole::Plane => {
+                    painter.rect_filled(*rect, 0.0, cu_fill);
+                    painter.rect_stroke(
+                        *rect,
+                        0.0,
+                        Stroke::new(
+                            if is_selected { 2.0 } else { 0.8 },
+                            if is_selected {
+                                ui.visuals().selection.stroke.color
+                            } else {
+                                cu_stroke
+                            },
+                        ),
+                        StrokeKind::Inside,
+                    );
+                }
+                CopperRole::Signal => {
+                    // If a SolderMask sits directly adjacent (above or below) this signal layer,
+                    // flow the mask around the conductors and draw non-tapered rectangular caps
+                    // over/under both the signal trace(s) and any coplanar guard traces.
+                    if let Some(m_idx) = conformal_mask_idx {
+                        painter.rect_filled(*rect, 0.0, mask_fill);
+                        if let Some(layout) = &sig_layout {
+                            let (cap_y0, cap_y1) = if mask_is_above {
+                                (layer_rects[m_idx].top(), rect.top())
+                            } else {
+                                (rect.bottom(), layer_rects[m_idx].bottom())
+                            };
+                            for &(x0, x1) in &layout.traces {
+                                let cap = Rect::from_min_max(
+                                    Pos2::new(x0, cap_y0),
+                                    Pos2::new(x1, cap_y1),
+                                );
+                                painter.rect_filled(cap, 0.0, mask_fill);
+                            }
                             if let Some([g_left, g_right]) = layout.guards {
                                 for (x0, x1) in [g_left, g_right] {
-                                    let gr = Rect::from_min_max(
-                                        Pos2::new(x0, rect.top() + 1.0),
-                                        Pos2::new(x1, rect.bottom() - 1.0),
+                                    let cap = Rect::from_min_max(
+                                        Pos2::new(x0, cap_y0),
+                                        Pos2::new(x1, cap_y1),
                                     );
-                                    painter.rect_filled(gr, 1.0, plane_fill);
-                                    painter.rect_stroke(
-                                        gr,
-                                        1.0,
-                                        Stroke::new(1.0, cu_stroke),
-                                        StrokeKind::Inside,
-                                    );
-                                    if gr.width() >= 28.0 && gr.height() >= 11.0 {
-                                        painter.text(
-                                            gr.center(),
-                                            Align2::CENTER_CENTER,
-                                            "GND",
-                                            FontId::proportional(9.5),
-                                            Color32::from_rgb(255, 246, 234),
-                                        );
-                                    }
+                                    painter.rect_filled(cap, 0.0, mask_fill);
                                 }
                             }
-                            // Draw active signal trace(s)
-                            for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
-                                let tr = Rect::from_min_max(
-                                    Pos2::new(x0, rect.top() + 1.0),
-                                    Pos2::new(x1, rect.bottom() - 1.0),
-                                );
-                                painter.rect_filled(tr, 1.5, cu_fill);
-                                painter.rect_stroke(
-                                    tr,
-                                    1.5,
-                                    Stroke::new(1.2, cu_stroke),
-                                    StrokeKind::Inside,
-                                );
-                                if let Some(lbl) = overlay.trace_labels.get(t_idx)
-                                    && tr.width() >= 18.0
-                                    && tr.height() >= 11.0
-                                {
-                                    painter.text(
-                                        tr.center(),
-                                        Align2::CENTER_CENTER,
-                                        lbl,
-                                        FontId::monospace(10.0),
-                                        Color32::from_rgb(24, 14, 4),
-                                    );
-                                }
+                        }
+                        if let Some(di) = stackup.dielectric_symbol_index(m_idx) {
+                            let mask_er = stackup.layers[m_idx].epsilon_r().unwrap_or(3.5);
+                            let er_text = if overlay.show_numeric_values {
+                                format!("εr = {mask_er:.2}")
+                            } else {
+                                format!("ER{di}")
+                            };
+                            painter.text(
+                                Pos2::new(rect.left() + 8.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                er_text,
+                                FontId::proportional(13.0),
+                                if dark {
+                                    Color32::from_rgb(230, 248, 232)
+                                } else {
+                                    Color32::from_rgb(10, 22, 12)
+                                },
+                            );
+                        }
+                    } else if is_active_sig {
+                        // Subtle air/dielectric background behind non-masked signal traces
+                        let row_bg = if idx > 0
+                            && stackup.layers[idx - 1].is_dielectric()
+                            && idx + 1 < n
+                            && stackup.layers[idx + 1].is_dielectric()
+                        {
+                            // Stripline embedded in dielectric: inherit adjacent dielectric fill
+                            if let StackupLayerKind::Dielectric { kind, .. } =
+                                stackup.layers[idx + 1].kind
+                            {
+                                dielectric_fill(kind, dark)
+                            } else {
+                                bg
                             }
                         } else {
-                            // Non-active signal layer: draw subtle dashed copper guide bar
-                            let inset = rect.width() * 0.35;
+                            bg
+                        };
+                        painter.rect_filled(*rect, 0.0, row_bg);
+                    }
+
+                    // Draw coplanar guards & active signal traces
+                    if is_active_sig && let Some(layout) = &sig_layout {
+                        if let Some([g_left, g_right]) = layout.guards {
+                            for (x0, x1) in [g_left, g_right] {
+                                let gr = Rect::from_min_max(
+                                    Pos2::new(x0, rect.top()),
+                                    Pos2::new(x1, rect.bottom()),
+                                );
+                                painter.rect_filled(gr, 0.0, cu_fill);
+                                painter.rect_stroke(
+                                    gr,
+                                    0.0,
+                                    Stroke::new(1.0, cu_stroke),
+                                    StrokeKind::Inside,
+                                );
+                            }
+                        }
+                        for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
                             let tr = Rect::from_min_max(
-                                Pos2::new(rect.left() + inset, rect.top() + 2.0),
-                                Pos2::new(rect.right() - inset, rect.bottom() - 2.0),
+                                Pos2::new(x0, rect.top()),
+                                Pos2::new(x1, rect.bottom()),
                             );
-                            painter.rect_filled(tr, 1.5, cu_fill.gamma_multiply(0.45));
+                            painter.rect_filled(tr, 0.0, cu_fill);
                             painter.rect_stroke(
                                 tr,
-                                1.5,
-                                Stroke::new(1.0, cu_stroke.gamma_multiply(0.6)),
-                                StrokeKind::Inside,
-                            );
-                        }
-                        if is_selected || is_hovered {
-                            painter.rect_stroke(
-                                *rect,
                                 0.0,
-                                Stroke::new(
-                                    if is_selected { 2.0 } else { 1.0 },
-                                    if is_selected {
-                                        ui.visuals().selection.stroke.color
-                                    } else {
-                                        text_primary.gamma_multiply(0.5)
-                                    },
-                                ),
+                                Stroke::new(1.2, cu_stroke),
                                 StrokeKind::Inside,
                             );
+                            if let Some(Some(pol)) = overlay.trace_polarities.get(t_idx)
+                                && tr.width() >= 18.0
+                                && tr.height() >= 16.0
+                            {
+                                draw_polarity_badge(
+                                    &painter,
+                                    tr.center(),
+                                    (tr.height() * 0.34).clamp(6.0, 10.5),
+                                    *pol,
+                                    Color32::from_rgb(24, 20, 10),
+                                );
+                            }
                         }
+                    } else {
+                        // Inactive signal layer indicator
+                        let inset = rect.width() * 0.34;
+                        let tr = Rect::from_min_max(
+                            Pos2::new(rect.left() + inset, rect.top() + 3.0),
+                            Pos2::new(rect.right() - inset, rect.bottom() - 3.0),
+                        );
+                        painter.rect_filled(tr, 1.0, cu_fill.gamma_multiply(0.5));
+                        painter.rect_stroke(
+                            tr,
+                            1.0,
+                            Stroke::new(0.8, cu_stroke.gamma_multiply(0.6)),
+                            StrokeKind::Inside,
+                        );
                     }
-                    CopperRole::Unused => {
+
+                    if is_selected {
                         painter.rect_stroke(
                             *rect,
                             0.0,
-                            Stroke::new(0.8, border_col),
+                            Stroke::new(1.5, ui.visuals().selection.stroke.color),
                             StrokeKind::Inside,
                         );
                     }
                 }
-            }
+                CopperRole::Unused => {
+                    painter.rect_stroke(
+                        *rect,
+                        0.0,
+                        Stroke::new(0.8, border_col),
+                        StrokeKind::Inside,
+                    );
+                }
+            },
         }
-
-        // Left label: layer name + active badge
-        let label_color = if is_selected {
-            ui.visuals().selection.stroke.color
-        } else if is_active_sig {
-            cu_fill
-        } else {
-            text_primary
-        };
-        let left_text = if is_active_sig {
-            format!("▶ {}", layer.name)
-        } else {
-            layer.name.clone()
-        };
-        painter.text(
-            Pos2::new(board_rect.left() - 8.0, rect.center().y),
-            Align2::RIGHT_CENTER,
-            left_text,
-            FontId::proportional(11.0),
-            label_color,
-        );
-
-        // Right callout: thickness (or "2D PEC")
-        let thick_text = if layer.is_copper() && layer.thickness_m == 0.0 {
-            "2D PEC".to_owned()
-        } else {
-            unit.format(layer.thickness_m)
-        };
-        painter.text(
-            Pos2::new(board_rect.right() + 8.0, rect.center().y),
-            Align2::LEFT_CENTER,
-            thick_text,
-            FontId::monospace(10.5),
-            if is_selected { label_color } else { text_muted },
-        );
     }
 
-    // 2. Draw stitching via barrels if guard has stitching vias and reference plane(s) exist
+    // 2. Draw stitching via barrels if coplanar guard has stitching vias
     if let (Some(sig_idx), Some(guard), Some(layout)) =
         (overlay.signal_layer, overlay.guard, &sig_layout)
         && guard.has_stitching_vias
@@ -811,79 +1180,115 @@ pub fn stackup_diagram_ui(
         if top_idx < layer_rects.len() && bot_idx < layer_rects.len() && top_idx != bot_idx {
             let y0 = layer_rects[top_idx].center().y;
             let y1 = layer_rects[bot_idx].center().y;
-            let half_w = layout.via_half_width_px.clamp(2.5, 7.0);
-            let via_col = if dark {
-                Color32::from_rgb(235, 190, 95)
-            } else {
-                Color32::from_rgb(175, 118, 28)
-            };
+            let half_w = layout.via_half_width_px.clamp(2.5, 6.0);
             for vx in [vx_left, vx_right] {
                 let vr = Rect::from_min_max(Pos2::new(vx - half_w, y0), Pos2::new(vx + half_w, y1));
-                painter.rect_filled(vr, 1.0, via_col.gamma_multiply(0.85));
-                painter.rect_stroke(vr, 1.0, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+                painter.rect_filled(vr, 0.5, cu_fill.gamma_multiply(0.9));
+                painter.rect_stroke(vr, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
             }
         }
     }
 
-    // 3. Top dimension callouts for trace width W, pair gap S, guard gap G
-    if let Some(layout) = &sig_layout {
-        let callout_y = y_start - 14.0;
-        let dim_col = if dark {
-            Color32::from_rgb(155, 200, 255)
+    // 3. Left-margin vertical dimension arrows (H0, T0, H1, ...) with dashed extension lines
+    let dim_x = board_rect.left() - 10.0;
+    let ext_left = canvas_rect.left() + 6.0;
+    for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
+        let label = if let Some(di) = stackup.dielectric_symbol_index(idx) {
+            if overlay.show_numeric_values {
+                unit.format(layer.thickness_m)
+            } else {
+                format!("H{di}")
+            }
+        } else if overlay.signal_layer == Some(idx) {
+            let si = stackup.signal_symbol_index(idx).unwrap_or(0);
+            if overlay.show_numeric_values {
+                if layer.thickness_m == 0.0 {
+                    "PEC".to_owned()
+                } else {
+                    unit.format(layer.thickness_m)
+                }
+            } else {
+                format!("T{si}")
+            }
         } else {
-            Color32::from_rgb(28, 92, 175)
+            continue;
         };
-        if let Some(&(x0, x1)) = layout.traces.first()
-            && let Some(&w_m) = overlay.trace_widths_m.first()
-        {
-            draw_h_dimension(&painter, x0, x1, callout_y, &format!("W = {}", unit.format(w_m)), dim_col);
+
+        // Dashed horizontal extension lines at top & bottom of this layer
+        let ext_right = if Some(idx) == conformal_mask_idx {
+            // Extend to top of first trace hood
+            sig_layout
+                .as_ref()
+                .and_then(|l| l.traces.first().map(|t| t.0))
+                .unwrap_or(board_rect.left())
+        } else {
+            board_rect.left()
+        };
+        draw_dashed_h_line(&painter, ext_left, ext_right, rect.top(), ink.gamma_multiply(0.45));
+        draw_dashed_h_line(&painter, ext_left, board_rect.left(), rect.bottom(), ink.gamma_multiply(0.45));
+
+        draw_v_arrow_dimension(&painter, dim_x, rect.top(), rect.bottom(), &label, ink);
+    }
+
+    // 4. Trace width W, pair spacing S, and guard gap G arrows directly below the signal trace(s)
+    if let (Some(sig_idx), Some(layout)) = (overlay.signal_layer, &sig_layout)
+        && sig_idx < layer_rects.len()
+    {
+        let sig_rect = layer_rects[sig_idx];
+        let arrow_y = sig_rect.bottom() + 9.0;
+        let dim_col = if dark {
+            Color32::from_rgb(240, 244, 248)
+        } else {
+            Color32::from_rgb(16, 20, 26)
+        };
+
+        for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
+            let w_m = overlay
+                .trace_widths_m
+                .get(t_idx)
+                .copied()
+                .unwrap_or(1.0e-3);
+            let w_lbl = if overlay.show_numeric_values {
+                unit.format(w_m)
+            } else {
+                "W".to_owned()
+            };
+            // Subtle dashed drop lines from trace bottom corners
+            draw_dashed_v_line(&painter, x0, sig_rect.bottom(), arrow_y + 4.0, dim_col.gamma_multiply(0.5));
+            draw_dashed_v_line(&painter, x1, sig_rect.bottom(), arrow_y + 4.0, dim_col.gamma_multiply(0.5));
+            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &w_lbl, dim_col, false);
         }
+
         if layout.traces.len() >= 2
             && let Some(s_m) = overlay.pair_gap_m
         {
             let x0 = layout.traces[0].1;
             let x1 = layout.traces[1].0;
-            draw_h_dimension(
-                &painter,
-                x0,
-                x1,
-                callout_y - 14.0,
-                &format!("S = {}", unit.format(s_m)),
-                dim_col,
-            );
+            let s_lbl = if overlay.show_numeric_values {
+                unit.format(s_m)
+            } else {
+                "S".to_owned()
+            };
+            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &s_lbl, dim_col, false);
         }
+
         if let (Some(guard), Some([_, g_right]), Some(&(_, last_sig_x1))) =
             (overlay.guard, layout.guards, layout.traces.last())
         {
-            draw_h_dimension(
-                &painter,
-                last_sig_x1,
-                g_right.0,
-                callout_y,
-                &format!("G = {}", unit.format(guard.gap_m)),
-                dim_col,
-            );
+            let g_lbl = if overlay.show_numeric_values {
+                unit.format(guard.gap_m)
+            } else {
+                "G".to_owned()
+            };
+            draw_h_arrow_dimension(&painter, last_sig_x1, g_right.0, arrow_y, &g_lbl, dim_col, false);
         }
     }
-
-    // 4. Total thickness footer note
-    let total_str = format!(
-        "Total board thickness: {}   •   Click any layer to select",
-        unit.format(stackup.total_thickness_m())
-    );
-    painter.text(
-        Pos2::new(canvas_rect.center().x, canvas_rect.bottom() - 14.0),
-        Align2::CENTER_CENTER,
-        total_str,
-        FontId::proportional(10.5),
-        text_muted,
-    );
 
     // 5. Hover tooltip
     if let Some(idx) = hovered_layer {
         let layer = &stackup.layers[idx];
         response.on_hover_ui_at_pointer(|ui| {
-            ui.strong(format!("#{} {}", idx + 1, layer.name));
+            ui.strong(format!("L{idx}: {}", layer.name));
             match &layer.kind {
                 StackupLayerKind::Copper {
                     role,
@@ -930,21 +1335,21 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
     };
     let sig_total = w_sum + pair_gap;
     let guard_pad = match overlay.guard {
-        Some(g) => 2.0 * (g.gap_m + g.guard_width_m.unwrap_or(sig_total.max(1.0e-3) * 0.7)),
+        Some(g) => 2.0 * (g.gap_m + g.guard_width_m.unwrap_or(sig_total.max(1.0e-3) * 0.65)),
         None => 0.0,
     };
-    let nominal_board_y = (sig_total + guard_pad + sig_total.max(1.0e-3) * 1.4).max(1e-6);
+    let nominal_board_y = (sig_total + guard_pad + sig_total.max(1.0e-3) * 1.15).max(1e-6);
     let px_per_m = (board_rect.width() as f64) / nominal_board_y;
     let cx = board_rect.center().x as f64;
 
     let mut traces = Vec::with_capacity(overlay.trace_widths_m.len());
     if overlay.trace_widths_m.len() == 1 {
-        let half_w = (0.5 * overlay.trace_widths_m[0] * px_per_m).max(8.0);
+        let half_w = (0.5 * overlay.trace_widths_m[0] * px_per_m).clamp(18.0, board_rect.width() as f64 * 0.28);
         traces.push(((cx - half_w) as f32, (cx + half_w) as f32));
     } else {
-        let w0 = (overlay.trace_widths_m[0] * px_per_m).max(12.0);
-        let w1 = (overlay.trace_widths_m[1] * px_per_m).max(12.0);
-        let gap = (pair_gap * px_per_m).max(6.0);
+        let w0 = (overlay.trace_widths_m[0] * px_per_m).clamp(26.0, board_rect.width() as f64 * 0.26);
+        let w1 = (overlay.trace_widths_m[1] * px_per_m).clamp(26.0, board_rect.width() as f64 * 0.26);
+        let gap = (pair_gap * px_per_m).clamp(16.0, board_rect.width() as f64 * 0.22);
         let total_px = w0 + gap + w1;
         let a0 = cx - 0.5 * total_px;
         let a1 = a0 + w0;
@@ -955,18 +1360,18 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
     }
 
     let (guards, via_centers_x, via_half_width_px) = if let Some(g) = overlay.guard {
-        let gap_px = (g.gap_m * px_per_m).max(6.0) as f32;
-        let left_hi = (traces[0].0 - gap_px).max(board_rect.left() + 8.0);
-        let right_lo = (traces.last()?.1 + gap_px).min(board_rect.right() - 8.0);
+        let gap_px = (g.gap_m * px_per_m).clamp(12.0, 36.0) as f32;
+        let left_hi = (traces[0].0 - gap_px).max(board_rect.left() + 14.0);
+        let right_lo = (traces.last()?.1 + gap_px).min(board_rect.right() - 14.0);
         let (left_lo, right_hi) = match g.guard_width_m {
             Some(gw) => {
-                let gw_px = (gw * px_per_m).max(12.0) as f32;
+                let gw_px = (gw * px_per_m).max(16.0) as f32;
                 (
-                    (left_hi - gw_px).max(board_rect.left() + 2.0),
-                    (right_lo + gw_px).min(board_rect.right() - 2.0),
+                    (left_hi - gw_px).max(board_rect.left()),
+                    (right_lo + gw_px).min(board_rect.right()),
                 )
             }
-            None => (board_rect.left() + 1.0, board_rect.right() - 1.0),
+            None => (board_rect.left(), board_rect.right()),
         };
         let inset_px = (g.via_inset_m * px_per_m).max(8.0) as f32;
         let vx_l = (left_hi - inset_px).clamp(left_lo + 4.0, left_hi - 4.0);
@@ -989,71 +1394,171 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
     })
 }
 
-fn draw_h_dimension(
+fn draw_polarity_badge(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    polarity: char,
+    color: Color32,
+) {
+    let stroke = Stroke::new(1.5, color);
+    painter.circle_stroke(center, radius, stroke);
+    let arm = radius * 0.55;
+    match polarity {
+        '+' => {
+            painter.line_segment(
+                [Pos2::new(center.x - arm, center.y), Pos2::new(center.x + arm, center.y)],
+                stroke,
+            );
+            painter.line_segment(
+                [Pos2::new(center.x, center.y - arm), Pos2::new(center.x, center.y + arm)],
+                stroke,
+            );
+        }
+        '-' => {
+            painter.line_segment(
+                [Pos2::new(center.x - arm, center.y), Pos2::new(center.x + arm, center.y)],
+                stroke,
+            );
+        }
+        _ => {
+            painter.circle_filled(center, 2.0, color);
+        }
+    }
+}
+
+fn draw_dashed_h_line(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: Color32) {
+    let stroke = Stroke::new(0.8, color);
+    let mut x = x0.min(x1);
+    let end = x0.max(x1);
+    while x < end {
+        let next = (x + 4.0).min(end);
+        painter.line_segment([Pos2::new(x, y), Pos2::new(next, y)], stroke);
+        x += 7.0;
+    }
+}
+
+fn draw_dashed_v_line(painter: &egui::Painter, x: f32, y0: f32, y1: f32, color: Color32) {
+    let stroke = Stroke::new(0.8, color);
+    let mut y = y0.min(y1);
+    let end = y0.max(y1);
+    while y < end {
+        let next = (y + 3.0).min(end);
+        painter.line_segment([Pos2::new(x, y), Pos2::new(x, next)], stroke);
+        y += 5.5;
+    }
+}
+
+fn draw_v_arrow_dimension(
+    painter: &egui::Painter,
+    x: f32,
+    y0: f32,
+    y1: f32,
+    label: &str,
+    color: Color32,
+) {
+    if (y1 - y0).abs() < 6.0 {
+        return;
+    }
+    let stroke = Stroke::new(1.1, color);
+    painter.line_segment([Pos2::new(x, y0 + 1.0), Pos2::new(x, y1 - 1.0)], stroke);
+    // Arrowheads
+    let ah = 4.0_f32;
+    let aw = 2.6_f32;
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(x, y0),
+            Pos2::new(x - aw, y0 + ah),
+            Pos2::new(x + aw, y0 + ah),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(x, y1),
+            Pos2::new(x - aw, y1 - ah),
+            Pos2::new(x + aw, y1 - ah),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.text(
+        Pos2::new(x - 5.0, 0.5 * (y0 + y1)),
+        Align2::RIGHT_CENTER,
+        label,
+        FontId::proportional(12.0),
+        color,
+    );
+}
+
+fn draw_h_arrow_dimension(
     painter: &egui::Painter,
     x0: f32,
     x1: f32,
     y: f32,
     label: &str,
     color: Color32,
+    above: bool,
 ) {
-    if (x1 - x0).abs() < 2.0 {
+    if (x1 - x0).abs() < 8.0 {
         return;
     }
-    let stroke = Stroke::new(1.0, color);
-    painter.line_segment([Pos2::new(x0, y), Pos2::new(x1, y)], stroke);
-    painter.line_segment([Pos2::new(x0, y - 3.0), Pos2::new(x0, y + 3.0)], stroke);
-    painter.line_segment([Pos2::new(x1, y - 3.0), Pos2::new(x1, y + 3.0)], stroke);
+    let stroke = Stroke::new(1.1, color);
+    painter.line_segment([Pos2::new(x0 + 1.0, y), Pos2::new(x1 - 1.0, y)], stroke);
+    let ah = 4.0_f32;
+    let aw = 2.6_f32;
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(x0, y),
+            Pos2::new(x0 + ah, y - aw),
+            Pos2::new(x0 + ah, y + aw),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    painter.add(Shape::convex_polygon(
+        vec![
+            Pos2::new(x1, y),
+            Pos2::new(x1 - ah, y - aw),
+            Pos2::new(x1 - ah, y + aw),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+    let (ty, align) = if above {
+        (y - 4.0, Align2::CENTER_BOTTOM)
+    } else {
+        (y + 4.0, Align2::CENTER_TOP)
+    };
     painter.text(
-        Pos2::new(0.5 * (x0 + x1), y - 7.0),
-        Align2::CENTER_BOTTOM,
+        Pos2::new(0.5 * (x0 + x1), ty),
+        align,
         label,
-        FontId::monospace(10.0),
+        FontId::proportional(12.0),
         color,
     );
 }
 
 fn dielectric_fill(kind: DielectricKind, dark: bool) -> Color32 {
     match (kind, dark) {
-        (DielectricKind::Core, true) => Color32::from_rgb(38, 86, 56),
-        (DielectricKind::Core, false) => Color32::from_rgb(162, 208, 174),
-        (DielectricKind::Prepreg, true) => Color32::from_rgb(50, 102, 70),
-        (DielectricKind::Prepreg, false) => Color32::from_rgb(186, 224, 194),
-        (DielectricKind::SolderMask, true) => Color32::from_rgb(28, 110, 92),
-        (DielectricKind::SolderMask, false) => Color32::from_rgb(138, 212, 194),
+        (DielectricKind::Core, true) => Color32::from_rgb(56, 134, 48),
+        (DielectricKind::Core, false) => Color32::from_rgb(122, 230, 56),
+        (DielectricKind::Prepreg, true) => Color32::from_rgb(72, 152, 60),
+        (DielectricKind::Prepreg, false) => Color32::from_rgb(148, 238, 84),
+        (DielectricKind::SolderMask, true) => Color32::from_rgb(18, 118, 38),
+        (DielectricKind::SolderMask, false) => Color32::from_rgb(14, 158, 22),
     }
 }
 
 fn layer_swatch_color(kind: &StackupLayerKind, is_active_sig: bool, dark: bool) -> Color32 {
     match kind {
         StackupLayerKind::Copper { role, .. } => match role {
-            CopperRole::Signal if is_active_sig => Color32::from_rgb(235, 148, 56),
-            CopperRole::Signal => Color32::from_rgb(205, 128, 56),
-            CopperRole::Plane => Color32::from_rgb(172, 100, 44),
+            CopperRole::Signal if is_active_sig => Color32::from_rgb(235, 190, 48),
+            CopperRole::Signal => Color32::from_rgb(212, 166, 48),
+            CopperRole::Plane => Color32::from_rgb(188, 144, 38),
             CopperRole::Unused => Color32::from_rgb(120, 120, 128),
         },
         StackupLayerKind::Dielectric { kind, .. } => dielectric_fill(*kind, dark),
-    }
-}
-
-fn draw_subtle_hatch(painter: &egui::Painter, rect: Rect, base: Color32, dark: bool) {
-    let hatch_col = if dark {
-        base.linear_multiply(1.22)
-    } else {
-        base.linear_multiply(0.92)
-    };
-    let step = 14.0_f32;
-    let h = rect.height();
-    let mut x = rect.left() - h;
-    while x < rect.right() {
-        let p0 = Pos2::new(x, rect.bottom());
-        let p1 = Pos2::new(x + h, rect.top());
-        // Clip line segment roughly against rect by relying on painter_at or clamping x
-        let t0 = ((rect.left() - p0.x) / (p1.x - p0.x)).clamp(0.0, 1.0);
-        let t1 = ((rect.right() - p0.x) / (p1.x - p0.x)).clamp(0.0, 1.0);
-        let a = Pos2::new(p0.x + t0 * (p1.x - p0.x), p0.y + t0 * (p1.y - p0.y));
-        let b = Pos2::new(p0.x + t1 * (p1.x - p0.x), p0.y + t1 * (p1.y - p0.y));
-        painter.line_segment([a, b], Stroke::new(0.7, hatch_col));
-        x += step;
     }
 }

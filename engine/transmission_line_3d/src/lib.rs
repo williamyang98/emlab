@@ -23,8 +23,8 @@ pub use config::{
     LineAnalytics, SignalTopology, StackZLevels, TransmissionLineConfig,
 };
 pub use pcb_stackup::{
-    CopperRole, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary, LengthUnit,
-    PcbStackup, StackupLayer, StackupLayerKind,
+    CopperRole, CopperUnit, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary,
+    LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 pub use results::{
     CoupledLineResult, LineMeshSummary, LineResultKind, SingleEndedLineResult,
@@ -41,6 +41,6 @@ pub use search::{
 
 #[cfg(feature = "ui")]
 pub use page::{
-    CONTROLS_TAB, LIVE_SUMMARY_TAB, METRICS_TAB, PLOTS_TAB, SEARCH_TAB, STACKUP_DIAGRAM_TAB,
-    TRANSMISSION_LINE_VIEW, TransmissionLine3dDriver, TransmissionLine3dPage,
+    CALCULATOR_TAB, LIVE_SUMMARY_TAB, PLOTS_TAB, SEARCH_TAB, TRANSMISSION_LINE_VIEW,
+    TransmissionLine3dDriver, TransmissionLine3dPage,
 };

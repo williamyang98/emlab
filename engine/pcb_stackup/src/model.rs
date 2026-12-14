@@ -67,6 +67,68 @@ impl LengthUnit {
     }
 }
 
+/// Display & editing unit for copper pour thickness.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum CopperUnit {
+    #[default]
+    Oz,
+    Mm,
+    Um,
+    Mil,
+}
+
+impl CopperUnit {
+    pub const ALL: [Self; 4] = [Self::Oz, Self::Mm, Self::Um, Self::Mil];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Oz => "oz",
+            Self::Mm => "mm",
+            Self::Um => "µm",
+            Self::Mil => "mil",
+        }
+    }
+
+    pub fn meters_per_unit(self) -> f64 {
+        match self {
+            Self::Oz => 35.0e-6,
+            Self::Mm => 1e-3,
+            Self::Um => 1e-6,
+            Self::Mil => 25.4e-6,
+        }
+    }
+
+    pub fn from_m(self, meters: f64) -> f64 {
+        meters / self.meters_per_unit()
+    }
+
+    pub fn to_m(self, value: f64) -> f64 {
+        value * self.meters_per_unit()
+    }
+
+    pub fn format(self, meters: f64) -> String {
+        if meters == 0.0 {
+            return "0 (PEC)".to_owned();
+        }
+        let v = self.from_m(meters);
+        match self {
+            Self::Oz => format!("{v:.2} oz"),
+            Self::Mm => format!("{v:.3} mm"),
+            Self::Um => format!("{v:.1} µm"),
+            Self::Mil => format!("{v:.2} mil"),
+        }
+    }
+
+    pub fn drag_speed_in_unit(self) -> f64 {
+        match self {
+            Self::Oz => 0.25,
+            Self::Mm => 0.005,
+            Self::Um => 2.5,
+            Self::Mil => 0.1,
+        }
+    }
+}
+
 /// Common PCB dielectric presets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DielectricPreset {
@@ -487,6 +549,33 @@ impl PcbStackup {
             .enumerate()
             .filter_map(|(i, l)| l.is_plane().then_some(i))
             .collect()
+    }
+
+    /// 0-based ordinal among dielectric layers (top-to-bottom), for symbolic labels `H0`/`ER0`,
+    /// `H1`/`ER1`, etc.
+    pub fn dielectric_symbol_index(&self, layer_idx: usize) -> Option<usize> {
+        if !self.layers.get(layer_idx)?.is_dielectric() {
+            return None;
+        }
+        Some(
+            self.layers[..layer_idx]
+                .iter()
+                .filter(|l| l.is_dielectric())
+                .count(),
+        )
+    }
+
+    /// 0-based ordinal among signal copper layers (top-to-bottom), for symbolic labels `T0`, `T1`.
+    pub fn signal_symbol_index(&self, layer_idx: usize) -> Option<usize> {
+        if !self.layers.get(layer_idx)?.is_signal() {
+            return None;
+        }
+        Some(
+            self.layers[..layer_idx]
+                .iter()
+                .filter(|l| l.is_signal())
+                .count(),
+        )
     }
 
     /// Nearest reference plane **below** `layer_idx` (higher index in top-to-bottom order).
