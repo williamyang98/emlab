@@ -11,7 +11,9 @@ use ec_fdtd_3d::{
     simulation::Simulation,
 };
 use gpu_common::GpuStream;
-use transmission_line_3d::{SignalTopology, StackupKind, TransmissionLineConfig};
+use transmission_line_3d::{
+    PcbStackup, SignalTopology, StackupLayerKind, TransmissionLineConfig,
+};
 
 use crate::{
     CompiledScene, StopRule,
@@ -258,19 +260,28 @@ pub struct MicrostripGeometry {
 impl MicrostripSpec {
     /// Converts this scenario spec into the shared composable [`TransmissionLineConfig`].
     pub fn to_transmission_line_config(&self) -> TransmissionLineConfig {
+        let mut stackup = PcbStackup::microstrip_2layer(
+            self.substrate_height_m,
+            self.epsilon_r,
+            self.metal_thickness_m,
+            None,
+        );
+        for layer in &mut stackup.layers {
+            if let StackupLayerKind::Copper {
+                conductivity_s_m, ..
+            } = &mut layer.kind
+            {
+                *conductivity_s_m = self.conductor_sigma;
+            }
+        }
         TransmissionLineConfig {
             label: self.label.clone(),
-            stackup: StackupKind::Microstrip {
-                substrate_height_m: self.substrate_height_m,
-                epsilon_r: self.epsilon_r,
-                coverlay: None,
-            },
+            stackup,
+            signal_layer_index: 0,
             topology: SignalTopology::SingleEnded {
                 width_m: self.trace_width_m,
             },
             coplanar_guard: None,
-            metal_thickness_m: self.metal_thickness_m,
-            conductor_sigma: self.conductor_sigma,
             f_max_hz: self.f_max_hz,
             resolution_m: self.resolution_m,
             pml_cells: self.pml_cells,

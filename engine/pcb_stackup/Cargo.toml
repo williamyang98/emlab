@@ -1,0 +1,12 @@
+[package]
+name = "pcb_stackup"
+version = "0.1.0"
+edition = "2024"
+description = "Reusable ordered multi-layer PCB stackup descriptor, material/copper presets, and optional egui table editor + 2D schematic diagram"
+
+[features]
+default = []
+ui = ["dep:egui"]
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }

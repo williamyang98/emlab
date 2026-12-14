@@ -2566,6 +2566,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "pcb_stackup"
+version = "0.1.0"
+dependencies = [
+ "egui",
+]
+
+[[package]]
 name = "peniko"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3650,6 +3657,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "gpu_common",
+ "pcb_stackup",
  "pollster",
  "rf_math",
  "visualiser_ui",

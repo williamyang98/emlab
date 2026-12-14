@@ -13,7 +13,7 @@ use gpu_common::{GpuContext, GpuError, GpuStream, primitives::Axis3D};
 use rf_math::{C0_SI, bipolar_gaussian_pulse_timed, gaussian_pulse_steps, recommended_gaussian_pulse};
 
 use crate::{
-    config::{CoupledExcitationMode, SignalTopology, StackupKind, TransmissionLineConfig},
+    config::{CoupledExcitationMode, SignalTopology, TransmissionLineConfig},
     results::{LineMeshSummary, TransmissionLineResults, extract_coupled, extract_single_ended},
 };
 
@@ -173,13 +173,9 @@ impl TransmissionLineSimulation {
     ) -> Result<Self, String> {
         // Resolve feature IDs before baking
         let is_stripline = config.is_stripline();
-        let (bot_w, top_w) = match config.stackup {
-            StackupKind::Microstrip { .. } => (1.0f32, 0.0f32),
-            StackupKind::Stripline {
-                height_below_m,
-                height_above_m,
-                ..
-            } => {
+        let (bot_w, top_w) = match config.stripline_heights_m() {
+            None => (1.0f32, 0.0f32),
+            Some((height_below_m, height_above_m)) => {
                 // Zero net voltage between bottom and top ground planes -> pure stripline TEM mode
                 let sum = height_below_m + height_above_m;
                 (
@@ -311,7 +307,9 @@ impl TransmissionLineSimulation {
             }
         };
 
-        let (_, _, z_sig_lo, _, _, _) = config.stack_z_levels();
+        let z_sig_lo = config
+            .stack_z_levels()
+            .map_or(0.0, |z| z.z_sig_lo);
         let trace_z = report.grid.nearest_line(Axis3D::Z, z_sig_lo).0;
         let mesh = LineMeshSummary::from_report(report, dt);
 

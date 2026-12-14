@@ -3,8 +3,8 @@
 
 use gpu_common::tests::get_test_context;
 use transmission_line_3d::{
-    CoplanarGuard, DielectricLayer, GuardStitchingVias, LineAnalytics, LineResultKind,
-    SignalTopology, StackupKind, TransmissionLineConfig, simulate_transmission_line,
+    CoplanarGuard, GuardStitchingVias, LineAnalytics, LineResultKind, PcbStackup, SignalTopology,
+    TransmissionLineConfig, simulate_transmission_line,
 };
 
 #[test]
@@ -15,28 +15,19 @@ fn cpu_mesh_supports_all_composable_stackup_variants() {
         TransmissionLineConfig::stripline_50ohm_fr4(),
         TransmissionLineConfig::diff_stripline_100ohm_fr4(),
         TransmissionLineConfig::gcpw_50ohm_fr4(),
+        TransmissionLineConfig::four_layer_microstrip_50ohm(),
         // Embedded microstrip with coverlay
         {
             let mut c = TransmissionLineConfig::microstrip_50ohm_fr4();
-            c.stackup = StackupKind::Microstrip {
-                substrate_height_m: 0.8e-3,
-                epsilon_r: 4.4,
-                coverlay: Some(DielectricLayer {
-                    thickness_m: 0.2e-3,
-                    epsilon_r: 3.5,
-                }),
-            };
+            c.stackup = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.2e-3, Some((0.2e-3, 3.5)));
+            c.signal_layer_index = 1;
             c
         },
         // Offset stripline with finite-width guard traces and stitching vias
         {
             let mut c = TransmissionLineConfig::stripline_50ohm_fr4();
-            c.stackup = StackupKind::Stripline {
-                height_below_m: 0.45e-3,
-                er_below: 4.0,
-                height_above_m: 0.9e-3,
-                er_above: 4.4,
-            };
+            c.stackup = PcbStackup::stripline_3layer(0.45e-3, 4.0, 0.9e-3, 4.4, 0.0);
+            c.signal_layer_index = 2;
             c.coplanar_guard = Some(CoplanarGuard {
                 gap_m: 0.45e-3,
                 guard_width_m: Some(1.0e-3),

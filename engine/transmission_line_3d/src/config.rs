@@ -1,13 +1,14 @@
 //! [`TransmissionLineConfig`]: composable cross-section and solver descriptor for 3D PCB
-//! transmission lines, owning validation, analytical reference models, [`ContinuousScene`]
-//! construction, and [`Mesher`] setup.
+//! transmission lines backed by [`pcb_stackup::PcbStackup`], owning validation, analytical
+//! reference models, [`ContinuousScene`] construction, and [`Mesher`] setup.
 
 use ec_fdtd_3d::{
     Aabb, ContinuousScene, DiscreteScene, LinePort, Material, MeshReport, Mesher, Shape, ShapeId,
     cpml::PmlConfig,
-    grid::{COPPER_SIGMA, FR4_EPSILON_R},
+    grid::FR4_EPSILON_R,
 };
 use gpu_common::primitives::Axis3D;
+use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, MicrostripAnalytics,
     StriplineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
@@ -16,33 +17,6 @@ use rf_math::{
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
-
-/// Dielectric layer parameters (e.g. solder mask / coverlay above a microstrip).
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct DielectricLayer {
-    pub thickness_m: f64,
-    pub epsilon_r: f32,
-}
-
-/// Vertical stackup around the signal trace(s).
-#[derive(Clone, Debug, PartialEq)]
-pub enum StackupKind {
-    /// Bottom reference ground plane, substrate below, air above (or embedded microstrip when
-    /// `coverlay` is `Some`).
-    Microstrip {
-        substrate_height_m: f64,
-        epsilon_r: f32,
-        coverlay: Option<DielectricLayer>,
-    },
-    /// Sandwiched between two reference ground planes (`height_below_m` below, `height_above_m`
-    /// above). Symmetric when `height_below == height_above && er_below == er_above`.
-    Stripline {
-        height_below_m: f64,
-        er_below: f32,
-        height_above_m: f64,
-        er_above: f32,
-    },
-}
 
 /// Excitation mode for a symmetric edge-coupled pair.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,7 +40,7 @@ impl CoupledExcitationMode {
     }
 }
 
-/// Signal conductor arrangement on the signal layer.
+/// Signal conductor arrangement on the active signal layer.
 #[derive(Clone, Debug, PartialEq)]
 pub enum SignalTopology {
     /// Single-ended trace of width `width_m`.
@@ -130,25 +104,47 @@ impl LineAnalytics {
     }
 }
 
-fn substrate_material(label: &'static str, epsilon_r: f32) -> Material {
-    Material::dielectric(label, epsilon_r, 0.0, 1.0, [0.16, 0.45, 0.24, 0.45])
+/// Shifted `z` levels for the active signal layer and its reference plane(s).
+/// The top face of `plane_below` always sits at `z = 0.0`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StackZLevels {
+    pub layer_spans: Vec<(f64, f64)>,
+    pub plane_below_idx: usize,
+    pub plane_above_idx: Option<usize>,
+    pub z_board_lo: f64,
+    pub z_board_hi: f64,
+    pub z_sig_lo: f64,
+    pub z_sig_hi: f64,
+    pub z_gnd_bot_lo: f64,
+    pub z_gnd_bot_hi: f64,
+    pub z_gnd_top_lo: Option<f64>,
+    pub z_gnd_top_hi: Option<f64>,
+}
+
+fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind) -> Material {
+    let color = match kind {
+        DielectricKind::Core => [0.16, 0.45, 0.24, 0.45],
+        DielectricKind::Prepreg => [0.22, 0.54, 0.30, 0.40],
+        DielectricKind::SolderMask => [0.10, 0.52, 0.42, 0.35],
+    };
+    Material::dielectric(label, epsilon_r, 0.0, 1.0, color)
 }
 
 fn conductor_material(sigma: f32) -> Material {
     Material::dielectric("Conductor", 1.0, sigma, 1.0, [0.85, 0.55, 0.2, 1.0])
 }
 
-/// Composable 3D PCB transmission-line configuration.
+/// Composable 3D PCB transmission-line configuration backed by an ordered multi-layer
+/// [`PcbStackup`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransmissionLineConfig {
     pub label: String,
-    pub stackup: StackupKind,
+    /// Ordered top-to-bottom PCB stackup.
+    pub stackup: PcbStackup,
+    /// Index in `stackup.layers` of the copper layer carrying the signal trace(s).
+    pub signal_layer_index: usize,
     pub topology: SignalTopology,
     pub coplanar_guard: Option<CoplanarGuard>,
-    /// Copper thickness of traces and ground planes (`0.0` = zero-thickness 2D PEC sheets).
-    pub metal_thickness_m: f64,
-    /// Bulk conductivity (S/m) used when `metal_thickness_m > 0.0`.
-    pub conductor_sigma: f32,
     /// Highest frequency excited by the Gaussian launch pulse (Hz).
     pub f_max_hz: f64,
     /// Target cell size at the traces and through the dielectric stack (metres).
@@ -195,15 +191,10 @@ impl TransmissionLineConfig {
         let r = resolution_m;
         Self {
             label: label.into(),
-            stackup: StackupKind::Microstrip {
-                substrate_height_m: height_m,
-                epsilon_r,
-                coverlay: None,
-            },
+            stackup: PcbStackup::microstrip_2layer(height_m, epsilon_r, r, None),
+            signal_layer_index: 0,
             topology: SignalTopology::SingleEnded { width_m },
             coplanar_guard: None,
-            metal_thickness_m: r,
-            conductor_sigma: COPPER_SIGMA,
             f_max_hz: C0_SI / (20.0 * f64::from(epsilon_r).sqrt() * r),
             resolution_m: r,
             pml_cells: [10, 10, 8],
@@ -229,7 +220,7 @@ impl TransmissionLineConfig {
         resolution_m: f64,
     ) -> Self {
         let mut cfg = Self::microstrip_volumetric(label, width_m, height_m, epsilon_r, resolution_m);
-        cfg.metal_thickness_m = 0.0;
+        cfg.stackup.set_all_copper_thickness_m(0.0);
         cfg.f_max_hz = C0_SI / (10.0 * f64::from(epsilon_r).sqrt() * resolution_m);
         cfg.board_past_port2_m = 12.0 * resolution_m;
         cfg
@@ -240,19 +231,14 @@ impl TransmissionLineConfig {
         let r = 0.15e-3;
         Self {
             label: "FR-4 ~100 Ω Diff Microstrip (Modal)".to_owned(),
-            stackup: StackupKind::Microstrip {
-                substrate_height_m: 0.9e-3,
-                epsilon_r: FR4_EPSILON_R,
-                coverlay: None,
-            },
+            stackup: PcbStackup::microstrip_2layer(0.9e-3, FR4_EPSILON_R, 0.0, None),
+            signal_layer_index: 0,
             topology: SignalTopology::DifferentialPair {
                 width_m: 1.2e-3,
                 gap_m: 0.9e-3,
                 excitation: CoupledExcitationMode::SingleEndedModal,
             },
             coplanar_guard: None,
-            metal_thickness_m: 0.0,
-            conductor_sigma: COPPER_SIGMA,
             f_max_hz: C0_SI / (20.0 * f64::from(FR4_EPSILON_R).sqrt() * r),
             resolution_m: r,
             pml_cells: [10, 10, 8],
@@ -274,16 +260,10 @@ impl TransmissionLineConfig {
         let r = 0.15e-3;
         Self {
             label: "FR-4 ~50 Ω Symmetric Stripline".to_owned(),
-            stackup: StackupKind::Stripline {
-                height_below_m: 0.8e-3,
-                er_below: FR4_EPSILON_R,
-                height_above_m: 0.8e-3,
-                er_above: FR4_EPSILON_R,
-            },
+            stackup: PcbStackup::stripline_3layer(0.8e-3, FR4_EPSILON_R, 0.8e-3, FR4_EPSILON_R, 0.0),
+            signal_layer_index: 2,
             topology: SignalTopology::SingleEnded { width_m: 0.75e-3 },
             coplanar_guard: None,
-            metal_thickness_m: 0.0,
-            conductor_sigma: COPPER_SIGMA,
             f_max_hz: C0_SI / (20.0 * f64::from(FR4_EPSILON_R).sqrt() * r),
             resolution_m: r,
             pml_cells: [10, 10, 8],
@@ -317,11 +297,8 @@ impl TransmissionLineConfig {
         let r = 0.15e-3;
         Self {
             label: "FR-4 GCPW with Stitching Vias".to_owned(),
-            stackup: StackupKind::Microstrip {
-                substrate_height_m: 0.8e-3,
-                epsilon_r: FR4_EPSILON_R,
-                coverlay: None,
-            },
+            stackup: PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.0, None),
+            signal_layer_index: 0,
             topology: SignalTopology::SingleEnded { width_m: 1.2e-3 },
             coplanar_guard: Some(CoplanarGuard {
                 gap_m: 0.45e-3,
@@ -332,8 +309,6 @@ impl TransmissionLineConfig {
                     inset_from_edge_m: 0.45e-3,
                 }),
             }),
-            metal_thickness_m: 0.0,
-            conductor_sigma: COPPER_SIGMA,
             f_max_hz: C0_SI / (20.0 * f64::from(FR4_EPSILON_R).sqrt() * r),
             resolution_m: r,
             pml_cells: [10, 10, 8],
@@ -350,12 +325,79 @@ impl TransmissionLineConfig {
         }
     }
 
+    /// Standard 4-layer FR-4 PCB stackup with L1 microstrip over L2 GND.
+    pub fn four_layer_microstrip_50ohm() -> Self {
+        let r = 0.10e-3;
+        Self {
+            label: "4-Layer PCB (L1 Microstrip ~50 Ω)".to_owned(),
+            stackup: PcbStackup::standard_4layer(0.25e-3, 4.2, 0.8e-3, 4.4, 0.0),
+            signal_layer_index: 0,
+            topology: SignalTopology::SingleEnded { width_m: 0.48e-3 },
+            coplanar_guard: None,
+            f_max_hz: C0_SI / (20.0 * 4.4_f64.sqrt() * r),
+            resolution_m: r,
+            pml_cells: [10, 10, 8],
+            air_below_m: 2.0 * r,
+            air_above_m: 12.0 * r,
+            side_margin_m: 10.0 * r,
+            launch_x_m: 4.0 * r,
+            port1_from_launch_m: 14.0 * r,
+            port_separation_m: 20.0 * r,
+            board_past_port2_m: 12.0 * r,
+            loop_margin_across_m: 2.0 * r,
+            loop_margin_above_m: 2.0 * r,
+            max_reflections: 2.0,
+        }
+    }
+
+    /// Recomputes solver frequency and domain margins from `resolution_m` and `max_epsilon_r()`.
+    pub fn sync_solver_from_resolution(&mut self) {
+        let r = self.resolution_m.max(1e-6);
+        let er = f64::from(self.max_epsilon_r()).max(1.0);
+        self.f_max_hz = C0_SI / (20.0 * er.sqrt() * r);
+        self.air_below_m = 2.0 * r;
+        self.air_above_m = if self.is_stripline() { 2.0 * r } else { 12.0 * r };
+        self.side_margin_m = if self.coplanar_guard.is_some() { 12.0 * r } else { 10.0 * r };
+        self.launch_x_m = 4.0 * r;
+        self.port1_from_launch_m = 14.0 * r;
+        self.port_separation_m = 20.0 * r;
+        self.board_past_port2_m = 12.0 * r;
+        self.loop_margin_across_m = 2.0 * r;
+        self.loop_margin_above_m = 2.0 * r;
+    }
+
+    pub fn active_signal_layer(&self) -> Option<&StackupLayer> {
+        self.stackup.layers.get(self.signal_layer_index)
+    }
+
+    pub fn metal_thickness_m(&self) -> f64 {
+        self.active_signal_layer().map_or(0.0, |l| l.thickness_m)
+    }
+
     pub fn uses_pec_sheets(&self) -> bool {
-        self.metal_thickness_m == 0.0
+        self.metal_thickness_m() == 0.0
+    }
+
+    pub fn plane_below_index(&self) -> Option<usize> {
+        self.stackup.nearest_plane_below(self.signal_layer_index)
+    }
+
+    pub fn plane_above_index(&self) -> Option<usize> {
+        self.stackup.nearest_plane_above(self.signal_layer_index)
     }
 
     pub fn is_stripline(&self) -> bool {
-        matches!(self.stackup, StackupKind::Stripline { .. })
+        self.plane_below_index().is_some() && self.plane_above_index().is_some()
+    }
+
+    /// When stripline, returns `(height_below_m, height_above_m)` from the active signal layer to
+    /// its adjacent bottom and top reference planes.
+    pub fn stripline_heights_m(&self) -> Option<(f64, f64)> {
+        let p_bot = self.plane_below_index()?;
+        let p_top = self.plane_above_index()?;
+        let d_bot = self.stackup.dielectric_between(self.signal_layer_index, p_bot)?;
+        let d_top = self.stackup.dielectric_between(p_top, self.signal_layer_index)?;
+        Some((d_bot.total_thickness_m, d_top.total_thickness_m))
     }
 
     pub fn is_coupled(&self) -> bool {
@@ -363,16 +405,7 @@ impl TransmissionLineConfig {
     }
 
     pub fn max_epsilon_r(&self) -> f32 {
-        match self.stackup {
-            StackupKind::Microstrip {
-                epsilon_r,
-                coverlay,
-                ..
-            } => coverlay.map_or(epsilon_r, |c| epsilon_r.max(c.epsilon_r)),
-            StackupKind::Stripline {
-                er_below, er_above, ..
-            } => er_below.max(er_above),
-        }
+        self.stackup.max_epsilon_r()
     }
 
     pub fn port_x_m(&self) -> [f64; 2] {
@@ -426,122 +459,147 @@ impl TransmissionLineConfig {
         Some([(left_lo, left_hi), (right_lo, right_hi)])
     }
 
-    /// Key `z` levels: `(z_gnd_bot_lo, z_gnd_bot_hi, z_sig_lo, z_sig_hi, z_top_dielectric_hi, z_gnd_top_hi)`.
-    /// Bottom ground's top face is always `z = 0.0`.
-    pub fn stack_z_levels(&self) -> (f64, f64, f64, f64, f64, Option<f64>) {
-        let t = self.metal_thickness_m;
-        match self.stackup {
-            StackupKind::Microstrip {
-                substrate_height_m,
-                coverlay,
-                ..
-            } => {
-                let z_sig_lo = substrate_height_m;
-                let z_sig_hi = z_sig_lo + t;
-                let z_diel_top = z_sig_lo + coverlay.map_or(0.0, |c| c.thickness_m.max(t));
-                (-t, 0.0, z_sig_lo, z_sig_hi, z_diel_top, None)
-            }
-            StackupKind::Stripline {
-                height_below_m,
-                height_above_m,
-                ..
-            } => {
-                let z_sig_lo = height_below_m;
-                let z_sig_hi = z_sig_lo + t;
-                let z_diel_top = z_sig_hi + height_above_m;
-                let z_gnd_top_hi = z_diel_top + t;
-                (-t, 0.0, z_sig_lo, z_sig_hi, z_diel_top, Some(z_gnd_top_hi))
-            }
+    /// Computes physical `z` elevations for every layer, shifted so that `plane_below`'s top face
+    /// sits at `z = 0.0`.
+    pub fn stack_z_levels(&self) -> Option<StackZLevels> {
+        let plane_below_idx = self.plane_below_index()?;
+        let plane_above_idx = self.plane_above_index();
+        if self.signal_layer_index >= self.stackup.layers.len() {
+            return None;
         }
+        let raw = self.stackup.z_spans_from_bottom();
+        let z_ref = raw[plane_below_idx].1; // top face of bottom reference plane -> z = 0.0
+        let layer_spans: Vec<(f64, f64)> = raw.into_iter().map(|(a, b)| (a - z_ref, b - z_ref)).collect();
+
+        let z_board_lo = layer_spans.last().map_or(0.0, |s| s.0);
+        let z_board_hi = layer_spans.first().map_or(0.0, |s| s.1);
+        let (z_sig_lo, z_sig_hi) = layer_spans[self.signal_layer_index];
+        let (z_gnd_bot_lo, z_gnd_bot_hi) = layer_spans[plane_below_idx];
+        let (z_gnd_top_lo, z_gnd_top_hi) = match plane_above_idx {
+            Some(i) => (Some(layer_spans[i].0), Some(layer_spans[i].1)),
+            None => (None, None),
+        };
+
+        Some(StackZLevels {
+            layer_spans,
+            plane_below_idx,
+            plane_above_idx,
+            z_board_lo,
+            z_board_hi,
+            z_sig_lo,
+            z_sig_hi,
+            z_gnd_bot_lo,
+            z_gnd_bot_hi,
+            z_gnd_top_lo,
+            z_gnd_top_hi,
+        })
     }
 
     /// Analytical reference when a textbook closed-form model applies (`None` when coplanar guard
-    /// traces or embedded coverlays are active, where FDTD is the reference).
+    /// traces or top coverlays are active, where FDTD is the reference).
     pub fn analytics(&self) -> Option<Result<LineAnalytics, String>> {
         if self.coplanar_guard.is_some() {
             return None;
         }
-        match (&self.stackup, &self.topology) {
-            (
-                StackupKind::Microstrip {
-                    substrate_height_m,
-                    epsilon_r,
-                    coverlay: None,
-                },
-                SignalTopology::SingleEnded { width_m },
-            ) => Some(
-                microstrip_hammerstad_jensen(
-                    *width_m,
-                    *substrate_height_m,
-                    f64::from(*epsilon_r),
-                    self.metal_thickness_m,
-                )
-                .map(LineAnalytics::Microstrip),
-            ),
-            (
-                StackupKind::Microstrip {
-                    substrate_height_m,
-                    epsilon_r,
-                    coverlay: None,
-                },
-                SignalTopology::DifferentialPair { width_m, gap_m, .. },
-            ) => Some(
-                coupled_microstrip_kirschning_jensen(
-                    *width_m,
-                    *gap_m,
-                    *substrate_height_m,
-                    f64::from(*epsilon_r),
-                    self.metal_thickness_m,
-                )
-                .map(LineAnalytics::CoupledMicrostrip),
-            ),
-            (
-                StackupKind::Stripline {
-                    height_below_m,
-                    er_below,
-                    height_above_m,
-                    er_above,
-                },
-                SignalTopology::SingleEnded { width_m },
-            ) => Some(
-                stripline_cohn(
-                    *width_m,
-                    *height_below_m,
-                    f64::from(*er_below),
-                    *height_above_m,
-                    f64::from(*er_above),
-                    self.metal_thickness_m,
-                )
-                .map(LineAnalytics::Stripline),
-            ),
-            (
-                StackupKind::Stripline {
-                    height_below_m,
-                    er_below,
-                    height_above_m,
-                    er_above,
-                },
-                SignalTopology::DifferentialPair { width_m, gap_m, .. },
-            ) if (height_below_m - height_above_m).abs() < 1e-9
-                && (er_below - er_above).abs() < 1e-6 =>
-            {
-                let b = height_below_m + height_above_m + self.metal_thickness_m;
-                Some(
-                    coupled_stripline_cohn(
-                        *width_m,
-                        *gap_m,
-                        b,
-                        f64::from(*er_below),
-                        self.metal_thickness_m,
+        let sig_idx = self.signal_layer_index;
+        let plane_below = self.plane_below_index()?;
+        let d_below = self.stackup.dielectric_between(sig_idx, plane_below)?;
+        let t = self.metal_thickness_m();
+
+        if let Some(plane_above) = self.plane_above_index() {
+            let d_above = self.stackup.dielectric_between(plane_above, sig_idx)?;
+            match self.topology {
+                SignalTopology::SingleEnded { width_m } => Some(
+                    stripline_cohn(
+                        width_m,
+                        d_below.total_thickness_m,
+                        d_below.effective_er,
+                        d_above.total_thickness_m,
+                        d_above.effective_er,
+                        t,
                     )
-                    .map(LineAnalytics::CoupledStripline),
-                )
+                    .map(LineAnalytics::Stripline),
+                ),
+                SignalTopology::DifferentialPair { width_m, gap_m, .. }
+                    if (d_below.total_thickness_m - d_above.total_thickness_m).abs() < 1e-9
+                        && (d_below.effective_er - d_above.effective_er).abs() < 1e-5 =>
+                {
+                    let b = d_below.total_thickness_m + d_above.total_thickness_m + t;
+                    Some(
+                        coupled_stripline_cohn(width_m, gap_m, b, d_below.effective_er, t)
+                            .map(LineAnalytics::CoupledStripline),
+                    )
+                }
+                _ => None,
             }
-            _ => None,
+        } else {
+            // Microstrip: no closed-form model when coverlay / solder mask sits above signal
+            if self.stackup.coverlay_above(sig_idx).is_some() {
+                return None;
+            }
+            match self.topology {
+                SignalTopology::SingleEnded { width_m } => Some(
+                    microstrip_hammerstad_jensen(
+                        width_m,
+                        d_below.total_thickness_m,
+                        d_below.effective_er,
+                        t,
+                    )
+                    .map(LineAnalytics::Microstrip),
+                ),
+                SignalTopology::DifferentialPair { width_m, gap_m, .. } => Some(
+                    coupled_microstrip_kirschning_jensen(
+                        width_m,
+                        gap_m,
+                        d_below.total_thickness_m,
+                        d_below.effective_er,
+                        t,
+                    )
+                    .map(LineAnalytics::CoupledMicrostrip),
+                ),
+            }
         }
     }
 
     pub fn validate(&self) -> Result<(), String> {
+        self.stackup.validate()?;
+
+        let sig = self
+            .stackup
+            .layers
+            .get(self.signal_layer_index)
+            .ok_or_else(|| "signal_layer_index is out of bounds".to_owned())?;
+        if !sig.is_signal() {
+            return Err(format!(
+                "active layer '{}' must have CopperRole::Signal",
+                sig.name
+            ));
+        }
+        let plane_below = self
+            .plane_below_index()
+            .ok_or_else(|| "active signal layer requires a reference plane (GND) below it".to_owned())?;
+        if self
+            .stackup
+            .dielectric_between(self.signal_layer_index, plane_below)
+            .is_none()
+        {
+            return Err(
+                "at least one dielectric layer is required between the signal layer and its lower reference plane"
+                    .to_owned(),
+            );
+        }
+        if let Some(plane_above) = self.plane_above_index()
+            && self
+                .stackup
+                .dielectric_between(plane_above, self.signal_layer_index)
+                .is_none()
+        {
+            return Err(
+                "at least one dielectric layer is required between the upper reference plane and the signal layer"
+                    .to_owned(),
+            );
+        }
+
         let positive = [
             ("f_max_hz", self.f_max_hz),
             ("resolution_m", self.resolution_m),
@@ -556,48 +614,7 @@ impl TransmissionLineConfig {
                 return Err(format!("{name} must be finite and positive (got {v})"));
             }
         }
-        if !self.metal_thickness_m.is_finite() || self.metal_thickness_m < 0.0 {
-            return Err("metal_thickness_m must be finite and >= 0".to_owned());
-        }
-        match self.stackup {
-            StackupKind::Microstrip {
-                substrate_height_m,
-                epsilon_r,
-                coverlay,
-            } => {
-                if !substrate_height_m.is_finite() || substrate_height_m <= 0.0 {
-                    return Err("substrate_height_m must be positive".to_owned());
-                }
-                if !epsilon_r.is_finite() || epsilon_r < 1.0 {
-                    return Err("epsilon_r must be >= 1.0".to_owned());
-                }
-                if let Some(c) = coverlay {
-                    if !c.thickness_m.is_finite() || c.thickness_m <= 0.0 {
-                        return Err("coverlay thickness_m must be positive".to_owned());
-                    }
-                    if !c.epsilon_r.is_finite() || c.epsilon_r < 1.0 {
-                        return Err("coverlay epsilon_r must be >= 1.0".to_owned());
-                    }
-                }
-            }
-            StackupKind::Stripline {
-                height_below_m,
-                er_below,
-                height_above_m,
-                er_above,
-            } => {
-                if !height_below_m.is_finite()
-                    || height_below_m <= 0.0
-                    || !height_above_m.is_finite()
-                    || height_above_m <= 0.0
-                {
-                    return Err("stripline height_below_m and height_above_m must be positive".to_owned());
-                }
-                if !er_below.is_finite() || er_below < 1.0 || !er_above.is_finite() || er_above < 1.0 {
-                    return Err("stripline er_below and er_above must be >= 1.0".to_owned());
-                }
-            }
-        }
+
         match self.topology {
             SignalTopology::SingleEnded { width_m } => {
                 if !width_m.is_finite() || width_m <= 0.0 {
@@ -656,93 +673,104 @@ impl TransmissionLineConfig {
 
         let (sig_y, board_y) = self.signal_y_spans();
         let board_x = self.board_length_m();
-        let (z_gnd_lo, z_gnd_hi, z_sig_lo, z_sig_hi, z_diel_top, z_gnd_top_hi) =
-            self.stack_z_levels();
-        let t = self.metal_thickness_m;
-        let metal = if self.uses_pec_sheets() {
-            Material::pec()
-        } else {
-            conductor_material(self.conductor_sigma)
-        };
+        let z = self
+            .stack_z_levels()
+            .ok_or_else(|| "failed to resolve stackup z-levels".to_owned())?;
 
         let mut scene = ContinuousScene::new();
 
-        // 1. Dielectric layers
-        match self.stackup {
-            StackupKind::Microstrip {
-                substrate_height_m,
+        // Count dielectric layers between signal and bottom ground for stable "substrate" label
+        let single_sub_idx = {
+            let indices: Vec<usize> = ((self.signal_layer_index + 1)..z.plane_below_idx)
+                .filter(|&i| self.stackup.layers[i].is_dielectric())
+                .collect();
+            (indices.len() == 1).then_some(indices[0])
+        };
+
+        // 1. All dielectric layers in the stackup
+        for (idx, layer) in self.stackup.layers.iter().enumerate() {
+            if let StackupLayerKind::Dielectric {
+                material,
                 epsilon_r,
-                coverlay,
-            } => {
+                kind,
+            } = &layer.kind
+            {
+                let (z0, z1) = z.layer_spans[idx];
+                if z1 <= z0 {
+                    continue;
+                }
                 let id = scene.add(
-                    substrate_material("Substrate", epsilon_r),
-                    Shape::cuboid([0.0, 0.0, 0.0], [board_x, board_y, substrate_height_m]),
+                    dielectric_material(material, *epsilon_r, *kind),
+                    Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1]),
                 );
-                scene.label(id, "substrate");
-                if let Some(c) = coverlay {
-                    let id = scene.add(
-                        substrate_material("Coverlay", c.epsilon_r),
-                        Shape::cuboid(
-                            [0.0, 0.0, substrate_height_m],
-                            [board_x, board_y, z_diel_top],
-                        ),
-                    );
-                    scene.label(id, "coverlay");
-                }
-            }
-            StackupKind::Stripline {
-                height_below_m,
-                er_below,
-                er_above,
-                ..
-            } => {
-                if (er_below - er_above).abs() < 1e-6 {
-                    let id = scene.add(
-                        substrate_material("Dielectric", er_below),
-                        Shape::cuboid([0.0, 0.0, 0.0], [board_x, board_y, z_diel_top]),
-                    );
-                    scene.label(id, "dielectric");
+                let label = if Some(idx) == single_sub_idx {
+                    "substrate".to_owned()
+                } else if *kind == DielectricKind::SolderMask && idx < self.signal_layer_index {
+                    "coverlay".to_owned()
                 } else {
-                    let bot = scene.add(
-                        substrate_material("Dielectric (Bottom)", er_below),
-                        Shape::cuboid([0.0, 0.0, 0.0], [board_x, board_y, height_below_m]),
-                    );
-                    scene.label(bot, "dielectric_bottom");
-                    let top = scene.add(
-                        substrate_material("Dielectric (Top)", er_above),
-                        Shape::cuboid([0.0, 0.0, height_below_m], [board_x, board_y, z_diel_top]),
-                    );
-                    scene.label(top, "dielectric_top");
-                }
+                    format!("dielectric_{idx}")
+                };
+                scene.label(id, label);
             }
         }
 
-        // 2. Reference ground plane(s)
-        let add_plane = |scene: &mut ContinuousScene, z0: f64, z1: f64, name: &str| -> ShapeId {
-            let shape = if t == 0.0 {
-                Shape::sheet_xy(z0, (0.0, board_x), (0.0, board_y))
+        // Helper to build a metal Material for a given copper layer
+        let layer_metal = |layer: &StackupLayer| -> Material {
+            if layer.thickness_m == 0.0 {
+                Material::pec()
+            } else if let StackupLayerKind::Copper {
+                conductivity_s_m, ..
+            } = layer.kind
+            {
+                conductor_material(conductivity_s_m)
             } else {
-                Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1])
+                Material::pec()
+            }
+        };
+
+        // 2. All reference ground planes in the stackup
+        let mut ground_bottom_id: Option<ShapeId> = None;
+        for (idx, layer) in self.stackup.layers.iter().enumerate() {
+            if let StackupLayerKind::Copper {
+                role: CopperRole::Plane,
+                ..
+            } = layer.kind
+            {
+                let (z0, z1) = z.layer_spans[idx];
+                let shape = if layer.thickness_m == 0.0 {
+                    Shape::sheet_xy(z0, (0.0, board_x), (0.0, board_y))
+                } else {
+                    Shape::cuboid([0.0, 0.0, z0], [board_x, board_y, z1])
+                };
+                let id = scene.add(layer_metal(layer), shape);
+                let name = if idx == z.plane_below_idx {
+                    ground_bottom_id = Some(id);
+                    "ground_bottom".to_owned()
+                } else if Some(idx) == z.plane_above_idx {
+                    "ground_top".to_owned()
+                } else {
+                    format!("ground_plane_{idx}")
+                };
+                scene.label(id, name);
+            }
+        }
+        let ground_bottom =
+            ground_bottom_id.ok_or_else(|| "missing ground_bottom shape".to_owned())?;
+
+        // 3. Signal trace(s) on the active signal layer
+        let sig_layer = &self.stackup.layers[self.signal_layer_index];
+        let sig_metal = layer_metal(sig_layer);
+        let sig_t = sig_layer.thickness_m;
+        let add_strip = |scene: &mut ContinuousScene, (y0, y1): (f64, f64), name: &str| -> ShapeId {
+            let shape = if sig_t == 0.0 {
+                Shape::sheet_xy(z.z_sig_lo, (0.0, board_x), (y0, y1))
+            } else {
+                Shape::cuboid([0.0, y0, z.z_sig_lo], [board_x, y1, z.z_sig_hi])
             };
-            let id = scene.add(metal.clone(), shape);
+            let id = scene.add(sig_metal.clone(), shape);
             scene.label(id, name);
             id
         };
-        let ground_bottom = add_plane(&mut scene, z_gnd_lo, z_gnd_hi, "ground_bottom");
-        let _ground_top = z_gnd_top_hi.map(|z_hi| add_plane(&mut scene, z_diel_top, z_hi, "ground_top"));
-
-        // 3. Signal trace(s)
-        let add_strip =
-            |scene: &mut ContinuousScene, (y0, y1): (f64, f64), name: &str| -> ShapeId {
-                let shape = if t == 0.0 {
-                    Shape::sheet_xy(z_sig_lo, (0.0, board_x), (y0, y1))
-                } else {
-                    Shape::cuboid([0.0, y0, z_sig_lo], [board_x, y1, z_sig_hi])
-                };
-                let id = scene.add(metal.clone(), shape);
-                scene.label(id, name);
-                id
-            };
 
         let trace_ids: Vec<ShapeId> = match self.topology {
             SignalTopology::SingleEnded { .. } => {
@@ -764,8 +792,8 @@ impl TransmissionLineConfig {
             if let Some(vias) = guard.stitching {
                 let y_left = left_y.1 - vias.inset_from_edge_m;
                 let y_right = right_y.0 + vias.inset_from_edge_m;
-                let z_via_lo = z_gnd_hi;
-                let z_via_hi = z_gnd_top_hi.map_or(z_sig_lo, |_| z_diel_top);
+                let z_via_lo = z.z_gnd_bot_hi;
+                let z_via_hi = z.z_gnd_top_lo.unwrap_or(z.z_sig_lo);
                 let via_h = z_via_hi - z_via_lo;
                 let via_zc = 0.5 * (z_via_lo + z_via_hi);
                 let mut x = self.launch_x_m + 0.5 * vias.pitch_m;
@@ -787,15 +815,15 @@ impl TransmissionLineConfig {
         // 5. Launch source(s)
         let add_launch = |scene: &mut ContinuousScene, (y0, y1): (f64, f64), prefix: &str| {
             let bot_src = scene.add_source(
-                Aabb::cuboid([self.launch_x_m, y0, 0.0], [self.launch_x_m, y1, z_sig_lo]),
+                Aabb::cuboid([self.launch_x_m, y0, 0.0], [self.launch_x_m, y1, z.z_sig_lo]),
                 Axis3D::Z,
             );
             scene.label(bot_src, format!("{prefix}_bottom"));
-            if self.is_stripline() {
+            if let Some(z_top_lo) = z.z_gnd_top_lo {
                 let top_src = scene.add_source(
                     Aabb::cuboid(
-                        [self.launch_x_m, y0, z_sig_hi],
-                        [self.launch_x_m, y1, z_diel_top],
+                        [self.launch_x_m, y0, z.z_sig_hi],
+                        [self.launch_x_m, y1, z_top_lo],
                     ),
                     Axis3D::Z,
                 );
@@ -821,11 +849,9 @@ impl TransmissionLineConfig {
         if let Some(guard) = self.coplanar_guard {
             margin_across = margin_across.min(0.45 * guard.gap_m);
         }
-        let margin_above = match self.stackup {
-            StackupKind::Microstrip { .. } => self.loop_margin_above_m,
-            StackupKind::Stripline { height_above_m, .. } => {
-                self.loop_margin_above_m.min(0.6 * height_above_m)
-            }
+        let margin_above = match z.z_gnd_top_lo {
+            None => self.loop_margin_above_m,
+            Some(z_top_lo) => self.loop_margin_above_m.min(0.6 * (z_top_lo - z.z_sig_hi)),
         };
 
         let [x1, x2] = self.port_x_m();
@@ -871,18 +897,15 @@ impl TransmissionLineConfig {
         let n = f64::from(er_max).max(1.0).sqrt();
         let at_resolution = C0_SI / (self.f_max_hz * n * r);
         let (sig_y, _) = self.signal_y_spans();
-        let (z_gnd_lo, _, _, z_sig_hi, z_diel_top, z_gnd_top_hi) = self.stack_z_levels();
-        let reach = match self.stackup {
-            StackupKind::Microstrip {
-                substrate_height_m, ..
-            } => substrate_height_m,
-            StackupKind::Stripline {
-                height_below_m,
-                height_above_m,
-                ..
-            } => height_below_m.min(height_above_m),
+        let z = self
+            .stack_z_levels()
+            .ok_or_else(|| "failed to resolve stackup z-levels".to_owned())?;
+        let reach = match z.z_gnd_top_lo {
+            None => z.z_sig_lo.max(r),
+            Some(z_top_lo) => z.z_sig_lo.min((z_top_lo - z.z_sig_hi).max(r)).max(r),
         };
-        let z_hi = z_gnd_top_hi.unwrap_or(z_sig_hi.max(z_diel_top) + reach);
+        let z_lo = z.z_gnd_bot_lo;
+        let z_hi = z.z_gnd_top_hi.unwrap_or(z.z_board_hi.max(z.z_sig_hi) + reach);
 
         let span = |axis: Axis3D, (lo, hi): (f64, f64)| {
             let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
@@ -893,7 +916,7 @@ impl TransmissionLineConfig {
 
         let mut mesher = Mesher::new(self.f_max_hz)
             .cells_per_wavelength(LINE_CELLS_PER_WAVELENGTH.min(at_resolution))
-            .max_step(span(Axis3D::Z, (z_gnd_lo, z_hi)), Axis3D::Z, r)
+            .max_step(span(Axis3D::Z, (z_lo, z_hi)), Axis3D::Z, r)
             .thirds_rule(true)
             .pml_through_axis(Axis3D::X, true, true)
             .pml_through_axis(Axis3D::Y, true, true);
@@ -915,12 +938,23 @@ impl TransmissionLineConfig {
             mesher.snap_tolerance = 0.4 * r;
         }
 
-        let pml_er_eff = match self.stackup {
-            StackupKind::Microstrip { epsilon_r, .. } => 0.5 * (epsilon_r + 1.0),
-            StackupKind::Stripline {
-                er_below, er_above, ..
-            } => 0.5 * (er_below + er_above),
+        let pml_er_eff = if let Some(d_below) = self
+            .stackup
+            .dielectric_between(self.signal_layer_index, z.plane_below_idx)
+        {
+            if let Some(p_top) = z.plane_above_idx {
+                let er_top = self
+                    .stackup
+                    .dielectric_between(p_top, self.signal_layer_index)
+                    .map_or(d_below.effective_er, |d| d.effective_er);
+                (0.5 * (d_below.effective_er + er_top)) as f32
+            } else {
+                (0.5 * (d_below.effective_er + 1.0)) as f32
+            }
+        } else {
+            0.5 * (er_max + 1.0)
         };
+
         Ok(mesher
             .pml_axis(Axis3D::X, self.pml_cells[0])
             .pml_axis(Axis3D::Y, self.pml_cells[1])
