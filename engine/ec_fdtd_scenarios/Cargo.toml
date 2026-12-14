@@ -18,7 +18,9 @@ rustfft = { workspace = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
+rf_math = { path = "../rf_math" }
 sim_report = { path = "../sim_report" }
+via_3d = { path = "../via_3d" }
 
 [dev-dependencies]
 libtest-mimic = "0.8"

@@ -11,7 +11,9 @@ members = [
     "engine/page_remote",
     "engine/page_tests",
     "engine/remote_workbench",
+    "engine/rf_math",
     "engine/sim_report",
+    "engine/via_3d",
     "engine/visualiser_ui",
     "engine/workbench_app",
 ]
@@ -26,7 +28,9 @@ default-members = [
     "engine/page_remote",
     "engine/page_tests",
     "engine/remote_workbench",
+    "engine/rf_math",
     "engine/sim_report",
+    "engine/via_3d",
     "engine/visualiser_ui",
     "engine/workbench_app",
 ]

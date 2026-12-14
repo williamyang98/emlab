@@ -47,6 +47,22 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
         </div>
       </RouterLink>
 
+      <RouterLink
+        to="/app/via-3d"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">3D Via Designer</h2>
+          <p class="text-sm text-base-content/75">
+            Design and simulate 3D PCB via transitions with port-1 TDR impedance profiling along the
+            full signal path, two-plane core Z0(f), and 2-port S-parameters.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open Via Designer</span>
+          </div>
+        </div>
+      </RouterLink>
+
       <a
         :href="docsUrl"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"

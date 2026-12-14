@@ -1,7 +1,7 @@
 //! Unit tests for analytical RF microstrip and S-parameter reference formulas (ported from
 //! `test_rf_formulas.py`).
 
-use ec_fdtd_scenarios::rf_math::{
+use rf_math::{
     C0_SI, Complex64, ETA_0_SI, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,
     fft_inplace, ifft_inplace, irfft_real, microstrip_hammerstad_jensen, microstrip_wheeler,
     parallel_plate_impedance, rfft_real,
@@ -158,7 +158,7 @@ fn rustfft_forward_inverse_and_real_roundtrip() {
 
 #[test]
 fn coax_cage_impedance_matches_coax_and_two_wire_limits_and_the_2d_solve() {
-    use ec_fdtd_scenarios::rf_math::{coax_cage_impedance, coax_cage_impedance_2d};
+    use rf_math::{coax_cage_impedance, coax_cage_impedance_2d};
     let er: f64 = 4.4;
     // Many thin return vias: a solid coaxial outer conductor of radius R.
     let coax = ETA_0_SI / (2.0 * std::f64::consts::PI * er.sqrt()) * (1.0f64 / 0.2).ln();
@@ -189,7 +189,7 @@ fn coax_cage_impedance_matches_coax_and_two_wire_limits_and_the_2d_solve() {
 
 #[test]
 fn tdr_step_impedance_reads_matched_short_and_stepped_loads() {
-    use ec_fdtd_scenarios::rf_math::tdr_step_impedance;
+    use rf_math::tdr_step_impedance;
     let pulse: Vec<f64> = (0..400)
         .map(|n| (-0.5 * ((n as f64 - 40.0) / 6.0).powi(2)).exp())
         .collect();

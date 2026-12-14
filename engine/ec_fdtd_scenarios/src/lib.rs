@@ -39,7 +39,7 @@ pub mod family;
 pub mod line_mesh;
 pub mod materials;
 pub mod report;
-pub mod rf_math;
+pub use rf_math;
 pub mod setups;
 
 use ec_fdtd_3d::{

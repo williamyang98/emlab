@@ -1,0 +1,8 @@
+[package]
+name = "rf_math"
+version = "0.1.0"
+edition = "2024"
+description = "Analytical RF transmission-line formulas, FFT helpers, TDR, and 2-port S-parameter extraction"
+
+[dependencies]
+rustfft = { workspace = true }
