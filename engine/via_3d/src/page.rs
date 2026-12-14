@@ -212,6 +212,7 @@ pub struct Via3dDriver {
     search_status: Option<SearchStatus>,
     search_spec_snapshot: Option<ViaSearchSpec>,
     analytical_reference: Option<ViaAnalyticalSolve>,
+    search_analytical_curve: Vec<[f64; 2]>,
     inspected_search_point: Option<usize>,
 }
 
@@ -266,6 +267,7 @@ impl Via3dDriver {
             search_status: None,
             search_spec_snapshot: None,
             analytical_reference: None,
+            search_analytical_curve: Vec::new(),
             inspected_search_point: None,
         })
     }
@@ -338,8 +340,29 @@ impl Via3dDriver {
         }
         let spec = self.search_form.to_spec();
 
-        // 1. Instant 2D quasi-static coax solve first for immediate theoretical reference
+        // 1. Instant 2D quasi-static coax solve + cached analytical curve for the search plot
         self.analytical_reference = solve_via_analytical(&self.draft_config, &spec);
+        self.search_analytical_curve.clear();
+        if matches!(
+            spec.param,
+            ViaSearchParam::CageRadius
+                | ViaSearchParam::BarrelRadius
+                | ViaSearchParam::RodRadius
+                | ViaSearchParam::LayerEpsilonR(_)
+        ) {
+            let mut probe = self.draft_config.clone();
+            let samples = 24usize;
+            for i in 0..=samples {
+                let t = i as f64 / samples as f64;
+                let x = spec.bounds.0 + t * (spec.bounds.1 - spec.bounds.0);
+                spec.param.set(&mut probe, x);
+                if let Some(y) = spec.target.extract_analytical(&probe)
+                    && y.is_finite()
+                {
+                    self.search_analytical_curve.push([x, y]);
+                }
+            }
+        }
 
         // 2. Launch non-blocking 3D FDTD weighted binary search
         match build_via_fdtd_search(&self.draft_config, &spec) {
@@ -702,30 +725,14 @@ impl Via3dDriver {
             series.push(PlotSeries::solid("FDTD Search", pts));
         }
 
-        // 2D coax analytical curve across bounds when applicable
-        if matches!(
-            spec.param,
-            ViaSearchParam::CageRadius
-                | ViaSearchParam::BarrelRadius
-                | ViaSearchParam::RodRadius
-                | ViaSearchParam::LayerEpsilonR(_)
-        ) {
-            let mut analytic_curve = Vec::new();
-            let mut probe = self.draft_config.clone();
-            let samples = 24usize;
-            for i in 0..=samples {
-                let t = i as f64 / samples as f64;
-                let x = spec.bounds.0 + t * (spec.bounds.1 - spec.bounds.0);
-                spec.param.set(&mut probe, x);
-                if let Some(y) = spec.target.extract_analytical(&probe)
-                    && y.is_finite()
-                {
-                    analytic_curve.push([to_display_x(x), y]);
-                }
-            }
-            if analytic_curve.len() >= 2 {
-                series.push(PlotSeries::dashed("2D Coax Solve", analytic_curve));
-            }
+        // Cached 2D coax analytical curve across bounds (computed once when search starts)
+        if self.search_analytical_curve.len() >= 2 {
+            let analytic_curve: Vec<[f64; 2]> = self
+                .search_analytical_curve
+                .iter()
+                .map(|&[x, y]| [to_display_x(x), y])
+                .collect();
+            series.push(PlotSeries::dashed("2D Coax Solve", analytic_curve));
         }
 
         series.push(PlotSeries::dashed(

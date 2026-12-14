@@ -20,6 +20,7 @@ members = [
     "engine/transmission_line_2d",
     "engine/transmission_line_3d",
     "engine/via_3d",
+    "engine/via_top_2d",
     "engine/visualiser_ui",
     "engine/workbench_app",
 ]
@@ -43,6 +44,7 @@ default-members = [
     "engine/transmission_line_2d",
     "engine/transmission_line_3d",
     "engine/via_3d",
+    "engine/via_top_2d",
     "engine/visualiser_ui",
     "engine/workbench_app",
 ]

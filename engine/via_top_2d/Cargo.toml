@@ -1,0 +1,18 @@
+[package]
+name = "via_top_2d"
+version = "0.1.0"
+edition = "2024"
+description = "Cartesian 2D top cross-section electrostatic solver for single-ended and differential PCB vias (stitching cage / antipad plane) and interactive WorkbenchPage"
+
+[features]
+default = []
+ui = ["dep:egui", "dep:egui_extras", "dep:electrostatic_2d_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_extras = { workspace = true, optional = true }
+electrostatic_2d = { path = "../electrostatic_2d" }
+electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
+pcb_stackup = { path = "../pcb_stackup" }
+rf_math = { path = "../rf_math" }
+visualiser_ui = { path = "../visualiser_ui", optional = true }
