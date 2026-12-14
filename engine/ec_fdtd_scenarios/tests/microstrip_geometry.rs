@@ -58,7 +58,7 @@ fn meshed_microstrip_traces_its_parts() {
     assert_eq!(trace.elements.len(), 1, "{trace}");
     assert_eq!(discrete.pec_sheets.len(), 2);
     let launch = report.trace(geom.launch).unwrap();
-    assert!(launch.to_string().contains("port1_launch"), "{launch}");
+    assert!(launch.to_string().contains("launch_bottom"), "{launch}");
     assert!(report.trace(geom.substrate).unwrap().owned_cells > 0);
     // The board runs through the x PML: the trace sheet spans the whole grid in x.
     assert!(

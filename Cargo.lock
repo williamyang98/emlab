@@ -729,6 +729,7 @@ dependencies = [
  "rf_math",
  "rustfft",
  "sim_report",
+ "transmission_line_3d",
  "via_3d",
  "wgpu",
 ]
@@ -3641,6 +3642,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 
 [[package]]
+name = "transmission_line_3d"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "egui",
+ "egui-wgpu",
+ "gpu_common",
+ "pollster",
+ "rf_math",
+ "visualiser_ui",
+ "wgpu",
+]
+
+[[package]]
 name = "transpose"
 version = "0.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4548,6 +4564,7 @@ dependencies = [
  "log",
  "page_tests",
  "phased_array_2d",
+ "transmission_line_3d",
  "via_3d",
  "visualiser_ui",
  "wasm-bindgen",

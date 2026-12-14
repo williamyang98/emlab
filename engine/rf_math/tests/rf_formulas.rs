@@ -240,3 +240,29 @@ fn balanis_planar_array_and_patch_formulas_match_textbook_identities() {
     assert!((pearson_correlation(&[1.0, 2.0, 3.0], &[2.0, 4.0, 6.0]) - 1.0).abs() < 1e-12);
     assert!((wrap_angle_diff_deg(350.0, 10.0) - 20.0).abs() < 1e-12);
 }
+
+#[test]
+fn cohn_stripline_and_coupled_stripline_match_textbook_limits() {
+    use rf_math::{coupled_stripline_cohn, stripline_cohn};
+
+    // Classic 50-ohm zero-thickness FR-4 (er = 4.4) symmetric stripline: W/b ~= 0.456 -> Z0 ~= 50 ohm
+    let b = 1.6e-3;
+    let sl = stripline_cohn(0.456 * b, 0.5 * b, 4.4, 0.5 * b, 4.4, 0.0).unwrap();
+    assert!((sl.z0_ohms - 50.0).abs() < 0.5, "got {}", sl.z0_ohms);
+    assert!((sl.eps_eff - 4.4).abs() < 1e-12);
+
+    // Offset stripline has lower Z0 than symmetric stripline of the same total b (closer to one plane)
+    let sl_off = stripline_cohn(0.456 * b, 0.25 * b, 4.4, 0.75 * b, 4.4, 0.0).unwrap();
+    assert!(sl_off.z0_ohms < sl.z0_ohms);
+
+    // Coupled stripline converges to isolated single stripline at large gap, and Z0e > Z0o at small gap
+    let far = coupled_stripline_cohn(0.456 * b, 20.0 * b, b, 4.4, 0.0).unwrap();
+    assert!((far.z0_even_ohms - sl.z0_ohms).abs() / sl.z0_ohms < 1e-4);
+    assert!((far.z0_odd_ohms - sl.z0_ohms).abs() / sl.z0_ohms < 1e-4);
+    assert!(far.coupling_k < 1e-4);
+
+    let tight = coupled_stripline_cohn(0.456 * b, 0.25 * b, b, 4.4, 0.0).unwrap();
+    assert!(tight.z0_even_ohms > sl.z0_ohms && tight.z0_odd_ohms < sl.z0_ohms);
+    assert!((tight.z_diff_ohms - 2.0 * tight.z0_odd_ohms).abs() < 1e-12);
+    assert!((tight.z_common_ohms - 0.5 * tight.z0_even_ohms).abs() < 1e-12);
+}

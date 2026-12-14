@@ -14,6 +14,7 @@ ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
 page_tests = { path = "../page_tests" }
 phased_array_2d = { path = "../phased_array_2d", features = ["ui"] }
+transmission_line_3d = { path = "../transmission_line_3d", features = ["ui"] }
 via_3d = { path = "../via_3d", features = ["ui"] }
 visualiser_ui = { path = "../visualiser_ui" }
 

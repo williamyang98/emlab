@@ -6,6 +6,7 @@ use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_tests::TestsPage;
 use phased_array_2d::PhasedArray2dPage;
+use transmission_line_3d::TransmissionLine3dPage;
 use via_3d::Via3dPage;
 use visualiser_ui::{
     profiler_panel::{self, SharedProfiler},
@@ -18,16 +19,23 @@ pub enum PageId {
     Tests,
     PhasedArray2d,
     Via3d,
+    TransmissionLine3d,
 }
 
 impl PageId {
-    pub const ALL: &'static [PageId] = &[PageId::Tests, PageId::PhasedArray2d, PageId::Via3d];
+    pub const ALL: &'static [PageId] = &[
+        PageId::Tests,
+        PageId::PhasedArray2d,
+        PageId::Via3d,
+        PageId::TransmissionLine3d,
+    ];
 
     pub fn from_slug(slug: &str) -> Option<Self> {
         match slug {
             "tests" => Some(Self::Tests),
             "phased-array-2d" => Some(Self::PhasedArray2d),
             "via-3d" => Some(Self::Via3d),
+            "transmission-line-3d" => Some(Self::TransmissionLine3d),
             _ => None,
         }
     }
@@ -37,6 +45,7 @@ impl PageId {
             Self::Tests => "tests",
             Self::PhasedArray2d => "phased-array-2d",
             Self::Via3d => "via-3d",
+            Self::TransmissionLine3d => "transmission-line-3d",
         }
     }
 
@@ -45,6 +54,7 @@ impl PageId {
             Self::Tests => "Tests",
             Self::PhasedArray2d => "Phased Array 2D",
             Self::Via3d => "Via 3D",
+            Self::TransmissionLine3d => "Transmission Line 3D",
         }
     }
 
@@ -53,6 +63,7 @@ impl PageId {
             Self::Tests => icons::ICON_SCIENCE,
             Self::PhasedArray2d => icons::ICON_SETTINGS_INPUT_ANTENNA,
             Self::Via3d => icons::ICON_LAYERS,
+            Self::TransmissionLine3d => icons::ICON_LINEAR_SCALE,
         }
     }
 }
@@ -148,7 +159,17 @@ impl HostedPage for Via3dPage {
     }
 }
 
-/// Standalone multi-page `eframe::App` hosting `page_tests`, `phased_array_2d`, `via_3d`, and future pages.
+impl HostedPage for TransmissionLine3dPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui, render_state);
+    }
+}
+
+/// Standalone multi-page `eframe::App` hosting `page_tests`, `phased_array_2d`, `via_3d`, `transmission_line_3d`, and future pages.
 pub struct WorkbenchApp {
     active_page: PageId,
     route_handle: RouteHandle,
@@ -156,6 +177,7 @@ pub struct WorkbenchApp {
     tests_page: Option<Result<TestsPage, String>>,
     phased_array_2d_page: Option<Result<PhasedArray2dPage, String>>,
     via_3d_page: Option<Result<Via3dPage, String>>,
+    transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
     /// The style gallery window, toggled with [`GALLERY_SHORTCUT`].
     gallery: Option<StyleGallery>,
     /// The profiler every page offers as a tab beside its workspace (also on the web, where the
@@ -177,6 +199,7 @@ impl WorkbenchApp {
             tests_page: None,
             phased_array_2d_page: None,
             via_3d_page: None,
+            transmission_line_3d_page: None,
             gallery: None,
             profiler: SharedProfiler::default(),
         }
@@ -286,6 +309,14 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize 3D Via Designer",
                 Via3dPage::new,
+            ),
+            PageId::TransmissionLine3d => Self::render_page_slot(
+                &mut self.transmission_line_3d_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize 3D Transmission Line Designer",
+                TransmissionLine3dPage::new,
             ),
         }
     }

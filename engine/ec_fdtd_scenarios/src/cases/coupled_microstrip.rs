@@ -8,19 +8,18 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    Aabb, ContinuousScene, DiscreteScene, LinePort, LinePortId, Material, MeshReport, Mesher,
-    Shape, SourceId,
-    cpml::PmlConfig,
+    ContinuousScene, DiscreteScene, LinePortId, MeshReport, Mesher, SceneId, SourceId,
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{PortProbe, ProbeHandle},
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuStream, primitives::Axis3D};
+use gpu_common::GpuStream;
 use ndarray::Array2;
+use transmission_line_3d::{SignalTopology, StackupKind, TransmissionLineConfig};
 
-use crate::line_mesh::{LineFeatures, line_mesher};
-use crate::materials::{conductor, substrate};
+pub use transmission_line_3d::CoupledExcitationMode;
+
 use crate::{
     CompiledScene,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
@@ -32,31 +31,6 @@ use crate::{
         recommended_gaussian_pulse,
     },
 };
-
-/// Excitation mode for a symmetric edge-coupled microstrip pair.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CoupledExcitationMode {
-    /// Drives Trace A only (`+I(t)` on A, `0` on B). By symmetry & superposition, modal
-    /// decomposition of `(V_A ± V_B, I_A ± I_B)` extracts BOTH even and odd modes, `Z_diff`,
-    /// `Z_comm`, coupling coefficient `k`, and modal velocity skew in a single FDTD run.
-    SingleEndedModal,
-    /// Drives Trace A (`+I(t)`) and Trace B (`-I(t)`) out of phase to excite the pure odd
-    /// (differential) mode directly and verify common-mode balance symmetry.
-    OddDifferential,
-    /// Drives Trace A (`+I(t)`) and Trace B (`+I(t)`) in phase to excite the pure even
-    /// (common) mode directly and verify differential-mode balance symmetry.
-    EvenCommon,
-}
-
-impl CoupledExcitationMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::SingleEndedModal => "Single-Ended Modal Decomposition (Even + Odd)",
-            Self::OddDifferential => "Pure Odd / Differential (+I / -I)",
-            Self::EvenCommon => "Pure Even / Common (+I / +I)",
-        }
-    }
-}
 
 /// A symmetric edge-coupled microstrip pair, in metres. The board (ground, substrate and,
 /// along `x`, both traces) runs into the PML on the `x` and `y` faces; `z` has air above and
@@ -310,95 +284,81 @@ pub struct CoupledMicrostripScenario {
 }
 
 impl CoupledMicrostripSpec {
-    /// The pair in metres: the ground on `z <= 0`, the substrate on `0..h`, both traces on top,
-    /// all running the length of the board; a launch source under each trace; and the four
-    /// measurement planes.
+    /// Converts this scenario spec into the shared composable [`TransmissionLineConfig`].
+    pub fn to_transmission_line_config(&self) -> TransmissionLineConfig {
+        TransmissionLineConfig {
+            label: self.label.clone(),
+            stackup: StackupKind::Microstrip {
+                substrate_height_m: self.substrate_height_m,
+                epsilon_r: self.epsilon_r,
+                coverlay: None,
+            },
+            topology: SignalTopology::DifferentialPair {
+                width_m: self.trace_width_m,
+                gap_m: self.trace_gap_m,
+                excitation: self.excitation_mode,
+            },
+            coplanar_guard: None,
+            metal_thickness_m: self.metal_thickness_m,
+            conductor_sigma: self.conductor_sigma,
+            f_max_hz: self.f_max_hz,
+            resolution_m: self.resolution_m,
+            pml_cells: self.pml_cells,
+            air_below_m: self.air_below_m,
+            air_above_m: self.air_above_m,
+            side_margin_m: self.side_margin_m,
+            launch_x_m: self.launch_x_m,
+            port1_from_launch_m: self.port1_from_launch_m,
+            port_separation_m: self.port_separation_m,
+            board_past_port2_m: self.board_past_port2_m,
+            loop_margin_across_m: self.loop_margin_across_m(),
+            loop_margin_above_m: self.loop_margin_above_m,
+            max_reflections: self.max_reflections,
+        }
+    }
+
+    /// The pair in metres, built by [`TransmissionLineConfig::build`].
     pub fn geometry(&self) -> Result<CoupledMicrostripGeometry, String> {
         self.validate()?;
-        let (h, t) = (self.substrate_height_m, self.metal_thickness_m);
-        let lx = self.port_x_m()[1] + self.board_past_port2_m;
-        let ly = 2.0 * (self.side_margin_m + self.trace_width_m) + self.trace_gap_m;
-        let traces_y = self.trace_y_m();
-
-        let mut scene = ContinuousScene::new();
-        let id = scene.add(
-            substrate(self.epsilon_r),
-            Shape::cuboid([0.0; 3], [lx, ly, h]),
-        );
-        scene.label(id, "substrate");
-        let metal = |y: (f64, f64), z: f64| {
-            if self.uses_pec_sheets() {
-                Shape::sheet_xy(z, (0.0, lx), y)
-            } else {
-                Shape::cuboid([0.0, y.0, z], [lx, y.1, z + t])
-            }
+        let scene = self.to_transmission_line_config().build()?;
+        let find_source = |label: &str| {
+            scene
+                .feature_ids()
+                .find_map(|id| match id {
+                    SceneId::Source(s) if scene.label_of(id) == Some(label) => Some(s),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("missing source '{label}'"))
         };
-        let material = if self.uses_pec_sheets() {
-            Material::pec()
-        } else {
-            conductor(self.conductor_sigma)
+        let find_port = |label: &str| {
+            scene
+                .feature_ids()
+                .find_map(|id| match id {
+                    SceneId::LinePort(p) if scene.label_of(id) == Some(label) => Some(p),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("missing line port '{label}'"))
         };
-        let ground = scene.add(
-            material.clone(),
-            if self.uses_pec_sheets() {
-                Shape::sheet_xy(0.0, (0.0, lx), (0.0, ly))
-            } else {
-                Shape::cuboid([0.0, 0.0, -t], [lx, ly, 0.0])
-            },
-        );
-        scene.label(ground, "ground");
-        let traces = traces_y.map(|y| scene.add(material.clone(), metal(y, h)));
-        scene
-            .label(traces[0], "trace_a")
-            .label(traces[1], "trace_b");
-
-        let x = self.launch_x_m;
-        let launches = traces_y
-            .map(|(y0, y1)| scene.add_source(Aabb::cuboid([x, y0, 0.0], [x, y1, h]), Axis3D::Z));
-        scene
-            .label(launches[0], "trace_a_launch")
-            .label(launches[1], "trace_b_launch");
-
-        let [x1, x2] = self.port_x_m();
-        let ports = [(x1, 0, "A1"), (x1, 1, "B1"), (x2, 0, "A2"), (x2, 1, "B2")].map(
-            |(x, trace, label)| {
-                let id = scene.add_line_port(
-                    LinePort::new(Axis3D::X, x, traces[trace], ground)
-                        .margins(self.loop_margin_across_m(), self.loop_margin_above_m),
-                );
-                scene.label(id, label);
-                id
-            },
-        );
         Ok(CoupledMicrostripGeometry {
+            launches: [
+                find_source("launch_a_bottom")?,
+                find_source("launch_b_bottom")?,
+            ],
+            ports: [
+                find_port("port1_a")?,
+                find_port("port1_b")?,
+                find_port("port2_a")?,
+                find_port("port2_b")?,
+            ],
             scene,
-            launches,
-            ports,
         })
     }
 
-    /// `resolution_m` cells at the traces and graded cells elsewhere ([`line_mesher`]), PML on
-    /// every face (absorbing for the line's effective permittivity), and air padding only in
-    /// `z`.
+    /// Graded mesher delegated to [`TransmissionLineConfig::mesher`].
     pub fn mesher(&self) -> Mesher {
-        let [px, py, pz] = self.pml_cells;
-        let (h, t) = (self.substrate_height_m, self.metal_thickness_m);
-        let traces = self.trace_y_m();
-        let features = LineFeatures {
-            stack_z: (-t, h + t),
-            traces_y: &traces,
-            along_x: &[self.launch_x_m],
-            reach_m: h,
-        };
-        line_mesher(self.f_max_hz, self.epsilon_r, self.resolution_m, &features)
-            .pml_axis(Axis3D::X, px)
-            .pml_axis(Axis3D::Y, py)
-            .pml_axis(Axis3D::Z, pz)
-            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
-            .pml_settings(PmlConfig {
-                epsilon_r_eff: (0.5 * (self.epsilon_r + 1.0)).max(1.0),
-                ..PmlConfig::default()
-            })
+        self.to_transmission_line_config()
+            .mesher()
+            .expect("validated coupled microstrip mesher")
     }
 
     /// The geometry, meshed.

@@ -1121,3 +1121,198 @@ pub fn wrap_angle_diff_deg(a_deg: f64, b_deg: f64) -> f64 {
     }
     d.abs()
 }
+
+// ---------------------------------------------------------------------------------------------
+// Stripline & Coupled Stripline analytical formulas (Cohn 1954 / 1955; Wadell 1991 Ch. 3.5)
+// ---------------------------------------------------------------------------------------------
+
+/// Exact ratio `K(k) / K(sqrt(1 - k^2))` of complete elliptic integrals of the first kind via
+/// the Arithmetic-Geometric Mean (AGM): `K(k) = pi / (2 * AGM(1, sqrt(1 - k^2)))`, so
+/// `K(k) / K(k') = AGM(1, k) / AGM(1, k')`.
+fn elliptic_k_ratio(k: f64) -> f64 {
+    fn agm(mut a: f64, mut b: f64) -> f64 {
+        for _ in 0..32 {
+            let next_a = 0.5 * (a + b);
+            let next_b = (a * b).sqrt();
+            if (next_a - next_b).abs() <= 1e-15 * next_a {
+                return next_a;
+            }
+            a = next_a;
+            b = next_b;
+        }
+        0.5 * (a + b)
+    }
+    let k = k.clamp(1e-15, 1.0 - 1e-15);
+    let kp = (1.0 - k * k).max(1e-30).sqrt();
+    agm(1.0, k) / agm(1.0, kp)
+}
+
+/// Cohn's exact single-edge fringing capacitance factor `C_f(t / b) / epsilon` for a strip of
+/// thickness `t` centered between ground planes spaced by `b`.
+///
+/// Reference: S. B. Cohn, *IRE Trans. MTT-2*, July 1954, Eq. (6).
+fn cohn_fringing_cf(t_over_b: f64) -> f64 {
+    if t_over_b <= 1e-12 {
+        return (2.0 / PI) * 2.0_f64.ln();
+    }
+    let x = t_over_b.clamp(1e-12, 0.999);
+    let one_minus_x = 1.0 - x;
+    (2.0 / PI) * (1.0 / one_minus_x + 1.0).ln()
+        - (x / PI) * (1.0 / (one_minus_x * one_minus_x) - 1.0).ln()
+}
+
+/// Air-filled symmetric stripline impedance `Z0_air` for width `w`, total plane spacing `b`, and
+/// strip thickness `t`.
+fn symmetric_stripline_z0_air(w: f64, b: f64, t: f64) -> f64 {
+    if t <= 1e-12 * b {
+        // Exact zero-thickness conformal mapping (Cohn 1954, Eq. 1)
+        let k = 1.0 / (0.5 * PI * w / b).cosh();
+        return (ETA_0_SI / 4.0) * elliptic_k_ratio(k);
+    }
+    let x = t / b;
+    let cf = cohn_fringing_cf(x);
+    let b_minus_t = (b - t).max(1e-15);
+    let w_over_bt = w / b_minus_t;
+    if w_over_bt >= 0.35 {
+        // Cohn 1954 wide-strip formula
+        (ETA_0_SI / 4.0) / (w_over_bt + 0.5 * cf)
+    } else {
+        // Narrow-strip correction blending smoothly into zero-thickness conformal mapping
+        let z_zero = (ETA_0_SI / 4.0) * elliptic_k_ratio(1.0 / (0.5 * PI * w / b).cosh());
+        let cf0 = cohn_fringing_cf(0.0);
+        let z_wide_0 = (ETA_0_SI / 4.0) / (w / b + 0.5 * cf0);
+        let z_wide_t = (ETA_0_SI / 4.0) / (w_over_bt + 0.5 * cf);
+        z_zero * (z_wide_t / z_wide_0)
+    }
+}
+
+/// Analytical quasi-TEM stripline parameters (symmetric or offset, homogeneous or dual-dielectric).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StriplineAnalytics {
+    pub z0_ohms: f64,
+    pub eps_eff: f64,
+    pub phase_velocity_m_s: f64,
+    pub total_plate_spacing_m: f64,
+}
+
+/// Analytical impedance of a symmetric or offset stripline of width `width_m`, thickness
+/// `thickness_m`, dielectric height `height_below_m` (with `er_below`) below the trace, and
+/// dielectric height `height_above_m` (with `er_above`) above the trace.
+///
+/// For symmetric homogeneous stripline (`height_below == height_above`, `er_below == er_above`),
+/// this reduces to Cohn's exact conformal-mapping formula with `eps_eff = epsilon_r`. For offset
+/// or dual-dielectric striplines, top and bottom half-space capacitances are superposed
+/// (Shelton 1966 / Wadell Ch. 3.5.3).
+///
+/// References:
+/// - S. B. Cohn, *"Characteristic Impedance of the Shielded-Strip Transmission Line"*,
+///   IRE Trans. MTT-2, July 1954, pp. 52–57.
+/// - B. C. Wadell, *Transmission Line Design Handbook*, 1991, Ch. 3.5.1–3.5.3.
+pub fn stripline_cohn(
+    width_m: f64,
+    height_below_m: f64,
+    er_below: f64,
+    height_above_m: f64,
+    er_above: f64,
+    thickness_m: f64,
+) -> Result<StriplineAnalytics, String> {
+    if width_m <= 0.0 || height_below_m <= 0.0 || height_above_m <= 0.0 {
+        return Err("width_m, height_below_m, and height_above_m must be positive".to_owned());
+    }
+    if er_below < 1.0 || er_above < 1.0 {
+        return Err("er_below and er_above must be >= 1.0".to_owned());
+    }
+    if thickness_m < 0.0 {
+        return Err("thickness_m must be >= 0.0".to_owned());
+    }
+
+    let b1 = 2.0 * height_below_m + thickness_m;
+    let b2 = 2.0 * height_above_m + thickness_m;
+    let z_air_1 = symmetric_stripline_z0_air(width_m, b1, thickness_m);
+    let z_air_2 = symmetric_stripline_z0_air(width_m, b2, thickness_m);
+
+    // Per-unit-length capacitances in air and in dielectric (split between lower and upper halves)
+    let c_air_1 = 1.0 / (C0_SI * z_air_1);
+    let c_air_2 = 1.0 / (C0_SI * z_air_2);
+    let c_air = 0.5 * (c_air_1 + c_air_2);
+    let c_diel = 0.5 * (er_below * c_air_1 + er_above * c_air_2);
+
+    let eps_eff = c_diel / c_air;
+    let z0_ohms = 1.0 / (C0_SI * (c_diel * c_air).sqrt());
+    let phase_velocity_m_s = C0_SI / eps_eff.sqrt();
+
+    Ok(StriplineAnalytics {
+        z0_ohms,
+        eps_eff,
+        phase_velocity_m_s,
+        total_plate_spacing_m: height_below_m + height_above_m + thickness_m,
+    })
+}
+
+/// Analytical even/odd/differential/common-mode parameters for a symmetric edge-coupled stripline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoupledStriplineAnalytics {
+    pub z0_even_ohms: f64,
+    pub z0_odd_ohms: f64,
+    pub z_diff_ohms: f64,
+    pub z_common_ohms: f64,
+    pub coupling_k: f64,
+    pub coupling_db: f64,
+    pub eps_eff: f64,
+    pub phase_velocity_m_s: f64,
+}
+
+/// Symmetric edge-coupled stripline modal impedances (`Z0e`, `Z0o`, `Z_diff = 2 Z0o`,
+/// `Z_comm = Z0e / 2`, coupling `k`) for trace width `width_m`, edge-to-edge spacing `gap_m`,
+/// ground-to-ground spacing `b_m = 2 h + t`, relative permittivity `epsilon_r`, and strip
+/// thickness `thickness_m`.
+///
+/// Reference: S. B. Cohn, *"Shielded Coupled-Strip Transmission Line"*, IRE Trans. MTT-3,
+/// Oct. 1955, pp. 29–38.
+pub fn coupled_stripline_cohn(
+    width_m: f64,
+    gap_m: f64,
+    b_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> Result<CoupledStriplineAnalytics, String> {
+    if width_m <= 0.0 || gap_m <= 0.0 || b_m <= thickness_m {
+        return Err("width_m > 0, gap_m > 0, and b_m > thickness_m are required".to_owned());
+    }
+    if epsilon_r < 1.0 || thickness_m < 0.0 {
+        return Err("epsilon_r >= 1.0 and thickness_m >= 0.0 are required".to_owned());
+    }
+
+    let tanh_w = (0.5 * PI * width_m / b_m).tanh();
+    let tanh_ws = (0.5 * PI * (width_m + gap_m) / b_m).tanh();
+    let ke = tanh_w * tanh_ws;
+    let ko = (tanh_w / tanh_ws).min(1.0 - 1e-15);
+
+    // Zero-thickness exact conformal mapping: Z0 = (eta0 / (4 sqrt(er))) * K(k') / K(k)
+    let mut z0e = (ETA_0_SI / (4.0 * epsilon_r.sqrt())) / elliptic_k_ratio(ke);
+    let mut z0o = (ETA_0_SI / (4.0 * epsilon_r.sqrt())) / elliptic_k_ratio(ko);
+
+    // Finite-thickness correction (Cohn 1955): scale by single-strip thickness ratio
+    if thickness_m > 1e-12 * b_m {
+        let ratio = symmetric_stripline_z0_air(width_m, b_m, thickness_m)
+            / symmetric_stripline_z0_air(width_m, b_m, 0.0);
+        z0e *= ratio;
+        z0o *= ratio;
+    }
+
+    let z_diff_ohms = 2.0 * z0o;
+    let z_common_ohms = 0.5 * z0e;
+    let coupling_k = (z0e - z0o) / (z0e + z0o);
+    let coupling_db = 20.0 * coupling_k.abs().max(1e-15).log10();
+
+    Ok(CoupledStriplineAnalytics {
+        z0_even_ohms: z0e,
+        z0_odd_ohms: z0o,
+        z_diff_ohms,
+        z_common_ohms,
+        coupling_k,
+        coupling_db,
+        eps_eff: epsilon_r,
+        phase_velocity_m_s: C0_SI / epsilon_r.sqrt(),
+    })
+}

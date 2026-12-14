@@ -63,6 +63,22 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
         </div>
       </RouterLink>
 
+      <RouterLink
+        to="/app/transmission-line-3d"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">3D Transmission Line Designer</h2>
+          <p class="text-sm text-base-content/75">
+            Design microstrip, stripline, differential pairs, and coplanar ground/guard traces with
+            stitching vias, extracting broadband Z0(f), Z_diff/Z_comm, ε_eff(f), and S-parameters.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open Line Designer</span>
+          </div>
+        </div>
+      </RouterLink>
+
       <a
         :href="docsUrl"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"

@@ -4,16 +4,15 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    Aabb, ContinuousScene, DiscreteScene, LinePort, LinePortId, Material, MeshReport, Mesher,
-    Shape, ShapeId, SourceId,
+    ContinuousScene, DiscreteScene, LinePortId, MeshReport, Mesher, SceneId, ShapeId, SourceId,
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{PortProbe, ProbeHandle},
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuStream, primitives::Axis3D};
+use gpu_common::GpuStream;
+use transmission_line_3d::{SignalTopology, StackupKind, TransmissionLineConfig};
 
-use crate::line_mesh::{LineFeatures, line_mesher};
 use crate::{
     CompiledScene, StopRule,
     family::{Cx, Expect, LiveRun, Pending, ScenarioFamily, Variant},
@@ -257,90 +256,80 @@ pub struct MicrostripGeometry {
 }
 
 impl MicrostripSpec {
-    /// The line in metres: the ground on `z <= 0`, the substrate on `0..h`, the trace on top,
-    /// all running the length of the board; the launch source at `launch_x_m`; and the two
-    /// measurement planes.
+    /// Converts this scenario spec into the shared composable [`TransmissionLineConfig`].
+    pub fn to_transmission_line_config(&self) -> TransmissionLineConfig {
+        TransmissionLineConfig {
+            label: self.label.clone(),
+            stackup: StackupKind::Microstrip {
+                substrate_height_m: self.substrate_height_m,
+                epsilon_r: self.epsilon_r,
+                coverlay: None,
+            },
+            topology: SignalTopology::SingleEnded {
+                width_m: self.trace_width_m,
+            },
+            coplanar_guard: None,
+            metal_thickness_m: self.metal_thickness_m,
+            conductor_sigma: self.conductor_sigma,
+            f_max_hz: self.f_max_hz,
+            resolution_m: self.resolution_m,
+            pml_cells: self.pml_cells,
+            air_below_m: self.air_below_m,
+            air_above_m: self.air_above_m,
+            side_margin_m: self.side_margin_m,
+            launch_x_m: self.launch_x_m,
+            port1_from_launch_m: self.port1_from_launch_m,
+            port_separation_m: self.port_separation_m,
+            board_past_port2_m: self.board_past_port2_m,
+            loop_margin_across_m: self.loop_margin_across_m,
+            loop_margin_above_m: self.loop_margin_above_m,
+            max_reflections: 2.0,
+        }
+    }
+
+    /// The line in metres, built by [`TransmissionLineConfig::build`].
     pub fn geometry(&self) -> Result<MicrostripGeometry, String> {
         self.validate()?;
-        let (w, h, t) = (
-            self.trace_width_m,
-            self.substrate_height_m,
-            self.metal_thickness_m,
-        );
-        let [_, port2_x] = self.port_x_m();
-        let lx = port2_x + self.board_past_port2_m;
-        let ly = w + 2.0 * self.side_margin_m;
-        let (y0, y1) = (self.side_margin_m, self.side_margin_m + w);
-
-        let mut scene = ContinuousScene::new();
-        let (ground, trace) = if self.uses_pec_sheets() {
-            let ground = scene.add(Material::pec(), Shape::sheet_xy(0.0, (0.0, lx), (0.0, ly)));
-            let trace = scene.add(Material::pec(), Shape::sheet_xy(h, (0.0, lx), (y0, y1)));
-            (ground, trace)
-        } else {
-            let copper = Material::dielectric(
-                "Copper",
-                1.0,
-                self.conductor_sigma,
-                1.0,
-                [0.85, 0.55, 0.2, 1.0],
-            );
-            let ground = scene.add(copper.clone(), Shape::cuboid([0.0, 0.0, -t], [lx, ly, 0.0]));
-            let trace = scene.add(copper, Shape::cuboid([0.0, y0, h], [lx, y1, h + t]));
-            (ground, trace)
+        let scene = self.to_transmission_line_config().build()?;
+        let find_shape = |label: &str| {
+            scene
+                .shape_ids()
+                .find(|&id| scene.label_of(id) == Some(label))
+                .ok_or_else(|| format!("missing shape '{label}'"))
         };
-        let substrate = scene.add(
-            Material::dielectric(
-                "Substrate",
-                self.epsilon_r,
-                0.0,
-                1.0,
-                [0.16, 0.45, 0.24, 0.45],
-            ),
-            Shape::cuboid([0.0; 3], [lx, ly, h]),
-        );
-        let x = self.launch_x_m;
-        let launch = scene.add_source(Aabb::cuboid([x, y0, 0.0], [x, y1, h]), Axis3D::Z);
-        scene
-            .label(ground, "ground")
-            .label(trace, "trace")
-            .label(substrate, "substrate")
-            .label(launch, "port1_launch");
-
-        let ports = self.port_x_m().map(|x| {
-            scene.add_line_port(
-                LinePort::new(Axis3D::X, x, trace, ground)
-                    .margins(self.loop_margin_across_m, self.loop_margin_above_m),
-            )
-        });
-        scene.label(ports[0], "port1").label(ports[1], "port2");
+        let find_source = |label: &str| {
+            scene
+                .feature_ids()
+                .find_map(|id| match id {
+                    SceneId::Source(s) if scene.label_of(id) == Some(label) => Some(s),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("missing source '{label}'"))
+        };
+        let find_port = |label: &str| {
+            scene
+                .feature_ids()
+                .find_map(|id| match id {
+                    SceneId::LinePort(p) if scene.label_of(id) == Some(label) => Some(p),
+                    _ => None,
+                })
+                .ok_or_else(|| format!("missing line port '{label}'"))
+        };
         Ok(MicrostripGeometry {
+            ground: find_shape("ground_bottom")?,
+            substrate: find_shape("substrate")?,
+            trace: find_shape("trace")?,
+            launch: find_source("launch_bottom")?,
+            ports: [find_port("port1")?, find_port("port2")?],
             scene,
-            ground,
-            substrate,
-            trace,
-            launch,
-            ports,
         })
     }
 
-    /// `resolution_m` cells at the trace and graded cells elsewhere ([`line_mesher`]), PML on
-    /// every face, and air padding only in `z`.
+    /// Graded mesher delegated to [`TransmissionLineConfig::mesher`].
     pub fn mesher(&self) -> Mesher {
-        let [px, py, pz] = self.pml_cells;
-        let (h, t) = (self.substrate_height_m, self.metal_thickness_m);
-        let trace = [(self.side_margin_m, self.side_margin_m + self.trace_width_m)];
-        let features = LineFeatures {
-            stack_z: (-t, h + t),
-            traces_y: &trace,
-            along_x: &[self.launch_x_m],
-            reach_m: h,
-        };
-        line_mesher(self.f_max_hz, self.epsilon_r, self.resolution_m, &features)
-            .pml_axis(Axis3D::X, px)
-            .pml_axis(Axis3D::Y, py)
-            .pml_axis(Axis3D::Z, pz)
-            .padding_axis(Axis3D::Z, self.air_below_m, self.air_above_m)
+        self.to_transmission_line_config()
+            .mesher()
+            .expect("validated microstrip mesher")
     }
 
     /// The geometry, meshed.
