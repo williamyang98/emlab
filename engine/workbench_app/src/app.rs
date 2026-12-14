@@ -6,6 +6,7 @@ use ec_fdtd_scenarios::ScenarioId;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use page_tests::TestsPage;
 use phased_array_2d::PhasedArray2dPage;
+use single_ended_via_side_2d::SingleEndedVia2dPage;
 use transmission_line_2d::TransmissionLine2dPage;
 use transmission_line_3d::TransmissionLine3dPage;
 use via_3d::Via3dPage;
@@ -19,6 +20,7 @@ use visualiser_ui::{
 pub enum PageId {
     Tests,
     PhasedArray2d,
+    SingleEndedViaSide2d,
     Via3d,
     TransmissionLine2d,
     TransmissionLine3d,
@@ -28,6 +30,7 @@ impl PageId {
     pub const ALL: &'static [PageId] = &[
         PageId::Tests,
         PageId::PhasedArray2d,
+        PageId::SingleEndedViaSide2d,
         PageId::Via3d,
         PageId::TransmissionLine2d,
         PageId::TransmissionLine3d,
@@ -37,6 +40,7 @@ impl PageId {
         match slug {
             "tests" => Some(Self::Tests),
             "phased-array-2d" => Some(Self::PhasedArray2d),
+            "single-ended-via-side-2d" => Some(Self::SingleEndedViaSide2d),
             "via-3d" => Some(Self::Via3d),
             "transmission-line-2d" => Some(Self::TransmissionLine2d),
             "transmission-line-3d" => Some(Self::TransmissionLine3d),
@@ -48,6 +52,7 @@ impl PageId {
         match self {
             Self::Tests => "tests",
             Self::PhasedArray2d => "phased-array-2d",
+            Self::SingleEndedViaSide2d => "single-ended-via-side-2d",
             Self::Via3d => "via-3d",
             Self::TransmissionLine2d => "transmission-line-2d",
             Self::TransmissionLine3d => "transmission-line-3d",
@@ -58,6 +63,7 @@ impl PageId {
         match self {
             Self::Tests => "Tests",
             Self::PhasedArray2d => "Phased Array 2D",
+            Self::SingleEndedViaSide2d => "Via Side 2D",
             Self::Via3d => "Via 3D",
             Self::TransmissionLine2d => "Transmission Line 2D",
             Self::TransmissionLine3d => "Transmission Line 3D",
@@ -68,6 +74,7 @@ impl PageId {
         match self {
             Self::Tests => icons::ICON_SCIENCE,
             Self::PhasedArray2d => icons::ICON_SETTINGS_INPUT_ANTENNA,
+            Self::SingleEndedViaSide2d => icons::ICON_LAYERS,
             Self::Via3d => icons::ICON_LAYERS,
             Self::TransmissionLine2d => icons::ICON_LINEAR_SCALE,
             Self::TransmissionLine3d => icons::ICON_LINEAR_SCALE,
@@ -156,6 +163,16 @@ impl HostedPage for PhasedArray2dPage {
     }
 }
 
+impl HostedPage for SingleEndedVia2dPage {
+    fn set_profiler(&mut self, profiler: SharedProfiler) {
+        self.set_profiler(profiler);
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _render_state: Option<&eframe::egui_wgpu::RenderState>) {
+        self.ui(ui);
+    }
+}
+
 impl HostedPage for Via3dPage {
     fn set_profiler(&mut self, profiler: SharedProfiler) {
         self.set_profiler(profiler);
@@ -193,6 +210,7 @@ pub struct WorkbenchApp {
     show_native_tabs: bool,
     tests_page: Option<Result<TestsPage, String>>,
     phased_array_2d_page: Option<Result<PhasedArray2dPage, String>>,
+    single_ended_via_side_2d_page: Option<Result<SingleEndedVia2dPage, String>>,
     via_3d_page: Option<Result<Via3dPage, String>>,
     transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
     transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
@@ -216,6 +234,7 @@ impl WorkbenchApp {
             show_native_tabs,
             tests_page: None,
             phased_array_2d_page: None,
+            single_ended_via_side_2d_page: None,
             via_3d_page: None,
             transmission_line_2d_page: None,
             transmission_line_3d_page: None,
@@ -320,6 +339,14 @@ impl eframe::App for WorkbenchApp {
                 ui,
                 "Failed to initialize 2D Phased Array",
                 PhasedArray2dPage::new,
+            ),
+            PageId::SingleEndedViaSide2d => Self::render_page_slot(
+                &mut self.single_ended_via_side_2d_page,
+                &self.profiler,
+                render_state,
+                ui,
+                "Failed to initialize 2D Single-Ended Via Designer",
+                |_rs| Ok(SingleEndedVia2dPage::new()),
             ),
             PageId::Via3d => Self::render_page_slot(
                 &mut self.via_3d_page,

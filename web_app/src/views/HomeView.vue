@@ -48,6 +48,23 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
+        to="/app/single-ended-via-side-2d"
+        class="card border border-base-300 bg-base-200 transition hover:border-primary"
+      >
+        <div class="card-body">
+          <h2 class="card-title">2D Single-Ended Via Designer</h2>
+          <p class="text-sm text-base-content/75">
+            Axisymmetric cylindrical 2D side cross-section electrostatic solver for single-ended PCB
+            vias, extracting Z0, capacitance, inductance, delay, resonance, DC resistance, and
+            mirrored V / |E| field maps.
+          </p>
+          <div class="card-actions justify-end pt-2">
+            <span class="btn btn-outline btn-sm">Open 2D Via Designer</span>
+          </div>
+        </div>
+      </RouterLink>
+
+      <RouterLink
         to="/app/via-3d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >

@@ -1,0 +1,14 @@
+[package]
+name = "single_ended_via_side_2d"
+version = "0.1.0"
+edition = "2024"
+description = "Axisymmetric 2D cylindrical side cross-section electrostatic solver for single-ended PCB vias and interactive WorkbenchPage"
+
+[features]
+default = []
+ui = ["dep:egui", "dep:visualiser_ui"]
+
+[dependencies]
+egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+electrostatic_2d = { path = "../electrostatic_2d" }
+visualiser_ui = { path = "../visualiser_ui", optional = true }

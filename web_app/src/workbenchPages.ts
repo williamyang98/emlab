@@ -1,6 +1,7 @@
 export const WORKBENCH_PAGES = [
   { slug: "tests", label: "Tests" },
   { slug: "phased-array-2d", label: "Phased Array 2D" },
+  { slug: "single-ended-via-side-2d", label: "Via Side 2D" },
   { slug: "via-3d", label: "Via 3D" },
   { slug: "transmission-line-2d", label: "Transmission Line 2D" },
   { slug: "transmission-line-3d", label: "Transmission Line 3D" },
