@@ -10,7 +10,7 @@ pub use report::MeshReport2d;
 
 use crate::{
     Axis2d, CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary,
-    scene::{Aabb2d, ContinuousScene2d, NetId, ShapeId},
+    scene::{Aabb2d, ContinuousScene2d, MaterialId, NetId, ShapeId},
 };
 
 /// The region a [`Refinement2d`] applies to.
@@ -387,8 +387,10 @@ impl Mesher2d {
         let my = grid.my();
         let samples = self.subcell_samples;
 
-        // 1. Rasterise per-cell relative permittivity with subcell supersampling
+        // 1. Rasterise per-cell relative permittivity and dominant material with subcell supersampling
         let mut eps_r = vec![1.0; grid.num_cells()];
+        let mut cell_material = vec![MaterialId::AIR; grid.num_cells()];
+        let mut mat_counts = vec![0usize; scene.materials().len().max(1)];
         for j in 0..ny {
             let y0 = grid.node_y(j);
             let dy = grid.dy()[j];
@@ -396,15 +398,28 @@ impl Mesher2d {
                 let x0 = grid.node_x(i);
                 let dx = grid.dx()[i];
                 let mut sum_eps = 0.0;
+                mat_counts.fill(0);
                 for sy in 0..samples {
                     let y = y0 + dy * (sy as f64 + 0.5) / samples as f64;
                     for sx in 0..samples {
                         let x = x0 + dx * (sx as f64 + 0.5) / samples as f64;
                         let mat_id = scene.eval_dielectric([x, y]);
                         sum_eps += scene.material(mat_id).expect("valid material").epsilon_r;
+                        mat_counts[mat_id.index()] += 1;
                     }
                 }
-                eps_r[grid.cell_index(i, j)] = sum_eps / (samples * samples) as f64;
+                let cell_idx = grid.cell_index(i, j);
+                eps_r[cell_idx] = sum_eps / (samples * samples) as f64;
+                // Pick the most frequent material in this cell (ties break toward later non-air).
+                let mut best_id = MaterialId::AIR;
+                let mut best_count = 0usize;
+                for (m_idx, &count) in mat_counts.iter().enumerate() {
+                    if count > 0 && count >= best_count {
+                        best_count = count;
+                        best_id = MaterialId(m_idx as u16);
+                    }
+                }
+                cell_material[cell_idx] = best_id;
             }
         }
 
@@ -480,6 +495,7 @@ impl Mesher2d {
             coord_system: scene.coord_system(),
             outer_boundaries,
             eps_r,
+            cell_material,
             net_names: scene.nets().to_vec(),
             node_net,
             net_nodes,

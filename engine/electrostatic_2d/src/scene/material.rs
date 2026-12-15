@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
+
 use crate::ElectrostaticError;
 
 /// Index into a [`ContinuousScene2d`](super::ContinuousScene2d)'s dielectric material palette.
 /// Entry `0` (`MaterialId::AIR`) is always the background free-space medium ($\varepsilon_r = 1$).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MaterialId(pub u16);
 
 impl MaterialId {

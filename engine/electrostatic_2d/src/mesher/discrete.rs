@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary, Problem2d,
-    scene::NetId,
+    scene::{MaterialId, NetId},
 };
 
 /// A rasterised 2D electrostatic scene ready for sparse LU factorisation and solving.
@@ -13,6 +13,8 @@ pub struct DiscreteScene2d {
     pub(crate) outer_boundaries: EdgeSpec<OuterBoundary>,
     /// Per-cell relative permittivity in row-major cell order (`nx * ny`).
     pub(crate) eps_r: Vec<f64>,
+    /// Per-cell dominant dielectric [`MaterialId`] in row-major cell order (`nx * ny`).
+    pub(crate) cell_material: Vec<MaterialId>,
     /// Net names indexed by [`NetId`].
     pub(crate) net_names: Vec<String>,
     /// Per-node conductor net ownership in row-major node order (`(nx + 1) * (ny + 1)`).
@@ -48,6 +50,16 @@ impl DiscreteScene2d {
     }
 
     #[inline]
+    pub fn cell_materials(&self) -> &[MaterialId] {
+        &self.cell_material
+    }
+
+    #[inline]
+    pub fn cell_material(&self, i: usize, j: usize) -> MaterialId {
+        self.cell_material[self.grid.cell_index(i, j)]
+    }
+
+    #[inline]
     pub fn net_names(&self) -> &[String] {
         &self.net_names
     }
@@ -72,6 +84,7 @@ impl DiscreteScene2d {
     pub fn with_vacuum_dielectric(&self) -> Self {
         let mut copy = self.clone();
         copy.eps_r.fill(1.0);
+        copy.cell_material.fill(MaterialId::AIR);
         copy
     }
 

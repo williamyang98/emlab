@@ -52,6 +52,12 @@ enum Colormap2d {
     Inferno,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DielectricColorMode {
+    Material,
+    Permittivity,
+}
+
 /// One composable layer in the 2D Workbench viewport (rendered bottom-to-top in painter's order,
 /// listed top-to-bottom in the left `Layers` dock).
 enum Layer2d {
@@ -66,10 +72,14 @@ enum Layer2d {
     MeshedGeometry {
         visible: bool,
         opacity: f32,
-        show_gridlines: bool,
-        gridline_width: f32,
         show_dielectric_cells: bool,
+        dielectric_color_mode: DielectricColorMode,
         show_conductor_cells: bool,
+    },
+    Mesh {
+        visible: bool,
+        opacity: f32,
+        line_width: f32,
     },
     ScalarField {
         visible: bool,
@@ -92,6 +102,7 @@ impl Layer2d {
         match self {
             Self::AnalyticalGeometry { .. } => "Analytical Geometry",
             Self::MeshedGeometry { .. } => "Meshed Geometry",
+            Self::Mesh { .. } => "Mesh",
             Self::ScalarField { .. } => "Voltage / Electric Scalar",
             Self::VectorField { .. } => "Electric Field Vectors",
         }
@@ -101,6 +112,7 @@ impl Layer2d {
         match *self {
             Self::AnalyticalGeometry { visible, .. }
             | Self::MeshedGeometry { visible, .. }
+            | Self::Mesh { visible, .. }
             | Self::ScalarField { visible, .. }
             | Self::VectorField { visible, .. } => visible,
         }
@@ -110,6 +122,7 @@ impl Layer2d {
         match self {
             Self::AnalyticalGeometry { visible, .. }
             | Self::MeshedGeometry { visible, .. }
+            | Self::Mesh { visible, .. }
             | Self::ScalarField { visible, .. }
             | Self::VectorField { visible, .. } => *visible = v,
         }
@@ -119,6 +132,7 @@ impl Layer2d {
         match *self {
             Self::AnalyticalGeometry { opacity, .. }
             | Self::MeshedGeometry { opacity, .. }
+            | Self::Mesh { opacity, .. }
             | Self::ScalarField { opacity, .. }
             | Self::VectorField { opacity, .. } => opacity,
         }
@@ -129,6 +143,7 @@ impl Layer2d {
         match self {
             Self::AnalyticalGeometry { opacity, .. }
             | Self::MeshedGeometry { opacity, .. }
+            | Self::Mesh { opacity, .. }
             | Self::ScalarField { opacity, .. }
             | Self::VectorField { opacity, .. } => *opacity = a,
         }
@@ -136,12 +151,13 @@ impl Layer2d {
 }
 
 /// Interactive 2D Workbench viewport with pan/zoom camera, theme-aware rendering, reorderable
-/// Photoshop-style 4-layer stack, and Inspector dock.
+/// Photoshop-style 5-layer stack, and Inspector dock.
 pub struct Viewport2d {
     // Camera state
     zoom: f32,
     pan: Vec2,
     mirror_cylindrical: bool,
+    show_axis_indicator: bool,
 
     // Shared excitation selection (e.g. Differential vs Common)
     selected_solution: usize,
@@ -171,11 +187,12 @@ struct ProbeSample {
 
 impl Default for Viewport2d {
     fn default() -> Self {
-        // Default stack (bottom -> top), all 4 layers ON by default:
-        // 0. Analytical Geometry
-        // 1. Meshed Geometry (graded mesh gridlines ON)
-        // 2. Voltage / Electric Scalar (with Transparent zero enabled)
-        // 3. Electric Field Vectors
+        // Default stack (bottom -> top), matching 3D visualiser conventions:
+        // 0. Analytical Geometry (ON)
+        // 1. Meshed Geometry (OFF by default; rasterised dielectric + copper cells)
+        // 2. Mesh (ON; graded mesh gridlines)
+        // 3. Voltage / Electric Scalar (ON; Transparent zero enabled)
+        // 4. Electric Field Vectors (ON)
         let layers = vec![
             Layer2d::AnalyticalGeometry {
                 visible: true,
@@ -186,12 +203,16 @@ impl Default for Viewport2d {
                 show_labels: false,
             },
             Layer2d::MeshedGeometry {
+                visible: false,
+                opacity: 0.85,
+                show_dielectric_cells: true,
+                dielectric_color_mode: DielectricColorMode::Material,
+                show_conductor_cells: true,
+            },
+            Layer2d::Mesh {
                 visible: true,
                 opacity: 0.65,
-                show_gridlines: true,
-                gridline_width: 0.75,
-                show_dielectric_cells: false,
-                show_conductor_cells: false,
+                line_width: 0.75,
             },
             Layer2d::ScalarField {
                 visible: true,
@@ -212,8 +233,9 @@ impl Default for Viewport2d {
             zoom: 1.0,
             pan: Vec2::ZERO,
             mirror_cylindrical: true,
+            show_axis_indicator: true,
             selected_solution: 0,
-            selected_layer_idx: 2, // Scalar field selected initially
+            selected_layer_idx: 3, // Scalar field selected initially
             layers,
             hover_probe: None,
         }
@@ -409,23 +431,37 @@ impl Viewport2d {
                     ui.checkbox(show_labels, "Shape labels");
                 }
                 Layer2d::MeshedGeometry {
-                    show_gridlines,
-                    gridline_width,
                     show_dielectric_cells,
+                    dielectric_color_mode,
                     show_conductor_cells,
                     ..
                 } => {
-                    ui.weak("Graded finite-volume mesh and discretized cells.");
-                    ui.checkbox(show_gridlines, "Graded mesh lines");
-                    if *show_gridlines {
-                        ui.add(
-                            ui::slider(gridline_width, 0.4..=2.0)
-                                .text("Line width")
-                                .fixed_decimals(2),
-                        );
+                    ui.weak("Rasterised dielectric and copper cells on the graded grid.");
+                    ui.checkbox(show_dielectric_cells, "Dielectrics");
+                    if *show_dielectric_cells {
+                        ui.horizontal(|ui| {
+                            ui.label("Color");
+                            ui.selectable_value(
+                                dielectric_color_mode,
+                                DielectricColorMode::Material,
+                                "Material",
+                            );
+                            ui.selectable_value(
+                                dielectric_color_mode,
+                                DielectricColorMode::Permittivity,
+                                "ε_r tint",
+                            );
+                        });
                     }
-                    ui.checkbox(show_dielectric_cells, "Discretized ε_r cells");
-                    ui.checkbox(show_conductor_cells, "Snapped conductor cells");
+                    ui.checkbox(show_conductor_cells, "Copper / Conductors");
+                }
+                Layer2d::Mesh { line_width, .. } => {
+                    ui.weak("Graded finite-volume mesh gridlines.");
+                    ui.add(
+                        ui::slider(line_width, 0.4..=2.0)
+                            .text("Line width")
+                            .fixed_decimals(2),
+                    );
                 }
                 Layer2d::ScalarField {
                     component,
@@ -533,6 +569,7 @@ impl Viewport2d {
             }
             ui.label(format!("{:.0}%", self.zoom * 100.0));
         });
+        ui.checkbox(&mut self.show_axis_indicator, "Axis indicator");
         if coord == CoordSystem2d::Cylindrical {
             ui.checkbox(&mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
         }
@@ -786,21 +823,36 @@ impl Viewport2d {
                 }
                 Layer2d::MeshedGeometry {
                     opacity,
-                    show_gridlines,
-                    gridline_width,
                     show_dielectric_cells,
+                    dielectric_color_mode,
                     show_conductor_cells,
                     ..
                 } => {
                     draw_meshed_geometry(
                         &painter,
                         rect,
+                        data.scene,
                         data.discrete,
                         opacity,
-                        show_gridlines,
-                        gridline_width,
                         show_dielectric_cells,
+                        dielectric_color_mode,
                         show_conductor_cells,
+                        mirror,
+                        dark_mode,
+                        &to_screen,
+                    );
+                }
+                Layer2d::Mesh {
+                    opacity,
+                    line_width,
+                    ..
+                } => {
+                    draw_mesh_gridlines(
+                        &painter,
+                        rect,
+                        data.discrete,
+                        opacity,
+                        line_width,
                         mirror,
                         vp,
                         &to_screen,
@@ -871,6 +923,11 @@ impl Viewport2d {
         // Colorbar HUD plate (top-right, theme-aware)
         if let Some((v_min, v_max, cmap, comp)) = colorbar_info {
             draw_colorbar(&painter, rect, v_min, v_max, cmap, comp, coord, vp);
+        }
+
+        // Screen-anchored 2D axis indicator (bottom-left, matching 3D visualiser triad)
+        if self.show_axis_indicator {
+            draw_axis_indicator(&painter, rect, coord, vp);
         }
 
         // 1 px viewport border matching SceneViewport::render_canvas
@@ -1088,30 +1145,31 @@ fn paint_shape_2d(
 }
 
 // =============================================================================
-// Layer 2: Meshed Geometry (Graded mesh lines + optional discretized cells)
+// Layer 2: Meshed Geometry (Rasterised dielectric and copper/conductor cells)
 // =============================================================================
 
 #[allow(clippy::too_many_arguments)]
 fn draw_meshed_geometry(
     painter: &egui::Painter,
     clip: Rect,
+    scene: Option<&ContinuousScene2d>,
     discrete: &DiscreteScene2d,
     opacity: f32,
-    show_gridlines: bool,
-    gridline_width: f32,
     show_dielectric_cells: bool,
+    dielectric_color_mode: DielectricColorMode,
     show_conductor_cells: bool,
     mirror: bool,
-    vp: &ViewportPalette,
+    dark_mode: bool,
     to_screen: &impl Fn(f64, f64) -> Pos2,
 ) {
     let grid = discrete.grid();
     let nx = grid.nx();
     let ny = grid.ny();
 
-    // Optional discretized cell ε_r fill
+    // Rasterised dielectric cells
     if show_dielectric_cells {
-        let cell_a = (opacity * 0.45 * 255.0).round().clamp(0.0, 255.0) as u8;
+        let use_material = dielectric_color_mode == DielectricColorMode::Material && scene.is_some();
+        let tint_alpha = (opacity * 0.65 * 255.0).round().clamp(0.0, 255.0) as u8;
         for j in 0..ny {
             let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
             let sy1 = to_screen(0.0, grid.node_y(j)).y;
@@ -1119,11 +1177,103 @@ fn draw_meshed_geometry(
                 continue;
             }
             for i in 0..nx {
-                let er = discrete.cell_eps_r(i, j);
-                if er <= 1.05 {
-                    continue;
+                let color = if use_material {
+                    let mat_id = discrete.cell_material(i, j);
+                    let Some(mat) = scene.and_then(|s| s.material(mat_id)) else {
+                        continue;
+                    };
+                    if !mat.visual.visible {
+                        continue;
+                    }
+                    let [r, g, b, a] = mat.visual.color;
+                    let alpha = (a * opacity * 255.0).round().clamp(0.0, 255.0) as u8;
+                    if alpha == 0 {
+                        continue;
+                    }
+                    Color32::from_rgba_unmultiplied(
+                        (r.clamp(0.0, 1.0) * 255.0) as u8,
+                        (g.clamp(0.0, 1.0) * 255.0) as u8,
+                        (b.clamp(0.0, 1.0) * 255.0) as u8,
+                        alpha,
+                    )
+                } else {
+                    let er = discrete.cell_eps_r(i, j);
+                    if er <= 1.05 {
+                        continue;
+                    }
+                    dielectric_tint(er, tint_alpha)
+                };
+
+                let x0 = grid.node_x(i);
+                let x1 = grid.node_x(i + 1);
+                let r1 = Rect::from_min_max(
+                    Pos2::new(to_screen(x0, 0.0).x, sy0),
+                    Pos2::new(to_screen(x1, 0.0).x, sy1),
+                );
+                if r1.right() >= clip.left() && r1.left() <= clip.right() {
+                    painter.rect_filled(r1, 0.0, color);
                 }
-                let c = dielectric_tint(er, cell_a);
+                if mirror {
+                    let r2 = Rect::from_min_max(
+                        Pos2::new(to_screen(-x1, 0.0).x, sy0),
+                        Pos2::new(to_screen(-x0, 0.0).x, sy1),
+                    );
+                    if r2.right() >= clip.left() && r2.left() <= clip.right() {
+                        painter.rect_filled(r2, 0.0, color);
+                    }
+                }
+            }
+        }
+    }
+
+    // Rasterised copper / conductor cells and edges
+    if show_conductor_cells {
+        draw_conductors(painter, clip, discrete, opacity, mirror, dark_mode, to_screen);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_conductors(
+    painter: &egui::Painter,
+    clip: Rect,
+    discrete: &DiscreteScene2d,
+    opacity: f32,
+    mirror: bool,
+    dark_mode: bool,
+    to_screen: &impl Fn(f64, f64) -> Pos2,
+) {
+    let grid = discrete.grid();
+    let nx = grid.nx();
+    let ny = grid.ny();
+    let alpha = (opacity * 235.0).round().clamp(0.0, 255.0) as u8;
+    let themed_net_color = |net_idx: usize| -> Color32 {
+        let c = net_color(net_idx);
+        let c = if dark_mode {
+            c
+        } else {
+            c.lerp_to_gamma(Color32::BLACK, 0.15)
+        };
+        ui::with_alpha(c, alpha)
+    };
+
+    // 1. Filled conductor cells (all 4 corner nodes belong to the same net)
+    for j in 0..ny {
+        let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
+        let sy1 = to_screen(0.0, grid.node_y(j)).y;
+        if sy1 < clip.top() || sy0 > clip.bottom() {
+            continue;
+        }
+        for i in 0..nx {
+            let n00 = discrete.node_net(i, j);
+            let n10 = discrete.node_net(i + 1, j);
+            let n01 = discrete.node_net(i, j + 1);
+            let n11 = discrete.node_net(i + 1, j + 1);
+            if let Some(net) = n00
+                && n10 == Some(net)
+                && n01 == Some(net)
+                && n11 == Some(net)
+            {
+                let c = themed_net_color(net.index());
                 let x0 = grid.node_x(i);
                 let x1 = grid.node_x(i + 1);
                 let r1 = Rect::from_min_max(
@@ -1146,111 +1296,114 @@ fn draw_meshed_geometry(
         }
     }
 
-    // Optional snapped conductor cells & edges
-    if show_conductor_cells {
-        draw_conductors(painter, clip, discrete, opacity, mirror, to_screen);
-    }
+    // 2. Thin / boundary conductor segments (horizontal + vertical) and isolated nodes
+    for net_idx in 0..discrete.num_nets() {
+        let net_id = electrostatic_2d::NetId(net_idx as u32);
+        let col = themed_net_color(net_idx);
+        let stroke = Stroke::new(2.0, col);
+        for &(i, j) in discrete.net_nodes(net_id) {
+            let x = grid.node_x(i);
+            let y = grid.node_y(j);
+            let p0 = to_screen(x, y);
+            let mut has_neighbor = false;
 
-    // Graded mesh gridlines (ON by default, theme-aware via ViewportPalette::guide)
-    if show_gridlines {
-        let base_a = vp.guide.a() as f32;
-        let a = (base_a * opacity * 1.4).round().clamp(12.0, 220.0) as u8;
-        let stroke = Stroke::new(gridline_width, ui::with_alpha(vp.guide, a));
-
-        let x_lo = if mirror {
-            -grid.node_x(nx)
-        } else {
-            grid.node_x(0)
-        };
-        let x_hi = grid.node_x(nx);
-        let top_y = to_screen(0.0, grid.node_y(ny)).y;
-        let bot_y = to_screen(0.0, grid.node_y(0)).y;
-        let left_x = to_screen(x_lo, 0.0).x;
-        let right_x = to_screen(x_hi, 0.0).x;
-
-        for &x in grid.x_lines() {
-            let sx = to_screen(x, 0.0).x;
-            if sx >= clip.left() && sx <= clip.right() {
-                painter.line_segment([Pos2::new(sx, top_y), Pos2::new(sx, bot_y)], stroke);
-            }
-            if mirror && x > 0.0 {
-                let sx_m = to_screen(-x, 0.0).x;
-                if sx_m >= clip.left() && sx_m <= clip.right() {
-                    painter.line_segment([Pos2::new(sx_m, top_y), Pos2::new(sx_m, bot_y)], stroke);
+            if i < nx && discrete.node_net(i + 1, j) == Some(net_id) {
+                has_neighbor = true;
+                let p1 = to_screen(grid.node_x(i + 1), y);
+                if Rect::from_two_pos(p0, p1).intersects(clip) {
+                    painter.line_segment([p0, p1], stroke);
+                }
+                if mirror {
+                    let m0 = to_screen(-x, y);
+                    let m1 = to_screen(-grid.node_x(i + 1), y);
+                    if Rect::from_two_pos(m0, m1).intersects(clip) {
+                        painter.line_segment([m0, m1], stroke);
+                    }
                 }
             }
-        }
-        for &y in grid.y_lines() {
-            let sy = to_screen(0.0, y).y;
-            if sy >= clip.top() && sy <= clip.bottom() {
-                painter.line_segment([Pos2::new(left_x, sy), Pos2::new(right_x, sy)], stroke);
+            if j < ny && discrete.node_net(i, j + 1) == Some(net_id) {
+                has_neighbor = true;
+                let p1 = to_screen(x, grid.node_y(j + 1));
+                if Rect::from_two_pos(p0, p1).intersects(clip) {
+                    painter.line_segment([p0, p1], stroke);
+                }
+                if mirror {
+                    let m0 = to_screen(-x, y);
+                    let m1 = to_screen(-x, grid.node_y(j + 1));
+                    if Rect::from_two_pos(m0, m1).intersects(clip) {
+                        painter.line_segment([m0, m1], stroke);
+                    }
+                }
+            }
+            if !has_neighbor {
+                let left_same = i > 0 && discrete.node_net(i - 1, j) == Some(net_id);
+                let down_same = j > 0 && discrete.node_net(i, j - 1) == Some(net_id);
+                if !left_same && !down_same {
+                    if clip.contains(p0) {
+                        painter.circle_filled(p0, 2.0, col);
+                    }
+                    if mirror {
+                        let m0 = to_screen(-x, y);
+                        if clip.contains(m0) {
+                            painter.circle_filled(m0, 2.0, col);
+                        }
+                    }
+                }
             }
         }
     }
 }
 
-fn draw_conductors(
+// =============================================================================
+// Layer 3: Mesh (Graded finite-volume gridlines)
+// =============================================================================
+
+#[allow(clippy::too_many_arguments)]
+fn draw_mesh_gridlines(
     painter: &egui::Painter,
     clip: Rect,
     discrete: &DiscreteScene2d,
     opacity: f32,
+    gridline_width: f32,
     mirror: bool,
+    vp: &ViewportPalette,
     to_screen: &impl Fn(f64, f64) -> Pos2,
 ) {
     let grid = discrete.grid();
     let nx = grid.nx();
     let ny = grid.ny();
-    let alpha = (opacity * 230.0).round().clamp(0.0, 255.0) as u8;
 
-    for j in 0..ny {
-        let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
-        let sy1 = to_screen(0.0, grid.node_y(j)).y;
-        if sy1 < clip.top() || sy0 > clip.bottom() {
-            continue;
+    let base_a = vp.guide.a() as f32;
+    let a = (base_a * opacity * 1.4).round().clamp(12.0, 220.0) as u8;
+    let stroke = Stroke::new(gridline_width, ui::with_alpha(vp.guide, a));
+
+    let x_lo = if mirror {
+        -grid.node_x(nx)
+    } else {
+        grid.node_x(0)
+    };
+    let x_hi = grid.node_x(nx);
+    let top_y = to_screen(0.0, grid.node_y(ny)).y;
+    let bot_y = to_screen(0.0, grid.node_y(0)).y;
+    let left_x = to_screen(x_lo, 0.0).x;
+    let right_x = to_screen(x_hi, 0.0).x;
+
+    for &x in grid.x_lines() {
+        let sx = to_screen(x, 0.0).x;
+        if sx >= clip.left() && sx <= clip.right() {
+            painter.line_segment([Pos2::new(sx, top_y), Pos2::new(sx, bot_y)], stroke);
         }
-        for i in 0..nx {
-            let n00 = discrete.node_net(i, j);
-            let n10 = discrete.node_net(i + 1, j);
-            let n01 = discrete.node_net(i, j + 1);
-            let n11 = discrete.node_net(i + 1, j + 1);
-            if let Some(net) = n00
-                && n10 == Some(net)
-                && n01 == Some(net)
-                && n11 == Some(net)
-            {
-                let c = ui::with_alpha(net_color(net.index()), alpha);
-                let x0 = grid.node_x(i);
-                let x1 = grid.node_x(i + 1);
-                let r1 = Rect::from_min_max(
-                    Pos2::new(to_screen(x0, 0.0).x, sy0),
-                    Pos2::new(to_screen(x1, 0.0).x, sy1),
-                );
-                painter.rect_filled(r1, 0.0, c);
-                if mirror {
-                    let r2 = Rect::from_min_max(
-                        Pos2::new(to_screen(-x1, 0.0).x, sy0),
-                        Pos2::new(to_screen(-x0, 0.0).x, sy1),
-                    );
-                    painter.rect_filled(r2, 0.0, c);
-                }
+        if mirror && x > 0.0 {
+            let sx_m = to_screen(-x, 0.0).x;
+            if sx_m >= clip.left() && sx_m <= clip.right() {
+                painter.line_segment([Pos2::new(sx_m, top_y), Pos2::new(sx_m, bot_y)], stroke);
             }
         }
     }
-
-    for net_idx in 0..discrete.num_nets() {
-        let net_id = electrostatic_2d::NetId(net_idx as u32);
-        let stroke = Stroke::new(2.0, ui::with_alpha(net_color(net_idx), alpha));
-        for &(i, j) in discrete.net_nodes(net_id) {
-            if i < nx && discrete.node_net(i + 1, j) == Some(net_id) {
-                let p0 = to_screen(grid.node_x(i), grid.node_y(j));
-                let p1 = to_screen(grid.node_x(i + 1), grid.node_y(j));
-                painter.line_segment([p0, p1], stroke);
-                if mirror {
-                    let m0 = to_screen(-grid.node_x(i), grid.node_y(j));
-                    let m1 = to_screen(-grid.node_x(i + 1), grid.node_y(j));
-                    painter.line_segment([m0, m1], stroke);
-                }
-            }
+    for &y in grid.y_lines() {
+        let sy = to_screen(0.0, y).y;
+        if sy >= clip.top() && sy <= clip.bottom() {
+            painter.line_segment([Pos2::new(left_x, sy), Pos2::new(right_x, sy)], stroke);
         }
     }
 }
@@ -1507,6 +1660,66 @@ fn draw_colorbar(
     );
 }
 
+// =============================================================================
+// Theme-aware 2D Axis Indicator HUD (bottom-left, matching 3D triad)
+// =============================================================================
+
+fn draw_axis_indicator(
+    painter: &egui::Painter,
+    rect: Rect,
+    coord: CoordSystem2d,
+    vp: &ViewportPalette,
+) {
+    if rect.width() < 96.0 || rect.height() < 96.0 {
+        return;
+    }
+
+    let center = Pos2::new(rect.left() + 44.0, rect.bottom() - 44.0);
+    let bg_radius = 34.0;
+    painter.circle(
+        center,
+        bg_radius,
+        vp.plate,
+        Stroke::new(1.0, vp.plate_border),
+    );
+
+    let (h_label, h_color, v_label, v_color) = match coord {
+        CoordSystem2d::Cartesian => ("X", vp.axis_x, "Y", vp.axis_y),
+        CoordSystem2d::Cylindrical => ("r", vp.axis_x, "z", vp.axis_z),
+    };
+
+    let origin = center + Vec2::new(-10.0, 10.0);
+    let arm_len = 22.0_f32;
+    let label_offset = 9.0_f32;
+    let font = FontId::monospace(10.5);
+
+    // Horizontal axis (+X / +r)
+    let h_tip = origin + Vec2::new(arm_len, 0.0);
+    painter.line_segment([origin, h_tip], Stroke::new(2.0, h_color));
+    painter.circle_filled(h_tip, 2.5, h_color);
+    painter.text(
+        h_tip + Vec2::new(label_offset, 0.0),
+        Align2::CENTER_CENTER,
+        h_label,
+        font.clone(),
+        h_color,
+    );
+
+    // Vertical axis (+Y / +z)
+    let v_tip = origin + Vec2::new(0.0, -arm_len);
+    painter.line_segment([origin, v_tip], Stroke::new(2.0, v_color));
+    painter.circle_filled(v_tip, 2.5, v_color);
+    painter.text(
+        v_tip + Vec2::new(0.0, -label_offset),
+        Align2::CENTER_CENTER,
+        v_label,
+        font,
+        v_color,
+    );
+
+    painter.circle_filled(origin, 2.2, vp.text_muted);
+}
+
 fn sample_cell_field(sol: &Solution2d, i: usize, j: usize, comp: FieldComponent2d) -> f64 {
     match comp {
         FieldComponent2d::Voltage => {
@@ -1602,4 +1815,43 @@ fn net_color(idx: usize) -> Color32 {
         Color32::from_rgb(251, 146, 60), // orange
     ];
     PALETTE[idx % PALETTE.len()]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_layer_stack_separates_meshed_geometry_and_mesh() {
+        let vp = Viewport2d::default();
+        let names: Vec<&'static str> = vp.layers.iter().map(Layer2d::name).collect();
+        assert_eq!(
+            names,
+            vec![
+                "Analytical Geometry",
+                "Meshed Geometry",
+                "Mesh",
+                "Voltage / Electric Scalar",
+                "Electric Field Vectors",
+            ]
+        );
+        assert!(vp.layers[0].visible(), "Analytical Geometry should default ON");
+        assert!(!vp.layers[1].visible(), "Meshed Geometry should default OFF");
+        assert!(vp.layers[2].visible(), "Mesh should default ON");
+        assert!(vp.show_axis_indicator, "Axis indicator should default ON");
+
+        match vp.layers[1] {
+            Layer2d::MeshedGeometry {
+                show_dielectric_cells,
+                dielectric_color_mode,
+                show_conductor_cells,
+                ..
+            } => {
+                assert!(show_dielectric_cells);
+                assert_eq!(dielectric_color_mode, DielectricColorMode::Material);
+                assert!(show_conductor_cells);
+            }
+            _ => panic!("layer 1 must be MeshedGeometry"),
+        }
+    }
 }
