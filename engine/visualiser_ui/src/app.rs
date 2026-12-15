@@ -272,8 +272,8 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     /// Every tab on offer this frame, in every view: the page's own tabs, then the shell's
-    /// workbench tabs: Setup (when an overlay exists), Geometry (when a declared scene is
-    /// attached), and always the 3D scene's Layers.
+    /// workbench tabs: Setup (when an overlay exists), always the 3D scene's Layers, and
+    /// Geometry (when a declared scene is attached).
     pub fn tabs(&self) -> Vec<TabSpec> {
         let mut tabs = self.driver.tabs();
         if self.driver.scene_overlay().is_some() {

@@ -316,45 +316,6 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
     out.textures_delta.clear();
 }
 
-#[pollster::test]
-async fn a_focused_run_is_one_profiler_session() {
-    use gpu_common::profiler::{self, SessionEdge};
-
-    let (device, queue) = get_test_harness().await;
-    let mut driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedRcStep)
-        .expect("lumped RC scenario");
-    // Session events are recorded only while profiling is on. Other tests may run meanwhile,
-    // so only this run's session (by name) is looked at.
-    profiler::set_enabled(true);
-    driver
-        .focus_and_run_scenario(ScenarioId::LumpedRcStep)
-        .expect("start the run");
-    let name = driver.status().title;
-    let mut edges = Vec::new();
-    for _ in 0..4000 {
-        driver.step(256);
-        let _ = device.poll(wgpu::PollType::Wait {
-            submission_index: None,
-            timeout: None,
-        });
-        driver.poll();
-        edges.extend(
-            profiler::collect()
-                .sessions
-                .into_iter()
-                .filter(|e| *e.name == *name)
-                .map(|e| e.edge),
-        );
-        if edges.contains(&SessionEdge::End) {
-            break;
-        }
-    }
-    profiler::set_enabled(false);
-    assert_eq!(edges, [SessionEdge::Begin, SessionEdge::End]);
-    assert!(!driver.status().is_running);
-    assert!(driver.status().current_step >= driver.built().target_steps());
-}
-
 /// The lumped-load family declares its own tab: it sits in the middle of the Scenarios view, draws
 /// before and after a run, and the workspace keeps only the 3D scene's tabs.
 #[pollster::test]

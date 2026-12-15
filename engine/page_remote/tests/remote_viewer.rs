@@ -292,14 +292,16 @@ async fn remote_viewer_shows_attached_scene_geometry_and_drops_it_on_swap() {
             .is_some_and(|g| std::sync::Arc::ptr_eq(g, &geometry))
     );
 
-    assert!(ui_app.show_inspector());
+    assert!(!ui_app.show_inspector());
     let left: Vec<TabId> = ui_app
         .tabs()
         .iter()
         .filter(|t| t.view == ViewId::WORKBENCH && t.dock == Dock::Left)
         .map(|t| t.id)
         .collect();
-    assert_eq!(left, [TabId::GEOMETRY, TabId::LAYERS]);
+    assert_eq!(left, [TabId::LAYERS, TabId::GEOMETRY]);
+    ui_app.set_show_inspector(true);
+    assert!(ui_app.show_inspector());
 
     assert_eq!(ui_app.camera_view(), Some(CameraView::Iso));
     ui_app.snap_camera(CameraView::Axis(Axis3D::X));
