@@ -1051,7 +1051,6 @@ impl ViaTop2dDriver {
         let fmt_opt = |v: Option<f64>, f: fn(f64) -> String| v.map_or_else(dash, f);
 
         let res = self.results.as_ref().filter(|r| r.is_differential() == is_diff);
-        let analytic_ref = res.and_then(|r| r.analytics);
 
         let mut rows = Vec::new();
         if is_diff {
@@ -1102,10 +1101,6 @@ impl ViaTop2dDriver {
         rows.push((
             "Effective Er".to_owned(),
             fmt_opt(eps, |e| format!("{e:.3}")),
-        ));
-        rows.push((
-            "2D Analytical Ref".to_owned(),
-            analytic_ref.map_or_else(dash, |a| format!("{:.2} Ω", a.nominal_z_ohms())),
         ));
         rows
     }
@@ -1246,7 +1241,7 @@ impl ViaTop2dDriver {
                 .iter()
                 .map(|&[x, y]| [to_x(x), y])
                 .collect();
-            series.push(PlotSeries::dashed("2D Analytical", analytic));
+            series.push(PlotSeries::dashed("Approx. (2D BEM)", analytic));
         }
 
         let x_label = if x_unit.is_empty() {
@@ -1391,7 +1386,7 @@ impl ViaTop2dDriver {
                             && let Some(spec) = &self.search_spec_snapshot
                         {
                             ui.weak(format!(
-                                "Analytical warm-start: {} = {} → {:.2} Ω",
+                                "Approx. warm-start: {} = {} → {:.2} Ω",
                                 spec.param.label(),
                                 format_param_val(spec.param, a.param_value, self.unit),
                                 a.target_value,

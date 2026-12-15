@@ -28,7 +28,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    AnalyticalSolveResult2d, CoplanarGuard2d, LineAnalytics2d, Monotonicity,
+    AnalyticalSolveResult2d, CoplanarGuard2d, Monotonicity,
     ParametricSearchSpec2d, SearchParam2d, SearchPoint2d, SearchStatus, SearchTarget2d,
     SignalTopology2d, TransmissionLine2dConfig, TransmissionLine2dResults,
     TransmissionLine2dRunner, WeightedBinarySearch, build_2d_search, solve_analytical_2d,
@@ -1210,10 +1210,10 @@ impl TransmissionLine2dDriver {
                         ("Solving...", false)
                     } else if !dirty {
                         ("2D Solver", false)
-                    } else if self.draft_config.analytics().is_some() {
-                        ("Outdated — Analytical", true)
+                    } else if self.results.is_none() {
+                        ("Not calculated", true)
                     } else {
-                        ("Outdated — Solve Required", true)
+                        ("Outdated", true)
                     };
                     if warn_badge {
                         ui.colored_label(
@@ -1267,19 +1267,6 @@ impl TransmissionLine2dDriver {
                         ui.add_space(4.0);
                     }
                 });
-
-            if let Some(ref_solve) = self.analytical_reference
-                && let Some(spec) = &self.search_spec_snapshot
-            {
-                ui.separator();
-                ui.weak(format!(
-                    "Theory ref: {} = {} → {:.2} {}",
-                    spec.param.label(&self.draft_config),
-                    format_param_val(spec.param, ref_solve.param_value, self.unit),
-                    ref_solve.target_value,
-                    spec.target.unit()
-                ));
-            }
 
             if let Some(err) = &self.last_error {
                 ui.add_space(4.0);
@@ -1342,17 +1329,17 @@ impl TransmissionLine2dDriver {
             },
         ));
 
-        let use_2d = !self.is_dirty() && self.results.is_some();
-        let analytics = self.draft_config.analytics().and_then(Result::ok);
+        let res = self
+            .results
+            .as_ref()
+            .filter(|r| r.z_diff_ohms().is_some() == is_diff);
 
         let delay_ps_cm = |eps: f64| -> f64 { (eps.max(1.0).sqrt() / C0_SI) * 1e10 };
         let ind_nh_cm = |z: f64, eps: f64| -> f64 { (z * eps.max(1.0).sqrt() / C0_SI) * 1e7 };
         let cap_pf_cm = |z: f64, eps: f64| -> f64 { (eps.max(1.0).sqrt() / (z * C0_SI)) * 1e10 };
 
         if !is_diff {
-            let (z0, eps, c_pf_cm, l_nh_cm) = if use_2d
-                && let Some(res) = &self.results
-            {
+            let (z0, eps, c_pf_cm, l_nh_cm) = if let Some(res) = res {
                 (
                     res.z0_ohms(),
                     res.eps_eff(),
@@ -1360,30 +1347,13 @@ impl TransmissionLine2dDriver {
                     res.l_nh_per_m().map(|v| v * 1e-2),
                 )
             } else {
-                match analytics {
-                    Some(LineAnalytics2d::Microstrip(m)) => (
-                        Some(m.z0_ohms),
-                        Some(m.eps_eff),
-                        Some(cap_pf_cm(m.z0_ohms, m.eps_eff)),
-                        Some(ind_nh_cm(m.z0_ohms, m.eps_eff)),
-                    ),
-                    Some(LineAnalytics2d::Stripline(s)) => (
-                        Some(s.z0_ohms),
-                        Some(s.eps_eff),
-                        Some(cap_pf_cm(s.z0_ohms, s.eps_eff)),
-                        Some(ind_nh_cm(s.z0_ohms, s.eps_eff)),
-                    ),
-                    _ => (None, None, None, None),
-                }
+                (None, None, None, None)
             };
 
             rows.push((
                 "Impedance (Z0)".to_owned(),
                 z0.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
             ));
-            if use_2d && let Some(a_z0) = analytics.map(|a| a.nominal_z0_ohms()) {
-                rows.push(("Analytical Z0".to_owned(), format!("{a_z0:.2} Ω")));
-            }
             rows.push((
                 "Propagation Delay".to_owned(),
                 eps.map_or("—".to_owned(), |e| format!("{:.2} ps/cm", delay_ps_cm(e))),
@@ -1401,9 +1371,7 @@ impl TransmissionLine2dDriver {
                 eps.map_or("—".to_owned(), |e| format!("{e:.4}")),
             ));
         } else {
-            let (z_diff, z_comm, z0o, z0e, k, eps_o, eps_e) = if use_2d
-                && let Some(res) = &self.results
-            {
+            let (z_diff, z_comm, z0o, z0e, k, eps_o, eps_e) = if let Some(res) = res {
                 (
                     res.z_diff_ohms(),
                     res.z_comm_ohms(),
@@ -1414,36 +1382,13 @@ impl TransmissionLine2dDriver {
                     res.eps_eff_even(),
                 )
             } else {
-                match analytics {
-                    Some(LineAnalytics2d::CoupledMicrostrip(m)) => (
-                        Some(m.z_diff_ohms),
-                        Some(m.z_common_ohms),
-                        Some(m.z0_odd_ohms),
-                        Some(m.z0_even_ohms),
-                        Some(m.coupling_k),
-                        Some(m.eps_eff_odd),
-                        Some(m.eps_eff_even),
-                    ),
-                    Some(LineAnalytics2d::CoupledStripline(s)) => (
-                        Some(s.z_diff_ohms),
-                        Some(s.z_common_ohms),
-                        Some(s.z0_odd_ohms),
-                        Some(s.z0_even_ohms),
-                        Some(s.coupling_k),
-                        Some(s.eps_eff),
-                        Some(s.eps_eff),
-                    ),
-                    _ => (None, None, None, None, None, None, None),
-                }
+                (None, None, None, None, None, None, None)
             };
 
             rows.push((
                 "Diff Impedance".to_owned(),
                 z_diff.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
             ));
-            if use_2d && let Some(a_zd) = analytics.map(|a| a.nominal_z0_ohms()) {
-                rows.push(("Analytical Z_diff".to_owned(), format!("{a_zd:.2} Ω")));
-            }
             rows.push((
                 "Coupling Coefficient".to_owned(),
                 k.map_or("—".to_owned(), |v| format!("{:.2} %", 100.0 * v)),
@@ -1490,7 +1435,7 @@ impl TransmissionLine2dDriver {
             ));
         }
 
-        if use_2d && let Some(res) = &self.results {
+        if let Some(res) = res {
             rows.push((
                 "Worker Time".to_owned(),
                 format!("{:.2} ms", res.profile.total_ns as f64 * 1e-6),
@@ -1549,7 +1494,7 @@ impl TransmissionLine2dDriver {
             }
         }
         if analytic_curve.len() >= 2 {
-            series.push(PlotSeries::dashed("Analytical Reference", analytic_curve));
+            series.push(PlotSeries::dashed("Approx. (Analytical)", analytic_curve));
         }
 
         series.push(PlotSeries::dashed(
@@ -1753,7 +1698,7 @@ impl TransmissionLine2dDriver {
                                     valid,
                                     egui::Button::new(ui::icon_text(
                                         icons::ICON_SEARCH,
-                                        "Search (Theory + 2D)",
+                                        "Run Search",
                                     )),
                                 )
                                 .clicked()
@@ -1767,7 +1712,7 @@ impl TransmissionLine2dDriver {
                         && let Some(spec) = &self.search_spec_snapshot
                     {
                         ui.weak(format!(
-                            "Analytical reference: {} = {} → {:.2} {}",
+                            "Approx. warm-start: {} = {} → {:.2} {}",
                             spec.param.label(&self.draft_config),
                             format_param_val(spec.param, ref_solve.param_value, self.unit),
                             ref_solve.target_value,

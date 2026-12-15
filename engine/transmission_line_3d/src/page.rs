@@ -820,7 +820,7 @@ impl TransmissionLine3dDriver {
             }
         }
         if analytic_curve.len() >= 2 {
-            series.push(PlotSeries::dashed("Analytical Reference", analytic_curve));
+            series.push(PlotSeries::dashed("Approx. (Analytical)", analytic_curve));
         }
 
         series.push(PlotSeries::dashed(
@@ -1825,7 +1825,7 @@ impl TransmissionLine3dDriver {
                     {
                         "3D FDTD"
                     } else if self.draft_config.analytics().is_some() {
-                        "Analytical"
+                        "Approx. (Analytical)"
                     } else {
                         "FDTD Required"
                     };
@@ -1875,7 +1875,7 @@ impl TransmissionLine3dDriver {
             {
                 ui.separator();
                 ui.weak(format!(
-                    "Theory ref: {} = {} → {:.2} {}",
+                    "Approx. warm-start: {} = {} → {:.2} {}",
                     spec.param.label(&self.draft_config),
                     format_param_val(spec.param, ref_solve.param_value, self.unit),
                     ref_solve.target_value,
@@ -1988,14 +1988,21 @@ impl TransmissionLine3dDriver {
                 }
             };
 
+            let z0_label = if use_fdtd {
+                "Impedance (Z0)"
+            } else if z0.is_some() {
+                "Approx. Z0 (Analytical)"
+            } else {
+                "Impedance (Z0)"
+            };
             rows.push((
-                "Impedance (Z0)".to_owned(),
+                z0_label.to_owned(),
                 z0.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
             ));
             if use_fdtd
                 && let Some(a_z0) = analytics.map(|a| a.nominal_z0_ohms())
             {
-                rows.push(("Analytical Z0".to_owned(), format!("{a_z0:.2} Ω")));
+                rows.push(("Approx. Z0 (Analytical)".to_owned(), format!("{a_z0:.2} Ω")));
             }
             rows.push((
                 "Propagation Delay".to_owned(),
@@ -2062,8 +2069,15 @@ impl TransmissionLine3dDriver {
                 }
             };
 
+            let z_diff_label = if use_fdtd {
+                "Diff Impedance"
+            } else if z_diff.is_some() {
+                "Approx. Z_diff (Analytical)"
+            } else {
+                "Diff Impedance"
+            };
             rows.push((
-                "Diff Impedance".to_owned(),
+                z_diff_label.to_owned(),
                 z_diff.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
             ));
             rows.push((
@@ -2347,7 +2361,7 @@ impl TransmissionLine3dDriver {
                         && let Some(spec) = &self.search_spec_snapshot
                     {
                         ui.weak(format!(
-                            "Analytical reference: {} = {} → {:.2} {}",
+                            "Approx. warm-start: {} = {} → {:.2} {}",
                             spec.param.label(&self.draft_config),
                             format_param_val(spec.param, ref_solve.param_value, self.unit),
                             ref_solve.target_value,

@@ -662,10 +662,10 @@ impl Via3dDriver {
                 via_z.curve_ghz_ohms.clone(),
             )];
             if let Some(z2d) = via_z.theory_2d_ohms {
-                series.push(PlotSeries::dashed("2D solve", flat(z2d)));
+                series.push(PlotSeries::dashed("Approx. (2D BEM)", flat(z2d)));
             }
             if let Some(zcf) = via_z.theory_closed_form_ohms {
-                series.push(PlotSeries::dashed("Closed form", flat(zcf)));
+                series.push(PlotSeries::dashed("Approx. (Closed form)", flat(zcf)));
             }
             plots.push(PlotData {
                 title: "Via impedance Z0(f)".to_owned(),
@@ -740,7 +740,7 @@ impl Via3dDriver {
                 .iter()
                 .map(|&[x, y]| [to_display_x(x), y])
                 .collect();
-            series.push(PlotSeries::dashed("2D Coax Solve", analytic_curve));
+            series.push(PlotSeries::dashed("Approx. (2D BEM)", analytic_curve));
         }
 
         series.push(PlotSeries::dashed(
@@ -1717,10 +1717,10 @@ impl Via3dDriver {
                         && self.draft_config == self.active_config
                     {
                         "3D FDTD"
-                    } else if self.draft_config.is_differential() {
-                        "2D Diff Solve"
-                    } else if self.draft_config.stitching.is_some() {
-                        "2D Coax Solve"
+                    } else if self.draft_config.is_differential()
+                        || self.draft_config.stitching.is_some()
+                    {
+                        "Approx. (2D BEM)"
                     } else {
                         "FDTD Required"
                     };
@@ -1782,7 +1782,7 @@ impl Via3dDriver {
             {
                 ui.separator();
                 ui.weak(format!(
-                    "2D Coax ref: {} = {} → {:.2} Ω",
+                    "Approx. warm-start (2D BEM): {} = {} → {:.2} Ω",
                     spec.param.label(&self.draft_config),
                     format_param_val(spec.param, ref_solve.param_value, self.unit),
                     ref_solve.target_value,
@@ -1888,24 +1888,30 @@ impl Via3dDriver {
 
         match estimate_2d {
             CachedVia2dEstimate::Differential(Some(d)) => {
-                rows.push(("Via Core Zdiff (2D)".to_owned(), format!("{:.2} Ω", d.z_diff_ohms)));
+                rows.push((
+                    "Approx. Via Zdiff (2D BEM)".to_owned(),
+                    format!("{:.2} Ω", d.z_diff_ohms),
+                ));
                 if let Some(z0e) = d.z0_even_ohms {
                     rows.push((
-                        "Odd / Even Z0 (2D)".to_owned(),
+                        "Approx. Odd / Even Z0".to_owned(),
                         format!("{:.2} / {:.2} Ω", d.z0_odd_ohms, z0e),
                     ));
                 } else {
-                    rows.push(("Odd Mode Z0 (2D)".to_owned(), format!("{:.2} Ω", d.z0_odd_ohms)));
+                    rows.push((
+                        "Approx. Odd Mode Z0".to_owned(),
+                        format!("{:.2} Ω", d.z0_odd_ohms),
+                    ));
                 }
                 if let Some(zc) = d.z_common_ohms {
-                    rows.push(("Common Mode Z (2D)".to_owned(), format!("{zc:.2} Ω")));
+                    rows.push(("Approx. Common Mode Z".to_owned(), format!("{zc:.2} Ω")));
                 }
                 if let Some(k) = d.coupling_k {
-                    rows.push(("Coupling k (2D)".to_owned(), format!("{:.1} %", 100.0 * k)));
+                    rows.push(("Approx. Coupling k".to_owned(), format!("{:.1} %", 100.0 * k)));
                 }
             }
             CachedVia2dEstimate::SingleEnded(Some(z2d)) => {
-                rows.push(("Coax Cage Z0 (2D)".to_owned(), format!("{z2d:.2} Ω")));
+                rows.push(("Approx. Coax Z0 (2D BEM)".to_owned(), format!("{z2d:.2} Ω")));
             }
             _ => {}
         }
@@ -1954,7 +1960,7 @@ impl Via3dDriver {
         if is_diff {
             if let Some(Ok(cm)) = cfg.coupled_microstrip_analytics() {
                 rows.push((
-                    "Feed Pair Zdiff".to_owned(),
+                    "Approx. Feed Pair Zdiff".to_owned(),
                     format!("{:.2} Ω", cm.z_diff_ohms),
                 ));
             }
@@ -1969,7 +1975,10 @@ impl Via3dDriver {
                 ));
             }
         } else if let Ok(ms) = cfg.microstrip_analytics() {
-            rows.push(("Feed Microstrip Z0".to_owned(), format!("{:.2} Ω", ms.z0_ohms)));
+            rows.push((
+                "Approx. Feed Microstrip Z0".to_owned(),
+                format!("{:.2} Ω", ms.z0_ohms),
+            ));
         }
         if let Ok(w) = cfg.resolved_trace_width_m() {
             rows.push(("Feed Trace Width".to_owned(), self.unit.format(w)));
@@ -2212,7 +2221,7 @@ impl Via3dDriver {
                         && let Some(spec) = &self.search_spec_snapshot
                     {
                         ui.weak(format!(
-                            "2D Coax reference: {} = {} → {:.2} Ω",
+                            "Approx. warm-start (2D BEM): {} = {} → {:.2} Ω",
                             spec.param.label(&self.draft_config),
                             format_param_val(spec.param, ref_solve.param_value, self.unit),
                             ref_solve.target_value,
