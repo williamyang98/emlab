@@ -2732,7 +2732,7 @@ fn param_dielectric_er_row(
                 search_clicked = true;
             }
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.menu_button("▾", |ui| {
+            ui.menu_button(icons::ICON_ARROW_DROP_DOWN, |ui| {
                 ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
                 ui.separator();
                 for &p in &DielectricPreset::ALL {
@@ -2827,5 +2827,62 @@ mod tests {
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
+    }
+
+    #[pollster::test]
+    async fn calculator_and_search_tabs_render_and_bind_to_draft_config() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        use visualiser_ui::ui::theme;
+
+        let ctx = get_test_context().await;
+        let driver = TransmissionLine3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, (drv, tab): &mut (TransmissionLine3dDriver, TabId)| {
+                    let mut actions = Actions::default();
+                    egui::CentralPanel::default().show(ui, |ui| drv.tab_ui(*tab, ui, &mut actions));
+                },
+                (driver, CALCULATOR_TAB),
+            );
+        h.run();
+        assert!(!h.state().0.is_running, "must stay paused on mount");
+
+        // Toggle coplanar guard checkbox
+        h.get_by_label("Coplanar guard").click();
+        h.run();
+        assert!(h.state().0.draft_config.coplanar_guard.is_some());
+        h.state()
+            .0
+            .draft_config
+            .validate()
+            .expect("GCPW 3D config valid");
+
+        // Add top soldermask via stackup editor and verify signal_layer_index remapping
+        h.get_by_label("+ Top Mask").click();
+        h.run();
+        assert!(matches!(
+            h.state().0.draft_config.stackup.layers[0].kind,
+            pcb_stackup::StackupLayerKind::Dielectric {
+                kind: pcb_stackup::DielectricKind::SolderMask,
+                ..
+            }
+        ));
+        assert_eq!(h.state().0.draft_config.signal_layer_index, 1);
+        h.state()
+            .0
+            .draft_config
+            .validate()
+            .expect("masked 3D config valid");
+
+        // Smoke-render Parameter Search and Measurements tabs
+        h.state_mut().1 = SEARCH_TAB;
+        h.run();
+        h.state_mut().1 = PLOTS_TAB;
+        h.run();
     }
 }

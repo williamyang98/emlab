@@ -2093,3 +2093,125 @@ impl TransmissionLine2dPage {
         self.shell.ui(ui);
     }
 }
+
+#[cfg(test)]
+mod ui_tests {
+    use std::time::{Duration, Instant};
+
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    use visualiser_ui::ui::theme;
+
+    use super::*;
+
+    fn harness(driver: TransmissionLine2dDriver) -> Harness<'static, TransmissionLine2dDriver> {
+        Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut TransmissionLine2dDriver| {
+                    drv.poll(ui.ctx());
+                    egui::CentralPanel::default().show(ui, |ui| drv.page_ui(ui));
+                },
+                driver,
+            )
+    }
+
+    #[test]
+    fn mount_does_not_autostart_and_renders_all_tabs() {
+        let mut h = harness(TransmissionLine2dDriver::new());
+        h.run();
+        assert!(h.state().runner.is_none(), "must not auto-start solve on mount");
+        assert!(h.state().results.is_none());
+        assert!(h.state().active_search.is_none());
+
+        h.get_by_label_contains("Parameter Search").click();
+        h.run();
+        assert_eq!(h.state().sub_tab, PageSubTab::Search);
+
+        h.get_by_label("Calculator").click();
+        h.run();
+        assert_eq!(h.state().sub_tab, PageSubTab::Calculator);
+    }
+
+    #[test]
+    fn ui_controls_bind_to_draft_config_and_build_valid_scene() {
+        let mut h = harness(TransmissionLine2dDriver::new());
+        h.run();
+
+        // Toggle coplanar guard checkbox
+        h.get_by_label("Coplanar guard").click();
+        h.run();
+        assert!(h.state().draft_config.coplanar_guard.is_some());
+        h.state().draft_config.build().expect("GCPW scene builds");
+
+        // Toggle Trace Etch between Angle and Polar W2 modes
+        h.get_by_label("W2").click();
+        h.run();
+        assert!(matches!(
+            h.state().draft_config.trace_etch,
+            TraceEtch::TopWidthM(_)
+        ));
+        h.state().draft_config.build().expect("W2 mode scene builds");
+
+        h.get_by_label("Angle").click();
+        h.run();
+        assert!(matches!(
+            h.state().draft_config.trace_etch,
+            TraceEtch::AngleDeg(_)
+        ));
+        h.state()
+            .draft_config
+            .build()
+            .expect("Angle mode scene builds");
+
+        // Add top soldermask via stackup editor and verify signal_layer_index remapping
+        h.get_by_label("+ Top Mask").click();
+        h.run();
+        assert!(matches!(
+            h.state().draft_config.stackup.layers[0].kind,
+            pcb_stackup::StackupLayerKind::Dielectric {
+                kind: pcb_stackup::DielectricKind::SolderMask,
+                ..
+            }
+        ));
+        assert_eq!(h.state().draft_config.signal_layer_index, 1);
+        h.state()
+            .draft_config
+            .build()
+            .expect("masked scene builds cleanly");
+    }
+
+    #[test]
+    fn calculate_button_runs_solver_and_populates_impedance() {
+        let mut h = harness(TransmissionLine2dDriver::new());
+        h.run();
+
+        h.get_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_some_and(|l| l.contains("Calculate"))
+        })
+        .click();
+        h.run();
+        assert!(h.state().runner.is_some() || h.state().results.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while h.state().results.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+            h.step();
+        }
+
+        let res = h
+            .state()
+            .results
+            .as_ref()
+            .expect("Calculate should complete 2D solve");
+        let z0 = res.z0_ohms().expect("single-ended Z0 present");
+        assert!(
+            (40.0..=60.0).contains(&z0),
+            "default 50Ω microstrip Z0 out of range: {z0:.2}"
+        );
+        assert!(!h.state().is_dirty());
+    }
+}

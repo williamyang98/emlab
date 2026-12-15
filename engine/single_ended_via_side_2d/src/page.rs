@@ -2152,3 +2152,101 @@ impl SingleEndedVia2dPage {
         self.shell.ui(ui);
     }
 }
+
+#[cfg(test)]
+mod ui_tests {
+    use std::time::{Duration, Instant};
+
+    use egui_kittest::{Harness, kittest::Queryable as _};
+    use visualiser_ui::ui::theme;
+
+    use super::*;
+
+    fn harness(driver: SingleEndedVia2dDriver) -> Harness<'static, SingleEndedVia2dDriver> {
+        Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut SingleEndedVia2dDriver| {
+                    drv.poll(ui.ctx());
+                    egui::CentralPanel::default().show(ui, |ui| drv.page_ui(ui));
+                },
+                driver,
+            )
+    }
+
+    #[test]
+    fn mount_does_not_autostart_and_renders_all_tabs() {
+        let mut h = harness(SingleEndedVia2dDriver::new());
+        h.run();
+        assert!(h.state().runner.is_none(), "must not auto-start solve on mount");
+        assert!(h.state().results.is_none());
+        assert!(h.state().active_search.is_none());
+
+        h.get_by_label_contains("Parameter Search").click();
+        h.run();
+        assert_eq!(h.state().sub_tab, PageSubTab::Search);
+
+        h.get_by_label("Calculator").click();
+        h.run();
+        assert_eq!(h.state().sub_tab, PageSubTab::Calculator);
+    }
+
+    #[test]
+    fn stackup_edits_keep_copper_specs_synced_and_scene_valid() {
+        let mut h = harness(SingleEndedVia2dDriver::new());
+        h.run();
+        let initial_layers = h.state().draft_config.stackup.layers.len();
+
+        // Remove the top soldermask layer (visible at top of stackup list) and verify
+        // copper_specs stays synced and the cylindrical scene still validates & builds.
+        h.get_all_by_label("×").next().unwrap().click();
+        h.run();
+        assert_eq!(
+            h.state().draft_config.stackup.layers.len(),
+            initial_layers - 1
+        );
+        h.state()
+            .draft_config
+            .validate()
+            .expect("stackup edit keeps config valid");
+        h.state()
+            .draft_config
+            .build()
+            .expect("stackup edit builds valid cylindrical scene");
+    }
+
+    #[test]
+    fn calculate_button_runs_solver_and_populates_impedance() {
+        let mut h = harness(SingleEndedVia2dDriver::new());
+        h.run();
+
+        h.get_by(|n| {
+            n.role() == egui::accesskit::Role::Button
+                && n.label().is_some_and(|l| l.contains("Calculate"))
+        })
+        .click();
+        h.run();
+        assert!(h.state().runner.is_some() || h.state().results.is_some());
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        while h.state().results.is_none() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(15));
+            h.step();
+        }
+
+        let res = h
+            .state()
+            .results
+            .as_ref()
+            .expect("Calculate should complete 2D cylindrical solve");
+        assert!(
+            res.z0_ohms.is_finite() && (15.0..=150.0).contains(&res.z0_ohms),
+            "default via Z0 out of range: {:.2}",
+            res.z0_ohms
+        );
+        assert!(!h.state().is_dirty());
+    }
+}

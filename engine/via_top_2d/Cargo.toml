@@ -16,3 +16,6 @@ electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
 visualiser_ui = { path = "../visualiser_ui", optional = true }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }

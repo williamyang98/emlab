@@ -2580,7 +2580,7 @@ fn param_dielectric_er_row(
                 search_clicked = true;
             }
             ui.spacing_mut().item_spacing.x = 4.0;
-            ui.menu_button("▾", |ui| {
+            ui.menu_button(icons::ICON_ARROW_DROP_DOWN, |ui| {
                 ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
                 ui.separator();
                 for &p in &DielectricPreset::ALL {
@@ -2675,5 +2675,49 @@ mod tests {
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
+    }
+
+    #[pollster::test]
+    async fn calculator_and_search_tabs_render_cache_2d_bem_and_bind_to_draft_config() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        use visualiser_ui::ui::theme;
+
+        let ctx = get_test_context().await;
+        let driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, (drv, tab): &mut (Via3dDriver, TabId)| {
+                    let mut actions = Actions::default();
+                    egui::CentralPanel::default().show(ui, |ui| drv.tab_ui(*tab, ui, &mut actions));
+                },
+                (driver, CALCULATOR_TAB),
+            );
+        h.run();
+        assert!(!h.state().0.is_running, "must stay paused on mount");
+        assert!(
+            h.state().0.cached_2d_estimate.is_some(),
+            "2D BEM estimate should be cached after first Calculator render"
+        );
+
+        // Toggle ground stitching cage off via checkbox
+        h.get_by_label("Ground stitching via cage").click();
+        h.run();
+        assert!(h.state().0.draft_config.stitching.is_none());
+        h.state()
+            .0
+            .draft_config
+            .validate()
+            .expect("unstitched via 3D config valid");
+
+        // Smoke-render Parameter Search and Measurements tabs
+        h.state_mut().1 = SEARCH_TAB;
+        h.run();
+        h.state_mut().1 = PLOTS_TAB;
+        h.run();
     }
 }
