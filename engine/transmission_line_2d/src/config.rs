@@ -633,20 +633,94 @@ impl TransmissionLine2dConfig {
         };
 
         // 1. Dielectric layers across the board width (including prepreg/resin filling buried
-        //    copper signal layers when a dielectric layer sits directly above the signal layer).
+        //    copper signal layers when a dielectric layer sits directly above the signal layer,
+        //    and conformal tapered soldermask draping over surface signal traces).
         let mut diel_stripe = 0usize;
+        let t_cu = levels.y_sig_hi - levels.y_sig_lo;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
             if let StackupLayerKind::Dielectric {
                 epsilon_r, kind, ..
             } = layer.kind
             {
                 let (mut y0, y1) = levels.layer_spans[idx];
-                if idx + 1 == self.signal_layer_index && levels.y_sig_hi > levels.y_sig_lo {
-                    y0 = levels.y_sig_lo;
-                }
+                let covers_signal = idx + 1 == self.signal_layer_index && t_cu > 1e-12;
                 let stripe = diel_stripe;
                 if kind == DielectricKind::Dielectric {
                     diel_stripe += 1;
+                }
+                if covers_signal && kind == DielectricKind::SolderMask {
+                    let h_mask = (y1 - y0).max(0.0);
+                    let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);
+                    // Base coat on bare substrate outside/between traces
+                    let base_y_hi = (levels.y_sig_lo + h_mask).min(y1);
+                    if base_y_hi > levels.y_sig_lo {
+                        let id = scene.add_dielectric(
+                            mat.clone(),
+                            Shape2d::rect([-board_half_x, levels.y_sig_lo], [board_half_x, base_y_hi]),
+                        );
+                        scene.label(id, layer.name.clone());
+                    }
+                    // Conformal hood over each signal trace, matching the copper etch taper
+                    let w_bot = self.trace_bottom_width_m();
+                    let w_top = self.trace_etch.top_width_m(w_bot, t_cu);
+                    let w_hood_bot = w_bot + 2.0 * h_mask;
+                    let w_hood_top = if self.trace_etch.is_rectangular(w_bot, t_cu) {
+                        w_hood_bot
+                    } else {
+                        let slope_inv = (0.5 * (w_bot - w_top)) / t_cu;
+                        (w_hood_bot - 2.0 * (t_cu + h_mask) * slope_inv).max(w_top)
+                    };
+                    let trace_centers: Vec<f64> = match self.topology {
+                        SignalTopology2d::SingleEnded { .. } => vec![0.0],
+                        SignalTopology2d::DifferentialPair { width_m, gap_m } => {
+                            let xc = 0.5 * (gap_m + width_m);
+                            vec![-xc, xc]
+                        }
+                    };
+                    for xc in trace_centers {
+                        let hood = if (w_hood_bot - w_hood_top).abs() <= 1e-9 {
+                            Shape2d::rect(
+                                [xc - 0.5 * w_hood_bot, levels.y_sig_lo],
+                                [xc + 0.5 * w_hood_bot, y1],
+                            )
+                        } else {
+                            Shape2d::trapezoid(xc, levels.y_sig_lo, y1, w_hood_bot, w_hood_top)
+                        };
+                        let id = scene.add_dielectric(mat.clone(), hood);
+                        scene.label(id, format!("{}_hood", layer.name));
+                    }
+                    // Conformal coat over optional coplanar guard pours
+                    if let Some(guard) = self.coplanar_guard {
+                        let sig_outer = match self.topology {
+                            SignalTopology2d::SingleEnded { width_m } => 0.5 * width_m,
+                            SignalTopology2d::DifferentialPair { width_m, gap_m } => {
+                                0.5 * gap_m + width_m
+                            }
+                        };
+                        let g_inner = sig_outer + guard.gap_m;
+                        let g_outer = match guard.guard_width_m {
+                            Some(w) => (g_inner + w).min(board_half_x),
+                            None => board_half_x,
+                        };
+                        if g_outer > g_inner {
+                            for sign in [-1.0_f64, 1.0_f64] {
+                                let x0 = ((sign * g_inner).min(sign * g_outer) - h_mask)
+                                    .max(-board_half_x);
+                                let x1 = ((sign * g_inner).max(sign * g_outer) + h_mask)
+                                    .min(board_half_x);
+                                let id = scene.add_dielectric(
+                                    mat.clone(),
+                                    Shape2d::rect([x0, levels.y_sig_lo], [x1, y1]),
+                                );
+                                scene.label(id, format!("{}_guard_hood", layer.name));
+                            }
+                        }
+                    }
+                    continue;
+                }
+
+                if covers_signal {
+                    y0 = levels.y_sig_lo;
                 }
                 if y1 > y0 {
                     let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);

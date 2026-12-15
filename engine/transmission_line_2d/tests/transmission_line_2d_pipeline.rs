@@ -297,3 +297,59 @@ fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
     pinch_off.trace_etch = TraceEtch::AngleDeg(30.0);
     assert!(pinch_off.validate().is_err());
 }
+
+#[test]
+fn conformal_soldermask_tapers_over_etched_trace() {
+    use pcb_stackup::{DielectricKind, PcbStackup};
+    use transmission_line_2d::TraceEtch;
+
+    let mut cfg = TransmissionLine2dConfig::microstrip_trapezoid_50ohm_fr4();
+    let h_mask = 0.015e-3;
+    let er_mask = 3.5_f32;
+    cfg.stackup = PcbStackup::microstrip_2layer(0.8e-3, 4.4, 0.035e-3, Some((h_mask, er_mask)));
+    cfg.signal_layer_index = 1; // L0 = SolderMask, L1 = Signal
+    cfg.trace_etch = TraceEtch::AngleDeg(55.0);
+
+    let levels = cfg.stack_y_levels().unwrap();
+    let scene = cfg.build().unwrap();
+    let y_above_trace = levels.y_sig_hi + 0.5 * h_mask;
+    let y_base_coat = levels.y_sig_lo + 0.5 * h_mask;
+    let w_bot = cfg.trace_bottom_width_m();
+
+    // Directly above trace centre: coated by soldermask
+    let er_center = scene
+        .material(scene.eval_dielectric([0.0, y_above_trace]))
+        .unwrap()
+        .epsilon_r;
+    assert!(
+        (er_center - f64::from(er_mask)).abs() < 1e-6,
+        "expected soldermask above trace centre, got er={er_center}"
+    );
+
+    // Just outside the tapered top hood (still inside w_bot/2 + h_mask): air, proving taper
+    let x_outside_tapered_top = 0.5 * w_bot + 0.5 * h_mask;
+    let er_taper_shoulder = scene
+        .material(scene.eval_dielectric([x_outside_tapered_top, y_above_trace]))
+        .unwrap()
+        .epsilon_r;
+    assert!(
+        (er_taper_shoulder - 1.0).abs() < 1e-6,
+        "expected air outside tapered soldermask hood at x={x_outside_tapered_top:.6}, got er={er_taper_shoulder}"
+    );
+
+    // Far outside trace on bare substrate: base coat at y_base_coat, air at y_above_trace
+    let x_far = w_bot;
+    let er_base = scene
+        .material(scene.eval_dielectric([x_far, y_base_coat]))
+        .unwrap()
+        .epsilon_r;
+    let er_air = scene
+        .material(scene.eval_dielectric([x_far, y_above_trace]))
+        .unwrap()
+        .epsilon_r;
+    assert!((er_base - f64::from(er_mask)).abs() < 1e-6);
+    assert!((er_air - 1.0).abs() < 1e-6);
+
+    // Verify DielectricKind import isn't unused
+    let _ = DielectricKind::SolderMask;
+}

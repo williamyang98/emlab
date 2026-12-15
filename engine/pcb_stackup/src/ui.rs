@@ -1083,8 +1083,8 @@ pub fn stackup_diagram_ui(
                 }
                 CopperRole::Signal => {
                     // If a SolderMask sits directly adjacent (above or below) this signal layer,
-                    // flow the mask around the conductors and draw non-tapered rectangular caps
-                    // over/under both the signal trace(s) and any coplanar guard traces.
+                    // flow the mask around the conductors and draw conformal caps (tapered to
+                    // match etched trapezoidal traces, or rectangular otherwise).
                     if let Some(m_idx) = conformal_mask_idx {
                         painter.rect_filled(*rect, 0.0, mask_fill);
                         if let Some(layout) = &sig_layout {
@@ -1093,12 +1093,43 @@ pub fn stackup_diagram_ui(
                             } else {
                                 (rect.bottom(), layer_rects[m_idx].bottom())
                             };
-                            for &(x0, x1) in &layout.traces {
-                                let cap = Rect::from_min_max(
-                                    Pos2::new(x0, cap_y0),
-                                    Pos2::new(x1, cap_y1),
-                                );
-                                painter.rect_filled(cap, 0.0, mask_fill);
+                            for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
+                                let w_bot_m = overlay
+                                    .trace_widths_m
+                                    .get(t_idx)
+                                    .copied()
+                                    .unwrap_or(1.0e-3);
+                                let w_top_m = overlay
+                                    .trace_top_widths_m
+                                    .get(t_idx)
+                                    .copied()
+                                    .unwrap_or(w_bot_m);
+                                let (tx0, tx1, is_tapered) =
+                                    trace_top_span_px(x0, x1, w_bot_m, w_top_m);
+                                if is_tapered {
+                                    let pts = if mask_is_above {
+                                        vec![
+                                            Pos2::new(tx0, cap_y0),
+                                            Pos2::new(tx1, cap_y0),
+                                            Pos2::new(x1, cap_y1),
+                                            Pos2::new(x0, cap_y1),
+                                        ]
+                                    } else {
+                                        vec![
+                                            Pos2::new(x0, cap_y0),
+                                            Pos2::new(x1, cap_y0),
+                                            Pos2::new(tx1, cap_y1),
+                                            Pos2::new(tx0, cap_y1),
+                                        ]
+                                    };
+                                    painter.add(Shape::convex_polygon(pts, mask_fill, Stroke::NONE));
+                                } else {
+                                    let cap = Rect::from_min_max(
+                                        Pos2::new(x0, cap_y0),
+                                        Pos2::new(x1, cap_y1),
+                                    );
+                                    painter.rect_filled(cap, 0.0, mask_fill);
+                                }
                             }
                             if let Some([g_left, g_right]) = layout.guards {
                                 for (x0, x1) in [g_left, g_right] {
