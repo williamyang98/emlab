@@ -6,7 +6,8 @@ description = "Reusable ordered multi-layer PCB stackup descriptor, material/cop
 
 [features]
 default = []
-ui = ["dep:egui"]
+ui = ["dep:egui", "dep:egui_material_icons"]
 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
+egui_material_icons = { workspace = true, optional = true }

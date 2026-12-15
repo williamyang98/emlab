@@ -2930,6 +2930,7 @@ name = "pcb_stackup"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "egui_material_icons",
 ]
 
 [[package]]
@@ -3715,6 +3716,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_extras",
+ "egui_kittest",
  "electrostatic_2d",
  "electrostatic_2d_ui",
  "pcb_stackup",
@@ -4120,6 +4122,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_extras",
+ "egui_kittest",
  "electrostatic_2d",
  "electrostatic_2d_ui",
  "pcb_stackup",
@@ -4136,6 +4139,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "egui_kittest",
  "gpu_common",
  "pcb_stackup",
  "pollster",
@@ -4297,6 +4301,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui_extras",
+ "egui_kittest",
  "gpu_common",
  "pcb_stackup",
  "pollster",
@@ -4311,6 +4316,7 @@ version = "0.1.0"
 dependencies = [
  "egui",
  "egui_extras",
+ "egui_kittest",
  "electrostatic_2d",
  "electrostatic_2d_ui",
  "pcb_stackup",

@@ -1730,3 +1730,181 @@ fn layer_swatch_color(
         StackupLayerKind::Dielectric { kind, .. } => dielectric_stripe_fill(*kind, stripe_idx, dark),
     }
 }
+
+/// Square icon-only action button (`22×22`) used beside parameter inputs so search (`🔍`) and
+/// dielectric preset (`▾`) buttons match the `22 px` input height and stay identically sized.
+const PARAM_ICON_BTN_SIZE: Vec2 = Vec2::splat(22.0);
+
+fn with_optional_outline<R>(
+    ui: &mut egui::Ui,
+    outline_color: Option<Color32>,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let Some(color) = outline_color else {
+        return add_contents(ui);
+    };
+    ui.scope(|ui| {
+        let s = Stroke::new(1.5, color);
+        let w = &mut ui.visuals_mut().widgets;
+        w.inactive.bg_stroke = s;
+        w.hovered.bg_stroke = Stroke::new(1.75, color);
+        w.active.bg_stroke = Stroke::new(2.0, color);
+        add_contents(ui)
+    })
+    .inner
+}
+
+/// Shared symbolic length parameter row (`H0`, `W`, `S`, `Rb`, …) with `egui::Sides` alignment,
+/// an optional dirty-state outline colour, and a square `22×22` `🔍` goal-seek button.
+///
+/// Returns `(value_changed, search_clicked)`.
+#[allow(clippy::too_many_arguments)]
+pub fn param_length_row(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    value_m: &mut f64,
+    unit: LengthUnit,
+    range_m: std::ops::RangeInclusive<f64>,
+    is_active_search: bool,
+    search_enabled: bool,
+    dirty_color: Option<Color32>,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut search_clicked = false;
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add_sized(
+                [36.0, 22.0],
+                egui::Label::new(egui::RichText::new(symbol).weak()),
+            );
+            let mut display = unit.from_m(*value_m);
+            let lo = unit.from_m(*range_m.start());
+            let hi = unit.from_m(*range_m.end());
+            let input_w = ui.available_width().max(54.0);
+            let resp = with_optional_outline(ui, dirty_color, |ui| {
+                ui.add_sized(
+                    [input_w, 22.0],
+                    egui::DragValue::new(&mut display)
+                        .speed(unit.drag_speed_in_unit())
+                        .range(lo..=hi),
+                )
+            });
+            if dirty_color.is_some() {
+                resp.clone()
+                    .on_hover_text("Modified since last solve — click Calculate to update");
+            }
+            if resp.changed() {
+                *value_m = unit.to_m(display);
+                changed = true;
+            }
+        },
+        |ui| {
+            let mut btn = egui::Button::new(egui_material_icons::icons::ICON_SEARCH)
+                .min_size(PARAM_ICON_BTN_SIZE);
+            if is_active_search {
+                btn = btn.fill(ui.visuals().selection.bg_fill);
+            }
+            if ui
+                .add_enabled(search_enabled, btn)
+                .on_hover_text(format!("Solve {symbol} for target (weighted binary search)"))
+                .clicked()
+            {
+                search_clicked = true;
+            }
+        },
+    );
+    (changed, search_clicked)
+}
+
+/// Shared symbolic dielectric constant row (`ER0`, `ER1`, …) combining a custom numeric input, a
+/// square `22×22` dielectric preset dropdown button (`▾`), an optional dirty-state outline colour,
+/// and a square `22×22` `🔍` goal-seek button.
+///
+/// Returns `(value_changed, search_clicked)`.
+#[allow(clippy::too_many_arguments)]
+pub fn param_dielectric_er_row(
+    ui: &mut egui::Ui,
+    symbol: &str,
+    epsilon_r: &mut f32,
+    material_name: &mut String,
+    is_active_search: bool,
+    search_enabled: bool,
+    dirty_color: Option<Color32>,
+) -> (bool, bool) {
+    let mut changed = false;
+    let mut search_clicked = false;
+    let mut picked_preset: Option<DielectricPreset> = None;
+    let cur_mat_hover = material_name.clone();
+
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add_sized(
+                [36.0, 22.0],
+                egui::Label::new(egui::RichText::new(symbol).weak()),
+            );
+            let input_w = ui.available_width().max(54.0);
+            let hover = if dirty_color.is_some() {
+                format!("Material: {cur_mat_hover} (modified since last solve — click Calculate)")
+            } else {
+                format!("Material: {cur_mat_hover} (drag/type custom εr or pick a preset)")
+            };
+            let resp = with_optional_outline(ui, dirty_color, |ui| {
+                ui.add_sized(
+                    [input_w, 22.0],
+                    egui::DragValue::new(epsilon_r)
+                        .speed(0.05)
+                        .range(1.0..=20.0),
+                )
+            })
+            .on_hover_text(hover);
+            if resp.changed() {
+                *material_name = "Custom".to_owned();
+                changed = true;
+            }
+        },
+        |ui| {
+            let mut search_btn = egui::Button::new(egui_material_icons::icons::ICON_SEARCH)
+                .min_size(PARAM_ICON_BTN_SIZE);
+            if is_active_search {
+                search_btn = search_btn.fill(ui.visuals().selection.bg_fill);
+            }
+            if ui
+                .add_enabled(search_enabled, search_btn)
+                .on_hover_text(format!("Solve {symbol} for target (weighted binary search)"))
+                .clicked()
+            {
+                search_clicked = true;
+            }
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let preset_btn = ui
+                .add(
+                    egui::Button::new(egui_material_icons::icons::ICON_ARROW_DROP_DOWN)
+                        .min_size(PARAM_ICON_BTN_SIZE),
+                )
+                .on_hover_text(format!(
+                    "Select dielectric preset (current: {cur_mat_hover})"
+                ));
+            egui::Popup::menu(&preset_btn).show(|ui| {
+                ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
+                ui.separator();
+                for &p in &DielectricPreset::ALL {
+                    let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());
+                    if ui.button(lbl).clicked() {
+                        picked_preset = Some(p);
+                        ui.close();
+                    }
+                }
+            });
+        },
+    );
+
+    if let Some(p) = picked_preset {
+        *epsilon_r = p.epsilon_r();
+        *material_name = p.name().to_owned();
+        changed = true;
+    }
+
+    (changed, search_clicked)
+}

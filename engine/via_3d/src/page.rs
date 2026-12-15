@@ -15,7 +15,7 @@ use std::sync::Arc;
 use ec_fdtd_3d::{grid::FieldData, probes::ProbeTicket};
 use egui_extras::{Size, StripBuilder};
 use gpu_common::{GpuContext, GpuError, PollMode};
-use pcb_stackup::{DielectricPreset, LengthUnit};
+use pcb_stackup::LengthUnit;
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
@@ -2479,51 +2479,16 @@ fn param_length_row(
     is_active_search: bool,
     search_enabled: bool,
 ) -> (bool, bool) {
-    let mut changed = false;
-    let mut search_clicked = false;
-    egui::Sides::new().shrink_left().show(
+    pcb_stackup::ui::param_length_row(
         ui,
-        |ui| {
-            ui.add_sized(
-                [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).weak()),
-            );
-            let mut display = unit.from_m(*value_m);
-            let lo = unit.from_m(*range_m.start());
-            let hi = unit.from_m(*range_m.end());
-            let input_w = ui.available_width().max(54.0);
-            if ui
-                .add_sized(
-                    [input_w, 22.0],
-                    egui::DragValue::new(&mut display)
-                        .speed(unit.drag_speed_in_unit())
-                        .range(lo..=hi),
-                )
-                .changed()
-            {
-                *value_m = unit.to_m(display);
-                changed = true;
-            }
-        },
-        |ui| {
-            let btn = if is_active_search {
-                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
-                    .fill(ui.visuals().selection.bg_fill)
-            } else {
-                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
-            };
-            if ui
-                .add_enabled(search_enabled, btn)
-                .on_hover_text(format!(
-                    "Solve {symbol} for Z0 target (2D coax reference + FDTD weighted binary search)"
-                ))
-                .clicked()
-            {
-                search_clicked = true;
-            }
-        },
-    );
-    (changed, search_clicked)
+        symbol,
+        value_m,
+        unit,
+        range_m,
+        is_active_search,
+        search_enabled,
+        None,
+    )
 }
 
 fn param_dielectric_er_row(
@@ -2534,75 +2499,15 @@ fn param_dielectric_er_row(
     is_active_search: bool,
     search_enabled: bool,
 ) -> (bool, bool) {
-    let mut changed = false;
-    let mut search_clicked = false;
-    let mut picked_preset: Option<DielectricPreset> = None;
-    let cur_mat_hover = material_name.clone();
-
-    egui::Sides::new().shrink_left().show(
+    pcb_stackup::ui::param_dielectric_er_row(
         ui,
-        |ui| {
-            ui.add_sized(
-                [36.0, 22.0],
-                egui::Label::new(egui::RichText::new(symbol).weak()),
-            );
-            let input_w = ui.available_width().max(54.0);
-            if ui
-                .add_sized(
-                    [input_w, 22.0],
-                    egui::DragValue::new(epsilon_r)
-                        .speed(0.05)
-                        .range(1.0..=20.0),
-                )
-                .on_hover_text(format!(
-                    "Material: {cur_mat_hover} (drag/type custom εr or pick a preset from ▾)"
-                ))
-                .changed()
-            {
-                *material_name = "Custom".to_owned();
-                changed = true;
-            }
-        },
-        |ui| {
-            let btn = if is_active_search {
-                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
-                    .fill(ui.visuals().selection.bg_fill)
-            } else {
-                egui::Button::new(ui::icon_text(icons::ICON_SEARCH, ""))
-            };
-            if ui
-                .add_enabled(search_enabled, btn)
-                .on_hover_text(format!(
-                    "Solve {symbol} for Z0 target (2D coax reference + FDTD weighted binary search)"
-                ))
-                .clicked()
-            {
-                search_clicked = true;
-            }
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.menu_button(icons::ICON_ARROW_DROP_DOWN, |ui| {
-                ui.label(egui::RichText::new("Common PCB Dielectrics").strong());
-                ui.separator();
-                for &p in &DielectricPreset::ALL {
-                    let lbl = format!("{} (εr = {:.2})", p.name(), p.epsilon_r());
-                    if ui.button(lbl).clicked() {
-                        picked_preset = Some(p);
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_hover_text(format!("Select dielectric preset (current: {cur_mat_hover})"));
-        },
-    );
-
-    if let Some(p) = picked_preset {
-        *epsilon_r = p.epsilon_r();
-        *material_name = p.name().to_owned();
-        changed = true;
-    }
-
-    (changed, search_clicked)
+        symbol,
+        epsilon_r,
+        material_name,
+        is_active_search,
+        search_enabled,
+        None,
+    )
 }
 
 fn format_param_val(param: ViaSearchParam, value: f64, unit: LengthUnit) -> String {

@@ -156,8 +156,16 @@ pub fn fonts() -> FontDefinitions {
 pub use egui_material_icons::{MaterialIcon, icons};
 
 /// `icon` followed by `label`, as one string for buttons and labels.
+///
+/// When `label` is empty, returns just the icon codepoint without trailing spaces so icon-only
+/// buttons stay centered and square.
 pub fn icon_text(icon: egui_material_icons::MaterialIcon, label: impl AsRef<str>) -> String {
-    format!("{}  {}", icon.codepoint, label.as_ref())
+    let label = label.as_ref();
+    if label.is_empty() {
+        icon.codepoint.to_string()
+    } else {
+        format!("{}  {label}", icon.codepoint)
+    }
 }
 
 /// A progress bar with the same corners as the buttons. egui rounds progress bars into pills
