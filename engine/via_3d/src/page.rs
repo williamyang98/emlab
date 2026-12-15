@@ -177,6 +177,12 @@ struct ActiveViaSearch {
     current_x: f64,
 }
 
+#[derive(Clone)]
+enum CachedVia2dEstimate {
+    SingleEnded(Option<f64>),
+    Differential(Option<rf_math::DiffCoaxAnalytics>),
+}
+
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB vias.
 pub struct Via3dDriver {
     ctx: GpuContext,
@@ -204,6 +210,7 @@ pub struct Via3dDriver {
     selected_layer: Option<usize>,
     show_numeric_diagrams: bool,
     show_advanced_params: bool,
+    cached_2d_estimate: Option<(ViaConfig, CachedVia2dEstimate)>,
 
     // Parametric search state
     search_form: ViaSearchFormState,
@@ -261,6 +268,7 @@ impl Via3dDriver {
             selected_layer: Some(0),
             show_numeric_diagrams: false,
             show_advanced_params: false,
+            cached_2d_estimate: None,
             search_form,
             active_search: None,
             search_points: Vec::new(),
@@ -1841,7 +1849,28 @@ impl Via3dDriver {
         });
     }
 
-    fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
+    fn draft_2d_estimate(&mut self) -> CachedVia2dEstimate {
+        let needs_recompute = self
+            .cached_2d_estimate
+            .as_ref()
+            .is_none_or(|(cfg, _)| cfg != &self.draft_config);
+        if needs_recompute {
+            let est = if self.draft_config.is_differential() {
+                CachedVia2dEstimate::Differential(
+                    self.draft_config.diff_coax_2d().and_then(Result::ok),
+                )
+            } else {
+                CachedVia2dEstimate::SingleEnded(
+                    self.draft_config.coax_z0_2d().and_then(Result::ok),
+                )
+            };
+            self.cached_2d_estimate = Some((self.draft_config.clone(), est));
+        }
+        self.cached_2d_estimate.as_ref().unwrap().1.clone()
+    }
+
+    fn build_impedance_readout_rows(&mut self) -> Vec<(String, String)> {
+        let estimate_2d = self.draft_2d_estimate();
         let mut rows = Vec::new();
         let cfg = &self.draft_config;
         let is_diff = cfg.is_differential();
@@ -1857,8 +1886,8 @@ impl Via3dDriver {
             },
         ));
 
-        if is_diff {
-            if let Some(Ok(d)) = cfg.diff_coax_2d() {
+        match estimate_2d {
+            CachedVia2dEstimate::Differential(Some(d)) => {
                 rows.push(("Via Core Zdiff (2D)".to_owned(), format!("{:.2} Ω", d.z_diff_ohms)));
                 if let Some(z0e) = d.z0_even_ohms {
                     rows.push((
@@ -1875,8 +1904,10 @@ impl Via3dDriver {
                     rows.push(("Coupling k (2D)".to_owned(), format!("{:.1} %", 100.0 * k)));
                 }
             }
-        } else if let Some(Ok(z2d)) = cfg.coax_z0_2d() {
-            rows.push(("Coax Cage Z0 (2D)".to_owned(), format!("{z2d:.2} Ω")));
+            CachedVia2dEstimate::SingleEnded(Some(z2d)) => {
+                rows.push(("Coax Cage Z0 (2D)".to_owned(), format!("{z2d:.2} Ω")));
+            }
+            _ => {}
         }
 
         if use_fdtd {
