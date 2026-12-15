@@ -29,7 +29,7 @@ impl PlotItem<'_> {
 
 /// Row of [`tab`]s, one per title. With `active == false` no tab shows as selected, for when a
 /// tab outside this strip owns the selection. Returns `true` when a tab was clicked. Wrap it in
-/// [`tab_bar`](super::chrome::tab_bar) for the hairline underneath.
+/// [`tab_bar`] for the hairline underneath.
 pub fn tab_strip<'a>(
     ui: &mut Ui,
     id_salt: impl AsIdSalt,

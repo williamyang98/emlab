@@ -13,6 +13,7 @@
 //! ```
 //!
 //! [`DiscreteScene`]: crate::DiscreteScene
+//! [`Simulation`]: crate::Simulation
 
 use cgmath::Vector3;
 use gpu_common::primitives::{Axis3D, HasAxis3D};

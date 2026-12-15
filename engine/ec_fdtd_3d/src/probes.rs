@@ -63,7 +63,7 @@ pub struct ProbeSample<T> {
 }
 
 /// Spatial extent of a [`ProbeSpec`], either an explicit cell box or a domain-relative region
-/// resolved against [`FieldData`] when registered with [`Simulation::add_probe`].
+/// resolved against [`FieldData`] when registered with [`crate::Simulation::add_probe`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProbeRegion {
     /// Explicit `[offset .. offset + size)` box on the target field component's Yee grid.

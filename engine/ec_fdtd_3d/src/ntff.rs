@@ -2,7 +2,7 @@
 //!
 //! Architecture:
 //! - **Stage 1 (On-GPU, in-stream):** [`NtffProbeSpec`] registers an [`NtffProbeHandle`] via the
-//!   unified [`Simulation::add_probe`] trait API. Calling `sim.sample_probe(&ntff)` enqueues the
+//!   unified [`crate::Simulation::add_probe`] trait API. Calling `sim.sample_probe(&ntff)` enqueues the
 //!   lightweight WGSL running-DFT kernel (`kernel_accumulate_ntff_dft.wgsl`) onto `sim.stream()`
 //!   with zero CPU readback during stepping.
 //! - **Stage 2 (Async snapshot readback):** Calling `sim.flush_probe(&ntff)` enqueues a

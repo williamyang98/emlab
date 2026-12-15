@@ -444,7 +444,7 @@ pub fn family_variants() -> Vec<&'static dyn AnyVariant> {
 pub type CompiledScene =
     (ec_fdtd_3d::ContinuousScene, ec_fdtd_3d::DiscreteScene, ec_fdtd_3d::MeshReport);
 
-/// Encodes `steps` FDTD iterations for `scenario` onto `sim`'s [`GpuStream`], updating sources,
+/// Encodes `steps` FDTD iterations for `scenario` onto `sim`'s [`gpu_common::GpuStream`], updating sources,
 /// sampling scenario probes at `scenario.sample_stride()`, and flushing every 64 steps for
 /// GPU/CPU pipelining. Does not force a trailing flush so callers can interleave extra probes or
 /// operations on the same stream.
@@ -610,7 +610,7 @@ impl BuiltScenario {
     }
 
     /// Steps `steps` FDTD iterations while updating sources and sampling scenario probes onto the
-    /// shared [`GpuStream`], flushing the stream when done.
+    /// shared [`gpu_common::GpuStream`], flushing the stream when done.
     pub fn step(&mut self, steps: usize) {
         step_scenario(&mut self.sim, self.scenario.as_ref(), steps);
     }

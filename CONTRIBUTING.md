@@ -98,6 +98,16 @@ file for what you changed.
 To time the scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
 `web_app/docs/guide/benchmark.md` (Benchmarking on the docs site).
 
+**Doc comments & intra-doc links.** `cargo clippy` does not run `rustdoc`, so stale, moved, private,
+or redundant intra-doc links only surface during `cargo doc`. Use `` [`Item`] `` (or
+`` [`crate::Item`] ``) for public items so `rustdoc` verifies renames and removals automatically,
+omit redundant explicit targets when the item is already in scope, and use plain backticks
+(`` `Item` ``) for private items or conceptual names. Verify with:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
+```
+
 ### Adding a new workbench page
 
 Feature pages (`via_3d`, `phased_array_2d`, `transmission_line_3d`) follow one self-contained
@@ -210,6 +220,7 @@ With the venv active, from the repository root:
 ```bash
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test
 
 python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml

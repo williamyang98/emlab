@@ -12,7 +12,7 @@ use crate::{
 };
 
 /// Shared WebGPU execution context owning `Device`, `Queue`, pooled readback/upload staging
-/// allocators, and the cross-platform completion [`PollDriver`].
+/// allocators, and the cross-platform completion `PollDriver`.
 ///
 /// Cheaply `Clone`-able: all clones share the same [`StagingPool`], [`UploadArenaPool`], and
 /// background poller thread (when using [`PollMode::Background`] on native).

@@ -64,7 +64,7 @@ pub enum FdtdError {
     #[error("FieldTarget {0:?} is read-only and cannot be mutated via write_data")]
     ReadOnlyField(FieldTarget),
 
-    /// Input array shape does not match the target [`WriteSpec`] or grid shape.
+    /// Input array shape does not match the target [`crate::render::WriteSpec`] or grid shape.
     #[error("Shape mismatch: expected {expected:?}, got {actual:?}")]
     ShapeMismatch {
         expected: Vec<usize>,
