@@ -9,8 +9,8 @@
     "docs/.vitepress/theme/*.vue",
   ],
   "exclude": [
-    "src/**/__tests__/*",
-    "src/wasm/vendor/**"
+    "public/app/**/*",
+    "public/rustdocs/**/*"
   ],
   "compilerOptions": {
     "strict": true,
