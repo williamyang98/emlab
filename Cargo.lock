@@ -4302,6 +4302,7 @@ dependencies = [
  "egui-wgpu",
  "egui_extras",
  "egui_kittest",
+ "egui_plot",
  "gpu_common",
  "pcb_stackup",
  "pollster",

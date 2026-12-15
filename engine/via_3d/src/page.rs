@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use ec_fdtd_3d::{grid::FieldData, probes::ProbeTicket};
 use egui_extras::{Size, StripBuilder};
+use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints};
 use gpu_common::{GpuContext, GpuError, PollMode};
 use pcb_stackup::LengthUnit;
 use visualiser_ui::{
@@ -23,13 +24,17 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     plot_panel::PolarPlotState,
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
-    ui::{self, Actions, Dock, MetricRow, PlotItem, TabId, TabSpec, ViewId, ViewSpec, icons},
+    ui::{
+        self, Actions, Dock, MetricRow, Palette, PlotItem, TabId, TabSpec, ViewId, ViewSpec,
+        ViewportPalette, icons, theme,
+    },
 };
 
 use crate::{
-    FrequencyEval, Monotonicity, SearchStatus, StitchingCage, TraceWidth,
-    ViaAnalyticalSolve, ViaConfig, ViaResults, ViaSearchParam, ViaSearchPoint, ViaSearchSpec,
-    ViaSearchTarget, ViaSimulation, ViaTopology, WeightedBinarySearch, build_via_fdtd_search,
+    FrequencyEval, Monotonicity, SearchStatus, StitchingCage, TdrRegionStats, TdrResult,
+    TraceWidth, ViaAnalyticalSolve, ViaConfig, ViaResults, ViaSearchParam, ViaSearchPoint,
+    ViaSearchSpec, ViaSearchTarget, ViaSimulation, ViaTopology, WeightedBinarySearch,
+    build_via_fdtd_search,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     solve_via_analytical,
 };
@@ -199,6 +204,7 @@ pub struct Via3dDriver {
     last_readback_step: usize,
     cached_results: ViaResults,
     tdr_x_distance: bool,
+    tdr_hovered_region: Option<usize>,
     selected_plot_index: usize,
     polar_state: PolarPlotState,
     grid_replaced: bool,
@@ -259,6 +265,7 @@ impl Via3dDriver {
             last_readback_step: 0,
             cached_results,
             tdr_x_distance: false,
+            tdr_hovered_region: None,
             selected_plot_index: 1, // Start on Reflectometer (TDR)
             polar_state: PolarPlotState::default(),
             grid_replaced: false,
@@ -597,41 +604,22 @@ impl Via3dDriver {
         }];
 
         let tdr_plot = if let Some(tdr) = &res.tdr {
-            let (x_label, main_series, ideal_series, markers) = if self.tdr_x_distance {
-                let markers: Vec<(&'static str, f64)> = tdr
-                    .transitions
-                    .iter()
-                    .map(|m| (m.name, m.distance_m * 1e3))
-                    .collect();
+            let (x_label, main_series, ideal_series) = if self.tdr_x_distance {
                 (
                     "Distance along path (mm)".to_owned(),
                     tdr.by_distance_mm.clone(),
-                    Vec::new(),
-                    markers,
+                    tdr.ideal_profile_distance_mm.clone(),
                 )
             } else {
-                let markers: Vec<(&'static str, f64)> = tdr
-                    .transitions
-                    .iter()
-                    .map(|m| (m.name, m.round_trip_s * 1e12))
-                    .collect();
                 (
                     "Round-trip time (ps)".to_owned(),
                     tdr.by_time_ps.clone(),
                     tdr.ideal_profile.clone(),
-                    markers,
                 )
             };
-            let (z_lo, z_hi) = main_series.iter().fold((40.0f64, 60.0f64), |(lo, hi), p| {
-                (lo.min(p[1]), hi.max(p[1]))
-            });
-            let (z_lo, z_hi) = (z_lo - 2.0, z_hi + 2.0);
             let mut series = vec![PlotSeries::solid("FDTD Z", main_series)];
             if !ideal_series.is_empty() {
                 series.push(PlotSeries::dashed("Ideal sections", ideal_series));
-            }
-            for (name, x) in markers {
-                series.push(PlotSeries::dashed(name, vec![[x, z_lo], [x, z_hi]]));
             }
             PlotData {
                 title: "Reflectometer (TDR)".to_owned(),
@@ -2401,23 +2389,258 @@ impl Via3dDriver {
 
         let plots = self.build_plots();
         let items: Vec<PlotItem<'_>> = plots.iter().map(PlotItem::Cartesian).collect();
-
-        if self.selected_plot_index == 1 {
-            ui.horizontal(|ui| {
-                ui.label("TDR X-axis:");
-                ui.selectable_value(&mut self.tdr_x_distance, false, "Round-trip time (ps)");
-                ui.selectable_value(&mut self.tdr_x_distance, true, "Distance along path (mm)");
-            });
+        if self.selected_plot_index >= items.len() {
+            self.selected_plot_index = 0;
         }
 
-        ui::plot_tabs(
-            ui,
-            "via_3d_plots",
-            &items,
-            &mut self.selected_plot_index,
-            &mut self.polar_state,
-            "Click Calculate in the Calculator tab to populate measurements.",
-        );
+        ui::tab_bar(ui, |ui| {
+            ui::tab_strip(
+                ui,
+                ("via_3d_plots", "tab_strip"),
+                items.iter().map(PlotItem::title),
+                &mut self.selected_plot_index,
+                true,
+            );
+        });
+
+        if self.selected_plot_index == 1 {
+            let tdr = self.displayed_results().tdr.clone();
+            self.tdr_view_ui(ui, tdr.as_ref());
+        } else {
+            ui::plot_view(
+                ui,
+                "via_3d_plots",
+                items[self.selected_plot_index],
+                &mut self.polar_state,
+            );
+        }
+    }
+
+    fn tdr_view_ui(&mut self, ui: &mut egui::Ui, tdr: Option<&TdrResult>) {
+        ui.horizontal(|ui| {
+            ui.label("TDR X-axis:");
+            ui.selectable_value(&mut self.tdr_x_distance, false, "Round-trip time (ps)");
+            ui.selectable_value(&mut self.tdr_x_distance, true, "Distance along path (mm)");
+        });
+        ui.add_space(4.0);
+
+        let Some(tdr) = tdr else {
+            ui.centered_and_justified(|ui| {
+                ui.weak("Click Calculate in the Calculator tab to populate measurements.");
+            });
+            return;
+        };
+
+        let by_distance = self.tdr_x_distance;
+        let (x_label, main_series, ideal_series) = if by_distance {
+            (
+                "Distance along path (mm)",
+                &tdr.by_distance_mm,
+                &tdr.ideal_profile_distance_mm,
+            )
+        } else {
+            (
+                "Round-trip time (ps)",
+                &tdr.by_time_ps,
+                &tdr.ideal_profile,
+            )
+        };
+
+        let dark = ui.visuals().dark_mode;
+        let pal = Palette::of_ui(ui);
+        let vp = ViewportPalette::of_ui(ui);
+        let prev_table_hover = self.tdr_hovered_region;
+        let mut plot_hovered_region: Option<usize> = None;
+        let mut table_hovered_region: Option<usize> = None;
+
+        StripBuilder::new(ui)
+            .size(Size::remainder().at_least(300.0))
+            .size(Size::exact(8.0))
+            .size(Size::exact(410.0))
+            .clip(true)
+            .horizontal(|mut strip| {
+                // Left: TDR plot with shaded physical regions
+                strip.cell(|ui| {
+                    let plot_resp = Plot::new(("via_3d_plots", "Reflectometer (TDR)", by_distance))
+                        .legend(Legend::default())
+                        .x_axis_label(x_label)
+                        .y_axis_label("Z (Ω)")
+                        .height(ui.available_height().max(160.0))
+                        .show(ui, |plot_ui| {
+                            plot_ui.line(
+                                Line::new("FDTD Z", PlotPoints::from(main_series.clone()))
+                                    .width(1.9)
+                                    .color(theme::series(0, dark)),
+                            );
+                            if !ideal_series.is_empty() {
+                                plot_ui.line(
+                                    Line::new(
+                                        "Ideal sections",
+                                        PlotPoints::from(ideal_series.clone()),
+                                    )
+                                    .width(1.6)
+                                    .style(LineStyle::dashed_dense())
+                                    .color(theme::series(1, dark)),
+                                );
+                            }
+                            plot_ui.pointer_coordinate()
+                        });
+
+                    if let Some(ptr) = plot_resp.inner {
+                        for (idx, reg) in tdr.regions.iter().enumerate() {
+                            let (x0, x1) = reg.x_range(by_distance);
+                            if ptr.x >= x0 && ptr.x <= x1 {
+                                plot_hovered_region = Some(idx);
+                                break;
+                            }
+                        }
+                    }
+
+                    let active_region = plot_hovered_region.or(prev_table_hover);
+                    let transform = plot_resp.transform;
+                    let frame = *transform.frame();
+                    let painter = ui.painter_at(frame);
+                    let label_font = egui::FontId::proportional(10.5);
+
+                    for (idx, reg) in tdr.regions.iter().enumerate() {
+                        let (x0, x1) = reg.x_range(by_distance);
+                        let sx0 = transform.position_from_point(&PlotPoint::new(x0, 0.0)).x;
+                        let sx1 = transform.position_from_point(&PlotPoint::new(x1, 0.0)).x;
+                        let left = sx0.min(sx1).max(frame.left());
+                        let right = sx0.max(sx1).min(frame.right());
+                        if right <= left {
+                            continue;
+                        }
+
+                        let base_col = tdr_region_color(idx, dark);
+                        let is_active = active_region == Some(idx);
+                        let fill_alpha = match (is_active, dark) {
+                            (true, true) => 68,
+                            (true, false) => 56,
+                            (false, true) => 26,
+                            (false, false) => 22,
+                        };
+                        let band = egui::Rect::from_min_max(
+                            egui::pos2(left, frame.top()),
+                            egui::pos2(right, frame.bottom()),
+                        );
+                        painter.rect_filled(band, 0.0, ui::with_alpha(base_col, fill_alpha));
+
+                        // Subtle boundary hairlines
+                        let border_alpha = if is_active { 150 } else { 65 };
+                        let border_stroke =
+                            egui::Stroke::new(1.0, ui::with_alpha(base_col, border_alpha));
+                        if sx0 >= frame.left() && sx0 <= frame.right() {
+                            painter.line_segment(
+                                [egui::pos2(sx0, frame.top()), egui::pos2(sx0, frame.bottom())],
+                                border_stroke,
+                            );
+                        }
+                        if sx1 >= frame.left() && sx1 <= frame.right() {
+                            painter.line_segment(
+                                [egui::pos2(sx1, frame.top()), egui::pos2(sx1, frame.bottom())],
+                                border_stroke,
+                            );
+                        }
+
+                        // Highlight top accent bar when active
+                        if is_active {
+                            let bar = egui::Rect::from_min_max(
+                                egui::pos2(left, frame.top()),
+                                egui::pos2(right, frame.top() + 3.0),
+                            );
+                            painter.rect_filled(bar, 0.0, ui::with_alpha(base_col, 220));
+                        }
+
+                        // Section label near top of shaded band
+                        let width_px = right - left;
+                        if width_px >= 34.0 {
+                            let label = if width_px >= 98.0 {
+                                reg.name
+                            } else {
+                                tdr_region_short_name(idx)
+                            };
+                            let text_col = if is_active {
+                                vp.text
+                            } else {
+                                vp.text_muted
+                            };
+                            painter.text(
+                                egui::pos2(0.5 * (left + right), frame.top() + 8.0),
+                                egui::Align2::CENTER_TOP,
+                                label,
+                                label_font.clone(),
+                                text_col,
+                            );
+                        }
+                    }
+
+                    // Floating stats callout when hovering a region on the plot
+                    if let Some(idx) = plot_hovered_region
+                        && let Some(reg) = tdr.regions.get(idx)
+                    {
+                        paint_tdr_region_callout(
+                            &painter,
+                            frame,
+                            reg,
+                            tdr_region_color(idx, dark),
+                            by_distance,
+                            vp,
+                        );
+                    }
+                });
+
+                strip.empty();
+
+                // Right: Adjacent per-region impedance statistics table
+                strip.cell(|ui| {
+                    ui::card(ui, Some("Section Impedance (Ω)"), |ui| {
+                        let active_region = plot_hovered_region.or(prev_table_hover);
+                        egui::ScrollArea::vertical()
+                            .id_salt("via_3d:tdr_regions_table")
+                            .show(ui, |ui| {
+                                tdr_stats_header_row(ui, by_distance);
+                                ui.separator();
+                                for (idx, reg) in tdr.regions.iter().enumerate() {
+                                    let is_active = active_region == Some(idx);
+                                    let hovered = tdr_stats_row(
+                                        ui,
+                                        reg,
+                                        by_distance,
+                                        Some(tdr_region_color(idx, dark)),
+                                        is_active,
+                                        idx % 2 == 1,
+                                        pal,
+                                    );
+                                    if hovered {
+                                        table_hovered_region = Some(idx);
+                                    }
+                                }
+                                if let Some(overall) = &tdr.overall_stats {
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                    ui.add_space(2.0);
+                                    tdr_stats_row(
+                                        ui,
+                                        overall,
+                                        by_distance,
+                                        None,
+                                        false,
+                                        false,
+                                        pal,
+                                    );
+                                }
+                                ui.add_space(6.0);
+                                ui.weak("Hover a section or row to highlight its TDR window.");
+                            });
+                    });
+                });
+            });
+
+        if table_hovered_region != prev_table_hover {
+            self.tdr_hovered_region = table_hovered_region;
+            ui.ctx().request_repaint();
+        }
     }
 
     fn live_summary_ui(&mut self, ui: &mut egui::Ui) {
@@ -2548,6 +2771,219 @@ impl Via3dPage {
                 .sync_renderer(&mut render_state.renderer.write());
         }
     }
+}
+
+/// Theme-aware colour for each of the 5 physical TDR sections:
+/// 0: Entry microstrip, 1: Top transition, 2: Via core, 3: Bottom transition, 4: Exit microstrip.
+fn tdr_region_color(idx: usize, dark: bool) -> egui::Color32 {
+    if dark {
+        match idx {
+            0 => egui::Color32::from_rgb(96, 165, 250),  // sky blue (entry microstrip)
+            1 => egui::Color32::from_rgb(251, 191, 36),  // amber (top transition)
+            2 => egui::Color32::from_rgb(52, 211, 153),  // emerald (via core)
+            3 => egui::Color32::from_rgb(244, 114, 182), // rose/pink (bottom transition)
+            _ => egui::Color32::from_rgb(167, 139, 250), // violet (exit microstrip)
+        }
+    } else {
+        match idx {
+            0 => egui::Color32::from_rgb(37, 99, 235),   // blue
+            1 => egui::Color32::from_rgb(217, 119, 6),   // amber
+            2 => egui::Color32::from_rgb(5, 150, 105),   // emerald
+            3 => egui::Color32::from_rgb(219, 39, 119),  // pink
+            _ => egui::Color32::from_rgb(124, 58, 237),  // violet
+        }
+    }
+}
+
+fn tdr_region_short_name(idx: usize) -> &'static str {
+    match idx {
+        0 => "Entry",
+        1 => "Top",
+        2 => "Core",
+        3 => "Bot",
+        _ => "Exit",
+    }
+}
+
+fn paint_tdr_region_callout(
+    painter: &egui::Painter,
+    frame: egui::Rect,
+    reg: &TdrRegionStats,
+    color: egui::Color32,
+    by_distance: bool,
+    vp: &ViewportPalette,
+) {
+    if frame.width() < 210.0 || frame.height() < 90.0 {
+        return;
+    }
+    let plate_w = 212.0;
+    let plate_h = 62.0;
+    let plate_rect = egui::Rect::from_min_size(
+        egui::pos2(frame.right() - plate_w - 8.0, frame.bottom() - plate_h - 8.0),
+        egui::vec2(plate_w, plate_h),
+    );
+    painter.rect_filled(plate_rect, 6.0, vp.plate);
+    painter.rect_stroke(
+        plate_rect,
+        6.0,
+        egui::Stroke::new(1.0, vp.plate_border),
+        egui::StrokeKind::Inside,
+    );
+
+    let title_font = egui::FontId::proportional(11.0);
+    let body_font = egui::FontId::monospace(10.0);
+
+    // Colour dot + region name
+    let dot_center = egui::pos2(plate_rect.left() + 12.0, plate_rect.top() + 13.0);
+    painter.circle_filled(dot_center, 4.0, color);
+    painter.text(
+        egui::pos2(plate_rect.left() + 21.0, plate_rect.top() + 7.0),
+        egui::Align2::LEFT_TOP,
+        reg.name,
+        title_font,
+        vp.text,
+    );
+
+    // Span label (right-aligned on title row)
+    let span = if by_distance {
+        format!("{:.2}–{:.2} mm", reg.d_start_mm, reg.d_end_mm)
+    } else {
+        format!("{:.0}–{:.0} ps", reg.t_start_ps, reg.t_end_ps)
+    };
+    painter.text(
+        egui::pos2(plate_rect.right() - 8.0, plate_rect.top() + 8.0),
+        egui::Align2::RIGHT_TOP,
+        span,
+        body_font.clone(),
+        vp.text_muted,
+    );
+
+    // Min / Mean / Max / Std readout
+    let line1 = format!("Min {:>5.1} Ω   Max {:>5.1} Ω", reg.min_ohms, reg.max_ohms);
+    let line2 = format!("Mean {:>4.1} Ω   Std {:>5.2} Ω", reg.mean_ohms, reg.std_ohms);
+    painter.text(
+        egui::pos2(plate_rect.left() + 10.0, plate_rect.top() + 26.0),
+        egui::Align2::LEFT_TOP,
+        line1,
+        body_font.clone(),
+        vp.text,
+    );
+    painter.text(
+        egui::pos2(plate_rect.left() + 10.0, plate_rect.top() + 42.0),
+        egui::Align2::LEFT_TOP,
+        line2,
+        body_font,
+        vp.text,
+    );
+}
+
+const TDR_COL_NAME: f32 = 118.0;
+const TDR_COL_SPAN: f32 = 58.0;
+const TDR_COL_NUM: f32 = 44.0;
+const TDR_ROW_HEIGHT: f32 = 16.0;
+
+fn tdr_stats_header_row(ui: &mut egui::Ui, by_distance: bool) {
+    let span_header = if by_distance { "Len (mm)" } else { "Δt (ps)" };
+    egui::Frame::new()
+        .inner_margin(egui::Margin::symmetric(4, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(TDR_COL_NAME, TDR_ROW_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(TDR_COL_NAME);
+                        ui.strong("Section");
+                    },
+                );
+                for (width, col) in [
+                    (TDR_COL_SPAN, span_header),
+                    (TDR_COL_NUM, "Min"),
+                    (TDR_COL_NUM, "Mean"),
+                    (TDR_COL_NUM, "Max"),
+                    (TDR_COL_NUM, "Std"),
+                ] {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, TDR_ROW_HEIGHT),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.strong(col);
+                        },
+                    );
+                }
+            });
+        });
+}
+
+fn tdr_stats_row(
+    ui: &mut egui::Ui,
+    reg: &TdrRegionStats,
+    by_distance: bool,
+    swatch: Option<egui::Color32>,
+    highlighted: bool,
+    striped: bool,
+    pal: &Palette,
+) -> bool {
+    let fill = if highlighted {
+        pal.selection
+    } else if striped {
+        pal.stripe
+    } else {
+        egui::Color32::TRANSPARENT
+    };
+    let span_val = if by_distance {
+        format!("{:.2}", (reg.d_end_mm - reg.d_start_mm).max(0.0))
+    } else {
+        format!("{:.1}", (reg.t_end_ps - reg.t_start_ps).max(0.0))
+    };
+    let resp = egui::Frame::new()
+        .fill(fill)
+        .corner_radius(3.0)
+        .inner_margin(egui::Margin::symmetric(4, 3))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.allocate_ui_with_layout(
+                    egui::vec2(TDR_COL_NAME, TDR_ROW_HEIGHT),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(TDR_COL_NAME);
+                        if let Some(col) = swatch {
+                            let (r, _) =
+                                ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
+                            ui.painter().rect_filled(r, 2.0, col);
+                        }
+                        let text = if swatch.is_none() {
+                            egui::RichText::new(reg.name).strong()
+                        } else {
+                            egui::RichText::new(reg.name)
+                        };
+                        ui.add(egui::Label::new(text).truncate());
+                    },
+                );
+                let cells = [
+                    (TDR_COL_SPAN, span_val),
+                    (TDR_COL_NUM, format!("{:.1}", reg.min_ohms)),
+                    (TDR_COL_NUM, format!("{:.1}", reg.mean_ohms)),
+                    (TDR_COL_NUM, format!("{:.1}", reg.max_ohms)),
+                    (TDR_COL_NUM, format!("{:.2}", reg.std_ohms)),
+                ];
+                for (width, val) in cells {
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(width, TDR_ROW_HEIGHT),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.set_width(width);
+                            ui.label(egui::RichText::new(val).monospace().size(11.0));
+                        },
+                    );
+                }
+            });
+        })
+        .response;
+    resp.hovered() || ui.rect_contains_pointer(resp.rect)
 }
 
 #[cfg(test)]

@@ -6,12 +6,13 @@ description = "Headless 3D PCB via designer, FDTD simulation pipeline, and inter
 
 [features]
 default = []
-ui = ["dep:egui", "dep:egui_extras", "dep:egui-wgpu", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:egui", "dep:egui_extras", "dep:egui_plot", "dep:egui-wgpu", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
 cgmath = { workspace = true }
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_extras = { workspace = true, optional = true }
+egui_plot = { workspace = true, optional = true }
 egui-wgpu = { workspace = true, optional = true }
 wgpu = { workspace = true }
 # workspace crates

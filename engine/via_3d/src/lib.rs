@@ -22,7 +22,8 @@ pub use config::{
     ViaConfig, ViaTopology,
 };
 pub use results::{
-    PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaMeshSummary, ViaResults,
+    PortVoltages, SParamResult, TdrRegionStats, TdrResult, ViaImpedanceResult, ViaMeshSummary,
+    ViaResults,
 };
 pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};
 pub use search::{
