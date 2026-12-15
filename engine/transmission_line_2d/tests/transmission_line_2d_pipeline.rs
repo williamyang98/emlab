@@ -264,3 +264,36 @@ fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
         }
     }
 }
+
+#[test]
+fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
+    use transmission_line_2d::TraceEtch;
+
+    let angle_cfg = TransmissionLine2dConfig::microstrip_trapezoid_50ohm_fr4();
+    let w_bot = angle_cfg.trace_bottom_width_m();
+    let t_cu = angle_cfg.signal_thickness_m();
+    let w_top = angle_cfg.trace_top_width_m();
+    assert!(w_top < w_bot, "60° etch should narrow top width");
+
+    // Converting AngleDeg -> TopWidthM -> AngleDeg preserves geometry and solved Z0
+    let mut polar_cfg = angle_cfg.clone();
+    polar_cfg.trace_etch = angle_cfg.trace_etch.to_top_width_mode(w_bot, t_cu);
+    assert!((polar_cfg.trace_etch_angle_deg() - 60.0).abs() < 1e-6);
+
+    let z_angle = run_sync(&angle_cfg).unwrap().z0_ohms().unwrap();
+    let z_polar = run_sync(&polar_cfg).unwrap().z0_ohms().unwrap();
+    assert!(
+        (z_angle - z_polar).abs() < 1e-6,
+        "AngleDeg and equivalent TopWidthM must yield identical Z0: {z_angle:.4} vs {z_polar:.4}"
+    );
+
+    // Validation catches W2 > W1 and pinch-off angles
+    let mut invalid_w2 = angle_cfg.clone();
+    invalid_w2.trace_etch = TraceEtch::TopWidthM(w_bot * 1.2);
+    assert!(invalid_w2.validate().is_err());
+
+    let mut pinch_off = angle_cfg.clone();
+    pinch_off.topology = SignalTopology2d::SingleEnded { width_m: 0.04e-3 };
+    pinch_off.trace_etch = TraceEtch::AngleDeg(30.0);
+    assert!(pinch_off.validate().is_err());
+}

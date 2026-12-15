@@ -599,6 +599,7 @@ impl TransmissionLine3dDriver {
         DiagramOverlay {
             signal_layer: Some(cfg.signal_layer_index),
             trace_widths_m,
+            trace_top_widths_m: Vec::new(),
             pair_gap_m,
             trace_polarities,
             guard,

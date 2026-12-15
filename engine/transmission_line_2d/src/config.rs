@@ -78,6 +78,95 @@ fn dielectric_material(label: &str, epsilon_r: f32, kind: DielectricKind, stripe
     Material2d::dielectric(label, f64::from(epsilon_r), color)
 }
 
+/// Etched trapezoidal copper cross-section specification for 2D signal traces.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TraceEtch {
+    /// Sidewall etch angle in degrees measured from the horizontal substrate plane
+    /// (`90.0` = vertical / rectangular; typical FR-4 acid etch is `65°–75°`).
+    ///
+    /// Physically invariant when sweeping trace width `W` or copper thickness `T`:
+    /// `W_top = W_bot - 2 * T / tan(angle_deg)`.
+    AngleDeg(f64),
+    /// Polar-style explicit upper (top) trace width `W2` in metres (`W2 == W1` = rectangular).
+    TopWidthM(f64),
+}
+
+impl Default for TraceEtch {
+    fn default() -> Self {
+        Self::AngleDeg(90.0)
+    }
+}
+
+impl TraceEtch {
+    /// Resolves the upper (top) copper width in metres for a trace of bottom width `w_bottom_m`
+    /// and copper thickness `thickness_m`.
+    pub fn top_width_m(self, w_bottom_m: f64, thickness_m: f64) -> f64 {
+        if thickness_m <= 1e-12 {
+            return w_bottom_m;
+        }
+        match self {
+            Self::AngleDeg(deg) => {
+                if (deg - 90.0).abs() <= 1e-4 {
+                    w_bottom_m
+                } else {
+                    let undercut = thickness_m / deg.to_radians().tan();
+                    (w_bottom_m - 2.0 * undercut).max(0.0)
+                }
+            }
+            Self::TopWidthM(w_top) => w_top,
+        }
+    }
+
+    /// Returns the sidewall angle in degrees measured from the horizontal substrate (`90°` =
+    /// rectangular).
+    pub fn angle_deg(self, w_bottom_m: f64, thickness_m: f64) -> f64 {
+        match self {
+            Self::AngleDeg(deg) => deg,
+            Self::TopWidthM(w_top) => {
+                let dx = 0.5 * (w_bottom_m - w_top);
+                if thickness_m <= 1e-12 || dx.abs() <= 1e-12 {
+                    90.0
+                } else {
+                    thickness_m.atan2(dx).to_degrees()
+                }
+            }
+        }
+    }
+
+    /// Returns the IPC etch factor `EF = T / dx = 2*T / (W_bot - W_top)`, or `None` when
+    /// vertical/rectangular (`EF = ∞`).
+    pub fn etch_factor(self, w_bottom_m: f64, thickness_m: f64) -> Option<f64> {
+        if thickness_m <= 1e-12 {
+            return None;
+        }
+        let dx = 0.5 * (w_bottom_m - self.top_width_m(w_bottom_m, thickness_m));
+        if dx <= 1e-12 {
+            None
+        } else {
+            Some(thickness_m / dx)
+        }
+    }
+
+    /// Returns `true` when the trace cross-section is effectively rectangular.
+    pub fn is_rectangular(self, w_bottom_m: f64, thickness_m: f64) -> bool {
+        thickness_m <= 1e-12
+            || (self.top_width_m(w_bottom_m, thickness_m) - w_bottom_m).abs() <= 1e-9
+    }
+
+    /// Converts to [`TraceEtch::AngleDeg`] while preserving the current trapezoid geometry.
+    pub fn to_angle_mode(self, w_bottom_m: f64, thickness_m: f64) -> Self {
+        Self::AngleDeg(self.angle_deg(w_bottom_m, thickness_m).clamp(30.0, 90.0))
+    }
+
+    /// Converts to [`TraceEtch::TopWidthM`] while preserving the current trapezoid geometry.
+    pub fn to_top_width_mode(self, w_bottom_m: f64, thickness_m: f64) -> Self {
+        Self::TopWidthM(
+            self.top_width_m(w_bottom_m, thickness_m)
+                .clamp(1e-6, w_bottom_m.max(1e-6)),
+        )
+    }
+}
+
 /// Composable 2D PCB transmission-line configuration backed by [`PcbStackup`].
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransmissionLine2dConfig {
@@ -87,9 +176,8 @@ pub struct TransmissionLine2dConfig {
     /// Index in `stackup.layers` of the copper layer carrying the signal trace(s).
     pub signal_layer_index: usize,
     pub topology: SignalTopology2d,
-    /// Top-width to bottom-width ratio for etched copper traces (`1.0` = rectangular, `< 1.0` =
-    /// trapezoidal). Applies whenever signal copper thickness `> 0`.
-    pub etch_top_ratio: f64,
+    /// Etched trapezoidal copper sidewall specification (default: `90°` rectangular).
+    pub trace_etch: TraceEtch,
     pub coplanar_guard: Option<CoplanarGuard2d>,
     /// Target fine cell size around traces and gaps (metres).
     pub resolution_m: f64,
@@ -119,7 +207,7 @@ impl TransmissionLine2dConfig {
             stackup: PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.035e-3, None),
             signal_layer_index: 0,
             topology: SignalTopology2d::SingleEnded { width_m: 1.48e-3 },
-            etch_top_ratio: 1.0,
+            trace_etch: TraceEtch::default(),
             coplanar_guard: None,
             resolution_m: 0.035e-3,
             max_cell_m: 0.4e-3,
@@ -130,11 +218,11 @@ impl TransmissionLine2dConfig {
         }
     }
 
-    /// Etched trapezoidal ~50 Ω FR-4 microstrip (`etch_top_ratio = 0.85`).
+    /// Etched trapezoidal ~50 Ω FR-4 microstrip (`60°` sidewall etch angle).
     pub fn microstrip_trapezoid_50ohm_fr4() -> Self {
         let mut cfg = Self::microstrip_50ohm_fr4();
         cfg.label = "FR-4 Trapezoidal Microstrip (~50 Ω)".to_owned();
-        cfg.etch_top_ratio = 0.85;
+        cfg.trace_etch = TraceEtch::AngleDeg(60.0);
         cfg
     }
 
@@ -148,7 +236,7 @@ impl TransmissionLine2dConfig {
                 width_m: 1.1e-3,
                 gap_m: 0.8e-3,
             },
-            etch_top_ratio: 1.0,
+            trace_etch: TraceEtch::default(),
             coplanar_guard: None,
             resolution_m: 0.035e-3,
             max_cell_m: 0.4e-3,
@@ -169,7 +257,7 @@ impl TransmissionLine2dConfig {
             stackup,
             signal_layer_index: 2,
             topology: SignalTopology2d::SingleEnded { width_m: 0.36e-3 },
-            etch_top_ratio: 1.0,
+            trace_etch: TraceEtch::default(),
             coplanar_guard: None,
             resolution_m: 0.025e-3,
             max_cell_m: 0.3e-3,
@@ -328,6 +416,40 @@ impl TransmissionLine2dConfig {
         })
     }
 
+    /// Returns the copper thickness (metres) of the active signal layer.
+    pub fn signal_thickness_m(&self) -> f64 {
+        self.stackup
+            .layers
+            .get(self.signal_layer_index)
+            .map_or(0.0, |l| l.thickness_m)
+    }
+
+    /// Returns the base (bottom) trace width `W1` in metres.
+    pub fn trace_bottom_width_m(&self) -> f64 {
+        match self.topology {
+            SignalTopology2d::SingleEnded { width_m }
+            | SignalTopology2d::DifferentialPair { width_m, .. } => width_m,
+        }
+    }
+
+    /// Returns the resolved upper (top) trace width `W2` in metres after etching.
+    pub fn trace_top_width_m(&self) -> f64 {
+        self.trace_etch
+            .top_width_m(self.trace_bottom_width_m(), self.signal_thickness_m())
+    }
+
+    /// Returns the resolved sidewall etch angle in degrees (`90°` = rectangular).
+    pub fn trace_etch_angle_deg(&self) -> f64 {
+        self.trace_etch
+            .angle_deg(self.trace_bottom_width_m(), self.signal_thickness_m())
+    }
+
+    /// Returns the IPC etch factor `EF = T / dx`, or `None` when rectangular.
+    pub fn trace_etch_factor(&self) -> Option<f64> {
+        self.trace_etch
+            .etch_factor(self.trace_bottom_width_m(), self.signal_thickness_m())
+    }
+
     pub fn validate(&self) -> Result<(), String> {
         self.stackup.validate()?;
         self.stack_y_levels()?;
@@ -347,11 +469,33 @@ impl TransmissionLine2dConfig {
                 }
             }
         }
-        if !self.etch_top_ratio.is_finite() || !(0.1..=1.5).contains(&self.etch_top_ratio) {
-            return Err(format!(
-                "etch_top_ratio must be in [0.1, 1.5] (got {})",
-                self.etch_top_ratio
-            ));
+        let w_bot = self.trace_bottom_width_m();
+        let t_cu = self.signal_thickness_m();
+        match self.trace_etch {
+            TraceEtch::AngleDeg(deg) => {
+                if !deg.is_finite() || !(25.0..=90.0).contains(&deg) {
+                    return Err(format!("etch angle must be in [25°, 90°] (got {deg:.1}°)"));
+                }
+                if t_cu > 1e-12 && self.trace_etch.top_width_m(w_bot, t_cu) <= 1e-9 {
+                    return Err(format!(
+                        "etch angle {deg:.1}° pinches trace top width to ≤ 0 for W={:.3} mm, T={:.3} mm",
+                        w_bot * 1e3,
+                        t_cu * 1e3
+                    ));
+                }
+            }
+            TraceEtch::TopWidthM(w_top) => {
+                if !w_top.is_finite() || w_top <= 0.0 {
+                    return Err(format!("top trace width W2 must be > 0 (got {w_top})"));
+                }
+                if w_top > w_bot * (1.0 + 1e-6) {
+                    return Err(format!(
+                        "top trace width W2 ({:.3} mm) must be ≤ bottom width W1 ({:.3} mm)",
+                        w_top * 1e3,
+                        w_bot * 1e3
+                    ));
+                }
+            }
         }
         if let Some(guard) = self.coplanar_guard {
             if !guard.gap_m.is_finite() || guard.gap_m <= 0.0 {
@@ -529,22 +673,24 @@ impl TransmissionLine2dConfig {
             }
         }
 
-        // 3. Signal trace(s) on the active signal layer (trapezoid when thickness > 0)
+        // 3. Signal trace(s) on the active signal layer (trapezoid when etched and thickness > 0)
         let y_lo = levels.y_sig_lo;
         let y_hi = levels.y_sig_hi;
+        let t_cu = y_hi - y_lo;
         let make_trace_shape = |x_center: f64, w_bottom: f64| -> Shape2d {
-            if (y_hi - y_lo).abs() <= 1e-12 {
+            if t_cu.abs() <= 1e-12 {
                 Shape2d::segment(
                     [x_center - 0.5 * w_bottom, y_lo],
                     [x_center + 0.5 * w_bottom, y_lo],
                 )
-            } else if (self.etch_top_ratio - 1.0).abs() <= 1e-6 {
+            } else if self.trace_etch.is_rectangular(w_bottom, t_cu) {
                 Shape2d::rect(
                     [x_center - 0.5 * w_bottom, y_lo],
                     [x_center + 0.5 * w_bottom, y_hi],
                 )
             } else {
-                Shape2d::trapezoid(x_center, y_lo, y_hi, w_bottom, w_bottom * self.etch_top_ratio)
+                let w_top = self.trace_etch.top_width_m(w_bottom, t_cu);
+                Shape2d::trapezoid(x_center, y_lo, y_hi, w_bottom, w_top)
             }
         };
 
@@ -616,15 +762,46 @@ impl TransmissionLine2dConfig {
             .padding_axis(Axis2d::Y, self.air_below_m, self.air_above_m)
             .refine(fine_box, self.resolution_m);
 
-        // Ensure thin copper traces and dielectric gaps have adequate resolution
+        // Ensure thin copper traces and etched sidewalls have adequate resolution
         let _ = scene;
         let t_cu = levels.y_sig_hi - levels.y_sig_lo;
         if t_cu > 1e-12 {
+            let w_bot = self.trace_bottom_width_m();
+            let w_top = self.trace_etch.top_width_m(w_bot, t_cu);
+            let is_tapered = (w_bot - w_top).abs() > 1e-9;
+
             let cu_box = electrostatic_2d::Aabb2d::new(
                 [-fine_half_x, levels.y_sig_lo],
                 [fine_half_x, levels.y_sig_hi],
             );
-            mesher = mesher.min_cells(cu_box, Axis2d::Y, 2);
+            mesher = mesher.min_cells(cu_box, Axis2d::Y, if is_tapered { 4 } else { 2 });
+
+            // Refine horizontally across each sloped copper sidewall so thin undercuts aren't
+            // swallowed by coarser trace cells.
+            if is_tapered {
+                let half_bot = 0.5 * w_bot;
+                let half_top = 0.5 * w_top;
+                let centers: Vec<f64> = match self.topology {
+                    SignalTopology2d::SingleEnded { .. } => vec![0.0],
+                    SignalTopology2d::DifferentialPair { width_m, gap_m } => {
+                        let xc = 0.5 * (gap_m + width_m);
+                        vec![-xc, xc]
+                    }
+                };
+                for xc in centers {
+                    let left_wall = electrostatic_2d::Aabb2d::new(
+                        [xc - half_bot.max(half_top), levels.y_sig_lo],
+                        [xc - half_bot.min(half_top), levels.y_sig_hi],
+                    );
+                    let right_wall = electrostatic_2d::Aabb2d::new(
+                        [xc + half_bot.min(half_top), levels.y_sig_lo],
+                        [xc + half_bot.max(half_top), levels.y_sig_hi],
+                    );
+                    mesher = mesher
+                        .min_cells(left_wall, Axis2d::X, 4)
+                        .min_cells(right_wall, Axis2d::X, 4);
+                }
+            }
         }
 
         Ok(mesher)

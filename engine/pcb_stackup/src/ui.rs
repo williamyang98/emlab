@@ -149,6 +149,9 @@ pub struct DiagramOverlay {
     pub signal_layer: Option<usize>,
     /// Trace widths in metres (1 for single-ended, 2 for differential pair).
     pub trace_widths_m: Vec<f64>,
+    /// Optional upper (top) trace widths in metres for etched trapezoidal traces (`W2`).
+    /// When empty or equal to `trace_widths_m[i]`, traces are drawn as rectangles.
+    pub trace_top_widths_m: Vec<f64>,
     /// Edge-to-edge gap between traces (when `trace_widths_m.len() >= 2`).
     pub pair_gap_m: Option<f64>,
     /// Optional per-trace polarity (`Some('+')`, `Some('-')`, `Some('0')`, or `None`).
@@ -878,10 +881,15 @@ pub fn stackup_diagram_ui(
         return;
     }
 
-    // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask cap
+    // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask / W2
+    let has_taper = overlay
+        .trace_widths_m
+        .iter()
+        .zip(&overlay.trace_top_widths_m)
+        .any(|(&wb, &wt)| (wb - wt).abs() > 1e-9);
     let left_margin = if overlay.show_numeric_values { 74.0 } else { 48.0 };
     let right_margin = 14.0;
-    let top_margin = 28.0;
+    let top_margin = if has_taper { 34.0 } else { 28.0 };
     let bottom_margin = 18.0;
 
     let board_rect = Rect::from_min_max(
@@ -1160,19 +1168,44 @@ pub fn stackup_diagram_ui(
                             }
                         }
                         for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
+                            let w_bot_m = overlay
+                                .trace_widths_m
+                                .get(t_idx)
+                                .copied()
+                                .unwrap_or(1.0e-3);
+                            let w_top_m = overlay
+                                .trace_top_widths_m
+                                .get(t_idx)
+                                .copied()
+                                .unwrap_or(w_bot_m);
+                            let (tx0, tx1, is_tapered) =
+                                trace_top_span_px(x0, x1, w_bot_m, w_top_m);
                             let tr = Rect::from_min_max(
                                 Pos2::new(x0, rect.top()),
                                 Pos2::new(x1, rect.bottom()),
                             );
-                            painter.rect_filled(tr, 0.0, cu_fill);
-                            painter.rect_stroke(
-                                tr,
-                                0.0,
-                                Stroke::new(1.2, cu_stroke),
-                                StrokeKind::Inside,
-                            );
+                            if is_tapered {
+                                painter.add(Shape::convex_polygon(
+                                    vec![
+                                        Pos2::new(tx0, rect.top()),
+                                        Pos2::new(tx1, rect.top()),
+                                        Pos2::new(x1, rect.bottom()),
+                                        Pos2::new(x0, rect.bottom()),
+                                    ],
+                                    cu_fill,
+                                    Stroke::new(1.2, cu_stroke),
+                                ));
+                            } else {
+                                painter.rect_filled(tr, 0.0, cu_fill);
+                                painter.rect_stroke(
+                                    tr,
+                                    0.0,
+                                    Stroke::new(1.2, cu_stroke),
+                                    StrokeKind::Inside,
+                                );
+                            }
                             if let Some(Some(pol)) = overlay.trace_polarities.get(t_idx)
-                                && tr.width() >= 18.0
+                                && (tx1 - tx0) >= 18.0
                                 && tr.height() >= 16.0
                             {
                                 draw_polarity_badge(
@@ -1292,8 +1325,16 @@ pub fn stackup_diagram_ui(
                 .get(t_idx)
                 .copied()
                 .unwrap_or(1.0e-3);
+            let w_top_m = overlay
+                .trace_top_widths_m
+                .get(t_idx)
+                .copied()
+                .unwrap_or(w_m);
+            let (tx0, tx1, is_tapered) = trace_top_span_px(x0, x1, w_m, w_top_m);
             let w_lbl = if overlay.show_numeric_values {
                 unit.format(w_m)
+            } else if is_tapered {
+                "W1".to_owned()
             } else {
                 "W".to_owned()
             };
@@ -1301,6 +1342,37 @@ pub fn stackup_diagram_ui(
             draw_dashed_v_line(&painter, x0, sig_rect.bottom(), arrow_y + 4.0, dim_col.gamma_multiply(0.5));
             draw_dashed_v_line(&painter, x1, sig_rect.bottom(), arrow_y + 4.0, dim_col.gamma_multiply(0.5));
             draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &w_lbl, dim_col, false);
+
+            if is_tapered {
+                let top_anchor_y = if mask_is_above
+                    && let Some(m_idx) = conformal_mask_idx
+                {
+                    layer_rects[m_idx].top()
+                } else {
+                    sig_rect.top()
+                };
+                let top_arrow_y = top_anchor_y - 9.0;
+                let w2_lbl = if overlay.show_numeric_values {
+                    unit.format(w_top_m)
+                } else {
+                    "W2".to_owned()
+                };
+                draw_dashed_v_line(
+                    &painter,
+                    tx0,
+                    top_arrow_y - 4.0,
+                    sig_rect.top(),
+                    dim_col.gamma_multiply(0.5),
+                );
+                draw_dashed_v_line(
+                    &painter,
+                    tx1,
+                    top_arrow_y - 4.0,
+                    sig_rect.top(),
+                    dim_col.gamma_multiply(0.5),
+                );
+                draw_h_arrow_dimension(&painter, tx0, tx1, top_arrow_y, &w2_lbl, dim_col, true);
+            }
         }
 
         if layout.traces.len() >= 2
@@ -1480,6 +1552,19 @@ fn draw_dashed_h_line(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: 
         painter.line_segment([Pos2::new(x, y), Pos2::new(next, y)], stroke);
         x += 7.0;
     }
+}
+
+fn trace_top_span_px(x0: f32, x1: f32, w_bot_m: f64, w_top_m: f64) -> (f32, f32, bool) {
+    if (w_bot_m - w_top_m).abs() <= 1e-9 || w_bot_m <= 1e-12 {
+        return (x0, x1, false);
+    }
+    let bot_px = (x1 - x0).max(1.0);
+    let ratio = (w_top_m / w_bot_m).clamp(0.15, 1.0) as f32;
+    let raw_inset = 0.5 * bot_px * (1.0 - ratio);
+    let min_inset = (bot_px * 0.06).clamp(3.0, 6.0);
+    let max_inset = (0.5 * bot_px - 6.0).max(0.0);
+    let inset = raw_inset.max(min_inset).min(max_inset);
+    (x0 + inset, x1 - inset, inset > 0.5)
 }
 
 fn draw_dashed_v_line(painter: &egui::Painter, x: f32, y0: f32, y1: f32, color: Color32) {

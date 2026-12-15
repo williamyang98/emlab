@@ -28,10 +28,10 @@ use visualiser_ui::{
 };
 
 use crate::{
-    AnalyticalSolveResult2d, CoplanarGuard2d, Monotonicity,
-    ParametricSearchSpec2d, SearchParam2d, SearchPoint2d, SearchStatus, SearchTarget2d,
-    SignalTopology2d, TransmissionLine2dConfig, TransmissionLine2dResults,
-    TransmissionLine2dRunner, WeightedBinarySearch, build_2d_search, solve_analytical_2d,
+    AnalyticalSolveResult2d, CoplanarGuard2d, Monotonicity, ParametricSearchSpec2d, SearchParam2d,
+    SearchPoint2d, SearchStatus, SearchTarget2d, SignalTopology2d, TraceEtch,
+    TransmissionLine2dConfig, TransmissionLine2dResults, TransmissionLine2dRunner,
+    WeightedBinarySearch, build_2d_search, solve_analytical_2d,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -367,9 +367,12 @@ impl TransmissionLine2dDriver {
             via_radius_m: 0.0,
             via_inset_m: 0.0,
         });
+        let w_top = cfg.trace_top_width_m();
+        let trace_top_widths_m = vec![w_top; trace_widths_m.len()];
         DiagramOverlay {
             signal_layer: Some(cfg.signal_layer_index),
             trace_widths_m,
+            trace_top_widths_m,
             pair_gap_m,
             trace_polarities,
             guard,
@@ -686,10 +689,8 @@ impl TransmissionLine2dDriver {
         let width_dirty = self.width_is_dirty();
         let gap_dirty = self.gap_is_dirty();
         let guard_dirty = self.guard_gap_is_dirty();
-        let etch_dirty = self.field_dirty_f64(
-            self.draft_config.etch_top_ratio,
-            self.active_config.etch_top_ratio,
-        );
+        let etch_dirty = self.results.is_none()
+            || self.draft_config.trace_etch != self.active_config.trace_etch;
         let mesh_dirty = self.field_dirty_f64(
             self.draft_config.resolution_m,
             self.active_config.resolution_m,
@@ -1011,36 +1012,116 @@ impl TransmissionLine2dDriver {
                                 ui.add_space(6.0);
                             }
 
-                            // Etch top/bottom ratio (2D trapezoidal trace cross-section)
-                            ui.label(egui::RichText::new("Etch Top/Bot Ratio").strong());
-                            egui::Sides::new().shrink_left().show(
+                            // Trace etch taper (default: sidewall angle θ; toggleable to Polar-style top width W2)
+                            let w_bot = self.draft_config.trace_bottom_width_m();
+                            let t_cu = self.draft_config.signal_thickness_m();
+                            let is_angle_mode =
+                                matches!(self.draft_config.trace_etch, TraceEtch::AngleDeg(_));
+                            egui::Sides::new().show(
                                 ui,
                                 |ui| {
-                                    ui.add_sized(
-                                        [36.0, 22.0],
-                                        egui::Label::new(
-                                            egui::RichText::new("Etch")
-                                                .weak(),
-                                        ),
-                                    );
-                                    let input_w = ui.available_width().max(54.0);
-                                    with_dirty_outline(ui, etch_dirty, |ui| {
-                                        ui.add_sized(
-                                            [input_w, 22.0],
-                                            egui::DragValue::new(
-                                                &mut self.draft_config.etch_top_ratio,
-                                            )
-                                            .speed(0.01)
-                                            .range(0.5..=1.0)
-                                            .fixed_decimals(2),
-                                        )
-                                    })
-                                    .on_hover_text(
-                                        "Top-to-bottom trace width ratio (1.0 = rectangular, < 1.0 = trapezoidal etched copper)",
-                                    );
+                                    ui.label(egui::RichText::new("Trace Etch").strong());
                                 },
-                                |_ui| {},
+                                |ui| {
+                                    if ui
+                                        .selectable_label(!is_angle_mode, "W2")
+                                        .on_hover_text(
+                                            "Polar-style explicit upper (top) trace width W2",
+                                        )
+                                        .clicked()
+                                        && is_angle_mode
+                                    {
+                                        self.draft_config.trace_etch = self
+                                            .draft_config
+                                            .trace_etch
+                                            .to_top_width_mode(w_bot, t_cu);
+                                    }
+                                    if ui
+                                        .selectable_label(is_angle_mode, "Angle")
+                                        .on_hover_text(
+                                            "Sidewall etch angle θ from horizontal (90° = rectangular; physically invariant during sweeps)",
+                                        )
+                                        .clicked()
+                                        && !is_angle_mode
+                                    {
+                                        self.draft_config.trace_etch = self
+                                            .draft_config
+                                            .trace_etch
+                                            .to_angle_mode(w_bot, t_cu);
+                                    }
+                                },
                             );
+
+                            let has_thickness = t_cu > 1e-12;
+                            ui.add_enabled_ui(has_thickness, |ui| {
+                                egui::Sides::new().shrink_left().show(
+                                    ui,
+                                    |ui| match &mut self.draft_config.trace_etch {
+                                        TraceEtch::AngleDeg(deg) => {
+                                            ui.add_sized(
+                                                [36.0, 22.0],
+                                                egui::Label::new(egui::RichText::new("θ").weak()),
+                                            );
+                                            let input_w = ui.available_width().max(54.0);
+                                            with_dirty_outline(ui, etch_dirty, |ui| {
+                                                ui.add_sized(
+                                                    [input_w, 22.0],
+                                                    egui::DragValue::new(deg)
+                                                        .speed(0.5)
+                                                        .range(30.0..=90.0)
+                                                        .fixed_decimals(1)
+                                                        .suffix("°"),
+                                                )
+                                            })
+                                            .on_hover_text(
+                                                "Copper sidewall etch angle from horizontal (90° = rectangular, 65°–75° = typical FR-4 acid etch)",
+                                            );
+                                        }
+                                        TraceEtch::TopWidthM(w_top) => {
+                                            ui.add_sized(
+                                                [36.0, 22.0],
+                                                egui::Label::new(egui::RichText::new("W2").weak()),
+                                            );
+                                            let input_w = ui.available_width().max(54.0);
+                                            let mut disp = self.unit.from_m(*w_top);
+                                            let hi = self.unit.from_m(w_bot).max(0.01);
+                                            let lo = self.unit.from_m(0.005e-3).min(hi);
+                                            if with_dirty_outline(ui, etch_dirty, |ui| {
+                                                ui.add_sized(
+                                                    [input_w, 22.0],
+                                                    egui::DragValue::new(&mut disp)
+                                                        .speed(self.unit.drag_speed_in_unit())
+                                                        .range(lo..=hi),
+                                                )
+                                            })
+                                            .on_hover_text(
+                                                "Upper (top) copper width W2 (W2 = W1 is rectangular)",
+                                            )
+                                            .changed()
+                                            {
+                                                *w_top = self.unit.to_m(disp);
+                                            }
+                                        }
+                                    },
+                                    |_ui| {},
+                                );
+                            });
+
+                            if !has_thickness {
+                                ui.weak("Set copper thickness T > 0 to enable taper.");
+                            } else if let Some(ef) = self.draft_config.trace_etch_factor() {
+                                let w_top = self.draft_config.trace_top_width_m();
+                                let deg = self.draft_config.trace_etch_angle_deg();
+                                let summary = match self.draft_config.trace_etch {
+                                    TraceEtch::AngleDeg(_) => {
+                                        format!("W2 = {} (EF {ef:.2})", self.unit.format(w_top))
+                                    }
+                                    TraceEtch::TopWidthM(_) => {
+                                        format!("θ = {deg:.1}° (EF {ef:.2})")
+                                    }
+                                };
+                                ui.weak(summary);
+                            }
                         }
                     });
 
