@@ -29,7 +29,7 @@ use crate::{
 /// (`FieldStreamer`) and, in `em_lab.ui`, renderers and the native `Window`.
 #[pyclass(name = "Simulation", module = "em_lab.ec_fdtd_3d")]
 pub struct PySimulation {
-    pub(super) inner: Simulation,
+    pub(crate) inner: Simulation,
 }
 
 impl PySimulation {

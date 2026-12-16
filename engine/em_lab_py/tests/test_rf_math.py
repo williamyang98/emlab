@@ -170,6 +170,34 @@ def test_tdr_reads_a_resistive_step_and_stays_finite_for_an_open() -> None:
     assert np.isfinite(z_open).all() and z_open[-1] > 1e4
 
 
+def test_tdr_profile_places_a_step_along_its_path() -> None:
+    dt = 1e-12
+    pulse = recommended_gaussian_pulse(dt, 40e9, 800).astype(np.float64)
+    t0 = float(pulse.argmax()) * dt
+    echo = np.zeros_like(pulse)
+    echo[200:] = 0.2 * pulse[:-200]  # 50 to 75 ohm, 200 ps away and back
+    path = [
+        rf_math.TdrSection("feed", length_m=20e-3, velocity_m_s=2e8),
+        rf_math.TdrSection("load", length_m=10e-3, velocity_m_s=1e8),
+    ]
+    tdr = rf_math.tdr_profile(pulse, echo, dt, t0_s=t0, path=path)
+    feed, load = tdr.regions
+    assert (feed.name, load.name) == ("feed", "load") and path[0].round_trip_s == feed.end_s
+    assert (load.start_m, load.end_m) == pytest.approx((20e-3, 30e-3))
+    assert feed.min_ohms == pytest.approx(50.0, abs=1e-3)
+    assert load.max_ohms == pytest.approx(75.0, rel=1e-4)
+    assert tdr.median_ohms(250e-12, 400e-12) == pytest.approx(75.0, rel=1e-4)
+    assert tdr.median_ohms(1.0, 2.0) is None
+    assert tdr.distance_m is not None
+    edge = np.interp(0.1, tdr.rho, tdr.distance_m)  # half way up the step
+    assert edge == pytest.approx(20e-3, abs=0.2e-3)
+    assert tdr.overall is not None and tdr.overall.end_m == load.end_m
+
+    bare = rf_math.tdr_profile(pulse, echo, dt)
+    assert (bare.distance_m, bare.regions, bare.overall, bare.time_s[0]) == (None, [], None, 0.0)
+    np.testing.assert_array_equal(bare.z_ohms, rf_math.tdr_step_impedance(pulse, echo)[1])
+
+
 def test_pulses_span_their_window_and_bipolar_has_no_dc() -> None:
     dt, f_max = 0.2e-12, 20e9
     steps = rf_math.gaussian_pulse_steps(dt, f_max)
@@ -224,6 +252,8 @@ def test_invalid_arguments_raise_value_error() -> None:
         lambda: extract_two_port_network(v, v, v[:-1], v[:-1], 1e-12, 1e-3),
         lambda: extract_two_port_network(v, v, v, v, 1e-12, 1e-3, z_ref_ohms=0.0),
         lambda: rf_math.tdr_step_impedance(v, v[:-1]),
+        lambda: rf_math.tdr_profile(v, v, 0.0),
+        lambda: rf_math.TdrSection("feed", 0.0, 2e8),
     ):
         with pytest.raises(ValueError):
             call()

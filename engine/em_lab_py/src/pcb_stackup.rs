@@ -1,4 +1,4 @@
-//! `em_lab.pcb_stackup`: the layers of a board, shared by the 2D line and via designs.
+//! `em_lab.pcb_stackup`: the layers of a board, shared by the line and via designs.
 
 use pcb_stackup::{
     COPPER_CONDUCTIVITY_S_M, CopperRole, CopperWeight, DielectricKind, DielectricPreset,

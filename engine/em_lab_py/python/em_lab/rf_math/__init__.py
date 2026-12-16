@@ -10,6 +10,9 @@ from .._native.rf_math import (
     DiffCoaxAnalytics,
     MicrostripAnalytics,
     StriplineAnalytics,
+    TdrProfile,
+    TdrRegion,
+    TdrSection,
     TwoPortNetworkResult,
     array_taper_weights,
     bipolar_gaussian_pulse,
@@ -33,6 +36,7 @@ from .._native.rf_math import (
     recommended_gaussian_pulse,
     rectangular_patch_element_factor_power,
     stripline_cohn,
+    tdr_profile,
     tdr_step_impedance,
 )
 from .waveforms import gaussian_pulse, modulated_gaussian, sine_wave
@@ -47,6 +51,9 @@ __all__ = [
     "MU_0_SI",
     "MicrostripAnalytics",
     "StriplineAnalytics",
+    "TdrProfile",
+    "TdrRegion",
+    "TdrSection",
     "TwoPortNetworkResult",
     "array_taper_weights",
     "bipolar_gaussian_pulse",
@@ -73,5 +80,6 @@ __all__ = [
     "rectangular_patch_element_factor_power",
     "sine_wave",
     "stripline_cohn",
+    "tdr_profile",
     "tdr_step_impedance",
 ]

@@ -4,7 +4,9 @@
 - `em_lab.ec_fdtd_3d`: the 3D EC-FDTD solver.
 - `em_lab.electrostatic_2d`: the 2D electrostatic solver, on the CPU.
 - `em_lab.transmission_line_2d`, `em_lab.via_2d`: PCB lines and vias solved in 2D from a config.
-- `em_lab.pcb_stackup`: the layers of a board, for those designs.
+- `em_lab.transmission_line_3d`, `em_lab.via_3d`, `em_lab.phased_array_2d`: PCB lines, vias and
+  patch arrays simulated in 3D from a config.
+- `em_lab.pcb_stackup`: the layers of a board, for the line and via designs.
 - `em_lab.rf_math`: analytical RF and antenna formulas, pulses, TDR and S-parameters.
 - `em_lab.profiler`: records CPU scopes and GPU passes, as tables or a Chrome trace.
 - `em_lab.testbenches`: ready-made microstrip boards for `em_lab.ec_fdtd_3d`.
@@ -17,11 +19,14 @@ from . import (
     electrostatic_2d,
     gpu,
     pcb_stackup,
+    phased_array_2d,
     profiler,
     rf_math,
     testbenches,
     transmission_line_2d,
+    transmission_line_3d,
     via_2d,
+    via_3d,
 )
 
 __all__ = [
@@ -29,9 +34,12 @@ __all__ = [
     "electrostatic_2d",
     "gpu",
     "pcb_stackup",
+    "phased_array_2d",
     "profiler",
     "rf_math",
     "testbenches",
     "transmission_line_2d",
+    "transmission_line_3d",
     "via_2d",
+    "via_3d",
 ]

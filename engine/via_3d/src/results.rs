@@ -5,7 +5,8 @@ use std::f64::consts::PI;
 
 use ec_fdtd_3d::MeshReport;
 use rf_math::{
-    C0_SI, Complex64, compute_port_spectrum, median, rfft_real, rfftfreq, tdr_step_impedance,
+    C0_SI, Complex64, TdrProfile, compute_port_spectrum, median, rfft_real, rfftfreq,
+    tdr_distance_m,
 };
 
 use crate::config::{TransitionMarker, VOLTAGE_PATHS, ViaConfig};
@@ -74,35 +75,11 @@ impl PortVoltages {
     }
 }
 
-/// Post-processed TDR impedance statistics for one physical section along the via path.
-#[derive(Clone, Debug, PartialEq)]
-pub struct TdrRegionStats {
-    pub name: &'static str,
-    pub t_start_ps: f64,
-    pub t_end_ps: f64,
-    pub d_start_mm: f64,
-    pub d_end_mm: f64,
-    pub sample_count: usize,
-    pub min_ohms: f64,
-    pub mean_ohms: f64,
-    pub max_ohms: f64,
-    pub std_ohms: f64,
-}
-
-impl TdrRegionStats {
-    #[inline]
-    pub fn x_range(&self, by_distance: bool) -> (f64, f64) {
-        if by_distance {
-            (self.d_start_mm, self.d_end_mm)
-        } else {
-            (self.t_start_ps, self.t_end_ps)
-        }
-    }
-}
-
 /// Port-1 Time-Domain Reflectometry (TDR) profile along the entire signal path.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct TdrResult {
+    /// The whole record, with the impedance of each section of [`ViaConfig::tdr_path`].
+    pub profile: TdrProfile,
     /// `(round_trip_time_ps, Z_ohms)` cropped to the active window `[-60 ps, t_end_ps]`.
     pub by_time_ps: Vec<[f64; 2]>,
     /// `(distance_mm, Z_ohms)` along the path from port 1, mapped via piecewise phase velocity.
@@ -113,10 +90,6 @@ pub struct TdrResult {
     pub ideal_profile_distance_mm: Vec<[f64; 2]>,
     /// Predicted discontinuity markers along the path.
     pub transitions: Vec<TransitionMarker>,
-    /// Post-processed impedance statistics for each physical section between transitions.
-    pub regions: Vec<TdrRegionStats>,
-    /// Post-processed impedance statistics across the entire port-1 to port-2 path.
-    pub overall_stats: Option<TdrRegionStats>,
     pub t_end_ps: f64,
     /// Median TDR levels in the mid-section windows (top microstrip, core, bottom microstrip).
     pub top_microstrip_ohms: Option<f64>,
@@ -231,63 +204,6 @@ fn core_spectrum_nfft(dt_s: f64) -> usize {
         .max(1 << 15)
 }
 
-/// Median of the `[from_ps, to_ps)` part of a `(ps, value)` trace.
-pub(crate) fn window_median(trace: &[[f64; 2]], from_ps: f64, to_ps: f64) -> Option<f64> {
-    let values: Vec<f64> = trace
-        .iter()
-        .filter(|p| (from_ps..to_ps).contains(&p[0]))
-        .map(|p| p[1])
-        .collect();
-    (!values.is_empty()).then(|| median(&values))
-}
-
-fn compute_region_stats(
-    name: &'static str,
-    full_tdr: &[[f64; 2]],
-    t_start_ps: f64,
-    t_end_ps: f64,
-    d_start_mm: f64,
-    d_end_mm: f64,
-) -> Option<TdrRegionStats> {
-    let mut count = 0usize;
-    let mut sum = 0.0f64;
-    let mut min_z = f64::INFINITY;
-    let mut max_z = f64::NEG_INFINITY;
-    for &[tp, z] in full_tdr {
-        if tp >= t_start_ps && tp <= t_end_ps && z.is_finite() {
-            count += 1;
-            sum += z;
-            min_z = min_z.min(z);
-            max_z = max_z.max(z);
-        }
-    }
-    if count == 0 {
-        return None;
-    }
-    let mean_z = sum / count as f64;
-    let var_sum: f64 = full_tdr
-        .iter()
-        .filter(|&&[tp, z]| tp >= t_start_ps && tp <= t_end_ps && z.is_finite())
-        .map(|&[_, z]| {
-            let d = z - mean_z;
-            d * d
-        })
-        .sum();
-    let std_z = (var_sum / count as f64).sqrt();
-    Some(TdrRegionStats {
-        name,
-        t_start_ps,
-        t_end_ps,
-        d_start_mm,
-        d_end_mm,
-        sample_count: count,
-        min_ohms: min_z,
-        mean_ohms: mean_z,
-        max_ohms: max_z,
-        std_ohms: std_z,
-    })
-}
-
 pub(crate) enum RawCoaxSamples {
     SingleEnded([[Vec<f64>; 4]; 2], [Vec<f64>; 2]),
     Differential {
@@ -363,69 +279,47 @@ pub(crate) fn compute_results(
     }
 
     // 1. TDR along the entire path from port 1
-    let (_, z_tdr) = tdr_step_impedance(
+    let path = config.tdr_path().unwrap_or_default();
+    let transitions = config.transitions().unwrap_or_default();
+    let profile = TdrProfile::new(
         &port_voltages.incident,
         &port_voltages.reflected,
+        dt,
+        pulse_delay_s,
         config.port_ohms,
+        &path,
     );
-    let full_tdr: Vec<[f64; 2]> = z_tdr
-        .iter()
-        .enumerate()
-        .map(|(k, &z)| [t_ps(k), z])
-        .collect();
-
-    let transitions = config.transitions().unwrap_or_default();
-    let at = |k: usize| transitions.get(k).map_or(0.0, |m| m.round_trip_s * 1e12);
-    let mid = |a: f64, b: f64, keep: f64| {
-        let c = 0.5 * (a + b);
-        let half = 0.5 * keep * (b - a);
-        (c - half, c + half)
+    let at = |k: usize| transitions[k].round_trip_s * 1e12;
+    // Median over the middle `keep` of a section, clear of the steps at its ends
+    let section_ohms = |k: usize, keep: f64| {
+        let (a, b) = (transitions.get(k)?.round_trip_s, transitions.get(k + 1)?.round_trip_s);
+        let (centre, half) = (0.5 * (a + b), 0.5 * keep * (b - a));
+        profile.median_ohms(centre - half, centre + half)
     };
-    let top_microstrip_ohms = (transitions.len() >= 2)
-        .then(|| window_median(&full_tdr, mid(at(0), at(1), 0.4).0, mid(at(0), at(1), 0.4).1))
-        .flatten();
-    let coax_section_ohms = (transitions.len() >= 4)
-        .then(|| window_median(&full_tdr, mid(at(2), at(3), 0.3).0, mid(at(2), at(3), 0.3).1))
-        .flatten();
-    let bottom_microstrip_ohms = (transitions.len() >= 6)
-        .then(|| window_median(&full_tdr, mid(at(4), at(5), 0.4).0, mid(at(4), at(5), 0.4).1))
-        .flatten();
+    let top_microstrip_ohms = section_ohms(0, 0.4);
+    let coax_section_ohms = section_ohms(2, 0.3);
+    let bottom_microstrip_ohms = section_ohms(4, 0.4);
 
     let t_end_ps = if transitions.len() >= 6 {
         at(5) + 120.0
     } else {
         t_ps(n.saturating_sub(1))
     };
-    let by_time_ps: Vec<[f64; 2]> = full_tdr
-        .iter()
-        .copied()
+    let by_time_ps: Vec<[f64; 2]> = profile
+        .samples()
+        .map(|(t, z)| [t * 1e12, z])
         .filter(|p| (-60.0..=t_end_ps).contains(&p[0]))
         .collect();
     let by_distance_mm: Vec<[f64; 2]> = by_time_ps
         .iter()
         .filter(|p| p[0] >= 0.0)
-        .map(|&[tp, z]| {
-            [
-                ViaConfig::round_trip_time_to_distance_m(&transitions, tp * 1e-12) * 1e3,
-                z,
-            ]
-        })
+        .map(|&[tp, z]| [tdr_distance_m(&path, tp * 1e-12) * 1e3, z])
         .collect();
-
-    let (z_min_ohms, z_max_ohms) = if transitions.len() >= 6 {
-        let (t0, t5) = (at(0), at(5));
-        let mut lo = f64::INFINITY;
-        let mut hi = f64::NEG_INFINITY;
-        for &[tp, z] in &by_time_ps {
-            if (t0..=t5).contains(&tp) && z.is_finite() {
-                lo = lo.min(z);
-                hi = hi.max(z);
-            }
-        }
-        (lo.is_finite().then_some(lo), hi.is_finite().then_some(hi))
-    } else {
-        (None, None)
-    };
+    let (z_min_ohms, z_max_ohms) = profile
+        .overall
+        .as_ref()
+        .map(|o| (o.min_ohms, o.max_ohms))
+        .unzip();
 
     let theory_2d = config.coax_z0_2d().and_then(Result::ok);
     let theory_cf = config.coax_z0_closed_form().and_then(Result::ok);
@@ -450,7 +344,7 @@ pub(crate) fn compute_results(
 
     let ideal_profile_distance_mm = if transitions.len() >= 6 {
         let d_at = |k: usize| transitions[k].distance_m * 1e3;
-        let d_end = ViaConfig::round_trip_time_to_distance_m(&transitions, t_end_ps * 1e-12) * 1e3;
+        let d_end = tdr_distance_m(&path, t_end_ps * 1e-12) * 1e3;
         let ms_z = microstrip_z0_ohms.unwrap_or(config.port_ohms);
         let core_z = theory_2d.unwrap_or(ms_z);
         vec![
@@ -467,56 +361,13 @@ pub(crate) fn compute_results(
         Vec::new()
     };
 
-    const REGION_NAMES: [&str; 5] = [
-        "Entry microstrip",
-        "Top transition",
-        "Via core",
-        "Bottom transition",
-        "Exit microstrip",
-    ];
-    let regions: Vec<TdrRegionStats> = if transitions.len() >= 6 {
-        REGION_NAMES
-            .iter()
-            .enumerate()
-            .filter_map(|(idx, &name)| {
-                let a = &transitions[idx];
-                let b = &transitions[idx + 1];
-                compute_region_stats(
-                    name,
-                    &full_tdr,
-                    a.round_trip_s * 1e12,
-                    b.round_trip_s * 1e12,
-                    a.distance_m * 1e3,
-                    b.distance_m * 1e3,
-                )
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    let overall_stats = if transitions.len() >= 6 {
-        let a = &transitions[0];
-        let b = &transitions[5];
-        compute_region_stats(
-            "Entire path",
-            &full_tdr,
-            a.round_trip_s * 1e12,
-            b.round_trip_s * 1e12,
-            a.distance_m * 1e3,
-            b.distance_m * 1e3,
-        )
-    } else {
-        None
-    };
-
     let tdr = TdrResult {
+        profile,
         by_time_ps,
         by_distance_mm,
         ideal_profile,
         ideal_profile_distance_mm,
         transitions,
-        regions,
-        overall_stats,
         t_end_ps,
         top_microstrip_ohms,
         coax_section_ohms,
@@ -654,39 +505,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn compute_region_stats_computes_min_mean_max_std() {
-        let trace = vec![
-            [0.0, 50.0],
-            [1.0, 48.0],
-            [2.0, 52.0],
-            [3.0, 46.0],
-            [4.0, 54.0],
-            [5.0, 99.0], // outside window
-        ];
-        let stats = compute_region_stats("Via core", &trace, 1.0, 4.0, 0.5, 2.0).unwrap();
-        assert_eq!(stats.name, "Via core");
-        assert_eq!(stats.sample_count, 4);
-        assert!((stats.min_ohms - 46.0).abs() < 1e-12);
-        assert!((stats.mean_ohms - 50.0).abs() < 1e-12);
-        assert!((stats.max_ohms - 54.0).abs() < 1e-12);
-        // Variance of [-2, +2, -4, +4] = (4 + 4 + 16 + 16) / 4 = 10 -> std = sqrt(10)
-        assert!((stats.std_ohms - 10.0f64.sqrt()).abs() < 1e-12);
-        assert_eq!(stats.x_range(false), (1.0, 4.0));
-        assert_eq!(stats.x_range(true), (0.5, 2.0));
-    }
-
-    #[test]
     fn core_spectrum_bins_stay_fine_as_dt_shrinks() {
         for dt in [6.5e-14, 3.269e-14, 2.540e-14, 0.8e-14] {
             let nfft = core_spectrum_nfft(dt);
             assert!(nfft.is_power_of_two() && nfft >= 1 << 15);
             assert!(1.0 / (nfft as f64 * dt) <= 0.25e9, "dt {dt}");
         }
-    }
-
-    #[test]
-    fn compute_region_stats_returns_none_when_empty() {
-        let trace = vec![[0.0, 50.0], [1.0, 50.0]];
-        assert!(compute_region_stats("Empty", &trace, 5.0, 10.0, 1.0, 2.0).is_none());
     }
 }

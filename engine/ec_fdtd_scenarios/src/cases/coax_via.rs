@@ -10,7 +10,7 @@
 use std::sync::Mutex;
 
 use ec_fdtd_3d::{
-    ContinuousScene, MeshReport, ShapeId,
+    ContinuousScene, MeshReport, PulsedRun, ShapeId,
     probes::ProbeHandle,
     runner::{DiscreteScene, SourceHandle},
     simulation::Simulation,
@@ -299,8 +299,8 @@ impl LiveRun for CoaxViaScenario {
         *self.measurement() = Measurement::default();
     }
 
-    fn source_sample(&self, step: usize, _source_idx: usize) -> f32 {
-        self.handles.source_sample(step)
+    fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
+        self.handles.source_sample(step, source_idx)
     }
 
     fn coax_via(&self) -> Option<CoaxViaPoint> {

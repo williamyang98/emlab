@@ -6,11 +6,15 @@ use std::cell::RefCell;
 use std::f64::consts::{E, PI};
 
 pub mod search;
+pub mod tdr;
 pub use search::{
     DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch,
 };
 
 use rustfft::FftPlanner;
+pub use tdr::{
+    TdrProfile, TdrRegion, TdrSection, tdr_distance_m, tdr_step_impedance,
+};
 pub use rustfft::num_complex::Complex64;
 
 /// Exact SI electromagnetic constants matching `kernel_bake_rlc.wgsl` and `cpml.rs` in `f32`.
@@ -1067,38 +1071,6 @@ fn solve_dense_multi(
         sols.push(x);
     }
     Ok(sols)
-}
-
-/// Time-domain reflectometry: the impedance a step launched from a `z_ref_ohms` port sees,
-/// from the incident and reflected voltage waves the port recorded for any pulse `a(t)`.
-///
-/// The reflected step is `rho(t) = sum_{s <= t} b(s) / sum_s a(s)` (the response to the running
-/// integral of the pulse, a step with the pulse's rise time), and
-/// `Z(t) = z_ref (1 + rho) / (1 - rho)`. `rho` is clamped to `±0.999` so shorts and opens stay
-/// finite. Returns `(rho, Z)`.
-pub fn tdr_step_impedance(
-    incident: &[f64],
-    reflected: &[f64],
-    z_ref_ohms: f64,
-) -> (Vec<f64>, Vec<f64>) {
-    let n = incident.len().min(reflected.len());
-    let step: f64 = incident[..n].iter().sum();
-    if n == 0 || step.abs() < f64::MIN_POSITIVE {
-        return (Vec::new(), Vec::new());
-    }
-    let mut acc = 0.0f64;
-    let rho: Vec<f64> = reflected[..n]
-        .iter()
-        .map(|&b| {
-            acc += b;
-            (acc / step).clamp(-0.999, 0.999)
-        })
-        .collect();
-    let z = rho
-        .iter()
-        .map(|&r| z_ref_ohms * (1.0 + r) / (1.0 - r))
-        .collect();
-    (rho, z)
 }
 
 /// The trace width giving a Hammerstad-Jensen impedance of `z0_ohms`, by bisection over

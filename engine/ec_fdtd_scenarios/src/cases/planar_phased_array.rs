@@ -54,19 +54,10 @@ impl PlanarPhasedArrayScenario {
         let (sim, handles) = runner.into_parts();
         let total_steps = handles.total_steps(DEFAULT_TOTAL_CYCLES);
 
-        let mut waveforms = Array2::<f32>::zeros((handles.feeds.len(), total_steps));
-        for step in 0..total_steps {
-            for (idx, &(mx, my, _)) in handles.feeds.iter().enumerate() {
-                waveforms[[idx, step]] = PhasedArrayProbeSet::feed_sample(
-                    &handles.config,
-                    handles.dt_s,
-                    DEFAULT_RAMP_CYCLES,
-                    step,
-                    mx,
-                    my,
-                );
-            }
-        }
+        let drive = handles.drive(DEFAULT_RAMP_CYCLES);
+        let waveforms = Array2::from_shape_fn((handles.feeds.len(), total_steps), |(idx, step)| {
+            drive.sample(step, idx)
+        });
 
         Ok((
             sim,

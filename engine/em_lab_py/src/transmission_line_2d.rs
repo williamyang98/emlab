@@ -59,8 +59,9 @@ impl PyCoplanarGuard2d {
     }
 }
 
+/// What `analytics()` of the 2D and 3D line configs returns.
 #[derive(IntoPyObject)]
-enum Analytics {
+pub(crate) enum Analytics {
     Microstrip(PyMicrostripAnalytics),
     CoupledMicrostrip(PyCoupledMicrostripAnalytics),
     Stripline(PyStriplineAnalytics),

@@ -17,10 +17,13 @@ from em_lab import (
     electrostatic_2d,
     gpu,
     pcb_stackup,
+    phased_array_2d,
     profiler,
     rf_math,
     transmission_line_2d,
+    transmission_line_3d,
     via_2d,
+    via_3d,
 )
 
 MODULES = [
@@ -28,10 +31,13 @@ MODULES = [
     electrostatic_2d,
     gpu,
     pcb_stackup,
+    phased_array_2d,
     profiler,
     rf_math,
     transmission_line_2d,
+    transmission_line_3d,
     via_2d,
+    via_3d,
 ]
 
 

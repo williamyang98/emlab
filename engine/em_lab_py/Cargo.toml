@@ -27,8 +27,11 @@ ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup" }
+phased_array_2d = { path = "../phased_array_2d" }
 remote_workbench = { path = "../remote_workbench", optional = true }
 rf_math = { path = "../rf_math" }
 single_ended_via_side_2d = { path = "../single_ended_via_side_2d" }
 transmission_line_2d = { path = "../transmission_line_2d" }
+transmission_line_3d = { path = "../transmission_line_3d" }
+via_3d = { path = "../via_3d" }
 via_top_2d = { path = "../via_top_2d" }

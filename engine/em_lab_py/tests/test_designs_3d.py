@@ -1,0 +1,315 @@
+"""The 3D designs: `em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_2d`.
+
+The GPU runs use coarse meshes: they check the bindings, not the solver's accuracy.
+"""
+
+from __future__ import annotations
+
+import asyncio
+
+import numpy as np
+import pytest
+
+from em_lab import gpu, phased_array_2d, rf_math, transmission_line_3d
+from em_lab.pcb_stackup import PcbStackup
+from em_lab.phased_array_2d import PhasedArrayConfig, PhasedArraySimulation
+from em_lab.rf_math import (
+    CoupledMicrostripAnalytics,
+    DiffCoaxAnalytics,
+    MicrostripAnalytics,
+    StriplineAnalytics,
+)
+from em_lab.transmission_line_3d import (
+    CoplanarGuard,
+    GuardStitchingVias,
+    TransmissionLineConfig,
+    TransmissionLineSimulation,
+)
+from em_lab.via_2d import CoaxAnalytics
+from em_lab.via_3d import StitchingCage, ViaConfig, ViaSimulation
+
+MM = 1e-3
+
+
+@pytest.fixture(scope="module")
+def context() -> gpu.GpuContext:
+    return gpu.GpuContext()
+
+
+# em_lab.transmission_line_3d -----------------------------------------------------------------
+
+
+def coarse_line() -> TransmissionLineConfig:
+    return TransmissionLineConfig(width_m=1.6 * MM, resolution_m=0.4 * MM)
+
+
+def test_line_margins_follow_the_resolution_unless_given() -> None:
+    line = coarse_line()
+    assert line.side_margin_m == pytest.approx(10 * 0.4 * MM)
+    assert line.port_separation_m == pytest.approx(20 * 0.4 * MM)
+    halved = TransmissionLineConfig(resolution_m=0.2 * MM)
+    assert halved.f_max_hz == pytest.approx(2 * line.f_max_hz)
+
+    wide = TransmissionLineConfig(resolution_m=0.4 * MM, side_margin_m=9 * MM)
+    assert (wide.side_margin_m, wide.air_above_m) == (9 * MM, line.air_above_m)
+    # `replace` changes nothing else, `with_resolution` what goes with the cells
+    assert wide.replace(resolution_m=0.2 * MM).f_max_hz == wide.f_max_hz
+    fine = wide.with_resolution(0.2 * MM)
+    assert fine.side_margin_m == pytest.approx(2 * MM)
+    assert fine.f_max_hz == pytest.approx(2 * wide.f_max_hz)
+
+
+def test_line_topology_fields() -> None:
+    line = coarse_line()
+    assert (line.gap_m, line.excitation, line.is_coupled) == (None, None, False)
+    pair = line.replace(gap_m=0.8 * MM)
+    assert (pair.width_m, pair.gap_m, pair.excitation) == (line.width_m, 0.8 * MM, "modal")
+    odd = pair.replace(excitation="odd")
+    assert odd.replace(gap_m=1.2 * MM).excitation == "odd"
+    assert odd.replace(gap_m=None) == line
+    assert TransmissionLineConfig(excitation="even", gap_m=MM).excitation == "even"
+
+    guard = CoplanarGuard(0.5 * MM, stitching=GuardStitchingVias(1.5 * MM, 0.2 * MM, 0.5 * MM))
+    guarded = line.replace(coplanar_guard=guard)
+    assert guarded.coplanar_guard == guard and guarded.analytics() is None
+    assert isinstance(line.analytics(), MicrostripAnalytics)
+    assert isinstance(pair.analytics(), CoupledMicrostripAnalytics)
+
+    three_layer = PcbStackup.stripline_3layer(0.8 * MM, 4.4, 0.8 * MM, 4.4, 0.0)
+    buried = TransmissionLineConfig(stackup=three_layer)
+    assert buried.is_stripline and buried.stackup.layers[buried.signal_layer_index].kind == "signal"
+    assert isinstance(buried.analytics(), StriplineAnalytics)
+
+
+def test_invalid_lines_are_refused() -> None:
+    line = coarse_line()
+    with pytest.raises(ValueError, match="resolution_m"):
+        line.replace(resolution_m=0.0)
+    with pytest.raises(ValueError, match="'modal', 'odd' or 'even'"):
+        line.replace(gap_m=MM, excitation="common")  # type: ignore[arg-type]
+    with pytest.raises(TypeError, match="give gap_m too"):
+        line.replace(excitation="odd")
+    with pytest.raises(TypeError, match="unexpected keyword argument 'width'"):
+        TransmissionLineConfig(width=1.0)  # type: ignore[call-arg]
+
+
+@pytest.mark.parametrize("config", TransmissionLineConfig.presets(), ids=lambda c: f"{c.width_m}")
+def test_line_presets_mesh_on_the_cpu(config: TransmissionLineConfig) -> None:
+    scene, discrete, report = config.mesh()
+    labels = {scene.label_of(id) for id in scene.feature_ids()}
+    assert ({"port1_a", "port2_b"} if config.is_coupled else {"port1", "port2"}) <= labels
+    assert discrete.num_line_ports == (4 if config.is_coupled else 2)
+    assert report.grid.size == discrete.size
+
+
+def test_line_run_measures_its_impedance(context: gpu.GpuContext) -> None:
+    line = coarse_line()
+    reference = line.analytics()
+    assert isinstance(reference, MicrostripAnalytics)
+    results = transmission_line_3d.simulate(context, line)
+    assert results.complete and results.steps_completed == results.total_steps
+    assert results.z0_ohms == pytest.approx(reference.z0_ohms, rel=0.12)
+    assert results.eps_eff == pytest.approx(reference.eps_eff, rel=0.1)
+    assert results.z_diff_ohms is None and results.odd_network is None
+    assert results.network is not None
+    f, s21 = results.network.freqs_hz, results.network.s21
+    band = (f > 0.1 * line.f_max_hz) & (f < 0.6 * line.f_max_hz)
+    assert np.abs(s21[band]).min() > 0.9
+    assert set(results.waveforms) == {"v1", "i1", "v2", "i2"}
+    assert len(results.time_s) == len(results.waveforms["v1"]) == results.total_steps
+
+
+def test_a_pair_driven_in_one_mode_measures_only_that_mode(context: gpu.GpuContext) -> None:
+    pair = coarse_line().replace(gap_m=0.8 * MM, excitation="odd", max_reflections=1.0)
+    results = transmission_line_3d.simulate(context, pair)
+    reference = pair.analytics()
+    assert isinstance(reference, CoupledMicrostripAnalytics)
+    assert results.z_diff_ohms == pytest.approx(reference.z_diff_ohms, rel=0.15)
+    assert results.z_common_ohms is None and results.even_network is None
+
+
+def test_stepping_the_shared_simulation_by_hand_equals_run(context: gpu.GpuContext) -> None:
+    line = coarse_line()
+    auto = TransmissionLineSimulation(context.stream(), line)
+    reference = auto.run()
+
+    run = TransmissionLineSimulation(context.stream(), line)
+    assert run.results().steps_completed == 0 and not run.results().complete
+    sim, probes = run.simulation, run.probes
+    assert run.simulation is sim and len(probes) == 4
+    for step in range(100):
+        sim.update_sources(run.source_updates(step))
+        sim.step()
+        sim.sample_probes(probes)
+    assert sim.current_step == 100
+    run.step(50)
+    run.flush_probes()
+    for probe in probes:
+        probe.wait_history()
+    partial = run.results()
+    assert (partial.steps_completed, partial.complete) == (150, False)
+    np.testing.assert_array_equal(partial.waveforms["v1"], reference.waveforms["v1"][:150])
+
+    results = run.run()
+    assert results.complete and results.z0_ohms == reference.z0_ohms
+    np.testing.assert_array_equal(results.waveforms["i2"], reference.waveforms["i2"])
+
+    run.reset()
+    assert sim.current_step == 0 and len(run.results().time_s) == 0
+    np.testing.assert_array_equal(run.run().waveforms["v2"], reference.waveforms["v2"])
+
+
+def test_runs_share_the_event_loop(context: gpu.GpuContext) -> None:
+    async def main() -> tuple[float | None, float | None]:
+        in_thread = TransmissionLineSimulation(context.stream(), coarse_line())
+        stepped = TransmissionLineSimulation(context.stream(), coarse_line())
+
+        async def step() -> None:
+            sim = stepped.simulation
+            while (left := stepped.total_steps - sim.current_step) > 0:
+                queued = stepped.step_nonblocking(min(left, 64))
+                await asyncio.sleep(0 if queued else 0.001)
+            for ticket in stepped.flush_probes():
+                await ticket
+            while not stepped.results().complete:
+                await asyncio.sleep(0.001)
+
+        a, _ = await asyncio.wait_for(asyncio.gather(asyncio.to_thread(in_thread.run), step()), 120)
+        return a.z0_ohms, stepped.results().z0_ohms
+
+    a, b = asyncio.run(main())
+    assert a is not None and a == b
+
+
+# em_lab.via_3d -------------------------------------------------------------------------------
+
+
+def coarse_via() -> ViaConfig:
+    return ViaConfig(
+        resolution_m=0.2 * MM,
+        min_z_step_m=0.1 * MM,
+        entry_length_m=3 * MM,
+        exit_length_m=3 * MM,
+        duration_s=0.4e-9,
+    )
+
+
+def test_via_topology_and_trace_fields() -> None:
+    via = ViaConfig()
+    assert via == ViaConfig.coax_4layer() and not via.is_differential
+    assert (via.via_pitch_m, via.trace_gap_m, via.trace_z0_ohms) == (None, None, 50.0)
+    assert via.trace_width_m == pytest.approx(
+        rf_math.microstrip_width_for_z0(50.0, 0.4 * MM, 4.4), rel=1e-6
+    )
+    fixed = via.replace(trace_width_m=0.5 * MM)
+    assert (fixed.trace_width_m, fixed.trace_z0_ohms) == (0.5 * MM, None)
+
+    pair = ViaConfig.diff_coax_4layer()
+    assert (pair.via_pitch_m, pair.trace_gap_m, pair.port_ohms) == (MM, 0.25 * MM, 100.0)
+    assert pair.replace(via_pitch_m=1.2 * MM).trace_gap_m == pair.trace_gap_m
+    assert not pair.replace(via_pitch_m=None).is_differential
+    assert len(pair.barrel_centres()) == 2 and len(pair.stitching_rod_positions()) == 8
+
+    with pytest.raises(TypeError, match="both via_pitch_m and trace_gap_m"):
+        via.replace(via_pitch_m=MM)
+    with pytest.raises(TypeError, match="not both"):
+        via.replace(trace_width_m=0.5 * MM, trace_z0_ohms=50.0)
+    with pytest.raises(ValueError, match="antipad"):
+        via.replace(stitching=StitchingCage(8, cage_radius_m=0.8 * MM, rod_radius_m=0.15 * MM))
+
+
+def test_via_analytics_and_path() -> None:
+    via, bare, pair = ViaConfig.presets()
+    feed, core = via.feed_analytics(), via.core_analytics()
+    assert isinstance(feed, MicrostripAnalytics) and feed.z0_ohms == pytest.approx(50.0)
+    assert isinstance(core, CoaxAnalytics) and (core.eps_eff, bare.core_analytics()) == (4.4, None)
+    pair_feed, pair_core = pair.feed_analytics(), pair.core_analytics()
+    assert isinstance(pair_feed, CoupledMicrostripAnalytics)
+    assert pair_feed.z_diff_ohms == pytest.approx(100.0)
+    assert isinstance(pair_core, DiffCoaxAnalytics) and 60.0 < pair_core.z_diff_ohms < 90.0
+
+    path = via.tdr_path()
+    assert [s.name for s in path][::2] == ["Entry microstrip", "Via core", "Exit microstrip"]
+    assert path[0].velocity_m_s == feed.phase_velocity_m_s
+    assert path[2].length_m == pytest.approx(3.2 * MM)
+
+
+def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext) -> None:
+    via = coarse_via()
+    run = ViaSimulation(context.stream(), via)
+    run.step(64)
+    assert (run.results().tdr, run.results().s11, run.results().complete) == (None, None, False)
+    results = run.run()
+    assert results.complete and results.tdr is not None and results.tdr.distance_m is not None
+    assert len(results.tdr.regions) == 5 and results.tdr.overall is not None
+    assert results.tdr.overall.end_m == pytest.approx(10 * MM)
+    assert results.tdr.regions[0].mean_ohms == pytest.approx(50.0, rel=0.15)
+    assert results.freqs_hz is not None and results.s11 is not None and results.s21 is not None
+    low = results.freqs_hz < 3e9
+    power = np.abs(results.s11[low]) ** 2 + np.abs(results.s21[low]) ** 2
+    assert low.sum() >= 3 and (power > 0.8).all() and (power < 1.05).all()
+    assert results.z_ref_ohms == 50.0
+
+    # The same trace from the recorded waves with the general helper
+    tdr = rf_math.tdr_profile(
+        results.incident,
+        results.reflected,
+        results.dt_s,
+        via.port_ohms,
+        t0_s=-results.time_s[0],
+        path=via.tdr_path(),
+    )
+    np.testing.assert_allclose(tdr.z_ohms, results.tdr.z_ohms, rtol=1e-12)
+    assert tdr.regions[2].mean_ohms == pytest.approx(results.tdr.regions[2].mean_ohms, rel=1e-9)
+
+
+# em_lab.phased_array_2d ----------------------------------------------------------------------
+
+
+def coarse_array() -> PhasedArrayConfig:
+    return PhasedArrayConfig(nx_elements=3, ny_elements=1, resolution_m=1.5 * MM)
+
+
+def test_array_config_is_checked() -> None:
+    array = coarse_array()
+    assert array.taper == "uniform" and array.spacing_m == pytest.approx(15 * MM, rel=1e-3)
+    assert array.replace(taper="binomial").taper == "binomial"
+    assert len(PhasedArrayConfig.presets()) == 6
+    with pytest.raises(ValueError, match="steer_theta_deg"):
+        array.replace(steer_theta_deg=80.0)
+    with pytest.raises(ValueError, match="'uniform' or 'binomial'"):
+        array.replace(taper="hann")  # type: ignore[arg-type]
+    theta = np.radians([0.0, 30.0, 60.0])
+    pattern = array.replace(steer_theta_deg=30.0).analytical_pattern_dbi(theta, np.zeros(3), 7.0)
+    assert pattern.argmax() == 1 and pattern[1] == pytest.approx(7.0)
+    with pytest.raises(ValueError, match="same length"):
+        array.analytical_pattern_dbi(theta, np.zeros(2))
+
+
+def test_the_beam_follows_steer(context: gpu.GpuContext) -> None:
+    run = PhasedArraySimulation(context.stream(), coarse_array())
+    with pytest.raises(RuntimeError, match="run some steps first"):
+        run.evaluate()
+    broadside = run.run()
+    assert abs(broadside.theta_peak_deg) < 8.0
+    assert broadside.d_max_dbi > 5.0 and broadside.elevation_corr > 0.9
+    assert broadside.sphere.directivity_dbi.size == np.prod(broadside.sphere_shape)
+    assert run.simulation.current_step == run.steps_in(phased_array_2d.DEFAULT_TOTAL_CYCLES)
+
+    with pytest.raises(ValueError, match="steer_theta_deg"):
+        run.steer(theta_deg=75.0)
+    run.steer(theta_deg=25.0)
+    assert (run.config.steer_theta_deg, run.config.taper) == (25.0, "uniform")
+    run.reset()
+    run.step(run.steps_in(12.0))
+    steered = run.evaluate()
+    assert steered.theta_peak_deg == pytest.approx(25.0, abs=10.0)
+    cut = run.simulation.eval_ntff_phi_cut(run.far_field, 0.0, n_theta=91).wait()
+    assert cut.directivity_dbi.shape[-1] == 91
+
+
+def test_meshing_a_via_needs_no_gpu_stream() -> None:
+    pair = ViaConfig.diff_coax_4layer().replace(resolution_m=0.2 * MM)
+    scene, discrete, report = pair.mesh()
+    assert discrete.num_ports == 4 and report.grid.size == discrete.size
+    assert "port1_p" in {scene.label_of(id) for id in scene.feature_ids()}

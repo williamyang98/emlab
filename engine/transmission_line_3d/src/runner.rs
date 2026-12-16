@@ -6,6 +6,7 @@
 use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, LinePortId, MeshReport, SceneId, SourceId,
     probes::{PortProbe, ProbeHandle, ProbeTicket},
+    pulsed_run::{PulsedRun, run_to_completion},
     runner::SourceHandle,
     simulation::Simulation,
 };
@@ -65,8 +66,12 @@ pub struct TransmissionLineProbeSet {
     pub trace_z: usize,
 }
 
-impl TransmissionLineProbeSet {
-    pub fn probes(&self) -> Vec<&ProbeHandle> {
+impl PulsedRun for TransmissionLineProbeSet {
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn probes(&self) -> Vec<&ProbeHandle> {
         match &self.ports {
             BakedLinePorts::SingleEnded { port1, port2 } => {
                 vec![
@@ -94,12 +99,18 @@ impl TransmissionLineProbeSet {
         }
     }
 
-    pub fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
+    fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
         let base = self.pulse.get(step).copied().unwrap_or(0.0);
         let w = self.source_weights.get(source_idx).copied().unwrap_or(0.0);
         base * w
     }
 
+    fn total_steps(&self) -> usize {
+        self.total_steps
+    }
+}
+
+impl TransmissionLineProbeSet {
     pub fn results(&self, steps_completed: usize) -> TransmissionLineResults {
         match &self.ports {
             BakedLinePorts::SingleEnded { port1, port2 } => {
@@ -356,87 +367,34 @@ impl TransmissionLineSimulation {
         self.handles.probes()
     }
 
+    /// [`PulsedRun::step`].
     pub fn step(&mut self, steps: usize) -> Result<(), String> {
-        if steps == 0 {
-            return Ok(());
-        }
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let mut updates = Vec::with_capacity(self.handles.sources.len());
-        for _ in 0..steps {
-            let cur = self.sim.current_step();
-            updates.clear();
-            for (idx, &h) in self.handles.sources.iter().enumerate() {
-                updates.push((h, self.handles.source_sample(cur, idx)));
-            }
-            self.sim
-                .update_sources(&updates)
-                .map_err(|e| e.to_string())?;
-            self.sim.step();
-            self.sim
-                .sample_probes(&probe_refs)
-                .map_err(|e| e.to_string())?;
-        }
-        self.sim.flush();
-        Ok(())
+        self.handles.step(&mut self.sim, steps)
     }
 
+    /// [`PulsedRun::step_nonblocking`].
     pub fn step_nonblocking(&mut self, max_steps: usize) -> Result<usize, String> {
-        if max_steps == 0 {
-            return Ok(0);
-        }
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let safe = self.sim.max_probe_samples_before_ring_full(&probe_refs);
-        let actual = max_steps.min(safe);
-        if actual == 0 {
-            self.sim.flush();
-            return Ok(0);
-        }
-        self.step(actual)?;
-        Ok(actual)
+        self.handles.step_nonblocking(&mut self.sim, max_steps)
     }
 
+    /// [`PulsedRun::flush_probes`].
     pub fn flush_probes_nonblocking(&mut self) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let tickets = self.sim.flush_probes(&probe_refs)?;
-        self.sim.flush();
-        Ok(tickets)
+        self.handles.flush_probes(&mut self.sim)
     }
 
+    /// [`PulsedRun::reset`].
     pub fn reset(&mut self) {
-        self.sim.reset_fields();
-        let updates: Vec<(SourceHandle, f32)> = self
-            .handles
-            .sources
-            .iter()
-            .enumerate()
-            .map(|(i, &h)| (h, self.handles.source_sample(0, i)))
-            .collect();
-        let _ = self.sim.update_sources(&updates);
-        self.sim.flush();
+        self.handles.reset(&mut self.sim);
     }
 
+    /// The results so far, from the probe samples that have been read back.
     pub fn results(&self) -> TransmissionLineResults {
         self.handles.results(self.sim.current_step())
     }
 
+    /// Runs the remaining steps, waits for every sample and returns the results.
     pub async fn run_to_completion(&mut self) -> Result<TransmissionLineResults, String> {
-        let remaining = self.total_steps().saturating_sub(self.sim.current_step());
-        if remaining > 0 {
-            self.step(remaining)?;
-        }
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let _ = self
-            .sim
-            .flush_probes(&probe_refs)
-            .map_err(|e| e.to_string())?;
-        self.sim.flush();
-        for p in &probes {
-            let _ = p.read_history().await;
-        }
+        run_to_completion(&self.handles, &mut self.sim).await?;
         Ok(self.results())
     }
 }

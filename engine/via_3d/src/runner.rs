@@ -9,6 +9,7 @@ use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, LumpedPortHandle, MeshReport, PortId, ProbeId, ScaledProbe,
     SceneId,
     probes::{ProbeHandle, ProbeTicket},
+    pulsed_run::{PulsedRun, run_to_completion},
     runner::SourceHandle,
     simulation::Simulation,
 };
@@ -78,8 +79,29 @@ pub struct ViaProbeSet {
     pub core_z_mid: usize,
 }
 
-impl ViaProbeSet {
-    pub fn probes(&self) -> Vec<&ProbeHandle> {
+impl PulsedRun for ViaProbeSet {
+    fn sources(&self) -> &[SourceHandle] {
+        &self.sources
+    }
+
+    fn source_sample(&self, step: usize, source_idx: usize) -> f32 {
+        let v_open = f64::from(self.pulse.get(step).copied().unwrap_or(0.0));
+        match &self.ports {
+            BakedViaPorts::SingleEnded { port1, .. } => port1.source_value(v_open),
+            BakedViaPorts::Differential {
+                port1_p, port1_n, ..
+            } => {
+                if source_idx == 0 {
+                    port1_p.source_value(v_open)
+                } else {
+                    port1_n.source_value(-v_open)
+                }
+            }
+        }
+    }
+
+    /// Port voltages and currents, then the core probes if there are any.
+    fn probes(&self) -> Vec<&ProbeHandle> {
         let mut out: Vec<&ProbeHandle> = match &self.ports {
             BakedViaPorts::SingleEnded { port1, port2 } => vec![
                 &port1.voltage.handle,
@@ -119,30 +141,12 @@ impl ViaProbeSet {
         out
     }
 
-    pub fn source_sample_at(&self, step: usize, source_idx: usize) -> f32 {
-        let v_open = f64::from(self.pulse.get(step).copied().unwrap_or(0.0));
-        match &self.ports {
-            BakedViaPorts::SingleEnded { port1, .. } => port1.source_value(v_open),
-            BakedViaPorts::Differential {
-                port1_p, port1_n, ..
-            } => {
-                if source_idx == 0 {
-                    port1_p.source_value(v_open)
-                } else {
-                    port1_n.source_value(-v_open)
-                }
-            }
-        }
-    }
-
-    pub fn source_sample(&self, step: usize) -> f32 {
-        self.source_sample_at(step, 0)
-    }
-
-    pub fn total_steps(&self) -> usize {
+    fn total_steps(&self) -> usize {
         self.pulse.len()
     }
+}
 
+impl ViaProbeSet {
     pub fn results(&self, steps_completed: usize) -> ViaResults {
         let (v1, i1, v2, i2) = match &self.ports {
             BakedViaPorts::SingleEnded { port1, port2 } => {
@@ -406,106 +410,38 @@ impl ViaSimulation {
         self.handles.core_z_mid
     }
 
-    /// All GPU probe handles sampled every step (port V/I + optional core probes).
     pub fn probes(&self) -> Vec<&ProbeHandle> {
         self.handles.probes()
     }
 
-    /// Current-source drive value for `step` on source `source_idx`.
-    pub fn source_sample_at(&self, step: usize, source_idx: usize) -> f32 {
-        self.handles.source_sample_at(step, source_idx)
-    }
-
-    /// Advances `steps` time steps, updating port 1's source(s) and sampling all probes.
+    /// [`PulsedRun::step`].
     pub fn step(&mut self, steps: usize) -> Result<(), String> {
-        if steps == 0 {
-            return Ok(());
-        }
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let sources: Vec<SourceHandle> = self.handles.sources.clone();
-        let mut updates = Vec::with_capacity(sources.len());
-        for _ in 0..steps {
-            let cur = self.sim.current_step();
-            updates.clear();
-            for (idx, &src) in sources.iter().enumerate() {
-                updates.push((src, self.handles.source_sample_at(cur, idx)));
-            }
-            self.sim
-                .update_sources(&updates)
-                .map_err(|e| e.to_string())?;
-            self.sim.step();
-            self.sim
-                .sample_probes(&probe_refs)
-                .map_err(|e| e.to_string())?;
-        }
-        self.sim.flush();
-        Ok(())
+        self.handles.step(&mut self.sim, steps)
     }
 
-    /// Backpressure-aware step for interactive playback and WASM: caps steps to the probe ring's
-    /// free slots so `mapAsync` can drain without blocking.
+    /// [`PulsedRun::step_nonblocking`].
     pub fn step_nonblocking(&mut self, max_steps: usize) -> Result<usize, String> {
-        if max_steps == 0 {
-            return Ok(0);
-        }
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let safe = self.sim.max_probe_samples_before_ring_full(&probe_refs);
-        let actual = max_steps.min(safe);
-        if actual == 0 {
-            self.sim.flush();
-            return Ok(0);
-        }
-        self.step(actual)?;
-        Ok(actual)
+        self.handles.step_nonblocking(&mut self.sim, max_steps)
     }
 
-    /// Flushes partial GPU probe batches without blocking, returning tickets to poll per frame.
+    /// [`PulsedRun::flush_probes`].
     pub fn flush_probes_nonblocking(&mut self) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let tickets = self.sim.flush_probes(&probe_refs)?;
-        self.sim.flush();
-        Ok(tickets)
+        self.handles.flush_probes(&mut self.sim)
     }
 
-    /// Resets the FDTD fields and probe histories to step 0.
+    /// [`PulsedRun::reset`].
     pub fn reset(&mut self) {
-        self.sim.reset_fields();
-        let updates: Vec<(SourceHandle, f32)> = self
-            .handles
-            .sources
-            .iter()
-            .enumerate()
-            .map(|(idx, &src)| (src, self.handles.source_sample_at(0, idx)))
-            .collect();
-        let _ = self.sim.update_sources(&updates);
-        self.sim.flush();
+        self.handles.reset(&mut self.sim);
     }
 
-    /// Non-blocking snapshot of [`ViaResults`] from whatever probe batches have drained to CPU.
+    /// The results so far, from the probe samples that have been read back.
     pub fn results(&self) -> ViaResults {
         self.handles.results(self.sim.current_step())
     }
 
-    /// Headlessly runs the remaining steps to `total_steps()`, flushes and awaits all probe
-    /// readbacks, and returns the completed [`ViaResults`].
+    /// Runs the remaining steps, waits for every sample and returns the results.
     pub async fn run_to_completion(&mut self) -> Result<ViaResults, String> {
-        let remaining = self.total_steps().saturating_sub(self.sim.current_step());
-        if remaining > 0 {
-            self.step(remaining)?;
-        }
-        let probes: Vec<ProbeHandle> = self.probes().into_iter().cloned().collect();
-        let probe_refs: Vec<&ProbeHandle> = probes.iter().collect();
-        let _ = self
-            .sim
-            .flush_probes(&probe_refs)
-            .map_err(|e| e.to_string())?;
-        self.sim.flush();
-        for p in &probes {
-            let _ = p.read_history().await;
-        }
+        run_to_completion(&self.handles, &mut self.sim).await?;
         Ok(self.results())
     }
 }

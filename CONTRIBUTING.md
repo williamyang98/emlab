@@ -152,8 +152,9 @@ loading screen shows the error.
 
 `import em_lab` loads a compiled extension, so build it into the venv first, and again after
 any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `electrostatic_2d`,
-`gpu_common`, `page_remote`, `pcb_stackup`, `remote_workbench`, `rf_math`,
-`single_ended_via_side_2d`, `transmission_line_2d`, `via_top_2d`, `visualiser_ui`):
+`gpu_common`, `page_remote`, `pcb_stackup`, `phased_array_2d`, `remote_workbench`, `rf_math`,
+`single_ended_via_side_2d`, `transmission_line_2d`, `transmission_line_3d`, `via_3d`, `via_top_2d`,
+`visualiser_ui`):
 
 ```bash
 python -m maturin develop --manifest-path engine/em_lab_py/Cargo.toml            # debug
@@ -167,9 +168,12 @@ python -m maturin develop --no-default-features --features extension-module --ma
 | `em_lab.gpu` | GPU context, command streams and events, shared by every GPU solver |
 | `em_lab.ec_fdtd_3d` | The 3D EC-FDTD solver |
 | `em_lab.electrostatic_2d` | The 2D electrostatic solver, on the CPU |
-| `em_lab.pcb_stackup` | The layers of a board, for the two designs below |
+| `em_lab.pcb_stackup` | The layers of a board, for the line and via designs below |
 | `em_lab.transmission_line_2d` | PCB traces and differential pairs, solved from a config |
 | `em_lab.via_2d` | Vias from the top (`engine/via_top_2d`) and the side (`engine/single_ended_via_side_2d`) |
+| `em_lab.transmission_line_3d` | PCB traces and differential pairs, simulated in 3D from a config |
+| `em_lab.via_3d` | Vias between microstrips, simulated in 3D: TDR, impedance and S-parameters |
+| `em_lab.phased_array_2d` | Steerable patch arrays, simulated in 3D: radiation patterns |
 | `em_lab.rf_math` | `engine/rf_math`: analytical line, via and array formulas, pulses, TDR and S-parameters |
 | `em_lab.profiler` | Records runs: CPU scopes, GPU passes, why the GPU was idle, Chrome traces |
 | `em_lab.testbenches` | Ready-made microstrip boards |
@@ -181,6 +185,10 @@ To add a class or function, register it in its Rust module's `register`, add it 
 
 Design configs are immutable: keyword arguments build one and `.replace()` copies it, both through
 `set_fields` in `src/fields.rs`, and an invalid one raises `ValueError` when it is made.
+
+A 3D design whose probe set implements `ec_fdtd_3d::PulsedRun` gets its Python simulation class and
+`simulate` from `pulsed_simulation_class!` in `src/design_run.rs`. The class shares its
+`ec_fdtd_3d.Simulation` with Python, so a script can also step, probe or draw it directly.
 
 ```bash
 python -m pytest -v engine/em_lab_py/tests

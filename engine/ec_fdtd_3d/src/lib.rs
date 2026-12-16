@@ -38,6 +38,7 @@ pub mod lumped;
 pub mod mesher;
 pub mod ntff;
 pub mod probes;
+pub mod pulsed_run;
 pub mod render;
 pub mod runner;
 pub mod scene;
@@ -71,6 +72,7 @@ pub use probes::{
     ProbeHandle, ProbeReduction, ProbeRegion, ProbeSample, ProbeSpec, ProbeTicket,
     VectorProbeHandle, VectorProbeSpec,
 };
+pub use pulsed_run::PulsedRun;
 pub use render::{
     FieldRenderShader, ReadSpec, RenderTarget, RenderView, RgbaImage, TextureSpec, WriteSpec,
 };

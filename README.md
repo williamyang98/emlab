@@ -111,12 +111,32 @@ print(f"Zdiff = {transmission_line_2d.solve(pair).tem.z_diff_ohms:.1f} ohm")
 
 `em_lab.via_2d` does the same for vias, and `em_lab.electrostatic_2d` solves any cross-section.
 
+`em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_2d` simulate whole designs
+in 3D on the GPU. This reads a via's impedance off its TDR trace, in about a minute:
+
+```python
+from em_lab import gpu, via_3d
+
+via = via_3d.ViaConfig.coax_4layer().replace(resolution_m=0.1e-3)
+results = via_3d.simulate(gpu.GpuContext(), via)
+for region in results.tdr.regions:
+    print(f"{region.name}: {region.mean_ohms:.1f} ohm")
+# Entry microstrip: 49.1 ohm
+# Top transition: 45.9 ohm
+# Via core: 44.4 ohm
+# Bottom transition: 44.3 ohm
+# Exit microstrip: 49.0 ohm
+```
+
+To step a design yourself, make a `ViaSimulation(context.stream(), via)` (or the line's or array's):
+its `simulation` is an ordinary `ec_fdtd_3d.Simulation`.
+
 To watch the 3D run, use `em_lab.ui.run_visualiser(sim, on_step, geometry=(scene, discrete, report))`: it
 opens the workbench window with the fields, geometry and mesh, and calls `on_step(sim, n)`,
 which should advance the simulation `n` steps (the loop body above, `n` times).
 [`engine/em_lab_py/examples/`](engine/em_lab_py/examples/) has fuller demos: a patch antenna,
-a phased array, the traces and vias of a 4-layer board, a live remote workbench window, headless
-video, and a benchmark of GPU-to-CPU streaming strategies.
+a phased array, the traces and vias of a 4-layer board, a via's TDR, a live remote workbench
+window, headless video, and a benchmark of GPU-to-CPU streaming strategies.
 
 ## How results are checked
 

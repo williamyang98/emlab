@@ -19,9 +19,30 @@ use crate::{
     results::PhasedArrayResults,
 };
 
-const HEADLESS_CUT_SAMPLES: usize = 181;
-const HEADLESS_SPHERE_N_THETA: usize = 49;
-const HEADLESS_SPHERE_N_PHI: usize = 97;
+/// Directions per half of the elevation cut, and round the azimuth cut, of a headless run.
+pub const CUT_SAMPLES: usize = 181;
+/// Directions over the sphere of a headless run.
+pub const SPHERE_N_THETA: usize = 49;
+pub const SPHERE_N_PHI: usize = 97;
+
+/// The sine each feed is driven with, for one steering angle, taper and ramp.
+pub struct FeedDrive {
+    omega: f64,
+    dt_s: f64,
+    ramp_s: f64,
+    /// Amplitude relative to the strongest feed, and phase, in the order of
+    /// [`PhasedArrayProbeSet::feeds`].
+    feeds: Vec<(f64, f64)>,
+}
+
+impl FeedDrive {
+    pub fn sample(&self, step: usize, feed_idx: usize) -> f32 {
+        let t = (step as f64) * self.dt_s;
+        let ramp = 0.5 * (1.0 - (PI * (t / self.ramp_s).min(1.0)).cos());
+        let (weight, phase) = self.feeds[feed_idx];
+        (weight * ramp * (self.omega * t + phase).sin()) as f32
+    }
+}
 
 fn find_source(scene: &ContinuousScene, label: &str) -> Result<SourceId, String> {
     scene
@@ -73,19 +94,9 @@ impl PhasedArrayProbeSet {
         self.nf_probes.iter().map(|p| &p.handle).collect()
     }
 
-    /// Computes the CW excitation sample for element `(mx, my)` at `step` with `ramp_cycles`.
-    pub fn feed_sample(
-        config: &PhasedArrayConfig,
-        dt: f64,
-        ramp_cycles: f64,
-        step: usize,
-        mx: usize,
-        my: usize,
-    ) -> f32 {
-        let omega = 2.0 * PI * config.freq_hz;
-        let t_ramp = ramp_cycles / config.freq_hz;
-        let t = (step as f64) * dt;
-        let ramp = 0.5 * (1.0 - (PI * (t / t_ramp).min(1.0)).cos());
+    /// The drive for the config's current steering and taper, ramped up over `ramp_cycles`.
+    pub fn drive(&self, ramp_cycles: f64) -> FeedDrive {
+        let config = &self.config;
         let (beta_x, beta_y) = config.progressive_phases_rad();
         let wx = config.axis_weights(config.nx_elements);
         let wy = config.axis_weights(config.ny_elements);
@@ -93,9 +104,55 @@ impl PhasedArrayProbeSet {
         let cy = 0.5 * ((config.ny_elements as f64) - 1.0);
         let w_max = wx.iter().copied().fold(1e-12_f64, f64::max)
             * wy.iter().copied().fold(1e-12_f64, f64::max);
-        let w = (wx[mx] * wy[my]) / w_max;
-        let phase = ((mx as f64) - cx) * beta_x + ((my as f64) - cy) * beta_y;
-        (w * ramp * (omega * t + phase).sin()) as f32
+        let feeds = self.feeds.iter().map(|&(mx, my, _)| {
+            let phase = ((mx as f64) - cx) * beta_x + ((my as f64) - cy) * beta_y;
+            ((wx[mx] * wy[my]) / w_max, phase)
+        });
+        FeedDrive {
+            omega: 2.0 * PI * config.freq_hz,
+            dt_s: self.dt_s,
+            ramp_s: ramp_cycles / config.freq_hz,
+            feeds: feeds.collect(),
+        }
+    }
+
+    /// Queues `steps` steps from wherever `sim` is and submits them, sampling the far-field box
+    /// after each. Changes to the config's steering and taper apply from the next call.
+    pub fn step(&self, sim: &mut Simulation, steps: usize, ramp_cycles: f64) -> Result<(), String> {
+        if steps == 0 {
+            return Ok(());
+        }
+        let drive = self.drive(ramp_cycles);
+        let mut updates = Vec::with_capacity(self.source_handles.len());
+        for _ in 0..steps {
+            let step = sim.current_step();
+            updates.clear();
+            let sources = self.source_handles.iter().enumerate();
+            updates.extend(sources.map(|(idx, &handle)| (handle, drive.sample(step, idx))));
+            sim.update_sources(&updates).map_err(|e| e.to_string())?;
+            sim.step();
+            sim.sample_probe(&self.ntff_probe)
+                .map_err(|e| e.to_string())?;
+        }
+        sim.flush();
+        Ok(())
+    }
+
+    /// Evaluates the far field that `sim` has recorded so far, at the headless sample counts.
+    pub async fn evaluate(&self, sim: &mut Simulation) -> Result<PhasedArrayResults, String> {
+        let tickets = self.enqueue_ntff_eval(sim, CUT_SAMPLES, SPHERE_N_THETA, SPHERE_N_PHI);
+        sim.flush();
+        let [elev_cut, azim_cut, sphere] = <[FarFieldTicket; 3]>::try_from(tickets)
+            .map_err(|_| "no far field to evaluate: run some steps first".to_owned())?;
+        Ok(PhasedArrayResults::from_ntff(
+            &self.config,
+            elev_cut.await.map_err(|e| e.to_string())?,
+            azim_cut.await.map_err(|e| e.to_string())?,
+            sphere.await.map_err(|e| e.to_string())?,
+            CUT_SAMPLES,
+            SPHERE_N_THETA,
+            SPHERE_N_PHI,
+        ))
     }
 
     pub fn total_steps(&self, total_cycles: f64) -> usize {
@@ -248,46 +305,9 @@ impl PhasedArraySimulation {
         &self.handles
     }
 
-    /// Advances `steps` CW time steps using the current `config` steering angles and taper
-    /// (allowing live beam steering without rebaking), sampling the NTFF box each step.
+    /// [`PhasedArrayProbeSet::step`].
     pub fn step_live(&mut self, steps: usize, ramp_cycles: f64) -> Result<(), String> {
-        if steps == 0 {
-            return Ok(());
-        }
-        let dt = self.sim.dt();
-        let omega = 2.0 * PI * self.handles.config.freq_hz;
-        let t_ramp = ramp_cycles / self.handles.config.freq_hz;
-        let (beta_x, beta_y) = self.handles.config.progressive_phases_rad();
-        let wx = self.handles.config.axis_weights(self.handles.config.nx_elements);
-        let wy = self.handles.config.axis_weights(self.handles.config.ny_elements);
-        let cx = 0.5 * ((self.handles.config.nx_elements as f64) - 1.0);
-        let cy = 0.5 * ((self.handles.config.ny_elements as f64) - 1.0);
-        let w_max = wx.iter().copied().fold(1e-12_f64, f64::max)
-            * wy.iter().copied().fold(1e-12_f64, f64::max);
-
-        let mut updates = Vec::with_capacity(self.handles.feeds.len());
-        for _ in 0..steps {
-            let step_idx = self.sim.current_step();
-            let t = (step_idx as f64) * dt;
-            let ramp = 0.5 * (1.0 - (PI * (t / t_ramp).min(1.0)).cos());
-
-            updates.clear();
-            for &(mx, my, handle) in &self.handles.feeds {
-                let w = (wx[mx] * wy[my]) / w_max;
-                let phase = ((mx as f64) - cx) * beta_x + ((my as f64) - cy) * beta_y;
-                let value = (w * ramp * (omega * t + phase).sin()) as f32;
-                updates.push((handle, value));
-            }
-            self.sim
-                .update_sources(&updates)
-                .map_err(|e| e.to_string())?;
-            self.sim.step();
-            self.sim
-                .sample_probe(&self.handles.ntff_probe)
-                .map_err(|e| e.to_string())?;
-        }
-        self.sim.flush();
-        Ok(())
+        self.handles.step(&mut self.sim, steps, ramp_cycles)
     }
 
     /// Headlessly runs `total_cycles` of CW excitation, evaluates the 3 GPU NTFF reductions, and
@@ -299,36 +319,8 @@ impl PhasedArraySimulation {
     ) -> Result<PhasedArrayResults, String> {
         let target = self.handles.total_steps(total_cycles);
         let remaining = target.saturating_sub(self.sim.current_step());
-        if remaining > 0 {
-            self.step_live(remaining, ramp_cycles)?;
-        }
-        let tickets = self.handles.enqueue_ntff_eval(
-            &mut self.sim,
-            HEADLESS_CUT_SAMPLES,
-            HEADLESS_SPHERE_N_THETA,
-            HEADLESS_SPHERE_N_PHI,
-        );
-        self.sim.flush();
-        if tickets.len() < 3 {
-            return Err("failed to enqueue all 3 NTFF reductions".to_owned());
-        }
-        let mut results = Vec::with_capacity(3);
-        for t in tickets {
-            results.push(t.await.map_err(|e| e.to_string())?);
-        }
-        let mut it = results.into_iter();
-        let elev_cut = it.next().unwrap();
-        let azim_cut = it.next().unwrap();
-        let sphere = it.next().unwrap();
-        Ok(PhasedArrayResults::from_ntff(
-            &self.handles.config,
-            elev_cut,
-            azim_cut,
-            sphere,
-            HEADLESS_CUT_SAMPLES,
-            HEADLESS_SPHERE_N_THETA,
-            HEADLESS_SPHERE_N_PHI,
-        ))
+        self.step_live(remaining, ramp_cycles)?;
+        self.handles.evaluate(&mut self.sim).await
     }
 }
 

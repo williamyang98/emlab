@@ -127,7 +127,7 @@ pub(crate) fn extract_single_ended(
     let analytics = config.analytics().and_then(Result::ok);
     let z_ref = analytics.map_or(50.0, |a| a.nominal_z0_ohms());
 
-    let complete = n >= 32 && steps_completed >= total_steps.min(n);
+    let complete = n >= total_steps && total_steps > 0;
     let network = if n >= 32 {
         extract_two_port_network(
             &v1[..n],
@@ -252,7 +252,7 @@ pub(crate) fn extract_coupled(
         SignalTopology::DifferentialPair { excitation, .. } => excitation,
         SignalTopology::SingleEnded { .. } => CoupledExcitationMode::SingleEndedModal,
     };
-    let complete = n >= 32 && steps_completed >= total_steps.min(n);
+    let complete = n >= total_steps && total_steps > 0;
 
     // Modal decomposition: even = 0.5 * (A + B), odd = 0.5 * (A - B)
     let v1_e: Vec<f64> = (0..n).map(|k| 0.5 * (v1_a[k] + v1_b[k])).collect();
@@ -410,5 +410,44 @@ pub(crate) fn extract_coupled(
             modal_velocity_skew,
             mode_balance_ratio,
         })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_is_complete_only_once_every_sample_has_arrived() {
+        let total_steps = 400;
+        let mesh = LineMeshSummary {
+            grid_size: [1; 3],
+            cells: 1,
+            min_cell_m: 1e-4,
+            max_cell_m: 1e-4,
+            dt_s: 1e-13,
+            warnings: Vec::new(),
+        };
+        let complete = |config: &TransmissionLineConfig, n: usize| {
+            let x = || (0..n).map(|k| (-(k as f64 - 60.0).powi(2) / 400.0).exp()).collect();
+            let mesh = mesh.clone();
+            if config.is_coupled() {
+                #[rustfmt::skip]
+                let results = extract_coupled(
+                    config, mesh, n, total_steps, x(), x(), x(), x(), x(), x(), x(), x(),
+                );
+                results.complete
+            } else {
+                extract_single_ended(config, mesh, n, total_steps, x(), x(), x(), x()).complete
+            }
+        };
+        for config in [
+            TransmissionLineConfig::microstrip_50ohm_fr4(),
+            TransmissionLineConfig::diff_microstrip_100ohm_fr4(),
+        ] {
+            for (n, expected) in [(0, false), (200, false), (399, false), (400, true)] {
+                assert_eq!(complete(&config, n), expected, "{n} of {total_steps} samples");
+            }
+        }
     }
 }

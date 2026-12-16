@@ -136,8 +136,8 @@ enum GroundReturn {
 #[pyclass(name = "CoaxAnalytics", module = "em_lab.via_2d", frozen, eq, get_all)]
 #[derive(PartialEq)]
 pub struct PyCoaxAnalytics {
-    z0_ohms: f64,
-    eps_eff: f64,
+    pub(crate) z0_ohms: f64,
+    pub(crate) eps_eff: f64,
 }
 
 #[pymethods]

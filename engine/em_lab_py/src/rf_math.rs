@@ -6,7 +6,8 @@ use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArrayLike1, PyArrayLikeDyn
 use pyo3::{prelude::*, types::PyAny};
 use rf_math::{
     ArrayTaper, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, DiffCoaxAnalytics,
-    MicrostripAnalytics, StriplineAnalytics, TwoPortNetworkResult,
+    MicrostripAnalytics, StriplineAnalytics, TdrProfile, TdrRegion, TdrSection,
+    TwoPortNetworkResult,
 };
 
 use crate::{
@@ -385,7 +386,7 @@ fn compute_port_spectrum<'py>(
 /// returns a new copy.
 #[pyclass(name = "TwoPortNetworkResult", module = "em_lab.rf_math", frozen)]
 pub struct PyTwoPortNetworkResult {
-    inner: TwoPortNetworkResult,
+    pub(crate) inner: TwoPortNetworkResult,
 }
 
 /// The class's getters, one per array of [`TwoPortNetworkResult`].
@@ -538,22 +539,212 @@ fn tdr_step_impedance<'py>(
     Ok((rho.into_pyarray(py), z.into_pyarray(py)))
 }
 
+/// A uniform stretch of the path that a TDR trace looks down.
+#[pyclass(name = "TdrSection", module = "em_lab.rf_math", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyTdrSection {
+    pub(crate) inner: TdrSection,
+}
+
+#[pymethods]
+impl PyTdrSection {
+    #[new]
+    fn new(name: String, length_m: f64, velocity_m_s: f64) -> PyResult<Self> {
+        require(
+            length_m.is_finite() && length_m > 0.0,
+            "length_m must be finite and positive",
+        )?;
+        require(
+            velocity_m_s.is_finite() && velocity_m_s > 0.0,
+            "velocity_m_s must be finite and positive",
+        )?;
+        Ok(Self {
+            inner: TdrSection::new(name, length_m, velocity_m_s),
+        })
+    }
+
+    #[getter]
+    fn name(&self) -> &str {
+        &self.inner.name
+    }
+
+    #[getter]
+    fn length_m(&self) -> f64 {
+        self.inner.length_m
+    }
+
+    /// Phase velocity along the section.
+    #[getter]
+    fn velocity_m_s(&self) -> f64 {
+        self.inner.velocity_m_s
+    }
+
+    /// Time to the end of the section and back.
+    #[getter]
+    fn round_trip_s(&self) -> f64 {
+        self.inner.round_trip_s()
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "TdrSection",
+            &[
+                ("name", format!("{:?}", self.inner.name)),
+                ("length_m", float_repr(self.inner.length_m)),
+                ("velocity_m_s", float_repr(self.inner.velocity_m_s)),
+            ],
+        )
+    }
+}
+
+/// What a TDR trace reads over one section of its path.
+#[pyclass(name = "TdrRegion", module = "em_lab.rf_math", frozen, eq, get_all)]
+#[derive(PartialEq)]
+pub struct PyTdrRegion {
+    name: String,
+    start_s: f64,
+    end_s: f64,
+    start_m: f64,
+    end_m: f64,
+    samples: usize,
+    min_ohms: f64,
+    mean_ohms: f64,
+    max_ohms: f64,
+    std_ohms: f64,
+}
+
+impl From<&TdrRegion> for PyTdrRegion {
+    fn from(r: &TdrRegion) -> Self {
+        Self {
+            name: r.name.clone(),
+            start_s: r.start_s,
+            end_s: r.end_s,
+            start_m: r.start_m,
+            end_m: r.end_m,
+            samples: r.samples,
+            min_ohms: r.min_ohms,
+            mean_ohms: r.mean_ohms,
+            max_ohms: r.max_ohms,
+            std_ohms: r.std_ohms,
+        }
+    }
+}
+
+#[pymethods]
+impl PyTdrRegion {
+    fn __repr__(&self) -> String {
+        format!(
+            "TdrRegion({:?}, {:.1}-{:.1} ps, {:.1}-{:.1} ohm, mean {:.1} ohm)",
+            self.name,
+            self.start_s * 1e12,
+            self.end_s * 1e12,
+            self.min_ohms,
+            self.max_ohms,
+            self.mean_ohms
+        )
+    }
+}
+
+/// Impedance against round-trip time, as a reflectometer shows it. Every access to an array
+/// returns a new copy.
+#[pyclass(name = "TdrProfile", module = "em_lab.rf_math", frozen)]
+pub struct PyTdrProfile {
+    pub(crate) inner: TdrProfile,
+}
+
+#[pymethods]
+impl PyTdrProfile {
+    /// Round-trip time of each sample: 0 when the centre of the pulse leaves the port.
+    #[getter]
+    fn time_s<'py>(&self, py: Python<'py>) -> RealArray<'py> {
+        self.inner.time_s.clone().into_pyarray(py)
+    }
+
+    /// Distance from the port of each sample, or `None` without a path. It is 0 before time 0, and
+    /// carries on past the end of the path at the last section's velocity.
+    #[getter]
+    fn distance_m<'py>(&self, py: Python<'py>) -> Option<RealArray<'py>> {
+        let distance = &self.inner.distance_m;
+        (!distance.is_empty()).then(|| distance.clone().into_pyarray(py))
+    }
+
+    /// Reflection coefficient of the step.
+    #[getter]
+    fn rho<'py>(&self, py: Python<'py>) -> RealArray<'py> {
+        self.inner.rho.clone().into_pyarray(py)
+    }
+
+    #[getter]
+    fn z_ohms<'py>(&self, py: Python<'py>) -> RealArray<'py> {
+        self.inner.z_ohms.clone().into_pyarray(py)
+    }
+
+    /// One per section of the path that the trace reaches.
+    #[getter]
+    fn regions(&self) -> Vec<PyTdrRegion> {
+        self.inner.regions.iter().map(Into::into).collect()
+    }
+
+    /// The whole path, or `None` without one.
+    #[getter]
+    fn overall(&self) -> Option<PyTdrRegion> {
+        self.inner.overall.as_ref().map(Into::into)
+    }
+
+    /// Median impedance between two round-trip times, or `None` without a sample there.
+    fn median_ohms(&self, start_s: f64, end_s: f64) -> Option<f64> {
+        self.inner.median_ohms(start_s, end_s)
+    }
+
+    fn __repr__(&self) -> String {
+        format!(
+            "TdrProfile({} samples, {} regions)",
+            self.inner.time_s.len(),
+            self.inner.regions.len()
+        )
+    }
+}
+
+#[pyfunction]
+#[pyo3(signature = (incident, reflected, dt, z_ref_ohms = 50.0, t0_s = 0.0, path = Vec::new()))]
+fn tdr_profile(
+    incident: Reals<'_>,
+    reflected: Reals<'_>,
+    dt: f64,
+    z_ref_ohms: f64,
+    t0_s: f64,
+    path: Vec<PyTdrSection>,
+) -> PyResult<PyTdrProfile> {
+    let (a, b) = (reals(&incident), reals(&reflected));
+    require(
+        !a.is_empty() && a.len() == b.len(),
+        "incident and reflected must be non-empty and the same length",
+    )?;
+    require(dt.is_finite() && dt > 0.0, "dt must be finite and positive")?;
+    require(a.iter().sum::<f64>() != 0.0, "incident must have a non-zero sum")?;
+    let path: Vec<TdrSection> = path.into_iter().map(|s| s.inner).collect();
+    Ok(PyTdrProfile {
+        inner: TdrProfile::new(&a, &b, dt, t0_s, z_ref_ohms, &path),
+    })
+}
+
 // Antenna arrays -------------------------------------------------------------------------------
+
+pub(crate) fn parse_taper(taper: &str) -> PyResult<ArrayTaper> {
+    match taper.to_ascii_lowercase().as_str() {
+        "uniform" => Ok(ArrayTaper::Uniform),
+        "binomial" => Ok(ArrayTaper::Binomial),
+        other => Err(value_err(format!(
+            "Invalid taper '{other}': expected 'uniform' or 'binomial'"
+        ))),
+    }
+}
 
 #[pyfunction]
 #[pyo3(signature = (n, taper = "uniform"))]
 fn array_taper_weights<'py>(py: Python<'py>, n: usize, taper: &str) -> PyResult<RealArray<'py>> {
     require(n >= 1, "n must be >= 1")?;
-    let taper = match taper.to_ascii_lowercase().as_str() {
-        "uniform" => ArrayTaper::Uniform,
-        "binomial" => ArrayTaper::Binomial,
-        other => {
-            return Err(value_err(format!(
-                "Invalid taper '{other}': expected 'uniform' or 'binomial'"
-            )));
-        }
-    };
-    Ok(rf_math::array_taper_weights(n, taper).into_pyarray(py))
+    Ok(rf_math::array_taper_weights(n, parse_taper(taper)?).into_pyarray(py))
 }
 
 #[pyfunction]
@@ -651,7 +842,11 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(extract_two_port_network, m)?)?;
     m.add_function(wrap_pyfunction!(extract_thru_deembedded_sparams, m)?)?;
     m.add_function(wrap_pyfunction!(cascaded_line_sparams, m)?)?;
+    m.add_class::<PyTdrSection>()?;
+    m.add_class::<PyTdrRegion>()?;
+    m.add_class::<PyTdrProfile>()?;
     m.add_function(wrap_pyfunction!(tdr_step_impedance, m)?)?;
+    m.add_function(wrap_pyfunction!(tdr_profile, m)?)?;
     m.add_function(wrap_pyfunction!(array_taper_weights, m)?)?;
     m.add_function(wrap_pyfunction!(planar_array_progressive_phases, m)?)?;
     m.add_function(wrap_pyfunction!(planar_array_factor_power, m)?)?;

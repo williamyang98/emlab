@@ -14,7 +14,7 @@ use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_cage_impedance_2d, coupled_microstrip_kirschning_jensen,
     coupled_microstrip_width_for_zdiff, diff_coax_cage_impedance_2d, microstrip_hammerstad_jensen,
-    microstrip_width_for_z0,
+    TdrSection, microstrip_width_for_z0,
 };
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
@@ -705,9 +705,8 @@ impl ViaConfig {
         }
     }
 
-    /// Predicted round-trip times and cumulative physical path distances from port 1 to every
-    /// transition along the signal path.
-    pub fn transitions(&self) -> Result<Vec<TransitionMarker>, String> {
+    /// The signal path from port 1 to port 2, section by section, with analytical velocities.
+    pub fn tdr_path(&self) -> Result<Vec<TdrSection>, String> {
         let v_ms = match self.topology {
             ViaTopology::SingleEnded => self.microstrip_analytics()?.phase_velocity_m_s,
             ViaTopology::Differential { .. } => {
@@ -721,83 +720,42 @@ impl ViaConfig {
         let bot_er = self
             .bot_prepreg_summary()
             .map_or(self.prepreg_er(), |d| d.effective_er as f32);
-        let core_h = self.core_thickness_m();
-        let v_prepreg_top = C0_SI / f64::from(self.prepreg_er()).sqrt();
-        let v_prepreg_bot = C0_SI / f64::from(bot_er).sqrt();
-        let v_core = C0_SI / f64::from(self.core_er()).sqrt();
+        let velocity = |er: f32| C0_SI / f64::from(er).sqrt();
         let dogbone_extra = self.dogbone_dx_m()? * (2f64.sqrt() - 1.0);
-        let entry_path = self.entry_length_m + dogbone_extra;
-        let exit_path = self.exit_length_m + dogbone_extra;
+        Ok(vec![
+            TdrSection::new("Entry microstrip", self.entry_length_m + dogbone_extra, v_ms),
+            TdrSection::new("Top transition", top_h, velocity(self.prepreg_er())),
+            TdrSection::new("Via core", self.core_thickness_m(), velocity(self.core_er())),
+            TdrSection::new("Bottom transition", bot_h, velocity(bot_er)),
+            TdrSection::new("Exit microstrip", self.exit_length_m + dogbone_extra, v_ms),
+        ])
+    }
 
-        let segments = [
-            (
-                "Microstrip → via (top pad)",
-                2.0 * entry_path / v_ms,
-                entry_path,
-            ),
-            (
-                "Via → coaxial section (L2)",
-                2.0 * top_h / v_prepreg_top,
-                top_h,
-            ),
-            (
-                "Coaxial section → via (L3)",
-                2.0 * core_h / v_core,
-                core_h,
-            ),
-            (
-                "Via (bottom pad) → microstrip",
-                2.0 * bot_h / v_prepreg_bot,
-                bot_h,
-            ),
-            (
-                "Microstrip → port 2",
-                2.0 * exit_path / v_ms,
-                exit_path,
-            ),
+    /// Predicted round-trip times and cumulative path distances from port 1 to the ends of every
+    /// section of [`Self::tdr_path`].
+    pub fn transitions(&self) -> Result<Vec<TransitionMarker>, String> {
+        const SECTION_ENDS: [&str; 5] = [
+            "Microstrip → via (top pad)",
+            "Via → coaxial section (L2)",
+            "Coaxial section → via (L3)",
+            "Via (bottom pad) → microstrip",
+            "Microstrip → port 2",
         ];
-
-        let mut t = 0.0;
-        let mut d = 0.0;
-        let mut out = vec![TransitionMarker {
+        let mut marker = TransitionMarker {
             name: "Port 1 → microstrip",
             round_trip_s: 0.0,
             distance_m: 0.0,
-        }];
-        for (name, dt, dd) in segments {
-            t += dt;
-            d += dd;
-            out.push(TransitionMarker {
+        };
+        let mut out = vec![marker];
+        for (name, section) in SECTION_ENDS.into_iter().zip(self.tdr_path()?) {
+            marker = TransitionMarker {
                 name,
-                round_trip_s: t,
-                distance_m: d,
-            });
+                round_trip_s: marker.round_trip_s + section.round_trip_s(),
+                distance_m: marker.distance_m + section.length_m,
+            };
+            out.push(marker);
         }
         Ok(out)
-    }
-
-    /// Maps a round-trip time `t_s` (measured from the pulse peak at port 1) to an approximate
-    /// physical distance along the path (metres), piecewise-linear across the stackup sections.
-    pub fn round_trip_time_to_distance_m(
-        transitions: &[TransitionMarker],
-        t_s: f64,
-    ) -> f64 {
-        if transitions.len() < 2 || t_s <= 0.0 {
-            return 0.0;
-        }
-        for pair in transitions.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            if t_s <= b.round_trip_s {
-                let dt = (b.round_trip_s - a.round_trip_s).max(f64::MIN_POSITIVE);
-                let frac = (t_s - a.round_trip_s) / dt;
-                return a.distance_m + frac * (b.distance_m - a.distance_m);
-            }
-        }
-        let last = transitions[transitions.len() - 1];
-        let prev = transitions[transitions.len() - 2];
-        let v_last = (last.distance_m - prev.distance_m)
-            / (last.round_trip_s - prev.round_trip_s).max(f64::MIN_POSITIVE);
-        last.distance_m + (t_s - last.round_trip_s) * v_last
     }
 
     /// Validates all physical and numerical invariants of this via configuration.

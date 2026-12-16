@@ -340,6 +340,94 @@ def tdr_step_impedance(
     clamped to +/-0.999, so shorts and opens stay finite."""
 
 
+class TdrSection:
+    """A uniform stretch of the path that a TDR trace looks down."""
+
+    def __new__(cls, name: str, length_m: float, velocity_m_s: float) -> TdrSection:
+        """`velocity_m_s` is the phase velocity along the section, such as
+        `MicrostripAnalytics.phase_velocity_m_s` or `C0_SI / sqrt(eps_eff)`."""
+    @property
+    def name(self) -> str: ...
+    @property
+    def length_m(self) -> float: ...
+    @property
+    def velocity_m_s(self) -> float: ...
+    @property
+    def round_trip_s(self) -> float:
+        """Time to the end of the section and back."""
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class TdrRegion:
+    """What a TDR trace reads over one section of its path, between two round-trip times and two
+    distances from the port."""
+
+    @property
+    def name(self) -> str: ...
+    @property
+    def start_s(self) -> float: ...
+    @property
+    def end_s(self) -> float: ...
+    @property
+    def start_m(self) -> float: ...
+    @property
+    def end_m(self) -> float: ...
+    @property
+    def samples(self) -> int: ...
+    @property
+    def min_ohms(self) -> float: ...
+    @property
+    def mean_ohms(self) -> float: ...
+    @property
+    def max_ohms(self) -> float: ...
+    @property
+    def std_ohms(self) -> float: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class TdrProfile:
+    """Impedance against round-trip time, as a reflectometer shows it.
+
+    Every access to an array returns a new copy.
+    """
+
+    @property
+    def time_s(self) -> NDArray[np.float64]:
+        """Round-trip time of each sample: 0 when the centre of the pulse leaves the port."""
+    @property
+    def distance_m(self) -> NDArray[np.float64] | None:
+        """Distance from the port of each sample, or `None` without a path. It is 0 before time 0,
+        and carries on past the end of the path at the last section's velocity."""
+    @property
+    def rho(self) -> NDArray[np.float64]:
+        """Reflection coefficient of the step."""
+    @property
+    def z_ohms(self) -> NDArray[np.float64]: ...
+    @property
+    def regions(self) -> list[TdrRegion]:
+        """One per section of the path that the trace reaches."""
+    @property
+    def overall(self) -> TdrRegion | None:
+        """The whole path, or `None` without one."""
+    def median_ohms(self, start_s: float, end_s: float) -> float | None:
+        """Median impedance between two round-trip times, or `None` without a sample there."""
+
+
+def tdr_profile(
+    incident: ArrayLike,
+    reflected: ArrayLike,
+    dt: float,
+    z_ref_ohms: float = 50.0,
+    t0_s: float = 0.0,
+    path: Sequence[TdrSection] = ...,
+) -> TdrProfile:
+    """`tdr_step_impedance` with a time axis and, given the `path` from the port on, a distance
+    axis and the impedance of each section.
+
+    `t0_s` is when the centre of the incident pulse is at the port. The trace is smeared by the
+    pulse's rise time, so a short section does not reach its impedance."""
+
+
 def array_taper_weights(
     n: int, taper: Literal["uniform", "binomial"] = "uniform"
 ) -> NDArray[np.float64]:

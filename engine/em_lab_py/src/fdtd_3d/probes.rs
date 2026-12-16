@@ -142,8 +142,9 @@ impl PyProbeHandle {
         scalar_samples_to_py(py, &self.inner.drain_history())
     }
 
-    /// Waits for all currently in-flight GPU batches (auto-flushing if needed) and returns the
-    /// complete `(times_f64, values_f32)` history.
+    /// Waits for all currently in-flight GPU batches (submitting them if needed) and returns the
+    /// `(times_f64, values_f32)` history. It lacks samples that do not fill a batch yet: call
+    /// `Simulation.flush_probes` first to include them.
     fn wait_history<'py>(&self, py: Python<'py>) -> PyResult<PyScalarSamples<'py>> {
         let h = self.inner.clone();
         let samples = py
@@ -216,7 +217,9 @@ impl PyVectorProbeHandle {
         vector_samples_to_py(py, &self.inner.history())
     }
 
-    /// Waits for all in-flight GPU batches (auto-flushing if needed) and returns `(times_f64, values_nx3_f32)`.
+    /// Waits for all in-flight GPU batches (submitting them if needed) and returns
+    /// `(times_f64, values_nx3_f32)`. Call `Simulation.flush_probes` first to include samples that
+    /// do not fill a batch yet.
     fn wait_history<'py>(&self, py: Python<'py>) -> PyResult<PyVectorSamples<'py>> {
         let h = self.inner.clone();
         let samples = py

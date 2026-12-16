@@ -902,8 +902,9 @@ impl ProbeHandle {
         std::mem::take(&mut state.history)
     }
 
-    /// Awaits all currently in-flight GPU batches for this probe (auto-flushing if needed) and
-    /// returns the complete accumulated `(time, value)` history in chronological order.
+    /// Awaits all currently in-flight GPU batches for this probe (submitting them if needed) and
+    /// returns the accumulated `(time, value)` history in chronological order. Samples that do not
+    /// fill a batch yet are missing: flush the probe first to include them.
     pub async fn read_history(&self) -> Result<Vec<ProbeSample<f32>>, GpuError> {
         loop {
             let front = {

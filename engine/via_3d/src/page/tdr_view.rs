@@ -3,9 +3,10 @@
 
 use egui_extras::{Size, StripBuilder};
 use egui_plot::{HLine, Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints};
+use rf_math::TdrRegion;
 use visualiser_ui::ui::{self, Palette, ViewportPalette, theme};
 
-use crate::{TdrRegionStats, TdrResult};
+use crate::TdrResult;
 
 /// Axis choice and table hover, shared so both tabs open the same way.
 #[derive(Default)]
@@ -119,8 +120,8 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                     });
 
                 if let Some(ptr) = plot_resp.inner {
-                    for (idx, reg) in tdr.regions.iter().enumerate() {
-                        let (x0, x1) = reg.x_range(by_distance);
+                    for (idx, reg) in tdr.profile.regions.iter().enumerate() {
+                        let (x0, x1) = x_range(reg, by_distance);
                         if ptr.x >= x0 && ptr.x <= x1 {
                             plot_hovered_region = Some(idx);
                             break;
@@ -134,8 +135,8 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                 let painter = ui.painter_at(frame);
                 let label_font = egui::FontId::proportional(10.5);
 
-                for (idx, reg) in tdr.regions.iter().enumerate() {
-                    let (x0, x1) = reg.x_range(by_distance);
+                for (idx, reg) in tdr.profile.regions.iter().enumerate() {
+                    let (x0, x1) = x_range(reg, by_distance);
                     let sx0 = transform.position_from_point(&PlotPoint::new(x0, 0.0)).x;
                     let sx1 = transform.position_from_point(&PlotPoint::new(x1, 0.0)).x;
                     let left = sx0.min(sx1).max(frame.left());
@@ -194,7 +195,7 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                     let width_px = right - left;
                     if width_px >= 34.0 {
                         let label = if width_px >= 98.0 {
-                            reg.name
+                            reg.name.as_str()
                         } else {
                             tdr_region_short_name(idx)
                         };
@@ -211,7 +212,7 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
 
                 // Floating stats callout when hovering a region on the plot
                 if let Some(idx) = plot_hovered_region
-                    && let Some(reg) = tdr.regions.get(idx)
+                    && let Some(reg) = tdr.profile.regions.get(idx)
                 {
                     paint_tdr_region_callout(
                         &painter,
@@ -244,7 +245,7 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                             } else {
                                 tdr_stats_header_row(ui, by_distance);
                                 ui.separator();
-                                for (idx, reg) in tdr.regions.iter().enumerate() {
+                                for (idx, reg) in tdr.profile.regions.iter().enumerate() {
                                     let is_active = active_region == Some(idx);
                                     let hovered = tdr_stats_row(
                                         ui,
@@ -259,7 +260,7 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                                         table_hovered_region = Some(idx);
                                     }
                                 }
-                                if let Some(overall) = &tdr.overall_stats {
+                                if let Some(overall) = &tdr.profile.overall {
                                     ui.add_space(4.0);
                                     ui.separator();
                                     ui.add_space(2.0);
@@ -309,6 +310,15 @@ fn tdr_region_color(idx: usize, dark: bool) -> egui::Color32 {
     }
 }
 
+/// Ends of a section on the plot's x-axis: millimetres along the path, or picoseconds.
+fn x_range(reg: &TdrRegion, by_distance: bool) -> (f64, f64) {
+    if by_distance {
+        (reg.start_m * 1e3, reg.end_m * 1e3)
+    } else {
+        (reg.start_s * 1e12, reg.end_s * 1e12)
+    }
+}
+
 fn tdr_region_short_name(idx: usize) -> &'static str {
     match idx {
         0 => "Entry",
@@ -322,7 +332,7 @@ fn tdr_region_short_name(idx: usize) -> &'static str {
 fn paint_tdr_region_callout(
     painter: &egui::Painter,
     frame: egui::Rect,
-    reg: &TdrRegionStats,
+    reg: &TdrRegion,
     color: egui::Color32,
     by_distance: bool,
     vp: &ViewportPalette,
@@ -356,16 +366,17 @@ fn paint_tdr_region_callout(
     painter.text(
         egui::pos2(plate_rect.left() + 21.0, plate_rect.top() + 7.0),
         egui::Align2::LEFT_TOP,
-        reg.name,
+        &reg.name,
         title_font,
         vp.text,
     );
 
     // Span label (right-aligned on title row)
+    let (x0, x1) = x_range(reg, by_distance);
     let span = if by_distance {
-        format!("{:.2}–{:.2} mm", reg.d_start_mm, reg.d_end_mm)
+        format!("{x0:.2}–{x1:.2} mm")
     } else {
-        format!("{:.0}–{:.0} ps", reg.t_start_ps, reg.t_end_ps)
+        format!("{x0:.0}–{x1:.0} ps")
     };
     painter.text(
         egui::pos2(plate_rect.right() - 8.0, plate_rect.top() + 8.0),
@@ -439,7 +450,7 @@ fn tdr_stats_header_row(ui: &mut egui::Ui, by_distance: bool) {
 
 fn tdr_stats_row(
     ui: &mut egui::Ui,
-    reg: &TdrRegionStats,
+    reg: &TdrRegion,
     by_distance: bool,
     swatch: Option<egui::Color32>,
     highlighted: bool,
@@ -453,10 +464,11 @@ fn tdr_stats_row(
     } else {
         egui::Color32::TRANSPARENT
     };
+    let (x0, x1) = x_range(reg, by_distance);
     let span_val = if by_distance {
-        format!("{:.2}", (reg.d_end_mm - reg.d_start_mm).max(0.0))
+        format!("{:.2}", x1 - x0)
     } else {
-        format!("{:.1}", (reg.t_end_ps - reg.t_start_ps).max(0.0))
+        format!("{:.1}", x1 - x0)
     };
     let resp = egui::Frame::new()
         .fill(fill)
@@ -476,9 +488,9 @@ fn tdr_stats_row(
                             ui.painter().rect_filled(r, 2.0, col);
                         }
                         let text = if swatch.is_none() {
-                            egui::RichText::new(reg.name).strong()
+                            egui::RichText::new(&reg.name).strong()
                         } else {
-                            egui::RichText::new(reg.name)
+                            egui::RichText::new(&reg.name)
                         };
                         ui.add(egui::Label::new(text).truncate());
                     },
@@ -509,7 +521,7 @@ fn tdr_stats_row(
 const COMPARE_COL: f32 = 112.0;
 
 /// Largest distance of a section from `target`, as printed.
-fn worst_error(reg: &TdrRegionStats, target: f64) -> f64 {
+fn worst_error(reg: &TdrRegion, target: f64) -> f64 {
     let error = (reg.min_ohms - target)
         .abs()
         .max((reg.max_ohms - target).abs());
@@ -577,7 +589,7 @@ fn compare_table_ui(
     ui.separator();
 
     let mut hovered = None;
-    let sections = compare.reference.regions.iter().zip(&shaded.regions);
+    let sections = (compare.reference.profile.regions.iter()).zip(&shaded.profile.regions);
     for (idx, (from, to)) in sections.enumerate() {
         let number = |text: String| egui::RichText::new(text).monospace().size(11.0);
         let mean = number(format!("{:.1} → {:.1}", from.mean_ohms, to.mean_ohms));
@@ -607,7 +619,7 @@ fn compare_table_ui(
                 let (r, _) = ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
                 ui.painter()
                     .rect_filled(r, 2.0, tdr_region_color(idx, dark));
-                ui.add(egui::Label::new(to.name).truncate());
+                ui.add(egui::Label::new(&to.name).truncate());
             },
             [mean, error],
         );

@@ -27,7 +27,7 @@ pub use optimiser::{
     ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd, s11_limit_ghz,
 };
 pub use results::{
-    PortVoltages, SParamResult, TdrRegionStats, TdrResult, ViaImpedanceResult, ViaMeshSummary,
+    PortVoltages, SParamResult, TdrResult, ViaImpedanceResult, ViaMeshSummary,
     ViaResults,
 };
 pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};

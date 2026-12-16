@@ -18,7 +18,10 @@ pub use results::{
     PATTERN_FLOOR_DB, PhasedArrayResults, analytical_cut_dbi, analytical_planar_pattern_linear,
 };
 pub use rf_math::ArrayTaper;
-pub use runner::{PhasedArrayProbeSet, PhasedArraySimulation, simulate_phased_array};
+pub use runner::{
+    CUT_SAMPLES, FeedDrive, PhasedArrayProbeSet, PhasedArraySimulation, SPHERE_N_PHI,
+    SPHERE_N_THETA, simulate_phased_array,
+};
 
 #[cfg(feature = "ui")]
 pub use page::{
