@@ -10,7 +10,6 @@ use std::{
     collections::VecDeque,
     sync::{Condvar, OnceLock},
     thread::{self, JoinHandle},
-    time::Duration,
 };
 
 use crate::{error::GpuError, staging::StagingPool};
@@ -415,7 +414,6 @@ impl PollDriver {
             let handle = thread::Builder::new()
                 .name("gpu_common_poller".to_owned())
                 .spawn(move || {
-                    const POLL_SLICE: Duration = Duration::from_millis(25);
                     loop {
                         let next_sub = {
                             let mut guard =
@@ -436,9 +434,11 @@ impl PollDriver {
                             continue;
                         };
 
+                        // @pitfall(PIT-012): no timeout, or a slow GPU can make `wgpu` panic here.
+                        // Shutting down then waits for this submission, as dropping the queue does.
                         match device.poll(wgpu::PollType::Wait {
                             submission_index: Some(target),
-                            timeout: Some(POLL_SLICE),
+                            timeout: None,
                         }) {
                             Ok(
                                 wgpu::PollStatus::QueueEmpty
@@ -452,7 +452,7 @@ impl PollDriver {
                                 guard.pending.pop_front();
                             }
                             Err(wgpu::PollError::Timeout) => {
-                                // Still running on GPU; loop will re-check `shutdown` and wait.
+                                // Not expected without a timeout; the loop waits again.
                             }
                             Err(wgpu::PollError::WrongSubmissionIndex(_, _)) => {
                                 // Already completed earlier; pump once to fire any late callbacks.
