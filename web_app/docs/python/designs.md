@@ -55,6 +55,23 @@ print(f"{type(formula).__name__}: {formula.z0_ohms:.1f} ohm")
 # MicrostripAnalytics: 48.5 ohm
 ```
 
+## Delay, inductance and capacitance
+
+The `modes` of a solved line hold what its impedance and permittivity imply per metre. A single trace
+has one mode, `single`. A pair has `odd` and `even`, and the same two seen from outside it as
+`differential` and `common`:
+
+```python
+line = line_2d.solve(trace).tem.modes.single
+print(f"{line.delay_s_per_m * 1e10:.0f} ps/cm")
+print(f"{line.inductance_h_per_m * 1e7:.2f} nH/cm, {line.capacitance_f_per_m * 1e10:.2f} pF/cm")
+# 59 ps/cm
+# 2.83 nH/cm, 1.25 pF/cm
+```
+
+3D results have `modes` too. For a formula, make the mode yourself:
+`LineMode(formula.z0_ohms, formula.eps_eff)`, from `em_lab.rf_math`.
+
 ## Sweeps
 
 Solving releases Python's global lock, so threads give a real speed-up on the CPU solvers:

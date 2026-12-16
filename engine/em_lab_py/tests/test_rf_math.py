@@ -11,6 +11,7 @@ from em_lab import rf_math
 from em_lab.rf_math import (
     C0_SI,
     ETA_0_SI,
+    LineMode,
     cascaded_line_sparams,
     extract_two_port_network,
     microstrip_hammerstad_jensen,
@@ -18,6 +19,18 @@ from em_lab.rf_math import (
     parallel_plate_impedance,
     recommended_gaussian_pulse,
 )
+
+
+def test_a_line_mode_derives_everything_per_length() -> None:
+    mode = LineMode(50.0, 4.0)
+    assert mode.delay_s_per_m == pytest.approx(2.0 / C0_SI)
+    assert mode.phase_velocity_m_s == pytest.approx(C0_SI / 2.0)
+    assert mode.inductance_h_per_m == pytest.approx(50.0 * 2.0 / C0_SI)
+    assert mode.capacitance_f_per_m == pytest.approx(2.0 / C0_SI / 50.0)
+    assert repr(mode) == "LineMode(z0_ohms=50.0, eps_eff=4.0)"
+    for z0_ohms, eps_eff in [(0.0, 4.0), (50.0, -1.0), (math.nan, 4.0)]:
+        with pytest.raises(ValueError, match="must be positive"):
+            LineMode(z0_ohms, eps_eff)
 
 
 def test_hammerstad_jensen_and_wheeler_agree_on_standard_microstrips() -> None:

@@ -7,9 +7,8 @@ use electrostatic_2d::{
 };
 use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayerKind};
 use rf_math::{
-    CoupledMicrostripAnalytics, CoupledStriplineAnalytics, MicrostripAnalytics, StriplineAnalytics,
-    coupled_microstrip_kirschning_jensen, coupled_stripline_cohn, microstrip_hammerstad_jensen,
-    stripline_cohn,
+    LineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
+    microstrip_hammerstad_jensen, stripline_cohn,
 };
 
 const FR4_EPSILON_R: f32 = 4.4;
@@ -30,26 +29,6 @@ pub struct CoplanarGuard2d {
     pub gap_m: f64,
     /// Width of each guard trace (`None` = flood to the board edges, i.e. GCPW).
     pub guard_width_m: Option<f64>,
-}
-
-/// Analytical closed-form reference for the configured line, when a textbook model applies.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LineAnalytics2d {
-    Microstrip(MicrostripAnalytics),
-    CoupledMicrostrip(CoupledMicrostripAnalytics),
-    Stripline(StriplineAnalytics),
-    CoupledStripline(CoupledStriplineAnalytics),
-}
-
-impl LineAnalytics2d {
-    pub fn nominal_z0_ohms(&self) -> f64 {
-        match *self {
-            Self::Microstrip(m) => m.z0_ohms,
-            Self::CoupledMicrostrip(m) => m.z_diff_ohms,
-            Self::Stripline(s) => s.z0_ohms,
-            Self::CoupledStripline(s) => s.z_diff_ohms,
-        }
-    }
 }
 
 /// Shifted `y` levels for the active signal layer and its reference plane(s).
@@ -530,7 +509,7 @@ impl TransmissionLine2dConfig {
 
     /// Computes closed-form textbook reference analytics when applicable (no coplanar guards or
     /// top coverlay).
-    pub fn analytics(&self) -> Option<Result<LineAnalytics2d, String>> {
+    pub fn analytics(&self) -> Option<Result<LineAnalytics, String>> {
         if self.coplanar_guard.is_some() {
             return None;
         }
@@ -555,7 +534,7 @@ impl TransmissionLine2dConfig {
                         d_above.effective_er,
                         t,
                     )
-                    .map(LineAnalytics2d::Stripline),
+                    .map(LineAnalytics::Stripline),
                 ),
                 SignalTopology2d::DifferentialPair { width_m, gap_m }
                     if (d_below.total_thickness_m - d_above.total_thickness_m).abs() < 1e-9
@@ -564,7 +543,7 @@ impl TransmissionLine2dConfig {
                     let b = d_below.total_thickness_m + d_above.total_thickness_m + t;
                     Some(
                         coupled_stripline_cohn(width_m, gap_m, b, d_below.effective_er, t)
-                            .map(LineAnalytics2d::CoupledStripline),
+                            .map(LineAnalytics::CoupledStripline),
                     )
                 }
                 _ => None,
@@ -582,7 +561,7 @@ impl TransmissionLine2dConfig {
                     d_below.effective_er,
                     t,
                 )
-                .map(LineAnalytics2d::Microstrip),
+                .map(LineAnalytics::Microstrip),
             ),
             SignalTopology2d::DifferentialPair { width_m, gap_m } => Some(
                 coupled_microstrip_kirschning_jensen(
@@ -592,7 +571,7 @@ impl TransmissionLine2dConfig {
                     d_below.effective_er,
                     t,
                 )
-                .map(LineAnalytics2d::CoupledMicrostrip),
+                .map(LineAnalytics::CoupledMicrostrip),
             ),
         }
     }

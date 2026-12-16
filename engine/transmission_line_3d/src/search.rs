@@ -6,12 +6,13 @@
 
 use gpu_common::GpuContext;
 use pcb_stackup::StackupLayerKind;
+use rf_math::LineModes;
 pub use rf_math::{
     DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch,
 };
 
 use crate::{
-    config::{LineAnalytics, SignalTopology, TransmissionLineConfig},
+    config::{SignalTopology, TransmissionLineConfig},
     results::{LineResultKind, TransmissionLineResults},
     runner::simulate_transmission_line,
 };
@@ -83,25 +84,16 @@ impl SearchTarget {
         }
     }
 
-    pub fn extract_analytical(self, analytics: &LineAnalytics) -> Option<f64> {
-        match (self, analytics) {
-            (Self::Z0, LineAnalytics::Microstrip(m)) => Some(m.z0_ohms),
-            (Self::Z0, LineAnalytics::Stripline(s)) => Some(s.z0_ohms),
-            (Self::EpsEff, LineAnalytics::Microstrip(m)) => Some(m.eps_eff),
-            (Self::EpsEff, LineAnalytics::Stripline(s)) => Some(s.eps_eff),
-            (Self::ZDiff, LineAnalytics::CoupledMicrostrip(m)) => Some(m.z_diff_ohms),
-            (Self::ZDiff, LineAnalytics::CoupledStripline(s)) => Some(s.z_diff_ohms),
-            (Self::ZComm, LineAnalytics::CoupledMicrostrip(m)) => Some(m.z_common_ohms),
-            (Self::ZComm, LineAnalytics::CoupledStripline(s)) => Some(s.z_common_ohms),
-            (Self::Z0Even, LineAnalytics::CoupledMicrostrip(m)) => Some(m.z0_even_ohms),
-            (Self::Z0Even, LineAnalytics::CoupledStripline(s)) => Some(s.z0_even_ohms),
-            (Self::Z0Odd, LineAnalytics::CoupledMicrostrip(m)) => Some(m.z0_odd_ohms),
-            (Self::Z0Odd, LineAnalytics::CoupledStripline(s)) => Some(s.z0_odd_ohms),
-            (Self::CouplingK, LineAnalytics::CoupledMicrostrip(m)) => Some(m.coupling_k),
-            (Self::CouplingK, LineAnalytics::CoupledStripline(s)) => Some(s.coupling_k),
-            (Self::EpsEff, LineAnalytics::CoupledMicrostrip(m)) => Some(m.eps_eff_odd),
-            (Self::EpsEff, LineAnalytics::CoupledStripline(s)) => Some(s.eps_eff),
-            _ => None,
+    /// Reads this target from a formula's modes.
+    pub fn extract_analytical(self, modes: &LineModes) -> Option<f64> {
+        match self {
+            Self::Z0 => modes.single.map(|m| m.z0_ohms),
+            Self::ZDiff => modes.differential().map(|m| m.z0_ohms),
+            Self::ZComm => modes.common().map(|m| m.z0_ohms),
+            Self::Z0Even => modes.even.map(|m| m.z0_ohms),
+            Self::Z0Odd => modes.odd.map(|m| m.z0_ohms),
+            Self::CouplingK => modes.coupling_k(),
+            Self::EpsEff => modes.single.or(modes.odd).map(|m| m.eps_eff),
         }
     }
 
@@ -388,7 +380,7 @@ pub fn solve_analytical(
     let eval = |cfg: &mut TransmissionLineConfig, x: f64| -> Option<f64> {
         spec.param.set(cfg, x);
         let a = cfg.analytics()?.ok()?;
-        spec.target.extract_analytical(&a)
+        spec.target.extract_analytical(&a.modes())
     };
 
     // Quick check that analytics exist at current value

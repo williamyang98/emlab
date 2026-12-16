@@ -8,7 +8,7 @@ use electrostatic_2d_ui::{
     param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
-use rf_math::C0_SI;
+use rf_math::LineMode;
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     report::{PlotData, PlotSeries},
@@ -1052,56 +1052,35 @@ impl ViaTop2dDriver {
 
         let res = self.results.as_ref().filter(|r| r.is_differential() == is_diff);
 
+        let modes = res.map(|r| r.modes()).unwrap_or_default();
+        let ohms = |mode: Option<LineMode>| fmt_opt(mode.map(|m| m.z0_ohms), |v| format!("{v:.2} Ω"));
+
         let mut rows = Vec::new();
+        let mut row = |label: &str, value: String| rows.push((label.to_owned(), value));
         if is_diff {
-            rows.push((
-                "Zdiff".to_owned(),
-                fmt_opt(res.and_then(|r| r.z_diff_ohms()), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Zcomm".to_owned(),
-                fmt_opt(res.and_then(|r| r.z_comm_ohms()), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Zodd".to_owned(),
-                fmt_opt(res.and_then(|r| r.z_odd_ohms()), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Zeven".to_owned(),
-                fmt_opt(res.and_then(|r| r.z_even_ohms()), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Coupling k".to_owned(),
-                fmt_opt(res.and_then(|r| r.coupling_k()), |v| format!("{v:.4}")),
-            ));
+            row("Zdiff", ohms(modes.differential()));
+            row("Zcomm", ohms(modes.common()));
+            row("Zodd", ohms(modes.odd));
+            row("Zeven", ohms(modes.even));
+            row("Coupling k", fmt_opt(modes.coupling_k(), |v| format!("{v:.4}")));
         } else {
-            rows.push((
-                "Z0".to_owned(),
-                fmt_opt(res.and_then(|r| r.z0_ohms()), |v| format!("{v:.2} Ω")),
-            ));
+            row("Z0", ohms(modes.single));
         }
 
-        rows.push((
-            "Capacitance".to_owned(),
-            fmt_opt(res.and_then(|r| r.c_per_m()), |v| {
-                format!("{:.2} pF/m", v * 1e12)
-            }),
-        ));
-        rows.push((
-            "Inductance".to_owned(),
-            fmt_opt(res.and_then(|r| r.l_per_m()), |v| {
-                format!("{:.2} nH/m", v * 1e9)
-            }),
-        ));
-        let eps = res.and_then(|r| r.eps_eff().or_else(|| r.eps_eff_odd()));
-        rows.push((
-            "Propagation Delay".to_owned(),
-            fmt_opt(eps, |e| format!("{:.3} ns/m", e.sqrt() / C0_SI * 1e9)),
-        ));
-        rows.push((
-            "Effective Er".to_owned(),
-            fmt_opt(eps, |e| format!("{e:.3}")),
-        ));
+        let driven = modes.single.or(modes.differential());
+        row(
+            "Capacitance",
+            fmt_opt(driven.map(|m| m.capacitance_f_per_m()), |v| format!("{:.2} pF/m", v * 1e12)),
+        );
+        row(
+            "Inductance",
+            fmt_opt(driven.map(|m| m.inductance_h_per_m()), |v| format!("{:.2} nH/m", v * 1e9)),
+        );
+        row(
+            "Propagation Delay",
+            fmt_opt(driven.map(|m| m.delay_s_per_m()), |v| format!("{:.3} ns/m", v * 1e9)),
+        );
+        row("Effective Er", fmt_opt(driven.map(|m| m.eps_eff), |v| format!("{v:.3}")));
         rows
     }
 
@@ -1664,9 +1643,9 @@ mod ui_tests {
             .as_ref()
             .expect("Calculate should complete 2D top via solve");
         let z = if res.is_differential() {
-            res.z_diff_ohms().expect("differential Z_diff present")
+            res.modes().differential().expect("differential mode present").z0_ohms
         } else {
-            res.z0_ohms().expect("single-ended Z0 present")
+            res.modes().single.expect("single-ended mode present").z0_ohms
         };
         assert!(
             z.is_finite() && (20.0..=150.0).contains(&z),

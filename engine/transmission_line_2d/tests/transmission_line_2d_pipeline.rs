@@ -4,8 +4,9 @@ use std::sync::{
 };
 
 use pcb_stackup::{CopperRole, DielectricKind, StackupLayer, StackupLayerKind};
+use rf_math::LineAnalytics;
 use transmission_line_2d::{
-    LineAnalytics2d, SignalTopology2d, TransmissionLine2dConfig, TransmissionLine2dRunner, run_sync,
+    SignalTopology2d, TransmissionLine2dConfig, TransmissionLine2dRunner, run_sync,
 };
 
 #[test]
@@ -13,9 +14,9 @@ fn microstrip_50ohm_fr4_matches_hammerstad_jensen() {
     let cfg = TransmissionLine2dConfig::microstrip_50ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z0 = res.z0_ohms().unwrap();
-    let eps = res.eps_eff().unwrap();
-    let Some(LineAnalytics2d::Microstrip(ref_m)) = res.analytics else {
+    let z0 = res.modes().single.unwrap().z0_ohms;
+    let eps = res.modes().single.unwrap().eps_eff;
+    let Some(LineAnalytics::Microstrip(ref_m)) = res.analytics else {
         panic!("expected Microstrip analytics");
     };
 
@@ -42,9 +43,9 @@ fn stripline_50ohm_fr4_matches_cohn() {
     let cfg = TransmissionLine2dConfig::stripline_50ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z0 = res.z0_ohms().unwrap();
-    let eps = res.eps_eff().unwrap();
-    let Some(LineAnalytics2d::Stripline(ref_s)) = res.analytics else {
+    let z0 = res.modes().single.unwrap().z0_ohms;
+    let eps = res.modes().single.unwrap().eps_eff;
+    let Some(LineAnalytics::Stripline(ref_s)) = res.analytics else {
         panic!("expected Stripline analytics");
     };
 
@@ -67,10 +68,10 @@ fn diff_microstrip_100ohm_fr4_matches_kirschning_jensen() {
     let cfg = TransmissionLine2dConfig::diff_microstrip_100ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z_diff = res.z_diff_ohms().unwrap();
-    let z_even = res.z_even_ohms().unwrap();
-    let z_odd = res.z_odd_ohms().unwrap();
-    let Some(LineAnalytics2d::CoupledMicrostrip(ref_m)) = res.analytics else {
+    let z_diff = res.modes().differential().unwrap().z0_ohms;
+    let z_even = res.modes().even.unwrap().z0_ohms;
+    let z_odd = res.modes().odd.unwrap().z0_ohms;
+    let Some(LineAnalytics::CoupledMicrostrip(ref_m)) = res.analytics else {
         panic!("expected CoupledMicrostrip analytics");
     };
 
@@ -90,8 +91,8 @@ fn diff_stripline_100ohm_fr4_matches_cohn() {
     let cfg = TransmissionLine2dConfig::diff_stripline_100ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z_diff = res.z_diff_ohms().unwrap();
-    let Some(LineAnalytics2d::CoupledStripline(ref_s)) = res.analytics else {
+    let z_diff = res.modes().differential().unwrap().z0_ohms;
+    let Some(LineAnalytics::CoupledStripline(ref_s)) = res.analytics else {
         panic!("expected CoupledStripline analytics");
     };
 
@@ -102,16 +103,16 @@ fn diff_stripline_100ohm_fr4_matches_cohn() {
         ref_s.z_diff_ohms,
         z_diff_err * 100.0
     );
-    assert!((res.eps_eff_odd().unwrap() - 4.4).abs() < 0.02);
-    assert!((res.eps_eff_even().unwrap() - 4.4).abs() < 0.02);
+    assert!((res.modes().odd.unwrap().eps_eff - 4.4).abs() < 0.02);
+    assert!((res.modes().even.unwrap().eps_eff - 4.4).abs() < 0.02);
 }
 
 #[test]
 fn trapezoid_etch_increases_impedance_and_gcpw_lowers_impedance() {
     let rect_cfg = TransmissionLine2dConfig::microstrip_50ohm_fr4();
     let trap_cfg = TransmissionLine2dConfig::microstrip_trapezoid_50ohm_fr4();
-    let z_rect = run_sync(&rect_cfg).unwrap().z0_ohms().unwrap();
-    let z_trap = run_sync(&trap_cfg).unwrap().z0_ohms().unwrap();
+    let z_rect = run_sync(&rect_cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let z_trap = run_sync(&trap_cfg).unwrap().modes().single.unwrap().z0_ohms;
     assert!(
         z_trap > z_rect,
         "narrower etched top should increase Z0: trap={z_trap:.2}, rect={z_rect:.2}"
@@ -121,8 +122,8 @@ fn trapezoid_etch_increases_impedance_and_gcpw_lowers_impedance() {
     let gcpw_cfg = TransmissionLine2dConfig::gcpw_50ohm_fr4();
     let mut unguarded = gcpw_cfg.clone();
     unguarded.coplanar_guard = None;
-    let z_gcpw = run_sync(&gcpw_cfg).unwrap().z0_ohms().unwrap();
-    let z_unguarded = run_sync(&unguarded).unwrap().z0_ohms().unwrap();
+    let z_gcpw = run_sync(&gcpw_cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let z_unguarded = run_sync(&unguarded).unwrap().modes().single.unwrap().z0_ohms;
     assert!(
         z_gcpw < z_unguarded,
         "GCPW guard flood should lower Z0: gcpw={z_gcpw:.2}, unguarded={z_unguarded:.2}"
@@ -149,8 +150,8 @@ fn background_runner_completes_non_blockingly_and_matches_sync() {
     };
 
     assert!(notified.load(Ordering::SeqCst));
-    assert!((res.z0_ohms().unwrap() - expected.z0_ohms().unwrap()).abs() < 1e-12);
-    assert!((res.eps_eff().unwrap() - expected.eps_eff().unwrap()).abs() < 1e-12);
+    assert!((res.modes().single.unwrap().z0_ohms - expected.modes().single.unwrap().z0_ohms).abs() < 1e-12);
+    assert!((res.modes().single.unwrap().eps_eff - expected.modes().single.unwrap().eps_eff).abs() < 1e-12);
 }
 
 #[test]
@@ -280,8 +281,8 @@ fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
     polar_cfg.trace_etch = angle_cfg.trace_etch.to_top_width_mode(w_bot, t_cu);
     assert!((polar_cfg.trace_etch_angle_deg() - 60.0).abs() < 1e-6);
 
-    let z_angle = run_sync(&angle_cfg).unwrap().z0_ohms().unwrap();
-    let z_polar = run_sync(&polar_cfg).unwrap().z0_ohms().unwrap();
+    let z_angle = run_sync(&angle_cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let z_polar = run_sync(&polar_cfg).unwrap().modes().single.unwrap().z0_ohms;
     assert!(
         (z_angle - z_polar).abs() < 1e-6,
         "AngleDeg and equivalent TopWidthM must yield identical Z0: {z_angle:.4} vs {z_polar:.4}"

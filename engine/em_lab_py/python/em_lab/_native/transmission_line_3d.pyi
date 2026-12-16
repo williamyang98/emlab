@@ -23,6 +23,7 @@ from .pcb_stackup import PcbStackup
 from .rf_math import (
     CoupledMicrostripAnalytics,
     CoupledStriplineAnalytics,
+    LineModes,
     MicrostripAnalytics,
     StriplineAnalytics,
     TwoPortNetworkResult,
@@ -322,6 +323,9 @@ class TransmissionLineResults:
     @property
     def odd_network(self) -> TwoPortNetworkResult | None:
         """Those of a pair's odd mode: the traces driven against each other."""
+    @property
+    def modes(self) -> LineModes:
+        """Each measured mode with its delay, inductance and capacitance per length."""
     @property
     def z0_ohms(self) -> float | None: ...
     @property

@@ -514,6 +514,8 @@ pub struct PyPhasedArrayResults {
     front_to_back_db: f64,
     /// Correlation of the elevation cut with the analytical one.
     elevation_corr: f64,
+    /// RMS difference between the two, up to 75 degrees from +z.
+    elevation_rms_error_db: f64,
     /// The raw evaluations behind the fields above. The sphere's samples are in rows of
     /// `sphere_shape[1]` azimuths.
     elevation_cut: Py<PyFarFieldResult>,
@@ -538,6 +540,7 @@ impl PyPhasedArrayResults {
             d_max_dbi: r.d_max_dbi,
             front_to_back_db: r.front_to_back_db,
             elevation_corr: r.elevation_corr,
+            elevation_rms_error_db: r.elevation_rms_error_db,
             elevation_cut: far_field(r.elev_cut)?,
             azimuth_cut: far_field(r.azim_cut)?,
             sphere: far_field(r.sphere)?,

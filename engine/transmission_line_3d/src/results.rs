@@ -2,9 +2,11 @@
 //! `eps_eff(f)`, coupling `k`, modal skew, and 2-port S-parameters) for `transmission_line_3d`.
 
 use ec_fdtd_3d::MeshReport;
-use rf_math::{TwoPortNetworkResult, extract_two_port_network, median};
+use rf_math::{
+    LineAnalytics, LineMode, LineModes, TwoPortNetworkResult, extract_two_port_network, median,
+};
 
-use crate::config::{CoupledExcitationMode, LineAnalytics, SignalTopology, TransmissionLineConfig};
+use crate::config::{CoupledExcitationMode, SignalTopology, TransmissionLineConfig};
 
 /// Mesh statistics recorded when the [`DiscreteScene`](ec_fdtd_3d::DiscreteScene) was built.
 #[derive(Clone, Debug, PartialEq)]
@@ -108,6 +110,27 @@ pub struct TransmissionLineResults {
     pub mesh: LineMeshSummary,
     pub analytics: Option<LineAnalytics>,
     pub kind: LineResultKind,
+}
+
+impl TransmissionLineResults {
+    /// The modes that were excited, from the medians over the pulse's band. A mode needs both its
+    /// impedance and its permittivity.
+    pub fn modes(&self) -> LineModes {
+        let mode = |z0_ohms: Option<f64>, eps_eff: Option<f64>| {
+            Some(LineMode { z0_ohms: z0_ohms?, eps_eff: eps_eff? })
+        };
+        match &self.kind {
+            LineResultKind::SingleEnded(line) => LineModes {
+                single: mode(line.median_z0_ohms, line.median_eps_eff),
+                ..LineModes::default()
+            },
+            LineResultKind::Coupled(pair) => LineModes {
+                single: None,
+                even: mode(pair.median_z0e_ohms, pair.median_eps_eff_e),
+                odd: mode(pair.median_z0o_ohms, pair.median_eps_eff_o),
+            },
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

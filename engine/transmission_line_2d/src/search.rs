@@ -5,10 +5,11 @@
 //! trapezoidal etched traces, and exact 2D impedance matching).
 
 use pcb_stackup::StackupLayerKind;
+use rf_math::LineModes;
 pub use rf_math::{DomainSpace, Monotonicity, SearchStatus, WeightedBinarySearch};
 
 use crate::{
-    config::{LineAnalytics2d, SignalTopology2d, TransmissionLine2dConfig},
+    config::{SignalTopology2d, TransmissionLine2dConfig},
     results::TransmissionLine2dResults,
     runner::run_sync,
 };
@@ -80,40 +81,16 @@ impl SearchTarget2d {
         }
     }
 
-    pub fn extract_analytical(self, analytics: &LineAnalytics2d) -> Option<f64> {
-        match (self, analytics) {
-            (Self::Z0, LineAnalytics2d::Microstrip(m)) => Some(m.z0_ohms),
-            (Self::Z0, LineAnalytics2d::Stripline(s)) => Some(s.z0_ohms),
-            (Self::EpsEff, LineAnalytics2d::Microstrip(m)) => Some(m.eps_eff),
-            (Self::EpsEff, LineAnalytics2d::Stripline(s)) => Some(s.eps_eff),
-            (Self::ZDiff, LineAnalytics2d::CoupledMicrostrip(m)) => Some(m.z_diff_ohms),
-            (Self::ZDiff, LineAnalytics2d::CoupledStripline(s)) => Some(s.z_diff_ohms),
-            (Self::ZComm, LineAnalytics2d::CoupledMicrostrip(m)) => Some(m.z_common_ohms),
-            (Self::ZComm, LineAnalytics2d::CoupledStripline(s)) => Some(s.z_common_ohms),
-            (Self::Z0Even, LineAnalytics2d::CoupledMicrostrip(m)) => Some(m.z0_even_ohms),
-            (Self::Z0Even, LineAnalytics2d::CoupledStripline(s)) => Some(s.z0_even_ohms),
-            (Self::Z0Odd, LineAnalytics2d::CoupledMicrostrip(m)) => Some(m.z0_odd_ohms),
-            (Self::Z0Odd, LineAnalytics2d::CoupledStripline(s)) => Some(s.z0_odd_ohms),
-            (Self::CouplingK, LineAnalytics2d::CoupledMicrostrip(m)) => Some(m.coupling_k),
-            (Self::CouplingK, LineAnalytics2d::CoupledStripline(s)) => Some(s.coupling_k),
-            (Self::EpsEff, LineAnalytics2d::CoupledMicrostrip(m)) => Some(m.eps_eff_odd),
-            (Self::EpsEff, LineAnalytics2d::CoupledStripline(s)) => Some(s.eps_eff),
-            _ => None,
-        }
-    }
-
-    pub fn extract_from_results(self, results: &TransmissionLine2dResults) -> Option<f64> {
+    /// Reads this target from a formula's modes or a solved line's.
+    pub fn extract(self, modes: &LineModes) -> Option<f64> {
         match self {
-            Self::Z0 => results.z0_ohms(),
-            Self::ZDiff => results.z_diff_ohms(),
-            Self::ZComm => results.z_comm_ohms(),
-            Self::Z0Even => results.z_even_ohms(),
-            Self::Z0Odd => results.z_odd_ohms(),
-            Self::CouplingK => results.coupling_k(),
-            Self::EpsEff => results
-                .eps_eff()
-                .or_else(|| results.eps_eff_odd())
-                .or_else(|| results.eps_eff_even()),
+            Self::Z0 => modes.single.map(|m| m.z0_ohms),
+            Self::ZDiff => modes.differential().map(|m| m.z0_ohms),
+            Self::ZComm => modes.common().map(|m| m.z0_ohms),
+            Self::Z0Even => modes.even.map(|m| m.z0_ohms),
+            Self::Z0Odd => modes.odd.map(|m| m.z0_ohms),
+            Self::CouplingK => modes.coupling_k(),
+            Self::EpsEff => modes.single.or(modes.odd).map(|m| m.eps_eff),
         }
     }
 }
@@ -368,7 +345,7 @@ pub fn solve_analytical_2d(
     let eval = |cfg: &mut TransmissionLine2dConfig, x: f64| -> Option<f64> {
         spec.param.set(cfg, x);
         let a = cfg.analytics()?.ok()?;
-        spec.target.extract_analytical(&a)
+        spec.target.extract(&a.modes())
     };
 
     let cur_x = spec.param.get(base_config)?;
@@ -457,7 +434,7 @@ pub fn parametric_search_sync(
         let res = run_sync(&cfg)?;
         let measured = spec
             .target
-            .extract_from_results(&res)
+            .extract(&res.modes())
             .ok_or_else(|| format!("failed to extract {} from 2D solve", spec.target.label()))?;
         let status = search.record(x, measured);
         points.push(SearchPoint2d {

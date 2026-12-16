@@ -12,6 +12,8 @@ from typing import Literal, TypeAlias, Union
 import numpy as np
 from numpy.typing import ArrayLike, NDArray
 
+from .rf_math import LineModes
+
 Point: TypeAlias = tuple[float, float]
 Box: TypeAlias = Union["Shape2d", tuple[Point, Point]]
 """A shape's bounding box, or the corners `((x0, y0), (x1, y1))`."""
@@ -340,6 +342,9 @@ class TemParameters:
     @property
     def inductance(self) -> NDArray[np.float64]:
         """Inductance matrix in H/m, in the order of `capacitance.nets`."""
+    @property
+    def modes(self) -> LineModes:
+        """Each mode with its delay, inductance and capacitance per length."""
     @property
     def z0_ohms(self) -> float | None: ...
     @property

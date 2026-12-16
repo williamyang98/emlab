@@ -6,6 +6,7 @@ description = "2D inhomogeneous electrostatic finite-volume solver backed by fae
 
 [dependencies]
 faer = { workspace = true }
+rf_math = { path = "../rf_math" }
 serde = { workspace = true }
 thiserror = { workspace = true }
 

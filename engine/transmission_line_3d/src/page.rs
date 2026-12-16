@@ -20,7 +20,7 @@ use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
     ui::{DiagramGuard, DiagramOverlay, compact_stackup_list_ui, stackup_diagram_ui},
 };
-use rf_math::C0_SI;
+use rf_math::{LineAnalytics, LineMode};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
@@ -33,7 +33,7 @@ use visualiser_ui::{
 
 use crate::{
     AnalyticalSolveResult, CoplanarGuard, CoupledExcitationMode, FrequencyEval,
-    GuardStitchingVias, LineAnalytics, LineResultKind, Monotonicity, ParametricSearchSpec,
+    GuardStitchingVias, LineResultKind, Monotonicity, ParametricSearchSpec,
     SearchParam, SearchPoint, SearchStatus, SearchTarget, SignalTopology, TransmissionLineConfig,
     TransmissionLineResults, TransmissionLineSimulation, WeightedBinarySearch, build_fdtd_search,
     solve_analytical,
@@ -814,7 +814,7 @@ impl TransmissionLine3dDriver {
             let x = spec.bounds.0 + t * (spec.bounds.1 - spec.bounds.0);
             spec.param.set(&mut probe, x);
             if let Some(Ok(a)) = probe.analytics()
-                && let Some(y) = spec.target.extract_analytical(&a)
+                && let Some(y) = spec.target.extract_analytical(&a.modes())
                 && y.is_finite()
             {
                 analytic_curve.push([to_display_x(x), y]);
@@ -864,11 +864,9 @@ impl TransmissionLine3dDriver {
         }
         match &res.kind {
             LineResultKind::SingleEnded(se) => {
-                let (z_ref, eps_ref) = match res.analytics {
-                    Some(LineAnalytics::Microstrip(m)) => (Some(m.z0_ohms), Some(m.eps_eff)),
-                    Some(LineAnalytics::Stripline(s)) => (Some(s.z0_ohms), Some(s.eps_eff)),
-                    _ => (None, None),
-                };
+                let reference = res.analytics.and_then(|a| a.modes().single);
+                let (z_ref, eps_ref) =
+                    (reference.map(|m| m.z0_ohms), reference.map(|m| m.eps_eff));
                 if let Some(z0) = se.median_z0_ohms {
                     let (expected, error, status) = match z_ref {
                         Some(t) => {
@@ -1949,182 +1947,71 @@ impl TransmissionLine3dDriver {
     /// Builds the clean key-value impedance & derived RLGC/delay rows (preferring completed FDTD
     /// values when matching the draft, otherwise live analytical values).
     fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
-        let mut rows = Vec::new();
         let is_diff = self.draft_config.is_coupled();
-        rows.push((
-            "Type".to_owned(),
-            if is_diff {
-                "Differential".to_owned()
-            } else {
-                "Single-Ended".to_owned()
-            },
-        ));
-
-        let use_fdtd = self.cached_results.complete && self.draft_config == self.active_config;
         let analytics = self.draft_config.analytics().and_then(Result::ok);
+        let simulated = (self.cached_results.complete && self.draft_config == self.active_config)
+            .then_some(&self.cached_results);
+        let modes = match simulated {
+            Some(results) => results.modes(),
+            None => analytics.map(|a| a.modes()).unwrap_or_default(),
+        };
+        // Only a formula gives numbers before the draft has been simulated
+        let approximate = simulated.is_none() && analytics.is_some();
 
-        let delay_ps_cm = |eps: f64| -> f64 { (eps.max(1.0).sqrt() / C0_SI) * 1e10 };
-        let ind_nh_cm = |z: f64, eps: f64| -> f64 { (z * eps.max(1.0).sqrt() / C0_SI) * 1e7 };
-        let cap_pf_cm = |z: f64, eps: f64| -> f64 { (eps.max(1.0).sqrt() / (z * C0_SI)) * 1e10 };
+        let ohms = |m: Option<LineMode>| m.map(|m| format!("{:.2} Ω", m.z0_ohms));
+        let delay =
+            |m: Option<LineMode>| m.map(|m| format!("{:.2} ps/cm", m.delay_s_per_m() * 1e10));
+        let inductance =
+            |m: Option<LineMode>| m.map(|m| format!("{:.3} nH/cm", m.inductance_h_per_m() * 1e7));
+        let capacitance =
+            |m: Option<LineMode>| m.map(|m| format!("{:.3} pF/cm", m.capacitance_f_per_m() * 1e10));
+        let permittivity = |m: Option<LineMode>| m.map(|m| format!("{:.4}", m.eps_eff));
+
+        let mut rows = Vec::new();
+        let mut row = |label: &str, value: Option<String>| {
+            rows.push((label.to_owned(), value.unwrap_or_else(|| "—".to_owned())));
+        };
+        row("Type", Some(if is_diff { "Differential" } else { "Single-Ended" }.to_owned()));
 
         if !is_diff {
-            let (z0, eps, s11, s21) = if use_fdtd
-                && let LineResultKind::SingleEnded(se) = &self.cached_results.kind
+            row(
+                if approximate { "Approx. Z0 (Analytical)" } else { "Impedance (Z0)" },
+                ohms(modes.single),
+            );
+            if simulated.is_some()
+                && let Some(analytics) = analytics
             {
-                (
-                    se.median_z0_ohms,
-                    se.median_eps_eff,
-                    se.max_s11_db,
-                    se.min_s21_db,
-                )
-            } else {
-                match analytics {
-                    Some(LineAnalytics::Microstrip(m)) => {
-                        (Some(m.z0_ohms), Some(m.eps_eff), None, None)
-                    }
-                    Some(LineAnalytics::Stripline(s)) => {
-                        (Some(s.z0_ohms), Some(s.eps_eff), None, None)
-                    }
-                    _ => (None, None, None, None),
+                row("Approx. Z0 (Analytical)", ohms(analytics.modes().single));
+            }
+            row("Propagation Delay", delay(modes.single));
+            row("Inductance", inductance(modes.single));
+            row("Capacitance", capacitance(modes.single));
+            row("Effective Dielectric Constant", permittivity(modes.single));
+            if let Some(LineResultKind::SingleEnded(line)) = simulated.map(|r| &r.kind) {
+                if let Some(v) = line.max_s11_db {
+                    row("Max |S11|", Some(format!("{v:.1} dB")));
                 }
-            };
-
-            let z0_label = if use_fdtd {
-                "Impedance (Z0)"
-            } else if z0.is_some() {
-                "Approx. Z0 (Analytical)"
-            } else {
-                "Impedance (Z0)"
-            };
-            rows.push((
-                z0_label.to_owned(),
-                z0.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
-            ));
-            if use_fdtd
-                && let Some(a_z0) = analytics.map(|a| a.nominal_z0_ohms())
-            {
-                rows.push(("Approx. Z0 (Analytical)".to_owned(), format!("{a_z0:.2} Ω")));
-            }
-            rows.push((
-                "Propagation Delay".to_owned(),
-                eps.map_or("—".to_owned(), |e| format!("{:.2} ps/cm", delay_ps_cm(e))),
-            ));
-            rows.push((
-                "Inductance".to_owned(),
-                match (z0, eps) {
-                    (Some(z), Some(e)) => format!("{:.3} nH/cm", ind_nh_cm(z, e)),
-                    _ => "—".to_owned(),
-                },
-            ));
-            rows.push((
-                "Capacitance".to_owned(),
-                match (z0, eps) {
-                    (Some(z), Some(e)) => format!("{:.3} pF/cm", cap_pf_cm(z, e)),
-                    _ => "—".to_owned(),
-                },
-            ));
-            rows.push((
-                "Effective Dielectric Constant".to_owned(),
-                eps.map_or("—".to_owned(), |e| format!("{e:.4}")),
-            ));
-            if let Some(v) = s11 {
-                rows.push(("Max |S11|".to_owned(), format!("{v:.1} dB")));
-            }
-            if let Some(v) = s21 {
-                rows.push(("Min |S21|".to_owned(), format!("{v:.2} dB")));
+                if let Some(v) = line.min_s21_db {
+                    row("Min |S21|", Some(format!("{v:.2} dB")));
+                }
             }
         } else {
-            let (z_diff, z_comm, z0o, z0e, k, eps_o, eps_e) = if use_fdtd
-                && let LineResultKind::Coupled(c) = &self.cached_results.kind
-            {
-                (
-                    c.median_z_diff_ohms,
-                    c.median_z_comm_ohms,
-                    c.median_z0o_ohms,
-                    c.median_z0e_ohms,
-                    c.coupling_k,
-                    c.median_eps_eff_o,
-                    c.median_eps_eff_e,
-                )
-            } else {
-                match analytics {
-                    Some(LineAnalytics::CoupledMicrostrip(m)) => (
-                        Some(m.z_diff_ohms),
-                        Some(m.z_common_ohms),
-                        Some(m.z0_odd_ohms),
-                        Some(m.z0_even_ohms),
-                        Some(m.coupling_k),
-                        Some(m.eps_eff_odd),
-                        Some(m.eps_eff_even),
-                    ),
-                    Some(LineAnalytics::CoupledStripline(s)) => (
-                        Some(s.z_diff_ohms),
-                        Some(s.z_common_ohms),
-                        Some(s.z0_odd_ohms),
-                        Some(s.z0_even_ohms),
-                        Some(s.coupling_k),
-                        Some(s.eps_eff),
-                        Some(s.eps_eff),
-                    ),
-                    _ => (None, None, None, None, None, None, None),
-                }
-            };
-
-            let z_diff_label = if use_fdtd {
-                "Diff Impedance"
-            } else if z_diff.is_some() {
-                "Approx. Z_diff (Analytical)"
-            } else {
-                "Diff Impedance"
-            };
-            rows.push((
-                z_diff_label.to_owned(),
-                z_diff.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Coupling Coefficient".to_owned(),
-                k.map_or("—".to_owned(), |v| format!("{:.2} %", 100.0 * v)),
-            ));
-            rows.push((
-                "Odd Mode Impedance".to_owned(),
-                z0o.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Even Mode Impedance".to_owned(),
-                z0e.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Common Mode Impedance".to_owned(),
-                z_comm.map_or("—".to_owned(), |v| format!("{v:.2} Ω")),
-            ));
-            rows.push((
-                "Odd Mode Propagation Delay".to_owned(),
-                eps_o.map_or("—".to_owned(), |e| format!("{:.2} ps/cm", delay_ps_cm(e))),
-            ));
-            rows.push((
-                "Even Mode Propagation Delay".to_owned(),
-                eps_e.map_or("—".to_owned(), |e| format!("{:.2} ps/cm", delay_ps_cm(e))),
-            ));
-            rows.push((
-                "Odd Mode Inductance".to_owned(),
-                match (z0o, eps_o) {
-                    (Some(z), Some(e)) => format!("{:.3} nH/cm", ind_nh_cm(z, e)),
-                    _ => "—".to_owned(),
-                },
-            ));
-            rows.push((
-                "Odd Mode Capacitance".to_owned(),
-                match (z0o, eps_o) {
-                    (Some(z), Some(e)) => format!("{:.3} pF/cm", cap_pf_cm(z, e)),
-                    _ => "—".to_owned(),
-                },
-            ));
-            rows.push((
-                "Effective Dielectric Constant".to_owned(),
-                eps_o
-                    .or(eps_e)
-                    .map_or("—".to_owned(), |e| format!("{e:.4}")),
-            ));
+            row(
+                if approximate { "Approx. Z_diff (Analytical)" } else { "Diff Impedance" },
+                ohms(modes.differential()),
+            );
+            row(
+                "Coupling Coefficient",
+                modes.coupling_k().map(|k| format!("{:.2} %", 100.0 * k)),
+            );
+            row("Odd Mode Impedance", ohms(modes.odd));
+            row("Even Mode Impedance", ohms(modes.even));
+            row("Common Mode Impedance", ohms(modes.common()));
+            row("Odd Mode Propagation Delay", delay(modes.odd));
+            row("Even Mode Propagation Delay", delay(modes.even));
+            row("Odd Mode Inductance", inductance(modes.odd));
+            row("Odd Mode Capacitance", capacitance(modes.odd));
+            row("Effective Dielectric Constant", permittivity(modes.odd.or(modes.even)));
         }
 
         rows

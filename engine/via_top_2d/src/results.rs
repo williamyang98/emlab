@@ -6,6 +6,8 @@ use electrostatic_2d::{
     ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile, TemParameters,
 };
 
+use rf_math::LineModes;
+
 use crate::ViaTopAnalytics2d;
 
 /// Complete output of a 2D top cross-section via solve.
@@ -26,68 +28,8 @@ impl ViaTop2dResults {
         self.tem.capacitance.len() == 2
     }
 
-    pub fn z0_ohms(&self) -> Option<f64> {
-        self.tem.z0_single()
-    }
-
-    pub fn z_diff_ohms(&self) -> Option<f64> {
-        self.tem.z_diff()
-    }
-
-    pub fn z_comm_ohms(&self) -> Option<f64> {
-        self.tem.z_common()
-    }
-
-    pub fn z_odd_ohms(&self) -> Option<f64> {
-        self.tem.z_odd()
-    }
-
-    pub fn z_even_ohms(&self) -> Option<f64> {
-        self.tem.z_even()
-    }
-
-    pub fn eps_eff(&self) -> Option<f64> {
-        self.tem.eps_eff_single()
-    }
-
-    pub fn eps_eff_odd(&self) -> Option<f64> {
-        self.tem.eps_eff_odd()
-    }
-
-    pub fn eps_eff_even(&self) -> Option<f64> {
-        self.tem.eps_eff_even()
-    }
-
-    /// Inductive/capacitive coupling coefficient $k = (Z_{\text{even}} - Z_{\text{odd}}) / (Z_{\text{even}} + Z_{\text{odd}})$.
-    pub fn coupling_k(&self) -> Option<f64> {
-        let ze = self.z_even_ohms()?;
-        let zo = self.z_odd_ohms()?;
-        Some((ze - zo) / (ze + zo))
-    }
-
-    /// Per-unit-length capacitance (single-ended `C11` or differential `C_diff = (C11 - C12)/2`, F/m).
-    pub fn c_per_m(&self) -> Option<f64> {
-        if self.is_differential() {
-            let c11 = self.tem.capacitance.get(0, 0);
-            let c12 = self.tem.capacitance.get(0, 1);
-            Some(0.5 * (c11 - c12))
-        } else if self.tem.capacitance.len() == 1 {
-            Some(self.tem.capacitance.get(0, 0))
-        } else {
-            None
-        }
-    }
-
-    /// Per-unit-length inductance (single-ended `L11` or differential `L_diff = 2*(L11 - L12)`, H/m).
-    pub fn l_per_m(&self) -> Option<f64> {
-        if self.is_differential() {
-            let l11 = self.tem.inductance(0, 0);
-            let l12 = self.tem.inductance(0, 1);
-            Some(2.0 * (l11 - l12))
-        } else if self.tem.capacitance.len() == 1 {
-            Some(self.tem.inductance(0, 0))
-        } else {
-            None
-        }
+    /// Impedance, permittivity, and everything per length of each mode.
+    pub fn modes(&self) -> LineModes {
+        self.tem.modes()
     }
 }

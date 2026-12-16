@@ -4,6 +4,7 @@ use electrostatic_2d::{
     Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, Grid2d, Material2d, Mesher2d, Problem2d,
     SceneSolver, Shape2d, solve, solve_tem,
 };
+use rf_math::LineMode;
 
 #[test]
 fn cylindrical_coaxial_capacitor_converges_second_order_and_matches_energy() {
@@ -100,8 +101,7 @@ fn pipeline_tapered_trapezoid_microstrip_cartesian() {
     assert!(discrete.net_nodes(sig).len() > 10);
 
     let tem = solve_tem(&discrete, gnd).unwrap();
-    let z0 = tem.z0_single().unwrap();
-    let eps_eff = tem.eps_eff_single().unwrap();
+    let LineMode { z0_ohms: z0, eps_eff } = tem.modes().single.unwrap();
 
     // For w/h ~ 1.7 on FR-4 (eps_r = 4.4), Hammerstad-Jensen gives Z0 ~ 49-54 ohm, eps_eff ~ 3.2-3.5
     assert!(
@@ -226,11 +226,17 @@ fn pipeline_differential_via_top_cross_section_cartesian() {
     assert!(((c00 - c11) / c00).abs() < 1e-9, "c00={c00} vs c11={c11}");
     assert!(c01 <= 0.0, "mutual capacitance entry must be <= 0, got {c01}");
 
-    let z_even = tem.z_even().unwrap();
-    let z_odd = tem.z_odd().unwrap();
-    let z_diff = tem.z_diff().unwrap();
+    let modes = tem.modes();
+    let z_even = modes.even.unwrap().z0_ohms;
+    let z_odd = modes.odd.unwrap().z0_ohms;
+    let differential = modes.differential().unwrap();
     assert!(z_odd <= z_even + 1e-9, "z_odd={z_odd}, z_even={z_even}");
-    assert!((z_diff - 2.0 * z_odd).abs() < 1e-12);
+    assert!((differential.z0_ohms - 2.0 * z_odd).abs() < 1e-12);
     // In homogeneous FR-4 (eps_r = 4.4), eps_eff must be ~4.4
-    assert!((tem.eps_eff_odd().unwrap() - 4.4).abs() < 1e-6);
+    assert!((modes.odd.unwrap().eps_eff - 4.4).abs() < 1e-6);
+    // What the differential mode derives is what the matrices say between the two nets
+    let relative = |a: f64, b: f64| (a / b - 1.0).abs();
+    let l_diff = 2.0 * (tem.inductance(0, 0) - tem.inductance(0, 1));
+    assert!(relative(differential.capacitance_f_per_m(), 0.5 * (c00 - c01)) < 1e-9);
+    assert!(relative(differential.inductance_h_per_m(), l_diff) < 1e-9);
 }

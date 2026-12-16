@@ -10,8 +10,7 @@ use ec_fdtd_3d::{
 use gpu_common::primitives::Axis3D;
 use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 use rf_math::{
-    C0_SI, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, MicrostripAnalytics,
-    StriplineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
+    C0_SI, LineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
     microstrip_hammerstad_jensen, stripline_cohn,
 };
 
@@ -73,35 +72,6 @@ pub struct CoplanarGuard {
     pub guard_width_m: Option<f64>,
     /// Optional periodic ground stitching vias.
     pub stitching: Option<GuardStitchingVias>,
-}
-
-/// Analytical closed-form reference for the configured line, when a textbook model applies.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum LineAnalytics {
-    Microstrip(MicrostripAnalytics),
-    CoupledMicrostrip(CoupledMicrostripAnalytics),
-    Stripline(StriplineAnalytics),
-    CoupledStripline(CoupledStriplineAnalytics),
-}
-
-impl LineAnalytics {
-    pub fn eps_eff_max(&self) -> f64 {
-        match *self {
-            Self::Microstrip(m) => m.eps_eff,
-            Self::CoupledMicrostrip(m) => m.eps_eff_even.max(m.eps_eff_odd),
-            Self::Stripline(s) => s.eps_eff,
-            Self::CoupledStripline(s) => s.eps_eff,
-        }
-    }
-
-    pub fn nominal_z0_ohms(&self) -> f64 {
-        match *self {
-            Self::Microstrip(m) => m.z0_ohms,
-            Self::CoupledMicrostrip(m) => m.z_diff_ohms,
-            Self::Stripline(s) => s.z0_ohms,
-            Self::CoupledStripline(s) => s.z_diff_ohms,
-        }
-    }
 }
 
 /// Shifted `z` levels for the active signal layer and its reference plane(s).

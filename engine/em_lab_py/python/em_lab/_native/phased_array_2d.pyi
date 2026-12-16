@@ -273,6 +273,9 @@ class PhasedArrayResults:
     def elevation_corr(self) -> float:
         """Correlation of the elevation cut with the analytical one."""
     @property
+    def elevation_rms_error_db(self) -> float:
+        """RMS difference between the two, up to 75 degrees from +z."""
+    @property
     def elevation_cut(self) -> FarFieldResult:
         """The raw evaluation behind `elevation_dbi`."""
     @property

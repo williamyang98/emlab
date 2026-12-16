@@ -9,11 +9,11 @@
 //! - Live vs. theoretical Balanis pattern plots and real-time pointing / RMS / correlation
 //!   error metrics.
 
-use std::{f64::consts::PI, sync::Arc};
+use std::sync::Arc;
 
 use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, grid::FieldData};
 use gpu_common::{GpuContext, PollMode};
-use rf_math::{ArrayTaper, pearson_correlation, wrap_angle_diff_deg};
+use rf_math::ArrayTaper;
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
@@ -25,7 +25,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    PATTERN_FLOOR_DB, PhasedArrayConfig, PhasedArraySimulation, analytical_cut_dbi,
+    PATTERN_FLOOR_DB, PhasedArrayConfig, PhasedArrayResults, PhasedArraySimulation, analytical_cuts,
 };
 
 const CUT_SAMPLES: usize = 181;
@@ -35,13 +35,8 @@ const RAMP_CYCLES: f64 = 1.5;
 const DEFAULT_NTFF_DECAY_CYCLES: f64 = 3.0;
 const AUTO_STOP_SETTLE_CYCLES: f64 = 10.0;
 const NTFF_EVAL_STEP_INTERVAL: usize = 24;
-
-#[derive(Clone, Debug)]
-struct CachedNtff {
-    elev_cut: FarFieldResult,
-    azim_cut: FarFieldResult,
-    sphere: FarFieldResult,
-}
+/// Where the analytical pattern peaks until there is a simulated one to put it on.
+const DEFAULT_PEAK_DBI: f64 = 12.0;
 
 struct BuiltPhasedArray {
     runner: PhasedArraySimulation,
@@ -86,7 +81,8 @@ pub struct PhasedArray2dDriver {
     overlay: SceneOverlay,
     pending_ntff: Vec<(Option<FarFieldTicket>, Option<FarFieldResult>)>,
     last_ntff_eval_step: usize,
-    cached_ntff: Option<CachedNtff>,
+    /// The pattern of the last evaluation, compared with the array as it is steered now.
+    results: Option<PhasedArrayResults>,
     elev_plot_state: PolarPlotState,
     azim_plot_state: PolarPlotState,
     selected_plot_index: usize,
@@ -126,7 +122,7 @@ impl PhasedArray2dDriver {
             overlay,
             pending_ntff: Vec::new(),
             last_ntff_eval_step: 0,
-            cached_ntff: None,
+            results: None,
             elev_plot_state: PolarPlotState::default(),
             azim_plot_state: PolarPlotState::default(),
             selected_plot_index: 0,
@@ -167,6 +163,14 @@ impl PhasedArray2dDriver {
         }
     }
 
+    /// Compares the last pattern with the new direction, and runs until the array settles on it.
+    fn steering_changed(&mut self) {
+        if let Some(results) = &mut self.results {
+            results.compare_with(self.runner.config());
+        }
+        self.mark_dirty();
+    }
+
     /// Rebuilds the simulation for an `nx × ny` array, replacing the grid on success.
     pub fn rebake_array(&mut self, nx: usize, ny: usize) {
         let mut next_cfg = self.runner.config().clone();
@@ -195,7 +199,7 @@ impl PhasedArray2dDriver {
                 self.geometry = geometry;
                 self.pending_ntff.clear();
                 self.last_ntff_eval_step = 0;
-                self.cached_ntff = None;
+                self.results = None;
                 self.last_error = None;
                 self.mark_dirty();
                 self.grid_replaced = true;
@@ -210,27 +214,9 @@ impl PhasedArray2dDriver {
         if !self.pending_ntff.is_empty() || self.runner.sim().current_step() == 0 {
             return;
         }
-        let phi0_rad = self.runner.config().steer_phi_deg.to_radians();
-        let theta_cut_rad = self.runner.config().azimuth_cut_theta_deg().to_radians();
-        let ntff_probe = self.runner.handles().ntff_probe.clone();
-        let sim = self.runner.sim_mut();
-        let mut tickets = Vec::with_capacity(3);
-        if let Ok(t) = sim.eval_ntff_full_phi_cut(&ntff_probe, phi0_rad, CUT_SAMPLES, Some(&[0])) {
-            tickets.push((Some(t), None));
-        }
-        if let Ok(t) =
-            sim.eval_ntff_theta_cut(&ntff_probe, theta_cut_rad, CUT_SAMPLES, Some(&[0]))
-        {
-            tickets.push((Some(t), None));
-        }
-        if let Ok(t) =
-            sim.eval_ntff_sphere(&ntff_probe, SPHERE_N_THETA, SPHERE_N_PHI, Some(&[0]))
-        {
-            tickets.push((Some(t), None));
-        }
+        let tickets = self.runner.enqueue_ntff_eval(CUT_SAMPLES, SPHERE_N_THETA, SPHERE_N_PHI);
         if tickets.len() == 3 {
-            sim.flush();
-            self.pending_ntff = tickets;
+            self.pending_ntff = tickets.into_iter().map(|ticket| (Some(ticket), None)).collect();
             self.last_ntff_eval_step = self.runner.sim().current_step();
         }
     }
@@ -265,270 +251,139 @@ impl PhasedArray2dDriver {
             .drain(..)
             .filter_map(|(_, res)| res)
             .collect();
-        if finished.len() >= 3 {
-            let mut it = finished.into_iter();
-            let elev_cut = it.next().unwrap();
-            let azim_cut = it.next().unwrap();
-            let sphere = it.next().unwrap();
-            self.cached_ntff = Some(CachedNtff {
+        if let Ok([elev_cut, azim_cut, sphere]) = <[FarFieldResult; 3]>::try_from(finished) {
+            self.results = Some(PhasedArrayResults::from_ntff(
+                self.runner.config(),
                 elev_cut,
                 azim_cut,
                 sphere,
-            });
+                SPHERE_N_THETA,
+                SPHERE_N_PHI,
+            ));
         }
         true
     }
 
-    fn build_plots_and_metrics(&self) -> (PolarPlotData, PolarPlotData, Vec<MetricCheck>) {
+    fn build_plots(&self) -> (PolarPlotData, PolarPlotData) {
         let cfg = self.runner.config();
-        let phi0_deg = cfg.steer_phi_deg;
-        let phi0_rad = phi0_deg.to_radians();
-        let theta_cut_deg = cfg.azimuth_cut_theta_deg();
-        let theta_cut_rad = theta_cut_deg.to_radians();
-
-        let default_signed_theta: Vec<f64> = (0..CUT_SAMPLES)
-            .map(|i| -180.0 + 360.0 * (i as f64) / ((CUT_SAMPLES - 1) as f64))
-            .collect();
-
-        let (elev_angles_deg, elev_live_dbi, peak_ref_dbi, azim_angles_deg, azim_live_dbi) =
-            if let Some(ntff) = &self.cached_ntff {
-                let d_sphere = &ntff.sphere.directivity_dbi;
-                let peak_dbi = d_sphere.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let peak_ref = if peak_dbi.is_finite() { peak_dbi } else { 12.0 };
-
-                let elev_d = &ntff.elev_cut.directivity_dbi;
-                let n_elev = ntff.elev_cut.theta_rad.len();
-                let mut signed_pairs: Vec<(f64, f64)> = Vec::with_capacity(n_elev);
-                for i in 0..n_elev {
-                    let th_deg = ntff.elev_cut.theta_rad[i].to_degrees();
-                    let ph_deg = ntff.elev_cut.phi_rad[i].to_degrees();
-                    let signed_th = if wrap_angle_diff_deg(ph_deg, phi0_deg) < 90.0 {
-                        th_deg
-                    } else {
-                        -th_deg
-                    };
-                    signed_pairs.push((signed_th, elev_d[i].max(PATTERN_FLOOR_DB)));
-                }
-                signed_pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
-                let e_ang: Vec<f64> = signed_pairs.iter().map(|p| p.0).collect();
-                let e_db: Vec<f64> = signed_pairs.iter().map(|p| p.1).collect();
-
-                let azim_d = &ntff.azim_cut.directivity_dbi;
-                let a_ang: Vec<f64> = ntff
-                    .azim_cut
-                    .phi_rad
-                    .iter()
-                    .map(|&p| p.to_degrees())
-                    .collect();
-                let a_db: Vec<f64> = azim_d.iter().map(|&v| v.max(PATTERN_FLOOR_DB)).collect();
-
-                (e_ang, Some(e_db), peak_ref, a_ang, Some(a_db))
-            } else {
-                let a_ang: Vec<f64> = (0..CUT_SAMPLES)
-                    .map(|i| 360.0 * (i as f64) / ((CUT_SAMPLES - 1) as f64))
-                    .collect();
-                (default_signed_theta, None, 12.0, a_ang, None)
-            };
-
-        let elev_th_rad: Vec<f64> = elev_angles_deg.iter().map(|a| a.abs().to_radians()).collect();
-        let elev_ph_rad: Vec<f64> = elev_angles_deg
-            .iter()
-            .map(|&a| if a >= 0.0 { phi0_rad } else { phi0_rad + PI })
-            .collect();
-        let elev_theory = analytical_cut_dbi(cfg, &elev_th_rad, &elev_ph_rad, peak_ref_dbi);
-
-        let azim_th_rad = vec![theta_cut_rad; azim_angles_deg.len()];
-        let azim_ph_rad: Vec<f64> = azim_angles_deg.iter().map(|&p| p.to_radians()).collect();
-        let azim_theory = analytical_cut_dbi(cfg, &azim_th_rad, &azim_ph_rad, peak_ref_dbi);
-
-        let mut elev_series = Vec::new();
-        if let Some(ref live) = elev_live_dbi {
-            elev_series.push(PolarPlotSeries {
+        let points = |angles: &[f64], dbi: &[f64]| -> Vec<[f64; 2]> {
+            angles.iter().zip(dbi).map(|(&a, &d)| [a, d]).collect()
+        };
+        let peak_dbi = self.results.as_ref().map_or(DEFAULT_PEAK_DBI, |r| r.d_max_dbi);
+        let (elev_theory, azim_theory) = match &self.results {
+            Some(r) => (
+                points(&r.elevation_deg, &r.elevation_ref_dbi),
+                points(&r.azimuth_deg, &r.azimuth_ref_dbi),
+            ),
+            None => analytical_cuts(cfg, CUT_SAMPLES, peak_dbi),
+        };
+        let plot = |title: String,
+                    live: Option<Vec<[f64; 2]>>,
+                    theory_name: &str,
+                    theory: Vec<[f64; 2]>| {
+            let live = live.map(|points_deg_dbi| PolarPlotSeries {
                 name: "Live EC-FDTD (NTFF)".to_owned(),
-                points_deg_dbi: elev_angles_deg
-                    .iter()
-                    .zip(live.iter())
-                    .map(|(&a, &v)| [a, v])
-                    .collect(),
+                points_deg_dbi,
                 dashed: false,
             });
-        }
-        elev_series.push(PolarPlotSeries {
-            name: "Theoretical (Balanis, |θ| ≤ 90°)".to_owned(),
-            points_deg_dbi: elev_angles_deg
-                .iter()
-                .zip(elev_theory.iter())
-                .filter(|&(&a, _)| (-90.0..=90.0).contains(&a))
-                .map(|(&a, &v)| [a, v])
-                .collect(),
-            dashed: true,
-        });
-
-        let mut azim_series = Vec::new();
-        if let Some(ref live) = azim_live_dbi {
-            azim_series.push(PolarPlotSeries {
-                name: "Live EC-FDTD (NTFF)".to_owned(),
-                points_deg_dbi: azim_angles_deg
-                    .iter()
-                    .zip(live.iter())
-                    .map(|(&a, &v)| [a, v])
-                    .collect(),
-                dashed: false,
-            });
-        }
-        azim_series.push(PolarPlotSeries {
-            name: "Theoretical (Balanis AF×EF)".to_owned(),
-            points_deg_dbi: azim_angles_deg
-                .iter()
-                .zip(azim_theory.iter())
-                .map(|(&a, &v)| [a, v])
-                .collect(),
-            dashed: true,
-        });
-
-        let elev_plot = PolarPlotData {
-            title: format!("Elevation Cut (φ = {:.0}°)", phi0_deg),
-            unit_label: "dBi".to_owned(),
-            floor_db: PATTERN_FLOOR_DB,
-            ceil_db: Some((peak_ref_dbi + 3.0).ceil()),
-            series: elev_series,
-        };
-        let azim_plot = PolarPlotData {
-            title: format!("Azimuth Cut (θ = {:.0}°)", theta_cut_deg),
-            unit_label: "dBi".to_owned(),
-            floor_db: PATTERN_FLOOR_DB,
-            ceil_db: Some((peak_ref_dbi + 3.0).ceil()),
-            series: azim_series,
-        };
-
-        let mut metrics = Vec::new();
-        if let (Some(elev_live), Some(azim_live)) = (elev_live_dbi.as_ref(), azim_live_dbi.as_ref())
-        {
-            let mut live_upper = Vec::new();
-            let mut theory_upper = Vec::new();
-            let mut peak_theta_live = 0.0_f64;
-            let mut peak_val_live = f64::NEG_INFINITY;
-            for ((&ang, &lv), &tv) in elev_angles_deg
-                .iter()
-                .zip(elev_live.iter())
-                .zip(elev_theory.iter())
-            {
-                if (-75.0..=75.0).contains(&ang) {
-                    live_upper.push(lv);
-                    theory_upper.push(tv);
-                    if lv > peak_val_live {
-                        peak_val_live = lv;
-                        peak_theta_live = ang;
-                    }
-                }
-            }
-            let theta_err = (peak_theta_live - cfg.steer_theta_deg).abs();
-            metrics.push(MetricCheck {
-                name: "Elevation Peak θ".to_owned(),
-                measured: format!("{peak_theta_live:+.1}°"),
-                expected: format!("{:+.1}°", cfg.steer_theta_deg),
-                error: format!("{theta_err:.1}°"),
-                status: if theta_err <= 5.0 {
-                    MetricStatus::Pass
-                } else {
-                    MetricStatus::Fail
-                },
-            });
-
-            let mut peak_phi_live = 0.0_f64;
-            let mut peak_az_val = f64::NEG_INFINITY;
-            for (&ang, &lv) in azim_angles_deg.iter().zip(azim_live.iter()) {
-                if lv > peak_az_val {
-                    peak_az_val = lv;
-                    peak_phi_live = ang;
-                }
-            }
-            if peak_phi_live > 180.0 {
-                peak_phi_live -= 360.0;
-            }
-            if cfg.steer_theta_deg >= 8.0 {
-                let phi_err = wrap_angle_diff_deg(peak_phi_live, phi0_deg);
-                metrics.push(MetricCheck {
-                    name: "Azimuth Peak φ".to_owned(),
-                    measured: format!("{peak_phi_live:+.1}°"),
-                    expected: format!("{phi0_deg:+.1}°"),
-                    error: format!("{phi_err:.1}°"),
-                    status: if phi_err <= 8.0 {
-                        MetricStatus::Pass
-                    } else {
-                        MetricStatus::Fail
-                    },
-                });
-            }
-
-            let rms_db = if !live_upper.is_empty() {
-                let sum_sq: f64 = live_upper
-                    .iter()
-                    .zip(theory_upper.iter())
-                    .map(|(&a, &b)| (a - b).powi(2))
-                    .sum();
-                (sum_sq / (live_upper.len() as f64)).sqrt()
-            } else {
-                0.0
+            let theory = PolarPlotSeries {
+                name: theory_name.to_owned(),
+                points_deg_dbi: theory,
+                dashed: true,
             };
-            metrics.push(MetricCheck {
-                name: "Elevation RMS Error".to_owned(),
-                measured: format!("{rms_db:.2} dB"),
-                expected: "< 4.0 dB".to_owned(),
-                error: format!("{rms_db:.2} dB"),
-                status: if rms_db <= 4.0 {
-                    MetricStatus::Pass
-                } else {
-                    MetricStatus::Fail
-                },
-            });
+            PolarPlotData {
+                title,
+                unit_label: "dBi".to_owned(),
+                floor_db: PATTERN_FLOOR_DB,
+                ceil_db: Some((peak_dbi + 3.0).ceil()),
+                series: live.into_iter().chain([theory]).collect(),
+            }
+        };
+        (
+            plot(
+                format!("Elevation Cut (φ = {:.0}°)", cfg.steer_phi_deg),
+                self.results.as_ref().map(PhasedArrayResults::full_elevation_cut),
+                "Theoretical (Balanis, |θ| ≤ 90°)",
+                elev_theory,
+            ),
+            plot(
+                format!("Azimuth Cut (θ = {:.0}°)", cfg.azimuth_cut_theta_deg()),
+                self.results.as_ref().map(|r| points(&r.azimuth_deg, &r.azimuth_dbi)),
+                "Theoretical (Balanis AF×EF)",
+                azim_theory,
+            ),
+        )
+    }
 
-            let corr = pearson_correlation(&live_upper, &theory_upper);
-            metrics.push(MetricCheck {
-                name: "Pattern Correlation".to_owned(),
-                measured: format!("{corr:.3}"),
-                expected: "≥ 0.900".to_owned(),
-                error: format!("{:.3}", (1.0 - corr).max(0.0)),
-                status: if corr >= 0.90 {
-                    MetricStatus::Pass
-                } else {
-                    MetricStatus::Fail
-                },
-            });
-
-            let back_lobe_max = elev_angles_deg
-                .iter()
-                .zip(elev_live.iter())
-                .filter(|&(&a, _)| a.abs() > 90.0)
-                .map(|(_, &v)| v)
-                .fold(PATTERN_FLOOR_DB, f64::max);
-            let fbr_db = (peak_val_live - back_lobe_max).max(0.0);
-
-            metrics.push(MetricCheck {
-                name: "Peak Directivity".to_owned(),
-                measured: format!("{peak_ref_dbi:.2} dBi"),
-                expected: "—".to_owned(),
-                error: "—".to_owned(),
-                status: MetricStatus::Pass,
-            });
-            metrics.push(MetricCheck {
-                name: "Front-to-Back (FBR)".to_owned(),
-                measured: format!("{fbr_db:.1} dB"),
-                expected: "Finite GND".to_owned(),
-                error: "—".to_owned(),
-                status: MetricStatus::Pass,
-            });
-        } else {
-            metrics.push(MetricCheck {
+    fn build_metrics(&self) -> Vec<MetricCheck> {
+        let cfg = self.runner.config();
+        let Some(r) = &self.results else {
+            return vec![MetricCheck {
                 name: "Live NTFF Pattern".to_owned(),
                 measured: "Warming up…".to_owned(),
                 expected: "Active CW".to_owned(),
                 error: "—".to_owned(),
                 status: MetricStatus::Pending,
+            }];
+        };
+        let mut metrics = Vec::new();
+        let mut check = |name: &str, measured: String, expected: String, error: String, ok: bool| {
+            metrics.push(MetricCheck {
+                name: name.to_owned(),
+                measured,
+                expected,
+                error,
+                status: if ok { MetricStatus::Pass } else { MetricStatus::Fail },
             });
+        };
+        let theta_error = (r.theta_peak_deg - cfg.steer_theta_deg).abs();
+        check(
+            "Elevation Peak θ",
+            format!("{:+.1}°", r.theta_peak_deg),
+            format!("{:+.1}°", cfg.steer_theta_deg),
+            format!("{theta_error:.1}°"),
+            theta_error <= 5.0,
+        );
+        if cfg.steer_theta_deg >= 8.0 {
+            let phi_peak = if r.phi_peak_deg > 180.0 { r.phi_peak_deg - 360.0 } else { r.phi_peak_deg };
+            check(
+                "Azimuth Peak φ",
+                format!("{phi_peak:+.1}°"),
+                format!("{:+.1}°", cfg.steer_phi_deg),
+                format!("{:.1}°", r.phi_peak_error_deg),
+                r.phi_peak_error_deg <= 8.0,
+            );
         }
-
-        (elev_plot, azim_plot, metrics)
+        let rms = format!("{:.2} dB", r.elevation_rms_error_db);
+        check(
+            "Elevation RMS Error",
+            rms.clone(),
+            "< 4.0 dB".to_owned(),
+            rms,
+            r.elevation_rms_error_db <= 4.0,
+        );
+        check(
+            "Pattern Correlation",
+            format!("{:.3}", r.elevation_corr),
+            "≥ 0.900".to_owned(),
+            format!("{:.3}", (1.0 - r.elevation_corr).max(0.0)),
+            r.elevation_corr >= 0.90,
+        );
+        check(
+            "Peak Directivity",
+            format!("{:.2} dBi", r.d_max_dbi),
+            "—".to_owned(),
+            "—".to_owned(),
+            true,
+        );
+        check(
+            "Front-to-Back (FBR)",
+            format!("{:.1} dB", r.front_to_back_db),
+            "Finite GND".to_owned(),
+            "—".to_owned(),
+            true,
+        );
+        metrics
     }
 }
 
@@ -567,17 +422,15 @@ impl SimSource for PhasedArray2dDriver {
     }
 
     fn radiation_pattern_3d(&self) -> Option<RadiationPattern3D> {
-        let ntff = self.cached_ntff.as_ref()?;
-        let directivity_dbi = ntff.sphere.directivity_dbi.clone();
-        let n_theta = SPHERE_N_THETA;
-        let n_phi = SPHERE_N_PHI;
+        let results = self.results.as_ref()?;
+        let (sphere, n_theta, n_phi) =
+            (&results.sphere, results.sphere_n_theta, results.sphere_n_phi);
+        let directivity_dbi = sphere.directivity_dbi.clone();
         if directivity_dbi.len() != n_theta * n_phi {
             return None;
         }
-        let theta_rad: Vec<f64> = (0..n_theta)
-            .map(|it| ntff.sphere.theta_rad[it * n_phi])
-            .collect();
-        let phi_rad: Vec<f64> = (0..n_phi).map(|ip| ntff.sphere.phi_rad[ip]).collect();
+        let theta_rad = (0..n_theta).map(|it| sphere.theta_rad[it * n_phi]).collect();
+        let phi_rad = sphere.phi_rad[..n_phi].to_vec();
         let gs = self.runner.sim().size();
         let cfg = self.runner.config();
         let origin = [
@@ -596,7 +449,7 @@ impl SimSource for PhasedArray2dDriver {
             theta_rad,
             phi_rad,
             directivity_dbi,
-            radiated_power_w: ntff.sphere.radiated_power.first().copied().unwrap_or(0.0),
+            radiated_power_w: sphere.radiated_power.first().copied().unwrap_or(0.0),
             origin: Some(origin),
         })
     }
@@ -650,7 +503,7 @@ impl SimSource for PhasedArray2dDriver {
         self.runner.sim_mut().reset_fields();
         self.pending_ntff.clear();
         self.last_ntff_eval_step = 0;
-        self.cached_ntff = None;
+        self.results = None;
         self.last_error = None;
         self.manually_paused = false;
         self.mark_dirty();
@@ -761,7 +614,7 @@ impl PhasedArray2dDriver {
             });
         }
         if steering_changed {
-            self.mark_dirty();
+            self.steering_changed();
         }
     }
 
@@ -866,7 +719,7 @@ impl PhasedArray2dDriver {
     }
 
     fn metrics_ui(&mut self, ui: &mut egui::Ui) {
-        let (_, _, metrics) = self.build_plots_and_metrics();
+        let metrics = self.build_metrics();
         egui::ScrollArea::vertical()
             .id_salt("phased_array:metrics_scroll")
             .show(ui, |ui| {
@@ -899,7 +752,7 @@ impl PhasedArray2dDriver {
     }
 
     fn pattern_ui(&mut self, ui: &mut egui::Ui) {
-        let (elev_plot, azim_plot, _) = self.build_plots_and_metrics();
+        let (elev_plot, azim_plot) = self.build_plots();
         ui.horizontal(|ui| {
             ui::tab_strip(
                 ui,
@@ -985,5 +838,33 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
         assert_eq!(patches(&second), 6);
+    }
+
+    /// Steering compares the pattern already measured with the new direction straight away.
+    #[pollster::test]
+    async fn metrics_and_plots_come_from_the_results() {
+        let ctx = get_test_context().await;
+        let mut driver = PhasedArray2dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        assert_eq!(driver.build_metrics().len(), 1);
+        assert_eq!(driver.build_plots().0.series.len(), 1);
+
+        driver.step(600);
+        while driver.results.is_none() {
+            assert_eq!(driver.last_error, None);
+            driver.poll();
+            std::thread::yield_now();
+        }
+        let measured = driver.results.clone().unwrap();
+        let (elevation, azimuth) = driver.build_plots();
+        assert_eq!((elevation.series.len(), azimuth.series.len()), (2, 2));
+        assert_eq!(elevation.series[0].points_deg_dbi.len(), 2 * (CUT_SAMPLES - 1));
+        assert_eq!(driver.build_metrics().len(), 5);
+
+        driver.runner.config_mut().steer_theta_deg = 40.0;
+        driver.steering_changed();
+        let compared = driver.results.as_ref().unwrap();
+        assert_eq!(compared.elevation_dbi, measured.elevation_dbi);
+        assert!(compared.elevation_corr < measured.elevation_corr);
+        assert_eq!(driver.build_metrics().len(), 6);
     }
 }

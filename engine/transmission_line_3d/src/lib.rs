@@ -20,7 +20,7 @@ pub mod page;
 
 pub use config::{
     CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LINE_CELLS_PER_WAVELENGTH,
-    LineAnalytics, SignalTopology, StackZLevels, TransmissionLineConfig,
+    SignalTopology, StackZLevels, TransmissionLineConfig,
 };
 pub use pcb_stackup::{
     CopperRole, CopperUnit, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary,

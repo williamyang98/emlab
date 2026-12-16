@@ -75,6 +75,12 @@ def test_solve_tem_matches_the_exact_parallel_plate_line() -> None:
     assert tem.z0_ohms == pytest.approx(ETA_0_SI / 4.0 / math.sqrt(4.0), rel=1e-6)
     assert tem.eps_eff == pytest.approx(4.0, rel=1e-9)
     assert tem.z_diff_ohms is None and tem.coupling_k is None
+    assert tem.modes.odd is None and tem.modes.differential is None
+    line = tem.modes.single
+    assert line is not None and line.z0_ohms == tem.z0_ohms
+    assert line.delay_s_per_m == pytest.approx(math.sqrt(4.0) / C0_SI, rel=1e-9)
+    assert line.inductance_h_per_m == pytest.approx(tem.inductance[0, 0], rel=1e-9)
+    assert line.capacitance_f_per_m == pytest.approx(tem.capacitance.matrix[0, 0], rel=1e-9)
     lc = tem.inductance @ tem.capacitance_vacuum.matrix
     np.testing.assert_allclose(lc, [[1.0 / C0_SI**2]], rtol=1e-9)
 

@@ -14,8 +14,8 @@ fn single_ended_antipad_matches_exact_coax_formula() {
     let cfg = ViaTop2dConfig::single_ended_antipad_50ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z0 = res.z0_ohms().unwrap();
-    let eps = res.eps_eff().unwrap();
+    let z0 = res.modes().single.unwrap().z0_ohms;
+    let eps = res.modes().single.unwrap().eps_eff;
     let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms: ref_z0, .. }) = res.analytics else {
         panic!("expected SingleEnded coax analytics");
     };
@@ -35,7 +35,7 @@ fn single_ended_stitching_cage_matches_2d_bem() {
     let cfg = ViaTop2dConfig::single_ended_cage_50ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z0 = res.z0_ohms().unwrap();
+    let z0 = res.modes().single.unwrap().z0_ohms;
     let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms: ref_z0, .. }) = res.analytics else {
         panic!("expected SingleEnded cage analytics");
     };
@@ -46,7 +46,7 @@ fn single_ended_stitching_cage_matches_2d_bem() {
         "stitched cage Z0={z0:.2} ohm vs 2D BEM {ref_z0:.2} ohm ({:.1}% err)",
         rel_err * 100.0
     );
-    assert!((res.eps_eff().unwrap() - 4.4).abs() < 0.02);
+    assert!((res.modes().single.unwrap().eps_eff - 4.4).abs() < 0.02);
 }
 
 #[test]
@@ -54,9 +54,9 @@ fn differential_two_arc_cage_matches_2d_bem() {
     let cfg = ViaTop2dConfig::diff_coax_cage_100ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z_diff = res.z_diff_ohms().unwrap();
-    let z_odd = res.z_odd_ohms().unwrap();
-    let z_even = res.z_even_ohms().unwrap();
+    let z_diff = res.modes().differential().unwrap().z0_ohms;
+    let z_odd = res.modes().odd.unwrap().z0_ohms;
+    let z_even = res.modes().even.unwrap().z0_ohms;
     let Some(ViaTopAnalytics2d::Differential(ref_d)) = res.analytics else {
         panic!("expected Differential analytics");
     };
@@ -69,7 +69,7 @@ fn differential_two_arc_cage_matches_2d_bem() {
         ref_d.z_diff_ohms,
         rel_err * 100.0
     );
-    assert!((res.eps_eff_odd().unwrap() - 4.4).abs() < 0.02);
+    assert!((res.modes().odd.unwrap().eps_eff - 4.4).abs() < 0.02);
     assert_eq!(res.solutions.len(), 2);
 }
 
@@ -78,7 +78,7 @@ fn differential_unstitched_pair_matches_2d_bem() {
     let cfg = ViaTop2dConfig::diff_unstitched_100ohm_fr4();
     let res = run_sync(&cfg).unwrap();
 
-    let z_diff = res.z_diff_ohms().unwrap();
+    let z_diff = res.modes().differential().unwrap().z0_ohms;
     let Some(ViaTopAnalytics2d::Differential(ref_d)) = res.analytics else {
         panic!("expected Differential analytics");
     };
@@ -177,5 +177,5 @@ fn parametric_search_and_background_runner_work() {
         std::thread::yield_now();
     };
     assert!(notified.load(Ordering::SeqCst));
-    assert!((res.z_diff_ohms().unwrap() - expected.z_diff_ohms().unwrap()).abs() < 1e-12);
+    assert!((res.modes().differential().unwrap().z0_ohms - expected.modes().differential().unwrap().z0_ohms).abs() < 1e-12);
 }

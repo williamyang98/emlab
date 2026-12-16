@@ -14,8 +14,7 @@ pub mod runner;
 pub mod search;
 
 pub use config::{
-    CoplanarGuard2d, LineAnalytics2d, SignalTopology2d, StackYLevels, TraceEtch,
-    TransmissionLine2dConfig,
+    CoplanarGuard2d, SignalTopology2d, StackYLevels, TraceEtch, TransmissionLine2dConfig,
 };
 #[cfg(feature = "ui")]
 pub use page::TransmissionLine2dPage;

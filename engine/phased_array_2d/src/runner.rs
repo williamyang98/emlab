@@ -149,7 +149,6 @@ impl PhasedArrayProbeSet {
             elev_cut.await.map_err(|e| e.to_string())?,
             azim_cut.await.map_err(|e| e.to_string())?,
             sphere.await.map_err(|e| e.to_string())?,
-            CUT_SAMPLES,
             SPHERE_N_THETA,
             SPHERE_N_PHI,
         ))
@@ -308,6 +307,23 @@ impl PhasedArraySimulation {
     /// [`PhasedArrayProbeSet::step`].
     pub fn step_live(&mut self, steps: usize, ramp_cycles: f64) -> Result<(), String> {
         self.handles.step(&mut self.sim, steps, ramp_cycles)
+    }
+
+    /// [`PhasedArrayProbeSet::enqueue_ntff_eval`], submitted to the GPU.
+    pub fn enqueue_ntff_eval(
+        &mut self,
+        cut_samples: usize,
+        sphere_n_theta: usize,
+        sphere_n_phi: usize,
+    ) -> Vec<FarFieldTicket> {
+        let tickets = self.handles.enqueue_ntff_eval(
+            &mut self.sim,
+            cut_samples,
+            sphere_n_theta,
+            sphere_n_phi,
+        );
+        self.sim.flush();
+        tickets
     }
 
     /// Headlessly runs `total_cycles` of CW excitation, evaluates the 3 GPU NTFF reductions, and

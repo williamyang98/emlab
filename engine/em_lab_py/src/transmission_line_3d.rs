@@ -7,7 +7,7 @@ use pyo3::{
     types::{PyDict, PyTuple},
 };
 use transmission_line_3d::{
-    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineAnalytics, LineResultKind,
+    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineResultKind,
     SignalTopology, TransmissionLineConfig, TransmissionLineProbeSet, TransmissionLineResults,
     TransmissionLineSimulation,
 };
@@ -17,7 +17,7 @@ use crate::{
     fdtd_3d::{PyContinuousScene, PyDiscreteScene, PyMeshReport, PyMesher},
     fields::{class_repr, float_repr, given, set_fields},
     pcb_stackup::PyPcbStackup,
-    rf_math::PyTwoPortNetworkResult,
+    rf_math::{PyLineModes, PyTwoPortNetworkResult},
     transmission_line_2d::Analytics,
     value_err,
 };
@@ -139,17 +139,6 @@ impl PyCoplanarGuard {
                 ("stitching", stitching),
             ],
         )
-    }
-}
-
-impl From<LineAnalytics> for Analytics {
-    fn from(analytics: LineAnalytics) -> Self {
-        match analytics {
-            LineAnalytics::Microstrip(a) => Self::Microstrip(a.into()),
-            LineAnalytics::CoupledMicrostrip(a) => Self::CoupledMicrostrip(a.into()),
-            LineAnalytics::Stripline(a) => Self::Stripline(a.into()),
-            LineAnalytics::CoupledStripline(a) => Self::CoupledStripline(a.into()),
-        }
     }
 }
 
@@ -578,6 +567,8 @@ pub struct PyTransmissionLineResults {
     even_network: Option<Py<PyTwoPortNetworkResult>>,
     /// Those of a pair's odd mode: the traces driven against each other.
     odd_network: Option<Py<PyTwoPortNetworkResult>>,
+    /// Each measured mode with its delay, inductance and capacitance per length.
+    modes: Py<PyLineModes>,
     z0_ohms: Option<f64>,
     eps_eff: Option<f64>,
     z0_even_ohms: Option<f64>,
@@ -609,6 +600,7 @@ impl PyTransmissionLineResults {
             network: None,
             even_network: None,
             odd_network: None,
+            modes: Py::new(py, PyLineModes { inner: results.modes() })?,
             z0_ohms: None,
             eps_eff: None,
             z0_even_ohms: None,

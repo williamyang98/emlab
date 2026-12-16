@@ -198,7 +198,6 @@ impl LiveRun for PlanarPhasedArrayScenario {
                 elev_cut,
                 azim_cut,
                 sphere,
-                PLANAR_CUT_SAMPLES,
                 PLANAR_SPHERE_N_THETA,
                 PLANAR_SPHERE_N_PHI,
             );

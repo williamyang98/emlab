@@ -5,8 +5,9 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use pcb_stackup::StackupLayer;
+use rf_math::LineAnalytics;
 use transmission_line_3d::{
-    CoplanarGuard, GuardStitchingVias, LineAnalytics, LineResultKind, PcbStackup, SignalTopology,
+    CoplanarGuard, GuardStitchingVias, LineResultKind, PcbStackup, SignalTopology,
     TransmissionLineConfig, simulate_transmission_line,
 };
 

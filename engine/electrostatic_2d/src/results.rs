@@ -1,5 +1,6 @@
 use faer::Mat;
 use faer::linalg::solvers::DenseSolveCore;
+use rf_math::{LineMode, LineModes};
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -176,81 +177,35 @@ impl TemParameters {
         self.inductance[row * n + col]
     }
 
-    /// Single-ended characteristic impedance $Z_0 = \sqrt{L_{00} / C_{00}}$ ($\Omega$) for a
-    /// 1-signal-conductor line.
-    pub fn z0_single(&self) -> Option<f64> {
-        if self.len() != 1 {
-            return None;
+    /// The modes of one signal net, or of two that are mirror images of each other. Empty for any
+    /// other number of nets.
+    pub fn modes(&self) -> LineModes {
+        let mode = |l: f64, c: f64, c_vacuum: f64| LineMode {
+            z0_ohms: (l / c).sqrt(),
+            eps_eff: c / c_vacuum,
+        };
+        match self.len() {
+            1 => LineModes::single(mode(
+                self.inductance(0, 0),
+                self.capacitance.get(0, 0),
+                self.capacitance_vacuum.get(0, 0),
+            )),
+            2 => {
+                // `sign` is the voltage on the second net while the first is at 1 V
+                let pair_mode = |sign: f64| {
+                    let per_net = |m: &dyn Fn(usize, usize) -> f64| {
+                        0.5 * (m(0, 0) + m(1, 1)) + sign * 0.5 * (m(0, 1) + m(1, 0))
+                    };
+                    mode(
+                        per_net(&|r, c| self.inductance(r, c)),
+                        per_net(&|r, c| self.capacitance.get(r, c)),
+                        per_net(&|r, c| self.capacitance_vacuum.get(r, c)),
+                    )
+                };
+                LineModes::pair(pair_mode(1.0), pair_mode(-1.0))
+            }
+            _ => LineModes::default(),
         }
-        let l = self.inductance(0, 0);
-        let c = self.capacitance.get(0, 0);
-        Some((l / c).sqrt())
-    }
-
-    /// Single-ended effective relative permittivity $\varepsilon_{\text{eff}} = C_{00} / C_{0,00}$.
-    pub fn eps_eff_single(&self) -> Option<f64> {
-        if self.len() != 1 {
-            return None;
-        }
-        Some(self.capacitance.get(0, 0) / self.capacitance_vacuum.get(0, 0))
-    }
-
-    /// Even-mode impedance $Z_{\text{even}}$ ($\Omega$) for a symmetric 2-conductor differential pair.
-    pub fn z_even(&self) -> Option<f64> {
-        if self.len() != 2 {
-            return None;
-        }
-        let c_even = 0.5 * (self.capacitance.get(0, 0) + self.capacitance.get(1, 1))
-            + 0.5 * (self.capacitance.get(0, 1) + self.capacitance.get(1, 0));
-        let l_even = 0.5 * (self.inductance(0, 0) + self.inductance(1, 1))
-            + 0.5 * (self.inductance(0, 1) + self.inductance(1, 0));
-        Some((l_even / c_even).sqrt())
-    }
-
-    /// Odd-mode impedance $Z_{\text{odd}}$ ($\Omega$) for a symmetric 2-conductor differential pair.
-    pub fn z_odd(&self) -> Option<f64> {
-        if self.len() != 2 {
-            return None;
-        }
-        let c_odd = 0.5 * (self.capacitance.get(0, 0) + self.capacitance.get(1, 1))
-            - 0.5 * (self.capacitance.get(0, 1) + self.capacitance.get(1, 0));
-        let l_odd = 0.5 * (self.inductance(0, 0) + self.inductance(1, 1))
-            - 0.5 * (self.inductance(0, 1) + self.inductance(1, 0));
-        Some((l_odd / c_odd).sqrt())
-    }
-
-    /// Differential impedance $Z_{\text{diff}} = 2 Z_{\text{odd}}$ ($\Omega$).
-    pub fn z_diff(&self) -> Option<f64> {
-        self.z_odd().map(|z| 2.0 * z)
-    }
-
-    /// Common-mode impedance $Z_{\text{common}} = Z_{\text{even}} / 2$ ($\Omega$).
-    pub fn z_common(&self) -> Option<f64> {
-        self.z_even().map(|z| 0.5 * z)
-    }
-
-    /// Even-mode effective relative permittivity for a symmetric 2-conductor pair.
-    pub fn eps_eff_even(&self) -> Option<f64> {
-        if self.len() != 2 {
-            return None;
-        }
-        let c = 0.5 * (self.capacitance.get(0, 0) + self.capacitance.get(1, 1))
-            + 0.5 * (self.capacitance.get(0, 1) + self.capacitance.get(1, 0));
-        let c0 = 0.5 * (self.capacitance_vacuum.get(0, 0) + self.capacitance_vacuum.get(1, 1))
-            + 0.5 * (self.capacitance_vacuum.get(0, 1) + self.capacitance_vacuum.get(1, 0));
-        Some(c / c0)
-    }
-
-    /// Odd-mode effective relative permittivity for a symmetric 2-conductor pair.
-    pub fn eps_eff_odd(&self) -> Option<f64> {
-        if self.len() != 2 {
-            return None;
-        }
-        let c = 0.5 * (self.capacitance.get(0, 0) + self.capacitance.get(1, 1))
-            - 0.5 * (self.capacitance.get(0, 1) + self.capacitance.get(1, 0));
-        let c0 = 0.5 * (self.capacitance_vacuum.get(0, 0) + self.capacitance_vacuum.get(1, 1))
-            - 0.5 * (self.capacitance_vacuum.get(0, 1) + self.capacitance_vacuum.get(1, 0));
-        Some(c / c0)
     }
 }
 

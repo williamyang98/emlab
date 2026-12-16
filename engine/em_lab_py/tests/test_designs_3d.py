@@ -17,6 +17,7 @@ from em_lab.phased_array_2d import PhasedArrayConfig, PhasedArraySimulation
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
     DiffCoaxAnalytics,
+    LineMode,
     MicrostripAnalytics,
     StriplineAnalytics,
 )
@@ -112,6 +113,8 @@ def test_line_run_measures_its_impedance(context: gpu.GpuContext) -> None:
     assert results.z0_ohms == pytest.approx(reference.z0_ohms, rel=0.12)
     assert results.eps_eff == pytest.approx(reference.eps_eff, rel=0.1)
     assert results.z_diff_ohms is None and results.odd_network is None
+    assert results.z0_ohms is not None and results.eps_eff is not None
+    assert results.modes.single == LineMode(results.z0_ohms, results.eps_eff)
     assert results.network is not None
     f, s21 = results.network.freqs_hz, results.network.s21
     band = (f > 0.1 * line.f_max_hz) & (f < 0.6 * line.f_max_hz)
@@ -127,6 +130,9 @@ def test_a_pair_driven_in_one_mode_measures_only_that_mode(context: gpu.GpuConte
     assert isinstance(reference, CoupledMicrostripAnalytics)
     assert results.z_diff_ohms == pytest.approx(reference.z_diff_ohms, rel=0.15)
     assert results.z_common_ohms is None and results.even_network is None
+    assert results.modes.even is None and results.modes.coupling_k is None
+    assert results.modes.differential is not None
+    assert results.modes.differential.z0_ohms == results.z_diff_ohms
 
 
 def test_stepping_the_shared_simulation_by_hand_equals_run(context: gpu.GpuContext) -> None:
@@ -337,6 +343,8 @@ def test_the_beam_follows_steer(context: gpu.GpuContext) -> None:
     broadside = run.run()
     assert abs(broadside.theta_peak_deg) < 8.0
     assert broadside.d_max_dbi > 5.0 and broadside.elevation_corr > 0.9
+    assert 0.0 < broadside.elevation_rms_error_db < 6.0
+    np.testing.assert_allclose(broadside.elevation_deg, np.arange(-90.0, 91.0), atol=1e-9)
     assert broadside.sphere.directivity_dbi.size == np.prod(broadside.sphere_shape)
     assert run.simulation.current_step == run.steps_in(phased_array_2d.DEFAULT_TOTAL_CYCLES)
 

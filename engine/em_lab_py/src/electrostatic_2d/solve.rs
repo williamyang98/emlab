@@ -20,6 +20,7 @@ use super::{
 };
 use crate::{
     fields::{class_repr, float_repr},
+    rf_math::PyLineModes,
     value_err,
 };
 
@@ -371,51 +372,56 @@ impl PyTemParameters {
         array2(py, n, n, self.inner.inductance.clone())
     }
 
+    /// Each mode with its delay, inductance and capacitance per length.
+    #[getter]
+    fn modes(&self) -> PyLineModes {
+        PyLineModes { inner: self.inner.modes() }
+    }
+
     #[getter]
     fn z0_ohms(&self) -> Option<f64> {
-        self.inner.z0_single()
+        self.inner.modes().single.map(|m| m.z0_ohms)
     }
 
     #[getter]
     fn eps_eff(&self) -> Option<f64> {
-        self.inner.eps_eff_single()
+        self.inner.modes().single.map(|m| m.eps_eff)
     }
 
     #[getter]
     fn z0_even_ohms(&self) -> Option<f64> {
-        self.inner.z_even()
+        self.inner.modes().even.map(|m| m.z0_ohms)
     }
 
     #[getter]
     fn z0_odd_ohms(&self) -> Option<f64> {
-        self.inner.z_odd()
+        self.inner.modes().odd.map(|m| m.z0_ohms)
     }
 
     #[getter]
     fn z_diff_ohms(&self) -> Option<f64> {
-        self.inner.z_diff()
+        self.inner.modes().differential().map(|m| m.z0_ohms)
     }
 
     #[getter]
     fn z_common_ohms(&self) -> Option<f64> {
-        self.inner.z_common()
+        self.inner.modes().common().map(|m| m.z0_ohms)
     }
 
     #[getter]
     fn eps_eff_even(&self) -> Option<f64> {
-        self.inner.eps_eff_even()
+        self.inner.modes().even.map(|m| m.eps_eff)
     }
 
     #[getter]
     fn eps_eff_odd(&self) -> Option<f64> {
-        self.inner.eps_eff_odd()
+        self.inner.modes().odd.map(|m| m.eps_eff)
     }
 
     /// `(z0_even - z0_odd) / (z0_even + z0_odd)`.
     #[getter]
     fn coupling_k(&self) -> Option<f64> {
-        let (even, odd) = (self.inner.z_even()?, self.inner.z_odd()?);
-        Some((even - odd) / (even + odd))
+        self.inner.modes().coupling_k()
     }
 
     fn __repr__(&self) -> String {

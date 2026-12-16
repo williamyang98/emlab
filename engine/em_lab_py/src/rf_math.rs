@@ -5,8 +5,8 @@ use num_complex::Complex64;
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArrayLike1, PyArrayLikeDyn, PyArrayMethods};
 use pyo3::{prelude::*, types::PyAny};
 use rf_math::{
-    ArrayTaper, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, DiffCoaxAnalytics,
-    MicrostripAnalytics, StriplineAnalytics, TdrProfile, TdrRegion, TdrSection,
+    ArrayTaper, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, DiffCoaxAnalytics, LineMode,
+    LineModes, MicrostripAnalytics, StriplineAnalytics, TdrProfile, TdrRegion, TdrSection,
     TwoPortNetworkResult,
 };
 
@@ -121,6 +121,122 @@ analytics_class! {
 }
 
 // Transmission lines ---------------------------------------------------------------------------
+
+/// One wave on a lossless line. Its impedance and permittivity fix everything else.
+#[pyclass(name = "LineMode", module = "em_lab.rf_math", frozen, eq)]
+#[derive(PartialEq)]
+pub struct PyLineMode {
+    inner: LineMode,
+}
+
+#[pymethods]
+impl PyLineMode {
+    #[new]
+    fn new(z0_ohms: f64, eps_eff: f64) -> PyResult<Self> {
+        let positive = |x: f64| x > 0.0 && x.is_finite();
+        require(positive(z0_ohms) && positive(eps_eff), "z0_ohms and eps_eff must be positive")?;
+        Ok(Self { inner: LineMode { z0_ohms, eps_eff } })
+    }
+
+    #[getter]
+    fn z0_ohms(&self) -> f64 {
+        self.inner.z0_ohms
+    }
+
+    #[getter]
+    fn eps_eff(&self) -> f64 {
+        self.inner.eps_eff
+    }
+
+    #[getter]
+    fn phase_velocity_m_s(&self) -> f64 {
+        self.inner.phase_velocity_m_s()
+    }
+
+    #[getter]
+    fn delay_s_per_m(&self) -> f64 {
+        self.inner.delay_s_per_m()
+    }
+
+    #[getter]
+    fn inductance_h_per_m(&self) -> f64 {
+        self.inner.inductance_h_per_m()
+    }
+
+    #[getter]
+    fn capacitance_f_per_m(&self) -> f64 {
+        self.inner.capacitance_f_per_m()
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "LineMode",
+            &[
+                ("z0_ohms", float_repr(self.inner.z0_ohms)),
+                ("eps_eff", float_repr(self.inner.eps_eff)),
+            ],
+        )
+    }
+}
+
+/// The modes of a trace or a symmetric pair. Those that do not apply, or were not measured, are
+/// `None`.
+#[pyclass(name = "LineModes", module = "em_lab.rf_math", frozen, eq)]
+#[derive(PartialEq)]
+pub struct PyLineModes {
+    pub(crate) inner: LineModes,
+}
+
+#[pymethods]
+impl PyLineModes {
+    /// The only mode of a single trace.
+    #[getter]
+    fn single(&self) -> Option<PyLineMode> {
+        self.inner.single.map(|inner| PyLineMode { inner })
+    }
+
+    /// Each trace of a pair against ground, with both driven alike.
+    #[getter]
+    fn even(&self) -> Option<PyLineMode> {
+        self.inner.even.map(|inner| PyLineMode { inner })
+    }
+
+    /// Each trace of a pair against ground, with the two driven against each other.
+    #[getter]
+    fn odd(&self) -> Option<PyLineMode> {
+        self.inner.odd.map(|inner| PyLineMode { inner })
+    }
+
+    /// The odd mode seen between the two traces: twice its impedance.
+    #[getter]
+    fn differential(&self) -> Option<PyLineMode> {
+        self.inner.differential().map(|inner| PyLineMode { inner })
+    }
+
+    /// The even mode seen from both traces in parallel: half its impedance.
+    #[getter]
+    fn common(&self) -> Option<PyLineMode> {
+        self.inner.common().map(|inner| PyLineMode { inner })
+    }
+
+    /// `(even.z0_ohms - odd.z0_ohms) / (even.z0_ohms + odd.z0_ohms)`.
+    #[getter]
+    fn coupling_k(&self) -> Option<f64> {
+        self.inner.coupling_k()
+    }
+
+    fn __repr__(&self) -> String {
+        let repr = |mode: Option<PyLineMode>| mode.map_or_else(|| "None".to_owned(), |m| m.__repr__());
+        class_repr(
+            "LineModes",
+            &[
+                ("single", repr(self.single())),
+                ("even", repr(self.even())),
+                ("odd", repr(self.odd())),
+            ],
+        )
+    }
+}
 
 #[pyfunction]
 #[pyo3(signature = (width_m, height_m, epsilon_r, thickness_m = 0.0))]
@@ -819,6 +935,8 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("MU_0_SI", rf_math::MU_0_SI)?;
     m.add("C0_SI", rf_math::C0_SI)?;
     m.add("ETA_0_SI", rf_math::ETA_0_SI)?;
+    m.add_class::<PyLineMode>()?;
+    m.add_class::<PyLineModes>()?;
     m.add_class::<PyMicrostripAnalytics>()?;
     m.add_class::<PyCoupledMicrostripAnalytics>()?;
     m.add_class::<PyStriplineAnalytics>()?;

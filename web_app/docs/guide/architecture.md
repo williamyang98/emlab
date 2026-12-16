@@ -173,8 +173,8 @@ bending a rule without saying so.
 
 - The searches repeat each other in every design's crate, mixed with labels and default ranges that
   belong to their pages.
-- The trace pages calculate the delay, inductance and capacitance per length themselves, instead of
-  reading them from the design's results.
 - Measuring an already meshed scene is called `bake` in the 3D designs and `run_meshed_sync` in the 2D
   ones, and the 2D designs can't do it without blocking.
+- The 2D pages never show the mesher's warnings.
+- The 3D pages each have their own copy of the code that steps a simulation and collects its probes.
 - `phased_array_2d` is a 3D simulation of a flat array. Its name says otherwise.

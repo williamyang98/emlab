@@ -4,8 +4,9 @@
 use electrostatic_2d::{
     BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d, NetId, SolveJob, SolveOutput,
 };
+use rf_math::LineAnalytics;
 
-use crate::{LineAnalytics2d, TransmissionLine2dConfig, TransmissionLine2dResults};
+use crate::{TransmissionLine2dConfig, TransmissionLine2dResults};
 
 #[allow(clippy::type_complexity)]
 fn build_job(
@@ -17,7 +18,7 @@ fn build_job(
         ContinuousScene2d,
         DiscreteScene2d,
         MeshReport2d,
-        Option<LineAnalytics2d>,
+        Option<LineAnalytics>,
         Vec<String>,
     ),
     String,
@@ -95,7 +96,7 @@ pub struct TransmissionLine2dRunner {
     scene: ContinuousScene2d,
     discrete: DiscreteScene2d,
     mesh: MeshReport2d,
-    analytics: Option<LineAnalytics2d>,
+    analytics: Option<LineAnalytics>,
     field_labels: Vec<String>,
 }
 

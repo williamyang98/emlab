@@ -14,6 +14,10 @@ use crate::config::PhasedArrayConfig;
 /// Floor (dBi) used for plotting and pattern correlation comparisons.
 pub const PATTERN_FLOOR_DB: f64 = -35.0;
 
+/// Elevations further than this from +z are left out of `elevation_rms_error_db`: the finite ground
+/// plane lifts the pattern near the horizon, which the analytical one knows nothing about.
+const RMS_ERROR_RANGE_DEG: f64 = 75.0 + 1e-6;
+
 /// Analytical Balanis planar Array Factor × rectangular patch Element Factor (linear power).
 ///
 /// Reference: C. A. Balanis, *Antenna Theory: Analysis and Design*, 4th ed., Ch. 6.10 & Ch. 14.2.
@@ -64,6 +68,40 @@ pub fn analytical_cut_dbi(
         .collect()
 }
 
+/// The analytical elevation (`[-90°, +90°]`) and azimuth (`[0°, 360°]`) cuts as `[degrees, dBi]`
+/// points with their peaks at `peak_ref_dbi`, for showing before anything has been simulated.
+pub fn analytical_cuts(
+    config: &PhasedArrayConfig,
+    samples: usize,
+    peak_ref_dbi: f64,
+) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
+    let cut = |first_deg: f64, last_deg: f64, direction: &dyn Fn(f64) -> (f64, f64)| {
+        let step = (last_deg - first_deg) / (samples.max(2) - 1) as f64;
+        let angles: Vec<f64> = (0..samples.max(2)).map(|i| first_deg + step * i as f64).collect();
+        let (theta, phi): (Vec<f64>, Vec<f64>) = angles.iter().map(|&a| direction(a)).unzip();
+        let dbi = analytical_cut_dbi(config, &theta, &phi, peak_ref_dbi);
+        angles.into_iter().zip(dbi).map(|(a, d)| [a, d]).collect()
+    };
+    let steer_phi = config.steer_phi_deg.to_radians();
+    let cone_theta = config.azimuth_cut_theta_deg().to_radians();
+    (
+        cut(-90.0, 90.0, &|a| {
+            (a.abs().to_radians(), if a < 0.0 { steer_phi + PI } else { steer_phi })
+        }),
+        cut(0.0, 360.0, &|a| (cone_theta, a.to_radians())),
+    )
+}
+
+/// The samples of a full elevation cut as `(signed theta in degrees, index)`, from behind the array
+/// over +z (0°) and down the steered side to behind it again (180°).
+fn signed_elevation(cut: &FarFieldResult) -> impl Iterator<Item = (f64, usize)> + '_ {
+    // `eval_ntff_full_phi_cut` goes down the steered side first, then back up the other to +z
+    let total = cut.theta_rad.len();
+    let steered = total.div_ceil(2);
+    let other = (steered..total.saturating_sub(1)).map(|i| (-cut.theta_rad[i].to_degrees(), i));
+    other.chain((0..steered).map(|i| (cut.theta_rad[i].to_degrees(), i)))
+}
+
 /// Evaluated 2D cuts, 3D sphere, and error metrics for a 2D planar phased array run.
 #[derive(Clone, Debug)]
 pub struct PhasedArrayResults {
@@ -87,12 +125,28 @@ pub struct PhasedArrayResults {
     pub front_to_back_db: f64,
     /// Pearson correlation between linear-amplitude FDTD elevation cut and Balanis reference.
     pub elevation_corr: f64,
+    /// RMS difference (dB) between the FDTD elevation cut and the Balanis reference, up to 75° from
+    /// +Z.
+    pub elevation_rms_error_db: f64,
     /// Raw NTFF results for polar/3D rendering.
     pub elev_cut: FarFieldResult,
     pub azim_cut: FarFieldResult,
     pub sphere: FarFieldResult,
     pub sphere_n_theta: usize,
     pub sphere_n_phi: usize,
+}
+
+/// The +Z hemisphere, with room for rounding at its edge.
+const FRONT_DEG: f64 = 90.0 + 1e-6;
+
+/// The angle and level of the strongest sample.
+fn peak(angles_deg: &[f64], dbi: &[f64]) -> (f64, f64) {
+    angles_deg
+        .iter()
+        .copied()
+        .zip(dbi.iter().copied())
+        .max_by(|(_, a), (_, b)| a.total_cmp(b))
+        .unwrap_or((0.0, PATTERN_FLOOR_DB))
 }
 
 impl PhasedArrayResults {
@@ -103,62 +157,14 @@ impl PhasedArrayResults {
         elev_cut: FarFieldResult,
         azim_cut: FarFieldResult,
         sphere: FarFieldResult,
-        cut_samples: usize,
         sphere_n_theta: usize,
         sphere_n_phi: usize,
     ) -> Self {
-        let elev_dbi = &elev_cut.directivity_dbi;
-        let elev_th = &elev_cut.theta_rad;
-        let elev_ph = &elev_cut.phi_rad;
-
-        // Signed elevation cut in +Z hemisphere: [-90°, 0°) from phi0+180° half, [0°, +90°] from +phi0 half
-        let mut signed_th_deg = Vec::with_capacity(cut_samples);
-        let mut signed_th_rad = Vec::with_capacity(cut_samples);
-        let mut signed_ph_rad = Vec::with_capacity(cut_samples);
-        let mut signed_sim_dbi = Vec::with_capacity(cut_samples);
-
-        let total_elev = elev_dbi.len();
-        let half_90 = (cut_samples - 1) / 2;
-        for k in (1..=half_90).rev() {
-            let idx = total_elev.saturating_sub(k);
-            if idx < total_elev {
-                signed_th_deg.push(-elev_th[idx].to_degrees());
-                signed_th_rad.push(elev_th[idx]);
-                signed_ph_rad.push(elev_ph[idx]);
-                signed_sim_dbi.push(elev_dbi[idx].max(PATTERN_FLOOR_DB));
-            }
-        }
-        for idx in 0..=half_90 {
-            if idx < total_elev {
-                signed_th_deg.push(elev_th[idx].to_degrees());
-                signed_th_rad.push(elev_th[idx]);
-                signed_ph_rad.push(elev_ph[idx]);
-                signed_sim_dbi.push(elev_dbi[idx].max(PATTERN_FLOOR_DB));
-            }
-        }
-
-        let elev_peak_idx = signed_sim_dbi
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map_or(0, |(i, _)| i);
-        let theta_peak_deg = signed_th_deg.get(elev_peak_idx).copied().unwrap_or(0.0);
-        let elev_peak_dbi = signed_sim_dbi
-            .get(elev_peak_idx)
-            .copied()
-            .unwrap_or(PATTERN_FLOOR_DB);
-
-        let elev_ref_dbi =
-            analytical_cut_dbi(config, &signed_th_rad, &signed_ph_rad, elev_peak_dbi);
-        let sim_lin: Vec<f64> = signed_sim_dbi
-            .iter()
-            .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
-            .collect();
-        let ref_lin: Vec<f64> = elev_ref_dbi
-            .iter()
-            .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
-            .collect();
-        let elevation_corr = pearson_correlation(&sim_lin, &ref_lin);
+        let (elevation_deg, elevation_dbi): (Vec<f64>, Vec<f64>) = signed_elevation(&elev_cut)
+            .filter(|(deg, _)| deg.abs() <= FRONT_DEG)
+            .map(|(deg, i)| (deg, elev_cut.directivity_dbi[i].max(PATTERN_FLOOR_DB)))
+            .unzip();
+        let (theta_peak_deg, elev_peak_dbi) = peak(&elevation_deg, &elevation_dbi);
 
         // Azimuth cone cut at theta = azimuth_cut_theta_deg
         let az_dbi: Vec<f64> = azim_cut
@@ -171,19 +177,7 @@ impl PhasedArrayResults {
             .iter()
             .map(|&p| p.to_degrees())
             .collect();
-        let az_peak_idx = az_dbi
-            .iter()
-            .enumerate()
-            .max_by(|(_, a), (_, b)| a.total_cmp(b))
-            .map_or(0, |(i, _)| i);
-        let phi_peak_deg = az_ph_deg.get(az_peak_idx).copied().unwrap_or(0.0);
-        let az_peak_dbi = az_dbi.get(az_peak_idx).copied().unwrap_or(PATTERN_FLOOR_DB);
-        let az_ref_dbi = analytical_cut_dbi(
-            config,
-            &azim_cut.theta_rad,
-            &azim_cut.phi_rad,
-            az_peak_dbi,
-        );
+        let (phi_peak_deg, _) = peak(&az_ph_deg, &az_dbi);
 
         // Global 3D sphere peak directivity and Front-to-Back Ratio (+Z vs -Z hemisphere)
         let mut d_max_front = f64::NEG_INFINITY;
@@ -207,24 +201,143 @@ impl PhasedArrayResults {
             30.0
         };
 
-        Self {
-            elevation_deg: signed_th_deg,
-            elevation_dbi: signed_sim_dbi,
-            elevation_ref_dbi: elev_ref_dbi,
+        let mut results = Self {
+            elevation_deg,
+            elevation_dbi,
+            elevation_ref_dbi: Vec::new(),
             azimuth_deg: az_ph_deg,
             azimuth_dbi: az_dbi,
-            azimuth_ref_dbi: az_ref_dbi,
+            azimuth_ref_dbi: Vec::new(),
             theta_peak_deg,
             phi_peak_deg,
-            phi_peak_error_deg: wrap_angle_diff_deg(phi_peak_deg, config.steer_phi_deg),
+            phi_peak_error_deg: 0.0,
             d_max_dbi,
             front_to_back_db,
-            elevation_corr,
+            elevation_corr: 0.0,
+            elevation_rms_error_db: 0.0,
             elev_cut,
             azim_cut,
             sphere,
             sphere_n_theta,
             sphere_n_phi,
+        };
+        results.compare_with(config);
+        results
+    }
+
+    /// Compares the measured pattern with the analytical one of `config`, replacing the previous
+    /// comparison: `*_ref_dbi`, `elevation_corr` and the two errors. [`Self::from_ntff`] does this
+    /// already. Call it again when the array has been steered since.
+    pub fn compare_with(&mut self, config: &PhasedArrayConfig) {
+        let (theta, phi): (Vec<f64>, Vec<f64>) = signed_elevation(&self.elev_cut)
+            .filter(|(deg, _)| deg.abs() <= FRONT_DEG)
+            .map(|(_, i)| (self.elev_cut.theta_rad[i], self.elev_cut.phi_rad[i]))
+            .unzip();
+        let (_, elev_peak_dbi) = peak(&self.elevation_deg, &self.elevation_dbi);
+        self.elevation_ref_dbi = analytical_cut_dbi(config, &theta, &phi, elev_peak_dbi);
+        let amplitudes = |dbi: &[f64]| -> Vec<f64> {
+            dbi.iter()
+                .map(|&d| 10.0_f64.powf((d - elev_peak_dbi) / 20.0))
+                .collect()
+        };
+        self.elevation_corr = pearson_correlation(
+            &amplitudes(&self.elevation_dbi),
+            &amplitudes(&self.elevation_ref_dbi),
+        );
+        let squares: Vec<f64> = self
+            .elevation_deg
+            .iter()
+            .zip(self.elevation_dbi.iter().zip(&self.elevation_ref_dbi))
+            .filter(|(deg, _)| deg.abs() <= RMS_ERROR_RANGE_DEG)
+            .map(|(_, (measured, reference))| (measured - reference).powi(2))
+            .collect();
+        self.elevation_rms_error_db =
+            (squares.iter().sum::<f64>() / squares.len().max(1) as f64).sqrt();
+
+        let (_, az_peak_dbi) = peak(&self.azimuth_deg, &self.azimuth_dbi);
+        self.azimuth_ref_dbi = analytical_cut_dbi(
+            config,
+            &self.azim_cut.theta_rad,
+            &self.azim_cut.phi_rad,
+            az_peak_dbi,
+        );
+        self.phi_peak_error_deg = wrap_angle_diff_deg(self.phi_peak_deg, config.steer_phi_deg);
+    }
+
+    /// The whole elevation cut, including behind the ground plane, as `[degrees, dBi]` points.
+    pub fn full_elevation_cut(&self) -> Vec<[f64; 2]> {
+        signed_elevation(&self.elev_cut)
+            .map(|(deg, i)| [deg, self.elev_cut.directivity_dbi[i].max(PATTERN_FLOOR_DB)])
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A far field that is exactly the analytical pattern of `config`.
+    fn analytical_far_field(
+        config: &PhasedArrayConfig,
+        theta_rad: Vec<f64>,
+        phi_rad: Vec<f64>,
+    ) -> FarFieldResult {
+        FarFieldResult {
+            freqs_hz: vec![config.freq_hz],
+            directivity_dbi: analytical_cut_dbi(config, &theta_rad, &phi_rad, 15.0),
+            theta_rad,
+            phi_rad,
+            e_theta: Vec::new(),
+            e_phi: Vec::new(),
+            u_intensity: Vec::new(),
+            directivity: Vec::new(),
+            radiated_power: Vec::new(),
         }
+    }
+
+    /// The angles of `Simulation::eval_ntff_full_phi_cut` and `eval_ntff_theta_cut`.
+    fn results(config: &PhasedArrayConfig) -> PhasedArrayResults {
+        let steer = config.steer_phi_deg.to_radians();
+        let half: Vec<f64> = (0..=180).map(|d| f64::from(d).to_radians()).collect();
+        let theta: Vec<f64> = half.iter().chain(half.iter().rev().skip(1)).copied().collect();
+        let phi = (0..361).map(|i| if i <= 180 { steer } else { steer + PI }).collect();
+        let cone = config.azimuth_cut_theta_deg().to_radians();
+        let turn: Vec<f64> = (0..=360).map(|d| f64::from(d).to_radians()).collect();
+        let sphere = analytical_far_field(config, vec![0.0; 12], vec![0.0; 12]);
+        PhasedArrayResults::from_ntff(
+            config,
+            analytical_far_field(config, theta, phi),
+            analytical_far_field(config, vec![cone; 361], turn),
+            sphere,
+            3,
+            4,
+        )
+    }
+
+    #[test]
+    fn elevation_runs_from_one_horizon_to_the_other_without_repeats() {
+        let r = results(&PhasedArrayConfig::steered_30_45_4x4());
+        assert_eq!(r.elevation_deg.len(), 181);
+        for (i, deg) in r.elevation_deg.iter().enumerate() {
+            assert!((deg - (i as f64 - 90.0)).abs() < 1e-9, "sample {i} is at {deg}");
+        }
+        let full = r.full_elevation_cut();
+        assert_eq!(full.len(), 360);
+        assert!(full.windows(2).all(|w| w[1][0] - w[0][0] > 0.9));
+    }
+
+    #[test]
+    fn the_analytical_pattern_matches_itself_until_the_array_is_steered_away() {
+        let mut config = PhasedArrayConfig::steered_30_45_4x4();
+        let mut r = results(&config);
+        assert!(r.elevation_corr > 1.0 - 1e-9 && r.elevation_rms_error_db < 1e-9);
+        assert!((r.theta_peak_deg - 30.0).abs() < 3.0, "peak at {}", r.theta_peak_deg);
+
+        config.steer_theta_deg = 0.0;
+        config.steer_phi_deg = -45.0;
+        r.compare_with(&config);
+        assert!(r.elevation_corr < 0.5 && r.elevation_rms_error_db > 3.0);
+        // The patches pull the beam itself a few degrees off its azimuth
+        assert!((r.phi_peak_error_deg - 90.0).abs() < 5.0, "error {}", r.phi_peak_error_deg);
     }
 }

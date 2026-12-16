@@ -2,8 +2,9 @@
 
 use gpu_common::profile_scope;
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
+use rf_math::LineAnalytics;
 use transmission_line_2d::{
-    CoplanarGuard2d, LineAnalytics2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig,
+    CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig,
     TransmissionLine2dResults,
 };
 
@@ -68,13 +69,13 @@ pub(crate) enum Analytics {
     CoupledStripline(PyCoupledStriplineAnalytics),
 }
 
-impl From<LineAnalytics2d> for Analytics {
-    fn from(analytics: LineAnalytics2d) -> Self {
+impl From<LineAnalytics> for Analytics {
+    fn from(analytics: LineAnalytics) -> Self {
         match analytics {
-            LineAnalytics2d::Microstrip(a) => Self::Microstrip(a.into()),
-            LineAnalytics2d::CoupledMicrostrip(a) => Self::CoupledMicrostrip(a.into()),
-            LineAnalytics2d::Stripline(a) => Self::Stripline(a.into()),
-            LineAnalytics2d::CoupledStripline(a) => Self::CoupledStripline(a.into()),
+            LineAnalytics::Microstrip(a) => Self::Microstrip(a.into()),
+            LineAnalytics::CoupledMicrostrip(a) => Self::CoupledMicrostrip(a.into()),
+            LineAnalytics::Stripline(a) => Self::Stripline(a.into()),
+            LineAnalytics::CoupledStripline(a) => Self::CoupledStripline(a.into()),
         }
     }
 }

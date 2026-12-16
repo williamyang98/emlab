@@ -18,6 +18,48 @@ C0_SI: float
 ETA_0_SI: float
 
 
+class LineMode:
+    """One wave on a lossless line. Its impedance and effective permittivity fix everything else."""
+
+    def __new__(cls, z0_ohms: float, eps_eff: float) -> LineMode: ...
+    @property
+    def z0_ohms(self) -> float: ...
+    @property
+    def eps_eff(self) -> float: ...
+    @property
+    def phase_velocity_m_s(self) -> float: ...
+    @property
+    def delay_s_per_m(self) -> float: ...
+    @property
+    def inductance_h_per_m(self) -> float: ...
+    @property
+    def capacitance_f_per_m(self) -> float: ...
+
+
+class LineModes:
+    """The modes of a trace or a symmetric pair. Those that do not apply, or were not measured, are
+    `None`."""
+
+    @property
+    def single(self) -> LineMode | None:
+        """The only mode of a single trace."""
+    @property
+    def even(self) -> LineMode | None:
+        """Each trace of a pair against ground, with both driven alike."""
+    @property
+    def odd(self) -> LineMode | None:
+        """Each trace of a pair against ground, with the two driven against each other."""
+    @property
+    def differential(self) -> LineMode | None:
+        """The odd mode seen between the two traces: twice its impedance."""
+    @property
+    def common(self) -> LineMode | None:
+        """The even mode seen from both traces in parallel: half its impedance."""
+    @property
+    def coupling_k(self) -> float | None:
+        """`(even.z0_ohms - odd.z0_ohms) / (even.z0_ohms + odd.z0_ohms)`."""
+
+
 class MicrostripAnalytics:
     """Analytical quasi-static microstrip parameters."""
 
@@ -118,16 +160,13 @@ class DiffCoaxAnalytics:
     @property
     def z_diff_ohms(self) -> float: ...
     @property
-    def z_common_ohms(self) -> float :
-        """ None"""
+    def z_common_ohms(self) -> float | None: ...
     @property
     def z0_odd_ohms(self) -> float: ...
     @property
-    def z0_even_ohms(self) -> float :
-        """ None"""
+    def z0_even_ohms(self) -> float | None: ...
     @property
-    def coupling_k(self) -> float :
-        """ None"""
+    def coupling_k(self) -> float | None: ...
 
 
 class TwoPortNetworkResult:

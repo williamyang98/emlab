@@ -69,13 +69,15 @@ impl ViaTopSearchTarget {
     }
 
     pub fn extract_from_results(self, res: &ViaTop2dResults) -> Option<f64> {
-        match self {
-            Self::Z0 => res.z0_ohms(),
-            Self::ZDiff => res.z_diff_ohms(),
-            Self::ZComm => res.z_comm_ohms(),
-            Self::ZOdd => res.z_odd_ohms(),
-            Self::ZEven => res.z_even_ohms(),
-        }
+        let modes = res.modes();
+        let mode = match self {
+            Self::Z0 => modes.single,
+            Self::ZDiff => modes.differential(),
+            Self::ZComm => modes.common(),
+            Self::ZOdd => modes.odd,
+            Self::ZEven => modes.even,
+        };
+        mode.map(|m| m.z0_ohms)
     }
 }
 

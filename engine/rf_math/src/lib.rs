@@ -5,8 +5,10 @@
 use std::cell::RefCell;
 use std::f64::consts::{E, PI};
 
+pub mod line;
 pub mod search;
 pub mod tdr;
+pub use line::{LineAnalytics, LineMode, LineModes};
 pub use search::{
     DomainSpace, FrequencyEval, Monotonicity, SearchStatus, WeightedBinarySearch,
 };
