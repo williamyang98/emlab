@@ -7,8 +7,12 @@
 //!   live 2D coax / FDTD readout table, `Preview 3D`, and `Calculate`).
 //! - `Parameter Search (N)`: convergence graph (FDTD + 2D coax theoretical curve + target),
 //!   frequency evaluation settings, and saved per-point configs/results for inspection.
+//! - `Optimiser (N)`: joint TDR fit of the microstrips and the whole via body, with the parameter
+//!   ranges, a before/after TDR overlay and every run saved for inspection.
 //! - `Measurements`: Port voltages, TDR (time or distance), Via `Z0(f)`, and S-parameters.
 //! - Built-in `Workbench` & `Profiler` views for 3D FDTD / Geometry / Mesh inspection.
+
+mod optimiser_tab;
 
 use std::sync::Arc;
 
@@ -25,7 +29,7 @@ use visualiser_ui::{
     plot_panel::PolarPlotState,
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{
-        self, Actions, Dock, MetricRow, Palette, PlotItem, TabId, TabSpec, ViewId, ViewSpec,
+        self, Action, Actions, Dock, MetricRow, Palette, PlotItem, TabId, TabSpec, ViewId, ViewSpec,
         ViewportPalette, icons, theme,
     },
 };
@@ -38,6 +42,7 @@ use crate::{
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     solve_via_analytical,
 };
+use optimiser_tab::OptimiserState;
 
 /// The via designer's page-specific view.
 pub const VIA_DESIGN_VIEW: ViewId = ViewId("via_3d:view");
@@ -45,6 +50,8 @@ pub const VIA_DESIGN_VIEW: ViewId = ViewId("via_3d:view");
 pub const CALCULATOR_TAB: TabId = TabId("via_3d:calculator");
 /// Parametric weighted binary search & convergence graph.
 pub const SEARCH_TAB: TabId = TabId("via_3d:search");
+/// Joint TDR optimiser over the microstrips and the via body.
+pub const OPTIMISER_TAB: TabId = TabId("via_3d:optimiser");
 /// Port voltages, TDR, `Z0(f)` and S-parameters.
 pub const PLOTS_TAB: TabId = TabId("via_3d:plots");
 /// Compact playback and impedance readout pinned in [`ViewId::WORKBENCH`]'s right dock.
@@ -227,6 +234,8 @@ pub struct Via3dDriver {
     analytical_reference: Option<ViaAnalyticalSolve>,
     search_analytical_curve: Vec<[f64; 2]>,
     inspected_search_point: Option<usize>,
+
+    optimiser: OptimiserState,
 }
 
 impl Via3dDriver {
@@ -284,6 +293,7 @@ impl Via3dDriver {
             analytical_reference: None,
             search_analytical_curve: Vec::new(),
             inspected_search_point: None,
+            optimiser: OptimiserState::default(),
         })
     }
 
@@ -393,7 +403,7 @@ impl Via3dDriver {
                 self.search_points.clear();
                 self.search_status = Some(SearchStatus::Running);
                 self.search_spec_snapshot = Some(spec.clone());
-                self.inspected_search_point = None;
+                self.clear_inspection();
 
                 self.rebake_with_run_state(first_cfg, true, false);
                 if self.last_error.is_none() {
@@ -416,7 +426,31 @@ impl Via3dDriver {
         }
     }
 
+    /// Whether a parametric search or the optimiser is driving the simulation.
+    fn is_searching(&self) -> bool {
+        self.active_search.is_some() || self.optimiser.is_running()
+    }
+
+    /// Shows the live run again instead of a saved search or optimiser run.
+    fn clear_inspection(&mut self) {
+        self.inspected_search_point = None;
+        self.optimiser.inspected = None;
+    }
+
+    /// Sets the impedance target everywhere it applies: ports, automatic trace width, searches.
+    fn set_target_ohms(&mut self, target: f64) {
+        self.search_form.target_value = target;
+        self.draft_config.port_ohms = target;
+        if let TraceWidth::AutoTargetOhms(z) = &mut self.draft_config.trace_width {
+            *z = target;
+        }
+    }
+
     fn stop_fdtd_search(&mut self) {
+        if self.optimiser.is_running() {
+            self.optimiser.stop();
+            self.is_running = false;
+        }
         if let Some(active) = self.active_search.take() {
             self.is_running = false;
             if let Some(best) = active.engine.best_eval_index() {
@@ -573,15 +607,22 @@ impl Via3dDriver {
             updated = true;
         }
 
-        if all_drained && self.active_search.is_some() && self.cached_results.complete {
-            self.advance_search_if_ready();
+        if all_drained && self.is_searching() && self.cached_results.complete {
+            if self.optimiser.is_running() {
+                self.advance_optimiser();
+            } else {
+                self.advance_search_if_ready();
+            }
             updated = true;
         }
 
-        updated || !all_drained || self.active_search.is_some()
+        updated || !all_drained || self.is_searching()
     }
 
     fn displayed_results(&self) -> &ViaResults {
+        if let Some(point) = self.optimiser.inspected_point() {
+            return &point.results;
+        }
         if let Some(idx) = self.inspected_search_point
             && let Some(pt) = self.search_points.get(idx)
             && let Some(res) = &pt.results
@@ -906,6 +947,7 @@ impl SimSource for Via3dDriver {
         if let Err(err) = result {
             self.is_running = false;
             self.active_search = None;
+            self.optimiser.fail(&err);
             self.last_error = Some(err);
             return;
         }
@@ -955,15 +997,18 @@ impl WorkbenchPage for Via3dDriver {
         vec![
             TabSpec::new(CALCULATOR_TAB, "Calculator", Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(SEARCH_TAB, search_title, Dock::Center).in_view(VIA_DESIGN_VIEW),
+            TabSpec::new(OPTIMISER_TAB, self.optimiser.tab_title(), Dock::Center)
+                .in_view(VIA_DESIGN_VIEW),
             TabSpec::new(PLOTS_TAB, "Measurements", Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(LIVE_SUMMARY_TAB, "Via Run", Dock::Right),
         ]
     }
 
-    fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, _actions: &mut Actions) {
+    fn tab_ui(&mut self, id: TabId, ui: &mut egui::Ui, actions: &mut Actions) {
         match id {
-            CALCULATOR_TAB => self.calculator_ui(ui),
+            CALCULATOR_TAB => self.calculator_ui(ui, actions),
             SEARCH_TAB => self.search_tab_ui(ui),
+            OPTIMISER_TAB => self.optimiser_tab_ui(ui),
             PLOTS_TAB => self.plots_ui(ui),
             LIVE_SUMMARY_TAB => self.live_summary_ui(ui),
             _ => {}
@@ -973,7 +1018,7 @@ impl WorkbenchPage for Via3dDriver {
 
 impl Via3dDriver {
     /// Full-width 3-column Calculator layout: Via Stackup (Top + Side 2D views) | Parameters | Impedance.
-    fn calculator_ui(&mut self, ui: &mut egui::Ui) {
+    fn calculator_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         self.search_form.sync_with_config(&self.draft_config);
         let mut pending_search_param: Option<ViaSearchParam> = None;
 
@@ -1147,7 +1192,7 @@ impl Via3dDriver {
                         egui::ScrollArea::vertical()
                             .id_salt("via_3d:params_scroll")
                             .show(ui, |ui| {
-                                let is_searching = self.active_search.is_some();
+                                let is_searching = self.is_searching();
                                 let active_search_param = self
                                     .active_search
                                     .as_ref()
@@ -1677,7 +1722,7 @@ impl Via3dDriver {
                 // COLUMN 3: IMPEDANCE (Z0 target + Key-Value Readout + Calculate)
                 // =====================================================================
                 strip.cell(|ui| {
-                    self.impedance_card_ui(ui);
+                    self.impedance_card_ui(ui, actions);
                 });
             });
 
@@ -1686,8 +1731,8 @@ impl Via3dDriver {
         }
     }
 
-    fn impedance_card_ui(&mut self, ui: &mut egui::Ui) {
-        let is_searching = self.active_search.is_some();
+    fn impedance_card_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+        let is_searching = self.is_searching();
         let validation = self.draft_config.validate();
 
         ui::card(ui, None, |ui| {
@@ -1725,20 +1770,18 @@ impl Via3dDriver {
                     "Z0 target"
                 };
                 ui.label(egui::RichText::new(target_lbl).weak());
+                let mut target = self.search_form.target_value;
                 if ui
                     .add_sized(
                         [ui.available_width(), 24.0],
-                        egui::DragValue::new(&mut self.search_form.target_value)
+                        egui::DragValue::new(&mut target)
                             .speed(0.5)
                             .range(10.0..=200.0)
                             .suffix(" Ω"),
                     )
                     .changed()
                 {
-                    self.draft_config.port_ohms = self.search_form.target_value;
-                    if let TraceWidth::AutoTargetOhms(z) = &mut self.draft_config.trace_width {
-                        *z = self.search_form.target_value;
-                    }
+                    self.set_target_ohms(target);
                 }
             });
             ui.add_space(8.0);
@@ -1793,6 +1836,8 @@ impl Via3dDriver {
                         self.search_points.len() + 1,
                         active.spec.max_iterations
                     )
+                } else if let Some(run) = self.optimiser.progress_label() {
+                    format!("{run} — {cur}/{tot} steps")
                 } else {
                     format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
                 };
@@ -1816,7 +1861,7 @@ impl Via3dDriver {
                     )
                     .clicked()
                 {
-                    self.inspected_search_point = None;
+                    self.clear_inspection();
                     let next = self.draft_config.clone();
                     self.rebake(next);
                 }
@@ -1832,6 +1877,23 @@ impl Via3dDriver {
                 {
                     let next = self.draft_config.clone();
                     self.rebake_paused(next);
+                }
+            });
+            ui.add_space(4.0);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                if ui
+                    .add_enabled(
+                        validation.is_ok() && !self.is_running && !is_searching,
+                        egui::Button::new(ui::icon_text(
+                            icons::ICON_SEARCH,
+                            "Optimise Traces + Via",
+                        )),
+                    )
+                    .on_hover_text("Tune the traces and the whole via body against the TDR curve")
+                    .clicked()
+                {
+                    self.start_optimiser();
+                    actions.push(Action::FocusTab(OPTIMISER_TAB));
                 }
             });
         });
@@ -1985,7 +2047,7 @@ impl Via3dDriver {
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
         self.search_form.sync_with_config(&self.draft_config);
-        let is_searching = self.active_search.is_some();
+        let is_searching = self.is_searching();
 
         egui::ScrollArea::vertical()
             .id_salt("via_3d:search_scroll")
@@ -2330,6 +2392,7 @@ impl Via3dDriver {
                     });
 
                     if let Some(i) = inspect_idx {
+                        self.clear_inspection();
                         self.inspected_search_point = Some(i);
                     }
                     if let Some(i) = apply_idx
@@ -2375,13 +2438,21 @@ impl Via3dDriver {
     }
 
     fn plots_ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(idx) = self.inspected_search_point
-            && let Some(pt) = self.search_points.get(idx)
-        {
+        let inspecting = match (self.optimiser.inspected, self.inspected_search_point) {
+            (Some(i), _) if self.optimiser.inspected_point().is_some() => {
+                Some(format!("Inspecting Optimiser Run {}", i + 1))
+            }
+            (_, Some(i)) => self
+                .search_points
+                .get(i)
+                .map(|pt| format!("Inspecting Search Point #{}", pt.iteration)),
+            _ => None,
+        };
+        if let Some(label) = inspecting {
             ui.horizontal(|ui| {
-                ui::chip(ui, format!("Inspecting Search Point #{}", pt.iteration));
+                ui::chip(ui, label);
                 if ui.small_button("Return to Live Run").clicked() {
-                    self.inspected_search_point = None;
+                    self.clear_inspection();
                 }
             });
             ui.add_space(4.0);
@@ -3058,7 +3129,50 @@ mod tests {
         // Smoke-render Parameter Search and Measurements tabs
         h.state_mut().1 = SEARCH_TAB;
         h.run();
+        h.state_mut().1 = OPTIMISER_TAB;
+        h.run();
         h.state_mut().1 = PLOTS_TAB;
         h.run();
+    }
+
+    #[pollster::test]
+    async fn optimiser_drives_the_live_simulation_and_adopts_the_best_design() {
+        let ctx = get_test_context().await;
+        // Coarsest mesh, short record, no cage (so no 2D core solves, slow in debug builds) and
+        // four runs: this checks the run loop, not the fit.
+        let config = ViaConfig {
+            duration_s: 0.4e-9,
+            stitching: None,
+            ..ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0])
+        };
+        let mut driver =
+            Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config.clone())
+                .unwrap();
+        driver.optimiser.confirm = false;
+        driver.optimiser.max_runs = 4;
+        driver.start_optimiser();
+        assert!(driver.is_searching() && driver.is_running);
+        assert_eq!(driver.draft_config, config, "the draft waits for the result");
+
+        let started = std::time::Instant::now();
+        while driver.optimiser.is_running() {
+            assert!(started.elapsed().as_secs() < 600, "optimiser did not finish");
+            if driver.is_running {
+                driver.step(1000);
+            }
+            driver.poll();
+        }
+        assert_eq!(driver.last_error, None);
+        assert!(!driver.is_running);
+        let points = driver.optimiser.points();
+        assert_eq!(points.len(), 4);
+        let best = driver.optimiser.inspected_point().expect("best is inspected");
+        assert!(best.metrics.score_ohms < points[0].metrics.score_ohms);
+        assert_eq!(driver.draft_config, best.config);
+        assert_eq!(*driver.displayed_results(), best.results);
+
+        driver.start_optimiser();
+        driver.stop_fdtd_search();
+        assert!(!driver.is_searching() && !driver.is_running);
     }
 }

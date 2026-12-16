@@ -12,7 +12,7 @@ pub use rf_math::{
 };
 
 use crate::{
-    config::{ViaConfig, ViaTopology},
+    config::{TraceWidth, ViaConfig, ViaTopology},
     results::ViaResults,
     runner::simulate_via,
 };
@@ -98,6 +98,11 @@ pub enum ViaSearchParam {
     BarrelRadius,
     RodRadius,
     AntipadRadius,
+    /// Entry/exit trace width. Only offered by [`ViaOptimiser`](crate::ViaOptimiser): none of the
+    /// 1D search targets measure the microstrips.
+    TraceWidth,
+    /// Via pad diameter. Only offered by [`ViaOptimiser`](crate::ViaOptimiser).
+    PadDiameter,
     LayerThickness(usize),
     LayerEpsilonR(usize),
 }
@@ -134,6 +139,8 @@ impl ViaSearchParam {
             Self::BarrelRadius => "Barrel radius Rb".to_owned(),
             Self::RodRadius => "Stitching rod radius Rr".to_owned(),
             Self::AntipadRadius => "Antipad radius Ra".to_owned(),
+            Self::TraceWidth => "Trace width W".to_owned(),
+            Self::PadDiameter => "Pad diameter Dp".to_owned(),
             Self::LayerThickness(idx) => {
                 let name = config
                     .stackup
@@ -180,6 +187,8 @@ impl ViaSearchParam {
             Self::BarrelRadius => Some(config.barrel_radius_m),
             Self::RodRadius => config.stitching.map(|c| c.rod_radius_m),
             Self::AntipadRadius => Some(config.antipad_radius_m),
+            Self::TraceWidth => config.resolved_trace_width_m().ok(),
+            Self::PadDiameter => Some(config.pad_diameter_m),
             Self::LayerThickness(i) => config.stackup.layers.get(i).map(|l| l.thickness_m),
             Self::LayerEpsilonR(i) => config
                 .stackup
@@ -213,6 +222,8 @@ impl ViaSearchParam {
                 }
             }
             Self::AntipadRadius => config.antipad_radius_m = value,
+            Self::TraceWidth => config.trace_width = TraceWidth::FixedM(value),
+            Self::PadDiameter => config.pad_diameter_m = value,
             Self::LayerThickness(i) => {
                 if let Some(l) = config.stackup.layers.get_mut(i) {
                     l.thickness_m = value;
@@ -306,6 +317,20 @@ impl ViaSearchParam {
                     .min(2.5e-3);
                 (lo, hi.max(lo + 0.1e-3))
             }
+            Self::TraceWidth => {
+                let room = match config.trace_gap_m() {
+                    Some(gap) => 0.5 * (config.board_width_m - gap),
+                    None => config.board_width_m,
+                };
+                (0.08e-3, (0.6 * room).max(0.1e-3))
+            }
+            Self::PadDiameter => {
+                // 0.1 mm annular ring up to the antipad edge (or the neighbouring pad).
+                let lo = 2.0 * config.barrel_radius_m + 0.2e-3;
+                let hi = (2.0 * config.antipad_radius_m)
+                    .min(config.via_pitch_m().map_or(f64::INFINITY, |p| p - 0.1e-3));
+                (lo, hi.max(lo + 0.05e-3))
+            }
             Self::LayerEpsilonR(_) => (1.5, 12.0),
             Self::LayerThickness(i) => {
                 let is_mask = matches!(
@@ -331,6 +356,7 @@ impl ViaSearchParam {
             (Self::BarrelRadius, _) => Monotonicity::Decreasing,
             (Self::RodRadius, _) => Monotonicity::Decreasing,
             (Self::LayerEpsilonR(_), _) => Monotonicity::Decreasing,
+            (Self::TraceWidth | Self::PadDiameter, _) => Monotonicity::Decreasing,
             (Self::AntipadRadius, ViaSearchTarget::TdrMinZ | ViaSearchTarget::TdrCoaxZ) => {
                 Monotonicity::Increasing
             }

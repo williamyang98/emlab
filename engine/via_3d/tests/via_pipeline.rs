@@ -4,7 +4,10 @@
 use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport, ShapeId};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
-use via_3d::{StitchingCage, TraceWidth, ViaConfig, ViaTopology, simulate_via};
+use via_3d::{
+    StitchingCage, TraceWidth, ViaConfig, ViaOptimiseSpec, ViaOptimiseStatus, ViaTopology,
+    optimise_via_fdtd, simulate_via,
+};
 
 fn find_shape(scene: &ec_fdtd_3d::ContinuousScene, label: &str) -> ShapeId {
     scene
@@ -422,4 +425,28 @@ async fn simulate_diff_via_e2e_matches_2d_zdiff() {
     let sp = res.sparams.as_ref().expect("Sdd parameters");
     assert!(!sp.freqs_ghz.is_empty());
     assert!(res.tail_pct_of_peak.unwrap() < 2.0);
+}
+
+#[pollster::test]
+async fn optimiser_matches_the_single_ended_preset_on_fdtd() {
+    let ctx = get_test_context().await;
+    let cfg = ViaConfig::coax_4layer(0.1e-3);
+    let spec = ViaOptimiseSpec {
+        confirm_resolution_m: None,
+        ..ViaOptimiseSpec::default_for(&cfg)
+    };
+    let opt = optimise_via_fdtd(&ctx, &cfg, spec).await.unwrap();
+
+    assert_eq!(*opt.status(), ViaOptimiseStatus::Converged);
+    assert!(opt.points().len() <= 7, "{} runs", opt.points().len());
+    let (first, best) = (&opt.points()[0].metrics, &opt.best().unwrap().metrics);
+    assert!((best.microstrip_ohms - 50.0).abs() < 0.5, "{best:?}");
+    // Warm start ~4 ohm, best ~1.5 ohm RMS; S11 improves from about -20 to -28 dB.
+    assert!(best.score_ohms < 2.0, "{best:?}");
+    assert!(best.score_ohms < 0.5 * first.score_ohms, "{first:?} -> {best:?}");
+    assert!(
+        best.worst_s11_db.unwrap() < first.worst_s11_db.unwrap() - 4.0,
+        "{first:?} -> {best:?}"
+    );
+    assert_eq!(opt.caveats(), Vec::<String>::new());
 }

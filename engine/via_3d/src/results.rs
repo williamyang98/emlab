@@ -222,6 +222,15 @@ pub(crate) fn tail_taper(n: usize) -> impl Fn(usize) -> f64 {
     }
 }
 
+/// Zero-padded FFT length for the two-plane core spectra: bins at most 0.25 GHz apart at any
+/// `dt`, so finer meshes keep enough points in the narrow valid band for a median.
+fn core_spectrum_nfft(dt_s: f64) -> usize {
+    const MAX_BIN_HZ: f64 = 0.25e9;
+    ((1.0 / (dt_s * MAX_BIN_HZ)).ceil() as usize)
+        .next_power_of_two()
+        .max(1 << 15)
+}
+
 /// Median of the `[from_ps, to_ps)` part of a `(ps, value)` trace.
 pub(crate) fn window_median(trace: &[[f64; 2]], from_ps: f64, to_ps: f64) -> Option<f64> {
     let values: Vec<f64> = trace
@@ -558,8 +567,9 @@ pub(crate) fn compute_results(
         };
 
         let (curve_ghz_ohms, median_z0_ohms) = if let Some((v1, v2, i1, i2)) = tapered_pair {
-            let (freqs, v1f, i1f) = compute_port_spectrum(&v1, &i1, dt, 1, 1 << 15);
-            let (_, v2f, i2f) = compute_port_spectrum(&v2, &i2, dt, 1, 1 << 15);
+            let nfft = core_spectrum_nfft(dt);
+            let (freqs, v1f, i1f) = compute_port_spectrum(&v1, &i1, dt, 1, nfft);
+            let (_, v2f, i2f) = compute_port_spectrum(&v2, &i2, dt, 1, nfft);
             let separation = config.core_thickness_m() / 2.0;
             let beta_l = |f: f64| {
                 2.0 * PI * f * f64::from(config.core_er()).sqrt() * separation / C0_SI
@@ -663,6 +673,15 @@ mod tests {
         assert!((stats.std_ohms - 10.0f64.sqrt()).abs() < 1e-12);
         assert_eq!(stats.x_range(false), (1.0, 4.0));
         assert_eq!(stats.x_range(true), (0.5, 2.0));
+    }
+
+    #[test]
+    fn core_spectrum_bins_stay_fine_as_dt_shrinks() {
+        for dt in [6.5e-14, 3.269e-14, 2.540e-14, 0.8e-14] {
+            let nfft = core_spectrum_nfft(dt);
+            assert!(nfft.is_power_of_two() && nfft >= 1 << 15);
+            assert!(1.0 / (nfft as f64 * dt) <= 0.25e9, "dt {dt}");
+        }
     }
 
     #[test]

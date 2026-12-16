@@ -1,5 +1,5 @@
-//! 3D PCB via design descriptor, FDTD simulation pipeline, parametric search, and (with the `ui`
-//! feature) the interactive [`Via3dPage`] workbench page.
+//! 3D PCB via design descriptor, FDTD simulation pipeline, parametric search, joint TDR optimiser,
+//! and (with the `ui` feature) the interactive [`Via3dPage`] workbench page.
 //!
 //! The pipeline operates directly on `ec_fdtd_3d`'s stable types:
 //!
@@ -8,6 +8,7 @@
 //! ```
 
 pub mod config;
+pub mod optimiser;
 pub mod results;
 pub mod runner;
 pub mod search;
@@ -20,6 +21,10 @@ pub mod page;
 pub use config::{
     LINE_CELLS_PER_WAVELENGTH, StitchingCage, TraceWidth, TransitionMarker, VOLTAGE_PATHS,
     ViaConfig, ViaTopology,
+};
+pub use optimiser::{
+    ViaOptimiseMetrics, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus,
+    ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd, s11_limit_ghz,
 };
 pub use results::{
     PortVoltages, SParamResult, TdrRegionStats, TdrResult, ViaImpedanceResult, ViaMeshSummary,
@@ -34,6 +39,6 @@ pub use search::{
 
 #[cfg(feature = "ui")]
 pub use page::{
-    CALCULATOR_TAB, LIVE_SUMMARY_TAB, PLOTS_TAB, SEARCH_TAB, VIA_DESIGN_VIEW, Via3dDriver,
-    Via3dPage,
+    CALCULATOR_TAB, LIVE_SUMMARY_TAB, OPTIMISER_TAB, PLOTS_TAB, SEARCH_TAB, VIA_DESIGN_VIEW,
+    Via3dDriver, Via3dPage,
 };
