@@ -5,7 +5,7 @@ use std::sync::{
 
 use pcb_stackup::{CopperRole, StackupLayer, StackupLayerKind};
 use single_ended_via_side_2d::{
-    InductanceModel, SingleEndedVia2dConfig, SingleEndedVia2dRunner, run_sync,
+    InductanceModel, SingleEndedVia2dConfig, run_sync,
 };
 
 #[test]
@@ -98,10 +98,9 @@ fn background_runner_completes_non_blockingly_and_matches_sync() {
 
     let calls = Arc::new(AtomicUsize::new(0));
     let c_clone = Arc::clone(&calls);
-    let mut runner = SingleEndedVia2dRunner::start(&cfg, move || {
+    let mut runner = cfg.prepare().unwrap().start(move || {
         c_clone.fetch_add(1, Ordering::SeqCst);
-    })
-    .unwrap();
+    });
 
     let res = loop {
         if let Some(r) = runner.poll() {

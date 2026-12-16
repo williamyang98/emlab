@@ -166,6 +166,17 @@ impl<P: Page2d> Workbench2dUi<P> {
             return;
         }
 
+        if let Some(data) = self.driver.workbench_data()
+            && !data.report.warnings.is_empty()
+        {
+            egui::Panel::top("workbench_2d_mesh_warnings").show(ui, |ui| {
+                for warning in &data.report.warnings {
+                    let text = icon_text(icons::ICON_WARNING, format!("Mesh: {warning}"));
+                    ui.colored_label(ui::Tone::Warn.in_ui(ui), text);
+                }
+            });
+        }
+
         match self.view {
             ActiveView::Page => self.driver.page_ui(ui),
             ActiveView::Workbench => {
@@ -173,5 +184,50 @@ impl<P: Page2d> Workbench2dUi<P> {
                 self.viewport.ui(ui, data, is_running);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use electrostatic_2d::{Mesher2d, Meshed2d, Shape2d};
+    use egui_kittest::{Harness, kittest::Queryable as _};
+
+    use super::*;
+
+    struct MeshedPage(Meshed2d);
+
+    impl Page2d for MeshedPage {
+        fn poll(&mut self, _: &egui::Context) {}
+
+        fn is_running(&self) -> bool {
+            false
+        }
+
+        fn page_ui(&mut self, _: &mut egui::Ui) {}
+
+        fn workbench_data(&self) -> Option<Workbench2dData<'_>> {
+            let (scene, discrete, report) = &self.0;
+            Some(Workbench2dData { scene: Some(scene), discrete, report, solutions: &[] })
+        }
+    }
+
+    #[test]
+    fn every_page_shows_the_warnings_of_its_mesh() {
+        let mut scene = ContinuousScene2d::cartesian();
+        let plate = scene.add_net("plate");
+        scene.add_conductor(plate, Shape2d::rect([0.0, 0.0], [1e-3, 1e-3]));
+        let (discrete, mut report) = Mesher2d::new().max_cell(0.5e-3).mesh(&scene).unwrap();
+        report.warnings.push("the grid is coarse".to_owned());
+        let page = Workbench2dUi::new(MeshedPage((scene, discrete, report)));
+        let mut harness = Harness::builder()
+            .with_accessibility_check(false)
+            .with_context_setup(visualiser_ui::ui::theme::install)
+            .build_ui_state(|ui, page: &mut Workbench2dUi<MeshedPage>| page.ui(ui), page);
+        harness.run();
+        assert!(harness.query_by_label_contains("Mesh: the grid is coarse").is_some());
+
+        harness.state_mut().driver_mut().0.2.warnings.clear();
+        harness.run();
+        assert!(harness.query_by_label_contains("Mesh:").is_none());
     }
 }

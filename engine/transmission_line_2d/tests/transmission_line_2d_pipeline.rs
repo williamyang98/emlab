@@ -3,10 +3,11 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use electrostatic_2d::Shape2d;
 use pcb_stackup::{CopperRole, DielectricKind, StackupLayer, StackupLayerKind};
 use rf_math::LineAnalytics;
 use transmission_line_2d::{
-    SignalTopology2d, TransmissionLine2dConfig, TransmissionLine2dRunner, run_sync,
+    SignalTopology2d, TransmissionLine2dConfig,  run_sync,
 };
 
 #[test]
@@ -16,7 +17,7 @@ fn microstrip_50ohm_fr4_matches_hammerstad_jensen() {
 
     let z0 = res.modes().single.unwrap().z0_ohms;
     let eps = res.modes().single.unwrap().eps_eff;
-    let Some(LineAnalytics::Microstrip(ref_m)) = res.analytics else {
+    let Some(LineAnalytics::Microstrip(ref_m)) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected Microstrip analytics");
     };
 
@@ -45,7 +46,7 @@ fn stripline_50ohm_fr4_matches_cohn() {
 
     let z0 = res.modes().single.unwrap().z0_ohms;
     let eps = res.modes().single.unwrap().eps_eff;
-    let Some(LineAnalytics::Stripline(ref_s)) = res.analytics else {
+    let Some(LineAnalytics::Stripline(ref_s)) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected Stripline analytics");
     };
 
@@ -71,7 +72,7 @@ fn diff_microstrip_100ohm_fr4_matches_kirschning_jensen() {
     let z_diff = res.modes().differential().unwrap().z0_ohms;
     let z_even = res.modes().even.unwrap().z0_ohms;
     let z_odd = res.modes().odd.unwrap().z0_ohms;
-    let Some(LineAnalytics::CoupledMicrostrip(ref_m)) = res.analytics else {
+    let Some(LineAnalytics::CoupledMicrostrip(ref_m)) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected CoupledMicrostrip analytics");
     };
 
@@ -92,7 +93,7 @@ fn diff_stripline_100ohm_fr4_matches_cohn() {
     let res = run_sync(&cfg).unwrap();
 
     let z_diff = res.modes().differential().unwrap().z0_ohms;
-    let Some(LineAnalytics::CoupledStripline(ref_s)) = res.analytics else {
+    let Some(LineAnalytics::CoupledStripline(ref_s)) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected CoupledStripline analytics");
     };
 
@@ -137,10 +138,9 @@ fn background_runner_completes_non_blockingly_and_matches_sync() {
 
     let notified = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&notified);
-    let mut runner = TransmissionLine2dRunner::start(&cfg, move || {
+    let mut runner = cfg.prepare().unwrap().start(move || {
         flag.store(true, Ordering::SeqCst);
-    })
-    .unwrap();
+    });
 
     let res = loop {
         if let Some(r) = runner.poll() {
@@ -353,4 +353,35 @@ fn conformal_soldermask_tapers_over_etched_trace() {
 
     // Verify DielectricKind import isn't unused
     let _ = DielectricKind::SolderMask;
+}
+
+#[test]
+fn a_changed_scene_solves_alike_here_and_in_the_background() {
+    let cfg = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+    let mut scene = cfg.build().unwrap();
+    let gnd = scene.net_by_name("gnd").unwrap();
+    let (levels, edge) = (cfg.stack_y_levels().unwrap(), 0.5 * cfg.trace_bottom_width_m());
+    let beside =
+        Shape2d::rect([edge + 0.2e-3, levels.y_sig_lo], [edge + 0.8e-3, levels.y_sig_hi]);
+    scene.add_conductor(gnd, beside);
+    let (discrete, report) = cfg.mesher(&scene).unwrap().mesh(&scene).unwrap();
+    let meshed = (scene, discrete, report);
+
+    let here = cfg.prepare_meshed(meshed.clone()).unwrap().run().unwrap();
+    let mut running = cfg.prepare_meshed(meshed).unwrap().start(|| ());
+    let there = loop {
+        if let Some(results) = running.poll() {
+            break results.unwrap();
+        }
+        std::thread::yield_now();
+    };
+    assert_eq!(here.modes(), there.modes());
+    assert!(running.poll().is_none(), "the results are handed out once");
+    let unchanged = run_sync(&cfg).unwrap().modes().single.unwrap().z0_ohms;
+    assert!(here.modes().single.unwrap().z0_ohms < unchanged - 0.1);
+
+    // A pair's config needs a pair's nets
+    let pair = TransmissionLine2dConfig::diff_microstrip_100ohm_fr4();
+    let error = pair.prepare_meshed(cfg.mesh().unwrap()).err().unwrap();
+    assert_eq!(error, "the scene has no net 'sig_p'");
 }

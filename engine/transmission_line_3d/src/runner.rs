@@ -169,13 +169,13 @@ impl TransmissionLineSimulation {
         config: TransmissionLineConfig,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
         let (scene, discrete, report) = config.mesh()?;
-        let runner = Self::bake(stream, config, &scene, discrete.clone(), &report)?;
+        let runner = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
         Ok((runner, scene, discrete, report))
     }
 
     /// Bakes an already-meshed [`DiscreteScene`] into a [`TransmissionLineSimulation`], resolving
     /// launch sources and `LinePort`s by label from `scene`.
-    pub fn bake(
+    pub fn from_meshed(
         stream: GpuStream,
         config: TransmissionLineConfig,
         scene: &ContinuousScene,

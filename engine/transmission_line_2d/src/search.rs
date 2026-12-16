@@ -5,12 +5,12 @@
 //! trapezoidal etched traces, and exact 2D impedance matching).
 
 use pcb_stackup::StackupLayerKind;
+use electrostatic_2d::TemResults2d;
 use rf_math::LineModes;
 pub use rf_math::{DomainSpace, Monotonicity, SearchStatus, WeightedBinarySearch};
 
 use crate::{
     config::{SignalTopology2d, TransmissionLine2dConfig},
-    results::TransmissionLine2dResults,
     runner::run_sync,
 };
 
@@ -325,7 +325,7 @@ pub struct SearchPoint2d {
     pub target_error: f64,
     pub bracket: (f64, f64),
     pub config: TransmissionLine2dConfig,
-    pub results: Option<TransmissionLine2dResults>,
+    pub results: Option<TemResults2d>,
 }
 
 /// Instant analytical goal-seek result: `(solved_param_value, analytical_value, local_slope)`.

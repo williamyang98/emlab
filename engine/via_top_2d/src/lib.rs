@@ -3,13 +3,12 @@
 //!
 //! Pipeline:
 //! ```text
-//! ViaTop2dConfig ──► ContinuousScene2d (Cartesian) ──► Mesher2d ──► DiscreteScene2d ──► BackgroundSolve ──► ViaTop2dResults
+//! ViaTop2dConfig ──► ContinuousScene2d (Cartesian) ──► Mesher2d ──► DiscreteScene2d ──► Solve2d ──► TemResults2d
 //! ```
 
 pub mod config;
 #[cfg(feature = "ui")]
 pub mod page;
-pub mod results;
 pub mod runner;
 pub mod search;
 
@@ -18,8 +17,8 @@ pub use config::{
 };
 #[cfg(feature = "ui")]
 pub use page::ViaTop2dPage;
-pub use results::ViaTop2dResults;
-pub use runner::{ViaTop2dRunner, run_meshed_sync, run_sync};
+pub use electrostatic_2d::TemResults2d;
+pub use runner::run_sync;
 pub use search::{
     DomainSpace, Monotonicity, SearchStatus, ViaTopAnalyticalSolve, ViaTopSearchParam,
     ViaTopSearchPoint, ViaTopSearchSpec, ViaTopSearchTarget, WeightedBinarySearch,

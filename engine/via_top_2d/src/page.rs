@@ -3,6 +3,7 @@
 
 use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use egui_extras::{Size, StripBuilder};
+use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
     CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
     param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
@@ -16,8 +17,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    GroundReturn2d, Monotonicity, SearchStatus, StitchingCage2d, ViaTop2dConfig, ViaTop2dResults,
-    ViaTop2dRunner, ViaTopAnalyticalSolve, ViaTopSearchParam, ViaTopSearchPoint,
+    GroundReturn2d, Monotonicity, SearchStatus, StitchingCage2d, ViaTop2dConfig, ViaTopAnalyticalSolve, ViaTopSearchParam, ViaTopSearchPoint,
     ViaTopSearchSpec, ViaTopSearchTarget, ViaTopTopology, WeightedBinarySearch,
     build_via_top_search, solve_analytical_via_top,
 };
@@ -150,8 +150,8 @@ struct ActiveViaTopSearch {
 struct ViaTop2dDriver {
     active_config: ViaTop2dConfig,
     draft_config: ViaTop2dConfig,
-    runner: Option<ViaTop2dRunner>,
-    results: Option<ViaTop2dResults>,
+    runner: Option<RunningSolve2d<TemResults2d>>,
+    results: Option<TemResults2d>,
     last_error: Option<String>,
     profile_session: Option<ProfileSession>,
 
@@ -207,11 +207,9 @@ impl ViaTop2dDriver {
     fn spawn_solve(&mut self, cfg: &ViaTop2dConfig, ctx: &egui::Context) -> bool {
         let _mesh_scope = CpuScope::new("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
-        match ViaTop2dRunner::start(cfg, move || {
-            repaint_ctx.request_repaint();
-        }) {
-            Ok(runner) => {
-                self.runner = Some(runner);
+        match cfg.prepare() {
+            Ok(solve) => {
+                self.runner = Some(solve.start(move || repaint_ctx.request_repaint()));
                 self.last_error = None;
                 true
             }
@@ -319,7 +317,7 @@ impl ViaTop2dDriver {
         }
     }
 
-    fn handle_search_result(&mut self, res: ViaTop2dResults, ctx: &egui::Context) {
+    fn handle_search_result(&mut self, res: TemResults2d, ctx: &egui::Context) {
         let Some(mut active) = self.active_search.take() else {
             self.results = Some(res);
             return;
@@ -1050,7 +1048,7 @@ impl ViaTop2dDriver {
         let dash = || "—".to_owned();
         let fmt_opt = |v: Option<f64>, f: fn(f64) -> String| v.map_or_else(dash, f);
 
-        let res = self.results.as_ref().filter(|r| r.is_differential() == is_diff);
+        let res = self.results.as_ref().filter(|r| r.modes().odd.is_some() == is_diff);
 
         let modes = res.map(|r| r.modes()).unwrap_or_default();
         let ohms = |mode: Option<LineMode>| fmt_opt(mode.map(|m| m.z0_ohms), |v| format!("{v:.2} Ω"));
@@ -1642,7 +1640,7 @@ mod ui_tests {
             .results
             .as_ref()
             .expect("Calculate should complete 2D top via solve");
-        let z = if res.is_differential() {
+        let z = if res.modes().odd.is_some() {
             res.modes().differential().expect("differential mode present").z0_ohms
         } else {
             res.modes().single.expect("single-ended mode present").z0_ohms

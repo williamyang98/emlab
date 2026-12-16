@@ -20,6 +20,7 @@ mod problem;
 mod results;
 pub mod scene;
 mod solution;
+mod solve2d;
 mod solver;
 pub mod worker;
 
@@ -35,6 +36,7 @@ pub use scene::{
     RemoveTarget, SceneId, Shape2d, ShapeId,
 };
 pub use solution::Solution2d;
+pub use solve2d::{RunningSolve2d, Solve2d, TemResults2d};
 pub use solver::{FactorizedSolver, solve};
 pub use worker::{
     BackgroundSolve, ProfiledSolveOutput, SolveJob, SolveOutput, SolveProfile, WorkerSpan,

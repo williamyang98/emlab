@@ -218,7 +218,7 @@ def test_a_line_can_be_solved_with_a_changed_cross_section() -> None:
     assert finer.mesh.num_cells > guarded.mesh.num_cells
 
     pair = line.replace(gap_m=0.2 * MM)
-    with pytest.raises(ValueError, match="missing 'sig_p' net"):
+    with pytest.raises(ValueError, match="no net 'sig_p'"):
         transmission_line_2d.solve(pair, scene=scene)
 
 

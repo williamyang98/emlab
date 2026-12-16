@@ -12,6 +12,7 @@
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_extras::{Size, StripBuilder};
+use electrostatic_2d::RunningSolve2d;
 use electrostatic_2d_ui::{
     CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
     param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
@@ -27,8 +28,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    InductanceModel, Monotonicity, SearchStatus, SingleEndedVia2dConfig, SingleEndedVia2dResults,
-    SingleEndedVia2dRunner, ViaParametricSearchSpec, ViaSearchParam, ViaSearchPoint,
+    InductanceModel, Monotonicity, SearchStatus, SingleEndedVia2dConfig, SingleEndedVia2dResults, ViaParametricSearchSpec, ViaSearchParam, ViaSearchPoint,
     ViaSearchTarget, WeightedBinarySearch, build_via_search,
 };
 
@@ -122,7 +122,7 @@ struct ActiveViaSearch {
 struct SingleEndedVia2dDriver {
     active_config: SingleEndedVia2dConfig,
     draft_config: SingleEndedVia2dConfig,
-    runner: Option<SingleEndedVia2dRunner>,
+    runner: Option<RunningSolve2d<SingleEndedVia2dResults>>,
     results: Option<SingleEndedVia2dResults>,
     last_error: Option<String>,
     profile_session: Option<ProfileSession>,
@@ -181,11 +181,9 @@ impl SingleEndedVia2dDriver {
     fn spawn_solve(&mut self, cfg: &SingleEndedVia2dConfig, ctx: &egui::Context) -> bool {
         let _mesh_scope = CpuScope::new("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
-        match SingleEndedVia2dRunner::start(cfg, move || {
-            repaint_ctx.request_repaint();
-        }) {
-            Ok(runner) => {
-                self.runner = Some(runner);
+        match cfg.prepare() {
+            Ok(solve) => {
+                self.runner = Some(solve.start(move || repaint_ctx.request_repaint()));
                 self.last_error = None;
                 true
             }

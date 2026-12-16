@@ -10,7 +10,7 @@ use single_ended_via_side_2d::{
     InductanceModel, SingleEndedVia2dConfig, SingleEndedVia2dResults, ViaCopperSpec,
 };
 use via_top_2d::{
-    GroundReturn2d, StitchingCage2d, ViaTop2dConfig, ViaTop2dResults, ViaTopAnalytics2d,
+    GroundReturn2d, StitchingCage2d, ViaTop2dConfig, ViaTopAnalytics2d,
     ViaTopTopology,
 };
 
@@ -716,13 +716,13 @@ fn solve(
         ViaConfig::Top(config) => {
             let scene = scene.map_or_else(|| config.build(), Ok)?;
             let mesher = mesher.map_or_else(|| config.mesher(), Ok)?;
-            let ViaTop2dResults { scene, discrete, mesh, tem, solutions, .. } = py
+            let results = py
                 .detach(|| {
                     profile_scope!("via_2d::solve_top");
-                    via_top_2d::run_meshed_sync(&config.inner, mesher.mesh_design(scene)?)
+                    config.inner.prepare_meshed(mesher.mesh_design(scene)?)?.run()
                 })
                 .map_err(value_err)?;
-            PyTemResults2d::new(py, scene, discrete, mesh, tem, solutions).map(ViaResults::Top)
+            PyTemResults2d::new(py, results).map(ViaResults::Top)
         }
         ViaConfig::Side(config) => {
             let scene = scene.map_or_else(|| config.build(), Ok)?;
@@ -730,10 +730,7 @@ fn solve(
             let r: SingleEndedVia2dResults = py
                 .detach(|| {
                     profile_scope!("via_2d::solve_side");
-                    single_ended_via_side_2d::run_meshed_sync(
-                        &config.inner,
-                        mesher.mesh_design(scene)?,
-                    )
+                    config.inner.prepare_meshed(mesher.mesh_design(scene)?)?.run()
                 })
                 .map_err(value_err)?;
             Ok(ViaResults::Side(PyViaSide2dResults {

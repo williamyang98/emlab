@@ -354,7 +354,7 @@ impl PyPhasedArraySimulation {
         let simulation = py
             .detach(|| {
                 let (scene, discrete, report) = &meshed;
-                PhasedArraySimulation::bake(stream, config, scene, discrete.clone(), report)
+                PhasedArraySimulation::from_meshed(stream, config, scene, discrete.clone(), report)
             })
             .map_err(runtime_err)?;
         Ok(Self {

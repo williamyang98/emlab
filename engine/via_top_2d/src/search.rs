@@ -7,7 +7,7 @@ use std::f64::consts::PI;
 pub use rf_math::{DomainSpace, Monotonicity, SearchStatus, WeightedBinarySearch};
 
 use crate::{
-    GroundReturn2d, ViaTop2dConfig, ViaTop2dResults, ViaTopAnalytics2d, ViaTopTopology, run_sync,
+    GroundReturn2d, TemResults2d, ViaTop2dConfig, ViaTopAnalytics2d, ViaTopTopology, run_sync,
 };
 
 /// Target electrical impedance metric to goal-seek on the 2D top cross-section via.
@@ -68,7 +68,7 @@ impl ViaTopSearchTarget {
         }
     }
 
-    pub fn extract_from_results(self, res: &ViaTop2dResults) -> Option<f64> {
+    pub fn extract_from_results(self, res: &TemResults2d) -> Option<f64> {
         let modes = res.modes();
         let mode = match self {
             Self::Z0 => modes.single,
@@ -291,7 +291,7 @@ pub struct ViaTopSearchPoint {
     pub target_error: f64,
     pub bracket: (f64, f64),
     pub config: ViaTop2dConfig,
-    pub results: Option<ViaTop2dResults>,
+    pub results: Option<TemResults2d>,
 }
 
 /// Runs an instant 2D quasi-static analytical warm-start search when applicable.

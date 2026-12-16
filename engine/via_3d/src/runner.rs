@@ -222,13 +222,13 @@ impl ViaSimulation {
         config: ViaConfig,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
         let (scene, discrete, report) = config.mesh()?;
-        let runner = Self::bake(stream, config, &scene, discrete.clone(), &report)?;
+        let runner = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
         Ok((runner, scene, discrete, report))
     }
 
     /// Bakes an already-meshed [`DiscreteScene`] into a [`ViaSimulation`], resolving `"port1"`,
     /// `"port2"`, and any optional `"coax_v*"` / `"coax_i*"` probes by label from `scene`.
-    pub fn bake(
+    pub fn from_meshed(
         stream: GpuStream,
         config: ViaConfig,
         scene: &ContinuousScene,

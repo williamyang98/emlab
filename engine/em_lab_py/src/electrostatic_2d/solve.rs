@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 
 use electrostatic_2d::{
-    CapacitanceMatrix, ContinuousScene2d, CoordSystem2d, DiscreteScene2d, FactorizedSolver,
-    MeshReport2d, NetId, Problem2d, SceneSolver, Solution2d, TemParameters,
+    CapacitanceMatrix, CoordSystem2d, FactorizedSolver, NetId, Problem2d, SceneSolver,
+    Solution2d, TemParameters, TemResults2d,
 };
 use gpu_common::profile_scope;
 use numpy::{AllowTypeChange, PyArray2, PyArrayLike2};
@@ -479,11 +479,7 @@ impl PyTemResults2d {
     /// `solutions` in the order the designs solve them: the signal, or differential then common.
     pub(crate) fn new(
         py: Python<'_>,
-        scene: ContinuousScene2d,
-        discrete: DiscreteScene2d,
-        mesh: MeshReport2d,
-        tem: TemParameters,
-        solutions: Vec<(String, Solution2d)>,
+        TemResults2d { scene, discrete, mesh, tem, solutions, .. }: TemResults2d,
     ) -> PyResult<Self> {
         let names: &[&str] = match solutions.len() {
             1 => &["signal"],

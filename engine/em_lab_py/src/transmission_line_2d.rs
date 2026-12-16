@@ -5,7 +5,6 @@ use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use rf_math::LineAnalytics;
 use transmission_line_2d::{
     CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig,
-    TransmissionLine2dResults,
 };
 
 use crate::{
@@ -359,13 +358,13 @@ fn solve(
 ) -> PyResult<PyTemResults2d> {
     let scene = scene.map_or_else(|| config.build(), Ok)?;
     let mesher = mesher.map_or_else(|| config.mesher(), Ok)?;
-    let TransmissionLine2dResults { scene, discrete, mesh, tem, solutions, .. } = py
+    let results = py
         .detach(|| {
             profile_scope!("transmission_line_2d::solve");
-            transmission_line_2d::run_meshed_sync(&config.inner, mesher.mesh_design(scene)?)
+            config.inner.prepare_meshed(mesher.mesh_design(scene)?)?.run()
         })
         .map_err(value_err)?;
-    PyTemResults2d::new(py, scene, discrete, mesh, tem, solutions)
+    PyTemResults2d::new(py, results)
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {

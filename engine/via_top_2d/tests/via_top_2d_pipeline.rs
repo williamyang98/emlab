@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use via_top_2d::{
-    GroundReturn2d, SearchStatus, StitchingCage2d, ViaTop2dConfig, ViaTop2dRunner,
+    GroundReturn2d, SearchStatus, StitchingCage2d, ViaTop2dConfig, 
     ViaTopAnalytics2d, ViaTopSearchParam, ViaTopSearchSpec, ViaTopSearchTarget, ViaTopTopology,
     parametric_search_sync, run_sync,
 };
@@ -16,7 +16,7 @@ fn single_ended_antipad_matches_exact_coax_formula() {
 
     let z0 = res.modes().single.unwrap().z0_ohms;
     let eps = res.modes().single.unwrap().eps_eff;
-    let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms: ref_z0, .. }) = res.analytics else {
+    let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms: ref_z0, .. }) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected SingleEnded coax analytics");
     };
 
@@ -36,7 +36,7 @@ fn single_ended_stitching_cage_matches_2d_bem() {
     let res = run_sync(&cfg).unwrap();
 
     let z0 = res.modes().single.unwrap().z0_ohms;
-    let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms: ref_z0, .. }) = res.analytics else {
+    let Some(ViaTopAnalytics2d::SingleEnded { z0_ohms: ref_z0, .. }) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected SingleEnded cage analytics");
     };
 
@@ -57,7 +57,7 @@ fn differential_two_arc_cage_matches_2d_bem() {
     let z_diff = res.modes().differential().unwrap().z0_ohms;
     let z_odd = res.modes().odd.unwrap().z0_ohms;
     let z_even = res.modes().even.unwrap().z0_ohms;
-    let Some(ViaTopAnalytics2d::Differential(ref_d)) = res.analytics else {
+    let Some(ViaTopAnalytics2d::Differential(ref_d)) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected Differential analytics");
     };
 
@@ -79,7 +79,7 @@ fn differential_unstitched_pair_matches_2d_bem() {
     let res = run_sync(&cfg).unwrap();
 
     let z_diff = res.modes().differential().unwrap().z0_ohms;
-    let Some(ViaTopAnalytics2d::Differential(ref_d)) = res.analytics else {
+    let Some(ViaTopAnalytics2d::Differential(ref_d)) = cfg.analytics().and_then(Result::ok) else {
         panic!("expected Differential analytics");
     };
 
@@ -166,10 +166,9 @@ fn parametric_search_and_background_runner_work() {
     let expected = run_sync(&cfg).unwrap();
     let notified = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&notified);
-    let mut runner = ViaTop2dRunner::start(&cfg, move || {
+    let mut runner = cfg.prepare().unwrap().start(move || {
         flag.store(true, Ordering::SeqCst);
-    })
-    .unwrap();
+    });
     let res = loop {
         if let Some(r) = runner.poll() {
             break r.unwrap();

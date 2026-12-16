@@ -12,6 +12,7 @@
 //!   `Apply`).
 
 use egui_extras::{Size, StripBuilder};
+use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
     CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
     param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
@@ -30,7 +31,7 @@ use visualiser_ui::{
 use crate::{
     AnalyticalSolveResult2d, CoplanarGuard2d, Monotonicity, ParametricSearchSpec2d, SearchParam2d,
     SearchPoint2d, SearchStatus, SearchTarget2d, SignalTopology2d, TraceEtch,
-    TransmissionLine2dConfig, TransmissionLine2dResults, TransmissionLine2dRunner,
+    TransmissionLine2dConfig,
     WeightedBinarySearch, build_2d_search, solve_analytical_2d,
 };
 
@@ -128,8 +129,8 @@ struct ActiveSearch2d {
 struct TransmissionLine2dDriver {
     active_config: TransmissionLine2dConfig,
     draft_config: TransmissionLine2dConfig,
-    runner: Option<TransmissionLine2dRunner>,
-    results: Option<TransmissionLine2dResults>,
+    runner: Option<RunningSolve2d<TemResults2d>>,
+    results: Option<TemResults2d>,
     last_error: Option<String>,
     profile_session: Option<ProfileSession>,
 
@@ -186,11 +187,9 @@ impl TransmissionLine2dDriver {
     fn spawn_solve(&mut self, cfg: &TransmissionLine2dConfig, ctx: &egui::Context) -> bool {
         let _mesh_scope = CpuScope::new("build_and_mesh_2d");
         let repaint_ctx = ctx.clone();
-        match TransmissionLine2dRunner::start(cfg, move || {
-            repaint_ctx.request_repaint();
-        }) {
-            Ok(runner) => {
-                self.runner = Some(runner);
+        match cfg.prepare() {
+            Ok(solve) => {
+                self.runner = Some(solve.start(move || repaint_ctx.request_repaint()));
                 self.last_error = None;
                 true
             }
@@ -290,7 +289,7 @@ impl TransmissionLine2dDriver {
 
     fn handle_search_result(
         &mut self,
-        res: TransmissionLine2dResults,
+        res: TemResults2d,
         ctx: &egui::Context,
     ) {
         let Some(mut active) = self.active_search.take() else {

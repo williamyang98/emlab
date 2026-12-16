@@ -10,3 +10,6 @@ electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup", features = ["ui"] }
 visualiser_ui = { path = "../visualiser_ui" }
+
+[dev-dependencies]
+egui_kittest = { workspace = true }

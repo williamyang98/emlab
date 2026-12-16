@@ -475,7 +475,7 @@ pulsed_simulation_class! {
     config: PyViaConfig,
     results: PyViaResults,
     runs: ViaProbeSet,
-    bake: ViaSimulation::bake,
+    bake: ViaSimulation::from_meshed,
 }
 
 type Reals = Py<PyArray1<f64>>;
