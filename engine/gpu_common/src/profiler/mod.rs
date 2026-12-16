@@ -19,7 +19,7 @@
 //!
 //! Profiling is off until [`set_enabled`]`(true)`. Call [`collect`] regularly (e.g. once per UI
 //! frame) to take everything recorded since the last call; each buffer is bounded and drops its
-//! oldest entries if nobody collects. GPU results arrive once the device has been polled, which
+//! oldest entries if nobody collects. A [`Recorder`] does that for one whole run. GPU results arrive once the device has been polled, which
 //! the background poller does on native and the browser does on `wasm32`; with
 //! [`crate::PollMode::Manual`] the host's `poll_once` calls drive it.
 
@@ -27,6 +27,8 @@ mod clock;
 mod cpu;
 mod export;
 mod gpu;
+#[cfg(not(target_arch = "wasm32"))]
+mod recorder;
 mod summary;
 mod sync;
 mod utilisation;
@@ -42,6 +44,8 @@ pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord, record_external
 pub use export::{chrome_trace, write_chrome_trace};
 pub(crate) use gpu::{ActiveStreamGuard, DeviceProfiler, StreamTimings};
 pub use gpu::{ClockStatus, GpuScopeRecord, SubmissionRecord, begin_compute_pass};
+#[cfg(not(target_arch = "wasm32"))]
+pub use recorder::Recorder;
 pub use summary::{ProfileSummary, ScopeStats, SubmissionStats};
 pub use sync::{ClockSync, OffsetEstimate};
 pub use utilisation::{
@@ -73,6 +77,11 @@ fn refresh_enabled() {
 pub fn set_enabled(enabled: bool) {
     REQUESTED.store(enabled, Ordering::Relaxed);
     refresh_enabled();
+}
+
+/// What [`set_enabled`] last asked for, even if [`set_sessions_only`] is holding recording back.
+pub fn is_requested() -> bool {
+    REQUESTED.load(Ordering::Relaxed)
 }
 
 /// Whether anything is being recorded right now.
@@ -223,9 +232,13 @@ impl ProfileBatch {
 ///
 /// Submissions still in flight stay queued for a later call.
 pub fn collect() -> ProfileBatch {
+    collect_from(&gpu::live_profilers())
+}
+
+fn collect_from(devices: &[Arc<DeviceProfiler>]) -> ProfileBatch {
     let _scope = CpuScope::new("profiler::collect");
     let mut batch = ProfileBatch::default();
-    for profiler in gpu::live_profilers() {
+    for profiler in devices {
         profiler.collect_into(&mut batch);
     }
     cpu::drain_into(&mut batch);

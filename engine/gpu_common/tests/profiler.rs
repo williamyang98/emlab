@@ -483,3 +483,80 @@ fn sessions_only_records_inside_sessions() {
     profiler::set_sessions_only(false);
     assert!(profiler::is_enabled());
 }
+
+#[test]
+fn recorder_keeps_a_run_whose_context_and_threads_are_gone() {
+    let _profiling = Profiling::start();
+    let recorder = profiler::Recorder::start();
+    let timestamps = {
+        let ctx = pollster::block_on(GpuContext::new(None, Some("profiler_test:recorder")))
+            .expect("create a context");
+        let busy = busy_kernel(&ctx);
+        let stream = ctx.stream(Some("profiler_test:recorder"));
+        encode_busy(&stream, &busy, 2);
+        stream.flush();
+        // Long enough for the recorder to see the device; the last submission is left running.
+        std::thread::sleep(Duration::from_millis(100));
+        encode_busy(&stream, &busy, 2);
+        stream.flush();
+        ctx.supports_gpu_timestamps()
+    };
+    std::thread::Builder::new()
+        .name("short-lived".into())
+        .spawn(|| {
+            profile_scope!("on_short_lived_thread");
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    profiler::set_enabled(false);
+    let batch = recorder.finish();
+
+    let scope = batch.cpu_scopes.iter().find(|s| s.name == "on_short_lived_thread").unwrap();
+    let lane = batch.cpu_lanes.iter().find(|l| l.lane == scope.lane).unwrap();
+    assert_eq!(&*lane.name, "short-lived");
+    if timestamps {
+        let passes = batch.gpu_scopes.iter().filter(|s| &*s.stream == "profiler_test:recorder");
+        assert_eq!(passes.count(), 4);
+        assert!(!batch.summary().utilisation.devices.is_empty(), "the device's clock was lost");
+    }
+}
+
+#[test]
+fn contexts_with_their_own_instances_are_timed_separately() {
+    let _profiling = Profiling::start();
+    let contexts: Vec<GpuContext> = (0..2)
+        .map(|_| pollster::block_on(GpuContext::new(None, Some("profiler_test:own"))).unwrap())
+        .collect();
+    if !contexts[0].supports_gpu_timestamps() {
+        eprintln!("skipping: the adapter has no TIMESTAMP_QUERY");
+        return;
+    }
+    let recorder = profiler::Recorder::start();
+    for (ctx, name) in contexts.iter().zip(["first", "second"]) {
+        let busy = busy_kernel(ctx);
+        let stream = ctx.stream(Some(name));
+        encode_busy(&stream, &busy, 1);
+        stream.sync().unwrap();
+    }
+    // A context built on an existing device shares that device's profiler.
+    let adopted = GpuContext::from_device_queue(
+        contexts[1].device.clone(),
+        contexts[1].queue.clone(),
+        PollMode::Background,
+    );
+    let busy = busy_kernel(&adopted);
+    let stream = adopted.stream(Some("adopted"));
+    encode_busy(&stream, &busy, 1);
+    stream.sync().unwrap();
+    profiler::set_enabled(false);
+    let batch = recorder.finish();
+
+    let device = |stream: &str| {
+        let mut scopes = batch.gpu_scopes.iter().filter(|s| &*s.stream == stream);
+        scopes.next().unwrap_or_else(|| panic!("{stream} was not timed")).device
+    };
+    assert_ne!(device("first"), device("second"));
+    assert_eq!(device("second"), device("adopted"));
+}

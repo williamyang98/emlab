@@ -18,3 +18,4 @@ In source code, enforcement points carry a concise inline annotation such as `//
 | [PIT-008](./PIT-008) | Build / Web / WASM | Resolve Trunk Web Worker scripts & hashed `_bg.wasm` URLs from DOM with cache-busting and async error fallback |
 | [PIT-009](./PIT-009) | Build / Vulkan | Run the GPU `catalog` test on one thread by default: validation layers before Vulkan SDK 1.3.275 can crash multi-threaded debug runs |
 | [PIT-010](./PIT-010) | Python / Threading | Never take the Python GIL on the GPU poller thread: freeing the last GPU handle joins it with the GIL held |
+| [PIT-011](./PIT-011) | GPU / wgpu | Never tell devices apart with `==`: `wgpu` handles from different instances compare equal |

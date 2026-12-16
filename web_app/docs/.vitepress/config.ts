@@ -54,6 +54,7 @@ export default defineConfig({
           { text: "PIT-008: Trunk Web Workers & Hashed WASM", link: "/pitfalls/PIT-008" },
           { text: "PIT-009: Vulkan Validation Layer Race", link: "/pitfalls/PIT-009" },
           { text: "PIT-010: Python GIL & GPU Poller", link: "/pitfalls/PIT-010" },
+          { text: "PIT-011: wgpu Handle Equality", link: "/pitfalls/PIT-011" },
         ],
       },
     ],

@@ -338,6 +338,41 @@ fn with_devices<R>(f: impl FnOnce(&mut Vec<Weak<DeviceProfiler>>) -> R) -> R {
     }
 }
 
+/// Whether `a` and `b` are handles to one device.
+///
+/// `==` is not enough on native: it compares ids that restart for each `wgpu::Instance`, so the
+/// first devices of two contexts are "equal", and using one's query sets on the other panics
+/// (@pitfall(PIT-011)).
+fn same_device(a: &wgpu::Device, b: &wgpu::Device) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        a == b && hal_address(a) == hal_address(b)
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        a == b
+    }
+}
+
+/// The address of the backend's device, unique while the device is alive.
+#[cfg(not(target_arch = "wasm32"))]
+fn hal_address(device: &wgpu::Device) -> Option<usize> {
+    fn address<A: wgpu::hal::Api>(device: &wgpu::Device) -> Option<usize> {
+        // SAFETY: only the address is used; the backend's device is neither called nor destroyed.
+        unsafe { device.as_hal::<A>() }.map(|hal| std::ptr::from_ref::<A::Device>(&hal).addr())
+    }
+    let found = None;
+    #[cfg(not(target_vendor = "apple"))]
+    let found = found
+        .or_else(|| address::<wgpu::hal::api::Vulkan>(device))
+        .or_else(|| address::<wgpu::hal::api::Gles>(device));
+    #[cfg(windows)]
+    let found = found.or_else(|| address::<wgpu::hal::api::Dx12>(device));
+    #[cfg(target_vendor = "apple")]
+    let found = found.or_else(|| address::<wgpu::hal::api::Metal>(device));
+    found
+}
+
 pub(super) fn live_profilers() -> Vec<Arc<DeviceProfiler>> {
     with_devices(|devices| {
         devices.retain(|weak| weak.strong_count() > 0);
@@ -353,7 +388,7 @@ impl DeviceProfiler {
             if let Some(found) = devices
                 .iter()
                 .filter_map(Weak::upgrade)
-                .find(|p| p.device == *device)
+                .find(|p| same_device(&p.device, device))
             {
                 return found;
             }
@@ -512,6 +547,19 @@ impl DeviceProfiler {
             self.dropped_submissions.fetch_add(1, Ordering::Relaxed);
         }
         state.pending.push_back(submission);
+    }
+
+    /// Submissions [`Self::collect_into`] has yet to report.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn pending(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.pending.len()
+    }
+
+    /// Runs the callbacks of finished work, for a device whose own poller may be gone.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn poll(&self) {
+        let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
     /// Moves every submission whose completion time and timestamps are both back into `batch`.
