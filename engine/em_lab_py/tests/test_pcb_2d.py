@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from em_lab import profiler, transmission_line_2d, via_2d
+from em_lab.electrostatic_2d import Material2d, Shape2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
@@ -196,6 +197,31 @@ def test_build_and_mesher_are_the_steps_of_mesh() -> None:
         np.testing.assert_array_equal(by_hand.node_net, discrete.node_net)
 
 
+def test_a_line_can_be_solved_with_a_changed_cross_section() -> None:
+    line = TransmissionLine2dConfig()
+    as_drawn = transmission_line_2d.solve(line)
+    scene = line.build()
+    by_hand = transmission_line_2d.solve(line, scene=scene, mesher=line.mesher())
+    assert by_hand.tem.z0_ohms == as_drawn.tem.z0_ohms
+
+    trace = next(id for id in scene.shape_ids() if scene.label_of(id) == "trace")
+    (_, bottom), (edge, top) = scene.shape(trace).aabb  # type: ignore[union-attr]
+    guard = Shape2d.rect((edge + 0.2 * MM, bottom), (edge + 1.2 * MM, top))
+    guard_id = scene.add_conductor("gnd", guard)
+    guarded = transmission_line_2d.solve(line, scene=scene)
+    assert as_drawn.tem.z0_ohms is not None and guarded.tem.z0_ohms is not None
+    assert guarded.tem.z0_ohms < 0.95 * as_drawn.tem.z0_ohms
+    assert len(guarded.scene.shape_ids()) == len(as_drawn.scene.shape_ids()) + 1
+
+    refined = line.mesher().refine(guard_id, 0.01 * MM)
+    finer = transmission_line_2d.solve(line, scene=scene, mesher=refined)
+    assert finer.mesh.num_cells > guarded.mesh.num_cells
+
+    pair = line.replace(gap_m=0.2 * MM)
+    with pytest.raises(ValueError, match="missing 'sig_p' net"):
+        transmission_line_2d.solve(pair, scene=scene)
+
+
 # em_lab.via_2d -------------------------------------------------------------------------------
 
 
@@ -272,3 +298,25 @@ def test_side_view_config_rejects_a_mismatched_stackup() -> None:
     specs = [ViaCopperSpec.signal(0.5 * MM), ViaCopperSpec.plane(0.8 * MM)]
     via = config.replace(stackup=bare, copper_specs=specs)
     assert via.stackup == bare and via.barrel_height_m == pytest.approx(0.87 * MM)
+
+
+def test_vias_can_be_solved_with_a_changed_cross_section() -> None:
+    top = ViaTop2dConfig()
+    drawn = via_2d.solve(top)
+    scene = top.build()
+    assert via_2d.solve(top, scene=scene, mesher=top.mesher()).tem.z0_ohms == drawn.tem.z0_ohms
+    scene.add_conductor("gnd", Shape2d.circle((0.5 * MM, 0.0), 0.15 * MM))
+    closer = via_2d.solve(top, scene=scene)
+    assert drawn.tem.z0_ohms is not None and closer.tem.z0_ohms is not None
+    assert closer.tem.z0_ohms < 0.95 * drawn.tem.z0_ohms
+
+    side = ViaSide2dConfig()
+    lumped = via_2d.solve(side)
+    section = side.build()
+    assert via_2d.solve(side, scene=section).capacitance_f == lumped.capacitance_f
+    # Fill the antipad with something denser: only the capacitance follows the scene
+    filler = Material2d.dielectric("filler", 10.0)
+    section.add_dielectric(filler, Shape2d.rect((0.125 * MM, 0.185 * MM), (0.175 * MM, 0.22 * MM)))
+    filled = via_2d.solve(side, scene=section)
+    assert filled.capacitance_f > 1.02 * lumped.capacitance_f
+    assert filled.inductance_h == pytest.approx(lumped.inductance_h, rel=1e-9)

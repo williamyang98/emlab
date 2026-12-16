@@ -182,8 +182,16 @@ class PhasedArraySimulation:
     `RuntimeError`.
     """
 
-    def __new__(cls, stream: GpuStream, config: PhasedArrayConfig) -> PhasedArraySimulation:
-        """Meshes the array and bakes it onto `stream`. Releases the GIL."""
+    def __new__(
+        cls,
+        stream: GpuStream,
+        config: PhasedArrayConfig,
+        *,
+        scene: ContinuousScene | None = None,
+        mesher: Mesher | None = None,
+    ) -> PhasedArraySimulation:
+        """Meshes the array and bakes it onto `stream`. `scene` and `mesher` are as in
+        `simulate`. Releases the GIL."""
     @property
     def config(self) -> PhasedArrayConfig:
         """The config, with the current steering and taper."""
@@ -277,5 +285,15 @@ class PhasedArrayResults:
         """Number of angles from +z, and of azimuths."""
 
 
-def simulate(context: GpuContext, config: PhasedArrayConfig) -> PhasedArrayResults:
-    """Meshes, bakes and runs an array for the default number of cycles. Releases the GIL."""
+def simulate(
+    context: GpuContext,
+    config: PhasedArrayConfig,
+    *,
+    scene: ContinuousScene | None = None,
+    mesher: Mesher | None = None,
+) -> PhasedArrayResults:
+    """Meshes, bakes and runs an array for the default number of cycles. Releases the GIL.
+
+    Pass `scene` to simulate your own version of `config.build()`, with shapes added or carved away.
+    The phase of each feed and the theoretical pattern still come from `config`. `mesher` replaces `config.mesher()`, for
+    example to refine around an added shape."""

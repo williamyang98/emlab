@@ -13,6 +13,9 @@ use crate::{
     scene::{Aabb2d, ContinuousScene2d, MaterialId, NetId, ShapeId},
 };
 
+/// A scene and what [`Mesher2d::mesh`] made of it.
+pub type Meshed2d = (ContinuousScene2d, DiscreteScene2d, MeshReport2d);
+
 /// The region a [`Refinement2d`] applies to.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Region2d {

@@ -10,7 +10,8 @@ import asyncio
 import numpy as np
 import pytest
 
-from em_lab import gpu, phased_array_2d, rf_math, transmission_line_3d
+from em_lab import gpu, phased_array_2d, rf_math, transmission_line_3d, via_3d
+from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
 from em_lab.pcb_stackup import PcbStackup
 from em_lab.phased_array_2d import PhasedArrayConfig, PhasedArraySimulation
 from em_lab.rf_math import (
@@ -159,6 +160,32 @@ def test_stepping_the_shared_simulation_by_hand_equals_run(context: gpu.GpuConte
     np.testing.assert_array_equal(run.run().waveforms["v2"], reference.waveforms["v2"])
 
 
+def test_a_line_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:
+    line = coarse_line()
+    as_drawn = transmission_line_3d.simulate(context, line)
+    scene = line.build()
+    by_hand = transmission_line_3d.simulate(context, line, scene=scene, mesher=line.mesher())
+    assert by_hand.z0_ohms == as_drawn.z0_ohms
+
+    trace = next(id for id in scene.shape_ids() if scene.label_of(id) == "trace")
+    (x0, _, z0), (x1, edge, z1) = scene.bounds_of(trace)  # type: ignore[misc]
+    scene.add(Material.pec(), Shape.cuboid((x0, edge, z0), (x1, edge + 0.8 * MM, z1)))
+    run = TransmissionLineSimulation(context.stream(), line, scene=scene)
+    assert run.scene.num_shapes == scene.num_shapes
+    widened = run.run()
+    assert as_drawn.z0_ohms is not None and widened.z0_ohms is not None
+    assert widened.z0_ohms < 0.9 * as_drawn.z0_ohms
+
+    finer = line.mesher().max_cell(0.3 * MM)
+    cells = TransmissionLineSimulation(context.stream(), line, mesher=finer).mesh.grid.size
+    assert np.prod(cells) > np.prod(run.mesh.grid.size)
+
+    with pytest.raises(RuntimeError, match="missing"):
+        transmission_line_3d.simulate(context, line.replace(gap_m=MM), scene=scene)
+    with pytest.raises(ValueError):
+        transmission_line_3d.simulate(context, line, scene=ContinuousScene())
+
+
 def test_runs_share_the_event_loop(context: gpu.GpuContext) -> None:
     async def main() -> tuple[float | None, float | None]:
         in_thread = TransmissionLineSimulation(context.stream(), coarse_line())
@@ -263,6 +290,23 @@ def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext)
     assert tdr.regions[2].mean_ohms == pytest.approx(results.tdr.regions[2].mean_ohms, rel=1e-9)
 
 
+def test_a_via_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:
+    via = coarse_via()
+    as_drawn = via_3d.simulate(context, via)
+    scene = via.build()
+    by_hand = via_3d.simulate(context, via, scene=scene)
+    assert as_drawn.tdr is not None and by_hand.tdr is not None
+    np.testing.assert_array_equal(by_hand.tdr.z_ohms, as_drawn.tdr.z_ohms)
+
+    trace = next(id for id in scene.shape_ids() if scene.label_of(id) == "trace_top")
+    (x0, y0, z), (x1, y1, _) = scene.bounds_of(trace)  # type: ignore[misc]
+    patch = Shape.sheet_xy(z, (x1 - 1.5 * MM, x1 - 0.5 * MM), (y0 - 0.6 * MM, y1 + 0.6 * MM))
+    scene.add(Material.pec(), patch)
+    patched = via_3d.simulate(context, via, scene=scene).tdr
+    assert patched is not None
+    assert patched.regions[0].min_ohms < 0.9 * as_drawn.tdr.regions[0].min_ohms
+
+
 # em_lab.phased_array_2d ----------------------------------------------------------------------
 
 
@@ -306,6 +350,24 @@ def test_the_beam_follows_steer(context: gpu.GpuContext) -> None:
     assert steered.theta_peak_deg == pytest.approx(25.0, abs=10.0)
     cut = run.simulation.eval_ntff_phi_cut(run.far_field, 0.0, n_theta=91).wait()
     assert cut.directivity_dbi.shape[-1] == 91
+
+
+def test_an_array_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -> None:
+    array = coarse_array()
+
+    def directivity(scene: ContinuousScene | None) -> np.ndarray:
+        run = PhasedArraySimulation(context.stream(), array, scene=scene)
+        run.step(run.steps_in(4.0))
+        return run.evaluate().sphere.directivity_dbi
+
+    scene = array.build()
+    as_drawn = directivity(None)
+    np.testing.assert_array_equal(directivity(scene), as_drawn)
+    # A metal plate above the array turns the beam away from broadside
+    (x0, y0, _), (x1, y1, z1) = scene.bounds()
+    scene.add(Material.pec(), Shape.sheet_xy(z1 + 5 * MM, (x0, x1), (y0, y1)))
+    covered = directivity(scene)
+    assert np.abs(covered - as_drawn).max() > 1.0
 
 
 def test_meshing_a_via_needs_no_gpu_stream() -> None:

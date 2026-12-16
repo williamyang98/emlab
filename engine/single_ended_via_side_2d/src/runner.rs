@@ -2,7 +2,7 @@
 //! Dedicated Web Worker) runner for [`SingleEndedVia2dConfig`].
 
 use electrostatic_2d::{
-    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, NetId, ProfiledSolveOutput,
+    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d, NetId, ProfiledSolveOutput,
     SolveJob, SolveOutput,
 };
 
@@ -10,7 +10,7 @@ use crate::{SingleEndedVia2dConfig, SingleEndedVia2dResults};
 
 #[allow(clippy::type_complexity)]
 fn build_jobs(
-    config: &SingleEndedVia2dConfig,
+    (scene, discrete, report): Meshed2d,
 ) -> Result<
     (
         SolveJob,
@@ -22,7 +22,6 @@ fn build_jobs(
     ),
     String,
 > {
-    let (scene, discrete, report) = config.mesh()?;
     let via = scene
         .net_by_name("via")
         .ok_or_else(|| "via scene missing 'via' net".to_owned())?;
@@ -40,7 +39,17 @@ fn build_jobs(
 
 /// Runs the axisymmetric 2D via solve synchronously on the calling thread (for tests and CLI).
 pub fn run_sync(config: &SingleEndedVia2dConfig) -> Result<SingleEndedVia2dResults, String> {
-    let (diel_job, vac_job, scene, mesh, discrete, via) = build_jobs(config)?;
+    run_meshed_sync(config, config.mesh()?)
+}
+
+/// [`run_sync`] for a cross-section that is already meshed, such as the one `config` builds with
+/// more shapes added to it. It must have the nets of `config.build()`.
+/// The inductance and the DC resistance are those of the barrel that `config` describes.
+pub fn run_meshed_sync(
+    config: &SingleEndedVia2dConfig,
+    meshed: Meshed2d,
+) -> Result<SingleEndedVia2dResults, String> {
+    let (diel_job, vac_job, scene, mesh, discrete, via) = build_jobs(meshed)?;
 
     let diel_p = diel_job.execute_profiled()?;
     let vac_p = vac_job.execute_profiled()?;
@@ -87,7 +96,7 @@ impl SingleEndedVia2dRunner {
     where
         F: Fn() + Send + Sync + 'static,
     {
-        let (diel_job, vac_job, scene, mesh, discrete, via) = build_jobs(config)?;
+        let (diel_job, vac_job, scene, mesh, discrete, via) = build_jobs(config.mesh()?)?;
         let cb = std::sync::Arc::new(on_done);
         let cb1 = std::sync::Arc::clone(&cb);
         let cb2 = cb;

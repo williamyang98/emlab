@@ -547,7 +547,7 @@ pulsed_simulation_class! {
     config: PyTransmissionLineConfig,
     results: PyTransmissionLineResults,
     runs: TransmissionLineProbeSet,
-    bake: TransmissionLineSimulation::from_config,
+    bake: TransmissionLineSimulation::bake,
 }
 
 /// Line parameters measured between two planes. The impedances and permittivities are medians over

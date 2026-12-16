@@ -227,8 +227,16 @@ class ViaSimulation:
     `RuntimeError`.
     """
 
-    def __new__(cls, stream: GpuStream, config: ViaConfig) -> ViaSimulation:
-        """Meshes the design and bakes it onto `stream`. Releases the GIL."""
+    def __new__(
+        cls,
+        stream: GpuStream,
+        config: ViaConfig,
+        *,
+        scene: ContinuousScene | None = None,
+        mesher: Mesher | None = None,
+    ) -> ViaSimulation:
+        """Meshes the design and bakes it onto `stream`. `scene` and `mesher` are as in
+        `simulate`. Releases the GIL."""
     @property
     def config(self) -> ViaConfig: ...
     @property
@@ -328,5 +336,16 @@ class ViaResults:
         than a few percent, raise `duration_s`."""
 
 
-def simulate(context: GpuContext, config: ViaConfig) -> ViaResults:
-    """Meshes, bakes and runs a via. Releases the GIL."""
+def simulate(
+    context: GpuContext,
+    config: ViaConfig,
+    *,
+    scene: ContinuousScene | None = None,
+    mesher: Mesher | None = None,
+) -> ViaResults:
+    """Meshes, bakes and runs a via. Releases the GIL.
+
+    Pass `scene` to simulate your own version of `config.build()`, with shapes added or carved away.
+    The results still take the pulse, the reference impedance and the sections of the TDR path from
+    `config`, so it has to match where the ports, traces and planes are. `mesher` replaces `config.mesher()`, for
+    example to refine around an added shape."""

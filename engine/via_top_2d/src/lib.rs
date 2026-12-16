@@ -19,7 +19,7 @@ pub use config::{
 #[cfg(feature = "ui")]
 pub use page::ViaTop2dPage;
 pub use results::ViaTop2dResults;
-pub use runner::{ViaTop2dRunner, run_sync};
+pub use runner::{ViaTop2dRunner, run_meshed_sync, run_sync};
 pub use search::{
     DomainSpace, Monotonicity, SearchStatus, ViaTopAnalyticalSolve, ViaTopSearchParam,
     ViaTopSearchPoint, ViaTopSearchSpec, ViaTopSearchTarget, WeightedBinarySearch,

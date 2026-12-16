@@ -120,7 +120,7 @@ Config ──► ContinuousScene ──► Mesher ──► (DiscreteScene, Mesh
 1. **Create `engine/<name>`** with `default = []` (headless) and
    `ui = ["dep:egui", "dep:egui-wgpu", "dep:visualiser_ui"]`:
    - `src/config.rs`: plain data descriptor with `validate()`, `build() -> Result<ContinuousScene, String>`, and `mesher() -> Result<Mesher, String>`. Label ports/probes/sources on `ContinuousScene` so downstream stages need no wrapper structs.
-   - `src/runner.rs`: resolves handles by label from `ContinuousScene`, bakes `Simulation`, exposes headless `run_to_completion().await` (for tests) and non-blocking stepping (for UI/WASM).
+   - `src/runner.rs`: resolves handles by label from `ContinuousScene`, bakes `Simulation`, exposes headless `run_to_completion().await` (for tests) and non-blocking stepping (for UI/WASM). Take a scene that is already meshed (`bake` in the 3D crates, `run_meshed_sync` in the 2D ones), so a caller can change it first.
    - `src/results.rs`: GPU-free result struct and post-processing. Put reusable textbook equations in `engine/rf_math` with citations.
    - `src/page.rs` (`#[cfg(feature = "ui")]`): `Driver` (`SimSource` + `WorkbenchPage`) and `Page` (`VisualiserUi<Driver>`), keeping the egui editor co-located with `Config`.
    - `tests/`: pure-CPU meshing tests on `(DiscreteScene, MeshReport)` plus a GPU end-to-end test.

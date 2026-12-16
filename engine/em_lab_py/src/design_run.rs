@@ -8,9 +8,12 @@ use ec_fdtd_3d::{
 };
 use pyo3::{exceptions::PyRuntimeError, prelude::*};
 
-use crate::fdtd_3d::{
-    PyContinuousScene, PyDiscreteScene, PyMeshReport, PyProbeHandle, PyProbeTicket, PySimulation,
-    PySourceHandle,
+use crate::{
+    fdtd_3d::{
+        PyContinuousScene, PyDiscreteScene, PyMeshReport, PyMesher, PyProbeHandle, PyProbeTicket,
+        PySimulation, PySourceHandle,
+    },
+    fdtd_err_to_py,
 };
 
 /// Steps queued between checks for Ctrl-C.
@@ -18,6 +21,16 @@ const CHUNK_STEPS: usize = 256;
 
 pub(crate) fn runtime_err(message: impl Into<String>) -> PyErr {
     PyRuntimeError::new_err(message.into())
+}
+
+/// Meshes a design's scene, or the one the caller made from it, without the GIL.
+pub(crate) fn mesh_scene(
+    py: Python<'_>,
+    PyContinuousScene { inner: scene }: PyContinuousScene,
+    PyMesher { inner: mesher }: PyMesher,
+) -> PyResult<(ContinuousScene, DiscreteScene, MeshReport)> {
+    let (discrete, report) = py.detach(|| mesher.mesh(&scene)).map_err(fdtd_err_to_py)?;
+    Ok((scene, discrete, report))
 }
 
 /// A design's scene, its mesh, the simulation baked from it, and the design's own handles `run`.
@@ -140,7 +153,7 @@ impl<R: PulsedRun + Send + Sync> DesignRun<R> {
 }
 
 /// The Python class and `simulate` function of a design driven by a pulse: `$runs` is its
-/// `PulsedRun`, and `$bake` goes from a stream and a config to the simulation and its meshed scene.
+/// `PulsedRun`, and `$bake` goes from a stream, a config and a meshed scene to the simulation.
 macro_rules! pulsed_simulation_class {
     (
         $(#[$doc:meta])*
@@ -155,18 +168,24 @@ macro_rules! pulsed_simulation_class {
 
         #[pymethods]
         impl $class {
-            /// Meshes the design and bakes it onto `stream`. Releases the GIL.
+            /// Meshes the design and bakes it onto `stream`. `scene` is meshed instead of
+            /// `config.build()`, with `mesher` instead of `config.mesher()`. Releases the GIL.
             #[new]
+            #[pyo3(signature = (stream, config, *, scene = None, mesher = None))]
             fn new(
                 py: Python<'_>,
                 stream: &$crate::gpu::PyGpuStream,
                 config: &$config,
+                scene: Option<$crate::fdtd_3d::PyContinuousScene>,
+                mesher: Option<$crate::fdtd_3d::PyMesher>,
             ) -> PyResult<Self> {
+                let scene = scene.map_or_else(|| config.build(), Ok)?;
+                let mesher = mesher.map_or_else(|| config.mesher(), Ok)?;
+                let meshed = $crate::design_run::mesh_scene(py, scene, mesher)?;
                 let (stream, config) = (stream.inner.clone(), config.inner.clone());
-                let (simulation, scene, discrete, report) = py
-                    .detach(move || $bake(stream, config))
+                let simulation = py
+                    .detach(|| $bake(stream, config, &meshed.0, meshed.1.clone(), &meshed.2))
                     .map_err($crate::design_run::runtime_err)?;
-                let meshed = (scene, discrete, report);
                 Ok(Self {
                     design: $crate::design_run::DesignRun::new(
                         py,
@@ -273,15 +292,19 @@ macro_rules! pulsed_simulation_class {
             }
         }
 
-        /// Meshes, bakes and runs a design. Releases the GIL.
+        /// Meshes, bakes and runs a design. `scene` and `mesher` replace those of `config`.
+        /// Releases the GIL.
         #[pyfunction]
+        #[pyo3(signature = (context, config, *, scene = None, mesher = None))]
         fn simulate(
             py: Python<'_>,
             context: &$crate::gpu::PyGpuContext,
             config: &$config,
+            scene: Option<$crate::fdtd_3d::PyContinuousScene>,
+            mesher: Option<$crate::fdtd_3d::PyMesher>,
         ) -> PyResult<$results> {
             let stream = $crate::gpu::PyGpuStream::new(context.inner.stream(Some($name)));
-            $class::new(py, &stream, config)?.run(py)
+            $class::new(py, &stream, config, scene, mesher)?.run(py)
         }
     };
 }

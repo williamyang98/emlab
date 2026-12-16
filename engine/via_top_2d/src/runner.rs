@@ -2,7 +2,7 @@
 //! Dedicated Web Worker) runner for [`ViaTop2dConfig`].
 
 use electrostatic_2d::{
-    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, NetId, SolveJob, SolveOutput,
+    BackgroundSolve, ContinuousScene2d, DiscreteScene2d, MeshReport2d, Meshed2d, NetId, SolveJob, SolveOutput,
 };
 
 use crate::{ViaTop2dConfig, ViaTop2dResults, ViaTopAnalytics2d};
@@ -10,6 +10,7 @@ use crate::{ViaTop2dConfig, ViaTop2dResults, ViaTopAnalytics2d};
 #[allow(clippy::type_complexity)]
 fn build_job(
     config: &ViaTop2dConfig,
+    (scene, discrete, report): Meshed2d,
 ) -> Result<
     (
         SolveJob,
@@ -21,7 +22,6 @@ fn build_job(
     ),
     String,
 > {
-    let (scene, discrete, report) = config.mesh()?;
     let gnd = scene
         .net_by_name("gnd")
         .ok_or_else(|| "via_top_2d scene missing 'gnd' net".to_owned())?;
@@ -62,7 +62,17 @@ fn build_job(
 
 /// Runs a 2D top cross-section via solve synchronously on the calling thread.
 pub fn run_sync(config: &ViaTop2dConfig) -> Result<ViaTop2dResults, String> {
-    let (job, scene, discrete, mesh, analytics, labels) = build_job(config)?;
+    run_meshed_sync(config, config.mesh()?)
+}
+
+/// [`run_sync`] for a cross-section that is already meshed, such as the one `config` builds with
+/// more shapes added to it. It must have the nets of `config.build()`.
+/// The analytical model still describes `config`.
+pub fn run_meshed_sync(
+    config: &ViaTop2dConfig,
+    meshed: Meshed2d,
+) -> Result<ViaTop2dResults, String> {
+    let (job, scene, discrete, mesh, analytics, labels) = build_job(config, meshed)?;
     let profiled = job.execute_profiled()?;
     match profiled.output {
         SolveOutput::Tem { tem, solutions } => Ok(ViaTop2dResults {
@@ -94,7 +104,8 @@ impl ViaTop2dRunner {
     where
         F: FnOnce() + Send + 'static,
     {
-        let (job, scene, discrete, mesh, analytics, field_labels) = build_job(config)?;
+        let (job, scene, discrete, mesh, analytics, field_labels) =
+            build_job(config, config.mesh()?)?;
         let handle = BackgroundSolve::spawn(job, on_done);
         Ok(Self {
             handle,

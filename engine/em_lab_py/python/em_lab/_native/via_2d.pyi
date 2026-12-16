@@ -318,8 +318,26 @@ class ViaSide2dResults:
 
 
 @overload
-def solve(config: ViaTop2dConfig) -> TemResults2d:
-    """Meshes and solves a via's cross-section. Releases the GIL."""
+def solve(
+    config: ViaTop2dConfig,
+    *,
+    scene: ContinuousScene2d | None = None,
+    mesher: Mesher2d | None = None,
+) -> TemResults2d:
+    """Meshes and solves a via's cross-section. Releases the GIL.
+
+    Pass `scene` to solve your own version of `config.build()`, with shapes added or carved away.
+    Connect added copper to one of its nets: another net would turn the via into a coupled one.
+    `mesher` replaces `config.mesher()`, for example to refine around an added shape."""
 @overload
-def solve(config: ViaSide2dConfig) -> ViaSide2dResults:
-    """Meshes and solves a via's cross-section. Releases the GIL."""
+def solve(
+    config: ViaSide2dConfig,
+    *,
+    scene: ContinuousScene2d | None = None,
+    mesher: Mesher2d | None = None,
+) -> ViaSide2dResults:
+    """Meshes and solves a via's cross-section. Releases the GIL.
+
+    Pass `scene` to solve your own version of `config.build()`, with shapes added or carved away.
+    The inductance and the DC resistance are still those of the barrel that `config` describes.
+    `mesher` replaces `config.mesher()`, for example to refine around an added shape."""

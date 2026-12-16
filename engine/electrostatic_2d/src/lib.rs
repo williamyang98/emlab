@@ -25,7 +25,9 @@ pub mod worker;
 
 pub use error::ElectrostaticError;
 pub use grid::{Axis2d, CoordSystem2d, EdgeSpec, Grid2d};
-pub use mesher::{DiscreteScene2d, Limit2d, MeshReport2d, Mesher2d, Refinement2d, Region2d};
+pub use mesher::{
+    DiscreteScene2d, Limit2d, MeshReport2d, Meshed2d, Mesher2d, Refinement2d, Region2d,
+};
 pub use problem::{OuterBoundary, Problem2d};
 pub use results::{CapacitanceMatrix, SceneSolver, TemParameters, solve_tem};
 pub use scene::{

@@ -10,7 +10,7 @@ use pyo3::{prelude::*, types::PyDict};
 use rf_math::ArrayTaper;
 
 use crate::{
-    design_run::{DesignRun, runtime_err},
+    design_run::{DesignRun, mesh_scene, runtime_err},
     fdtd_3d::{
         PyContinuousScene, PyDiscreteScene, PyFarFieldResult, PyMeshReport, PyMesher,
         PyNtffProbeHandle, PySimulation, PySourceHandle,
@@ -337,15 +337,28 @@ pub struct PyPhasedArraySimulation {
 
 #[pymethods]
 impl PyPhasedArraySimulation {
-    /// Meshes the array and bakes it onto `stream`. Releases the GIL.
+    /// Meshes the array and bakes it onto `stream`. `scene` is meshed instead of `config.build()`,
+    /// with `mesher` instead of `config.mesher()`. Releases the GIL.
     #[new]
-    fn new(py: Python<'_>, stream: &PyGpuStream, config: &PyPhasedArrayConfig) -> PyResult<Self> {
+    #[pyo3(signature = (stream, config, *, scene = None, mesher = None))]
+    fn new(
+        py: Python<'_>,
+        stream: &PyGpuStream,
+        config: &PyPhasedArrayConfig,
+        scene: Option<PyContinuousScene>,
+        mesher: Option<PyMesher>,
+    ) -> PyResult<Self> {
+        let scene = scene.map_or_else(|| config.build(), Ok)?;
+        let meshed = mesh_scene(py, scene, mesher.unwrap_or_else(|| config.mesher()))?;
         let (stream, config) = (stream.inner.clone(), config.inner.clone());
-        let (simulation, scene, discrete, report) = py
-            .detach(move || PhasedArraySimulation::from_config(stream, config))
+        let simulation = py
+            .detach(|| {
+                let (scene, discrete, report) = &meshed;
+                PhasedArraySimulation::bake(stream, config, scene, discrete.clone(), report)
+            })
             .map_err(runtime_err)?;
         Ok(Self {
-            design: DesignRun::new(py, simulation.into_parts(), (scene, discrete, report))?,
+            design: DesignRun::new(py, simulation.into_parts(), meshed)?,
         })
     }
 
@@ -543,15 +556,19 @@ impl PyPhasedArrayResults {
     }
 }
 
-/// Meshes, bakes and runs an array for the default number of cycles. Releases the GIL.
+/// Meshes, bakes and runs an array for the default number of cycles. `scene` and `mesher`
+/// replace those of `config`. Releases the GIL.
 #[pyfunction]
+#[pyo3(signature = (context, config, *, scene = None, mesher = None))]
 fn simulate(
     py: Python<'_>,
     context: &PyGpuContext,
     config: &PyPhasedArrayConfig,
+    scene: Option<PyContinuousScene>,
+    mesher: Option<PyMesher>,
 ) -> PyResult<PyPhasedArrayResults> {
     let stream = PyGpuStream::new(context.inner.stream(Some("phased_array_2d")));
-    let simulation = PyPhasedArraySimulation::new(py, &stream, config)?;
+    let simulation = PyPhasedArraySimulation::new(py, &stream, config, scene, mesher)?;
     simulation.run(py, DEFAULT_TOTAL_CYCLES, DEFAULT_RAMP_CYCLES)
 }
 

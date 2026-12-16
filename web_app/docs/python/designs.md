@@ -218,6 +218,55 @@ Two things to check before trusting a via's numbers:
 To make a TDR trace from waves you recorded yourself, use `tdr_profile` in
 [`em_lab.rf_math`](./api/rf_math.md#tdr_profile).
 
+## Customising a design
+
+A config only covers the common shapes. For anything else, take the scene it builds, change it, and hand
+it back. This puts ground copper on one side of the trace, joined to the `gnd` net:
+
+```python
+from em_lab.electrostatic_2d import Shape2d
+
+scene = trace.build()
+shapes = {scene.label_of(id): id for id in scene.shape_ids()}
+(_, bottom), (edge, top) = scene.shape(shapes["trace"]).aabb
+
+guard = Shape2d.rect((edge + 0.1 * MM, bottom), (edge + 0.6 * MM, top))
+guard_id = scene.add_conductor("gnd", guard)
+print(f"{line_2d.solve(trace, scene=scene).tem.z0_ohms:.1f} ohm")
+# 43.0 ohm
+```
+
+Every design takes a `scene` like this, in `solve`, `simulate` and the simulation classes. The 3D ones
+build a [`ContinuousScene`](./api/ec_fdtd_3d.md#continuousscene), with the ports and probes that the
+results are read from. This adds a wide patch of copper to the via's top trace:
+
+```python
+from em_lab.ec_fdtd_3d import Material, Shape
+
+board_3d = via.build()
+shapes = {board_3d.label_of(id): id for id in board_3d.shape_ids()}
+(_, y0, z), (end, y1, _) = board_3d.bounds_of(shapes["trace_top"])
+
+patch = Shape.sheet_xy(z, (end - 1.5 * MM, end - 0.5 * MM), (y0 - 0.6 * MM, y1 + 0.6 * MM))
+board_3d.add(Material.pec(), patch)
+patched = via_3d.simulate(context, via, scene=board_3d)
+before, after = (run.tdr.regions[0].min_ohms for run in (results, patched))
+print(f"entry: {before:.0f} ohm, {after:.0f} with the patch")
+# entry: 44 ohm, 33 with the patch
+```
+
+Things to watch:
+
+- **The config still matters.** The results use it for the pulse, the reference impedance, the sections
+  of the TDR path and a 2D via's inductance. Adding copper is fine, but to move a port, a trace or the
+  barrel, change the config.
+- **Small shapes need small cells.** The mesher refines around what the config describes, not around
+  what you add. Pass your own, such as `mesher=trace.mesher().refine(guard_id, 0.01 * MM)`.
+- **Keep the labels.** The ports and probes are found by name, so keep the ones `build` made.
+
+If the design's results are not the ones you want, stop using it after `build` and continue with
+[your own scene](./scenes.md): mesh it, run it and read your own probes.
+
 ## Steering an array
 
 `phased_array_2d` drives a grid of patches with a continuous sine and gives the pattern they radiate:

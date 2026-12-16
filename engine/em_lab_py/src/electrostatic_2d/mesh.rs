@@ -1,7 +1,7 @@
 //! The grid, the mesher and what it makes of a scene.
 
 use electrostatic_2d::{
-    DiscreteScene2d, EdgeSpec, Grid2d, MeshReport2d, Mesher2d, OuterBoundary, Region2d,
+    DiscreteScene2d, EdgeSpec, Grid2d, MeshReport2d, Meshed2d, Mesher2d, OuterBoundary, Region2d,
 };
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArray2, PyArrayLike1};
 use pyo3::{
@@ -135,6 +135,18 @@ fn parse_region(obj: &Bound<'_, PyAny>) -> PyResult<Region2d> {
 #[derive(Clone, PartialEq)]
 pub struct PyMesher2d {
     inner: Mesher2d,
+}
+
+impl PyMesher2d {
+    /// Meshes a design's cross-section, or the one the caller made from it.
+    pub(crate) fn mesh_design(
+        &self,
+        PyContinuousScene2d { inner: scene }: PyContinuousScene2d,
+    ) -> Result<Meshed2d, String> {
+        gpu_common::profile_scope!("electrostatic_2d::mesh");
+        let (discrete, report) = self.inner.mesh(&scene).map_err(|e| e.to_string())?;
+        Ok((scene, discrete, report))
+    }
 }
 
 impl From<Mesher2d> for PyMesher2d {

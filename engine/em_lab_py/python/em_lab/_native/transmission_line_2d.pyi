@@ -155,5 +155,14 @@ class TransmissionLine2dConfig:
     def __eq__(self, other: object, /) -> bool: ...
 
 
-def solve(config: TransmissionLine2dConfig) -> TemResults2d:
-    """Meshes and solves a line's cross-section. Releases the GIL."""
+def solve(
+    config: TransmissionLine2dConfig,
+    *,
+    scene: ContinuousScene2d | None = None,
+    mesher: Mesher2d | None = None,
+) -> TemResults2d:
+    """Meshes and solves a line's cross-section. Releases the GIL.
+
+    Pass `scene` to solve your own version of `config.build()`, with shapes added or carved away.
+    Connect added copper to one of its nets: another net would turn the line into a coupled one.
+    `mesher` replaces `config.mesher()`, for example to refine around an added shape."""

@@ -240,9 +240,15 @@ class TransmissionLineSimulation:
     """
 
     def __new__(
-        cls, stream: GpuStream, config: TransmissionLineConfig
+        cls,
+        stream: GpuStream,
+        config: TransmissionLineConfig,
+        *,
+        scene: ContinuousScene | None = None,
+        mesher: Mesher | None = None,
     ) -> TransmissionLineSimulation:
-        """Meshes the design and bakes it onto `stream`. Releases the GIL."""
+        """Meshes the design and bakes it onto `stream`. `scene` and `mesher` are as in
+        `simulate`. Releases the GIL."""
     @property
     def config(self) -> TransmissionLineConfig: ...
     @property
@@ -339,5 +345,15 @@ class TransmissionLineResults:
         """`(z0_even - z0_odd) / (z0_even + z0_odd)`."""
 
 
-def simulate(context: GpuContext, config: TransmissionLineConfig) -> TransmissionLineResults:
-    """Meshes, bakes and runs a line. Releases the GIL."""
+def simulate(
+    context: GpuContext,
+    config: TransmissionLineConfig,
+    *,
+    scene: ContinuousScene | None = None,
+    mesher: Mesher | None = None,
+) -> TransmissionLineResults:
+    """Meshes, bakes and runs a line. Releases the GIL.
+
+    Pass `scene` to simulate your own version of `config.build()`, with shapes added or carved away.
+    The results still take the pulse and the distance between the ports from `config`. `mesher` replaces `config.mesher()`, for
+    example to refine around an added shape."""

@@ -346,13 +346,22 @@ impl PyTransmissionLine2dConfig {
     }
 }
 
-/// Meshes and solves a line's cross-section. Releases the GIL.
+/// Meshes and solves a line's cross-section. `scene` is meshed instead of `config.build()`, with
+/// `mesher` instead of `config.mesher()`. Releases the GIL.
 #[pyfunction]
-fn solve(py: Python<'_>, config: &PyTransmissionLine2dConfig) -> PyResult<PyTemResults2d> {
+#[pyo3(signature = (config, *, scene = None, mesher = None))]
+fn solve(
+    py: Python<'_>,
+    config: &PyTransmissionLine2dConfig,
+    scene: Option<PyContinuousScene2d>,
+    mesher: Option<PyMesher2d>,
+) -> PyResult<PyTemResults2d> {
+    let scene = scene.map_or_else(|| config.build(), Ok)?;
+    let mesher = mesher.map_or_else(|| config.mesher(), Ok)?;
     let TransmissionLine2dResults { scene, discrete, mesh, tem, solutions, .. } = py
         .detach(|| {
             profile_scope!("transmission_line_2d::solve");
-            transmission_line_2d::run_sync(&config.inner)
+            transmission_line_2d::run_meshed_sync(&config.inner, mesher.mesh_design(scene)?)
         })
         .map_err(value_err)?;
     PyTemResults2d::new(py, scene, discrete, mesh, tem, solutions)
