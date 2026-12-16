@@ -45,6 +45,9 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 
 Each crate's own documentation (`cargo doc --open`) describes its parts in detail.
 
+How these fit together, and where new code should go, is in `web_app/docs/guide/architecture.md`
+(Architecture on the docs site). Read it before you add a crate or change what one depends on.
+
 ## Setup
 
 | You need | For |
@@ -110,6 +113,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
 ### Adding a new workbench page
 
+A page is the front end of a design, in the same crate: see the architecture guide for what a design is.
 Feature pages (`via_3d`, `phased_array_2d`, `transmission_line_3d`) follow one self-contained
 crate layout built directly on `ec_fdtd_3d`'s stable types:
 

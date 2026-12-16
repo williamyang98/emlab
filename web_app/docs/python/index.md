@@ -52,6 +52,31 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 | Any other cross-section | [`em_lab.electrostatic_2d`](./api/electrostatic_2d.md) | CPU |
 | Any other 3D geometry | [`em_lab.ec_fdtd_3d`](./api/ec_fdtd_3d.md) | GPU |
 
+## How it fits together
+
+The modules come in two layers. A **solver** module takes any geometry and gives you the fields. A
+**design** module knows one kind of structure: it draws the geometry from a config, hands it to a solver,
+and works out the results.
+
+```text
+config ──► scene ──► mesh ──► solve ──► results
+```
+
+`solve(config)` and `simulate(context, config)` do all of it. When that is not enough, take over at the
+step you want to change, and leave the rest as it is:
+
+| To change | Do this |
+| --- | --- |
+| A dimension | `config.replace(...)` |
+| The geometry | Change the scene from `config.build()` and [pass it back](./designs.md#customising-a-design) |
+| The mesh | Pass your own `mesher` in the same way |
+| What drives a 3D design, or what it records | [Run it yourself](./designs.md#running-a-design-yourself) and use its `simulation` |
+| How a result is calculated | Take the raw waves or fields from the results, with `rf_math` or NumPy |
+| The whole structure | Draw [your own scene](./scenes.md) |
+| How a design is chosen | Write a loop, such as [a search for a target](./designs.md#hitting-a-target) |
+
+[Architecture](../guide/architecture.md) explains the thinking behind this.
+
 ## Where to go next
 
 - [PCB designs](./designs.md): traces, vias and arrays from a config, sweeps, and tuning to a target.
