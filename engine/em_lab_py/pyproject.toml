@@ -1,0 +1,16 @@
+[build-system]
+requires = ["maturin>=1.7,<2.0"]
+build-backend = "maturin"
+
+[project]
+name = "em-lab"
+version = "0.1.0"
+description = "CPU and GPU accelerated electromagnetic solvers with NumPy interop and a live visualiser"
+requires-python = ">=3.10"
+dependencies = ["numpy>=1.26"]
+
+[tool.maturin]
+manifest-path = "Cargo.toml"
+python-source = "python"
+module-name = "em_lab._native"
+features = ["extension-module"]

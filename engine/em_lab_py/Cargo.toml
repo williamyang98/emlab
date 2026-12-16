@@ -1,0 +1,28 @@
+[package]
+name = "em_lab_py"
+version = "0.1.0"
+edition = "2024"
+description = "Python / NumPy bindings for the electromagnetic solvers (the em_lab package)"
+
+[lib]
+name = "_native"
+crate-type = ["cdylib", "rlib"]
+
+[features]
+default = ["ui"]
+extension-module = ["pyo3/extension-module"]
+# `em_lab.ui`: offscreen renderers and the native workbench window (egui, winit).
+ui = ["dep:remote_workbench"]
+
+[dependencies]
+cgmath = { workspace = true }
+ndarray = { workspace = true }
+num-complex = { workspace = true }
+numpy = { workspace = true }
+pollster = { workspace = true }
+pyo3 = { workspace = true }
+wgpu = { workspace = true }
+# local workspace crates
+ec_fdtd_3d = { path = "../ec_fdtd_3d" }
+gpu_common = { path = "../gpu_common" }
+remote_workbench = { path = "../remote_workbench", optional = true }

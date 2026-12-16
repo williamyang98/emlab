@@ -724,24 +724,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ec_fdtd_py"
-version = "0.1.0"
-dependencies = [
- "cgmath",
- "ec_fdtd_3d",
- "egui",
- "gpu_common",
- "ndarray",
- "num-complex",
- "numpy",
- "pollster",
- "pyo3",
- "remote_workbench",
- "visualiser_ui",
- "wgpu",
-]
-
-[[package]]
 name = "ec_fdtd_scenarios"
 version = "0.1.0"
 dependencies = [
@@ -977,6 +959,22 @@ dependencies = [
 [[package]]
 name = "electrostatic_3d"
 version = "0.1.0"
+
+[[package]]
+name = "em_lab_py"
+version = "0.1.0"
+dependencies = [
+ "cgmath",
+ "ec_fdtd_3d",
+ "gpu_common",
+ "ndarray",
+ "num-complex",
+ "numpy",
+ "pollster",
+ "pyo3",
+ "remote_workbench",
+ "wgpu",
+]
 
 [[package]]
 name = "emath"

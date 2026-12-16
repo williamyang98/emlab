@@ -1,6 +1,6 @@
 //! Dedicated native workbench host for live running EC-FDTD simulations (`remote_workbench`).
 //!
-//! Designed to be driven zero-copy by the Python bindings (`ec_fdtd_py`) or custom Rust loops
+//! Designed to be driven zero-copy by the Python bindings (`em_lab_py`) or custom Rust loops
 //! without test-suite boilerplate. Presents the standardised `[Remote View, Workbench, Profiler]`
 //! page tabs via [`page_remote::RemoteViewer`] and [`visualiser_ui::app::VisualiserUi`]:
 //! - **Remote View**: plots, tables, descriptions, info rows, and pass/fail metrics pushed by the

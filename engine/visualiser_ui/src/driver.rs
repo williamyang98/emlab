@@ -128,7 +128,7 @@ pub trait WorkbenchPage: SimSource {
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such
-/// as Python `sim.inspect()` / `sim.run_visualiser()`) retain ownership after the window closes.
+/// as Python `em_lab.ui.inspect` / `em_lab.ui.run_visualiser`) retain ownership after the window closes.
 pub enum SimulationRef<'a> {
     Owned(Box<Simulation>),
     Borrowed(&'a mut Simulation),

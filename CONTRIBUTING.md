@@ -37,7 +37,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
 | `engine/remote_workbench` | Native window host (`RemoteWindow`) for `page_remote`, used by the Python bindings |
-| `engine/ec_fdtd_py` | Python / NumPy bindings (the `ec_fdtd` package) |
+| `engine/em_lab_py` | Python / NumPy bindings (the `em_lab` package) |
 | `engine/electrostatic_3d` | Placeholder for an electrostatic solver; only draft shaders so far |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`) |
@@ -50,7 +50,7 @@ Each crate's own documentation (`cargo doc --open`) describes its parts in detai
 | You need | For |
 | --- | --- |
 | Rust 1.85+ (edition 2024) and a GPU with Vulkan, DirectX 12, Metal or OpenGL | Everything |
-| Python 3.13+ in a `venv` (the `ec_fdtd` package itself supports 3.10+) | `cargo test` (see below), the Python bindings and `proofs/` |
+| Python 3.13+ in a `venv` (the `em_lab` package itself supports 3.10+) | `cargo test` (see below), the Python bindings and `proofs/` |
 | `wasm32-unknown-unknown` target and [Trunk](https://trunkrs.dev/) | The browser build |
 | Node.js (version in `web_app/package.json`) and npm 10+ | The website and docs |
 
@@ -71,9 +71,9 @@ source venv/bin/activate
 python -m pip install -r requirements.txt
 ```
 
-Activate it before running `cargo`: `ec_fdtd_py` is a default workspace member, and its
+Activate it before running `cargo`: `em_lab_py` is a default workspace member, and its
 `pyo3` build needs a Python interpreter on `PATH`. To work without Python, add
-`--workspace --exclude ec_fdtd_py` to `cargo` commands. Run Python tools as `python -m <tool>`
+`--workspace --exclude em_lab_py` to `cargo` commands. Run Python tools as `python -m <tool>`
 so they use the venv.
 
 **Browser build.** `rustup target add wasm32-unknown-unknown` and `cargo install trunk`. It
@@ -150,25 +150,40 @@ loading screen shows the error.
 
 ## Python bindings
 
-`import ec_fdtd` loads a compiled extension, so build it into the venv first, and again after
-any Rust change in `ec_fdtd_py` or the crates it uses (`ec_fdtd_3d`, `gpu_common`,
+`import em_lab` loads a compiled extension, so build it into the venv first, and again after
+any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `gpu_common`,
 `visualiser_ui`, `page_remote`, `remote_workbench`):
 
 ```bash
-python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml            # debug
-python -m maturin develop --release --manifest-path engine/ec_fdtd_py/Cargo.toml  # for big grids
-python -m maturin build --release --manifest-path engine/ec_fdtd_py/Cargo.toml    # a wheel
+python -m maturin develop --manifest-path engine/em_lab_py/Cargo.toml            # debug
+python -m maturin develop --release --manifest-path engine/em_lab_py/Cargo.toml  # for big grids
+python -m maturin build --release --manifest-path engine/em_lab_py/Cargo.toml    # a wheel
+python -m maturin develop --no-default-features --features extension-module --manifest-path engine/em_lab_py/Cargo.toml  # without em_lab.ui
 ```
+
+| Module | What it is |
+| --- | --- |
+| `em_lab.gpu` | GPU context, command streams and events, shared by every GPU solver |
+| `em_lab.ec_fdtd_3d` | The 3D EC-FDTD solver |
+| `em_lab.rf_math` | Analytical RF formulas, pulses and S-parameter extraction |
+| `em_lab.profiler` | Named CPU/GPU profiler sessions |
+| `em_lab.testbenches` | Ready-made microstrip boards |
+| `em_lab.ui` | Offscreen renderers and the native window; needs the `ui` cargo feature (on by default) |
+
+Everything compiled lives in one extension, `em_lab._native`, with a submodule per Python module.
+To add a class, register it in its Rust module's `register`, add it to the matching
+`python/em_lab/_native/*.pyi` stub, and re-export it from the Python module.
+
 
 ```bash
-python -m pytest -v engine/ec_fdtd_py/tests
-python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
-python engine/ec_fdtd_py/examples/demo_patch_antenna.py     # see examples/ for the others
+python -m pytest -v engine/em_lab_py/tests
+python -m mypy engine/em_lab_py/python engine/em_lab_py/tests engine/em_lab_py/examples
+python engine/em_lab_py/examples/demo_patch_antenna.py     # see examples/ for the others
 ```
 
-The physics is validated in Rust; the Python tests cover the bindings, `ec_fdtd.rf` and a few
+The physics is validated in Rust; the Python tests cover the bindings, `em_lab.rf_math` and a few
 end-to-end runs. `test_window.py` opens a real window, and skips itself where it can't or when
-`EC_FDTD_SKIP_WINDOW_TESTS` is set.
+`EM_LAB_SKIP_WINDOW_TESTS` is set.
 
 ## Equations and proofs
 
@@ -223,9 +238,9 @@ cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 cargo test
 
-python -m maturin develop --manifest-path engine/ec_fdtd_py/Cargo.toml
-python -m pytest -v engine/ec_fdtd_py/tests
-python -m mypy engine/ec_fdtd_py/python engine/ec_fdtd_py/tests engine/ec_fdtd_py/examples
+python -m maturin develop --manifest-path engine/em_lab_py/Cargo.toml
+python -m pytest -v engine/em_lab_py/tests
+python -m mypy engine/em_lab_py/python engine/em_lab_py/tests engine/em_lab_py/examples
 
 python -m proofs.run_tests
 python -m mypy
