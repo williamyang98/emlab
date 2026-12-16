@@ -52,6 +52,7 @@ export default defineConfig({
           { text: "PIT-006: Trunk SRI & Linters", link: "/pitfalls/PIT-006" },
           { text: "PIT-007: FDTD Meshing & Thirds Rule", link: "/pitfalls/PIT-007" },
           { text: "PIT-008: Trunk Web Workers & Hashed WASM", link: "/pitfalls/PIT-008" },
+          { text: "PIT-009: Vulkan Validation Layer Race", link: "/pitfalls/PIT-009" },
         ],
       },
     ],

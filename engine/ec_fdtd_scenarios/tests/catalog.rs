@@ -34,9 +34,8 @@ fn run(variant: &'static dyn AnyVariant) -> Result<(), Failed> {
 
 fn main() {
     let mut args = Arguments::from_args();
-    // One scenario at a time unless `--test-threads` says otherwise. The runner's default of one
-    // thread per core has them all share one GPU device, which intermittently crashes the process
-    // with an access violation on Windows (cause not yet found).
+    // @pitfall(PIT-009): default to one thread (`--test-threads` overrides it). The Vulkan validation
+    // layer loaded by debug builds has a data race before SDK 1.3.275 that can crash parallel runs.
     args.test_threads.get_or_insert(1);
     let trials = family_variants()
         .into_iter()

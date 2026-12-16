@@ -16,3 +16,4 @@ In source code, enforcement points carry a concise inline annotation such as `//
 | [PIT-006](./PIT-006) | Build / Web | Build Trunk with `--no-sri` and ignore `public/tests/**` in ESLint to prevent SRI failures |
 | [PIT-007](./PIT-007) | Physics / Meshing | Always $\lambda_{\min}/15$ sizing and $\le 2\times$ grading; opt-in per-face $\lambda_{\max}/4$ PML clearance and Thirds Rule on 2D metal outline edges |
 | [PIT-008](./PIT-008) | Build / Web / WASM | Resolve Trunk Web Worker scripts & hashed `_bg.wasm` URLs from DOM with cache-busting and async error fallback |
+| [PIT-009](./PIT-009) | Build / Vulkan | Run the GPU `catalog` test on one thread by default: validation layers before Vulkan SDK 1.3.275 can crash multi-threaded debug runs |
