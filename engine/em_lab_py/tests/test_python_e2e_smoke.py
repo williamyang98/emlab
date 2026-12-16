@@ -17,30 +17,11 @@ import pytest
 from em_lab import ec_fdtd_3d, gpu
 from em_lab.rf_math import (
     C0_SI,
+    bipolar_gaussian_pulse,
     compute_port_spectrum,
     extract_two_port_network,
     microstrip_hammerstad_jensen,
-    recommended_gaussian_pulse,
 )
-
-
-def _pulse_steps(dt: float, f_max_hz: float) -> int:
-    """Steps the 20 dB, 5-sigma Gaussian takes to rise and fall: sized in time, so a finer mesh
-    (a smaller `dt`) never cuts it short."""
-    sigma_t = math.sqrt(2.0 * math.log(10.0)) / (2.0 * math.pi * f_max_hz)
-    return math.ceil(10.0 * sigma_t / dt) + 1
-
-
-def _bipolar_gaussian(dt: float, f_max_hz: float) -> np.ndarray:
-    """Zero-DC-mean differentiated Gaussian pulse for clean CPML decay."""
-    num_steps = _pulse_steps(dt, f_max_hz)
-    gauss = recommended_gaussian_pulse(dt=dt, f_max_hz=f_max_hz, num_steps=num_steps).astype(
-        np.float64
-    )
-    pulse = np.gradient(gauss)
-    pulse -= float(np.mean(pulse))
-    pulse /= float(np.max(np.abs(pulse)))
-    return pulse.astype(np.float32)
 
 
 async def _run_until_decayed(
@@ -168,7 +149,7 @@ def test_python_authored_2d_pec_microstrip_z0_and_decay_stop() -> None:
     separation = planes[1][0][0] - planes[0][0][0]
     assert separation == pytest.approx(p2_x - p1_x, abs=1e-9)
 
-    pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz())
+    pulse = bipolar_gaussian_pulse(sim.dt, f_max_hz=_f_max_hz())
     converged, final_db = asyncio.run(
         _run_until_decayed(sim, src, pulse, p1.handles() + p2.handles(), decay_db=-50.0)
     )
@@ -214,7 +195,7 @@ def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
         discrete, _ = _mesher(_f_max_hz()).mesh(scene)
         sim = discrete.bake_simulation(context=ctx)
         p1 = sim.line_port(port)
-        pulse = _bipolar_gaussian(sim.dt, f_max_hz=_f_max_hz())
+        pulse = bipolar_gaussian_pulse(sim.dt, f_max_hz=_f_max_hz())
         converged, _ = asyncio.run(
             _run_until_decayed(sim, sim.source(src_id), pulse, p1.handles(), decay_db=-50.0)
         )
@@ -228,10 +209,10 @@ def test_python_authored_lumped_50ohm_vs_pec_short_reflection() -> None:
     v_short, _ = run_case("short")
 
     # The runs stop on decay, so their lengths differ: pad all three to one FFT length.
-    nfft = 1 << math.ceil(math.log2(2 * max(len(v_ref), len(v_50), len(v_short))))
-    freqs, v_inc, _ = compute_port_spectrum(v_ref, np.zeros_like(v_ref), dt, nfft=nfft)
-    _, v_50_f, _ = compute_port_spectrum(v_50, np.zeros_like(v_50), dt, nfft=nfft)
-    _, v_short_f, _ = compute_port_spectrum(v_short, np.zeros_like(v_short), dt, nfft=nfft)
+    n = 2 * max(len(v_ref), len(v_50), len(v_short))
+    freqs, v_inc, _ = compute_port_spectrum(v_ref, np.zeros_like(v_ref), dt, min_nfft=n)
+    _, v_50_f, _ = compute_port_spectrum(v_50, np.zeros_like(v_50), dt, min_nfft=n)
+    _, v_short_f, _ = compute_port_spectrum(v_short, np.zeros_like(v_short), dt, min_nfft=n)
     band = (freqs >= 4e9) & (freqs <= 14e9)
 
     gamma_50 = float(np.median(np.abs((v_50_f[band] - v_inc[band]) / v_inc[band])))

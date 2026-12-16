@@ -13,6 +13,7 @@
 Run from the repository root:
     python engine/em_lab_py/examples/demo_async_stream.py
     python engine/em_lab_py/examples/demo_async_stream.py --captures 120 --width 640 --height 360
+    python engine/em_lab_py/examples/demo_async_stream.py --trace trace.json
 """
 
 from __future__ import annotations
@@ -23,11 +24,12 @@ import math
 import queue
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 from numpy.typing import NDArray
 
-from em_lab import ec_fdtd_3d, gpu, ui
+from em_lab import ec_fdtd_3d, gpu, profiler, ui
 
 # The board in metres: an FR-4 microstrip with a PEC ground and trace, meshed with 0.2 mm cells in
 # the substrate and graded up in the air above it.
@@ -341,6 +343,11 @@ def main() -> None:
     parser.add_argument("--width", type=int, default=640, help="Offscreen render width")
     parser.add_argument("--height", type=int, default=360, help="Offscreen render height")
     parser.add_argument("--max-in-flight", type=int, default=3, help="Max in-flight render readbacks")
+    parser.add_argument(
+        "--trace",
+        type=Path,
+        help="Then profile strategies 2 and 3 again, and save a Chrome trace here (open in ui.perfetto.dev)",
+    )
     args = parser.parse_args()
 
     frame_mb = math.ceil((args.width * args.height * 4) / (1024 * 1024))
@@ -403,6 +410,18 @@ def main() -> None:
         f"({args.captures / t_tot_ren:6.1f} FPS, overhead = {(t_tot_ren - t_base)*1e3/args.captures:5.2f} ms/frame, "
         f"received={n_ren}/{args.captures}, ticks={ticks_ren})"
     )
+
+    if args.trace is not None:
+        # Recording costs a little, so it is a separate run from the timings above.
+        with profiler.record("async streaming") as recording:
+            with profiler.scope("2. naive sync read_data"):
+                bench_naive_sync_full_field(ctx, args.captures, args.steps_per_capture)
+            with profiler.scope("3. async FieldStreamer"):
+                asyncio.run(
+                    bench_async_streamer(ctx, args.captures, args.steps_per_capture, consumer_delay_s=0.0)
+                )
+        recording.profile.write_chrome_trace(args.trace)
+        print(f"\n{recording.profile}\nSaved {args.trace}: open it in https://ui.perfetto.dev")
 
 
 if __name__ == "__main__":

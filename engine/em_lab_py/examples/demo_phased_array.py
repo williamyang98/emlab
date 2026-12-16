@@ -47,7 +47,7 @@ from em_lab import ec_fdtd_3d, gpu, profiler, ui
 
 #: A declared scene with the `(DiscreteScene, MeshReport)` that `Mesher.mesh` made of it.
 SceneMesh = tuple[ec_fdtd_3d.ContinuousScene, ec_fdtd_3d.DiscreteScene, ec_fdtd_3d.MeshReport]
-from em_lab.rf_math import C0_SI
+from em_lab.rf_math import C0_SI, planar_array_factor_power
 
 MetricRow = tuple[str, str, str, str, bool]
 PlotSeries = (
@@ -224,20 +224,14 @@ def analytical_array_factor_db(
     floor_db: float = -40.0,
 ) -> NDArray[np.float64]:
     """Normalized far-field Balanis Array Factor |AF(theta)| in dB."""
-    theta = np.radians(angles_deg)
     k0 = 2.0 * math.pi / LAMBDA_M
     d_m = cfg.spacing_cells * DX_M
-    beta = cfg.progressive_phase_rad
-    n_idx = np.arange(cfg.num_elements, dtype=np.float64)
-    centered = n_idx - 0.5 * (cfg.num_elements - 1)
-    weights = np.asarray(cfg.weights, dtype=np.float64)
-
-    # AF(theta) = sum_m w_m * exp(j * (k0 * y_m * sin(theta) + m * beta))
-    phase = np.outer(centered * k0 * d_m, np.sin(theta)) + np.outer(centered * beta, np.ones_like(theta))
-    af = np.abs(weights @ np.exp(1j * phase))
-    peak = float(np.max(af))
-    norm = af / max(peak, 1e-12)
-    return np.asarray(np.maximum(20.0 * np.log10(np.maximum(norm, 1e-12)), floor_db), dtype=np.float64)
+    # A row of elements along y, in the phi = 90 deg plane.
+    power = planar_array_factor_power(
+        0.0, d_m, k0, 0.0, cfg.progressive_phase_rad, [1.0], cfg.weights, np.radians(angles_deg), 0.5 * math.pi
+    )
+    norm = power / max(float(np.max(power)), 1e-24)
+    return np.asarray(np.maximum(10.0 * np.log10(np.maximum(norm, 1e-24)), floor_db), dtype=np.float64)
 
 
 def exact_finite_distance_pattern_db(

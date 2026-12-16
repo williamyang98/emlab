@@ -253,7 +253,16 @@ SELECT ts / 1e3 AS at_us, dur / 1e3 AS gap_us, name,
 FROM slice WHERE category = 'idle' ORDER BY dur DESC LIMIT 10;
 ```
 
-The profiler can also produce a trace from code: `gpu_common::profiler::chrome_trace(&batch)`.
+The profiler can also produce a trace from code: `gpu_common::profiler::chrome_trace(&batch)` in
+Rust, or `em_lab.profiler.record` in Python:
+
+```python
+with profiler.record("my run") as recording:
+    with profiler.scope("my python code"):
+        ...
+print(recording.profile)
+recording.profile.write_chrome_trace("trace.json")
+```
 
 ## A worked loop
 

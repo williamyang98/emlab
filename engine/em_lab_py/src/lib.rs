@@ -8,18 +8,18 @@
 //! - **`em_lab.ec_fdtd_3d`**: the 3D EC-FDTD solver, from `ContinuousScene` and `Mesher` to
 //!   `Simulation`, probes, ports, far field and `FieldStreamer`. Readbacks and tickets can be
 //!   awaited from `asyncio`.
-//! - **`em_lab.profiler`**: named sessions in the CPU/GPU profiler.
+//! - **`em_lab.rf_math`**: the `rf_math` crate's formulas, pulses and S-parameter extraction.
+//! - **`em_lab.profiler`**: recordings and named sessions of the CPU/GPU profiler.
 //! - **`em_lab.ui`** (the `ui` feature, on by default): offscreen renderers, the live workbench
 //!   `Window`, `inspect` and `run_visualiser`. Without the feature nothing here links `egui` or
 //!   `winit`.
-//!
-//! `em_lab.rf_math` is pure Python and has no counterpart here.
 
 mod fdtd_3d;
 mod gpu;
 mod notify;
 mod parse;
 mod profiler;
+mod rf_math;
 #[cfg(feature = "ui")]
 mod ui;
 
@@ -59,6 +59,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "gpu", gpu::register)?;
     add_submodule(m, "ec_fdtd_3d", fdtd_3d::register)?;
     add_submodule(m, "profiler", profiler::register)?;
+    add_submodule(m, "rf_math", rf_math::register)?;
     #[cfg(feature = "ui")]
     add_submodule(m, "ui", ui::register)?;
     m.add("HAS_UI", cfg!(feature = "ui"))?;

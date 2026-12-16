@@ -151,7 +151,7 @@ loading screen shows the error.
 ## Python bindings
 
 `import em_lab` loads a compiled extension, so build it into the venv first, and again after
-any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `gpu_common`,
+any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `rf_math`, `gpu_common`,
 `visualiser_ui`, `page_remote`, `remote_workbench`):
 
 ```bash
@@ -165,13 +165,13 @@ python -m maturin develop --no-default-features --features extension-module --ma
 | --- | --- |
 | `em_lab.gpu` | GPU context, command streams and events, shared by every GPU solver |
 | `em_lab.ec_fdtd_3d` | The 3D EC-FDTD solver |
-| `em_lab.rf_math` | Analytical RF formulas, pulses and S-parameter extraction |
-| `em_lab.profiler` | Named CPU/GPU profiler sessions |
+| `em_lab.rf_math` | `engine/rf_math`: analytical line, via and array formulas, pulses, TDR and S-parameters |
+| `em_lab.profiler` | Records runs: CPU scopes, GPU passes, why the GPU was idle, Chrome traces |
 | `em_lab.testbenches` | Ready-made microstrip boards |
 | `em_lab.ui` | Offscreen renderers and the native window; needs the `ui` cargo feature (on by default) |
 
 Everything compiled lives in one extension, `em_lab._native`, with a submodule per Python module.
-To add a class, register it in its Rust module's `register`, add it to the matching
+To add a class or function, register it in its Rust module's `register`, add it to the matching
 `python/em_lab/_native/*.pyi` stub, and re-export it from the Python module.
 
 

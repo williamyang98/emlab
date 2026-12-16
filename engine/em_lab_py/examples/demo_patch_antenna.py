@@ -259,11 +259,10 @@ def extract_s11_and_zin(
     band_ghz: tuple[float, float] = (6.0, 14.0),
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.complex128]]:
     """Compute broadband S11(f) [dB] and Z_in(f) [ohm] from Port 1 (V, I) traces."""
-    # Zero-pad by frequency resolution: bins are 1 / (nfft * dt) apart, so a fixed `nfft` gets
+    # Zero-pad by frequency resolution: bins are 1 / (nfft * dt) apart, so a fixed length gets
     # coarser as the mesh gets finer and can step right over the resonance.
-    min_nfft = max(len(v_t), math.ceil(1.0 / (dt * spec.s11_bin_hz)))
-    nfft = 1 << (min_nfft - 1).bit_length()
-    freqs_hz, v_f, i_f = compute_port_spectrum(v_t, i_t, dt, nfft=nfft)
+    min_nfft = math.ceil(1.0 / (dt * spec.s11_bin_hz))
+    freqs_hz, v_f, i_f = compute_port_spectrum(v_t, i_t, dt, min_nfft=min_nfft)
     freqs_ghz = freqs_hz * 1e-9
     mask = (freqs_ghz >= band_ghz[0]) & (freqs_ghz <= band_ghz[1])
 

@@ -271,7 +271,7 @@ class MicrostripTestbench:
         f_max_hz: float,
         record_stride: int = 1,
         z_ref_ohms: float | None = None,
-        nfft: int | None = None,
+        min_nfft: int = 0,
     ) -> TwoPortNetworkResult:
         """Excite Port 1 with a Gaussian pulse, run on GPU, and extract 2-port RF parameters."""
         pulse = recommended_gaussian_pulse(
@@ -300,7 +300,7 @@ class MicrostripTestbench:
             port_separation_m=self.port_separation_m,
             z_ref_ohms=z_ref_ohms,
             record_stride=record_stride,
-            nfft=nfft,
+            min_nfft=min_nfft,
         )
 
 

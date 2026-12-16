@@ -1,5 +1,33 @@
-"""Named sessions in the process-wide CPU/GPU profiler."""
+"""Recording runs with the process-wide CPU/GPU profiler.
 
-from ._native.profiler import ProfileSession, session
+    with profiler.record("my run") as recording:
+        with profiler.scope("my python code"):
+            ...
+        sim.sync()
+    print(recording.profile)
+    recording.profile.write_chrome_trace("trace.json")  # open in https://ui.perfetto.dev
+"""
 
-__all__ = ["ProfileSession", "session"]
+from ._native.profiler import (
+    GpuUsage,
+    Profile,
+    ProfileScope,
+    ProfileSession,
+    Recording,
+    ScopeStats,
+    record,
+    scope,
+    session,
+)
+
+__all__ = [
+    "GpuUsage",
+    "Profile",
+    "ProfileScope",
+    "ProfileSession",
+    "Recording",
+    "ScopeStats",
+    "record",
+    "scope",
+    "session",
+]

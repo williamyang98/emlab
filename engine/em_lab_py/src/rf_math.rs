@@ -1,0 +1,664 @@
+//! `em_lab.rf_math`: the `rf_math` crate's formulas, pulses and S-parameter extraction. No GPU.
+
+use ndarray::Zip;
+use num_complex::Complex64;
+use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArrayLike1, PyArrayLikeDyn, PyArrayMethods};
+use pyo3::{exceptions::PyValueError, prelude::*, types::PyAny};
+use rf_math::{
+    ArrayTaper, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, DiffCoaxAnalytics,
+    MicrostripAnalytics, StriplineAnalytics, TwoPortNetworkResult,
+};
+
+/// A real 1D array argument: anything `numpy.asarray` takes, converted to `float64`.
+type Reals<'py> = PyArrayLike1<'py, f64, AllowTypeChange>;
+type RealArray<'py> = Bound<'py, PyArray1<f64>>;
+type ComplexArray<'py> = Bound<'py, PyArray1<Complex64>>;
+
+fn reals(x: &Reals<'_>) -> Vec<f64> {
+    x.as_array().to_vec()
+}
+
+fn value_err(message: impl Into<String>) -> PyErr {
+    PyValueError::new_err(message.into())
+}
+
+fn require(ok: bool, message: &str) -> PyResult<()> {
+    if ok { Ok(()) } else { Err(value_err(message)) }
+}
+
+fn float_repr(value: impl Into<Option<f64>>) -> String {
+    value.into().map_or_else(|| "None".to_owned(), |v| format!("{v:?}"))
+}
+
+/// A read-only Python class with the fields of a struct of numbers.
+macro_rules! analytics_class {
+    ($(#[$doc:meta])* $class:ident, $name:literal, $inner:ident { $($field:ident: $ty:ty),* $(,)? }) => {
+        $(#[$doc])*
+        #[pyclass(name = $name, module = "em_lab.rf_math", frozen, eq, get_all)]
+        #[derive(PartialEq)]
+        pub struct $class { $($field: $ty),* }
+
+        impl From<$inner> for $class {
+            fn from(a: $inner) -> Self {
+                Self { $($field: a.$field),* }
+            }
+        }
+
+        #[pymethods]
+        impl $class {
+            fn __repr__(&self) -> String {
+                let fields = [$(format!("{}={}", stringify!($field), float_repr(self.$field))),*];
+                format!("{}({})", $name, fields.join(", "))
+            }
+        }
+    };
+}
+
+analytics_class! {
+    /// Analytical quasi-static microstrip parameters.
+    PyMicrostripAnalytics, "MicrostripAnalytics", MicrostripAnalytics {
+        z0_ohms: f64,
+        eps_eff: f64,
+        phase_velocity_m_s: f64,
+        effective_width_m: f64,
+        width_over_height: f64,
+    }
+}
+
+analytics_class! {
+    /// Analytical quasi-static parameters of an edge-coupled microstrip pair.
+    PyCoupledMicrostripAnalytics, "CoupledMicrostripAnalytics", CoupledMicrostripAnalytics {
+        z0_single_ohms: f64,
+        eps_eff_single: f64,
+        z0_even_ohms: f64,
+        z0_odd_ohms: f64,
+        z_diff_ohms: f64,
+        z_common_ohms: f64,
+        z0_geom_mean_ohms: f64,
+        coupling_k: f64,
+        coupling_db: f64,
+        eps_eff_even: f64,
+        eps_eff_odd: f64,
+        vp_even_m_s: f64,
+        vp_odd_m_s: f64,
+        modal_velocity_skew: f64,
+        width_over_height: f64,
+        gap_over_height: f64,
+    }
+}
+
+analytics_class! {
+    /// Analytical quasi-TEM stripline parameters.
+    PyStriplineAnalytics, "StriplineAnalytics", StriplineAnalytics {
+        z0_ohms: f64,
+        eps_eff: f64,
+        phase_velocity_m_s: f64,
+        total_plate_spacing_m: f64,
+    }
+}
+
+analytics_class! {
+    /// Analytical parameters of a symmetric edge-coupled stripline pair.
+    PyCoupledStriplineAnalytics, "CoupledStriplineAnalytics", CoupledStriplineAnalytics {
+        z0_even_ohms: f64,
+        z0_odd_ohms: f64,
+        z_diff_ohms: f64,
+        z_common_ohms: f64,
+        coupling_k: f64,
+        coupling_db: f64,
+        eps_eff: f64,
+        phase_velocity_m_s: f64,
+    }
+}
+
+analytics_class! {
+    /// Modal impedances of a differential via pair. The common-mode fields are `None` without
+    /// return vias.
+    PyDiffCoaxAnalytics, "DiffCoaxAnalytics", DiffCoaxAnalytics {
+        z_diff_ohms: f64,
+        z_common_ohms: Option<f64>,
+        z0_odd_ohms: f64,
+        z0_even_ohms: Option<f64>,
+        coupling_k: Option<f64>,
+    }
+}
+
+// Transmission lines ---------------------------------------------------------------------------
+
+#[pyfunction]
+#[pyo3(signature = (width_m, height_m, epsilon_r, thickness_m = 0.0))]
+fn microstrip_hammerstad_jensen(
+    width_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> PyResult<PyMicrostripAnalytics> {
+    rf_math::microstrip_hammerstad_jensen(width_m, height_m, epsilon_r, thickness_m)
+        .map(Into::into)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (width_m, height_m, epsilon_r, thickness_m = 0.0))]
+fn microstrip_wheeler(
+    width_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> PyResult<PyMicrostripAnalytics> {
+    rf_math::microstrip_wheeler(width_m, height_m, epsilon_r, thickness_m)
+        .map(Into::into)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (z0_ohms, height_m, epsilon_r, thickness_m = 0.0))]
+fn microstrip_width_for_z0(
+    z0_ohms: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> PyResult<f64> {
+    rf_math::microstrip_width_for_z0(z0_ohms, height_m, epsilon_r, thickness_m).map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (width_m, gap_m, height_m, epsilon_r, thickness_m = 0.0))]
+fn coupled_microstrip_kirschning_jansen(
+    width_m: f64,
+    gap_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> PyResult<PyCoupledMicrostripAnalytics> {
+    rf_math::coupled_microstrip_kirschning_jensen(width_m, gap_m, height_m, epsilon_r, thickness_m)
+        .map(Into::into)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (z_diff_ohms, gap_m, height_m, epsilon_r, thickness_m = 0.0))]
+fn coupled_microstrip_width_for_zdiff(
+    z_diff_ohms: f64,
+    gap_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> PyResult<f64> {
+    rf_math::coupled_microstrip_width_for_zdiff(z_diff_ohms, gap_m, height_m, epsilon_r, thickness_m)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (width_m, height_below_m, er_below, height_above_m, er_above, thickness_m = 0.0))]
+fn stripline_cohn(
+    width_m: f64,
+    height_below_m: f64,
+    er_below: f64,
+    height_above_m: f64,
+    er_above: f64,
+    thickness_m: f64,
+) -> PyResult<PyStriplineAnalytics> {
+    rf_math::stripline_cohn(width_m, height_below_m, er_below, height_above_m, er_above, thickness_m)
+        .map(Into::into)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (width_m, gap_m, plate_spacing_m, epsilon_r, thickness_m = 0.0))]
+fn coupled_stripline_cohn(
+    width_m: f64,
+    gap_m: f64,
+    plate_spacing_m: f64,
+    epsilon_r: f64,
+    thickness_m: f64,
+) -> PyResult<PyCoupledStriplineAnalytics> {
+    rf_math::coupled_stripline_cohn(width_m, gap_m, plate_spacing_m, epsilon_r, thickness_m)
+        .map(Into::into)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (width_m, height_m, epsilon_r = 1.0, mu_r = 1.0))]
+fn parallel_plate_impedance(
+    width_m: f64,
+    height_m: f64,
+    epsilon_r: f64,
+    mu_r: f64,
+) -> PyResult<f64> {
+    rf_math::parallel_plate_impedance(width_m, height_m, epsilon_r, mu_r).map_err(value_err)
+}
+
+// Vias -----------------------------------------------------------------------------------------
+
+#[pyfunction]
+fn coax_cage_impedance(
+    barrel_radius_m: f64,
+    cage_radius_m: f64,
+    rod_radius_m: f64,
+    rods: usize,
+    epsilon_r: f64,
+) -> PyResult<f64> {
+    rf_math::coax_cage_impedance(barrel_radius_m, cage_radius_m, rod_radius_m, rods, epsilon_r)
+        .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (barrel_radius_m, cage_radius_m, rod_radius_m, rods, epsilon_r, points = 48))]
+fn coax_cage_impedance_2d(
+    py: Python<'_>,
+    barrel_radius_m: f64,
+    cage_radius_m: f64,
+    rod_radius_m: f64,
+    rods: usize,
+    epsilon_r: f64,
+    points: usize,
+) -> PyResult<f64> {
+    py.detach(|| {
+        rf_math::coax_cage_impedance_2d(
+            barrel_radius_m,
+            cage_radius_m,
+            rod_radius_m,
+            rods,
+            epsilon_r,
+            points,
+        )
+    })
+    .map_err(value_err)
+}
+
+#[pyfunction]
+#[pyo3(signature = (barrel_radius_m, via_pitch_m, rod_positions, rod_radius_m, epsilon_r, points = 48))]
+fn diff_coax_cage_impedance_2d(
+    py: Python<'_>,
+    barrel_radius_m: f64,
+    via_pitch_m: f64,
+    rod_positions: Vec<(f64, f64)>,
+    rod_radius_m: f64,
+    epsilon_r: f64,
+    points: usize,
+) -> PyResult<PyDiffCoaxAnalytics> {
+    py.detach(|| {
+        rf_math::diff_coax_cage_impedance_2d(
+            barrel_radius_m,
+            via_pitch_m,
+            &rod_positions,
+            rod_radius_m,
+            epsilon_r,
+            points,
+        )
+    })
+    .map(Into::into)
+    .map_err(value_err)
+}
+
+// Pulses ---------------------------------------------------------------------------------------
+
+fn check_pulse(dt: f64, f_max_hz: f64) -> PyResult<()> {
+    require(dt > 0.0 && f_max_hz > 0.0, "dt and f_max_hz must be positive")
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    dt,
+    f_max_hz,
+    num_steps,
+    amplitude = 1.0,
+    attenuation_db_at_fmax = 20.0,
+    delay_sigmas = 5.0
+))]
+fn recommended_gaussian_pulse<'py>(
+    py: Python<'py>,
+    dt: f64,
+    f_max_hz: f64,
+    num_steps: usize,
+    amplitude: f64,
+    attenuation_db_at_fmax: f64,
+    delay_sigmas: f64,
+) -> PyResult<Bound<'py, PyArray1<f32>>> {
+    check_pulse(dt, f_max_hz)?;
+    Ok(rf_math::recommended_gaussian_pulse(
+        dt,
+        f_max_hz,
+        num_steps,
+        amplitude,
+        attenuation_db_at_fmax,
+        delay_sigmas,
+    )
+    .into_pyarray(py))
+}
+
+#[pyfunction]
+#[pyo3(signature = (dt, f_max_hz, attenuation_db_at_fmax = 20.0, delay_sigmas = 5.0))]
+fn gaussian_pulse_steps(
+    dt: f64,
+    f_max_hz: f64,
+    attenuation_db_at_fmax: f64,
+    delay_sigmas: f64,
+) -> PyResult<usize> {
+    check_pulse(dt, f_max_hz)?;
+    Ok(rf_math::gaussian_pulse_steps(dt, f_max_hz, attenuation_db_at_fmax, delay_sigmas))
+}
+
+#[pyfunction]
+#[pyo3(signature = (dt, f_max_hz, num_steps = None))]
+fn bipolar_gaussian_pulse(
+    py: Python<'_>,
+    dt: f64,
+    f_max_hz: f64,
+    num_steps: Option<usize>,
+) -> PyResult<Bound<'_, PyArray1<f32>>> {
+    check_pulse(dt, f_max_hz)?;
+    Ok(match num_steps {
+        Some(n) => rf_math::bipolar_gaussian_pulse(dt, f_max_hz, n),
+        None => rf_math::bipolar_gaussian_pulse_timed(dt, f_max_hz),
+    }
+    .into_pyarray(py))
+}
+
+// Port spectra and S-parameters ----------------------------------------------------------------
+
+fn check_traces(traces: &[&Vec<f64>], dt: f64, record_stride: usize) -> PyResult<()> {
+    let n = traces[0].len();
+    require(
+        n > 0 && traces.iter().all(|t| t.len() == n),
+        "the port traces must be non-empty and the same length",
+    )?;
+    require(dt > 0.0, "dt must be positive")?;
+    require(record_stride >= 1, "record_stride must be >= 1")
+}
+
+#[pyfunction]
+#[pyo3(signature = (v_t, i_t, dt, record_stride = 1, min_nfft = 0))]
+fn compute_port_spectrum<'py>(
+    py: Python<'py>,
+    v_t: Reals<'py>,
+    i_t: Reals<'py>,
+    dt: f64,
+    record_stride: usize,
+    min_nfft: usize,
+) -> PyResult<(RealArray<'py>, ComplexArray<'py>, ComplexArray<'py>)> {
+    let (v, i) = (reals(&v_t), reals(&i_t));
+    check_traces(&[&v, &i], dt, record_stride)?;
+    let (f, v_f, i_f) =
+        py.detach(|| rf_math::compute_port_spectrum(&v, &i, dt, record_stride, min_nfft));
+    Ok((f.into_pyarray(py), v_f.into_pyarray(py), i_f.into_pyarray(py)))
+}
+
+/// Frequency-domain line parameters and S-parameters between two ports. Every access to an array
+/// returns a new copy.
+#[pyclass(name = "TwoPortNetworkResult", module = "em_lab.rf_math", frozen)]
+pub struct PyTwoPortNetworkResult {
+    inner: TwoPortNetworkResult,
+}
+
+/// The class's getters, one per array of [`TwoPortNetworkResult`].
+macro_rules! two_port_getters {
+    ($($field:ident: $ty:ty),* $(,)?) => {
+        #[pymethods]
+        impl PyTwoPortNetworkResult {
+            $(
+                #[getter]
+                fn $field<'py>(&self, py: Python<'py>) -> Bound<'py, PyArray1<$ty>> {
+                    self.inner.$field.clone().into_pyarray(py)
+                }
+            )*
+
+            #[getter]
+            fn z_ref_ohms(&self) -> f64 {
+                self.inner.z_ref_ohms
+            }
+
+            fn __repr__(&self) -> String {
+                format!(
+                    "TwoPortNetworkResult({} frequencies, z_ref_ohms={:?})",
+                    self.inner.freqs_hz.len(),
+                    self.inner.z_ref_ohms
+                )
+            }
+        }
+    };
+}
+
+two_port_getters! {
+    freqs_hz: f64,
+    z0_port1: Complex64,
+    z0_port2: Complex64,
+    eps_eff: f64,
+    s11: Complex64,
+    s21: Complex64,
+    v1_f: Complex64,
+    i1_f: Complex64,
+    v2_f: Complex64,
+    i2_f: Complex64,
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    v1_t,
+    i1_t,
+    v2_t,
+    i2_t,
+    dt,
+    port_separation_m,
+    z_ref_ohms = None,
+    record_stride = 1,
+    min_nfft = 0
+))]
+#[allow(clippy::too_many_arguments)]
+fn extract_two_port_network(
+    py: Python<'_>,
+    v1_t: Reals<'_>,
+    i1_t: Reals<'_>,
+    v2_t: Reals<'_>,
+    i2_t: Reals<'_>,
+    dt: f64,
+    port_separation_m: f64,
+    z_ref_ohms: Option<f64>,
+    record_stride: usize,
+    min_nfft: usize,
+) -> PyResult<PyTwoPortNetworkResult> {
+    let [v1, i1, v2, i2] = [&v1_t, &i1_t, &v2_t, &i2_t].map(reals);
+    check_traces(&[&v1, &i1, &v2, &i2], dt, record_stride)?;
+    require(port_separation_m > 0.0, "port_separation_m must be positive")?;
+    require(z_ref_ohms.is_none_or(|z| z > 0.0), "z_ref_ohms must be positive")?;
+    let inner = py.detach(|| {
+        rf_math::extract_two_port_network(
+            &v1,
+            &i1,
+            &v2,
+            &i2,
+            dt,
+            port_separation_m,
+            z_ref_ohms,
+            record_stride,
+            min_nfft,
+        )
+    });
+    Ok(PyTwoPortNetworkResult { inner })
+}
+
+#[pyfunction]
+fn extract_thru_deembedded_sparams<'py>(
+    py: Python<'py>,
+    dut: &PyTwoPortNetworkResult,
+    thru: &PyTwoPortNetworkResult,
+) -> PyResult<(ComplexArray<'py>, ComplexArray<'py>)> {
+    require(
+        dut.inner.freqs_hz == thru.inner.freqs_hz,
+        "dut and thru must share the same frequencies",
+    )?;
+    let (s11, s21) = rf_math::extract_thru_deembedded_sparams(&dut.inner, &thru.inner);
+    Ok((s11.into_pyarray(py), s21.into_pyarray(py)))
+}
+
+#[pyfunction]
+#[pyo3(signature = (
+    freqs_hz,
+    z_port,
+    z_section,
+    eps_eff_section,
+    length_m,
+    feed_length_m = 0.0,
+    eps_eff_feed = None
+))]
+#[allow(clippy::too_many_arguments)]
+fn cascaded_line_sparams<'py>(
+    py: Python<'py>,
+    freqs_hz: Reals<'py>,
+    z_port: f64,
+    z_section: f64,
+    eps_eff_section: f64,
+    length_m: f64,
+    feed_length_m: f64,
+    eps_eff_feed: Option<f64>,
+) -> (ComplexArray<'py>, ComplexArray<'py>) {
+    let (s11, s21) = rf_math::cascaded_line_sparams(
+        &reals(&freqs_hz),
+        z_port,
+        z_section,
+        eps_eff_section,
+        length_m,
+        feed_length_m,
+        eps_eff_feed,
+    );
+    (s11.into_pyarray(py), s21.into_pyarray(py))
+}
+
+#[pyfunction]
+#[pyo3(signature = (incident, reflected, z_ref_ohms = 50.0))]
+fn tdr_step_impedance<'py>(
+    py: Python<'py>,
+    incident: Reals<'py>,
+    reflected: Reals<'py>,
+    z_ref_ohms: f64,
+) -> PyResult<(RealArray<'py>, RealArray<'py>)> {
+    let (a, b) = (reals(&incident), reals(&reflected));
+    require(
+        !a.is_empty() && a.len() == b.len(),
+        "incident and reflected must be non-empty and the same length",
+    )?;
+    let (rho, z) = rf_math::tdr_step_impedance(&a, &b, z_ref_ohms);
+    Ok((rho.into_pyarray(py), z.into_pyarray(py)))
+}
+
+// Antenna arrays -------------------------------------------------------------------------------
+
+#[pyfunction]
+#[pyo3(signature = (n, taper = "uniform"))]
+fn array_taper_weights<'py>(py: Python<'py>, n: usize, taper: &str) -> PyResult<RealArray<'py>> {
+    require(n >= 1, "n must be >= 1")?;
+    let taper = match taper.to_ascii_lowercase().as_str() {
+        "uniform" => ArrayTaper::Uniform,
+        "binomial" => ArrayTaper::Binomial,
+        other => {
+            return Err(value_err(format!(
+                "Invalid taper '{other}': expected 'uniform' or 'binomial'"
+            )));
+        }
+    };
+    Ok(rf_math::array_taper_weights(n, taper).into_pyarray(py))
+}
+
+#[pyfunction]
+fn planar_array_progressive_phases(
+    k0: f64,
+    dx_m: f64,
+    dy_m: f64,
+    theta_0_rad: f64,
+    phi_0_rad: f64,
+) -> (f64, f64) {
+    rf_math::planar_array_progressive_phases(k0, dx_m, dy_m, theta_0_rad, phi_0_rad)
+}
+
+/// `f(theta, phi)` over two angle arrays broadcast together, or as a `float` for two numbers.
+fn over_angles<'py>(
+    py: Python<'py>,
+    theta_rad: &Bound<'py, PyAny>,
+    phi_rad: &Bound<'py, PyAny>,
+    f: impl Fn(f64, f64) -> f64,
+) -> PyResult<Bound<'py, PyAny>> {
+    type Reals<'py> = PyArrayLikeDyn<'py, f64, AllowTypeChange>;
+    let (theta, phi): (Reals<'py>, Reals<'py>) = py
+        .import("numpy")?
+        .call_method1("broadcast_arrays", (theta_rad, phi_rad))?
+        .extract()?;
+    let out = Zip::from(theta.as_array())
+        .and(phi.as_array())
+        .map_collect(|&t, &p| f(t, p));
+    if out.ndim() == 0 {
+        return Ok(out.sum().into_pyobject(py)?.into_any());
+    }
+    Ok(out.into_pyarray(py).to_dyn().clone().into_any())
+}
+
+#[pyfunction]
+#[allow(clippy::too_many_arguments)]
+fn planar_array_factor_power<'py>(
+    py: Python<'py>,
+    dx_m: f64,
+    dy_m: f64,
+    k0: f64,
+    beta_x: f64,
+    beta_y: f64,
+    weights_x: Reals<'py>,
+    weights_y: Reals<'py>,
+    theta_rad: &Bound<'py, PyAny>,
+    phi_rad: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    let (wx, wy) = (reals(&weights_x), reals(&weights_y));
+    over_angles(py, theta_rad, phi_rad, |theta, phi| {
+        rf_math::planar_array_factor_power(dx_m, dy_m, k0, beta_x, beta_y, &wx, &wy, theta, phi)
+    })
+}
+
+#[pyfunction]
+fn rectangular_patch_element_factor_power<'py>(
+    py: Python<'py>,
+    length_m: f64,
+    width_m: f64,
+    k0: f64,
+    theta_rad: &Bound<'py, PyAny>,
+    phi_rad: &Bound<'py, PyAny>,
+) -> PyResult<Bound<'py, PyAny>> {
+    over_angles(py, theta_rad, phi_rad, |theta, phi| {
+        rf_math::rectangular_patch_element_factor_power(length_m, width_m, k0, theta, phi)
+    })
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add("EPSILON_0_SI", rf_math::EPSILON_0_SI)?;
+    m.add("MU_0_SI", rf_math::MU_0_SI)?;
+    m.add("C0_SI", rf_math::C0_SI)?;
+    m.add("ETA_0_SI", rf_math::ETA_0_SI)?;
+    m.add_class::<PyMicrostripAnalytics>()?;
+    m.add_class::<PyCoupledMicrostripAnalytics>()?;
+    m.add_class::<PyStriplineAnalytics>()?;
+    m.add_class::<PyCoupledStriplineAnalytics>()?;
+    m.add_class::<PyDiffCoaxAnalytics>()?;
+    m.add_class::<PyTwoPortNetworkResult>()?;
+    m.add_function(wrap_pyfunction!(microstrip_hammerstad_jensen, m)?)?;
+    m.add_function(wrap_pyfunction!(microstrip_wheeler, m)?)?;
+    m.add_function(wrap_pyfunction!(microstrip_width_for_z0, m)?)?;
+    m.add_function(wrap_pyfunction!(coupled_microstrip_kirschning_jansen, m)?)?;
+    m.add_function(wrap_pyfunction!(coupled_microstrip_width_for_zdiff, m)?)?;
+    m.add_function(wrap_pyfunction!(stripline_cohn, m)?)?;
+    m.add_function(wrap_pyfunction!(coupled_stripline_cohn, m)?)?;
+    m.add_function(wrap_pyfunction!(parallel_plate_impedance, m)?)?;
+    m.add_function(wrap_pyfunction!(coax_cage_impedance, m)?)?;
+    m.add_function(wrap_pyfunction!(coax_cage_impedance_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(diff_coax_cage_impedance_2d, m)?)?;
+    m.add_function(wrap_pyfunction!(recommended_gaussian_pulse, m)?)?;
+    m.add_function(wrap_pyfunction!(gaussian_pulse_steps, m)?)?;
+    m.add_function(wrap_pyfunction!(bipolar_gaussian_pulse, m)?)?;
+    m.add_function(wrap_pyfunction!(compute_port_spectrum, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_two_port_network, m)?)?;
+    m.add_function(wrap_pyfunction!(extract_thru_deembedded_sparams, m)?)?;
+    m.add_function(wrap_pyfunction!(cascaded_line_sparams, m)?)?;
+    m.add_function(wrap_pyfunction!(tdr_step_impedance, m)?)?;
+    m.add_function(wrap_pyfunction!(array_taper_weights, m)?)?;
+    m.add_function(wrap_pyfunction!(planar_array_progressive_phases, m)?)?;
+    m.add_function(wrap_pyfunction!(planar_array_factor_power, m)?)?;
+    m.add_function(wrap_pyfunction!(rectangular_patch_element_factor_power, m)?)?;
+    Ok(())
+}

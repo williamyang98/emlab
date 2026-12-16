@@ -973,6 +973,7 @@ dependencies = [
  "pollster",
  "pyo3",
  "remote_workbench",
+ "rf_math",
  "wgpu",
 ]
 
