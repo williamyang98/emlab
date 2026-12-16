@@ -33,7 +33,11 @@ fn run(variant: &'static dyn AnyVariant) -> Result<(), Failed> {
 }
 
 fn main() {
-    let args = Arguments::from_args();
+    let mut args = Arguments::from_args();
+    // One scenario at a time unless `--test-threads` says otherwise. The runner's default of one
+    // thread per core has them all share one GPU device, which intermittently crashes the process
+    // with an access violation on Windows (cause not yet found).
+    args.test_threads.get_or_insert(1);
     let trials = family_variants()
         .into_iter()
         .map(|v| Trial::test(v.slug(), move || run(v)))
