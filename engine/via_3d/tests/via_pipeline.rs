@@ -438,10 +438,11 @@ async fn optimiser_matches_the_single_ended_preset_on_fdtd() {
     let opt = optimise_via_fdtd(&ctx, &cfg, spec).await.unwrap();
 
     assert_eq!(*opt.status(), ViaOptimiseStatus::Converged);
-    assert!(opt.points().len() <= 7, "{} runs", opt.points().len());
+    assert!(opt.points().len() <= 8, "{} runs", opt.points().len());
+    assert_eq!(opt.original(), &cfg);
     let (first, best) = (&opt.points()[0].metrics, &opt.best().unwrap().metrics);
     assert!((best.microstrip_ohms - 50.0).abs() < 0.5, "{best:?}");
-    // Warm start ~4 ohm, best ~1.5 ohm RMS; S11 improves from about -20 to -28 dB.
+    // Original ~4 ohm, best ~1.5 ohm RMS; S11 improves from about -20 to -28 dB.
     assert!(best.score_ohms < 2.0, "{best:?}");
     assert!(best.score_ohms < 0.5 * first.score_ohms, "{first:?} -> {best:?}");
     assert!(

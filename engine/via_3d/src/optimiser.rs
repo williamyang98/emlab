@@ -9,7 +9,8 @@
 //!   Gauss–Newton on `Z(t) - Z_target` across the via. The transitions are shorter than the TDR
 //!   edge, so they overlap the core in time and are only separable through the curve's shape.
 //!
-//! Runs: warm start (2D core solve) → one probe per body parameter, stepped in the direction that
+//! Runs: the original design, as the reference everything is compared with → warm start (2D core
+//! solve), unless that is the same design → one probe per body parameter, stepped in the direction that
 //! should help → Gauss–Newton steps with Broyden updates → optional finer-mesh confirmation.
 
 use std::f64::consts::PI;
@@ -60,7 +61,7 @@ pub struct ViaOptimiseSpec {
     pub feed: Option<ViaOptimiseVar>,
     /// Via body parameters to fit.
     pub body: Vec<ViaOptimiseVar>,
-    /// FDTD run budget, not counting the confirmation run.
+    /// Budget of tuning runs, not counting the original design and the confirmation run.
     pub max_runs: usize,
     /// Re-runs the best design once at this cell size (metres).
     pub confirm_resolution_m: Option<f64>,
@@ -154,6 +155,9 @@ fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchPara
 /// Why a run was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViaOptimiseStage {
+    /// The design the optimiser was started from, unchanged.
+    Original,
+    /// The original with its traces and core matched by the 2D models.
     WarmStart,
     Probe(ViaSearchParam),
     Refine,
@@ -164,6 +168,7 @@ pub enum ViaOptimiseStage {
 impl ViaOptimiseStage {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Original => "Original",
             Self::WarmStart => "Warm start",
             Self::Probe(ViaSearchParam::CageRadius) => "Probe cage",
             Self::Probe(ViaSearchParam::ViaPitch) => "Probe pitch",
@@ -189,6 +194,8 @@ pub struct ViaOptimiseMetrics {
     pub via_peak_ohms: f64,
     /// Highest `|S11|` (dB) below [`s11_limit_ghz`].
     pub worst_s11_db: Option<f64>,
+    /// Lowest `|S21|` (dB) below [`s11_limit_ghz`].
+    pub worst_s21_db: Option<f64>,
     /// What the optimiser minimises: RMS error of the via and the microstrip combined.
     pub score_ohms: f64,
 }
@@ -202,6 +209,22 @@ pub struct ViaOptimisePoint {
     pub results: ViaResults,
 }
 
+/// What a run meant for the search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaOptimiseOutcome {
+    /// The original design, which the other runs are compared with.
+    Reference,
+    /// Scored better than every design before it.
+    NewBest,
+    /// Scored no better than the best design before it.
+    NoGain,
+    /// Repeated the best design on a finer mesh; its score does not compete.
+    MeshCheck,
+}
+
+/// Smallest `|S11|` advantage (dB) worth pointing out: less is within remeshing noise.
+const S11_MARGIN_DB: f64 = 0.5;
+
 /// Progress of a [`ViaOptimiser`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ViaOptimiseStatus {
@@ -213,7 +236,7 @@ pub enum ViaOptimiseStatus {
     Failed(String),
 }
 
-/// Upper frequency (GHz) of [`ViaOptimiseMetrics::worst_s11_db`]: half of the lower of `f_max`
+/// Upper frequency (GHz) of the worst-case S-parameters in [`ViaOptimiseMetrics`]: half of the lower of `f_max`
 /// and the core's parallel-plate cutoff, above which plane resonances dominate `S11`.
 pub fn s11_limit_ghz(config: &ViaConfig) -> f64 {
     0.5e-9 * config.f_max_hz.min(config.core_cutoff_hz())
@@ -326,6 +349,10 @@ fn measure(
                 .sparams
                 .as_ref()
                 .and_then(|s| s.worst_s11_db_below(s11_limit_ghz(config))),
+            worst_s21_db: results
+                .sparams
+                .as_ref()
+                .and_then(|s| s.worst_s21_db_below(s11_limit_ghz(config))),
             score_ohms: via_rms_ohms.hypot(line_error),
         },
         residual,
@@ -394,9 +421,15 @@ pub struct ViaOptimiser {
     points: Vec<ViaOptimisePoint>,
     fits: Vec<Fit>,
     pending: Option<(ViaOptimiseStage, ViaConfig)>,
+    /// The starting design as given, before its trace width was pinned.
+    original: ViaConfig,
+    /// Warm start still to be run; `None` when the original already is that design.
+    warm: Option<ViaConfig>,
     /// Index of the run the pending candidate steps away from.
     origin: usize,
     best: Option<usize>,
+    /// `best` as it stood after each run.
+    best_history: Vec<Option<usize>>,
     /// `d(residual) / d(relative change)` per body parameter; filled in by the probes.
     jacobian: Vec<Vec<f64>>,
     trust: f64,
@@ -408,7 +441,9 @@ pub struct ViaOptimiser {
 }
 
 impl ViaOptimiser {
-    /// Validates `spec` and prepares the warm start from `base`, without simulating anything.
+    /// Validates `spec` and prepares the runs of `base` and its warm start, without simulating
+    /// anything. The first candidate is `base` itself, so results already at hand can be
+    /// [recorded](Self::record) straight away.
     pub fn new(base: &ViaConfig, spec: ViaOptimiseSpec) -> Result<Self, String> {
         if !spec.target_ohms.is_finite() || spec.target_ohms <= 0.0 {
             return Err("target impedance must be finite and positive".to_owned());
@@ -444,17 +479,22 @@ impl ViaOptimiser {
         base.validate()?;
 
         // Pin the width first, or an automatic one would be re-solved as the gap moves.
-        let mut start = base.clone();
+        let mut original = base.clone();
+        original.port_ohms = spec.target_ohms;
+        let mut start = original.clone();
         start.trace_width = TraceWidth::FixedM(base.resolved_trace_width_m()?);
-        start.port_ohms = spec.target_ohms;
+        let reference = start.clone();
 
         let mut this = Self {
             spec,
             points: Vec::new(),
             fits: Vec::new(),
             pending: None,
+            original,
+            warm: None,
             origin: 0,
             best: None,
+            best_history: Vec::new(),
             jacobian: Vec::new(),
             trust: MAX_STEP,
             stalls: 0,
@@ -481,7 +521,14 @@ impl ViaOptimiser {
         // valid guess.
         let warm = if warm.validate().is_ok() { warm } else { start };
         warm.validate()?;
-        this.pending = Some((ViaOptimiseStage::WarmStart, warm));
+        let moved = this.spec.feed.iter().chain(&this.spec.body).any(|v| {
+            match (v.param.get(&reference), v.param.get(&warm)) {
+                (Some(from), Some(to)) => (to / from - 1.0).abs() >= MIN_STEP,
+                _ => true,
+            }
+        });
+        this.warm = moved.then_some(warm);
+        this.pending = Some((ViaOptimiseStage::Original, reference));
         Ok(this)
     }
 
@@ -509,6 +556,60 @@ impl ViaOptimiser {
 
     pub fn best(&self) -> Option<&ViaOptimisePoint> {
         self.points.get(self.best?)
+    }
+
+    /// The best design known once run `index` was done.
+    pub fn best_after(&self, index: usize) -> Option<usize> {
+        *self.best_history.get(index)?
+    }
+
+    /// The best design run `index` had to beat.
+    pub fn best_before(&self, index: usize) -> Option<usize> {
+        self.best_after(index.checked_sub(1)?)
+    }
+
+    pub fn outcome(&self, index: usize) -> Option<ViaOptimiseOutcome> {
+        Some(match self.points.get(index)?.stage {
+            ViaOptimiseStage::Original => ViaOptimiseOutcome::Reference,
+            ViaOptimiseStage::Confirm => ViaOptimiseOutcome::MeshCheck,
+            _ if self.best_after(index) == Some(index) => ViaOptimiseOutcome::NewBest,
+            _ => ViaOptimiseOutcome::NoGain,
+        })
+    }
+
+    /// The tuned run whose worst `|S11|` clearly beats the best design's, if any: the optimiser
+    /// only minimises the TDR error, so the two can disagree.
+    pub fn better_s11_run(&self) -> Option<usize> {
+        let limit = self.best()?.metrics.worst_s11_db? - S11_MARGIN_DB;
+        let tuned = |i: &usize| {
+            let outcome = self.outcome(*i);
+            matches!(
+                outcome,
+                Some(ViaOptimiseOutcome::NewBest | ViaOptimiseOutcome::NoGain)
+            )
+        };
+        (0..self.points.len())
+            .filter(tuned)
+            .filter_map(|i| Some((i, self.points[i].metrics.worst_s11_db?)))
+            .filter(|&(_, s11)| s11 < limit)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+
+    /// The design the optimiser was started from, with the target as its port impedance.
+    pub fn original(&self) -> &ViaConfig {
+        &self.original
+    }
+
+    /// The design of run `index` as the user would adopt it: the original exactly as it was
+    /// drawn, and a confirmation run on the mesh of the design it confirms.
+    pub fn design(&self, index: usize) -> Option<&ViaConfig> {
+        let point = self.points.get(index)?;
+        match point.stage {
+            ViaOptimiseStage::Original => Some(&self.original),
+            ViaOptimiseStage::Confirm => self.best().map(|best| &best.config),
+            _ => Some(&point.config),
+        }
     }
 
     /// What the user should know before adopting the best design: parameters that ended on a
@@ -556,7 +657,8 @@ impl ViaOptimiser {
             && now > before + 1.0
         {
             out.push(format!(
-                "Worst S11 rose from {before:.1} to {now:.1} dB although the TDR match improved"
+                "Worst S11 is {now:.1} dB, up from {before:.1} dB in the original design, although \
+                 the TDR match improved"
             ));
         }
         out
@@ -605,6 +707,7 @@ impl ViaOptimiser {
             results,
         });
         if stage == ViaOptimiseStage::Confirm {
+            self.best_history.push(self.best);
             self.finish(self.after_confirm.clone());
             return &self.status;
         }
@@ -612,9 +715,14 @@ impl ViaOptimiser {
             residual,
             x: self.body_values(&self.points[index].config),
         });
-        let improved = self
-            .best
-            .is_none_or(|b| score < self.points[b].metrics.score_ohms);
+        // An original outside the allowed ranges is a reference only, not a design to return.
+        let eligible = stage != ViaOptimiseStage::Original
+            || self.warm.is_none()
+            || self.within_bounds(&self.points[index].config);
+        let improved = eligible
+            && self
+                .best
+                .is_none_or(|b| score < self.points[b].metrics.score_ohms);
 
         match stage {
             ViaOptimiseStage::Probe(_) => {
@@ -639,13 +747,18 @@ impl ViaOptimiser {
                     self.trust = 0.5 * step.iter().fold(0.0f64, |m, u| m.max(u.abs()));
                 }
             }
-            ViaOptimiseStage::WarmStart | ViaOptimiseStage::Confirm => {}
+            ViaOptimiseStage::Original
+            | ViaOptimiseStage::WarmStart
+            | ViaOptimiseStage::Confirm => {}
         }
         if improved {
             self.best = Some(index);
         }
+        self.best_history.push(self.best);
 
-        if self.points.len() >= self.spec.max_runs.max(1) {
+        if let Some(warm) = self.warm.take() {
+            self.pending = Some((ViaOptimiseStage::WarmStart, warm));
+        } else if index >= self.spec.max_runs.max(1) {
             self.conclude(ViaOptimiseStatus::Stopped);
         } else {
             match self.plan_next() {
@@ -787,6 +900,14 @@ impl ViaOptimiser {
         config
     }
 
+    fn within_bounds(&self, config: &ViaConfig) -> bool {
+        self.spec.feed.iter().chain(&self.spec.body).all(|v| {
+            v.param.get(config).is_some_and(|x| {
+                (v.bounds.0 * (1.0 - 1e-6)..=v.bounds.1 * (1.0 + 1e-6)).contains(&x)
+            })
+        })
+    }
+
     fn body_values(&self, config: &ViaConfig) -> Vec<f64> {
         self.spec
             .body
@@ -853,7 +974,11 @@ impl ViaOptimiser {
         else {
             return Ok(config);
         };
-        let untried = closest + 1 == self.points.len();
+        // The warm start comes from the 2D model, not from correcting the original.
+        let width = feed.param.get(&point.config);
+        let untried = self.points[closest + 1..]
+            .iter()
+            .all(|p| p.stage == ViaOptimiseStage::WarmStart || feed.param.get(&p.config) == width);
         let value = if untried && line_error(point) > FEED_DEADBAND * target {
             let model = point.config.feed_impedance_ohms()? * target / point.metrics.microstrip_ohms;
             solve_feed(&point.config, feed.param, model, feed.bounds)?
@@ -862,6 +987,8 @@ impl ViaOptimiser {
                 .get(&point.config)
                 .ok_or("the trace parameter is missing from a saved run")?
         };
+        // The original's own width may lie outside the range allowed for new designs.
+        let value = value.clamp(feed.bounds.0, feed.bounds.1);
         feed.param.set(&mut config, value);
         Ok(config)
     }
@@ -1048,7 +1175,10 @@ mod tests {
     fn differential_preset_opens_pitch_and_cage_together() {
         let config = ViaConfig::diff_coax_4layer(0.1e-3);
         let opt = run_fake(&config, spec_for(&config));
-        let warm = &opt.points()[0].config;
+        let [original, warm] = [0, 1].map(|i| &opt.points()[i]);
+        assert_eq!(original.stage, ViaOptimiseStage::Original);
+        assert_eq!(warm.stage, ViaOptimiseStage::WarmStart);
+        let warm = &warm.config;
         let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.stitching.unwrap().cage_radius_m;
         assert!(warm.via_pitch_m() > config.via_pitch_m());
         assert!((ratio(warm) / ratio(&config) - 1.0).abs() < 1e-6);
@@ -1125,7 +1255,12 @@ mod tests {
         };
         let opt = run_fake(&config, spec);
         assert_eq!(*opt.status(), ViaOptimiseStatus::Stopped);
-        assert_eq!(opt.points().len(), 3);
+        assert_eq!(
+            opt.points().len(),
+            4,
+            "original, two tuning runs, confirmation"
+        );
+        assert_eq!(opt.design(3), opt.best().map(|b| &b.config));
         let confirm = opt.points().last().unwrap();
         assert_eq!(confirm.stage, ViaOptimiseStage::Confirm);
         assert_eq!(confirm.config.resolution_m, 0.05e-3);
@@ -1180,11 +1315,108 @@ mod tests {
             results.tdr.as_mut().unwrap().top_microstrip_ohms = Some(45.5);
             opt.record(results);
         }
-        assert!(widths[1] < widths[0], "one correction is tried");
-        for w in &widths[2..] {
+        assert!(
+            (widths[1] - widths[0]).abs() < 1e-9,
+            "the warm start keeps the width"
+        );
+        assert!(widths[2] < widths[0], "one correction is tried");
+        for w in &widths[3..] {
             assert!((w - widths[0]).abs() < 1e-9, "then it goes back: {widths:?}");
         }
         assert!(opt.caveats().iter().any(|c| c.contains("finer mesh")));
+    }
+
+    /// The warm start the optimiser derives from `config`, without running the rest.
+    fn warm_start_of(config: &ViaConfig) -> ViaConfig {
+        let mut opt = ViaOptimiser::new(config, spec_for(config)).unwrap();
+        opt.record(fake_run(config));
+        let (stage, warm) = opt.next_candidate().unwrap();
+        assert_eq!(stage, ViaOptimiseStage::WarmStart);
+        warm.clone()
+    }
+
+    #[test]
+    fn original_design_is_recorded_first_and_returned_as_drawn() {
+        let config = ViaConfig::coax_4layer(0.1e-3);
+        assert!(matches!(config.trace_width, TraceWidth::AutoTargetOhms(_)));
+        let mut opt = ViaOptimiser::new(&config, spec_for(&config)).unwrap();
+        assert_eq!(opt.next_candidate().unwrap().0, ViaOptimiseStage::Original);
+        opt.record(fake_run(&config));
+        assert_eq!(
+            opt.best_index(),
+            Some(0),
+            "the best so far when stopped here"
+        );
+        assert_eq!(opt.design(0), Some(&config), "the automatic width survives");
+        assert_eq!(opt.next_candidate().unwrap().0, ViaOptimiseStage::WarmStart);
+    }
+
+    #[test]
+    fn original_already_matched_by_the_2d_model_is_not_run_twice() {
+        let warm = warm_start_of(&ViaConfig::coax_4layer(0.1e-3));
+        let mut opt = ViaOptimiser::new(&warm, spec_for(&warm)).unwrap();
+        opt.record(fake_run(&warm));
+        let (stage, _) = opt.next_candidate().unwrap();
+        assert!(matches!(stage, ViaOptimiseStage::Probe(_)), "{stage:?}");
+    }
+
+    #[test]
+    fn original_outside_the_allowed_ranges_is_never_the_result() {
+        let good = warm_start_of(&ViaConfig::coax_4layer(0.1e-3));
+        let mut spec = spec_for(&good);
+        // Nothing in these ranges can match the original, traces included.
+        let width = good.resolved_trace_width_m().unwrap();
+        spec.feed.as_mut().unwrap().bounds = (0.5 * width, 0.8 * width);
+        let antipad = spec
+            .body
+            .iter_mut()
+            .find(|v| v.param == ViaSearchParam::AntipadRadius)
+            .unwrap();
+        antipad.bounds = (0.6 * good.antipad_radius_m, 0.8 * good.antipad_radius_m);
+        let opt = run_fake(&good, spec);
+        assert!(opt.best_index().unwrap() > 0);
+        assert!(opt.best().unwrap().metrics.score_ohms > opt.points()[0].metrics.score_ohms);
+        for p in &opt.points()[1..] {
+            assert!(opt.within_bounds(&p.config), "{:?}", p.stage);
+        }
+    }
+
+    #[test]
+    fn outcomes_follow_the_score_and_point_out_a_better_s11() {
+        let config = ViaConfig {
+            resolution_m: 0.1e-3,
+            ..ViaConfig::unstitched_4layer_default()
+        };
+        let mut opt = run_fake(&config, ViaOptimiseSpec::default_for(&config));
+        let last = opt.points().len() - 1;
+        assert_eq!(opt.outcome(0), Some(ViaOptimiseOutcome::Reference));
+        assert_eq!(opt.outcome(last), Some(ViaOptimiseOutcome::MeshCheck));
+        assert_eq!(opt.outcome(last + 1), None);
+        assert_eq!(opt.best_after(last), opt.best_index());
+        assert_eq!(opt.best_before(0), None);
+        let score = |i: usize| opt.points()[i].metrics.score_ohms;
+        for i in 1..last {
+            let beaten = score(i) < score(opt.best_before(i).unwrap());
+            let expected = if beaten {
+                ViaOptimiseOutcome::NewBest
+            } else {
+                ViaOptimiseOutcome::NoGain
+            };
+            assert_eq!(opt.outcome(i), Some(expected), "run {i}");
+        }
+
+        assert_eq!(opt.better_s11_run(), None, "no S-parameters recorded");
+        let best = opt.best_index().unwrap();
+        let other = (1..last).find(|&i| i != best).unwrap();
+        for p in &mut opt.points {
+            p.metrics.worst_s11_db = Some(-20.0);
+        }
+        opt.points[0].metrics.worst_s11_db = Some(-40.0);
+        opt.points[last].metrics.worst_s11_db = Some(-40.0);
+        opt.points[other].metrics.worst_s11_db = Some(-20.3);
+        assert_eq!(opt.better_s11_run(), None, "within noise");
+        opt.points[other].metrics.worst_s11_db = Some(-24.0);
+        assert_eq!(opt.better_s11_run(), Some(other));
     }
 
     #[test]

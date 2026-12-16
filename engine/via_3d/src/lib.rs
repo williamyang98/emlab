@@ -23,8 +23,8 @@ pub use config::{
     ViaConfig, ViaTopology,
 };
 pub use optimiser::{
-    ViaOptimiseMetrics, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus,
-    ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd, s11_limit_ghz,
+    ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
+    ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd, s11_limit_ghz,
 };
 pub use results::{
     PortVoltages, SParamResult, TdrRegionStats, TdrResult, ViaImpedanceResult, ViaMeshSummary,

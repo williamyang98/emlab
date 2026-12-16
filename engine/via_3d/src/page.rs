@@ -4,21 +4,22 @@
 //! - `Calculator` (default, starts paused): 3-column workspace (`Via Stackup` with Top `X–Y` +
 //!   Side `X–Z` 2D schematic views | `Parameters` with `egui::Sides`-aligned inputs, inline `▾`
 //!   dielectric preset pickers, and inline `🔍` goal-seek buttons | `Impedance` with `Z0 target`,
-//!   live 2D coax / FDTD readout table, `Preview 3D`, and `Calculate`).
+//!   the 3D simulation results kept apart from live estimates and geometry, `Preview 3D`, and
+//!   `Calculate`).
 //! - `Parameter Search (N)`: convergence graph (FDTD + 2D coax theoretical curve + target),
 //!   frequency evaluation settings, and saved per-point configs/results for inspection.
 //! - `Optimiser (N)`: joint TDR fit of the microstrips and the whole via body, with the parameter
-//!   ranges, a before/after TDR overlay and every run saved for inspection.
+//!   ranges, the original against the best design, and every run saved for inspection.
 //! - `Measurements`: Port voltages, TDR (time or distance), Via `Z0(f)`, and S-parameters.
 //! - Built-in `Workbench` & `Profiler` views for 3D FDTD / Geometry / Mesh inspection.
 
 mod optimiser_tab;
+mod tdr_view;
 
 use std::sync::Arc;
 
 use ec_fdtd_3d::{grid::FieldData, probes::ProbeTicket};
 use egui_extras::{Size, StripBuilder};
-use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoint, PlotPoints};
 use gpu_common::{GpuContext, GpuError, PollMode};
 use pcb_stackup::LengthUnit;
 use visualiser_ui::{
@@ -29,20 +30,20 @@ use visualiser_ui::{
     plot_panel::PolarPlotState,
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{
-        self, Action, Actions, Dock, MetricRow, Palette, PlotItem, TabId, TabSpec, ViewId, ViewSpec,
-        ViewportPalette, icons, theme,
+        self, Action, Actions, Dock, MetricRow, PlotItem, TabId, TabSpec, ViewId, ViewSpec, icons,
+        theme,
     },
 };
 
 use crate::{
-    FrequencyEval, Monotonicity, SearchStatus, StitchingCage, TdrRegionStats, TdrResult,
-    TraceWidth, ViaAnalyticalSolve, ViaConfig, ViaResults, ViaSearchParam, ViaSearchPoint,
-    ViaSearchSpec, ViaSearchTarget, ViaSimulation, ViaTopology, WeightedBinarySearch,
-    build_via_fdtd_search,
+    FrequencyEval, Monotonicity, SearchStatus, StitchingCage, TraceWidth, ViaAnalyticalSolve,
+    ViaConfig, ViaResults, ViaSearchParam, ViaSearchPoint, ViaSearchSpec, ViaSearchTarget,
+    ViaSimulation, ViaTopology, WeightedBinarySearch, build_via_fdtd_search,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
-    solve_via_analytical,
+    s11_limit_ghz, solve_via_analytical,
 };
 use optimiser_tab::OptimiserState;
+use tdr_view::{TdrLine, TdrView, TdrViewState, tdr_view_ui};
 
 /// The via designer's page-specific view.
 pub const VIA_DESIGN_VIEW: ViewId = ViewId("via_3d:view");
@@ -195,6 +196,38 @@ enum CachedVia2dEstimate {
     Differential(Option<rf_math::DiffCoaxAnalytics>),
 }
 
+/// `(label, value)` rows of the Impedance card, grouped by where the numbers come from.
+struct ImpedanceReadout {
+    /// 3D FDTD results of the draft design: `—` until it has been simulated.
+    simulated: Vec<(String, String)>,
+    /// Which saved run `simulated` came from, when it is not the live one.
+    source: Option<String>,
+    /// 2D field solve and closed-form formulas, recomputed on every edit.
+    estimates: Vec<(String, String)>,
+    geometry: Vec<(String, String)>,
+}
+
+fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: bool) {
+    for (label, value) in rows {
+        egui::Sides::new().show(
+            ui,
+            |ui| {
+                let label = egui::RichText::new(label);
+                ui.label(if estimate {
+                    label.weak()
+                } else {
+                    label.strong()
+                });
+            },
+            |ui| {
+                let value = egui::RichText::new(value);
+                ui.label(if estimate { value.weak() } else { value });
+            },
+        );
+        ui.add_space(2.0);
+    }
+}
+
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB vias.
 pub struct Via3dDriver {
     ctx: GpuContext,
@@ -210,8 +243,7 @@ pub struct Via3dDriver {
     last_readback_samples: usize,
     last_readback_step: usize,
     cached_results: ViaResults,
-    tdr_x_distance: bool,
-    tdr_hovered_region: Option<usize>,
+    tdr_view: TdrViewState,
     selected_plot_index: usize,
     polar_state: PolarPlotState,
     grid_replaced: bool,
@@ -273,8 +305,7 @@ impl Via3dDriver {
             last_readback_samples: 0,
             last_readback_step: 0,
             cached_results,
-            tdr_x_distance: false,
-            tdr_hovered_region: None,
+            tdr_view: TdrViewState::default(),
             selected_plot_index: 1, // Start on Reflectometer (TDR)
             polar_state: PolarPlotState::default(),
             grid_replaced: false,
@@ -645,7 +676,7 @@ impl Via3dDriver {
         }];
 
         let tdr_plot = if let Some(tdr) = &res.tdr {
-            let (x_label, main_series, ideal_series) = if self.tdr_x_distance {
+            let (x_label, main_series, ideal_series) = if self.tdr_view.by_distance {
                 (
                     "Distance along path (mm)".to_owned(),
                     tdr.by_distance_mm.clone(),
@@ -1734,6 +1765,9 @@ impl Via3dDriver {
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let is_searching = self.is_searching();
         let validation = self.draft_config.validate();
+        let simulated = self.simulated_draft().is_some();
+        let outdated =
+            !simulated && !self.is_running && !is_searching && self.cached_results.complete;
 
         ui::card(ui, None, |ui| {
             egui::Sides::new().show(
@@ -1746,16 +1780,12 @@ impl Via3dDriver {
                         "Searching (FDTD)"
                     } else if self.is_running {
                         "Simulating..."
-                    } else if self.cached_results.complete
-                        && self.draft_config == self.active_config
-                    {
-                        "3D FDTD"
-                    } else if self.draft_config.is_differential()
-                        || self.draft_config.stitching.is_some()
-                    {
-                        "Approx. (2D BEM)"
+                    } else if simulated {
+                        "Simulated (3D FDTD)"
+                    } else if outdated {
+                        "Design changed"
                     } else {
-                        "FDTD Required"
+                        "Not simulated"
                     };
                     ui::chip(ui, badge);
                 },
@@ -1788,37 +1818,44 @@ impl Via3dDriver {
             ui.separator();
             ui.add_space(4.0);
 
-            let rows = self.build_impedance_readout_rows();
+            let readout = self.build_impedance_readout();
             egui::ScrollArea::vertical()
                 .id_salt("via_3d:impedance_rows")
                 .auto_shrink([false, true])
                 .max_height((ui.available_height() - 96.0).max(120.0))
                 .show(ui, |ui| {
-                    for (label, value) in rows {
-                        egui::Sides::new().show(
-                            ui,
-                            |ui| {
-                                ui.label(egui::RichText::new(label).strong());
-                            },
-                            |ui| {
-                                ui.label(egui::RichText::new(value));
-                            },
+                    ui.horizontal(|ui| {
+                        ui::section_header(ui, "3D simulation (FDTD)");
+                        if let Some(source) = &readout.source {
+                            ui.weak(source);
+                        }
+                    });
+                    ui.add_space(2.0);
+                    readout_rows_ui(ui, &readout.simulated, false);
+                    if outdated {
+                        ui.colored_label(
+                            ui::Tone::Warn.in_ui(ui),
+                            "Design changed. Click Calculate to update.",
                         );
-                        ui.add_space(4.0);
                     }
-                });
 
-            if let Some(ref_solve) = self.analytical_reference
-                && let Some(spec) = &self.search_spec_snapshot
-            {
-                ui.separator();
-                ui.weak(format!(
-                    "Approx. warm-start (2D BEM): {} = {} → {:.2} Ω",
-                    spec.param.label(&self.draft_config),
-                    format_param_val(spec.param, ref_solve.param_value, self.unit),
-                    ref_solve.target_value,
-                ));
-            }
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui::section_header(ui, "Quick estimates (not simulated)").on_hover_text(
+                        "Via: 2D field solve of the core cross-section. Traces: closed-form \
+                         formulas. Neither includes the pads, antipads or layer transitions.",
+                    );
+                    ui.add_space(2.0);
+                    readout_rows_ui(ui, &readout.estimates, true);
+
+                    ui.add_space(4.0);
+                    ui.separator();
+                    ui.add_space(4.0);
+                    ui::section_header(ui, "Geometry and mesh");
+                    ui.add_space(2.0);
+                    readout_rows_ui(ui, &readout.geometry, false);
+                });
 
             if let Err(msg) = &validation {
                 ui.add_space(4.0);
@@ -1882,17 +1919,13 @@ impl Via3dDriver {
             ui.add_space(4.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                 if ui
-                    .add_enabled(
-                        validation.is_ok() && !self.is_running && !is_searching,
-                        egui::Button::new(ui::icon_text(
-                            icons::ICON_SEARCH,
-                            "Optimise Traces + Via",
-                        )),
+                    .button(ui::icon_text(icons::ICON_TUNE, "Go to Optimiser"))
+                    .on_hover_text(
+                        "Opens the Optimiser tab to tune the traces and via body together. \
+                         Nothing runs until you start it there.",
                     )
-                    .on_hover_text("Tune the traces and the whole via body against the TDR curve")
                     .clicked()
                 {
-                    self.start_optimiser();
                     actions.push(Action::FocusTab(OPTIMISER_TAB));
                 }
             });
@@ -1919,130 +1952,147 @@ impl Via3dDriver {
         self.cached_2d_estimate.as_ref().unwrap().1.clone()
     }
 
-    fn build_impedance_readout_rows(&mut self) -> Vec<(String, String)> {
+    /// Completed 3D results of exactly the draft design, and the saved run they came from when the
+    /// live simulation holds another design: an applied optimiser or search result is often not
+    /// the last one simulated.
+    fn simulated_draft(&self) -> Option<(&ViaResults, Option<String>)> {
+        let draft = &self.draft_config;
+        if self.cached_results.complete && *draft == self.active_config {
+            return Some((&self.cached_results, None));
+        }
+        if let Some((i, point)) = self.optimiser.run_of(draft) {
+            return Some((&point.results, Some(format!("Optimiser run {}", i + 1))));
+        }
+        self.search_points.iter().find_map(|p| {
+            let results = p.results.as_ref().filter(|_| p.config == *draft)?;
+            Some((results, Some(format!("Search point #{}", p.iteration))))
+        })
+    }
+
+    fn build_impedance_readout(&mut self) -> ImpedanceReadout {
         let estimate_2d = self.draft_2d_estimate();
-        let mut rows = Vec::new();
         let cfg = &self.draft_config;
         let is_diff = cfg.is_differential();
-        let use_fdtd = self.cached_results.complete && self.draft_config == self.active_config;
+        let (results, source) = self.simulated_draft().unzip();
 
-        rows.push((
-            "Via Type".to_owned(),
-            match (is_diff, cfg.stitching.is_some()) {
-                (false, true) => "Single-Ended Coax".to_owned(),
-                (false, false) => "Single-Ended Unstitched".to_owned(),
-                (true, true) => "Differential (Two-Arc Cage)".to_owned(),
-                (true, false) => "Differential (Unstitched)".to_owned(),
-            },
+        // Every row is always listed: `—` awaits a run, `n/a` means the run could not give it.
+        let missing = if results.is_some() { "n/a" } else { "—" };
+        let sim = |value: Option<String>| value.unwrap_or_else(|| missing.to_owned());
+        let tdr = results.and_then(|r| r.tdr.as_ref());
+        let sparams = results.and_then(|r| r.sparams.as_ref());
+        let limit_ghz = s11_limit_ghz(cfg);
+        let (z_name, s11_name, s21_name) = if is_diff {
+            ("Zdiff", "Sdd11", "Sdd21")
+        } else {
+            ("Z0", "S11", "S21")
+        };
+        let simulated = vec![
+            (
+                format!("Via {z_name}"),
+                sim(results
+                    .and_then(|r| r.via_impedance.as_ref()?.median_z0_ohms)
+                    .map(|z| format!("{z:.2} Ω"))),
+            ),
+            (
+                format!("TDR Core {z_name}"),
+                sim(tdr
+                    .and_then(|t| t.coax_section_ohms)
+                    .map(|z| format!("{z:.2} Ω"))),
+            ),
+            (
+                "TDR Min / Max".to_owned(),
+                sim(tdr
+                    .and_then(|t| t.z_min_ohms.zip(t.z_max_ohms))
+                    .map(|(lo, hi)| format!("{lo:.1} / {hi:.1} Ω"))),
+            ),
+            (
+                format!("Worst |{s11_name}| (≤ {limit_ghz:.0} GHz)"),
+                sim(sparams
+                    .and_then(|s| s.worst_s11_db_below(limit_ghz))
+                    .map(|db| format!("{db:.1} dB"))),
+            ),
+            (
+                format!("Worst |{s21_name}| (≤ {limit_ghz:.0} GHz)"),
+                sim(sparams
+                    .and_then(|s| s.worst_s21_db_below(limit_ghz))
+                    .map(|db| format!("{db:.2} dB"))),
+            ),
+            (
+                "Ring-Down Tail".to_owned(),
+                sim(results
+                    .and_then(|r| r.tail_pct_of_peak)
+                    .map(|pct| format!("{pct:.2} %"))),
+            ),
+        ];
+
+        let ohms = |z: Option<f64>| z.map_or_else(|| "n/a".to_owned(), |z| format!("≈ {z:.2} Ω"));
+        let mut estimates = Vec::new();
+        match estimate_2d {
+            CachedVia2dEstimate::SingleEnded(z) => {
+                estimates.push(("Via Z0 (2D)".to_owned(), ohms(z)))
+            }
+            CachedVia2dEstimate::Differential(d) => {
+                let d = d.as_ref();
+                estimates.push(("Via Zdiff (2D)".to_owned(), ohms(d.map(|d| d.z_diff_ohms))));
+                estimates.push(("Via Odd Z0 (2D)".to_owned(), ohms(d.map(|d| d.z0_odd_ohms))));
+                estimates.push((
+                    "Via Even Z0 (2D)".to_owned(),
+                    ohms(d.and_then(|d| d.z0_even_ohms)),
+                ));
+                estimates.push((
+                    "Via Common Z (2D)".to_owned(),
+                    ohms(d.and_then(|d| d.z_common_ohms)),
+                ));
+                estimates.push((
+                    "Via Coupling (2D)".to_owned(),
+                    d.and_then(|d| d.coupling_k)
+                        .map_or_else(|| "n/a".to_owned(), |k| format!("≈ {:.1} %", 100.0 * k)),
+                ));
+            }
+        }
+        estimates.push((
+            format!("Trace {z_name} (formula)"),
+            ohms(cfg.feed_impedance_ohms().ok()),
         ));
 
-        match estimate_2d {
-            CachedVia2dEstimate::Differential(Some(d)) => {
-                rows.push((
-                    "Approx. Via Zdiff (2D BEM)".to_owned(),
-                    format!("{:.2} Ω", d.z_diff_ohms),
-                ));
-                if let Some(z0e) = d.z0_even_ohms {
-                    rows.push((
-                        "Approx. Odd / Even Z0".to_owned(),
-                        format!("{:.2} / {:.2} Ω", d.z0_odd_ohms, z0e),
-                    ));
-                } else {
-                    rows.push((
-                        "Approx. Odd Mode Z0".to_owned(),
-                        format!("{:.2} Ω", d.z0_odd_ohms),
-                    ));
-                }
-                if let Some(zc) = d.z_common_ohms {
-                    rows.push(("Approx. Common Mode Z".to_owned(), format!("{zc:.2} Ω")));
-                }
-                if let Some(k) = d.coupling_k {
-                    rows.push(("Approx. Coupling k".to_owned(), format!("{:.1} %", 100.0 * k)));
-                }
+        let mut geometry = vec![(
+            "Via Type".to_owned(),
+            match (is_diff, cfg.stitching.is_some()) {
+                (false, true) => "Single-Ended Coax",
+                (false, false) => "Single-Ended Unstitched",
+                (true, true) => "Differential (Two-Arc Cage)",
+                (true, false) => "Differential (Unstitched)",
             }
-            CachedVia2dEstimate::SingleEnded(Some(z2d)) => {
-                rows.push(("Approx. Coax Z0 (2D BEM)".to_owned(), format!("{z2d:.2} Ω")));
-            }
-            _ => {}
+            .to_owned(),
+        )];
+        if let Ok(w) = cfg.resolved_trace_width_m() {
+            geometry.push(("Trace Width".to_owned(), self.unit.format(w)));
         }
-
-        if use_fdtd {
-            if let Some(vz) = &self.cached_results.via_impedance
-                && let Some(z0) = vz.median_z0_ohms
-            {
-                let lbl = if is_diff { "FDTD Via Zdiff" } else { "FDTD Via Z0" };
-                rows.push((lbl.to_owned(), format!("{z0:.2} Ω")));
-            }
-            if let Some(tdr) = &self.cached_results.tdr {
-                if let Some(c) = tdr.coax_section_ohms {
-                    let lbl = if is_diff { "TDR Core Zdiff" } else { "TDR Core Z" };
-                    rows.push((lbl.to_owned(), format!("{c:.2} Ω")));
-                }
-                if let (Some(lo), Some(hi)) = (tdr.z_min_ohms, tdr.z_max_ohms) {
-                    rows.push(("TDR Min / Max".to_owned(), format!("{lo:.1} / {hi:.1} Ω")));
-                }
-            }
-            if let Some(sp) = &self.cached_results.sparams {
-                let band_ghz = (0.85 * cfg.core_cutoff_hz() * 1e-9).min(cfg.f_max_hz * 1e-9);
-                let (s11_name, s21_name) = if is_diff {
-                    ("Sdd11", "Sdd21")
+        if is_diff && let Ok(dx) = cfg.dogbone_dx_m() {
+            geometry.push((
+                "Dogbone Fanout".to_owned(),
+                if dx > 1e-9 {
+                    format!("45° ({})", self.unit.format(dx))
                 } else {
-                    ("S11", "S21")
-                };
-                if let Some(s11) = sp.worst_s11_db_below(band_ghz) {
-                    rows.push((
-                        format!("Worst |{s11_name}| (≤{band_ghz:.0}G)"),
-                        format!("{s11:.1} dB"),
-                    ));
-                }
-                if let Some(s21) = sp.worst_s21_db_below(band_ghz) {
-                    rows.push((
-                        format!("Min |{s21_name}| (≤{band_ghz:.0}G)"),
-                        format!("{s21:.2} dB"),
-                    ));
-                }
-            }
-            if let Some(tail) = self.cached_results.tail_pct_of_peak {
-                rows.push(("Ring-Down Tail".to_owned(), format!("{tail:.2} %")));
-            }
-        }
-
-        if is_diff {
-            if let Some(Ok(cm)) = cfg.coupled_microstrip_analytics() {
-                rows.push((
-                    "Approx. Feed Pair Zdiff".to_owned(),
-                    format!("{:.2} Ω", cm.z_diff_ohms),
-                ));
-            }
-            if let Ok(dx) = cfg.dogbone_dx_m() {
-                rows.push((
-                    "Dogbone Fanout".to_owned(),
-                    if dx > 1e-9 {
-                        format!("45° ({})", self.unit.format(dx))
-                    } else {
-                        "Straight".to_owned()
-                    },
-                ));
-            }
-        } else if let Ok(ms) = cfg.microstrip_analytics() {
-            rows.push((
-                "Approx. Feed Microstrip Z0".to_owned(),
-                format!("{:.2} Ω", ms.z0_ohms),
+                    "Straight".to_owned()
+                },
             ));
         }
-        if let Ok(w) = cfg.resolved_trace_width_m() {
-            rows.push(("Feed Trace Width".to_owned(), self.unit.format(w)));
-        }
-        rows.push((
+        geometry.push((
             "Core Cavity Cutoff".to_owned(),
             format!("{:.1} GHz", cfg.core_cutoff_hz() * 1e-9),
         ));
-        rows.push((
+        geometry.push((
             "Mesh Density".to_owned(),
             format!("{:.1} cells / Ø", cfg.cells_across_barrel()),
         ));
 
-        rows
+        ImpedanceReadout {
+            simulated,
+            source: source.flatten(),
+            estimates,
+            geometry,
+        }
     }
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
@@ -2476,7 +2526,20 @@ impl Via3dDriver {
 
         if self.selected_plot_index == 1 {
             let tdr = self.displayed_results().tdr.clone();
-            self.tdr_view_ui(ui, tdr.as_ref());
+            let dark = ui.visuals().dark_mode;
+            let view = tdr.as_ref().map(|tdr| TdrView {
+                id: "via_3d_plots",
+                lines: vec![TdrLine {
+                    name: "FDTD Z".to_owned(),
+                    tdr,
+                    color: theme::series(0, dark),
+                    width: 1.9,
+                }],
+                shaded: tdr,
+                compare: None,
+                target_ohms: None,
+            });
+            tdr_view_ui(ui, &mut self.tdr_view, view);
         } else {
             ui::plot_view(
                 ui,
@@ -2484,233 +2547,6 @@ impl Via3dDriver {
                 items[self.selected_plot_index],
                 &mut self.polar_state,
             );
-        }
-    }
-
-    fn tdr_view_ui(&mut self, ui: &mut egui::Ui, tdr: Option<&TdrResult>) {
-        ui.horizontal(|ui| {
-            ui.label("TDR X-axis:");
-            ui.selectable_value(&mut self.tdr_x_distance, false, "Round-trip time (ps)");
-            ui.selectable_value(&mut self.tdr_x_distance, true, "Distance along path (mm)");
-        });
-        ui.add_space(4.0);
-
-        let Some(tdr) = tdr else {
-            ui.centered_and_justified(|ui| {
-                ui.weak("Click Calculate in the Calculator tab to populate measurements.");
-            });
-            return;
-        };
-
-        let by_distance = self.tdr_x_distance;
-        let (x_label, main_series, ideal_series) = if by_distance {
-            (
-                "Distance along path (mm)",
-                &tdr.by_distance_mm,
-                &tdr.ideal_profile_distance_mm,
-            )
-        } else {
-            (
-                "Round-trip time (ps)",
-                &tdr.by_time_ps,
-                &tdr.ideal_profile,
-            )
-        };
-
-        let dark = ui.visuals().dark_mode;
-        let pal = Palette::of_ui(ui);
-        let vp = ViewportPalette::of_ui(ui);
-        let prev_table_hover = self.tdr_hovered_region;
-        let mut plot_hovered_region: Option<usize> = None;
-        let mut table_hovered_region: Option<usize> = None;
-
-        StripBuilder::new(ui)
-            .size(Size::remainder().at_least(300.0))
-            .size(Size::exact(8.0))
-            .size(Size::exact(410.0))
-            .clip(true)
-            .horizontal(|mut strip| {
-                // Left: TDR plot with shaded physical regions
-                strip.cell(|ui| {
-                    let plot_resp = Plot::new(("via_3d_plots", "Reflectometer (TDR)", by_distance))
-                        .legend(Legend::default())
-                        .x_axis_label(x_label)
-                        .y_axis_label("Z (Ω)")
-                        .height(ui.available_height().max(160.0))
-                        .show(ui, |plot_ui| {
-                            plot_ui.line(
-                                Line::new("FDTD Z", PlotPoints::from(main_series.clone()))
-                                    .width(1.9)
-                                    .color(theme::series(0, dark)),
-                            );
-                            if !ideal_series.is_empty() {
-                                plot_ui.line(
-                                    Line::new(
-                                        "Ideal sections",
-                                        PlotPoints::from(ideal_series.clone()),
-                                    )
-                                    .width(1.6)
-                                    .style(LineStyle::dashed_dense())
-                                    .color(theme::series(1, dark)),
-                                );
-                            }
-                            plot_ui.pointer_coordinate()
-                        });
-
-                    if let Some(ptr) = plot_resp.inner {
-                        for (idx, reg) in tdr.regions.iter().enumerate() {
-                            let (x0, x1) = reg.x_range(by_distance);
-                            if ptr.x >= x0 && ptr.x <= x1 {
-                                plot_hovered_region = Some(idx);
-                                break;
-                            }
-                        }
-                    }
-
-                    let active_region = plot_hovered_region.or(prev_table_hover);
-                    let transform = plot_resp.transform;
-                    let frame = *transform.frame();
-                    let painter = ui.painter_at(frame);
-                    let label_font = egui::FontId::proportional(10.5);
-
-                    for (idx, reg) in tdr.regions.iter().enumerate() {
-                        let (x0, x1) = reg.x_range(by_distance);
-                        let sx0 = transform.position_from_point(&PlotPoint::new(x0, 0.0)).x;
-                        let sx1 = transform.position_from_point(&PlotPoint::new(x1, 0.0)).x;
-                        let left = sx0.min(sx1).max(frame.left());
-                        let right = sx0.max(sx1).min(frame.right());
-                        if right <= left {
-                            continue;
-                        }
-
-                        let base_col = tdr_region_color(idx, dark);
-                        let is_active = active_region == Some(idx);
-                        let fill_alpha = match (is_active, dark) {
-                            (true, true) => 68,
-                            (true, false) => 56,
-                            (false, true) => 26,
-                            (false, false) => 22,
-                        };
-                        let band = egui::Rect::from_min_max(
-                            egui::pos2(left, frame.top()),
-                            egui::pos2(right, frame.bottom()),
-                        );
-                        painter.rect_filled(band, 0.0, ui::with_alpha(base_col, fill_alpha));
-
-                        // Subtle boundary hairlines
-                        let border_alpha = if is_active { 150 } else { 65 };
-                        let border_stroke =
-                            egui::Stroke::new(1.0, ui::with_alpha(base_col, border_alpha));
-                        if sx0 >= frame.left() && sx0 <= frame.right() {
-                            painter.line_segment(
-                                [egui::pos2(sx0, frame.top()), egui::pos2(sx0, frame.bottom())],
-                                border_stroke,
-                            );
-                        }
-                        if sx1 >= frame.left() && sx1 <= frame.right() {
-                            painter.line_segment(
-                                [egui::pos2(sx1, frame.top()), egui::pos2(sx1, frame.bottom())],
-                                border_stroke,
-                            );
-                        }
-
-                        // Highlight top accent bar when active
-                        if is_active {
-                            let bar = egui::Rect::from_min_max(
-                                egui::pos2(left, frame.top()),
-                                egui::pos2(right, frame.top() + 3.0),
-                            );
-                            painter.rect_filled(bar, 0.0, ui::with_alpha(base_col, 220));
-                        }
-
-                        // Section label near top of shaded band
-                        let width_px = right - left;
-                        if width_px >= 34.0 {
-                            let label = if width_px >= 98.0 {
-                                reg.name
-                            } else {
-                                tdr_region_short_name(idx)
-                            };
-                            let text_col = if is_active {
-                                vp.text
-                            } else {
-                                vp.text_muted
-                            };
-                            painter.text(
-                                egui::pos2(0.5 * (left + right), frame.top() + 8.0),
-                                egui::Align2::CENTER_TOP,
-                                label,
-                                label_font.clone(),
-                                text_col,
-                            );
-                        }
-                    }
-
-                    // Floating stats callout when hovering a region on the plot
-                    if let Some(idx) = plot_hovered_region
-                        && let Some(reg) = tdr.regions.get(idx)
-                    {
-                        paint_tdr_region_callout(
-                            &painter,
-                            frame,
-                            reg,
-                            tdr_region_color(idx, dark),
-                            by_distance,
-                            vp,
-                        );
-                    }
-                });
-
-                strip.empty();
-
-                // Right: Adjacent per-region impedance statistics table
-                strip.cell(|ui| {
-                    ui::card(ui, Some("Section Impedance (Ω)"), |ui| {
-                        let active_region = plot_hovered_region.or(prev_table_hover);
-                        egui::ScrollArea::vertical()
-                            .id_salt("via_3d:tdr_regions_table")
-                            .show(ui, |ui| {
-                                tdr_stats_header_row(ui, by_distance);
-                                ui.separator();
-                                for (idx, reg) in tdr.regions.iter().enumerate() {
-                                    let is_active = active_region == Some(idx);
-                                    let hovered = tdr_stats_row(
-                                        ui,
-                                        reg,
-                                        by_distance,
-                                        Some(tdr_region_color(idx, dark)),
-                                        is_active,
-                                        idx % 2 == 1,
-                                        pal,
-                                    );
-                                    if hovered {
-                                        table_hovered_region = Some(idx);
-                                    }
-                                }
-                                if let Some(overall) = &tdr.overall_stats {
-                                    ui.add_space(4.0);
-                                    ui.separator();
-                                    ui.add_space(2.0);
-                                    tdr_stats_row(
-                                        ui,
-                                        overall,
-                                        by_distance,
-                                        None,
-                                        false,
-                                        false,
-                                        pal,
-                                    );
-                                }
-                                ui.add_space(6.0);
-                                ui.weak("Hover a section or row to highlight its TDR window.");
-                            });
-                    });
-                });
-            });
-
-        if table_hovered_region != prev_table_hover {
-            self.tdr_hovered_region = table_hovered_region;
-            ui.ctx().request_repaint();
         }
     }
 
@@ -2844,219 +2680,6 @@ impl Via3dPage {
     }
 }
 
-/// Theme-aware colour for each of the 5 physical TDR sections:
-/// 0: Entry microstrip, 1: Top transition, 2: Via core, 3: Bottom transition, 4: Exit microstrip.
-fn tdr_region_color(idx: usize, dark: bool) -> egui::Color32 {
-    if dark {
-        match idx {
-            0 => egui::Color32::from_rgb(96, 165, 250),  // sky blue (entry microstrip)
-            1 => egui::Color32::from_rgb(251, 191, 36),  // amber (top transition)
-            2 => egui::Color32::from_rgb(52, 211, 153),  // emerald (via core)
-            3 => egui::Color32::from_rgb(244, 114, 182), // rose/pink (bottom transition)
-            _ => egui::Color32::from_rgb(167, 139, 250), // violet (exit microstrip)
-        }
-    } else {
-        match idx {
-            0 => egui::Color32::from_rgb(37, 99, 235),   // blue
-            1 => egui::Color32::from_rgb(217, 119, 6),   // amber
-            2 => egui::Color32::from_rgb(5, 150, 105),   // emerald
-            3 => egui::Color32::from_rgb(219, 39, 119),  // pink
-            _ => egui::Color32::from_rgb(124, 58, 237),  // violet
-        }
-    }
-}
-
-fn tdr_region_short_name(idx: usize) -> &'static str {
-    match idx {
-        0 => "Entry",
-        1 => "Top",
-        2 => "Core",
-        3 => "Bot",
-        _ => "Exit",
-    }
-}
-
-fn paint_tdr_region_callout(
-    painter: &egui::Painter,
-    frame: egui::Rect,
-    reg: &TdrRegionStats,
-    color: egui::Color32,
-    by_distance: bool,
-    vp: &ViewportPalette,
-) {
-    if frame.width() < 210.0 || frame.height() < 90.0 {
-        return;
-    }
-    let plate_w = 212.0;
-    let plate_h = 62.0;
-    let plate_rect = egui::Rect::from_min_size(
-        egui::pos2(frame.right() - plate_w - 8.0, frame.bottom() - plate_h - 8.0),
-        egui::vec2(plate_w, plate_h),
-    );
-    painter.rect_filled(plate_rect, 6.0, vp.plate);
-    painter.rect_stroke(
-        plate_rect,
-        6.0,
-        egui::Stroke::new(1.0, vp.plate_border),
-        egui::StrokeKind::Inside,
-    );
-
-    let title_font = egui::FontId::proportional(11.0);
-    let body_font = egui::FontId::monospace(10.0);
-
-    // Colour dot + region name
-    let dot_center = egui::pos2(plate_rect.left() + 12.0, plate_rect.top() + 13.0);
-    painter.circle_filled(dot_center, 4.0, color);
-    painter.text(
-        egui::pos2(plate_rect.left() + 21.0, plate_rect.top() + 7.0),
-        egui::Align2::LEFT_TOP,
-        reg.name,
-        title_font,
-        vp.text,
-    );
-
-    // Span label (right-aligned on title row)
-    let span = if by_distance {
-        format!("{:.2}–{:.2} mm", reg.d_start_mm, reg.d_end_mm)
-    } else {
-        format!("{:.0}–{:.0} ps", reg.t_start_ps, reg.t_end_ps)
-    };
-    painter.text(
-        egui::pos2(plate_rect.right() - 8.0, plate_rect.top() + 8.0),
-        egui::Align2::RIGHT_TOP,
-        span,
-        body_font.clone(),
-        vp.text_muted,
-    );
-
-    // Min / Mean / Max / Std readout
-    let line1 = format!("Min {:>5.1} Ω   Max {:>5.1} Ω", reg.min_ohms, reg.max_ohms);
-    let line2 = format!("Mean {:>4.1} Ω   Std {:>5.2} Ω", reg.mean_ohms, reg.std_ohms);
-    painter.text(
-        egui::pos2(plate_rect.left() + 10.0, plate_rect.top() + 26.0),
-        egui::Align2::LEFT_TOP,
-        line1,
-        body_font.clone(),
-        vp.text,
-    );
-    painter.text(
-        egui::pos2(plate_rect.left() + 10.0, plate_rect.top() + 42.0),
-        egui::Align2::LEFT_TOP,
-        line2,
-        body_font,
-        vp.text,
-    );
-}
-
-const TDR_COL_NAME: f32 = 118.0;
-const TDR_COL_SPAN: f32 = 58.0;
-const TDR_COL_NUM: f32 = 44.0;
-const TDR_ROW_HEIGHT: f32 = 16.0;
-
-fn tdr_stats_header_row(ui: &mut egui::Ui, by_distance: bool) {
-    let span_header = if by_distance { "Len (mm)" } else { "Δt (ps)" };
-    egui::Frame::new()
-        .inner_margin(egui::Margin::symmetric(4, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(TDR_COL_NAME, TDR_ROW_HEIGHT),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_width(TDR_COL_NAME);
-                        ui.strong("Section");
-                    },
-                );
-                for (width, col) in [
-                    (TDR_COL_SPAN, span_header),
-                    (TDR_COL_NUM, "Min"),
-                    (TDR_COL_NUM, "Mean"),
-                    (TDR_COL_NUM, "Max"),
-                    (TDR_COL_NUM, "Std"),
-                ] {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, TDR_ROW_HEIGHT),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.set_width(width);
-                            ui.strong(col);
-                        },
-                    );
-                }
-            });
-        });
-}
-
-fn tdr_stats_row(
-    ui: &mut egui::Ui,
-    reg: &TdrRegionStats,
-    by_distance: bool,
-    swatch: Option<egui::Color32>,
-    highlighted: bool,
-    striped: bool,
-    pal: &Palette,
-) -> bool {
-    let fill = if highlighted {
-        pal.selection
-    } else if striped {
-        pal.stripe
-    } else {
-        egui::Color32::TRANSPARENT
-    };
-    let span_val = if by_distance {
-        format!("{:.2}", (reg.d_end_mm - reg.d_start_mm).max(0.0))
-    } else {
-        format!("{:.1}", (reg.t_end_ps - reg.t_start_ps).max(0.0))
-    };
-    let resp = egui::Frame::new()
-        .fill(fill)
-        .corner_radius(3.0)
-        .inner_margin(egui::Margin::symmetric(4, 3))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                ui.allocate_ui_with_layout(
-                    egui::vec2(TDR_COL_NAME, TDR_ROW_HEIGHT),
-                    egui::Layout::left_to_right(egui::Align::Center),
-                    |ui| {
-                        ui.set_width(TDR_COL_NAME);
-                        if let Some(col) = swatch {
-                            let (r, _) =
-                                ui.allocate_exact_size(egui::vec2(9.0, 9.0), egui::Sense::hover());
-                            ui.painter().rect_filled(r, 2.0, col);
-                        }
-                        let text = if swatch.is_none() {
-                            egui::RichText::new(reg.name).strong()
-                        } else {
-                            egui::RichText::new(reg.name)
-                        };
-                        ui.add(egui::Label::new(text).truncate());
-                    },
-                );
-                let cells = [
-                    (TDR_COL_SPAN, span_val),
-                    (TDR_COL_NUM, format!("{:.1}", reg.min_ohms)),
-                    (TDR_COL_NUM, format!("{:.1}", reg.mean_ohms)),
-                    (TDR_COL_NUM, format!("{:.1}", reg.max_ohms)),
-                    (TDR_COL_NUM, format!("{:.2}", reg.std_ohms)),
-                ];
-                for (width, val) in cells {
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(width, TDR_ROW_HEIGHT),
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            ui.set_width(width);
-                            ui.label(egui::RichText::new(val).monospace().size(11.0));
-                        },
-                    );
-                }
-            });
-        })
-        .response;
-    resp.hovered() || ui.rect_contains_pointer(resp.rect)
-}
-
 #[cfg(test)]
 mod tests {
     use gpu_common::tests::get_test_context;
@@ -3116,6 +2739,13 @@ mod tests {
             "2D BEM estimate should be cached after first Calculator render"
         );
 
+        h.get_by_label_contains("Go to Optimiser").click();
+        h.run();
+        assert!(
+            !h.state().0.is_searching() && !h.state().0.is_running,
+            "opening the optimiser must not start it"
+        );
+
         // Toggle ground stitching cage off via checkbox
         h.get_by_label("Ground stitching via cage").click();
         h.run();
@@ -3136,10 +2766,60 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn optimiser_drives_the_live_simulation_and_adopts_the_best_design() {
+    async fn impedance_card_shows_dashes_until_the_draft_itself_is_simulated() {
+        let ctx = get_test_context().await;
+        let config = ViaConfig {
+            duration_s: 0.4e-9,
+            ..ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0])
+        };
+        let mut driver =
+            Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config.clone())
+                .unwrap();
+        let labels = |rows: &[(String, String)]| -> Vec<String> {
+            rows.iter().map(|(label, _)| label.clone()).collect()
+        };
+        let waiting = |r: &ImpedanceReadout| r.simulated.iter().all(|(_, v)| v == "—");
+
+        let before = driver.build_impedance_readout();
+        assert!(waiting(&before), "{:?}", before.simulated);
+        assert!(before.estimates.iter().all(|(_, v)| v.starts_with('≈')));
+
+        driver.rebake(config.clone());
+        let started = std::time::Instant::now();
+        while driver.is_running {
+            assert!(started.elapsed().as_secs() < 300, "run did not finish");
+            driver.step(1000);
+            driver.poll();
+        }
+        while !driver.cached_results.complete {
+            assert!(started.elapsed().as_secs() < 300, "readback did not finish");
+            driver.poll();
+        }
+        let after = driver.build_impedance_readout();
+        assert_eq!(labels(&after.simulated), labels(&before.simulated));
+        assert!(
+            after.simulated.iter().all(|(_, v)| v != "—"),
+            "{:?}",
+            after.simulated
+        );
+        assert!(after.simulated.iter().any(|(_, v)| v.ends_with('Ω')));
+        assert_eq!(after.source, None);
+        assert_eq!(after.estimates, before.estimates);
+
+        driver.draft_config.antipad_radius_m *= 0.95;
+        assert!(
+            waiting(&driver.build_impedance_readout()),
+            "stale results must not be shown"
+        );
+        driver.draft_config = config;
+        assert_eq!(driver.build_impedance_readout().simulated, after.simulated);
+    }
+
+    #[pollster::test]
+    async fn optimiser_drives_the_live_simulation_and_waits_for_apply() {
         let ctx = get_test_context().await;
         // Coarsest mesh, short record, no cage (so no 2D core solves, slow in debug builds) and
-        // four runs: this checks the run loop, not the fit.
+        // few runs: this checks the run loop, not the fit.
         let config = ViaConfig {
             duration_s: 0.4e-9,
             stitching: None,
@@ -3149,10 +2829,9 @@ mod tests {
             Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config.clone())
                 .unwrap();
         driver.optimiser.confirm = false;
-        driver.optimiser.max_runs = 4;
+        driver.optimiser.max_runs = 3;
         driver.start_optimiser();
         assert!(driver.is_searching() && driver.is_running);
-        assert_eq!(driver.draft_config, config, "the draft waits for the result");
 
         let started = std::time::Instant::now();
         while driver.optimiser.is_running() {
@@ -3165,14 +2844,54 @@ mod tests {
         assert_eq!(driver.last_error, None);
         assert!(!driver.is_running);
         let points = driver.optimiser.points();
-        assert_eq!(points.len(), 4);
-        let best = driver.optimiser.inspected_point().expect("best is inspected");
+        assert_eq!(points.len(), 4, "the original and three tuning runs");
+        let best = driver
+            .optimiser
+            .inspected_point()
+            .expect("best is inspected")
+            .clone();
         assert!(best.metrics.score_ohms < points[0].metrics.score_ohms);
-        assert_eq!(driver.draft_config, best.config);
         assert_eq!(*driver.displayed_results(), best.results);
+        assert_eq!(driver.draft_config, config, "the draft waits for Apply");
+        let source = |driver: &Via3dDriver| driver.simulated_draft().unwrap().1;
+        assert_eq!(source(&driver).as_deref(), Some("Optimiser run 1"));
 
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        let mut h = Harness::builder()
+            .with_size([1280.0, 1400.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut Via3dDriver| {
+                    let mut actions = Actions::default();
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| drv.tab_ui(OPTIMISER_TAB, ui, &mut actions));
+                },
+                driver,
+            );
+        h.run();
+        for graph in ["S-parameters", "Score per Run", "TDR"] {
+            h.get_by_label(graph).click();
+            h.run();
+        }
+        h.get_by_label("1. Original").click();
+        h.run();
+        assert_eq!(h.state().optimiser.inspected, Some(0));
+        h.get_by_label("Apply Best Design").click();
+        h.run();
+        assert_eq!(h.state().draft_config, best.config);
+        assert_eq!(*h.state().simulated_draft().unwrap().0, best.results);
+        h.get_by_label("Restore Original").click();
+        h.run();
+        assert_eq!(h.state().draft_config, config);
+
+        // The original is already simulated, so starting again goes straight to tuning.
+        let driver = h.state_mut();
         driver.start_optimiser();
+        assert_eq!(driver.optimiser.points().len(), 1);
+        assert!(driver.is_searching() && driver.is_running);
         driver.stop_fdtd_search();
         assert!(!driver.is_searching() && !driver.is_running);
+        assert_eq!(driver.draft_config, config);
     }
 }

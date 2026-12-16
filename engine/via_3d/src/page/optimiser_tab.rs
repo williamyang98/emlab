@@ -1,16 +1,21 @@
-//! `Optimiser` tab: parameter ranges, run control, the before/after TDR overlay, and the table of
-//! saved runs for a [`ViaOptimiser`] driven by the page's live simulation.
+//! `Optimiser` tab: parameter ranges, run control, the original-against-best summary, the TDR,
+//! S-parameter and score graphs, and the table of saved runs for a [`ViaOptimiser`] driven by the
+//! page's live simulation. The draft design only changes when a result is applied.
 
-use pcb_stackup::LengthUnit;
-use visualiser_ui::{
-    report::{PlotData, PlotSeries},
-    ui::{self, icons},
+use egui_plot::{
+    Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
+    uniform_grid_spacer,
 };
+use pcb_stackup::LengthUnit;
+use visualiser_ui::ui::{self, Palette, icons, theme};
 
-use super::Via3dDriver;
+use super::{
+    Via3dDriver,
+    tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
+};
 use crate::{
-    ViaConfig, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage, ViaOptimiseStatus,
-    ViaOptimiser, ViaSearchParam, s11_limit_ghz,
+    ViaConfig, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
+    ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
 };
 
 /// One parameter row of the form. `bounds` stays `None` until edited, so untouched limits keep
@@ -35,7 +40,14 @@ pub(super) struct OptimiserState {
     start_error: Option<String>,
     /// Saved run shown in the Measurements tab instead of the live one.
     pub(super) inspected: Option<usize>,
+    /// Selected tab of [`GRAPHS`].
+    graph: usize,
+    /// Plot S-parameters over all simulated frequencies, not just the scored range.
+    full_band: bool,
 }
+
+const GRAPHS: [&str; 3] = ["TDR", "S-parameters", "Score per Run"];
+const GRAPH_HEIGHT: f32 = 360.0;
 
 impl Default for OptimiserState {
     fn default() -> Self {
@@ -49,8 +61,256 @@ impl Default for OptimiserState {
             engine: None,
             start_error: None,
             inspected: None,
+            graph: 0,
+            full_band: false,
         }
     }
+}
+
+/// How one run is drawn in every graph.
+struct RunLine<'a> {
+    /// Empty for the runs that are only shown for context.
+    name: String,
+    point: &'a ViaOptimisePoint,
+    color: egui::Color32,
+    width: f32,
+}
+
+/// All runs, faint ones first, then the original, the best and the `shown` run.
+fn run_lines(engine: &ViaOptimiser, shown: usize, dark: bool) -> Vec<RunLine<'_>> {
+    let best = engine.best_index().unwrap_or(0);
+    let mut lines: Vec<(u8, RunLine<'_>)> = (engine.points().iter().enumerate())
+        .map(|(i, point)| {
+            let (rank, name, color) = if i == 0 {
+                (1, "Original".to_owned(), theme::series(0, dark))
+            } else if i == best {
+                (2, run_name(engine, i), theme::series(1, dark))
+            } else if i == shown {
+                (3, run_name(engine, i), theme::series(3, dark))
+            } else {
+                let grey = egui::Color32::GRAY;
+                (0, String::new(), ui::with_alpha(grey, 90))
+            };
+            let width = if rank == 0 { 1.0 } else { 1.9 };
+            let line = RunLine {
+                name,
+                point,
+                color,
+                width,
+            };
+            (rank, line)
+        })
+        .collect();
+    lines.sort_by_key(|(rank, _)| *rank);
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
+fn run_name(engine: &ViaOptimiser, index: usize) -> String {
+    if index == 0 {
+        "Original".to_owned()
+    } else if engine.best_index() == Some(index) {
+        format!("Best (run {})", index + 1)
+    } else if engine.outcome(index) == Some(ViaOptimiseOutcome::MeshCheck) {
+        format!("Run {} (fine mesh)", index + 1)
+    } else {
+        format!("Run {}", index + 1)
+    }
+}
+
+fn outcome_label(stage: ViaOptimiseStage, outcome: ViaOptimiseOutcome) -> &'static str {
+    match (outcome, stage) {
+        (ViaOptimiseOutcome::Reference, _) => "Reference",
+        (ViaOptimiseOutcome::NewBest, _) => "New best",
+        (ViaOptimiseOutcome::NoGain, ViaOptimiseStage::Probe(_)) => "Measured effect",
+        (ViaOptimiseOutcome::NoGain, _) => "No improvement",
+        (ViaOptimiseOutcome::MeshCheck, _) => "Mesh check",
+    }
+}
+
+fn tdr_graph_ui(ui: &mut egui::Ui, state: &mut TdrViewState, engine: &ViaOptimiser, shown: usize) {
+    let dark = ui.visuals().dark_mode;
+    let points = engine.points();
+    let view = match (&points[0].results.tdr, &points[shown].results.tdr) {
+        (Some(reference), Some(shaded)) => Some(TdrView {
+            id: "via_3d_optimiser_plots",
+            lines: run_lines(engine, shown, dark)
+                .into_iter()
+                .filter_map(|line| {
+                    Some(TdrLine {
+                        name: line.name,
+                        tdr: line.point.results.tdr.as_ref()?,
+                        color: line.color,
+                        width: line.width,
+                    })
+                })
+                .collect(),
+            shaded,
+            compare: Some(TdrCompare {
+                reference_name: run_name(engine, 0),
+                reference,
+                shaded_name: run_name(engine, shown),
+            }),
+            target_ohms: Some(engine.spec().target_ohms),
+        }),
+        _ => None,
+    };
+    tdr_view_ui(ui, state, view);
+}
+
+fn sparam_names(config: &ViaConfig) -> [&'static str; 2] {
+    if config.is_differential() {
+        ["Sdd11", "Sdd21"]
+    } else {
+        ["S11", "S21"]
+    }
+}
+
+/// `|S11|` and `|S21|` side by side, since their useful ranges are tens of dB apart.
+fn sparam_graph_ui(ui: &mut egui::Ui, full_band: &mut bool, engine: &ViaOptimiser, shown: usize) {
+    let dark = ui.visuals().dark_mode;
+    let lines = run_lines(engine, shown, dark);
+    let config = engine.original();
+    let limit_ghz = s11_limit_ghz(config);
+    let band = ui::with_alpha(Palette::of_ui(ui).text_muted, 28);
+    ui.horizontal(|ui| {
+        ui.label("Frequencies:");
+        ui.selectable_value(full_band, false, format!("Scored (≤ {limit_ghz:.0} GHz)"))
+            .on_hover_text("The range the worst-case values are taken from");
+        ui.selectable_value(full_band, true, "All")
+            .on_hover_text("Plane resonances take over above the shaded range");
+        ui.weak("For comparison only: the optimiser minimises the TDR error.");
+    });
+    ui.add_space(4.0);
+    let full_band = *full_band;
+    let height = ui.available_height().max(160.0);
+    ui.columns(2, |columns| {
+        for (i, (ui, name)) in columns.iter_mut().zip(sparam_names(config)).enumerate() {
+            // Where the curves are not: S11 starts low, S21 starts at the top.
+            let corner = [Corner::RightBottom, Corner::LeftBottom][i];
+            let mut plot = Plot::new(("via_3d_optimiser_sparams", i, full_band))
+                .legend(Legend::default().position(corner))
+                .x_axis_label("Frequency (GHz)")
+                .y_axis_label(format!("|{name}| (dB)"))
+                .height(height);
+            if !full_band {
+                // The default grid only labels decades, which leaves one label in this range.
+                let step = (limit_ghz / 8.0).ceil().max(1.0);
+                plot = plot
+                    .include_x(0.0)
+                    .x_grid_spacer(uniform_grid_spacer(move |_| {
+                        [step, 5.0 * step, 10.0 * step]
+                    }));
+            }
+            plot.show(ui, |plot| {
+                if full_band {
+                    plot.span(
+                        Span::new("", 0.0..=limit_ghz)
+                            .axis(Axis::X)
+                            .fill(band)
+                            .border_width(0.0),
+                    );
+                }
+                for line in &lines {
+                    let Some(sparams) = &line.point.results.sparams else {
+                        continue;
+                    };
+                    let mut curve = if i == 0 {
+                        sparams.s11_db()
+                    } else {
+                        sparams.s21_db()
+                    };
+                    curve.retain(|&[f, _]| full_band || f <= limit_ghz);
+                    plot.line(
+                        Line::new(&line.name, PlotPoints::from(curve))
+                            .width(line.width)
+                            .color(line.color),
+                    );
+                }
+            });
+        }
+    });
+}
+
+/// Overall error of every run, and the best so far, so each choice of best can be checked.
+fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
+    let dark = ui.visuals().dark_mode;
+    let muted = Palette::of_ui(ui).text_muted;
+    let points = engine.points();
+    let at = |i: usize| [(i + 1) as f64, points[i].metrics.score_ohms];
+    let best_so_far: Vec<[f64; 2]> = (0..points.len())
+        .filter_map(|i| Some([(i + 1) as f64, at(engine.best_after(i)?)[1]]))
+        .collect();
+    let kinds = [
+        (
+            "Original",
+            ViaOptimiseOutcome::Reference,
+            theme::series(0, dark),
+            MarkerShape::Circle,
+        ),
+        (
+            "New best",
+            ViaOptimiseOutcome::NewBest,
+            theme::series(2, dark),
+            MarkerShape::Circle,
+        ),
+        (
+            "No improvement",
+            ViaOptimiseOutcome::NoGain,
+            muted,
+            MarkerShape::Circle,
+        ),
+        (
+            "Finer-mesh check",
+            ViaOptimiseOutcome::MeshCheck,
+            theme::series(1, dark),
+            MarkerShape::Diamond,
+        ),
+    ];
+    Plot::new("via_3d_optimiser_scores")
+        .legend(Legend::default())
+        .x_axis_label("Run")
+        .y_axis_label("Overall error (Ω)")
+        .x_grid_spacer(uniform_grid_spacer(|_| [1.0, 5.0, 10.0]))
+        .x_axis_formatter(|mark, _| {
+            if mark.value >= 1.0 && mark.value.fract() == 0.0 {
+                format!("{:.0}", mark.value)
+            } else {
+                String::new()
+            }
+        })
+        .include_y(0.0)
+        .include_x(0.5)
+        .include_x(points.len() as f64 + 0.5)
+        .height(ui.available_height().max(160.0))
+        .show(ui, |plot| {
+            plot.line(
+                Line::new("Best so far", PlotPoints::from(best_so_far))
+                    .width(1.4)
+                    .style(LineStyle::dashed_dense())
+                    .color(theme::series(2, dark)),
+            );
+            for (name, outcome, color, shape) in kinds {
+                let runs: Vec<[f64; 2]> = (0..points.len())
+                    .filter(|&i| engine.outcome(i) == Some(outcome))
+                    .map(at)
+                    .collect();
+                if !runs.is_empty() {
+                    plot.points(
+                        Points::new(name, PlotPoints::from(runs))
+                            .radius(5.0)
+                            .shape(shape)
+                            .color(color),
+                    );
+                }
+            }
+            plot.points(
+                Points::new("", PlotPoints::from(vec![at(shown)]))
+                    .radius(9.0)
+                    .filled(false)
+                    .shape(MarkerShape::Circle)
+                    .color(muted),
+            );
+        });
 }
 
 impl OptimiserState {
@@ -73,6 +333,13 @@ impl OptimiserState {
 
     pub(super) fn points(&self) -> &[ViaOptimisePoint] {
         self.engine.as_ref().map_or(&[], ViaOptimiser::points)
+    }
+
+    /// The saved run that simulated exactly `config`, and its index.
+    pub(super) fn run_of(&self, config: &ViaConfig) -> Option<(usize, &ViaOptimisePoint)> {
+        let engine = self.engine.as_ref()?;
+        (engine.points().iter().enumerate())
+            .find(|(i, p)| p.config == *config || engine.design(*i) == Some(config))
     }
 
     pub(super) fn inspected_point(&self) -> Option<&ViaOptimisePoint> {
@@ -165,6 +432,106 @@ fn bounds_ui(ui: &mut egui::Ui, unit: LengthUnit, bounds: &mut (f64, f64)) -> bo
     changed
 }
 
+/// One line of the original-against-best summary.
+struct SummaryRow {
+    label: String,
+    original: String,
+    best: String,
+    change: String,
+    /// Whether the change is an improvement; `None` where neither direction is.
+    better: Option<bool>,
+}
+
+fn summary_rows(
+    spec: &ViaOptimiseSpec,
+    original: &ViaOptimisePoint,
+    best: &ViaOptimisePoint,
+    unit: LengthUnit,
+) -> Vec<SummaryRow> {
+    let mut rows = Vec::new();
+    for var in spec.feed.iter().chain(&spec.body) {
+        let (Some(from), Some(to)) = (var.param.get(&original.config), var.param.get(&best.config))
+        else {
+            continue;
+        };
+        rows.push(SummaryRow {
+            label: var.param.label(&best.config),
+            original: unit.format(from),
+            best: unit.format(to),
+            change: format!("{:+.1} %", 100.0 * (to / from - 1.0)),
+            better: None,
+        });
+    }
+
+    // Compared as printed, so the change always matches the two values next to it.
+    let mut metric = |label: String,
+                      from: Option<f64>,
+                      to: Option<f64>,
+                      suffix: &str,
+                      cost: &dyn Fn(f64) -> f64| {
+        let (Some(from), Some(to)) = (from, to) else {
+            return;
+        };
+        let [from, to] = [from, to].map(|v| (100.0 * v).round() / 100.0);
+        let gain = cost(from) - cost(to);
+        rows.push(SummaryRow {
+            label,
+            original: format!("{from:.2} {suffix}"),
+            best: format!("{to:.2} {suffix}"),
+            change: format!("{:+.2} {suffix}", to - from),
+            better: (gain.abs() >= 0.005).then_some(gain > 0.0),
+        });
+    };
+    let off_target = |z: f64| (z - spec.target_ohms).abs();
+    let (a, b) = (&original.metrics, &best.metrics);
+    let ohms = "Ω";
+    metric(
+        "Trace impedance".to_owned(),
+        Some(a.microstrip_ohms),
+        Some(b.microstrip_ohms),
+        ohms,
+        &off_target,
+    );
+    metric(
+        "Via core impedance".to_owned(),
+        a.core_ohms,
+        b.core_ohms,
+        ohms,
+        &off_target,
+    );
+    metric(
+        "Via peak error".to_owned(),
+        Some(a.via_peak_ohms),
+        Some(b.via_peak_ohms),
+        ohms,
+        &|e| e,
+    );
+    metric(
+        "Overall error (minimised)".to_owned(),
+        Some(a.score_ohms),
+        Some(b.score_ohms),
+        ohms,
+        &|e| e,
+    );
+    let limit_ghz = s11_limit_ghz(&best.config);
+    let [s11, s21] = sparam_names(&best.config);
+    metric(
+        format!("Worst |{s11}| (≤ {limit_ghz:.0} GHz)"),
+        a.worst_s11_db,
+        b.worst_s11_db,
+        "dB",
+        &|db| db,
+    );
+    metric(
+        format!("Worst |{s21}| (≤ {limit_ghz:.0} GHz)"),
+        a.worst_s21_db,
+        b.worst_s21_db,
+        "dB",
+        &|db| -db,
+    );
+    rows
+}
+
 impl Via3dDriver {
     /// Starts optimising the draft configuration on the live simulation.
     pub(super) fn start_optimiser(&mut self) {
@@ -173,8 +540,12 @@ impl Via3dDriver {
         let spec = self
             .optimiser
             .spec(&self.draft_config, self.search_form.target_value);
+        let original = self.reusable_original().cloned();
         match ViaOptimiser::new(&self.draft_config, spec) {
-            Ok(engine) => {
+            Ok(mut engine) => {
+                if let Some(results) = original {
+                    engine.record(results);
+                }
                 self.optimiser.start_error = None;
                 self.optimiser.engine = Some(engine);
                 self.run_optimiser_candidate();
@@ -183,7 +554,20 @@ impl Via3dDriver {
         }
     }
 
-    /// Records the completed run and launches the next one, or adopts the best design.
+    /// Results of the draft design from an earlier run, which save simulating it again.
+    fn reusable_original(&self) -> Option<&ViaResults> {
+        let same_ports = self.draft_config.port_ohms == self.search_form.target_value;
+        let (results, _) = self.simulated_draft().filter(|_| same_ports)?;
+        Some(results)
+    }
+
+    /// Makes `config` the draft design, with the impedance target it was made for.
+    fn adopt_design(&mut self, config: ViaConfig) {
+        self.search_form.target_value = config.port_ohms;
+        self.draft_config = config;
+    }
+
+    /// Records the completed run and launches the next one, or selects the best design.
     pub(super) fn advance_optimiser(&mut self) {
         let Some(engine) = &mut self.optimiser.engine else {
             return;
@@ -194,11 +578,7 @@ impl Via3dDriver {
             return;
         }
         self.is_running = false;
-        if !matches!(engine.status(), ViaOptimiseStatus::Failed(_))
-            && let Some(best) = engine.best()
-        {
-            self.draft_config = best.config.clone();
-            self.search_form.target_value = engine.spec().target_ohms;
+        if !matches!(engine.status(), ViaOptimiseStatus::Failed(_)) {
             self.optimiser.inspected = engine.best_index();
         }
     }
@@ -226,7 +606,8 @@ impl Via3dDriver {
                 ui::card(ui, Some("Optimise Traces and Via Together"), |ui| {
                     ui.weak(
                         "Fits every selected parameter to the whole TDR curve at once. Each run \
-                         is one full 3D FDTD simulation.",
+                         is one full 3D FDTD simulation. Your design stays as it is until you \
+                         apply a result.",
                     );
                     ui.add_space(4.0);
                     let idle = !self.is_searching() && !self.is_running;
@@ -238,16 +619,8 @@ impl Via3dDriver {
                     return;
                 }
                 ui.add_space(6.0);
-                if let Some(plot) = self.build_optimiser_plot() {
-                    ui::card(ui, Some("TDR Before and After"), |ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::Vec2::new(ui.available_width(), 260.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| ui::cartesian_plot(ui, "via_3d_optimiser_plot", &plot),
-                        );
-                    });
-                    ui.add_space(6.0);
-                }
+                self.optimiser_summary_ui(ui);
+                self.optimiser_graphs_ui(ui);
                 self.optimiser_table_ui(ui);
             });
     }
@@ -258,6 +631,7 @@ impl Via3dDriver {
         let target = self.search_form.target_value;
         let mut new_target = target;
         let resolved = self.optimiser.spec(config, target);
+        let original_known = self.reusable_original().is_some();
         let current = |param: ViaSearchParam| {
             param
                 .get(config)
@@ -333,7 +707,7 @@ impl Via3dDriver {
                     .suffix(" Ω"),
             );
             ui.add_space(12.0);
-            ui.label("Max FDTD runs");
+            ui.label("Max tuning runs");
             ui.add(egui::DragValue::new(&mut state.max_runs).range(2..=30));
             ui.add_space(12.0);
             let fine = ViaOptimiseSpec::new(config, target, None, &[]).confirm_resolution_m;
@@ -348,6 +722,20 @@ impl Via3dDriver {
                     })
                     .on_disabled_hover_text("The draft already uses a fine mesh");
             });
+        });
+        let confirm = state.confirm && resolved.confirm_resolution_m.is_some();
+        let mut plan = vec![format!("up to {} tuning runs", state.max_runs)];
+        if confirm {
+            plan.push("1 finer-mesh check".to_owned());
+        }
+        ui.weak(if original_known {
+            format!(
+                "Simulates {}. Your original design is already simulated and is reused.",
+                plan.join(" and ")
+            )
+        } else {
+            plan.insert(0, "your original design".to_owned());
+            format!("Simulates {}.", plan.join(", then "))
         });
         if new_target != target {
             self.set_target_ohms(new_target);
@@ -395,7 +783,7 @@ impl Via3dDriver {
         };
         let summary = match (engine.best_index(), engine.best(), engine.points().first()) {
             (Some(i), Some(best), Some(first)) => format!(
-                "best is run {}, error {:.2} Ω (warm start {:.2} Ω)",
+                "best is run {}, error {:.2} Ω (original {:.2} Ω)",
                 i + 1,
                 best.metrics.score_ohms,
                 first.metrics.score_ohms
@@ -414,39 +802,149 @@ impl Via3dDriver {
         }
     }
 
-    /// TDR of the warm start, the best design and the inspected run against the target.
-    fn build_optimiser_plot(&self) -> Option<PlotData> {
-        let engine = self.optimiser.engine.as_ref()?;
-        let points = engine.points();
-        let curve = |i: usize| points.get(i)?.results.tdr.as_ref().map(|t| &t.by_time_ps);
-        let mut series = vec![PlotSeries::solid("Warm start", curve(0)?.clone())];
-        let best = engine.best_index().filter(|&i| i > 0);
-        if let Some((i, trace)) = best.and_then(|i| Some((i, curve(i)?))) {
-            series.push(PlotSeries::solid(
-                format!("Best (run {})", i + 1),
-                trace.clone(),
-            ));
+    /// Original against best design, with the buttons that put either into the Calculator.
+    fn optimiser_summary_ui(&mut self, ui: &mut egui::Ui) {
+        let Some(engine) = &self.optimiser.engine else {
+            return;
+        };
+        let (Some(best_index), Some(original)) = (engine.best_index(), engine.points().first())
+        else {
+            return;
+        };
+        let best = &engine.points()[best_index];
+        let idle = !self.is_searching() && !self.is_running;
+        let mut adopt = None;
+        ui::card(
+            ui,
+            Some(if engine.is_running() {
+                "Best Design So Far"
+            } else {
+                "Best Design Found"
+            }),
+            |ui| {
+                if best_index == 0 {
+                    ui.label(if engine.is_running() {
+                        "No run has beaten your original design yet."
+                    } else {
+                        "No run beat your original design, so there is nothing to apply."
+                    });
+                } else {
+                    let rows = summary_rows(engine.spec(), original, best, self.unit);
+                    egui::Grid::new("via_3d:optimiser_summary")
+                        .striped(true)
+                        .num_columns(4)
+                        .spacing([24.0, 4.0])
+                        .show(ui, |ui| {
+                            ui.strong("");
+                            ui.strong("Original");
+                            ui.strong(format!("Best (run {})", best_index + 1));
+                            ui.strong("Change");
+                            ui.end_row();
+                            for row in rows {
+                                ui.label(row.label);
+                                ui.label(row.original);
+                                ui.label(row.best);
+                                match row.better {
+                                    Some(true) => {
+                                        ui.colored_label(ui::Tone::Pass.in_ui(ui), row.change)
+                                    }
+                                    Some(false) => {
+                                        ui.colored_label(ui::Tone::Warn.in_ui(ui), row.change)
+                                    }
+                                    None => ui.label(row.change),
+                                };
+                                ui.end_row();
+                            }
+                        });
+                }
+                if let Some(check) =
+                    (engine.points().iter()).find(|p| p.stage == ViaOptimiseStage::Confirm)
+                {
+                    let s11 = check
+                        .metrics
+                        .worst_s11_db
+                        .map_or_else(String::new, |db| format!(", worst S11 {db:.1} dB"));
+                    ui.add_space(4.0);
+                    ui.label(format!(
+                        "Finer-mesh check ({} cells): overall error {:.2} Ω{s11}.",
+                        self.unit.format(check.config.resolution_m),
+                        check.metrics.score_ohms,
+                    ));
+                }
+
+                if let Some(i) = engine.better_s11_run()
+                    && let Some(s11) = engine.points()[i].metrics.worst_s11_db
+                {
+                    ui.add_space(4.0);
+                    ui.colored_label(
+                        ui::Tone::Warn.in_ui(ui),
+                        format!(
+                            "Run {} has a lower worst S11 ({s11:.1} dB) but a larger TDR error.",
+                            i + 1
+                        ),
+                    );
+                }
+
+                ui.add_space(6.0);
+                ui.horizontal_wrapped(|ui| {
+                    let mut button = |ui: &mut egui::Ui, index: usize, text: &str, done: &str| {
+                        let Some(design) = engine.design(index) else {
+                            return;
+                        };
+                        let current = *design == self.draft_config;
+                        let label = if current { done } else { text };
+                        if ui
+                            .add_enabled(idle && !current, egui::Button::new(label))
+                            .clicked()
+                        {
+                            adopt = Some(design.clone());
+                        }
+                    };
+                    if best_index != 0 {
+                        button(ui, best_index, "Apply Best Design", "Best Design in Use");
+                    }
+                    button(ui, 0, "Restore Original", "Original in Use");
+                });
+            },
+        );
+        ui.add_space(6.0);
+        if let Some(config) = adopt {
+            self.adopt_design(config);
         }
-        if let Some((i, trace)) = self
-            .optimiser
-            .inspected
-            .filter(|&i| i > 0 && Some(i) != best)
-            .and_then(|i| Some((i, curve(i)?)))
-        {
-            series.push(PlotSeries::solid(format!("Run {}", i + 1), trace.clone()));
-        }
-        let (first, last) = (curve(0)?.first()?[0], curve(0)?.last()?[0]);
-        let target = engine.spec().target_ohms;
-        series.push(PlotSeries::dashed(
-            format!("Target ({target:.1} Ω)"),
-            vec![[first, target], [last, target]],
-        ));
-        Some(PlotData {
-            title: "Optimiser TDR".to_owned(),
-            x_label: "Round-trip time (ps)".to_owned(),
-            y_label: "Z (Ω)".to_owned(),
-            series,
-        })
+    }
+
+    /// The run highlighted in the graphs: the inspected one, or else the best so far.
+    fn shown_run(&self) -> usize {
+        let best = self.optimiser.engine.as_ref().and_then(|e| e.best_index());
+        let inspected = self.optimiser.inspected;
+        inspected
+            .filter(|&i| i < self.optimiser.points().len())
+            .or(best)
+            .unwrap_or(0)
+    }
+
+    fn optimiser_graphs_ui(&mut self, ui: &mut egui::Ui) {
+        let shown = self.shown_run();
+        let Some(engine) = &self.optimiser.engine else {
+            return;
+        };
+        let title = format!("Graphs: {}", run_name(engine, shown));
+        let graph = &mut self.optimiser.graph;
+        let full_band = &mut self.optimiser.full_band;
+        let tdr_view = &mut self.tdr_view;
+        ui::card(ui, Some(&title), |ui| {
+            ui::tab_bar(ui, |ui| {
+                ui::tab_strip(ui, "via_3d:optimiser_graphs", GRAPHS, graph, true);
+            });
+            let size = egui::vec2(ui.available_width(), GRAPH_HEIGHT);
+            let layout = egui::Layout::top_down(egui::Align::LEFT);
+            ui.allocate_ui_with_layout(size, layout, |ui| match *graph {
+                0 => tdr_graph_ui(ui, tdr_view, engine, shown),
+                1 => sparam_graph_ui(ui, full_band, engine, shown),
+                _ => score_graph_ui(ui, engine, shown),
+            });
+        });
+        ui.add_space(6.0);
     }
 
     fn optimiser_table_ui(&mut self, ui: &mut egui::Ui) {
@@ -462,9 +960,13 @@ impl Via3dDriver {
             .map(|v| v.param)
             .collect();
         let best = engine.best_index();
-        let s11_title = engine.points().first().map_or_else(String::new, |p| {
-            format!("S11 < {:.0} GHz", s11_limit_ghz(&p.config))
-        });
+        let limit_ghz = s11_limit_ghz(engine.original());
+        let shown = self.shown_run();
+        let better_s11 = engine.better_s11_run();
+        let or_dash = |v: Option<f64>, digits: usize, suffix: &str| {
+            v.map_or_else(|| "—".to_owned(), |v| format!("{v:.digits$} {suffix}"))
+        };
+        let idle = !self.is_searching() && !self.is_running;
         let (mut inspect, mut apply) = (None, None);
         ui::card(ui, Some("Runs (Saved Configs)"), |ui| {
             egui::ScrollArea::horizontal()
@@ -475,14 +977,23 @@ impl Via3dDriver {
                         .spacing([14.0, 4.0])
                         .show(ui, |ui| {
                             ui.strong("Run");
+                            ui.strong("Use");
+                            ui.strong("Outcome");
+                            ui.strong("Overall error")
+                                .on_hover_text("Minimised by the optimiser: the lowest wins");
+                            ui.strong("vs best before").on_hover_text(
+                                "Overall error minus that of the best run before this one",
+                            );
                             for p in &params {
-                                ui.strong(p.label(&self.draft_config));
+                                ui.strong(p.label(engine.original()));
                             }
-                            for title in ["Trace Z", "Core Z", "Via RMS error", "Via peak error"] {
+                            for title in ["Trace Z", "Core Z", "Via peak error"] {
                                 ui.strong(title);
                             }
-                            ui.strong(&s11_title);
-                            ui.strong("Actions");
+                            for name in sparam_names(engine.original()) {
+                                ui.strong(format!("{name} ≤ {limit_ghz:.0} GHz"))
+                                    .on_hover_text("Worst value in this range");
+                            }
                             ui.end_row();
 
                             for (i, point) in engine.points().iter().enumerate() {
@@ -491,10 +1002,32 @@ impl Via3dDriver {
                                 if best == Some(i) {
                                     name.push_str(" (best)");
                                 }
-                                let selected = self.optimiser.inspected == Some(i);
-                                if ui.selectable_label(selected, name).clicked() {
+                                if ui.selectable_label(shown == i, name).clicked() {
                                     inspect = Some(i);
                                 }
+                                if ui
+                                    .add_enabled(idle, egui::Button::new("Apply").small())
+                                    .on_hover_text("Copy this design into the Calculator")
+                                    .clicked()
+                                {
+                                    apply = Some(i);
+                                }
+                                let outcome = engine.outcome(i);
+                                let text = outcome.map_or("—", |o| outcome_label(point.stage, o));
+                                match outcome {
+                                    Some(ViaOptimiseOutcome::NewBest) => {
+                                        ui.colored_label(ui::Tone::Pass.in_ui(ui), text)
+                                    }
+                                    _ => ui.weak(text),
+                                };
+                                ui.label(format!("{:.2} Ω", m.score_ohms));
+                                ui.label(engine.best_before(i).map_or_else(
+                                    || "—".to_owned(),
+                                    |b| {
+                                        let before = engine.points()[b].metrics.score_ohms;
+                                        format!("{:+.2} Ω", m.score_ohms - before)
+                                    },
+                                ));
                                 for p in &params {
                                     ui.label(
                                         p.get(&point.config)
@@ -502,45 +1035,29 @@ impl Via3dDriver {
                                     );
                                 }
                                 ui.label(format!("{:.2} Ω", m.microstrip_ohms));
-                                ui.label(
-                                    m.core_ohms
-                                        .map_or_else(|| "—".to_owned(), |z| format!("{z:.2} Ω")),
-                                );
-                                ui.label(format!("{:.2} Ω", m.via_rms_ohms));
+                                ui.label(or_dash(m.core_ohms, 2, "Ω"));
                                 ui.label(format!("{:.2} Ω", m.via_peak_ohms));
-                                ui.label(
-                                    m.worst_s11_db
-                                        .map_or_else(|| "—".to_owned(), |s| format!("{s:.1} dB")),
-                                );
-                                ui.horizontal(|ui| {
-                                    if ui.small_button("Inspect").clicked() {
-                                        inspect = Some(i);
-                                    }
-                                    if ui
-                                        .small_button("Apply")
-                                        .on_hover_text("Copy this design into the Calculator")
-                                        .clicked()
-                                    {
-                                        apply = Some(i);
-                                    }
-                                });
+                                let s11 = or_dash(m.worst_s11_db, 1, "dB");
+                                if better_s11 == Some(i) {
+                                    ui.colored_label(ui::Tone::Warn.in_ui(ui), s11)
+                                        .on_hover_text("Lower than the best design's");
+                                } else {
+                                    ui.label(s11);
+                                }
+                                ui.label(or_dash(m.worst_s21_db, 2, "dB"));
                                 ui.end_row();
                             }
                         });
                 });
-            ui.weak("Inspect shows a run's full TDR, Z0(f) and S-parameters under Measurements.");
+            ui.weak(
+                "Click a run to highlight it in the graphs. Its Z0(f) and port voltages are under \
+                 Measurements. Probes change one parameter to measure its effect, so they need not \
+                 improve the design.",
+            );
         });
 
-        // A confirmation run only differs in mesh, so applying it must not slow the draft down.
-        let applied = apply.and_then(|i| engine.points().get(i)).map(|p| {
-            let mut config = p.config.clone();
-            if p.stage == ViaOptimiseStage::Confirm {
-                config.resolution_m = engine.points()[0].config.resolution_m;
-            }
-            config
-        });
-        if let Some(config) = applied {
-            self.draft_config = config;
+        if let Some(config) = apply.and_then(|i| engine.design(i)).cloned() {
+            self.adopt_design(config);
         }
         if let Some(i) = inspect {
             self.clear_inspection();
