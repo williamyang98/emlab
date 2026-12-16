@@ -351,7 +351,8 @@ class TdrSection:
     @property
     def length_m(self) -> float: ...
     @property
-    def velocity_m_s(self) -> float: ...
+    def velocity_m_s(self) -> float:
+        """Phase velocity along the section."""
     @property
     def round_trip_s(self) -> float:
         """Time to the end of the section and back."""

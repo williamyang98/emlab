@@ -1,8 +1,17 @@
+import { readdirSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vitepress";
 import markdown_it_mathjax3 from "markdown-it-mathjax3";
 
 const rawSiteBase = process.env.VITE_BASE_URL ?? "/";
 const siteBase = rawSiteBase.endsWith("/") ? rawSiteBase : `${rawSiteBase}/`;
+
+// The pages `npm run build:pydocs` wrote, one per Python module
+const pythonApiDir = fileURLToPath(new URL("../python/api", import.meta.url));
+const pythonModules = readdirSync(pythonApiDir)
+  .map((file) => file.replace(/\.md$/, ""))
+  .filter((name) => name !== "index")
+  .sort();
 
 export default defineConfig({
   // site-level options
@@ -18,11 +27,28 @@ export default defineConfig({
   },
   themeConfig: {
     nav: [
+      { text: "Python", link: "/python/" },
       { text: "Derivations", link: "/derivations/3d_ec_fdtd" },
       { text: "Contributing", link: "/guide/contributing" },
       { text: "Pitfalls", link: "/pitfalls/" },
     ],
     sidebar: [
+      {
+        text: "Python Library",
+        items: [
+          { text: "Getting Started", link: "/python/" },
+          { text: "PCB Designs", link: "/python/designs" },
+          { text: "Your Own 3D Scene", link: "/python/scenes" },
+          { text: "Streams and Async", link: "/python/streams" },
+          { text: "Viewing and Profiling", link: "/python/viewing" },
+          {
+            text: "API Reference",
+            link: "/python/api/",
+            collapsed: true,
+            items: pythonModules.map((name) => ({ text: name, link: `/python/api/${name}` })),
+          },
+        ],
+      },
       {
         text: "Derivations",
         items: [

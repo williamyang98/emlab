@@ -43,8 +43,17 @@ Safari 18+), see [Browser build](CONTRIBUTING.md#browser-build-wasm32).
 
 ## From Python
 
-Build the `em_lab` package into a virtual environment first (see
-[Python bindings](CONTRIBUTING.md#python-bindings)). This measures a microstrip's impedance:
+The `em_lab` package covers everything above, from a one-line impedance to stepping the GPU solver
+yourself. Its guide starts at [`web_app/docs/python/index.md`](web_app/docs/python/index.md), and is
+on the docs site with a full API reference. There is no PyPI release yet, so build a wheel:
+
+```bash
+pip install maturin
+maturin build --release --manifest-path engine/em_lab_py/Cargo.toml --out dist
+pip install --find-links dist em-lab
+```
+
+This measures a microstrip's impedance:
 
 ```python
 import numpy as np

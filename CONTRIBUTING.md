@@ -40,7 +40,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/em_lab_py` | Python / NumPy bindings (the `em_lab` package) |
 | `engine/electrostatic_3d` | Placeholder for an electrostatic solver; only draft shaders so far |
 | `proofs/` | SymPy derivations of the update equations, and the cross-reference checks |
-| `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`) |
+| `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
 | `pdfs/` | Reference papers and lecture notes |
 
 Each crate's own documentation (`cargo doc --open`) describes its parts in detail.
@@ -163,6 +163,17 @@ python -m maturin build --release --manifest-path engine/em_lab_py/Cargo.toml   
 python -m maturin develop --no-default-features --features extension-module --manifest-path engine/em_lab_py/Cargo.toml  # without em_lab.ui
 ```
 
+If Python still loads an old build, or `import em_lab` fails with `cannot import name 'VERSION'`,
+delete `engine/em_lab_py/python/em_lab/_native.cp3*`: builds from before the stable ABI left a file
+there that Python prefers to the new one.
+
+**Wheels** use Python's stable ABI, so one per platform covers every CPython from 3.10 on, the version
+in `requires-python` and in the `abi3-py310` feature in `Cargo.toml`. `--out dist` collects them, and
+`python -m maturin sdist` packs the source with every crate it needs. The version comes from
+`Cargo.toml`. A Linux wheel only runs on systems with the same glibc or a newer one, so build those to
+share in maturin's `manylinux` container. Code that has to build for the stable ABI can't use PyO3 or
+NumPy features that need a newer Python.
+
 | Module | What it is |
 | --- | --- |
 | `em_lab.gpu` | GPU context, command streams and events, shared by every GPU solver |
@@ -182,6 +193,11 @@ python -m maturin develop --no-default-features --features extension-module --ma
 Everything compiled lives in one extension, `em_lab._native`, with a submodule per Python module.
 To add a class or function, register it in its Rust module's `register`, add it to the matching
 `python/em_lab/_native/*.pyi` stub, and re-export it from the Python module.
+
+The stubs are also the API reference: `web_app/scripts/gen_python_api.py` turns them into the docs
+site's pages. Give anything that its name doesn't explain a docstring there. `tests/test_docs.py` runs
+every snippet in the READMEs and the guide (`web_app/docs/python/`), and compares what it prints with
+the comments that show its output.
 
 Design configs are immutable: keyword arguments build one and `.replace()` copies it, both through
 `set_fields` in `src/fields.rs`, and an invalid one raises `ValueError` when it is made.
@@ -232,7 +248,9 @@ npm run lint         # fixes what it can; lint:check only reports
 npm run test
 ```
 
-`npm run build:wasm` and `npm run build:rustdocs` rebuild just the workbench or the API docs.
+`npm run build:wasm`, `npm run build:rustdocs` and `npm run build:pydocs` rebuild just the workbench,
+the Rust API docs or the Python API reference. The last needs Python on `PATH`, but not a build of
+`em_lab`; run it before `npm run dev:docs` on its own.
 This file is also the docs site's contributing page.
 
 ## Pitfalls

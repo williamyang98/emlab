@@ -1,13 +1,45 @@
 [build-system]
-requires = ["maturin>=1.7,<2.0"]
+requires = ["maturin>=1.9.4,<2.0"]
 build-backend = "maturin"
 
 [project]
 name = "em-lab"
-version = "0.1.0"
+dynamic = ["version"] # from Cargo.toml
 description = "CPU and GPU accelerated electromagnetic solvers with NumPy interop and a live visualiser"
+readme = "README.md"
+license = "MIT AND OFL-1.1" # OFL: the fonts built into em_lab.ui
+license-files = ["LICENSE.txt", "licenses/*"]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.26"]
+keywords = [
+    "electromagnetics",
+    "FDTD",
+    "GPU",
+    "impedance",
+    "PCB",
+    "phased array",
+    "signal integrity",
+    "TDR",
+    "transmission line",
+    "WebGPU",
+]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Science/Research",
+    "Operating System :: MacOS",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Programming Language :: Python :: Implementation :: CPython",
+    "Programming Language :: Rust",
+    "Topic :: Scientific/Engineering :: Electronic Design Automation (EDA)",
+    "Topic :: Scientific/Engineering :: Physics",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Repository = "https://github.com/williamyang98/AgentTestingRustWebgpu"
 
 [tool.maturin]
 manifest-path = "Cargo.toml"

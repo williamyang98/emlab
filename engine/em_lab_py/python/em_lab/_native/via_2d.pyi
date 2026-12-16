@@ -321,4 +321,5 @@ class ViaSide2dResults:
 def solve(config: ViaTop2dConfig) -> TemResults2d:
     """Meshes and solves a via's cross-section. Releases the GIL."""
 @overload
-def solve(config: ViaSide2dConfig) -> ViaSide2dResults: ...
+def solve(config: ViaSide2dConfig) -> ViaSide2dResults:
+    """Meshes and solves a via's cross-section. Releases the GIL."""

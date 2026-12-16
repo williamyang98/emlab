@@ -1,0 +1,65 @@
+# The em_lab Python library
+
+`em_lab` runs this project's solvers from Python, with NumPy arrays in and out. It answers questions
+such as "what is the impedance of this trace?" in one call, and lets you drive the GPU simulation
+step by step when one call is not enough.
+
+## Install
+
+You need Python 3.10 or later. Solving in 3D also needs a GPU with Vulkan, DirectX 12 or Metal, and
+its usual driver. There is no CUDA to install.
+
+There is no release on PyPI yet. Build a wheel with [Rust](https://rustup.rs) 1.85+ and
+[maturin](https://www.maturin.rs), from the root of the repository:
+
+```bash
+pip install maturin
+maturin build --release --manifest-path engine/em_lab_py/Cargo.toml --out dist
+pip install --find-links dist em-lab
+```
+
+The wheel works on every Python from 3.10 on, on the system it was built for. To work on the library
+itself, see [Python bindings](../guide/contributing.md#python-bindings).
+
+## A first result
+
+The impedance of a 1.5 mm trace on a 0.8 mm FR-4 board, solved on the CPU:
+
+```python
+from em_lab import transmission_line_2d
+from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup
+
+board = PcbStackup.microstrip_2layer(0.8e-3, 4.4, COPPER_OZ_M)
+trace = transmission_line_2d.TransmissionLine2dConfig(stackup=board, width_m=1.5e-3)
+
+print(f"{transmission_line_2d.solve(trace).tem.z0_ohms:.1f} ohm")
+# 50.9 ohm
+```
+
+Lengths are in metres, frequencies in hertz, times in seconds and impedances in ohms, and the names
+say so: `width_m`, `f_max_hz`, `z0_ohms`.
+
+## Which module to use
+
+| You want | Use | Runs on |
+| --- | --- | --- |
+| A textbook formula | [`em_lab.rf_math`](./api/rf_math.md) | CPU, instantly |
+| The impedance of a trace or pair | [`em_lab.transmission_line_2d`](./api/transmission_line_2d.md) | CPU, about a second |
+| The impedance, or the C and L, of a via | [`em_lab.via_2d`](./api/via_2d.md) | CPU, about a second |
+| S-parameters and dispersion of a trace | [`em_lab.transmission_line_3d`](./api/transmission_line_3d.md) | GPU, seconds |
+| TDR and S-parameters of a via with its traces | [`em_lab.via_3d`](./api/via_3d.md) | GPU, a minute or more |
+| The pattern of a patch array | [`em_lab.phased_array_2d`](./api/phased_array_2d.md) | GPU, seconds |
+| Any other cross-section | [`em_lab.electrostatic_2d`](./api/electrostatic_2d.md) | CPU |
+| Any other 3D geometry | [`em_lab.ec_fdtd_3d`](./api/ec_fdtd_3d.md) | GPU |
+
+## Where to go next
+
+- [PCB designs](./designs.md): traces, vias and arrays from a config, and sweeps over them.
+- [Your own 3D scene](./scenes.md): geometry, meshing, ports and far fields.
+- [Streams and async](./streams.md): how work reaches the GPU, and how to get data back without
+  slowing it down.
+- [Viewing and profiling](./viewing.md): the live window, rendered images and timings.
+- [API reference](./api/index.md): every class and function.
+
+Complete scripts are in
+[`engine/em_lab_py/examples/`](https://github.com/williamyang98/AgentTestingRustWebgpu/tree/main/engine/em_lab_py/examples).

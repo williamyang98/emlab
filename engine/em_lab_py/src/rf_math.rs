@@ -766,7 +766,8 @@ fn over_angles<'py>(
     f: impl Fn(f64, f64) -> f64,
 ) -> PyResult<Bound<'py, PyAny>> {
     type Reals<'py> = PyArrayLikeDyn<'py, f64, AllowTypeChange>;
-    let (theta, phi): (Reals<'py>, Reals<'py>) = py
+    // A list in NumPy 1, a tuple in NumPy 2
+    let [theta, phi]: [Reals<'py>; 2] = py
         .import("numpy")?
         .call_method1("broadcast_arrays", (theta_rad, phi_rad))?
         .extract()?;

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.metadata
 import subprocess
 import sys
 import threading
@@ -50,6 +51,10 @@ def test_modules_reexport_everything_the_extension_defines(module: types.ModuleT
     for cls in (v for v in vars(native).values() if isinstance(v, type)):
         assert cls.__module__ == module.__name__
         assert getattr(module, cls.__name__) is cls
+
+
+def test_version_is_that_of_the_installed_package() -> None:
+    assert em_lab.__version__ == importlib.metadata.version("em-lab")
 
 
 def test_ui_is_not_imported_with_the_package_and_matches_the_build() -> None:

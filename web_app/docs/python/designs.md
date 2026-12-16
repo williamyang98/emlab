@@ -1,0 +1,192 @@
+# PCB designs
+
+The design modules go from a short config to a result. They share one pattern:
+
+1. Describe the board with a [`PcbStackup`](./api/pcb_stackup.md#pcbstackup).
+2. Make a config. Fields you leave out have working defaults.
+3. Call `solve` (2D, on the CPU) or `simulate` (3D, on the GPU).
+
+```python
+from em_lab import transmission_line_2d as line_2d
+from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup
+
+MM = 1e-3
+board = PcbStackup.standard_4layer(0.2 * MM, 4.2, 1.0 * MM, 4.4, COPPER_OZ_M)
+trace = line_2d.TransmissionLine2dConfig(
+    stackup=board,
+    width_m=0.4 * MM,
+    resolution_m=0.015 * MM,  # cell size around the copper
+    max_cell_m=0.2 * MM,  # and far from it
+    side_margin_m=1.5 * MM,
+)
+pair = trace.replace(width_m=0.3 * MM, gap_m=0.2 * MM)
+
+print(f"trace: {line_2d.solve(trace).tem.z0_ohms:.1f} ohm")
+print(f"pair: {line_2d.solve(pair).tem.z_diff_ohms:.1f} ohm differential")
+# trace: 47.6 ohm
+# pair: 91.6 ohm differential
+```
+
+Set `resolution_m` yourself when your board is much thinner or thicker than the default 0.8 mm one. A
+dozen cells across the dielectric below the trace is a good start.
+
+Configs cannot be changed. `replace` returns a changed copy, so a config you pass around stays what
+it was. One that is impossible to build raises `ValueError` as soon as you make it:
+
+```python
+try:
+    trace.replace(width_m=-1.0)
+except ValueError as error:
+    print("refused")
+# refused
+```
+
+Every config class has ready-made examples, such as `TransmissionLineConfig.stripline_50ohm_fr4()`,
+and `presets()` lists them all.
+
+## Comparing with a formula
+
+`analytics()` gives the textbook result for a config, or `None` where no formula covers it. Solved and
+analytical results use the same field names:
+
+```python
+formula = trace.analytics()
+print(f"{type(formula).__name__}: {formula.z0_ohms:.1f} ohm")
+# MicrostripAnalytics: 48.5 ohm
+```
+
+## Sweeps
+
+Solving releases Python's global lock, so threads give a real speed-up on the CPU solvers:
+
+```python
+from concurrent.futures import ThreadPoolExecutor
+
+widths = [0.3 * MM, 0.4 * MM, 0.5 * MM]
+with ThreadPoolExecutor() as pool:
+    results = list(pool.map(line_2d.solve, [trace.replace(width_m=w) for w in widths]))
+
+for width, result in zip(widths, results):
+    print(f"{width / MM:.1f} mm: {result.tem.z0_ohms:.1f} ohm")
+# 0.3 mm: 55.6 ohm
+# 0.4 mm: 47.6 ohm
+# 0.5 mm: 41.7 ohm
+```
+
+On the GPU, run one simulation after another on the same `GpuContext` instead. They share one
+device, so threads would not make them faster.
+
+## Simulating a line in 3D
+
+`transmission_line_3d` sends a pulse down the line and measures it at two planes. It adds what a
+cross-section cannot show: S-parameters, dispersion and stitching vias.
+
+```python
+import numpy as np
+from em_lab import gpu, transmission_line_3d as line_3d
+
+context = gpu.GpuContext()
+line = line_3d.TransmissionLineConfig(width_m=1.5 * MM, resolution_m=0.4 * MM)
+results = line_3d.simulate(context, line)
+
+network = results.network
+passband = (network.freqs_hz > 1e9) & (network.freqs_hz < 5e9)
+print(f"{results.z0_ohms:.1f} ohm")
+print(f"worst |S21|: {np.abs(network.s21[passband]).min():.2f}")
+# 45.9 ohm
+# worst |S21|: 1.00
+```
+
+The formula gives 50 ohm for this trace. The difference is the mesh: 0.4 mm cells put fewer than four
+across the trace.
+
+## Choosing a resolution
+
+`resolution_m` is the cell size where the fields matter. Smaller cells are more accurate, but halving
+them in 3D makes a run roughly 16 times as much work: eight times the cells, and twice the steps.
+
+Start coarse, then halve the resolution until the answer stops moving by more than you care about.
+For a 3D line use `with_resolution`, which also scales the bandwidth and the margins:
+
+```python
+finer = line_3d.simulate(context, line.with_resolution(0.2 * MM))
+print(f"{finer.z0_ohms:.1f} ohm")
+# 49.1 ohm
+```
+
+## A via, from its TDR
+
+`via_3d` simulates a via between two traces, with its pads, antipads and ground vias. A
+[`TdrProfile`](./api/rf_math.md#tdrprofile) then gives the impedance along the path, section by
+section. This run uses very coarse cells and short traces, to finish in seconds:
+
+```python
+from em_lab import via_3d
+
+via = via_3d.ViaConfig.coax_4layer().replace(
+    resolution_m=0.2 * MM,
+    min_z_step_m=0.1 * MM,
+    entry_length_m=3 * MM,
+    exit_length_m=3 * MM,
+    duration_s=0.4e-9,
+)
+results = via_3d.simulate(context, via)
+for region in results.tdr.regions:
+    print(f"{region.name}: {region.mean_ohms:.0f} ohm")
+# Entry microstrip: 47 ohm
+# Top transition: 42 ohm
+# Via core: 42 ohm
+# Bottom transition: 41 ohm
+# Exit microstrip: 47 ohm
+```
+
+Two things to check before trusting a via's numbers:
+
+- `results.tail_pct_of_peak` says how much was still ringing when the run ended. If it is more than a
+  few percent, raise `duration_s`.
+- The pulse's rise time blurs the trace, so a section much shorter than it never shows its own
+  impedance. A higher `f_max_hz` sharpens it.
+
+To make a TDR trace from waves you recorded yourself, use `tdr_profile` in
+[`em_lab.rf_math`](./api/rf_math.md#tdr_profile).
+
+## Steering an array
+
+`phased_array_2d` drives a grid of patches with a continuous sine and gives the pattern they radiate:
+
+```python
+from em_lab import phased_array_2d
+
+array = phased_array_2d.PhasedArrayConfig(
+    nx_elements=3, ny_elements=1, steer_theta_deg=25.0, resolution_m=1.5 * MM
+)
+results = phased_array_2d.simulate(context, array)
+print(f"peak of {results.d_max_dbi:.0f} dBi, {results.theta_peak_deg:.0f} degrees off broadside")
+# peak of 10 dBi, 20 degrees off broadside
+```
+
+The beam of three elements is so broad that its peak falls short of the 25 degrees asked for. More
+elements bring it closer.
+
+`elevation_dbi` and `azimuth_dbi` are cuts through the beam, next to the theoretical pattern in
+`elevation_ref_dbi` and `azimuth_ref_dbi`.
+
+## Running a design yourself
+
+`simulate` hides the simulation. To watch one, stop it early or record more than it does, make the
+simulation object instead:
+
+```python
+run = line_3d.TransmissionLineSimulation(context.stream(), line)
+run.step(200)
+partial = run.results()
+print(partial.complete, run.simulation.current_step)
+# False 200
+
+results = run.run()  # the rest
+print(results.complete)
+# True
+```
+
+`run.simulation` is an ordinary [`Simulation`](./api/ec_fdtd_3d.md#simulation). You can add probes to
+it, stream its fields or show it in a window, as the next pages describe.

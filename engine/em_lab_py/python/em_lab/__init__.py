@@ -28,6 +28,7 @@ from . import (
     via_2d,
     via_3d,
 )
+from ._native import VERSION as __version__
 
 __all__ = [
     "ec_fdtd_3d",

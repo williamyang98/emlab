@@ -3,6 +3,7 @@ name = "em_lab_py"
 version = "0.1.0"
 edition = "2024"
 description = "Python / NumPy bindings for the electromagnetic solvers (the em_lab package)"
+publish = false
 
 [lib]
 name = "_native"
@@ -20,7 +21,8 @@ ndarray = { workspace = true }
 num-complex = { workspace = true }
 numpy = { workspace = true }
 pollster = { workspace = true }
-pyo3 = { workspace = true }
+# One wheel per platform for every CPython from 3.10 on (pyproject.toml's requires-python).
+pyo3 = { workspace = true, features = ["abi3-py310"] }
 wgpu = { workspace = true }
 # local workspace crates
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }

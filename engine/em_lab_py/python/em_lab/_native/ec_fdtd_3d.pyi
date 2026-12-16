@@ -46,6 +46,13 @@ DEFAULT_PROBE_RING_SLOTS: int
 
 
 class FieldData:
+    """Cheap, cloneable, zero-copy handle to a baked simulation's live GPU buffers and grid
+    metadata.
+
+    Pass it with `stream=sim.stream()` to `em_lab.ui.render(...)` or `FieldStreamer` (or pass `sim`
+    directly as a convenience).
+    """
+
     @property
     def size(self) -> tuple[int, int, int]: ...
     @property
@@ -56,11 +63,23 @@ class FieldData:
     def current_time(self) -> float: ...
     @property
     def pml_enabled(self) -> bool: ...
-    def field_shape(self, field: FieldTargetName) -> tuple[int, int, int]: ...
-    def grid_lines(self) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]: ...
+    def field_shape(self, field: FieldTargetName) -> tuple[int, int, int]:
+        """Size `(x, y, z)` of one field's array. The staggered fields are a cell longer on some
+        axes."""
+    def grid_lines(self) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+        """Grid line coordinates `(x, y, z)` in metres."""
 
 
 class DiscreteScene:
+    """Pure-CPU geometry, grid spacing, CPML, material, PEC sheet, and lumped-element
+    specification.
+
+    Holds no GPU resources and can be constructed, edited, and copied without a GPU. Its material
+    properties (`epsilon_r`, `sigma_k`, `mu_r`) are live `(nz, ny, nx)` `float32` NumPy arrays that
+    can be mutated in-place directly (`setup.epsilon_r[z0:z1, :, :] = 4.4`). Call
+    `setup.bake_simulation(stream=...)` to allocate GPU buffers and obtain a live `Simulation`.
+    """
+
     def __init__(
         self,
         size: tuple[int, int, int],
@@ -68,15 +87,20 @@ class DiscreteScene:
         pml: PmlSpec = None,
         dt: float | None = None,
         courant_number: float | None = None,
-    ) -> None: ...
+    ) -> None:
+        """An air-filled grid of `size` cells `(nx, ny, nz)`. `cell_spacing` is the cell's size in
+        metres. `pml` is the number of absorbing cells on every face, or per axis. `dt` follows
+        from `courant_number` unless given."""
     @property
     def size(self) -> tuple[int, int, int]: ...
     @property
-    def dt(self) -> float: ...
+    def dt(self) -> float:
+        """Timestep in seconds."""
     @dt.setter
     def dt(self, value: float) -> None: ...
     @property
-    def courant_number(self) -> float: ...
+    def courant_number(self) -> float:
+        """Fraction of the largest stable timestep to use, in `(0, 1]`."""
     @courant_number.setter
     def courant_number(self, value: float) -> None: ...
     @property
@@ -85,17 +109,24 @@ class DiscreteScene:
     def num_pec_sheets(self) -> int: ...
     @property
     def num_lumped_elements(self) -> int: ...
-    def calculate_minimum_timestep(self, courant_number: float | None = None) -> float: ...
+    def calculate_minimum_timestep(self, courant_number: float | None = None) -> float:
+        """The timestep in seconds that a Courant number gives on this grid."""
     @property
-    def epsilon_r(self) -> NDArray[np.float32]: ...
+    def epsilon_r(self) -> NDArray[np.float32]:
+        """Relative permittivity per cell, shape `(nz, ny, nx)`. The array is live: writing into it
+        edits the scene."""
     @epsilon_r.setter
     def epsilon_r(self, arr: ArrayLike) -> None: ...
     @property
-    def sigma_k(self) -> NDArray[np.float32]: ...
+    def sigma_k(self) -> NDArray[np.float32]:
+        """Conductivity per cell in S/m, shape `(nz, ny, nx)`. The array is live, as for
+        `epsilon_r`."""
     @sigma_k.setter
     def sigma_k(self, arr: ArrayLike) -> None: ...
     @property
-    def mu_r(self) -> NDArray[np.float32]: ...
+    def mu_r(self) -> NDArray[np.float32]:
+        """Relative permeability per cell, shape `(nz, ny, nx)`. The array is live, as for
+        `epsilon_r`."""
     @mu_r.setter
     def mu_r(self, arr: ArrayLike) -> None: ...
     def fill_material_box(
@@ -105,19 +136,27 @@ class DiscreteScene:
         epsilon_r: float | None = None,
         sigma_k: float | None = None,
         mu_r: float | None = None,
-    ) -> None: ...
-    def set_grid_spacing(self, dx: ArrayLike, dy: ArrayLike, dz: ArrayLike) -> None: ...
+    ) -> None:
+        """Sets the given properties in the cells from `offset` to `offset + size`, `(x, y, z)`."""
+    def set_grid_spacing(self, dx: ArrayLike, dy: ArrayLike, dz: ArrayLike) -> None:
+        """Sets the cell widths in metres along each axis (`nx`, `ny` and `nz` values) and
+        recomputes `dt`."""
     def get_grid_lines(
         self,
-    ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]: ...
-    def set_pml(self, pml: PmlSpec) -> None: ...
+    ) -> tuple[NDArray[np.float32], NDArray[np.float32], NDArray[np.float32]]:
+        """Grid line coordinates `(x, y, z)` in metres, one more than cells on each axis."""
+    def set_pml(self, pml: PmlSpec) -> None:
+        """Cells of absorbing boundary on every face, per axis, or `None` for a reflecting
+        boundary."""
     def add_pec_sheet(
         self,
         normal: Axis,
         plane_index: int,
         u_range: tuple[int, int],
         v_range: tuple[int, int],
-    ) -> int: ...
+    ) -> int:
+        """A perfectly conducting sheet on grid line `plane_index` across `normal`. `u_range` and
+        `v_range` are grid lines along the other two axes, in x, y, z order. Returns its index."""
     def clear_pec_sheets(self) -> None: ...
     def add_lumped_resistor(
         self,
@@ -125,21 +164,25 @@ class DiscreteScene:
         size: tuple[int, int, int] = (1, 1, 1),
         direction: Axis = "z",
         r_ohms: float = 50.0,
-    ) -> int: ...
+    ) -> int:
+        """A resistor over a block of cell edges along `direction`. `r_ohms` is the total for the
+        block. Returns its index."""
     def add_lumped_capacitor(
         self,
         offset: tuple[int, int, int],
         size: tuple[int, int, int] = (1, 1, 1),
         direction: Axis = "z",
         c_farads: float = 1e-12,
-    ) -> int: ...
+    ) -> int:
+        """A capacitor over a block of cell edges along `direction`. Returns its index."""
     def add_lumped_inductor(
         self,
         offset: tuple[int, int, int],
         size: tuple[int, int, int] = (1, 1, 1),
         direction: Axis = "z",
         l_henries: float = 1e-9,
-    ) -> int: ...
+    ) -> int:
+        """An inductor over a block of cell edges along `direction`. Returns its index."""
     def add_lumped_rlc(
         self,
         offset: tuple[int, int, int],
@@ -148,13 +191,16 @@ class DiscreteScene:
         r_ohms: float | None = None,
         c_farads: float | None = None,
         l_henries: float | None = None,
-    ) -> int: ...
+    ) -> int:
+        """The given R, C and L in parallel over a block of cell edges along `direction`. Returns
+        its index."""
     def add_lumped_pec(
         self,
         offset: tuple[int, int, int],
         size: tuple[int, int, int] = (1, 1, 1),
         direction: Axis = "z",
-    ) -> int: ...
+    ) -> int:
+        """Shorts a block of cell edges along `direction`. Returns its index."""
     def clear_lumped_elements(self) -> None: ...
     @property
     def grid_spacing(
@@ -165,13 +211,17 @@ class DiscreteScene:
     def num_sources(self) -> int:
         """Sources declared by a meshed `ContinuousScene`, baked with the scene."""
     @property
-    def num_probes(self) -> int: ...
+    def num_probes(self) -> int:
+        """Probes declared by a meshed `ContinuousScene`, baked with the scene."""
     @property
-    def num_ports(self) -> int: ...
+    def num_ports(self) -> int:
+        """Lumped ports declared by a meshed `ContinuousScene`, baked with the scene."""
     @property
-    def num_far_fields(self) -> int: ...
+    def num_far_fields(self) -> int:
+        """Far-field boxes declared by a meshed `ContinuousScene`, baked with the scene."""
     @property
-    def num_line_ports(self) -> int: ...
+    def num_line_ports(self) -> int:
+        """Transmission-line ports declared by a meshed `ContinuousScene`, baked with the scene."""
     def set_far_field_decay(self, decay: float) -> None:
         """Give every declared far-field box a leaky DFT with per-sample `decay` in `(0, 1]`."""
     def copy(self) -> DiscreteScene: ...
@@ -179,16 +229,23 @@ class DiscreteScene:
         self,
         stream: GpuStream | None = None,
         context: GpuContext | None = None,
-    ) -> Simulation: ...
+    ) -> Simulation:
+        """Allocates GPU buffers, bakes equivalent-circuit coefficients onto `stream`, and returns
+        a live `Simulation` bound to `stream`.
+
+        If neither `stream` nor `context` is provided, creates a fresh `GpuContext` and stream.
+        """
 
 
 class SceneId:
     """Stable id of one `ContinuousScene` declaration."""
 
     @property
-    def kind(self) -> SceneIdKind: ...
+    def kind(self) -> SceneIdKind:
+        """`'shape'`, `'port'`, `'load'`, `'source'`, `'probe'`, `'far_field'` or `'line_port'`."""
     @property
-    def index(self) -> int: ...
+    def index(self) -> int:
+        """Declaration order within its kind."""
     def __eq__(self, other: object) -> bool: ...
     def __hash__(self) -> int: ...
 
@@ -199,13 +256,18 @@ class Material:
     @staticmethod
     def air() -> Material: ...
     @staticmethod
-    def pec() -> Material: ...
+    def pec() -> Material:
+        """A perfect electric conductor."""
     @staticmethod
-    def fr4() -> Material: ...
+    def fr4() -> Material:
+        """FR-4, lossless: `epsilon_r` 4.4."""
     @staticmethod
-    def copper() -> Material: ...
+    def copper() -> Material:
+        """Copper, with its conductivity of 5.8e7 S/m. `pec` is cheaper and usually just as
+        good."""
     @staticmethod
-    def rogers_ro4350b() -> Material: ...
+    def rogers_ro4350b() -> Material:
+        """Rogers RO4350B, lossless: `epsilon_r` 3.48."""
     @staticmethod
     def dielectric(
         name: str,
@@ -213,48 +275,61 @@ class Material:
         sigma_k: float = 0.0,
         mu_r: float = 1.0,
         color: tuple[float, float, float, float] = (0.5, 0.5, 0.5, 0.45),
-    ) -> Material: ...
+    ) -> Material:
+        """A material of your own. `color` is its RGBA in the viewer."""
     @property
     def name(self) -> str: ...
     @property
     def is_pec(self) -> bool: ...
     @property
-    def epsilon_r(self) -> float | None: ...
+    def epsilon_r(self) -> float | None:
+        """`None` for PEC."""
     @property
-    def sigma_k(self) -> float | None: ...
+    def sigma_k(self) -> float | None:
+        """`None` for PEC."""
     @property
-    def mu_r(self) -> float | None: ...
+    def mu_r(self) -> float | None:
+        """`None` for PEC."""
     @property
-    def refractive_index(self) -> float: ...
+    def refractive_index(self) -> float:
+        """`sqrt(epsilon_r * mu_r)`."""
 
 
 class Shape:
     """A solid or a zero-thickness sheet in metres."""
 
     @staticmethod
-    def cuboid(min: Vec3, max: Vec3) -> Shape: ...
+    def cuboid(min: Vec3, max: Vec3) -> Shape:
+        """A box between two corners."""
     @staticmethod
-    def sheet_xy(z: float, x_range: tuple[float, float], y_range: tuple[float, float]) -> Shape: ...
+    def sheet_xy(z: float, x_range: tuple[float, float], y_range: tuple[float, float]) -> Shape:
+        """A zero-thickness rectangle at height `z`."""
     @staticmethod
-    def sheet_xz(y: float, x_range: tuple[float, float], z_range: tuple[float, float]) -> Shape: ...
+    def sheet_xz(y: float, x_range: tuple[float, float], z_range: tuple[float, float]) -> Shape:
+        """A zero-thickness rectangle at `y`."""
     @staticmethod
-    def sheet_yz(x: float, y_range: tuple[float, float], z_range: tuple[float, float]) -> Shape: ...
+    def sheet_yz(x: float, y_range: tuple[float, float], z_range: tuple[float, float]) -> Shape:
+        """A zero-thickness rectangle at `x`."""
     @staticmethod
-    def cylinder(axis: Axis, center: Vec3, radius: float, height: float) -> Shape: ...
+    def cylinder(axis: Axis, center: Vec3, radius: float, height: float) -> Shape:
+        """A cylinder along `axis`, centred on `center`."""
     @staticmethod
     def sphere(center: Vec3, radius: float) -> Shape: ...
     @staticmethod
     def frustum(
         axis: Axis, center: Vec3, r_bottom: float, r_top: float, height: float
-    ) -> Shape: ...
+    ) -> Shape:
+        """A cone cut off at both ends along `axis`, centred on `center`."""
     def transformed(
         self, translation: Vec3, rotation: tuple[float, float, float, float] = (1.0, 0.0, 0.0, 0.0)
     ) -> Shape:
         """Rotate by the unit quaternion `(w, x, y, z)`, then translate."""
     @property
-    def is_sheet(self) -> bool: ...
+    def is_sheet(self) -> bool:
+        """Whether the shape has zero thickness."""
     @property
-    def aabb(self) -> Box3: ...
+    def aabb(self) -> Box3:
+        """Bounding box `((x0, y0, z0), (x1, y1, z1))` in metres."""
     @property
     def measure(self) -> float:
         """Volume (m³), or area (m²) for a sheet."""
@@ -265,24 +340,45 @@ class ContinuousScene:
     far-field boxes and line ports. Mesh it with `Mesher(f_max_hz).mesh(scene)`."""
 
     def __init__(self) -> None: ...
-    def add(self, material: Material, shape: Shape) -> SceneId: ...
-    def remove(self, shape: Shape) -> SceneId: ...
-    def remove_from(self, material: Material, shape: Shape) -> SceneId: ...
+    def add(self, material: Material, shape: Shape) -> SceneId:
+        """Paints `shape` with `material` over everything declared before it."""
+    def remove(self, shape: Shape) -> SceneId:
+        """Carves `shape` back to air."""
+    def remove_from(self, material: Material, shape: Shape) -> SceneId:
+        """Carves `shape` back to air only where the current material is `material`."""
     def add_port(
         self, region: Region, direction: Axis, impedance_ohms: float, driven: bool = True
-    ) -> SceneId: ...
-    def add_resistor(self, region: Region, direction: Axis, ohms: float) -> SceneId: ...
-    def add_capacitor(self, region: Region, direction: Axis, farads: float) -> SceneId: ...
-    def add_inductor(self, region: Region, direction: Axis, henries: float) -> SceneId: ...
-    def add_short(self, region: Region, direction: Axis) -> SceneId: ...
-    def add_source(self, region: Region, direction: Axis) -> SceneId: ...
+    ) -> SceneId:
+        """A lumped port of `impedance_ohms` across `region` along `direction`: a matched resistor
+        with voltage and current probes, plus a source when `driven`. Look it up after baking with
+        `Simulation.port(id)`."""
+    def add_resistor(self, region: Region, direction: Axis, ohms: float) -> SceneId:
+        """A resistor of `ohms` across `region` along `direction`. A box spreads it over a block of
+        parallel edges, a zero-thickness box over a sheet of them, a zero-width box over a line;
+        the value is the total."""
+    def add_capacitor(self, region: Region, direction: Axis, farads: float) -> SceneId:
+        """A capacitor of `farads` across `region` along `direction`."""
+    def add_inductor(self, region: Region, direction: Axis, henries: float) -> SceneId:
+        """An inductor of `henries` across `region` along `direction`."""
+    def add_short(self, region: Region, direction: Axis) -> SceneId:
+        """A short circuit (PEC edges) across `region` along `direction`."""
+    def add_source(self, region: Region, direction: Axis) -> SceneId:
+        """An ideal source across `region` along `direction`. After baking, drive it with
+        `sim.update_source(sim.source(id), value)`."""
     def add_probe(
         self,
         region: Region,
         quantity: ProbeQuantity,
         axis: Axis,
         reduction: ReductionName = "mean",
-    ) -> SceneId: ...
+    ) -> SceneId:
+        """A probe over `region` recording `quantity` along `axis`:
+
+        - `'voltage'`: the line integral of E across the region along `axis` (volts).
+        - `'current'`: the current through the region along `axis` (amps).
+        - `'electric'` / `'magnetic'`: the field component (V/m, A/m), reduced over the region with
+          `reduction` (`'mean'`, `'sum'`, `'max_abs'`, ...).
+        """
     def add_line_port(
         self,
         axis: Axis,
@@ -291,19 +387,31 @@ class ContinuousScene:
         reference: SceneId,
         margin_across: float = 0.0,
         margin_above: float = 0.0,
-    ) -> SceneId: ...
+    ) -> SceneId:
+        """A transmission-line measurement plane across `axis = at` between the `signal` and
+        `reference` conductor shapes. The voltage loop spans the gap below the signal; the current
+        loop wraps the signal with `margin_across` beside it and `margin_above` over it."""
     def add_far_field(self, region: Region | int, freqs_hz: Sequence[float]) -> SceneId:
         """A box in metres, or an `int` to inset the box that many cells inside the PML."""
-    def label(self, id: SceneId, label: str) -> None: ...
-    def label_of(self, id: SceneId) -> str | None: ...
-    def describe(self, id: SceneId) -> str: ...
-    def bounds(self) -> Box3: ...
-    def bounds_of(self, id: SceneId) -> Box3 | None: ...
-    def validate(self) -> None: ...
+    def label(self, id: SceneId, label: str) -> None:
+        """Names a declaration for reports and debugging."""
+    def label_of(self, id: SceneId) -> str | None:
+        """The label given to a declaration, if any."""
+    def describe(self, id: SceneId) -> str:
+        """`"shape #3 'trace'"`-style description of a declaration."""
+    def bounds(self) -> Box3:
+        """Bounding box of every shape, `((x0, y0, z0), (x1, y1, z1))` in metres."""
+    def bounds_of(self, id: SceneId) -> Box3 | None:
+        """Bounding box of one declaration, or `None` if the scene has no such id."""
+    def validate(self) -> None:
+        """Raises `ValueError` if a shape, material or feature is invalid."""
     @property
-    def num_shapes(self) -> int: ...
-    def shape_ids(self) -> list[SceneId]: ...
-    def feature_ids(self) -> list[SceneId]: ...
+    def num_shapes(self) -> int:
+        """Number of `add` and `remove` operations."""
+    def shape_ids(self) -> list[SceneId]:
+        """Ids of every shape operation, in painter's order."""
+    def feature_ids(self) -> list[SceneId]:
+        """Ids of every feature (port, load, source, probe, far field, line port)."""
     def __contains__(self, id: SceneId) -> bool: ...
     def copy(self) -> ContinuousScene: ...
 
@@ -311,31 +419,61 @@ class ContinuousScene:
 class Mesher:
     """Graded grid generator. Builder methods return a new `Mesher`, so they chain."""
 
-    def __init__(self, f_max_hz: float) -> None: ...
+    def __init__(self, f_max_hz: float) -> None:
+        """A mesher for signals up to `f_max_hz`: 15 cells per wavelength, neighbouring cells
+        within a ratio of 1.3, and no padding, PML or thirds rule."""
     @staticmethod
-    def rf_band(f_min_hz: float, f_max_hz: float) -> Mesher: ...
-    def max_frequency(self, hz: float) -> Mesher: ...
-    def min_frequency(self, hz: float) -> Mesher: ...
-    def cells_per_wavelength(self, n: float) -> Mesher: ...
+    def rf_band(f_min_hz: float, f_max_hz: float) -> Mesher:
+        """`Mesher(f_max_hz)` for antennas and open boards: adds 8 PML cells a quarter wavelength
+        (at `f_min_hz`) away, and the thirds rule."""
+    def max_frequency(self, hz: float) -> Mesher:
+        """The highest frequency to resolve, which sets the shortest wavelength."""
+    def min_frequency(self, hz: float) -> Mesher:
+        """The lowest frequency of interest, which sets the quarter-wave clearance to the PML."""
+    def cells_per_wavelength(self, n: float) -> Mesher:
+        """Cells per shortest wavelength in each material: at least 10, better 15."""
     def resolution(self, metres: float) -> Mesher:
         """Cells `metres` wide in the scene's densest material."""
-    def max_ratio(self, ratio: float) -> Mesher: ...
-    def max_cell(self, metres: float) -> Mesher: ...
-    def min_cell(self, metres: float) -> Mesher: ...
-    def padding(self, metres: float) -> Mesher: ...
-    def padding_axis(self, axis: Axis, neg: float, pos: float) -> Mesher: ...
-    def quarter_wave_padding(self, on: bool) -> Mesher: ...
-    def quarter_wave_padding_axis(self, axis: Axis, neg: bool, pos: bool) -> Mesher: ...
-    def pml_through_axis(self, axis: Axis, neg: bool, pos: bool) -> Mesher: ...
-    def pml(self, cells: int) -> Mesher: ...
-    def pml_axis(self, axis: Axis, cells: int) -> Mesher: ...
-    def thirds_rule(self, on: bool) -> Mesher: ...
-    def thirds_edge(self, metres: float) -> Mesher: ...
-    def refine(self, region: SceneId | Box3, max_step: float) -> Mesher: ...
-    def max_step(self, region: SceneId | Box3, axis: Axis, max_step: float) -> Mesher: ...
-    def min_cells(self, region: SceneId | Box3, axis: Axis, n: int) -> Mesher: ...
-    def subcell_samples(self, n: int) -> Mesher: ...
-    def courant_number(self, c: float) -> Mesher: ...
+    def max_ratio(self, ratio: float) -> Mesher:
+        """Largest ratio between the widths of neighbouring cells, at least 1 and best below 2."""
+    def max_cell(self, metres: float) -> Mesher:
+        """No cell wider than this."""
+    def min_cell(self, metres: float) -> Mesher:
+        """No cell narrower than this, which keeps the timestep from shrinking."""
+    def padding(self, metres: float) -> Mesher:
+        """The same air padding (metres) on every face."""
+    def padding_axis(self, axis: Axis, neg: float, pos: float) -> Mesher:
+        """Air padding below (`neg`) and above (`pos`) the scene along `axis`."""
+    def quarter_wave_padding(self, on: bool) -> Mesher:
+        """Whether faces with PML get at least a quarter wavelength (at the lowest frequency) of
+        padding."""
+    def quarter_wave_padding_axis(self, axis: Axis, neg: bool, pos: bool) -> Mesher:
+        """Quarter-wave padding below (`neg`) and above (`pos`) the scene along `axis`."""
+    def pml_through_axis(self, axis: Axis, neg: bool, pos: bool) -> Mesher:
+        """Marks the faces of `axis` a structure runs into the PML through on purpose: they get no
+        quarter-wave clearance, and the scene must reach them."""
+    def pml(self, cells: int) -> Mesher:
+        """The same number of PML cells on every face."""
+    def pml_axis(self, axis: Axis, cells: int) -> Mesher:
+        """PML cells on both faces of `axis`."""
+    def thirds_rule(self, on: bool) -> Mesher:
+        """Whether cells straddle metal edges a third inside and two thirds outside, which makes an
+        edge's fields converge faster."""
+    def thirds_edge(self, metres: float) -> Mesher:
+        """Width of the cells that straddle metal edges, instead of one derived from the metal's
+        width."""
+    def refine(self, region: SceneId | Box3, max_step: float) -> Mesher:
+        """Cells no wider than `max_step` (metres) in `region` (a shape id or a box), on every
+        axis."""
+    def max_step(self, region: SceneId | Box3, axis: Axis, max_step: float) -> Mesher:
+        """Cells no wider than `max_step` (metres) across `region` along `axis`."""
+    def min_cells(self, region: SceneId | Box3, axis: Axis, n: int) -> Mesher:
+        """At least `n` cells across `region` along `axis`."""
+    def subcell_samples(self, n: int) -> Mesher:
+        """Samples per cell and axis to average materials over. Above 1, it smooths curved and
+        slanted faces."""
+    def courant_number(self, c: float) -> Mesher:
+        """Courant number of the scenes this mesher makes, in `(0, 1]`."""
     def pml_settings(
         self,
         epsilon_r_eff: float | None = None,
@@ -344,67 +482,107 @@ class Mesher:
         alpha_factor: float | None = None,
         alpha_order: float | None = None,
         sigma_factor: float | None = None,
-    ) -> Mesher: ...
+    ) -> Mesher:
+        """CPML grading settings. `epsilon_r_eff` is the background permittivity at the PML (for a
+        substrate that runs into it); the thickness comes from `pml`/`pml_axis`."""
     @property
     def f_max_hz(self) -> float: ...
-    def resolved(self, scene: ContinuousScene) -> Mesher: ...
-    def cells_per_wavelength_for(self, scene: ContinuousScene) -> float: ...
-    def guideline_warnings(self) -> list[str]: ...
-    def grid(self, scene: ContinuousScene) -> MeshGrid: ...
-    def mesh(self, scene: ContinuousScene) -> tuple[DiscreteScene, MeshReport]: ...
+    def resolved(self, scene: ContinuousScene) -> Mesher:
+        """This mesher with `resolution` turned into the `cells_per_wavelength` that gives it in
+        `scene`'s densest material."""
+    def cells_per_wavelength_for(self, scene: ContinuousScene) -> float:
+        """The cells per wavelength this mesher uses for `scene` (from `resolution`, if set)."""
+    def guideline_warnings(self) -> list[str]:
+        """Guideline violations in these settings (for example too few cells per wavelength)."""
+    def grid(self, scene: ContinuousScene) -> MeshGrid:
+        """Generates only the grid for `scene`."""
+    def mesh(self, scene: ContinuousScene) -> tuple[DiscreteScene, MeshReport]:
+        """Meshes `scene`: generates the grid, rasterises the shapes and snaps every feature.
+        Returns `(DiscreteScene, MeshReport)`."""
     def mesh_onto(
         self, scene: ContinuousScene, grid: MeshGrid
-    ) -> tuple[DiscreteScene, MeshReport]: ...
+    ) -> tuple[DiscreteScene, MeshReport]:
+        """Meshes `scene` onto a given `grid` (for example another scene's, so two runs share cells
+        and timestep). Only the sampling settings and `courant_number` apply."""
 
 
 class MeshGrid:
+    """A rectilinear grid in metres: cell widths and line coordinates per axis, PML cells per
+    face."""
+
     @staticmethod
     def uniform(
         origin: Vec3, cell: Vec3, size: tuple[int, int, int], pml: tuple[int, int, int] = (0, 0, 0)
-    ) -> MeshGrid: ...
+    ) -> MeshGrid:
+        """A grid of equal cells, for `Mesher.mesh_onto`. `pml` counts within `size`."""
     @property
-    def size(self) -> tuple[int, int, int]: ...
+    def size(self) -> tuple[int, int, int]:
+        """Cells per axis `(nx, ny, nz)`, PML included."""
     @property
-    def lines(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]: ...
+    def lines(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """Grid line coordinates `(x, y, z)` in metres (`n + 1` per axis)."""
     @property
-    def spacing(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]: ...
+    def spacing(self) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.float64]]:
+        """Cell widths `(dx, dy, dz)` in metres (`n` per axis)."""
     @property
-    def pml(self) -> tuple[tuple[int, int, int], tuple[int, int, int]]: ...
+    def pml(self) -> tuple[tuple[int, int, int], tuple[int, int, int]]:
+        """PML cells `((-x, -y, -z), (+x, +y, +z))`."""
     @property
-    def bounds(self) -> Box3: ...
+    def bounds(self) -> Box3:
+        """The whole domain `((x0, y0, z0), (x1, y1, z1))` in metres, PML included."""
     @property
-    def min_spacing(self) -> Vec3: ...
+    def min_spacing(self) -> Vec3:
+        """The narrowest cell on each axis, in metres."""
     def nearest_line(self, axis: Axis, coord: float) -> tuple[int, float]:
         """The grid line nearest `coord`: `(index, signed error line - coord)`."""
-    def cell_at(self, point: Vec3) -> tuple[int, int, int]: ...
-    def cell_center(self, axis: Axis, index: int) -> float: ...
-    def max_ratio(self, axis: Axis) -> float: ...
+    def cell_at(self, point: Vec3) -> tuple[int, int, int]:
+        """The cell `(i, j, k)` containing `point` (metres)."""
+    def cell_center(self, axis: Axis, index: int) -> float:
+        """Centre coordinate of cell `index` on `axis`, in metres."""
+    def max_ratio(self, axis: Axis) -> float:
+        """The largest ratio between neighbouring cells on `axis`."""
 
 
 class MeshReport:
+    """What meshing produced: the grid, per-cell materials, warnings, and a trace of what each
+    declaration became."""
+
     @property
     def grid(self) -> MeshGrid: ...
     @property
-    def warnings(self) -> list[str]: ...
+    def warnings(self) -> list[str]:
+        """Guideline violations, large snaps and shapes that lost all their cells."""
     @property
-    def violations(self) -> list[str]: ...
+    def violations(self) -> list[str]:
+        """Where the grid breaks a PIT-007 rule the mesher enabled (also among the warnings)."""
     @property
-    def is_clean(self) -> bool: ...
+    def is_clean(self) -> bool:
+        """`True` when there are no warnings."""
     @property
-    def cell_materials(self) -> NDArray[np.uint16]: ...
+    def cell_materials(self) -> NDArray[np.uint16]:
+        """Dominant material index per cell, shape `(nz, ny, nx)` (`0` is air)."""
     @property
-    def dominant_fraction(self) -> NDArray[np.float32]: ...
-    def trace(self, id: SceneId) -> str | None: ...
-    def cells_of(self, id: SceneId) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None: ...
-    def snapped(self, id: SceneId) -> Box3 | None: ...
-    def traces(self) -> list[str]: ...
+    def dominant_fraction(self) -> NDArray[np.float32]:
+        """Fraction of each cell's samples taken by its dominant material, shape `(nz, ny, nx)`."""
+    def trace(self, id: SceneId) -> str | None:
+        """Readable summary of what declaration `id` became on the grid, or `None`."""
+    def cells_of(self, id: SceneId) -> tuple[tuple[int, int, int], tuple[int, int, int]] | None:
+        """The node box `((i0, j0, k0), (i1, j1, k1))` declaration `id` snapped to (inclusive)."""
+    def snapped(self, id: SceneId) -> Box3 | None:
+        """The box `id` snapped to in metres (features only), or `None`."""
+    def traces(self) -> list[str]:
+        """Readable summaries of every declaration."""
 
 
 class ScaledProbe:
+    """A probe declared on a `ContinuousScene`, baked: its GPU `handle` and the `scale` that turns
+    raw samples into physical units (for example the cell count of a voltage line)."""
+
     @property
     def handle(self) -> ProbeHandle: ...
     @property
-    def scale(self) -> float: ...
+    def scale(self) -> float:
+        """Multiply raw samples by this to get physical units."""
     @property
     def label(self) -> str: ...
     def history(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
@@ -412,51 +590,78 @@ class ScaledProbe:
 
 
 class LumpedPort:
+    """A lumped port declared on a `ContinuousScene`, baked: its source (if driven), its voltage
+    and current probes, and its impedance."""
+
     @property
     def label(self) -> str: ...
     @property
-    def source(self) -> SourceHandle | None: ...
+    def source(self) -> SourceHandle | None:
+        """The port's source, or `None` for a passive port."""
     @property
-    def voltage(self) -> ScaledProbe: ...
+    def voltage(self) -> ScaledProbe:
+        """Probe of the voltage across the port."""
     @property
-    def current(self) -> ScaledProbe: ...
+    def current(self) -> ScaledProbe:
+        """Probe of the current through the port."""
     @property
     def impedance_ohms(self) -> float: ...
-    def source_value(self, v_open: float) -> float: ...
-    def vi_history(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def source_value(self, v_open: float) -> float:
+        """The source value that drives an open-circuit voltage `v_open` through the port's
+        impedance (pass it to `Simulation.update_source`)."""
+    def vi_history(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """`(v, i)` histories trimmed to the same length, as float64 arrays."""
 
 
 class SourceHandle:
+    """Typed handle to a current source attached to a `Simulation`."""
+
     @property
     def index(self) -> int: ...
 
 
 class ProbeHandle:
+    """Typed, cheaply cloneable handle to a scalar GPU probe (`f32`) with its own circular-buffer
+    history and drop diagnostics."""
+
     @property
     def id(self) -> int: ...
     @property
     def label(self) -> str: ...
     @property
-    def batch_size(self) -> int: ...
+    def batch_size(self) -> int:
+        """Samples collected on the GPU before they are copied to the CPU together."""
     @property
-    def ring_slots(self) -> int: ...
+    def ring_slots(self) -> int:
+        """Batches that can be on their way to the CPU at once."""
     @property
     def retain_history(self) -> bool: ...
     @property
-    def allow_overwrite(self) -> bool: ...
+    def allow_overwrite(self) -> bool:
+        """Whether the oldest unread batch is dropped when every slot is in use, instead of waiting
+        for it."""
     @property
-    def in_flight_batches(self) -> int: ...
+    def in_flight_batches(self) -> int:
+        """Batches on their way to the CPU."""
     @property
-    def dropped_samples(self) -> int: ...
-    def history(self) -> ScalarSamples: ...
-    def drain_history(self) -> ScalarSamples: ...
+    def dropped_samples(self) -> int:
+        """Samples lost because `allow_overwrite` is on."""
+    def history(self) -> ScalarSamples:
+        """Non-blockingly drains completed batches and returns `(times_f64, values_f32)`."""
+    def drain_history(self) -> ScalarSamples:
+        """Non-blockingly drains completed batches, clears CPU history, and returns `(times_f64,
+        values_f32)`."""
     def wait_history(self) -> ScalarSamples:
         """Waits for every full batch of samples and returns the history. Call
         `Simulation.flush_probes` first to include samples that do not fill a batch yet."""
-    def clear_history(self) -> None: ...
+    def clear_history(self) -> None:
+        """Forgets the samples so far and resets `dropped_samples`."""
 
 
 class VectorProbeHandle:
+    """Composite handle to a 3-axis vector GPU probe (`Vector3<f32>`) backed by three
+    `ProbeHandle`s."""
+
     @property
     def label(self) -> str: ...
     @property
@@ -467,7 +672,8 @@ class VectorProbeHandle:
     def z(self) -> ProbeHandle: ...
     @property
     def dropped_samples(self) -> int: ...
-    def history(self) -> VectorSamples: ...
+    def history(self) -> VectorSamples:
+        """Non-blockingly drains completed batches and returns `(times_f64, values_nx3_f32)`."""
     def wait_history(self) -> VectorSamples:
         """Waits for every full batch of samples and returns the history. Call
         `Simulation.flush_probes` first to include samples that do not fill a batch yet."""
@@ -475,44 +681,82 @@ class VectorProbeHandle:
 
 
 class PortProbe:
+    """Handle to the two GPU probes forming one spatially co-located `(V, I)` planar port plane."""
+
     @property
     def label(self) -> str: ...
     @property
     def x_index(self) -> int: ...
     @property
-    def spatial_average_x(self) -> bool: ...
+    def spatial_average_x(self) -> bool:
+        """Whether the current is averaged from both sides of the voltage's plane."""
     @property
     def v_probe(self) -> ProbeHandle: ...
     @property
     def i_probe(self) -> ProbeHandle: ...
     def handles(self) -> list[ProbeHandle]: ...
-    def extract_vi(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
-    def wait_vi(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]: ...
+    def extract_vi(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Extracts `(V(t), I(t))` as `float64` NumPy arrays from the probes' current CPU
+        histories."""
+    def wait_vi(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        """Waits for all in-flight batches on both port probes and returns `(V(t), I(t))` in
+        `float64`."""
 
 
 class ProbeTicket:
+    """Ticket returned by `sim.sample_probes(...)` / `sim.sample_probe(...)` /
+    `sim.flush_probes(...)`.
+
+    - When the probe's GPU batch buffer did not fill, `ticket.is_empty` is `True` and awaiting or
+      calling `.wait()` resolves immediately to `None` with zero overhead.
+    - When a batch readback was enqueued, awaiting (`await ticket`) or calling `.wait()` resolves
+      to `(times_f64, values_f32)` (auto-flushing the stream if still encoded to prevent
+      deadlocks).
+    """
+
     @property
-    def is_empty(self) -> bool: ...
+    def is_empty(self) -> bool:
+        """Whether the batch had not filled, so there is nothing to wait for."""
     @property
     def is_consumed(self) -> bool: ...
-    def try_take(self) -> ScalarSamples | None: ...
-    def on_ready(self, callback: Callable[[], None]) -> None: ...
-    def wait(self) -> ScalarSamples | None: ...
+    def try_take(self) -> ScalarSamples | None:
+        """The batch if it has arrived, or `None`. It can be taken once."""
+    def on_ready(self, callback: Callable[[], None]) -> None:
+        """Calls `callback` once from a notifier thread when the batch has arrived."""
+    def wait(self) -> ScalarSamples | None:
+        """Blocks until the batch arrives and returns `(times, values)`, or `None` if
+        `is_empty`."""
     def __await__(self) -> Generator[Any, None, ScalarSamples | None]: ...
 
 
 class VectorProbeTicket:
+    """Ticket returned by `sim.sample_probe(vector_handle)` / `sim.flush_probe(vector_handle)`.
+
+    Resolves immediately to `None` when `is_empty` is `True`, or to `(times_f64, values_nx3_f32)`.
+    """
+
     @property
     def is_empty(self) -> bool: ...
     @property
     def is_consumed(self) -> bool: ...
-    def try_take(self) -> VectorSamples | None: ...
+    def try_take(self) -> VectorSamples | None:
+        """The batch if it has arrived, or `None`. It can be taken once."""
     def on_ready(self, callback: Callable[[], None]) -> None: ...
-    def wait(self) -> VectorSamples | None: ...
+    def wait(self) -> VectorSamples | None:
+        """Blocks until the batch arrives and returns `(times, values)`, or `None` if
+        `is_empty`."""
     def __await__(self) -> Generator[Any, None, VectorSamples | None]: ...
 
 
 class ProbeSpec:
+    """Declarative descriptor for a scalar GPU probe registered via `sim.add_probe(spec)`.
+
+    Construct directly (`ProbeSpec(label, field, ...)`) for custom setups, or use one of the static
+    recipe helpers (`ProbeSpec.point`, `ProbeSpec.box`, `ProbeSpec.line_voltage`,
+    `ProbeSpec.edge_current`, `ProbeSpec.domain_energy`, `ProbeSpec.interior_energy`,
+    `ProbeSpec.domain_max_abs`) and chain `.with_*` modifiers.
+    """
+
     def __init__(
         self,
         label: str,
@@ -526,9 +770,18 @@ class ProbeSpec:
         retain_history: bool = True,
         history_capacity: int = 0,
         allow_overwrite: bool = False,
-    ) -> None: ...
+    ) -> None:
+        """Reduces `field` over a box of cells to one number per sample.
+
+        - `stride` skips elements along each axis.
+        - `batch_size` samples are copied to the CPU together: 1 for a value every step, more for
+          speed.
+        - `ring_slots` batches can be on their way at once. When all are, sampling waits, or drops
+          the oldest batch with `allow_overwrite`.
+        """
     @staticmethod
-    def point(label: str, field: FieldName, pos: tuple[int, int, int]) -> ProbeSpec: ...
+    def point(label: str, field: FieldName, pos: tuple[int, int, int]) -> ProbeSpec:
+        """One element of a field."""
     @staticmethod
     def box(
         label: str,
@@ -536,27 +789,33 @@ class ProbeSpec:
         offset: tuple[int, int, int],
         size: tuple[int, int, int],
         reduction: ReductionName = "sum",
-    ) -> ProbeSpec: ...
+    ) -> ProbeSpec:
+        """A field reduced over a box of cells."""
     @staticmethod
     def line_voltage(
         label: str,
         axis: Axis,
         offset: tuple[int, int, int],
         length: int,
-    ) -> ProbeSpec: ...
+    ) -> ProbeSpec:
+        """The voltage along `length` cell edges from `offset` on."""
     @staticmethod
     def edge_current(
         label: str,
         axis: Axis,
         offset: tuple[int, int, int],
         size: tuple[int, int, int],
-    ) -> ProbeSpec: ...
+    ) -> ProbeSpec:
+        """The current along `axis` through a box of cells, from the magnetic field around it."""
     @staticmethod
-    def domain_energy(label: str, field: FieldName) -> ProbeSpec: ...
+    def domain_energy(label: str, field: FieldName) -> ProbeSpec:
+        """The sum of squares of a field over the whole grid: a measure of energy."""
     @staticmethod
-    def interior_energy(label: str, field: FieldName) -> ProbeSpec: ...
+    def interior_energy(label: str, field: FieldName) -> ProbeSpec:
+        """The sum of squares of a field over the grid without its PML."""
     @staticmethod
-    def domain_max_abs(label: str, field: FieldName) -> ProbeSpec: ...
+    def domain_max_abs(label: str, field: FieldName) -> ProbeSpec:
+        """The largest magnitude of a field over the whole grid."""
     def with_offset(self, offset: tuple[int, int, int]) -> ProbeSpec: ...
     def with_size(self, size: tuple[int, int, int]) -> ProbeSpec: ...
     def with_box(
@@ -592,6 +851,9 @@ class ProbeSpec:
 
 
 class VectorProbeSpec:
+    """Declarative descriptor for a 3-axis vector GPU probe registered via
+    `sim.add_probe(spec)`."""
+
     def __init__(
         self,
         label: str,
@@ -607,7 +869,8 @@ class VectorProbeSpec:
         allow_overwrite: bool = False,
     ) -> None: ...
     @staticmethod
-    def point(label: str, field: FieldVectorName, pos: tuple[int, int, int]) -> VectorProbeSpec: ...
+    def point(label: str, field: FieldVectorName, pos: tuple[int, int, int]) -> VectorProbeSpec:
+        """All three components at one cell."""
     @staticmethod
     def box(
         label: str,
@@ -617,9 +880,11 @@ class VectorProbeSpec:
         reduction: ReductionName = "sum",
     ) -> VectorProbeSpec: ...
     @staticmethod
-    def domain_energy(label: str, field: FieldVectorName = "v") -> VectorProbeSpec: ...
+    def domain_energy(label: str, field: FieldVectorName = "v") -> VectorProbeSpec:
+        """The sum of squares of each component over the whole grid."""
     @staticmethod
-    def interior_energy(label: str, field: FieldVectorName = "v") -> VectorProbeSpec: ...
+    def interior_energy(label: str, field: FieldVectorName = "v") -> VectorProbeSpec:
+        """The sum of squares of each component over the grid without its PML."""
     def with_offset(self, offset: tuple[int, int, int]) -> VectorProbeSpec: ...
     def with_size(self, size: tuple[int, int, int]) -> VectorProbeSpec: ...
     def with_box(
@@ -645,6 +910,9 @@ class VectorProbeSpec:
 
 
 class NtffProbeSpec:
+    """Declarative descriptor for a 6-face Huygens-box GPU running-DFT probe registered via
+    `sim.add_probe(spec)`."""
+
     def __init__(
         self,
         label: str,
@@ -653,7 +921,9 @@ class NtffProbeSpec:
         freqs_hz: Sequence[float] | NDArray[np.float64],
         faces: tuple[bool, bool, bool, bool, bool, bool] | None = None,
         sample_stride: int = 1,
-    ) -> None: ...
+    ) -> None:
+        """A box of cells around everything that radiates. `faces` picks the recorded faces, `(-x,
+        +x, -y, +y, -z, +z)`. `sample_stride` is the number of steps between samples."""
     @staticmethod
     def box(
         label: str,
@@ -666,7 +936,8 @@ class NtffProbeSpec:
         label: str,
         margin: int,
         freqs_hz: Sequence[float] | NDArray[np.float64],
-    ) -> NtffProbeSpec: ...
+    ) -> NtffProbeSpec:
+        """A box `margin` cells inside the PML on every side."""
     def with_faces(
         self,
         neg_x: bool = True,
@@ -675,8 +946,11 @@ class NtffProbeSpec:
         pos_y: bool = True,
         neg_z: bool = True,
         pos_z: bool = True,
-    ) -> NtffProbeSpec: ...
-    def with_sample_stride(self, sample_stride: int) -> NtffProbeSpec: ...
+    ) -> NtffProbeSpec:
+        """Picks the recorded faces. Leave out one that a ground plane or the board runs
+        through."""
+    def with_sample_stride(self, sample_stride: int) -> NtffProbeSpec:
+        """Sets the number of steps between calls of `sample_probe`."""
     @property
     def label(self) -> str: ...
     @property
@@ -692,12 +966,15 @@ class NtffProbeSpec:
 
 
 class NtffProbeHandle:
+    """Handle to a registered GPU NTFF Huygens-box DFT accumulator probe."""
+
     @property
     def id(self) -> int: ...
     @property
     def label(self) -> str: ...
     @property
-    def center_cells(self) -> tuple[float, float, float]: ...
+    def center_cells(self) -> tuple[float, float, float]:
+        """Centre of the box in cells."""
     @property
     def offset(self) -> tuple[int, int, int]: ...
     @property
@@ -707,6 +984,8 @@ class NtffProbeHandle:
 
 
 class FacePhasors:
+    """Decoded SI tangential field phasors on one face of a Huygens box."""
+
     @property
     def face(self) -> str: ...
     @property
@@ -718,9 +997,11 @@ class FacePhasors:
     @property
     def num_freqs(self) -> int: ...
     @property
-    def centers_m(self) -> NDArray[np.float64]: ...
+    def centers_m(self) -> NDArray[np.float64]:
+        """Centre of each cell in metres."""
     @property
-    def areas_m2(self) -> NDArray[np.float64]: ...
+    def areas_m2(self) -> NDArray[np.float64]:
+        """Area of each cell in square metres."""
     @property
     def e1(self) -> NDArray[np.complex128]: ...
     @property
@@ -732,6 +1013,8 @@ class FacePhasors:
 
 
 class FarFieldResult:
+    """Far-field radiation pattern evaluated from an `NtffSurfaceData` snapshot."""
+
     @property
     def freqs_hz(self) -> NDArray[np.float64]: ...
     @property
@@ -739,23 +1022,33 @@ class FarFieldResult:
     @property
     def phi_rad(self) -> NDArray[np.float64]: ...
     @property
-    def e_theta(self) -> NDArray[np.complex128]: ...
+    def e_theta(self) -> NDArray[np.complex128]:
+        """Electric field along theta times distance, shape `(frequencies, angles)`."""
     @property
-    def e_phi(self) -> NDArray[np.complex128]: ...
+    def e_phi(self) -> NDArray[np.complex128]:
+        """Electric field along phi times distance, shape `(frequencies, angles)`."""
     @property
-    def u_intensity(self) -> NDArray[np.float64]: ...
+    def u_intensity(self) -> NDArray[np.float64]:
+        """Radiation intensity, shape `(frequencies, angles)`."""
     @property
-    def directivity(self) -> NDArray[np.float64]: ...
+    def directivity(self) -> NDArray[np.float64]:
+        """Directivity as a ratio, shape `(frequencies, angles)`."""
     @property
-    def directivity_dbi(self) -> NDArray[np.float64]: ...
+    def directivity_dbi(self) -> NDArray[np.float64]:
+        """Directivity in dBi, no lower than -60, shape `(frequencies, angles)`."""
     @property
-    def radiated_power(self) -> NDArray[np.float64]: ...
+    def radiated_power(self) -> NDArray[np.float64]:
+        """Total radiated power at each frequency."""
     def realized_gain_dbi(
         self, p_inc: Sequence[float] | NDArray[np.float64]
-    ) -> NDArray[np.float64]: ...
+    ) -> NDArray[np.float64]:
+        """Gain in dBi relative to the incident power `p_inc` at each frequency, such as `0.5 *
+        abs(a1)**2 * dt**2`."""
 
 
 class NtffSurfaceData:
+    """Decoded 6-face Huygens-surface DFT phasor snapshot returned by `NtffTicket`."""
+
     @property
     def label(self) -> str: ...
     @property
@@ -770,38 +1063,58 @@ class NtffSurfaceData:
     def box_center_m(self) -> tuple[float, float, float]: ...
     @property
     def faces(self) -> list[FacePhasors]: ...
-    def face(self, name: str) -> FacePhasors | None: ...
-    def radiated_power(self) -> NDArray[np.float64]: ...
+    def face(self, name: str) -> FacePhasors | None:
+        """One face by name, such as `'+z'`, or `None` if it was not recorded."""
+    def radiated_power(self) -> NDArray[np.float64]:
+        """Total power through the box at each frequency."""
     def far_field(
         self,
         theta_rad: Sequence[float] | NDArray[np.float64],
         phi_rad: Sequence[float] | NDArray[np.float64],
-    ) -> FarFieldResult: ...
-    def phi_cut(self, phi_rad: float, n_theta: int = 181) -> FarFieldResult: ...
-    def theta_cut(self, theta_rad: float, n_phi: int = 181) -> FarFieldResult: ...
+    ) -> FarFieldResult:
+        """The far field at pairs of angles, computed on the CPU."""
+    def phi_cut(self, phi_rad: float, n_theta: int = 181) -> FarFieldResult:
+        """The far field from +z to -z at one azimuth."""
+    def theta_cut(self, theta_rad: float, n_phi: int = 181) -> FarFieldResult:
+        """The far field all the way round at one angle from +z."""
 
 
 class NtffTicket:
+    """Async ticket for an NTFF Huygens-box GPU DFT readback (`await` / `.wait()` /
+    `.try_take()`)."""
+
     @property
     def is_empty(self) -> bool: ...
     @property
     def is_consumed(self) -> bool: ...
     def try_take(self) -> NtffSurfaceData | None: ...
     def on_ready(self, callback: Callable[[], None]) -> None: ...
-    def wait(self) -> NtffSurfaceData | None: ...
+    def wait(self) -> NtffSurfaceData | None:
+        """Blocks until the fields arrive. `None` if `is_empty`."""
     def __await__(self) -> Generator[Any, None, NtffSurfaceData | None]: ...
 
 
 class FarFieldTicket:
+    """Async ticket for a full-GPU NTFF far-field reduction (`await` / `.wait()` /
+    `.try_take()`)."""
+
     @property
     def is_consumed(self) -> bool: ...
     def try_take(self) -> FarFieldResult | None: ...
     def on_ready(self, callback: Callable[[], None]) -> None: ...
-    def wait(self) -> FarFieldResult: ...
+    def wait(self) -> FarFieldResult:
+        """Blocks until the far field is computed."""
     def __await__(self) -> Generator[Any, None, FarFieldResult]: ...
 
 
 class WriteSpec:
+    """Specification for stream-ordered host-to-GPU writes via `sim.write_data(data, spec)`.
+
+    Supports dynamic fields (`"Vx".."Iz"`) and equivalent-circuit parameters (`"Rx".."Lz"`).
+    Mutating `R` or `C` automatically re-bakes `alpha`/`beta` on that axis in stream order;
+    mutating `L` automatically re-bakes `phi` in stream order.
+    """
+
     def __init__(
         self,
         field: FieldTargetName,
@@ -815,6 +1128,8 @@ class WriteSpec:
 
 
 class ReadSpec:
+    """Specification for stream-ordered GPU-to-CPU field readbacks via `sim.read_data(spec)`."""
+
     def __init__(
         self,
         field: FieldTargetName,
@@ -825,44 +1140,62 @@ class ReadSpec:
         index: int | None = None,
     ) -> None: ...
     @staticmethod
-    def full(field: FieldTargetName) -> ReadSpec: ...
+    def full(field: FieldTargetName) -> ReadSpec:
+        """A whole field, shape `(nz, ny, nx)`."""
     @staticmethod
     def slice(
         field: FieldTargetName,
         axis: Axis = "z",
         index: int = 0,
         stride: int | tuple[int, int] | None = None,
-    ) -> ReadSpec: ...
+    ) -> ReadSpec:
+        """A 2D slice at `index` along `axis`, with the remaining axes in z, y, x order."""
     @staticmethod
     def subvolume(
         field: FieldTargetName,
         offset: tuple[int, int, int] = (0, 0, 0),
         size: tuple[int, int, int] | None = None,
         stride: int | tuple[int, int, int] | None = None,
-    ) -> ReadSpec: ...
+    ) -> ReadSpec:
+        """A box of a field, optionally every `stride`-th element."""
 
 
 class ArrayReadback:
+    """Non-blocking GPU-to-CPU handle for a single field/slice/subvolume `float32` NumPy readback.
+
+    Directly awaitable in `asyncio` (`await sim.read_data(...)`) and deadlock-free (waiting or
+    awaiting automatically flushes the originating `GpuStream` if still encoded).
+    """
+
     @property
     def is_consumed(self) -> bool: ...
-    def try_take(self) -> NDArray[np.float32] | None: ...
-    def on_ready(self, callback: Callable[[], None]) -> None: ...
-    def wait(self) -> NDArray[np.float32]: ...
+    def try_take(self) -> NDArray[np.float32] | None:
+        """The array if it has arrived, or `None`. It can be taken once."""
+    def on_ready(self, callback: Callable[[], None]) -> None:
+        """Calls `callback` once from a notifier thread when the array has arrived."""
+    def wait(self) -> NDArray[np.float32]:
+        """Blocks until the array arrives. Releases the GIL."""
     def __await__(self) -> Generator[Any, None, NDArray[np.float32]]: ...
 
 
 class StreamFrame:
+    """One completed multi-channel frame yielded by `FieldStreamer`."""
+
     @property
     def step(self) -> int: ...
     @property
-    def dropped_before(self) -> int: ...
+    def dropped_before(self) -> int:
+        """Frames dropped between this one and the one before it."""
     @property
-    def fields(self) -> dict[str, NDArray[np.float32]]: ...
+    def fields(self) -> dict[str, NDArray[np.float32]]:
+        """The array of each channel by name. `frame[name]` is short for `frame.fields[name]`."""
     def __getitem__(self, key: str) -> NDArray[np.float32]: ...
     def keys(self) -> list[str]: ...
 
 
 class StreamFrameReadback:
+    """Non-blocking GPU-to-CPU handle for a single standalone `StreamFrame` readback."""
+
     @property
     def is_consumed(self) -> bool: ...
     def try_take(self) -> StreamFrame | None: ...
@@ -872,13 +1205,19 @@ class StreamFrameReadback:
 
 
 class FieldStreamer:
+    """Bounded zero-stall GPU-to-CPU async field/slice streamer bound to `(FieldData,
+    GpuStream)`."""
+
     def __init__(
         self,
         target: Simulation | FieldData,
         max_in_flight: int = 8,
         overflow: OverflowPolicyName = "drop_oldest",
         stream: GpuStream | None = None,
-    ) -> None: ...
+    ) -> None:
+        """`max_in_flight` frames are buffered, on the GPU or waiting to be read. When the buffer
+        is full, `overflow` drops the oldest frame, drops the new one, or blocks until there is
+        room."""
     @property
     def max_in_flight(self) -> int: ...
     @property
@@ -905,7 +1244,9 @@ class FieldStreamer:
         axis: Axis = "z",
         index: int = 0,
         stride: int | tuple[int, int] | None = None,
-    ) -> int: ...
+    ) -> int:
+        """Streams a 2D slice at `index` along `axis` as channel `name`. Returns the channel's
+        index."""
     def add_subvolume(
         self,
         name: str,
@@ -913,30 +1254,54 @@ class FieldStreamer:
         offset: tuple[int, int, int] = (0, 0, 0),
         size: tuple[int, int, int] | None = None,
         stride: int | tuple[int, int, int] | None = None,
-    ) -> int: ...
-    def add_field(self, name: str, field: FieldTargetName) -> int: ...
+    ) -> int:
+        """Streams a box of a field as channel `name`. Returns the channel's index."""
+    def add_field(self, name: str, field: FieldTargetName) -> int:
+        """Streams a whole field as channel `name`. Returns the channel's index."""
     def clear_channels(self) -> None: ...
-    def capture(self) -> bool: ...
-    def capture_ticket(self) -> StreamFrameReadback | None: ...
-    def poll(self) -> int: ...
-    def try_next(self) -> StreamFrame | None: ...
-    def take_all_ready(self) -> list[StreamFrame]: ...
-    def on_next_ready(self, callback: Callable[[], None]) -> bool: ...
-    def wait_next(self) -> StreamFrame | None: ...
-    def drain(self) -> list[StreamFrame]: ...
-    def finish(self) -> None: ...
+    def capture(self) -> bool:
+        """Captures all registered channels into the bounded ring queue on the shared
+        `GpuStream`."""
+    def capture_ticket(self) -> StreamFrameReadback | None:
+        """Captures all registered channels as a standalone awaitable `StreamFrameReadback` ticket
+        (bypassing the internal ring queue)."""
+    def poll(self) -> int:
+        """Collects the frames that have arrived, and returns how many are ready."""
+    def try_next(self) -> StreamFrame | None:
+        """The oldest frame if it has arrived, or `None`."""
+    def take_all_ready(self) -> list[StreamFrame]:
+        """Every frame that has arrived, oldest first."""
+    def on_next_ready(self, callback: Callable[[], None]) -> bool:
+        """Calls `callback` when the next frame arrives. Returns `False`, without calling it, if
+        none is on its way."""
+    def wait_next(self) -> StreamFrame | None:
+        """Blocks until the oldest frame arrives. `None` if none is on its way."""
+    def drain(self) -> list[StreamFrame]:
+        """Blocks until every captured frame has arrived, and returns them, oldest first."""
+    def finish(self) -> None:
+        """Says that no more frames will be captured, which ends `stream_frames_async`."""
     def reset_stream(self) -> None: ...
 
 
 class Simulation:
+    """Stream-ordered 3D EC-FDTD runtime simulation created by
+    `DiscreteScene.bake_simulation(...)`.
+
+    Owns the FDTD compute kernels, dynamic current sources, and batched circular-buffer probes,
+    while sharing cheaply cloneable `FieldData` and `GpuStream` handles with streamers
+    (`FieldStreamer`) and, in `em_lab.ui`, renderers and the native `Window`.
+    """
+
     @property
     def size(self) -> tuple[int, int, int]: ...
     @property
-    def dt(self) -> float: ...
+    def dt(self) -> float:
+        """Timestep in seconds."""
     @property
     def current_step(self) -> int: ...
     @property
-    def current_time(self) -> float: ...
+    def current_time(self) -> float:
+        """`current_step * dt`, in seconds."""
     @property
     def num_sources(self) -> int: ...
     @property
@@ -944,8 +1309,10 @@ class Simulation:
     @property
     def pml_enabled(self) -> bool: ...
     def context(self) -> GpuContext: ...
-    def stream(self) -> GpuStream: ...
-    def field_data(self) -> FieldData: ...
+    def stream(self) -> GpuStream:
+        """Cheap, cloneable handle to the underlying persistent `GpuStream`."""
+    def field_data(self) -> FieldData:
+        """Cheap, cloneable zero-copy handle to all baked GPU buffers and grid metadata."""
     def probes(self) -> list[ProbeHandle]: ...
     def add_source(
         self,
@@ -954,7 +1321,9 @@ class Simulation:
         direction: Axis = "z",
         value: float = 0.0,
         label: str = "source",
-    ) -> SourceHandle: ...
+    ) -> SourceHandle:
+        """A current source over a block of cell edges along `direction`, injecting `value` until
+        `update_source` changes it."""
     def source(self, id: SceneId) -> SourceHandle:
         """The source a meshed `ContinuousScene` declared as `id`."""
     def probe(self, id: SceneId) -> ScaledProbe:
@@ -965,15 +1334,25 @@ class Simulation:
         """The transmission-line port a meshed `ContinuousScene` declared as `id`."""
     def far_field(self, id: SceneId) -> NtffProbeHandle:
         """The far-field box a meshed `ContinuousScene` declared as `id`."""
-    def update_source(self, handle: SourceHandle, value: float) -> None: ...
-    def update_sources(self, updates: Sequence[tuple[SourceHandle, float]]) -> None: ...
-    def step(self) -> None: ...
-    def step_voltage(self) -> None: ...
-    def apply_sources(self) -> None: ...
-    def step_current(self) -> None: ...
-    def reset_fields(self) -> None: ...
+    def update_source(self, handle: SourceHandle, value: float) -> None:
+        """Sets the value a source injects from the next step on."""
+    def update_sources(self, updates: Sequence[tuple[SourceHandle, float]]) -> None:
+        """Sets several sources at once, which is cheaper than one at a time."""
+    def step(self) -> None:
+        """Enqueues one complete Yee FDTD step (`voltage -> sources -> current`) onto the
+        stream."""
+    def step_voltage(self) -> None:
+        """The first part of `step`: updates the electric field."""
+    def apply_sources(self) -> None:
+        """The second part of `step`: injects the sources."""
+    def step_current(self) -> None:
+        """The last part of `step`: updates the magnetic field and counts the step."""
+    def reset_fields(self) -> None:
+        """Zeroes all GPU fields, CPML auxiliary buffers, lumped inductor branch currents, and
+        probe histories/cursors, and resets `current_step` to 0."""
     @overload
-    def add_probe(self, spec: ProbeSpec) -> ProbeHandle: ...
+    def add_probe(self, spec: ProbeSpec) -> ProbeHandle:
+        """Registers a probe. Sample it after each step with `sample_probes`."""
     @overload
     def add_probe(self, spec: VectorProbeSpec) -> VectorProbeHandle: ...
     @overload
@@ -989,61 +1368,85 @@ class Simulation:
         loop_margin_z: int = 0,
         spatial_average_x: bool = True,
         batch_size: int = ...,
-    ) -> PortProbe: ...
+    ) -> PortProbe:
+        """Voltage and current probes on the plane `x_index` of a microstrip along x, in cells. The
+        voltage runs across the substrate's `sub_z_range`; the current loop goes around the trace,
+        `loop_margin_y` and `loop_margin_z` cells clear of it."""
     def sample_probes(
         self, handles: Sequence[ProbeHandle | VectorProbeHandle | NtffProbeHandle]
-    ) -> list[Any]: ...
+    ) -> list[Any]:
+        """Enqueues GPU sampling for any mix of scalar, vector, and NTFF probe handles onto the
+        stream and returns one matching ticket per handle in input order.
+
+        All scalar `ProbeHandle` entries are automatically grouped into a single batched GPU pass
+        per touched field component.
+        """
     @overload
-    def sample_probe(self, handle: ProbeHandle) -> ProbeTicket: ...
+    def sample_probe(self, handle: ProbeHandle) -> ProbeTicket:
+        """Single-probe sampling for scalar, vector, or NTFF handles returning the matching
+        ticket."""
     @overload
     def sample_probe(self, handle: VectorProbeHandle) -> VectorProbeTicket: ...
     @overload
     def sample_probe(self, handle: NtffProbeHandle) -> NtffTicket: ...
     @overload
-    def flush_probe(self, handle: ProbeHandle) -> ProbeTicket: ...
+    def flush_probe(self, handle: ProbeHandle) -> ProbeTicket:
+        """Forces a flush / snapshot readback for a single scalar, vector, or NTFF probe handle."""
     @overload
     def flush_probe(self, handle: VectorProbeHandle) -> VectorProbeTicket: ...
     @overload
     def flush_probe(self, handle: NtffProbeHandle) -> NtffTicket: ...
     def flush_probes(
         self, handles: Sequence[ProbeHandle | VectorProbeHandle | NtffProbeHandle]
-    ) -> list[Any]: ...
-    def flush_all_probes(self) -> list[ProbeTicket]: ...
+    ) -> list[Any]:
+        """Forces flushes / snapshot readbacks for any mix of scalar, vector, and NTFF probe
+        handles."""
+    def flush_all_probes(self) -> list[ProbeTicket]:
+        """Forces partial batch readbacks for all registered probes with buffered samples."""
     def eval_ntff_far_field(
         self,
         handle: NtffProbeHandle,
         theta_rad: Sequence[float] | NDArray[np.float64],
         phi_rad: Sequence[float] | NDArray[np.float64],
         freq_indices: Sequence[int] | None = None,
-    ) -> FarFieldTicket: ...
+    ) -> FarFieldTicket:
+        """Evaluates the NTFF Huygens far-field integral directly on the GPU from the VRAM DFT
+        accumulator, returning an async `FarFieldTicket`."""
     def eval_ntff_phi_cut(
         self,
         handle: NtffProbeHandle,
         phi_rad: float,
         n_theta: int = 181,
         freq_indices: Sequence[int] | None = None,
-    ) -> FarFieldTicket: ...
+    ) -> FarFieldTicket:
+        """GPU-accelerated elevation cut at fixed azimuth `phi_rad` spanning `theta in [0, pi]`."""
     def eval_ntff_theta_cut(
         self,
         handle: NtffProbeHandle,
         theta_rad: float,
         n_phi: int = 181,
         freq_indices: Sequence[int] | None = None,
-    ) -> FarFieldTicket: ...
+    ) -> FarFieldTicket:
+        """GPU-accelerated azimuth cut at fixed elevation `theta_rad` spanning `phi in [0,
+        2*pi]`."""
     def eval_ntff_full_phi_cut(
         self,
         handle: NtffProbeHandle,
         phi_rad: float,
         n_half: int = 181,
         freq_indices: Sequence[int] | None = None,
-    ) -> FarFieldTicket: ...
+    ) -> FarFieldTicket:
+        """GPU-accelerated full 360° elevation plane cut at `phi_rad` (and opposite half `phi_rad +
+        pi`)."""
     def eval_ntff_sphere(
         self,
         handle: NtffProbeHandle,
         n_theta: int = 49,
         n_phi: int = 97,
         freq_indices: Sequence[int] | None = None,
-    ) -> FarFieldTicket: ...
+    ) -> FarFieldTicket:
+        """GPU-accelerated full-sphere `(n_theta × n_phi)` far-field grid spanning `theta in [0,
+        pi]` and `phi in [0, 2*pi]` in row-major `[it * n_phi + ip]` order."""
     def write_data(
         self,
         data: ArrayLike,
@@ -1052,7 +1455,9 @@ class Simulation:
         field: FieldTargetName | None = None,
         offset: tuple[int, int, int] = (0, 0, 0),
         size: tuple[int, int, int] | None = None,
-    ) -> None: ...
+    ) -> None:
+        """Stream-ordered host-to-GPU write into a field (`Vx..Iz`) or equivalent-circuit parameter
+        (`Rx..Lz`), automatically re-baking `alpha`/`beta` or `phi` on GPU in stream order."""
     def read_data(
         self,
         spec: ReadSpec | None = None,
@@ -1063,7 +1468,13 @@ class Simulation:
         stride: int | tuple[int, int] | tuple[int, int, int] | None = None,
         axis: Axis | None = None,
         index: int | None = None,
-    ) -> ArrayReadback: ...
-    def flush(self) -> None: ...
-    def record_event(self) -> GpuEvent: ...
-    def sync(self) -> None: ...
+    ) -> ArrayReadback:
+        """Stream-ordered GPU-to-CPU readback of a full field, 3D ROI, or 2D slice, returning an
+        awaitable `ArrayReadback` ticket."""
+    def flush(self) -> None:
+        """Submits the recorded commands to the GPU, without waiting for them."""
+    def record_event(self) -> GpuEvent:
+        """An event that completes when the GPU finishes the commands recorded so far."""
+    def sync(self) -> None:
+        """Submits the recorded commands and blocks until the GPU has finished them. Releases the
+        GIL."""

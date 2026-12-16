@@ -22,6 +22,14 @@ from .rf_math import (
     recommended_gaussian_pulse,
 )
 
+__all__ = [
+    "MicrostripSpec",
+    "MicrostripTestbench",
+    "SteppedMicrostripSpec",
+    "build_microstrip_testbench",
+    "build_stepped_microstrip_testbench",
+]
+
 
 @dataclass(frozen=True)
 class MicrostripSpec:

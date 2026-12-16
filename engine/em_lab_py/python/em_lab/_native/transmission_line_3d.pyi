@@ -201,7 +201,8 @@ class TransmissionLineConfig:
     @property
     def loop_margin_above_m(self) -> float: ...
     @property
-    def max_reflections(self) -> float: ...
+    def max_reflections(self) -> float:
+        """Round trips along the line that a pair is simulated for after the pulse."""
     @property
     def is_coupled(self) -> bool:
         """Whether this is a differential pair."""

@@ -90,5 +90,6 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     #[cfg(feature = "ui")]
     add_submodule(m, "ui", ui::register)?;
     m.add("HAS_UI", cfg!(feature = "ui"))?;
+    m.add("VERSION", env!("CARGO_PKG_VERSION"))?;
     Ok(())
 }

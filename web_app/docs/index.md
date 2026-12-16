@@ -6,9 +6,18 @@ title: Documentation
 <section class="docs-home">
   <header class="docs-home__header">
     <h1 class="docs-home__title">Documentation</h1>
-    <p class="docs-home__subtitle">Symbolically verified electromagnetic derivations, contributor workflows, and engineering invariants for Impedance Lab (EC-FDTD 3D).</p>
+    <p class="docs-home__subtitle">The Python library, symbolically verified electromagnetic derivations, contributor workflows, and engineering invariants for Impedance Lab (EC-FDTD 3D).</p>
   </header>
   <div class="docs-home__grid">
+    <a class="docs-card" href="./python/">
+      <div class="docs-card__body">
+        <h2 class="docs-card__title">Python Library</h2>
+        <p class="docs-card__desc">Install <code>em_lab</code>, get an impedance, TDR or radiation pattern from a few lines of Python, and drive the GPU solver yourself. With a full API reference.</p>
+      </div>
+      <div class="docs-card__footer">
+        <span class="docs-btn docs-btn--primary">Get Started</span>
+      </div>
+    </a>
     <a class="docs-card" href="./derivations/3d_ec_fdtd">
       <div class="docs-card__body">
         <h2 class="docs-card__title">Mathematical Derivations</h2>
