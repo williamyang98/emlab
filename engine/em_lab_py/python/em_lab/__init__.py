@@ -2,6 +2,9 @@
 
 - `em_lab.gpu`: the GPU context and command streams the GPU solvers share.
 - `em_lab.ec_fdtd_3d`: the 3D EC-FDTD solver.
+- `em_lab.electrostatic_2d`: the 2D electrostatic solver, on the CPU.
+- `em_lab.transmission_line_2d`, `em_lab.via_2d`: PCB lines and vias solved in 2D from a config.
+- `em_lab.pcb_stackup`: the layers of a board, for those designs.
 - `em_lab.rf_math`: analytical RF and antenna formulas, pulses, TDR and S-parameters.
 - `em_lab.profiler`: records CPU scopes and GPU passes, as tables or a Chrome trace.
 - `em_lab.testbenches`: ready-made microstrip boards for `em_lab.ec_fdtd_3d`.
@@ -9,6 +12,26 @@
   does not have it.
 """
 
-from . import ec_fdtd_3d, gpu, profiler, rf_math, testbenches
+from . import (
+    ec_fdtd_3d,
+    electrostatic_2d,
+    gpu,
+    pcb_stackup,
+    profiler,
+    rf_math,
+    testbenches,
+    transmission_line_2d,
+    via_2d,
+)
 
-__all__ = ["ec_fdtd_3d", "gpu", "profiler", "rf_math", "testbenches"]
+__all__ = [
+    "ec_fdtd_3d",
+    "electrostatic_2d",
+    "gpu",
+    "pcb_stackup",
+    "profiler",
+    "rf_math",
+    "testbenches",
+    "transmission_line_2d",
+    "via_2d",
+]

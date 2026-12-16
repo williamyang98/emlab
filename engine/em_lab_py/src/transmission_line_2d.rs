@@ -1,0 +1,364 @@
+//! `em_lab.transmission_line_2d`: PCB line cross-sections, from a config to impedances.
+
+use gpu_common::profile_scope;
+use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
+use transmission_line_2d::{
+    CoplanarGuard2d, LineAnalytics2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig,
+    TransmissionLine2dResults,
+};
+
+use crate::{
+    electrostatic_2d::{
+        PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d, PyMesher2d, PyTemResults2d,
+    },
+    fields::{class_repr, float_repr, given, set_fields},
+    pcb_stackup::PyPcbStackup,
+    rf_math::{
+        PyCoupledMicrostripAnalytics, PyCoupledStriplineAnalytics, PyMicrostripAnalytics,
+        PyStriplineAnalytics,
+    },
+    value_err,
+};
+
+/// Ground copper on the signal layer, on both sides of the trace or pair.
+#[pyclass(name = "CoplanarGuard2d", module = "em_lab.transmission_line_2d", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyCoplanarGuard2d {
+    inner: CoplanarGuard2d,
+}
+
+#[pymethods]
+impl PyCoplanarGuard2d {
+    /// `gap_m` away from the signal, and `guard_width_m` wide or (`None`) to the board's edge.
+    #[new]
+    #[pyo3(signature = (gap_m, guard_width_m = None))]
+    fn new(gap_m: f64, guard_width_m: Option<f64>) -> Self {
+        Self {
+            inner: CoplanarGuard2d { gap_m, guard_width_m },
+        }
+    }
+
+    #[getter]
+    fn gap_m(&self) -> f64 {
+        self.inner.gap_m
+    }
+
+    #[getter]
+    fn guard_width_m(&self) -> Option<f64> {
+        self.inner.guard_width_m
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "CoplanarGuard2d",
+            &[
+                ("gap_m", float_repr(self.inner.gap_m)),
+                ("guard_width_m", float_repr(self.inner.guard_width_m)),
+            ],
+        )
+    }
+}
+
+#[derive(IntoPyObject)]
+enum Analytics {
+    Microstrip(PyMicrostripAnalytics),
+    CoupledMicrostrip(PyCoupledMicrostripAnalytics),
+    Stripline(PyStriplineAnalytics),
+    CoupledStripline(PyCoupledStriplineAnalytics),
+}
+
+impl From<LineAnalytics2d> for Analytics {
+    fn from(analytics: LineAnalytics2d) -> Self {
+        match analytics {
+            LineAnalytics2d::Microstrip(a) => Self::Microstrip(a.into()),
+            LineAnalytics2d::CoupledMicrostrip(a) => Self::CoupledMicrostrip(a.into()),
+            LineAnalytics2d::Stripline(a) => Self::Stripline(a.into()),
+            LineAnalytics2d::CoupledStripline(a) => Self::CoupledStripline(a.into()),
+        }
+    }
+}
+
+/// A trace or differential pair on one layer of a `PcbStackup`. Immutable, and always valid: an
+/// impossible geometry raises `ValueError` when it is made.
+#[pyclass(
+    name = "TransmissionLine2dConfig",
+    module = "em_lab.transmission_line_2d",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, PartialEq)]
+pub struct PyTransmissionLine2dConfig {
+    inner: TransmissionLine2dConfig,
+}
+
+impl From<TransmissionLine2dConfig> for PyTransmissionLine2dConfig {
+    fn from(inner: TransmissionLine2dConfig) -> Self {
+        Self { inner }
+    }
+}
+
+fn changed(
+    mut config: TransmissionLine2dConfig,
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyTransmissionLine2dConfig> {
+    if given(fields, "etch_angle_deg")? && given(fields, "top_width_m")? {
+        return Err(PyTypeError::new_err(format!(
+            "{function}() takes etch_angle_deg or top_width_m, not both"
+        )));
+    }
+    let c = &mut config;
+    set_fields(function, fields, |name, value| {
+        match name {
+            "label" => c.label = value.extract()?,
+            "stackup" => c.stackup = value.extract::<PyPcbStackup>()?.inner,
+            "signal_layer_index" => c.signal_layer_index = value.extract()?,
+            "width_m" => match &mut c.topology {
+                SignalTopology2d::SingleEnded { width_m }
+                | SignalTopology2d::DifferentialPair { width_m, .. } => *width_m = value.extract()?,
+            },
+            "gap_m" => {
+                let width_m = c.trace_bottom_width_m();
+                c.topology = match value.extract()? {
+                    Some(gap_m) => SignalTopology2d::DifferentialPair { width_m, gap_m },
+                    None => SignalTopology2d::SingleEnded { width_m },
+                };
+            }
+            "etch_angle_deg" => c.trace_etch = TraceEtch::AngleDeg(value.extract()?),
+            "top_width_m" => c.trace_etch = TraceEtch::TopWidthM(value.extract()?),
+            "coplanar_guard" => {
+                c.coplanar_guard = value.extract::<Option<PyCoplanarGuard2d>>()?.map(|g| g.inner);
+            }
+            "resolution_m" => c.resolution_m = value.extract()?,
+            "max_cell_m" => c.max_cell_m = value.extract()?,
+            "max_ratio" => c.max_ratio = value.extract()?,
+            "air_below_m" => c.air_below_m = value.extract()?,
+            "air_above_m" => c.air_above_m = value.extract()?,
+            "side_margin_m" => c.side_margin_m = value.extract()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    if given(fields, "stackup")? && !given(fields, "signal_layer_index")? {
+        let mut signal = Some(config.signal_layer_index);
+        config.stackup.reconcile_active_signal(&mut signal);
+        config.signal_layer_index = signal.unwrap_or_default();
+    }
+    config.validate().map_err(value_err)?;
+    Ok(config.into())
+}
+
+#[pymethods]
+impl PyTransmissionLine2dConfig {
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let config = TransmissionLine2dConfig {
+            label: "Transmission line".to_owned(),
+            ..TransmissionLine2dConfig::default()
+        };
+        changed(config, "TransmissionLine2dConfig", fields)
+    }
+
+    /// A copy with the given fields changed.
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed(self.inner.clone(), "replace", changes)
+    }
+
+    #[staticmethod]
+    fn microstrip_50ohm_fr4() -> Self {
+        TransmissionLine2dConfig::microstrip_50ohm_fr4().into()
+    }
+
+    #[staticmethod]
+    fn microstrip_trapezoid_50ohm_fr4() -> Self {
+        TransmissionLine2dConfig::microstrip_trapezoid_50ohm_fr4().into()
+    }
+
+    #[staticmethod]
+    fn diff_microstrip_100ohm_fr4() -> Self {
+        TransmissionLine2dConfig::diff_microstrip_100ohm_fr4().into()
+    }
+
+    #[staticmethod]
+    fn stripline_50ohm_fr4() -> Self {
+        TransmissionLine2dConfig::stripline_50ohm_fr4().into()
+    }
+
+    #[staticmethod]
+    fn diff_stripline_100ohm_fr4() -> Self {
+        TransmissionLine2dConfig::diff_stripline_100ohm_fr4().into()
+    }
+
+    /// A grounded coplanar waveguide.
+    #[staticmethod]
+    fn gcpw_50ohm_fr4() -> Self {
+        TransmissionLine2dConfig::gcpw_50ohm_fr4().into()
+    }
+
+    /// Every preset above.
+    #[staticmethod]
+    fn presets() -> Vec<Self> {
+        TransmissionLine2dConfig::presets().into_iter().map(Into::into).collect()
+    }
+
+    #[getter]
+    fn label(&self) -> &str {
+        &self.inner.label
+    }
+
+    #[getter]
+    fn stackup(&self) -> PyPcbStackup {
+        PyPcbStackup { inner: self.inner.stackup.clone() }
+    }
+
+    #[getter]
+    fn signal_layer_index(&self) -> usize {
+        self.inner.signal_layer_index
+    }
+
+    /// Width at the bottom of each trace.
+    #[getter]
+    fn width_m(&self) -> f64 {
+        self.inner.trace_bottom_width_m()
+    }
+
+    /// Edge-to-edge gap of a differential pair, or `None` for a single trace.
+    #[getter]
+    fn gap_m(&self) -> Option<f64> {
+        match self.inner.topology {
+            SignalTopology2d::SingleEnded { .. } => None,
+            SignalTopology2d::DifferentialPair { gap_m, .. } => Some(gap_m),
+        }
+    }
+
+    /// Angle of the trace's sides to the board: 90 for a rectangular trace.
+    #[getter]
+    fn etch_angle_deg(&self) -> f64 {
+        self.inner.trace_etch_angle_deg()
+    }
+
+    /// Width at the top of each trace.
+    #[getter]
+    fn top_width_m(&self) -> f64 {
+        self.inner.trace_top_width_m()
+    }
+
+    #[getter]
+    fn coplanar_guard(&self) -> Option<PyCoplanarGuard2d> {
+        self.inner.coplanar_guard.map(|inner| PyCoplanarGuard2d { inner })
+    }
+
+    #[getter]
+    fn resolution_m(&self) -> f64 {
+        self.inner.resolution_m
+    }
+
+    #[getter]
+    fn max_cell_m(&self) -> f64 {
+        self.inner.max_cell_m
+    }
+
+    #[getter]
+    fn max_ratio(&self) -> f64 {
+        self.inner.max_ratio
+    }
+
+    #[getter]
+    fn air_below_m(&self) -> f64 {
+        self.inner.air_below_m
+    }
+
+    #[getter]
+    fn air_above_m(&self) -> f64 {
+        self.inner.air_above_m
+    }
+
+    #[getter]
+    fn side_margin_m(&self) -> f64 {
+        self.inner.side_margin_m
+    }
+
+    /// Whether this is a differential pair.
+    #[getter]
+    fn is_coupled(&self) -> bool {
+        self.inner.is_coupled()
+    }
+
+    /// The textbook formula for this line, or `None` if none covers it: coplanar guards, a
+    /// covered microstrip, or a pair that is not centred between its planes. It takes the trace as
+    /// rectangular and `width_m` wide, whatever its etch.
+    fn analytics(&self) -> PyResult<Option<Analytics>> {
+        self.inner
+            .analytics()
+            .transpose()
+            .map(|a| a.map(Into::into))
+            .map_err(value_err)
+    }
+
+    /// The cross-section: net `gnd`, and `sig` or (for a pair) `sig_p` and `sig_n`. The top of the
+    /// plane below the signal is at `y = 0`.
+    fn build(&self) -> PyResult<PyContinuousScene2d> {
+        self.inner
+            .build()
+            .map(|inner| PyContinuousScene2d { inner })
+            .map_err(value_err)
+    }
+
+    /// The mesher that `mesh` and `solve` use.
+    fn mesher(&self) -> PyResult<PyMesher2d> {
+        self.inner
+            .build()
+            .and_then(|scene| self.inner.mesher(&scene))
+            .map(Into::into)
+            .map_err(value_err)
+    }
+
+    fn mesh(
+        &self,
+        py: Python<'_>,
+    ) -> PyResult<(PyContinuousScene2d, PyDiscreteScene2d, PyMeshReport2d)> {
+        let (scene, discrete, report) = py.detach(|| self.inner.mesh()).map_err(value_err)?;
+        Ok((PyContinuousScene2d { inner: scene }, discrete.into(), report.into()))
+    }
+
+    fn __repr__(&self) -> String {
+        let etch = match self.inner.trace_etch {
+            TraceEtch::AngleDeg(deg) => ("etch_angle_deg", float_repr(deg)),
+            TraceEtch::TopWidthM(width) => ("top_width_m", float_repr(width)),
+        };
+        let guard = self.coplanar_guard().map_or_else(|| "None".to_owned(), |g| g.__repr__());
+        class_repr(
+            "TransmissionLine2dConfig",
+            &[
+                ("label", format!("{:?}", self.inner.label)),
+                ("stackup", self.stackup().__repr__()),
+                ("signal_layer_index", self.inner.signal_layer_index.to_string()),
+                ("width_m", float_repr(self.width_m())),
+                ("gap_m", float_repr(self.gap_m())),
+                etch,
+                ("coplanar_guard", guard),
+            ],
+        )
+    }
+}
+
+/// Meshes and solves a line's cross-section. Releases the GIL.
+#[pyfunction]
+fn solve(py: Python<'_>, config: &PyTransmissionLine2dConfig) -> PyResult<PyTemResults2d> {
+    let TransmissionLine2dResults { scene, discrete, mesh, tem, solutions, .. } = py
+        .detach(|| {
+            profile_scope!("transmission_line_2d::solve");
+            transmission_line_2d::run_sync(&config.inner)
+        })
+        .map_err(value_err)?;
+    PyTemResults2d::new(py, scene, discrete, mesh, tem, solutions)
+}
+
+pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
+    m.add_class::<PyCoplanarGuard2d>()?;
+    m.add_class::<PyTransmissionLine2dConfig>()?;
+    m.add_function(wrap_pyfunction!(solve, m)?)
+}

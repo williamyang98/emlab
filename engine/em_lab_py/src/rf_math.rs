@@ -3,10 +3,15 @@
 use ndarray::Zip;
 use num_complex::Complex64;
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArrayLike1, PyArrayLikeDyn, PyArrayMethods};
-use pyo3::{exceptions::PyValueError, prelude::*, types::PyAny};
+use pyo3::{prelude::*, types::PyAny};
 use rf_math::{
     ArrayTaper, CoupledMicrostripAnalytics, CoupledStriplineAnalytics, DiffCoaxAnalytics,
     MicrostripAnalytics, StriplineAnalytics, TwoPortNetworkResult,
+};
+
+use crate::{
+    fields::{class_repr, float_repr},
+    value_err,
 };
 
 /// A real 1D array argument: anything `numpy.asarray` takes, converted to `float64`.
@@ -18,16 +23,8 @@ fn reals(x: &Reals<'_>) -> Vec<f64> {
     x.as_array().to_vec()
 }
 
-fn value_err(message: impl Into<String>) -> PyErr {
-    PyValueError::new_err(message.into())
-}
-
 fn require(ok: bool, message: &str) -> PyResult<()> {
     if ok { Ok(()) } else { Err(value_err(message)) }
-}
-
-fn float_repr(value: impl Into<Option<f64>>) -> String {
-    value.into().map_or_else(|| "None".to_owned(), |v| format!("{v:?}"))
 }
 
 /// A read-only Python class with the fields of a struct of numbers.
@@ -47,8 +44,7 @@ macro_rules! analytics_class {
         #[pymethods]
         impl $class {
             fn __repr__(&self) -> String {
-                let fields = [$(format!("{}={}", stringify!($field), float_repr(self.$field))),*];
-                format!("{}({})", $name, fields.join(", "))
+                class_repr($name, &[$((stringify!($field), float_repr(self.$field))),*])
             }
         }
     };

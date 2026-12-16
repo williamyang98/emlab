@@ -91,12 +91,32 @@ print(f"Z0 = {z0:.1f} ohm (Hammerstad-Jensen: {z0_ref:.1f} ohm)")
 # Z0 = 48.2 ohm (Hammerstad-Jensen: 50.6 ohm)
 ```
 
-To watch it run, use `em_lab.ui.run_visualiser(sim, on_step, geometry=(scene, discrete, report))`: it
+A trace's impedance does not need a 3D run, or a GPU. The same trace in cross-section, on the CPU:
+
+```python
+from em_lab import transmission_line_2d
+from em_lab.pcb_stackup import COPPER_OZ_M, PcbStackup
+
+board = PcbStackup.microstrip_2layer(0.8e-3, 4.4, COPPER_OZ_M)
+trace = transmission_line_2d.TransmissionLine2dConfig(stackup=board, width_m=1.5e-3)
+z0, z0_ref = transmission_line_2d.solve(trace).tem.z0_ohms, trace.analytics().z0_ohms
+print(f"Z0 = {z0:.1f} ohm (Hammerstad-Jensen: {z0_ref:.1f} ohm)")
+# Z0 = 50.9 ohm (Hammerstad-Jensen: 50.2 ohm)
+
+# Two of them, 0.5 mm apart
+pair = trace.replace(gap_m=0.5e-3)
+print(f"Zdiff = {transmission_line_2d.solve(pair).tem.z_diff_ohms:.1f} ohm")
+# Zdiff = 79.7 ohm
+```
+
+`em_lab.via_2d` does the same for vias, and `em_lab.electrostatic_2d` solves any cross-section.
+
+To watch the 3D run, use `em_lab.ui.run_visualiser(sim, on_step, geometry=(scene, discrete, report))`: it
 opens the workbench window with the fields, geometry and mesh, and calls `on_step(sim, n)`,
 which should advance the simulation `n` steps (the loop body above, `n` times).
 [`engine/em_lab_py/examples/`](engine/em_lab_py/examples/) has fuller demos: a patch antenna,
-a phased array, a live remote workbench window, headless video, and a benchmark of GPU-to-CPU
-streaming strategies.
+a phased array, the traces and vias of a 4-layer board, a live remote workbench window, headless
+video, and a benchmark of GPU-to-CPU streaming strategies.
 
 ## How results are checked
 

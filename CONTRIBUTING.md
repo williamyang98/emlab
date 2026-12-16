@@ -151,8 +151,9 @@ loading screen shows the error.
 ## Python bindings
 
 `import em_lab` loads a compiled extension, so build it into the venv first, and again after
-any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `rf_math`, `gpu_common`,
-`visualiser_ui`, `page_remote`, `remote_workbench`):
+any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `electrostatic_2d`,
+`gpu_common`, `page_remote`, `pcb_stackup`, `remote_workbench`, `rf_math`,
+`single_ended_via_side_2d`, `transmission_line_2d`, `via_top_2d`, `visualiser_ui`):
 
 ```bash
 python -m maturin develop --manifest-path engine/em_lab_py/Cargo.toml            # debug
@@ -165,6 +166,10 @@ python -m maturin develop --no-default-features --features extension-module --ma
 | --- | --- |
 | `em_lab.gpu` | GPU context, command streams and events, shared by every GPU solver |
 | `em_lab.ec_fdtd_3d` | The 3D EC-FDTD solver |
+| `em_lab.electrostatic_2d` | The 2D electrostatic solver, on the CPU |
+| `em_lab.pcb_stackup` | The layers of a board, for the two designs below |
+| `em_lab.transmission_line_2d` | PCB traces and differential pairs, solved from a config |
+| `em_lab.via_2d` | Vias from the top (`engine/via_top_2d`) and the side (`engine/single_ended_via_side_2d`) |
 | `em_lab.rf_math` | `engine/rf_math`: analytical line, via and array formulas, pulses, TDR and S-parameters |
 | `em_lab.profiler` | Records runs: CPU scopes, GPU passes, why the GPU was idle, Chrome traces |
 | `em_lab.testbenches` | Ready-made microstrip boards |
@@ -174,6 +179,8 @@ Everything compiled lives in one extension, `em_lab._native`, with a submodule p
 To add a class or function, register it in its Rust module's `register`, add it to the matching
 `python/em_lab/_native/*.pyi` stub, and re-export it from the Python module.
 
+Design configs are immutable: keyword arguments build one and `.replace()` copies it, both through
+`set_fields` in `src/fields.rs`, and an invalid one raises `ValueError` when it is made.
 
 ```bash
 python -m pytest -v engine/em_lab_py/tests

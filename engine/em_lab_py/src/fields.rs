@@ -1,0 +1,58 @@
+//! Immutable config classes: built from keyword arguments, copied with changes by `replace`, and
+//! printed field by field.
+
+use pyo3::{
+    exceptions::PyTypeError,
+    prelude::*,
+    types::{PyAny, PyDict},
+};
+
+/// Passes each keyword argument of `function` to `set`, which returns `false` for a name it does
+/// not know. A `TypeError` from `set` is reported with the argument's name.
+pub(crate) fn set_fields(
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+    mut set: impl FnMut(&str, &Bound<'_, PyAny>) -> PyResult<bool>,
+) -> PyResult<()> {
+    for (name, value) in fields.into_iter().flatten() {
+        let py = value.py();
+        let name: String = name.extract()?;
+        match set(&name, &value) {
+            Ok(true) => {}
+            Ok(false) => {
+                return Err(PyTypeError::new_err(format!(
+                    "{function}() got an unexpected keyword argument '{name}'"
+                )));
+            }
+            Err(err) if err.is_instance_of::<PyTypeError>(py) => {
+                return Err(PyTypeError::new_err(format!(
+                    "argument '{name}': {}",
+                    err.value(py)
+                )));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    Ok(())
+}
+
+/// Whether `fields` has a value, even `None`, for `name`.
+pub(crate) fn given(fields: Option<&Bound<'_, PyDict>>, name: &str) -> PyResult<bool> {
+    fields.map_or(Ok(false), |f| f.contains(name))
+}
+
+pub(crate) fn float_repr(value: impl Into<Option<f64>>) -> String {
+    value.into().map_or_else(|| "None".to_owned(), |v| format!("{v:?}"))
+}
+
+/// `class(name=value, ...)`.
+pub(crate) fn class_repr(class: &str, fields: &[(&str, String)]) -> String {
+    let fields: Vec<_> = fields.iter().map(|(name, value)| format!("{name}={value}")).collect();
+    format!("{class}({})", fields.join(", "))
+}
+
+/// An `f32` as the shortest decimal that reads back as it, so that Python sees the 4.4 it was
+/// given and not 4.400000095367432.
+pub(crate) fn short_f64(value: f32) -> f64 {
+    value.to_string().parse().unwrap_or(f64::from(value))
+}

@@ -1,0 +1,274 @@
+"""The 2D PCB designs: `em_lab.pcb_stackup`, `em_lab.transmission_line_2d` and `em_lab.via_2d`."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+import math
+
+import numpy as np
+import pytest
+
+from em_lab import profiler, transmission_line_2d, via_2d
+from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
+from em_lab.rf_math import (
+    CoupledMicrostripAnalytics,
+    DiffCoaxAnalytics,
+    MicrostripAnalytics,
+    StriplineAnalytics,
+    microstrip_hammerstad_jensen,
+)
+from em_lab.transmission_line_2d import CoplanarGuard2d, TransmissionLine2dConfig
+from em_lab.via_2d import (
+    AntipadPlane2d,
+    CoaxAnalytics,
+    StitchingCage2d,
+    ViaCopperSpec,
+    ViaSide2dConfig,
+    ViaTop2dConfig,
+)
+
+MM = 1e-3
+
+
+# em_lab.pcb_stackup --------------------------------------------------------------------------
+
+
+def test_stackup_layers_and_queries() -> None:
+    stackup = PcbStackup.standard_4layer(0.2 * MM, 4.2, 1.0 * MM, 4.4, COPPER_OZ_M)
+    kinds = [layer.kind for layer in stackup.layers]
+    assert kinds[:4] == ["signal", "dielectric", "plane", "dielectric"]
+    assert kinds[::-1] == kinds and len(stackup) == 7
+    assert stackup.signal_layer_indices() == [0, 6]
+    assert stackup.plane_layer_indices() == [2, 4]
+    assert (stackup.nearest_plane_below(0), stackup.nearest_plane_above(0)) == (2, None)
+    assert (stackup.nearest_plane_below(99), stackup.nearest_plane_above(99)) == (None, 4)
+    assert stackup.total_thickness_m == pytest.approx(1.4 * MM + 4 * COPPER_OZ_M)
+    assert stackup.z_spans_from_bottom()[-1] == (0.0, COPPER_OZ_M)
+    assert stackup.max_epsilon_r == 4.4
+
+    span = stackup.dielectric_between(0, 4)
+    assert span is not None
+    assert (span.layer_count, span.is_homogeneous, span.max_er) == (2, False, 4.4)
+    assert span.effective_er == pytest.approx(1.2 / (0.2 / 4.2 + 1.0 / 4.4), rel=1e-6)
+    assert stackup.dielectric_between(4, 0) is None
+
+
+def test_stackup_is_immutable_and_checked() -> None:
+    bare = PcbStackup.microstrip_2layer(0.8 * MM, 4.4, COPPER_OZ_M)
+    thin = bare.replace_layer(1, thickness_m=0.4 * MM, epsilon_r=DIELECTRIC_EPSILON_R["RO4350B"])
+    assert (bare.layers[1].thickness_m, thin.layers[1].thickness_m) == (0.8 * MM, 0.4 * MM)
+    assert thin.layers[1].epsilon_r == 3.48
+    assert bare == PcbStackup(bare.layers) and bare != thin
+    assert bare.with_copper_thickness(0.0).layers[0].thickness_m == 0.0
+
+    mask = StackupLayer.dielectric("Mask", 25e-6, 3.5, solder_mask=True)
+    covered = PcbStackup([mask, *bare.layers])
+    assert covered.layers[0].kind == "solder_mask" and covered.layers[0].material == "Mask"
+    coverlay = covered.coverlay_above(1)
+    assert coverlay is not None and coverlay.total_thickness_m == 25e-6
+
+    with pytest.raises(ValueError, match="only allowed on top or bottom"):
+        PcbStackup([bare.layers[0], mask, bare.layers[2]])
+    with pytest.raises(ValueError, match="cannot be directly adjacent"):
+        PcbStackup([bare.layers[0], bare.layers[2]])
+    with pytest.raises(ValueError, match="thickness must be positive"):
+        bare.replace_layer(1, thickness_m=-1.0)
+    with pytest.raises(ValueError, match="copper layer 'L1 Signal' has no epsilon_r"):
+        bare.replace_layer(0, epsilon_r=4.0)
+    with pytest.raises(IndexError, match="layer 3 of 3"):
+        bare.replace_layer(3, thickness_m=MM)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'height'"):
+        bare.layers[1].replace(height=MM)  # type: ignore[call-arg]
+
+
+# em_lab.transmission_line_2d -----------------------------------------------------------------
+
+
+def test_microstrip_and_stripline_match_their_formulas() -> None:
+    microstrip = TransmissionLine2dConfig.microstrip_50ohm_fr4()
+    reference = microstrip.analytics()
+    assert isinstance(reference, MicrostripAnalytics)
+    tem = transmission_line_2d.solve(microstrip).tem
+    assert tem.z0_ohms == pytest.approx(reference.z0_ohms, rel=0.06)
+    assert tem.eps_eff == pytest.approx(reference.eps_eff, rel=0.06)
+
+    stripline = TransmissionLine2dConfig.stripline_50ohm_fr4()
+    line = stripline.analytics()
+    assert isinstance(line, StriplineAnalytics)
+    tem = transmission_line_2d.solve(stripline).tem
+    assert tem.z0_ohms == pytest.approx(line.z0_ohms, rel=0.06)
+    assert tem.eps_eff == pytest.approx(4.4, abs=0.02)
+
+
+def test_differential_pair_results_hold_both_modes_and_the_geometry() -> None:
+    config = TransmissionLine2dConfig.diff_microstrip_100ohm_fr4()
+    reference = config.analytics()
+    assert isinstance(reference, CoupledMicrostripAnalytics)
+    result = transmission_line_2d.solve(config)
+    tem = result.tem
+    assert tem.z0_ohms is None
+    assert tem.z_diff_ohms == pytest.approx(reference.z_diff_ohms, rel=0.06)
+    assert tem.z_common_ohms == pytest.approx(reference.z_common_ohms, rel=0.06)
+    assert tem.z0_odd_ohms is not None and tem.z0_even_ohms is not None
+    assert tem.z0_odd_ohms < tem.z0_even_ohms
+    assert tem.capacitance.nets == ["sig_p", "sig_n"] and tem.capacitance.reference == "gnd"
+    c = tem.capacitance.matrix
+    assert c[0, 0] > 0.0 > c[0, 1] and c[0, 0] == pytest.approx(c[1, 1], rel=1e-6)
+
+    assert result.scene.nets == ["gnd", "sig_p", "sig_n"]
+    assert result.discrete.nets == result.scene.nets
+    assert result.mesh.warnings == []
+    assert list(result.solutions) == ["differential", "common"]
+    differential = result.solutions["differential"].voltage
+    np.testing.assert_allclose(differential[result.discrete.net_mask("sig_n")], -0.5)
+    np.testing.assert_allclose(differential, -differential[:, ::-1], atol=1e-6)
+
+
+def test_line_config_replaces_fields_without_changing_the_original() -> None:
+    line = TransmissionLine2dConfig(width_m=1.2 * MM)
+    assert line.gap_m is None and not line.is_coupled
+    assert (line.etch_angle_deg, line.top_width_m) == (90.0, 1.2 * MM)
+    pair = line.replace(gap_m=0.3 * MM, width_m=0.9 * MM, label="pair")
+    assert pair.is_coupled and pair.label == "pair"
+    assert (pair.width_m, pair.gap_m) == (0.9 * MM, 0.3 * MM)
+    assert line == TransmissionLine2dConfig(width_m=1.2 * MM)
+    assert pair.replace(gap_m=None).gap_m is None
+
+    etched = line.replace(etch_angle_deg=45.0)
+    assert etched.top_width_m == pytest.approx(1.2 * MM - 2 * COPPER_OZ_M)
+    etched = etched.replace(top_width_m=1.1 * MM)
+    assert etched.etch_angle_deg == pytest.approx(math.degrees(math.atan2(35, 50)))
+
+    # A coplanar guard has no formula, and neither does a covered microstrip
+    guarded = line.replace(coplanar_guard=CoplanarGuard2d(0.25 * MM))
+    assert guarded.coplanar_guard == CoplanarGuard2d(0.25 * MM, None)
+    assert guarded.analytics() is None and guarded.replace(coplanar_guard=None) == line
+    covered = PcbStackup.microstrip_2layer(0.8 * MM, 4.4, COPPER_OZ_M, coverlay=(25e-6, 3.5))
+    assert line.replace(stackup=covered).analytics() is None
+
+    # The trace moves to a signal layer of the new stackup, unless its layer still is one
+    assert line.replace(stackup=covered).signal_layer_index == 1
+    board = PcbStackup.standard_6layer(COPPER_OZ_M)
+    assert line.replace(stackup=board).signal_layer_index == 0
+    inner = line.replace(stackup=board, signal_layer_index=4)
+    assert isinstance(inner.analytics(), StriplineAnalytics)
+    assert inner.replace(width_m=0.2 * MM).signal_layer_index == 4
+
+
+def test_line_config_rejects_bad_arguments() -> None:
+    line = TransmissionLine2dConfig()
+    with pytest.raises(ValueError, match="trace width must be > 0"):
+        line.replace(width_m=0.0)
+    with pytest.raises(ValueError, match="is not a Signal layer"):
+        line.replace(signal_layer_index=1)
+    with pytest.raises(TypeError, match="etch_angle_deg or top_width_m, not both"):
+        line.replace(etch_angle_deg=60.0, top_width_m=MM)
+    with pytest.raises(TypeError, match=r"replace\(\) got an unexpected keyword argument 'width'"):
+        line.replace(width=MM)  # type: ignore[call-arg]
+    with pytest.raises(TypeError, match="argument 'width_m': "):
+        TransmissionLine2dConfig(width_m="wide")  # type: ignore[arg-type]
+    with pytest.raises(AttributeError):
+        line.width_m = MM  # type: ignore[misc]
+
+
+def test_configs_can_be_swept_in_threads_and_profiled() -> None:
+    base = TransmissionLine2dConfig(resolution_m=0.1 * MM)
+    widths = [0.8 * MM, 1.5 * MM, 3.0 * MM]
+    configs = [base.replace(width_m=width) for width in widths]
+    with profiler.record() as recording, ThreadPoolExecutor() as pool:
+        results = list(pool.map(transmission_line_2d.solve, configs))
+    z0 = np.array([result.tem.z0_ohms for result in results], dtype=float)
+    expected = [microstrip_hammerstad_jensen(w, 0.8 * MM, 4.4, 35e-6).z0_ohms for w in widths]
+    np.testing.assert_allclose(z0, expected, rtol=0.08)
+    assert "transmission_line_2d::solve" in {scope.name for scope in recording.profile.cpu}
+
+
+def test_build_and_mesher_are_the_steps_of_mesh() -> None:
+    for config in (
+        TransmissionLine2dConfig.gcpw_50ohm_fr4(),
+        ViaTop2dConfig.single_ended_antipad_50ohm_fr4(),
+        ViaSide2dConfig.standard_3layer_fr4(),
+    ):
+        scene, discrete, report = config.mesh()
+        by_hand, _ = config.mesher().mesh(config.build())
+        assert (report.nx, report.ny) == (discrete.grid.nx, discrete.grid.ny)
+        assert by_hand.grid == discrete.grid and by_hand.nets == scene.nets
+        np.testing.assert_array_equal(by_hand.node_net, discrete.node_net)
+
+
+# em_lab.via_2d -------------------------------------------------------------------------------
+
+
+def test_via_through_a_plane_matches_a_coaxial_line() -> None:
+    config = ViaTop2dConfig.single_ended_antipad_50ohm_fr4()
+    assert config.ground_return == AntipadPlane2d(1.72 * MM)
+    reference = config.analytics()
+    assert isinstance(reference, CoaxAnalytics)
+    exact = 59.9585 / math.sqrt(4.4) * math.log(1.72 / 0.3)
+    assert reference.z0_ohms == pytest.approx(exact, rel=1e-4)
+    result = via_2d.solve(config)
+    assert result.tem.z0_ohms == pytest.approx(exact, rel=0.05)
+    assert list(result.solutions) == ["signal"]
+
+
+def test_via_pair_in_a_cage_matches_the_boundary_element_reference() -> None:
+    config = ViaTop2dConfig.diff_coax_cage_100ohm_fr4().replace(resolution_m=0.05 * MM)
+    cage = config.ground_return
+    assert isinstance(cage, StitchingCage2d) and cage.count == 4
+    assert len(config.barrel_centres()) == 2 and len(config.stitching_rod_positions()) == 8
+    reference = config.analytics()
+    assert isinstance(reference, DiffCoaxAnalytics)
+    assert via_2d.solve(config).tem.z_diff_ohms == pytest.approx(reference.z_diff_ohms, rel=0.1)
+
+    wider = config.replace(ground_return=cage.replace(cage_radius_m=1.6 * MM)).analytics()
+    assert isinstance(wider, DiffCoaxAnalytics) and wider.z_diff_ohms > reference.z_diff_ohms
+    assert config.replace(ground_return=None).analytics() is not None
+    assert config.replace(ground_return=AntipadPlane2d(1.4 * MM)).analytics() is None
+
+    with pytest.raises(ValueError, match="requires a ground return"):
+        config.replace(via_pitch_m=None, ground_return=None)
+    with pytest.raises(ValueError, match="overlaps signal barrel"):
+        config.replace(ground_return=cage.replace(cage_radius_m=0.2 * MM))
+    with pytest.raises(TypeError, match="ground_return"):
+        config.replace(ground_return="plane")  # type: ignore[arg-type]
+
+
+def test_side_view_is_consistent_and_follows_its_antipad() -> None:
+    config = ViaSide2dConfig.standard_3layer_fr4()
+    assert config.barrel_height_m == pytest.approx(0.405 * MM)
+    result = via_2d.solve(config)
+    lc = result.inductance_h * result.capacitance_f
+    assert result.z0_ohms == pytest.approx(math.sqrt(result.inductance_h / result.capacitance_f))
+    assert result.propagation_delay_s == pytest.approx(math.sqrt(lc))
+    assert result.resonant_freq_hz == pytest.approx(1.0 / (2.0 * math.pi * math.sqrt(lc)))
+    assert result.eps_eff == pytest.approx(result.capacitance_f / result.capacitance_vacuum_f)
+    assert result.dc_resistance_ohms == pytest.approx(933e-6, abs=20e-6)
+    assert 2.0 * result.solution.field_energy() == pytest.approx(result.capacitance_f, rel=1e-9)
+    assert result.scene.coord_system == "cylindrical" and result.scene.nets == ["gnd", "via"]
+
+    specs = config.copper_specs
+    specs[1] = ViaCopperSpec.plane(0.55 * MM, pad_diameter_m=0.25 * MM)
+    wide = via_2d.solve(config.replace(copper_specs=specs))
+    assert wide.capacitance_f < result.capacitance_f
+
+    others = [
+        via_2d.solve(config.replace(inductance_model="grover")),
+        via_2d.solve(config.replace(inductance_model="goldfarb_pucel")),
+        via_2d.solve(config.replace(inductance_model="sapongin_prokopenko")),
+        via_2d.solve(config.replace(inductance_model="quasi_tem_vacuum")),
+    ]
+    inductances = {result.inductance_h, *(other.inductance_h for other in others)}
+    assert len(inductances) == 5 and all(0.0 < value < 2e-9 for value in inductances)
+
+
+def test_side_view_config_rejects_a_mismatched_stackup() -> None:
+    config = ViaSide2dConfig.standard_4layer_fr4()
+    assert config.inductance_model == "howard_johnson"
+    with pytest.raises(ValueError, match="copper_specs length"):
+        config.replace(stackup=ViaSide2dConfig.standard_3layer_fr4().stackup)
+    with pytest.raises(ValueError, match="Invalid inductance model 'johnson'"):
+        config.replace(inductance_model="johnson")  # type: ignore[arg-type]
+    bare = PcbStackup.microstrip_2layer(0.8 * MM, 4.4, COPPER_OZ_M)
+    specs = [ViaCopperSpec.signal(0.5 * MM), ViaCopperSpec.plane(0.8 * MM)]
+    via = config.replace(stackup=bare, copper_specs=specs)
+    assert via.stackup == bare and via.barrel_height_m == pytest.approx(0.87 * MM)

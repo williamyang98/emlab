@@ -966,14 +966,19 @@ version = "0.1.0"
 dependencies = [
  "cgmath",
  "ec_fdtd_3d",
+ "electrostatic_2d",
  "gpu_common",
  "ndarray",
  "num-complex",
  "numpy",
+ "pcb_stackup",
  "pollster",
  "pyo3",
  "remote_workbench",
  "rf_math",
+ "single_ended_via_side_2d",
+ "transmission_line_2d",
+ "via_top_2d",
  "wgpu",
 ]
 

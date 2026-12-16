@@ -11,10 +11,31 @@ import numpy as np
 import pytest
 
 import em_lab
-from em_lab import _native, ec_fdtd_3d, gpu, profiler, rf_math
+from em_lab import (
+    _native,
+    ec_fdtd_3d,
+    electrostatic_2d,
+    gpu,
+    pcb_stackup,
+    profiler,
+    rf_math,
+    transmission_line_2d,
+    via_2d,
+)
+
+MODULES = [
+    ec_fdtd_3d,
+    electrostatic_2d,
+    gpu,
+    pcb_stackup,
+    profiler,
+    rf_math,
+    transmission_line_2d,
+    via_2d,
+]
 
 
-@pytest.mark.parametrize("module", [gpu, ec_fdtd_3d, profiler, rf_math], ids=lambda m: m.__name__)
+@pytest.mark.parametrize("module", MODULES, ids=lambda m: m.__name__)
 def test_modules_reexport_everything_the_extension_defines(module: types.ModuleType) -> None:
     name = module.__name__.removeprefix("em_lab.")
     native = getattr(_native, name)
