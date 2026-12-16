@@ -82,7 +82,12 @@ class PatchAntennaSpec:
     ntff_pml_margin: int = 2  # Huygens box inset, in cells inside the PML
     z_ref_ohms: float = 50.0
     f_max_hz: float = 16.0e9
-    total_steps: int = 2200
+    # Simulated time, not steps: a finer mesh has a smaller `dt`. The run ends sooner, once the
+    # field energy has decayed by `stop_decay_db`; stopping while the patch still rings smears the
+    # |S11| dip.
+    max_run_s: float = 4.0e-9
+    stop_decay_db: float = -60.0
+    s11_bin_hz: float = 25.0e6  # widest FFT bin, well inside the ~0.3 GHz resonance
 
     @property
     def ground_size_m(self) -> tuple[float, float]:
@@ -229,7 +234,7 @@ def build_patch_antenna(
     base_gauss = recommended_gaussian_pulse(
         dt=sim.dt,
         f_max_hz=spec.f_max_hz,
-        num_steps=spec.total_steps,
+        num_steps=math.ceil(spec.max_run_s / sim.dt),
         attenuation_db_at_fmax=15.0,
     ).astype(np.float64)
     pulse = np.gradient(base_gauss)
@@ -247,14 +252,17 @@ def build_patch_antenna(
 
 
 def extract_s11_and_zin(
+    spec: PatchAntennaSpec,
     v_t: NDArray[np.float64],
     i_t: NDArray[np.float64],
     dt: float,
-    z_ref_ohms: float,
     band_ghz: tuple[float, float] = (6.0, 14.0),
 ) -> tuple[NDArray[np.float64], NDArray[np.float64], NDArray[np.complex128]]:
     """Compute broadband S11(f) [dB] and Z_in(f) [ohm] from Port 1 (V, I) traces."""
-    nfft = max(8192, 1 << (len(v_t) - 1).bit_length())
+    # Zero-pad by frequency resolution: bins are 1 / (nfft * dt) apart, so a fixed `nfft` gets
+    # coarser as the mesh gets finer and can step right over the resonance.
+    min_nfft = max(len(v_t), math.ceil(1.0 / (dt * spec.s11_bin_hz)))
+    nfft = 1 << (min_nfft - 1).bit_length()
     freqs_hz, v_f, i_f = compute_port_spectrum(v_t, i_t, dt, nfft=nfft)
     freqs_ghz = freqs_hz * 1e-9
     mask = (freqs_ghz >= band_ghz[0]) & (freqs_ghz <= band_ghz[1])
@@ -265,8 +273,8 @@ def extract_s11_and_zin(
 
     eps = 1e-30
     z_in = vf / np.where(np.abs(if_) > eps, if_, eps)
-    a1 = vf + z_ref_ohms * if_
-    b1 = vf - z_ref_ohms * if_
+    a1 = vf + spec.z_ref_ohms * if_
+    b1 = vf - spec.z_ref_ohms * if_
     s11 = b1 / np.where(np.abs(a1) > eps, a1, eps)
     s11_db = np.maximum(20.0 * np.log10(np.maximum(np.abs(s11), 1e-12)), -45.0)
     return fg, s11_db, z_in
@@ -324,7 +332,7 @@ def evaluate_patch_result(
     steps: int,
 ) -> PatchAntennaResult:
     """Compute S11(f), Z_in(f), and far-field E/H-plane directivity patterns & validation metrics."""
-    freqs_ghz, s11_db, z_in = extract_s11_and_zin(v_t, i_t, dt, spec.z_ref_ohms)
+    freqs_ghz, s11_db, z_in = extract_s11_and_zin(spec, v_t, i_t, dt)
     min_idx = int(np.argmin(s11_db))
     f_res_ghz = float(freqs_ghz[min_idx])
     s11_min_db = float(s11_db[min_idx])
@@ -430,7 +438,7 @@ def push_live_report(
     if len(v_t) < 32:
         return
 
-    freqs_ghz, s11_db, _ = extract_s11_and_zin(v_t, i_t, float(sim.dt), spec.z_ref_ohms)
+    freqs_ghz, s11_db, _ = extract_s11_and_zin(spec, v_t, i_t, float(sim.dt))
     t_ns = np.arange(len(v_t), dtype=np.float32) * float(sim.dt) * 1e9
 
     plots: list[tuple[str, str, str, list[PlotSeries]]] = [
@@ -511,7 +519,7 @@ def push_live_report(
         )
         metrics = final_result.metrics
     else:
-        summary = f"Stepping {sim.current_step}/{spec.total_steps} (ring-down & GPU NTFF DFT)..."
+        summary = f"{sim.current_time * 1e9:.2f} ns simulated (ring-down & GPU NTFF DFT)..."
         metrics = None
 
     win.set_report(summary=summary, info=info, metrics=metrics, plots=plots)
@@ -588,8 +596,8 @@ async def run_patch_antenna_demo(
     sphere_shape = (49, 97)
 
     with profiler.session("10 GHz Patch Antenna"):
-        for start in range(0, spec.total_steps, chunk):
-            end = min(start + chunk, spec.total_steps)
+        for start in range(0, len(pulse), chunk):
+            end = min(start + chunk, len(pulse))
             for step in range(start, end):
                 sim.update_source(source, float(pulse[step]))
                 sim.step()
@@ -601,7 +609,7 @@ async def run_patch_antenna_demo(
                 if e_res is not None:
                     e_now = float(np.sum(e_res[1][0]))
                     peak_energy = max(peak_energy, e_now)
-                    if peak_energy > 0.0 and (e_now / peak_energy) < 1e-4:
+                    if peak_energy > 0.0 and e_now < peak_energy * 10.0 ** (spec.stop_decay_db / 10.0):
                         break
 
             sim.flush()
@@ -612,7 +620,7 @@ async def run_patch_antenna_demo(
                     k_live = k_balanis
                     if len(v_live) >= 64:
                         fg_live, s11_live, _ = extract_s11_and_zin(
-                            v_live, i_live, float(sim.dt), spec.z_ref_ohms
+                            spec, v_live, i_live, float(sim.dt)
                         )
                         f_res_live = float(fg_live[int(np.argmin(s11_live))])
                         k_live = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_live)))
@@ -649,7 +657,7 @@ async def run_patch_antenna_demo(
         v_t, i_t = port1.wait_vi()
 
     # Determine resonant frequency from S11(f) and evaluate E/H-plane cuts directly on GPU
-    freqs_ghz, s11_db, _ = extract_s11_and_zin(v_t, i_t, float(sim.dt), spec.z_ref_ohms)
+    freqs_ghz, s11_db, _ = extract_s11_and_zin(spec, v_t, i_t, float(sim.dt))
     f_res_ghz = float(freqs_ghz[int(np.argmin(s11_db))])
     ntff_res_idx = int(np.argmin(np.abs(ntff_freqs_ghz - f_res_ghz)))
 
@@ -731,7 +739,7 @@ async def run_patch_antenna_demo(
 
     badge = "PASS" if result.passed else "FAIL"
     print(f"\n[{badge}] 10 GHz Inset-Fed Microstrip Patch Antenna (eps_r={spec.eps_r}, h={spec.height_m*1e3:.2f} mm)")
-    print(f"  Grid : {sim.size[0]}x{sim.size[1]}x{sim.size[2]} graded ({spec.resolution_m*1e3:.2f} mm in the substrate) | {result.steps} steps in {result.elapsed_s:.2f}s")
+    print(f"  Grid : {sim.size[0]}x{sim.size[1]}x{sim.size[2]} graded ({spec.resolution_m*1e3:.2f} mm in the substrate) | {result.steps} steps ({sim.current_time*1e9:.2f} ns) in {result.elapsed_s:.2f}s")
     for name, measured, target, note, ok in result.metrics:
         mark = "OK" if ok else "FAIL"
         print(f"  - {name:24s}: {measured:16s} | target {target:20s} ({note}) [{mark}]")

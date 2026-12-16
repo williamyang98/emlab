@@ -271,6 +271,8 @@ impl PatchAntennaSpec {
 const PATCH_SPHERE_N_THETA: usize = 49;
 const PATCH_SPHERE_N_PHI: usize = 97;
 const PATCH_CUT_HALF_SAMPLES: usize = 181;
+/// Widest `S11` FFT bin, well inside the patch's ~0.3 GHz resonance.
+const PATCH_S11_BIN_HZ: f64 = 25.0e6;
 
 /// Live inset-fed microstrip patch antenna validation scenario.
 pub struct PatchAntennaScenario {
@@ -362,8 +364,15 @@ impl PatchAntennaScenario {
         if v_t.len() < 32 {
             return None;
         }
-        let min_nfft = v_t.len().next_power_of_two().max(8192);
-        let (freqs_hz, v_f, i_f) = compute_port_spectrum(&v_t, &i_t, dt, 1, min_nfft);
+        // Zero-pad by frequency resolution: bins are `1 / (nfft * sample_dt)` apart, so a fixed
+        // length gets coarser as the mesh gets finer and can step over the resonance. The live
+        // page re-reads this as samples arrive, so thin the record to 8 samples per period at
+        // `f_max` first, far above anything in the pulse, to keep the FFT short.
+        let stride = ((1.0 / (8.0 * self.spec.f_max_hz * dt)) as usize).max(1);
+        let thin = |x: &[f64]| x.iter().copied().step_by(stride).collect::<Vec<f64>>();
+        let min_nfft = (1.0 / (stride as f64 * dt * PATCH_S11_BIN_HZ)).ceil() as usize;
+        let (freqs_hz, v_f, i_f) =
+            compute_port_spectrum(&thin(&v_t), &thin(&i_t), dt, stride, min_nfft);
 
         let f_balanis_ghz = self.spec.balanis_fr_hz() * 1e-9;
         let f_lo = (0.55 * f_balanis_ghz).max(0.5);
