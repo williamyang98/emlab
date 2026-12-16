@@ -54,7 +54,7 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 
 ## Where to go next
 
-- [PCB designs](./designs.md): traces, vias and arrays from a config, and sweeps over them.
+- [PCB designs](./designs.md): traces, vias and arrays from a config, sweeps, and tuning to a target.
 - [Your own 3D scene](./scenes.md): geometry, meshing, ports and far fields.
 - [Streams and async](./streams.md): how work reaches the GPU, and how to get data back without
   slowing it down.

@@ -114,6 +114,74 @@ print(f"{finer.z0_ohms:.1f} ohm")
 # 49.1 ohm
 ```
 
+## Hitting a target
+
+To find the trace width that gives 50 ohm, put the solver in a function of the width and search over
+it. Impedance changes smoothly with width, so a few secant steps are enough:
+
+```python
+def find_value(measure, target, guess, tolerance, max_runs=12):
+    """The value for which `measure` returns `target`, to within `tolerance`."""
+    previous, value = guess, 1.1 * guess
+    previous_error = measure(previous) - target
+    for _ in range(max_runs):
+        error = measure(value) - target
+        if abs(error) <= tolerance:
+            return value
+        step = (previous - value) * error / (error - previous_error)
+        previous, previous_error, value = value, error, value + step
+    raise RuntimeError(f"no match after {max_runs} runs, last value {value}")
+
+
+def formula_z0(width):
+    return trace.replace(width_m=width).analytics().z0_ohms
+
+
+def solved_z0(width):
+    return line_2d.solve(trace.replace(width_m=width)).tem.z0_ohms
+
+
+guess = find_value(formula_z0, target=50.0, guess=trace.width_m, tolerance=0.01)
+width = find_value(solved_z0, target=50.0, guess=guess, tolerance=0.1)
+print(f"formula: {guess / MM:.2f} mm, solved: {width / MM:.2f} mm")
+# formula: 0.38 mm, solved: 0.37 mm
+```
+
+This works for any field of any config, and for any number you can compute from the results. Two habits
+make it reliable:
+
+- **Start close.** The formula costs nothing, so solve that first where there is one. From a bad guess,
+  a secant step can land on a width that is not even positive.
+- **Stop on the impedance, not the width.** A tolerance in ohms says when the answer is good enough.
+
+In 3D, search on a coarse mesh to save time, but don't stop there: the mesh shifts the answer. Check the
+result on a finer mesh, then search again with the target moved by the difference:
+
+```python
+def simulated_z0(design, width):
+    return line_3d.simulate(context, design.replace(width_m=width)).z0_ohms
+
+
+def coarse_z0(width):
+    return simulated_z0(line, width)
+
+
+fine_line = line.with_resolution(0.2 * MM)
+first = find_value(coarse_z0, target=50.0, guess=line.width_m, tolerance=0.5)
+fine_z0 = simulated_z0(fine_line, first)
+print(f"{first / MM:.1f} mm: {fine_z0:.0f} ohm on the finer mesh")
+# 1.3 mm: 53 ohm on the finer mesh
+
+mesh_shift = fine_z0 - coarse_z0(first)
+second = find_value(coarse_z0, target=50.0 - mesh_shift, guess=first, tolerance=0.5)
+print(f"{second / MM:.1f} mm: {simulated_z0(fine_line, second):.0f} ohm on the finer mesh")
+# 1.5 mm: 50 ohm on the finer mesh
+```
+
+To tune several fields at once, use an optimiser such as `least_squares` in SciPy, with
+`diff_step=0.1`. The mesh follows the geometry, so results jump slightly as a dimension changes, and a
+slope taken over a tiny step can be far off.
+
 ## A via, from its TDR
 
 `via_3d` simulates a via between two traces, with its pads, antipads and ground vias. A
