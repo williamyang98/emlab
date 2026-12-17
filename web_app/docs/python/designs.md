@@ -286,15 +286,15 @@ If the design's results are not the ones you want, stop using it after `build` a
 
 ## Steering an array
 
-`phased_array_2d` drives a grid of patches with a continuous sine and gives the pattern they radiate:
+`phased_array_3d` drives a grid of patches with a continuous sine and gives the pattern they radiate:
 
 ```python
-from em_lab import phased_array_2d
+from em_lab import phased_array_3d
 
-array = phased_array_2d.PhasedArrayConfig(
+array = phased_array_3d.PhasedArrayConfig(
     nx_elements=3, ny_elements=1, steer_theta_deg=25.0, resolution_m=1.5 * MM
 )
-results = phased_array_2d.simulate(context, array)
+results = phased_array_3d.simulate(context, array)
 print(f"peak of {results.d_max_dbi:.0f} dBi, {results.theta_peak_deg:.0f} degrees off broadside")
 # peak of 10 dBi, 20 degrees off broadside
 ```

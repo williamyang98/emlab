@@ -1,5 +1,5 @@
 //! What the Python simulations of the 3D designs (`em_lab.via_3d`, `em_lab.transmission_line_3d`
-//! and `em_lab.phased_array_2d`) share. They hold their `Simulation` as a Python object, so that
+//! and `em_lab.phased_array_3d`) share. They hold their `Simulation` as a Python object, so that
 //! the caller can also step it, stream its fields or show it in a window.
 
 use ec_fdtd_3d::{

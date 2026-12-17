@@ -5,7 +5,7 @@ runs, stream its fields or show it in a window, make a `PhasedArraySimulation`: 
 `em_lab.ec_fdtd_3d.Simulation`.
 """
 
-from ._native.phased_array_2d import (
+from ._native.phased_array_3d import (
     DEFAULT_RAMP_CYCLES,
     DEFAULT_TOTAL_CYCLES,
     PhasedArrayConfig,

@@ -1,8 +1,8 @@
-//! `em_lab.phased_array_2d`: planar microstrip patch arrays simulated in 3D FDTD, from a config to
+//! `em_lab.phased_array_3d`: planar microstrip patch arrays simulated in 3D FDTD, from a config to
 //! radiation patterns. The beam can be steered while the simulation runs.
 
 use numpy::{AllowTypeChange, IntoPyArray, PyArray1, PyArrayLike1};
-use phased_array_2d::{
+use phased_array_3d::{
     DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, PhasedArrayConfig, PhasedArrayProbeSet,
     PhasedArrayResults, PhasedArraySimulation, analytical_cut_dbi,
 };
@@ -26,7 +26,7 @@ use crate::{
 /// is made.
 #[pyclass(
     name = "PhasedArrayConfig",
-    module = "em_lab.phased_array_2d",
+    module = "em_lab.phased_array_3d",
     frozen,
     eq,
     from_py_object
@@ -330,7 +330,7 @@ impl PyPhasedArrayConfig {
 
 /// A `PhasedArrayConfig` on the GPU, driven by a continuous sine at `freq_hz`. Call `run`, or
 /// `step` it yourself, `steer` the beam, and `evaluate` the pattern.
-#[pyclass(name = "PhasedArraySimulation", module = "em_lab.phased_array_2d")]
+#[pyclass(name = "PhasedArraySimulation", module = "em_lab.phased_array_3d")]
 pub struct PyPhasedArraySimulation {
     design: DesignRun<PhasedArrayProbeSet>,
 }
@@ -490,7 +490,7 @@ type Reals = Py<PyArray1<f64>>;
 /// whole sphere.
 #[pyclass(
     name = "PhasedArrayResults",
-    module = "em_lab.phased_array_2d",
+    module = "em_lab.phased_array_3d",
     frozen,
     get_all
 )]
@@ -570,7 +570,7 @@ fn simulate(
     scene: Option<PyContinuousScene>,
     mesher: Option<PyMesher>,
 ) -> PyResult<PyPhasedArrayResults> {
-    let stream = PyGpuStream::new(context.inner.stream(Some("phased_array_2d")));
+    let stream = PyGpuStream::new(context.inner.stream(Some("phased_array_3d")));
     let simulation = PyPhasedArraySimulation::new(py, &stream, config, scene, mesher)?;
     simulation.run(py, DEFAULT_TOTAL_CYCLES, DEFAULT_RAMP_CYCLES)
 }

@@ -734,7 +734,7 @@ dependencies = [
  "gpu_common",
  "libtest-mimic",
  "ndarray",
- "phased_array_2d",
+ "phased_array_3d",
  "pollster",
  "rf_math",
  "rustfft",
@@ -974,7 +974,7 @@ dependencies = [
  "num-complex",
  "numpy",
  "pcb_stackup",
- "phased_array_2d",
+ "phased_array_3d",
  "pollster",
  "pyo3",
  "remote_workbench",
@@ -2973,7 +2973,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "phased_array_2d"
+name = "phased_array_3d"
 version = "0.1.0"
 dependencies = [
  "cgmath",
@@ -5098,7 +5098,7 @@ dependencies = [
  "js-sys",
  "log",
  "page_tests",
- "phased_array_2d",
+ "phased_array_3d",
  "single_ended_via_side_2d",
  "transmission_line_2d",
  "transmission_line_3d",

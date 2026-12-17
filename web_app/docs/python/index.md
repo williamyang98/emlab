@@ -48,7 +48,7 @@ say so: `width_m`, `f_max_hz`, `z0_ohms`.
 | The impedance, or the C and L, of a via | [`em_lab.via_2d`](./api/via_2d.md) | CPU, about a second |
 | S-parameters and dispersion of a trace | [`em_lab.transmission_line_3d`](./api/transmission_line_3d.md) | GPU, seconds |
 | TDR and S-parameters of a via with its traces | [`em_lab.via_3d`](./api/via_3d.md) | GPU, a minute or more |
-| The pattern of a patch array | [`em_lab.phased_array_2d`](./api/phased_array_2d.md) | GPU, seconds |
+| The pattern of a patch array | [`em_lab.phased_array_3d`](./api/phased_array_3d.md) | GPU, seconds |
 | Any other cross-section | [`em_lab.electrostatic_2d`](./api/electrostatic_2d.md) | CPU |
 | Any other 3D geometry | [`em_lab.ec_fdtd_3d`](./api/ec_fdtd_3d.md) | GPU |
 

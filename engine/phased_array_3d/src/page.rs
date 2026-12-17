@@ -1,5 +1,5 @@
 //! Interactive real-time steerable 2D planar microstrip patch phased array page
-//! (`PhasedArray2dDriver` + `PhasedArray2dPage`), enabled by the `ui` feature.
+//! (`PhasedArray3dDriver` + `PhasedArray3dPage`), enabled by the `ui` feature.
 //!
 //! Features:
 //! - Live elevation (`theta_0`) and azimuth (`phi_0`) beam steering without rebaking the grid.
@@ -50,7 +50,7 @@ fn build_phased_array_sim(
     decay_cycles: f64,
 ) -> Result<BuiltPhasedArray, String> {
     let leaky_cfg = config.clone().with_ntff_decay_cycles(Some(decay_cycles));
-    let stream = ctx.stream(Some("phased_array_2d"));
+    let stream = ctx.stream(Some("phased_array_3d"));
     let (runner, scene, discrete, report) = PhasedArraySimulation::from_config(stream, leaky_cfg)?;
     let overlay = SceneOverlay::from_simulation(runner.sim());
     let geometry = Arc::new(SceneGeometry {
@@ -66,7 +66,7 @@ fn build_phased_array_sim(
 }
 
 /// Interactive [`WorkbenchPage`] for the real-time steerable 2D planar phased array.
-pub struct PhasedArray2dDriver {
+pub struct PhasedArray3dDriver {
     ctx: GpuContext,
     pending_nx: usize,
     pending_ny: usize,
@@ -93,7 +93,7 @@ pub struct PhasedArray2dDriver {
     profile_session: Option<gpu_common::profiler::ProfileSession>,
 }
 
-impl PhasedArray2dDriver {
+impl PhasedArray3dDriver {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
         let config = PhasedArrayConfig::broadside_4x4();
@@ -387,7 +387,7 @@ impl PhasedArray2dDriver {
     }
 }
 
-impl SimSource for PhasedArray2dDriver {
+impl SimSource for PhasedArray3dDriver {
     fn field_data(&self) -> FieldData {
         self.runner.sim().field_data()
     }
@@ -396,7 +396,7 @@ impl SimSource for PhasedArray2dDriver {
         let cfg = self.runner.config();
         SourceStatus {
             title: format!(
-                "{}×{} 2D Phased Array (θ₀={:.0}°, φ₀={:.0}°)",
+                "{}×{} Phased Array (θ₀={:.0}°, φ₀={:.0}°)",
                 cfg.nx_elements, cfg.ny_elements, cfg.steer_theta_deg, cfg.steer_phi_deg
             ),
             current_step: self.runner.sim().current_step(),
@@ -530,7 +530,7 @@ pub const PATTERN_TAB: TabId = TabId("phased_array:pattern");
 /// Compact live beam steering controls pinned in [`ViewId::WORKBENCH`]'s right dock beside the 3D scene.
 pub const LIVE_STEERING_TAB: TabId = TabId("phased_array:live_steering");
 
-impl WorkbenchPage for PhasedArray2dDriver {
+impl WorkbenchPage for PhasedArray3dDriver {
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(
@@ -562,7 +562,7 @@ impl WorkbenchPage for PhasedArray2dDriver {
     }
 }
 
-impl PhasedArray2dDriver {
+impl PhasedArray3dDriver {
     fn steering_controls_ui(&mut self, ui: &mut egui::Ui) {
         ui.heading("Live Beam Steering (No Rebake)");
         let mut steering_changed = false;
@@ -736,7 +736,7 @@ impl PhasedArray2dDriver {
                     ui.add_space(4.0);
                     ui::metrics_table(
                         ui,
-                        "phased_array_2d_metrics",
+                        "phased_array_3d_metrics",
                         "Metric",
                         metrics.iter().map(MetricRow::from),
                     );
@@ -769,15 +769,15 @@ impl PhasedArray2dDriver {
     }
 }
 
-/// Host-agnostic 2D Phased Array page wrapping [`VisualiserUi<PhasedArray2dDriver>`].
-pub struct PhasedArray2dPage {
-    ui_app: VisualiserUi<PhasedArray2dDriver>,
+/// Host-agnostic Phased Array 3D page wrapping [`VisualiserUi<PhasedArray3dDriver>`].
+pub struct PhasedArray3dPage {
+    ui_app: VisualiserUi<PhasedArray3dDriver>,
 }
 
-impl PhasedArray2dPage {
+impl PhasedArray3dPage {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Result<Self, String> {
         let driver =
-            PhasedArray2dDriver::new(render_state.device.clone(), render_state.queue.clone())?;
+            PhasedArray3dDriver::new(render_state.device.clone(), render_state.queue.clone())?;
         let gpu = driver.gpu_context().clone();
         let mut ui_app = VisualiserUi::with_driver(render_state.device.clone(), driver);
         ui_app.set_inspector_gpu(gpu);
@@ -812,7 +812,7 @@ mod tests {
     #[pollster::test]
     async fn serves_the_baked_scene_geometry() {
         let ctx = get_test_context().await;
-        let mut driver = PhasedArray2dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        let mut driver = PhasedArray3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
 
         let first = driver
             .scene_geometry()
@@ -844,7 +844,7 @@ mod tests {
     #[pollster::test]
     async fn metrics_and_plots_come_from_the_results() {
         let ctx = get_test_context().await;
-        let mut driver = PhasedArray2dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        let mut driver = PhasedArray3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
         assert_eq!(driver.build_metrics().len(), 1);
         assert_eq!(driver.build_plots().0.series.len(), 1);
 

@@ -29,7 +29,7 @@ ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 electrostatic_2d = { path = "../electrostatic_2d" }
 gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup" }
-phased_array_2d = { path = "../phased_array_2d" }
+phased_array_3d = { path = "../phased_array_3d" }
 remote_workbench = { path = "../remote_workbench", optional = true }
 rf_math = { path = "../rf_math" }
 single_ended_via_side_2d = { path = "../single_ended_via_side_2d" }

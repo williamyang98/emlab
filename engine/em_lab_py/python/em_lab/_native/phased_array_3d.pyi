@@ -1,4 +1,4 @@
-"""Type stubs for the compiled `em_lab._native.phased_array_2d`. Lengths are in metres."""
+"""Type stubs for the compiled `em_lab._native.phased_array_3d`. Lengths are in metres."""
 
 from __future__ import annotations
 

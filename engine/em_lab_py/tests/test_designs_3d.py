@@ -1,4 +1,4 @@
-"""The 3D designs: `em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_2d`.
+"""The 3D designs: `em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_3d`.
 
 The GPU runs use coarse meshes: they check the bindings, not the solver's accuracy.
 """
@@ -10,10 +10,10 @@ import asyncio
 import numpy as np
 import pytest
 
-from em_lab import gpu, phased_array_2d, rf_math, transmission_line_3d, via_3d
+from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_3d
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
 from em_lab.pcb_stackup import PcbStackup
-from em_lab.phased_array_2d import PhasedArrayConfig, PhasedArraySimulation
+from em_lab.phased_array_3d import PhasedArrayConfig, PhasedArraySimulation
 from em_lab.rf_math import (
     CoupledMicrostripAnalytics,
     DiffCoaxAnalytics,
@@ -313,7 +313,7 @@ def test_a_via_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) ->
     assert patched.regions[0].min_ohms < 0.9 * as_drawn.tdr.regions[0].min_ohms
 
 
-# em_lab.phased_array_2d ----------------------------------------------------------------------
+# em_lab.phased_array_3d ----------------------------------------------------------------------
 
 
 def coarse_array() -> PhasedArrayConfig:
@@ -346,7 +346,7 @@ def test_the_beam_follows_steer(context: gpu.GpuContext) -> None:
     assert 0.0 < broadside.elevation_rms_error_db < 6.0
     np.testing.assert_allclose(broadside.elevation_deg, np.arange(-90.0, 91.0), atol=1e-9)
     assert broadside.sphere.directivity_dbi.size == np.prod(broadside.sphere_shape)
-    assert run.simulation.current_step == run.steps_in(phased_array_2d.DEFAULT_TOTAL_CYCLES)
+    assert run.simulation.current_step == run.steps_in(phased_array_3d.DEFAULT_TOTAL_CYCLES)
 
     with pytest.raises(ValueError, match="steer_theta_deg"):
         run.steer(theta_deg=75.0)

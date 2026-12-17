@@ -316,7 +316,7 @@ pub async fn simulate_phased_array(
     ctx: &GpuContext,
     config: &PhasedArrayConfig,
 ) -> Result<PhasedArrayResults, String> {
-    let stream = ctx.stream(Some("phased_array_2d"));
+    let stream = ctx.stream(Some("phased_array_3d"));
     let (mut runner, _, _, _) = PhasedArraySimulation::from_config(stream, config.clone())?;
     runner
         .run_to_completion(DEFAULT_TOTAL_CYCLES, DEFAULT_RAMP_CYCLES)

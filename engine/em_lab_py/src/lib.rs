@@ -13,7 +13,7 @@
 //! - **`em_lab.pcb_stackup`**: the layers of a board, for the line and via designs below.
 //! - **`em_lab.transmission_line_2d`** and **`em_lab.via_2d`**: PCB lines and vias solved from a
 //!   config in 2D.
-//! - **`em_lab.transmission_line_3d`**, **`em_lab.via_3d`** and **`em_lab.phased_array_2d`**: PCB
+//! - **`em_lab.transmission_line_3d`**, **`em_lab.via_3d`** and **`em_lab.phased_array_3d`**: PCB
 //!   lines, vias and patch arrays simulated from a config with the 3D EC-FDTD solver.
 //! - **`em_lab.rf_math`**: the `rf_math` crate's formulas, pulses and S-parameter extraction.
 //! - **`em_lab.profiler`**: recordings and named sessions of the CPU/GPU profiler.
@@ -29,7 +29,7 @@ mod gpu;
 mod notify;
 mod parse;
 mod pcb_stackup;
-mod phased_array_2d;
+mod phased_array_3d;
 mod profiler;
 mod rf_math;
 mod transmission_line_2d;
@@ -80,7 +80,7 @@ fn _native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     add_submodule(m, "ec_fdtd_3d", fdtd_3d::register)?;
     add_submodule(m, "electrostatic_2d", electrostatic_2d::register)?;
     add_submodule(m, "pcb_stackup", pcb_stackup::register)?;
-    add_submodule(m, "phased_array_2d", phased_array_2d::register)?;
+    add_submodule(m, "phased_array_3d", phased_array_3d::register)?;
     add_submodule(m, "profiler", profiler::register)?;
     add_submodule(m, "rf_math", rf_math::register)?;
     add_submodule(m, "transmission_line_2d", transmission_line_2d::register)?;

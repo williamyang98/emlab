@@ -13,7 +13,7 @@ wgpu = { workspace = true }
 ec_fdtd_scenarios = { path = "../ec_fdtd_scenarios" }
 gpu_common = { path = "../gpu_common" }
 page_tests = { path = "../page_tests" }
-phased_array_2d = { path = "../phased_array_2d", features = ["ui"] }
+phased_array_3d = { path = "../phased_array_3d", features = ["ui"] }
 single_ended_via_side_2d = { path = "../single_ended_via_side_2d", features = ["ui"] }
 transmission_line_2d = { path = "../transmission_line_2d", features = ["ui"] }
 transmission_line_3d = { path = "../transmission_line_3d", features = ["ui"] }

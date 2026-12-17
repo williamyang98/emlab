@@ -22,7 +22,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/rf_math` | Shared textbook RF & antenna formulas (Hammerstad–Jensen, Kirschning–Jansen, Cohn stripline, Balanis arrays, TDR, S-parameters, FFT), and the parametric search (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/via_3d` | 3D PCB via pipeline (`ViaConfig` → `ViaResults`) and `ui`-gated Via 3D page |
-| `engine/phased_array_2d` | 1D/2D planar patch phased-array pipeline and `ui`-gated Phased Array 2D page |
+| `engine/phased_array_3d` | 1D/2D planar patch phased-array pipeline and `ui`-gated Phased Array 3D page |
 | `engine/transmission_line_3d` | Composable microstrip/stripline/differential/guard-trace pipeline and `ui`-gated page |
 | `engine/pcb_stackup` | Reusable PCB stackup descriptor, material/copper presets, and `ui`-gated table editor and 2D diagram |
 | `engine/ec_fdtd_scenarios` | The 41 validation scenarios and end-to-end tests |
@@ -88,7 +88,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 ## Rust
 
 ```bash
-cargo run --release -p workbench_app    # the workbench (Tests, Phased Array 2D, Via 3D, Transmission Line 3D)
+cargo run --release -p workbench_app    # the workbench (Tests, Phased Array 3D, Via 3D, Transmission Line 3D)
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
 cargo test                              # everything
@@ -115,7 +115,7 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 ### Adding a new workbench page
 
 A page is the front end of a design, in the same crate: see the architecture guide for what a design is.
-Feature pages (`via_3d`, `phased_array_2d`, `transmission_line_3d`) follow one self-contained
+Feature pages (`via_3d`, `phased_array_3d`, `transmission_line_3d`) follow one self-contained
 crate layout built directly on `ec_fdtd_3d`'s stable types:
 
 ```text
@@ -158,7 +158,7 @@ loading screen shows the error.
 
 `import em_lab` loads a compiled extension, so build it into the venv first, and again after
 any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `electrostatic_2d`,
-`gpu_common`, `page_remote`, `pcb_stackup`, `phased_array_2d`, `remote_workbench`, `rf_math`,
+`gpu_common`, `page_remote`, `pcb_stackup`, `phased_array_3d`, `remote_workbench`, `rf_math`,
 `single_ended_via_side_2d`, `transmission_line_2d`, `transmission_line_3d`, `via_3d`, `via_top_2d`,
 `visualiser_ui`):
 
@@ -190,7 +190,7 @@ NumPy features that need a newer Python.
 | `em_lab.via_2d` | Vias from the top (`engine/via_top_2d`) and the side (`engine/single_ended_via_side_2d`) |
 | `em_lab.transmission_line_3d` | PCB traces and differential pairs, simulated in 3D from a config |
 | `em_lab.via_3d` | Vias between microstrips, simulated in 3D: TDR, impedance and S-parameters |
-| `em_lab.phased_array_2d` | Steerable patch arrays, simulated in 3D: radiation patterns |
+| `em_lab.phased_array_3d` | Steerable patch arrays, simulated in 3D: radiation patterns |
 | `em_lab.rf_math` | `engine/rf_math`: analytical line, via and array formulas, pulses, TDR and S-parameters |
 | `em_lab.profiler` | Records runs: CPU scopes, GPU passes, why the GPU was idle, Chrome traces |
 | `em_lab.testbenches` | Ready-made microstrip boards |
@@ -324,7 +324,7 @@ Examples:
 ```text
 feat(via_3d) Add differential vias support
 fix(visualiser_ui) Keep layer opacity sliders visible on the selected row
-refactor(phased_array_2d, rf_math) Unify the phased_array_2d pipeline and move Balanis math to rf_math
+refactor(phased_array_3d, rf_math) Unify the phased_array_3d pipeline and move Balanis math to rf_math
 ```
 
 ### Body

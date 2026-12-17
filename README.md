@@ -34,7 +34,7 @@ cargo run --release -p workbench_app
 ```
 
 This opens the workbench with four pages: **Tests** (runs any or all of the 41 validation
-scenarios), **Phased Array 2D** (real-time 1D/2D patch beam steering), **Via 3D** (via stackup
+scenarios), **Phased Array 3D** (real-time 1D/2D patch beam steering), **Via 3D** (via stackup
 designer with TDR, `Z0(f)` and S-parameters), and **Transmission Line 3D** (composable microstrip,
 stripline, differential pair and coplanar guard designer).
 
@@ -120,7 +120,7 @@ print(f"Zdiff = {transmission_line_2d.solve(pair).tem.z_diff_ohms:.1f} ohm")
 
 `em_lab.via_2d` does the same for vias, and `em_lab.electrostatic_2d` solves any cross-section.
 
-`em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_2d` simulate whole designs
+`em_lab.transmission_line_3d`, `em_lab.via_3d` and `em_lab.phased_array_3d` simulate whole designs
 in 3D on the GPU. This reads a via's impedance off its TDR trace, in about a minute:
 
 ```python

@@ -32,11 +32,11 @@ const docsUrl = computed(() => `${import.meta.env.BASE_URL}docs/`);
       </RouterLink>
 
       <RouterLink
-        to="/app/phased-array-2d"
+        to="/app/phased-array-3d"
         class="card border border-base-300 bg-base-200 transition hover:border-primary"
       >
         <div class="card-body">
-          <h2 class="card-title">2D Phased Array Simulator</h2>
+          <h2 class="card-title">3D Phased Array Simulator</h2>
           <p class="text-sm text-base-content/75">
             Steer a 2D planar microstrip patch array in real time without rebaking the grid, with
             live leaky-NTFF 3D radiation lobes and theoretical Balanis pattern error tracking.

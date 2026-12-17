@@ -172,4 +172,4 @@ Pages for the workbench have their own steps in
 Where the code doesn't follow this page yet. Remove an entry when it is fixed, and add one rather than
 bending a rule without saying so.
 
-- `phased_array_2d` is a 3D simulation of a flat array. Its name says otherwise.
+None at the moment.

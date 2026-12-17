@@ -1,10 +1,10 @@
-//! Pure-CPU meshing tests and GPU end-to-end tests for the `phased_array_2d` pipeline:
+//! Pure-CPU meshing tests and GPU end-to-end tests for the `phased_array_3d` pipeline:
 //! `PhasedArrayConfig -> ContinuousScene -> Mesher -> (DiscreteScene, MeshReport) -> Simulation -> PhasedArrayResults`.
 
 use cgmath::Vector3;
 use ec_fdtd_3d::MeshReport;
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
-use phased_array_2d::{PhasedArrayConfig, simulate_phased_array};
+use phased_array_3d::{PhasedArrayConfig, simulate_phased_array};
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
     let (z_line, _) = report.grid.nearest_line(Axis3D::Z, z_m);

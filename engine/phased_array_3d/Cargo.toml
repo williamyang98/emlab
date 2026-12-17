@@ -1,5 +1,5 @@
 [package]
-name = "phased_array_2d"
+name = "phased_array_3d"
 version = "0.1.0"
 edition = "2024"
 description = "Headless 2D planar microstrip patch phased array pipeline and interactive WorkbenchPage"

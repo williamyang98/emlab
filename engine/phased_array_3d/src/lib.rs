@@ -1,5 +1,5 @@
 //! 2D planar microstrip patch phased array descriptor, FDTD simulation pipeline, and (with the
-//! `ui` feature) the interactive [`PhasedArray2dPage`] workbench page.
+//! `ui` feature) the interactive [`PhasedArray3dPage`] workbench page.
 //!
 //! Pipeline:
 //! ```text
@@ -27,5 +27,5 @@ pub use runner::{
 #[cfg(feature = "ui")]
 pub use page::{
     CONTROLS_TAB, LIVE_STEERING_TAB, METRICS_TAB, PATTERN_TAB, PHASED_ARRAY_VIEW,
-    PhasedArray2dDriver, PhasedArray2dPage,
+    PhasedArray3dDriver, PhasedArray3dPage,
 };

@@ -18,7 +18,7 @@ rustfft = { workspace = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
-phased_array_2d = { path = "../phased_array_2d" }
+phased_array_3d = { path = "../phased_array_3d" }
 rf_math = { path = "../rf_math" }
 sim_report = { path = "../sim_report" }
 transmission_line_3d = { path = "../transmission_line_3d" }

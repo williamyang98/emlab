@@ -3,7 +3,7 @@
 //! full-GPU NTFF 3D sphere + elevation (`phi_cut`) + azimuth (`theta_cut`) far-field validation.
 //!
 //! Geometry, meshing, simulation excitation, and Balanis radiation-pattern evaluation live in the
-//! shared [`phased_array_2d`] and [`rf_math`] crates; this module wraps the broadside and steered
+//! shared [`phased_array_3d`] and [`rf_math`] crates; this module wraps the broadside and steered
 //! 4×4 benchmarks as a [`ScenarioFamily`] for the validation suite.
 
 use std::{f64::consts::PI, sync::Mutex};
@@ -16,7 +16,7 @@ use ec_fdtd_3d::{
 };
 use gpu_common::GpuStream;
 use ndarray::Array2;
-use phased_array_2d::{
+use phased_array_3d::{
     DEFAULT_RAMP_CYCLES, DEFAULT_TOTAL_CYCLES, PhasedArrayConfig, PhasedArrayProbeSet,
     PhasedArrayResults, PhasedArraySimulation,
 };
