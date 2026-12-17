@@ -3,10 +3,10 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use rf_math::{LineTarget, ParamSearch, SearchSpec, SearchStatus};
 use via_top_2d::{
-    GroundReturn2d, SearchStatus, StitchingCage2d, ViaTop2dConfig, 
-    ViaTopAnalytics2d, ViaTopSearchParam, ViaTopSearchSpec, ViaTopSearchTarget, ViaTopTopology,
-    parametric_search_sync, run_sync,
+    GroundReturn2d, StitchingCage2d, ViaTop2dConfig, ViaTopAnalytics2d, ViaTopSearchParam,
+    ViaTopTopology, run_sync,
 };
 
 #[test]
@@ -144,23 +144,18 @@ fn parametric_search_and_background_runner_work() {
     let mut cfg = ViaTop2dConfig::diff_coax_cage_100ohm_fr4();
     cfg.resolution_m = 0.04e-3;
     let param = ViaTopSearchParam::CageRadius;
-    let spec = ViaTopSearchSpec {
-        param,
-        target: ViaTopSearchTarget::ZDiff,
-        target_value: 100.0,
-        tolerance: 0.75,
-        bounds: param.default_bounds(&cfg),
-        monotonicity: param.default_monotonicity(ViaTopSearchTarget::ZDiff),
-        max_iterations: 10,
-        min_param_step: 2e-6,
-    };
-    let (status, pts) = parametric_search_sync(&cfg, &spec).unwrap();
+    let spec = SearchSpec::new(&cfg, param, LineTarget::ZDiff, 100.0, 0.75);
+    let mut search = ParamSearch::new(&cfg, spec).unwrap();
+    while let Some(config) = search.next_config() {
+        let results = run_sync(&config).unwrap();
+        search.record(config, results).unwrap();
+    }
+    let status = search.status();
     assert!(
         matches!(status, SearchStatus::Converged { .. }),
         "expected convergence to 100 ohm, got {status:?}"
     );
-    let best = &pts[status.best_index().unwrap()];
-    assert!((best.measured_value - 100.0).abs() <= 0.75);
+    assert!(search.best().unwrap().target_error.abs() <= 0.75);
 
     // Non-blocking background runner matches synchronous solve
     let expected = run_sync(&cfg).unwrap();

@@ -19,7 +19,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | Path | What it is |
 | --- | --- |
 | `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling |
-| `engine/rf_math` | Shared textbook RF & antenna formulas (Hammerstad–Jensen, Kirschning–Jansen, Cohn stripline, Balanis arrays, TDR, S-parameters, FFT) |
+| `engine/rf_math` | Shared textbook RF & antenna formulas (Hammerstad–Jensen, Kirschning–Jansen, Cohn stripline, Balanis arrays, TDR, S-parameters, FFT), and the parametric search (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/via_3d` | 3D PCB via pipeline (`ViaConfig` → `ViaResults`) and `ui`-gated Via 3D page |
 | `engine/phased_array_2d` | 1D/2D planar patch phased-array pipeline and `ui`-gated Phased Array 2D page |
@@ -31,6 +31,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
 | `engine/electrostatic_2d` | Pure-CPU 2D inhomogeneous Cartesian & cylindrical electrostatic solver (`faer` sparse LU) and non-blocking native/WASM worker |
 | `engine/electrostatic_2d_ui` | Shared 2D workbench UI shell (`Workbench2dUi`), theme-aware 4-layer 2D viewport, inspector, and reusable form widgets |
+| `engine/search_ui` | `Parameter Search` tab shared by the designers' pages (`SearchPanel`) |
 | `engine/transmission_line_2d` | 2D quasi-TEM PCB transmission-line solver, parametric search, and `ui`-gated page |
 | `engine/single_ended_via_side_2d` | 2D axisymmetric single-ended via side cross-section solver, parametric search, and `ui`-gated page |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
@@ -126,6 +127,7 @@ Config ──► ContinuousScene ──► Mesher ──► (DiscreteScene, Mesh
    - `src/config.rs`: plain data descriptor with `validate()`, `build() -> Result<ContinuousScene, String>`, and `mesher() -> Result<Mesher, String>`. Label ports/probes/sources on `ContinuousScene` so downstream stages need no wrapper structs.
    - `src/runner.rs`: resolves handles by label from `ContinuousScene`, bakes `Simulation`, exposes headless `run_to_completion().await` (for tests) and non-blocking stepping (for UI/WASM). Take a scene that is already meshed (`from_meshed` in the 3D crates), so a caller can change it first. A 2D crate adds `prepare_meshed` to its config instead, which returns an `electrostatic_2d::Solve2d` to `run` or `start` in the background.
    - `src/results.rs`: GPU-free result struct and post-processing. Put reusable textbook equations in `engine/rf_math` with citations.
+   - `src/search.rs` (optional): `rf_math::SearchDesign` for the config, which says what a search can vary and read. The page adds names with `search_ui::SearchPage` and gets the whole search tab.
    - `src/page.rs` (`#[cfg(feature = "ui")]`): `Driver` (`SimSource` + `WorkbenchPage`) and `Page` (`VisualiserUi<Driver>`), keeping the egui editor co-located with `Config`.
    - `tests/`: pure-CPU meshing tests on `(DiscreteScene, MeshReport)` plus a GPU end-to-end test.
 2. **Register the page**:

@@ -20,7 +20,8 @@ use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
     ui::{DiagramGuard, DiagramOverlay, compact_stackup_list_ui, stackup_diagram_ui},
 };
-use rf_math::{LineAnalytics, LineMode};
+use rf_math::{LineAnalytics, LineMode, LineParam};
+use search_ui::{SearchAction, SearchPanel, SearchView};
 use visualiser_ui::{
     app::VisualiserUi,
     driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
@@ -32,12 +33,11 @@ use visualiser_ui::{
 };
 
 use crate::{
-    AnalyticalSolveResult, CoplanarGuard, CoupledExcitationMode, FrequencyEval,
-    GuardStitchingVias, LineResultKind, Monotonicity, ParametricSearchSpec,
-    SearchParam, SearchPoint, SearchStatus, SearchTarget, SignalTopology, TransmissionLineConfig,
-    TransmissionLineResults, TransmissionLineSimulation, WeightedBinarySearch, build_fdtd_search,
-    solve_analytical,
+    CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineResultKind, SignalTopology,
+    TransmissionLineConfig, TransmissionLineResults, TransmissionLineSimulation,
 };
+
+mod search;
 
 /// The transmission-line designer's page-specific view.
 pub const TRANSMISSION_LINE_VIEW: ViewId = ViewId("tline_3d:view");
@@ -73,113 +73,6 @@ fn build_line_sim(ctx: &GpuContext, config: &TransmissionLineConfig) -> Result<B
     })
 }
 
-/// UI-editable state for Parametric Search (shared between inline `🔍` buttons and the
-/// `Parameter Search` tab).
-struct SearchFormState {
-    param: SearchParam,
-    target: SearchTarget,
-    target_value: f64,
-    tolerance: f64,
-    bound_min: f64,
-    bound_max: f64,
-    monotonicity: Monotonicity,
-    use_single_freq: bool,
-    single_freq_ghz: f64,
-    band_lo_ghz: f64,
-    band_hi_ghz: f64,
-    max_iterations: usize,
-}
-
-impl SearchFormState {
-    fn from_config(config: &TransmissionLineConfig) -> Self {
-        let target = if config.is_coupled() {
-            SearchTarget::ZDiff
-        } else {
-            SearchTarget::Z0
-        };
-        let param = SearchParam::TraceWidth;
-        let (bound_min, bound_max) = param.default_bounds(config);
-        let monotonicity = param.default_monotonicity(target, config);
-        let f_max_ghz = config.f_max_hz * 1e-9;
-        Self {
-            param,
-            target,
-            target_value: target.default_target(),
-            tolerance: target.default_tolerance(),
-            bound_min,
-            bound_max,
-            monotonicity,
-            use_single_freq: false,
-            single_freq_ghz: (0.25 * f_max_ghz).max(0.5),
-            band_lo_ghz: (0.10 * f_max_ghz).max(0.2),
-            band_hi_ghz: (0.55 * f_max_ghz).max(1.0),
-            max_iterations: 8,
-        }
-    }
-
-    fn sync_with_config(&mut self, config: &TransmissionLineConfig) {
-        let avail_targets = SearchTarget::available_for(config);
-        if !avail_targets.contains(&self.target) {
-            self.target = avail_targets[0];
-            self.target_value = self.target.default_target();
-            self.tolerance = self.target.default_tolerance();
-            self.monotonicity = self.param.default_monotonicity(self.target, config);
-        }
-        let avail_params = SearchParam::available_for(config);
-        if !avail_params.contains(&self.param) {
-            self.param = avail_params[0];
-            let (lo, hi) = self.param.default_bounds(config);
-            self.bound_min = lo;
-            self.bound_max = hi;
-            self.monotonicity = self.param.default_monotonicity(self.target, config);
-        }
-    }
-
-    fn select_param(&mut self, param: SearchParam, config: &TransmissionLineConfig) {
-        self.param = param;
-        let (lo, hi) = param.default_bounds(config);
-        self.bound_min = lo;
-        self.bound_max = hi;
-        self.monotonicity = param.default_monotonicity(self.target, config);
-    }
-
-    fn freq_eval(&self) -> FrequencyEval {
-        if self.use_single_freq {
-            FrequencyEval::SingleFrequency {
-                freq_ghz: self.single_freq_ghz,
-            }
-        } else {
-            FrequencyEval::BandAverage {
-                f_lo_ghz: self.band_lo_ghz,
-                f_hi_ghz: self.band_hi_ghz,
-            }
-        }
-    }
-
-    fn to_spec(&self) -> ParametricSearchSpec {
-        let min_step = if self.param.is_length() { 5e-6 } else { 1e-3 };
-        ParametricSearchSpec {
-            param: self.param,
-            target: self.target,
-            target_value: self.target_value,
-            tolerance: self.tolerance,
-            bounds: (self.bound_min, self.bound_max),
-            monotonicity: self.monotonicity,
-            freq_eval: self.freq_eval(),
-            max_iterations: self.max_iterations,
-            min_param_step: min_step,
-        }
-    }
-}
-
-/// Active non-blocking FDTD parametric search session.
-struct ActiveFdtdSearch {
-    base_config: TransmissionLineConfig,
-    spec: ParametricSearchSpec,
-    engine: WeightedBinarySearch,
-    current_x: f64,
-}
-
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB transmission lines.
 pub struct TransmissionLine3dDriver {
     ctx: GpuContext,
@@ -209,14 +102,7 @@ pub struct TransmissionLine3dDriver {
     show_advanced_params: bool,
     auto_sync_solver: bool,
 
-    // Parametric search state
-    search_form: SearchFormState,
-    active_search: Option<ActiveFdtdSearch>,
-    search_points: Vec<SearchPoint>,
-    search_status: Option<SearchStatus>,
-    search_spec_snapshot: Option<ParametricSearchSpec>,
-    analytical_reference: Option<AnalyticalSolveResult>,
-    inspected_search_point: Option<usize>,
+    search: SearchPanel<TransmissionLineConfig>,
 }
 
 impl TransmissionLine3dDriver {
@@ -236,7 +122,7 @@ impl TransmissionLine3dDriver {
             overlay,
         } = build_line_sim(&ctx, &config)?;
         let cached_results = runner.results();
-        let search_form = SearchFormState::from_config(&config);
+        let search = SearchPanel::new(&config);
         let selected_layer = Some(config.signal_layer_index);
         Ok(Self {
             ctx,
@@ -264,13 +150,7 @@ impl TransmissionLine3dDriver {
             show_numeric_diagram: false,
             show_advanced_params: false,
             auto_sync_solver: true,
-            search_form,
-            active_search: None,
-            search_points: Vec::new(),
-            search_status: None,
-            search_spec_snapshot: None,
-            analytical_reference: None,
-            inspected_search_point: None,
+            search,
         })
     }
 
@@ -331,133 +211,53 @@ impl TransmissionLine3dDriver {
         }
     }
 
-    /// Analytical-first → FDTD weighted binary search triggered by any inline `🔍` button or the
-    /// Search tab.
-    fn trigger_param_search(&mut self, param: Option<SearchParam>) {
-        if let Some(p) = param {
-            self.search_form.select_param(p, &self.draft_config);
+    /// Starts a search around the draft, from any inline `🔍` button or the search tab.
+    fn trigger_param_search(&mut self, param: Option<LineParam>) {
+        if let Some(param) = param {
+            self.search.select_param(param, &self.draft_config);
         }
         if let Err(err) = self.draft_config.validate() {
             self.last_error = Some(err);
             return;
         }
-        let spec = self.search_form.to_spec();
+        self.search.clear_inspection();
+        match self.search.start(&self.draft_config) {
+            Ok(config) => self.run_search_config(config),
+            Err(err) => self.last_error = Some(err),
+        }
+    }
 
-        // 1. Instant analytical solve first so the user immediately has a theoretical reference
-        self.analytical_reference = solve_analytical(&self.draft_config, &spec);
+    fn run_search_config(&mut self, mut config: TransmissionLineConfig) {
+        if self.auto_sync_solver {
+            config.sync_solver_from_resolution();
+        }
+        self.rebake_with_run_state(config, true, false);
+        if let Some(err) = self.last_error.clone() {
+            self.search.fail(err);
+        }
+    }
 
-        // 2. Launch non-blocking FDTD weighted binary search (warm-started from analytical solve)
-        match build_fdtd_search(&self.draft_config, &spec) {
-            Ok(engine) => {
-                let Some(first_x) = engine.next_candidate() else {
-                    self.last_error = Some("search produced no initial candidate".to_owned());
-                    return;
-                };
-                let base_config = self.draft_config.clone();
-                let mut first_cfg = base_config.clone();
-                spec.param.set(&mut first_cfg, first_x);
-                if self.auto_sync_solver {
-                    first_cfg.sync_solver_from_resolution();
-                }
+    fn stop_search(&mut self) {
+        if self.search.is_running() {
+            self.search.stop();
+            self.is_running = false;
+        }
+    }
 
-                self.search_points.clear();
-                self.search_status = Some(SearchStatus::Running);
-                self.search_spec_snapshot = Some(spec.clone());
-                self.inspected_search_point = None;
-
-                self.rebake_with_run_state(first_cfg, true, false);
-                if self.last_error.is_none() {
-                    self.active_search = Some(ActiveFdtdSearch {
-                        base_config,
-                        spec,
-                        engine,
-                        current_x: first_x,
-                    });
-                } else {
-                    self.search_status = Some(SearchStatus::Failed(
-                        self.last_error.clone().unwrap_or_default(),
-                    ));
+    /// Records the completed run and launches the next one, or drafts the best config.
+    fn advance_search(&mut self) {
+        let results = self.cached_results.clone();
+        match self.search.record_adjusted(self.active_config.clone(), results) {
+            Ok(Some(next)) => self.run_search_config(next),
+            Ok(None) => {
+                self.is_running = false;
+                if let Some(best) = self.search.best() {
+                    self.draft_config = best.config.clone();
                 }
             }
             Err(err) => {
-                self.last_error = Some(err.clone());
-                self.search_status = Some(SearchStatus::Failed(err));
-            }
-        }
-    }
-
-    fn stop_fdtd_search(&mut self) {
-        if let Some(active) = self.active_search.take() {
-            self.is_running = false;
-            if let Some(best) = active.engine.best_eval_index() {
-                self.search_status = Some(SearchStatus::MaxIterationsReached { best_index: best });
-            } else {
-                self.search_status = None;
-            }
-        }
-    }
-
-    fn advance_search_if_ready(&mut self) {
-        let Some(mut active) = self.active_search.take() else {
-            return;
-        };
-        if !self.cached_results.complete {
-            self.active_search = Some(active);
-            return;
-        }
-
-        let measured = active
-            .spec
-            .target
-            .extract_from_results(&self.cached_results, active.spec.freq_eval);
-        let Some(measured) = measured else {
-            let msg = format!(
-                "Could not extract {} from FDTD run",
-                active.spec.target.label()
-            );
-            self.last_error = Some(msg.clone());
-            self.search_status = Some(SearchStatus::Failed(msg));
-            self.is_running = false;
-            return;
-        };
-
-        let status = active.engine.record(active.current_x, measured);
-        let point = SearchPoint {
-            iteration: self.search_points.len() + 1,
-            param_value: active.current_x,
-            measured_value: measured,
-            target_error: measured - active.spec.target_value,
-            bracket: active.engine.current_bracket(),
-            config: self.active_config.clone(),
-            results: Some(self.cached_results.clone()),
-        };
-        self.search_points.push(point);
-        self.search_status = Some(status.clone());
-
-        if !status.is_finished()
-            && let Some(next_x) = active.engine.next_candidate()
-        {
-            let mut next_cfg = active.base_config.clone();
-            active.spec.param.set(&mut next_cfg, next_x);
-            if self.auto_sync_solver {
-                next_cfg.sync_solver_from_resolution();
-            }
-            active.current_x = next_x;
-            self.rebake_with_run_state(next_cfg, true, false);
-            if self.last_error.is_none() {
-                self.active_search = Some(active);
-            } else {
-                self.search_status = Some(SearchStatus::Failed(
-                    self.last_error.clone().unwrap_or_default(),
-                ));
-            }
-        } else {
-            self.is_running = false;
-            if let Some(best_idx) = status.best_index()
-                && let Some(best_pt) = self.search_points.get(best_idx)
-            {
-                self.draft_config = best_pt.config.clone();
-                self.inspected_search_point = Some(best_idx);
+                self.is_running = false;
+                self.last_error = Some(err);
             }
         }
     }
@@ -546,20 +346,17 @@ impl TransmissionLine3dDriver {
             updated = true;
         }
 
-        if all_drained && self.active_search.is_some() && self.cached_results.complete {
-            self.advance_search_if_ready();
+        if all_drained && self.search.is_running() && self.cached_results.complete {
+            self.advance_search();
             updated = true;
         }
 
-        updated || !all_drained || self.active_search.is_some()
+        updated || !all_drained || self.search.is_running()
     }
 
     fn displayed_results(&self) -> &TransmissionLineResults {
-        if let Some(idx) = self.inspected_search_point
-            && let Some(pt) = self.search_points.get(idx)
-            && let Some(res) = &pt.results
-        {
-            return res;
+        if let Some((_, point)) = self.search.inspected() {
+            return &point.results;
         }
         &self.cached_results
     }
@@ -776,79 +573,6 @@ impl TransmissionLine3dDriver {
         }
     }
 
-    fn build_search_plot(&self) -> Option<PlotData> {
-        let spec = self.search_spec_snapshot.as_ref()?;
-        let x_unit = if spec.param.is_length() {
-            self.unit.label()
-        } else {
-            ""
-        };
-        let to_display_x = |x: f64| -> f64 {
-            if spec.param.is_length() {
-                self.unit.from_m(x)
-            } else {
-                x
-            }
-        };
-
-        let mut pts: Vec<[f64; 2]> = self
-            .search_points
-            .iter()
-            .map(|p| [to_display_x(p.param_value), p.measured_value])
-            .collect();
-        pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
-
-        let x_lo = to_display_x(spec.bounds.0);
-        let x_hi = to_display_x(spec.bounds.1);
-
-        let mut series = Vec::new();
-        if !pts.is_empty() {
-            series.push(PlotSeries::solid("FDTD Search", pts));
-        }
-
-        let mut analytic_curve = Vec::new();
-        let mut probe = self.draft_config.clone();
-        let samples = 36usize;
-        for i in 0..=samples {
-            let t = i as f64 / samples as f64;
-            let x = spec.bounds.0 + t * (spec.bounds.1 - spec.bounds.0);
-            spec.param.set(&mut probe, x);
-            if let Some(Ok(a)) = probe.analytics()
-                && let Some(y) = spec.target.extract_analytical(&a.modes())
-                && y.is_finite()
-            {
-                analytic_curve.push([to_display_x(x), y]);
-            }
-        }
-        if analytic_curve.len() >= 2 {
-            series.push(PlotSeries::dashed("Approx. (Analytical)", analytic_curve));
-        }
-
-        series.push(PlotSeries::dashed(
-            format!("Target ({:.2})", spec.target_value),
-            vec![[x_lo, spec.target_value], [x_hi, spec.target_value]],
-        ));
-
-        let x_label = if x_unit.is_empty() {
-            spec.param.label(&self.draft_config)
-        } else {
-            format!("{} ({x_unit})", spec.param.label(&self.draft_config))
-        };
-        let y_unit = spec.target.unit();
-        let y_label = if y_unit.is_empty() {
-            spec.target.label().to_owned()
-        } else {
-            format!("{} ({y_unit})", spec.target.label())
-        };
-
-        Some(PlotData {
-            title: format!("Parametric Search: {}", spec.target.label()),
-            x_label,
-            y_label,
-            series,
-        })
-    }
-
     fn build_metrics(&self) -> Vec<MetricCheck> {
         let res = self.displayed_results();
         let mut metrics = Vec::new();
@@ -1017,7 +741,7 @@ impl SimSource for TransmissionLine3dDriver {
 
         if let Err(err) = result {
             self.is_running = false;
-            self.active_search = None;
+            self.search.fail(err.clone());
             self.last_error = Some(err);
             return;
         }
@@ -1063,11 +787,7 @@ impl WorkbenchPage for TransmissionLine3dDriver {
     }
 
     fn tabs(&self) -> Vec<TabSpec> {
-        let search_title = if self.search_points.is_empty() {
-            "Parameter Search".to_owned()
-        } else {
-            format!("Parameter Search ({})", self.search_points.len())
-        };
+        let search_title = self.search.tab_title();
         vec![
             TabSpec::new(CALCULATOR_TAB, "Calculator", Dock::Center)
                 .in_view(TRANSMISSION_LINE_VIEW),
@@ -1092,9 +812,9 @@ impl TransmissionLine3dDriver {
     /// Full-width 3-column Calculator layout: Stackup | Parameters | Impedance.
     /// Uses `egui_extras::StripBuilder` with strict clipping so Column 3 never overflows off-screen.
     fn calculator_ui(&mut self, ui: &mut egui::Ui) {
-        self.search_form.sync_with_config(&self.draft_config);
+        self.search.sync_with_config(&self.draft_config);
 
-        let mut pending_search_param: Option<SearchParam> = None;
+        let mut pending_search_param: Option<LineParam> = None;
         let mut solver_dirty = false;
 
         StripBuilder::new(ui)
@@ -1194,7 +914,7 @@ impl TransmissionLine3dDriver {
                             },
                         );
                         if topo_changed {
-                            self.search_form.sync_with_config(&self.draft_config);
+                            self.search.sync_with_config(&self.draft_config);
                         }
                         if guard_toggled {
                             self.draft_config.coplanar_guard = has_guard.then_some(
@@ -1306,14 +1026,8 @@ impl TransmissionLine3dDriver {
                         egui::ScrollArea::vertical()
                             .id_salt("tline_3d:params_scroll")
                             .show(ui, |ui| {
-                                let is_searching = self.active_search.is_some();
-                                let active_search_param = self
-                                    .active_search
-                                    .as_ref()
-                                    .map(|a| a.spec.param)
-                                    .or_else(|| {
-                                        self.search_spec_snapshot.as_ref().map(|s| s.param)
-                                    });
+                                let is_searching = self.search.is_running();
+                                let active_search_param = self.search.searched_param();
 
                                 ui.columns(2, |cols| {
                                     // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H0..), ER0.. ---
@@ -1355,7 +1069,7 @@ impl TransmissionLine3dDriver {
                                             let title =
                                                 format!("{name} Height ({})", self.unit.label());
                                             ui.label(egui::RichText::new(title).strong());
-                                            let param = SearchParam::LayerThickness(*layer_idx);
+                                            let param = LineParam::LayerThickness(*layer_idx);
                                             let mut val_m = self.draft_config.stackup.layers
                                                 [*layer_idx]
                                                 .thickness_m;
@@ -1385,7 +1099,7 @@ impl TransmissionLine3dDriver {
                                                     .strong(),
                                             );
                                             for (layer_idx, di, _) in &diel_indices {
-                                                let param = SearchParam::LayerEpsilonR(*layer_idx);
+                                                let param = LineParam::LayerEpsilonR(*layer_idx);
                                                 let (mut er, mut mat_name) =
                                                     match &self.draft_config.stackup.layers
                                                         [*layer_idx]
@@ -1470,7 +1184,7 @@ impl TransmissionLine3dDriver {
                                             &mut w_m,
                                             self.unit,
                                             0.05e-3..=8.0e-3,
-                                            active_search_param == Some(SearchParam::TraceWidth),
+                                            active_search_param == Some(LineParam::TraceWidth),
                                             !is_searching,
                                         );
                                         if w_changed {
@@ -1485,7 +1199,7 @@ impl TransmissionLine3dDriver {
                                             }
                                         }
                                         if w_search {
-                                            pending_search_param = Some(SearchParam::TraceWidth);
+                                            pending_search_param = Some(LineParam::TraceWidth);
                                         }
                                         ui.add_space(6.0);
 
@@ -1506,11 +1220,11 @@ impl TransmissionLine3dDriver {
                                                 gap_m,
                                                 self.unit,
                                                 0.05e-3..=5.0e-3,
-                                                active_search_param == Some(SearchParam::PairGap),
+                                                active_search_param == Some(LineParam::PairGap),
                                                 !is_searching,
                                             );
                                             if s_search {
-                                                pending_search_param = Some(SearchParam::PairGap);
+                                                pending_search_param = Some(LineParam::PairGap);
                                             }
                                             ui.add_space(6.0);
                                         }
@@ -1530,11 +1244,11 @@ impl TransmissionLine3dDriver {
                                                 &mut guard.gap_m,
                                                 self.unit,
                                                 0.05e-3..=4.0e-3,
-                                                active_search_param == Some(SearchParam::GuardGap),
+                                                active_search_param == Some(LineParam::GuardGap),
                                                 !is_searching,
                                             );
                                             if g_search {
-                                                pending_search_param = Some(SearchParam::GuardGap);
+                                                pending_search_param = Some(LineParam::GuardGap);
                                             }
                                             ui.add_space(6.0);
 
@@ -1804,7 +1518,7 @@ impl TransmissionLine3dDriver {
     }
 
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui) {
-        let is_searching = self.active_search.is_some();
+        let is_searching = self.search.is_running();
         let validation = self.draft_config.validate();
 
         ui::card(ui, None, |ui| {
@@ -1838,7 +1552,7 @@ impl TransmissionLine3dDriver {
                 ui.label(egui::RichText::new("Z0 target").weak());
                 ui.add_sized(
                     [ui.available_width(), 24.0],
-                    egui::DragValue::new(&mut self.search_form.target_value)
+                    egui::DragValue::new(&mut self.search.form.target_value)
                         .speed(0.5)
                         .range(5.0..=300.0)
                         .suffix(" Ω"),
@@ -1869,17 +1583,9 @@ impl TransmissionLine3dDriver {
                     }
                 });
 
-            if let Some(ref_solve) = self.analytical_reference
-                && let Some(spec) = &self.search_spec_snapshot
-            {
+            if let Some(text) = self.search.estimate_text(&self.draft_config, self.unit) {
                 ui.separator();
-                ui.weak(format!(
-                    "Approx. warm-start: {} = {} → {:.2} {}",
-                    spec.param.label(&self.draft_config),
-                    format_param_val(spec.param, ref_solve.param_value, self.unit),
-                    ref_solve.target_value,
-                    spec.target.unit()
-                ));
+                ui.weak(text);
             }
 
             if let Err(msg) = &validation {
@@ -1893,12 +1599,8 @@ impl TransmissionLine3dDriver {
                 let cur = self.runner.sim().current_step();
                 let tot = self.runner.total_steps().max(1);
                 let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
-                let text = if let Some(active) = &self.active_search {
-                    format!(
-                        "Search #{}/{} — {cur}/{tot} steps",
-                        self.search_points.len() + 1,
-                        active.spec.max_iterations
-                    )
+                let text = if let Some((run, max_runs)) = self.search.run_count() {
+                    format!("Search #{run}/{max_runs} — {cur}/{tot} steps")
                 } else {
                     format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
                 };
@@ -1913,7 +1615,7 @@ impl TransmissionLine3dDriver {
                         .button(ui::icon_text(icons::ICON_STOP, "Stop"))
                         .clicked()
                     {
-                        self.stop_fdtd_search();
+                        self.stop_search();
                         self.set_running(false);
                     }
                 } else if ui
@@ -1923,7 +1625,7 @@ impl TransmissionLine3dDriver {
                     )
                     .clicked()
                 {
-                    self.inspected_search_point = None;
+                    self.search.clear_inspection();
                     let next = self.draft_config.clone();
                     self.rebake(next);
                 }
@@ -2018,427 +1720,30 @@ impl TransmissionLine3dDriver {
     }
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
-        self.search_form.sync_with_config(&self.draft_config);
-        let is_searching = self.active_search.is_some();
-
-        egui::ScrollArea::vertical()
-            .id_salt("tline_3d:search_scroll")
-            .show(ui, |ui| {
-                ui::card(ui, Some("Weighted Binary Parametric Search"), |ui| {
-                    ui.add_enabled_ui(!is_searching, |ui| {
-                        egui::Grid::new("tline_3d:search_form")
-                            .num_columns(4)
-                            .spacing([12.0, 6.0])
-                            .show(ui, |ui| {
-                                ui.label("Target metric");
-                                let targets = SearchTarget::available_for(&self.draft_config);
-                                egui::ComboBox::from_id_salt("tline_3d:search_target")
-                                    .selected_text(self.search_form.target.label())
-                                    .show_ui(ui, |ui| {
-                                        for t in targets {
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.search_form.target,
-                                                    t,
-                                                    t.label(),
-                                                )
-                                                .changed()
-                                            {
-                                                self.search_form.target_value = t.default_target();
-                                                self.search_form.tolerance = t.default_tolerance();
-                                                self.search_form.monotonicity = self
-                                                    .search_form
-                                                    .param
-                                                    .default_monotonicity(t, &self.draft_config);
-                                            }
-                                        }
-                                    });
-
-                                ui.label("Target value");
-                                ui.horizontal(|ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.search_form.target_value)
-                                            .speed(0.5)
-                                            .suffix(format!(" {}", self.search_form.target.unit())),
-                                    );
-                                    ui.label("±");
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.search_form.tolerance)
-                                            .speed(0.05)
-                                            .range(0.001..=20.0)
-                                            .suffix(format!(" {}", self.search_form.target.unit())),
-                                    );
-                                });
-                                ui.end_row();
-
-                                ui.label("Search parameter");
-                                let params = SearchParam::available_for(&self.draft_config);
-                                let cur_param_label =
-                                    self.search_form.param.label(&self.draft_config);
-                                egui::ComboBox::from_id_salt("tline_3d:search_param")
-                                    .selected_text(cur_param_label)
-                                    .show_ui(ui, |ui| {
-                                        for p in params {
-                                            let lbl = p.label(&self.draft_config);
-                                            if ui
-                                                .selectable_value(
-                                                    &mut self.search_form.param,
-                                                    p,
-                                                    lbl,
-                                                )
-                                                .changed()
-                                            {
-                                                self.search_form
-                                                    .select_param(p, &self.draft_config);
-                                            }
-                                        }
-                                    });
-
-                                ui.label("Monotonicity");
-                                egui::ComboBox::from_id_salt("tline_3d:search_mono")
-                                    .selected_text(self.search_form.monotonicity.label())
-                                    .show_ui(ui, |ui| {
-                                        for m in [
-                                            Monotonicity::Increasing,
-                                            Monotonicity::Decreasing,
-                                            Monotonicity::AutoDetect,
-                                        ] {
-                                            ui.selectable_value(
-                                                &mut self.search_form.monotonicity,
-                                                m,
-                                                m.label(),
-                                            );
-                                        }
-                                    });
-                                ui.end_row();
-
-                                ui.label("Search bounds");
-                                ui.horizontal(|ui| {
-                                    if self.search_form.param.is_length() {
-                                        let mut lo = self.unit.from_m(self.search_form.bound_min);
-                                        let mut hi = self.unit.from_m(self.search_form.bound_max);
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut lo)
-                                                    .speed(self.unit.drag_speed_in_unit())
-                                                    .range(0.01..=1000.0)
-                                                    .suffix(format!(" {}", self.unit.label())),
-                                            )
-                                            .changed()
-                                        {
-                                            self.search_form.bound_min = self.unit.to_m(lo);
-                                        }
-                                        ui.label("to");
-                                        if ui
-                                            .add(
-                                                egui::DragValue::new(&mut hi)
-                                                    .speed(self.unit.drag_speed_in_unit())
-                                                    .range(0.01..=1000.0)
-                                                    .suffix(format!(" {}", self.unit.label())),
-                                            )
-                                            .changed()
-                                        {
-                                            self.search_form.bound_max = self.unit.to_m(hi);
-                                        }
-                                    } else {
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.search_form.bound_min)
-                                                .speed(0.05)
-                                                .range(1.0..=20.0),
-                                        );
-                                        ui.label("to");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.search_form.bound_max)
-                                                .speed(0.05)
-                                                .range(1.0..=20.0),
-                                        );
-                                    }
-                                });
-
-                                ui.label("Max FDTD runs");
-                                ui.add(
-                                    egui::DragValue::new(&mut self.search_form.max_iterations)
-                                        .range(2..=20),
-                                );
-                                ui.end_row();
-
-                                ui.label("Frequency eval");
-                                ui.horizontal(|ui| {
-                                    ui.selectable_value(
-                                        &mut self.search_form.use_single_freq,
-                                        false,
-                                        "Band Average",
-                                    );
-                                    ui.selectable_value(
-                                        &mut self.search_form.use_single_freq,
-                                        true,
-                                        "Single Freq",
-                                    );
-                                });
-
-                                if self.search_form.use_single_freq {
-                                    ui.label("Frequency (GHz)");
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.search_form.single_freq_ghz)
-                                            .speed(0.1)
-                                            .range(0.1..=200.0)
-                                            .suffix(" GHz"),
-                                    );
-                                } else {
-                                    ui.label("Band (GHz)");
-                                    ui.horizontal(|ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.search_form.band_lo_ghz)
-                                                .speed(0.1)
-                                                .range(0.1..=200.0),
-                                        );
-                                        ui.label("–");
-                                        ui.add(
-                                            egui::DragValue::new(&mut self.search_form.band_hi_ghz)
-                                                .speed(0.1)
-                                                .range(0.1..=200.0)
-                                                .suffix(" GHz"),
-                                        );
-                                    });
-                                }
-                                ui.end_row();
-                            });
-                    });
-
-                    ui.add_space(6.0);
-                    ui.horizontal_wrapped(|ui| {
-                        if is_searching {
-                            if ui
-                                .button(ui::icon_text(icons::ICON_STOP, "Stop Search"))
-                                .clicked()
-                            {
-                                self.stop_fdtd_search();
-                            }
-                            if let Some(active) = &self.active_search {
-                                let x_str = format_param_val(
-                                    active.spec.param,
-                                    active.current_x,
-                                    self.unit,
-                                );
-                                let cur = self.runner.sim().current_step();
-                                let tot = self.runner.total_steps();
-                                ui.weak(format!(
-                                    "Running #{}/{} ({x_str}) — step {cur}/{tot}",
-                                    self.search_points.len() + 1,
-                                    active.spec.max_iterations,
-                                ));
-                            }
-                        } else {
-                            let valid = self.draft_config.validate().is_ok();
-                            if ui
-                                .add_enabled(
-                                    valid,
-                                    egui::Button::new(ui::icon_text(
-                                        icons::ICON_SEARCH,
-                                        "Search (Theory + FDTD)",
-                                    )),
-                                )
-                                .clicked()
-                            {
-                                self.trigger_param_search(None);
-                            }
-                        }
-                    });
-
-                    if let Some(ref_solve) = self.analytical_reference
-                        && let Some(spec) = &self.search_spec_snapshot
-                    {
-                        ui.weak(format!(
-                            "Approx. warm-start: {} = {} → {:.2} {}",
-                            spec.param.label(&self.draft_config),
-                            format_param_val(spec.param, ref_solve.param_value, self.unit),
-                            ref_solve.target_value,
-                            spec.target.unit()
-                        ));
-                    }
-                    if let Some(status) = &self.search_status {
-                        match status {
-                            SearchStatus::Running => {}
-                            SearchStatus::Converged { best_index } => {
-                                if let Some(pt) = self.search_points.get(*best_index)
-                                    && let Some(spec) = &self.search_spec_snapshot
-                                {
-                                    ui.colored_label(
-                                        ui::Tone::Pass.in_ui(ui),
-                                        format!(
-                                            "Converged at #{}: {} = {} → {:.2} {} (Δ {:+.2})",
-                                            pt.iteration,
-                                            spec.param.label(&pt.config),
-                                            format_param_val(spec.param, pt.param_value, self.unit),
-                                            pt.measured_value,
-                                            spec.target.unit(),
-                                            pt.target_error
-                                        ),
-                                    );
-                                }
-                            }
-                            SearchStatus::MaxIterationsReached { best_index } => {
-                                if let Some(pt) = self.search_points.get(*best_index)
-                                    && let Some(spec) = &self.search_spec_snapshot
-                                {
-                                    ui.colored_label(
-                                        ui::Tone::Warn.in_ui(ui),
-                                        format!(
-                                            "Stopped at budget — best #{}: {} = {} → {:.2} {} (Δ {:+.2})",
-                                            pt.iteration,
-                                            spec.param.label(&pt.config),
-                                            format_param_val(spec.param, pt.param_value, self.unit),
-                                            pt.measured_value,
-                                            spec.target.unit(),
-                                            pt.target_error
-                                        ),
-                                    );
-                                }
-                            }
-                            SearchStatus::OutOfBounds { message, .. } => {
-                                ui.colored_label(ui::Tone::Warn.in_ui(ui), message);
-                            }
-                            SearchStatus::Failed(err) => {
-                                ui.colored_label(ui::Tone::Fail.in_ui(ui), err);
-                            }
-                        }
-                    }
-                });
-
-                ui.add_space(6.0);
-
-                if let Some(plot) = self.build_search_plot() {
-                    ui::card(ui, Some("Search Results Graph"), |ui| {
-                        ui.allocate_ui_with_layout(
-                            egui::Vec2::new(ui.available_width(), 240.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui::cartesian_plot(ui, "tline_3d_search_plot", &plot);
-                            },
-                        );
-                    });
-                    ui.add_space(6.0);
-                }
-
-                if !self.search_points.is_empty()
-                    && let Some(spec) = self.search_spec_snapshot.clone()
-                {
-                    let mut apply_idx: Option<usize> = None;
-                    let mut inspect_idx: Option<usize> = None;
-                    ui::card(ui, Some("Evaluated Search Points (Saved Configs)"), |ui| {
-                        egui::Grid::new("tline_3d:search_points_table")
-                            .striped(true)
-                            .num_columns(6)
-                            .spacing([10.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.strong("#");
-                                ui.strong(spec.param.label(&self.draft_config));
-                                ui.strong(spec.target.label());
-                                ui.strong("Δ Target");
-                                ui.strong("Bracket");
-                                ui.strong("Actions");
-                                ui.end_row();
-
-                                for (i, pt) in self.search_points.iter().enumerate() {
-                                    let is_inspected = self.inspected_search_point == Some(i);
-                                    if ui
-                                        .selectable_label(is_inspected, format!("#{}", pt.iteration))
-                                        .clicked()
-                                    {
-                                        inspect_idx = Some(i);
-                                    }
-                                    ui.label(format_param_val(
-                                        spec.param,
-                                        pt.param_value,
-                                        self.unit,
-                                    ));
-                                    ui.label(format!(
-                                        "{:.2} {}",
-                                        pt.measured_value,
-                                        spec.target.unit()
-                                    ));
-                                    ui.label(format!("{:+.2}", pt.target_error));
-                                    ui.weak(format!(
-                                        "[{} .. {}]",
-                                        format_param_val(spec.param, pt.bracket.0, self.unit),
-                                        format_param_val(spec.param, pt.bracket.1, self.unit)
-                                    ));
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("Inspect").clicked() {
-                                            inspect_idx = Some(i);
-                                        }
-                                        if ui.small_button("Apply").clicked() {
-                                            apply_idx = Some(i);
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
-                            });
-                    });
-
-                    if let Some(i) = inspect_idx {
-                        self.inspected_search_point = Some(i);
-                    }
-                    if let Some(i) = apply_idx
-                        && let Some(pt) = self.search_points.get(i)
-                    {
-                        self.draft_config = pt.config.clone();
-                        self.selected_layer = Some(self.draft_config.signal_layer_index);
-                    }
-
-                    if let Some(i) = self.inspected_search_point
-                        && let Some(pt) = self.search_points.get(i)
-                    {
-                        ui.add_space(6.0);
-                        ui::card(
-                            ui,
-                            Some(&format!("Saved Config — Search Point #{}", pt.iteration)),
-                            |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.weak(format!(
-                                        "{} = {}  |  {} = {:.2} {}  |  Grid: {}×{}×{}",
-                                        spec.param.label(&pt.config),
-                                        format_param_val(spec.param, pt.param_value, self.unit),
-                                        spec.target.label(),
-                                        pt.measured_value,
-                                        spec.target.unit(),
-                                        pt.results
-                                            .as_ref()
-                                            .map_or(0, |r| r.mesh.grid_size[0]),
-                                        pt.results
-                                            .as_ref()
-                                            .map_or(0, |r| r.mesh.grid_size[1]),
-                                        pt.results
-                                            .as_ref()
-                                            .map_or(0, |r| r.mesh.grid_size[2]),
-                                    ));
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            if ui.small_button("Clear Inspection").clicked() {
-                                                self.inspected_search_point = None;
-                                            }
-                                        },
-                                    );
-                                });
-                                ui.weak(
-                                    "Switch to the Measurements tab to inspect this point's full Z(f), ε_eff(f), and waveforms.",
-                                );
-                            },
-                        );
-                    }
-                }
-            });
+        let step = self.runner.sim().current_step();
+        let progress = format!("step {step}/{}", self.runner.total_steps());
+        let view = SearchView {
+            unit: self.unit,
+            can_run: self.draft_config.validate().is_ok(),
+            is_busy: false,
+            progress: Some(&progress),
+        };
+        match self.search.ui(ui, &self.draft_config, view) {
+            Some(SearchAction::Run) => self.trigger_param_search(None),
+            Some(SearchAction::Stop) => self.stop_search(),
+            Some(SearchAction::Apply(i)) => {
+                self.draft_config = self.search.points()[i].config.clone();
+            }
+            None => {}
+        }
     }
 
     fn plots_ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(idx) = self.inspected_search_point
-            && let Some(pt) = self.search_points.get(idx)
-        {
+        if let Some((i, _)) = self.search.inspected() {
             ui.horizontal(|ui| {
-                ui::chip(ui, format!("Inspecting Search Point #{}", pt.iteration));
+                ui::chip(ui, format!("Inspecting Search Point #{}", i + 1));
                 if ui.small_button("Return to Live Run").clicked() {
-                    self.inspected_search_point = None;
+                    self.search.clear_inspection();
                 }
             });
             ui.add_space(4.0);
@@ -2473,7 +1778,7 @@ impl TransmissionLine3dDriver {
                         .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
                         .clicked()
                     {
-                        self.stop_fdtd_search();
+                        self.stop_search();
                         self.reset();
                     }
                 });
@@ -2543,14 +1848,6 @@ fn param_dielectric_er_row(
         search_enabled,
         None,
     )
-}
-
-fn format_param_val(param: SearchParam, value: f64, unit: LengthUnit) -> String {
-    if param.is_length() {
-        unit.format(value)
-    } else {
-        format!("{value:.3}")
-    }
 }
 
 /// Host-agnostic 3D Transmission Line Designer page wrapping
@@ -2672,5 +1969,43 @@ mod tests {
         h.run();
         h.state_mut().1 = PLOTS_TAB;
         h.run();
+    }
+
+    #[pollster::test]
+    async fn a_permittivity_search_adjusts_the_solver_on_every_run() {
+        let ctx = get_test_context().await;
+        let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
+        config.resolution_m *= 2.0;
+        config.sync_solver_from_resolution();
+        let param = {
+            let is_core = |(_, layer): &(usize, &pcb_stackup::StackupLayer)| layer.is_dielectric();
+            LineParam::LayerEpsilonR(config.stackup.layers.iter().enumerate().find(is_core).unwrap().0)
+        };
+        let mut driver = TransmissionLine3dDriver::with_config(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            config.clone(),
+        )
+        .unwrap();
+        driver.search.form.target_value = 60.0;
+        driver.trigger_param_search(Some(param));
+        assert!(driver.search.is_running() && driver.is_running, "{:?}", driver.last_error);
+
+        let started = std::time::Instant::now();
+        while driver.search.is_running() {
+            assert!(started.elapsed().as_secs() < 300, "search did not finish");
+            driver.step(1000);
+            driver.poll();
+        }
+        let best = driver.search.best().expect("search should end with a best run");
+        assert!(best.target_error.abs() <= driver.search.form.tolerance);
+        assert_eq!(driver.draft_config, best.config);
+        assert!(!driver.is_running);
+        for point in driver.search.points() {
+            let mut synced = point.config.clone();
+            synced.sync_solver_from_resolution();
+            assert_eq!(point.config, synced);
+            assert_ne!(point.config.f_max_hz, config.f_max_hz);
+        }
     }
 }

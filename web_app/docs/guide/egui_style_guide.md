@@ -11,6 +11,7 @@ implementations when in doubt:
 | Theme, palettes, chrome, sliders | `engine/visualiser_ui/src/ui/theme.rs`, `chrome.rs` |
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
+| `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
 | Multi-column Designer + Search pages | `engine/transmission_line_3d/src/page.rs`, `engine/transmission_line_2d/src/page.rs`, `engine/single_ended_via_side_2d/src/page.rs`, `engine/via_3d/src/page.rs` |
 
 ---
@@ -111,9 +112,9 @@ readouts stay visually uniform.
     solve, falling back to live analytical/closed-form previews when available.
 - **Parametric / Goal-Seek Searches**:
   - Pair inline `ICON_SEARCH` buttons on searchable parameters with a dedicated `Parameter Search`
-    sub-tab containing the search form, a convergence plot (`ui::cartesian_plot`), and a table of
-    evaluated points with `Inspect` (view that iteration's fields/plots) and `Apply` (copy config
-    into draft).
+    sub-tab. Use `search_ui::SearchPanel` for it, which has the search form, a convergence plot, and a
+    table of evaluated points with `Inspect` (view that iteration's fields/plots) and `Apply` (copy
+    config into draft).
 
 ---
 

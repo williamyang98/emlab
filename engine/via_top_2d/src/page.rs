@@ -10,17 +10,15 @@ use electrostatic_2d_ui::{
 };
 use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
 use rf_math::LineMode;
+use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    report::{PlotData, PlotSeries},
     ui::{self, MaterialIcon, Tone, icons},
 };
 
-use crate::{
-    GroundReturn2d, Monotonicity, SearchStatus, StitchingCage2d, ViaTop2dConfig, ViaTopAnalyticalSolve, ViaTopSearchParam, ViaTopSearchPoint,
-    ViaTopSearchSpec, ViaTopSearchTarget, ViaTopTopology, WeightedBinarySearch,
-    build_via_top_search, solve_analytical_via_top,
-};
+use crate::{GroundReturn2d, StitchingCage2d, ViaTop2dConfig, ViaTopSearchParam, ViaTopTopology};
+
+mod search;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageSubTab {
@@ -53,100 +51,6 @@ impl GroundReturnKind {
     }
 }
 
-struct ViaTopSearchFormState {
-    param: ViaTopSearchParam,
-    target: ViaTopSearchTarget,
-    target_value: f64,
-    tolerance: f64,
-    bound_min: f64,
-    bound_max: f64,
-    monotonicity: Monotonicity,
-    max_iterations: usize,
-}
-
-impl ViaTopSearchFormState {
-    fn from_config(config: &ViaTop2dConfig) -> Self {
-        let target = if config.is_differential() {
-            ViaTopSearchTarget::ZDiff
-        } else {
-            ViaTopSearchTarget::Z0
-        };
-        let avail = ViaTopSearchParam::available_for(config);
-        let param = avail
-            .iter()
-            .copied()
-            .find(|p| {
-                matches!(
-                    p,
-                    ViaTopSearchParam::CageRadius
-                        | ViaTopSearchParam::AntipadDiameter
-                        | ViaTopSearchParam::ViaPitch
-                )
-            })
-            .unwrap_or(ViaTopSearchParam::BarrelDiameter);
-        let (bound_min, bound_max) = param.default_bounds(config);
-        let monotonicity = param.default_monotonicity(target);
-        Self {
-            param,
-            target,
-            target_value: target.default_target(),
-            tolerance: target.default_tolerance(),
-            bound_min,
-            bound_max,
-            monotonicity,
-            max_iterations: 10,
-        }
-    }
-
-    fn sync_with_config(&mut self, config: &ViaTop2dConfig) {
-        let avail_t = ViaTopSearchTarget::available_for(config);
-        if !avail_t.contains(&self.target) {
-            self.target = avail_t[0];
-            self.target_value = self.target.default_target();
-            self.tolerance = self.target.default_tolerance();
-            self.monotonicity = self.param.default_monotonicity(self.target);
-        }
-        let avail_p = ViaTopSearchParam::available_for(config);
-        if !avail_p.contains(&self.param) {
-            self.param = avail_p[0];
-            let (lo, hi) = self.param.default_bounds(config);
-            self.bound_min = lo;
-            self.bound_max = hi;
-            self.monotonicity = self.param.default_monotonicity(self.target);
-        }
-    }
-
-    fn select_param(&mut self, param: ViaTopSearchParam, config: &ViaTop2dConfig) {
-        self.param = param;
-        let (lo, hi) = param.default_bounds(config);
-        self.bound_min = lo;
-        self.bound_max = hi;
-        self.monotonicity = param.default_monotonicity(self.target);
-    }
-
-    fn to_spec(&self) -> ViaTopSearchSpec {
-        let min_step = if self.param.is_length() { 2e-6 } else { 1e-3 };
-        ViaTopSearchSpec {
-            param: self.param,
-            target: self.target,
-            target_value: self.target_value,
-            tolerance: self.tolerance,
-            bounds: (self.bound_min, self.bound_max),
-            monotonicity: self.monotonicity,
-            max_iterations: self.max_iterations,
-            min_param_step: min_step,
-        }
-    }
-}
-
-struct ActiveViaTopSearch {
-    base_config: ViaTop2dConfig,
-    spec: ViaTopSearchSpec,
-    engine: WeightedBinarySearch,
-    current_x: f64,
-    current_config: ViaTop2dConfig,
-}
-
 struct ViaTop2dDriver {
     active_config: ViaTop2dConfig,
     draft_config: ViaTop2dConfig,
@@ -160,20 +64,13 @@ struct ViaTop2dDriver {
     show_numeric_diagram: bool,
     show_advanced_params: bool,
 
-    search_form: ViaTopSearchFormState,
-    active_search: Option<ActiveViaTopSearch>,
-    search_points: Vec<ViaTopSearchPoint>,
-    search_status: Option<SearchStatus>,
-    search_spec_snapshot: Option<ViaTopSearchSpec>,
-    analytical_reference: Option<ViaTopAnalyticalSolve>,
-    search_analytical_curve: Vec<[f64; 2]>,
-    inspected_search_point: Option<usize>,
+    search: SearchPanel<ViaTop2dConfig>,
 }
 
 impl ViaTop2dDriver {
     fn new() -> Self {
         let config = ViaTop2dConfig::default();
-        let search_form = ViaTopSearchFormState::from_config(&config);
+        let search = SearchPanel::new(&config);
         Self {
             active_config: config.clone(),
             draft_config: config,
@@ -185,14 +82,7 @@ impl ViaTop2dDriver {
             unit: LengthUnit::Mm,
             show_numeric_diagram: false,
             show_advanced_params: false,
-            search_form,
-            active_search: None,
-            search_points: Vec::new(),
-            search_status: None,
-            search_spec_snapshot: None,
-            analytical_reference: None,
-            search_analytical_curve: Vec::new(),
-            inspected_search_point: None,
+            search,
         }
     }
 
@@ -222,8 +112,8 @@ impl ViaTop2dDriver {
     }
 
     fn trigger_solve(&mut self, ctx: &egui::Context) {
-        self.active_search = None;
-        self.inspected_search_point = None;
+        self.search.stop();
+        self.search.clear_inspection();
         let next = self.draft_config.clone();
         self.profile_session = Some(profile_session(format!("2D Via Top: {}", next.label)));
         if self.spawn_solve(&next, ctx) {
@@ -234,144 +124,55 @@ impl ViaTop2dDriver {
     }
 
     fn trigger_param_search(&mut self, param: Option<ViaTopSearchParam>, ctx: &egui::Context) {
-        if let Some(p) = param {
-            self.search_form.select_param(p, &self.draft_config);
+        if let Some(param) = param {
+            self.search.select_param(param, &self.draft_config);
         }
         if let Err(err) = self.draft_config.validate() {
             self.last_error = Some(err);
             return;
         }
-        let spec = self.search_form.to_spec();
-        self.profile_session = Some(profile_session(format!(
-            "2D Via Top Search: {} → {}",
-            spec.param.label(),
-            spec.target.label()
-        )));
-
-        {
-            let _analytic_scope = CpuScope::new("analytical_warm_start");
-            self.analytical_reference = solve_analytical_via_top(&self.draft_config, &spec);
-            self.search_analytical_curve.clear();
-            let mut probe = self.draft_config.clone();
-            for i in 0..=24 {
-                let t = i as f64 / 24.0;
-                let x = spec.bounds.0 + t * (spec.bounds.1 - spec.bounds.0);
-                spec.param.set(&mut probe, x);
-                if let Some(y) = spec.target.extract_analytical(&probe)
-                    && y.is_finite()
-                {
-                    self.search_analytical_curve.push([x, y]);
-                }
-            }
-        }
-
-        match build_via_top_search(&self.draft_config, &spec) {
-            Ok(engine) => {
-                let Some(first_x) = engine.next_candidate() else {
-                    self.last_error = Some("search produced no initial candidate".to_owned());
-                    self.profile_session = None;
-                    return;
-                };
-                let base_config = self.draft_config.clone();
-                let mut first_cfg = base_config.clone();
-                spec.param.set(&mut first_cfg, first_x);
-
-                self.search_points.clear();
-                self.search_status = Some(SearchStatus::Running);
-                self.search_spec_snapshot = Some(spec.clone());
-                self.inspected_search_point = None;
-
-                if self.spawn_solve(&first_cfg, ctx) {
-                    self.active_config = first_cfg.clone();
-                    self.active_search = Some(ActiveViaTopSearch {
-                        base_config,
-                        spec,
-                        engine,
-                        current_x: first_x,
-                        current_config: first_cfg,
-                    });
-                } else {
-                    self.search_status = Some(SearchStatus::Failed(
-                        self.last_error.clone().unwrap_or_default(),
-                    ));
-                    self.profile_session = None;
-                }
-            }
+        let title = self.search.title(&self.draft_config);
+        self.profile_session = Some(profile_session(format!("2D Via Top Search: {title}")));
+        let first = {
+            let _estimate_scope = CpuScope::new("analytical_warm_start");
+            self.search.start(&self.draft_config)
+        };
+        match first {
+            Ok(config) => self.run_search_config(config, ctx),
             Err(err) => {
-                self.last_error = Some(err.clone());
-                self.search_status = Some(SearchStatus::Failed(err));
+                self.last_error = Some(err);
                 self.profile_session = None;
             }
         }
     }
 
-    fn stop_search(&mut self) {
-        if let Some(active) = self.active_search.take() {
-            self.runner = None;
+    fn run_search_config(&mut self, config: ViaTop2dConfig, ctx: &egui::Context) {
+        if self.spawn_solve(&config, ctx) {
+            self.active_config = config;
+        } else {
+            self.search.fail(self.last_error.clone().unwrap_or_default());
             self.profile_session = None;
-            if let Some(best) = active.engine.best_eval_index() {
-                self.search_status = Some(SearchStatus::MaxIterationsReached { best_index: best });
-            } else {
-                self.search_status = None;
-            }
         }
     }
 
-    fn handle_search_result(&mut self, res: TemResults2d, ctx: &egui::Context) {
-        let Some(mut active) = self.active_search.take() else {
-            self.results = Some(res);
-            return;
-        };
+    fn stop_search(&mut self) {
+        self.search.stop();
+        self.runner = None;
+        self.profile_session = None;
+    }
 
-        let Some(measured) = active.spec.target.extract_from_results(&res) else {
-            let msg = format!(
-                "Could not extract {} from 2D solve",
-                active.spec.target.label()
-            );
-            self.last_error = Some(msg.clone());
-            self.search_status = Some(SearchStatus::Failed(msg));
-            self.results = Some(res);
-            return;
-        };
-
-        let status = active.engine.record(active.current_x, measured);
-        let point = ViaTopSearchPoint {
-            iteration: self.search_points.len() + 1,
-            param_value: active.current_x,
-            measured_value: measured,
-            target_error: measured - active.spec.target_value,
-            bracket: active.engine.current_bracket(),
-            config: active.current_config.clone(),
-            results: Some(res.clone()),
-        };
-        self.search_points.push(point);
-        self.search_status = Some(status.clone());
-        self.results = Some(res);
-
-        if !status.is_finished()
-            && let Some(next_x) = active.engine.next_candidate()
-        {
-            let mut next_cfg = active.base_config.clone();
-            active.spec.param.set(&mut next_cfg, next_x);
-            active.current_x = next_x;
-            active.current_config = next_cfg.clone();
-            if self.spawn_solve(&next_cfg, ctx) {
-                self.active_config = next_cfg;
-                self.active_search = Some(active);
-            } else {
-                self.search_status = Some(SearchStatus::Failed(
-                    self.last_error.clone().unwrap_or_default(),
-                ));
+    fn handle_search_result(&mut self, results: TemResults2d, ctx: &egui::Context) {
+        self.results = Some(results.clone());
+        match self.search.record(results) {
+            Ok(Some(next)) => self.run_search_config(next, ctx),
+            Ok(None) => {
+                if let Some(best) = self.search.best() {
+                    self.draft_config = best.config.clone();
+                    self.active_config = best.config.clone();
+                    self.results = Some(best.results.clone());
+                }
             }
-        } else if let Some(best_idx) = status.best_index()
-            && let Some(best_pt) = self.search_points.get(best_idx)
-        {
-            self.draft_config = best_pt.config.clone();
-            self.active_config = best_pt.config.clone();
-            if let Some(best_res) = &best_pt.results {
-                self.results = Some(best_res.clone());
-            }
-            self.inspected_search_point = Some(best_idx);
+            Err(err) => self.last_error = Some(err),
         }
     }
 
@@ -380,7 +181,7 @@ impl ViaTop2dDriver {
     // =========================================================================
 
     fn calculator_ui(&mut self, ui: &mut egui::Ui) {
-        self.search_form.sync_with_config(&self.draft_config);
+        self.search.sync_with_config(&self.draft_config);
         let ctx = ui.ctx().clone();
         let mut pending_search_param: Option<ViaTopSearchParam> = None;
 
@@ -454,7 +255,7 @@ impl ViaTop2dDriver {
                             let selected = preset.label == self.draft_config.label;
                             if ui.selectable_label(selected, &preset.label).clicked() {
                                 self.draft_config = preset;
-                                self.search_form.sync_with_config(&self.draft_config);
+                                self.search.sync_with_config(&self.draft_config);
                                 self.trigger_solve(ctx);
                             }
                         }
@@ -497,7 +298,7 @@ impl ViaTop2dDriver {
                         c.count = (c.count * 2).clamp(4, 16);
                     }
                 }
-                self.search_form.sync_with_config(&self.draft_config);
+                self.search.sync_with_config(&self.draft_config);
             }
             ui.add_space(4.0);
 
@@ -548,7 +349,7 @@ impl ViaTop2dDriver {
                     },
                     GroundReturnKind::None => GroundReturn2d::None,
                 };
-                self.search_form.sync_with_config(&self.draft_config);
+                self.search.sync_with_config(&self.draft_config);
             }
 
             ui.add_space(8.0);
@@ -763,12 +564,8 @@ impl ViaTop2dDriver {
         ui: &mut egui::Ui,
         pending_search_param: &mut Option<ViaTopSearchParam>,
     ) {
-        let is_searching = self.active_search.is_some();
-        let active_search_param = self
-            .active_search
-            .as_ref()
-            .map(|a| a.spec.param)
-            .or_else(|| self.search_spec_snapshot.as_ref().map(|s| s.param));
+        let is_searching = self.search.is_running();
+        let active_search_param = self.search.searched_param();
 
         let db_dirty = self.field_dirty_f64(
             self.draft_config.barrel_diameter_m,
@@ -1085,7 +882,7 @@ impl ViaTop2dDriver {
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let dirty = self.is_dirty();
         let is_running = self.runner.is_some();
-        let is_searching = self.active_search.is_some();
+        let is_searching = self.search.is_running();
         let validation = self.draft_config.validate();
 
         ui::card(ui, None, |ui| {
@@ -1093,9 +890,9 @@ impl ViaTop2dDriver {
             ui.add_space(6.0);
 
             ui.horizontal(|ui| {
-                ui.weak(format!("{} target", self.search_form.target.label()));
+                ui.weak(format!("{} target", self.draft_config.target_label(self.search.form.target)));
                 ui.add(
-                    egui::DragValue::new(&mut self.search_form.target_value)
+                    egui::DragValue::new(&mut self.search.form.target_value)
                         .speed(0.5)
                         .range(5.0..=300.0)
                         .suffix(" Ω"),
@@ -1139,12 +936,11 @@ impl ViaTop2dDriver {
                 );
             }
 
-            if let Some(active) = &self.active_search {
+            if let Some((run, max_runs)) = self.search.run_count() {
                 ui.add_space(6.0);
-                let done = self.search_points.len();
-                let max_it = active.spec.max_iterations.max(1);
-                let frac = (done as f32 / max_it as f32).clamp(0.05, 1.0);
-                ui.add(egui::ProgressBar::new(frac).text(format!("Search #{}/{}", done + 1, max_it)));
+                let frac = ((run - 1) as f32 / max_runs as f32).clamp(0.05, 1.0);
+                let text = format!("Search #{run}/{max_runs}");
+                ui.add(egui::ProgressBar::new(frac).text(text));
             }
 
             ui.add_space(8.0);
@@ -1176,276 +972,28 @@ impl ViaTop2dDriver {
     // PARAMETER SEARCH TAB
     // =========================================================================
 
-    fn build_search_plot(&self) -> Option<PlotData> {
-        let spec = self.search_spec_snapshot.as_ref()?;
-        if self.search_points.is_empty() {
-            return None;
-        }
-        let to_x = |v: f64| {
-            if spec.param.is_length() {
-                self.unit.from_m(v)
-            } else {
-                v
-            }
-        };
-        let x_unit = if spec.param.is_length() {
-            self.unit.label()
-        } else {
-            ""
-        };
-
-        let mut pts: Vec<[f64; 2]> = self
-            .search_points
-            .iter()
-            .map(|p| [to_x(p.param_value), p.measured_value])
-            .collect();
-        pts.sort_by(|a, b| a[0].total_cmp(&b[0]));
-
-        let x_lo = to_x(spec.bounds.0);
-        let x_hi = to_x(spec.bounds.1);
-        let mut series = vec![
-            PlotSeries::solid(format!("2D FVM {}", spec.target.label()), pts),
-            PlotSeries::dashed(
-                format!("Target ({:.2} Ω)", spec.target_value),
-                vec![[x_lo, spec.target_value], [x_hi, spec.target_value]],
-            ),
-        ];
-
-        // Cached analytical curve across bounds (computed once when search starts)
-        if self.search_analytical_curve.len() >= 2 {
-            let analytic: Vec<[f64; 2]> = self
-                .search_analytical_curve
-                .iter()
-                .map(|&[x, y]| [to_x(x), y])
-                .collect();
-            series.push(PlotSeries::dashed("Approx. (2D BEM)", analytic));
-        }
-
-        let x_label = if x_unit.is_empty() {
-            spec.param.label().to_owned()
-        } else {
-            format!("{} ({x_unit})", spec.param.label())
-        };
-
-        Some(PlotData {
-            title: format!("Parametric Search: {}", spec.target.label()),
-            x_label,
-            y_label: format!("{} (Ω)", spec.target.label()),
-            series,
-        })
-    }
-
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
-        self.search_form.sync_with_config(&self.draft_config);
-        let ctx = ui.ctx().clone();
-        let is_searching = self.active_search.is_some();
-
-        egui::ScrollArea::vertical()
-            .id_salt("via_top_2d:search_scroll")
-            .show(ui, |ui| {
-                ui::card(ui, Some("Parametric Search"), |ui| {
-                    egui::Grid::new("via_top_2d:search_form")
-                        .num_columns(4)
-                        .spacing([12.0, 6.0])
-                        .show(ui, |ui| {
-                            ui.label("Target");
-                            let targets = ViaTopSearchTarget::available_for(&self.draft_config);
-                            egui::ComboBox::from_id_salt("via_top_2d:search_target")
-                                .selected_text(self.search_form.target.label())
-                                .show_ui(ui, |ui| {
-                                    for t in targets {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.search_form.target,
-                                                t,
-                                                t.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            self.search_form.target_value = t.default_target();
-                                            self.search_form.tolerance = t.default_tolerance();
-                                        }
-                                    }
-                                });
-
-                            ui.label("Target value");
-                            ui.add(
-                                egui::DragValue::new(&mut self.search_form.target_value)
-                                    .speed(0.5)
-                                    .range(5.0..=300.0)
-                                    .suffix(" Ω"),
-                            );
-                            ui.end_row();
-
-                            ui.label("Parameter");
-                            let params = ViaTopSearchParam::available_for(&self.draft_config);
-                            egui::ComboBox::from_id_salt("via_top_2d:search_param")
-                                .selected_text(self.search_form.param.label())
-                                .show_ui(ui, |ui| {
-                                    for p in params {
-                                        if ui
-                                            .selectable_value(
-                                                &mut self.search_form.param,
-                                                p,
-                                                p.label(),
-                                            )
-                                            .changed()
-                                        {
-                                            self.search_form.select_param(p, &self.draft_config);
-                                        }
-                                    }
-                                });
-
-                            ui.label("Tolerance");
-                            ui.add(
-                                egui::DragValue::new(&mut self.search_form.tolerance)
-                                    .speed(0.05)
-                                    .range(0.05..=10.0)
-                                    .suffix(" Ω"),
-                            );
-                            ui.end_row();
-
-                            ui.label("Min bound");
-                            if self.search_form.param.is_length() {
-                                let mut v = self.unit.from_m(self.search_form.bound_min);
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut v)
-                                            .speed(0.02)
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                    .changed()
-                                {
-                                    self.search_form.bound_min = self.unit.to_m(v).max(1e-6);
-                                }
-                            } else {
-                                ui.add(
-                                    egui::DragValue::new(&mut self.search_form.bound_min)
-                                        .speed(0.1)
-                                        .range(1.0..=20.0),
-                                );
-                            }
-
-                            ui.label("Max bound");
-                            if self.search_form.param.is_length() {
-                                let mut v = self.unit.from_m(self.search_form.bound_max);
-                                if ui
-                                    .add(
-                                        egui::DragValue::new(&mut v)
-                                            .speed(0.02)
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                    .changed()
-                                {
-                                    self.search_form.bound_max =
-                                        self.unit.to_m(v).max(self.search_form.bound_min + 1e-6);
-                                }
-                            } else {
-                                ui.add(
-                                    egui::DragValue::new(&mut self.search_form.bound_max)
-                                        .speed(0.1)
-                                        .range(1.0..=20.0),
-                                );
-                            }
-                            ui.end_row();
-                        });
-
-                    ui.add_space(6.0);
-                    ui.horizontal(|ui| {
-                        if is_searching {
-                            if ui.button("Stop Search").clicked() {
-                                self.stop_search();
-                            }
-                        } else if ui.button("Run Search").clicked() {
-                            self.trigger_param_search(None, &ctx);
-                        }
-                        if let Some(a) = self.analytical_reference
-                            && let Some(spec) = &self.search_spec_snapshot
-                        {
-                            ui.weak(format!(
-                                "Approx. warm-start: {} = {} → {:.2} Ω",
-                                spec.param.label(),
-                                format_param_val(spec.param, a.param_value, self.unit),
-                                a.target_value,
-                            ));
-                        }
-                    });
-                });
-
-                ui.add_space(6.0);
-                if let Some(plot) = self.build_search_plot() {
-                    ui::card(ui, Some("Convergence"), |ui| {
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(ui.available_width(), 220.0),
-                            egui::Layout::top_down(egui::Align::LEFT),
-                            |ui| {
-                                ui::cartesian_plot(ui, "via_top_2d:search_plot", &plot);
-                            },
-                        );
-                    });
-                    ui.add_space(6.0);
-                }
-
-                if !self.search_points.is_empty()
-                    && let Some(spec) = self.search_spec_snapshot.clone()
-                {
-                    let mut apply_idx: Option<usize> = None;
-                    let mut inspect_idx: Option<usize> = None;
-                    ui::card(ui, Some("Evaluated Search Points"), |ui| {
-                        egui::Grid::new("via_top_2d:search_table")
-                            .striped(true)
-                            .num_columns(5)
-                            .spacing([10.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.strong("#");
-                                ui.strong(spec.param.label());
-                                ui.strong(spec.target.label());
-                                ui.strong("Δ Target");
-                                ui.strong("Actions");
-                                ui.end_row();
-
-                                for (i, pt) in self.search_points.iter().enumerate() {
-                                    let is_insp = self.inspected_search_point == Some(i);
-                                    if ui
-                                        .selectable_label(is_insp, format!("#{}", pt.iteration))
-                                        .clicked()
-                                    {
-                                        inspect_idx = Some(i);
-                                    }
-                                    ui.label(format_param_val(
-                                        spec.param,
-                                        pt.param_value,
-                                        self.unit,
-                                    ));
-                                    ui.label(format!("{:.2} Ω", pt.measured_value));
-                                    ui.label(format!("{:+.2} Ω", pt.target_error));
-                                    ui.horizontal(|ui| {
-                                        if ui.small_button("Inspect").clicked() {
-                                            inspect_idx = Some(i);
-                                        }
-                                        if ui.small_button("Apply").clicked() {
-                                            apply_idx = Some(i);
-                                        }
-                                    });
-                                    ui.end_row();
-                                }
-                            });
-                    });
-                    if let Some(i) = inspect_idx {
-                        self.inspected_search_point = Some(i);
-                    }
-                    if let Some(i) = apply_idx
-                        && let Some(pt) = self.search_points.get(i)
-                    {
-                        self.draft_config = pt.config.clone();
-                        self.active_config = pt.config.clone();
-                        if let Some(r) = &pt.results {
-                            self.results = Some(r.clone());
-                        }
-                        self.sub_tab = PageSubTab::Calculator;
-                    }
-                }
-            });
+        let view = SearchView {
+            unit: self.unit,
+            can_run: self.draft_config.validate().is_ok(),
+            is_busy: false,
+            progress: None,
+        };
+        match self.search.ui(ui, &self.draft_config, view) {
+            Some(SearchAction::Run) => {
+                let ctx = ui.ctx().clone();
+                self.trigger_param_search(None, &ctx);
+            }
+            Some(SearchAction::Stop) => self.stop_search(),
+            Some(SearchAction::Apply(i)) => {
+                let point = &self.search.points()[i];
+                self.draft_config = point.config.clone();
+                self.active_config = point.config.clone();
+                self.results = Some(point.results.clone());
+                self.sub_tab = PageSubTab::Calculator;
+            }
+            None => {}
+        }
     }
 }
 
@@ -1467,9 +1015,9 @@ impl Page2d for ViaTop2dDriver {
                 Ok(res) => {
                     record_worker_profile(&res.profile);
                     self.last_error = None;
-                    if self.active_search.is_some() {
+                    if self.search.is_running() {
                         self.handle_search_result(res, ctx);
-                        if self.active_search.is_none() {
+                        if !self.search.is_running() {
                             self.profile_session = None;
                         }
                     } else {
@@ -1479,9 +1027,7 @@ impl Page2d for ViaTop2dDriver {
                 }
                 Err(err) => {
                     self.last_error = Some(err.clone());
-                    if self.active_search.take().is_some() {
-                        self.search_status = Some(SearchStatus::Failed(err));
-                    }
+                    self.search.fail(err);
                     self.profile_session = None;
                 }
             }
@@ -1489,16 +1035,12 @@ impl Page2d for ViaTop2dDriver {
     }
 
     fn is_running(&self) -> bool {
-        self.runner.is_some() || self.active_search.is_some()
+        self.runner.is_some() || self.search.is_running()
     }
 
     fn page_ui(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default().show(ui, |ui| {
-            let search_title = if self.search_points.is_empty() {
-                "Parameter Search".to_owned()
-            } else {
-                format!("Parameter Search ({})", self.search_points.len())
-            };
+            let search_title = self.search.tab_title();
             sub_tab_bar(
                 ui,
                 &mut self.sub_tab,
@@ -1516,13 +1058,9 @@ impl Page2d for ViaTop2dDriver {
     }
 
     fn workbench_data(&self) -> Option<Workbench2dData<'_>> {
-        let res = if let Some(idx) = self.inspected_search_point
-            && let Some(pt) = self.search_points.get(idx)
-            && let Some(r) = &pt.results
-        {
-            r
-        } else {
-            self.results.as_ref()?
+        let res = match self.search.inspected() {
+            Some((_, point)) => &point.results,
+            None => self.results.as_ref()?,
         };
         Some(Workbench2dData {
             scene: Some(&res.scene),
@@ -1530,14 +1068,6 @@ impl Page2d for ViaTop2dDriver {
             report: &res.mesh,
             solutions: &res.solutions,
         })
-    }
-}
-
-fn format_param_val(param: ViaTopSearchParam, value: f64, unit: LengthUnit) -> String {
-    if param.is_length() {
-        unit.format(value)
-    } else {
-        format!("{value:.3}")
     }
 }
 
@@ -1598,7 +1128,7 @@ mod ui_tests {
         h.run();
         assert!(h.state().runner.is_none(), "must not auto-start solve on mount");
         assert!(h.state().results.is_none());
-        assert!(h.state().active_search.is_none());
+        assert!(!h.state().search.is_running());
 
         h.get_by_label_contains("Parameter Search").click();
         h.run();

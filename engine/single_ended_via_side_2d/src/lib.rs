@@ -17,8 +17,4 @@ pub use config::{InductanceModel, SingleEndedVia2dConfig, ViaCopperSpec};
 pub use page::SingleEndedVia2dPage;
 pub use results::SingleEndedVia2dResults;
 pub use runner::run_sync;
-pub use search::{
-    DomainSpace, Monotonicity, SearchStatus, ViaParametricSearchSpec, ViaSearchParam,
-    ViaSearchPoint, ViaSearchTarget, WeightedBinarySearch, build_via_search,
-    parametric_search_sync,
-};
+pub use search::{ViaSearchParam, ViaSearchTarget};

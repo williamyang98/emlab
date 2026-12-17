@@ -31,11 +31,7 @@ pub use results::{
     ViaResults,
 };
 pub use runner::{BakedCoaxProbes, BakedViaPorts, ViaProbeSet, ViaSimulation, simulate_via};
-pub use search::{
-    DomainSpace, FrequencyEval, Monotonicity, SearchStatus, ViaAnalyticalSolve, ViaSearchParam,
-    ViaSearchPoint, ViaSearchSpec, ViaSearchTarget, WeightedBinarySearch, build_via_fdtd_search,
-    parametric_search_via_fdtd, solve_via_analytical,
-};
+pub use search::{ViaSearchParam, ViaSearchTarget};
 
 #[cfg(feature = "ui")]
 pub use page::{

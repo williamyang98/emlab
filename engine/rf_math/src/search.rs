@@ -12,16 +12,6 @@ pub enum Monotonicity {
     AutoDetect,
 }
 
-impl Monotonicity {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Increasing => "↑ Increasing",
-            Self::Decreasing => "↓ Decreasing",
-            Self::AutoDetect => "↔ Auto",
-        }
-    }
-}
-
 /// Interpolation coordinate space for weighted bisection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DomainSpace {
@@ -107,6 +97,8 @@ pub enum SearchStatus {
     Running,
     Converged { best_index: usize },
     MaxIterationsReached { best_index: usize },
+    /// Ended by the caller.
+    Stopped { best_index: Option<usize> },
     OutOfBounds { message: String, best_index: Option<usize> },
     Failed(String),
 }
@@ -121,7 +113,7 @@ impl SearchStatus {
             Self::Converged { best_index } | Self::MaxIterationsReached { best_index } => {
                 Some(best_index)
             }
-            Self::OutOfBounds { best_index, .. } => best_index,
+            Self::Stopped { best_index } | Self::OutOfBounds { best_index, .. } => best_index,
             Self::Running | Self::Failed(_) => None,
         }
     }

@@ -13,7 +13,7 @@
 pub mod config;
 pub mod results;
 pub mod runner;
-pub mod search;
+mod search;
 
 #[cfg(feature = "ui")]
 pub mod page;
@@ -32,11 +32,6 @@ pub use results::{
 };
 pub use runner::{
     TransmissionLineProbeSet, TransmissionLineSimulation, simulate_transmission_line,
-};
-pub use search::{
-    AnalyticalSolveResult, DomainSpace, FrequencyEval, Monotonicity, ParametricSearchSpec,
-    SearchParam, SearchPoint, SearchStatus, SearchTarget, WeightedBinarySearch, build_fdtd_search,
-    parametric_search_fdtd, solve_analytical,
 };
 
 #[cfg(feature = "ui")]

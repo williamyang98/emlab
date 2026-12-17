@@ -19,8 +19,4 @@ pub use config::{
 pub use page::ViaTop2dPage;
 pub use electrostatic_2d::TemResults2d;
 pub use runner::run_sync;
-pub use search::{
-    DomainSpace, Monotonicity, SearchStatus, ViaTopAnalyticalSolve, ViaTopSearchParam,
-    ViaTopSearchPoint, ViaTopSearchSpec, ViaTopSearchTarget, WeightedBinarySearch,
-    build_via_top_search, parametric_search_sync, solve_analytical_via_top,
-};
+pub use search::ViaTopSearchParam;

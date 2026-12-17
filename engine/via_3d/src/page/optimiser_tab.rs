@@ -9,6 +9,8 @@ use egui_plot::{
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Palette, icons, theme};
 
+use rf_math::SearchDesign as _;
+
 use super::{
     Via3dDriver,
     tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
@@ -450,7 +452,8 @@ fn summary_rows(
 ) -> Vec<SummaryRow> {
     let mut rows = Vec::new();
     for var in spec.feed.iter().chain(&spec.body) {
-        let (Some(from), Some(to)) = (var.param.get(&original.config), var.param.get(&best.config))
+        let (Some(from), Some(to)) = 
+            (original.config.param_value(var.param), best.config.param_value(var.param))
         else {
             continue;
         };
@@ -539,7 +542,7 @@ impl Via3dDriver {
         self.clear_inspection();
         let spec = self
             .optimiser
-            .spec(&self.draft_config, self.search_form.target_value);
+            .spec(&self.draft_config, self.search.form.target_value);
         let original = self.reusable_original().cloned();
         match ViaOptimiser::new(&self.draft_config, spec) {
             Ok(mut engine) => {
@@ -556,14 +559,14 @@ impl Via3dDriver {
 
     /// Results of the draft design from an earlier run, which save simulating it again.
     fn reusable_original(&self) -> Option<&ViaResults> {
-        let same_ports = self.draft_config.port_ohms == self.search_form.target_value;
+        let same_ports = self.draft_config.port_ohms == self.search.form.target_value;
         let (results, _) = self.simulated_draft().filter(|_| same_ports)?;
         Some(results)
     }
 
     /// Makes `config` the draft design, with the impedance target it was made for.
     fn adopt_design(&mut self, config: ViaConfig) {
-        self.search_form.target_value = config.port_ohms;
+        self.search.form.target_value = config.port_ohms;
         self.draft_config = config;
     }
 
@@ -628,13 +631,13 @@ impl Via3dDriver {
     fn optimiser_form_ui(&mut self, ui: &mut egui::Ui) {
         let config = &self.draft_config;
         let unit = self.unit;
-        let target = self.search_form.target_value;
+        let target = self.search.form.target_value;
         let mut new_target = target;
         let resolved = self.optimiser.spec(config, target);
         let original_known = self.reusable_original().is_some();
         let current = |param: ViaSearchParam| {
-            param
-                .get(config)
+            config
+                .param_value(param)
                 .map_or_else(|| "—".to_owned(), |v| unit.format(v))
         };
         let state = &mut self.optimiser;
@@ -751,7 +754,7 @@ impl Via3dDriver {
                     .button(ui::icon_text(icons::ICON_STOP, "Stop"))
                     .clicked()
                 {
-                    self.stop_fdtd_search();
+                    self.stop_search();
                 }
                 ui.add(
                     egui::ProgressBar::new((cur as f32 / tot as f32).clamp(0.0, 1.0))
@@ -1030,7 +1033,7 @@ impl Via3dDriver {
                                 ));
                                 for p in &params {
                                     ui.label(
-                                        p.get(&point.config)
+                                        point.config.param_value(*p)
                                             .map_or_else(|| "—".to_owned(), |v| unit.format(v)),
                                     );
                                 }

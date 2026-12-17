@@ -134,7 +134,8 @@ that proposes the next config and accepts the results, and leave running the des
 same study then works in a test, in a script and in a window that draws between runs.
 
 It belongs in a design's crate if it only knows that design. If it compares several, give it a crate of
-its own above them.
+its own above them. If it works for any design, it belongs in the toolbox, and each config says what can
+be varied and read. The parametric search is one of these.
 
 ### A front end
 
@@ -171,7 +172,5 @@ Pages for the workbench have their own steps in
 Where the code doesn't follow this page yet. Remove an entry when it is fixed, and add one rather than
 bending a rule without saying so.
 
-- The searches repeat each other in every design's crate, mixed with labels and default ranges that
-  belong to their pages.
 - The 3D pages each have their own copy of the code that steps a simulation and collects its probes.
 - `phased_array_2d` is a 3D simulation of a flat array. Its name says otherwise.

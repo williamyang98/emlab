@@ -16,13 +16,13 @@
 use std::f64::consts::PI;
 
 use gpu_common::GpuContext;
-use rf_math::FrequencyEval;
+use rf_math::{SearchDesign as _, SearchEstimate, SearchSpec};
 
 use crate::{
     config::{TraceWidth, ViaConfig},
     results::ViaResults,
     runner::simulate_via,
-    search::{ViaSearchParam, ViaSearchSpec, ViaSearchTarget, solve_via_analytical},
+    search::{ViaSearchParam, ViaSearchTarget},
 };
 
 /// Clearance kept between the antipad edge and the stitching rods when both can move (metres).
@@ -106,7 +106,7 @@ impl ViaOptimiseSpec {
             target_ohms,
             feed: feed.map(|param| ViaOptimiseVar {
                 param,
-                bounds: param.default_bounds(config),
+                bounds: config.param_bounds(param),
             }),
             body: body
                 .iter()
@@ -131,25 +131,26 @@ impl ViaOptimiseSpec {
     }
 }
 
-/// [`ViaSearchParam::default_bounds`], except that a clearance to another *tuned* parameter is
-/// taken at that parameter's far end: the two move together and are re-checked on every candidate.
+/// [`SearchDesign::param_bounds`](rf_math::SearchDesign::param_bounds), except that a clearance to
+/// another *tuned* parameter is taken at that parameter's far end: the two move together and are
+/// re-checked on every candidate.
 fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchParam]) -> (f64, f64) {
     let mut c = config.clone();
     let tuned = |p| body.contains(&p);
     match param {
         ViaSearchParam::CageRadius if tuned(ViaSearchParam::AntipadRadius) => {
-            c.antipad_radius_m = ViaSearchParam::AntipadRadius.default_bounds(config).0;
+            c.antipad_radius_m = config.param_bounds(ViaSearchParam::AntipadRadius).0;
         }
         ViaSearchParam::AntipadRadius if tuned(ViaSearchParam::CageRadius) => {
-            let hi = ViaSearchParam::CageRadius.default_bounds(config).1;
-            ViaSearchParam::CageRadius.set(&mut c, hi);
+            let hi = config.param_bounds(ViaSearchParam::CageRadius).1;
+            c.set_param(ViaSearchParam::CageRadius, hi);
         }
         ViaSearchParam::PadDiameter if tuned(ViaSearchParam::AntipadRadius) => {
             c.antipad_radius_m = joint_bounds(ViaSearchParam::AntipadRadius, config, body).1;
         }
         _ => {}
     }
-    param.default_bounds(&c)
+    c.param_bounds(param)
 }
 
 /// Why a run was made.
@@ -404,7 +405,7 @@ fn solve_feed(
     let (mut lo, mut hi) = bounds;
     for _ in 0..50 {
         let mid = 0.5 * (lo + hi);
-        param.set(&mut probe, mid);
+        probe.set_param(param, mid);
         if (probe.feed_impedance_ohms()? < z_ohms) == rising {
             lo = mid;
         } else {
@@ -503,13 +504,13 @@ impl ViaOptimiser {
         };
         if let Some(feed) = this.spec.feed {
             let value = solve_feed(&start, feed.param, this.spec.target_ohms, feed.bounds)?;
-            feed.param.set(&mut start, value);
+            start.set_param(feed.param, value);
         }
         let mut x: Vec<f64> = this
             .spec
             .body
             .iter()
-            .map(|v| v.param.get(&start).unwrap_or(v.bounds.0))
+            .map(|v| start.param_value(v.param).unwrap_or(v.bounds.0))
             .collect();
         if let Some(scale) = this.solve_core_scale(&start, this.spec.target_ohms) {
             for i in this.core_params() {
@@ -522,7 +523,7 @@ impl ViaOptimiser {
         let warm = if warm.validate().is_ok() { warm } else { start };
         warm.validate()?;
         let moved = this.spec.feed.iter().chain(&this.spec.body).any(|v| {
-            match (v.param.get(&reference), v.param.get(&warm)) {
+            match (reference.param_value(v.param), warm.param_value(v.param)) {
                 (Some(from), Some(to)) => (to / from - 1.0).abs() >= MIN_STEP,
                 _ => true,
             }
@@ -621,7 +622,7 @@ impl ViaOptimiser {
         let mut out = Vec::new();
         let mut at_limit: Vec<String> = Vec::new();
         for var in self.spec.feed.iter().chain(&self.spec.body) {
-            let Some(x) = var.param.get(&best.config) else {
+            let Some(x) = best.config.param_value(var.param) else {
                 continue;
             };
             let at_rods = var.param == ViaSearchParam::AntipadRadius
@@ -885,8 +886,7 @@ impl ViaOptimiser {
     fn with_body(&self, base: &ViaConfig, x: &[f64]) -> ViaConfig {
         let mut config = base.clone();
         for (var, &value) in self.spec.body.iter().zip(x) {
-            var.param
-                .set(&mut config, value.clamp(var.bounds.0, var.bounds.1));
+            config.set_param(var.param, value.clamp(var.bounds.0, var.bounds.1));
         }
         let antipad_tuned = self
             .spec
@@ -902,7 +902,7 @@ impl ViaOptimiser {
 
     fn within_bounds(&self, config: &ViaConfig) -> bool {
         self.spec.feed.iter().chain(&self.spec.body).all(|v| {
-            v.param.get(config).is_some_and(|x| {
+            config.param_value(v.param).is_some_and(|x| {
                 (v.bounds.0 * (1.0 - 1e-6)..=v.bounds.1 * (1.0 + 1e-6)).contains(&x)
             })
         })
@@ -912,7 +912,7 @@ impl ViaOptimiser {
         self.spec
             .body
             .iter()
-            .map(|v| v.param.get(config).unwrap_or(f64::NAN))
+            .map(|v| config.param_value(v.param).unwrap_or(f64::NAN))
             .collect()
     }
 
@@ -975,21 +975,25 @@ impl ViaOptimiser {
             return Ok(config);
         };
         // The warm start comes from the 2D model, not from correcting the original.
-        let width = feed.param.get(&point.config);
+        let width = point.config.param_value(feed.param);
         let untried = self.points[closest + 1..]
             .iter()
-            .all(|p| p.stage == ViaOptimiseStage::WarmStart || feed.param.get(&p.config) == width);
+            .all(|p| {
+                p.stage == ViaOptimiseStage::WarmStart
+                    || p.config.param_value(feed.param) == width
+            });
         let value = if untried && line_error(point) > FEED_DEADBAND * target {
             let model = point.config.feed_impedance_ohms()? * target / point.metrics.microstrip_ohms;
             solve_feed(&point.config, feed.param, model, feed.bounds)?
         } else {
-            feed.param
-                .get(&point.config)
+            point
+                .config
+                .param_value(feed.param)
                 .ok_or("the trace parameter is missing from a saved run")?
         };
         // The original's own width may lie outside the range allowed for new designs.
         let value = value.clamp(feed.bounds.0, feed.bounds.1);
-        feed.param.set(&mut config, value);
+        config.set_param(feed.param, value);
         Ok(config)
     }
 
@@ -1013,21 +1017,11 @@ impl ViaOptimiser {
         }
         let var = self.spec.body[i];
         let target = ViaSearchTarget::CoaxViaZ0;
-        let solve = solve_via_analytical(
-            config,
-            &ViaSearchSpec {
-                param: var.param,
-                target,
-                target_value: z_ohms,
-                tolerance: 0.5,
-                bounds: var.bounds,
-                monotonicity: var.param.default_monotonicity(target),
-                freq_eval: FrequencyEval::SingleFrequency { freq_ghz: 1.0 },
-                max_iterations: 40,
-                min_param_step: 1e-6,
-            },
-        )?;
-        Some(solve.param_value)
+        let spec = SearchSpec {
+            bounds: var.bounds,
+            ..SearchSpec::new(config, var.param, target, z_ohms, 0.5)
+        };
+        Some(SearchEstimate::solve(config, &spec)?.param_value)
     }
 
     /// Common factor on all tuned core parameters for which the 2D core model gives `z_ohms`.
@@ -1037,7 +1031,7 @@ impl ViaOptimiser {
         let core = self.core_params();
         let values: Vec<f64> = core
             .iter()
-            .map(|&i| self.spec.body[i].param.get(config))
+            .map(|&i| config.param_value(self.spec.body[i].param))
             .collect::<Option<_>>()?;
         let (mut lo, mut hi) = (0.0f64, f64::INFINITY);
         for (&i, x) in core.iter().zip(&values) {
@@ -1051,7 +1045,7 @@ impl ViaOptimiser {
         for _ in 0..20 {
             let mid = (lo * hi).sqrt();
             for (&i, x) in core.iter().zip(&values) {
-                self.spec.body[i].param.set(&mut probe, x * mid);
+                probe.set_param(self.spec.body[i].param, x * mid);
             }
             // Below the target, or too tight to solve: open up.
             match probe.coax_z0_2d()? {

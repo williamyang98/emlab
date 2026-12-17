@@ -573,6 +573,32 @@ impl PcbStackup {
         )
     }
 
+    /// `None` if there is no such layer.
+    pub fn layer_thickness_m(&self, layer_idx: usize) -> Option<f64> {
+        self.layers.get(layer_idx).map(|l| l.thickness_m)
+    }
+
+    /// `None` if there is no such layer, or if it is copper.
+    pub fn layer_epsilon_r(&self, layer_idx: usize) -> Option<f64> {
+        self.layers.get(layer_idx)?.epsilon_r().map(f64::from)
+    }
+
+    /// Does nothing if there is no such layer.
+    pub fn set_layer_thickness_m(&mut self, layer_idx: usize, thickness_m: f64) {
+        if let Some(layer) = self.layers.get_mut(layer_idx) {
+            layer.thickness_m = thickness_m;
+        }
+    }
+
+    /// Does nothing if there is no such layer, or if it is copper.
+    pub fn set_layer_epsilon_r(&mut self, layer_idx: usize, value: f64) {
+        if let Some(layer) = self.layers.get_mut(layer_idx)
+            && let StackupLayerKind::Dielectric { epsilon_r, .. } = &mut layer.kind
+        {
+            *epsilon_r = value as f32;
+        }
+    }
+
     /// Nearest reference plane **below** `layer_idx` (higher index in top-to-bottom order).
     pub fn nearest_plane_below(&self, layer_idx: usize) -> Option<usize> {
         if layer_idx + 1 >= self.layers.len() {
