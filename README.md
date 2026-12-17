@@ -1,3 +1,8 @@
+<p align="center">
+  <a href="https://github.com/williamyang98/emlab/actions/workflows/github_pages.yml"><img src="https://github.com/williamyang98/emlab/actions/workflows/github_pages.yml/badge.svg" alt="github_pages_workflow_status"></a>
+  <a href="https://github.com/williamyang98/emlab/actions/workflows/linter.yml"><img src="https://github.com/williamyang98/emlab/actions/workflows/linter.yml/badge.svg" alt="linter_workflow_status"></a>
+</p>
+
 **DISCLOSURE**: Most of this code was written or at least heavily co-written with AI agents
 
 # Impedance Lab (EC-FDTD 3D)

@@ -8,6 +8,7 @@ export type SiteSection = "home" | "docs" | WorkbenchPageSlug;
 
 const _props = defineProps<{
   activeSection: SiteSection,
+  siteBase: string,
   fixed?: boolean,
 }>();
 
@@ -31,12 +32,12 @@ const _props = defineProps<{
     </nav>
   </div>
   <div class="site-header-right">
-    <a href="/rustdocs/ec_fdtd_3d" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
+    <a :href="`${siteBase}rustdocs/ec_fdtd_3d/`" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
       <CogIcon class="site-header-docs-icon"/>
       <span>Rust Docs</span>
       <ExternalLink class="site-header-external-icon"/>
     </a>
-    <a href="/docs/" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
+    <a :href="`${siteBase}docs/`" class="site-header-docs-button" target="_blank" rel="noopener noreferrer">
       <BookOpen class="site-header-docs-icon"/>
       <span>Extra Docs</span>
       <ExternalLink class="site-header-external-icon"/>

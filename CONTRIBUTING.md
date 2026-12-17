@@ -294,6 +294,11 @@ npm --prefix web_app run lint:check
 npm --prefix web_app run build
 ```
 
+**On GitHub,** `.github/workflows/ci.yml` runs the linters, the proofs and the Rust tests that need no GPU
+for every pull request and every push to `main`. It then builds the desktop app, as a zip to download from
+the run's page, and the website, which a push to `main` deploys to GitHub Pages. It has no GPU, so the
+GPU and Python tests only run on your machine. The Rust version is pinned in that file.
+
 ## Commit messages
 
 A summary line, in the form:

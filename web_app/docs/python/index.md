@@ -87,4 +87,4 @@ step you want to change, and leave the rest as it is:
 - [API reference](./api/index.md): every class and function.
 
 Complete scripts are in
-[`engine/em_lab_py/examples/`](https://github.com/williamyang98/AgentTestingRustWebgpu/tree/main/engine/em_lab_py/examples).
+[`engine/em_lab_py/examples/`](https://github.com/williamyang98/emlab/tree/main/engine/em_lab_py/examples).

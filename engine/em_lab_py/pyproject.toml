@@ -39,7 +39,7 @@ classifiers = [
 ]
 
 [project.urls]
-Repository = "https://github.com/williamyang98/AgentTestingRustWebgpu"
+Repository = "https://github.com/williamyang98/emlab"
 
 [tool.maturin]
 manifest-path = "Cargo.toml"
