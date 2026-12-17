@@ -1,0 +1,76 @@
+# Builds the website (the browser workbench, the docs and the site around them) and deploys it, once
+# linter.yml has passed on main.
+name: GitHub Pages
+
+on:
+  workflow_run:
+    workflows: [Linter]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+  TRUNK_VERSION: "0.21.5"
+  PYTHON_VERSION: "3.13"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  build:
+    name: Build
+    # A fork's pull request can come from a branch called main too, so `branches` is not enough.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request'
+    # On the job and not the workflow, where a run that is then skipped would cancel this one too.
+    concurrency:
+      group: github-pages-build
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }} # the commit that was checked
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web_app/package.json
+          cache: npm
+          cache-dependency-path: web_app/package-lock.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Rust and Trunk
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
+          curl -fsSL "https://github.com/trunk-rs/trunk/releases/download/v$TRUNK_VERSION/trunk-x86_64-unknown-linux-gnu.tar.gz" \
+            | tar -xz -C "$HOME/.cargo/bin" trunk
+      - uses: Swatinem/rust-cache@v2
+      - run: npm --prefix web_app ci
+      - name: Build the workbench, the docs and the site around them
+        run: npm --prefix web_app run build
+        env:
+          # GitHub Pages serves the site from https://<owner>.github.io/<repository>/
+          VITE_BASE_URL: /${{ github.event.repository.name }}/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web_app/dist
+
+  deploy:
+    name: Deploy
+    needs: build
+    concurrency:
+      group: github-pages-deploy # one at a time, without stopping one that is under way
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

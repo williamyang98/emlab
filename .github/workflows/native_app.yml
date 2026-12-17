@@ -1,0 +1,58 @@
+# Builds the desktop app, once linter.yml has passed on main. The zips are on the run's page.
+name: Native app
+
+on:
+  workflow_run:
+    workflows: [Linter]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: "1.100.0"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+defaults:
+  run:
+    shell: bash # on Windows too
+
+jobs:
+  build:
+    name: Build (${{ matrix.name }})
+    # A fork's pull request can come from a branch called main too, so `branches` is not enough.
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event != 'pull_request'
+    # On the job and not the workflow, where a run that is then skipped would cancel this one too.
+    concurrency:
+      group: native-app-${{ matrix.name }}
+      cancel-in-progress: true
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { name: windows-x64, os: windows-latest, exe: workbench_app.exe, zip: 7z a -tzip }
+          - { name: linux-x64, os: ubuntu-latest, exe: workbench_app, zip: zip -r }
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.workflow_run.head_sha }} # the commit that was checked
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked --release -p workbench_app
+      - name: Package
+        run: |
+          folder="impedance-lab-${{ matrix.name }}"
+          mkdir "$folder"
+          cp "target/release/${{ matrix.exe }}" LICENSE.txt engine/visualiser_ui/assets/fonts/*-OFL.txt "$folder/"
+          ${{ matrix.zip }} "$folder.zip" "$folder"
+      - uses: actions/upload-artifact@v7
+        with:
+          path: impedance-lab-${{ matrix.name }}.zip
+          archive: false # it is a zip already
+          if-no-files-found: error

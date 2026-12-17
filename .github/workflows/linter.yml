@@ -1,0 +1,95 @@
+# Checks every push: the linters and the proofs first, then the tests.
+#
+# When this passes on main, github_pages.yml and native_app.yml start. They find it by its name, "Linter".
+# To deploy again by hand, run this workflow on main.
+#
+# The runners have no GPU, so the tests that need one (`gpu_*`) don't run here.
+name: Linter
+
+on:
+  push:
+    branches: ["**"]
+    paths-ignore: [README.md, LICENSE.txt]
+  # Only for forks: the push has already checked a branch of this repository.
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer commit replaces the run of an older one.
+concurrency:
+  group: linter-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Pinned, so that a new release's lints don't fail a commit that passed before. The same version is in
+  # github_pages.yml and native_app.yml.
+  RUST_VERSION: "1.100.0"
+  PYTHON_VERSION: "3.13"
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  lint-web:
+    name: Lint website and Python
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: web_app/package.json
+          cache: npm
+          cache-dependency-path: web_app/package-lock.json
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+      - run: npm --prefix web_app ci
+      - run: npm --prefix web_app run lint:check
+      - run: npm --prefix web_app run type-check
+      - name: Build the docs, which fails on a dead link
+        run: npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepress
+      - run: python -m pip install -r requirements.txt
+      - run: python -m mypy
+      - run: python -m mypy engine/em_lab_py/python engine/em_lab_py/tests engine/em_lab_py/examples
+      - name: Check the proofs and the references to them
+        run: python -m proofs.run_tests
+
+  lint-rust:
+    name: Lint Rust
+    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.fork
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      # em_lab_py needs a Python interpreter to build
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy --target wasm32-unknown-unknown
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - run: cargo clippy --locked -p workbench_app --target wasm32-unknown-unknown -- -D warnings
+      - run: cargo doc --locked --workspace --no-deps --all-features
+        env:
+          RUSTDOCFLAGS: -D warnings
+
+  test:
+    name: Test
+    needs: [lint-web, lint-rust]
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --locked --release --workspace --all-features --exclude em_lab_py -- --skip gpu_
