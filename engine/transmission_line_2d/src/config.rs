@@ -814,47 +814,16 @@ impl TransmissionLine2dConfig {
             .max_ratio(self.max_ratio)
             .padding_axis(Axis2d::X, 0.0, 0.0)
             .padding_axis(Axis2d::Y, self.air_below_m, self.air_above_m)
-            .refine(fine_box, self.resolution_m);
+            .refine(fine_box, self.resolution_m)
+            .corner_cell(self.resolution_m / 8.0);
 
-        // Ensure thin copper traces and etched sidewalls have adequate resolution
-        let t_cu = levels.y_sig_hi - levels.y_sig_lo;
-        if t_cu > 1e-12 {
-            let w_bot = self.trace_bottom_width_m();
-            let w_top = self.trace_etch.top_width_m(w_bot, t_cu);
-            let is_tapered = (w_bot - w_top).abs() > 1e-9;
-
+        // At least two cells across thin copper
+        if levels.y_sig_hi - levels.y_sig_lo > 1e-12 {
             let cu_box = electrostatic_2d::Aabb2d::new(
                 [-fine_half_x, levels.y_sig_lo],
                 [fine_half_x, levels.y_sig_hi],
             );
-            mesher = mesher.min_cells(cu_box, Axis2d::Y, if is_tapered { 4 } else { 2 });
-
-            // Refine horizontally across each sloped copper sidewall so thin undercuts aren't
-            // swallowed by coarser trace cells.
-            if is_tapered {
-                let half_bot = 0.5 * w_bot;
-                let half_top = 0.5 * w_top;
-                let centers: Vec<f64> = match self.topology {
-                    SignalTopology2d::SingleEnded { .. } => vec![0.0],
-                    SignalTopology2d::DifferentialPair { width_m, gap_m } => {
-                        let xc = 0.5 * (gap_m + width_m);
-                        vec![-xc, xc]
-                    }
-                };
-                for xc in centers {
-                    let left_wall = electrostatic_2d::Aabb2d::new(
-                        [xc - half_bot.max(half_top), levels.y_sig_lo],
-                        [xc - half_bot.min(half_top), levels.y_sig_hi],
-                    );
-                    let right_wall = electrostatic_2d::Aabb2d::new(
-                        [xc + half_bot.min(half_top), levels.y_sig_lo],
-                        [xc + half_bot.max(half_top), levels.y_sig_hi],
-                    );
-                    mesher = mesher
-                        .min_cells(left_wall, Axis2d::X, 4)
-                        .min_cells(right_wall, Axis2d::X, 4);
-                }
-            }
+            mesher = mesher.min_cells(cu_box, Axis2d::Y, 2);
         }
 
         Ok(mesher)

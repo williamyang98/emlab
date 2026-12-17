@@ -225,6 +225,11 @@ impl PyMesher2d {
             .into())
     }
 
+    /// Cells of at most `metres` next to the sharp outer corners of conductors, where the field peaks.
+    fn corner_cell(&self, metres: f64) -> Self {
+        self.inner.clone().corner_cell(metres).into()
+    }
+
     /// Samples per cell and axis when averaging the permittivity of a cell.
     fn subcell_samples(&self, n: usize) -> Self {
         self.inner.clone().subcell_samples(n).into()

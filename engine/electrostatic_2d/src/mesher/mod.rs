@@ -8,9 +8,11 @@ mod report;
 pub use discrete::DiscreteScene2d;
 pub use report::MeshReport2d;
 
+use std::f64::consts::TAU;
+
 use crate::{
     Axis2d, CoordSystem2d, EdgeSpec, ElectrostaticError, Grid2d, OuterBoundary,
-    scene::{Aabb2d, ContinuousScene2d, MaterialId, NetId, ShapeId},
+    scene::{Aabb2d, ContinuousScene2d, CsgOp2d, MaterialId, NetId, ShapeId},
 };
 
 /// A scene and what [`Mesher2d::mesh`] made of it.
@@ -73,6 +75,9 @@ pub struct Mesher2d {
     pub outer_boundaries: EdgeSpec<OuterBoundary>,
     /// Local cell-size / cell-count refinements.
     pub refinements: Vec<Refinement2d>,
+    /// Widest cell (metres) next to a sharp outer corner of a conductor, where the field peaks.
+    /// `None` treats corners like the rest of the scene.
+    pub corner_cell: Option<f64>,
     /// Supersampling points per cell per axis when rasterising dielectric $\varepsilon_r$.
     pub subcell_samples: usize,
 }
@@ -96,6 +101,7 @@ impl Mesher2d {
             padding: EdgeSpec::uniform(0.0),
             outer_boundaries: EdgeSpec::uniform(OuterBoundary::Neumann),
             refinements: Vec::new(),
+            corner_cell: None,
             subcell_samples: 3,
         }
     }
@@ -182,6 +188,15 @@ impl Mesher2d {
         self
     }
 
+    /// Cells no wider than `metres` next to every sharp outer corner of a conductor, growing from
+    /// there by at most [`Self::max_ratio`].
+    ///
+    /// The field peaks at such a corner, which is what limits the accuracy of a trace's impedance.
+    pub fn corner_cell(mut self, metres: f64) -> Self {
+        self.corner_cell = Some(metres);
+        self
+    }
+
     pub fn subcell_samples(mut self, n: usize) -> Self {
         self.subcell_samples = n;
         self
@@ -219,6 +234,13 @@ impl Mesher2d {
             return Err(ElectrostaticError::Meshing(format!(
                 "invalid cell bounds: min_cell={}, max_cell={}",
                 self.min_cell, self.max_cell
+            )));
+        }
+        if let Some(corner) = self.corner_cell
+            && !positive(corner)
+        {
+            return Err(ElectrostaticError::Meshing(format!(
+                "corner_cell must be > 0 (got {corner})"
             )));
         }
         if !self.max_ratio.is_finite() || self.max_ratio < 1.0 {
@@ -293,16 +315,52 @@ impl Mesher2d {
             domain_min[0] = domain_min[0].max(0.0);
         }
         let domain = Aabb2d::new(domain_min, domain_max);
+        let corners = self.sharp_corners(scene, domain);
 
-        let dx = self.generate_axis(scene, domain, Axis2d::X)?;
-        let dy = self.generate_axis(scene, domain, Axis2d::Y)?;
+        let dx = self.generate_axis(scene, domain, &corners, Axis2d::X)?;
+        let dy = self.generate_axis(scene, domain, &corners, Axis2d::Y)?;
         Grid2d::graded_at(domain.min, dx, dy)
+    }
+
+    /// The outer corners of conductors that [`Self::corner_cell`] refines, and none without it.
+    ///
+    /// Leaves out corners on the edge of the domain, where a plane is cut off, and those that other
+    /// metal buries or makes flush.
+    fn sharp_corners(&self, scene: &ContinuousScene2d, domain: Aabb2d) -> Vec<[f64; 2]> {
+        const DIRECTIONS: usize = 32;
+        let Some(corner_cell) = self.corner_cell else {
+            return Vec::new();
+        };
+        let tol = self.snap_tolerance;
+        let inside = |p: &[f64; 2]| {
+            (0..2).all(|a| p[a] > domain.min[a] + tol && p[a] < domain.max[a] - tol)
+        };
+        let is_sharp = |p: &[f64; 2]| {
+            let metal = (0..DIRECTIONS)
+                .filter(|&k| {
+                    let (sin, cos) = (TAU * k as f64 / DIRECTIONS as f64).sin_cos();
+                    let q = [p[0] + 0.5 * corner_cell * cos, p[1] + 0.5 * corner_cell * sin];
+                    scene.eval_conductor(q, tol, self.segment_tolerance).is_some()
+                })
+                .count();
+            // A flat surface has metal in half of the directions
+            (1..DIRECTIONS / 2 - 1).contains(&metal)
+        };
+        let mut corners = Vec::new();
+        for (_, op) in scene.shapes() {
+            if !matches!(op, CsgOp2d::AddDielectric { .. }) {
+                op.shape().collect_corners(&mut corners);
+            }
+        }
+        corners.retain(|p| inside(p) && is_sharp(p));
+        corners
     }
 
     fn generate_axis(
         &self,
         scene: &ContinuousScene2d,
         domain: Aabb2d,
+        corners: &[[f64; 2]],
         axis: Axis2d,
     ) -> Result<Vec<f64>, ElectrostaticError> {
         let tol = self.snap_tolerance;
@@ -375,7 +433,17 @@ impl Mesher2d {
             });
         }
 
-        let (widths, _counts) = grade::generate_graded_1d(&specs, self.max_ratio, axis.label())?;
+        let corner_cell = self.corner_cell.unwrap_or(f64::INFINITY).max(self.min_cell);
+        let line_steps: Vec<f64> = coords
+            .iter()
+            .map(|&x| {
+                let at_corner = corners.iter().any(|c| near(c[axis.index()], x));
+                if at_corner { corner_cell } else { f64::INFINITY }
+            })
+            .collect();
+
+        let (widths, _counts) =
+            grade::generate_graded_1d(&specs, &line_steps, self.max_ratio, axis.label())?;
         Ok(widths)
     }
 
@@ -443,7 +511,31 @@ impl Mesher2d {
             }
         }
 
-        // 3. Enforce Neumann on r = 0 symmetry axis in cylindrical mode
+        // 3. Find where conductor surfaces cross the edges between metal and free nodes
+        let mut open_x = vec![1.0; grid.num_nodes()];
+        let mut open_y = vec![1.0; grid.num_nodes()];
+        for j in 0..my {
+            for i in 0..mx {
+                let a = grid.node_index(i, j);
+                let open = |ni: usize, nj: usize| {
+                    let pa = [grid.node_x(i), grid.node_y(j)];
+                    let pb = [grid.node_x(ni), grid.node_y(nj)];
+                    match (node_net[a], node_net[grid.node_index(ni, nj)]) {
+                        (Some(_), None) => self.open_fraction(scene, pa, pb),
+                        (None, Some(_)) => self.open_fraction(scene, pb, pa),
+                        _ => 1.0,
+                    }
+                };
+                if i < nx {
+                    open_x[a] = open(i + 1, j);
+                }
+                if j < ny {
+                    open_y[a] = open(i, j + 1);
+                }
+            }
+        }
+
+        // 4. Enforce Neumann on r = 0 symmetry axis in cylindrical mode
         let mut outer_boundaries = self.outer_boundaries;
         let mut warnings = Vec::new();
         if scene.coord_system() == CoordSystem2d::Cylindrical
@@ -456,7 +548,7 @@ impl Mesher2d {
             outer_boundaries.neg_x = OuterBoundary::Neumann;
         }
 
-        // 4. Build MeshReport2d
+        // 5. Build MeshReport2d
         let min_dx = grid.dx().iter().copied().fold(f64::INFINITY, f64::min);
         let max_dx = grid.dx().iter().copied().fold(0.0_f64, f64::max);
         let min_dy = grid.dy().iter().copied().fold(f64::INFINITY, f64::min);
@@ -502,8 +594,34 @@ impl Mesher2d {
             net_names: scene.nets().to_vec(),
             node_net,
             net_nodes,
+            open_x,
+            open_y,
         };
 
         Ok((discrete, report))
+    }
+
+    /// The fraction of the edge from a `metal` node to a `free` one that is outside metal.
+    fn open_fraction(&self, scene: &ContinuousScene2d, metal: [f64; 2], free: [f64; 2]) -> f64 {
+        /// Nearer than this, the surface is as good as on the node. Keeps the weights finite.
+        const SMALLEST: f64 = 1e-4;
+        // Much tighter than the tolerances for nodes, which would make every conductor bigger
+        let tol = 1e-3 * self.snap_tolerance;
+
+        let (mut inside, mut outside) = (0.0_f64, 1.0_f64);
+        for _ in 0..40 {
+            let t = 0.5 * (inside + outside);
+            let p = [
+                metal[0] + t * (free[0] - metal[0]),
+                metal[1] + t * (free[1] - metal[1]),
+            ];
+            if scene.eval_conductor(p, tol, tol).is_some() {
+                inside = t;
+            } else {
+                outside = t;
+            }
+        }
+        // A surface on the node, to within rounding, leaves the whole edge open
+        if inside < 1e-6 { 1.0 } else { (1.0 - inside).max(SMALLEST) }
     }
 }

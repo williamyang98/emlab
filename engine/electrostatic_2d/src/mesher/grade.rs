@@ -9,9 +9,10 @@ pub(crate) struct IntervalSpec {
 
 /// Generates 1D cell widths across sorted `anchors` (`anchors.len() == specs.len() + 1`),
 /// honouring each interval's `max_step` and `min_cells` while keeping adjacent cell ratios
-/// smoothly bounded by `max_ratio`.
+/// smoothly bounded by `max_ratio`. The cells next to anchor `k` are no wider than `line_steps[k]`.
 pub(crate) fn generate_graded_1d(
     specs: &[IntervalSpec],
+    line_steps: &[f64],
     max_ratio: f64,
     axis_label: &'static str,
 ) -> Result<(Vec<f64>, Vec<usize>), ElectrostaticError> {
@@ -38,6 +39,9 @@ pub(crate) fn generate_graded_1d(
     for k in 1..n_int {
         anchor_step[k] = interval_step[k - 1].min(interval_step[k]);
     }
+    for (step, &limit) in anchor_step.iter_mut().zip(line_steps) {
+        *step = step.min(limit);
+    }
 
     // Propagate anchor step constraints forward and backward so narrow intervals pull down
     // the boundary step of wider neighbours smoothly.
@@ -58,6 +62,7 @@ pub(crate) fn generate_graded_1d(
     } else {
         let global_min = interval_step
             .iter()
+            .chain(line_steps)
             .copied()
             .fold(f64::INFINITY, f64::min);
         interval_step.fill(global_min);

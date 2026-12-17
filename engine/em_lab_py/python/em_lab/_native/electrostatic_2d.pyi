@@ -189,6 +189,9 @@ class Mesher2d:
         """Cells of at most `max_step` along `axis` across `region`."""
     def min_cells(self, region: ShapeId | Box, axis: Axis, n: int) -> Mesher2d:
         """At least `n` cells along `axis` across `region`."""
+    def corner_cell(self, metres: float) -> Mesher2d:
+        """Cells of at most `metres` next to the sharp outer corners of conductors, where the field
+        peaks."""
     def subcell_samples(self, n: int) -> Mesher2d:
         """Samples per cell and axis when averaging the permittivity of a cell."""
     def mesh(self, scene: ContinuousScene2d) -> tuple[DiscreteScene2d, MeshReport2d]:
@@ -260,10 +263,12 @@ class Solution2d:
         """Potential (V) at every node, shape `(ny + 1, nx + 1)`."""
     @property
     def ex(self) -> NDArray[np.float64]:
-        """Electric field (V/m) along x between neighbouring nodes, shape `(ny + 1, nx)`."""
+        """Electric field (V/m) along x between neighbouring nodes, or between a node and the metal
+        surface before the next one, shape `(ny + 1, nx)`."""
     @property
     def ey(self) -> NDArray[np.float64]:
-        """Electric field (V/m) along y between neighbouring nodes, shape `(ny, nx + 1)`."""
+        """Electric field (V/m) along y between neighbouring nodes, or between a node and the metal
+        surface before the next one, shape `(ny, nx + 1)`."""
     @property
     def node_charge(self) -> NDArray[np.float64]:
         """Free charge around every node, shape `(ny + 1, nx + 1)`, in C/m (C when

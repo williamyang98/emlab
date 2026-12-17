@@ -693,6 +693,11 @@ def print_electrostatic(writer: LatexWriter, namespace: Namespace, config: Confi
         # 6.2.8 - 6.2.9: 2D cylindrical axisymmetric (r, z) flux weights
         writer.write_equation(f"{sp.latex(es.w_r_sym.subs(i, i + HALF))} = {sp.latex(es.w_r_expr)}")
         writer.write_equation(f"{sp.latex(es.w_z_sym.subs(j, j + HALF))} = {sp.latex(es.w_z_expr)}")
+        # 6.2.10 - 6.2.13: The same weights where a conductor surface cuts the edge short
+        writer.write_equation(f"{sp.latex(es.w_x_sym.subs(i, i + HALF))} = {sp.latex(es.w_x_cut_expr)}")
+        writer.write_equation(f"{sp.latex(es.w_y_sym.subs(j, j + HALF))} = {sp.latex(es.w_y_cut_expr)}")
+        writer.write_equation(f"{sp.latex(es.w_r_sym.subs(i, i + HALF))} = {sp.latex(es.w_r_cut_expr)}")
+        writer.write_equation(f"{sp.latex(es.w_z_sym.subs(j, j + HALF))} = {sp.latex(es.w_z_cut_expr)}")
 
     # 6.3 Iterative solver (damped Jacobi with residuals)
     writer.write_subsection_header("Iterative solver")

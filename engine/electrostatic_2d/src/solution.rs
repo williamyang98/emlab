@@ -39,19 +39,23 @@ impl Solution2d {
     /// Edge electric field $E_x^{i+\frac{1}{2}, j} = -(V^{i+1,j} - V^{i,j}) / \Delta x^{i+\frac{1}{2}}$
     /// in V/m (`0 <= i < N_x`, `0 <= j <= N_y`).
     ///
-    /// Implements @equation(6.1.1).
+    /// Implements @equation(6.1.1). Where the edge runs into metal, this is the field between the
+    /// free node and the surface.
     #[inline]
     pub fn ex(&self, i: usize, j: usize) -> f64 {
-        -(self.voltage(i + 1, j) - self.voltage(i, j)) / self.grid().dx()[i]
+        let length = self.problem.open_fraction_x(i, j) * self.grid().dx()[i];
+        -(self.voltage(i + 1, j) - self.voltage(i, j)) / length
     }
 
     /// Edge electric field $E_y^{i, j+\frac{1}{2}} = -(V^{i,j+1} - V^{i,j}) / \Delta y^{j+\frac{1}{2}}$
     /// in V/m (`0 <= i <= N_x`, `0 <= j < N_y`).
     ///
-    /// Implements @equation(6.1.2).
+    /// Implements @equation(6.1.2). Where the edge runs into metal, this is the field between the
+    /// free node and the surface.
     #[inline]
     pub fn ey(&self, i: usize, j: usize) -> f64 {
-        -(self.voltage(i, j + 1) - self.voltage(i, j)) / self.grid().dy()[j]
+        let length = self.problem.open_fraction_y(i, j) * self.grid().dy()[j];
+        -(self.voltage(i, j + 1) - self.voltage(i, j)) / length
     }
 
     /// Free charge enclosed by the dual cell around node `(i, j)`:
@@ -70,22 +74,22 @@ impl Solution2d {
         if i < nx {
             flux_over_eps0 += self.problem.flux_weight_x(i, j) * (v_center - self.voltage(i + 1, j));
         } else if bounds.pos_x == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.flux_weight_x(nx - 1, j) * v_center;
+            flux_over_eps0 += self.problem.ghost_weight_x(nx - 1, j) * v_center;
         }
         if i > 0 {
             flux_over_eps0 += self.problem.flux_weight_x(i - 1, j) * (v_center - self.voltage(i - 1, j));
         } else if bounds.neg_x == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.flux_weight_x(0, j) * v_center;
+            flux_over_eps0 += self.problem.ghost_weight_x(0, j) * v_center;
         }
         if j < ny {
             flux_over_eps0 += self.problem.flux_weight_y(i, j) * (v_center - self.voltage(i, j + 1));
         } else if bounds.pos_y == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.flux_weight_y(i, ny - 1) * v_center;
+            flux_over_eps0 += self.problem.ghost_weight_y(i, ny - 1) * v_center;
         }
         if j > 0 {
             flux_over_eps0 += self.problem.flux_weight_y(i, j - 1) * (v_center - self.voltage(i, j - 1));
         } else if bounds.neg_y == OuterBoundary::GhostZero {
-            flux_over_eps0 += self.problem.flux_weight_y(i, 0) * v_center;
+            flux_over_eps0 += self.problem.ghost_weight_y(i, 0) * v_center;
         }
 
         EPSILON_0 * flux_over_eps0

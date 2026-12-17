@@ -22,6 +22,9 @@ pub enum ElectrostaticError {
     #[error("relative permittivity at cell ({i}, {j}) must be finite and positive (got {value})")]
     InvalidPermittivity { i: usize, j: usize, value: f64 },
 
+    #[error("open fraction of an edge at node ({i}, {j}) must be in (0, 1] (got {value})")]
+    InvalidOpenFraction { i: usize, j: usize, value: f64 },
+
     #[error("forcing potential at node ({i}, {j}) must be finite (got {value})")]
     InvalidForcingPotential { i: usize, j: usize, value: f64 },
 

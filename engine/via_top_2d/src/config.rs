@@ -170,7 +170,8 @@ impl ViaTop2dConfig {
             ground_return: GroundReturn2d::None,
             dielectric_er: FR4_EPSILON_R,
             dielectric_material: "FR-4".to_owned(),
-            outer_margin_m: 3.5e-3,
+            // The pair's field reaches far: a closer ground lowers Z_diff (by 1.8% at 3.5 mm)
+            outer_margin_m: 10.0e-3,
             resolution_m: 0.025e-3,
             max_cell_m: 0.35e-3,
             max_ratio: 1.25,

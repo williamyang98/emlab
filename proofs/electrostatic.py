@@ -7,6 +7,7 @@ Derives:
   - Discrete colocated 3D finite-volume stencil (V on corners, E on edges, eps in cells)
   - Discrete 2D finite-volume stencil in both divergence form and integrated flux form
   - Edge-averaged permittivities weighted by dual-cell face lengths
+  - Flux weights of edges that a conductor surface cuts short
   - Matrix form A * v = b (free-node rows, charge-free RHS, Dirichlet forcing rows)
   - Damped Jacobi residual update equivalence
 """
@@ -252,6 +253,24 @@ gauss_cyl_disc: sp.Expr = (
     }) / vol_cyl_dual
     + rho_cyl
 )
+
+# =============================================================================
+# 3c. Edges cut short by a conductor surface
+# =============================================================================
+# Where an edge joins a free node to a node in metal, the surface crosses it somewhere between.
+# With theta the fraction of the edge outside metal, V falls over theta * dx rather than dx.
+# In cylindrical form the radial face is at the middle of the open part, r_o, not of the edge.
+
+theta_x_sym: sp.Indexed = sp.IndexedBase("\\theta_x")[i, j]
+theta_y_sym: sp.Indexed = sp.IndexedBase("\\theta_y")[i, j]
+r_open: sp.Indexed = sp.IndexedBase("r^o")[i]
+
+w_x_cut_expr: sp.Expr = w_x_expr / theta_x_sym.subs(i, i + HALF)
+w_y_cut_expr: sp.Expr = w_y_expr / theta_y_sym.subs(j, j + HALF)
+w_r_cut_expr: sp.Expr = (
+    w_r_expr.subs(r_i.subs(i, i + HALF), r_open.subs(i, i + HALF)) / theta_x_sym.subs(i, i + HALF)
+)
+w_z_cut_expr: sp.Expr = w_z_expr / theta_y_sym.subs(j, j + HALF)
 
 # =============================================================================
 # 4. Damped Jacobi equivalence (standard form vs residual form)

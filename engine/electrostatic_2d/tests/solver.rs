@@ -277,6 +277,12 @@ fn validation_and_boundary_modes() {
         Err(ElectrostaticError::InvalidPermittivity { i: 1, j: 2, .. })
     ));
 
+    for fraction in [0.0, 1.1, f64::NAN] {
+        let mut bad_open = Problem2d::new(grid.clone());
+        bad_open.set_forcing(3, 3, 1.0).set_open_fraction_x(3, 3, fraction);
+        assert!(matches!(solve(&bad_open), Err(ElectrostaticError::InvalidOpenFraction { .. })));
+    }
+
     // GhostZero is non-singular even with a single forcing node and decays toward 0 at the edges
     let mut ghost = Problem2d::new(grid);
     ghost.set_outer_boundary(OuterBoundary::GhostZero);

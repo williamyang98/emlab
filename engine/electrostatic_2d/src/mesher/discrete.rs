@@ -21,6 +21,10 @@ pub struct DiscreteScene2d {
     pub(crate) node_net: Vec<Option<NetId>>,
     /// Pre-indexed `(i, j)` node lists per [`NetId`].
     pub(crate) net_nodes: Vec<Vec<(usize, usize)>>,
+    /// Fraction of each horizontal edge `(i, j)`–`(i + 1, j)` outside metal, per node.
+    pub(crate) open_x: Vec<f64>,
+    /// Fraction of each vertical edge `(i, j)`–`(i, j + 1)` outside metal, per node.
+    pub(crate) open_y: Vec<f64>,
 }
 
 impl DiscreteScene2d {
@@ -79,6 +83,19 @@ impl DiscreteScene2d {
         &self.net_nodes[net.index()]
     }
 
+    /// Fraction of the edge `(i, j)`–`(i + 1, j)` that is outside metal. Below 1 where the surface of
+    /// a conductor crosses it.
+    #[inline]
+    pub fn open_fraction_x(&self, i: usize, j: usize) -> f64 {
+        self.open_x[self.grid.node_index(i, j)]
+    }
+
+    /// Like [`Self::open_fraction_x`], for the edge `(i, j)`–`(i, j + 1)`.
+    #[inline]
+    pub fn open_fraction_y(&self, i: usize, j: usize) -> f64 {
+        self.open_y[self.grid.node_index(i, j)]
+    }
+
     /// Returns a vacuum ($\varepsilon_r = 1$) clone of this discrete scene for quasi-TEM
     /// free-space capacitance ($C_0$) extraction.
     pub fn with_vacuum_dielectric(&self) -> Self {
@@ -119,6 +136,12 @@ impl DiscreteScene2d {
             let v = voltages[net_idx];
             for &(i, j) in nodes {
                 problem.set_forcing(i, j, v);
+            }
+        }
+        for j in 0..self.grid.my() {
+            for i in 0..self.grid.mx() {
+                problem.set_open_fraction_x(i, j, self.open_fraction_x(i, j));
+                problem.set_open_fraction_y(i, j, self.open_fraction_y(i, j));
             }
         }
         Ok(problem)

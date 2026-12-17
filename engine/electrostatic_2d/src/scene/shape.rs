@@ -292,6 +292,18 @@ impl Shape2d {
             }
         }
     }
+
+    /// Collects the corners of the shape, or the ends of a [`Shape2d::Segment`].
+    pub fn collect_corners(&self, out: &mut Vec<[f64; 2]>) {
+        match self {
+            Self::Rect { min, max } => {
+                out.extend([*min, [max[0], min[1]], *max, [min[0], max[1]]]);
+            }
+            Self::Circle { .. } => {}
+            Self::Polygon { vertices } => out.extend(vertices),
+            Self::Segment { a, b } => out.extend([*a, *b]),
+        }
+    }
 }
 
 fn point_segment_distance(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> f64 {

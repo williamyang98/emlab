@@ -516,7 +516,8 @@ impl SingleEndedVia2dConfig {
             .max_ratio(self.max_ratio)
             .padding_axis(Axis2d::X, 0.0, self.air_radial_m)
             .padding_axis(Axis2d::Y, self.air_vertical_m, self.air_vertical_m)
-            .refine(fine_box, self.resolution_m);
+            .refine(fine_box, self.resolution_m)
+            .corner_cell(self.resolution_m / 8.0);
 
         Ok(mesher)
     }

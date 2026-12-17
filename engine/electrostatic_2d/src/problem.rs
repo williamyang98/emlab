@@ -30,6 +30,10 @@ pub struct Problem2d {
     eps_r: Vec<f64>,
     /// Per-node forcing potential (`Some(v_in)` for Dirichlet conductor nodes, `None` for free nodes).
     forcing: Vec<Option<f64>>,
+    /// Fraction of each horizontal edge `(i, j)`–`(i + 1, j)` outside metal, per node.
+    open_x: Vec<f64>,
+    /// Fraction of each vertical edge `(i, j)`–`(i, j + 1)` outside metal, per node.
+    open_y: Vec<f64>,
     outer_boundary: EdgeSpec<OuterBoundary>,
 }
 
@@ -49,6 +53,8 @@ impl Problem2d {
             coord_system,
             eps_r: vec![1.0; num_cells],
             forcing: vec![None; num_nodes],
+            open_x: vec![1.0; num_nodes],
+            open_y: vec![1.0; num_nodes],
             outer_boundary: EdgeSpec::uniform(OuterBoundary::Neumann),
         }
     }
@@ -169,6 +175,35 @@ impl Problem2d {
         self
     }
 
+    /// Fraction of the edge `(i, j)`–`(i + 1, j)` that is outside metal (`0 < f <= 1`).
+    #[inline]
+    pub fn open_fraction_x(&self, i: usize, j: usize) -> f64 {
+        self.open_x[self.grid.node_index(i, j)]
+    }
+
+    /// Fraction of the edge `(i, j)`–`(i, j + 1)` that is outside metal (`0 < f <= 1`).
+    #[inline]
+    pub fn open_fraction_y(&self, i: usize, j: usize) -> f64 {
+        self.open_y[self.grid.node_index(i, j)]
+    }
+
+    /// Places the surface of a conductor part of the way along the edge `(i, j)`–`(i + 1, j)`, where
+    /// one end is a forcing node and the other is free. `fraction` is how much of it is outside metal.
+    ///
+    /// This is how round and slanted conductors keep their shape between the nodes.
+    pub fn set_open_fraction_x(&mut self, i: usize, j: usize, fraction: f64) -> &mut Self {
+        let idx = self.grid.node_index(i, j);
+        self.open_x[idx] = fraction;
+        self
+    }
+
+    /// Like [`Self::set_open_fraction_x`], for the edge `(i, j)`–`(i, j + 1)`.
+    pub fn set_open_fraction_y(&mut self, i: usize, j: usize, fraction: f64) -> &mut Self {
+        let idx = self.grid.node_index(i, j);
+        self.open_y[idx] = fraction;
+        self
+    }
+
     /// Effective forcing potential at node `(i, j)`, taking any [`OuterBoundary::Dirichlet`] edges
     /// into account. Explicit `forcing` takes precedence over outer-wall Dirichlet.
     #[inline]
@@ -220,6 +255,16 @@ impl Problem2d {
             }
         }
 
+        for j in 0..self.grid.my() {
+            for i in 0..self.grid.mx() {
+                for value in [self.open_fraction_x(i, j), self.open_fraction_y(i, j)] {
+                    if !(value > 0.0 && value <= 1.0) {
+                        return Err(ElectrostaticError::InvalidOpenFraction { i, j, value });
+                    }
+                }
+            }
+        }
+
         for edge in [
             self.outer_boundary.neg_x,
             self.outer_boundary.pos_x,
@@ -267,11 +312,33 @@ impl Problem2d {
     /// $w_r / \varepsilon_0$ (Cylindrical) along the horizontal edge connecting `(i, j)` to
     /// `(i + 1, j)` (`0 <= i < N_x`, `0 <= j <= N_y`).
     ///
-    /// Implements @equation(6.1.5) and @equation(6.2.2) (Cartesian) or @equation(6.2.8)
-    /// (Cylindrical), divided by $\varepsilon_0$.
+    /// Implements @equation(6.1.5) and @equation(6.2.10) (Cartesian) or @equation(6.2.12)
+    /// (Cylindrical), divided by $\varepsilon_0$. They are @equation(6.2.2) and @equation(6.2.8)
+    /// along the part of the edge that is outside metal.
     #[inline]
     pub(crate) fn flux_weight_x(&self, i: usize, j: usize) -> f64 {
-        let dx_edge = self.grid.dx()[i];
+        let (x0, x1) = (self.grid.node_x(i), self.grid.node_x(i + 1));
+        let open = self.open_fraction_x(i, j);
+        if open == 1.0 {
+            return self.weight_x_between(i, j, x0, x1);
+        }
+        let length = open * (x1 - x0);
+        if self.forcing_at(i, j).is_some() {
+            self.weight_x_between(i, j, x1 - length, x1)
+        } else {
+            self.weight_x_between(i, j, x0, x0 + length)
+        }
+    }
+
+    /// [`Self::flux_weight_x`] for a ghost node mirrored across the outer boundary, which no
+    /// conductor surface inside the domain shortens.
+    #[inline]
+    pub(crate) fn ghost_weight_x(&self, i: usize, j: usize) -> f64 {
+        self.weight_x_between(i, j, self.grid.node_x(i), self.grid.node_x(i + 1))
+    }
+
+    /// Flux weight of the edge `(i, j)`–`(i + 1, j)` if it only ran from `x0` to `x1`.
+    fn weight_x_between(&self, i: usize, j: usize, x0: f64, x1: f64) -> f64 {
         let dy = self.grid.dy();
         let ny = self.grid.ny();
 
@@ -283,12 +350,12 @@ impl Problem2d {
             eps_dy += 0.5 * dy[j - 1] * self.cell_eps_r(i, j - 1);
         }
 
-        let base = eps_dy / dx_edge;
+        let base = eps_dy / (x1 - x0);
         match self.coord_system {
             CoordSystem2d::Cartesian => base,
             CoordSystem2d::Cylindrical => {
                 // Circumference 2 * pi * r_{i+1/2} at radial face midpoint: @equation(6.2.8)
-                let r_mid = 0.5 * (self.grid.node_x(i) + self.grid.node_x(i + 1));
+                let r_mid = 0.5 * (x0 + x1);
                 2.0 * PI * r_mid * base
             }
         }
@@ -298,10 +365,18 @@ impl Problem2d {
     /// $w_z / \varepsilon_0$ (Cylindrical) along the vertical edge connecting `(i, j)` to
     /// `(i, j + 1)` (`0 <= i <= N_x`, `0 <= j < N_y`).
     ///
-    /// Implements @equation(6.1.6) and @equation(6.2.3) (Cartesian) or @equation(6.2.9)
-    /// (Cylindrical), divided by $\varepsilon_0$.
+    /// Implements @equation(6.1.6) and @equation(6.2.11) (Cartesian) or @equation(6.2.13)
+    /// (Cylindrical), divided by $\varepsilon_0$. They are @equation(6.2.3) and @equation(6.2.9)
+    /// along the part of the edge that is outside metal.
     #[inline]
     pub(crate) fn flux_weight_y(&self, i: usize, j: usize) -> f64 {
+        self.ghost_weight_y(i, j) / self.open_fraction_y(i, j)
+    }
+
+    /// [`Self::flux_weight_y`] for a ghost node mirrored across the outer boundary, which no
+    /// conductor surface inside the domain shortens.
+    #[inline]
+    pub(crate) fn ghost_weight_y(&self, i: usize, j: usize) -> f64 {
         let dy_edge = self.grid.dy()[j];
         let dx = self.grid.dx();
         let nx = self.grid.nx();

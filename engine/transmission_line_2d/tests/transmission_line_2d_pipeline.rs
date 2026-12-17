@@ -385,3 +385,26 @@ fn a_changed_scene_solves_alike_here_and_in_the_background() {
     let error = pair.prepare_meshed(cfg.mesh().unwrap()).err().unwrap();
     assert_eq!(error, "the scene has no net 'sig_p'");
 }
+
+#[test]
+fn presets_are_accurate_at_their_own_resolution() {
+    use TransmissionLine2dConfig as Config;
+    for preset in [
+        Config::microstrip_50ohm_fr4(),
+        Config::microstrip_trapezoid_50ohm_fr4(),
+        Config::diff_microstrip_100ohm_fr4(),
+        Config::stripline_50ohm_fr4(),
+        Config::diff_stripline_100ohm_fr4(),
+        Config::gcpw_50ohm_fr4(),
+    ] {
+        let impedance = |config: &Config| {
+            let modes = run_sync(config).unwrap().modes();
+            modes.single.or(modes.differential()).unwrap().z0_ohms
+        };
+        let mut fine = preset.clone();
+        fine.resolution_m *= 0.25;
+        fine.max_cell_m *= 0.5;
+        let error = impedance(&preset) / impedance(&fine) - 1.0;
+        assert!(error.abs() < 0.004, "{}: {:.2}% off a fine grid", preset.label, error * 100.0);
+    }
+}

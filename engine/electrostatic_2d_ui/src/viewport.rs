@@ -1166,6 +1166,9 @@ fn draw_meshed_geometry(
     let nx = grid.nx();
     let ny = grid.ny();
 
+    // An exact mesh, for the reason in `draw_scalar_field`
+    let mut cells = egui::Mesh::default();
+
     // Rasterised dielectric cells
     if show_dielectric_cells {
         let use_material = dielectric_color_mode == DielectricColorMode::Material && scene.is_some();
@@ -1211,7 +1214,7 @@ fn draw_meshed_geometry(
                     Pos2::new(to_screen(x1, 0.0).x, sy1),
                 );
                 if r1.right() >= clip.left() && r1.left() <= clip.right() {
-                    painter.rect_filled(r1, 0.0, color);
+                    cells.add_colored_rect(r1, color);
                 }
                 if mirror {
                     let r2 = Rect::from_min_max(
@@ -1219,12 +1222,14 @@ fn draw_meshed_geometry(
                         Pos2::new(to_screen(-x0, 0.0).x, sy1),
                     );
                     if r2.right() >= clip.left() && r2.left() <= clip.right() {
-                        painter.rect_filled(r2, 0.0, color);
+                        cells.add_colored_rect(r2, color);
                     }
                 }
             }
         }
     }
+
+    painter.add(cells);
 
     // Rasterised copper / conductor cells and edges
     if show_conductor_cells {
@@ -1256,6 +1261,9 @@ fn draw_conductors(
         ui::with_alpha(c, alpha)
     };
 
+    // An exact mesh, for the reason in `draw_scalar_field`
+    let mut cells = egui::Mesh::default();
+
     // 1. Filled conductor cells (all 4 corner nodes belong to the same net)
     for j in 0..ny {
         let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
@@ -1281,7 +1289,7 @@ fn draw_conductors(
                     Pos2::new(to_screen(x1, 0.0).x, sy1),
                 );
                 if r1.right() >= clip.left() && r1.left() <= clip.right() {
-                    painter.rect_filled(r1, 0.0, c);
+                    cells.add_colored_rect(r1, c);
                 }
                 if mirror {
                     let r2 = Rect::from_min_max(
@@ -1289,12 +1297,14 @@ fn draw_conductors(
                         Pos2::new(to_screen(-x0, 0.0).x, sy1),
                     );
                     if r2.right() >= clip.left() && r2.left() <= clip.right() {
-                        painter.rect_filled(r2, 0.0, c);
+                        cells.add_colored_rect(r2, c);
                     }
                 }
             }
         }
     }
+
+    painter.add(cells);
 
     // 2. Thin / boundary conductor segments (horizontal + vertical) and isolated nodes
     for net_idx in 0..discrete.num_nets() {
@@ -1432,6 +1442,8 @@ fn draw_scalar_field(
     let span = (v_max - v_min).max(1e-18);
     let abs_max = v_min.abs().max(v_max.abs()).max(1e-18);
 
+    // One exact mesh: `rect_filled` rounds to pixels, which drops cells thinner than one
+    let mut cells = egui::Mesh::default();
     for j in 0..ny {
         let sy0 = to_screen(0.0, grid.node_y(j + 1)).y;
         let sy1 = to_screen(0.0, grid.node_y(j)).y;
@@ -1467,7 +1479,7 @@ fn draw_scalar_field(
                 Pos2::new(to_screen(x1, 0.0).x, sy1),
             );
             if r1.right() >= clip.left() && r1.left() <= clip.right() {
-                painter.rect_filled(r1, 0.0, c);
+                cells.add_colored_rect(r1, c);
             }
             if mirror {
                 let r2 = Rect::from_min_max(
@@ -1475,16 +1487,37 @@ fn draw_scalar_field(
                     Pos2::new(to_screen(-x0, 0.0).x, sy1),
                 );
                 if r2.right() >= clip.left() && r2.left() <= clip.right() {
-                    painter.rect_filled(r2, 0.0, c);
+                    cells.add_colored_rect(r2, c);
                 }
             }
         }
     }
+    painter.add(cells);
 }
 
 // =============================================================================
 // Layer 4: Electric Field Vectors (Quiver arrows with arrowheads)
 // =============================================================================
+
+/// The cells along one axis, between the grid `lines`, that get an arrow. There are about `density` of
+/// them, closer together where the cells are small, but never so close that the arrows overlap.
+fn arrow_cells(lines: &[f64], density: usize) -> Vec<usize> {
+    let (Some(first), Some(last)) = (lines.first(), lines.last()) else {
+        return Vec::new();
+    };
+    let min_gap = (last - first) / (6 * density) as f64;
+    let mut previous = f64::NEG_INFINITY;
+    let mut cells = Vec::new();
+    for (k, line) in lines.windows(2).enumerate() {
+        let center = 0.5 * (line[0] + line[1]);
+        if center - previous >= min_gap {
+            cells.push(k);
+            previous = center;
+        }
+    }
+    let step = (cells.len() / density).max(1);
+    cells.into_iter().step_by(step).collect()
+}
 
 #[allow(clippy::too_many_arguments)]
 fn draw_e_vectors(
@@ -1500,14 +1533,12 @@ fn draw_e_vectors(
     to_screen: &impl Fn(f64, f64) -> Pos2,
 ) {
     let grid = sol.grid();
-    let nx = grid.nx();
-    let ny = grid.ny();
-    let step_x = (nx / density.max(4)).max(1);
-    let step_y = (ny / density.max(4)).max(1);
+    let columns = arrow_cells(grid.x_lines(), density.max(4));
+    let rows = arrow_cells(grid.y_lines(), density.max(4));
 
     let mut max_e = 0.0_f64;
-    for j in (0..ny).step_by(step_y) {
-        for i in (0..nx).step_by(step_x) {
+    for &j in &rows {
+        for &i in &columns {
             let ex = 0.5 * (sol.ex(i, j) + sol.ex(i, j + 1));
             let ey = 0.5 * (sol.ey(i, j) + sol.ey(i + 1, j));
             max_e = max_e.max(ex.hypot(ey));
@@ -1520,8 +1551,8 @@ fn draw_e_vectors(
     let alpha = (opacity * 225.0).round().clamp(0.0, 255.0) as u8;
     let base_ink = ui::with_alpha(vp.text, alpha);
 
-    for j in (0..ny).step_by(step_y) {
-        for i in (0..nx).step_by(step_x) {
+    for &j in &rows {
+        for &i in &columns {
             let ex = 0.5 * (sol.ex(i, j) + sol.ex(i, j + 1));
             let ey = 0.5 * (sol.ey(i, j) + sol.ey(i + 1, j));
             let mag = ex.hypot(ey);
@@ -1820,6 +1851,21 @@ fn net_color(idx: usize) -> Color32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn arrows_follow_the_cells_without_crowding_where_they_are_tiny() {
+        let uniform: Vec<f64> = (0..=180).map(f64::from).collect();
+        let cells = arrow_cells(&uniform, 18);
+        assert!((18..=36).contains(&cells.len()), "{cells:?}");
+
+        // 100 tiny cells in the middle of 20 wide ones
+        let mut lines: Vec<f64> = (0..=10).map(f64::from).collect();
+        lines.extend((1..=100).map(|k| 10.0 + 1e-3 * f64::from(k)));
+        lines.extend((1..=10).map(|k| 10.1 + f64::from(k)));
+        let cells = arrow_cells(&lines, 18);
+        let tiny = cells.iter().filter(|&&k| (10..110).contains(&k)).count();
+        assert!(tiny <= 1 && cells.len() >= 18, "{cells:?}");
+    }
 
     #[test]
     fn default_layer_stack_separates_meshed_geometry_and_mesh() {

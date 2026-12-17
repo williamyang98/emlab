@@ -105,23 +105,23 @@ fn neighbours(
     let pos_x = if i < nx {
         Some((Some((i + 1, j)), problem.flux_weight_x(i, j)))
     } else {
-        ghost(bounds.pos_x, problem.flux_weight_x(nx - 1, j))
+        ghost(bounds.pos_x, problem.ghost_weight_x(nx - 1, j))
     };
     let neg_x = if i > 0 {
         Some((Some((i - 1, j)), problem.flux_weight_x(i - 1, j)))
     } else {
-        ghost(bounds.neg_x, problem.flux_weight_x(0, j))
+        ghost(bounds.neg_x, problem.ghost_weight_x(0, j))
     };
     // @equation(6.2.3), @equation(6.2.9)
     let pos_y = if j < ny {
         Some((Some((i, j + 1)), problem.flux_weight_y(i, j)))
     } else {
-        ghost(bounds.pos_y, problem.flux_weight_y(i, ny - 1))
+        ghost(bounds.pos_y, problem.ghost_weight_y(i, ny - 1))
     };
     let neg_y = if j > 0 {
         Some((Some((i, j - 1)), problem.flux_weight_y(i, j - 1)))
     } else {
-        ghost(bounds.neg_y, problem.flux_weight_y(i, 0))
+        ghost(bounds.neg_y, problem.ghost_weight_y(i, 0))
     };
     [pos_x, neg_x, pos_y, neg_y].into_iter().flatten()
 }

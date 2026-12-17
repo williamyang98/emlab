@@ -22,7 +22,7 @@ fn single_ended_antipad_matches_exact_coax_formula() {
 
     let rel_err = ((z0 - ref_z0) / ref_z0).abs();
     assert!(
-        rel_err < 0.05,
+        rel_err < 0.002,
         "coax antipad Z0={z0:.2} ohm vs exact {ref_z0:.2} ohm ({:.1}% err)",
         rel_err * 100.0
     );
@@ -42,7 +42,7 @@ fn single_ended_stitching_cage_matches_2d_bem() {
 
     let rel_err = ((z0 - ref_z0) / ref_z0).abs();
     assert!(
-        rel_err < 0.06,
+        rel_err < 0.002,
         "stitched cage Z0={z0:.2} ohm vs 2D BEM {ref_z0:.2} ohm ({:.1}% err)",
         rel_err * 100.0
     );
@@ -64,7 +64,7 @@ fn differential_two_arc_cage_matches_2d_bem() {
     assert!(z_odd < z_even, "expected Z_odd ({z_odd}) < Z_even ({z_even})");
     let rel_err = ((z_diff - ref_d.z_diff_ohms) / ref_d.z_diff_ohms).abs();
     assert!(
-        rel_err < 0.07,
+        rel_err < 0.002,
         "diff cage Z_diff={z_diff:.2} ohm vs 2D BEM {:.2} ohm ({:.1}% err)",
         ref_d.z_diff_ohms,
         rel_err * 100.0
@@ -85,7 +85,7 @@ fn differential_unstitched_pair_matches_2d_bem() {
 
     let rel_err = ((z_diff - ref_d.z_diff_ohms) / ref_d.z_diff_ohms).abs();
     assert!(
-        rel_err < 0.08,
+        rel_err < 0.005,
         "unstitched diff Z_diff={z_diff:.2} ohm vs 2D BEM {:.2} ohm ({:.1}% err)",
         ref_d.z_diff_ohms,
         rel_err * 100.0

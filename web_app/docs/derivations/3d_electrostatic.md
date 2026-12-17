@@ -160,6 +160,31 @@ w_z^{i,j+\frac{1}{2}} &= \frac{\pi\!\left((r^{i+\frac{1}{2}})^2 - (r^i)^2\right)
 $$
 At the symmetry axis $r^0 = 0$, the inner radial face has zero circumference ($2\pi \cdot 0 = 0$) so $\frac{\partial V}{\partial r} = 0$ holds automatically with no $1/r$ singularity, and the axial face reduces to the solid disk area $\pi (r^{\frac{1}{2}})^2$. Evaluating the flux operator at conductor nodes yields the total 3D charge $Q$ ($\mathrm{C}$) directly.
 
+### Conductor surfaces between the nodes
+A conductor fixes the voltage of every node inside it. The surface of a round or slanted conductor mostly falls between two nodes, though, and treating it as if it ran through the free one or the metal one turns it into a staircase. That makes a conductor smaller than it is, which put the impedance of round vias 1–4% too high.
+
+Where an edge joins a free node to a node in metal, let $\theta$ be the fraction of the edge that is outside metal, $0 < \theta \le 1$. The voltage drops over that part only, so the weight of the edge is $1/\theta$ times as large:
+$$
+\begin{align}
+w_x^{i+\frac{1}{2},j} &= \bar{\varepsilon}_x^{i+\frac{1}{2},j}\frac{\Delta y^j}{\theta_x^{i+\frac{1}{2},j}\Delta x^{i+\frac{1}{2}}} \tag{6.2.10} \\
+w_y^{i,j+\frac{1}{2}} &= \bar{\varepsilon}_y^{i,j+\frac{1}{2}}\frac{\Delta x^i}{\theta_y^{i,j+\frac{1}{2}}\Delta y^{j+\frac{1}{2}}} \tag{6.2.11} \\
+\end{align}
+$$
+
+In cylindrical coordinates the radial face also moves to the middle of the open part, $r_o^{i+\frac{1}{2}}$, which matches the flux of a coaxial line to second order:
+$$
+\begin{align}
+w_r^{i+\frac{1}{2},j} &= 2\pi r_o^{i+\frac{1}{2}} \bar{\varepsilon}_r^{i+\frac{1}{2},j}\frac{\Delta z^j}{\theta_x^{i+\frac{1}{2},j}\Delta r^{i+\frac{1}{2}}} \tag{6.2.12} \\
+w_z^{i,j+\frac{1}{2}} &= \frac{\pi\!\left((r^{i+\frac{1}{2}})^2 - (r^i)^2\right)\varepsilon^{i+\frac{1}{2},j+\frac{1}{2}} + \pi\!\left((r^i)^2 - (r^{i-\frac{1}{2}})^2\right)\varepsilon^{i-\frac{1}{2},j+\frac{1}{2}}}{\theta_y^{i,j+\frac{1}{2}}\Delta z^{j+\frac{1}{2}}} \tag{6.2.13} \\
+\end{align}
+$$
+
+Only edges to a forcing node change, so the matrix keeps its structure and stays symmetric once those voltages move to the right-hand side. The charge on a conductor and the field energy use the same weights, so they still agree exactly. The electric field on a cut edge is the voltage difference over $\theta\Delta x$.
+
+A gap or a piece of metal thinner than a cell can still fall between the nodes, and needs a finer grid.
+
+Cut edges don't help at the sharp corners of a trace or pad, where the field peaks. `Mesher2d::corner_cell` puts small cells there instead.
+
 ## Matrix form
 Using the voltage equation we can express the electrostatic problem in the form $A \mathbf{v} = \mathbf{b}$.
 

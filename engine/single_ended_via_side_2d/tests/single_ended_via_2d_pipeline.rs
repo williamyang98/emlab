@@ -152,3 +152,16 @@ fn via_rejects_invalid_stackup_and_preserves_scene_geometry() {
     assert!(edited.validate().is_ok());
     assert!(edited.build().is_ok());
 }
+
+#[test]
+fn presets_are_accurate_at_their_own_resolution() {
+    use SingleEndedVia2dConfig as Config;
+    for preset in [Config::standard_3layer_fr4(), Config::standard_4layer_fr4()] {
+        let mut fine = preset.clone();
+        fine.resolution_m *= 0.25;
+        fine.max_cell_m *= 0.5;
+        let capacitance = |config| run_sync(config).unwrap().capacitance_f;
+        let error = capacitance(&preset) / capacitance(&fine) - 1.0;
+        assert!(error.abs() < 0.004, "{}: {:.2}% off a fine grid", preset.label, error * 100.0);
+    }
+}

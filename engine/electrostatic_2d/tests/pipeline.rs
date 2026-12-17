@@ -1,8 +1,8 @@
 use std::f64::consts::PI;
 
 use electrostatic_2d::{
-    Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, Grid2d, Material2d, Mesher2d, Problem2d,
-    SceneSolver, Shape2d, solve, solve_tem,
+    Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, ElectrostaticError, Grid2d, Material2d,
+    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, solve, solve_tem,
 };
 use rf_math::LineMode;
 
@@ -239,4 +239,120 @@ fn pipeline_differential_via_top_cross_section_cartesian() {
     let l_diff = 2.0 * (tem.inductance(0, 0) - tem.inductance(0, 1));
     assert!(relative(differential.capacitance_f_per_m(), 0.5 * (c00 - c01)) < 1e-9);
     assert!(relative(differential.inductance_h_per_m(), l_diff) < 1e-9);
+}
+
+/// Meshes `scene` and solves it with `net` at 1 V and the others grounded. Returns the field and the
+/// capacitance of `net` over epsilon_0, after checking that its charge and the energy agree on it.
+fn solve_at_1v(scene: &ContinuousScene2d, mesher: &Mesher2d, net: NetId) -> (Solution2d, f64) {
+    let (discrete, _) = mesher.mesh(scene).unwrap();
+    let solution = SceneSolver::new(discrete.clone()).unwrap().solve_nets(&[(net, 1.0)]).unwrap();
+    let c_charge = solution.conductor_charge(discrete.net_nodes(net).iter().copied());
+    let c_energy = 2.0 * solution.field_energy();
+    assert!(((c_charge - c_energy) / c_charge).abs() < 1e-10, "C={c_charge} vs energy {c_energy}");
+    (solution, c_charge / EPSILON_0)
+}
+
+/// A grounded block with the hole `outer`, and the conductor `inner` in it.
+fn coax(outer: Shape2d, inner: Shape2d) -> (ContinuousScene2d, NetId) {
+    let mut scene = ContinuousScene2d::cartesian();
+    let (gnd, sig) = (scene.add_net("gnd"), scene.add_net("sig"));
+    scene.add_conductor(gnd, Shape2d::rect([-1.6e-3, -1.6e-3], [1.6e-3, 1.6e-3]));
+    scene.remove_conductor(gnd, outer);
+    scene.add_conductor(sig, inner);
+    (scene, sig)
+}
+
+#[test]
+fn round_conductors_keep_their_shape_between_the_nodes() {
+    let (a, b) = (0.31e-3_f64, 1.07e-3_f64);
+    let (scene, sig) = coax(Shape2d::circle([0.0, 0.0], b), Shape2d::circle([0.0, 0.0], a));
+    let exact = 2.0 * PI / (b / a).ln();
+
+    // Only 4 cells across the radius of the inner conductor, then twice and four times as many
+    let errors = [80e-6, 40e-6, 20e-6].map(|cell| {
+        let (_, c) = solve_at_1v(&scene, &Mesher2d::new().max_cell(cell), sig);
+        ((c - exact) / exact).abs()
+    });
+    assert!(errors[0] < 1e-2, "{errors:?}");
+    assert!(errors[2] < 1e-3, "{errors:?}");
+    let order = (errors[0] / errors[2]).log2() / 2.0;
+    assert!(order > 1.5, "expected about O(h^2), got order {order:.2} from {errors:?}");
+}
+
+#[test]
+fn slanted_conductors_solve_like_straight_ones() {
+    let square = |half: f64, degrees: f64| {
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let corners = [[-half, -half], [half, -half], [half, half], [-half, half]];
+        Shape2d::polygon(corners.map(|[x, y]| [cos * x - sin * y, sin * x + cos * y]).to_vec())
+    };
+    // Square coax with sides 2:1, from its exact conformal map
+    let exact = 10.23409;
+    let mesher = Mesher2d::new().max_cell(25e-6);
+    for degrees in [0.0, 20.0, 45.0] {
+        let (scene, sig) = coax(square(1e-3, degrees), square(0.5e-3, degrees));
+        let error = |mesher: &Mesher2d| (solve_at_1v(&scene, mesher, sig).1 - exact).abs() / exact;
+        let plain = error(&mesher);
+        let refined = error(&mesher.clone().corner_cell(3e-6));
+        assert!(plain < 4e-3, "{degrees} degrees: error {plain}");
+        assert!(refined < 0.4 * plain, "{degrees} degrees: {refined} with fine corners, {plain} without");
+    }
+}
+
+#[test]
+fn cylindrical_surfaces_between_the_nodes_match_exact_coax() {
+    // Neither radius is on a grid line
+    let (a, b, height) = (0.333e-3_f64, 1.217e-3_f64, 0.4e-3_f64);
+    let mut scene = ContinuousScene2d::cylindrical();
+    let (gnd, via) = (scene.add_net("gnd"), scene.add_net("via"));
+    scene.add_conductor(via, Shape2d::rect([0.0, 0.0], [a, height]));
+    scene.add_conductor(gnd, Shape2d::rect([b, 0.0], [1.5e-3, height]));
+    let grid = Grid2d::uniform_at([0.0, 0.0], 30, 4, 50e-6, 100e-6).unwrap();
+    let (discrete, _) = Mesher2d::new().mesh_onto(&scene, grid).unwrap();
+
+    // The surface of the via is 0.66 of the way from node 6 to node 7
+    assert!((discrete.open_fraction_x(6, 2) - 0.34).abs() < 1e-6);
+    assert_eq!(discrete.open_fraction_x(10, 2), 1.0);
+    assert_eq!(discrete.open_fraction_y(6, 2), 1.0);
+
+    let solution = SceneSolver::new(discrete.clone()).unwrap().solve_nets(&[(via, 1.0)]).unwrap();
+    let c = solution.conductor_charge(discrete.net_nodes(via).iter().copied());
+    let exact = 2.0 * PI * EPSILON_0 * height / (b / a).ln();
+    assert!(((c - exact) / exact).abs() < 1e-3, "C={c}, exact={exact}");
+
+    // The field from the surface to the first free node, which is not V / (cell width)
+    let field = solution.ex(6, 2);
+    let exact = 1.0 / (0.5 * (a + 0.35e-3) * (b / a).ln());
+    assert!(((field - exact) / exact).abs() < 1e-2, "E={field}, exact={exact}");
+}
+
+#[test]
+fn corner_cells_only_refine_sharp_outer_corners() {
+    let fine = 2e-6;
+    let widths_at = |scene: &ContinuousScene2d, x: f64| {
+        let mesher = Mesher2d::new().max_cell(0.1e-3).padding(0.5e-3).corner_cell(fine);
+        let (discrete, _) = mesher.mesh(scene).unwrap();
+        let grid = discrete.grid();
+        let k = grid.x_lines().iter().position(|line| (line - x).abs() < 1e-9).unwrap();
+        grid.dx()[k - 1].max(grid.dx()[k])
+    };
+    // Two flush blocks: the line where they meet is no corner, but the end of the second is one
+    let mut scene = ContinuousScene2d::cartesian();
+    let net = scene.add_net("sig");
+    scene.add_conductor(net, Shape2d::rect([0.0, 0.0], [0.4e-3, 0.2e-3]));
+    scene.add_conductor(net, Shape2d::rect([0.4e-3, 0.0], [0.9e-3, 0.2e-3]));
+    assert!(widths_at(&scene, 0.9e-3) <= fine * 1.001);
+    assert!(widths_at(&scene, 0.4e-3) > 10.0 * fine);
+
+    // A circle has none, and neither does a dielectric
+    let mut round = ContinuousScene2d::cartesian();
+    let net = round.add_net("sig");
+    round.add_conductor(net, Shape2d::circle([0.0, 0.0], 0.3e-3));
+    let fr4 = Material2d::dielectric("FR-4", 4.4, [0.2, 0.5, 0.2, 0.5]);
+    round.add_dielectric(fr4, Shape2d::rect([0.5e-3, 0.0], [1.0e-3, 0.2e-3]));
+    assert!(widths_at(&round, 0.3e-3) > 10.0 * fine);
+    assert!(widths_at(&round, 0.5e-3) > 10.0 * fine);
+
+    let bad = Mesher2d::new().corner_cell(0.0).mesh(&scene);
+    assert!(matches!(bad, Err(ElectrostaticError::Meshing(_))));
 }

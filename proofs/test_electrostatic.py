@@ -9,6 +9,8 @@ Verifies:
    - Edge-averaged permittivity reduces identically to eps_0 for uniform media.
    - Zero row-sum / weak diagonal dominance for 3D and 2D free-node rows.
    - Damped Jacobi residual update is algebraically identical to standard damped Jacobi.
+   - Cut-edge weights give the exact flux of a linear potential, and equal the plain ones uncut.
+   - The cylindrical cut-edge weight gives the flux of a coaxial line to O(h^2).
 2. High-precision (90-digit mpmath) O(h^2) spatial convergence of:
    - 3D inhomogeneous discrete Gauss's law div(eps * grad(V)) + rho = 0.
    - 2D inhomogeneous discrete Gauss's law with cell-centered permittivity
@@ -165,6 +167,37 @@ def test_symbolic_identities() -> list[str]:
     jacobi_diff = sp.simplify(es.jacobi_standard - es.jacobi_residual)
     assert jacobi_diff == 0, f"Jacobi residual equivalence failed: {jacobi_diff}"
     lines.append("PASS damped Jacobi residual update matches standard damped Jacobi identically")
+
+    # 1f. Cut edges: V = g * x between a free node and the surface, theta * dx away at V_s
+    i, j, HALF = grid.i, grid.j, grid.HALF
+    theta = sp.Symbol("theta", positive=True)
+    gradient = sp.Symbol("g")
+    theta_x, theta_y = es.theta_x_sym.subs(i, i + HALF), es.theta_y_sym.subs(j, j + HALF)
+    for weight, cut, theta_sym, spacing, face in (
+        (es.w_x_expr, es.w_x_cut_expr, theta_x, grid.dx.subs(i, i + HALF),
+         es.eps_bar_2d_x_sym.subs(i, i + HALF) * grid.dy),
+        (es.w_y_expr, es.w_y_cut_expr, theta_y, grid.dy.subs(j, j + HALF),
+         es.eps_bar_2d_y_sym.subs(j, j + HALF) * grid.dx),
+    ):
+        flux = cut.subs(theta_sym, theta) * gradient * theta * spacing
+        assert sp.simplify(flux - face * gradient) == 0, f"cut edge flux of a linear V: {flux}"
+        assert sp.simplify(cut.subs(theta_sym, 1) - weight) == 0, "an uncut edge changed its weight"
+    r_mid = es.r_i.subs(i, i + HALF)
+    uncut = {theta_x: 1, theta_y: 1, es.r_open.subs(i, i + HALF): r_mid}
+    assert sp.simplify(es.w_r_cut_expr.subs(uncut) - es.w_r_expr) == 0, "uncut w_r changed"
+    assert sp.simplify(es.w_z_cut_expr.subs(uncut) - es.w_z_expr) == 0, "uncut w_z changed"
+    lines.append("PASS cut-edge weights are exact for a linear potential and reduce to the uncut ones")
+
+    # 1g. Between radii a and a * (1 + u), a coaxial line has flux 2*pi*eps*dz / ln(1 + u) per volt
+    a, u = sp.symbols("a u", positive=True)
+    coax = 2 * sp.pi * es.eps_bar_cyl_r_sym.subs(i, i + HALF) * es.dz_j / sp.log(1 + u)
+    cut_r = es.w_r_cut_expr.subs({
+        es.r_open.subs(i, i + HALF): a * (1 + u / 2),
+        es.dr.subs(i, i + HALF): a * u / theta_x,
+    })
+    series = sp.series(sp.cancel(cut_r / coax), u, 0, 3).removeO()
+    assert sp.simplify(series - (1 + u**2 / 12)) == 0, f"cylindrical cut edge: {series}"
+    lines.append("PASS the cylindrical cut-edge weight matches a coaxial line to O(h^2)")
 
     return lines
 
