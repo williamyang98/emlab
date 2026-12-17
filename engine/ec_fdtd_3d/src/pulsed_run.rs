@@ -12,6 +12,9 @@ use crate::{
 /// What drives and what records one run of a [`Simulation`]. It does not own the simulation, so
 /// the caller can also render it, stream its fields or step it some other way.
 pub trait PulsedRun {
+    /// What the probes' samples are turned into.
+    type Results;
+
     fn sources(&self) -> &[SourceHandle];
 
     /// Drive of `sources()[source_idx]` during `step`: zero after the pulse.
@@ -22,6 +25,9 @@ pub trait PulsedRun {
 
     /// Steps for the response to die down.
     fn total_steps(&self) -> usize;
+
+    /// The results after `steps_completed` steps, from the samples that have been read back.
+    fn results(&self, steps_completed: usize) -> Self::Results;
 
     /// Queues `steps` steps from wherever `sim` is, with their source updates and probe samples,
     /// and submits them. Blocks while the probes' readback rings are full; where that is not

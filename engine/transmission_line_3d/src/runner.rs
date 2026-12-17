@@ -5,12 +5,12 @@
 
 use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, LinePortId, MeshReport, SceneId, SourceId,
-    probes::{PortProbe, ProbeHandle, ProbeTicket},
+    probes::{PortProbe, ProbeHandle},
     pulsed_run::{PulsedRun, run_to_completion},
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuContext, GpuError, GpuStream, primitives::Axis3D};
+use gpu_common::{GpuContext, GpuStream, primitives::Axis3D};
 use rf_math::{C0_SI, bipolar_gaussian_pulse_timed, gaussian_pulse_steps, recommended_gaussian_pulse};
 
 use crate::{
@@ -67,6 +67,8 @@ pub struct TransmissionLineProbeSet {
 }
 
 impl PulsedRun for TransmissionLineProbeSet {
+    type Results = TransmissionLineResults;
+
     fn sources(&self) -> &[SourceHandle] {
         &self.sources
     }
@@ -108,10 +110,8 @@ impl PulsedRun for TransmissionLineProbeSet {
     fn total_steps(&self) -> usize {
         self.total_steps
     }
-}
 
-impl TransmissionLineProbeSet {
-    pub fn results(&self, steps_completed: usize) -> TransmissionLineResults {
+    fn results(&self, steps_completed: usize) -> TransmissionLineResults {
         match &self.ports {
             BakedLinePorts::SingleEnded { port1, port2 } => {
                 let (v1, i1) = port1.extract_vi_from_history();
@@ -370,16 +370,6 @@ impl TransmissionLineSimulation {
     /// [`PulsedRun::step`].
     pub fn step(&mut self, steps: usize) -> Result<(), String> {
         self.handles.step(&mut self.sim, steps)
-    }
-
-    /// [`PulsedRun::step_nonblocking`].
-    pub fn step_nonblocking(&mut self, max_steps: usize) -> Result<usize, String> {
-        self.handles.step_nonblocking(&mut self.sim, max_steps)
-    }
-
-    /// [`PulsedRun::flush_probes`].
-    pub fn flush_probes_nonblocking(&mut self) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
-        self.handles.flush_probes(&mut self.sim)
     }
 
     /// [`PulsedRun::reset`].

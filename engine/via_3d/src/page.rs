@@ -19,9 +19,9 @@ mod tdr_view;
 
 use std::sync::Arc;
 
-use ec_fdtd_3d::{grid::FieldData, probes::ProbeTicket};
+use ec_fdtd_3d::{PulsedRun as _, grid::FieldData};
 use egui_extras::{Size, StripBuilder};
-use gpu_common::{GpuContext, GpuError, PollMode};
+use gpu_common::{GpuContext, PollMode};
 use pcb_stackup::LengthUnit;
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use visualiser_ui::{
@@ -30,6 +30,7 @@ use visualiser_ui::{
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     plot_panel::PolarPlotState,
+    pulsed_driver::{PulsedBake, PulsedDriver},
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{
         self, Action, Actions, Dock, MetricRow, PlotItem, TabId, TabSpec, ViewId, ViewSpec, icons,
@@ -38,7 +39,8 @@ use visualiser_ui::{
 };
 
 use crate::{
-    StitchingCage, TraceWidth, ViaConfig, ViaResults, ViaSearchParam, ViaSimulation, ViaTopology,
+    StitchingCage, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
+    ViaTopology,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     s11_limit_ghz,
 };
@@ -61,25 +63,25 @@ pub const LIVE_SUMMARY_TAB: TabId = TabId("via_3d:live_summary");
 /// Ring-down threshold matching the coaxial-via scenario check (2% of peak).
 const RING_DOWN_PCT: f64 = 2.0;
 
-struct BuiltVia {
-    runner: ViaSimulation,
-    geometry: Arc<SceneGeometry>,
-    overlay: SceneOverlay,
-}
-
-fn build_via_sim(ctx: &GpuContext, config: &ViaConfig) -> Result<BuiltVia, String> {
+fn bake(ctx: &GpuContext, config: &ViaConfig) -> Result<PulsedBake<ViaProbeSet>, String> {
     let stream = ctx.stream(Some("via_3d_page"));
-    let (runner, scene, discrete, report) = ViaSimulation::from_config(stream, config.clone())?;
-    let overlay = SceneOverlay::from_simulation(runner.sim());
-    let geometry = Arc::new(SceneGeometry {
-        scene,
-        discrete,
-        report,
-    });
-    Ok(BuiltVia {
-        runner,
-        geometry,
-        overlay,
+    let (simulation, scene, discrete, report) = ViaSimulation::from_config(stream, config.clone())?;
+    let (sim, run) = simulation.into_parts();
+    let mode = if config.stitching.is_some() {
+        "Coaxial Via"
+    } else {
+        "Unstitched Via"
+    };
+    Ok(PulsedBake {
+        title: format!("3D {mode} ({})", config.label()),
+        z_slice: run.core_z_mid,
+        sim,
+        run,
+        geometry: SceneGeometry {
+            scene,
+            discrete,
+            report,
+        },
     })
 }
 
@@ -123,25 +125,11 @@ fn readout_rows_ui(ui: &mut egui::Ui, rows: &[(String, String)], estimate: bool)
 
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB vias.
 pub struct Via3dDriver {
-    ctx: GpuContext,
-    active_config: ViaConfig,
+    live: PulsedDriver<ViaProbeSet>,
     draft_config: ViaConfig,
-    runner: ViaSimulation,
-    geometry: Arc<SceneGeometry>,
-    overlay: SceneOverlay,
-    is_running: bool,
-    last_error: Option<String>,
-    pending_flush_tickets: Vec<ProbeTicket<f32>>,
-    needs_final_flush: bool,
-    last_readback_samples: usize,
-    last_readback_step: usize,
-    cached_results: ViaResults,
     tdr_view: TdrViewState,
     selected_plot_index: usize,
     polar_state: PolarPlotState,
-    grid_replaced: bool,
-    profile_runs: bool,
-    profile_session: Option<gpu_common::profiler::ProfileSession>,
 
     // Calculator UI state
     unit: LengthUnit,
@@ -168,34 +156,15 @@ impl Via3dDriver {
         config: ViaConfig,
     ) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        let BuiltVia {
-            runner,
-            geometry,
-            overlay,
-        } = build_via_sim(&ctx, &config)?;
-        let cached_results = runner.results();
+        let baked = bake(&ctx, &config)?;
         let search = SearchPanel::new(&config);
         Ok(Self {
-            ctx,
-            active_config: config.clone(),
+            // Starts paused, so users can design before they simulate.
+            live: PulsedDriver::new(ctx, baked),
             draft_config: config,
-            runner,
-            geometry,
-            overlay,
-            // Start paused so users can design & inspect top/side diagrams before running FDTD.
-            is_running: false,
-            last_error: None,
-            pending_flush_tickets: Vec::new(),
-            needs_final_flush: false,
-            last_readback_samples: 0,
-            last_readback_step: 0,
-            cached_results,
             tdr_view: TdrViewState::default(),
             selected_plot_index: 1, // Start on Reflectometer (TDR)
             polar_state: PolarPlotState::default(),
-            grid_replaced: false,
-            profile_runs: true,
-            profile_session: None,
             unit: LengthUnit::Mm,
             selected_layer: Some(0),
             show_numeric_diagrams: false,
@@ -207,15 +176,15 @@ impl Via3dDriver {
     }
 
     pub fn gpu_context(&self) -> &GpuContext {
-        &self.ctx
+        self.live.gpu_context()
     }
 
     pub fn active_config(&self) -> &ViaConfig {
-        &self.active_config
+        &self.live.run().config
     }
 
     pub fn results(&self) -> &ViaResults {
-        &self.cached_results
+        self.live.results()
     }
 
     /// Applies `next_config`, rebuilding and rebaking the FDTD grid and starting simulation.
@@ -234,32 +203,9 @@ impl Via3dDriver {
         start_running: bool,
         sync_draft: bool,
     ) {
-        match build_via_sim(&self.ctx, &next_config) {
-            Ok(BuiltVia {
-                runner,
-                geometry,
-                overlay,
-            }) => {
-                self.cached_results = runner.results();
-                self.active_config = next_config.clone();
-                if sync_draft {
-                    self.draft_config = next_config;
-                }
-                self.runner = runner;
-                self.geometry = geometry;
-                self.overlay = overlay;
-                self.pending_flush_tickets.clear();
-                self.needs_final_flush = false;
-                self.last_readback_samples = 0;
-                self.last_readback_step = 0;
-                self.last_error = None;
-                self.is_running = start_running;
-                self.grid_replaced = true;
-            }
-            Err(err) => {
-                self.last_error = Some(err);
-                self.is_running = false;
-            }
+        let baked = bake(self.live.gpu_context(), &next_config);
+        if self.live.replace(baked, start_running) && sync_draft {
+            self.draft_config = next_config;
         }
     }
 
@@ -269,19 +215,19 @@ impl Via3dDriver {
             self.search.select_param(param, &self.draft_config);
         }
         if let Err(err) = self.draft_config.validate() {
-            self.last_error = Some(err);
+            self.live.last_error = Some(err);
             return;
         }
         self.clear_inspection();
         match self.search.start(&self.draft_config) {
             Ok(config) => self.run_search_config(config),
-            Err(err) => self.last_error = Some(err),
+            Err(err) => self.live.last_error = Some(err),
         }
     }
 
     fn run_search_config(&mut self, config: ViaConfig) {
         self.rebake_with_run_state(config, true, false);
-        if let Some(err) = self.last_error.clone() {
+        if let Some(err) = self.live.last_error.clone() {
             self.search.fail(err);
         }
     }
@@ -309,126 +255,30 @@ impl Via3dDriver {
     fn stop_search(&mut self) {
         if self.optimiser.is_running() {
             self.optimiser.stop();
-            self.is_running = false;
+            self.live.halt();
         }
         if self.search.is_running() {
             self.search.stop();
-            self.is_running = false;
+            self.live.halt();
         }
     }
 
     /// Records the completed run and launches the next one, or drafts the best config.
     fn advance_search(&mut self) {
-        let results = self.cached_results.clone();
-        match self.search.record_adjusted(self.active_config.clone(), results) {
+        let results = self.live.results().clone();
+        match self.search.record_adjusted(self.active_config().clone(), results) {
             Ok(Some(next)) => self.run_search_config(next),
             Ok(None) => {
-                self.is_running = false;
+                self.live.halt();
                 if let Some(best) = self.search.best() {
                     self.draft_config = best.config.clone();
                 }
             }
             Err(err) => {
-                self.is_running = false;
-                self.last_error = Some(err);
+                self.live.halt();
+                self.live.last_error = Some(err);
             }
         }
-    }
-
-    fn recorded_samples(&self) -> usize {
-        self.runner
-            .probes()
-            .into_iter()
-            .map(|p| p.history().len())
-            .max()
-            .unwrap_or(0)
-    }
-
-    fn has_in_flight_batches(&self) -> bool {
-        self.runner
-            .probes()
-            .into_iter()
-            .any(|p| p.in_flight_batches() > 0)
-    }
-
-    fn sync_profile_session(&mut self) {
-        let active = self.profile_runs
-            && (self.is_running
-                || self.needs_final_flush
-                || !self.pending_flush_tickets.is_empty());
-        if !active {
-            self.profile_session = None;
-        } else if self.profile_session.is_none() {
-            let name = self.status().title;
-            self.profile_session = Some(gpu_common::profiler::session(name));
-        }
-    }
-
-    fn flush_probes_nonblocking(&mut self) -> bool {
-        match self.runner.flush_probes_nonblocking() {
-            Ok(tickets) => {
-                for t in tickets {
-                    if !t.is_empty() {
-                        self.pending_flush_tickets.push(t);
-                    }
-                }
-                self.needs_final_flush = false;
-                true
-            }
-            Err(GpuError::RingFull(_)) => {
-                self.runner.sim_mut().flush();
-                self.needs_final_flush = true;
-                false
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                self.needs_final_flush = false;
-                false
-            }
-        }
-    }
-
-    fn poll_readback(&mut self) -> bool {
-        self.ctx.poll_once();
-
-        let mut remaining = Vec::new();
-        for mut ticket in self.pending_flush_tickets.drain(..) {
-            if let Ok(None) = ticket.try_take() {
-                remaining.push(ticket);
-            }
-        }
-        self.pending_flush_tickets = remaining;
-
-        if self.needs_final_flush {
-            let _ = self.flush_probes_nonblocking();
-        }
-
-        let samples = self.recorded_samples();
-        let all_drained = !self.needs_final_flush
-            && self.pending_flush_tickets.is_empty()
-            && !self.has_in_flight_batches();
-        let cur_step = self.runner.sim().current_step();
-        let mut updated = false;
-
-        if samples > self.last_readback_samples
-            || (all_drained && cur_step > self.last_readback_step)
-        {
-            self.cached_results = self.runner.results();
-            self.last_readback_samples = samples;
-            self.last_readback_step = cur_step;
-            updated = true;
-        }
-
-        if all_drained && self.is_searching() && self.cached_results.complete {
-            if self.optimiser.is_running() {
-                self.advance_optimiser();
-            } else {
-                self.advance_search();
-            }
-            updated = true;
-        }
-
-        updated || !all_drained || self.is_searching()
     }
 
     fn displayed_results(&self) -> &ViaResults {
@@ -438,7 +288,7 @@ impl Via3dDriver {
         if let Some((_, point)) = self.search.inspected() {
             return &point.results;
         }
-        &self.cached_results
+        self.live.results()
     }
 
     fn build_plots(&self) -> Vec<PlotData> {
@@ -543,7 +393,7 @@ impl Via3dDriver {
 
     fn build_metrics(&self) -> Vec<MetricCheck> {
         let res = self.displayed_results();
-        let cfg = &self.active_config;
+        let cfg = self.active_config();
         let mut metrics = Vec::new();
 
         if !res.complete {
@@ -616,116 +466,54 @@ impl Via3dDriver {
 
 impl SimSource for Via3dDriver {
     fn field_data(&self) -> FieldData {
-        self.runner.sim().field_data()
+        self.live.field_data()
     }
 
     fn status(&self) -> SourceStatus {
-        let mode = if self.active_config.stitching.is_some() {
-            "Coaxial Via"
-        } else {
-            "Unstitched Via"
-        };
-        SourceStatus {
-            title: format!("3D {mode} ({})", self.active_config.label()),
-            current_step: self.runner.sim().current_step(),
-            is_running: self.is_running,
-            pml_enabled: self.runner.sim().pml().is_enabled(),
-            grid_size: self.runner.sim().size(),
-            can_step: true,
-            can_reset: true,
-            last_error: self.last_error.clone(),
-        }
+        self.live.status()
     }
 
     fn suggested_z_slice(&self) -> usize {
-        self.runner.core_z_mid()
+        self.live.suggested_z_slice()
     }
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
-        Some(&self.overlay)
+        self.live.scene_overlay()
     }
 
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
-        Some(self.geometry.clone())
+        self.live.scene_geometry()
     }
 
     fn set_running(&mut self, running: bool) {
-        if running {
-            self.last_error = None;
-            if self.runner.sim().current_step() >= self.runner.total_steps() {
-                self.reset();
-            }
-        }
-        self.is_running = running;
-        if !running {
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
-        }
+        self.live.set_running(running);
     }
 
     fn step(&mut self, steps: usize) {
-        if steps == 0 {
-            return;
-        }
-        self.sync_profile_session();
-
-        let target = self.runner.total_steps();
-        let cur = self.runner.sim().current_step();
-        if self.is_running && cur >= target {
-            self.is_running = false;
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
-            return;
-        }
-        let actual_steps = if self.is_running {
-            steps.min(target - cur)
-        } else {
-            steps
-        };
-
-        let result = if self.is_running || cfg!(target_arch = "wasm32") {
-            self.runner.step_nonblocking(actual_steps).map(|n| {
-                if n == 0 {
-                    let _ = self.poll_readback();
-                }
-            })
-        } else {
-            self.runner.step(actual_steps)
-        };
-
-        if let Err(err) = result {
-            self.is_running = false;
-            self.search.fail(err.clone());
+        if let Err(err) = self.live.try_step(steps) {
             self.optimiser.fail(&err);
-            self.last_error = Some(err);
-            return;
-        }
-
-        if self.is_running && self.runner.sim().current_step() >= target {
-            self.is_running = false;
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
+            self.search.fail(err);
         }
     }
 
     fn reset(&mut self) {
-        self.runner.reset();
-        self.pending_flush_tickets.clear();
-        self.needs_final_flush = false;
-        self.last_readback_samples = 0;
-        self.last_readback_step = 0;
-        self.cached_results = self.runner.results();
-        self.last_error = None;
-        self.is_running = true;
+        self.live.reset();
     }
 
     fn poll(&mut self) -> SourceEvents {
-        let repaint = self.poll_readback();
-        self.sync_profile_session();
-        SourceEvents {
-            repaint,
-            grid_replaced: std::mem::take(&mut self.grid_replaced),
+        let readback = self.live.poll_readback();
+        let mut repaint = readback.updated || !readback.drained;
+        if self.is_searching() {
+            repaint = true;
+            if readback.drained && self.live.results().complete {
+                if self.optimiser.is_running() {
+                    self.advance_optimiser();
+                } else {
+                    self.advance_search();
+                }
+            }
         }
+        self.live.take_events(repaint)
     }
 }
 
@@ -1445,8 +1233,8 @@ impl Via3dDriver {
                                             ui.end_row();
 
                                             ui.label("Profile runs");
-                                            if ui.checkbox(&mut self.profile_runs, "").changed() {
-                                                self.sync_profile_session();
+                                            if ui.checkbox(&mut self.live.profile_runs, "").changed() {
+                                                self.live.sync_profile_session();
                                             }
                                             ui.end_row();
                                         });
@@ -1475,7 +1263,7 @@ impl Via3dDriver {
         let validation = self.draft_config.validate();
         let simulated = self.simulated_draft().is_some();
         let outdated =
-            !simulated && !self.is_running && !is_searching && self.cached_results.complete;
+            !simulated && !self.live.is_running() && !is_searching && self.live.results().complete;
 
         ui::card(ui, None, |ui| {
             egui::Sides::new().show(
@@ -1486,7 +1274,7 @@ impl Via3dDriver {
                 |ui| {
                     let badge = if is_searching {
                         "Searching (FDTD)"
-                    } else if self.is_running {
+                    } else if self.live.is_running() {
                         "Simulating..."
                     } else if simulated {
                         "Simulated (3D FDTD)"
@@ -1570,10 +1358,10 @@ impl Via3dDriver {
                 ui.colored_label(ui.visuals().error_fg_color, msg);
             }
 
-            if self.is_running || is_searching {
+            if self.live.is_running() || is_searching {
                 ui.add_space(6.0);
-                let cur = self.runner.sim().current_step();
-                let tot = self.runner.total_steps().max(1);
+                let cur = self.live.sim().current_step();
+                let tot = self.live.run().total_steps().max(1);
                 let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
                 let text = if let Some((run, max_runs)) = self.search.run_count() {
                     format!("Search #{run}/{max_runs} — {cur}/{tot} steps")
@@ -1587,7 +1375,7 @@ impl Via3dDriver {
 
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if self.is_running || is_searching {
+                if self.live.is_running() || is_searching {
                     if ui
                         .button(ui::icon_text(icons::ICON_STOP, "Stop"))
                         .clicked()
@@ -1607,7 +1395,7 @@ impl Via3dDriver {
                     self.rebake(next);
                 }
 
-                let dirty = self.draft_config != self.active_config;
+                let dirty = self.draft_config != *self.active_config();
                 if ui
                     .add_enabled(
                         dirty && validation.is_ok() && !is_searching,
@@ -1661,8 +1449,8 @@ impl Via3dDriver {
     /// the last one simulated.
     fn simulated_draft(&self) -> Option<(&ViaResults, Option<String>)> {
         let draft = &self.draft_config;
-        if self.cached_results.complete && *draft == self.active_config {
-            return Some((&self.cached_results, None));
+        if self.live.results().complete && *draft == *self.active_config() {
+            return Some((self.live.results(), None));
         }
         if let Some((i, point)) = self.optimiser.run_of(draft) {
             return Some((&point.results, Some(format!("Optimiser run {}", i + 1))));
@@ -1798,8 +1586,8 @@ impl Via3dDriver {
     }
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
-        let step = self.runner.sim().current_step();
-        let progress = format!("step {step}/{}", self.runner.total_steps());
+        let step = self.live.sim().current_step();
+        let progress = format!("step {step}/{}", self.live.run().total_steps());
         let view = SearchView {
             unit: self.unit,
             can_run: self.draft_config.validate().is_ok(),
@@ -1887,13 +1675,13 @@ impl Via3dDriver {
             .show(ui, |ui| {
                 ui.heading("Simulation");
                 ui.horizontal(|ui| {
-                    let label = if self.is_running {
+                    let label = if self.live.is_running() {
                         ui::icon_text(icons::ICON_PAUSE, "Pause")
                     } else {
                         ui::icon_text(icons::ICON_PLAY_ARROW, "Run")
                     };
                     if ui.button(label).clicked() {
-                        self.set_running(!self.is_running);
+                        self.set_running(!self.live.is_running());
                     }
                     if ui
                         .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
@@ -1903,14 +1691,14 @@ impl Via3dDriver {
                         self.reset();
                     }
                 });
-                let cur = self.runner.sim().current_step();
-                let total = self.runner.total_steps().max(1);
+                let cur = self.live.sim().current_step();
+                let total = self.live.run().total_steps().max(1);
                 let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
                 ui.add(
                     egui::ProgressBar::new(frac)
                         .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
                 );
-                let m = self.runner.mesh_summary();
+                let m = &self.live.run().mesh;
                 ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
                     m.grid_size[0],
@@ -2028,7 +1816,7 @@ mod tests {
         let mut next = driver.active_config().clone();
         next.stitching = None;
         driver.rebake(next);
-        assert_eq!(driver.last_error, None);
+        assert_eq!(driver.live.last_error, None);
         assert!(driver.status().is_running);
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
@@ -2056,7 +1844,7 @@ mod tests {
                 (driver, CALCULATOR_TAB),
             );
         h.run();
-        assert!(!h.state().0.is_running, "must stay paused on mount");
+        assert!(!h.state().0.live.is_running(), "must stay paused on mount");
         assert!(
             h.state().0.cached_2d_estimate.is_some(),
             "2D BEM estimate should be cached after first Calculator render"
@@ -2065,7 +1853,7 @@ mod tests {
         h.get_by_label_contains("Go to Optimiser").click();
         h.run();
         assert!(
-            !h.state().0.is_searching() && !h.state().0.is_running,
+            !h.state().0.is_searching() && !h.state().0.live.is_running(),
             "opening the optimiser must not start it"
         );
 
@@ -2109,12 +1897,12 @@ mod tests {
 
         driver.rebake(config.clone());
         let started = std::time::Instant::now();
-        while driver.is_running {
+        while driver.live.is_running() {
             assert!(started.elapsed().as_secs() < 300, "run did not finish");
             driver.step(1000);
             driver.poll();
         }
-        while !driver.cached_results.complete {
+        while !driver.results().complete {
             assert!(started.elapsed().as_secs() < 300, "readback did not finish");
             driver.poll();
         }
@@ -2154,18 +1942,18 @@ mod tests {
         driver.optimiser.confirm = false;
         driver.optimiser.max_runs = 3;
         driver.start_optimiser();
-        assert!(driver.is_searching() && driver.is_running);
+        assert!(driver.is_searching() && driver.live.is_running());
 
         let started = std::time::Instant::now();
         while driver.optimiser.is_running() {
             assert!(started.elapsed().as_secs() < 600, "optimiser did not finish");
-            if driver.is_running {
+            if driver.live.is_running() {
                 driver.step(1000);
             }
             driver.poll();
         }
-        assert_eq!(driver.last_error, None);
-        assert!(!driver.is_running);
+        assert_eq!(driver.live.last_error, None);
+        assert!(!driver.live.is_running());
         let points = driver.optimiser.points();
         assert_eq!(points.len(), 4, "the original and three tuning runs");
         let best = driver
@@ -2212,9 +2000,9 @@ mod tests {
         let driver = h.state_mut();
         driver.start_optimiser();
         assert_eq!(driver.optimiser.points().len(), 1);
-        assert!(driver.is_searching() && driver.is_running);
+        assert!(driver.is_searching() && driver.live.is_running());
         driver.stop_search();
-        assert!(!driver.is_searching() && !driver.is_running);
+        assert!(!driver.is_searching() && !driver.live.is_running());
         assert_eq!(driver.draft_config, config);
     }
 }

@@ -6,6 +6,7 @@ use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
     uniform_grid_spacer,
 };
+use ec_fdtd_3d::PulsedRun as _;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Palette, icons, theme};
 
@@ -575,12 +576,12 @@ impl Via3dDriver {
         let Some(engine) = &mut self.optimiser.engine else {
             return;
         };
-        engine.record(self.cached_results.clone());
+        engine.record(self.live.results().clone());
         if engine.is_running() {
             self.run_optimiser_candidate();
             return;
         }
-        self.is_running = false;
+        self.live.halt();
         if !matches!(engine.status(), ViaOptimiseStatus::Failed(_)) {
             self.optimiser.inspected = engine.best_index();
         }
@@ -596,7 +597,7 @@ impl Via3dDriver {
             return;
         };
         self.rebake_with_run_state(config.clone(), true, false);
-        if let Some(err) = self.last_error.clone() {
+        if let Some(err) = self.live.last_error.clone() {
             self.optimiser.fail(&err);
         }
     }
@@ -613,7 +614,7 @@ impl Via3dDriver {
                          apply a result.",
                     );
                     ui.add_space(4.0);
-                    let idle = !self.is_searching() && !self.is_running;
+                    let idle = !self.is_searching() && !self.live.is_running();
                     ui.add_enabled_ui(idle, |ui| self.optimiser_form_ui(ui));
                     ui.add_space(6.0);
                     self.optimiser_controls_ui(ui);
@@ -747,8 +748,8 @@ impl Via3dDriver {
 
     fn optimiser_controls_ui(&mut self, ui: &mut egui::Ui) {
         if let Some(run) = self.optimiser.progress_label() {
-            let cur = self.runner.sim().current_step();
-            let tot = self.runner.total_steps().max(1);
+            let cur = self.live.sim().current_step();
+            let tot = self.live.run().total_steps().max(1);
             ui.horizontal(|ui| {
                 if ui
                     .button(ui::icon_text(icons::ICON_STOP, "Stop"))
@@ -764,7 +765,7 @@ impl Via3dDriver {
             return;
         }
         let valid = self.draft_config.validate();
-        let idle = !self.is_searching() && !self.is_running;
+        let idle = !self.is_searching() && !self.live.is_running();
         if ui
             .add_enabled(
                 idle && valid.is_ok(),
@@ -815,7 +816,7 @@ impl Via3dDriver {
             return;
         };
         let best = &engine.points()[best_index];
-        let idle = !self.is_searching() && !self.is_running;
+        let idle = !self.is_searching() && !self.live.is_running();
         let mut adopt = None;
         ui::card(
             ui,
@@ -969,7 +970,7 @@ impl Via3dDriver {
         let or_dash = |v: Option<f64>, digits: usize, suffix: &str| {
             v.map_or_else(|| "—".to_owned(), |v| format!("{v:.digits$} {suffix}"))
         };
-        let idle = !self.is_searching() && !self.is_running;
+        let idle = !self.is_searching() && !self.live.is_running();
         let (mut inspect, mut apply) = (None, None);
         ui::card(ui, Some("Runs (Saved Configs)"), |ui| {
             egui::ScrollArea::horizontal()

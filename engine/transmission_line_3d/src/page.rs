@@ -13,9 +13,9 @@
 
 use std::sync::Arc;
 
-use ec_fdtd_3d::{grid::FieldData, probes::ProbeTicket};
+use ec_fdtd_3d::{PulsedRun as _, grid::FieldData};
 use egui_extras::{Size, StripBuilder};
-use gpu_common::{GpuContext, GpuError, PollMode};
+use gpu_common::{GpuContext, PollMode};
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
     ui::{DiagramGuard, DiagramOverlay, compact_stackup_list_ui, stackup_diagram_ui},
@@ -28,13 +28,15 @@ use visualiser_ui::{
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     plot_panel::PolarPlotState,
+    pulsed_driver::{PulsedBake, PulsedDriver},
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{self, Actions, Dock, MetricRow, PlotItem, TabId, TabSpec, ViewId, ViewSpec, icons},
 };
 
 use crate::{
     CoplanarGuard, CoupledExcitationMode, GuardStitchingVias, LineResultKind, SignalTopology,
-    TransmissionLineConfig, TransmissionLineResults, TransmissionLineSimulation,
+    TransmissionLineConfig, TransmissionLineProbeSet, TransmissionLineResults,
+    TransmissionLineSimulation,
 };
 
 mod search;
@@ -50,49 +52,33 @@ pub const PLOTS_TAB: TabId = TabId("tline_3d:plots");
 /// Compact playback and impedance readout pinned in [`ViewId::WORKBENCH`]'s right dock.
 pub const LIVE_SUMMARY_TAB: TabId = TabId("tline_3d:live_summary");
 
-struct BuiltLine {
-    runner: TransmissionLineSimulation,
-    geometry: Arc<SceneGeometry>,
-    overlay: SceneOverlay,
-}
-
-fn build_line_sim(ctx: &GpuContext, config: &TransmissionLineConfig) -> Result<BuiltLine, String> {
+fn bake(
+    ctx: &GpuContext,
+    config: &TransmissionLineConfig,
+) -> Result<PulsedBake<TransmissionLineProbeSet>, String> {
     let stream = ctx.stream(Some("tline_3d_page"));
-    let (runner, scene, discrete, report) =
+    let (simulation, scene, discrete, report) =
         TransmissionLineSimulation::from_config(stream, config.clone())?;
-    let overlay = SceneOverlay::from_simulation(runner.sim());
-    let geometry = Arc::new(SceneGeometry {
-        scene,
-        discrete,
-        report,
-    });
-    Ok(BuiltLine {
-        runner,
-        geometry,
-        overlay,
+    let (sim, run) = simulation.into_parts();
+    Ok(PulsedBake {
+        title: config.label.clone(),
+        z_slice: run.trace_z,
+        sim,
+        run,
+        geometry: SceneGeometry {
+            scene,
+            discrete,
+            report,
+        },
     })
 }
 
 /// Interactive [`WorkbenchPage`] for designing and simulating 3D PCB transmission lines.
 pub struct TransmissionLine3dDriver {
-    ctx: GpuContext,
-    active_config: TransmissionLineConfig,
+    live: PulsedDriver<TransmissionLineProbeSet>,
     draft_config: TransmissionLineConfig,
-    runner: TransmissionLineSimulation,
-    geometry: Arc<SceneGeometry>,
-    overlay: SceneOverlay,
-    is_running: bool,
-    last_error: Option<String>,
-    pending_flush_tickets: Vec<ProbeTicket<f32>>,
-    needs_final_flush: bool,
-    last_readback_samples: usize,
-    last_readback_step: usize,
-    cached_results: TransmissionLineResults,
     selected_plot_index: usize,
     polar_state: PolarPlotState,
-    grid_replaced: bool,
-    profile_runs: bool,
-    profile_session: Option<gpu_common::profiler::ProfileSession>,
 
     // Calculator & Stackup UI state
     unit: LengthUnit,
@@ -116,34 +102,15 @@ impl TransmissionLine3dDriver {
         config: TransmissionLineConfig,
     ) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
-        let BuiltLine {
-            runner,
-            geometry,
-            overlay,
-        } = build_line_sim(&ctx, &config)?;
-        let cached_results = runner.results();
+        let baked = bake(&ctx, &config)?;
         let search = SearchPanel::new(&config);
         let selected_layer = Some(config.signal_layer_index);
         Ok(Self {
-            ctx,
-            active_config: config.clone(),
+            // Starts paused, so users can design before they simulate.
+            live: PulsedDriver::new(ctx, baked),
             draft_config: config,
-            runner,
-            geometry,
-            overlay,
-            // Start paused so users can design & preview the stackup before running FDTD.
-            is_running: false,
-            last_error: None,
-            pending_flush_tickets: Vec::new(),
-            needs_final_flush: false,
-            last_readback_samples: 0,
-            last_readback_step: 0,
-            cached_results,
             selected_plot_index: 0,
             polar_state: PolarPlotState::default(),
-            grid_replaced: false,
-            profile_runs: true,
-            profile_session: None,
             unit: LengthUnit::Mm,
             copper_unit: CopperUnit::Oz,
             selected_layer,
@@ -155,15 +122,15 @@ impl TransmissionLine3dDriver {
     }
 
     pub fn gpu_context(&self) -> &GpuContext {
-        &self.ctx
+        self.live.gpu_context()
     }
 
     pub fn active_config(&self) -> &TransmissionLineConfig {
-        &self.active_config
+        &self.live.run().config
     }
 
     pub fn results(&self) -> &TransmissionLineResults {
-        &self.cached_results
+        self.live.results()
     }
 
     /// Rebuilds the simulation from `next_config` and starts running immediately.
@@ -182,32 +149,9 @@ impl TransmissionLine3dDriver {
         start_running: bool,
         sync_draft: bool,
     ) {
-        match build_line_sim(&self.ctx, &next_config) {
-            Ok(BuiltLine {
-                runner,
-                geometry,
-                overlay,
-            }) => {
-                self.cached_results = runner.results();
-                self.active_config = next_config.clone();
-                if sync_draft {
-                    self.draft_config = next_config;
-                }
-                self.runner = runner;
-                self.geometry = geometry;
-                self.overlay = overlay;
-                self.pending_flush_tickets.clear();
-                self.needs_final_flush = false;
-                self.last_readback_samples = 0;
-                self.last_readback_step = 0;
-                self.last_error = None;
-                self.is_running = start_running;
-                self.grid_replaced = true;
-            }
-            Err(err) => {
-                self.last_error = Some(err);
-                self.is_running = false;
-            }
+        let baked = bake(self.live.gpu_context(), &next_config);
+        if self.live.replace(baked, start_running) && sync_draft {
+            self.draft_config = next_config;
         }
     }
 
@@ -217,13 +161,13 @@ impl TransmissionLine3dDriver {
             self.search.select_param(param, &self.draft_config);
         }
         if let Err(err) = self.draft_config.validate() {
-            self.last_error = Some(err);
+            self.live.last_error = Some(err);
             return;
         }
         self.search.clear_inspection();
         match self.search.start(&self.draft_config) {
             Ok(config) => self.run_search_config(config),
-            Err(err) => self.last_error = Some(err),
+            Err(err) => self.live.last_error = Some(err),
         }
     }
 
@@ -232,7 +176,7 @@ impl TransmissionLine3dDriver {
             config.sync_solver_from_resolution();
         }
         self.rebake_with_run_state(config, true, false);
-        if let Some(err) = self.last_error.clone() {
+        if let Some(err) = self.live.last_error.clone() {
             self.search.fail(err);
         }
     }
@@ -240,125 +184,33 @@ impl TransmissionLine3dDriver {
     fn stop_search(&mut self) {
         if self.search.is_running() {
             self.search.stop();
-            self.is_running = false;
+            self.live.halt();
         }
     }
 
     /// Records the completed run and launches the next one, or drafts the best config.
     fn advance_search(&mut self) {
-        let results = self.cached_results.clone();
-        match self.search.record_adjusted(self.active_config.clone(), results) {
+        let results = self.live.results().clone();
+        match self.search.record_adjusted(self.active_config().clone(), results) {
             Ok(Some(next)) => self.run_search_config(next),
             Ok(None) => {
-                self.is_running = false;
+                self.live.halt();
                 if let Some(best) = self.search.best() {
                     self.draft_config = best.config.clone();
                 }
             }
             Err(err) => {
-                self.is_running = false;
-                self.last_error = Some(err);
+                self.live.halt();
+                self.live.last_error = Some(err);
             }
         }
-    }
-
-    fn recorded_samples(&self) -> usize {
-        self.runner
-            .probes()
-            .into_iter()
-            .map(|p| p.history().len())
-            .max()
-            .unwrap_or(0)
-    }
-
-    fn has_in_flight_batches(&self) -> bool {
-        self.runner
-            .probes()
-            .into_iter()
-            .any(|p| p.in_flight_batches() > 0)
-    }
-
-    fn sync_profile_session(&mut self) {
-        let active = self.profile_runs
-            && (self.is_running
-                || self.needs_final_flush
-                || !self.pending_flush_tickets.is_empty());
-        if !active {
-            self.profile_session = None;
-        } else if self.profile_session.is_none() {
-            let name = self.status().title;
-            self.profile_session = Some(gpu_common::profiler::session(name));
-        }
-    }
-
-    fn flush_probes_nonblocking(&mut self) -> bool {
-        match self.runner.flush_probes_nonblocking() {
-            Ok(tickets) => {
-                for t in tickets {
-                    if !t.is_empty() {
-                        self.pending_flush_tickets.push(t);
-                    }
-                }
-                self.needs_final_flush = false;
-                true
-            }
-            Err(GpuError::RingFull(_)) => {
-                self.runner.sim_mut().flush();
-                self.needs_final_flush = true;
-                false
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                self.needs_final_flush = false;
-                false
-            }
-        }
-    }
-
-    fn poll_readback(&mut self) -> bool {
-        self.ctx.poll_once();
-
-        let mut remaining = Vec::new();
-        for mut ticket in self.pending_flush_tickets.drain(..) {
-            if let Ok(None) = ticket.try_take() {
-                remaining.push(ticket);
-            }
-        }
-        self.pending_flush_tickets = remaining;
-
-        if self.needs_final_flush {
-            let _ = self.flush_probes_nonblocking();
-        }
-
-        let samples = self.recorded_samples();
-        let all_drained = !self.needs_final_flush
-            && self.pending_flush_tickets.is_empty()
-            && !self.has_in_flight_batches();
-        let cur_step = self.runner.sim().current_step();
-        let mut updated = false;
-
-        if samples > self.last_readback_samples
-            || (all_drained && cur_step > self.last_readback_step)
-        {
-            self.cached_results = self.runner.results();
-            self.last_readback_samples = samples;
-            self.last_readback_step = cur_step;
-            updated = true;
-        }
-
-        if all_drained && self.search.is_running() && self.cached_results.complete {
-            self.advance_search();
-            updated = true;
-        }
-
-        updated || !all_drained || self.search.is_running()
     }
 
     fn displayed_results(&self) -> &TransmissionLineResults {
         if let Some((_, point)) = self.search.inspected() {
             return &point.results;
         }
-        &self.cached_results
+        self.live.results()
     }
 
     fn build_diagram_overlay(&self) -> DiagramOverlay {
@@ -667,110 +519,49 @@ impl TransmissionLine3dDriver {
 
 impl SimSource for TransmissionLine3dDriver {
     fn field_data(&self) -> FieldData {
-        self.runner.sim().field_data()
+        self.live.field_data()
     }
 
     fn status(&self) -> SourceStatus {
-        SourceStatus {
-            title: self.active_config.label.clone(),
-            current_step: self.runner.sim().current_step(),
-            is_running: self.is_running,
-            pml_enabled: self.runner.sim().pml().is_enabled(),
-            grid_size: self.runner.sim().size(),
-            can_step: true,
-            can_reset: true,
-            last_error: self.last_error.clone(),
-        }
+        self.live.status()
     }
 
     fn suggested_z_slice(&self) -> usize {
-        self.runner.handles().trace_z
+        self.live.suggested_z_slice()
     }
 
     fn scene_overlay(&self) -> Option<&SceneOverlay> {
-        Some(&self.overlay)
+        self.live.scene_overlay()
     }
 
     fn scene_geometry(&mut self) -> Option<Arc<SceneGeometry>> {
-        Some(self.geometry.clone())
+        self.live.scene_geometry()
     }
 
     fn set_running(&mut self, running: bool) {
-        if running {
-            self.last_error = None;
-            if self.runner.sim().current_step() >= self.runner.total_steps() {
-                self.reset();
-            }
-        }
-        self.is_running = running;
-        if !running {
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
-        }
+        self.live.set_running(running);
     }
 
     fn step(&mut self, steps: usize) {
-        if steps == 0 {
-            return;
-        }
-        self.sync_profile_session();
-
-        let target = self.runner.total_steps();
-        let cur = self.runner.sim().current_step();
-        if self.is_running && cur >= target {
-            self.is_running = false;
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
-            return;
-        }
-        let actual_steps = if self.is_running {
-            steps.min(target - cur)
-        } else {
-            steps
-        };
-
-        let result = if self.is_running || cfg!(target_arch = "wasm32") {
-            self.runner.step_nonblocking(actual_steps).map(|n| {
-                if n == 0 {
-                    let _ = self.poll_readback();
-                }
-            })
-        } else {
-            self.runner.step(actual_steps)
-        };
-
-        if let Err(err) = result {
-            self.is_running = false;
-            self.search.fail(err.clone());
-            self.last_error = Some(err);
-            return;
-        }
-
-        if self.is_running && self.runner.sim().current_step() >= target {
-            self.is_running = false;
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
+        if let Err(err) = self.live.try_step(steps) {
+            self.search.fail(err);
         }
     }
 
     fn reset(&mut self) {
-        self.runner.reset();
-        self.pending_flush_tickets.clear();
-        self.needs_final_flush = false;
-        self.last_readback_samples = 0;
-        self.last_readback_step = 0;
-        self.cached_results = self.runner.results();
-        self.last_error = None;
-        self.is_running = true;
+        self.live.reset();
     }
 
     fn poll(&mut self) -> SourceEvents {
-        let repaint = self.poll_readback();
-        self.sync_profile_session();
-        SourceEvents {
-            repaint,
-            grid_replaced: std::mem::take(&mut self.grid_replaced),
+        let readback = self.live.poll_readback();
+        let mut repaint = readback.updated || !readback.drained;
+        if self.search.is_running() {
+            repaint = true;
+            if readback.drained && self.live.results().complete {
+                self.advance_search();
+            }
         }
+        self.live.take_events(repaint)
     }
 }
 
@@ -1489,8 +1280,8 @@ impl TransmissionLine3dDriver {
                                             }
 
                                             ui.label("Profile runs");
-                                            if ui.checkbox(&mut self.profile_runs, "").changed() {
-                                                self.sync_profile_session();
+                                            if ui.checkbox(&mut self.live.profile_runs, "").changed() {
+                                                self.live.sync_profile_session();
                                             }
                                             ui.end_row();
                                         });
@@ -1531,10 +1322,10 @@ impl TransmissionLine3dDriver {
                 |ui| {
                     let badge = if is_searching {
                         "Searching (FDTD)"
-                    } else if self.is_running {
+                    } else if self.live.is_running() {
                         "Simulating..."
-                    } else if self.cached_results.complete
-                        && self.draft_config == self.active_config
+                    } else if self.live.results().complete
+                        && self.draft_config == *self.active_config()
                     {
                         "3D FDTD"
                     } else if self.draft_config.analytics().is_some() {
@@ -1594,10 +1385,10 @@ impl TransmissionLine3dDriver {
             }
 
             // Progress bar while simulating or searching
-            if self.is_running || is_searching {
+            if self.live.is_running() || is_searching {
                 ui.add_space(6.0);
-                let cur = self.runner.sim().current_step();
-                let tot = self.runner.total_steps().max(1);
+                let cur = self.live.sim().current_step();
+                let tot = self.live.run().total_steps().max(1);
                 let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
                 let text = if let Some((run, max_runs)) = self.search.run_count() {
                     format!("Search #{run}/{max_runs} — {cur}/{tot} steps")
@@ -1610,7 +1401,7 @@ impl TransmissionLine3dDriver {
             ui.add_space(8.0);
             // Bottom action bar: Preview 3D | Calculate / Stop
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if self.is_running || is_searching {
+                if self.live.is_running() || is_searching {
                     if ui
                         .button(ui::icon_text(icons::ICON_STOP, "Stop"))
                         .clicked()
@@ -1630,7 +1421,7 @@ impl TransmissionLine3dDriver {
                     self.rebake(next);
                 }
 
-                let dirty = self.draft_config != self.active_config;
+                let dirty = self.draft_config != *self.active_config();
                 if ui
                     .add_enabled(
                         dirty && validation.is_ok() && !is_searching,
@@ -1651,8 +1442,8 @@ impl TransmissionLine3dDriver {
     fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {
         let is_diff = self.draft_config.is_coupled();
         let analytics = self.draft_config.analytics().and_then(Result::ok);
-        let simulated = (self.cached_results.complete && self.draft_config == self.active_config)
-            .then_some(&self.cached_results);
+        let simulated = (self.live.results().complete && self.draft_config == *self.active_config())
+            .then_some(self.live.results());
         let modes = match simulated {
             Some(results) => results.modes(),
             None => analytics.map(|a| a.modes()).unwrap_or_default(),
@@ -1720,8 +1511,8 @@ impl TransmissionLine3dDriver {
     }
 
     fn search_tab_ui(&mut self, ui: &mut egui::Ui) {
-        let step = self.runner.sim().current_step();
-        let progress = format!("step {step}/{}", self.runner.total_steps());
+        let step = self.live.sim().current_step();
+        let progress = format!("step {step}/{}", self.live.run().total_steps());
         let view = SearchView {
             unit: self.unit,
             can_run: self.draft_config.validate().is_ok(),
@@ -1766,13 +1557,13 @@ impl TransmissionLine3dDriver {
             .show(ui, |ui| {
                 ui.heading("Simulation");
                 ui.horizontal(|ui| {
-                    let label = if self.is_running {
+                    let label = if self.live.is_running() {
                         ui::icon_text(icons::ICON_PAUSE, "Pause")
                     } else {
                         ui::icon_text(icons::ICON_PLAY_ARROW, "Run")
                     };
                     if ui.button(label).clicked() {
-                        self.set_running(!self.is_running);
+                        self.set_running(!self.live.is_running());
                     }
                     if ui
                         .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
@@ -1782,14 +1573,14 @@ impl TransmissionLine3dDriver {
                         self.reset();
                     }
                 });
-                let cur = self.runner.sim().current_step();
-                let total = self.runner.total_steps().max(1);
+                let cur = self.live.sim().current_step();
+                let total = self.live.run().total_steps().max(1);
                 let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
                 ui.add(
                     egui::ProgressBar::new(frac)
                         .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
                 );
-                let m = &self.runner.handles().mesh;
+                let m = &self.live.run().mesh;
                 ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
                     m.grid_size[0],
@@ -1907,11 +1698,62 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
 
         driver.rebake(TransmissionLineConfig::stripline_50ohm_fr4());
-        assert_eq!(driver.last_error, None);
+        assert_eq!(driver.live.last_error, None);
         assert!(driver.status().is_running);
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
+    }
+
+    #[pollster::test]
+    async fn pausing_and_restarting_do_not_change_the_results() {
+        fn finish(driver: &mut TransmissionLine3dDriver) {
+            let started = std::time::Instant::now();
+            while driver.poll().repaint || driver.status().is_running {
+                assert!(started.elapsed().as_secs() < 300, "run did not finish");
+                if driver.status().is_running {
+                    driver.step(64);
+                }
+            }
+        }
+        let ctx = get_test_context().await;
+        let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
+        config.resolution_m *= 2.0;
+        config.sync_solver_from_resolution();
+        let mut driver = TransmissionLine3dDriver::with_config(
+            ctx.device.clone(),
+            ctx.queue.clone(),
+            config.clone(),
+        )
+        .unwrap();
+        driver.rebake(config.clone());
+        assert!(driver.poll().grid_replaced);
+        assert!(!driver.poll().grid_replaced, "reported once");
+        finish(&mut driver);
+        assert!(driver.results().complete);
+        let printed = |driver: &TransmissionLine3dDriver| format!("{:?}", driver.results());
+        let uninterrupted = printed(&driver);
+
+        driver.set_running(true);
+        assert_eq!(driver.status().current_step, 0, "a finished run starts over");
+        driver.set_running(false);
+        driver.step(500);
+        driver.set_running(false);
+        finish(&mut driver);
+        assert_eq!(driver.status().current_step, 500);
+        assert!(!driver.results().complete);
+        driver.set_running(true);
+        finish(&mut driver);
+        assert!(printed(&driver) == uninterrupted);
+
+        let invalid = TransmissionLineConfig {
+            resolution_m: -1.0,
+            ..config.clone()
+        };
+        driver.rebake(invalid);
+        assert!(driver.status().last_error.is_some());
+        assert_eq!(*driver.active_config(), config, "the last good run stays");
+        assert!(printed(&driver) == uninterrupted);
     }
 
     #[pollster::test]
@@ -1935,7 +1777,7 @@ mod tests {
                 (driver, CALCULATOR_TAB),
             );
         h.run();
-        assert!(!h.state().0.is_running, "must stay paused on mount");
+        assert!(!h.state().0.live.is_running(), "must stay paused on mount");
 
         // Toggle coplanar guard checkbox
         h.get_by_label("Coplanar guard").click();
@@ -1989,18 +1831,20 @@ mod tests {
         .unwrap();
         driver.search.form.target_value = 60.0;
         driver.trigger_param_search(Some(param));
-        assert!(driver.search.is_running() && driver.is_running, "{:?}", driver.last_error);
+        assert!(driver.search.is_running() && driver.live.is_running(), "{:?}", driver.live.last_error);
 
         let started = std::time::Instant::now();
         while driver.search.is_running() {
             assert!(started.elapsed().as_secs() < 300, "search did not finish");
-            driver.step(1000);
+            if driver.status().is_running {
+                driver.step(1000);
+            }
             driver.poll();
         }
         let best = driver.search.best().expect("search should end with a best run");
         assert!(best.target_error.abs() <= driver.search.form.tolerance);
         assert_eq!(driver.draft_config, best.config);
-        assert!(!driver.is_running);
+        assert!(!driver.live.is_running());
         for point in driver.search.points() {
             let mut synced = point.config.clone();
             synced.sync_solver_from_resolution();

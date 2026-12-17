@@ -172,5 +172,6 @@ Pages for the workbench have their own steps in
 Where the code doesn't follow this page yet. Remove an entry when it is fixed, and add one rather than
 bending a rule without saying so.
 
-- The 3D pages each have their own copy of the code that steps a simulation and collects its probes.
+- The validation suite's page has its own copy of the code that collects a simulation's probes, beside
+  `PulsedDriver`.
 - `phased_array_2d` is a 3D simulation of a flat array. Its name says otherwise.

@@ -128,7 +128,7 @@ Config ──► ContinuousScene ──► Mesher ──► (DiscreteScene, Mesh
    - `src/runner.rs`: resolves handles by label from `ContinuousScene`, bakes `Simulation`, exposes headless `run_to_completion().await` (for tests) and non-blocking stepping (for UI/WASM). Take a scene that is already meshed (`from_meshed` in the 3D crates), so a caller can change it first. A 2D crate adds `prepare_meshed` to its config instead, which returns an `electrostatic_2d::Solve2d` to `run` or `start` in the background.
    - `src/results.rs`: GPU-free result struct and post-processing. Put reusable textbook equations in `engine/rf_math` with citations.
    - `src/search.rs` (optional): `rf_math::SearchDesign` for the config, which says what a search can vary and read. The page adds names with `search_ui::SearchPage` and gets the whole search tab.
-   - `src/page.rs` (`#[cfg(feature = "ui")]`): `Driver` (`SimSource` + `WorkbenchPage`) and `Page` (`VisualiserUi<Driver>`), keeping the egui editor co-located with `Config`.
+   - `src/page.rs` (`#[cfg(feature = "ui")]`): `Driver` (`SimSource` + `WorkbenchPage`) and `Page` (`VisualiserUi<Driver>`), keeping the egui editor co-located with `Config`. If the probe set implements `ec_fdtd_3d::PulsedRun`, hold a `visualiser_ui::pulsed_driver::PulsedDriver`: it steps the run, reads the probes back and keeps the results up to date.
    - `tests/`: pure-CPU meshing tests on `(DiscreteScene, MeshReport)` plus a GPU end-to-end test.
 2. **Register the page**:
    - Add `"engine/<name>"` to `Cargo.toml` (`members` and `default-members`).

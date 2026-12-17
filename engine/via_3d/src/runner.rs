@@ -8,12 +8,12 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, LumpedPortHandle, MeshReport, PortId, ProbeId, ScaledProbe,
     SceneId,
-    probes::{ProbeHandle, ProbeTicket},
+    probes::ProbeHandle,
     pulsed_run::{PulsedRun, run_to_completion},
     runner::SourceHandle,
     simulation::Simulation,
 };
-use gpu_common::{GpuContext, GpuError, GpuStream};
+use gpu_common::{GpuContext, GpuStream};
 use rf_math::recommended_gaussian_pulse;
 
 use crate::{
@@ -80,6 +80,8 @@ pub struct ViaProbeSet {
 }
 
 impl PulsedRun for ViaProbeSet {
+    type Results = ViaResults;
+
     fn sources(&self) -> &[SourceHandle] {
         &self.sources
     }
@@ -144,10 +146,8 @@ impl PulsedRun for ViaProbeSet {
     fn total_steps(&self) -> usize {
         self.pulse.len()
     }
-}
 
-impl ViaProbeSet {
-    pub fn results(&self, steps_completed: usize) -> ViaResults {
+    fn results(&self, steps_completed: usize) -> ViaResults {
         let (v1, i1, v2, i2) = match &self.ports {
             BakedViaPorts::SingleEnded { port1, port2 } => {
                 let (v1, i1) = port1.extract_vi_from_history();
@@ -417,16 +417,6 @@ impl ViaSimulation {
     /// [`PulsedRun::step`].
     pub fn step(&mut self, steps: usize) -> Result<(), String> {
         self.handles.step(&mut self.sim, steps)
-    }
-
-    /// [`PulsedRun::step_nonblocking`].
-    pub fn step_nonblocking(&mut self, max_steps: usize) -> Result<usize, String> {
-        self.handles.step_nonblocking(&mut self.sim, max_steps)
-    }
-
-    /// [`PulsedRun::flush_probes`].
-    pub fn flush_probes_nonblocking(&mut self) -> Result<Vec<ProbeTicket<f32>>, GpuError> {
-        self.handles.flush_probes(&mut self.sim)
     }
 
     /// [`PulsedRun::reset`].

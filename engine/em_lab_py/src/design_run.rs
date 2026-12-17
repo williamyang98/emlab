@@ -276,7 +276,7 @@ macro_rules! pulsed_simulation_class {
             fn results(&self, py: Python<'_>) -> PyResult<$results> {
                 let steps = self.design.current_step(py)?;
                 let run = &self.design.run;
-                $results::new(py, py.detach(|| run.results(steps)))
+                $results::new(py, py.detach(|| ec_fdtd_3d::PulsedRun::results(run, steps)))
             }
 
             /// Runs the remaining steps, waits for every sample and returns the results. Releases
