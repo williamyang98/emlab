@@ -33,8 +33,8 @@ use visualiser_ui::{
     pulsed_driver::{PulsedBake, PulsedDriver},
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{
-        self, Action, Actions, Dock, MetricRow, PlotItem, TabId, TabSpec, ViewId, ViewSpec, icons,
-        theme,
+        self, Action, Actions, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId,
+        TabSpec, ViewId, ViewSpec, icons, theme,
     },
 };
 
@@ -135,12 +135,43 @@ pub struct Via3dDriver {
     unit: LengthUnit,
     selected_layer: Option<usize>,
     show_numeric_diagrams: bool,
-    show_advanced_params: bool,
     cached_2d_estimate: Option<(ViaConfig, CachedVia2dEstimate)>,
 
     search: SearchPanel<ViaConfig>,
 
     optimiser: OptimiserState,
+}
+
+/// What the shared mesher form edits.
+fn mesher_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
+    Mesher3dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 0.025e-3..=0.4e-3,
+        presets_m: &ViaConfig::SWEEP_M,
+        min_z_step_m: Some(&mut config.min_z_step_m),
+        f_max_hz: Some(&mut config.f_max_hz),
+        domain: vec![
+            LengthSetting {
+                label: "Board width",
+                help: "Width of the board across the traces. It must hold the via and its stitching.",
+                value_m: &mut config.board_width_m,
+                range_m: 1.0e-3..=30.0e-3,
+            },
+            LengthSetting {
+                label: "Past the ports",
+                help: "Board between each port and the absorbing layer, along the traces.",
+                value_m: &mut config.port_margin_m,
+                range_m: 0.2e-3..=10.0e-3,
+            },
+            LengthSetting {
+                label: "Air above/below",
+                help: "Air between the board and the absorbing layers.",
+                value_m: &mut config.air_padding_m,
+                range_m: 0.2e-3..=20.0e-3,
+            },
+        ],
+        pml_cells: &mut [],
+    }
 }
 
 impl Via3dDriver {
@@ -168,7 +199,6 @@ impl Via3dDriver {
             unit: LengthUnit::Mm,
             selected_layer: Some(0),
             show_numeric_diagrams: false,
-            show_advanced_params: false,
             cached_2d_estimate: None,
             search,
             optimiser: OptimiserState::default(),
@@ -701,30 +731,11 @@ impl Via3dDriver {
                 // COLUMN 2: PARAMETERS (2-column aligned grid + inline 🔍)
                 // =====================================================================
                 strip.cell(|ui| {
-                    ui::card(ui, None, |ui| {
-                        egui::Sides::new().show(
-                            ui,
-                            |ui| {
-                                ui::section_header(ui, "Parameters");
-                            },
-                            |ui| {
-                                if ui
-                                    .selectable_label(
-                                        self.show_advanced_params,
-                                        ui::icon_text(icons::ICON_SETTINGS, ""),
-                                    )
-                                    .on_hover_text("Mesh resolution & simulation settings")
-                                    .clicked()
-                                {
-                                    self.show_advanced_params = !self.show_advanced_params;
-                                }
-                            },
-                        );
-                        ui.add_space(6.0);
-
-                        egui::ScrollArea::vertical()
-                            .id_salt("via_3d:params_scroll")
-                            .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("via_3d:params_scroll")
+                        .show(ui, |ui| {
+                            ui::card(ui, Some("Parameters"), |ui| {
+                                ui.add_space(4.0);
                                 let is_searching = self.is_searching();
                                 let active_search_param = self.search.searched_param();
 
@@ -1173,74 +1184,28 @@ impl Via3dDriver {
                                         }
                                     }
                                 });
+                                });
 
-                                // Collapsible Mesh & Solver Settings (gear button)
-                                if self.show_advanced_params {
-                                    ui.add_space(8.0);
+                                ui::foldable_card(ui, "via_3d:mesher", "Mesher", false, |ui| {
+                                    ui::mesher_3d_form(
+                                        ui,
+                                        self.unit,
+                                        mesher_fields(&mut self.draft_config),
+                                        None,
+                                    );
+                                    ui.add_space(4.0);
                                     ui.separator();
-                                    ui.strong("Mesh & Solver Settings");
-                                    ui.add_space(4.0);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.weak("Quick resolution:");
-                                        for &r in &ViaConfig::SWEEP_M {
-                                            let selected =
-                                                (self.draft_config.resolution_m - r).abs() < 1e-9;
-                                            if ui
-                                                .selectable_label(selected, self.unit.format(r))
-                                                .clicked()
-                                            {
-                                                self.draft_config.resolution_m = r;
-                                            }
-                                        }
-                                    });
-                                    ui.add_space(4.0);
-                                    egui::Grid::new("via_3d:adv_grid")
-                                        .num_columns(2)
-                                        .spacing([10.0, 4.0])
-                                        .show(ui, |ui| {
-                                            ui.label("Resolution");
-                                            let mut res =
-                                                self.unit.from_m(self.draft_config.resolution_m);
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(&mut res)
-                                                        .speed(self.unit.drag_speed_in_unit() * 0.5)
-                                                        .range(
-                                                            self.unit.from_m(0.025e-3)
-                                                                ..=self.unit.from_m(0.4e-3),
-                                                        )
-                                                        .suffix(format!(" {}", self.unit.label())),
-                                                )
-                                                .changed()
-                                            {
-                                                self.draft_config.resolution_m =
-                                                    self.unit.to_m(res);
-                                            }
-                                            ui.end_row();
-
-                                            ui.label("Pulse f_max (GHz)");
-                                            let mut f_ghz = self.draft_config.f_max_hz * 1e-9;
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(&mut f_ghz)
-                                                        .speed(1.0)
-                                                        .range(5.0..=100.0),
-                                                )
-                                                .changed()
-                                            {
-                                                self.draft_config.f_max_hz = f_ghz * 1e9;
-                                            }
-                                            ui.end_row();
-
-                                            ui.label("Profile runs");
-                                            if ui.checkbox(&mut self.live.profile_runs, "").changed() {
-                                                self.live.sync_profile_session();
-                                            }
-                                            ui.end_row();
-                                        });
-                                }
+                                    let profile = ui::setting_row(
+                                        ui,
+                                        "Profile runs",
+                                        "Records how long each part of a run takes, for the Profiler tab.",
+                                        |ui| ui.checkbox(&mut self.live.profile_runs, ""),
+                                    );
+                                    if profile.changed() {
+                                        self.live.sync_profile_session();
+                                    }
+                                });
                             });
-                    });
                 });
 
                 strip.empty();

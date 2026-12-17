@@ -30,7 +30,10 @@ use visualiser_ui::{
     plot_panel::PolarPlotState,
     pulsed_driver::{PulsedBake, PulsedDriver},
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
-    ui::{self, Actions, Dock, MetricRow, PlotItem, TabId, TabSpec, ViewId, ViewSpec, icons},
+    ui::{
+        self, Actions, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId, TabSpec,
+        ViewId, ViewSpec, icons,
+    },
 };
 
 use crate::{
@@ -85,10 +88,47 @@ pub struct TransmissionLine3dDriver {
     copper_unit: CopperUnit,
     selected_layer: Option<usize>,
     show_numeric_diagram: bool,
-    show_advanced_params: bool,
     auto_sync_solver: bool,
 
     search: SearchPanel<TransmissionLineConfig>,
+}
+
+/// What the shared mesher form edits.
+fn mesher_fields(config: &mut TransmissionLineConfig) -> Mesher3dFields<'_> {
+    Mesher3dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 0.04e-3..=0.5e-3,
+        presets_m: &[],
+        min_z_step_m: None,
+        f_max_hz: Some(&mut config.f_max_hz),
+        domain: vec![
+            LengthSetting {
+                label: "Side margin",
+                help: "Board past the outermost conductor, before the absorbing layer.",
+                value_m: &mut config.side_margin_m,
+                range_m: 0.2e-3..=20.0e-3,
+            },
+            LengthSetting {
+                label: "Air above",
+                help: "Air between the board and the top absorbing layer.",
+                value_m: &mut config.air_above_m,
+                range_m: 0.0..=20.0e-3,
+            },
+            LengthSetting {
+                label: "Air below",
+                help: "Air between the board and the bottom absorbing layer.",
+                value_m: &mut config.air_below_m,
+                range_m: 0.0..=20.0e-3,
+            },
+            LengthSetting {
+                label: "Port spacing",
+                help: "Distance along the line between the two planes where the wave is measured.",
+                value_m: &mut config.port_separation_m,
+                range_m: 0.2e-3..=50.0e-3,
+            },
+        ],
+        pml_cells: &mut config.pml_cells,
+    }
 }
 
 impl TransmissionLine3dDriver {
@@ -115,7 +155,6 @@ impl TransmissionLine3dDriver {
             copper_unit: CopperUnit::Oz,
             selected_layer,
             show_numeric_diagram: false,
-            show_advanced_params: false,
             auto_sync_solver: true,
             search,
         })
@@ -794,29 +833,11 @@ impl TransmissionLine3dDriver {
                 // COLUMN 2: PARAMETERS (2-column StripBuilder + Sides-aligned inputs)
                 // =====================================================================
                 strip.cell(|ui| {
-                    ui::card(ui, None, |ui| {
-                        egui::Sides::new().show(
-                            ui,
-                            |ui| {
-                                ui::section_header(ui, "Parameters");
-                            },
-                            |ui| {
-                                let gear_btn = ui
-                                    .selectable_label(
-                                        self.show_advanced_params,
-                                        ui::icon_text(icons::ICON_SETTINGS, ""),
-                                    )
-                                    .on_hover_text("Solver & mesh settings");
-                                if gear_btn.clicked() {
-                                    self.show_advanced_params = !self.show_advanced_params;
-                                }
-                            },
-                        );
-                        ui.add_space(6.0);
-
-                        egui::ScrollArea::vertical()
-                            .id_salt("tline_3d:params_scroll")
-                            .show(ui, |ui| {
+                    egui::ScrollArea::vertical()
+                        .id_salt("tline_3d:params_scroll")
+                        .show(ui, |ui| {
+                            ui::card(ui, Some("Parameters"), |ui| {
+                                ui.add_space(4.0);
                                 let is_searching = self.search.is_running();
                                 let active_search_param = self.search.searched_param();
 
@@ -1196,98 +1217,55 @@ impl TransmissionLine3dDriver {
                                     }
                                 });
 
-                                // Collapsible Advanced Solver Settings (gear icon in header)
-                                if self.show_advanced_params {
-                                    ui.add_space(8.0);
-                                    ui.separator();
-                                    ui.strong("Solver & Mesh Options");
+                                if let SignalTopology::DifferentialPair { excitation, .. } =
+                                    &mut self.draft_config.topology
+                                {
                                     ui.add_space(4.0);
-
-                                    egui::Grid::new("tline_3d:adv_grid")
-                                        .num_columns(2)
-                                        .spacing([10.0, 4.0])
-                                        .show(ui, |ui| {
-                                            ui.label("Mesh resolution");
-                                            let mut res =
-                                                self.unit.from_m(self.draft_config.resolution_m);
-                                            if ui
-                                                .add(
-                                                    egui::DragValue::new(&mut res)
-                                                        .speed(self.unit.drag_speed_in_unit())
-                                                        .range(
-                                                            self.unit.from_m(0.04e-3)
-                                                                ..=self.unit.from_m(0.5e-3),
-                                                        )
-                                                        .suffix(format!(" {}", self.unit.label())),
-                                                )
-                                                .changed()
-                                            {
-                                                self.draft_config.resolution_m =
-                                                    self.unit.to_m(res);
-                                                solver_dirty = true;
-                                            }
-                                            ui.end_row();
-
-                                            ui.label("Auto-scale f_max & margins");
-                                            if ui
-                                                .checkbox(&mut self.auto_sync_solver, "")
-                                                .changed()
-                                                && self.auto_sync_solver
-                                            {
-                                                solver_dirty = true;
-                                            }
-                                            ui.end_row();
-
-                                            ui.label("Pulse f_max (GHz)");
-                                            let mut f_ghz = self.draft_config.f_max_hz * 1e-9;
-                                            if ui
-                                                .add_enabled(
-                                                    !self.auto_sync_solver,
-                                                    egui::DragValue::new(&mut f_ghz)
-                                                        .speed(0.5)
-                                                        .range(1.0..=200.0),
-                                                )
-                                                .changed()
-                                            {
-                                                self.draft_config.f_max_hz = f_ghz * 1e9;
-                                            }
-                                            ui.end_row();
-
-                                            if let SignalTopology::DifferentialPair {
-                                                excitation,
-                                                ..
-                                            } = &mut self.draft_config.topology
-                                            {
-                                                ui.label("Coupled excitation");
-                                                ui.horizontal(|ui| {
-                                                    ui.selectable_value(
-                                                        excitation,
-                                                        CoupledExcitationMode::SingleEndedModal,
-                                                        "Modal",
-                                                    );
-                                                    ui.selectable_value(
-                                                        excitation,
-                                                        CoupledExcitationMode::OddDifferential,
-                                                        "Odd",
-                                                    );
-                                                    ui.selectable_value(
-                                                        excitation,
-                                                        CoupledExcitationMode::EvenCommon,
-                                                        "Even",
-                                                    );
-                                                });
-                                                ui.end_row();
-                                            }
-
-                                            ui.label("Profile runs");
-                                            if ui.checkbox(&mut self.live.profile_runs, "").changed() {
-                                                self.live.sync_profile_session();
-                                            }
-                                            ui.end_row();
-                                        });
+                                    ui.separator();
+                                    ui::setting_row(
+                                        ui,
+                                        "Coupled excitation",
+                                        "How the pair is driven. Modal drives one trace and gets both modes \
+                                         from it. Odd and even each drive one mode.",
+                                        |ui| {
+                                            use CoupledExcitationMode as Mode;
+                                            // Laid out from the right
+                                            [
+                                                (Mode::EvenCommon, "Even"),
+                                                (Mode::OddDifferential, "Odd"),
+                                                (Mode::SingleEndedModal, "Modal"),
+                                            ]
+                                            .map(|(mode, label)| {
+                                                ui.selectable_value(excitation, mode, label)
+                                            })
+                                            .into_iter()
+                                            .reduce(|a, b| a | b)
+                                            .expect("three modes")
+                                        },
+                                    );
                                 }
+                                });
+
+                                ui::foldable_card(ui, "tline_3d:mesher", "Mesher", false, |ui| {
+                                    solver_dirty |= ui::mesher_3d_form(
+                                        ui,
+                                        self.unit,
+                                        mesher_fields(&mut self.draft_config),
+                                        Some(&mut self.auto_sync_solver),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.separator();
+                                    let profile = ui::setting_row(
+                                        ui,
+                                        "Profile runs",
+                                        "Records how long each part of a run takes, for the Profiler tab.",
+                                        |ui| ui.checkbox(&mut self.live.profile_runs, ""),
+                                    );
+                                    if profile.changed() {
+                                        self.live.sync_profile_session();
+                                    }
+                                });
                             });
-                    });
                 });
 
                 strip.empty();

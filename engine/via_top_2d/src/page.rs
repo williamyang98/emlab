@@ -5,15 +5,16 @@ use egui::{Align2, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 use egui_extras::{Size, StripBuilder};
 use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
-    CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
-    param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
+    CpuScope, Mesher2dFields, Page2d, ProfileSession, Workbench2dData, Workbench2dUi,
+    mesher_2d_card, param_dielectric_er_row, param_length_row, profile_session,
+    record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{LengthUnit, ui::PcbMaterialPalette};
 use rf_math::LineMode;
 use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, Tone, icons},
+    ui::{self, LengthSetting, MaterialIcon, Tone, icons},
 };
 
 use crate::{GroundReturn2d, StitchingCage2d, ViaTop2dConfig, ViaTopSearchParam, ViaTopTopology};
@@ -62,9 +63,27 @@ struct ViaTop2dDriver {
     sub_tab: PageSubTab,
     unit: LengthUnit,
     show_numeric_diagram: bool,
-    show_advanced_params: bool,
 
     search: SearchPanel<ViaTop2dConfig>,
+}
+
+/// What the shared mesher form edits.
+fn mesher_fields(config: &mut ViaTop2dConfig) -> Mesher2dFields<'_> {
+    Mesher2dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 5.0e-6..=150.0e-6,
+        max_cell_m: &mut config.max_cell_m,
+        largest_max_cell_m: 1.0e-3,
+        max_ratio: &mut config.max_ratio,
+        domain: vec![
+            LengthSetting {
+                label: "Outer margin",
+                help: "Dielectric past the outermost conductor. The fringing field needs room: try more if Z0 changes with it.",
+                value_m: &mut config.outer_margin_m,
+                range_m: 0.3e-3..=10.0e-3,
+            },
+        ],
+    }
 }
 
 impl ViaTop2dDriver {
@@ -81,7 +100,6 @@ impl ViaTop2dDriver {
             sub_tab: PageSubTab::Calculator,
             unit: LengthUnit::Mm,
             show_numeric_diagram: false,
-            show_advanced_params: false,
             search,
         }
     }
@@ -579,45 +597,11 @@ impl ViaTop2dDriver {
         );
         let gnd_param_dirty =
             self.results.is_none() || self.draft_config.ground_return != self.active_config.ground_return;
-        let mesh_dirty = self.field_dirty_f64(
-            self.draft_config.resolution_m,
-            self.active_config.resolution_m,
-        ) || self.field_dirty_f64(
-            self.draft_config.max_cell_m,
-            self.active_config.max_cell_m,
-        ) || self.field_dirty_f64(
-            self.draft_config.max_ratio,
-            self.active_config.max_ratio,
-        ) || self.field_dirty_f64(
-            self.draft_config.outer_margin_m,
-            self.active_config.outer_margin_m,
-        );
-
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Parameters");
-                },
-                |ui| {
-                    with_dirty_outline(ui, mesh_dirty, |ui| {
-                        let btn = ui
-                            .selectable_label(
-                                self.show_advanced_params,
-                                ui::icon_text(icons::ICON_SETTINGS, ""),
-                            )
-                            .on_hover_text("Mesh & domain margin settings");
-                        if btn.clicked() {
-                            self.show_advanced_params = !self.show_advanced_params;
-                        }
-                    });
-                },
-            );
-            ui.add_space(6.0);
-
-            egui::ScrollArea::vertical()
-                .id_salt("via_top_2d:params_scroll")
-                .show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("via_top_2d:params_scroll")
+            .show(ui, |ui| {
+                ui::card(ui, Some("Parameters"), |ui| {
+                    ui.add_space(4.0);
                     ui.label(egui::RichText::new("Size Unit").strong());
                     egui::ComboBox::from_id_salt("via_top_2d:size_unit")
                         .width(ui.available_width())
@@ -774,70 +758,17 @@ impl ViaTop2dDriver {
                     if sc_er {
                         *pending_search_param = Some(ViaTopSearchParam::DielectricEr);
                     }
-
-                    if self.show_advanced_params {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.label(egui::RichText::new("Mesh & Domain").strong());
-                        let mut res_um = self.draft_config.resolution_m * 1e6;
-                        if ui
-                            .horizontal(|ui| {
-                                ui.label("Fine cell");
-                                ui.add(
-                                    egui::DragValue::new(&mut res_um)
-                                        .speed(1.0)
-                                        .range(5.0..=150.0)
-                                        .suffix(" µm"),
-                                )
-                            })
-                            .inner
-                            .changed()
-                        {
-                            self.draft_config.resolution_m = res_um * 1e-6;
-                        }
-                        let mut max_um = self.draft_config.max_cell_m * 1e6;
-                        if ui
-                            .horizontal(|ui| {
-                                ui.label("Max cell");
-                                ui.add(
-                                    egui::DragValue::new(&mut max_um)
-                                        .speed(5.0)
-                                        .range(20.0..=1000.0)
-                                        .suffix(" µm"),
-                                )
-                            })
-                            .inner
-                            .changed()
-                        {
-                            self.draft_config.max_cell_m = max_um * 1e-6;
-                        }
-                        ui.horizontal(|ui| {
-                            ui.label("Grading ratio");
-                            ui.add(
-                                egui::DragValue::new(&mut self.draft_config.max_ratio)
-                                    .speed(0.02)
-                                    .range(1.05..=2.0),
-                            );
-                        });
-                        let mut margin_mm = self.draft_config.outer_margin_m * 1e3;
-                        if ui
-                            .horizontal(|ui| {
-                                ui.label("Outer margin");
-                                ui.add(
-                                    egui::DragValue::new(&mut margin_mm)
-                                        .speed(0.1)
-                                        .range(0.3..=10.0)
-                                        .suffix(" mm"),
-                                )
-                            })
-                            .inner
-                            .changed()
-                        {
-                            self.draft_config.outer_margin_m = margin_mm * 1e-3;
-                        }
-                    }
                 });
-        });
+
+                let mut solved = self.results.is_some().then(|| self.active_config.clone());
+                mesher_2d_card(
+                    ui,
+                    "via_top_2d:mesher",
+                    self.unit,
+                    mesher_fields(&mut self.draft_config),
+                    solved.as_mut().map(mesher_fields),
+                );
+            });
     }
 
     fn build_impedance_readout_rows(&self) -> Vec<(String, String)> {

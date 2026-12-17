@@ -4367,6 +4367,7 @@ dependencies = [
  "gpu_common",
  "log",
  "ndarray",
+ "pcb_stackup",
  "pollster",
  "sim_report",
  "wgpu",

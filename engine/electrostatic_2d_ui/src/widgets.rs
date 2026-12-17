@@ -1,7 +1,6 @@
 //! Reusable form widgets and sub-tab strip shared across 2D electrostatic designer pages
 //! (`transmission_line_2d`, `single_ended_via_side_2d`, `via_top_2d`, …).
 
-use egui::Stroke;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Tone};
 
@@ -18,28 +17,6 @@ pub fn sub_tab_bar<T: Copy + PartialEq>(ui: &mut egui::Ui, active: &mut T, tabs:
     });
     ui.separator();
     ui.add_space(4.0);
-}
-
-/// Runs `add_contents` in a child scope where input widget borders are highlighted with the
-/// warning (amber/orange) stroke when `is_dirty` is `true`, signalling that the solver has not
-/// yet been re-run for this parameter value.
-pub fn with_dirty_outline<R>(
-    ui: &mut egui::Ui,
-    is_dirty: bool,
-    add_contents: impl FnOnce(&mut egui::Ui) -> R,
-) -> R {
-    if !is_dirty {
-        return add_contents(ui);
-    }
-    let warn = Tone::Warn.in_ui(ui);
-    ui.scope(|ui| {
-        let w = &mut ui.visuals_mut().widgets;
-        w.inactive.bg_stroke = Stroke::new(1.5, warn);
-        w.hovered.bg_stroke = Stroke::new(1.75, warn);
-        w.active.bg_stroke = Stroke::new(1.75, warn);
-        add_contents(ui)
-    })
-    .inner
 }
 
 /// Symbolic parameter input row for length dimensions with `egui::Sides` alignment, an optional

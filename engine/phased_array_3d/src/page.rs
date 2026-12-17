@@ -21,7 +21,10 @@ use visualiser_ui::{
     overlays::SceneOverlay,
     plot_panel::{PolarPlotState, render_polar_plot},
     report::{MetricCheck, MetricStatus, PolarPlotData, PolarPlotSeries, RadiationPattern3D},
-    ui::{self, Actions, Dock, MetricRow, TabId, TabSpec, ViewId, ViewSpec, icons},
+    ui::{
+        self, Actions, Dock, LengthSetting, LengthUnit, Mesher3dFields, MetricRow, TabId, TabSpec,
+        ViewId, ViewSpec, icons,
+    },
 };
 
 use crate::{
@@ -68,8 +71,9 @@ fn build_phased_array_sim(
 /// Interactive [`WorkbenchPage`] for the real-time steerable 2D planar phased array.
 pub struct PhasedArray3dDriver {
     ctx: GpuContext,
-    pending_nx: usize,
-    pending_ny: usize,
+    /// The array's size and mesher settings as edited, for the next rebake. Its steering is not used:
+    /// that is edited live, in the runner's config.
+    draft: PhasedArrayConfig,
     decay_cycles: f64,
     runner: PhasedArraySimulation,
     geometry: Arc<SceneGeometry>,
@@ -93,6 +97,44 @@ pub struct PhasedArray3dDriver {
     profile_session: Option<gpu_common::profiler::ProfileSession>,
 }
 
+/// What the shared mesher form edits.
+fn mesher_fields(config: &mut PhasedArrayConfig) -> Mesher3dFields<'_> {
+    Mesher3dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 0.5e-3..=1.5e-3,
+        presets_m: &[],
+        min_z_step_m: None,
+        f_max_hz: None,
+        domain: vec![
+            LengthSetting {
+                label: "Ground margin",
+                help: "Ground plane and board past the outer patches.",
+                value_m: &mut config.gnd_margin_m,
+                range_m: 0.0..=30.0e-3,
+            },
+            LengthSetting {
+                label: "Air at the sides",
+                help: "Air between the board and the absorbing layers in x and y.",
+                value_m: &mut config.air_side_m,
+                range_m: 1.0e-3..=30.0e-3,
+            },
+            LengthSetting {
+                label: "Air above",
+                help: "Air between the patches and the top absorbing layer.",
+                value_m: &mut config.air_above_m,
+                range_m: 1.0e-3..=40.0e-3,
+            },
+            LengthSetting {
+                label: "Air below",
+                help: "Air between the ground plane and the bottom absorbing layer.",
+                value_m: &mut config.air_below_m,
+                range_m: 1.0e-3..=30.0e-3,
+            },
+        ],
+        pml_cells: std::slice::from_mut(&mut config.pml_cells),
+    }
+}
+
 impl PhasedArray3dDriver {
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
         let ctx = GpuContext::from_device_queue(device, queue, PollMode::default_for_target());
@@ -103,14 +145,12 @@ impl PhasedArray3dDriver {
             geometry,
             overlay,
         } = build_phased_array_sim(&ctx, &config, decay_cycles)?;
-        let pending_nx = runner.config().nx_elements;
-        let pending_ny = runner.config().ny_elements;
+        let draft = runner.config().clone();
         let settle_steps = Self::compute_settle_steps(runner.config().freq_hz, runner.sim().dt());
 
         Ok(Self {
             ctx,
-            pending_nx,
-            pending_ny,
+            draft,
             decay_cycles,
             runner,
             geometry,
@@ -173,9 +213,25 @@ impl PhasedArray3dDriver {
 
     /// Rebuilds the simulation for an `nx × ny` array, replacing the grid on success.
     pub fn rebake_array(&mut self, nx: usize, ny: usize) {
-        let mut next_cfg = self.runner.config().clone();
-        next_cfg.nx_elements = nx.clamp(1, 6);
-        next_cfg.ny_elements = ny.clamp(1, 6);
+        self.draft.nx_elements = nx.clamp(1, 6);
+        self.draft.ny_elements = ny.clamp(1, 6);
+        self.rebake_draft();
+    }
+
+    /// The draft, steered like the running array.
+    fn next_config(&self) -> PhasedArrayConfig {
+        let current = self.runner.config();
+        PhasedArrayConfig {
+            label: current.label.clone(),
+            taper: current.taper,
+            steer_theta_deg: current.steer_theta_deg,
+            steer_phi_deg: current.steer_phi_deg,
+            ..self.draft.clone()
+        }
+    }
+
+    fn rebake_draft(&mut self) {
+        let mut next_cfg = self.next_config();
         if next_cfg.nx_elements * next_cfg.ny_elements < 2 {
             next_cfg.nx_elements = 2;
         }
@@ -192,8 +248,7 @@ impl PhasedArray3dDriver {
                 geometry,
                 overlay,
             }) => {
-                self.pending_nx = runner.config().nx_elements;
-                self.pending_ny = runner.config().ny_elements;
+                self.draft = runner.config().clone();
                 self.overlay = overlay;
                 self.runner = runner;
                 self.geometry = geometry;
@@ -689,22 +744,29 @@ impl PhasedArray3dDriver {
 
                 ui.separator();
                 ui.heading("Array Geometry (Rebakes Grid)");
-                ui.add(ui::slider(&mut self.pending_nx, 1..=6).text("M (X elements)"));
-                ui.add(ui::slider(&mut self.pending_ny, 1..=6).text("N (Y elements)"));
-                let size_valid = self.pending_nx * self.pending_ny >= 2;
-                let size_changed = self.pending_nx != self.runner.config().nx_elements
-                    || self.pending_ny != self.runner.config().ny_elements;
+                ui.add(ui::slider(&mut self.draft.nx_elements, 1..=6).text("M (X elements)"));
+                ui.add(ui::slider(&mut self.draft.ny_elements, 1..=6).text("N (Y elements)"));
+                ui.add_space(4.0);
+                ui::foldable_card(ui, "phased_array:mesher", "Mesher", false, |ui| {
+                    ui::mesher_3d_form(ui, LengthUnit::Mm, mesher_fields(&mut self.draft), None);
+                });
+                let next = self.next_config();
+                let valid = next.validate();
                 if ui
                     .add_enabled(
-                        size_changed && size_valid,
+                        valid.is_ok() && next != *self.runner.config(),
                         egui::Button::new(format!(
                             "Apply & Rebake {}×{} Array",
-                            self.pending_nx, self.pending_ny
+                            next.nx_elements, next.ny_elements
                         )),
                     )
+                    .on_disabled_hover_text("Change the array or the mesher settings first")
                     .clicked()
                 {
-                    self.rebake_array(self.pending_nx, self.pending_ny);
+                    self.rebake_draft();
+                }
+                if let Err(message) = valid {
+                    ui.colored_label(ui.visuals().error_fg_color, message);
                 }
                 let gs = self.runner.sim().size();
                 ui.small(format!(
@@ -838,6 +900,15 @@ mod tests {
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
         assert_eq!(patches(&second), 6);
+
+        // Mesher settings wait for a rebake, and steering in the meantime survives it
+        driver.draft.resolution_m = 1.0e-3;
+        driver.runner.config_mut().steer_theta_deg = 20.0;
+        driver.rebake_draft();
+        assert_eq!(driver.last_error, None);
+        let config = driver.runner.config();
+        assert_eq!((config.resolution_m, config.steer_theta_deg), (1.0e-3, 20.0));
+        assert_eq!(driver.next_config(), *config, "nothing left to apply");
     }
 
     /// Steering compares the pattern already measured with the new direction straight away.

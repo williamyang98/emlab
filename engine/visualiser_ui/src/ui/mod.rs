@@ -11,8 +11,10 @@ pub mod chrome;
 pub mod dock;
 pub mod gallery;
 pub mod info;
+pub mod mesher_form;
 pub mod metrics;
 pub mod plots;
+pub mod settings;
 pub mod shell;
 pub mod standard_tabs;
 pub mod theme;
@@ -22,9 +24,12 @@ pub use chrome::{card, chip, section_header, tab, tab_bar, tab_bar_sides, toolba
 pub use dock::{Dock, DockLayout, TabId, TabSpec, ViewId, ViewSpec, dock_label};
 pub use gallery::StyleGallery;
 pub use info::{data_table, info_grid, sim_setup_grid};
+pub use mesher_form::{Mesher3dFields, mesher_3d_form};
 pub use metrics::{MetricRow, metrics_table, overall_badge};
 pub use crate::overlays::render_overlays_widget as overlay_inspector;
 pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
+pub use pcb_stackup::LengthUnit;
+pub use settings::{LengthSetting, foldable_card, setting_row, with_dirty_outline};
 pub use shell::{camera_bar, playback_bar};
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
 pub use theme::{

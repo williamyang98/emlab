@@ -9,6 +9,8 @@ implementations when in doubt:
 | Area | Reference |
 | --- | --- |
 | Theme, palettes, chrome, sliders | `engine/visualiser_ui/src/ui/theme.rs`, `chrome.rs` |
+| Settings rows with hover help, foldable cards | `engine/visualiser_ui/src/ui/settings.rs` |
+| Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
@@ -66,7 +68,7 @@ readouts stay visually uniform.
 - **Never use raw Unicode symbol characters** (such as `"▾"`, `"⚙"`, `"🔍"`, `"▶"`): Inter does not
   include many geometric/symbol glyphs and renders missing-glyph boxes (`▯`). Prefer:
   - `ICON_ARROW_DROP_DOWN` for preset/menu dropdowns
-  - `ICON_SETTINGS` for collapsible advanced solver/mesh options
+  - `ICON_EXPAND_LESS` / `ICON_EXPAND_MORE` for folding a card (`ui::foldable_card`)
   - `ICON_SEARCH` for inline goal-seek triggers
   - `ICON_VISIBILITY` / `ICON_VISIBILITY_OFF` for diagram label/mode toggles
   - `ICON_PLAY_ARROW` / `ICON_STOP` for primary run/stop actions
@@ -92,8 +94,12 @@ readouts stay visually uniform.
 - Keep the primary parameter workspace uncluttered:
   - Group related inputs in a compact 2-column grid with explicit unit selectors (`pcb_stackup::LengthUnit`,
     `CopperUnit`, etc.) where physical units apply.
-  - Tuck solver, meshing, and padding knobs behind a collapsible `ICON_SETTINGS` section in the
-    Parameters card header.
+  - Put mesher settings in their own "Mesher" card below the Parameters card, open by default. Don't
+    write the form again: use `ui::mesher_3d_form` in a `ui::foldable_card` for 3D and
+    `electrostatic_2d_ui::mesher_2d_card` for 2D, and give them the config's fields and the margins
+    that only this design has.
+  - Give every setting help on hover that says what it is and what changing it does
+    (`ui::setting_row`, `ui::LengthSetting`).
   - Reuse shared input rows (`electrostatic_2d_ui::{param_length_row, param_dielectric_er_row}`)
     for `egui::Sides`-aligned symbol + input + optional flush-right action button (`ICON_SEARCH`,
     preset menu).

@@ -4,8 +4,8 @@
 //! Layout matches `transmission_line_3d`:
 //! - `Calculator` (default): full-width 3-column workspace — **Stackup** (presets + topology +
 //!   coplanar guard + compact layer list + 2D schematic cross-section), **Parameters** (2-column
-//!   symbolic inputs with orange dirty outlines and inline `🔍` goal-seek buttons + collapsible
-//!   mesh settings), and **Impedance** (`Z0 target` + live key-value readout table + explicit
+//!   symbolic inputs with orange dirty outlines and inline `🔍` goal-seek buttons, with
+//!   the mesher settings in a card below), and **Impedance** (`Z0 target` + live key-value readout table + explicit
 //!   `Calculate`).
 //! - `Parameter Search (N)`: non-blocking weighted binary search (analytical warm-start + 2D
 //!   worker solves), convergence graph, and saved search-point table (`Inspect` in Workbench /
@@ -14,8 +14,9 @@
 use egui_extras::{Size, StripBuilder};
 use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
-    CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
-    param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
+    CpuScope, Mesher2dFields, Page2d, ProfileSession, Workbench2dData, Workbench2dUi,
+    mesher_2d_card, param_dielectric_er_row, param_length_row, profile_session,
+    record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
@@ -25,7 +26,7 @@ use rf_math::{LineMode, LineParam, LineTarget};
 use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, Tone, icons},
+    ui::{self, LengthSetting, MaterialIcon, Tone, icons},
 };
 
 use crate::{CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig};
@@ -52,9 +53,39 @@ struct TransmissionLine2dDriver {
     copper_unit: CopperUnit,
     selected_layer: Option<usize>,
     show_numeric_diagram: bool,
-    show_advanced_params: bool,
 
     search: SearchPanel<TransmissionLine2dConfig>,
+}
+
+/// What the shared mesher form edits.
+fn mesher_fields(config: &mut TransmissionLine2dConfig) -> Mesher2dFields<'_> {
+    Mesher2dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 0.005e-3..=0.2e-3,
+        max_cell_m: &mut config.max_cell_m,
+        largest_max_cell_m: 5.0e-3,
+        max_ratio: &mut config.max_ratio,
+        domain: vec![
+            LengthSetting {
+                label: "Side margin",
+                help: "Board and air past the outermost conductor. The fringing field needs room: try more if Z0 changes with it.",
+                value_m: &mut config.side_margin_m,
+                range_m: 0.2e-3..=20.0e-3,
+            },
+            LengthSetting {
+                label: "Air above",
+                help: "Air between the board and the top of the model.",
+                value_m: &mut config.air_above_m,
+                range_m: 0.0..=20.0e-3,
+            },
+            LengthSetting {
+                label: "Air below",
+                help: "Air between the board and the bottom of the model.",
+                value_m: &mut config.air_below_m,
+                range_m: 0.0..=20.0e-3,
+            },
+        ],
+    }
 }
 
 impl TransmissionLine2dDriver {
@@ -74,7 +105,6 @@ impl TransmissionLine2dDriver {
             copper_unit: CopperUnit::Oz,
             selected_layer,
             show_numeric_diagram: false,
-            show_advanced_params: false,
             search,
         }
     }
@@ -502,26 +532,6 @@ impl TransmissionLine2dDriver {
         let guard_dirty = self.guard_gap_is_dirty();
         let etch_dirty = self.results.is_none()
             || self.draft_config.trace_etch != self.active_config.trace_etch;
-        let mesh_dirty = self.field_dirty_f64(
-            self.draft_config.resolution_m,
-            self.active_config.resolution_m,
-        ) || self.field_dirty_f64(
-            self.draft_config.max_cell_m,
-            self.active_config.max_cell_m,
-        ) || self.field_dirty_f64(
-            self.draft_config.max_ratio,
-            self.active_config.max_ratio,
-        ) || self.field_dirty_f64(
-            self.draft_config.air_above_m,
-            self.active_config.air_above_m,
-        ) || self.field_dirty_f64(
-            self.draft_config.air_below_m,
-            self.active_config.air_below_m,
-        ) || self.field_dirty_f64(
-            self.draft_config.side_margin_m,
-            self.active_config.side_margin_m,
-        );
-
         let diel_indices: Vec<(usize, usize, String, bool, bool)> = self
             .draft_config
             .stackup
@@ -542,31 +552,11 @@ impl TransmissionLine2dDriver {
         let sig_idx = self.draft_config.signal_layer_index;
         let cu_dirty = self.layer_thickness_is_dirty(sig_idx);
 
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Parameters");
-                },
-                |ui| {
-                    with_dirty_outline(ui, mesh_dirty, |ui| {
-                        let gear_btn = ui
-                            .selectable_label(
-                                self.show_advanced_params,
-                                ui::icon_text(icons::ICON_SETTINGS, ""),
-                            )
-                            .on_hover_text("Mesh & padding settings");
-                        if gear_btn.clicked() {
-                            self.show_advanced_params = !self.show_advanced_params;
-                        }
-                    });
-                },
-            );
-            ui.add_space(6.0);
-
-            egui::ScrollArea::vertical()
-                .id_salt("tline_2d:params_scroll")
-                .show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("tline_2d:params_scroll")
+            .show(ui, |ui| {
+                ui::card(ui, Some("Parameters"), |ui| {
+                    ui.add_space(4.0);
                     ui.columns(2, |cols| {
                         // --- LEFT SUB-COLUMN: Size Unit, Dielectric Heights (H0..), ER0.. ---
                         {
@@ -935,151 +925,17 @@ impl TransmissionLine2dDriver {
                             }
                         }
                     });
-
-                    // Collapsible Solver & Mesh Options (gear icon in header)
-                    if self.show_advanced_params {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.strong("Mesh & Padding Options");
-                        ui.add_space(4.0);
-
-                        egui::Grid::new("tline_2d:adv_grid")
-                            .num_columns(2)
-                            .spacing([10.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label("Fine step");
-                                let mut res = self.unit.from_m(self.draft_config.resolution_m);
-                                let d_res = self.field_dirty_f64(
-                                    self.draft_config.resolution_m,
-                                    self.active_config.resolution_m,
-                                );
-                                if with_dirty_outline(ui, d_res, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut res)
-                                            .speed(self.unit.drag_speed_in_unit() * 0.25)
-                                            .range(
-                                                self.unit.from_m(0.005e-3)
-                                                    ..=self.unit.from_m(0.2e-3),
-                                            )
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                })
-                                .changed()
-                                {
-                                    self.draft_config.resolution_m = self.unit.to_m(res);
-                                    if self.draft_config.max_cell_m < self.draft_config.resolution_m
-                                    {
-                                        self.draft_config.max_cell_m =
-                                            self.draft_config.resolution_m;
-                                    }
-                                }
-                                ui.end_row();
-
-                                ui.label("Max outer cell");
-                                let mut max_c = self.unit.from_m(self.draft_config.max_cell_m);
-                                let d_max = self.field_dirty_f64(
-                                    self.draft_config.max_cell_m,
-                                    self.active_config.max_cell_m,
-                                );
-                                if with_dirty_outline(ui, d_max, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut max_c)
-                                            .speed(self.unit.drag_speed_in_unit())
-                                            .range(
-                                                self.unit.from_m(self.draft_config.resolution_m)
-                                                    ..=self.unit.from_m(5.0e-3),
-                                            )
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                })
-                                .changed()
-                                {
-                                    self.draft_config.max_cell_m = self.unit.to_m(max_c);
-                                }
-                                ui.end_row();
-
-                                ui.label("Grading ratio");
-                                let d_rat = self.field_dirty_f64(
-                                    self.draft_config.max_ratio,
-                                    self.active_config.max_ratio,
-                                );
-                                with_dirty_outline(ui, d_rat, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.draft_config.max_ratio)
-                                            .speed(0.01)
-                                            .range(1.05..=1.6)
-                                            .fixed_decimals(2),
-                                    )
-                                });
-                                ui.end_row();
-
-                                ui.label("Side margin");
-                                let mut side = self.unit.from_m(self.draft_config.side_margin_m);
-                                let d_side = self.field_dirty_f64(
-                                    self.draft_config.side_margin_m,
-                                    self.active_config.side_margin_m,
-                                );
-                                if with_dirty_outline(ui, d_side, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut side)
-                                            .speed(self.unit.drag_speed_in_unit())
-                                            .range(
-                                                self.unit.from_m(0.2e-3)
-                                                    ..=self.unit.from_m(20.0e-3),
-                                            )
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                })
-                                .changed()
-                                {
-                                    self.draft_config.side_margin_m = self.unit.to_m(side);
-                                }
-                                ui.end_row();
-
-                                ui.label("Air above / below");
-                                let d_air = self.field_dirty_f64(
-                                    self.draft_config.air_above_m,
-                                    self.active_config.air_above_m,
-                                ) || self.field_dirty_f64(
-                                    self.draft_config.air_below_m,
-                                    self.active_config.air_below_m,
-                                );
-                                ui.horizontal(|ui| {
-                                    let mut above =
-                                        self.unit.from_m(self.draft_config.air_above_m);
-                                    let mut below =
-                                        self.unit.from_m(self.draft_config.air_below_m);
-                                    if with_dirty_outline(ui, d_air, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut above)
-                                                .speed(self.unit.drag_speed_in_unit())
-                                                .range(0.0..=self.unit.from_m(20.0e-3))
-                                                .suffix(format!(" {}", self.unit.label())),
-                                        )
-                                    })
-                                    .changed()
-                                    {
-                                        self.draft_config.air_above_m = self.unit.to_m(above);
-                                    }
-                                    ui.label("/");
-                                    if with_dirty_outline(ui, d_air, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut below)
-                                                .speed(self.unit.drag_speed_in_unit())
-                                                .range(0.0..=self.unit.from_m(20.0e-3))
-                                                .suffix(format!(" {}", self.unit.label())),
-                                        )
-                                    })
-                                    .changed()
-                                    {
-                                        self.draft_config.air_below_m = self.unit.to_m(below);
-                                    }
-                                });
-                                ui.end_row();
-                            });
-                    }
                 });
-        });
+
+                let mut solved = self.results.is_some().then(|| self.active_config.clone());
+                mesher_2d_card(
+                    ui,
+                    "tline_2d:mesher",
+                    self.unit,
+                    mesher_fields(&mut self.draft_config),
+                    solved.as_mut().map(mesher_fields),
+                );
+            });
     }
 
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

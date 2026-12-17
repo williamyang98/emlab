@@ -32,8 +32,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |
 | `engine/bench_scenarios` | Scenario benchmark runner and history tracking |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
-| `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector and shaders (`VisualiserUi`) |
-| `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector and form widgets (`Workbench2dUi`) |
+| `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector, mesher settings and shaders (`VisualiserUi`) |
+| `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector, mesher settings and form widgets (`Workbench2dUi`) |
 | `engine/search_ui` | The Parameter Search tab that the design pages share (`SearchPanel`) |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |

@@ -4,8 +4,8 @@
 //! Layout matches `transmission_line_2d` / `transmission_line_3d`:
 //! - `Calculator` (default): full-width 3-column workspace — **Stackup** (presets + compact layer
 //!   list + 2D axisymmetric schematic cross-section), **Parameters** (2-column symbolic inputs with
-//!   orange dirty outlines, dielectric presets, and inline `🔍` goal-seek buttons + collapsible
-//!   mesh & inductance settings), and **Impedance** (`Z0 target` + key-value readout + explicit
+//!   orange dirty outlines, dielectric presets, and inline `🔍` goal-seek buttons, with
+//!   the mesher settings in a card below), and **Impedance** (`Z0 target` + key-value readout + explicit
 //!   `Calculate`).
 //! - `Parameter Search (N)`: non-blocking weighted binary search over antipad/pad/barrel/stackup
 //!   parameters, convergence graph, and saved search-point table (`Inspect` in Workbench / `Apply`).
@@ -14,8 +14,9 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Vec2};
 use egui_extras::{Size, StripBuilder};
 use electrostatic_2d::RunningSolve2d;
 use electrostatic_2d_ui::{
-    CpuScope, Page2d, ProfileSession, Workbench2dData, Workbench2dUi, param_dielectric_er_row,
-    param_length_row, profile_session, record_worker_profile, sub_tab_bar, with_dirty_outline,
+    CpuScope, Mesher2dFields, Page2d, ProfileSession, Workbench2dData, Workbench2dUi,
+    mesher_2d_card, param_dielectric_er_row, param_length_row, profile_session,
+    record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, DielectricKind, LengthUnit, StackupLayerKind,
@@ -24,7 +25,7 @@ use pcb_stackup::{
 use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, Tone, icons},
+    ui::{self, LengthSetting, MaterialIcon, Tone, icons, setting_row},
 };
 
 use crate::{
@@ -54,9 +55,39 @@ struct SingleEndedVia2dDriver {
     copper_unit: CopperUnit,
     selected_layer: Option<usize>,
     show_numeric_diagram: bool,
-    show_advanced_params: bool,
 
     search: SearchPanel<SingleEndedVia2dConfig>,
+}
+
+/// What the shared mesher form edits.
+fn mesher_fields(config: &mut SingleEndedVia2dConfig) -> Mesher2dFields<'_> {
+    Mesher2dFields {
+        resolution_m: &mut config.resolution_m,
+        resolution_range_m: 2.0e-6..=100.0e-6,
+        max_cell_m: &mut config.max_cell_m,
+        largest_max_cell_m: 2.0e-3,
+        max_ratio: &mut config.max_ratio,
+        domain: vec![
+            LengthSetting {
+                label: "Board radius",
+                help: "How far the planes and the board reach from the axis of the via.",
+                value_m: &mut config.board_radius_m,
+                range_m: 0.4e-3..=10.0e-3,
+            },
+            LengthSetting {
+                label: "Air above/below",
+                help: "Air between the board and the top and bottom of the model.",
+                value_m: &mut config.air_vertical_m,
+                range_m: 0.0..=5.0e-3,
+            },
+            LengthSetting {
+                label: "Air at the side",
+                help: "Air past the edge of the board.",
+                value_m: &mut config.air_radial_m,
+                range_m: 0.0..=5.0e-3,
+            },
+        ],
+    }
 }
 
 impl SingleEndedVia2dDriver {
@@ -75,7 +106,6 @@ impl SingleEndedVia2dDriver {
             copper_unit: CopperUnit::Oz,
             selected_layer: Some(1),
             show_numeric_diagram: false,
-            show_advanced_params: false,
             search,
         }
     }
@@ -681,27 +711,6 @@ impl SingleEndedVia2dDriver {
         let is_searching = self.search.is_running();
         let active_search_param = self.search.searched_param();
 
-        let adv_dirty = self.results.is_none()
-            || self.draft_config.inductance_model != self.active_config.inductance_model
-            || self.field_dirty_f64(
-                self.draft_config.resolution_m,
-                self.active_config.resolution_m,
-            )
-            || self.field_dirty_f64(self.draft_config.max_cell_m, self.active_config.max_cell_m)
-            || self.field_dirty_f64(self.draft_config.max_ratio, self.active_config.max_ratio)
-            || self.field_dirty_f64(
-                self.draft_config.board_radius_m,
-                self.active_config.board_radius_m,
-            )
-            || self.field_dirty_f64(
-                self.draft_config.air_vertical_m,
-                self.active_config.air_vertical_m,
-            )
-            || self.field_dirty_f64(
-                self.draft_config.air_radial_m,
-                self.active_config.air_radial_m,
-            );
-
         // Snapshot dirty flags before borrowing draft_config mutably inside ui.columns
         let db_dirty = self.field_dirty_f64(
             self.draft_config.barrel_diameter_m,
@@ -776,31 +785,11 @@ impl SingleEndedVia2dDriver {
             })
             .collect();
 
-        ui::card(ui, None, |ui| {
-            egui::Sides::new().show(
-                ui,
-                |ui| {
-                    ui::section_header(ui, "Parameters");
-                },
-                |ui| {
-                    with_dirty_outline(ui, adv_dirty, |ui| {
-                        let gear_btn = ui
-                            .selectable_label(
-                                self.show_advanced_params,
-                                ui::icon_text(icons::ICON_SETTINGS, ""),
-                            )
-                            .on_hover_text("Inductance model & mesh settings");
-                        if gear_btn.clicked() {
-                            self.show_advanced_params = !self.show_advanced_params;
-                        }
-                    });
-                },
-            );
-            ui.add_space(6.0);
-
-            egui::ScrollArea::vertical()
-                .id_salt("via_side_2d:params_scroll")
-                .show(ui, |ui| {
+        egui::ScrollArea::vertical()
+            .id_salt("via_side_2d:params_scroll")
+            .show(ui, |ui| {
+                ui::card(ui, Some("Parameters"), |ui| {
+                    ui.add_space(4.0);
                     ui.columns(2, |cols| {
                         // --- LEFT SUB-COLUMN: Size Unit, Soldermask, Dielectrics, Copper T, ER ---
                         {
@@ -1092,169 +1081,43 @@ impl SingleEndedVia2dDriver {
                         }
                     });
 
-                    // Collapsible Solver, Inductance & Mesh Options
-                    if self.show_advanced_params {
-                        ui.add_space(8.0);
-                        ui.separator();
-                        ui.strong("Inductance Model & Mesh Options");
-                        ui.add_space(4.0);
-
-                        let d_ind = self.results.is_none()
-                            || self.draft_config.inductance_model
-                                != self.active_config.inductance_model;
-                        let d_res = self.field_dirty_f64(
-                            self.draft_config.resolution_m,
-                            self.active_config.resolution_m,
-                        );
-                        let d_max = self.field_dirty_f64(
-                            self.draft_config.max_cell_m,
-                            self.active_config.max_cell_m,
-                        );
-                        let d_rat = self.field_dirty_f64(
-                            self.draft_config.max_ratio,
-                            self.active_config.max_ratio,
-                        );
-                        let d_rad = self.field_dirty_f64(
-                            self.draft_config.board_radius_m,
-                            self.active_config.board_radius_m,
-                        );
-                        let d_air = self.field_dirty_f64(
-                            self.draft_config.air_vertical_m,
-                            self.active_config.air_vertical_m,
-                        ) || self.field_dirty_f64(
-                            self.draft_config.air_radial_m,
-                            self.active_config.air_radial_m,
-                        );
-
-                        egui::Grid::new("via_side_2d:adv_grid")
-                            .num_columns(2)
-                            .spacing([10.0, 4.0])
-                            .show(ui, |ui| {
-                                ui.label("Inductance model");
-                                with_dirty_outline(ui, d_ind, |ui| {
-                                    egui::ComboBox::from_id_salt("via_inductance_model")
-                                        .selected_text(self.draft_config.inductance_model.label())
-                                        .show_ui(ui, |ui| {
-                                            for m in InductanceModel::ALL {
-                                                ui.selectable_value(
-                                                    &mut self.draft_config.inductance_model,
-                                                    m,
-                                                    m.label(),
-                                                );
-                                            }
-                                        });
-                                });
-                                ui.end_row();
-
-                                ui.label("Fine step");
-                                let mut res = self.unit.from_m(self.draft_config.resolution_m);
-                                if with_dirty_outline(ui, d_res, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut res)
-                                            .speed(self.unit.drag_speed_in_unit() * 0.2)
-                                            .range(
-                                                self.unit.from_m(2.0e-6)
-                                                    ..=self.unit.from_m(100.0e-6),
-                                            )
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                })
-                                .changed()
-                                {
-                                    self.draft_config.resolution_m = self.unit.to_m(res);
-                                    if self.draft_config.max_cell_m < self.draft_config.resolution_m
-                                    {
-                                        self.draft_config.max_cell_m =
-                                            self.draft_config.resolution_m;
-                                    }
-                                }
-                                ui.end_row();
-
-                                ui.label("Max outer cell");
-                                let mut max_c = self.unit.from_m(self.draft_config.max_cell_m);
-                                if with_dirty_outline(ui, d_max, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut max_c)
-                                            .speed(self.unit.drag_speed_in_unit())
-                                            .range(
-                                                self.unit.from_m(self.draft_config.resolution_m)
-                                                    ..=self.unit.from_m(2.0e-3),
-                                            )
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                })
-                                .changed()
-                                {
-                                    self.draft_config.max_cell_m = self.unit.to_m(max_c);
-                                }
-                                ui.end_row();
-
-                                ui.label("Grading ratio");
-                                with_dirty_outline(ui, d_rat, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut self.draft_config.max_ratio)
-                                            .speed(0.01)
-                                            .range(1.05..=1.6)
-                                            .fixed_decimals(2),
-                                    )
-                                });
-                                ui.end_row();
-
-                                ui.label("Board radius");
-                                let mut br = self.unit.from_m(self.draft_config.board_radius_m);
-                                if with_dirty_outline(ui, d_rad, |ui| {
-                                    ui.add(
-                                        egui::DragValue::new(&mut br)
-                                            .speed(self.unit.drag_speed_in_unit())
-                                            .range(
-                                                self.unit.from_m(0.4e-3)
-                                                    ..=self.unit.from_m(10.0e-3),
-                                            )
-                                            .suffix(format!(" {}", self.unit.label())),
-                                    )
-                                })
-                                .changed()
-                                {
-                                    self.draft_config.board_radius_m = self.unit.to_m(br);
-                                }
-                                ui.end_row();
-
-                                ui.label("Air vert / radial");
-                                ui.horizontal(|ui| {
-                                    let mut av =
-                                        self.unit.from_m(self.draft_config.air_vertical_m);
-                                    let mut ar = self.unit.from_m(self.draft_config.air_radial_m);
-                                    if with_dirty_outline(ui, d_air, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut av)
-                                                .speed(self.unit.drag_speed_in_unit())
-                                                .range(0.0..=self.unit.from_m(5.0e-3))
-                                                .suffix(format!(" {}", self.unit.label())),
-                                        )
+                    ui.add_space(4.0);
+                    ui.separator();
+                    let inductance_dirty = self.results.is_none()
+                        || self.draft_config.inductance_model != self.active_config.inductance_model;
+                    setting_row(
+                        ui,
+                        "Inductance model",
+                        "The formula for the barrel's inductance. The 2D solve only gives the via's \
+                         capacitance, and the impedance follows from both.",
+                        |ui| {
+                            with_dirty_outline(ui, inductance_dirty, |ui| {
+                                egui::ComboBox::from_id_salt("via_inductance_model")
+                                    .selected_text(self.draft_config.inductance_model.label())
+                                    .show_ui(ui, |ui| {
+                                        for m in InductanceModel::ALL {
+                                            ui.selectable_value(
+                                                &mut self.draft_config.inductance_model,
+                                                m,
+                                                m.label(),
+                                            );
+                                        }
                                     })
-                                    .changed()
-                                    {
-                                        self.draft_config.air_vertical_m = self.unit.to_m(av);
-                                    }
-                                    ui.label("/");
-                                    if with_dirty_outline(ui, d_air, |ui| {
-                                        ui.add(
-                                            egui::DragValue::new(&mut ar)
-                                                .speed(self.unit.drag_speed_in_unit())
-                                                .range(0.0..=self.unit.from_m(5.0e-3))
-                                                .suffix(format!(" {}", self.unit.label())),
-                                        )
-                                    })
-                                    .changed()
-                                    {
-                                        self.draft_config.air_radial_m = self.unit.to_m(ar);
-                                    }
-                                });
-                                ui.end_row();
-                            });
-                    }
+                                    .response
+                            })
+                        },
+                    );
                 });
-        });
+
+                let mut solved = self.results.is_some().then(|| self.active_config.clone());
+                mesher_2d_card(
+                    ui,
+                    "via_side_2d:mesher",
+                    self.unit,
+                    mesher_fields(&mut self.draft_config),
+                    solved.as_mut().map(mesher_fields),
+                );
+            });
     }
 
     fn impedance_card_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {

@@ -2,6 +2,7 @@
 //! `[<Page View> | Workbench | Profiler]` chrome for all 2D electrostatic pages
 //! (`transmission_line_2d`, `single_ended_via_side_2d`, and future `via_top_2d`).
 
+mod mesher_form;
 mod viewport;
 pub mod widgets;
 
@@ -13,7 +14,9 @@ use visualiser_ui::{
 
 pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
 pub use viewport::{FieldComponent2d, Viewport2d};
-pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar, with_dirty_outline};
+pub use mesher_form::{Mesher2dFields, mesher_2d_card};
+pub use visualiser_ui::ui::with_dirty_outline;
+pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar};
 
 /// Replays a finished worker [`SolveProfile`] (from a native `std::thread` or a browser Dedicated
 /// Web Worker) onto the `"electrostatic_worker"` lane of [`gpu_common::profiler`].
