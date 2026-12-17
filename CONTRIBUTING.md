@@ -197,9 +197,11 @@ To add a class or function, register it in its Rust module's `register`, add it 
 `python/em_lab/_native/*.pyi` stub, and re-export it from the Python module.
 
 The stubs are also the API reference: `web_app/scripts/gen_python_api.py` turns them into the docs
-site's pages. Give anything that its name doesn't explain a docstring there. `tests/test_docs.py` runs
-every snippet in the READMEs and the guide (`web_app/docs/python/`), and compares what it prints with
-the comments that show its output.
+site's pages. This is our own small generator, not Sphinx or pdoc, so change the script to change how the
+pages look, and never edit the pages in `web_app/docs/python/api/` by hand. Give anything that its name
+doesn't explain a docstring in the stubs. `tests/test_docs.py` runs every snippet in the READMEs
+and the guide (`web_app/docs/python/`), and compares what it prints with the comments that show its
+output.
 
 Design configs are immutable: keyword arguments build one and `.replace()` copies it, both through
 `set_fields` in `src/fields.rs`, and an invalid one raises `ValueError` when it is made.
