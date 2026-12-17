@@ -191,6 +191,7 @@ fn sparam_graph_ui(ui: &mut egui::Ui, full_band: &mut bool, engine: &ViaOptimise
             // Where the curves are not: S11 starts low, S21 starts at the top.
             let corner = [Corner::RightBottom, Corner::LeftBottom][i];
             let mut plot = Plot::new(("via_3d_optimiser_sparams", i, full_band))
+                .grid_color(ui::Palette::of_ui(ui).plot_axis)
                 .legend(Legend::default().position(corner))
                 .x_axis_label("Frequency (GHz)")
                 .y_axis_label(format!("|{name}| (dB)"))
@@ -270,6 +271,7 @@ fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
         ),
     ];
     Plot::new("via_3d_optimiser_scores")
+        .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Run")
         .y_axis_label("Overall error (Ω)")
@@ -684,7 +686,7 @@ impl Via3dDriver {
                 ui.end_row();
 
                 for row in &mut state.body {
-                    ui.checkbox(&mut row.enabled, row.param.label(config));
+                    ui::checkbox(ui, &mut row.enabled, row.param.label(config));
                     ui.label(current(row.param));
                     match resolved.body.iter().find(|v| v.param == row.param) {
                         Some(var) => {
@@ -716,7 +718,7 @@ impl Via3dDriver {
             ui.add_space(12.0);
             let fine = ViaOptimiseSpec::new(config, target, None, &[]).confirm_resolution_m;
             ui.add_enabled_ui(fine.is_some(), |ui| {
-                ui.checkbox(&mut state.confirm, "Confirm on a finer mesh")
+                ui::checkbox(ui, &mut state.confirm, "Confirm on a finer mesh")
                     .on_hover_text(match fine {
                         Some(r) => format!(
                             "Re-runs the best design once at {} cells (several times slower)",
@@ -758,7 +760,7 @@ impl Via3dDriver {
                     self.stop_search();
                 }
                 ui.add(
-                    egui::ProgressBar::new((cur as f32 / tot as f32).clamp(0.0, 1.0))
+                    ui::progress_bar((cur as f32 / tot as f32).clamp(0.0, 1.0))
                         .text(format!("{run} — {cur}/{tot} steps")),
                 );
             });

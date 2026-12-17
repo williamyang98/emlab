@@ -205,20 +205,16 @@ impl ViaTop2dDriver {
 
         StripBuilder::new(ui)
             .size(Size::relative(0.36).at_least(230.0))
-            .size(Size::exact(8.0))
             .size(Size::relative(0.35).at_least(230.0))
-            .size(Size::exact(8.0))
             .size(Size::remainder().at_least(200.0))
             .clip(true)
             .horizontal(|mut strip| {
                 strip.cell(|ui| {
                     self.geometry_card_ui(ui, &ctx);
                 });
-                strip.empty();
                 strip.cell(|ui| {
                     self.parameters_card_ui(ui, &mut pending_search_param);
                 });
-                strip.empty();
                 strip.cell(|ui| {
                     self.impedance_card_ui(ui, &ctx);
                 });
@@ -249,7 +245,7 @@ impl ViaTop2dDriver {
                         icons::ICON_VISIBILITY_OFF
                     };
                     if ui
-                        .button(ui::icon_text(eye, ""))
+                        .add(ui::icon_button(eye))
                         .on_hover_text(if self.show_numeric_diagram {
                             "Showing numeric values (click for symbolic DB/P/Rc/Dr/DA)"
                         } else {
@@ -871,7 +867,7 @@ impl ViaTop2dDriver {
                 ui.add_space(6.0);
                 let frac = ((run - 1) as f32 / max_runs as f32).clamp(0.05, 1.0);
                 let text = format!("Search #{run}/{max_runs}");
-                ui.add(egui::ProgressBar::new(frac).text(text));
+                ui.add(ui::progress_bar(frac).text(text));
             }
 
             ui.add_space(8.0);
@@ -884,14 +880,11 @@ impl ViaTop2dDriver {
                         self.stop_search();
                     }
                 } else {
-                    let clicked = with_dirty_outline(ui, dirty && validation.is_ok(), |ui| {
-                        ui.add_enabled(
-                            validation.is_ok() && !is_running,
-                            egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
-                        )
-                    })
-                    .clicked();
-                    if clicked {
+                    let label = ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate");
+                    // Filled while there is something to calculate
+                    let button =
+                        if dirty { ui::filled_button(label) } else { egui::Button::new(label) };
+                    if ui.add_enabled(validation.is_ok() && !is_running, button).clicked() {
                         self.trigger_solve(ctx);
                     }
                 }

@@ -49,9 +49,8 @@ pub struct VisualiserUi<D: WorkbenchPage> {
     /// [`SharedProfiler::collect`] once per frame.
     profiler_managed_by_host: bool,
     /// When `true` (standalone windows with no outer host bar), the menu bar shows a right-aligned
-    /// theme picker and handles [`GALLERY_SHORTCUT`].
+    /// theme picker and draws the [`StyleGallery`] window.
     standalone_chrome: bool,
-    gallery: Option<StyleGallery>,
 }
 
 impl<D: WorkbenchPage> VisualiserUi<D> {
@@ -75,7 +74,6 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
             profiler: SharedProfiler::default(),
             profiler_managed_by_host: false,
             standalone_chrome: false,
-            gallery: None,
         }
     }
 
@@ -254,7 +252,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
     }
 
     /// Enables or disables standalone window chrome (right-aligned theme picker and style gallery
-    /// shortcut) for single-page hosts that have no outer `workbench_app` top bar.
+    /// window) for single-page hosts that have no outer `workbench_app` top bar.
     pub fn set_standalone_chrome(&mut self, enabled: bool) {
         self.standalone_chrome = enabled;
     }
@@ -334,14 +332,10 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.profiler_managed_by_host = true;
     }
 
-    fn standalone_gallery_ui(&mut self, ctx: &egui::Context) {
-        if self.standalone_chrome {
-            StyleGallery::window_ui(&mut self.gallery, ctx, &GALLERY_SHORTCUT);
-        }
-    }
-
     pub fn render_ui(&mut self, ui: &mut egui::Ui) {
-        self.standalone_gallery_ui(ui.ctx());
+        if self.standalone_chrome {
+            StyleGallery::window_ui(ui.ctx());
+        }
         if !self.profiler_managed_by_host {
             if ui.ctx().input_mut(|i| i.consume_shortcut(&profiler_panel::SHORTCUT)) {
                 self.profiler.toggle();
@@ -629,7 +623,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                                     };
                                     let mut open = self.layout(view).is_open(dock);
                                     let text = format!("{}: {label}", dock.name());
-                                    if ui.checkbox(&mut open, text).changed() {
+                                    if crate::ui::checkbox(ui, &mut open, text).changed() {
                                         actions.push(Action::ShowDock(dock, open));
                                     }
                                 }
@@ -640,6 +634,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                         if standalone_chrome {
                             ui::theme_picker(ui);
                         }
+                        StyleGallery::button(ui);
                     },
                 );
             });

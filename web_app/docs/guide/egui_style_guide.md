@@ -9,6 +9,7 @@ implementations when in doubt:
 | Area | Reference |
 | --- | --- |
 | Theme, palettes, chrome, sliders | `engine/visualiser_ui/src/ui/theme.rs`, `chrome.rs` |
+| Buttons, fields and checkboxes | `engine/visualiser_ui/src/ui/material.rs` |
 | Settings rows with hover help, foldable cards | `engine/visualiser_ui/src/ui/settings.rs` |
 | Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
 | Picking a preset by its drawing | `engine/electrostatic_2d_ui/src/preset_picker.rs` |
@@ -27,7 +28,8 @@ automatically.
 - **Never hardcode RGB values** for backgrounds, borders, text, gridlines, or status states.
 - Select colours by semantic role from `visualiser_ui::ui`:
   - `Palette::of_ui(ui)` for UI chrome (`panel`, `window`, `well`, `stripe`, `border`,
-    `border_strong`, `text`, `text_strong`, `text_muted`, `accent`, `selection`).
+    `border_strong`, `outline`, `text`, `text_strong`, `text_muted`, `accent`, `on_accent`,
+    `selection`).
   - `ViewportPalette::of_ui(ui)` for 2D/3D canvases (`canvas()`, `plate`, `plate_border`, `guide`,
     `text`, `text_muted`, `colorbar_frame`, `axis_x` / `axis_y` / `axis_z`).
   - `Tone::{Pass, Fail, Warn, Active, Neutral}.in_ui(ui)` for status text, badges, and dirty-state
@@ -35,6 +37,32 @@ automatically.
   - `ui::legible(ui, color)` when showing bright material/net swatches or text on light panels.
 - **Use `visualiser_ui::ui::slider(...)` (`AccentSlider`)** instead of raw `egui::Slider` so the
   filled track uses `pal.accent` and stays visible on selected rows.
+
+### Controls
+
+The theme draws egui's own widgets in the style of Material Design 3, so that what you press looks
+different from what you fill in. Use the plain egui widget unless the table names another one:
+
+| For | Use | Looks like |
+| --- | --- | --- |
+| The main action of a card | `ui.add(ui::filled_button(...))` | Accent fill |
+| Any other action | `ui.button(...)` | Tonal fill |
+| Start, stop and other actions with a status | `ui::tone_button(ui, tone, ...)` | Fill tinted by the tone |
+| An action that its icon explains | `ui.add(ui::icon_button(icon)).on_hover_text(...)` | Just the icon, filled on hover |
+| A value, or a choice from a list | `egui::DragValue`, `TextEdit`, `ComboBox` | Outlined field |
+| On or off | `ui::checkbox(ui, &mut on, ...)` | Box filled with the accent |
+| Progress | `ui.add(ui::progress_bar(fraction))` | Bar with the corners of a button |
+| A fact, or a status | `ui::chip(ui, ...)`, `ui::tone_chip(ui, tone, ...)` | Filled label |
+| Toggles and actions that belong together | `ui::toolbar_group(ui, ...)` | Outlined strip |
+| A row of a list that can be selected | `ui::list_row(ui, is_selected)` | Rounded row |
+
+- **One filled button per card**, so that it stands out.
+- **Don't set radii, fills or strokes on a control.** Change `material.rs` instead, which changes every
+  page. A stroke set in `ui.visuals_mut().widgets` still wins, for `ui::with_dirty_outline`.
+- **Buttons and fields are `theme::CONTROL_HEIGHT` (24 px) high**, also where `add_sized` sets a size.
+- **Plots use the palette for their grid**: `.grid_color(ui::Palette::of_ui(ui).plot_axis)`.
+- The palette button at the right of the view bar, or `Ctrl+Shift+G`, opens the style gallery, with
+  every colour and control in both themes. A host draws its window with `StyleGallery::window_ui`.
 
 ---
 
@@ -87,9 +115,11 @@ readouts stay visually uniform.
   in 2D).
 
 ### Multi-Column Designer Workspaces
-- Use `egui_extras::StripBuilder` with `.clip(true)` and consistent `8 px` gutters rather than
+- Use `egui_extras::StripBuilder` with `.clip(true)` rather than
   nested `egui::Panel`s for equal-weight card columns, so narrow viewports clip cleanly instead of
   pushing the rightmost column off-screen.
+- **Don't add space between cards.** `ui::card` and the strip leave `theme::CARD_GAP` (8 px) by
+  themselves, below a card and between columns. A spacer cell gets that gap on both of its sides.
 - Wrap each column in `ui::card` with a `ui::section_header` title (and optional right-aligned
   header icon button via `egui::Sides`).
 - Keep the primary parameter workspace uncluttered:
@@ -113,9 +143,9 @@ readouts stay visually uniform.
   separate from the last solved configuration (auto-solving only on initial page load or when
   loading a preset).
 - **Make stale/dirty state obvious**:
-  - Highlight modified inputs and the primary `Calculate` button with a `Tone::Warn` border
-    (e.g. `electrostatic_2d_ui::with_dirty_outline`).
-  - Display a clear status indicator in the results card when the draft diverges from the last
+  - Highlight modified inputs with a `Tone::Warn` border (`electrostatic_2d_ui::with_dirty_outline`),
+    and make `Calculate` a `ui::filled_button` while there is something to calculate.
+  - Display a clear status indicator (`ui::tone_chip`) in the results card when the draft diverges from the last
     solve, falling back to live analytical/closed-form previews when available.
 - **Parametric / Goal-Seek Searches**:
   - Pair inline `ICON_SEARCH` buttons on searchable parameters with a dedicated `Parameter Search`
@@ -133,8 +163,7 @@ readouts stay visually uniform.
 - **Left Dock (`Layers, top to bottom`)**:
   - Use a Photoshop-style reorderable layer stack stored bottom-to-top in render order and listed
     top-to-bottom in the UI.
-  - Render each layer row in an `egui::Frame` (`pal.selection` when selected, `pal.stripe`
-    otherwise) with a visibility checkbox, selectable layer name, `↓`/`↑` reorder buttons, and a
+  - Render each layer row in a `ui::list_row` with a visibility checkbox, selectable layer name, `↓`/`↑` reorder buttons, and a
     compact `α` `ui::slider`.
   - Show controls only for the currently selected layer (`<Layer> Controls`) below a separator,
     followed by a `Camera` section (`Fit` button, zoom/FOV, interaction hint).

@@ -273,7 +273,6 @@ impl<D: SearchPage> SearchPanel<D> {
                     }
                     self.status_ui(ui, view.unit);
                 });
-                ui.add_space(6.0);
 
                 if let Some(plot) = self.plot(config, view.unit) {
                     ui::card(ui, Some("Search Results Graph"), |ui| {
@@ -283,7 +282,6 @@ impl<D: SearchPage> SearchPanel<D> {
                             |ui| ui::cartesian_plot(ui, id::<D>("search_plot"), &plot),
                         );
                     });
-                    ui.add_space(6.0);
                 }
 
                 if !self.points().is_empty() {
@@ -376,7 +374,7 @@ impl<D: SearchPage> SearchPanel<D> {
 
     fn run_ui(&self, ui: &mut Ui, view: &SearchView<'_>) -> Option<SearchAction> {
         if !self.is_running() && !view.is_busy {
-            let button = egui::Button::new(ui::icon_text(icons::ICON_SEARCH, "Run Search"));
+            let button = ui::filled_button(ui::icon_text(icons::ICON_SEARCH, "Run Search"));
             let clicked = ui.add_enabled(view.can_run, button).clicked();
             return clicked.then_some(SearchAction::Run);
         }
@@ -489,7 +487,6 @@ impl<D: SearchPage> SearchPanel<D> {
             D::grid_label(&point.results),
         );
         let mut clear = false;
-        ui.add_space(6.0);
         ui::card(
             ui,
             Some(&format!("Saved Config — Search Point #{}", i + 1)),

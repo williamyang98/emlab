@@ -117,7 +117,7 @@ pub fn render_polar_plot(
             }
         }
         ui.separator();
-        ui.checkbox(&mut state.fill_lobes, "Fill");
+        crate::ui::checkbox(ui, &mut state.fill_lobes, "Fill");
     });
 
     let avail = ui.available_size();

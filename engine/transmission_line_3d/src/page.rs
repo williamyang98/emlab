@@ -650,9 +650,7 @@ impl TransmissionLine3dDriver {
 
         StripBuilder::new(ui)
             .size(Size::relative(0.34).at_least(220.0))
-            .size(Size::exact(8.0))
             .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::exact(8.0))
             .size(Size::remainder().at_least(200.0))
             .clip(true)
             .horizontal(|mut strip| {
@@ -673,7 +671,7 @@ impl TransmissionLine3dDriver {
                                     icons::ICON_VISIBILITY_OFF
                                 };
                                 if ui
-                                    .button(ui::icon_text(eye, ""))
+                                    .add(ui::icon_button(eye))
                                     .on_hover_text(if self.show_numeric_diagram {
                                         "Showing numeric values (click for symbolic H0/W/ER0)"
                                     } else {
@@ -739,7 +737,7 @@ impl TransmissionLine3dDriver {
                                     });
                             },
                             |ui| {
-                                if ui.checkbox(&mut has_guard, "Coplanar guard").changed() {
+                                if ui::checkbox(ui, &mut has_guard, "Coplanar guard").changed() {
                                     guard_toggled = true;
                                 }
                             },
@@ -766,7 +764,7 @@ impl TransmissionLine3dDriver {
                         // Compact ordered layer list
                         egui::ScrollArea::vertical()
                             .id_salt("tline_3d:compact_layers_scroll")
-                            .max_height(175.0)
+                            .max_height(200.0)
                             .show(ui, |ui| {
                                 let table_resp = compact_stackup_list_ui(
                                     ui,
@@ -827,8 +825,6 @@ impl TransmissionLine3dDriver {
                         );
                     });
                 });
-
-                strip.empty();
 
                 // =====================================================================
                 // COLUMN 2: PARAMETERS (2-column StripBuilder + Sides-aligned inputs)
@@ -1079,7 +1075,7 @@ impl TransmissionLine3dDriver {
                                                 ui,
                                                 |ui| {
                                                     ui.add_sized(
-                                                        [36.0, 22.0],
+                                                        [36.0, 24.0],
                                                         egui::Label::new(
                                                             egui::RichText::new("VP")
                                                                 .weak(),
@@ -1090,7 +1086,7 @@ impl TransmissionLine3dDriver {
                                                         let mut pitch = self.unit.from_m(*pitch_m);
                                                         if ui
                                                             .add_sized(
-                                                                [input_w, 22.0],
+                                                                [input_w, 24.0],
                                                                 egui::DragValue::new(&mut pitch)
                                                                     .speed(
                                                                         self.unit
@@ -1109,7 +1105,7 @@ impl TransmissionLine3dDriver {
                                                         }
                                                     } else {
                                                         ui.add_sized(
-                                                            [input_w, 22.0],
+                                                            [input_w, 24.0],
                                                             egui::Label::new(
                                                                 egui::RichText::new("disabled")
                                                                     .weak(),
@@ -1118,7 +1114,7 @@ impl TransmissionLine3dDriver {
                                                     }
                                                 },
                                                 |ui| {
-                                                    if ui.checkbox(&mut has_vias, "Vias").changed()
+                                                    if ui::checkbox(ui, &mut has_vias, "Vias").changed()
                                                     {
                                                         vias_toggled = true;
                                                     }
@@ -1168,7 +1164,7 @@ impl TransmissionLine3dDriver {
                                                 ui,
                                                 |ui| {
                                                     ui.add_sized(
-                                                        [36.0, 22.0],
+                                                        [36.0, 24.0],
                                                         egui::Label::new(
                                                             egui::RichText::new(format!("T{si}"))
                                                                 .weak(),
@@ -1178,7 +1174,7 @@ impl TransmissionLine3dDriver {
                                                     let input_w = ui.available_width().max(54.0);
                                                     if ui
                                                         .add_sized(
-                                                            [input_w, 22.0],
+                                                            [input_w, 24.0],
                                                             egui::DragValue::new(&mut val)
                                                                 .speed(
                                                                     self.copper_unit
@@ -1197,8 +1193,7 @@ impl TransmissionLine3dDriver {
                                                     }
                                                 },
                                                 |ui| {
-                                                    if ui
-                                                        .checkbox(&mut pec, "PEC")
+                                                    if ui::checkbox(ui, &mut pec, "PEC")
                                                         .on_hover_text(
                                                             "Use zero-thickness 2D PEC sheets",
                                                         )
@@ -1260,7 +1255,7 @@ impl TransmissionLine3dDriver {
                                         ui,
                                         "Profile runs",
                                         "Records how long each part of a run takes, for the Profiler tab.",
-                                        |ui| ui.checkbox(&mut self.live.profile_runs, ""),
+                                        |ui| ui::checkbox(ui, &mut self.live.profile_runs, ""),
                                     );
                                     if profile.changed() {
                                         self.live.sync_profile_session();
@@ -1268,8 +1263,6 @@ impl TransmissionLine3dDriver {
                                 });
                             });
                 });
-
-                strip.empty();
 
                 // =====================================================================
                 // COLUMN 3: IMPEDANCE (Z0 target + Key-Value Readout + Calculate)
@@ -1374,7 +1367,7 @@ impl TransmissionLine3dDriver {
                 } else {
                     format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
                 };
-                ui.add(egui::ProgressBar::new(frac).text(text));
+                ui.add(ui::progress_bar(frac).text(text));
             }
 
             ui.add_space(8.0);
@@ -1391,7 +1384,7 @@ impl TransmissionLine3dDriver {
                 } else if ui
                     .add_enabled(
                         validation.is_ok(),
-                        egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
+                        ui::filled_button(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
                     )
                     .clicked()
                 {
@@ -1556,7 +1549,7 @@ impl TransmissionLine3dDriver {
                 let total = self.live.run().total_steps().max(1);
                 let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
                 ui.add(
-                    egui::ProgressBar::new(frac)
+                    ui::progress_bar(frac)
                         .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
                 );
                 let m = &self.live.run().mesh;

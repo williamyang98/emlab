@@ -5,10 +5,11 @@ use std::ops::RangeInclusive;
 use egui::{DragValue, Id, Response, Sides, Stroke, Ui, vec2};
 use pcb_stackup::LengthUnit;
 
-use super::{Tone, card, icon_text, icons, section_header};
+use super::theme::CONTROL_HEIGHT;
+use super::{Tone, card, icon_button, icons, section_header};
 
 /// The size of a number in a settings form, so that they line up down a column.
-const NUMBER_SIZE: egui::Vec2 = vec2(84.0, 22.0);
+const NUMBER_SIZE: egui::Vec2 = vec2(84.0, CONTROL_HEIGHT);
 const COLUMN_GAP: f32 = 20.0;
 /// Below this width, [`setting_columns`] puts its groups under each other.
 const TWO_COLUMNS_WIDTH: f32 = 420.0;
@@ -37,7 +38,7 @@ pub fn foldable_card(
                     (icons::ICON_EXPAND_MORE, format!("Show {title}"))
                 };
                 let button = with_dirty_outline(ui, changed && !open, |ui| {
-                    ui.button(icon_text(icon, "")).on_hover_text(&hover)
+                    ui.add(icon_button(icon)).on_hover_text(&hover)
                 });
                 button.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::Button, true, &hover)

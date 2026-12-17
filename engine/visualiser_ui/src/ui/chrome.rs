@@ -7,13 +7,14 @@ use egui::{
     Shape, Stroke, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, pos2, vec2,
 };
 
-use super::theme::{Palette, WIDGET_RADIUS};
+use super::theme::{CARD_GAP, CARD_RADIUS, ITEM_RADIUS, Palette, Tone, WIDGET_RADIUS, with_alpha};
 
 /// Height of the accent line under the selected tab.
-const TAB_UNDERLINE: f32 = 2.0;
-const TAB_PADDING: egui::Vec2 = vec2(10.0, 5.0);
+const TAB_UNDERLINE: f32 = 3.0;
+const TAB_PADDING: egui::Vec2 = vec2(12.0, 7.0);
 
-/// A flat tab: muted text, brighter on hover, and the accent underline when `selected`.
+/// A flat tab: muted text, brighter on hover, and when `selected` in the accent colour over an
+/// underline as wide as its title.
 pub fn tab(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Response {
     let galley = text.into().into_galley(
         ui,
@@ -37,10 +38,10 @@ pub fn tab(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Response
                 sw: 0,
                 se: 0,
             };
-            painter.rect_filled(rect, radius, pal.surface);
+            painter.rect_filled(rect, radius, with_alpha(pal.text, 16));
         }
         let color = if selected {
-            pal.text_strong
+            pal.accent
         } else if response.hovered() {
             pal.text
         } else {
@@ -49,10 +50,11 @@ pub fn tab(ui: &mut Ui, selected: bool, text: impl Into<WidgetText>) -> Response
         painter.galley(rect.min + TAB_PADDING, galley, color);
         if selected {
             let line = Rect::from_min_max(
-                pos2(rect.left(), rect.bottom() - TAB_UNDERLINE),
-                rect.right_bottom(),
+                pos2(rect.left() + TAB_PADDING.x, rect.bottom() - TAB_UNDERLINE),
+                pos2(rect.right() - TAB_PADDING.x, rect.bottom()),
             );
-            painter.rect_filled(line, 0.0, pal.accent);
+            let radius = CornerRadius { nw: 3, ne: 3, sw: 0, se: 0 };
+            painter.rect_filled(line, radius, pal.accent);
         }
     }
     response
@@ -106,18 +108,14 @@ pub fn tab_bar_sides(
     ui.add_space(4.0);
 }
 
-/// A small muted, upper-case heading for a group of controls.
+/// The title of a card, or of a group of controls.
 pub fn section_header(ui: &mut Ui, text: &str) -> Response {
     let pal = Palette::of_ui(ui);
-    ui.label(
-        RichText::new(text.to_uppercase())
-            .size(10.5)
-            .color(pal.text_muted),
-    )
+    ui.label(RichText::new(text).size(15.0).color(pal.text_strong))
 }
 
 /// A raised, outlined panel holding one group of controls, under an optional [`section_header`].
-/// It fills the available width so cards in a column line up.
+/// It fills the available width so cards in a column line up, and leaves [`CARD_GAP`] below it.
 pub fn card<R>(
     ui: &mut Ui,
     title: Option<&str>,
@@ -127,17 +125,18 @@ pub fn card<R>(
     let inner = Frame::new()
         .fill(pal.window)
         .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(WIDGET_RADIUS + 2)
-        .inner_margin(Margin::same(8))
+        .corner_radius(CARD_RADIUS)
+        .inner_margin(Margin::same(12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             if let Some(title) = title {
                 section_header(ui, title);
-                ui.add_space(2.0);
+                ui.add_space(4.0);
             }
             add_contents(ui)
         });
-    ui.add_space(6.0);
+    // egui adds the rest before the next widget
+    ui.add_space((CARD_GAP - ui.spacing().item_spacing.y).max(0.0));
     inner
 }
 
@@ -146,9 +145,8 @@ pub fn card<R>(
 pub fn toolbar_group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> InnerResponse<R> {
     let pal = Palette::of_ui(ui);
     Frame::new()
-        .fill(pal.surface)
-        .stroke(Stroke::new(1.0, pal.border))
-        .corner_radius(WIDGET_RADIUS + 1)
+        .stroke(Stroke::new(1.0, pal.outline))
+        .corner_radius(WIDGET_RADIUS + 2)
         .inner_margin(Margin::same(2))
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
@@ -159,15 +157,35 @@ pub fn toolbar_group<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) ->
         })
 }
 
-/// A small rounded label for one fact in a status line, such as the grid size.
+/// A small label for one fact in a status line, such as the grid size.
 pub fn chip(ui: &mut Ui, text: impl Into<WidgetText>) -> Response {
     let pal = Palette::of_ui(ui);
     Frame::new()
-        .fill(pal.surface)
-        .corner_radius(WIDGET_RADIUS)
-        .inner_margin(Margin::symmetric(6, 2))
+        .fill(pal.stripe)
+        .stroke(Stroke::new(1.0, pal.border))
+        .corner_radius(ITEM_RADIUS)
+        .inner_margin(Margin::symmetric(8, 2))
         .show(ui, |ui| ui.label(text))
         .inner
+}
+
+/// A [`chip`] filled with the colour of `tone`, for a status.
+pub fn tone_chip(ui: &mut Ui, tone: Tone, text: impl Into<String>) -> Response {
+    Frame::new()
+        .fill(tone.container(ui.visuals().dark_mode))
+        .corner_radius(ITEM_RADIUS)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| ui.label(super::theme::tone_text(ui, tone, text)))
+        .inner
+}
+
+/// The background of one row in a list whose rows can be selected, such as the layers.
+pub fn list_row(ui: &Ui, is_selected: bool) -> Frame {
+    let pal = Palette::of_ui(ui);
+    Frame::new()
+        .fill(if is_selected { pal.selection } else { pal.stripe })
+        .corner_radius(ITEM_RADIUS)
+        .inner_margin(Margin::symmetric(6, 4))
 }
 
 #[cfg(test)]
@@ -189,6 +207,16 @@ mod tests {
             let plain = ui.label("Geometry").rect.width();
             let tab = tab(ui, true, "Geometry").rect.width();
             assert!(tab >= plain + 2.0 * TAB_PADDING.x - 0.5);
+        });
+    }
+
+    #[test]
+    fn cards_have_the_same_gap_beside_and_below_them() {
+        run(|ui| {
+            let first = card(ui, None, |ui| ui.label("x")).response.rect;
+            let second = card(ui, None, |ui| ui.label("x")).response.rect;
+            assert_eq!(second.top() - first.bottom(), CARD_GAP);
+            assert_eq!(ui.spacing().item_spacing.x, CARD_GAP);
         });
     }
 

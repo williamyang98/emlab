@@ -36,6 +36,9 @@ use crate::{CoplanarGuard2d, LinePreset, SignalTopology2d, TraceEtch, Transmissi
 
 mod search;
 
+/// Height at which the list of layers starts to scroll.
+const LAYER_LIST_HEIGHT: f32 = 200.0;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PageSubTab {
     Calculator,
@@ -321,9 +324,7 @@ impl TransmissionLine2dDriver {
 
         StripBuilder::new(ui)
             .size(Size::relative(0.34).at_least(220.0))
-            .size(Size::exact(8.0))
             .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::exact(8.0))
             .size(Size::remainder().at_least(200.0))
             .clip(true)
             .horizontal(|mut strip| {
@@ -332,14 +333,10 @@ impl TransmissionLine2dDriver {
                     self.stackup_card_ui(ui, &ctx);
                 });
 
-                strip.empty();
-
                 // COLUMN 2: PARAMETERS
                 strip.cell(|ui| {
                     self.parameters_card_ui(ui, &mut pending_search_param);
                 });
-
-                strip.empty();
 
                 // COLUMN 3: IMPEDANCE
                 strip.cell(|ui| {
@@ -366,7 +363,7 @@ impl TransmissionLine2dDriver {
                         icons::ICON_VISIBILITY_OFF
                     };
                     if ui
-                        .button(ui::icon_text(eye, ""))
+                        .add(ui::icon_button(eye))
                         .on_hover_text(if self.show_numeric_diagram {
                             "Showing numeric values (click for symbolic H0/W/ER0)"
                         } else {
@@ -452,7 +449,7 @@ impl TransmissionLine2dDriver {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 with_dirty_outline(ui, guard_toggle_dirty, |ui| {
-                    if ui.checkbox(&mut has_guard, "Coplanar guard").changed() {
+                    if ui::checkbox(ui, &mut has_guard, "Coplanar guard").changed() {
                         guard_toggled = true;
                     }
                 });
@@ -474,7 +471,7 @@ impl TransmissionLine2dDriver {
             // Compact ordered layer list
             egui::ScrollArea::vertical()
                 .id_salt("tline_2d:compact_layers_scroll")
-                .max_height(175.0)
+                .max_height(LAYER_LIST_HEIGHT)
                 .show(ui, |ui| {
                     let cfg = &mut self.draft_config;
                     let table_resp = if cfg.broadside.is_some() {
@@ -552,7 +549,8 @@ impl TransmissionLine2dDriver {
             switched.enable_broadside()
         };
         let checkbox = ui
-            .add_enabled(result.is_ok(), egui::Checkbox::new(&mut is_on, "Broadside"))
+            .add_enabled_ui(result.is_ok(), |ui| ui::checkbox(ui, &mut is_on, "Broadside"))
+            .inner
             .on_hover_text(
                 "Traces on two signal layers that face each other. Adds the second signal layer, \
                  and turns it into ground when switched off.",
@@ -871,14 +869,14 @@ impl TransmissionLine2dDriver {
                                     ui,
                                     |ui| {
                                         ui.add_sized(
-                                            [36.0, 22.0],
+                                            [36.0, 24.0],
                                             egui::Label::new(egui::RichText::new(t_label).weak()),
                                         );
                                         let mut val = self.copper_unit.from_m(cur_t_m);
                                         let input_w = ui.available_width().max(54.0);
                                         if with_dirty_outline(ui, cu_dirty, |ui| {
                                             ui.add_sized(
-                                                [input_w, 22.0],
+                                                [input_w, 24.0],
                                                 egui::DragValue::new(&mut val)
                                                     .speed(self.copper_unit.drag_speed_in_unit())
                                                     .range(
@@ -892,8 +890,7 @@ impl TransmissionLine2dDriver {
                                         }
                                     },
                                     |ui| {
-                                        if ui
-                                            .checkbox(&mut pec, "PEC")
+                                        if ui::checkbox(ui, &mut pec, "PEC")
                                             .on_hover_text("Use zero-thickness 2D PEC sheets")
                                             .changed()
                                         {
@@ -956,13 +953,13 @@ impl TransmissionLine2dDriver {
                                     |ui| match &mut self.draft_config.trace_etch {
                                         TraceEtch::AngleDeg(deg) => {
                                             ui.add_sized(
-                                                [36.0, 22.0],
+                                                [36.0, 24.0],
                                                 egui::Label::new(egui::RichText::new("θ").weak()),
                                             );
                                             let input_w = ui.available_width().max(54.0);
                                             with_dirty_outline(ui, etch_dirty, |ui| {
                                                 ui.add_sized(
-                                                    [input_w, 22.0],
+                                                    [input_w, 24.0],
                                                     egui::DragValue::new(deg)
                                                         .speed(0.5)
                                                         .range(30.0..=90.0)
@@ -976,7 +973,7 @@ impl TransmissionLine2dDriver {
                                         }
                                         TraceEtch::TopWidthM(w_top) => {
                                             ui.add_sized(
-                                                [36.0, 22.0],
+                                                [36.0, 24.0],
                                                 egui::Label::new(egui::RichText::new("W0").weak()),
                                             );
                                             let input_w = ui.available_width().max(54.0);
@@ -985,7 +982,7 @@ impl TransmissionLine2dDriver {
                                             let lo = self.unit.from_m(0.005e-3).min(hi);
                                             if with_dirty_outline(ui, etch_dirty, |ui| {
                                                 ui.add_sized(
-                                                    [input_w, 22.0],
+                                                    [input_w, 24.0],
                                                     egui::DragValue::new(&mut disp)
                                                         .speed(self.unit.drag_speed_in_unit())
                                                         .range(lo..=hi),
@@ -1060,10 +1057,7 @@ impl TransmissionLine2dDriver {
                         ("Outdated", true)
                     };
                     if warn_badge {
-                        ui.colored_label(
-                            Tone::Warn.in_ui(ui),
-                            egui::RichText::new(badge).strong(),
-                        );
+                        ui::tone_chip(ui, Tone::Warn, badge);
                     } else {
                         ui::chip(ui, badge);
                     }
@@ -1131,7 +1125,7 @@ impl TransmissionLine2dDriver {
                 ui.add_space(6.0);
                 let frac = ((run - 1) as f32 / max_runs as f32).clamp(0.05, 1.0);
                 let text = format!("Search #{run}/{max_runs}");
-                ui.add(egui::ProgressBar::new(frac).text(text));
+                ui.add(ui::progress_bar(frac).text(text));
             }
 
             ui.add_space(8.0);
@@ -1144,14 +1138,11 @@ impl TransmissionLine2dDriver {
                         self.stop_search();
                     }
                 } else {
-                    let clicked = with_dirty_outline(ui, dirty && validation.is_ok(), |ui| {
-                        ui.add_enabled(
-                            validation.is_ok() && !is_running,
-                            egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
-                        )
-                    })
-                    .clicked();
-                    if clicked {
+                    let label = ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate");
+                    // Filled while there is something to calculate
+                    let button =
+                        if dirty { ui::filled_button(label) } else { egui::Button::new(label) };
+                    if ui.add_enabled(validation.is_ok() && !is_running, button).clicked() {
                         self.trigger_solve(ctx);
                     }
                 }
@@ -1257,8 +1248,8 @@ fn guard_width_row(
     egui::Sides::new().shrink_left().show(
         ui,
         |ui| {
-            ui.add_sized([36.0, 22.0], egui::Label::new(egui::RichText::new("CW").weak()));
-            let size = [ui.available_width().max(54.0), 22.0];
+            ui.add_sized([36.0, 24.0], egui::Label::new(egui::RichText::new("CW").weak()));
+            let size = [ui.available_width().max(54.0), 24.0];
             with_dirty_outline(ui, is_dirty, |ui| match width_m {
                 Some(width_m) => {
                     let mut value = unit.from_m(*width_m);
@@ -1279,7 +1270,7 @@ fn guard_width_row(
             });
         },
         |ui| {
-            ui.checkbox(&mut flood, "Flood")
+            ui::checkbox(ui, &mut flood, "Flood")
                 .on_hover_text("Fill the layer with ground up to the edge of the model");
         },
     );
@@ -1511,7 +1502,7 @@ mod ui_tests {
         // Neither button can break the pair up, and ground goes below both layers
         h.get_by_label("+ Signal").click_accesskit();
         h.run();
-        let remove: Vec<_> = h.query_all_by_label("×").collect();
+        let remove: Vec<_> = h.query_all_by_label(icons::ICON_CLOSE.codepoint).collect();
         assert_eq!(remove.len(), draft(&h).stackup.layers.len());
         remove[layers[0]].click_accesskit();
         h.run();
@@ -1569,7 +1560,7 @@ mod ui_tests {
         let list = h.get_by_label("L0:").rect();
         let list_clip = h.output().shapes.iter().map(|clipped| clipped.clip_rect);
         let list_bottom = list_clip
-            .filter(|clip| clip.contains(list.center()) && clip.height() < 200.0)
+            .filter(|clip| clip.contains(list.center()) && clip.height() < LAYER_LIST_HEIGHT + 20.0)
             .map(|clip| clip.bottom())
             .fold(list.bottom(), f32::max);
         let mut found = Vec::new();
@@ -1691,13 +1682,13 @@ mod ui_tests {
         assert!(h.get_by_label("+ Signal").accesskit_node().is_disabled());
         assert!(!h.get_by_label("+ Ground").accesskit_node().is_disabled());
         let layers = h.state().draft_config.signal_layers().unwrap();
-        for (i, remove) in h.get_all_by_label("×").enumerate() {
+        for (i, remove) in h.get_all_by_label(icons::ICON_CLOSE.codepoint).enumerate() {
             if layers.contains(&i) {
                 assert!(remove.accesskit_node().is_disabled(), "L{i}");
             }
         }
         // The planes can go, and the model then gets air in their place
-        h.get_all_by_label("×").next().unwrap().click_accesskit();
+        h.get_all_by_label(icons::ICON_CLOSE.codepoint).next().unwrap().click_accesskit();
         h.run();
         let draft = &h.state().draft_config;
         assert_eq!(draft.plane_above_index(), None);

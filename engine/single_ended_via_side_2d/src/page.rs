@@ -211,9 +211,7 @@ impl SingleEndedVia2dDriver {
 
         StripBuilder::new(ui)
             .size(Size::relative(0.34).at_least(220.0))
-            .size(Size::exact(8.0))
             .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::exact(8.0))
             .size(Size::remainder().at_least(200.0))
             .clip(true)
             .horizontal(|mut strip| {
@@ -221,13 +219,9 @@ impl SingleEndedVia2dDriver {
                     self.stackup_card_ui(ui, &ctx);
                 });
 
-                strip.empty();
-
                 strip.cell(|ui| {
                     self.parameters_card_ui(ui, &mut pending_search_param);
                 });
-
-                strip.empty();
 
                 strip.cell(|ui| {
                     self.impedance_card_ui(ui, &ctx);
@@ -253,7 +247,7 @@ impl SingleEndedVia2dDriver {
                         icons::ICON_VISIBILITY_OFF
                     };
                     if ui
-                        .button(ui::icon_text(eye, ""))
+                        .add(ui::icon_button(eye))
                         .on_hover_text(if self.show_numeric_diagram {
                             "Showing numeric values (click for symbolic H0/DPn/DAn/DB)"
                         } else {
@@ -288,7 +282,7 @@ impl SingleEndedVia2dDriver {
             // Compact ordered stackup list (shared with transmission_line_2d / 3d)
             egui::ScrollArea::vertical()
                 .id_salt("via_side_2d:layers_scroll")
-                .max_height(175.0)
+                .max_height(200.0)
                 .show(ui, |ui| {
                     let table_resp = compact_stackup_list_ui(
                         ui,
@@ -1141,13 +1135,10 @@ impl SingleEndedVia2dDriver {
                     } else if !dirty {
                         ("2D Cylindrical", false)
                     } else {
-                        ("Outdated — Solve Required", true)
+                        ("Outdated", true)
                     };
                     if warn_badge {
-                        ui.colored_label(
-                            Tone::Warn.in_ui(ui),
-                            egui::RichText::new(badge).strong(),
-                        );
+                        ui::tone_chip(ui, Tone::Warn, badge);
                     } else {
                         ui::chip(ui, badge);
                     }
@@ -1213,7 +1204,7 @@ impl SingleEndedVia2dDriver {
                 ui.add_space(6.0);
                 let frac = ((run - 1) as f32 / max_runs as f32).clamp(0.05, 1.0);
                 let text = format!("Search #{run}/{max_runs}");
-                ui.add(egui::ProgressBar::new(frac).text(text));
+                ui.add(ui::progress_bar(frac).text(text));
             }
 
             ui.add_space(8.0);
@@ -1226,14 +1217,11 @@ impl SingleEndedVia2dDriver {
                         self.stop_search();
                     }
                 } else {
-                    let clicked = with_dirty_outline(ui, dirty && validation.is_ok(), |ui| {
-                        ui.add_enabled(
-                            validation.is_ok() && !is_running,
-                            egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
-                        )
-                    })
-                    .clicked();
-                    if clicked {
+                    let label = ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate");
+                    // Filled while there is something to calculate
+                    let button =
+                        if dirty { ui::filled_button(label) } else { egui::Button::new(label) };
+                    if ui.add_enabled(validation.is_ok() && !is_running, button).clicked() {
                         self.trigger_solve(ctx);
                     }
                 }
@@ -1404,14 +1392,14 @@ fn copper_thickness_row(
         ui,
         |ui| {
             ui.add_sized(
-                [36.0, 22.0],
+                [36.0, 24.0],
                 egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let mut val = unit.from_m(*value_m);
             let input_w = ui.available_width().max(54.0);
             if with_dirty_outline(ui, is_dirty, |ui| {
                 ui.add_sized(
-                    [input_w, 22.0],
+                    [input_w, 24.0],
                     egui::DragValue::new(&mut val)
                         .speed(unit.drag_speed_in_unit())
                         .range(unit.from_m(0.005e-3)..=unit.from_m(0.5e-3)),
@@ -1503,7 +1491,7 @@ mod ui_tests {
 
         // Remove the top soldermask layer (visible at top of stackup list) and verify
         // copper_specs stays synced and the cylindrical scene still validates & builds.
-        h.get_all_by_label("×").next().unwrap().click();
+        h.get_all_by_label(icons::ICON_CLOSE.codepoint).next().unwrap().click();
         h.run();
         assert_eq!(
             h.state().draft_config.stackup.layers.len(),

@@ -6,6 +6,7 @@
 //!   conformal top solder mask draping, and differential polarity circles.
 
 use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind, Vec2};
+use egui_material_icons::{MaterialIcon, icons};
 
 use crate::model::{
     CopperRole, CopperWeight, DielectricKind, DielectricPreset,
@@ -110,8 +111,8 @@ pub fn stackup_layer_row(
     egui::Frame::new()
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(4.0)
-        .inner_margin(egui::Margin::symmetric(6, 3))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::symmetric(8, 3))
         .show(ui, |ui| {
             egui::Sides::new().shrink_left().show(
                 ui,
@@ -362,11 +363,11 @@ fn layer_list_ui(
             |ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 ui.add_sized(
-                    [44.0, 18.0],
+                    [56.0, 18.0],
                     egui::Label::new(egui::RichText::new(sym_tag).weak()),
                 );
                 if ui
-                    .add_enabled(can_up, egui::Button::new("↑").small())
+                    .add_enabled(can_up, icon_button(icons::ICON_ARROW_UPWARD))
                     .on_hover_text(if can_up {
                         "Move up"
                     } else {
@@ -377,7 +378,7 @@ fn layer_list_ui(
                     pending_move_up = Some(idx);
                 }
                 if ui
-                    .add_enabled(can_down, egui::Button::new("↓").small())
+                    .add_enabled(can_down, icon_button(icons::ICON_ARROW_DOWNWARD))
                     .on_hover_text(if can_down {
                         "Move down"
                     } else {
@@ -388,7 +389,7 @@ fn layer_list_ui(
                     pending_move_down = Some(idx);
                 }
                 if ui
-                    .add_enabled(can_del, egui::Button::new("×").small())
+                    .add_enabled(can_del, icon_button(icons::ICON_CLOSE))
                     .on_hover_text("Remove layer")
                     .on_disabled_hover_text(if is_broadside_sig {
                         BROADSIDE_LOCK_HINT
@@ -662,7 +663,7 @@ pub fn stackup_table_ui(
         egui::Frame::new()
             .fill(frame_fill)
             .stroke(frame_stroke)
-            .corner_radius(3.0)
+            .corner_radius(8.0)
             .inner_margin(egui::Margin::symmetric(6, 4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
@@ -694,21 +695,21 @@ pub fn stackup_table_ui(
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui
-                            .add_enabled(layer_count > 1, egui::Button::new("×").small())
+                            .add_enabled(layer_count > 1, icon_button(icons::ICON_CLOSE))
                             .on_hover_text("Remove layer")
                             .clicked()
                         {
                             pending_delete = Some(idx);
                         }
                         if ui
-                            .add_enabled(idx + 1 < layer_count, egui::Button::new("↓").small())
+                            .add_enabled(idx + 1 < layer_count, icon_button(icons::ICON_ARROW_DOWNWARD))
                             .on_hover_text("Move down")
                             .clicked()
                         {
                             pending_move_down = Some(idx);
                         }
                         if ui
-                            .add_enabled(idx > 0, egui::Button::new("↑").small())
+                            .add_enabled(idx > 0, icon_button(icons::ICON_ARROW_UPWARD))
                             .on_hover_text("Move up")
                             .clicked()
                         {
@@ -1867,9 +1868,10 @@ fn layer_swatch_color(
     }
 }
 
-/// Square icon-only action button (`22×22`) used beside parameter inputs so search (`🔍`) and
-/// dielectric preset (`▾`) buttons match the `22 px` input height and stay identically sized.
-const PARAM_ICON_BTN_SIZE: Vec2 = Vec2::splat(22.0);
+/// A button with just an icon, filled only on hover.
+fn icon_button(icon: MaterialIcon) -> egui::Button<'static> {
+    egui::Button::new(icon).small().frame_when_inactive(false)
+}
 
 fn with_optional_outline<R>(
     ui: &mut egui::Ui,
@@ -1891,7 +1893,7 @@ fn with_optional_outline<R>(
 }
 
 /// Shared symbolic length parameter row (`H0`, `W`, `S`, `Rb`, …) with `egui::Sides` alignment,
-/// an optional dirty-state outline colour, and a square `22×22` `🔍` goal-seek button.
+/// an optional dirty-state outline colour, and a `🔍` goal-seek button.
 ///
 /// Returns `(value_changed, search_clicked)`.
 #[allow(clippy::too_many_arguments)]
@@ -1911,7 +1913,7 @@ pub fn param_length_row(
         ui,
         |ui| {
             ui.add_sized(
-                [36.0, 22.0],
+                [36.0, 24.0],
                 egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let mut display = unit.from_m(*value_m);
@@ -1920,7 +1922,7 @@ pub fn param_length_row(
             let input_w = ui.available_width().max(54.0);
             let resp = with_optional_outline(ui, dirty_color, |ui| {
                 ui.add_sized(
-                    [input_w, 22.0],
+                    [input_w, 24.0],
                     egui::DragValue::new(&mut display)
                         .speed(unit.drag_speed_in_unit())
                         .range(lo..=hi),
@@ -1936,8 +1938,7 @@ pub fn param_length_row(
             }
         },
         |ui| {
-            let mut btn = egui::Button::new(egui_material_icons::icons::ICON_SEARCH)
-                .min_size(PARAM_ICON_BTN_SIZE);
+            let mut btn = icon_button(icons::ICON_SEARCH);
             if is_active_search {
                 btn = btn.fill(ui.visuals().selection.bg_fill);
             }
@@ -1954,8 +1955,8 @@ pub fn param_length_row(
 }
 
 /// Shared symbolic dielectric constant row (`ER0`, `ER1`, …) combining a custom numeric input, a
-/// square `22×22` dielectric preset dropdown button (`▾`), an optional dirty-state outline colour,
-/// and a square `22×22` `🔍` goal-seek button.
+/// dielectric preset dropdown button (`▾`), an optional dirty-state outline colour,
+/// and a `🔍` goal-seek button.
 ///
 /// Returns `(value_changed, search_clicked)`.
 #[allow(clippy::too_many_arguments)]
@@ -1977,7 +1978,7 @@ pub fn param_dielectric_er_row(
         ui,
         |ui| {
             ui.add_sized(
-                [36.0, 22.0],
+                [36.0, 24.0],
                 egui::Label::new(egui::RichText::new(symbol).weak()),
             );
             let input_w = ui.available_width().max(54.0);
@@ -1988,7 +1989,7 @@ pub fn param_dielectric_er_row(
             };
             let resp = with_optional_outline(ui, dirty_color, |ui| {
                 ui.add_sized(
-                    [input_w, 22.0],
+                    [input_w, 24.0],
                     egui::DragValue::new(epsilon_r)
                         .speed(0.05)
                         .range(1.0..=20.0),
@@ -2001,8 +2002,7 @@ pub fn param_dielectric_er_row(
             }
         },
         |ui| {
-            let mut search_btn = egui::Button::new(egui_material_icons::icons::ICON_SEARCH)
-                .min_size(PARAM_ICON_BTN_SIZE);
+            let mut search_btn = icon_button(icons::ICON_SEARCH);
             if is_active_search {
                 search_btn = search_btn.fill(ui.visuals().selection.bg_fill);
             }
@@ -2016,8 +2016,7 @@ pub fn param_dielectric_er_row(
             ui.spacing_mut().item_spacing.x = 4.0;
             let preset_btn = ui
                 .add(
-                    egui::Button::new(egui_material_icons::icons::ICON_ARROW_DROP_DOWN)
-                        .min_size(PARAM_ICON_BTN_SIZE),
+                    icon_button(icons::ICON_ARROW_DROP_DOWN),
                 )
                 .on_hover_text(format!(
                     "Select dielectric preset (current: {cur_mat_hover})"

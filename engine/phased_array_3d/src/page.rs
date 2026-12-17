@@ -702,8 +702,7 @@ impl PhasedArray3dDriver {
                         self.reset();
                     }
                 });
-                if ui
-                    .checkbox(&mut self.auto_stop_on_settle, "Auto-pause when settled")
+                if ui::checkbox(ui, &mut self.auto_stop_on_settle, "Auto-pause when settled")
                     .changed()
                     && self.auto_stop_on_settle
                     && self.is_running
@@ -711,8 +710,7 @@ impl PhasedArray3dDriver {
                 {
                     self.steps_until_auto_stop = self.settle_steps();
                 }
-                if ui
-                    .checkbox(&mut self.profile_runs, "Profile runs")
+                if ui::checkbox(ui, &mut self.profile_runs, "Profile runs")
                     .on_hover_text("Automatically start and stop the profiler while settling/running")
                     .changed()
                 {

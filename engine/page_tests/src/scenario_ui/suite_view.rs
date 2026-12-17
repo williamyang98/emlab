@@ -203,7 +203,7 @@ impl ScenarioDriver {
                             },
                             |ui| {
                                 if ui
-                                    .small_button(icons::ICON_PLAY_ARROW)
+                                    .add(ui::icon_button(icons::ICON_PLAY_ARROW))
                                     .on_hover_text("Focus and run this test")
                                     .clicked()
                                 {

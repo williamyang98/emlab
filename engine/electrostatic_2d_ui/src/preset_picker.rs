@@ -2,9 +2,9 @@
 
 use egui::{
     Align2, Button, FontId, Key, Modal, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
-    UiBuilder, vec2,
+    UiBuilder, class::HasClasses as _, vec2,
 };
-use visualiser_ui::ui::{Palette, icon_text, icons, section_header};
+use visualiser_ui::ui::{self, Palette, icon_text, icons, section_header};
 
 const TILE_MIN_WIDTH: f32 = 290.0;
 const DRAWING_HEIGHT: f32 = 220.0;
@@ -36,7 +36,9 @@ impl PresetPicker {
     ) -> Option<T> {
         let button = Button::new(current)
             .right_text(icon_text(icons::ICON_GRID_VIEW, ""))
-            .min_size(vec2(ui.available_width(), 24.0));
+            .min_size(vec2(ui.available_width(), 24.0))
+            // It picks a value, so it looks like the drop-downs below it
+            .with_class(egui::ComboBox::CLASS);
         let button = ui.add(button).on_hover_text("Start from a common setup");
         button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, current));
         let just_opened = button.clicked();
@@ -64,7 +66,7 @@ impl PresetPicker {
                 |ui| section_header(ui, "Choose a setup"),
                 |ui| {
                     close = ui
-                        .button(icon_text(icons::ICON_CLOSE, ""))
+                        .add(ui::icon_button(icons::ICON_CLOSE))
                         .on_hover_text("Close")
                         .clicked();
                     let search = ui.add(

@@ -4,7 +4,7 @@ use egui::{AsIdSalt, Ui};
 use egui_plot::{Legend, Line, LineStyle, Plot, PlotPoints};
 
 use super::chrome::{tab, tab_bar};
-use super::theme;
+use super::theme::{self, Palette};
 
 use crate::{
     plot_panel::{PolarPlotState, render_polar_plot},
@@ -57,6 +57,7 @@ pub fn cartesian_plot(ui: &mut Ui, id_salt: impl AsIdSalt, plot: &PlotData) {
     let dark = ui.visuals().dark_mode;
     Plot::new((id_salt, plot.title.as_str()))
         .legend(Legend::default())
+        .grid_color(Palette::of(dark).plot_axis)
         .x_axis_label(&plot.x_label)
         .y_axis_label(&plot.y_label)
         .height(ui.available_height().max(110.0))

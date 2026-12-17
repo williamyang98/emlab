@@ -347,6 +347,7 @@ pub fn render_cell_size_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
 
     let theory_col = theory_color(ui);
     Plot::new("mesh_comparison:cell_size")
+        .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Cell size at the conductors (mm)")
         .y_axis_label("Z0 (Ω)")
@@ -409,6 +410,7 @@ pub fn render_spectrum_chart(ui: &mut egui::Ui, rows: &[MeshRow<'_>]) {
     let theory = theory_ohms();
     let theory_col = theory_color(ui);
     Plot::new("mesh_comparison:spectrum")
+        .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Frequency (GHz)")
         .y_axis_label("Z0 (Ω)")

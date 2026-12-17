@@ -9,11 +9,22 @@ use std::sync::Arc;
 use egui::{
     Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, ProgressBar,
     Response, RichText, Shadow, Stroke, Style, TextStyle, Theme, ThemePreference, Ui, Visuals,
-    style::HandleShape, vec2,
+    class::ClassName, style::HandleShape, vec2,
 };
 
-/// Corner radius of buttons, fields, progress bars and other widgets.
+use super::material::MaterialStyle;
+
+/// Corner radius of buttons, fields, progress bars, menu items and other widgets.
 pub const WIDGET_RADIUS: u8 = 4;
+/// Corner radius of menus, chips and the rows of a list.
+pub const ITEM_RADIUS: u8 = 8;
+/// Corner radius of cards and windows.
+pub const CARD_RADIUS: u8 = 12;
+/// Gap between cards, both between columns and down a column. It is also the gap between widgets
+/// beside each other, so columns in an `egui_extras::StripBuilder` have it by themselves.
+pub const CARD_GAP: f32 = 8.0;
+/// Height of buttons and fields.
+pub const CONTROL_HEIGHT: f32 = 24.0;
 
 /// Colours for one light/dark mode, named by what they are for.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,20 +37,24 @@ pub struct Palette {
     pub well: Color32,
     /// Alternating table rows.
     pub stripe: Color32,
-    /// Buttons, checkboxes and cards at rest.
+    /// Buttons at rest, and other filled controls.
     pub surface: Color32,
     pub surface_hover: Color32,
     pub surface_active: Color32,
     /// Separators and card outlines.
     pub border: Color32,
-    /// Outlines that must stand out: hovered widgets, the viewport frame.
+    /// Outlines that must stand out, such as the viewport frame.
     pub border_strong: Color32,
+    /// Outline of what the user fills in: fields and checkboxes. At least 3:1 on every background.
+    pub outline: Color32,
     pub text: Color32,
     pub text_strong: Color32,
     /// Secondary labels, units, hints.
     pub text_muted: Color32,
     /// Selected, focused or running: the one colour that means "this one".
     pub accent: Color32,
+    /// Text and icons on an [`accent`](Self::accent) fill.
+    pub on_accent: Color32,
     /// Background behind a selection.
     pub selection: Color32,
     pub pass: Color32,
@@ -57,15 +72,17 @@ impl Palette {
         window: Color32::from_rgb(30, 33, 40),
         well: Color32::from_rgb(16, 18, 23),
         stripe: Color32::from_rgb(29, 32, 39),
-        surface: Color32::from_rgb(40, 44, 54),
-        surface_hover: Color32::from_rgb(50, 55, 68),
-        surface_active: Color32::from_rgb(60, 67, 82),
+        surface: Color32::from_rgb(44, 50, 65),
+        surface_hover: Color32::from_rgb(55, 63, 82),
+        surface_active: Color32::from_rgb(67, 77, 100),
         border: Color32::from_rgb(46, 51, 62),
         border_strong: Color32::from_rgb(72, 80, 96),
+        outline: Color32::from_rgb(112, 121, 140),
         text: Color32::from_rgb(208, 214, 225),
         text_strong: Color32::from_rgb(242, 245, 250),
         text_muted: Color32::from_rgb(138, 147, 163),
         accent: Color32::from_rgb(100, 170, 255),
+        on_accent: Color32::from_rgb(6, 30, 64),
         selection: Color32::from_rgb(38, 74, 122),
         pass: Color32::from_rgb(65, 200, 95),
         fail: Color32::from_rgb(235, 80, 80),
@@ -79,15 +96,17 @@ impl Palette {
         window: Color32::from_rgb(255, 255, 255),
         well: Color32::from_rgb(236, 239, 244),
         stripe: Color32::from_rgb(236, 238, 242),
-        surface: Color32::from_rgb(228, 231, 237),
-        surface_hover: Color32::from_rgb(216, 221, 229),
-        surface_active: Color32::from_rgb(200, 207, 219),
+        surface: Color32::from_rgb(225, 231, 242),
+        surface_hover: Color32::from_rgb(211, 220, 235),
+        surface_active: Color32::from_rgb(195, 207, 227),
         border: Color32::from_rgb(214, 218, 226),
         border_strong: Color32::from_rgb(176, 183, 196),
+        outline: Color32::from_rgb(128, 136, 152),
         text: Color32::from_rgb(42, 47, 58),
         text_strong: Color32::from_rgb(12, 15, 22),
         text_muted: Color32::from_rgb(100, 108, 122),
         accent: Color32::from_rgb(30, 100, 200),
+        on_accent: Color32::WHITE,
         selection: Color32::from_rgb(200, 220, 248),
         pass: Color32::from_rgb(25, 135, 55),
         fail: Color32::from_rgb(190, 40, 40),
@@ -112,12 +131,17 @@ pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
     ctx.set_style_of(Theme::Dark, style(Theme::Dark));
     ctx.set_style_of(Theme::Light, style(Theme::Light));
+    MaterialStyle::register(ctx);
 }
 
 /// Inter for UI text and JetBrains Mono for numbers and code, both under the SIL Open Font
 /// License (see `assets/fonts/*-OFL.txt`).
 const INTER: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
 const JETBRAINS_MONO: &[u8] = include_bytes!("../../assets/fonts/JetBrainsMono-Regular.ttf");
+
+/// Size of an icon beside the text it is in, and how far down it moves to line up with it.
+const ICON_SCALE: f32 = 1.3;
+const ICON_OFFSET: f32 = 0.05;
 
 /// egui's default fonts with Inter and JetBrains Mono in front, and the Material Symbols icon
 /// font straight after Inter, so an [`icons`] codepoint draws inside any proportional text.
@@ -131,7 +155,10 @@ pub fn fonts() -> FontDefinitions {
         Arc::new(FontData::from_static(JETBRAINS_MONO)),
     );
 
-    let icons = egui_material_icons::font_insert();
+    let mut icons = egui_material_icons::font_insert();
+    // Material pairs 14 px labels with 18 px icons
+    icons.data.tweak.scale = ICON_SCALE;
+    icons.data.tweak.y_offset_factor = ICON_OFFSET;
     defs.font_data
         .insert(icons.name.clone(), Arc::new(icons.data));
     // Named families that `MaterialIcon::rich_text` asks for.
@@ -168,15 +195,16 @@ pub fn icon_text(icon: egui_material_icons::MaterialIcon, label: impl AsRef<str>
     }
 }
 
-/// A progress bar with the same corners as the buttons. egui rounds progress bars into pills
-/// unless given a radius, because the style has no setting for them.
+/// A progress bar with the corners of the buttons; use it instead of `egui::ProgressBar::new`, which
+/// has round ends.
 ///
-/// With a radius set, `.animate(true)` still pulses the fill but drops egui's spinner arc.
+/// egui also draws a spinner arc in an animated bar, unless it is given a radius. Here
+/// `.animate(true)` just pulses the fill.
 pub fn progress_bar(progress: f32) -> ProgressBar {
     ProgressBar::new(progress).corner_radius(WIDGET_RADIUS)
 }
 
-/// A slider whose filled track is the accent colour; use it instead of `egui::Slider::new`.
+/// A Material slider, in the accent colour; use it instead of `egui::Slider::new`.
 ///
 /// egui fills sliders with the selection colour, which is also the background of selected
 /// rows, tabs and toggles, so a plain slider on a selected row loses its fill. The accent
@@ -239,12 +267,20 @@ impl<'a> AccentSlider<'a> {
 
 impl egui::Widget for AccentSlider<'_> {
     fn ui(self, ui: &mut Ui) -> Response {
-        // egui reads the fill from the selection colour while it paints, so swap it for this one
-        // widget and put it back.
+        // egui paints it in the colours of the style, so change them for this one widget and put
+        // them back.
         let accent = Palette::of_ui(ui).accent;
-        let selection = std::mem::replace(&mut ui.visuals_mut().selection.bg_fill, accent);
+        let style = ui.style().clone();
+        let visuals = ui.visuals_mut();
+        visuals.selection.bg_fill = accent;
+        let w = &mut visuals.widgets;
+        // The rail, which shows through on any background
+        w.inactive.bg_fill = accent.gamma_multiply(0.25);
+        for handle in [&mut w.inactive, &mut w.hovered, &mut w.active] {
+            handle.fg_stroke = Stroke::new(3.0, accent);
+        }
         let response = ui.add(self.0);
-        ui.visuals_mut().selection.bg_fill = selection;
+        ui.set_style(style);
         response
     }
 }
@@ -286,10 +322,13 @@ pub fn style(theme: Theme) -> Style {
     };
 
     let spacing = &mut style.spacing;
-    spacing.item_spacing = vec2(8.0, 5.0);
-    spacing.button_padding = vec2(8.0, 3.0);
-    spacing.interact_size.y = 20.0;
-    spacing.window_margin = Margin::same(10);
+    spacing.item_spacing = vec2(CARD_GAP, 6.0);
+    spacing.button_padding = vec2(10.0, 4.0);
+    spacing.interact_size.y = CONTROL_HEIGHT;
+    spacing.icon_width = 16.0;
+    spacing.icon_width_inner = 9.0;
+    spacing.slider_rail_height = 6.0;
+    spacing.window_margin = Margin::same(12);
     spacing.menu_margin = Margin::same(6);
     spacing.indent = 16.0;
 
@@ -339,8 +378,8 @@ fn visuals(theme: Theme) -> Visuals {
     v.selection.bg_fill = p.selection;
     v.selection.stroke = Stroke::new(1.0, p.accent);
 
-    v.window_corner_radius = CornerRadius::same(8);
-    v.menu_corner_radius = CornerRadius::same(6);
+    v.window_corner_radius = CornerRadius::same(CARD_RADIUS);
+    v.menu_corner_radius = CornerRadius::same(ITEM_RADIUS);
     v.window_shadow = Shadow {
         offset: [0, 6],
         blur: 18,
@@ -355,9 +394,11 @@ fn visuals(theme: Theme) -> Visuals {
     };
 
     v.slider_trailing_fill = true;
-    v.handle_shape = HandleShape::Circle;
+    v.handle_shape = HandleShape::Rect { aspect_ratio: 0.25 };
     v.collapsing_header_frame = true;
 
+    // Widgets that you press have no outline in any state: `MaterialStyle` draws the outline of a
+    // field, unless a page sets one here.
     let radius = CornerRadius::same(WIDGET_RADIUS);
     let w = &mut v.widgets;
     // Labels, separators, frames: text colour and the hairline used for separators.
@@ -365,7 +406,8 @@ fn visuals(theme: Theme) -> Visuals {
     w.noninteractive.weak_bg_fill = p.panel;
     w.noninteractive.bg_stroke = Stroke::new(1.0, p.border);
     w.noninteractive.fg_stroke = Stroke::new(1.0, p.text);
-    w.noninteractive.corner_radius = radius;
+    // Also the corners of `Frame::group`
+    w.noninteractive.corner_radius = CornerRadius::same(ITEM_RADIUS);
 
     w.inactive.bg_fill = p.surface;
     w.inactive.weak_bg_fill = p.surface;
@@ -375,21 +417,21 @@ fn visuals(theme: Theme) -> Visuals {
 
     w.hovered.bg_fill = p.surface_hover;
     w.hovered.weak_bg_fill = p.surface_hover;
-    w.hovered.bg_stroke = Stroke::new(1.0, p.border_strong);
+    w.hovered.bg_stroke = Stroke::NONE;
     w.hovered.fg_stroke = Stroke::new(1.5, p.text_strong);
     w.hovered.corner_radius = radius;
     w.hovered.expansion = 0.0;
 
     w.active.bg_fill = p.surface_active;
     w.active.weak_bg_fill = p.surface_active;
-    w.active.bg_stroke = Stroke::new(1.0, p.accent);
+    w.active.bg_stroke = Stroke::NONE;
     w.active.fg_stroke = Stroke::new(1.5, p.text_strong);
     w.active.corner_radius = radius;
     w.active.expansion = 0.0;
 
     w.open.bg_fill = p.window;
     w.open.weak_bg_fill = p.surface_hover;
-    w.open.bg_stroke = Stroke::new(1.0, p.border_strong);
+    w.open.bg_stroke = Stroke::NONE;
     w.open.fg_stroke = Stroke::new(1.0, p.text_strong);
     w.open.corner_radius = radius;
 
@@ -594,6 +636,25 @@ pub enum Tone {
 }
 
 impl Tone {
+    pub const ALL: [Tone; 5] =
+        [Tone::Pass, Tone::Fail, Tone::Warn, Tone::Active, Tone::Neutral];
+
+    /// The egui class of a [`tone_button`](super::tone_button).
+    pub(super) fn class(self) -> ClassName {
+        ClassName::from_static(match self {
+            Tone::Pass => "workbench::tone_pass",
+            Tone::Fail => "workbench::tone_fail",
+            Tone::Warn => "workbench::tone_warn",
+            Tone::Active => "workbench::tone_active",
+            Tone::Neutral => "workbench::tone_neutral",
+        })
+    }
+
+    /// Fill of a button or chip whose text is in [`Self::color`].
+    pub fn container(self, dark_mode: bool) -> Color32 {
+        Palette::of(dark_mode).window.lerp_to_gamma(self.color(dark_mode), 0.15)
+    }
+
     pub fn color(self, dark_mode: bool) -> Color32 {
         let p = Palette::of(dark_mode);
         match self {
@@ -620,12 +681,6 @@ pub fn tone_text(ui: &Ui, tone: Tone, text: impl Into<String>) -> RichText {
 pub fn tone_label(ui: &mut Ui, tone: Tone, text: impl Into<String>) -> Response {
     let text = tone_text(ui, tone, text).strong();
     ui.label(text)
-}
-
-/// Bold button coloured by `tone` (e.g. a green "Run all", an amber "Stop").
-pub fn tone_button(ui: &mut Ui, tone: Tone, text: impl Into<String>) -> Response {
-    let text = tone_text(ui, tone, text).strong();
-    ui.button(text)
 }
 
 #[cfg(test)]
@@ -695,6 +750,31 @@ mod tests {
             .collect();
         assert!(shadowed.is_empty(), "Inter maps {shadowed:?}");
         assert!(ctx.fonts_mut(|f| f.has_glyph(&font, 'a')));
+    }
+
+    /// WCAG's contrast ratio of two opaque colours.
+    fn contrast(a: Color32, b: Color32) -> f32 {
+        let luminance = |color: Color32| {
+            let [r, g, b, _] = egui::Rgba::from(color).to_array();
+            0.2126 * r + 0.7152 * g + 0.0722 * b
+        };
+        let (a, b) = (luminance(a) + 0.05, luminance(b) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    #[test]
+    fn controls_stand_out_from_what_they_are_on() {
+        for dark in [true, false] {
+            let p = Palette::of(dark);
+            for background in [p.panel, p.window, p.well, p.stripe] {
+                let ratio = contrast(p.outline, background);
+                assert!(ratio >= 3.0, "dark {dark}: outline on {background:?} has {ratio:.2}");
+            }
+            for (text, fill) in [(p.on_accent, p.accent), (p.text, p.surface)] {
+                let ratio = contrast(text, fill);
+                assert!(ratio >= 4.5, "dark {dark}: {text:?} on {fill:?} has {ratio:.2}");
+            }
+        }
     }
 
     #[test]

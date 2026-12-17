@@ -3,16 +3,19 @@
 
 use egui::{Color32, CornerRadius, Frame, Margin, Sense, Stroke, Theme, Ui, Vec2, vec2};
 
-use super::chrome::{card, chip, section_header, tab, tab_bar, toolbar_group};
+use crate::app::GALLERY_SHORTCUT;
+
+use super::chrome::{card, chip, section_header, tab, tab_bar, tone_chip, toolbar_group};
+use super::material::{checkbox, filled_button, icon_button, tone_button};
 use super::theme::{
-    self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, slider, tone_button,
-    tone_label,
+    self, Palette, Tone, ViewportPalette, icon_text, icons, progress_bar, slider, tone_label,
 };
 
 /// The interactive state behind the gallery's sample widgets.
 #[derive(Clone, Debug)]
 pub struct StyleGallery {
     checked: bool,
+    unchecked: bool,
     radio: usize,
     slider: f32,
     drag: usize,
@@ -25,6 +28,7 @@ impl Default for StyleGallery {
     fn default() -> Self {
         Self {
             checked: true,
+            unchecked: false,
             radio: 0,
             slider: 0.4,
             drag: 8,
@@ -36,19 +40,34 @@ impl Default for StyleGallery {
 }
 
 impl StyleGallery {
-    /// Toggles the floating style gallery window on `shortcut` and draws it while open.
-    pub fn window_ui(
-        slot: &mut Option<Self>,
-        ctx: &egui::Context,
-        shortcut: &egui::KeyboardShortcut,
-    ) {
-        if ctx.input_mut(|i| i.consume_shortcut(shortcut)) {
-            *slot = match slot {
-                Some(_) => None,
-                None => Some(Self::default()),
-            };
+    /// What the window's state is kept under in the `Context`, while it is open. There, the button
+    /// of any page and the host that draws the window share it.
+    fn window_id() -> egui::Id {
+        egui::Id::unique("workbench:style_gallery")
+    }
+
+    /// Opens the floating style gallery window, or closes it.
+    pub fn toggle(ctx: &egui::Context) {
+        ctx.data_mut(|data| {
+            if data.remove_temp::<Self>(Self::window_id()).is_none() {
+                data.insert_temp(Self::window_id(), Self::default());
+            }
+        });
+        ctx.request_repaint();
+    }
+
+    pub fn is_open(ctx: &egui::Context) -> bool {
+        ctx.data(|data| data.get_temp::<Self>(Self::window_id())).is_some()
+    }
+
+    /// Draws the style gallery window while it is open, and toggles it on [`GALLERY_SHORTCUT`]. The
+    /// host of the pages calls this once per frame.
+    pub fn window_ui(ctx: &egui::Context) {
+        if ctx.input_mut(|i| i.consume_shortcut(&GALLERY_SHORTCUT)) {
+            Self::toggle(ctx);
         }
-        let Some(gallery) = slot else {
+        let id = Self::window_id();
+        let Some(mut gallery) = ctx.data(|data| data.get_temp::<Self>(id)) else {
             return;
         };
         let mut open = true;
@@ -57,9 +76,30 @@ impl StyleGallery {
             .default_size([960.0, 720.0])
             .vscroll(true)
             .show(ctx, |ui| gallery.ui(ui));
-        if !open {
-            *slot = None;
+        ctx.data_mut(|data| {
+            if open {
+                data.insert_temp(id, gallery);
+            } else {
+                data.remove_temp::<Self>(id);
+            }
+        });
+    }
+
+    /// The button that opens and closes the window, for the right end of a page's view bar.
+    pub fn button(ui: &mut Ui) -> egui::Response {
+        let is_open = Self::is_open(ui.ctx());
+        let shortcut = ui.ctx().format_shortcut(&GALLERY_SHORTCUT);
+        let response = ui
+            .add(icon_button(icons::ICON_PALETTE).selected(is_open))
+            .on_hover_text(format!("Style gallery: every colour and control ({shortcut})"));
+        let enabled = ui.is_enabled();
+        response.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, enabled, is_open, "Style gallery")
+        });
+        if response.clicked() {
+            Self::toggle(ui.ctx());
         }
+        response
     }
 
     /// Draws the gallery twice, dark on the left and light on the right.
@@ -97,14 +137,17 @@ impl StyleGallery {
     fn controls_card(&mut self, ui: &mut Ui) {
         card(ui, Some("Controls"), |ui| {
             ui.horizontal_wrapped(|ui| {
+                let _ = ui.add(filled_button(icon_text(icons::ICON_PLAY_ARROW, "Main")));
                 let _ = ui.button(icon_text(icons::ICON_SKIP_NEXT, "Button"));
                 let _ = tone_button(ui, Tone::Pass, icon_text(icons::ICON_PLAY_ARROW, "Start"));
                 let _ = tone_button(ui, Tone::Warn, icon_text(icons::ICON_STOP, "Stop"));
                 ui.add_enabled(false, egui::Button::new("Disabled"));
                 let _ = ui.small_button(icon_text(icons::ICON_CLOSE, "Small"));
+                let _ = ui.add(icon_button(icons::ICON_SEARCH)).on_hover_text("Icon button");
             });
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut self.checked, "Checkbox");
+                checkbox(ui, &mut self.checked, "Checkbox");
+                checkbox(ui, &mut self.unchecked, "Unchecked");
                 ui.radio_value(&mut self.radio, 0, "Radio A");
                 ui.radio_value(&mut self.radio, 1, "Radio B");
                 let _ = ui.selectable_label(true, "Selected");
@@ -173,6 +216,8 @@ impl StyleGallery {
                 chip(ui, "128 × 64 × 32");
                 chip(ui, "CPML on");
                 chip(ui, "Step 400");
+                tone_chip(ui, Tone::Warn, "Outdated");
+                tone_chip(ui, Tone::Pass, "Solved");
             });
         });
     }
@@ -190,10 +235,12 @@ fn palette_card(ui: &mut Ui, pal: &Palette) {
         ("surface_active", pal.surface_active),
         ("border", pal.border),
         ("border_strong", pal.border_strong),
+        ("outline", pal.outline),
         ("text", pal.text),
         ("text_strong", pal.text_strong),
         ("text_muted", pal.text_muted),
         ("accent", pal.accent),
+        ("on_accent", pal.on_accent),
         ("selection", pal.selection),
         ("pass", pal.pass),
         ("fail", pal.fail),

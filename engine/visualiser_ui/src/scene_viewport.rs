@@ -331,22 +331,13 @@ impl SceneViewport {
         // Photoshop convention: top-most composited layer (last index) shown at the top of the list.
         for idx in (0..n_layers).rev() {
             let is_selected = self.selected_layer_idx == idx;
-            let pal = crate::ui::Palette::of_ui(ui);
-            let frame_fill = if is_selected {
-                pal.selection
-            } else {
-                pal.stripe
-            };
-            egui::Frame::new()
-                .fill(frame_fill)
-                .corner_radius(3.0)
-                .inner_margin(egui::Margin::symmetric(5, 4))
+            crate::ui::list_row(ui, is_selected)
                 .show(ui, |ui| {
                     egui::Sides::new().shrink_left().truncate().show(
                         ui,
                         |ui| {
                             let mut vis = composer.layers[idx].visible();
-                            if ui.checkbox(&mut vis, "").changed() {
+                            if crate::ui::checkbox(ui, &mut vis, "").changed() {
                                 composer.layers[idx].set_visible(vis);
                             }
                             let name = composer.layers[idx].name();
@@ -361,7 +352,7 @@ impl SceneViewport {
                             if ui
                                 .add_enabled(
                                     idx > 0,
-                                    egui::Button::new(icons::ICON_ARROW_DOWNWARD).small(),
+                                    crate::ui::icon_button(icons::ICON_ARROW_DOWNWARD),
                                 )
                                 .on_hover_text("Move layer down")
                                 .clicked()
@@ -371,7 +362,7 @@ impl SceneViewport {
                             if ui
                                 .add_enabled(
                                     idx + 1 < n_layers,
-                                    egui::Button::new(icons::ICON_ARROW_UPWARD).small(),
+                                    crate::ui::icon_button(icons::ICON_ARROW_UPWARD),
                                 )
                                 .on_hover_text("Move layer up")
                                 .clicked()
@@ -461,7 +452,7 @@ impl SceneViewport {
                             ui.end_row();
 
                             ui.label("Bounds");
-                            ui.checkbox(&mut v.show_bounds, "");
+                            crate::ui::checkbox(ui, &mut v.show_bounds, "");
                             ui.end_row();
 
                             ui.label("Clip X");
@@ -534,11 +525,11 @@ impl SceneViewport {
                             ui.end_row();
 
                             ui.label("X-Ray");
-                            ui.checkbox(&mut s.xray_transparency, "Transparent zero");
+                            crate::ui::checkbox(ui, &mut s.xray_transparency, "Transparent zero");
                             ui.end_row();
 
                             ui.label("Border");
-                            ui.checkbox(&mut s.show_border, "");
+                            crate::ui::checkbox(ui, &mut s.show_border, "");
                             ui.end_row();
                         });
                 }
@@ -571,7 +562,7 @@ impl SceneViewport {
 
                             ui.label("Iso-dB");
                             ui.horizontal(|ui| {
-                                ui.checkbox(&mut l.show_contours, "");
+                                crate::ui::checkbox(ui, &mut l.show_contours, "");
                                 if l.show_contours {
                                     ui.selectable_value(&mut l.contour_step_db, 3.0, "3");
                                     ui.selectable_value(&mut l.contour_step_db, 5.0, "5");
@@ -584,14 +575,14 @@ impl SceneViewport {
                     let flags = &mut o.visibility;
                     let scene = &mut o.scene_overlay.as_ref();
                     ui.weak("Per-category visibility (synced with side panel):");
-                    ui.checkbox(&mut flags.pec_sheets, format!("PEC sheets ({})", scene.map(|s| s.pec_sheets.len()).unwrap_or(0)));
-                    ui.checkbox(&mut flags.lumped_elements, format!("Lumped RLC ({})", scene.map(|s| s.lumped_elements.len()).unwrap_or(0)));
-                    ui.checkbox(&mut flags.sources, format!("Sources ({})", scene.map(|s| s.sources.len()).unwrap_or(0)));
-                    ui.checkbox(&mut flags.probes, format!("Probes ({})", scene.map(|s| s.probes.len()).unwrap_or(0)));
-                    ui.checkbox(&mut flags.ntff_boxes, format!("NTFF Huygens boxes ({})", scene.map(|s| s.ntff_probes.len()).unwrap_or(0)));
-                    ui.checkbox(&mut flags.pml_bounds, "CPML bounds");
-                    ui.checkbox(&mut flags.axes, "X/Y/Z axis triad");
-                    ui.checkbox(&mut flags.labels,"Text labels");
+                    crate::ui::checkbox(ui, &mut flags.pec_sheets, format!("PEC sheets ({})", scene.map(|s| s.pec_sheets.len()).unwrap_or(0)));
+                    crate::ui::checkbox(ui, &mut flags.lumped_elements, format!("Lumped RLC ({})", scene.map(|s| s.lumped_elements.len()).unwrap_or(0)));
+                    crate::ui::checkbox(ui, &mut flags.sources, format!("Sources ({})", scene.map(|s| s.sources.len()).unwrap_or(0)));
+                    crate::ui::checkbox(ui, &mut flags.probes, format!("Probes ({})", scene.map(|s| s.probes.len()).unwrap_or(0)));
+                    crate::ui::checkbox(ui, &mut flags.ntff_boxes, format!("NTFF Huygens boxes ({})", scene.map(|s| s.ntff_probes.len()).unwrap_or(0)));
+                    crate::ui::checkbox(ui, &mut flags.pml_bounds, "CPML bounds");
+                    crate::ui::checkbox(ui, &mut flags.axes, "X/Y/Z axis triad");
+                    crate::ui::checkbox(ui, &mut flags.labels,"Text labels");
                 }
                 SceneLayer::Geometry(g) => {
                     if !g.has_scene() {
@@ -605,7 +596,7 @@ impl SceneViewport {
                         ui.weak("This scenario has no declared scene to mesh.");
                     }
                     ui.weak("The solver's cells. Colour-by and cutaway are in the Inspector.");
-                    ui.checkbox(&mut m.show_gridlines, "Grid lines");
+                    crate::ui::checkbox(ui, &mut m.show_gridlines, "Grid lines");
                     if m.show_gridlines {
                         ui.add(
                             crate::ui::slider(&mut m.gridline_width, 0.01..=0.15).text("Line width"),

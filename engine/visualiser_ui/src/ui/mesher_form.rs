@@ -89,7 +89,7 @@ pub fn mesher_3d_form(
                     "Scale the rest with it",
                     "Sets the highest frequency and the domain from the fine cell. Turn this off to \
                      set them yourself.",
-                    |ui| ui.checkbox(auto, ""),
+                    |ui| super::checkbox(ui, auto, ""),
                 )
                 .changed();
             }

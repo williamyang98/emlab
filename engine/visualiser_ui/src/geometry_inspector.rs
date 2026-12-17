@@ -1552,7 +1552,7 @@ impl GeometryInspector {
                     {
                         self.start_circuit_bake();
                     }
-                    ui.checkbox(&mut self.circuit_auto_bake, "Auto")
+                    crate::ui::checkbox(ui, &mut self.circuit_auto_bake, "Auto")
                         .on_hover_text("Bake again whenever the scenario changes");
                     if busy {
                         ui.spinner();
@@ -1597,8 +1597,8 @@ impl GeometryInspector {
                 v.plane = v.plane.min(extent.saturating_sub(1));
                 ui.add(crate::ui::slider(&mut v.plane, 0..=extent.saturating_sub(1)).text("plane"));
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut v.show_slice_glyphs, "Slice in 3D");
-                    ui.checkbox(&mut v.show_cell_glyphs, "Cell glyphs");
+                    crate::ui::checkbox(ui, &mut v.show_slice_glyphs, "Slice in 3D");
+                    crate::ui::checkbox(ui, &mut v.show_cell_glyphs, "Cell glyphs");
                 });
 
                 let Some(slice) = self.circuit_slice() else {
@@ -2021,7 +2021,7 @@ impl GeometryInspector {
                     SceneLayer::Geometry(_) | SceneLayer::Mesh(_) | SceneLayer::Gizmos(_)
                 ) {
                     let mut visible = layer.visible();
-                    if ui.checkbox(&mut visible, layer.name()).changed() {
+                    if crate::ui::checkbox(ui, &mut visible, layer.name()).changed() {
                         layer.set_visible(visible);
                     }
                 }
@@ -2066,8 +2066,8 @@ impl GeometryInspector {
             .default_open(true)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.show_dielectrics, "Dielectrics");
-                    ui.checkbox(&mut self.show_conductors, "Conductors / PEC");
+                    crate::ui::checkbox(ui, &mut self.show_dielectrics, "Dielectrics");
+                    crate::ui::checkbox(ui, &mut self.show_conductors, "Conductors / PEC");
                 });
                 if self.show_dielectrics {
                     ui.add(
@@ -2077,16 +2077,16 @@ impl GeometryInspector {
                     );
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.checkbox(&mut self.show_feature_gizmos, "Feature gizmos");
-                    ui.checkbox(&mut self.show_lowered_gizmos, "Lowered items");
-                    ui.checkbox(&mut self.show_labels, "Labels");
-                    ui.checkbox(&mut self.show_rulers, "Grading rulers")
+                    crate::ui::checkbox(ui, &mut self.show_feature_gizmos, "Feature gizmos");
+                    crate::ui::checkbox(ui, &mut self.show_lowered_gizmos, "Lowered items");
+                    crate::ui::checkbox(ui, &mut self.show_labels, "Labels");
+                    crate::ui::checkbox(ui, &mut self.show_rulers, "Grading rulers")
                         .on_hover_text(
                             "Cells along the domain edges coloured by grading ratio (green 1 → \
                              red at the limit, violet PML); ticks per grid line, long for anchors \
                              (white op, cyan feature, pink override)",
                         );
-                    ui.checkbox(&mut self.show_domain_boxes, "Domain / PML");
+                    crate::ui::checkbox(ui, &mut self.show_domain_boxes, "Domain / PML");
                 });
                 if self.show_rulers {
                     ui.add(
@@ -2164,7 +2164,7 @@ impl GeometryInspector {
             let responses = egui::Sides::new().shrink_left().show(
                 ui,
                 |ui| ui.horizontal(|ui| {
-                    ui.checkbox(&mut self.painter_ops[idx].visible, "");
+                    crate::ui::checkbox(ui, &mut self.painter_ops[idx].visible, "");
                     let badge = if is_add { "+" } else { "-" };
                     ui.colored_label(rgba_to_color32(item_color), badge);
                     let label = ui

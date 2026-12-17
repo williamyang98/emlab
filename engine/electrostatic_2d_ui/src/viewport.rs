@@ -301,6 +301,7 @@ impl Viewport2d {
         data: &Workbench2dData<'_>,
         coord: CoordSystem2d,
     ) {
+        ui.add_space(6.0);
         ui::section_header(ui, "Layers, top to bottom");
         ui.add_space(2.0);
 
@@ -315,22 +316,13 @@ impl Viewport2d {
         // Photoshop convention: top-most composited layer (last index) shown at the top.
         for idx in (0..n_layers).rev() {
             let is_selected = self.selected_layer_idx == idx;
-            let pal = Palette::of_ui(ui);
-            let frame_fill = if is_selected {
-                pal.selection
-            } else {
-                pal.stripe
-            };
-            egui::Frame::new()
-                .fill(frame_fill)
-                .corner_radius(3.0)
-                .inner_margin(egui::Margin::symmetric(5, 4))
+            ui::list_row(ui, is_selected)
                 .show(ui, |ui| {
                     egui::Sides::new().shrink_left().truncate().show(
                         ui,
                         |ui| {
                             let mut vis = self.layers[idx].visible();
-                            if ui.checkbox(&mut vis, "").changed() {
+                            if ui::checkbox(ui, &mut vis, "").changed() {
                                 self.layers[idx].set_visible(vis);
                             }
                             let name = self.layers[idx].name();
@@ -345,7 +337,7 @@ impl Viewport2d {
                             if ui
                                 .add_enabled(
                                     idx > 0,
-                                    egui::Button::new(icons::ICON_ARROW_DOWNWARD).small(),
+                                    ui::icon_button(icons::ICON_ARROW_DOWNWARD),
                                 )
                                 .on_hover_text("Move layer down")
                                 .clicked()
@@ -355,7 +347,7 @@ impl Viewport2d {
                             if ui
                                 .add_enabled(
                                     idx + 1 < n_layers,
-                                    egui::Button::new(icons::ICON_ARROW_UPWARD).small(),
+                                    ui::icon_button(icons::ICON_ARROW_UPWARD),
                                 )
                                 .on_hover_text("Move layer up")
                                 .clicked()
@@ -425,10 +417,10 @@ impl Viewport2d {
                     } else {
                         ui.weak("Exact declared shapes in metres before meshing.");
                     }
-                    ui.checkbox(show_dielectrics, "Dielectrics");
-                    ui.checkbox(show_conductors, "Conductors / Nets");
-                    ui.checkbox(show_outlines, "Shape outlines");
-                    ui.checkbox(show_labels, "Shape labels");
+                    ui::checkbox(ui, show_dielectrics, "Dielectrics");
+                    ui::checkbox(ui, show_conductors, "Conductors / Nets");
+                    ui::checkbox(ui, show_outlines, "Shape outlines");
+                    ui::checkbox(ui, show_labels, "Shape labels");
                 }
                 Layer2d::MeshedGeometry {
                     show_dielectric_cells,
@@ -437,7 +429,7 @@ impl Viewport2d {
                     ..
                 } => {
                     ui.weak("Rasterised dielectric and copper cells on the graded grid.");
-                    ui.checkbox(show_dielectric_cells, "Dielectrics");
+                    ui::checkbox(ui, show_dielectric_cells, "Dielectrics");
                     if *show_dielectric_cells {
                         ui.horizontal(|ui| {
                             ui.label("Color");
@@ -453,7 +445,7 @@ impl Viewport2d {
                             );
                         });
                     }
-                    ui.checkbox(show_conductor_cells, "Copper / Conductors");
+                    ui::checkbox(ui, show_conductor_cells, "Copper / Conductors");
                 }
                 Layer2d::Mesh { line_width, .. } => {
                     ui.weak("Graded finite-volume mesh gridlines.");
@@ -507,7 +499,7 @@ impl Viewport2d {
                             ui.end_row();
 
                             ui.label("X-Ray");
-                            ui.checkbox(xray_transparent_zero, "Transparent zero")
+                            ui::checkbox(ui, xray_transparent_zero, "Transparent zero")
                                 .on_hover_text(
                                     "Fade near-zero field regions to transparent so underlying geometry & mesh stay visible",
                                 );
@@ -549,7 +541,7 @@ impl Viewport2d {
                             ui.end_row();
 
                             ui.label("Color");
-                            ui.checkbox(color_by_magnitude, "Color by |E|");
+                            ui::checkbox(ui, color_by_magnitude, "Color by |E|");
                             ui.end_row();
                         });
                 }
@@ -569,9 +561,9 @@ impl Viewport2d {
             }
             ui.label(format!("{:.0}%", self.zoom * 100.0));
         });
-        ui.checkbox(&mut self.show_axis_indicator, "Axis indicator");
+        ui::checkbox(ui, &mut self.show_axis_indicator, "Axis indicator");
         if coord == CoordSystem2d::Cylindrical {
-            ui.checkbox(&mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
+            ui::checkbox(ui, &mut self.mirror_cylindrical, "Mirror axisymmetric (r = 0)");
         }
         ui.weak("Drag: pan  ·  Scroll: zoom  ·  Double-click: fit");
     }
@@ -582,6 +574,7 @@ impl Viewport2d {
         data: &Workbench2dData<'_>,
         coord: CoordSystem2d,
     ) {
+        ui.add_space(6.0);
         ui::section_header(ui, "Inspector");
         ui.add_space(4.0);
 
@@ -632,7 +625,6 @@ impl Viewport2d {
             }
         });
 
-        ui.add_space(6.0);
         ui::card(ui, Some("Conductor Nets"), |ui| {
             let sol = data.solutions.get(self.selected_solution).map(|(_, s)| s);
             let q_unit = match coord {
@@ -671,7 +663,6 @@ impl Viewport2d {
                 });
         });
 
-        ui.add_space(6.0);
         ui::card(ui, Some("Mesh"), |ui| {
             egui::Grid::new("wb2d_mesh_info")
                 .num_columns(2)

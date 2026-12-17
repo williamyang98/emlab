@@ -11,6 +11,7 @@ pub mod chrome;
 pub mod dock;
 pub mod gallery;
 pub mod info;
+pub mod material;
 pub mod mesher_form;
 pub mod metrics;
 pub mod plots;
@@ -20,10 +21,13 @@ pub mod standard_tabs;
 pub mod theme;
 
 pub use actions::{Action, Actions};
-pub use chrome::{card, chip, section_header, tab, tab_bar, tab_bar_sides, toolbar_group};
+pub use chrome::{
+    card, chip, list_row, section_header, tab, tab_bar, tab_bar_sides, tone_chip, toolbar_group,
+};
 pub use dock::{Dock, DockLayout, TabId, TabSpec, ViewId, ViewSpec, dock_label};
 pub use gallery::StyleGallery;
 pub use info::{data_table, info_grid, sim_setup_grid};
+pub use material::{checkbox, filled_button, icon_button, tone_button};
 pub use mesher_form::{Mesher3dFields, mesher_3d_form};
 pub use metrics::{MetricRow, metrics_table, overall_badge};
 pub use crate::overlays::render_overlays_widget as overlay_inspector;
@@ -34,5 +38,5 @@ pub use shell::{camera_bar, playback_bar};
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
-    progress_bar, series, slider, theme_picker, tone_button, tone_label, tone_text, with_alpha,
+    progress_bar, series, slider, theme_picker, tone_label, tone_text, with_alpha,
 };

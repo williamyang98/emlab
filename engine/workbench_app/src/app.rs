@@ -233,19 +233,12 @@ pub struct WorkbenchApp {
     via_3d_page: Option<Result<Via3dPage, String>>,
     transmission_line_2d_page: Option<Result<TransmissionLine2dPage, String>>,
     transmission_line_3d_page: Option<Result<TransmissionLine3dPage, String>>,
-    /// The style gallery window, toggled with [`GALLERY_SHORTCUT`].
-    gallery: Option<StyleGallery>,
     /// The profiler every page offers as a tab beside its workspace (also on the web, where the
     /// native tab bar is hidden). Profiling starts the first time it is shown.
     profiler: SharedProfiler,
 }
 
 impl WorkbenchApp {
-    /// Toggles the style gallery on [`GALLERY_SHORTCUT`] and draws it while open.
-    fn gallery_ui(&mut self, ctx: &egui::Context) {
-        StyleGallery::window_ui(&mut self.gallery, ctx, &GALLERY_SHORTCUT);
-    }
-
     pub fn new(initial_page: PageId, route_handle: RouteHandle, show_native_tabs: bool) -> Self {
         Self {
             active_page: initial_page,
@@ -258,7 +251,6 @@ impl WorkbenchApp {
             via_3d_page: None,
             transmission_line_2d_page: None,
             transmission_line_3d_page: None,
-            gallery: None,
             profiler: SharedProfiler::default(),
         }
     }
@@ -307,7 +299,7 @@ impl eframe::App for WorkbenchApp {
         if let Some(next_page) = self.route_handle.take_pending() {
             self.active_page = next_page;
         }
-        self.gallery_ui(ui.ctx());
+        StyleGallery::window_ui(ui.ctx());
         self.profiler_frame(ui.ctx());
 
         if self.show_native_tabs {

@@ -587,9 +587,7 @@ impl Via3dDriver {
 
         StripBuilder::new(ui)
             .size(Size::relative(0.35).at_least(220.0))
-            .size(Size::exact(8.0))
             .size(Size::relative(0.37).at_least(240.0))
-            .size(Size::exact(8.0))
             .size(Size::remainder().at_least(200.0))
             .clip(true)
             .horizontal(|mut strip| {
@@ -610,7 +608,7 @@ impl Via3dDriver {
                                     icons::ICON_VISIBILITY_OFF
                                 };
                                 if ui
-                                    .button(ui::icon_text(eye, ""))
+                                    .add(ui::icon_button(eye))
                                     .on_hover_text(if self.show_numeric_diagrams {
                                         "Showing numeric values (click for symbolic labels)"
                                     } else {
@@ -669,8 +667,7 @@ impl Via3dDriver {
                         } else {
                             "Ground stitching via cage"
                         };
-                        if ui
-                            .checkbox(&mut has_cage, cage_label)
+                        if ui::checkbox(ui, &mut has_cage, cage_label)
                             .on_hover_text(if self.draft_config.is_differential() {
                                 "Surrounds the differential via pair with two outer cylindrical arcs of ground stitching vias (N vias per arc)"
                             } else {
@@ -724,8 +721,6 @@ impl Via3dDriver {
                             });
                     });
                 });
-
-                strip.empty();
 
                 // =====================================================================
                 // COLUMN 2: PARAMETERS (2-column aligned grid + inline 🔍)
@@ -861,7 +856,7 @@ impl Via3dDriver {
                                             ui,
                                             |ui| {
                                                 ui.add_sized(
-                                                    [36.0, 22.0],
+                                                    [36.0, 24.0],
                                                     egui::Label::new(
                                                         egui::RichText::new("W")
                                                             .weak(),
@@ -870,7 +865,7 @@ impl Via3dDriver {
                                                 let input_w = ui.available_width().max(54.0);
                                                 if was_auto {
                                                     ui.add_sized(
-                                                        [input_w, 22.0],
+                                                        [input_w, 24.0],
                                                         egui::Label::new(
                                                             egui::RichText::new(
                                                                 self.unit.format(fixed_w),
@@ -881,7 +876,7 @@ impl Via3dDriver {
                                                     let mut d = self.unit.from_m(fixed_w);
                                                     if ui
                                                         .add_sized(
-                                                            [input_w, 22.0],
+                                                            [input_w, 24.0],
                                                             egui::DragValue::new(&mut d)
                                                                 .speed(
                                                                     self.unit.drag_speed_in_unit(),
@@ -901,8 +896,7 @@ impl Via3dDriver {
                                                 }
                                             },
                                             |ui| {
-                                                if ui
-                                                    .checkbox(&mut is_auto, "Auto")
+                                                if ui::checkbox(ui, &mut is_auto, "Auto")
                                                     .on_hover_text(
                                                         "Solve microstrip width automatically for Z0 target",
                                                     )
@@ -1024,7 +1018,7 @@ impl Via3dDriver {
                                             ui,
                                             |ui| {
                                                 ui.add_sized(
-                                                    [36.0, 22.0],
+                                                    [36.0, 24.0],
                                                     egui::Label::new(
                                                         egui::RichText::new("Dp")
                                                             .weak(),
@@ -1036,7 +1030,7 @@ impl Via3dDriver {
                                                 let input_w = ui.available_width().max(54.0);
                                                 if ui
                                                     .add_sized(
-                                                        [input_w, 22.0],
+                                                        [input_w, 24.0],
                                                         egui::DragValue::new(&mut d)
                                                             .speed(self.unit.drag_speed_in_unit())
                                                             .range(
@@ -1148,7 +1142,7 @@ impl Via3dDriver {
                                                 ui,
                                                 |ui| {
                                                     ui.add_sized(
-                                                        [36.0, 22.0],
+                                                        [36.0, 24.0],
                                                         egui::Label::new(
                                                             egui::RichText::new(if is_diff_cage {
                                                                 "N/arc"
@@ -1160,7 +1154,7 @@ impl Via3dDriver {
                                                     );
                                                     let input_w = ui.available_width().max(54.0);
                                                     ui.add_sized(
-                                                        [input_w, 22.0],
+                                                        [input_w, 24.0],
                                                         egui::DragValue::new(&mut cage.count)
                                                             .range(count_range),
                                                     )
@@ -1199,7 +1193,7 @@ impl Via3dDriver {
                                         ui,
                                         "Profile runs",
                                         "Records how long each part of a run takes, for the Profiler tab.",
-                                        |ui| ui.checkbox(&mut self.live.profile_runs, ""),
+                                        |ui| ui::checkbox(ui, &mut self.live.profile_runs, ""),
                                     );
                                     if profile.changed() {
                                         self.live.sync_profile_session();
@@ -1207,8 +1201,6 @@ impl Via3dDriver {
                                 });
                             });
                 });
-
-                strip.empty();
 
                 // =====================================================================
                 // COLUMN 3: IMPEDANCE (Z0 target + Key-Value Readout + Calculate)
@@ -1335,7 +1327,7 @@ impl Via3dDriver {
                 } else {
                     format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
                 };
-                ui.add(egui::ProgressBar::new(frac).text(text));
+                ui.add(ui::progress_bar(frac).text(text));
             }
 
             ui.add_space(8.0);
@@ -1351,7 +1343,7 @@ impl Via3dDriver {
                 } else if ui
                     .add_enabled(
                         validation.is_ok(),
-                        egui::Button::new(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
+                        ui::filled_button(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
                     )
                     .clicked()
                 {
@@ -1660,7 +1652,7 @@ impl Via3dDriver {
                 let total = self.live.run().total_steps().max(1);
                 let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
                 ui.add(
-                    egui::ProgressBar::new(frac)
+                    ui::progress_bar(frac)
                         .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
                 );
                 let m = &self.live.run().mesh;

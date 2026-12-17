@@ -76,13 +76,13 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
 
     StripBuilder::new(ui)
         .size(Size::remainder().at_least(300.0))
-        .size(Size::exact(8.0))
         .size(Size::exact(410.0))
         .clip(true)
         .horizontal(|mut strip| {
             // Left: TDR plot with shaded physical regions
             strip.cell(|ui| {
                 let plot_resp = Plot::new((view.id, "Reflectometer (TDR)", by_distance))
+                    .grid_color(ui::Palette::of_ui(ui).plot_axis)
                     .legend(Legend::default())
                     .x_axis_label(x_label)
                     .y_axis_label("Z (Ω)")
@@ -224,8 +224,6 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                     );
                 }
             });
-
-            strip.empty();
 
             // Right: Adjacent per-region impedance statistics table
             strip.cell(|ui| {

@@ -6,7 +6,8 @@ edition = "2024"
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"] }
 cgmath = { workspace = true }
-egui = { workspace = true, features = ["bytemuck", "default_fonts"] }
+# `experimental`: the styles of `ui::material`
+egui = { workspace = true, features = ["bytemuck", "default_fonts", "experimental"] }
 egui_material_icons = { workspace = true }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }

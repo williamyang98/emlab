@@ -20,7 +20,7 @@ impl ScenarioDriver {
 
         ui.horizontal(|ui| {
             if ui
-                .button(ui::icon_text(icons::ICON_FAST_FORWARD, "Run to Target"))
+                .add(ui::filled_button(ui::icon_text(icons::ICON_FAST_FORWARD, "Run to Target")))
                 .clicked()
             {
                 self.stop_suite();
@@ -32,9 +32,8 @@ impl ScenarioDriver {
                 self.last_error = None;
                 ui.ctx().request_repaint();
             }
-            ui.checkbox(&mut self.auto_stop_at_target, "Auto-stop");
-            if ui
-                .checkbox(&mut self.profile_runs, "Profile runs")
+            ui::checkbox(ui, &mut self.auto_stop_at_target, "Auto-stop");
+            if ui::checkbox(ui, &mut self.profile_runs, "Profile runs")
                 .on_hover_text("Automatically start and stop the profiler when a scenario runs")
                 .changed()
                 && !self.profile_runs

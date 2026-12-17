@@ -5,7 +5,8 @@ use gpu_common::primitives::Axis3D;
 
 use super::actions::{Action, Actions};
 use super::chrome::toolbar_group;
-use super::theme::{Tone, icon_text, icons, tone_button};
+use super::material::tone_button;
+use super::theme::{Tone, icon_text, icons};
 use crate::{camera::CameraView, driver::SourceStatus};
 
 /// Start/Stop, Step and Reset as one segmented group, then steps-per-frame, shown only for what

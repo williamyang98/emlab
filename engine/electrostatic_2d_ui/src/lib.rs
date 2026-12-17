@@ -10,7 +10,7 @@ pub mod widgets;
 use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
-    ui::{self, MaterialIcon, icon_text, icons},
+    ui::{self, MaterialIcon, StyleGallery, icon_text, icons},
 };
 
 pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
@@ -125,43 +125,49 @@ impl<P: Page2d> Workbench2dUi<P> {
         egui::Panel::top("workbench_2d_view_bar")
             .frame(frame)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                egui::Sides::new().shrink_left().show(
+                    ui,
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 2.0;
 
-                    let on_page = !showing_profiler && self.view == ActiveView::Page;
-                    if ui::tab(
-                        ui,
-                        on_page,
-                        icon_text(self.driver.page_icon(), self.driver.page_title()),
-                    )
-                    .clicked()
-                    {
-                        self.view = ActiveView::Page;
-                        self.profiler.show(false);
-                    }
+                        let on_page = !showing_profiler && self.view == ActiveView::Page;
+                        if ui::tab(
+                            ui,
+                            on_page,
+                            icon_text(self.driver.page_icon(), self.driver.page_title()),
+                        )
+                        .clicked()
+                        {
+                            self.view = ActiveView::Page;
+                            self.profiler.show(false);
+                        }
 
-                    let on_wb = !showing_profiler && self.view == ActiveView::Workbench;
-                    if ui::tab(ui, on_wb, icon_text(icons::ICON_LAYERS, "Workbench")).clicked() {
-                        self.view = ActiveView::Workbench;
-                        self.profiler.show(false);
-                    }
+                        let on_wb = !showing_profiler && self.view == ActiveView::Workbench;
+                        if ui::tab(ui, on_wb, icon_text(icons::ICON_LAYERS, "Workbench")).clicked() {
+                            self.view = ActiveView::Workbench;
+                            self.profiler.show(false);
+                        }
 
-                    if ui::tab(
-                        ui,
-                        showing_profiler,
-                        icon_text(icons::ICON_SPEED, "Profiler"),
-                    )
-                    .clicked()
-                    {
-                        self.profiler.show(true);
-                    }
+                        if ui::tab(
+                            ui,
+                            showing_profiler,
+                            icon_text(icons::ICON_SPEED, "Profiler"),
+                        )
+                        .clicked()
+                        {
+                            self.profiler.show(true);
+                        }
 
-                    if is_running {
-                        ui.add_space(10.0);
-                        ui.spinner();
-                        ui.label("Solving 2D field...");
-                    }
-                });
+                        if is_running {
+                            ui.add_space(10.0);
+                            ui.spinner();
+                            ui.label("Solving 2D field...");
+                        }
+                    },
+                    |ui| {
+                        StyleGallery::button(ui);
+                    },
+                );
             });
 
         if self.profiler.showing() {
@@ -213,6 +219,34 @@ mod tests {
         fn workbench_data(&self) -> Option<Workbench2dData<'_>> {
             let (scene, discrete, report) = &self.0;
             Some(Workbench2dData { scene: Some(scene), discrete, report, solutions: &[] })
+        }
+    }
+
+    #[test]
+    fn the_view_bar_opens_and_closes_the_style_gallery() {
+        let mut scene = ContinuousScene2d::cartesian();
+        let plate = scene.add_net("plate");
+        scene.add_conductor(plate, Shape2d::rect([0.0, 0.0], [1e-3, 1e-3]));
+        let (discrete, report) = Mesher2d::new().max_cell(0.5e-3).mesh(&scene).unwrap();
+        let mut harness = Harness::builder()
+            .with_size([1200.0, 800.0])
+            .with_accessibility_check(false)
+            .with_context_setup(visualiser_ui::ui::theme::install)
+            .build_ui_state(
+                |ui, page: &mut Workbench2dUi<MeshedPage>| {
+                    StyleGallery::window_ui(ui.ctx());
+                    page.ui(ui);
+                },
+                Workbench2dUi::new(MeshedPage((scene, discrete, report))),
+            );
+        for is_open in [true, false] {
+            harness
+                .get_by_role_and_label(egui::accesskit::Role::Button, "Style gallery")
+                .click_accesskit();
+            harness.run();
+            assert_eq!(StyleGallery::is_open(&harness.ctx), is_open);
+            // Only the gallery has this text
+            assert_eq!(harness.query_all_by_label("Strong text").count() > 0, is_open);
         }
     }
 
