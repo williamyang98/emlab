@@ -11,7 +11,7 @@ use rf_math::{
     microstrip_hammerstad_jensen, stripline_cohn,
 };
 
-const FR4_EPSILON_R: f32 = 4.4;
+pub(crate) const FR4_EPSILON_R: f32 = 4.4;
 
 /// Signal conductor arrangement on the active signal layer.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,10 +35,49 @@ pub struct CoplanarGuard2d {
     pub guard_width_m: Option<f64>,
 }
 
-/// One piece of copper on the signal layer: a trace or a guard.
+/// Traces on two signal layers that face each other, with the same copper on both. Their wide sides
+/// face each other too.
+///
+/// With [`SignalTopology2d::SingleEnded`] there is one trace per layer, `+` above `-`. With
+/// [`SignalTopology2d::DifferentialPair`] each layer has a pair, and the lower one is mirrored, so
+/// that every trace faces one of the other polarity. Either way there are two nets, and the line is
+/// differential.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Broadside2d {
+    /// How far the copper of the lower layer is moved sideways from below that of the upper layer,
+    /// centre to centre (metres).
+    pub offset_m: f64,
+}
+
+/// A signal layer that carries copper.
+struct SignalRow {
+    /// Index in the stackup.
+    layer: usize,
+    /// The side of the copper that was not etched, and is the widest.
+    y_base: f64,
+    y_top: f64,
+    /// Index of the layer that covers the copper, if there is one.
+    cover: Option<usize>,
+}
+
+impl SignalRow {
+    fn thickness_m(&self) -> f64 {
+        (self.y_top - self.y_base).abs()
+    }
+
+    /// The height `h` above the base, in the direction in which the copper was plated.
+    fn y_at(&self, h: f64) -> f64 {
+        self.y_base + if self.y_top < self.y_base { -h } else { h }
+    }
+}
+
+/// One piece of copper on a signal layer: a trace or a guard.
 struct LayerCopper {
-    name: &'static str,
-    is_guard: bool,
+    name: String,
+    /// Which of the line's [`SignalRow`]s it is on.
+    row: usize,
+    /// Index of its signal net, or `None` for a guard.
+    signal: Option<usize>,
     /// Left and right edge at the bottom of the copper.
     x: [f64; 2],
     /// How far the left and right side lean inwards from the bottom of the copper to its top.
@@ -46,53 +85,57 @@ struct LayerCopper {
 }
 
 impl LayerCopper {
-    /// The cross-section between `y_lo` and `y_hi`, or a sheet if they are equal.
-    fn shape(&self, y_lo: f64, y_hi: f64) -> Shape2d {
+    /// The cross-section on `row`: a sheet if that has no thickness.
+    fn shape(&self, row: &SignalRow) -> Shape2d {
         let [x0, x1] = self.x;
-        if y_hi - y_lo <= 1e-12 {
-            Shape2d::segment([x0, y_lo], [x1, y_lo])
+        if row.thickness_m() <= 1e-12 {
+            Shape2d::segment([x0, row.y_base], [x1, row.y_base])
         } else {
-            Self::sloped(self.x, [x0 + self.lean[0], x1 - self.lean[1]], y_lo, y_hi)
+            Self::sloped(self.x, [x0 + self.lean[0], x1 - self.lean[1]], row.y_base, row.y_top)
         }
     }
 
-    /// The solder mask over copper between `y_lo` and `y_hi`: `h` thick on top and, measured along
-    /// the board, on the sides, which keep the copper's slope. It ends at `±x_max`.
-    fn mask_shape(&self, y_lo: f64, y_hi: f64, h: f64, x_max: f64) -> Shape2d {
+    /// The solder mask over the copper: `h` thick on top and, measured along the board, on the
+    /// sides, which keep the copper's slope. It ends at `±x_max`.
+    fn mask_shape(&self, row: &SignalRow, h: f64, x_max: f64) -> Shape2d {
+        let t = row.thickness_m();
         let bottom = [self.x[0] - h, self.x[1] + h];
         // Never narrower than the top of the copper, however flat the slope
-        let lean = self.lean.map(|l| (l * (y_hi - y_lo + h) / (y_hi - y_lo)).min(l + h));
+        let lean = self.lean.map(|l| (l * (t + h) / t).min(l + h));
         let top = [bottom[0] + lean[0], bottom[1] - lean[1]];
         let clip = |x: [f64; 2]| x.map(|x| x.clamp(-x_max, x_max));
-        Self::sloped(clip(bottom), clip(top), y_lo, y_hi + h)
+        Self::sloped(clip(bottom), clip(top), row.y_base, row.y_at(t + h))
     }
 
-    fn sloped(bottom: [f64; 2], top: [f64; 2], y_lo: f64, y_hi: f64) -> Shape2d {
+    fn sloped(bottom: [f64; 2], top: [f64; 2], y_base: f64, y_top: f64) -> Shape2d {
         if bottom == top {
+            let (y_lo, y_hi) = (y_base.min(y_top), y_base.max(y_top));
             return Shape2d::rect([bottom[0], y_lo], [bottom[1], y_hi]);
         }
         Shape2d::polygon(vec![
-            [bottom[0], y_lo],
-            [bottom[1], y_lo],
-            [top[1], y_hi],
-            [top[0], y_hi],
+            [bottom[0], y_base],
+            [bottom[1], y_base],
+            [top[1], y_top],
+            [top[0], y_top],
         ])
     }
 }
 
 /// Shifted `y` levels for the active signal layer and its reference plane(s).
-/// The top face of `plane_below` always sits at `y = 0.0`.
+/// The top face of `plane_below` sits at `y = 0.0`, or that of the lower signal layer of broadside
+/// traces without a plane below.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StackYLevels {
     pub layer_spans: Vec<(f64, f64)>,
-    pub plane_below_idx: usize,
+    /// Only `None` for broadside traces.
+    pub plane_below_idx: Option<usize>,
     pub plane_above_idx: Option<usize>,
     pub y_board_lo: f64,
     pub y_board_hi: f64,
     pub y_sig_lo: f64,
     pub y_sig_hi: f64,
-    pub y_gnd_bot_lo: f64,
-    pub y_gnd_bot_hi: f64,
+    pub y_gnd_bot_lo: Option<f64>,
+    pub y_gnd_bot_hi: Option<f64>,
     pub y_gnd_top_lo: Option<f64>,
     pub y_gnd_top_hi: Option<f64>,
 }
@@ -201,12 +244,15 @@ pub struct TransmissionLine2dConfig {
     pub label: String,
     /// Ordered top-to-bottom PCB stackup.
     pub stackup: PcbStackup,
-    /// Index in `stackup.layers` of the copper layer carrying the signal trace(s).
+    /// Index in `stackup.layers` of the copper layer carrying the signal trace(s). Not used by
+    /// broadside traces, which are on the stackup's only two signal layers.
     pub signal_layer_index: usize,
     pub topology: SignalTopology2d,
     /// Etched trapezoidal copper sidewall specification (default: `90°` rectangular).
     pub trace_etch: TraceEtch,
     pub coplanar_guard: Option<CoplanarGuard2d>,
+    /// Puts copper on two signal layers (`None` = only on `signal_layer_index`).
+    pub broadside: Option<Broadside2d>,
     /// Target fine cell size around traces and gaps (metres).
     pub resolution_m: f64,
     /// Upper bound on cell width in stretched outer air regions (metres).
@@ -222,21 +268,16 @@ pub struct TransmissionLine2dConfig {
 }
 
 impl Default for TransmissionLine2dConfig {
+    /// A bare ~50 Ω microstrip: a 1.48 mm trace of 35 µm copper, on 0.8 mm of FR-4 over ground.
     fn default() -> Self {
-        Self::microstrip_50ohm_fr4()
-    }
-}
-
-impl TransmissionLine2dConfig {
-    /// Standard ~50 Ω FR-4 microstrip (35 µm copper, 0.8 mm substrate, 1.48 mm trace).
-    pub fn microstrip_50ohm_fr4() -> Self {
         Self {
-            label: "FR-4 Microstrip (~50 Ω)".to_owned(),
+            label: "Transmission line".to_owned(),
             stackup: PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.035e-3, None),
             signal_layer_index: 0,
             topology: SignalTopology2d::SingleEnded { width_m: 1.48e-3 },
             trace_etch: TraceEtch::default(),
             coplanar_guard: None,
+            broadside: None,
             resolution_m: 0.035e-3,
             max_cell_m: 0.4e-3,
             max_ratio: 1.25,
@@ -245,136 +286,78 @@ impl TransmissionLine2dConfig {
             side_margin_m: 3.2e-3,
         }
     }
+}
 
-    /// Etched trapezoidal ~50 Ω FR-4 microstrip (`60°` sidewall etch angle).
-    pub fn microstrip_trapezoid_50ohm_fr4() -> Self {
-        let mut cfg = Self::microstrip_50ohm_fr4();
-        cfg.label = "FR-4 Trapezoidal Microstrip (~50 Ω)".to_owned();
-        cfg.trace_etch = TraceEtch::AngleDeg(60.0);
-        cfg
-    }
-
-    /// Standard ~100 Ω FR-4 differential microstrip pair.
-    pub fn diff_microstrip_100ohm_fr4() -> Self {
-        Self {
-            label: "FR-4 Diff Microstrip (~100 Ω)".to_owned(),
-            stackup: PcbStackup::microstrip_2layer(0.8e-3, FR4_EPSILON_R, 0.035e-3, None),
-            signal_layer_index: 0,
-            topology: SignalTopology2d::DifferentialPair {
-                width_m: 1.1e-3,
-                gap_m: 0.8e-3,
-            },
-            trace_etch: TraceEtch::default(),
-            coplanar_guard: None,
-            resolution_m: 0.035e-3,
-            max_cell_m: 0.4e-3,
-            max_ratio: 1.25,
-            air_below_m: 0.4e-3,
-            air_above_m: 3.2e-3,
-            side_margin_m: 3.5e-3,
-        }
-    }
-
-    /// Standard ~50 Ω FR-4 centred stripline (3-copper-layer stackup).
-    pub fn stripline_50ohm_fr4() -> Self {
-        let h_each = 0.4e-3;
-        let t_cu = 0.035e-3;
-        let stackup = PcbStackup::stripline_3layer(h_each, FR4_EPSILON_R, h_each, FR4_EPSILON_R, t_cu);
-        Self {
-            label: "FR-4 Stripline (~50 Ω)".to_owned(),
-            stackup,
-            signal_layer_index: 2,
-            topology: SignalTopology2d::SingleEnded { width_m: 0.36e-3 },
-            trace_etch: TraceEtch::default(),
-            coplanar_guard: None,
-            resolution_m: 0.025e-3,
-            max_cell_m: 0.3e-3,
-            max_ratio: 1.25,
-            air_below_m: 0.3e-3,
-            air_above_m: 0.3e-3,
-            side_margin_m: 2.0e-3,
-        }
-    }
-
-    /// Standard ~100 Ω FR-4 differential stripline pair.
-    pub fn diff_stripline_100ohm_fr4() -> Self {
-        let mut cfg = Self::stripline_50ohm_fr4();
-        cfg.label = "FR-4 Diff Stripline (~100 Ω)".to_owned();
-        cfg.topology = SignalTopology2d::DifferentialPair {
-            width_m: 0.28e-3,
-            gap_m: 0.30e-3,
-        };
-        cfg
-    }
-
-    /// Standard ~50 Ω FR-4 grounded coplanar waveguide (GCPW).
-    pub fn gcpw_50ohm_fr4() -> Self {
-        let mut cfg = Self::microstrip_50ohm_fr4();
-        cfg.label = "FR-4 GCPW (~50 Ω)".to_owned();
-        cfg.topology = SignalTopology2d::SingleEnded { width_m: 0.90e-3 };
-        cfg.coplanar_guard = Some(CoplanarGuard2d {
-            gap_m: 0.25e-3,
-            guard_width_m: None,
-        });
-        cfg
-    }
-
-    /// The common structures on a typical board, each close to 50 Ω, or 100 Ω for a pair: microstrips
-    /// under solder mask, then striplines, all with etched sides.
-    pub fn common_setups() -> Vec<Self> {
-        let single = |width_m| SignalTopology2d::SingleEnded { width_m };
-        let pair = |width_m| SignalTopology2d::DifferentialPair { width_m, gap_m: 0.2e-3 };
-        let guard = |gap_m| Some(CoplanarGuard2d { gap_m, guard_width_m: Some(0.5e-3) });
-        let setup = |base: &Self, label: &str, topology, coplanar_guard| Self {
-            label: label.to_owned(),
-            topology,
-            coplanar_guard,
-            ..base.clone()
-        };
-        let microstrip = Self {
-            stackup: PcbStackup::microstrip_2layer(
-                0.2e-3,
-                FR4_EPSILON_R,
-                0.035e-3,
-                Some((0.025e-3, 3.5)),
-            ),
-            signal_layer_index: 1,
-            trace_etch: TraceEtch::AngleDeg(70.0),
-            resolution_m: 0.015e-3,
-            max_cell_m: 0.2e-3,
-            air_above_m: 2.0e-3,
-            side_margin_m: 2.0e-3,
-            ..Self::microstrip_50ohm_fr4()
-        };
-        let stripline =
-            Self { trace_etch: TraceEtch::AngleDeg(70.0), ..Self::stripline_50ohm_fr4() };
-        vec![
-            setup(&microstrip, "Microstrip Single", single(0.34e-3), None),
-            setup(&microstrip, "Microstrip Differential", pair(0.225e-3), None),
-            setup(&microstrip, "Microstrip Coplanar Single", single(0.295e-3), guard(0.2e-3)),
-            setup(&microstrip, "Microstrip Coplanar Differential", pair(0.21e-3), guard(0.2e-3)),
-            setup(&stripline, "Stripline Single", single(0.325e-3), None),
-            setup(&stripline, "Stripline Differential", pair(0.16e-3), None),
-            setup(&stripline, "Stripline Coplanar Single", single(0.275e-3), guard(0.25e-3)),
-            setup(&stripline, "Stripline Coplanar Differential", pair(0.145e-3), guard(0.25e-3)),
-        ]
-    }
-
-    /// All built-in presets with a name of their own.
-    pub fn presets() -> Vec<Self> {
-        vec![
-            Self::microstrip_50ohm_fr4(),
-            Self::microstrip_trapezoid_50ohm_fr4(),
-            Self::diff_microstrip_100ohm_fr4(),
-            Self::stripline_50ohm_fr4(),
-            Self::diff_stripline_100ohm_fr4(),
-            Self::gcpw_50ohm_fr4(),
-        ]
-    }
-
+impl TransmissionLine2dConfig {
+    /// Whether the line has two signal nets: a pair, or broadside traces.
     #[inline]
     pub fn is_coupled(&self) -> bool {
+        self.has_pair_per_layer() || self.broadside.is_some()
+    }
+
+    /// Whether there are two traces beside each other on a layer.
+    #[inline]
+    pub fn has_pair_per_layer(&self) -> bool {
         matches!(self.topology, SignalTopology2d::DifferentialPair { .. })
+    }
+
+    /// The signal layers that carry copper, from the top: two for broadside traces.
+    pub fn signal_layers(&self) -> Result<Vec<usize>, String> {
+        if self.broadside.is_some() {
+            return Ok(self.stackup.broadside_layers()?.to_vec());
+        }
+        let idx = self.signal_layer_index;
+        match self.stackup.layers.get(idx) {
+            None => Err(format!(
+                "signal_layer_index {idx} out of range ({} layers)",
+                self.stackup.layers.len()
+            )),
+            Some(layer) if !layer.is_signal() => {
+                Err(format!("signal_layer_index {idx} ('{}') is not a Signal layer", layer.name))
+            }
+            Some(_) => Ok(vec![idx]),
+        }
+    }
+
+    /// Turns the line into broadside traces right below each other, with the second signal layer
+    /// that [`PcbStackup::make_broadside`] gives it.
+    pub fn enable_broadside(&mut self) -> Result<(), String> {
+        let [upper, _] = self.stackup.make_broadside(self.signal_layer_index)?;
+        self.signal_layer_index = upper;
+        self.broadside = Some(Broadside2d::default());
+        self.open_broadside_air();
+        Ok(())
+    }
+
+    /// Gives broadside traces at least as much air on a side without a plane as beside them.
+    pub fn open_broadside_air(&mut self) {
+        if self.broadside.is_none() {
+            return;
+        }
+        if self.plane_below_index().is_none() {
+            self.air_below_m = self.air_below_m.max(self.side_margin_m);
+        }
+        if self.plane_above_index().is_none() {
+            self.air_above_m = self.air_above_m.max(self.side_margin_m);
+        }
+    }
+
+    /// Whether any conductor is ground. Without one, a pair only has an odd mode.
+    pub fn has_ground(&self) -> bool {
+        self.coplanar_guard.is_some()
+            || self.plane_below_index().is_some()
+            || self.plane_above_index().is_some()
+    }
+
+    /// Keeps the traces of the upper layer, and makes the lower one ground.
+    pub fn disable_broadside(&mut self) {
+        if self.broadside.take().is_some()
+            && let Ok([upper, lower]) = self.stackup.broadside_layers()
+        {
+            self.signal_layer_index = upper;
+            let mut signal = Some(upper);
+            self.stackup.set_copper_role(lower, CopperRole::Plane, &mut signal);
+        }
     }
 
     /// Reference to the active signal copper layer, if valid.
@@ -382,30 +365,14 @@ impl TransmissionLine2dConfig {
         self.stackup.layers.get(self.signal_layer_index)
     }
 
-    /// Index of the nearest reference `Plane` below `signal_layer_index`.
+    /// Index of the nearest reference `Plane` below every trace.
     pub fn plane_below_index(&self) -> Option<usize> {
-        ((self.signal_layer_index + 1)..self.stackup.layers.len()).find(|&i| {
-            matches!(
-                self.stackup.layers[i].kind,
-                StackupLayerKind::Copper {
-                    role: CopperRole::Plane,
-                    ..
-                }
-            )
-        })
+        self.stackup.nearest_plane_below(*self.signal_layers().ok()?.last()?)
     }
 
-    /// Index of the nearest reference `Plane` above `signal_layer_index`, if any.
+    /// Index of the nearest reference `Plane` above every trace, if any.
     pub fn plane_above_index(&self) -> Option<usize> {
-        (0..self.signal_layer_index).rev().find(|&i| {
-            matches!(
-                self.stackup.layers[i].kind,
-                StackupLayerKind::Copper {
-                    role: CopperRole::Plane,
-                    ..
-                }
-            )
-        })
+        self.stackup.nearest_plane_above(*self.signal_layers().ok()?.first()?)
     }
 
     /// Returns `true` when the active signal layer has zero thickness (2D PEC sheet).
@@ -414,48 +381,18 @@ impl TransmissionLine2dConfig {
             .is_some_and(|l| l.thickness_m.abs() <= 1e-12)
     }
 
-    /// Computes shifted `y` levels (`plane_below` top face at `y = 0.0`).
+    /// Computes shifted `y` levels (see [`StackYLevels`]).
     pub fn stack_y_levels(&self) -> Result<StackYLevels, String> {
         let spans = self.stackup.z_spans_from_bottom();
-        if self.signal_layer_index >= self.stackup.layers.len() {
-            return Err(format!(
-                "signal_layer_index {} out of range ({} layers)",
-                self.signal_layer_index,
-                self.stackup.layers.len()
-            ));
-        }
-        if !self.stackup.layers[self.signal_layer_index].is_signal() {
-            return Err(format!(
-                "signal_layer_index {} ('{}') is not a Signal layer",
-                self.signal_layer_index, self.stackup.layers[self.signal_layer_index].name
-            ));
+        let signal_layers = self.signal_layers()?;
+        let (upper, lower) = (signal_layers[0], signal_layers[signal_layers.len() - 1]);
+        let plane_below_idx = self.stackup.nearest_plane_below(lower);
+        let plane_above_idx = self.stackup.nearest_plane_above(upper);
+        if plane_below_idx.is_none() && self.broadside.is_none() {
+            return Err("stackup needs a reference Plane layer below the signal layer".to_owned());
         }
 
-        // Stackup layers are ordered top-to-bottom (index 0 = top, last = bottom).
-        let plane_below_idx = ((self.signal_layer_index + 1)..self.stackup.layers.len())
-            .find(|&i| {
-                matches!(
-                    self.stackup.layers[i].kind,
-                    StackupLayerKind::Copper {
-                        role: CopperRole::Plane,
-                        ..
-                    }
-                )
-            })
-            .ok_or_else(|| "stackup needs a reference Plane layer below the signal layer".to_owned())?;
-
-        let plane_above_idx = (0..self.signal_layer_index).rev().find(|&i| {
-            matches!(
-                self.stackup.layers[i].kind,
-                StackupLayerKind::Copper {
-                    role: CopperRole::Plane,
-                    ..
-                }
-            )
-        });
-
-        // Shift so the top of `plane_below` is at y = 0.0.
-        let y_shift = spans[plane_below_idx].1;
+        let y_shift = spans[plane_below_idx.unwrap_or(lower)].1;
         let shifted: Vec<(f64, f64)> = spans
             .into_iter()
             .map(|(lo, hi)| (lo - y_shift, hi - y_shift))
@@ -463,12 +400,10 @@ impl TransmissionLine2dConfig {
 
         let y_board_lo = shifted.last().map(|s| s.0).unwrap_or(0.0);
         let y_board_hi = shifted.first().map(|s| s.1).unwrap_or(0.0);
-        let (y_sig_lo, y_sig_hi) = shifted[self.signal_layer_index];
-        let (y_gnd_bot_lo, y_gnd_bot_hi) = shifted[plane_below_idx];
-        let (y_gnd_top_lo, y_gnd_top_hi) = match plane_above_idx {
-            Some(idx) => (Some(shifted[idx].0), Some(shifted[idx].1)),
-            None => (None, None),
-        };
+        let (y_sig_lo, y_sig_hi) = shifted[upper];
+        let level = |idx: Option<usize>| idx.map(|idx| shifted[idx]).unzip();
+        let (y_gnd_bot_lo, y_gnd_bot_hi) = level(plane_below_idx);
+        let (y_gnd_top_lo, y_gnd_top_hi) = level(plane_above_idx);
 
         Ok(StackYLevels {
             layer_spans: shifted,
@@ -510,7 +445,12 @@ impl TransmissionLine2dConfig {
     /// How far each side of the trace leans inwards from its bottom to its top (metres). The guards
     /// are etched with the trace, so their sides lean as far.
     pub fn side_lean_m(&self) -> f64 {
-        let (w, t) = (self.trace_bottom_width_m(), self.signal_thickness_m());
+        self.side_lean_at_m(self.signal_thickness_m())
+    }
+
+    /// [`Self::side_lean_m`] for copper of thickness `t`.
+    fn side_lean_at_m(&self, t: f64) -> f64 {
+        let w = self.trace_bottom_width_m();
         if self.trace_etch.is_rectangular(w, t) {
             0.0
         } else {
@@ -555,7 +495,17 @@ impl TransmissionLine2dConfig {
             }
         }
         let w_bot = self.trace_bottom_width_m();
-        let t_cu = self.signal_thickness_m();
+        let t_cu = self
+            .signal_layers()?
+            .into_iter()
+            .map(|idx| self.stackup.layers[idx].thickness_m)
+            .fold(0.0, f64::max);
+        let lean = self.side_lean_at_m(t_cu);
+        if let Some(broadside) = self.broadside
+            && !broadside.offset_m.is_finite()
+        {
+            return Err(format!("broadside offset must be finite (got {})", broadside.offset_m));
+        }
         match self.trace_etch {
             TraceEtch::AngleDeg(deg) => {
                 if !deg.is_finite() || !(25.0..=90.0).contains(&deg) {
@@ -591,19 +541,19 @@ impl TransmissionLine2dConfig {
             {
                 return Err(format!("guard width must be > 0 (got {w})"));
             }
-            if let Some(w_top) = self.guard_top_width_m()
-                && w_top <= 1e-9
+            if let Some(w) = guard.guard_width_m
+                && w - 2.0 * lean <= 1e-9
             {
                 return Err(format!(
                     "guards are too narrow for their slope: each side leans in by {:.3} mm, so they \
                      must be wider than {:.3} mm",
-                    self.side_lean_m() * 1e3,
-                    2.0 * self.side_lean_m() * 1e3
+                    lean * 1e3,
+                    2.0 * lean * 1e3
                 ));
             }
             if guard.guard_width_m.is_none()
-                && self.side_lean_m() > 0.0
-                && self.side_margin_m <= self.side_lean_m()
+                && lean > 0.0
+                && self.side_margin_m <= lean
             {
                 return Err("side_margin_m must be wider than the slope of the guards".to_owned());
             }
@@ -629,10 +579,10 @@ impl TransmissionLine2dConfig {
         Ok(())
     }
 
-    /// Computes closed-form textbook reference analytics when applicable (no coplanar guards or
-    /// top coverlay).
+    /// Computes closed-form textbook reference analytics when applicable (no coplanar guards,
+    /// broadside traces or top coverlay).
     pub fn analytics(&self) -> Option<Result<LineAnalytics, String>> {
-        if self.coplanar_guard.is_some() {
+        if self.coplanar_guard.is_some() || self.broadside.is_some() {
             return None;
         }
         let levels = match self.stack_y_levels() {
@@ -641,7 +591,7 @@ impl TransmissionLine2dConfig {
         };
 
         let sig_idx = self.signal_layer_index;
-        let d_below = self.stackup.dielectric_between(sig_idx, levels.plane_below_idx)?;
+        let d_below = self.stackup.dielectric_between(sig_idx, levels.plane_below_idx?)?;
         let t = (levels.y_sig_hi - levels.y_sig_lo).max(0.0);
 
         if let Some(plane_above) = levels.plane_above_idx {
@@ -698,38 +648,77 @@ impl TransmissionLine2dConfig {
         }
     }
 
-    /// The traces and guards, in a model that reaches to `±board_half_x`.
-    fn layer_copper(&self, board_half_x: f64) -> Vec<LayerCopper> {
-        let lean = self.side_lean_m();
-        let trace = |name, x_center: f64, width_m: f64| LayerCopper {
-            name,
-            is_guard: false,
-            x: [x_center - 0.5 * width_m, x_center + 0.5 * width_m],
-            lean: [lean; 2],
-        };
-        let (mut copper, signal_half) = match self.topology {
-            SignalTopology2d::SingleEnded { width_m } => {
-                (vec![trace("trace", 0.0, width_m)], 0.5 * width_m)
+    /// The signal layers that carry copper, from the top.
+    fn signal_rows(&self, levels: &StackYLevels) -> Result<Vec<SignalRow>, String> {
+        let rows = self.signal_layers()?.into_iter().enumerate().map(|(i, layer)| {
+            let (y_lo, y_hi) = levels.layer_spans[layer];
+            if i == 0 {
+                SignalRow { layer, y_base: y_lo, y_top: y_hi, cover: layer.checked_sub(1) }
+            } else {
+                // Plated onto the other side of the core
+                let cover = Some(layer + 1).filter(|&idx| idx < self.stackup.layers.len());
+                SignalRow { layer, y_base: y_hi, y_top: y_lo, cover }
             }
-            SignalTopology2d::DifferentialPair { width_m, gap_m } => {
-                let xc = 0.5 * (gap_m + width_m);
-                (
-                    vec![trace("trace_p", -xc, width_m), trace("trace_n", xc, width_m)],
-                    0.5 * gap_m + width_m,
-                )
-            }
-        };
-        if let Some(guard) = self.coplanar_guard {
-            let inner = signal_half + guard.gap_m;
-            // A flood goes on past the model, so it has no outer side that could lean
-            let (outer, outer_lean) = match guard.guard_width_m {
-                Some(w) => (inner + w, lean),
-                None => (board_half_x, 0.0),
+        });
+        Ok(rows.collect())
+    }
+
+    /// The traces and guards on `rows`, in a model that reaches to `±board_half_x`.
+    fn layer_copper(&self, rows: &[SignalRow], board_half_x: f64) -> Vec<LayerCopper> {
+        let offset = self.broadside.map_or(0.0, |b| b.offset_m);
+        let mut copper = Vec::new();
+        for (row, signal_row) in rows.iter().enumerate() {
+            let lean = self.side_lean_at_m(signal_row.thickness_m());
+            let is_lower = row > 0;
+            let shift = match (self.broadside, is_lower) {
+                (None, _) => 0.0,
+                (Some(_), false) => -0.5 * offset,
+                (Some(_), true) => 0.5 * offset,
             };
-            if outer > inner {
-                let guard = |name, x, lean| LayerCopper { name, is_guard: true, x, lean };
-                copper.push(guard("guard_left", [-outer, -inner], [outer_lean, lean]));
-                copper.push(guard("guard_right", [inner, outer], [lean, outer_lean]));
+            let name = |name: &str| format!("{name}{}", if is_lower { "_lower" } else { "" });
+            let mut trace = |signal: usize, x_center: f64, width_m: f64| {
+                let x_center = x_center + shift;
+                copper.push(LayerCopper {
+                    name: name(match signal {
+                        _ if !self.is_coupled() => "trace",
+                        0 => "trace_p",
+                        _ => "trace_n",
+                    }),
+                    row,
+                    signal: Some(signal),
+                    x: [x_center - 0.5 * width_m, x_center + 0.5 * width_m],
+                    lean: [lean; 2],
+                });
+            };
+            let signal_half = match self.topology {
+                SignalTopology2d::SingleEnded { width_m } => {
+                    trace(row, 0.0, width_m);
+                    0.5 * width_m
+                }
+                SignalTopology2d::DifferentialPair { width_m, gap_m } => {
+                    let xc = 0.5 * (gap_m + width_m);
+                    trace(row, -xc, width_m);
+                    trace(1 - row, xc, width_m);
+                    0.5 * gap_m + width_m
+                }
+            };
+            let Some(guard) = self.coplanar_guard else { continue };
+            for (side, side_name) in [(-1.0, "guard_left"), (1.0, "guard_right")] {
+                let inner = shift + side * (signal_half + guard.gap_m);
+                // A flood goes on past the model, so it has no outer side that could lean
+                let (outer, outer_lean) = match guard.guard_width_m {
+                    Some(w) => (inner + side * w, lean),
+                    None => (side * board_half_x, 0.0),
+                };
+                if side * (outer - inner) <= 0.0 {
+                    continue;
+                }
+                let (x, lean) = if side < 0.0 {
+                    ([outer, inner], [outer_lean, lean])
+                } else {
+                    ([inner, outer], [lean, outer_lean])
+                };
+                copper.push(LayerCopper { name: name(side_name), row, signal: None, x, lean });
             }
         }
         copper
@@ -737,7 +726,8 @@ impl TransmissionLine2dConfig {
 
     /// Half-width of the active conductor ensemble (signal traces + optional guards).
     fn conductor_half_width(&self) -> f64 {
-        let sig_half = match self.topology {
+        let shift = self.broadside.map_or(0.0, |b| 0.5 * b.offset_m.abs());
+        let sig_half = shift + match self.topology {
             SignalTopology2d::SingleEnded { width_m } => 0.5 * width_m,
             SignalTopology2d::DifferentialPair { width_m, gap_m } => 0.5 * gap_m + width_m,
         };
@@ -760,58 +750,64 @@ impl TransmissionLine2dConfig {
         let levels = self.stack_y_levels()?;
 
         let board_half_x = self.conductor_half_width() + self.side_margin_m;
-        let copper = self.layer_copper(board_half_x);
+        let rows = self.signal_rows(&levels)?;
+        let copper = self.layer_copper(&rows, board_half_x);
         let mut scene = ContinuousScene2d::cartesian();
 
         let gnd = scene.add_net("gnd");
-        let sig_nets = match self.topology {
-            SignalTopology2d::SingleEnded { .. } => vec![scene.add_net("sig")],
-            SignalTopology2d::DifferentialPair { .. } => {
-                vec![scene.add_net("sig_p"), scene.add_net("sig_n")]
-            }
+        let sig_nets = if self.is_coupled() {
+            vec![scene.add_net("sig_p"), scene.add_net("sig_n")]
+        } else {
+            vec![scene.add_net("sig")]
         };
 
         // 1. Dielectric layers across the board width (including prepreg/resin filling buried
-        //    copper signal layers when a dielectric layer sits directly above the signal layer,
+        //    copper signal layers when a dielectric layer lies directly on the copper,
         //    and conformal soldermask draping over surface signal traces and guards).
         let mut diel_stripe = 0usize;
-        let t_cu = levels.y_sig_hi - levels.y_sig_lo;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
             if let StackupLayerKind::Dielectric {
                 epsilon_r, kind, ..
             } = layer.kind
             {
-                let (mut y0, y1) = levels.layer_spans[idx];
-                let covers_signal = idx + 1 == self.signal_layer_index && t_cu > 1e-12;
+                let (mut y0, mut y1) = levels.layer_spans[idx];
+                let covered = rows
+                    .iter()
+                    .position(|row| row.cover == Some(idx) && row.thickness_m() > 1e-12);
                 let stripe = diel_stripe;
                 if kind == DielectricKind::Dielectric {
                     diel_stripe += 1;
                 }
-                if covers_signal && kind == DielectricKind::SolderMask {
+                if let Some(row_idx) = covered
+                    && kind == DielectricKind::SolderMask
+                {
+                    let row = &rows[row_idx];
                     let h_mask = (y1 - y0).max(0.0);
                     let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);
                     // Base coat on bare substrate outside/between traces
-                    let base_y_hi = (levels.y_sig_lo + h_mask).min(y1);
-                    if base_y_hi > levels.y_sig_lo {
-                        let id = scene.add_dielectric(
-                            mat.clone(),
-                            Shape2d::rect([-board_half_x, levels.y_sig_lo], [board_half_x, base_y_hi]),
+                    if h_mask > 0.0 {
+                        let y_coat = row.y_at(h_mask);
+                        let shape = Shape2d::rect(
+                            [-board_half_x, row.y_base.min(y_coat)],
+                            [board_half_x, row.y_base.max(y_coat)],
                         );
+                        let id = scene.add_dielectric(mat.clone(), shape);
                         scene.label(id, layer.name.clone());
                     }
                     // The coat over each trace and guard
-                    for piece in &copper {
-                        let shape =
-                            piece.mask_shape(levels.y_sig_lo, levels.y_sig_hi, h_mask, board_half_x);
+                    for piece in copper.iter().filter(|piece| piece.row == row_idx) {
+                        let shape = piece.mask_shape(row, h_mask, board_half_x);
                         let id = scene.add_dielectric(mat.clone(), shape);
-                        let part = if piece.is_guard { "guard_hood" } else { "hood" };
+                        let part = if piece.signal.is_none() { "guard_hood" } else { "hood" };
                         scene.label(id, format!("{}_{part}", layer.name));
                     }
                     continue;
                 }
 
-                if covers_signal {
-                    y0 = levels.y_sig_lo;
+                if let Some(row_idx) = covered {
+                    // Fills the space around the copper
+                    y0 = y0.min(rows[row_idx].y_base);
+                    y1 = y1.max(rows[row_idx].y_base);
                 }
                 if y1 > y0 {
                     let mat = dielectric_material(&layer.name, epsilon_r, kind, stripe);
@@ -825,7 +821,7 @@ impl TransmissionLine2dConfig {
         }
 
         // 2. Reference ground planes (bottom and optional top)
-        for &plane_idx in &[Some(levels.plane_below_idx), levels.plane_above_idx] {
+        for &plane_idx in &[levels.plane_below_idx, levels.plane_above_idx] {
             if let Some(idx) = plane_idx {
                 let (y0, y1) = levels.layer_spans[idx];
                 let shape = if (y1 - y0).abs() <= 1e-12 {
@@ -838,13 +834,11 @@ impl TransmissionLine2dConfig {
             }
         }
 
-        // 3. Signal trace(s) and coplanar guards on the active signal layer
-        let mut signals = sig_nets.into_iter();
+        // 3. Signal trace(s) and coplanar guards on their signal layers
         for piece in &copper {
-            let net = if piece.is_guard { gnd } else { signals.next().expect("a net per trace") };
-            let shape = piece.shape(levels.y_sig_lo, levels.y_sig_hi);
-            let id = scene.add_conductor(net, shape);
-            scene.label(id, piece.name);
+            let net = piece.signal.map_or(gnd, |signal| sig_nets[signal]);
+            let id = scene.add_conductor(net, piece.shape(&rows[piece.row]));
+            scene.label(id, piece.name.clone());
         }
 
         Ok(scene)
@@ -859,10 +853,13 @@ impl TransmissionLine2dConfig {
                 Some(g) => g.gap_m,
                 None => 0.5 * self.conductor_half_width().max(self.resolution_m * 4.0),
             };
-        let fine_y_lo = levels.y_gnd_bot_hi;
-        let fine_y_hi = levels
-            .y_gnd_top_lo
-            .unwrap_or(levels.y_sig_hi + (levels.y_sig_lo - levels.y_gnd_bot_hi).max(4.0 * self.resolution_m));
+        let rows = self.signal_rows(&levels)?;
+        let lowest = &rows[rows.len() - 1];
+        // The field reaches about as far into open air as it does to the other conductor
+        let reach = (levels.y_sig_lo - levels.y_gnd_bot_hi.unwrap_or(lowest.y_base))
+            .max(4.0 * self.resolution_m);
+        let fine_y_lo = levels.y_gnd_bot_hi.unwrap_or(lowest.y_top - reach);
+        let fine_y_hi = levels.y_gnd_top_lo.unwrap_or(levels.y_sig_hi + reach);
 
         let fine_box = electrostatic_2d::Aabb2d::new(
             [-fine_half_x, fine_y_lo],
@@ -878,11 +875,10 @@ impl TransmissionLine2dConfig {
             .corner_cell(self.resolution_m / 8.0);
 
         // At least two cells across thin copper
-        if levels.y_sig_hi - levels.y_sig_lo > 1e-12 {
-            let cu_box = electrostatic_2d::Aabb2d::new(
-                [-fine_half_x, levels.y_sig_lo],
-                [fine_half_x, levels.y_sig_hi],
-            );
+        for row in rows.iter().filter(|row| row.thickness_m() > 1e-12) {
+            let (y_lo, y_hi) = levels.layer_spans[row.layer];
+            let cu_box =
+                electrostatic_2d::Aabb2d::new([-fine_half_x, y_lo], [fine_half_x, y_hi]);
             mesher = mesher.min_cells(cu_box, Axis2d::Y, 2);
         }
 

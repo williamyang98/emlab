@@ -4,7 +4,7 @@ use gpu_common::profile_scope;
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use rf_math::LineAnalytics;
 use transmission_line_2d::{
-    CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig,
+    Broadside2d, CoplanarGuard2d, LinePreset, SignalTopology2d, TraceEtch, TransmissionLine2dConfig,
 };
 
 use crate::{
@@ -132,6 +132,10 @@ fn changed(
             "coplanar_guard" => {
                 c.coplanar_guard = value.extract::<Option<PyCoplanarGuard2d>>()?.map(|g| g.inner);
             }
+            "broadside_offset_m" => {
+                c.broadside =
+                    value.extract::<Option<f64>>()?.map(|offset_m| Broadside2d { offset_m });
+            }
             "resolution_m" => c.resolution_m = value.extract()?,
             "max_cell_m" => c.max_cell_m = value.extract()?,
             "max_ratio" => c.max_ratio = value.extract()?,
@@ -147,6 +151,14 @@ fn changed(
         config.stackup.reconcile_active_signal(&mut signal);
         config.signal_layer_index = signal.unwrap_or_default();
     }
+    if config.broadside.is_some()
+        && let Ok(layers) = config.signal_layers()
+    {
+        config.signal_layer_index = layers[0];
+        if !given(fields, "air_below_m")? && !given(fields, "air_above_m")? {
+            config.open_broadside_air();
+        }
+    }
     config.validate().map_err(value_err)?;
     Ok(config.into())
 }
@@ -156,11 +168,7 @@ impl PyTransmissionLine2dConfig {
     #[new]
     #[pyo3(signature = (**fields))]
     fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let config = TransmissionLine2dConfig {
-            label: "Transmission line".to_owned(),
-            ..TransmissionLine2dConfig::default()
-        };
-        changed(config, "TransmissionLine2dConfig", fields)
+        changed(TransmissionLine2dConfig::default(), "TransmissionLine2dConfig", fields)
     }
 
     /// A copy with the given fields changed.
@@ -169,48 +177,48 @@ impl PyTransmissionLine2dConfig {
         changed(self.inner.clone(), "replace", changes)
     }
 
-    #[staticmethod]
-    fn microstrip_50ohm_fr4() -> Self {
-        TransmissionLine2dConfig::microstrip_50ohm_fr4().into()
+    /// A copy with broadside traces, and a second signal layer for them if `stackup` has only one.
+    /// Between planes, that goes above the lower plane. Otherwise it replaces the plane below.
+    #[pyo3(signature = (offset_m = 0.0))]
+    fn to_broadside(&self, offset_m: f64) -> PyResult<Self> {
+        let mut config = self.inner.clone();
+        config.enable_broadside().map_err(value_err)?;
+        config.broadside = Some(Broadside2d { offset_m });
+        config.validate().map_err(value_err)?;
+        Ok(config.into())
     }
 
-    #[staticmethod]
-    fn microstrip_trapezoid_50ohm_fr4() -> Self {
-        TransmissionLine2dConfig::microstrip_trapezoid_50ohm_fr4().into()
+    /// A copy with only the upper layer's traces of broadside ones. The lower signal layer becomes
+    /// ground.
+    fn without_broadside(&self) -> PyResult<Self> {
+        let mut config = self.inner.clone();
+        config.disable_broadside();
+        config.validate().map_err(value_err)?;
+        Ok(config.into())
     }
 
+    /// The preset called `name`, as in `presets()`.
     #[staticmethod]
-    fn diff_microstrip_100ohm_fr4() -> Self {
-        TransmissionLine2dConfig::diff_microstrip_100ohm_fr4().into()
+    fn from_preset(name: &str) -> PyResult<Self> {
+        let preset = LinePreset::from_name(&name.to_ascii_lowercase()).ok_or_else(|| {
+            let names = LinePreset::ALL.map(|preset| format!("'{}'", preset.name())).join(", ");
+            value_err(format!("Invalid preset '{name}': expected one of {names}"))
+        })?;
+        Ok(TransmissionLine2dConfig::from_preset(preset).into())
     }
 
+    /// The common structures on a typical FR-4 board by name, the same as in the app. Each is close
+    /// to 50 ohm, or 100 ohm for a pair. Only broadside mirrored pairs are close to 50 ohm too,
+    /// because each of their nets has two traces. All have etched sides, and the microstrips lie
+    /// under solder mask.
     #[staticmethod]
-    fn stripline_50ohm_fr4() -> Self {
-        TransmissionLine2dConfig::stripline_50ohm_fr4().into()
-    }
-
-    #[staticmethod]
-    fn diff_stripline_100ohm_fr4() -> Self {
-        TransmissionLine2dConfig::diff_stripline_100ohm_fr4().into()
-    }
-
-    /// A grounded coplanar waveguide.
-    #[staticmethod]
-    fn gcpw_50ohm_fr4() -> Self {
-        TransmissionLine2dConfig::gcpw_50ohm_fr4().into()
-    }
-
-    /// Every preset above.
-    #[staticmethod]
-    fn presets() -> Vec<Self> {
-        TransmissionLine2dConfig::presets().into_iter().map(Into::into).collect()
-    }
-
-    /// The common structures on a typical board, each close to 50 ohm, or 100 ohm for a pair:
-    /// microstrips under solder mask, then striplines, all with etched sides.
-    #[staticmethod]
-    fn common_setups() -> Vec<Self> {
-        TransmissionLine2dConfig::common_setups().into_iter().map(Into::into).collect()
+    fn presets(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+        let presets = PyDict::new(py);
+        for preset in LinePreset::ALL {
+            let config = Self::from(TransmissionLine2dConfig::from_preset(preset));
+            presets.set_item(preset.name(), config)?;
+        }
+        Ok(presets)
     }
 
     #[getter]
@@ -260,6 +268,13 @@ impl PyTransmissionLine2dConfig {
         self.inner.coplanar_guard.map(|inner| PyCoplanarGuard2d { inner })
     }
 
+    /// How far the lower of two broadside layers is moved sideways, or `None` without broadside
+    /// traces.
+    #[getter]
+    fn broadside_offset_m(&self) -> Option<f64> {
+        self.inner.broadside.map(|b| b.offset_m)
+    }
+
     #[getter]
     fn resolution_m(&self) -> f64 {
         self.inner.resolution_m
@@ -290,14 +305,21 @@ impl PyTransmissionLine2dConfig {
         self.inner.side_margin_m
     }
 
-    /// Whether this is a differential pair.
+    /// Whether any conductor is ground. Only broadside traces can do without, and then have no even
+    /// or common mode.
+    #[getter]
+    fn has_ground(&self) -> bool {
+        self.inner.has_ground()
+    }
+
+    /// Whether this is a differential pair, on one layer or broadside.
     #[getter]
     fn is_coupled(&self) -> bool {
         self.inner.is_coupled()
     }
 
-    /// The textbook formula for this line, or `None` if none covers it: coplanar guards, a
-    /// covered microstrip, or a pair that is not centred between its planes. It takes the trace as
+    /// The textbook formula for this line, or `None` if none covers it: coplanar guards,
+    /// broadside traces, a covered microstrip, or a pair that is not centred between its planes. It takes the trace as
     /// rectangular and `width_m` wide, whatever its etch.
     fn analytics(&self) -> PyResult<Option<Analytics>> {
         self.inner
@@ -308,7 +330,7 @@ impl PyTransmissionLine2dConfig {
     }
 
     /// The cross-section: net `gnd`, and `sig` or (for a pair) `sig_p` and `sig_n`. The top of the
-    /// plane below the signal is at `y = 0`.
+    /// plane below the signal is at `y = 0`, or that of the lower signal layer without such a plane.
     fn build(&self) -> PyResult<PyContinuousScene2d> {
         self.inner
             .build()
@@ -345,6 +367,7 @@ impl PyTransmissionLine2dConfig {
                 ("gap_m", float_repr(self.gap_m())),
                 etch,
                 ("coplanar_guard", guard),
+                ("broadside_offset_m", float_repr(self.broadside_offset_m())),
             ],
         )
     }

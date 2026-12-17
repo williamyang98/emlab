@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal, TypeAlias
+
 from .electrostatic_2d import (
     ContinuousScene2d,
     DiscreteScene2d,
@@ -16,6 +18,25 @@ from .rf_math import (
     MicrostripAnalytics,
     StriplineAnalytics,
 )
+
+LinePreset: TypeAlias = Literal[
+    "microstrip_single",
+    "microstrip_differential",
+    "microstrip_coplanar_single",
+    "microstrip_coplanar_differential",
+    "stripline_single",
+    "stripline_differential",
+    "stripline_coplanar_single",
+    "stripline_coplanar_differential",
+    "microstrip_broadside_pair",
+    "microstrip_broadside_mirrored_pair",
+    "microstrip_broadside_coplanar_pair",
+    "microstrip_broadside_mirrored_coplanar_pair",
+    "stripline_broadside_pair",
+    "stripline_broadside_mirrored_pair",
+    "stripline_broadside_coplanar_pair",
+    "stripline_broadside_mirrored_coplanar_pair",
+]
 
 
 class CoplanarGuard2d:
@@ -46,6 +67,7 @@ class TransmissionLine2dConfig:
         etch_angle_deg: float = ...,
         top_width_m: float = ...,
         coplanar_guard: CoplanarGuard2d | None = ...,
+        broadside_offset_m: float | None = ...,
         resolution_m: float = ...,
         max_cell_m: float = ...,
         max_ratio: float = ...,
@@ -53,7 +75,8 @@ class TransmissionLine2dConfig:
         air_above_m: float = ...,
         side_margin_m: float = ...,
     ) -> TransmissionLine2dConfig:
-        """Fields left out are those of `microstrip_50ohm_fr4()`.
+        """Fields left out are those of a bare 50 ohm microstrip: a 1.48 mm trace on 0.8 mm of FR-4
+        over ground. `from_preset()` has other lines to start from.
 
         - `signal_layer_index` picks the layer of `stackup` with the trace. Left out, it moves to
           the first signal layer if the current layer is not one in a new `stackup`.
@@ -61,6 +84,12 @@ class TransmissionLine2dConfig:
           traces of a differential pair (`None` for a single trace).
         - `etch_angle_deg` (90 for a rectangular trace) or `top_width_m`, not both, sets the sides
           of the trace.
+        - `broadside_offset_m` puts the same copper on both of the two signal layers that `stackup`
+          must have, with no plane between them, and moves the lower one that far sideways. One
+          trace per layer makes a pair, `+` above `-`. A pair on each layer (with `gap_m`) is
+          mirrored, so that opposite polarities face each other. Planes are then optional, and
+          unless you set `air_below_m` or `air_above_m`, a side without one gets enough air.
+          `to_broadside()` adds the second layer for you.
         - `resolution_m` is the cell size around the traces. Scale it, and `side_margin_m` and
           `air_above_m`, with the geometry.
         """
@@ -75,6 +104,7 @@ class TransmissionLine2dConfig:
         etch_angle_deg: float = ...,
         top_width_m: float = ...,
         coplanar_guard: CoplanarGuard2d | None = ...,
+        broadside_offset_m: float | None = ...,
         resolution_m: float = ...,
         max_cell_m: float = ...,
         max_ratio: float = ...,
@@ -83,26 +113,22 @@ class TransmissionLine2dConfig:
         side_margin_m: float = ...,
     ) -> TransmissionLine2dConfig:
         """A copy with the given fields changed."""
+    def to_broadside(self, offset_m: float = 0.0) -> TransmissionLine2dConfig:
+        """A copy with broadside traces, and a second signal layer for them if `stackup` has only
+        one. Between planes, that goes above the lower plane. Otherwise it replaces the plane
+        below."""
+    def without_broadside(self) -> TransmissionLine2dConfig:
+        """A copy with only the upper layer's traces of broadside ones. The lower signal layer
+        becomes ground."""
     @staticmethod
-    def microstrip_50ohm_fr4() -> TransmissionLine2dConfig: ...
+    def from_preset(name: LinePreset) -> TransmissionLine2dConfig:
+        """The preset called `name`, as in `presets()`."""
     @staticmethod
-    def microstrip_trapezoid_50ohm_fr4() -> TransmissionLine2dConfig: ...
-    @staticmethod
-    def diff_microstrip_100ohm_fr4() -> TransmissionLine2dConfig: ...
-    @staticmethod
-    def stripline_50ohm_fr4() -> TransmissionLine2dConfig: ...
-    @staticmethod
-    def diff_stripline_100ohm_fr4() -> TransmissionLine2dConfig: ...
-    @staticmethod
-    def gcpw_50ohm_fr4() -> TransmissionLine2dConfig:
-        """A grounded coplanar waveguide."""
-    @staticmethod
-    def presets() -> list[TransmissionLine2dConfig]:
-        """Every preset above."""
-    @staticmethod
-    def common_setups() -> list[TransmissionLine2dConfig]:
-        """The common structures on a typical board, each close to 50 ohm, or 100 ohm for a pair:
-        microstrips under solder mask, then striplines, all with etched sides."""
+    def presets() -> dict[LinePreset, TransmissionLine2dConfig]:
+        """The common structures on a typical FR-4 board by name, the same as in the app. Each is
+        close to 50 ohm, or 100 ohm for a pair. Only broadside mirrored pairs are close to 50 ohm
+        too, because each of their nets has two traces. All have etched sides, and the microstrips
+        lie under solder mask."""
     @property
     def label(self) -> str: ...
     @property
@@ -124,6 +150,10 @@ class TransmissionLine2dConfig:
     @property
     def coplanar_guard(self) -> CoplanarGuard2d | None: ...
     @property
+    def broadside_offset_m(self) -> float | None:
+        """How far the lower of two broadside layers is moved sideways, or `None` without broadside
+        traces."""
+    @property
     def resolution_m(self) -> float: ...
     @property
     def max_cell_m(self) -> float: ...
@@ -136,8 +166,12 @@ class TransmissionLine2dConfig:
     @property
     def side_margin_m(self) -> float: ...
     @property
+    def has_ground(self) -> bool:
+        """Whether any conductor is ground. Only broadside traces can do without, and then have no
+        even or common mode."""
+    @property
     def is_coupled(self) -> bool:
-        """Whether this is a differential pair."""
+        """Whether this is a differential pair, on one layer or broadside."""
     def analytics(
         self,
     ) -> (
@@ -147,12 +181,13 @@ class TransmissionLine2dConfig:
         | CoupledStriplineAnalytics
         | None
     ):
-        """The textbook formula for this line, or `None` if none covers it: coplanar guards, a
-        covered microstrip, or a pair that is not centred between its planes. It takes the trace as
+        """The textbook formula for this line, or `None` if none covers it: coplanar guards,
+        broadside traces, a covered microstrip, or a pair that is not centred between its planes. It takes the trace as
         rectangular and `width_m` wide, whatever its etch."""
     def build(self) -> ContinuousScene2d:
         """The cross-section: net `gnd`, and `sig` or (for a pair) `sig_p` and `sig_n`. The top of
-        the plane below the signal is at `y = 0`."""
+        the plane below the signal is at `y = 0`, or that of the lower signal layer without such
+        a plane."""
     def mesher(self) -> Mesher2d:
         """The mesher that `mesh` and `solve` use."""
     def mesh(self) -> tuple[ContinuousScene2d, DiscreteScene2d, MeshReport2d]: ...

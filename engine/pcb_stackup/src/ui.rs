@@ -141,6 +141,16 @@ pub struct DiagramGuard {
     pub via_inset_m: f64,
 }
 
+/// The second layer of broadside traces in a [`DiagramOverlay`]. It is drawn with the copper of the
+/// first, upside down and with the polarities swapped.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiagramBroadside {
+    /// Index of the lower signal layer in `stackup.layers`.
+    pub lower_layer: usize,
+    /// How far it is moved sideways, labelled `BS`.
+    pub offset_m: f64,
+}
+
 /// Signal-conductor schematic overlay drawn on top of the active signal layer in
 /// [`stackup_diagram_ui`].
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -159,6 +169,8 @@ pub struct DiagramOverlay {
     pub trace_polarities: Vec<Option<char>>,
     /// Optional coplanar guard traces / flood and stitching vias on the signal layer.
     pub guard: Option<DiagramGuard>,
+    /// Draws the copper on a second signal layer too.
+    pub broadside: Option<DiagramBroadside>,
     /// Nearest reference plane below `signal_layer` (for stitching via span).
     pub ref_plane_below: Option<usize>,
     /// Nearest reference plane above `signal_layer` (for stripline stitching via span).
@@ -225,6 +237,9 @@ impl CompactLayerType {
     }
 }
 
+const BROADSIDE_LOCK_HINT: &str =
+    "Broadside traces need exactly two signal layers. Turn off Broadside to change them.";
+
 /// Sleek single-line ordered PCB layer list enforcing non-adjacent copper layers, automatic
 /// dielectric striping, and surface-only solder mask.
 pub fn compact_stackup_list_ui(
@@ -232,6 +247,28 @@ pub fn compact_stackup_list_ui(
     stackup: &mut PcbStackup,
     selected_layer: &mut Option<usize>,
     active_signal_layer: Option<usize>,
+) -> StackupTableResponse {
+    layer_list_ui(ui, stackup, selected_layer, active_signal_layer, None)
+}
+
+/// [`compact_stackup_list_ui`] for broadside traces: the stackup keeps its two signal layers, with
+/// no ground between them (see [`PcbStackup::broadside_layers`]).
+pub fn broadside_stackup_list_ui(
+    ui: &mut egui::Ui,
+    stackup: &mut PcbStackup,
+    selected_layer: &mut Option<usize>,
+) -> StackupTableResponse {
+    let signals = stackup.broadside_layers().ok();
+    layer_list_ui(ui, stackup, selected_layer, signals.map(|[upper, _]| upper), signals)
+}
+
+/// `broadside` are the two signal layers that have to stay.
+fn layer_list_ui(
+    ui: &mut egui::Ui,
+    stackup: &mut PcbStackup,
+    selected_layer: &mut Option<usize>,
+    active_signal_layer: Option<usize>,
+    broadside: Option<[usize; 2]>,
 ) -> StackupTableResponse {
     let mut resp = StackupTableResponse::default();
     let mut tracked_sig = active_signal_layer;
@@ -245,7 +282,8 @@ pub fn compact_stackup_list_ui(
     let mut diel_stripe = 0usize;
     for idx in 0..layer_count {
         let is_selected = *selected_layer == Some(idx);
-        let is_active_sig = tracked_sig == Some(idx);
+        let is_broadside_sig = broadside.is_some_and(|signals| signals.contains(&idx));
+        let is_active_sig = tracked_sig == Some(idx) || is_broadside_sig;
         let is_surface = stackup.is_surface_index(idx);
         let is_non_mask_diel = matches!(
             stackup.layers[idx].kind,
@@ -272,7 +310,7 @@ pub fn compact_stackup_list_ui(
 
         let can_up = stackup.can_move_up(idx);
         let can_down = stackup.can_move_down(idx);
-        let can_del = stackup.can_remove_layer(idx);
+        let can_del = stackup.can_remove_layer(idx) && !is_broadside_sig;
 
         let accent_clicked = stackup_layer_row(
             ui,
@@ -289,14 +327,20 @@ pub fn compact_stackup_list_ui(
 
                 let mut cur_type = CompactLayerType::from_kind(&stackup.layers[idx].kind);
                 let options: &[CompactLayerType] = if stackup.layers[idx].is_copper() {
-                    &[CompactLayerType::Signal, CompactLayerType::Plane]
+                    if broadside.is_some() {
+                        &[]
+                    } else {
+                        &[CompactLayerType::Signal, CompactLayerType::Plane]
+                    }
                 } else if is_surface {
                     &[CompactLayerType::Dielectric, CompactLayerType::SolderMask]
                 } else {
                     &[CompactLayerType::Dielectric]
                 };
 
-                if options.len() == 1 {
+                if options.is_empty() {
+                    ui.label(cur_type.label()).on_hover_text(BROADSIDE_LOCK_HINT);
+                } else if options.len() == 1 {
                     ui.label(cur_type.label());
                 } else {
                     let combo_w = (ui.available_width() - 4.0).clamp(80.0, 165.0);
@@ -345,8 +389,9 @@ pub fn compact_stackup_list_ui(
                 }
                 if ui
                     .add_enabled(can_del, egui::Button::new("×").small())
-                    .on_hover_text(if can_del {
-                        "Remove layer"
+                    .on_hover_text("Remove layer")
+                    .on_disabled_hover_text(if is_broadside_sig {
+                        BROADSIDE_LOCK_HINT
                     } else {
                         "Copper layers need a dielectric between them"
                     })
@@ -435,7 +480,11 @@ pub fn compact_stackup_list_ui(
             *selected_layer = Some(idx);
             resp.changed = true;
         }
-        if ui.small_button("+ Signal").clicked() {
+        if ui
+            .add_enabled(broadside.is_none(), egui::Button::new("+ Signal").small())
+            .on_disabled_hover_text(BROADSIDE_LOCK_HINT)
+            .clicked()
+        {
             let insert_at = selected_layer
                 .map(|i| (i + 1).min(stackup.layers.len()))
                 .unwrap_or(0);
@@ -453,9 +502,16 @@ pub fn compact_stackup_list_ui(
             resp.changed = true;
         }
         if ui.small_button("+ Ground").clicked() {
-            let insert_at = selected_layer
+            let mut insert_at = selected_layer
                 .map(|i| (i + 1).min(stackup.layers.len()))
                 .unwrap_or(stackup.layers.len());
+            // Ground between broadside traces would shield them, so it goes below both
+            if let Some([upper, lower]) = stackup.broadside_layers().ok().filter(|_| broadside.is_some())
+                && insert_at > upper
+                && insert_at <= lower
+            {
+                insert_at = lower + 1;
+            }
             let default_t = stackup
                 .layers
                 .iter()
@@ -960,40 +1016,27 @@ pub fn paint_stackup_diagram(
         return None;
     }
 
-    // Detect if a SolderMask sits directly adjacent (above OR below) to the active signal layer
-    // so it flows conformally around the trace(s).
-    let mask_above_idx = overlay.signal_layer.and_then(|sig_idx| {
-        if sig_idx > 0
-            && matches!(
-                stackup.layers.get(sig_idx - 1).map(|l| &l.kind),
-                Some(StackupLayerKind::Dielectric {
-                    kind: DielectricKind::SolderMask,
-                    ..
-                })
-            )
-        {
-            Some(sig_idx - 1)
-        } else {
-            None
-        }
-    });
-    let mask_below_idx = overlay.signal_layer.and_then(|sig_idx| {
-        if mask_above_idx.is_none()
-            && matches!(
-                stackup.layers.get(sig_idx + 1).map(|l| &l.kind),
-                Some(StackupLayerKind::Dielectric {
-                    kind: DielectricKind::SolderMask,
-                    ..
-                })
-            )
-        {
-            Some(sig_idx + 1)
-        } else {
-            None
-        }
-    });
-    let conformal_mask_idx = mask_above_idx.or(mask_below_idx);
-    let mask_is_above = mask_above_idx.is_some();
+    let is_mask = |idx: usize| {
+        matches!(
+            stackup.layers.get(idx).map(|l| &l.kind),
+            Some(StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. })
+        )
+    };
+    // A SolderMask directly above or below a signal layer flows conformally around its copper
+    let mut rows: Vec<SignalRowPx> = Vec::new();
+    if let Some(layer) = overlay.signal_layer {
+        let above = layer.checked_sub(1).filter(|&idx| is_mask(idx));
+        let below = Some(layer + 1)
+            .filter(|&idx| above.is_none() && overlay.broadside.is_none() && is_mask(idx));
+        let layout = compute_signal_x_layout(board_rect, overlay, -0.5);
+        rows.push(SignalRowPx { layer, mask: above.or(below), faces_down: false, layout });
+    }
+    if let Some(DiagramBroadside { lower_layer, .. }) = overlay.broadside {
+        let mask = Some(lower_layer + 1).filter(|&idx| is_mask(idx));
+        let layout = compute_signal_x_layout(board_rect, overlay, 0.5);
+        rows.push(SignalRowPx { layer: lower_layer, mask, faces_down: true, layout });
+    }
+    let is_conformal_mask = |idx: usize| rows.iter().any(|row| row.mask == Some(idx));
 
     // Compute clean schematic heights per layer
     let n = stackup.layers.len();
@@ -1002,7 +1045,7 @@ pub fn paint_stackup_diagram(
         .iter()
         .enumerate()
         .map(|(i, l)| {
-            if Some(i) == conformal_mask_idx {
+            if is_conformal_mask(i) {
                 // Conformal mask height above the trace is shown as a clean top band
                 26.0
             } else {
@@ -1024,15 +1067,42 @@ pub fn paint_stackup_diagram(
         })
         .collect();
 
-    let total_w: f32 = raw_weights.iter().sum::<f32>().max(1.0);
-    let scale_y = (board_rect.height() / total_w).min(1.45);
-    let rendered_h = total_w * scale_y;
+    // Around broadside traces there has to be room for the labels: the widths and, below them, BS
+    // between the layers, and W0 above the copper. The lower cover is as high as the upper one.
+    let mut min_heights = vec![0.0_f32; n];
+    if let [upper, lower] = rows.as_slice() {
+        let core = upper.layer + 1..lower.layer;
+        let core_w: f32 = raw_weights[core.clone()].iter().sum();
+        let core_min_h = if overlay.show_numeric_values { 76.0 } else { 54.0 };
+        for i in core {
+            min_heights[i] = core_min_h * raw_weights[i] / core_w;
+        }
+        for i in [upper.layer.wrapping_sub(1), lower.layer + 1] {
+            if has_taper && i < n && !is_conformal_mask(i) {
+                min_heights[i] = 28.0;
+            }
+        }
+    }
+    let mut scale_y = 1.45_f32;
+    for _ in 0..3 {
+        // The layers that are not at their least height share what is left
+        let (mut fixed_h, mut free_w) = (0.0, 0.0);
+        for (&w, &min_h) in raw_weights.iter().zip(&min_heights) {
+            if w * scale_y < min_h {
+                fixed_h += min_h;
+            } else {
+                free_w += w;
+            }
+        }
+        scale_y = ((board_rect.height() - fixed_h) / free_w.max(1.0)).clamp(0.1, scale_y);
+    }
+    let heights = raw_weights.iter().zip(&min_heights).map(|(w, min_h)| (w * scale_y).max(*min_h));
+    let rendered_h: f32 = heights.clone().sum();
     let y_start = board_rect.center().y - 0.5 * rendered_h;
 
     let mut layer_rects = Vec::with_capacity(n);
     let mut cur_y = y_start;
-    for &w in &raw_weights {
-        let h = w * scale_y;
+    for h in heights {
         layer_rects.push(Rect::from_min_max(
             Pos2::new(board_rect.left(), cur_y),
             Pos2::new(board_rect.right(), cur_y + h),
@@ -1061,17 +1131,16 @@ pub fn paint_stackup_diagram(
         Color32::from_rgb(136, 98, 16)
     };
     let mask_fill = dielectric_stripe_fill(DielectricKind::SolderMask, 0, dark);
-    let sig_layout = compute_signal_x_layout(board_rect, overlay);
 
     // 1. Draw layers
     let mut diel_stripe = 0usize;
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
         let is_selected = selected_layer == Some(idx);
         let is_hovered = hovered_layer == Some(idx);
-        let is_active_sig = overlay.signal_layer == Some(idx);
+        let signal_row = rows.iter().find(|row| row.layer == idx);
 
-        if Some(idx) == conformal_mask_idx {
-            // Drawn together with the signal layer below so the mask wraps conformally around traces!
+        if is_conformal_mask(idx) {
+            // Drawn together with its signal layer so the mask wraps conformally around traces!
             continue;
         }
 
@@ -1137,9 +1206,20 @@ pub fn paint_stackup_diagram(
                 CopperRole::Signal => {
                     // If a SolderMask sits directly adjacent (above or below) this signal layer,
                     // coat the board and every trace and guard with it.
-                    if let Some(m_idx) = conformal_mask_idx {
+                    let copper = || {
+                        signal_row.iter().flat_map(|r| &r.layout).flat_map(|l| &l.copper)
+                    };
+                    let faces_down = signal_row.is_some_and(|r| r.faces_down);
+                    // The wide and the narrow side of the copper
+                    let (y_base, y_top) = if faces_down {
+                        (rect.top(), rect.bottom())
+                    } else {
+                        (rect.bottom(), rect.top())
+                    };
+                    if let Some(m_idx) = signal_row.and_then(|r| r.mask) {
                         // On the bare board the mask is as thick as on the copper
                         let cap = layer_rects[m_idx];
+                        let mask_is_above = m_idx < idx;
                         let base_h = cap.height().min(rect.height());
                         let base = if mask_is_above {
                             rect.with_min_y(rect.bottom() - base_h)
@@ -1147,9 +1227,10 @@ pub fn paint_stackup_diagram(
                             rect.with_max_y(rect.top() + base_h)
                         };
                         painter.rect_filled(base, 0.0, mask_fill);
-                        for piece in sig_layout.iter().flat_map(|l| &l.copper) {
-                            let pts = if mask_is_above {
-                                piece.mask_outline(*rect, cap.top(), board_rect.x_range())
+                        for piece in copper() {
+                            let pts = if mask_is_above != faces_down {
+                                let y_mask = if faces_down { cap.bottom() } else { cap.top() };
+                                piece.mask_outline(y_base, y_top, y_mask, board_rect.x_range())
                             } else {
                                 let x = piece.x.map(|x| x.clamp(board_rect.left(), board_rect.right()));
                                 let r = Rect::from_x_y_ranges(x[0]..=x[1], rect.top()..=cap.bottom());
@@ -1165,10 +1246,7 @@ pub fn paint_stackup_diagram(
                                 format!("ER{di}")
                             };
                             // A flood covers the mask on the board, but not the mask on itself
-                            let covered = sig_layout
-                                .iter()
-                                .flat_map(|l| &l.copper)
-                                .any(|c| c.x[0] < rect.left() + 8.0);
+                            let covered = copper().any(|c| c.x[0] < rect.left() + 8.0);
                             let y = if covered { cap.center().y } else { base.center().y };
                             painter.text(
                                 Pos2::new(rect.left() + 8.0, y),
@@ -1182,21 +1260,18 @@ pub fn paint_stackup_diagram(
                                 },
                             );
                         }
-                    } else if is_active_sig {
-                        // Subtle air/dielectric background behind non-masked signal traces
-                        let row_bg = if idx > 0
+                    } else if signal_row.is_some() {
+                        // Embedded copper lies in the dielectric that covers it, other copper in air
+                        let is_embedded = idx > 0
                             && stackup.layers[idx - 1].is_dielectric()
-                            && idx + 1 < n
-                            && stackup.layers[idx + 1].is_dielectric()
-                        {
-                            // Stripline embedded in dielectric: inherit adjacent dielectric fill
-                            if let StackupLayerKind::Dielectric { kind, .. } =
-                                stackup.layers[idx + 1].kind
-                            {
-                                dielectric_stripe_fill(kind, idx, dark)
-                            } else {
-                                bg
-                            }
+                            && stackup.layers.get(idx + 1).is_some_and(|l| l.is_dielectric());
+                        let row_bg = if is_embedded {
+                            let cover = if faces_down { idx + 1 } else { idx - 1 };
+                            // Solder mask isn't striped
+                            let stripe = (0..cover)
+                                .filter(|&i| stackup.layers[i].is_dielectric() && !is_mask(i))
+                                .count();
+                            dielectric_stripe_fill(DielectricKind::Dielectric, stripe, dark)
                         } else {
                             bg
                         };
@@ -1204,10 +1279,10 @@ pub fn paint_stackup_diagram(
                     }
 
                     // Draw coplanar guards & active signal traces
-                    if is_active_sig && let Some(layout) = &sig_layout {
+                    if let Some(layout) = signal_row.and_then(|r| r.layout.as_ref()) {
                         for piece in &layout.copper {
                             painter.add(Shape::convex_polygon(
-                                piece.outline(*rect),
+                                piece.outline(y_base, y_top),
                                 cu_fill,
                                 Stroke::new(1.2, cu_stroke),
                             ));
@@ -1220,11 +1295,16 @@ pub fn paint_stackup_diagram(
                                 && (tx1 - tx0) >= 18.0
                                 && rect.height() >= 16.0
                             {
+                                let polarity = match polarity {
+                                    '+' if faces_down => '-',
+                                    '-' if faces_down => '+',
+                                    sign => *sign,
+                                };
                                 draw_polarity_badge(
                                     &painter,
                                     center,
                                     (rect.height() * 0.34).clamp(6.0, 10.5),
-                                    *polarity,
+                                    polarity,
                                     Color32::from_rgb(24, 20, 10),
                                 );
                             }
@@ -1260,7 +1340,7 @@ pub fn paint_stackup_diagram(
 
     // 2. Draw stitching via barrels if coplanar guard has stitching vias
     if let (Some(sig_idx), Some(guard), Some(layout)) =
-        (overlay.signal_layer, overlay.guard, &sig_layout)
+        (overlay.signal_layer, overlay.guard, rows.first().and_then(|r| r.layout.as_ref()))
         && guard.has_stitching_vias
         && let Some([vx_left, vx_right]) = layout.via_centers_x
     {
@@ -1288,7 +1368,7 @@ pub fn paint_stackup_diagram(
             } else {
                 format!("H{di}")
             }
-        } else if overlay.signal_layer == Some(idx) {
+        } else if rows.iter().any(|row| row.layer == idx) {
             let si = stackup.signal_symbol_index(idx).unwrap_or(0);
             if overlay.show_numeric_values {
                 if layer.thickness_m == 0.0 {
@@ -1304,30 +1384,28 @@ pub fn paint_stackup_diagram(
         };
 
         // Dashed horizontal extension lines at top & bottom of this layer
-        let ext_right = if Some(idx) == conformal_mask_idx {
+        let [mut ext_top, mut ext_bottom] = [board_rect.left(); 2];
+        if let Some(row) = rows.iter().find(|row| row.mask == Some(idx)) {
             // Extend to the mask on the leftmost copper
-            sig_layout
-                .as_ref()
-                .and_then(|l| l.copper.iter().map(|c| c.top_x()[0]).reduce(f32::min))
-                .unwrap_or(board_rect.left())
-        } else {
-            board_rect.left()
-        };
-        draw_dashed_h_line(&painter, ext_left, ext_right, rect.top(), ink.gamma_multiply(0.45));
-        draw_dashed_h_line(&painter, ext_left, board_rect.left(), rect.bottom(), ink.gamma_multiply(0.45));
+            let outer = if row.layer > idx { &mut ext_top } else { &mut ext_bottom };
+            let copper = row.layout.iter().flat_map(|l| &l.copper);
+            *outer = copper.map(|c| c.top_x()[0]).reduce(f32::min).unwrap_or(*outer);
+        }
+        let ext_col = ink.gamma_multiply(0.45);
+        draw_dashed_h_line(&painter, ext_left, ext_top, rect.top(), ext_col);
+        draw_dashed_h_line(&painter, ext_left, ext_bottom, rect.bottom(), ext_col);
 
         draw_v_arrow_dimension(&painter, dim_x, rect.top(), rect.bottom(), &label, ink);
     }
 
     // 4. Widths at the bottom (W, CW) and gaps (S, CS) below the copper, widths at the top (W0, CW0)
-    //    above it
-    if let (Some(sig_idx), Some(layout)) = (overlay.signal_layer, &sig_layout)
-        && sig_idx < layer_rects.len()
+    //    above it. Broadside traces have the same on both layers, so only the upper one shows them.
+    if let Some(SignalRowPx { layer, mask, layout: Some(layout), .. }) = rows.first()
+        && let Some(&sig_rect) = layer_rects.get(*layer)
     {
-        let sig_rect = layer_rects[sig_idx];
         let arrow_y = sig_rect.bottom() + 9.0;
-        let top_y = match conformal_mask_idx {
-            Some(m_idx) if mask_is_above => layer_rects[m_idx].top(),
+        let top_y = match *mask {
+            Some(m_idx) if m_idx < *layer => layer_rects[m_idx].top(),
             _ => sig_rect.top(),
         };
         let top_arrow_y = top_y - 9.0;
@@ -1380,6 +1458,35 @@ pub fn paint_stackup_diagram(
                 draw_h_arrow_dimension(&painter, x0, x1, gap_arrow_y, &label, dim_col, false);
             }
         }
+
+        // 5. BS from the centre of the leftmost upper trace to that of the one below it
+        if let Some(broadside) = overlay.broadside
+            && let Some(lower_row) = rows.get(1)
+            && let Some(lower_layout) = &lower_row.layout
+            && let Some(lower_rect) = layer_rects.get(lower_row.layer)
+            && let (Some(upper), Some(lower)) =
+                (layout.traces().next(), lower_layout.traces().next())
+        {
+            let [x0, x1] = [upper, lower].map(|c| 0.5 * (c.x[0] + c.x[1]));
+            let y = lower_rect.top() - 9.0;
+            // The width of the trace is written below its middle
+            draw_dashed_v_line(&painter, x0, (arrow_y + 19.0).min(y), y + 4.0, dim_col);
+            draw_dashed_v_line(&painter, x1, y - 4.0, lower_rect.top(), dim_col);
+            let x_left = x0.min(x1);
+            let label = if broadside.offset_m == 0.0 {
+                "BS = 0".to_owned()
+            } else {
+                draw_h_arrow_dimension(&painter, x_left, x0.max(x1), y, "", dim_col, true);
+                text("BS", broadside.offset_m)
+            };
+            painter.text(
+                Pos2::new(x_left + 5.0, y - 2.0),
+                Align2::LEFT_BOTTOM,
+                label,
+                FontId::proportional(12.0),
+                dim_col,
+            );
+        }
     }
 
     hovered_layer
@@ -1403,18 +1510,25 @@ impl CopperPx {
         [self.x[0] + self.lean[0], self.x[1] - self.lean[1]]
     }
 
-    fn outline(&self, row: Rect) -> Vec<Pos2> {
-        Self::trapezoid(self.x, self.top_x(), row.bottom(), row.top())
+    fn outline(&self, y_base: f32, y_top: f32) -> Vec<Pos2> {
+        Self::trapezoid(self.x, self.top_x(), y_base, y_top)
     }
 
-    /// The mask over the copper in `row`, up to `top_y`: an even coat that keeps the slope.
-    fn mask_outline(&self, row: Rect, top_y: f32, board_x: egui::Rangef) -> Vec<Pos2> {
-        let growth = (row.bottom() - top_y) / row.height().max(1.0);
+    /// The mask over the copper between `y_base` and `y_top`, up to `y_mask`: an even coat that
+    /// keeps the slope.
+    fn mask_outline(
+        &self,
+        y_base: f32,
+        y_top: f32,
+        y_mask: f32,
+        board_x: egui::Rangef,
+    ) -> Vec<Pos2> {
+        let growth = (y_base - y_mask).abs() / (y_base - y_top).abs().max(1.0);
         let lean = self.lean.map(|l| (l * growth).min(l + self.side_coat));
         let bottom = [self.x[0] - self.side_coat, self.x[1] + self.side_coat];
         let top = [bottom[0] + lean[0], bottom[1] - lean[1]];
         let clip = |x: [f32; 2]| x.map(|x| board_x.clamp(x));
-        Self::trapezoid(clip(bottom), clip(top), row.bottom(), top_y)
+        Self::trapezoid(clip(bottom), clip(top), y_base, y_mask)
     }
 
     fn trapezoid(bottom: [f32; 2], top: [f32; 2], y_bottom: f32, y_top: f32) -> Vec<Pos2> {
@@ -1425,6 +1539,16 @@ impl CopperPx {
             Pos2::new(bottom[0], y_bottom),
         ]
     }
+}
+
+/// A signal layer that is drawn with its copper.
+struct SignalRowPx {
+    layer: usize,
+    /// The solder mask that is drawn around the copper.
+    mask: Option<usize>,
+    /// Whether the narrow side of the copper is at the bottom.
+    faces_down: bool,
+    layout: Option<SignalXLayout>,
 }
 
 struct SignalXLayout {
@@ -1442,7 +1566,12 @@ impl SignalXLayout {
     }
 }
 
-fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option<SignalXLayout> {
+/// Broadside copper is moved by `side` times the offset.
+fn compute_signal_x_layout(
+    board_rect: Rect,
+    overlay: &DiagramOverlay,
+    side: f64,
+) -> Option<SignalXLayout> {
     if overlay.trace_widths_m.is_empty() {
         return None;
     }
@@ -1457,9 +1586,16 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
         Some(g) => 2.0 * (g.gap_m + g.guard_width_m.unwrap_or(sig_total.max(1.0e-3) * 0.65)),
         None => 0.0,
     };
-    let nominal_board_y = (sig_total + guard_pad + sig_total.max(1.0e-3) * 1.15).max(1e-6);
+    let offset_m = overlay.broadside.map_or(0.0, |b| b.offset_m);
+    let nominal_board_y = (offset_m.abs() + sig_total + guard_pad + sig_total.max(1.0e-3) * 1.15).max(1e-6);
     let px_per_m = (board_rect.width() as f64) / nominal_board_y;
-    let cx = board_rect.center().x as f64;
+    let offset_px = if offset_m == 0.0 {
+        0.0
+    } else {
+        let widest = (board_rect.width() as f64 * 0.2).max(26.0);
+        offset_m.signum() * (offset_m.abs() * px_per_m).clamp(26.0, widest)
+    };
+    let cx = board_rect.center().x as f64 + side * offset_px;
 
     let mut traces = Vec::with_capacity(overlay.trace_widths_m.len());
     if overlay.trace_widths_m.len() == 1 {
@@ -1485,7 +1621,8 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
         let (left_lo, right_hi) = match g.guard_width_m {
             Some(gw) => {
                 // Room for the dielectric's symbol between the guard and the edge of the board
-                let widest = (left_hi - board_rect.left() - 36.0).max(24.0);
+                let room = (left_hi - board_rect.left()).min(board_rect.right() - right_lo);
+                let widest = (room - 36.0).max(24.0);
                 let gw_px = ((gw * px_per_m).max(30.0) as f32).min(widest);
                 (
                     (left_hi - gw_px).max(board_rect.left()),

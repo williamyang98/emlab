@@ -15,15 +15,22 @@ impl SearchPage for TransmissionLine2dConfig {
     };
 
     fn params(&self) -> Vec<LineParam> {
-        line_params(
-            &self.stackup,
-            self.is_coupled(),
-            self.coplanar_guard.is_some(),
-        )
+        let mut params =
+            line_params(&self.stackup, self.has_pair_per_layer(), self.coplanar_guard.is_some());
+        if self.broadside.is_some() {
+            params.insert(1, LineParam::BroadsideOffset);
+        }
+        params
     }
 
     fn targets(&self) -> Vec<LineTarget> {
-        LineTarget::available(self.is_coupled())
+        let mut targets = LineTarget::available(self.is_coupled());
+        if !self.has_ground() {
+            targets.retain(|target| {
+                matches!(target, LineTarget::ZDiff | LineTarget::Z0Odd | LineTarget::EpsEff)
+            });
+        }
+        targets
     }
 
     fn first_param(&self) -> LineParam {

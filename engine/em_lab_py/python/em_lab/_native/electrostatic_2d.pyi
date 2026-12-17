@@ -334,8 +334,9 @@ class FactorizedSolver:
 
 class TemParameters:
     """Quasi-TEM parameters of a line with one or two signal nets, from its capacitance with and
-    without dielectric. The even and odd modes assume the two nets are mirror images. Getters that
-    do not apply to the number of nets are `None`.
+    without dielectric. The odd mode of two nets is what a balanced source sees, and the even mode
+    what a common one sees, also for an uneven pair. Getters that do not apply are `None`: those of
+    the even mode need a conductor on the reference net.
 
     Field names match the analytical results in `em_lab.rf_math`."""
 

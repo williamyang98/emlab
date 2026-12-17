@@ -4,10 +4,13 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 import math
+from pathlib import Path
+import re
 
 import numpy as np
 import pytest
 
+import em_lab
 from em_lab import profiler, transmission_line_2d, via_2d
 from em_lab.electrostatic_2d import Material2d, Shape2d
 from em_lab.pcb_stackup import COPPER_OZ_M, DIELECTRIC_EPSILON_R, PcbStackup, StackupLayer
@@ -86,14 +89,15 @@ def test_stackup_is_immutable_and_checked() -> None:
 
 
 def test_microstrip_and_stripline_match_their_formulas() -> None:
-    microstrip = TransmissionLine2dConfig.microstrip_50ohm_fr4()
+    microstrip = TransmissionLine2dConfig()
     reference = microstrip.analytics()
     assert isinstance(reference, MicrostripAnalytics)
     tem = transmission_line_2d.solve(microstrip).tem
     assert tem.z0_ohms == pytest.approx(reference.z0_ohms, rel=0.06)
     assert tem.eps_eff == pytest.approx(reference.eps_eff, rel=0.06)
 
-    stripline = TransmissionLine2dConfig.stripline_50ohm_fr4()
+    stripline = TransmissionLine2dConfig.from_preset("stripline_single")
+    stripline = stripline.replace(etch_angle_deg=90.0)
     line = stripline.analytics()
     assert isinstance(line, StriplineAnalytics)
     tem = transmission_line_2d.solve(stripline).tem
@@ -102,7 +106,7 @@ def test_microstrip_and_stripline_match_their_formulas() -> None:
 
 
 def test_differential_pair_results_hold_both_modes_and_the_geometry() -> None:
-    config = TransmissionLine2dConfig.diff_microstrip_100ohm_fr4()
+    config = TransmissionLine2dConfig(width_m=1.1 * MM, gap_m=0.8 * MM)
     reference = config.analytics()
     assert isinstance(reference, CoupledMicrostripAnalytics)
     result = transmission_line_2d.solve(config)
@@ -156,6 +160,84 @@ def test_line_config_replaces_fields_without_changing_the_original() -> None:
     assert inner.replace(width_m=0.2 * MM).signal_layer_index == 4
 
 
+def test_broadside_lines() -> None:
+    line = TransmissionLine2dConfig(width_m=0.6 * MM)
+    broadside = line.to_broadside()
+    assert (line.broadside_offset_m, broadside.broadside_offset_m) == (None, 0.0)
+    assert broadside.is_coupled and broadside.gap_m is None and broadside.analytics() is None
+    # No ground, so the two nets only return each other's current
+    tem = transmission_line_2d.solve(broadside).tem
+    assert tem.z0_even_ohms is None and tem.z_common_ohms is None
+    assert tem.z_diff_ohms is not None
+    apart = transmission_line_2d.solve(broadside.replace(broadside_offset_m=MM)).tem
+    assert apart.z_diff_ohms is not None and apart.z_diff_ohms > tem.z_diff_ohms
+
+    # Built by hand, a side without a plane gets as much air as there is beside the traces
+    by_hand = line.replace(stackup=broadside.stackup, broadside_offset_m=0.0)
+    assert by_hand == broadside
+    mirrored = broadside.replace(gap_m=0.3 * MM)
+    tem = transmission_line_2d.solve(mirrored).tem
+    assert tem.capacitance.nets == ["sig_p", "sig_n"]
+    with pytest.raises(ValueError, match=r"need two signal layers \(got 1\)"):
+        line.replace(broadside_offset_m=0.0)
+
+
+def test_broadside_scenes() -> None:
+    line = TransmissionLine2dConfig(
+        stackup=PcbStackup.stripline_3layer(0.2 * MM, 4.0, 0.15 * MM, 3.0, 35e-6),
+        width_m=0.1 * MM,
+        gap_m=0.08 * MM,
+        coplanar_guard=CoplanarGuard2d(0.12 * MM, 0.2 * MM),
+    )
+    broadside = line.to_broadside(0.06 * MM)
+    assert broadside.stackup.broadside_layers() == (2, 4)
+    assert broadside.signal_layer_index == 2 and broadside.has_ground
+    scene = broadside.build()
+    # Polarities face their opposite across the core, and the lower layer is moved to the right
+    upper, lower = 0.4 * MM, 0.17 * MM
+    for x, net, opposite in [
+        (-0.36, "gnd", "gnd"),
+        (-0.09, "sig_p", "sig_n"),
+        (0.09, "sig_n", "sig_p"),
+        (0.36, "gnd", "gnd"),
+    ]:
+        assert scene.net_at(((x - 0.03) * MM, upper)) == net
+        assert scene.net_at(((x + 0.03) * MM, lower)) == opposite
+    assert [scene.epsilon_r_at((MM, y * MM)) for y in (0.1, 0.3, 0.5)] == [3.0, 4.0, 3.0]
+    tem = transmission_line_2d.solve(broadside).tem
+    assert tem.z_common_ohms is not None and tem.z_diff_ohms is not None
+
+    single = broadside.without_broadside()
+    assert single.broadside_offset_m is None and single.gap_m == line.gap_m
+    assert transmission_line_2d.solve(single).tem.z_diff_ohms == pytest.approx(
+        transmission_line_2d.solve(line).tem.z_diff_ohms, rel=2e-3
+    )
+    assert not TransmissionLine2dConfig().to_broadside().has_ground
+    with pytest.raises(ValueError, match="no ground between them"):
+        PcbStackup.standard_4layer(0.2 * MM, 4.2, 0.8 * MM, 4.4, COPPER_OZ_M).broadside_layers()
+
+
+def test_every_preset_is_matched() -> None:
+    presets = TransmissionLine2dConfig.presets()
+    assert len(presets) == 16
+    # The names for type checkers are those that exist
+    stub = Path(em_lab.__file__).parent / "_native" / "transmission_line_2d.pyi"
+    literal = stub.read_text(encoding="utf-8").split("LinePreset: TypeAlias = Literal[")[1]
+    assert re.findall(r'"(\w+)"', literal.split("]")[0]) == list(presets)
+
+    for name, preset in presets.items():
+        assert TransmissionLine2dConfig.from_preset(name) == preset
+        assert preset.label.lower().replace(" ", "_") == name
+        result = transmission_line_2d.solve(preset)
+        assert result.mesh.warnings == []
+        # Each net of a mirrored pair has two traces
+        target = 100.0 if preset.is_coupled and "mirrored" not in name else 50.0
+        z0 = result.tem.z_diff_ohms if preset.is_coupled else result.tem.z0_ohms
+        assert z0 == pytest.approx(target, rel=0.01), name
+    with pytest.raises(ValueError, match="Invalid preset 'microstrip': expected one of 'microstrip_s"):
+        TransmissionLine2dConfig.from_preset("microstrip")  # type: ignore[arg-type]
+
+
 def test_line_config_rejects_bad_arguments() -> None:
     line = TransmissionLine2dConfig()
     with pytest.raises(ValueError, match="trace width must be > 0"):
@@ -186,7 +268,7 @@ def test_configs_can_be_swept_in_threads_and_profiled() -> None:
 
 def test_build_and_mesher_are_the_steps_of_mesh() -> None:
     for config in (
-        TransmissionLine2dConfig.gcpw_50ohm_fr4(),
+        TransmissionLine2dConfig.from_preset("microstrip_coplanar_single"),
         ViaTop2dConfig.single_ended_antipad_50ohm_fr4(),
         ViaSide2dConfig.standard_3layer_fr4(),
     ):

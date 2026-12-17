@@ -349,6 +349,12 @@ impl PyPcbStackup {
         self.inner.plane_layer_indices()
     }
 
+    /// The upper and lower of exactly two signal layers with no plane between them, as broadside
+    /// traces need. Raises `ValueError` for any other stackup.
+    fn broadside_layers(&self) -> PyResult<(usize, usize)> {
+        self.inner.broadside_layers().map(|[upper, lower]| (upper, lower)).map_err(value_err)
+    }
+
     fn nearest_plane_above(&self, index: usize) -> Option<usize> {
         self.inner.nearest_plane_above(index.min(self.inner.layers.len()))
     }

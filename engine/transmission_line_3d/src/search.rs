@@ -30,6 +30,8 @@ impl SearchDesign for TransmissionLineConfig {
             (LineParam::GuardGap, _) => self.coplanar_guard.map(|g| g.gap_m),
             (LineParam::LayerThickness(i), _) => self.stackup.layer_thickness_m(i),
             (LineParam::LayerEpsilonR(i), _) => self.stackup.layer_epsilon_r(i),
+            // Only the 2D line has broadside traces
+            (LineParam::BroadsideOffset, _) => None,
         }
     }
 
@@ -49,6 +51,7 @@ impl SearchDesign for TransmissionLineConfig {
             }
             (LineParam::LayerThickness(i), _) => self.stackup.set_layer_thickness_m(i, value),
             (LineParam::LayerEpsilonR(i), _) => self.stackup.set_layer_epsilon_r(i, value),
+            (LineParam::BroadsideOffset, _) => {}
         }
     }
 

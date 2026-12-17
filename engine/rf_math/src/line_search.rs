@@ -57,6 +57,8 @@ pub enum LineParam {
     TraceWidth,
     PairGap,
     GuardGap,
+    /// How far broadside traces are moved apart sideways.
+    BroadsideOffset,
     LayerThickness(usize),
     LayerEpsilonR(usize),
 }
@@ -82,6 +84,7 @@ impl LineParam {
             Self::TraceWidth => around(0.2, 4.0, 8.0e-3),
             Self::PairGap => around(0.2, 4.0, 5.0e-3),
             Self::GuardGap => around(0.25, 4.0, 4.0e-3),
+            Self::BroadsideOffset => (0.01e-3, (4.0 * current).clamp(1.0e-3, 5.0e-3)),
             Self::LayerThickness(_) => around(0.25, 3.5, 6.0e-3),
             Self::LayerEpsilonR(_) => (1.5, 12.0),
         }
@@ -101,6 +104,8 @@ impl LineParam {
 
             (Self::GuardGap, CouplingK | EpsEff) => AutoDetect,
             (Self::GuardGap, _) => Increasing,
+
+            (Self::BroadsideOffset, _) => AutoDetect,
 
             (Self::LayerThickness(i), _) => {
                 let LinePlanes {

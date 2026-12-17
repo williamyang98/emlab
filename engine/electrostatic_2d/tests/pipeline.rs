@@ -1,8 +1,8 @@
 use std::f64::consts::PI;
 
 use electrostatic_2d::{
-    Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, ElectrostaticError, Grid2d, Material2d,
-    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, solve, solve_tem,
+    Aabb2d, Axis2d, ContinuousScene2d, CoordSystem2d, EPSILON_0, ElectrostaticError, Grid2d, Material2d,
+    Mesher2d, NetId, Problem2d, SceneSolver, Shape2d, Solution2d, TemParameters, solve, solve_tem,
 };
 use rf_math::LineMode;
 
@@ -355,4 +355,55 @@ fn corner_cells_only_refine_sharp_outer_corners() {
 
     let bad = Mesher2d::new().corner_cell(0.0).mesh(&scene);
     assert!(matches!(bad, Err(ElectrostaticError::Meshing(_))));
+}
+
+/// Two wires of radii `a` that far apart, in a wide box of `epsilon_r`, with ground `depth` below
+/// them or nowhere.
+fn two_wires(a: [f64; 2], apart: f64, epsilon_r: f64, depth: Option<f64>) -> TemParameters {
+    let mut scene = ContinuousScene2d::cartesian();
+    let (gnd, p, n) = (scene.add_net("gnd"), scene.add_net("p"), scene.add_net("n"));
+    let half = 40.0 * apart;
+    let filling = Material2d::dielectric("filling", epsilon_r, [0.5; 4]);
+    let bottom = depth.map_or(-half, |depth| -depth);
+    scene.add_dielectric(filling, Shape2d::rect([-half, bottom], [half, half]));
+    if let Some(depth) = depth {
+        scene.add_conductor(gnd, Shape2d::segment([-half, -depth], [half, -depth]));
+    }
+    scene.add_conductor(p, Shape2d::circle([-0.5 * apart, 0.0], a[0]));
+    scene.add_conductor(n, Shape2d::circle([0.5 * apart, 0.0], a[1]));
+    let fine = Aabb2d::new([-apart, -0.5 * apart], [apart, 0.5 * apart]);
+    let mesher = Mesher2d::new().max_cell(2.0 * apart).max_ratio(1.2).refine(fine, apart / 50.0);
+    solve_tem(&mesher.mesh(&scene).unwrap().0, gnd).unwrap()
+}
+
+#[test]
+fn a_pair_without_ground_only_has_a_differential_mode() {
+    let (r, s) = ([0.3e-3, 0.3e-3], 1.0e-3);
+    let tem = two_wires(r, s, 4.0, None);
+    assert!(!tem.is_grounded());
+    let modes = tem.modes();
+    assert_eq!((modes.single, modes.even), (None, None));
+    // The two-wire line
+    let exact = 119.916_983 * (s / (2.0 * r[0])).acosh() / 4f64.sqrt();
+    let differential = modes.differential().unwrap();
+    assert!((differential.z0_ohms / exact - 1.0).abs() < 5e-3, "{differential:?} vs {exact}");
+    assert!((differential.eps_eff - 4.0).abs() < 1e-6);
+    let loop_inductance = tem.inductance(0, 0) + tem.inductance(1, 1) - 2.0 * tem.inductance(0, 1);
+    assert!((loop_inductance / differential.inductance_h_per_m() - 1.0).abs() < 1e-9);
+}
+
+/// Uneven wires, where averaging the two would be wrong.
+#[test]
+fn an_uneven_pair_is_driven_with_balanced_currents() {
+    let (r, s) = ([0.1e-3, 0.4e-3_f64], 1.0e-3_f64);
+    let exact = 59.958_492
+        * ((s * s - r[0] * r[0] - r[1] * r[1]) / (2.0 * r[0] * r[1])).acosh();
+    for depth in [None, Some(20.0e-3)] {
+        let tem = two_wires(r, s, 1.0, depth);
+        assert_eq!(tem.is_grounded(), depth.is_some());
+        let modes = tem.modes();
+        assert_eq!(modes.even.is_some(), depth.is_some());
+        let z_diff = modes.differential().unwrap().z0_ohms;
+        assert!((z_diff / exact - 1.0).abs() < 5e-3, "{depth:?}: {z_diff:.3} vs {exact:.3}");
+    }
 }

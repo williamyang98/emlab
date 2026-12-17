@@ -891,6 +891,56 @@ impl PcbStackup {
         true
     }
 
+    /// The upper and lower of exactly two signal layers that face each other, as broadside traces
+    /// need: no plane may lie between them.
+    pub fn broadside_layers(&self) -> Result<[usize; 2], String> {
+        let signals = self.signal_layer_indices();
+        let &[upper, lower] = signals.as_slice() else {
+            return Err(format!("broadside traces need two signal layers (got {})", signals.len()));
+        };
+        if self.layers[upper..lower].iter().any(StackupLayer::is_plane) {
+            return Err("broadside traces need signal layers with no ground between them".to_owned());
+        }
+        Ok([upper, lower])
+    }
+
+    /// Gives the stackup a second signal layer for broadside traces and returns
+    /// [`Self::broadside_layers`]. Two signal layers that already face each other stay as they are.
+    ///
+    /// Below a plane, `signal` gets a partner above the plane under it, as far from that as `signal`
+    /// is from its own. Otherwise the plane under it becomes the partner, with a solder mask if
+    /// `signal` has one.
+    pub fn make_broadside(&mut self, signal: usize) -> Result<[usize; 2], String> {
+        if self.signal_layer_indices().len() != 1 {
+            return self.broadside_layers();
+        }
+        let below = self
+            .nearest_plane_below(signal)
+            .ok_or_else(|| "broadside traces need a layer below the signal layer".to_owned())?;
+        let partner = StackupLayer::signal("Signal", self.layers[signal].thickness_m);
+        if let Some(above) = self.nearest_plane_above(signal) {
+            let mut cover: Vec<_> = self.layers[above + 1..signal].iter().rev().cloned().collect();
+            // What was below the signal layer is now between two
+            if let ([cover], [core]) = (cover.as_mut_slice(), &mut self.layers[signal + 1..below]) {
+                cover.name = std::mem::replace(&mut core.name, "Core".to_owned());
+            }
+            self.layers.splice(below..below, std::iter::once(partner).chain(cover));
+        } else {
+            self.layers[below] = partner;
+            if below + 1 == self.layers.len()
+                && let Some(StackupLayer {
+                    thickness_m,
+                    kind: StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, epsilon_r, .. },
+                    ..
+                }) = self.layers.first()
+            {
+                let (thickness_m, epsilon_r) = (*thickness_m, *epsilon_r);
+                self.insert_bottom_soldermask(thickness_m, epsilon_r);
+            }
+        }
+        self.broadside_layers()
+    }
+
     /// Changes the [`DielectricKind`] of dielectric layer `idx` (`SolderMask` is only permitted on
     /// surface indices `0` and `len - 1`). Returns `true` if modified.
     pub fn set_dielectric_kind(&mut self, idx: usize, new_kind: DielectricKind) -> bool {
@@ -1197,6 +1247,55 @@ mod tests {
         assert!(s.layers[4].is_plane());
         assert_eq!(active_sig, Some(2));
         assert!(s.validate().is_ok());
+    }
+
+    fn names(s: &PcbStackup) -> Vec<&str> {
+        s.layers.iter().map(|l| l.name.as_str()).collect()
+    }
+
+    #[test]
+    fn making_a_microstrip_broadside_replaces_its_plane() {
+        let mut s = PcbStackup::microstrip_2layer(0.2e-3, 4.4, 0.035e-3, Some((0.025e-3, 3.5)));
+        assert_eq!(s.make_broadside(1), Ok([1, 3]));
+        assert_eq!(names(&s), ["Solder Mask", "L1 Signal", "Substrate", "Signal", "Solder Mask"]);
+        assert!(s.plane_layer_indices().is_empty());
+        assert!(s.validate().is_ok());
+        // It already is
+        let before = s.clone();
+        assert_eq!(s.make_broadside(1), Ok([1, 3]));
+        assert_eq!(s, before);
+
+        // Without a mask on top, there is none below either
+        let mut s = PcbStackup::microstrip_2layer(0.2e-3, 4.4, 0.035e-3, None);
+        assert_eq!(s.make_broadside(0), Ok([0, 2]));
+        assert_eq!(s.layers.len(), 3);
+    }
+
+    #[test]
+    fn making_a_stripline_broadside_keeps_its_planes() {
+        let mut s = PcbStackup::stripline_3layer(0.2e-3, 4.0, 0.15e-3, 3.0, 0.035e-3);
+        assert_eq!(s.make_broadside(2), Ok([2, 4]));
+        assert_eq!(
+            names(&s),
+            ["L1 GND", "Upper Dielectric", "L2 Signal", "Core", "Signal", "Lower Dielectric", "L3 GND"]
+        );
+        let thickness = |i: usize| (s.layers[i].thickness_m, s.layers[i].epsilon_r());
+        assert_eq!(thickness(1), thickness(5));
+        assert_eq!(thickness(3), (0.2e-3, Some(4.0)));
+        assert!(s.validate().is_ok());
+    }
+
+    #[test]
+    fn broadside_layers_have_to_face_each_other() {
+        let mut shielded = PcbStackup::standard_4layer(0.2e-3, 4.2, 0.8e-3, 4.4, 0.035e-3);
+        let before = shielded.clone();
+        assert!(shielded.make_broadside(0).unwrap_err().contains("no ground between"));
+        let mut three = PcbStackup::standard_6layer(0.035e-3);
+        assert!(three.make_broadside(0).unwrap_err().contains("(got 3)"));
+        let mut floating = PcbStackup::microstrip_2layer(0.2e-3, 4.4, 0.035e-3, None);
+        floating.layers.truncate(2);
+        assert!(floating.make_broadside(0).is_err());
+        assert_eq!((shielded, floating.layers.len()), (before, 2));
     }
 
     #[test]

@@ -134,6 +134,20 @@ impl CapacitanceMatrix {
         self.data[row * n + col]
     }
 
+    /// Capacitance of all nets together to the reference.
+    fn to_ground(&self) -> f64 {
+        self.data.iter().sum()
+    }
+
+    /// Capacitance between two nets that carry opposite charges.
+    fn between_pair(&self) -> f64 {
+        let mutual = 0.5 * (self.get(0, 1) + self.get(1, 0));
+        if !is_grounded(self) {
+            return -mutual;
+        }
+        (self.get(0, 0) * self.get(1, 1) - mutual * mutual) / self.to_ground()
+    }
+
     /// Maximum asymmetry $\max_{i,j} |C_{ij} - C_{ji}|$ (zero up to solver precision).
     pub fn max_asymmetry(&self) -> f64 {
         let n = self.len();
@@ -157,6 +171,9 @@ pub struct TemParameters {
     pub capacitance_vacuum: CapacitanceMatrix,
     /// Inductance matrix $L = \mu_0 \varepsilon_0 C_0^{-1} = C_0^{-1} / c_0^2$ ($\mathrm{H/m}$),
     /// row-major `n x n`.
+    ///
+    /// Without ground (see [`Self::is_grounded`]) only currents that go out on one net and back on
+    /// the other have an inductance. This is then the pseudo-inverse, which gives it for those.
     pub inductance: Vec<f64>,
 }
 
@@ -177,40 +194,48 @@ impl TemParameters {
         self.inductance[row * n + col]
     }
 
-    /// The modes of one signal net, or of two that are mirror images of each other. Empty for any
-    /// other number of nets.
+    /// Whether any field ends on ground. If not, the nets only return each other's current.
+    pub fn is_grounded(&self) -> bool {
+        is_grounded(&self.capacitance_vacuum)
+    }
+
+    /// The modes of one signal net, or of two. Empty for any other number of nets.
+    ///
+    /// The odd mode of two nets carries a current out on one and back on the other, and the even
+    /// mode has the same voltage on both. For mirror images these are the exact modes. For an uneven
+    /// pair they are what a balanced and a common source see, if the little that each converts into
+    /// the other along the line is left out.
+    ///
+    /// Two nets without ground have no even mode.
     pub fn modes(&self) -> LineModes {
-        let mode = |l: f64, c: f64, c_vacuum: f64| LineMode {
-            z0_ohms: (l / c).sqrt(),
-            eps_eff: c / c_vacuum,
+        let (c, c_vacuum) = (&self.capacitance, &self.capacitance_vacuum);
+        // `weight` turns the capacitance between the terminals into that of one net
+        let mode = |of: fn(&CapacitanceMatrix) -> f64, weight: f64| {
+            let (c, c_vacuum) = (weight * of(c), weight * of(c_vacuum));
+            LineMode { z0_ohms: 1.0 / (C_0 * (c * c_vacuum).sqrt()), eps_eff: c / c_vacuum }
         };
         match self.len() {
-            1 => LineModes::single(mode(
-                self.inductance(0, 0),
-                self.capacitance.get(0, 0),
-                self.capacitance_vacuum.get(0, 0),
-            )),
-            2 => {
-                // `sign` is the voltage on the second net while the first is at 1 V
-                let pair_mode = |sign: f64| {
-                    let per_net = |m: &dyn Fn(usize, usize) -> f64| {
-                        0.5 * (m(0, 0) + m(1, 1)) + sign * 0.5 * (m(0, 1) + m(1, 0))
-                    };
-                    mode(
-                        per_net(&|r, c| self.inductance(r, c)),
-                        per_net(&|r, c| self.capacitance.get(r, c)),
-                        per_net(&|r, c| self.capacitance_vacuum.get(r, c)),
-                    )
-                };
-                LineModes::pair(pair_mode(1.0), pair_mode(-1.0))
-            }
+            1 => LineModes::single(mode(|c| c.get(0, 0), 1.0)),
+            2 => LineModes {
+                single: None,
+                even: self.is_grounded().then(|| mode(CapacitanceMatrix::to_ground, 0.5)),
+                odd: Some(mode(CapacitanceMatrix::between_pair, 2.0)),
+            },
             _ => LineModes::default(),
         }
     }
 }
 
+/// See [`TemParameters::is_grounded`]. The charges on the nets cancel without ground, up to rounding.
+fn is_grounded(capacitance: &CapacitanceMatrix) -> bool {
+    let largest = capacitance.data.iter().fold(0.0_f64, |max, c| max.max(c.abs()));
+    capacitance.to_ground() > 1e-9 * largest
+}
+
 /// Extracts quasi-TEM capacitance, inductance, $\varepsilon_{\text{eff}}$, and impedance matrices
 /// for a Cartesian [`DiscreteScene2d`] with ground reference `reference`.
+///
+/// Two nets can do without any conductor on `reference`: they return each other's current.
 pub fn solve_tem(
     discrete: &DiscreteScene2d,
     reference: NetId,
@@ -228,6 +253,21 @@ pub fn solve_tem(
     let capacitance_vacuum = solver_vac.capacitance_matrix(Some(reference))?;
 
     let n = capacitance_vacuum.len();
+    let inv_c0_sq = 1.0 / (C_0 * C_0);
+    if !is_grounded(&capacitance_vacuum) {
+        if n != 2 {
+            return Err(ElectrostaticError::InvalidScene(format!(
+                "without a conductor on '{}', a line needs two signal nets (got {n})",
+                discrete.net_names()[reference.index()]
+            )));
+        }
+        let l = 0.25 * inv_c0_sq / capacitance_vacuum.between_pair();
+        return Ok(TemParameters {
+            capacitance,
+            capacitance_vacuum,
+            inductance: vec![l, -l, -l, l],
+        });
+    }
     let mut c0_mat = Mat::<f64>::zeros(n, n);
     for r in 0..n {
         for c in 0..n {
@@ -237,7 +277,6 @@ pub fn solve_tem(
 
     // L = (1 / c_0^2) * C_0^{-1}
     let inv_c0 = c0_mat.full_piv_lu().inverse();
-    let inv_c0_sq = 1.0 / (C_0 * C_0);
     let mut inductance = vec![0.0; n * n];
     for r in 0..n {
         for c in 0..n {

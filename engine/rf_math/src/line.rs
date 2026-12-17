@@ -1,5 +1,5 @@
 //! What a uniform line does to one wave travelling along it ([`LineMode`]), and the set of waves a
-//! single trace or a symmetric pair supports ([`LineModes`]). Formulas and solvers both give
+//! single trace or a pair supports ([`LineModes`]). Formulas and solvers both give
 //! their answers in these, so everything per length is calculated here and nowhere else.
 
 use crate::{
@@ -33,14 +33,15 @@ impl LineMode {
     }
 }
 
-/// The modes of a line: `single` for one trace, or `even` and `odd` for a symmetric pair. Those
-/// that do not apply, or were not measured, are `None`.
+/// The modes of a line: `single` for one trace, or `even` and `odd` for a pair. Those
+/// that do not apply, or were not measured, are `None`: a pair without ground has no `even` mode.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct LineModes {
     pub single: Option<LineMode>,
     /// Each trace of a pair against ground, with both driven alike.
     pub even: Option<LineMode>,
-    /// Each trace of a pair against ground, with the two driven against each other.
+    /// Each trace of a pair against the voltage halfway between them, with the two driven against
+    /// each other.
     pub odd: Option<LineMode>,
 }
 

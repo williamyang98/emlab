@@ -559,7 +559,12 @@ impl Mesher2d {
         for (idx, name) in scene.nets().iter().enumerate() {
             let id = NetId(idx as u32);
             let count = net_nodes[idx].len();
-            if count == 0 {
+            // A line without ground has the net, but no copper on it
+            let has_shapes = scene
+                .ops()
+                .iter()
+                .any(|op| matches!(op, CsgOp2d::AddConductor { net, .. } if *net == id));
+            if count == 0 && has_shapes {
                 warnings.push(format!("net #{idx} \"{name}\" has 0 rasterised nodes"));
             }
             net_node_counts.push((id, name.clone(), count));

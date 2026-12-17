@@ -24,6 +24,8 @@ impl SearchDesign for TransmissionLine2dConfig {
             (LineParam::PairGap, SignalTopology2d::DifferentialPair { gap_m, .. }) => Some(*gap_m),
             (LineParam::PairGap, SignalTopology2d::SingleEnded { .. }) => None,
             (LineParam::GuardGap, _) => self.coplanar_guard.map(|g| g.gap_m),
+            // A search works with ratios, so it can't start at zero
+            (LineParam::BroadsideOffset, _) => self.broadside.map(|b| b.offset_m.max(0.01e-3)),
             (LineParam::LayerThickness(i), _) => self.stackup.layer_thickness_m(i),
             (LineParam::LayerEpsilonR(i), _) => self.stackup.layer_epsilon_r(i),
         }
@@ -45,6 +47,11 @@ impl SearchDesign for TransmissionLine2dConfig {
                     guard.gap_m = value;
                 }
             }
+            (LineParam::BroadsideOffset, _) => {
+                if let Some(broadside) = &mut self.broadside {
+                    broadside.offset_m = value;
+                }
+            }
             (LineParam::LayerThickness(i), _) => self.stackup.set_layer_thickness_m(i, value),
             (LineParam::LayerEpsilonR(i), _) => self.stackup.set_layer_epsilon_r(i, value),
         }
@@ -59,6 +66,12 @@ impl SearchDesign for TransmissionLine2dConfig {
     }
 
     fn param_trend(&self, param: LineParam, target: LineTarget) -> Monotonicity {
+        // With copper on two layers, what is below one trace can be above another
+        if self.broadside.is_some()
+            && matches!(param, LineParam::LayerThickness(_) | LineParam::PairGap)
+        {
+            return Monotonicity::AutoDetect;
+        }
         let planes = LinePlanes {
             signal: self.signal_layer_index,
             above: self.plane_above_index(),
@@ -85,22 +98,46 @@ mod tests {
     use rf_math::{ParamSearch, SearchEstimate, SearchSpec, SearchStatus};
 
     use super::*;
-    use crate::run_sync;
+    use crate::{CoplanarGuard2d, run_sync};
 
     #[test]
     fn the_formula_reaches_50_ohm() {
-        let config = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+        let config = TransmissionLine2dConfig::default();
         let spec = SearchSpec::new(&config, LineParam::TraceWidth, LineTarget::Z0, 50.0, 0.1);
         let estimate = SearchEstimate::solve(&config, &spec).unwrap();
         assert!((estimate.target_value - 50.0).abs() < 0.05);
         assert!(estimate.slope.unwrap() < 0.0);
     }
 
+    /// The search starts from traces right below each other, at 100 ohm.
+    #[test]
+    fn the_offset_of_broadside_traces_can_be_searched() {
+        let setups = TransmissionLine2dConfig::presets();
+        for config in setups.iter().filter(|c| c.broadside.is_some() && !c.has_pair_per_layer()) {
+            let spec =
+                SearchSpec::new(config, LineParam::BroadsideOffset, LineTarget::ZDiff, 110.0, 0.5);
+            let mut search = ParamSearch::new(config, spec).unwrap();
+            while let Some(config) = search.next_config() {
+                let results = run_sync(&config).unwrap();
+                search.record(config, results).unwrap();
+            }
+            let status = search.status();
+            assert!(
+                matches!(status, SearchStatus::Converged { .. }),
+                "{}: {status:?}",
+                config.label
+            );
+        }
+    }
+
     #[test]
     fn the_solver_reaches_50_ohm_with_and_without_a_formula() {
         for mut config in [
-            TransmissionLine2dConfig::microstrip_50ohm_fr4(),
-            TransmissionLine2dConfig::gcpw_50ohm_fr4(),
+            TransmissionLine2dConfig::default(),
+            TransmissionLine2dConfig {
+                coplanar_guard: Some(CoplanarGuard2d { gap_m: 0.25e-3, guard_width_m: None }),
+                ..Default::default()
+            },
         ] {
             config.resolution_m = 0.06e-3;
             let has_formula = config.analytics().is_some();

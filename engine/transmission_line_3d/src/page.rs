@@ -291,6 +291,7 @@ impl TransmissionLine3dDriver {
             pair_gap_m,
             trace_polarities,
             guard,
+            broadside: None,
             ref_plane_below: cfg.plane_below_index(),
             ref_plane_above: cfg.plane_above_index(),
             show_numeric_values: self.show_numeric_diagram,

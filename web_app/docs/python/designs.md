@@ -41,8 +41,16 @@ except ValueError as error:
 # refused
 ```
 
-Every config class has ready-made examples, such as `TransmissionLineConfig.stripline_50ohm_fr4()`,
-and `presets()` lists them all.
+Every config class has ready-made examples, and `presets()` returns them all. The 2D line has those of
+the app's setup picker, by name:
+
+```python
+stripline = line_2d.TransmissionLine2dConfig.from_preset("stripline_differential")
+print(f"{stripline.label}: {line_2d.solve(stripline).tem.z_diff_ohms:.0f} ohm")
+# Stripline Differential: 100 ohm
+```
+
+The others have a function for each, such as `TransmissionLineConfig.stripline_50ohm_fr4()`.
 
 ## Comparing with a formula
 

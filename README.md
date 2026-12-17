@@ -19,7 +19,7 @@ written in Rust on WebGPU compute shaders.
 ## What you can do with it
 
 - **Design transmission lines**: microstrips, symmetric/offset striplines, differential pairs,
-  and coplanar guard traces with stitching vias (`Z0`, `Z_diff`/`Z_comm`, `ε_eff`, S-parameters).
+  broadside pairs and coplanar guard traces with stitching vias (`Z0`, `Z_diff`/`Z_comm`, `ε_eff`, S-parameters).
 - **Design 3D PCB vias**: coaxial and unstitched vias with port-1 TDR along the full signal path,
   two-plane core `Z0(f)`, and 2-port S-parameters. An optimiser tunes the traces, cage, pitch and
   antipad together until the whole TDR curve sits on the target impedance.

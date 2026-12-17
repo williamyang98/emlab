@@ -47,7 +47,8 @@ impl<R> Solve2d<R> {
 
 impl Solve2d<TemResults2d> {
     /// The quasi-TEM parameters of a line's cross-section above the net `reference`, and its fields
-    /// with the signals driven. `signals` names one net, or the two of a symmetric pair.
+    /// with the signals driven. `signals` names one net, or the two of a pair. A pair
+    /// needs no conductor on `reference`, but has no common mode without one.
     pub fn tem(
         (scene, discrete, mesh): Meshed2d,
         reference: &str,
@@ -78,12 +79,14 @@ impl Solve2d<TemResults2d> {
             else {
                 return Err("the solver returned something other than TEM parameters".to_owned());
             };
+            // Without ground, the same voltage on both nets makes no field
+            let fields = if tem.is_grounded() { solutions.len() } else { 1 };
             Ok(TemResults2d {
                 scene,
                 discrete,
                 mesh,
                 tem,
-                solutions: labels.into_iter().map(str::to_owned).zip(solutions).collect(),
+                solutions: labels.into_iter().map(str::to_owned).zip(solutions).take(fields).collect(),
                 profile,
             })
         }))

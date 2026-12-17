@@ -7,7 +7,7 @@ use egui::{
 use visualiser_ui::ui::{Palette, icon_text, icons, section_header};
 
 const TILE_MIN_WIDTH: f32 = 290.0;
-const DRAWING_HEIGHT: f32 = 200.0;
+const DRAWING_HEIGHT: f32 = 220.0;
 const TITLE_HEIGHT: f32 = 28.0;
 const HEADER_HEIGHT: f32 = 36.0;
 const GAP: f32 = 10.0;

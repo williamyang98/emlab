@@ -20,7 +20,10 @@ use electrostatic_2d_ui::{
 };
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
-    ui::{DiagramGuard, DiagramOverlay, compact_stackup_list_ui, paint_stackup_diagram, stackup_diagram_ui},
+    ui::{
+        DiagramBroadside, DiagramGuard, DiagramOverlay, broadside_stackup_list_ui,
+        compact_stackup_list_ui, paint_stackup_diagram, stackup_diagram_ui,
+    },
 };
 use rf_math::{LineMode, LineParam, LineTarget};
 use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
@@ -29,7 +32,7 @@ use visualiser_ui::{
     ui::{self, LengthSetting, MaterialIcon, Tone, icons},
 };
 
-use crate::{CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig};
+use crate::{CoplanarGuard2d, LinePreset, SignalTopology2d, TraceEtch, TransmissionLine2dConfig};
 
 mod search;
 
@@ -108,13 +111,18 @@ fn diagram_overlay(cfg: &TransmissionLine2dConfig, show_numeric_values: bool) ->
     });
     let w_top = cfg.trace_top_width_m();
     let trace_top_widths_m = vec![w_top; trace_widths_m.len()];
+    let layers = cfg.signal_layers().unwrap_or_default();
+    let broadside = cfg.broadside.and_then(|b| {
+        Some(DiagramBroadside { lower_layer: *layers.get(1)?, offset_m: b.offset_m })
+    });
     DiagramOverlay {
-        signal_layer: Some(cfg.signal_layer_index),
+        signal_layer: layers.first().copied(),
         trace_widths_m,
         trace_top_widths_m,
         pair_gap_m,
         trace_polarities,
         guard,
+        broadside,
         ref_plane_below: cfg.plane_below_index(),
         ref_plane_above: cfg.plane_above_index(),
         show_numeric_values,
@@ -124,8 +132,7 @@ fn diagram_overlay(cfg: &TransmissionLine2dConfig, show_numeric_values: bool) ->
 
 impl TransmissionLine2dDriver {
     fn new() -> Self {
-        // The first setup of the picker
-        let config = TransmissionLine2dConfig::common_setups().swap_remove(0);
+        let config = TransmissionLine2dConfig::from_preset(LinePreset::MicrostripSingle);
         let search = SearchPanel::new(&config);
         let selected_layer = Some(config.signal_layer_index);
         Self {
@@ -259,6 +266,10 @@ impl TransmissionLine2dDriver {
         self.results.is_none() || g(&self.draft_config) != g(&self.active_config)
     }
 
+    fn broadside_is_dirty(&self) -> bool {
+        self.results.is_none() || self.draft_config.broadside != self.active_config.broadside
+    }
+
     fn guard_gap_is_dirty(&self) -> bool {
         self.results.is_none()
             || self.draft_config.coplanar_guard.map(|g| g.gap_m)
@@ -376,7 +387,7 @@ impl TransmissionLine2dDriver {
                     ui,
                     "tline_2d",
                     &self.draft_config.label,
-                    TransmissionLine2dConfig::common_setups,
+                    TransmissionLine2dConfig::presets,
                     |setup| &setup.label,
                     |ui, rect, setup| {
                         let overlay = diagram_overlay(setup, false);
@@ -400,69 +411,54 @@ impl TransmissionLine2dDriver {
             });
             ui.add_space(4.0);
 
-            // Single-Ended / Differential + Coplanar Guard checkbox
+            // Traces per layer, then the Coplanar guard and Broadside checkboxes
             let mut has_guard = self.draft_config.coplanar_guard.is_some();
             let mut guard_toggled = false;
             let mut topo_changed = false;
             let topo_dirty = self.results.is_none()
-                || self.draft_config.is_coupled() != self.active_config.is_coupled();
+                || self.draft_config.has_pair_per_layer()
+                    != self.active_config.has_pair_per_layer();
             let guard_toggle_dirty = self.results.is_none()
                 || self.draft_config.coplanar_guard.is_some()
                     != self.active_config.coplanar_guard.is_some();
+            let broadside_toggle_dirty = self.results.is_none()
+                || self.draft_config.broadside.is_some() != self.active_config.broadside.is_some();
 
-            egui::Sides::new().shrink_left().show(
-                ui,
-                |ui| {
-                    let is_diff = self.draft_config.is_coupled();
-                    let topo_label = if is_diff {
-                        "differential"
-                    } else {
-                        "single-ended"
-                    };
-                    let combo_w = (ui.available_width() - 4.0).clamp(100.0, 170.0);
-                    with_dirty_outline(ui, topo_dirty, |ui| {
-                        egui::ComboBox::from_id_salt("tline_2d:topo_combo")
-                            .width(combo_w)
-                            .selected_text(topo_label)
-                            .show_ui(ui, |ui| {
-                                if ui.selectable_label(!is_diff, "single-ended").clicked()
-                                    && is_diff
-                                {
-                                    let w = match self.draft_config.topology {
-                                        SignalTopology2d::DifferentialPair { width_m, .. }
-                                        | SignalTopology2d::SingleEnded { width_m } => width_m,
-                                    };
-                                    self.draft_config.topology =
-                                        SignalTopology2d::SingleEnded { width_m: w };
-                                    topo_changed = true;
-                                }
-                                if ui.selectable_label(is_diff, "differential").clicked()
-                                    && !is_diff
-                                {
-                                    let w = match self.draft_config.topology {
-                                        SignalTopology2d::SingleEnded { width_m }
-                                        | SignalTopology2d::DifferentialPair { width_m, .. } => {
-                                            width_m
-                                        }
-                                    };
-                                    self.draft_config.topology =
-                                        SignalTopology2d::DifferentialPair {
-                                            width_m: w,
-                                            gap_m: (0.6 * w).clamp(0.15e-3, 1.5e-3),
-                                        };
-                                    topo_changed = true;
-                                }
-                            });
-                    });
-                },
-                |ui| {
-                    with_dirty_outline(ui, guard_toggle_dirty, |ui| {
-                        if ui.checkbox(&mut has_guard, "Coplanar guard").changed() {
-                            guard_toggled = true;
+            let is_pair = self.draft_config.has_pair_per_layer();
+            let [single_label, pair_label] = if self.draft_config.broadside.is_some() {
+                ["one trace per layer", "pair on each layer"]
+            } else {
+                ["single-ended", "differential"]
+            };
+            with_dirty_outline(ui, topo_dirty, |ui| {
+                egui::ComboBox::from_id_salt("tline_2d:topo_combo")
+                    .width(ui.available_width())
+                    .selected_text(if is_pair { pair_label } else { single_label })
+                    .show_ui(ui, |ui| {
+                        let width_m = self.draft_config.trace_bottom_width_m();
+                        if ui.selectable_label(!is_pair, single_label).clicked() && is_pair {
+                            self.draft_config.topology = SignalTopology2d::SingleEnded { width_m };
+                            topo_changed = true;
+                        }
+                        if ui.selectable_label(is_pair, pair_label).clicked() && !is_pair {
+                            self.draft_config.topology = SignalTopology2d::DifferentialPair {
+                                width_m,
+                                gap_m: (0.6 * width_m).clamp(0.15e-3, 1.5e-3),
+                            };
+                            topo_changed = true;
                         }
                     });
-                },
-            );
+            });
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                with_dirty_outline(ui, guard_toggle_dirty, |ui| {
+                    if ui.checkbox(&mut has_guard, "Coplanar guard").changed() {
+                        guard_toggled = true;
+                    }
+                });
+                ui.add_space(8.0);
+                with_dirty_outline(ui, broadside_toggle_dirty, |ui| self.broadside_checkbox(ui));
+            });
             if topo_changed {
                 self.search.sync_with_config(&self.draft_config);
             }
@@ -480,23 +476,29 @@ impl TransmissionLine2dDriver {
                 .id_salt("tline_2d:compact_layers_scroll")
                 .max_height(175.0)
                 .show(ui, |ui| {
-                    let table_resp = compact_stackup_list_ui(
-                        ui,
-                        &mut self.draft_config.stackup,
-                        &mut self.selected_layer,
-                        Some(self.draft_config.signal_layer_index),
-                    );
+                    let cfg = &mut self.draft_config;
+                    let table_resp = if cfg.broadside.is_some() {
+                        broadside_stackup_list_ui(ui, &mut cfg.stackup, &mut self.selected_layer)
+                    } else {
+                        compact_stackup_list_ui(
+                            ui,
+                            &mut cfg.stackup,
+                            &mut self.selected_layer,
+                            Some(cfg.signal_layer_index),
+                        )
+                    };
                     if let Some(new_sig) = table_resp.remapped_active_signal {
                         self.draft_config.signal_layer_index = new_sig;
                     }
                     if table_resp.changed {
+                        self.draft_config.open_broadside_air();
                         self.search.sync_with_config(&self.draft_config);
                     }
                 });
 
             // Active signal layer selector when multiple signal layers exist
             let sig_indices = self.draft_config.stackup.signal_layer_indices();
-            if sig_indices.len() > 1 {
+            if sig_indices.len() > 1 && self.draft_config.broadside.is_none() {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
                     ui.weak("Active signal:");
@@ -539,6 +541,31 @@ impl TransmissionLine2dDriver {
         });
     }
 
+    /// Turns broadside traces on and off, with the second signal layer that they need.
+    fn broadside_checkbox(&mut self, ui: &mut egui::Ui) {
+        let mut is_on = self.draft_config.broadside.is_some();
+        let mut switched = self.draft_config.clone();
+        let result = if is_on {
+            switched.disable_broadside();
+            Ok(())
+        } else {
+            switched.enable_broadside()
+        };
+        let checkbox = ui
+            .add_enabled(result.is_ok(), egui::Checkbox::new(&mut is_on, "Broadside"))
+            .on_hover_text(
+                "Traces on two signal layers that face each other. Adds the second signal layer, \
+                 and turns it into ground when switched off.",
+            );
+        if let Err(reason) = &result {
+            checkbox.on_disabled_hover_text(format!("Not possible with this stackup: {reason}."));
+        } else if checkbox.changed() {
+            self.draft_config = switched;
+            self.selected_layer = Some(self.draft_config.signal_layer_index);
+            self.search.sync_with_config(&self.draft_config);
+        }
+    }
+
     fn parameters_card_ui(
         &mut self,
         ui: &mut egui::Ui,
@@ -549,6 +576,7 @@ impl TransmissionLine2dDriver {
 
         let width_dirty = self.width_is_dirty();
         let gap_dirty = self.gap_is_dirty();
+        let broadside_dirty = self.broadside_is_dirty();
         let guard_dirty = self.guard_gap_is_dirty();
         let guard_width_dirty = self.guard_width_is_dirty();
         let trace_width_m = self.draft_config.trace_bottom_width_m();
@@ -742,6 +770,34 @@ impl TransmissionLine2dDriver {
                                 ui.add_space(6.0);
                             }
 
+                            // Offset of the lower layer (BS)
+                            if let Some(broadside) = &mut self.draft_config.broadside {
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Broadside Spacing ({})",
+                                        self.unit.label()
+                                    ))
+                                    .strong(),
+                                )
+                                .on_hover_text(
+                                    "Sideways distance from the centre of an upper trace to that of the trace below it",
+                                );
+                                let (_, bs_search) = param_length_row(
+                                    ui,
+                                    "BS",
+                                    &mut broadside.offset_m,
+                                    self.unit,
+                                    0.0..=5.0e-3,
+                                    active_search_param == Some(LineParam::BroadsideOffset),
+                                    !is_searching,
+                                    broadside_dirty,
+                                );
+                                if bs_search {
+                                    *pending_search_param = Some(LineParam::BroadsideOffset);
+                                }
+                                ui.add_space(6.0);
+                            }
+
                             // Coplanar guard gap (CS) and width (CW)
                             if let Some(guard) = &mut self.draft_config.coplanar_guard {
                                 ui.label(
@@ -796,6 +852,11 @@ impl TransmissionLine2dDriver {
                                 ))
                                 .strong(),
                             );
+                            let t_label = if self.draft_config.broadside.is_some() {
+                                format!("T{si}, T{}", si + 1)
+                            } else {
+                                format!("T{si}")
+                            };
                             if let Some(cur_t_m) = self
                                 .draft_config
                                 .stackup
@@ -811,10 +872,7 @@ impl TransmissionLine2dDriver {
                                     |ui| {
                                         ui.add_sized(
                                             [36.0, 22.0],
-                                            egui::Label::new(
-                                                egui::RichText::new(format!("T{si}"))
-                                                    .weak(),
-                                            ),
+                                            egui::Label::new(egui::RichText::new(t_label).weak()),
                                         );
                                         let mut val = self.copper_unit.from_m(cur_t_m);
                                         let input_w = ui.available_width().max(54.0);
@@ -1122,7 +1180,12 @@ impl TransmissionLine2dDriver {
         let mut row = |label: &str, value: Option<String>| {
             rows.push((label.to_owned(), value.unwrap_or_else(|| "—".to_owned())));
         };
-        row("Type", Some(if is_diff { "Differential" } else { "Single-Ended" }.to_owned()));
+        let kind = match (self.draft_config.broadside.is_some(), is_diff) {
+            (true, _) => "Broadside Differential",
+            (false, true) => "Differential",
+            (false, false) => "Single-Ended",
+        };
+        row("Type", Some(kind.to_owned()));
 
         if !is_diff {
             row("Impedance (Z0)", ohms(modes.single));
@@ -1331,7 +1394,7 @@ impl TransmissionLine2dPage {
 mod ui_tests {
     use std::time::{Duration, Instant};
 
-    use egui_kittest::{Harness, kittest::Queryable as _};
+    use egui_kittest::{Harness, kittest::{NodeT as _, Queryable as _}};
     use visualiser_ui::ui::theme;
 
     use super::*;
@@ -1371,7 +1434,7 @@ mod ui_tests {
     #[test]
     fn ui_controls_bind_to_draft_config_and_build_valid_scene() {
         let mut driver = TransmissionLine2dDriver::new();
-        driver.draft_config = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+        driver.draft_config = TransmissionLine2dConfig::default();
         let mut h = harness(driver);
         h.run();
 
@@ -1427,6 +1490,292 @@ mod ui_tests {
             .expect("masked scene builds cleanly");
     }
 
+    /// Broadside traces bring their second signal layer, and the layer list keeps both.
+    #[test]
+    fn broadside_toggle_locks_two_signal_layers() {
+        let mut h = harness(TransmissionLine2dDriver::new());
+        h.run();
+        let original = h.state().draft_config.clone();
+        assert!(h.query_by_label_contains("Broadside Spacing").is_none());
+        h.get_by_label("Broadside").click();
+        h.run();
+        let draft = |h: &Harness<'_, TransmissionLine2dDriver>| h.state().draft_config.clone();
+        let layers = draft(&h).signal_layers().unwrap();
+        assert_eq!(draft(&h).broadside, Some(crate::Broadside2d::default()));
+        assert_eq!(draft(&h).plane_below_index(), None);
+        assert!(h.query_by_label_contains("Broadside Spacing").is_some());
+        assert!(h.query_by_label("Active signal:").is_none());
+        // There is no even mode without ground
+        assert!(!draft(&h).targets().contains(&LineTarget::ZComm));
+
+        // Neither button can break the pair up, and ground goes below both layers
+        h.get_by_label("+ Signal").click_accesskit();
+        h.run();
+        let remove: Vec<_> = h.query_all_by_label("×").collect();
+        assert_eq!(remove.len(), draft(&h).stackup.layers.len());
+        remove[layers[0]].click_accesskit();
+        h.run();
+        assert_eq!(draft(&h).signal_layers().unwrap(), layers);
+        h.get_by_label("+ Ground").click_accesskit();
+        h.run();
+        assert_eq!(draft(&h).signal_layers().unwrap(), layers);
+        assert!(draft(&h).plane_below_index().is_some());
+        assert!(draft(&h).targets().contains(&LineTarget::ZComm));
+        draft(&h).build().expect("broadside scene with ground builds");
+
+        // Back to one layer
+        let mut h = harness(TransmissionLine2dDriver::new());
+        h.run();
+        for _ in 0..2 {
+            h.get_by_label("Broadside").click();
+            h.run();
+        }
+        assert_eq!(draft(&h).broadside, None);
+        assert_eq!(draft(&h).signal_layers().unwrap(), original.signal_layers().unwrap());
+        assert_eq!(draft(&h).plane_below_index(), original.plane_below_index());
+    }
+
+    type PageHarness = Harness<'static, TransmissionLine2dDriver>;
+
+    fn setup(label: &str) -> TransmissionLine2dConfig {
+        let mut setups = TransmissionLine2dConfig::presets().into_iter();
+        setups.find(|setup| setup.label == label).unwrap()
+    }
+
+    /// The page with `config` as its design.
+    fn page_with(config: TransmissionLine2dConfig) -> PageHarness {
+        let mut driver = TransmissionLine2dDriver::new();
+        driver.selected_layer = None;
+        driver.draft_config = config;
+        let mut h = harness(driver);
+        h.run();
+        h
+    }
+
+    /// The middle of every label `text` in the stackup's diagram, which is painted without widgets.
+    fn painted(h: &PageHarness, text: &str) -> Vec<egui::Pos2> {
+        fn visit(shape: &egui::Shape, text: &str, found: &mut Vec<egui::Pos2>) {
+            match shape {
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| visit(s, text, found)),
+                egui::Shape::Text(t) if t.galley.text() == text => {
+                    found.push(t.visual_bounding_rect().center());
+                }
+                _ => {}
+            }
+        }
+        // The layer list and the parameters have the same symbols. The list is above the diagram,
+        // cut off where it scrolls, and the parameters are in the next column.
+        let parameters_x = h.get_by_label("Size Unit").rect().left();
+        let list = h.get_by_label("L0:").rect();
+        let list_clip = h.output().shapes.iter().map(|clipped| clipped.clip_rect);
+        let list_bottom = list_clip
+            .filter(|clip| clip.contains(list.center()) && clip.height() < 200.0)
+            .map(|clip| clip.bottom())
+            .fold(list.bottom(), f32::max);
+        let mut found = Vec::new();
+        h.output().shapes.iter().for_each(|clipped| visit(&clipped.shape, text, &mut found));
+        found.retain(|pos| pos.x < parameters_x && pos.y > list_bottom);
+        found
+    }
+
+    fn pick(h: &mut PageHarness, from: &str, to: &str) {
+        h.get_by(|n| {
+            n.role() == egui::accesskit::Role::ComboBox && n.value().as_deref() == Some(from)
+        })
+        .click();
+        h.run();
+        h.get_by_label(to).click();
+        h.run();
+    }
+
+    /// One trace or a pair on each layer, with and without guards, all from the controls.
+    #[test]
+    fn broadside_controls_reach_every_structure() {
+        let mut h = page_with(setup("Microstrip Single"));
+        h.get_by_label("Broadside").click();
+        h.run();
+        let draft = |h: &PageHarness| h.state().draft_config.clone();
+        assert_eq!(draft(&h).stackup, setup("Microstrip Broadside Pair").stackup);
+
+        pick(&mut h, "one trace per layer", "pair on each layer");
+        assert!(draft(&h).has_pair_per_layer() && draft(&h).broadside.is_some());
+        assert!(h.query_by_label("Spacing (mm)").is_some());
+        draft(&h).build().expect("mirrored pair builds");
+
+        h.get_by_label("Coplanar guard").click();
+        h.run();
+        assert!(draft(&h).coplanar_guard.is_some() && draft(&h).broadside.is_some());
+        draft(&h).build().expect("guarded mirrored pair builds");
+
+        pick(&mut h, "pair on each layer", "one trace per layer");
+        assert!(!draft(&h).has_pair_per_layer() && draft(&h).is_coupled());
+        assert!(h.query_by_label("Spacing (mm)").is_none());
+        draft(&h).build().expect("guarded pair builds");
+
+        // The guards and the traces stay when broadside is switched off
+        h.get_by_label("Broadside").click();
+        h.run();
+        assert!(draft(&h).broadside.is_none() && draft(&h).coplanar_guard.is_some());
+        assert!(!draft(&h).is_coupled());
+        pick(&mut h, "single-ended", "differential");
+        draft(&h).build().expect("guarded pair on one layer builds");
+    }
+
+    /// The field changes the design and the diagram.
+    #[test]
+    fn broadside_spacing_is_edited_and_drawn() {
+        let mut h = page_with(setup("Microstrip Broadside Mirrored Pair"));
+        assert_eq!((painted(&h, "BS = 0").len(), painted(&h, "BS").len()), (1, 0));
+        for label in ["T0", "T1", "H0", "H1", "H2"] {
+            assert_eq!(painted(&h, label).len(), 1, "{label}");
+        }
+
+        let field = |h: &PageHarness| {
+            let label = h.get_by_label("Broadside Spacing (mm)").rect();
+            let is_below = |r: egui::Rect| {
+                (0.0..30.0).contains(&(r.top() - label.bottom())) && label.x_range().intersects(r.x_range())
+            };
+            h.get_all_by_role(egui::accesskit::Role::SpinButton)
+                .map(|n| n.rect())
+                .find(|rect| is_below(*rect))
+                .expect("a field for BS")
+        };
+        let click = |h: &mut PageHarness, pos: egui::Pos2| {
+            h.hover_at(pos);
+            h.drag_at(pos);
+            h.drop_at(pos);
+            h.run();
+        };
+        let pos = field(&h).center();
+        click(&mut h, pos);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Text("0.3".to_owned()));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        let offset_m = h.state().draft_config.broadside.unwrap().offset_m;
+        assert!((offset_m - 0.3e-3).abs() < 1e-9, "{offset_m}");
+        assert!(h.state().is_dirty());
+
+        // The label is between the layers
+        let y = |text: &str| painted(&h, text)[0].y;
+        assert!(y("T0") < y("BS") && y("BS") < y("T1"));
+        assert!(painted(&h, "BS = 0").is_empty());
+
+        // With values instead of symbols
+        h.state_mut().show_numeric_diagram = true;
+        h.run();
+        assert_eq!(painted(&h, "0.30 mm").len(), 1);
+
+        // The button beside it searches for the offset
+        let mut pos = field(&h).right_center();
+        pos.x += 20.0;
+        click(&mut h, pos);
+        assert_eq!(h.state().search.searched_param(), Some(LineParam::BroadsideOffset));
+    }
+
+    /// What is locked while broadside is on, with the stackup's rows in view.
+    #[test]
+    fn broadside_stackup_rows_are_locked() {
+        use egui::accesskit::Role;
+
+        let row_combos = |h: &PageHarness, value: &str| {
+            h.get_all_by_role(Role::ComboBox).filter(|n| n.value().as_deref() == Some(value)).count()
+        };
+        let mut h = page_with(setup("Stripline Single"));
+        assert_eq!((row_combos(&h, "Signal"), row_combos(&h, "Ground")), (1, 2));
+        assert!(!h.get_by_label("+ Signal").accesskit_node().is_disabled());
+
+        h.get_by_label("Broadside").click();
+        h.run();
+        assert_eq!((row_combos(&h, "Signal"), row_combos(&h, "Ground")), (0, 0));
+        assert!(h.get_by_label("+ Signal").accesskit_node().is_disabled());
+        assert!(!h.get_by_label("+ Ground").accesskit_node().is_disabled());
+        let layers = h.state().draft_config.signal_layers().unwrap();
+        for (i, remove) in h.get_all_by_label("×").enumerate() {
+            if layers.contains(&i) {
+                assert!(remove.accesskit_node().is_disabled(), "L{i}");
+            }
+        }
+        // The planes can go, and the model then gets air in their place
+        h.get_all_by_label("×").next().unwrap().click_accesskit();
+        h.run();
+        let draft = &h.state().draft_config;
+        assert_eq!(draft.plane_above_index(), None);
+        assert!(draft.air_above_m >= draft.side_margin_m);
+        draft.build().expect("broadside line with one plane builds");
+
+        h.get_by_label("Broadside").click();
+        h.run();
+        assert!(!h.get_by_label("+ Signal").accesskit_node().is_disabled());
+    }
+
+    #[test]
+    fn broadside_checkbox_says_why_it_is_disabled() {
+        let shielded = TransmissionLine2dConfig {
+            stackup: pcb_stackup::PcbStackup::standard_4layer(0.2e-3, 4.2, 0.8e-3, 4.4, 0.035e-3),
+            ..Default::default()
+        };
+        let mut h = page_with(shielded.clone());
+        let checkbox = h.get_by_label("Broadside");
+        assert!(checkbox.accesskit_node().is_disabled());
+        checkbox.hover();
+        h.run_steps(40);
+        assert!(h.query_by_label_contains("no ground between them").is_some());
+        h.get_by_label("Broadside").click();
+        h.run();
+        assert_eq!(h.state().draft_config, shielded);
+    }
+
+    /// Solves from the button, and shows what the line has: no even mode without ground.
+    #[test]
+    fn broadside_results_are_shown() {
+        for (label, missing) in [("Microstrip Broadside Pair", 4), ("Stripline Broadside Pair", 0)] {
+            let mut h = page_with(setup(label));
+            let is_calculate = |n: &egui_kittest::kittest::AccessKitNode<'_>| {
+                n.role() == egui::accesskit::Role::Button
+                    && n.label().is_some_and(|l| l.contains("Calculate"))
+            };
+            h.get_by(is_calculate).click();
+            h.run_steps(4);
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while h.state().results.is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(15));
+                h.step();
+            }
+            h.run();
+            assert!(!h.state().is_dirty() && h.state().last_error.is_none());
+            assert!(h.query_by_label("Broadside Differential").is_some());
+            assert_eq!(h.query_all_by_label("—").count(), missing, "{label}");
+            let results = h.state().results.as_ref().unwrap();
+            assert!(results.mesh.warnings.is_empty(), "{:?}", results.mesh.warnings);
+            let z_diff = results.modes().differential().unwrap().z0_ohms;
+            assert!(h.query_by_label(&format!("{z_diff:.2} Ω")).is_some());
+        }
+    }
+
+    /// Each setup of the picker can be switched off and on again, and is drawn with both layers.
+    #[test]
+    fn broadside_setups_load_and_toggle() {
+        let setups = TransmissionLine2dConfig::presets();
+        let broadside: Vec<_> = setups.into_iter().filter(|s| s.broadside.is_some()).collect();
+        assert_eq!(broadside.len(), 8);
+        for setup in broadside {
+            let mut h = page_with(setup.clone());
+            assert_eq!((painted(&h, "T1").len(), painted(&h, "BS = 0").len()), (1, 1));
+            h.get_by_label("Broadside").click();
+            h.run();
+            let off = h.state().draft_config.clone();
+            assert_eq!((off.broadside, &off.topology), (None, &setup.topology));
+            off.build().unwrap_or_else(|e| panic!("{}: {e}", setup.label));
+            assert!(painted(&h, "T1").is_empty() && painted(&h, "BS = 0").is_empty());
+            h.get_by_label("Broadside").click();
+            h.run();
+            let on = &h.state().draft_config;
+            assert_eq!(on.broadside, setup.broadside);
+            on.build().unwrap_or_else(|e| panic!("{}: {e}", setup.label));
+        }
+    }
+
     /// Picking a setup replaces the whole design and solves it.
     #[test]
     fn setup_picker_filters_and_loads_a_setup() {
@@ -1434,7 +1783,7 @@ mod ui_tests {
         h.run();
         h.get_by_label("Microstrip Single").click();
         h.run();
-        for setup in TransmissionLine2dConfig::common_setups() {
+        for setup in TransmissionLine2dConfig::presets() {
             assert!(h.query_all_by_label(&setup.label).next().is_some(), "{}", setup.label);
         }
         // The search box has the focus
@@ -1447,7 +1796,7 @@ mod ui_tests {
         h.get_by_label("Stripline Coplanar Differential").click();
         h.run_steps(4);
         let picked = &h.state().draft_config;
-        assert!(TransmissionLine2dConfig::common_setups().contains(picked));
+        assert!(TransmissionLine2dConfig::presets().contains(picked));
         assert_eq!(picked.label, "Stripline Coplanar Differential");
         assert!(h.state().runner.is_some() || h.state().results.is_some());
         assert!(h.query_by_label("Microstrip Coplanar Differential").is_none(), "still open");
@@ -1498,7 +1847,7 @@ mod ui_tests {
     #[test]
     fn search_button_tunes_the_draft_to_the_target() {
         let mut driver = TransmissionLine2dDriver::new();
-        driver.draft_config = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+        driver.draft_config = TransmissionLine2dConfig::default();
         driver.draft_config.resolution_m = 0.06e-3;
         driver.search.form.target_value = 60.0;
         driver.sub_tab = PageSubTab::Search;
