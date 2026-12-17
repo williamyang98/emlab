@@ -23,12 +23,61 @@ pub enum SignalTopology2d {
 }
 
 /// Coplanar ground flood (GCPW) or finite-width guard traces on both sides of the signal trace(s).
+///
+/// Their sides have the slope of the signal trace's ([`TransmissionLine2dConfig::trace_etch`]).
+/// They are held at ground, as if stitched to the plane below all along the line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoplanarGuard2d {
-    /// Edge-to-edge clearance between the outermost signal trace and each guard trace (metres).
+    /// Clearance between the outermost signal trace and each guard trace, at the bottom of the
+    /// copper (metres).
     pub gap_m: f64,
-    /// Width of each guard trace (`None` = flood to the board edges, i.e. GCPW).
+    /// Width of each guard trace at its bottom (`None` = flood to the board edges, i.e. GCPW).
     pub guard_width_m: Option<f64>,
+}
+
+/// One piece of copper on the signal layer: a trace or a guard.
+struct LayerCopper {
+    name: &'static str,
+    is_guard: bool,
+    /// Left and right edge at the bottom of the copper.
+    x: [f64; 2],
+    /// How far the left and right side lean inwards from the bottom of the copper to its top.
+    lean: [f64; 2],
+}
+
+impl LayerCopper {
+    /// The cross-section between `y_lo` and `y_hi`, or a sheet if they are equal.
+    fn shape(&self, y_lo: f64, y_hi: f64) -> Shape2d {
+        let [x0, x1] = self.x;
+        if y_hi - y_lo <= 1e-12 {
+            Shape2d::segment([x0, y_lo], [x1, y_lo])
+        } else {
+            Self::sloped(self.x, [x0 + self.lean[0], x1 - self.lean[1]], y_lo, y_hi)
+        }
+    }
+
+    /// The solder mask over copper between `y_lo` and `y_hi`: `h` thick on top and, measured along
+    /// the board, on the sides, which keep the copper's slope. It ends at `±x_max`.
+    fn mask_shape(&self, y_lo: f64, y_hi: f64, h: f64, x_max: f64) -> Shape2d {
+        let bottom = [self.x[0] - h, self.x[1] + h];
+        // Never narrower than the top of the copper, however flat the slope
+        let lean = self.lean.map(|l| (l * (y_hi - y_lo + h) / (y_hi - y_lo)).min(l + h));
+        let top = [bottom[0] + lean[0], bottom[1] - lean[1]];
+        let clip = |x: [f64; 2]| x.map(|x| x.clamp(-x_max, x_max));
+        Self::sloped(clip(bottom), clip(top), y_lo, y_hi + h)
+    }
+
+    fn sloped(bottom: [f64; 2], top: [f64; 2], y_lo: f64, y_hi: f64) -> Shape2d {
+        if bottom == top {
+            return Shape2d::rect([bottom[0], y_lo], [bottom[1], y_hi]);
+        }
+        Shape2d::polygon(vec![
+            [bottom[0], y_lo],
+            [bottom[1], y_lo],
+            [top[1], y_hi],
+            [top[0], y_hi],
+        ])
+    }
 }
 
 /// Shifted `y` levels for the active signal layer and its reference plane(s).
@@ -66,7 +115,7 @@ pub enum TraceEtch {
     /// Physically invariant when sweeping trace width `W` or copper thickness `T`:
     /// `W_top = W_bot - 2 * T / tan(angle_deg)`.
     AngleDeg(f64),
-    /// Polar-style explicit upper (top) trace width `W2` in metres (`W2 == W1` = rectangular).
+    /// Explicit upper (top) trace width `W0` in metres (`W0 == W` = rectangular).
     TopWidthM(f64),
 }
 
@@ -403,7 +452,7 @@ impl TransmissionLine2dConfig {
             .map_or(0.0, |l| l.thickness_m)
     }
 
-    /// Returns the base (bottom) trace width `W1` in metres.
+    /// Returns the base (bottom) trace width `W` in metres.
     pub fn trace_bottom_width_m(&self) -> f64 {
         match self.topology {
             SignalTopology2d::SingleEnded { width_m }
@@ -411,10 +460,26 @@ impl TransmissionLine2dConfig {
         }
     }
 
-    /// Returns the resolved upper (top) trace width `W2` in metres after etching.
+    /// Returns the resolved upper (top) trace width `W0` in metres after etching.
     pub fn trace_top_width_m(&self) -> f64 {
         self.trace_etch
             .top_width_m(self.trace_bottom_width_m(), self.signal_thickness_m())
+    }
+
+    /// How far each side of the trace leans inwards from its bottom to its top (metres). The guards
+    /// are etched with the trace, so their sides lean as far.
+    pub fn side_lean_m(&self) -> f64 {
+        let (w, t) = (self.trace_bottom_width_m(), self.signal_thickness_m());
+        if self.trace_etch.is_rectangular(w, t) {
+            0.0
+        } else {
+            0.5 * (w - self.trace_etch.top_width_m(w, t))
+        }
+    }
+
+    /// Width of each guard at the top of the copper, or `None` without guards of a finite width.
+    pub fn guard_top_width_m(&self) -> Option<f64> {
+        Some(self.coplanar_guard?.guard_width_m? - 2.0 * self.side_lean_m())
     }
 
     /// Returns the resolved sidewall etch angle in degrees (`90°` = rectangular).
@@ -465,11 +530,11 @@ impl TransmissionLine2dConfig {
             }
             TraceEtch::TopWidthM(w_top) => {
                 if !w_top.is_finite() || w_top <= 0.0 {
-                    return Err(format!("top trace width W2 must be > 0 (got {w_top})"));
+                    return Err(format!("top trace width W0 must be > 0 (got {w_top})"));
                 }
                 if w_top > w_bot * (1.0 + 1e-6) {
                     return Err(format!(
-                        "top trace width W2 ({:.3} mm) must be ≤ bottom width W1 ({:.3} mm)",
+                        "top trace width W0 ({:.3} mm) must be ≤ bottom width W ({:.3} mm)",
                         w_top * 1e3,
                         w_bot * 1e3
                     ));
@@ -484,6 +549,22 @@ impl TransmissionLine2dConfig {
                 && (!w.is_finite() || w <= 0.0)
             {
                 return Err(format!("guard width must be > 0 (got {w})"));
+            }
+            if let Some(w_top) = self.guard_top_width_m()
+                && w_top <= 1e-9
+            {
+                return Err(format!(
+                    "guards are too narrow for their slope: each side leans in by {:.3} mm, so they \
+                     must be wider than {:.3} mm",
+                    self.side_lean_m() * 1e3,
+                    2.0 * self.side_lean_m() * 1e3
+                ));
+            }
+            if guard.guard_width_m.is_none()
+                && self.side_lean_m() > 0.0
+                && self.side_margin_m <= self.side_lean_m()
+            {
+                return Err("side_margin_m must be wider than the slope of the guards".to_owned());
             }
         }
         if !self.resolution_m.is_finite() || self.resolution_m <= 0.0 {
@@ -576,6 +657,43 @@ impl TransmissionLine2dConfig {
         }
     }
 
+    /// The traces and guards, in a model that reaches to `±board_half_x`.
+    fn layer_copper(&self, board_half_x: f64) -> Vec<LayerCopper> {
+        let lean = self.side_lean_m();
+        let trace = |name, x_center: f64, width_m: f64| LayerCopper {
+            name,
+            is_guard: false,
+            x: [x_center - 0.5 * width_m, x_center + 0.5 * width_m],
+            lean: [lean; 2],
+        };
+        let (mut copper, signal_half) = match self.topology {
+            SignalTopology2d::SingleEnded { width_m } => {
+                (vec![trace("trace", 0.0, width_m)], 0.5 * width_m)
+            }
+            SignalTopology2d::DifferentialPair { width_m, gap_m } => {
+                let xc = 0.5 * (gap_m + width_m);
+                (
+                    vec![trace("trace_p", -xc, width_m), trace("trace_n", xc, width_m)],
+                    0.5 * gap_m + width_m,
+                )
+            }
+        };
+        if let Some(guard) = self.coplanar_guard {
+            let inner = signal_half + guard.gap_m;
+            // A flood goes on past the model, so it has no outer side that could lean
+            let (outer, outer_lean) = match guard.guard_width_m {
+                Some(w) => (inner + w, lean),
+                None => (board_half_x, 0.0),
+            };
+            if outer > inner {
+                let guard = |name, x, lean| LayerCopper { name, is_guard: true, x, lean };
+                copper.push(guard("guard_left", [-outer, -inner], [outer_lean, lean]));
+                copper.push(guard("guard_right", [inner, outer], [lean, outer_lean]));
+            }
+        }
+        copper
+    }
+
     /// Half-width of the active conductor ensemble (signal traces + optional guards).
     fn conductor_half_width(&self) -> f64 {
         let sig_half = match self.topology {
@@ -601,6 +719,7 @@ impl TransmissionLine2dConfig {
         let levels = self.stack_y_levels()?;
 
         let board_half_x = self.conductor_half_width() + self.side_margin_m;
+        let copper = self.layer_copper(board_half_x);
         let mut scene = ContinuousScene2d::cartesian();
 
         let gnd = scene.add_net("gnd");
@@ -613,7 +732,7 @@ impl TransmissionLine2dConfig {
 
         // 1. Dielectric layers across the board width (including prepreg/resin filling buried
         //    copper signal layers when a dielectric layer sits directly above the signal layer,
-        //    and conformal tapered soldermask draping over surface signal traces).
+        //    and conformal soldermask draping over surface signal traces and guards).
         let mut diel_stripe = 0usize;
         let t_cu = levels.y_sig_hi - levels.y_sig_lo;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
@@ -639,61 +758,13 @@ impl TransmissionLine2dConfig {
                         );
                         scene.label(id, layer.name.clone());
                     }
-                    // Conformal hood over each signal trace, matching the copper etch taper
-                    let w_bot = self.trace_bottom_width_m();
-                    let w_top = self.trace_etch.top_width_m(w_bot, t_cu);
-                    let w_hood_bot = w_bot + 2.0 * h_mask;
-                    let w_hood_top = if self.trace_etch.is_rectangular(w_bot, t_cu) {
-                        w_hood_bot
-                    } else {
-                        let slope_inv = (0.5 * (w_bot - w_top)) / t_cu;
-                        (w_hood_bot - 2.0 * (t_cu + h_mask) * slope_inv).max(w_top)
-                    };
-                    let trace_centers: Vec<f64> = match self.topology {
-                        SignalTopology2d::SingleEnded { .. } => vec![0.0],
-                        SignalTopology2d::DifferentialPair { width_m, gap_m } => {
-                            let xc = 0.5 * (gap_m + width_m);
-                            vec![-xc, xc]
-                        }
-                    };
-                    for xc in trace_centers {
-                        let hood = if (w_hood_bot - w_hood_top).abs() <= 1e-9 {
-                            Shape2d::rect(
-                                [xc - 0.5 * w_hood_bot, levels.y_sig_lo],
-                                [xc + 0.5 * w_hood_bot, y1],
-                            )
-                        } else {
-                            Shape2d::trapezoid(xc, levels.y_sig_lo, y1, w_hood_bot, w_hood_top)
-                        };
-                        let id = scene.add_dielectric(mat.clone(), hood);
-                        scene.label(id, format!("{}_hood", layer.name));
-                    }
-                    // Conformal coat over optional coplanar guard pours
-                    if let Some(guard) = self.coplanar_guard {
-                        let sig_outer = match self.topology {
-                            SignalTopology2d::SingleEnded { width_m } => 0.5 * width_m,
-                            SignalTopology2d::DifferentialPair { width_m, gap_m } => {
-                                0.5 * gap_m + width_m
-                            }
-                        };
-                        let g_inner = sig_outer + guard.gap_m;
-                        let g_outer = match guard.guard_width_m {
-                            Some(w) => (g_inner + w).min(board_half_x),
-                            None => board_half_x,
-                        };
-                        if g_outer > g_inner {
-                            for sign in [-1.0_f64, 1.0_f64] {
-                                let x0 = ((sign * g_inner).min(sign * g_outer) - h_mask)
-                                    .max(-board_half_x);
-                                let x1 = ((sign * g_inner).max(sign * g_outer) + h_mask)
-                                    .min(board_half_x);
-                                let id = scene.add_dielectric(
-                                    mat.clone(),
-                                    Shape2d::rect([x0, levels.y_sig_lo], [x1, y1]),
-                                );
-                                scene.label(id, format!("{}_guard_hood", layer.name));
-                            }
-                        }
+                    // The coat over each trace and guard
+                    for piece in &copper {
+                        let shape =
+                            piece.mask_shape(levels.y_sig_lo, levels.y_sig_hi, h_mask, board_half_x);
+                        let id = scene.add_dielectric(mat.clone(), shape);
+                        let part = if piece.is_guard { "guard_hood" } else { "hood" };
+                        scene.label(id, format!("{}_{part}", layer.name));
                     }
                     continue;
                 }
@@ -726,65 +797,13 @@ impl TransmissionLine2dConfig {
             }
         }
 
-        // 3. Signal trace(s) on the active signal layer (trapezoid when etched and thickness > 0)
-        let y_lo = levels.y_sig_lo;
-        let y_hi = levels.y_sig_hi;
-        let t_cu = y_hi - y_lo;
-        let make_trace_shape = |x_center: f64, w_bottom: f64| -> Shape2d {
-            if t_cu.abs() <= 1e-12 {
-                Shape2d::segment(
-                    [x_center - 0.5 * w_bottom, y_lo],
-                    [x_center + 0.5 * w_bottom, y_lo],
-                )
-            } else if self.trace_etch.is_rectangular(w_bottom, t_cu) {
-                Shape2d::rect(
-                    [x_center - 0.5 * w_bottom, y_lo],
-                    [x_center + 0.5 * w_bottom, y_hi],
-                )
-            } else {
-                let w_top = self.trace_etch.top_width_m(w_bottom, t_cu);
-                Shape2d::trapezoid(x_center, y_lo, y_hi, w_bottom, w_top)
-            }
-        };
-
-        match self.topology {
-            SignalTopology2d::SingleEnded { width_m } => {
-                let id = scene.add_conductor(sig_nets[0], make_trace_shape(0.0, width_m));
-                scene.label(id, "trace");
-            }
-            SignalTopology2d::DifferentialPair { width_m, gap_m } => {
-                let xc = 0.5 * (gap_m + width_m);
-                let id_p = scene.add_conductor(sig_nets[0], make_trace_shape(-xc, width_m));
-                let id_n = scene.add_conductor(sig_nets[1], make_trace_shape(xc, width_m));
-                scene.label(id_p, "trace_p");
-                scene.label(id_n, "trace_n");
-            }
-        }
-
-        // 4. Optional coplanar ground / guard traces tied to `gnd`
-        if let Some(guard) = self.coplanar_guard {
-            let sig_outer = match self.topology {
-                SignalTopology2d::SingleEnded { width_m } => 0.5 * width_m,
-                SignalTopology2d::DifferentialPair { width_m, gap_m } => 0.5 * gap_m + width_m,
-            };
-            let g_inner = sig_outer + guard.gap_m;
-            let g_outer = match guard.guard_width_m {
-                Some(w) => (g_inner + w).min(board_half_x),
-                None => board_half_x,
-            };
-            if g_outer > g_inner {
-                for (sign, name) in [(-1.0_f64, "guard_left"), (1.0_f64, "guard_right")] {
-                    let x0 = (sign * g_inner).min(sign * g_outer);
-                    let x1 = (sign * g_inner).max(sign * g_outer);
-                    let shape = if (y_hi - y_lo).abs() <= 1e-12 {
-                        Shape2d::segment([x0, y_lo], [x1, y_lo])
-                    } else {
-                        Shape2d::rect([x0, y_lo], [x1, y_hi])
-                    };
-                    let id = scene.add_conductor(gnd, shape);
-                    scene.label(id, name);
-                }
-            }
+        // 3. Signal trace(s) and coplanar guards on the active signal layer
+        let mut signals = sig_nets.into_iter();
+        for piece in &copper {
+            let net = if piece.is_guard { gnd } else { signals.next().expect("a net per trace") };
+            let shape = piece.shape(levels.y_sig_lo, levels.y_sig_hi);
+            let id = scene.add_conductor(net, shape);
+            scene.label(id, piece.name);
         }
 
         Ok(scene)

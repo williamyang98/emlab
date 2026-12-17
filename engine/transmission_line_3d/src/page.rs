@@ -1041,7 +1041,7 @@ impl TransmissionLine3dDriver {
                                             ui.add_space(6.0);
                                         }
 
-                                        // Coplanar Guard Gap (G) & Via Spacing when enabled
+                                        // Coplanar Guard Gap (CS) & Via Spacing when enabled
                                         if let Some(guard) = &mut self.draft_config.coplanar_guard {
                                             ui.label(
                                                 egui::RichText::new(format!(
@@ -1052,7 +1052,7 @@ impl TransmissionLine3dDriver {
                                             );
                                             let (_, g_search) = param_length_row(
                                                 ui,
-                                                "G",
+                                                "CS",
                                                 &mut guard.gap_m,
                                                 self.unit,
                                                 0.05e-3..=4.0e-3,

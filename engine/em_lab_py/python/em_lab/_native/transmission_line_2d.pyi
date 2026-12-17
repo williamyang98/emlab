@@ -19,11 +19,11 @@ from .rf_math import (
 
 
 class CoplanarGuard2d:
-    """Ground copper on the signal layer, on both sides of the trace or pair."""
+    """Copper on the signal layer held at ground, on both sides of the trace or pair."""
 
     def __new__(cls, gap_m: float, guard_width_m: float | None = None) -> CoplanarGuard2d:
         """`gap_m` away from the signal, and `guard_width_m` wide or (`None`) to the board's
-        edge."""
+        edge, both at the bottom of the copper. The sides slope like the trace's."""
     @property
     def gap_m(self) -> float: ...
     @property

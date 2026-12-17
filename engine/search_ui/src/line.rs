@@ -25,7 +25,7 @@ pub fn line_param_label(param: LineParam, stackup: &PcbStackup) -> String {
     match param {
         LineParam::TraceWidth => "Trace width W".to_owned(),
         LineParam::PairGap => "Pair gap S".to_owned(),
-        LineParam::GuardGap => "Coplanar guard gap G".to_owned(),
+        LineParam::GuardGap => "Coplanar guard gap CS".to_owned(),
         LineParam::LayerThickness(i) => format!("{} thickness", layer(i)),
         LineParam::LayerEpsilonR(i) => format!("{} εr", layer(i)),
     }

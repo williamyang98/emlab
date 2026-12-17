@@ -149,8 +149,9 @@ pub struct DiagramOverlay {
     pub signal_layer: Option<usize>,
     /// Trace widths in metres (1 for single-ended, 2 for differential pair).
     pub trace_widths_m: Vec<f64>,
-    /// Optional upper (top) trace widths in metres for etched trapezoidal traces (`W2`).
-    /// When empty or equal to `trace_widths_m[i]`, traces are drawn as rectangles.
+    /// Optional upper (top) trace widths in metres for etched trapezoidal traces (`W0`).
+    /// When empty or equal to `trace_widths_m[i]`, traces are drawn as rectangles. Guards get the
+    /// same slope.
     pub trace_top_widths_m: Vec<f64>,
     /// Edge-to-edge gap between traces (when `trace_widths_m.len() >= 2`).
     pub pair_gap_m: Option<f64>,
@@ -881,7 +882,7 @@ pub fn stackup_diagram_ui(
         return;
     }
 
-    // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask / W2
+    // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask / W0
     let has_taper = overlay
         .trace_widths_m
         .iter()
@@ -1083,63 +1084,26 @@ pub fn stackup_diagram_ui(
                 }
                 CopperRole::Signal => {
                     // If a SolderMask sits directly adjacent (above or below) this signal layer,
-                    // flow the mask around the conductors and draw conformal caps (tapered to
-                    // match etched trapezoidal traces, or rectangular otherwise).
+                    // coat the board and every trace and guard with it.
                     if let Some(m_idx) = conformal_mask_idx {
-                        painter.rect_filled(*rect, 0.0, mask_fill);
-                        if let Some(layout) = &sig_layout {
-                            let (cap_y0, cap_y1) = if mask_is_above {
-                                (layer_rects[m_idx].top(), rect.top())
+                        // On the bare board the mask is as thick as on the copper
+                        let cap = layer_rects[m_idx];
+                        let base_h = cap.height().min(rect.height());
+                        let base = if mask_is_above {
+                            rect.with_min_y(rect.bottom() - base_h)
+                        } else {
+                            rect.with_max_y(rect.top() + base_h)
+                        };
+                        painter.rect_filled(base, 0.0, mask_fill);
+                        for piece in sig_layout.iter().flat_map(|l| &l.copper) {
+                            let pts = if mask_is_above {
+                                piece.mask_outline(*rect, cap.top(), board_rect.x_range())
                             } else {
-                                (rect.bottom(), layer_rects[m_idx].bottom())
+                                let x = piece.x.map(|x| x.clamp(board_rect.left(), board_rect.right()));
+                                let r = Rect::from_x_y_ranges(x[0]..=x[1], rect.top()..=cap.bottom());
+                                vec![r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()]
                             };
-                            for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
-                                let w_bot_m = overlay
-                                    .trace_widths_m
-                                    .get(t_idx)
-                                    .copied()
-                                    .unwrap_or(1.0e-3);
-                                let w_top_m = overlay
-                                    .trace_top_widths_m
-                                    .get(t_idx)
-                                    .copied()
-                                    .unwrap_or(w_bot_m);
-                                let (tx0, tx1, is_tapered) =
-                                    trace_top_span_px(x0, x1, w_bot_m, w_top_m);
-                                if is_tapered {
-                                    let pts = if mask_is_above {
-                                        vec![
-                                            Pos2::new(tx0, cap_y0),
-                                            Pos2::new(tx1, cap_y0),
-                                            Pos2::new(x1, cap_y1),
-                                            Pos2::new(x0, cap_y1),
-                                        ]
-                                    } else {
-                                        vec![
-                                            Pos2::new(x0, cap_y0),
-                                            Pos2::new(x1, cap_y0),
-                                            Pos2::new(tx1, cap_y1),
-                                            Pos2::new(tx0, cap_y1),
-                                        ]
-                                    };
-                                    painter.add(Shape::convex_polygon(pts, mask_fill, Stroke::NONE));
-                                } else {
-                                    let cap = Rect::from_min_max(
-                                        Pos2::new(x0, cap_y0),
-                                        Pos2::new(x1, cap_y1),
-                                    );
-                                    painter.rect_filled(cap, 0.0, mask_fill);
-                                }
-                            }
-                            if let Some([g_left, g_right]) = layout.guards {
-                                for (x0, x1) in [g_left, g_right] {
-                                    let cap = Rect::from_min_max(
-                                        Pos2::new(x0, cap_y0),
-                                        Pos2::new(x1, cap_y1),
-                                    );
-                                    painter.rect_filled(cap, 0.0, mask_fill);
-                                }
-                            }
+                            painter.add(Shape::convex_polygon(pts, mask_fill, Stroke::NONE));
                         }
                         if let Some(di) = stackup.dielectric_symbol_index(m_idx) {
                             let mask_er = stackup.layers[m_idx].epsilon_r().unwrap_or(3.5);
@@ -1148,8 +1112,14 @@ pub fn stackup_diagram_ui(
                             } else {
                                 format!("ER{di}")
                             };
+                            // A flood covers the mask on the board, but not the mask on itself
+                            let covered = sig_layout
+                                .iter()
+                                .flat_map(|l| &l.copper)
+                                .any(|c| c.x[0] < rect.left() + 40.0);
+                            let y = if covered { cap.center().y } else { base.center().y };
                             painter.text(
-                                Pos2::new(rect.left() + 8.0, rect.center().y),
+                                Pos2::new(rect.left() + 8.0, y),
                                 Align2::LEFT_CENTER,
                                 er_text,
                                 FontId::proportional(13.0),
@@ -1183,67 +1153,26 @@ pub fn stackup_diagram_ui(
 
                     // Draw coplanar guards & active signal traces
                     if is_active_sig && let Some(layout) = &sig_layout {
-                        if let Some([g_left, g_right]) = layout.guards {
-                            for (x0, x1) in [g_left, g_right] {
-                                let gr = Rect::from_min_max(
-                                    Pos2::new(x0, rect.top()),
-                                    Pos2::new(x1, rect.bottom()),
-                                );
-                                painter.rect_filled(gr, 0.0, cu_fill);
-                                painter.rect_stroke(
-                                    gr,
-                                    0.0,
-                                    Stroke::new(1.0, cu_stroke),
-                                    StrokeKind::Inside,
-                                );
-                            }
+                        for piece in &layout.copper {
+                            painter.add(Shape::convex_polygon(
+                                piece.outline(*rect),
+                                cu_fill,
+                                Stroke::new(1.2, cu_stroke),
+                            ));
                         }
-                        for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
-                            let w_bot_m = overlay
-                                .trace_widths_m
-                                .get(t_idx)
-                                .copied()
-                                .unwrap_or(1.0e-3);
-                            let w_top_m = overlay
-                                .trace_top_widths_m
-                                .get(t_idx)
-                                .copied()
-                                .unwrap_or(w_bot_m);
-                            let (tx0, tx1, is_tapered) =
-                                trace_top_span_px(x0, x1, w_bot_m, w_top_m);
-                            let tr = Rect::from_min_max(
-                                Pos2::new(x0, rect.top()),
-                                Pos2::new(x1, rect.bottom()),
-                            );
-                            if is_tapered {
-                                painter.add(Shape::convex_polygon(
-                                    vec![
-                                        Pos2::new(tx0, rect.top()),
-                                        Pos2::new(tx1, rect.top()),
-                                        Pos2::new(x1, rect.bottom()),
-                                        Pos2::new(x0, rect.bottom()),
-                                    ],
-                                    cu_fill,
-                                    Stroke::new(1.2, cu_stroke),
-                                ));
-                            } else {
-                                painter.rect_filled(tr, 0.0, cu_fill);
-                                painter.rect_stroke(
-                                    tr,
-                                    0.0,
-                                    Stroke::new(1.2, cu_stroke),
-                                    StrokeKind::Inside,
-                                );
-                            }
-                            if let Some(Some(pol)) = overlay.trace_polarities.get(t_idx)
+                        for (trace, polarity) in layout.traces().zip(&overlay.trace_polarities) {
+                            let [tx0, tx1] = trace.top_x();
+                            let center =
+                                Pos2::new(0.5 * (trace.x[0] + trace.x[1]), rect.center().y);
+                            if let Some(polarity) = polarity
                                 && (tx1 - tx0) >= 18.0
-                                && tr.height() >= 16.0
+                                && rect.height() >= 16.0
                             {
                                 draw_polarity_badge(
                                     &painter,
-                                    tr.center(),
-                                    (tr.height() * 0.34).clamp(6.0, 10.5),
-                                    *pol,
+                                    center,
+                                    (rect.height() * 0.34).clamp(6.0, 10.5),
+                                    *polarity,
                                     Color32::from_rgb(24, 20, 10),
                                 );
                             }
@@ -1324,10 +1253,10 @@ pub fn stackup_diagram_ui(
 
         // Dashed horizontal extension lines at top & bottom of this layer
         let ext_right = if Some(idx) == conformal_mask_idx {
-            // Extend to top of first trace hood
+            // Extend to the mask on the leftmost copper
             sig_layout
                 .as_ref()
-                .and_then(|l| l.traces.first().map(|t| t.0))
+                .and_then(|l| l.copper.iter().map(|c| c.top_x()[0]).reduce(f32::min))
                 .unwrap_or(board_rect.left())
         } else {
             board_rect.left()
@@ -1338,96 +1267,66 @@ pub fn stackup_diagram_ui(
         draw_v_arrow_dimension(&painter, dim_x, rect.top(), rect.bottom(), &label, ink);
     }
 
-    // 4. Trace width W, pair spacing S, and guard gap G arrows directly below the signal trace(s)
+    // 4. Widths at the bottom (W, CW) and gaps (S, CS) below the copper, widths at the top (W0, CW0)
+    //    above it
     if let (Some(sig_idx), Some(layout)) = (overlay.signal_layer, &sig_layout)
         && sig_idx < layer_rects.len()
     {
         let sig_rect = layer_rects[sig_idx];
         let arrow_y = sig_rect.bottom() + 9.0;
+        let top_y = match conformal_mask_idx {
+            Some(m_idx) if mask_is_above => layer_rects[m_idx].top(),
+            _ => sig_rect.top(),
+        };
+        let top_arrow_y = top_y - 9.0;
         let dim_col = if dark {
             Color32::from_rgb(240, 244, 248)
         } else {
             Color32::from_rgb(16, 20, 26)
         };
+        // Values are wider than most gaps, so those get a row of their own
+        let gap_arrow_y = if overlay.show_numeric_values { arrow_y + 20.0 } else { arrow_y };
+        let drop_col = dim_col.gamma_multiply(0.5);
+        let text = |symbol: &str, value_m: f64| {
+            if overlay.show_numeric_values { unit.format(value_m) } else { symbol.to_owned() }
+        };
 
-        for (t_idx, &(x0, x1)) in layout.traces.iter().enumerate() {
-            let w_m = overlay
-                .trace_widths_m
-                .get(t_idx)
-                .copied()
-                .unwrap_or(1.0e-3);
-            let w_top_m = overlay
-                .trace_top_widths_m
-                .get(t_idx)
-                .copied()
-                .unwrap_or(w_m);
-            let (tx0, tx1, is_tapered) = trace_top_span_px(x0, x1, w_m, w_top_m);
-            let w_lbl = if overlay.show_numeric_values {
-                unit.format(w_m)
-            } else if is_tapered {
-                "W1".to_owned()
-            } else {
-                "W".to_owned()
-            };
-            // Subtle dashed drop lines from trace bottom corners
-            draw_dashed_v_line(&painter, x0, sig_rect.bottom(), arrow_y + 4.0, dim_col.gamma_multiply(0.5));
-            draw_dashed_v_line(&painter, x1, sig_rect.bottom(), arrow_y + 4.0, dim_col.gamma_multiply(0.5));
-            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &w_lbl, dim_col, false);
-
-            if is_tapered {
-                let top_anchor_y = if mask_is_above
-                    && let Some(m_idx) = conformal_mask_idx
-                {
-                    layer_rects[m_idx].top()
-                } else {
-                    sig_rect.top()
-                };
-                let top_arrow_y = top_anchor_y - 9.0;
-                let w2_lbl = if overlay.show_numeric_values {
-                    unit.format(w_top_m)
-                } else {
-                    "W2".to_owned()
-                };
-                draw_dashed_v_line(
-                    &painter,
-                    tx0,
-                    top_arrow_y - 4.0,
-                    sig_rect.top(),
-                    dim_col.gamma_multiply(0.5),
-                );
-                draw_dashed_v_line(
-                    &painter,
-                    tx1,
-                    top_arrow_y - 4.0,
-                    sig_rect.top(),
-                    dim_col.gamma_multiply(0.5),
-                );
-                draw_h_arrow_dimension(&painter, tx0, tx1, top_arrow_y, &w2_lbl, dim_col, true);
+        for piece in &layout.copper {
+            // A flood has no width to show
+            let Some(width_m) = piece.width_m else { continue };
+            let symbol = if piece.is_guard { "CW" } else { "W" };
+            for x in piece.x {
+                draw_dashed_v_line(&painter, x, sig_rect.bottom(), arrow_y + 4.0, drop_col);
+            }
+            let [x0, x1] = piece.x;
+            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &text(symbol, width_m), dim_col, false);
+            if piece.lean != [0.0; 2] {
+                let [x0, x1] = piece.top_x();
+                for x in [x0, x1] {
+                    draw_dashed_v_line(&painter, x, top_arrow_y - 4.0, sig_rect.top(), drop_col);
+                }
+                let label = text(&format!("{symbol}0"), width_m - 2.0 * layout.lean_m);
+                draw_h_arrow_dimension(&painter, x0, x1, top_arrow_y, &label, dim_col, true);
             }
         }
 
-        if layout.traces.len() >= 2
-            && let Some(s_m) = overlay.pair_gap_m
-        {
-            let x0 = layout.traces[0].1;
-            let x1 = layout.traces[1].0;
-            let s_lbl = if overlay.show_numeric_values {
-                unit.format(s_m)
+        // Gaps between neighbours, from left to right
+        let mut copper: Vec<&CopperPx> = layout.copper.iter().collect();
+        copper.sort_by(|a, b| a.x[0].total_cmp(&b.x[0]));
+        for pair in copper.windows(2) {
+            let (symbol, gap_m) = if pair.iter().any(|c| c.is_guard) {
+                ("CS", overlay.guard.map(|g| g.gap_m))
             } else {
-                "S".to_owned()
+                ("S", overlay.pair_gap_m)
             };
-            draw_h_arrow_dimension(&painter, x0, x1, arrow_y, &s_lbl, dim_col, false);
-        }
-
-        if let (Some(guard), Some([_, g_right]), Some(&(_, last_sig_x1))) =
-            (overlay.guard, layout.guards, layout.traces.last())
-        {
-            let g_lbl = if overlay.show_numeric_values {
-                unit.format(guard.gap_m)
-            } else {
-                "G".to_owned()
-            };
-            draw_h_arrow_dimension(&painter, last_sig_x1, g_right.0, arrow_y, &g_lbl, dim_col, false);
+            if let Some(gap_m) = gap_m {
+                let (x0, x1) = (pair[0].x[1], pair[1].x[0]);
+                for x in [x0, x1] {
+                    draw_dashed_v_line(&painter, x, sig_rect.bottom(), gap_arrow_y + 4.0, drop_col);
+                }
+                let label = text(symbol, gap_m);
+                draw_h_arrow_dimension(&painter, x0, x1, gap_arrow_y, &label, dim_col, false);
+            }
         }
     }
 
@@ -1463,11 +1362,61 @@ pub fn stackup_diagram_ui(
     }
 }
 
+/// A trace or guard as drawn: its edges in pixels.
+struct CopperPx {
+    is_guard: bool,
+    /// Width at the bottom of the copper, or `None` for a flood.
+    width_m: Option<f64>,
+    /// Left and right edge at the bottom of the copper.
+    x: [f32; 2],
+    /// How far the left and right side lean inwards from the bottom to the top.
+    lean: [f32; 2],
+    /// Thickness of the solder mask on the sides.
+    side_coat: f32,
+}
+
+impl CopperPx {
+    fn top_x(&self) -> [f32; 2] {
+        [self.x[0] + self.lean[0], self.x[1] - self.lean[1]]
+    }
+
+    fn outline(&self, row: Rect) -> Vec<Pos2> {
+        Self::trapezoid(self.x, self.top_x(), row.bottom(), row.top())
+    }
+
+    /// The mask over the copper in `row`, up to `top_y`: an even coat that keeps the slope.
+    fn mask_outline(&self, row: Rect, top_y: f32, board_x: egui::Rangef) -> Vec<Pos2> {
+        let growth = (row.bottom() - top_y) / row.height().max(1.0);
+        let lean = self.lean.map(|l| (l * growth).min(l + self.side_coat));
+        let bottom = [self.x[0] - self.side_coat, self.x[1] + self.side_coat];
+        let top = [bottom[0] + lean[0], bottom[1] - lean[1]];
+        let clip = |x: [f32; 2]| x.map(|x| board_x.clamp(x));
+        Self::trapezoid(clip(bottom), clip(top), row.bottom(), top_y)
+    }
+
+    fn trapezoid(bottom: [f32; 2], top: [f32; 2], y_bottom: f32, y_top: f32) -> Vec<Pos2> {
+        vec![
+            Pos2::new(top[0], y_top),
+            Pos2::new(top[1], y_top),
+            Pos2::new(bottom[1], y_bottom),
+            Pos2::new(bottom[0], y_bottom),
+        ]
+    }
+}
+
 struct SignalXLayout {
-    traces: Vec<(f32, f32)>,
-    guards: Option<[(f32, f32); 2]>,
+    /// Traces from left to right, then the guards.
+    copper: Vec<CopperPx>,
+    /// How far the sides of the copper lean in, in metres.
+    lean_m: f64,
     via_centers_x: Option<[f32; 2]>,
     via_half_width_px: f32,
+}
+
+impl SignalXLayout {
+    fn traces(&self) -> impl Iterator<Item = &CopperPx> {
+        self.copper.iter().filter(|c| !c.is_guard)
+    }
 }
 
 fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option<SignalXLayout> {
@@ -1507,12 +1456,12 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
     }
 
     let (guards, via_centers_x, via_half_width_px) = if let Some(g) = overlay.guard {
-        let gap_px = (g.gap_m * px_per_m).clamp(12.0, 36.0) as f32;
+        let gap_px = (g.gap_m * px_per_m).clamp(24.0, 36.0) as f32;
         let left_hi = (traces[0].0 - gap_px).max(board_rect.left() + 14.0);
         let right_lo = (traces.last()?.1 + gap_px).min(board_rect.right() - 14.0);
         let (left_lo, right_hi) = match g.guard_width_m {
             Some(gw) => {
-                let gw_px = (gw * px_per_m).max(16.0) as f32;
+                let gw_px = (gw * px_per_m).max(30.0) as f32;
                 (
                     (left_hi - gw_px).max(board_rect.left()),
                     (right_lo + gw_px).min(board_rect.right()),
@@ -1533,9 +1482,36 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
         (None, None, 3.0)
     };
 
+    let w_bot_m = overlay.trace_widths_m[0];
+    let w_top_m = overlay.trace_top_widths_m.first().copied().unwrap_or(w_bot_m);
+    let lean = trace_lean_px(traces[0].1 - traces[0].0, w_bot_m, w_top_m);
+    let side_coat = 5.0;
+    let mut copper: Vec<CopperPx> = traces
+        .iter()
+        .zip(&overlay.trace_widths_m)
+        .map(|(&(x0, x1), &width_m)| CopperPx {
+            is_guard: false,
+            width_m: Some(width_m),
+            x: [x0, x1],
+            lean: [lean; 2],
+            side_coat,
+        })
+        .collect();
+    if let (Some(guard), Some(spans)) = (overlay.guard, guards) {
+        for (side, (x0, x1)) in spans.into_iter().enumerate() {
+            let mut lean = [lean.min(0.4 * (x1 - x0)); 2];
+            if guard.guard_width_m.is_none() {
+                // The outer side of a flood is the edge of the drawing
+                lean[side] = 0.0;
+            }
+            let width_m = guard.guard_width_m;
+            copper.push(CopperPx { is_guard: true, width_m, x: [x0, x1], lean, side_coat });
+        }
+    }
+
     Some(SignalXLayout {
-        traces,
-        guards,
+        copper,
+        lean_m: 0.5 * (w_bot_m - w_top_m),
         via_centers_x,
         via_half_width_px,
     })
@@ -1585,17 +1561,15 @@ fn draw_dashed_h_line(painter: &egui::Painter, x0: f32, x1: f32, y: f32, color: 
     }
 }
 
-fn trace_top_span_px(x0: f32, x1: f32, w_bot_m: f64, w_top_m: f64) -> (f32, f32, bool) {
+/// How far each side of a trace `bot_px` wide leans in, large enough to see.
+fn trace_lean_px(bot_px: f32, w_bot_m: f64, w_top_m: f64) -> f32 {
     if (w_bot_m - w_top_m).abs() <= 1e-9 || w_bot_m <= 1e-12 {
-        return (x0, x1, false);
+        return 0.0;
     }
-    let bot_px = (x1 - x0).max(1.0);
     let ratio = (w_top_m / w_bot_m).clamp(0.15, 1.0) as f32;
-    let raw_inset = 0.5 * bot_px * (1.0 - ratio);
-    let min_inset = (bot_px * 0.06).clamp(3.0, 6.0);
-    let max_inset = (0.5 * bot_px - 6.0).max(0.0);
-    let inset = raw_inset.max(min_inset).min(max_inset);
-    (x0 + inset, x1 - inset, inset > 0.5)
+    let lean = 0.5 * bot_px * (1.0 - ratio);
+    let visible = (bot_px * 0.06).clamp(3.0, 6.0);
+    lean.max(visible).min((0.5 * bot_px - 6.0).max(0.0))
 }
 
 fn draw_dashed_v_line(painter: &egui::Painter, x: f32, y0: f32, y1: f32, color: Color32) {

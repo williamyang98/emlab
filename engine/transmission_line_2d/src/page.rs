@@ -262,6 +262,12 @@ impl TransmissionLine2dDriver {
                 != self.active_config.coplanar_guard.map(|g| g.gap_m)
     }
 
+    fn guard_width_is_dirty(&self) -> bool {
+        self.results.is_none()
+            || self.draft_config.coplanar_guard.map(|g| g.guard_width_m)
+                != self.active_config.coplanar_guard.map(|g| g.guard_width_m)
+    }
+
     fn layer_thickness_is_dirty(&self, idx: usize) -> bool {
         let a = self.draft_config.stackup.layers.get(idx).map(|l| l.thickness_m);
         let b = self.active_config.stackup.layers.get(idx).map(|l| l.thickness_m);
@@ -449,7 +455,7 @@ impl TransmissionLine2dDriver {
             if guard_toggled {
                 self.draft_config.coplanar_guard = has_guard.then_some(CoplanarGuard2d {
                     gap_m: 0.25e-3,
-                    guard_width_m: None,
+                    guard_width_m: Some(self.draft_config.trace_bottom_width_m()),
                 });
                 self.search.sync_with_config(&self.draft_config);
             }
@@ -530,6 +536,8 @@ impl TransmissionLine2dDriver {
         let width_dirty = self.width_is_dirty();
         let gap_dirty = self.gap_is_dirty();
         let guard_dirty = self.guard_gap_is_dirty();
+        let guard_width_dirty = self.guard_width_is_dirty();
+        let trace_width_m = self.draft_config.trace_bottom_width_m();
         let etch_dirty = self.results.is_none()
             || self.draft_config.trace_etch != self.active_config.trace_etch;
         let diel_indices: Vec<(usize, usize, String, bool, bool)> = self
@@ -644,7 +652,7 @@ impl TransmissionLine2dDriver {
                             }
                         }
 
-                        // --- RIGHT SUB-COLUMN: Copper Unit, W, S, G, T0, Etch ---
+                        // --- RIGHT SUB-COLUMN: Copper Unit, W, S, CS, CW, T0, Etch ---
                         {
                             let ui = &mut cols[1];
                             ui.label(egui::RichText::new("Copper Pour Unit").strong());
@@ -720,7 +728,7 @@ impl TransmissionLine2dDriver {
                                 ui.add_space(6.0);
                             }
 
-                            // Coplanar Guard Gap (G)
+                            // Coplanar guard gap (CS) and width (CW)
                             if let Some(guard) = &mut self.draft_config.coplanar_guard {
                                 ui.label(
                                     egui::RichText::new(format!(
@@ -731,7 +739,7 @@ impl TransmissionLine2dDriver {
                                 );
                                 let (_, g_search) = param_length_row(
                                     ui,
-                                    "G",
+                                    "CS",
                                     &mut guard.gap_m,
                                     self.unit,
                                     0.05e-3..=4.0e-3,
@@ -742,6 +750,22 @@ impl TransmissionLine2dDriver {
                                 if g_search {
                                     *pending_search_param = Some(LineParam::GuardGap);
                                 }
+                                ui.add_space(6.0);
+
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Guard Width ({})",
+                                        self.unit.label()
+                                    ))
+                                    .strong(),
+                                );
+                                guard_width_row(
+                                    ui,
+                                    &mut guard.guard_width_m,
+                                    trace_width_m,
+                                    self.unit,
+                                    guard_width_dirty,
+                                );
                                 ui.add_space(6.0);
                             }
 
@@ -813,7 +837,7 @@ impl TransmissionLine2dDriver {
                                 ui.add_space(6.0);
                             }
 
-                            // Trace etch taper (default: sidewall angle θ; toggleable to Polar-style top width W2)
+                            // Trace etch taper (default: sidewall angle θ; toggleable to top width W0)
                             let w_bot = self.draft_config.trace_bottom_width_m();
                             let t_cu = self.draft_config.signal_thickness_m();
                             let is_angle_mode =
@@ -825,9 +849,9 @@ impl TransmissionLine2dDriver {
                                 },
                                 |ui| {
                                     if ui
-                                        .selectable_label(!is_angle_mode, "W2")
+                                        .selectable_label(!is_angle_mode, "W0")
                                         .on_hover_text(
-                                            "Polar-style explicit upper (top) trace width W2",
+                                            "Set the width of the trace at its top, W0",
                                         )
                                         .clicked()
                                         && is_angle_mode
@@ -875,13 +899,13 @@ impl TransmissionLine2dDriver {
                                                 )
                                             })
                                             .on_hover_text(
-                                                "Copper sidewall etch angle from horizontal (90° = rectangular, 65°–75° = typical FR-4 acid etch)",
+                                                "Copper sidewall etch angle from horizontal, for the trace and the guards (90° = rectangular, 65°–75° = typical FR-4 acid etch)",
                                             );
                                         }
                                         TraceEtch::TopWidthM(w_top) => {
                                             ui.add_sized(
                                                 [36.0, 22.0],
-                                                egui::Label::new(egui::RichText::new("W2").weak()),
+                                                egui::Label::new(egui::RichText::new("W0").weak()),
                                             );
                                             let input_w = ui.available_width().max(54.0);
                                             let mut disp = self.unit.from_m(*w_top);
@@ -896,7 +920,7 @@ impl TransmissionLine2dDriver {
                                                 )
                                             })
                                             .on_hover_text(
-                                                "Upper (top) copper width W2 (W2 = W1 is rectangular)",
+                                                "Width of the trace at its top (W0 = W is rectangular). Guards get the same slope.",
                                             )
                                             .changed()
                                             {
@@ -915,7 +939,7 @@ impl TransmissionLine2dDriver {
                                 let deg = self.draft_config.trace_etch_angle_deg();
                                 let summary = match self.draft_config.trace_etch {
                                     TraceEtch::AngleDeg(_) => {
-                                        format!("W2 = {} (EF {ef:.2})", self.unit.format(w_top))
+                                        format!("W0 = {} (EF {ef:.2})", self.unit.format(w_top))
                                     }
                                     TraceEtch::TopWidthM(_) => {
                                         format!("θ = {deg:.1}° (EF {ef:.2})")
@@ -1143,6 +1167,50 @@ impl TransmissionLine2dDriver {
     }
 }
 
+/// The width of the guards, and a checkbox to flood the board with ground instead.
+fn guard_width_row(
+    ui: &mut egui::Ui,
+    width_m: &mut Option<f64>,
+    default_width_m: f64,
+    unit: LengthUnit,
+    is_dirty: bool,
+) {
+    let was_flood = width_m.is_none();
+    let mut flood = was_flood;
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            ui.add_sized([36.0, 22.0], egui::Label::new(egui::RichText::new("CW").weak()));
+            let size = [ui.available_width().max(54.0), 22.0];
+            with_dirty_outline(ui, is_dirty, |ui| match width_m {
+                Some(width_m) => {
+                    let mut value = unit.from_m(*width_m);
+                    let number = egui::DragValue::new(&mut value)
+                        .speed(unit.drag_speed_in_unit())
+                        .range(unit.from_m(0.05e-3)..=unit.from_m(20.0e-3));
+                    let number = ui.add_sized(size, number).on_hover_text(
+                        "Width of each guard at the bottom of the copper. Its sides slope like the \
+                         trace's.",
+                    );
+                    if number.changed() {
+                        *width_m = unit.to_m(value);
+                    }
+                }
+                None => {
+                    ui.add_enabled_ui(false, |ui| ui.add_sized(size, egui::Button::new("Board edge")));
+                }
+            });
+        },
+        |ui| {
+            ui.checkbox(&mut flood, "Flood")
+                .on_hover_text("Fill the layer with ground up to the edge of the model");
+        },
+    );
+    if flood != was_flood {
+        *width_m = (!flood).then_some(default_width_m);
+    }
+}
+
 impl Page2d for TransmissionLine2dDriver {
     fn page_title(&self) -> &'static str {
         "Transmission Line"
@@ -1294,17 +1362,26 @@ mod ui_tests {
         // Toggle coplanar guard checkbox
         h.get_by_label("Coplanar guard").click();
         h.run();
-        assert!(h.state().draft_config.coplanar_guard.is_some());
+        let guard = |h: &Harness<'_, TransmissionLine2dDriver>| h.state().draft_config.coplanar_guard;
+        let trace_width_m = h.state().draft_config.trace_bottom_width_m();
+        assert_eq!(guard(&h).unwrap().guard_width_m, Some(trace_width_m));
+        h.state().draft_config.build().expect("guarded scene builds");
+        h.get_by_label("Flood").click();
+        h.run();
+        assert_eq!(guard(&h).unwrap().guard_width_m, None);
         h.state().draft_config.build().expect("GCPW scene builds");
+        h.get_by_label("Flood").click();
+        h.run();
+        assert_eq!(guard(&h).unwrap().guard_width_m, Some(trace_width_m));
 
-        // Toggle Trace Etch between Angle and Polar W2 modes
-        h.get_by_label("W2").click();
+        // Toggle Trace Etch between Angle and top width modes
+        h.get_by_label("W0").click();
         h.run();
         assert!(matches!(
             h.state().draft_config.trace_etch,
             TraceEtch::TopWidthM(_)
         ));
-        h.state().draft_config.build().expect("W2 mode scene builds");
+        h.state().draft_config.build().expect("top width mode scene builds");
 
         h.get_by_label("Angle").click();
         h.run();

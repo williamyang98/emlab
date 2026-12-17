@@ -288,7 +288,7 @@ fn trace_etch_angle_and_polar_top_width_modes_match_and_validate() {
         "AngleDeg and equivalent TopWidthM must yield identical Z0: {z_angle:.4} vs {z_polar:.4}"
     );
 
-    // Validation catches W2 > W1 and pinch-off angles
+    // Validation catches W0 > W and pinch-off angles
     let mut invalid_w2 = angle_cfg.clone();
     invalid_w2.trace_etch = TraceEtch::TopWidthM(w_bot * 1.2);
     assert!(invalid_w2.validate().is_err());
@@ -353,6 +353,77 @@ fn conformal_soldermask_tapers_over_etched_trace() {
 
     // Verify DielectricKind import isn't unused
     let _ = DielectricKind::SolderMask;
+}
+
+/// A 70° etched line with 0.3 mm guards and a 20 µm mask, as fine as boards get.
+fn guarded_line(guard_width_m: Option<f64>) -> TransmissionLine2dConfig {
+    use pcb_stackup::PcbStackup;
+    use transmission_line_2d::{CoplanarGuard2d, TraceEtch};
+
+    TransmissionLine2dConfig {
+        stackup: PcbStackup::microstrip_2layer(0.1e-3, 4.2, 0.045e-3, Some((0.02e-3, 3.5))),
+        signal_layer_index: 1,
+        topology: SignalTopology2d::SingleEnded { width_m: 0.15e-3 },
+        trace_etch: TraceEtch::AngleDeg(70.0),
+        coplanar_guard: Some(CoplanarGuard2d { gap_m: 0.125e-3, guard_width_m }),
+        resolution_m: 0.01e-3,
+        side_margin_m: 3.0e-3,
+        ..TransmissionLine2dConfig::microstrip_50ohm_fr4()
+    }
+}
+
+/// Guards have the trace's slope on both sides, under an even coat of mask. A flood only has an
+/// inner side.
+#[test]
+fn guards_and_their_mask_slope_like_the_trace() {
+    let um = 1e-6;
+    let material = |cfg: &TransmissionLine2dConfig, x: f64, y: f64| {
+        let scene = cfg.build().unwrap();
+        let er = scene.material(scene.eval_dielectric([x, y])).unwrap().epsilon_r;
+        (scene.eval_conductor([x, y], 1e-12, 1e-12).is_some(), er)
+    };
+    let cfg = guarded_line(Some(0.3e-3));
+    let levels = cfg.stack_y_levels().unwrap();
+    let lean = 45.0 * um / 70f64.to_radians().tan();
+    assert!((cfg.side_lean_m() - lean).abs() < 1e-12);
+    assert!((cfg.guard_top_width_m().unwrap() - (0.3e-3 - 2.0 * lean)).abs() < 1e-12);
+
+    let just_below_top = levels.y_sig_hi - 0.5 * um;
+    let just_above_bottom = levels.y_sig_lo + 0.5 * um;
+    let (inner, outer) = (0.2e-3, 0.5e-3);
+    for side in [-1.0, 1.0] {
+        for (x, into_copper) in [(inner, 1.0), (outer, -1.0)] {
+            let copper = |dx: f64, y| material(&cfg, side * (x + into_copper * dx), y).0;
+            assert!(copper(1.0 * um, just_above_bottom));
+            assert!(!copper(lean - 2.0 * um, just_below_top));
+            assert!(copper(lean + 1.0 * um, just_below_top));
+            // 20 µm of mask beside the copper, at its bottom and at its top
+            let er = |dx: f64, y| material(&cfg, side * (x + into_copper * dx), y).1;
+            assert_eq!(er(lean - 18.0 * um, just_below_top), 3.5);
+            assert_eq!(er(lean - 22.0 * um, just_below_top), 1.0);
+        }
+    }
+
+    let flood = guarded_line(None);
+    let edge = 0.2e-3 + flood.side_margin_m - 1.0 * um;
+    assert!(material(&flood, edge, just_below_top).0);
+    assert!(!material(&flood, inner + 2.0 * um, just_below_top).0);
+    assert_eq!(flood.guard_top_width_m(), None);
+
+    // 2 × 16.4 µm of slope doesn't fit in 30 µm
+    assert!(guarded_line(Some(0.03e-3)).validate().unwrap_err().contains("too narrow"));
+}
+
+/// A wide guard is as good as a flood. A narrower one holds less of the field, and no guard none.
+#[test]
+fn impedance_falls_towards_a_flood_as_guards_widen() {
+    let z0 = |cfg: &TransmissionLine2dConfig| run_sync(cfg).unwrap().modes().single.unwrap().z0_ohms;
+    let flood = z0(&guarded_line(None));
+    let wide = z0(&guarded_line(Some(0.9e-3)));
+    let narrow = z0(&guarded_line(Some(0.05e-3)));
+    let bare = z0(&TransmissionLine2dConfig { coplanar_guard: None, ..guarded_line(None) });
+    assert!((wide / flood - 1.0).abs() < 1e-3, "wide {wide:.3}, flood {flood:.3}");
+    assert!(flood < narrow && narrow < bare, "{flood:.3} < {narrow:.3} < {bare:.3}");
 }
 
 #[test]

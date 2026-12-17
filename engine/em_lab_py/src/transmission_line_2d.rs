@@ -20,7 +20,7 @@ use crate::{
     value_err,
 };
 
-/// Ground copper on the signal layer, on both sides of the trace or pair.
+/// Copper on the signal layer held at ground, on both sides of the trace or pair.
 #[pyclass(name = "CoplanarGuard2d", module = "em_lab.transmission_line_2d", frozen, eq, from_py_object)]
 #[derive(Clone, PartialEq)]
 pub struct PyCoplanarGuard2d {
@@ -29,7 +29,8 @@ pub struct PyCoplanarGuard2d {
 
 #[pymethods]
 impl PyCoplanarGuard2d {
-    /// `gap_m` away from the signal, and `guard_width_m` wide or (`None`) to the board's edge.
+    /// `gap_m` away from the signal, and `guard_width_m` wide or (`None`) to the board's edge, both
+    /// at the bottom of the copper. The sides slope like the trace's.
     #[new]
     #[pyo3(signature = (gap_m, guard_width_m = None))]
     fn new(gap_m: f64, guard_width_m: Option<f64>) -> Self {
