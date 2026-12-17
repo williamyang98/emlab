@@ -1,14 +1,11 @@
-//! End-to-end 3D FDTD validation of edge-coupled differential microstrip pairs:
-//! - Even-mode impedance (`Z0e`), odd-mode impedance (`Z0o`), differential impedance (`Z_diff = 2*Z0o`),
-//!   common-mode impedance (`Z_comm = Z0e/2`), voltage coupling coefficient (`k`), and modal
-//!   effective permittivities (`eps_eff_e`, `eps_eff_o`) against Kirschning & Jansen (1984).
+//! How edge-coupled differential microstrip pairs compare with each other (`catalog` checks each
+//! pair against Kirschning & Jansen):
 //! - Monotonic variation of `Z0e`, `Z0o`, `Z_diff`, and `k` across trace gap `S`.
 //! - Modal velocity skew (`vp_odd > vp_even` in inhomogeneous FR-4 microstrip).
 //! - Exact linearity cross-check between pure Even (`+I/+I`), pure Odd (`+I/-I`), and Single-Ended
 //!   modal decomposition (`+I/0`).
 
 use ec_fdtd_scenarios::{
-    ScenarioId,
     cases::coupled_microstrip::{
         CoupledExcitationMode, CoupledMicrostrip, CoupledMicrostripSpec,
     },
@@ -23,26 +20,6 @@ fn build(
     spec: CoupledMicrostripSpec,
 ) -> Result<(ec_fdtd_3d::simulation::Simulation, Pair), String> {
     Pair::build(spec, stream)
-}
-
-#[pollster::test]
-async fn differential_pair_scenarios_match_kirschning_jensen() {
-    let ctx = get_test_context().await;
-    let ids = [
-        ScenarioId::DiffPair100OhmFr4,
-        ScenarioId::DiffPair85OhmTightFr4,
-        ScenarioId::DiffPair120OhmLooseFr4,
-        ScenarioId::DiffPair100OhmOddMode,
-    ];
-
-    for id in ids {
-        let mut built = id
-            .default_config()
-            .build(ctx.clone())
-            .unwrap_or_else(|e| panic!("failed to build {id:?}: {e}"));
-        let (_, report) = built.run_to_stop().await;
-        report.assert_all_passed(id.label());
-    }
 }
 
 #[pollster::test]

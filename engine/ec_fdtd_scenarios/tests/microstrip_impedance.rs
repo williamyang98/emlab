@@ -1,6 +1,5 @@
-//! End-to-end 3D FDTD validation of microstrip characteristic impedance, effective permittivity,
-//! dispersion, and matched 2-port S-parameters across 5 geometries (ported from
-//! `test_microstrip_impedance.py`).
+//! How microstrip impedance changes with trace width, and its dispersion (`catalog` checks each
+//! microstrip scenario against theory).
 
 use ec_fdtd_3d::simulation::Simulation;
 use ec_fdtd_scenarios::{
@@ -36,23 +35,6 @@ type Line = FamilyScenario<MicrostripZ0>;
 
 fn build(stream: GpuStream, spec: MicrostripSpec) -> (Simulation, Line) {
     Line::build(spec, stream).expect("microstrip scenario build")
-}
-
-#[pollster::test]
-async fn microstrip_impedance_and_matched_sparams_across_five_geometries() {
-    let ctx = get_test_context().await;
-    for id in [
-        ScenarioId::Microstrip33OhmFr4,
-        ScenarioId::Microstrip50OhmFr4,
-        ScenarioId::Microstrip80OhmFr4,
-        ScenarioId::MicrostripRogers50Ohm,
-        ScenarioId::MicrostripAir,
-    ] {
-        let mut built = id.default_config().build(ctx.clone()).expect("microstrip build");
-        let (stop, report) = built.run_to_stop().await;
-        assert!(stop.converged(), "[{}] failed to decay: {stop:?}", id.label());
-        report.assert_all_passed(id.label());
-    }
 }
 
 #[pollster::test]

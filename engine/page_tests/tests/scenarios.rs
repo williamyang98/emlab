@@ -112,7 +112,38 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
     );
 }
 
+/// "Run all" queues every scenario and works through them. The first few are enough here.
 #[pollster::test]
+async fn run_all_works_through_the_queue_and_keeps_its_results_when_stopped() {
+    let (device, queue) = get_test_harness().await;
+    let mut driver =
+        ScenarioDriver::new(device, queue, ScenarioId::Microstrip50OhmFr4).unwrap();
+    driver.start_run_all();
+    let total = ScenarioId::ALL.len();
+    assert_eq!(driver.suite_progress(), Some((1, total, ScenarioId::ALL[0])));
+
+    let started = std::time::Instant::now();
+    while driver.suite_summary().completed() < 3 {
+        assert!(started.elapsed().as_secs() < 120, "the queue is stuck");
+        driver.step(256);
+        driver.poll();
+    }
+    driver.stop_suite();
+    assert!(!driver.is_suite_running() && !driver.status().is_running);
+    let summary = driver.suite_summary();
+    assert_eq!((summary.passed, summary.failed), (3, 0));
+    assert_eq!(summary.not_run, total - 3, "{summary:?}");
+
+    // Going back to one that ran shows its report again.
+    let done = ScenarioId::ALL[1];
+    driver.focus_scenario(done).unwrap();
+    assert_eq!(driver.selected_id(), done);
+    assert!(driver.report().all_passed() && !driver.report().metrics.is_empty());
+}
+
+/// Every scenario through the page's own stepping and readback, with the UI drawn each frame.
+#[pollster::test]
+#[ignore = "slow: 4 minutes"]
 async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     let (device, queue) = get_test_harness().await;
     let driver =

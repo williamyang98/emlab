@@ -3,21 +3,23 @@ use ndarray::Array3;
 use crate::{GpuContext, PollMode};
 
 static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
-    let backends = wgpu::Backends::VULKAN
-        | wgpu::Backends::GL
-        | wgpu::Backends::METAL
-        | wgpu::Backends::DX12;
-
-    // compute only
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-
-    let adapter = pollster::block_on(
-        instance.request_adapter(&wgpu::RequestAdapterOptions::default())
-    );
-    adapter.ok().unwrap()
+    // One backend: starting them all takes seconds, in every test binary. `WGPU_BACKEND` picks
+    // another.
+    let native = if cfg!(target_os = "macos") {
+        wgpu::Backends::METAL
+    } else {
+        wgpu::Backends::VULKAN
+    };
+    let request = |backends| {
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
+    };
+    request(wgpu::Backends::from_env().unwrap_or(native))
+        .or_else(|_| request(wgpu::Backends::all()))
+        .expect("no GPU adapter")
 });
 
 static TEST_DEVICE_QUEUE: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(|| {

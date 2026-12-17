@@ -8,7 +8,7 @@ With a Python virtual environment active (see [Setup](#setup)):
 
 ```bash
 cargo run --release -p workbench_app                 # the workbench
-cargo test                                           # every Rust test
+cargo test --release                                 # every Rust test but the slow ones
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
@@ -91,13 +91,28 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 cargo run --release -p workbench_app    # the workbench (Tests, Phased Array 3D, Via 3D, Transmission Line 3D)
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
-cargo test                              # everything
-cargo test -p ec_fdtd_scenarios         # the RF validation suite
-cargo test -p ec_fdtd_3d --test mesher  # one test file: <crate>/tests/<name>.rs
+cargo test --release --features via_3d/ui -p via_3d  # one crate, with its page: use this while iterating
+cargo test --release -p ec_fdtd_3d --test mesher     # one test file: <crate>/tests/<name>.rs
+cargo test --release --workspace --all-features --exclude em_lab_py   # everything but the slow tests
+cargo test --release --workspace --all-features --exclude em_lab_py --tests -- --ignored  # the slow ones
 ```
 
-Most tests need a GPU. The RF validation suite is the slow part; while iterating, run the test
-file for what you changed.
+Most tests need a GPU. Build them with `--release`: they run much faster. While iterating, test only
+the crate you changed; rebuilding the whole workspace takes longer than that crate's tests.
+
+**Slow tests** are marked `#[ignore = "slow: …"]` and run only when asked for. Run them before a pull
+request that changes the solver, the mesher or a scenario. Mark a test that takes over a minute, and
+keep a quick one beside it that covers the same code.
+
+**A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs each one and checks what it declares.
+Write another test only for what that cannot see, such as how several runs compare.
+
+**To find what is slow,** `cargo test` prints how long each test file took. For each test, start the
+built test program that `cargo test` names after `Running`, from its crate's folder:
+
+```bash
+RUSTC_BOOTSTRAP=1 <program> -Z unstable-options --report-time --test-threads=1
+```
 
 To time the scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
 `web_app/docs/guide/benchmark.md` (Benchmarking on the docs site).
@@ -275,7 +290,9 @@ With the venv active, from the repository root:
 cargo clippy --workspace --all-targets -- -D warnings
 cargo clippy -p workbench_app --target wasm32-unknown-unknown -- -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
-cargo test
+cargo test --release --workspace --all-features --exclude em_lab_py
+# If the solver, the mesher or a scenario changed, the slow tests too:
+cargo test --release --workspace --all-features --exclude em_lab_py --tests -- --ignored
 
 python -m maturin develop --manifest-path engine/em_lab_py/Cargo.toml
 python -m pytest -v engine/em_lab_py/tests

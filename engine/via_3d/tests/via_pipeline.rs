@@ -423,7 +423,7 @@ async fn simulate_diff_via_e2e_matches_2d_zdiff() {
 #[pollster::test]
 async fn optimiser_matches_the_single_ended_preset_on_fdtd() {
     let ctx = get_test_context().await;
-    let cfg = ViaConfig::coax_4layer(0.1e-3);
+    let cfg = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
     let spec = ViaOptimiseSpec {
         confirm_resolution_m: None,
         ..ViaOptimiseSpec::default_for(&cfg)

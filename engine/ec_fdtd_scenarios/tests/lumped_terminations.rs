@@ -1,9 +1,8 @@
-//! End-to-end RF validation of zero-thickness 2D PEC microstrips, lumped load terminations,
-//! lumped RC/LC circuits, and composable energy-decay auto-stop (ported from
-//! `test_lumped_and_pec_microstrip.py`).
+//! Lumped load terminations measured against a separate run of the infinite line (`catalog` checks
+//! each lumped and PEC-sheet scenario by itself).
 
 use ec_fdtd_scenarios::{
-    DecayRunConfig, ScenarioId,
+    DecayRunConfig,
     cases::lumped_load::{LumpedLoad, LumpedLoadSpec},
     family::FamilyScenario,
     rf_math::{Complex64, compute_port_spectrum},
@@ -13,17 +12,6 @@ use gpu_common::tests::get_test_context;
 
 /// Simulated time a line run may take to decay before the test fails.
 const MAX_TIME_S: f64 = 2.0e-9;
-
-#[pollster::test]
-async fn zero_thickness_pec_microstrips_match_thin_strip_hj_with_decay_stop() {
-    let ctx = get_test_context().await;
-    for id in [ScenarioId::PecSheet50OhmFr4, ScenarioId::PecSheet85OhmFr4] {
-        let mut built = id.default_config().build(ctx.clone()).expect("PEC sheet build");
-        let (stop, report) = built.run_to_stop().await;
-        assert!(stop.converged(), "[{}] failed to decay: {stop:?}", id.label());
-        report.assert_all_passed(id.label());
-    }
-}
 
 #[pollster::test]
 async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
@@ -102,15 +90,4 @@ async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
         gamma_short > 0.92,
         "PEC short termination should reflect strongly: |Gamma|={gamma_short:.3}"
     );
-}
-
-#[pollster::test]
-async fn lumped_rc_and_lc_scenarios_pass_evaluator() {
-    let ctx = get_test_context().await;
-
-    for id in [ScenarioId::LumpedRcStep, ScenarioId::LumpedLcResonator] {
-        let mut built = id.default_config().build(ctx.clone()).unwrap();
-        let (_, report) = built.run_to_stop().await;
-        report.assert_all_passed(id.label());
-    }
 }

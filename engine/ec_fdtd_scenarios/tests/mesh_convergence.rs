@@ -23,7 +23,8 @@ async fn terminated_microstrip_z0_agrees_across_meshes_and_with_hammerstad_jense
         let mut built = config
             .build_on_stream(ctx.stream(Some(id.label())))
             .unwrap_or_else(|e| panic!("{}: {e}", id.label()));
-        let (_, report) = built.run_to_stop().await;
+        let (outcome, report) = built.run_to_stop().await;
+        assert!(outcome.converged(), "{}: {outcome:?}", id.label());
         report.assert_all_passed(id.label());
         points.push(
             built
