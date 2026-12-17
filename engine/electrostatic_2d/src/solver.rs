@@ -1,30 +1,30 @@
-use faer::Mat;
+use faer::{Mat, Side};
 use faer::linalg::solvers::Solve;
-use faer::sparse::linalg::solvers::Lu;
+use faer::sparse::linalg::solvers::Llt;
 use faer::sparse::{SparseColMat, Triplet};
 
 use crate::{ElectrostaticError, OuterBoundary, Problem2d, Solution2d};
 
-/// Pre-factorised 2D electrostatic sparse LU solver.
+/// Pre-factorised 2D electrostatic solver.
 ///
-/// Factorises the sparse system $A$ once using `faer`'s sparse LU solver so multiple forcing
+/// Factorises the sparse system $A$ once using `faer`'s sparse Cholesky so multiple forcing
 /// voltage vectors on the same grid, dielectric layout, and conductor mask can be solved
 /// cheaply (e.g. for multi-conductor capacitance matrix extraction).
 pub struct FactorizedSolver {
     problem: Problem2d,
-    lu: Lu<usize, f64>,
+    cholesky: Llt<usize, f64>,
 }
 
 impl FactorizedSolver {
-    /// Validates `problem`, assembles the sparse system matrix $A$, and computes its LU
+    /// Validates `problem`, assembles the sparse system matrix $A$, and computes its Cholesky
     /// factorisation.
     pub fn new(problem: Problem2d) -> Result<Self, ElectrostaticError> {
         problem.validate()?;
         let a = assemble_matrix(&problem)?;
-        let lu = a
-            .sp_lu()
+        let cholesky = a
+            .sp_cholesky(Side::Lower)
             .map_err(|e| ElectrostaticError::Factorisation(format!("{e:?}")))?;
-        Ok(Self { problem, lu })
+        Ok(Self { problem, cholesky })
     }
 
     /// Reference to the problem this solver was factorised for.
@@ -37,7 +37,7 @@ impl FactorizedSolver {
     /// [`Problem2d`].
     pub fn solve(&self) -> Solution2d {
         let rhs = assemble_rhs(&self.problem);
-        let x = self.lu.solve(&rhs);
+        let x = self.cholesky.solve(&rhs);
         let m = self.problem.grid().num_nodes();
         let voltage = (0..m).map(|row| x[(row, 0)]).collect();
         Solution2d::new(self.problem.clone(), voltage)
@@ -77,7 +77,7 @@ impl FactorizedSolver {
         }
 
         let rhs = assemble_rhs(&updated);
-        let x = self.lu.solve(&rhs);
+        let x = self.cholesky.solve(&rhs);
         let voltage = (0..m).map(|row| x[(row, 0)]).collect();
         Ok(Solution2d::new(updated, voltage))
     }
@@ -89,69 +89,78 @@ pub fn solve(problem: &Problem2d) -> Result<Solution2d, ElectrostaticError> {
     Ok(solver.solve())
 }
 
-/// Assembles the $M \times M$ sparse system matrix $A$ in CSC format.
+/// The neighbours of node `(i, j)` as `(node, weight)`, where the weight is that of the edge between
+/// them. A grounded ghost node outside the domain is `(None, weight)`.
+fn neighbours(
+    problem: &Problem2d,
+    i: usize,
+    j: usize,
+) -> impl Iterator<Item = (Option<(usize, usize)>, f64)> {
+    let grid = problem.grid();
+    let (nx, ny) = (grid.nx(), grid.ny());
+    let bounds = problem.outer_boundaries();
+    let ghost = |edge, weight: f64| (edge == OuterBoundary::GhostZero).then_some((None, weight));
+
+    // @equation(6.2.2), @equation(6.2.8)
+    let pos_x = if i < nx {
+        Some((Some((i + 1, j)), problem.flux_weight_x(i, j)))
+    } else {
+        ghost(bounds.pos_x, problem.flux_weight_x(nx - 1, j))
+    };
+    let neg_x = if i > 0 {
+        Some((Some((i - 1, j)), problem.flux_weight_x(i - 1, j)))
+    } else {
+        ghost(bounds.neg_x, problem.flux_weight_x(0, j))
+    };
+    // @equation(6.2.3), @equation(6.2.9)
+    let pos_y = if j < ny {
+        Some((Some((i, j + 1)), problem.flux_weight_y(i, j)))
+    } else {
+        ghost(bounds.pos_y, problem.flux_weight_y(i, ny - 1))
+    };
+    let neg_y = if j > 0 {
+        Some((Some((i, j - 1)), problem.flux_weight_y(i, j - 1)))
+    } else {
+        ghost(bounds.neg_y, problem.flux_weight_y(i, 0))
+    };
+    [pos_x, neg_x, pos_y, neg_y].into_iter().flatten()
+}
+
+/// Assembles the lower triangle of the $M \times M$ system matrix in CSC format.
 ///
-/// Free-node rows use the integrated flux 5-point stencil (@equation(6.2.4), scaled by
-/// $1 / \varepsilon_0$ so entries are $O(1)$ alongside Dirichlet rows). Forcing-potential
-/// nodes use a single `1.0` on the diagonal (@equation(6.2.6)).
+/// The rows of free nodes are the integrated flux 5-point stencil (@equation(6.2.4)) divided by
+/// $-\varepsilon_0$, which makes the diagonal positive and the entries $O(1)$. The rows of forcing
+/// nodes are a single `1.0` on the diagonal (@equation(6.2.6)).
+///
+/// [`assemble_rhs`] accounts for the edges between free and forcing nodes, so no column couples to a
+/// forcing node. That makes the matrix symmetric. It is positive definite because every weight is
+/// positive and [`Problem2d::validate`] requires a fixed voltage somewhere.
 fn assemble_matrix(problem: &Problem2d) -> Result<SparseColMat<usize, f64>, ElectrostaticError> {
     let grid = problem.grid();
-    let nx = grid.nx();
-    let ny = grid.ny();
-    let mx = grid.mx();
-    let my = grid.my();
     let m = grid.num_nodes();
+    // The diagonal and at most two neighbours with a higher index
+    let mut triplets = Vec::with_capacity(3 * m);
 
-    let mut triplets = Vec::with_capacity(5 * m);
-
-    for j in 0..my {
-        for i in 0..mx {
-            let row = grid.node_index(i, j);
-
-            // Forcing voltage (Dirichlet) row: a_{m,m} = 1, a_{m,n} = 0 for n != m
-            // @equation(6.2.6)
+    for j in 0..grid.my() {
+        for i in 0..grid.mx() {
+            let col = grid.node_index(i, j);
             if problem.effective_forcing(i, j).is_some() {
-                triplets.push(Triplet::new(row, row, 1.0));
+                triplets.push(Triplet::new(col, col, 1.0)); // @equation(6.2.6)
                 continue;
             }
-
-            // Free node row in integrated flux form: @equation(6.2.4)
-            let bounds = problem.outer_boundaries();
             let mut diag = 0.0;
-
-            if i < nx {
-                let w = problem.flux_weight_x(i, j); // @equation(6.2.2), @equation(6.2.8)
-                triplets.push(Triplet::new(row, grid.node_index(i + 1, j), w));
-                diag -= w;
-            } else if bounds.pos_x == OuterBoundary::GhostZero {
-                diag -= problem.flux_weight_x(nx - 1, j);
+            for (node, weight) in neighbours(problem, i, j) {
+                diag += weight;
+                if let Some((ni, nj)) = node
+                    && problem.effective_forcing(ni, nj).is_none()
+                {
+                    let row = grid.node_index(ni, nj);
+                    if row > col {
+                        triplets.push(Triplet::new(row, col, -weight)); // @equation(6.2.4)
+                    }
+                }
             }
-
-            if i > 0 {
-                let w = problem.flux_weight_x(i - 1, j); // @equation(6.2.2), @equation(6.2.8)
-                triplets.push(Triplet::new(row, grid.node_index(i - 1, j), w));
-                diag -= w;
-            } else if bounds.neg_x == OuterBoundary::GhostZero {
-                diag -= problem.flux_weight_x(0, j);
-            }
-
-            if j < ny {
-                let w = problem.flux_weight_y(i, j); // @equation(6.2.3), @equation(6.2.9)
-                triplets.push(Triplet::new(row, grid.node_index(i, j + 1), w));
-                diag -= w;
-            } else if bounds.pos_y == OuterBoundary::GhostZero {
-                diag -= problem.flux_weight_y(i, ny - 1);
-            }
-
-            if j > 0 {
-                let w = problem.flux_weight_y(i, j - 1); // @equation(6.2.3), @equation(6.2.9)
-                triplets.push(Triplet::new(row, grid.node_index(i, j - 1), w));
-                diag -= w;
-            } else if bounds.neg_y == OuterBoundary::GhostZero {
-                diag -= problem.flux_weight_y(i, 0);
-            }
-
-            triplets.push(Triplet::new(row, row, diag));
+            triplets.push(Triplet::new(col, col, diag));
         }
     }
 
@@ -159,20 +168,24 @@ fn assemble_matrix(problem: &Problem2d) -> Result<SparseColMat<usize, f64>, Elec
         .map_err(|e| ElectrostaticError::SparseAssembly(format!("{e:?}")))
 }
 
-/// Assembles the right-hand side vector $\mathbf{b}$: `V_in` on forcing nodes (@equation(6.2.7))
-/// and `0.0` on charge-free nodes (@equation(6.2.5)).
+/// Assembles the right-hand side $\mathbf{b}$: the voltage of forcing nodes (@equation(6.2.7)), and
+/// for free nodes the flux from the forcing nodes next to them. Other free nodes are `0.0`
+/// (@equation(6.2.5)).
 fn assemble_rhs(problem: &Problem2d) -> Mat<f64> {
     let grid = problem.grid();
-    let m = grid.num_nodes();
-    let mut b = Mat::<f64>::zeros(m, 1);
+    let mut b = Mat::<f64>::zeros(grid.num_nodes(), 1);
 
     for j in 0..grid.my() {
         for i in 0..grid.mx() {
-            if let Some(v_in) = problem.effective_forcing(i, j) {
-                // @equation(6.2.7)
-                b[(grid.node_index(i, j), 0)] = v_in;
-            }
-            // Charge-free nodes remain 0.0 (@equation(6.2.5)).
+            b[(grid.node_index(i, j), 0)] = match problem.effective_forcing(i, j) {
+                Some(voltage) => voltage,
+                None => neighbours(problem, i, j)
+                    .filter_map(|(node, weight)| {
+                        let (ni, nj) = node?;
+                        Some(weight * problem.effective_forcing(ni, nj)?)
+                    })
+                    .sum(),
+            };
         }
     }
     b

@@ -474,7 +474,7 @@ impl Mesher2d {
         }
         if grid.num_nodes() > 100_000 {
             warnings.push(format!(
-                "grid has {} nodes (> 100,000); sparse LU solve may be slow",
+                "grid has {} nodes (> 100,000); the solve may be slow",
                 grid.num_nodes()
             ));
         }

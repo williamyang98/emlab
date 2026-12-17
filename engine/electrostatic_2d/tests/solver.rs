@@ -1,7 +1,8 @@
 use std::f64::consts::PI;
 
 use electrostatic_2d::{
-    EPSILON_0, ElectrostaticError, FactorizedSolver, Grid2d, OuterBoundary, Problem2d, solve,
+    CoordSystem2d, EPSILON_0, EdgeSpec, ElectrostaticError, FactorizedSolver, Grid2d, OuterBoundary,
+    Problem2d, solve,
 };
 
 #[test]
@@ -287,7 +288,7 @@ fn validation_and_boundary_modes() {
 
 #[test]
 fn large_200x200_grid_solves_accurately() {
-    // 200x200 cells = 40,401 nodes — exercises faer sparse LU at realistic 2D cross-section scale
+    // 200x200 cells = 40,401 nodes — exercises faer sparse Cholesky at realistic 2D cross-section scale
     let nx = 200;
     let ny = 200;
     let grid = Grid2d::uniform(nx, ny, 1e-4, 1e-4).unwrap();
@@ -316,4 +317,27 @@ fn large_200x200_grid_solves_accurately() {
     let q_gnd = sol.conductor_charge_per_meter((0..=nx).map(|i| (i, 0)));
     assert!(q_trace > 0.0);
     assert!(((q_trace + q_gnd) / q_trace).abs() < 1e-10);
+}
+
+#[test]
+fn every_boundary_kind_at_once_solves_accurately() {
+    // Fixed voltages reach free nodes from a wall, a conductor and a ghost node, on a graded grid
+    let dr = vec![0.1e-3, 0.2e-3, 0.4e-3, 0.3e-3, 0.1e-3, 0.2e-3];
+    let dz = vec![0.3e-3, 0.1e-3, 0.1e-3, 0.2e-3, 0.5e-3];
+    let grid = Grid2d::graded(dr, dz).unwrap();
+    for coords in [CoordSystem2d::Cartesian, CoordSystem2d::Cylindrical] {
+        let mut problem = Problem2d::with_coord_system(grid.clone(), coords);
+        problem.fill_cells_eps_r(0..=5, 0..=1, 4.4);
+        problem.set_forcing_rect(2..=3, 2..=2, -2.0);
+        problem.set_outer_boundaries(EdgeSpec {
+            neg_x: OuterBoundary::Neumann,
+            pos_x: OuterBoundary::GhostZero,
+            neg_y: OuterBoundary::Dirichlet(3.0),
+            pos_y: OuterBoundary::GhostZero,
+        });
+        let sol = solve(&problem).unwrap();
+        assert!(sol.max_residual() < 1e-12, "{coords:?}: residual = {}", sol.max_residual());
+        assert_eq!((sol.voltage(2, 2), sol.voltage(4, 0)), (-2.0, 3.0));
+        assert!(sol.voltages().iter().all(|v| (-2.0..=3.0).contains(v)));
+    }
 }

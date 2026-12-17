@@ -1,4 +1,4 @@
-//! 2D inhomogeneous electrostatic finite-volume solver backed by `faer` sparse LU.
+//! 2D inhomogeneous electrostatic finite-volume solver backed by `faer` sparse Cholesky.
 //!
 //! Provides a common four-stage pipeline mirroring `ec_fdtd_3d`:
 //!

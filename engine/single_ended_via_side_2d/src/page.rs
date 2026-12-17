@@ -1666,7 +1666,8 @@ mod ui_tests {
                 && n.label().is_some_and(|l| l.contains("Calculate"))
         })
         .click();
-        h.run();
+        // Not `run`: the solve can finish, and ask for a repaint, at any moment
+        h.run_steps(4);
         assert!(h.state().runner.is_some() || h.state().results.is_some());
 
         let deadline = Instant::now() + Duration::from_secs(15);

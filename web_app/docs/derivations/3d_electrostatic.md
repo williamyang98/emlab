@@ -254,6 +254,15 @@ $$
 b_{m} = V_{in,m} \tag{6.2.7}
 $$
 
+### Making the 2D system symmetric
+As written, the row of a free node $m$ couples to a forcing node $f$, but the row of $f$ does not couple back, so $A$ is not symmetric. The voltage of $f$ is known, so its term can move to the right-hand side. With the sign of the free rows flipped as well:
+
+$$
+\Big(\sum_{n} w_{m,n}\Big) V_m - \sum_{n\,\text{free}} w_{m,n} V_n = \sum_{f\,\text{forcing}} w_{m,f} V_{in,f}
+$$
+
+This matrix is symmetric because $w_{m,n} = w_{n,m}$. It is positive definite because every weight is positive and at least one voltage is fixed, so it has a Cholesky factorisation.
+
 ### Proving the system is weakly diagonally dominant
 To show this square system $A\mathbf{v} = \mathbf{b}$ is well-posed, each row satisfies weak diagonal dominance:
 $$
@@ -264,7 +273,7 @@ Since every edge permittivity $\bar{\varepsilon} > 0$ and every spacing $\Delta 
 
 ## Iterative vs direct solvers
 The electrostatic system $A\mathbf{v} = \mathbf{b}$ can be solved directly or iteratively:
-- **2D direct solver (`engine/electrostatic_2d`)**: For 2D cross-sections with $M = (N_x+1)(N_y+1) < 100{,}000$ nodes, we assemble $A$ as a sparse CSC matrix and solve directly with **`faer`**'s pure-Rust sparse LU solver in `f64` (which compiles natively to both desktop CPUs and WebAssembly).
+- **2D direct solver (`engine/electrostatic_2d`)**: For 2D cross-sections with $M = (N_x+1)(N_y+1) < 100{,}000$ nodes, we assemble $A$ as a sparse CSC matrix and solve directly with **`faer`**'s pure-Rust sparse Cholesky solver in `f64`, after making it symmetric as above (which compiles natively to both desktop CPUs and WebAssembly).
 - **3D iterative solver (`engine/electrostatic_3d`)**: For large 3D grids where direct factorisation has a prohibitive memory footprint, WebGPU compute shaders solve the system iteratively (Jacobi / multigrid).
 
 ### Jacobi method

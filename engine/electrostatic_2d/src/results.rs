@@ -18,7 +18,7 @@ pub struct SceneSolver {
 }
 
 impl SceneSolver {
-    /// Builds and factorises the sparse LU system for `scene`.
+    /// Builds and factorises the sparse system for `scene`.
     pub fn new(scene: DiscreteScene2d) -> Result<Self, ElectrostaticError> {
         let problem = scene.to_problem(&[])?;
         let factorized = FactorizedSolver::new(problem)?;

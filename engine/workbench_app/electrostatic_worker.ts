@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 
-// Dedicated Web Worker for non-blocking 2D electrostatic (`faer` sparse LU) solves.
+// Dedicated Web Worker for non-blocking 2D electrostatic (`faer` sparse Cholesky) solves.
 // Compiled from TypeScript by Trunk's pre_build `tsc` hook into `gen/electrostatic_worker.js`
 // and copied alongside the hashed Trunk WASM bundle.
 

@@ -45,6 +45,6 @@ pub enum ElectrostaticError {
     #[error("failed to assemble sparse matrix: {0}")]
     SparseAssembly(String),
 
-    #[error("sparse LU factorisation failed: {0}")]
+    #[error("sparse Cholesky factorisation failed: {0}")]
     Factorisation(String),
 }

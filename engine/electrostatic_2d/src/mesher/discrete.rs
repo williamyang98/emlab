@@ -5,7 +5,7 @@ use crate::{
     scene::{MaterialId, NetId},
 };
 
-/// A rasterised 2D electrostatic scene ready for sparse LU factorisation and solving.
+/// A rasterised 2D electrostatic scene ready for factorising and solving.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DiscreteScene2d {
     pub(crate) grid: Grid2d,
