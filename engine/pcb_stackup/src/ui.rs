@@ -847,6 +847,62 @@ pub fn stackup_diagram_ui(
     let available = ui.available_size();
     let desired = Vec2::new(available.x.max(240.0), available.y.clamp(220.0, 360.0));
     let (canvas_rect, response) = ui.allocate_exact_size(desired, Sense::click());
+    let hovered_layer = paint_stackup_diagram(
+        ui,
+        canvas_rect,
+        stackup,
+        unit,
+        overlay,
+        *selected_layer,
+        response.hover_pos(),
+    );
+    if response.clicked() {
+        *selected_layer = hovered_layer;
+    }
+    if let Some(idx) = hovered_layer {
+        let layer = &stackup.layers[idx];
+        response.on_hover_ui_at_pointer(|ui| {
+            ui.strong(format!("L{idx}: {}", layer.name));
+            match &layer.kind {
+                StackupLayerKind::Copper {
+                    role,
+                    conductivity_s_m,
+                } => {
+                    ui.label(format!("Copper ({})", role.label()));
+                    if layer.thickness_m == 0.0 {
+                        ui.label("Thickness: 0 (2D PEC sheet)");
+                    } else {
+                        ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
+                        ui.label(format!("σ = {:.2e} S/m", conductivity_s_m));
+                    }
+                }
+                StackupLayerKind::Dielectric {
+                    material,
+                    epsilon_r,
+                    kind,
+                } => {
+                    ui.label(format!("{} ({})", material, kind.label()));
+                    ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
+                    ui.label(format!("εr = {epsilon_r:.3}"));
+                }
+            }
+        });
+    }
+}
+
+/// Paints the diagram of [`stackup_diagram_ui`] into `canvas_rect`, which takes no input. It needs
+/// about 280 × 180 points to be legible.
+///
+/// Returns the layer under `hover_pos`, which is drawn highlighted like `selected_layer`.
+pub fn paint_stackup_diagram(
+    ui: &egui::Ui,
+    canvas_rect: Rect,
+    stackup: &PcbStackup,
+    unit: LengthUnit,
+    overlay: &DiagramOverlay,
+    selected_layer: Option<usize>,
+    hover_pos: Option<Pos2>,
+) -> Option<usize> {
     let painter = ui.painter_at(canvas_rect);
     let dark = ui.visuals().dark_mode;
 
@@ -879,7 +935,7 @@ pub fn stackup_diagram_ui(
             FontId::proportional(13.0),
             muted,
         );
-        return;
+        return None;
     }
 
     // Reserve left margin for vertical H0/T0/H1 dimension arrows and top margin for conformal mask / W0
@@ -901,7 +957,7 @@ pub fn stackup_diagram_ui(
         ),
     );
     if board_rect.width() < 60.0 || board_rect.height() < 60.0 {
-        return;
+        return None;
     }
 
     // Detect if a SolderMask sits directly adjacent (above OR below) to the active signal layer
@@ -985,7 +1041,6 @@ pub fn stackup_diagram_ui(
     }
 
     // Pointer hit-test for layer selection & hover tooltips
-    let hover_pos = response.hover_pos();
     let hovered_layer = hover_pos.and_then(|p| {
         layer_rects
             .iter()
@@ -993,9 +1048,6 @@ pub fn stackup_diagram_ui(
             .find(|(_, r)| p.y >= r.top() && p.y <= r.bottom() && p.x >= canvas_rect.left() && p.x <= canvas_rect.right())
             .map(|(i, _)| i)
     });
-    if response.clicked() {
-        *selected_layer = hovered_layer;
-    }
 
     // High-contrast Impedance Lab PCB palette
     let cu_fill = if dark {
@@ -1014,7 +1066,7 @@ pub fn stackup_diagram_ui(
     // 1. Draw layers
     let mut diel_stripe = 0usize;
     for (idx, (layer, rect)) in stackup.layers.iter().zip(&layer_rects).enumerate() {
-        let is_selected = *selected_layer == Some(idx);
+        let is_selected = selected_layer == Some(idx);
         let is_hovered = hovered_layer == Some(idx);
         let is_active_sig = overlay.signal_layer == Some(idx);
 
@@ -1116,7 +1168,7 @@ pub fn stackup_diagram_ui(
                             let covered = sig_layout
                                 .iter()
                                 .flat_map(|l| &l.copper)
-                                .any(|c| c.x[0] < rect.left() + 40.0);
+                                .any(|c| c.x[0] < rect.left() + 8.0);
                             let y = if covered { cap.center().y } else { base.center().y };
                             painter.text(
                                 Pos2::new(rect.left() + 8.0, y),
@@ -1330,36 +1382,7 @@ pub fn stackup_diagram_ui(
         }
     }
 
-    // 5. Hover tooltip
-    if let Some(idx) = hovered_layer {
-        let layer = &stackup.layers[idx];
-        response.on_hover_ui_at_pointer(|ui| {
-            ui.strong(format!("L{idx}: {}", layer.name));
-            match &layer.kind {
-                StackupLayerKind::Copper {
-                    role,
-                    conductivity_s_m,
-                } => {
-                    ui.label(format!("Copper ({})", role.label()));
-                    if layer.thickness_m == 0.0 {
-                        ui.label("Thickness: 0 (2D PEC sheet)");
-                    } else {
-                        ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
-                        ui.label(format!("σ = {:.2e} S/m", conductivity_s_m));
-                    }
-                }
-                StackupLayerKind::Dielectric {
-                    material,
-                    epsilon_r,
-                    kind,
-                } => {
-                    ui.label(format!("{} ({})", material, kind.label()));
-                    ui.label(format!("Thickness: {}", unit.format(layer.thickness_m)));
-                    ui.label(format!("εr = {epsilon_r:.3}"));
-                }
-            }
-        });
-    }
+    hovered_layer
 }
 
 /// A trace or guard as drawn: its edges in pixels.
@@ -1461,7 +1484,9 @@ fn compute_signal_x_layout(board_rect: Rect, overlay: &DiagramOverlay) -> Option
         let right_lo = (traces.last()?.1 + gap_px).min(board_rect.right() - 14.0);
         let (left_lo, right_hi) = match g.guard_width_m {
             Some(gw) => {
-                let gw_px = (gw * px_per_m).max(30.0) as f32;
+                // Room for the dielectric's symbol between the guard and the edge of the board
+                let widest = (left_hi - board_rect.left() - 36.0).max(24.0);
+                let gw_px = ((gw * px_per_m).max(30.0) as f32).min(widest);
                 (
                     (left_hi - gw_px).max(board_rect.left()),
                     (right_lo + gw_px).min(board_rect.right()),

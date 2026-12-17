@@ -206,6 +206,13 @@ impl PyTransmissionLine2dConfig {
         TransmissionLine2dConfig::presets().into_iter().map(Into::into).collect()
     }
 
+    /// The common structures on a typical board, each close to 50 ohm, or 100 ohm for a pair:
+    /// microstrips under solder mask, then striplines, all with etched sides.
+    #[staticmethod]
+    fn common_setups() -> Vec<Self> {
+        TransmissionLine2dConfig::common_setups().into_iter().map(Into::into).collect()
+    }
+
     #[getter]
     fn label(&self) -> &str {
         &self.inner.label

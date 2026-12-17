@@ -319,7 +319,48 @@ impl TransmissionLine2dConfig {
         cfg
     }
 
-    /// All built-in presets for UI selectors.
+    /// The common structures on a typical board, each close to 50 Ω, or 100 Ω for a pair: microstrips
+    /// under solder mask, then striplines, all with etched sides.
+    pub fn common_setups() -> Vec<Self> {
+        let single = |width_m| SignalTopology2d::SingleEnded { width_m };
+        let pair = |width_m| SignalTopology2d::DifferentialPair { width_m, gap_m: 0.2e-3 };
+        let guard = |gap_m| Some(CoplanarGuard2d { gap_m, guard_width_m: Some(0.5e-3) });
+        let setup = |base: &Self, label: &str, topology, coplanar_guard| Self {
+            label: label.to_owned(),
+            topology,
+            coplanar_guard,
+            ..base.clone()
+        };
+        let microstrip = Self {
+            stackup: PcbStackup::microstrip_2layer(
+                0.2e-3,
+                FR4_EPSILON_R,
+                0.035e-3,
+                Some((0.025e-3, 3.5)),
+            ),
+            signal_layer_index: 1,
+            trace_etch: TraceEtch::AngleDeg(70.0),
+            resolution_m: 0.015e-3,
+            max_cell_m: 0.2e-3,
+            air_above_m: 2.0e-3,
+            side_margin_m: 2.0e-3,
+            ..Self::microstrip_50ohm_fr4()
+        };
+        let stripline =
+            Self { trace_etch: TraceEtch::AngleDeg(70.0), ..Self::stripline_50ohm_fr4() };
+        vec![
+            setup(&microstrip, "Microstrip Single", single(0.34e-3), None),
+            setup(&microstrip, "Microstrip Differential", pair(0.225e-3), None),
+            setup(&microstrip, "Microstrip Coplanar Single", single(0.295e-3), guard(0.2e-3)),
+            setup(&microstrip, "Microstrip Coplanar Differential", pair(0.21e-3), guard(0.2e-3)),
+            setup(&stripline, "Stripline Single", single(0.325e-3), None),
+            setup(&stripline, "Stripline Differential", pair(0.16e-3), None),
+            setup(&stripline, "Stripline Coplanar Single", single(0.275e-3), guard(0.25e-3)),
+            setup(&stripline, "Stripline Coplanar Differential", pair(0.145e-3), guard(0.25e-3)),
+        ]
+    }
+
+    /// All built-in presets with a name of their own.
     pub fn presets() -> Vec<Self> {
         vec![
             Self::microstrip_50ohm_fr4(),

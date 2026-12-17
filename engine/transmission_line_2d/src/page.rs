@@ -14,13 +14,13 @@
 use egui_extras::{Size, StripBuilder};
 use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use electrostatic_2d_ui::{
-    CpuScope, Mesher2dFields, Page2d, ProfileSession, Workbench2dData, Workbench2dUi,
+    CpuScope, Mesher2dFields, Page2d, PresetPicker, ProfileSession, Workbench2dData, Workbench2dUi,
     mesher_2d_card, param_dielectric_er_row, param_length_row, profile_session,
     record_worker_profile, sub_tab_bar, with_dirty_outline,
 };
 use pcb_stackup::{
     CopperUnit, LengthUnit, StackupLayerKind,
-    ui::{DiagramGuard, DiagramOverlay, compact_stackup_list_ui, stackup_diagram_ui},
+    ui::{DiagramGuard, DiagramOverlay, compact_stackup_list_ui, paint_stackup_diagram, stackup_diagram_ui},
 };
 use rf_math::{LineMode, LineParam, LineTarget};
 use search_ui::{SearchAction, SearchPage as _, SearchPanel, SearchView};
@@ -42,6 +42,7 @@ enum PageSubTab {
 struct TransmissionLine2dDriver {
     active_config: TransmissionLine2dConfig,
     draft_config: TransmissionLine2dConfig,
+    preset_picker: PresetPicker,
     runner: Option<RunningSolve2d<TemResults2d>>,
     results: Option<TemResults2d>,
     last_error: Option<String>,
@@ -88,14 +89,49 @@ fn mesher_fields(config: &mut TransmissionLine2dConfig) -> Mesher2dFields<'_> {
     }
 }
 
+/// What the stackup diagram shows of `cfg`, as symbols or as values.
+fn diagram_overlay(cfg: &TransmissionLine2dConfig, show_numeric_values: bool) -> DiagramOverlay {
+    let (trace_widths_m, pair_gap_m, trace_polarities) = match cfg.topology {
+        SignalTopology2d::SingleEnded { width_m } => (vec![width_m], None, vec![Some('+')]),
+        SignalTopology2d::DifferentialPair { width_m, gap_m } => (
+            vec![width_m, width_m],
+            Some(gap_m),
+            vec![Some('+'), Some('-')],
+        ),
+    };
+    let guard = cfg.coplanar_guard.map(|g| DiagramGuard {
+        gap_m: g.gap_m,
+        guard_width_m: g.guard_width_m,
+        has_stitching_vias: false,
+        via_radius_m: 0.0,
+        via_inset_m: 0.0,
+    });
+    let w_top = cfg.trace_top_width_m();
+    let trace_top_widths_m = vec![w_top; trace_widths_m.len()];
+    DiagramOverlay {
+        signal_layer: Some(cfg.signal_layer_index),
+        trace_widths_m,
+        trace_top_widths_m,
+        pair_gap_m,
+        trace_polarities,
+        guard,
+        ref_plane_below: cfg.plane_below_index(),
+        ref_plane_above: cfg.plane_above_index(),
+        show_numeric_values,
+        subtitle: None,
+    }
+}
+
 impl TransmissionLine2dDriver {
     fn new() -> Self {
-        let config = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+        // The first setup of the picker
+        let config = TransmissionLine2dConfig::common_setups().swap_remove(0);
         let search = SearchPanel::new(&config);
         let selected_layer = Some(config.signal_layer_index);
         Self {
             active_config: config.clone(),
             draft_config: config,
+            preset_picker: PresetPicker::default(),
             runner: None,
             results: None,
             last_error: None,
@@ -192,39 +228,6 @@ impl TransmissionLine2dDriver {
                 }
             }
             Err(err) => self.last_error = Some(err),
-        }
-    }
-
-    fn diagram_overlay(&self) -> DiagramOverlay {
-        let cfg = &self.draft_config;
-        let (trace_widths_m, pair_gap_m, trace_polarities) = match cfg.topology {
-            SignalTopology2d::SingleEnded { width_m } => (vec![width_m], None, vec![Some('+')]),
-            SignalTopology2d::DifferentialPair { width_m, gap_m } => (
-                vec![width_m, width_m],
-                Some(gap_m),
-                vec![Some('+'), Some('-')],
-            ),
-        };
-        let guard = cfg.coplanar_guard.map(|g| DiagramGuard {
-            gap_m: g.gap_m,
-            guard_width_m: g.guard_width_m,
-            has_stitching_vias: false,
-            via_radius_m: 0.0,
-            via_inset_m: 0.0,
-        });
-        let w_top = cfg.trace_top_width_m();
-        let trace_top_widths_m = vec![w_top; trace_widths_m.len()];
-        DiagramOverlay {
-            signal_layer: Some(cfg.signal_layer_index),
-            trace_widths_m,
-            trace_top_widths_m,
-            pair_gap_m,
-            trace_polarities,
-            guard,
-            ref_plane_below: cfg.plane_below_index(),
-            ref_plane_above: cfg.plane_above_index(),
-            show_numeric_values: self.show_numeric_diagram,
-            subtitle: None,
         }
     }
 
@@ -369,20 +372,31 @@ impl TransmissionLine2dDriver {
             // Preset selector
             ui.horizontal(|ui| {
                 ui.label(egui::RichText::new("Preset").weak());
-                egui::ComboBox::from_id_salt("tline_2d:preset")
-                    .width((ui.available_width() - 4.0).max(120.0))
-                    .selected_text(&self.draft_config.label)
-                    .show_ui(ui, |ui| {
-                        for preset in TransmissionLine2dConfig::presets() {
-                            let selected = preset.label == self.draft_config.label;
-                            if ui.selectable_label(selected, &preset.label).clicked() {
-                                self.draft_config = preset;
-                                self.selected_layer = Some(self.draft_config.signal_layer_index);
-                                self.search.sync_with_config(&self.draft_config);
-                                self.trigger_solve(ctx);
-                            }
-                        }
-                    });
+                let picked = self.preset_picker.show(
+                    ui,
+                    "tline_2d",
+                    &self.draft_config.label,
+                    TransmissionLine2dConfig::common_setups,
+                    |setup| &setup.label,
+                    |ui, rect, setup| {
+                        let overlay = diagram_overlay(setup, false);
+                        paint_stackup_diagram(
+                            ui,
+                            rect,
+                            &setup.stackup,
+                            self.unit,
+                            &overlay,
+                            None,
+                            None,
+                        );
+                    },
+                );
+                if let Some(setup) = picked {
+                    self.draft_config = setup;
+                    self.selected_layer = Some(self.draft_config.signal_layer_index);
+                    self.search.sync_with_config(&self.draft_config);
+                    self.trigger_solve(ctx);
+                }
             });
             ui.add_space(4.0);
 
@@ -514,7 +528,7 @@ impl TransmissionLine2dDriver {
             }
 
             ui.add_space(8.0);
-            let overlay = self.diagram_overlay();
+            let overlay = diagram_overlay(&self.draft_config, self.show_numeric_diagram);
             stackup_diagram_ui(
                 ui,
                 &self.draft_config.stackup,
@@ -1356,7 +1370,9 @@ mod ui_tests {
 
     #[test]
     fn ui_controls_bind_to_draft_config_and_build_valid_scene() {
-        let mut h = harness(TransmissionLine2dDriver::new());
+        let mut driver = TransmissionLine2dDriver::new();
+        driver.draft_config = TransmissionLine2dConfig::microstrip_50ohm_fr4();
+        let mut h = harness(driver);
         h.run();
 
         // Toggle coplanar guard checkbox
@@ -1411,6 +1427,41 @@ mod ui_tests {
             .expect("masked scene builds cleanly");
     }
 
+    /// Picking a setup replaces the whole design and solves it.
+    #[test]
+    fn setup_picker_filters_and_loads_a_setup() {
+        let mut h = harness(TransmissionLine2dDriver::new());
+        h.run();
+        h.get_by_label("Microstrip Single").click();
+        h.run();
+        for setup in TransmissionLine2dConfig::common_setups() {
+            assert!(h.query_all_by_label(&setup.label).next().is_some(), "{}", setup.label);
+        }
+        // The search box has the focus
+        h.event(egui::Event::Text("strip coplanar diff".to_owned()));
+        h.run();
+        assert!(h.query_by_label("Stripline Single").is_none());
+        assert!(h.query_by_label("Microstrip Coplanar Differential").is_some());
+        assert!(h.state().runner.is_none());
+
+        h.get_by_label("Stripline Coplanar Differential").click();
+        h.run_steps(4);
+        let picked = &h.state().draft_config;
+        assert!(TransmissionLine2dConfig::common_setups().contains(picked));
+        assert_eq!(picked.label, "Stripline Coplanar Differential");
+        assert!(h.state().runner.is_some() || h.state().results.is_some());
+        assert!(h.query_by_label("Microstrip Coplanar Differential").is_none(), "still open");
+
+        // Escape closes it and leaves the design alone
+        h.get_by_label("Stripline Coplanar Differential").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Stripline Single").is_some());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        assert!(h.query_by_label("Stripline Single").is_none());
+        assert_eq!(h.state().draft_config.label, "Stripline Coplanar Differential");
+    }
+
     #[test]
     fn calculate_button_runs_solver_and_populates_impedance() {
         let mut h = harness(TransmissionLine2dDriver::new());
@@ -1447,6 +1498,7 @@ mod ui_tests {
     #[test]
     fn search_button_tunes_the_draft_to_the_target() {
         let mut driver = TransmissionLine2dDriver::new();
+        driver.draft_config = TransmissionLine2dConfig::microstrip_50ohm_fr4();
         driver.draft_config.resolution_m = 0.06e-3;
         driver.search.form.target_value = 60.0;
         driver.sub_tab = PageSubTab::Search;

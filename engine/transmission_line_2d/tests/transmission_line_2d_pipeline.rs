@@ -414,6 +414,27 @@ fn guards_and_their_mask_slope_like_the_trace() {
     assert!(guarded_line(Some(0.03e-3)).validate().unwrap_err().contains("too narrow"));
 }
 
+/// The setups that the page offers are what their impedance says, also on a finer mesh.
+#[test]
+fn common_setups_are_matched() {
+    for setup in TransmissionLine2dConfig::common_setups() {
+        let target = if setup.is_coupled() { 100.0 } else { 50.0 };
+        let fine = TransmissionLine2dConfig {
+            resolution_m: 0.5 * setup.resolution_m,
+            ..setup.clone()
+        };
+        for config in [&setup, &fine] {
+            let results = run_sync(config).unwrap();
+            let modes = results.modes();
+            let z0 = match modes.single {
+                Some(single) => single.z0_ohms,
+                None => modes.differential().unwrap().z0_ohms,
+            };
+            assert!((z0 / target - 1.0).abs() < 0.01, "{}: {z0:.2} ohm", setup.label);
+        }
+    }
+}
+
 /// A wide guard is as good as a flood. A narrower one holds less of the field, and no guard none.
 #[test]
 fn impedance_falls_towards_a_flood_as_guards_widen() {

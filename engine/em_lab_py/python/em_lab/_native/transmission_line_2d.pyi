@@ -99,6 +99,10 @@ class TransmissionLine2dConfig:
     @staticmethod
     def presets() -> list[TransmissionLine2dConfig]:
         """Every preset above."""
+    @staticmethod
+    def common_setups() -> list[TransmissionLine2dConfig]:
+        """The common structures on a typical board, each close to 50 ohm, or 100 ohm for a pair:
+        microstrips under solder mask, then striplines, all with etched sides."""
     @property
     def label(self) -> str: ...
     @property

@@ -11,6 +11,7 @@ implementations when in doubt:
 | Theme, palettes, chrome, sliders | `engine/visualiser_ui/src/ui/theme.rs`, `chrome.rs` |
 | Settings rows with hover help, foldable cards | `engine/visualiser_ui/src/ui/settings.rs` |
 | Mesher settings | `engine/visualiser_ui/src/ui/mesher_form.rs` (3D), `engine/electrostatic_2d_ui/src/mesher_form.rs` (2D) |
+| Picking a preset by its drawing | `engine/electrostatic_2d_ui/src/preset_picker.rs` |
 | 3D Workbench & Layers dock | `engine/visualiser_ui/src/scene_viewport.rs` |
 | 2D Workbench shell, viewport & form widgets | `engine/electrostatic_2d_ui/src/lib.rs`, `viewport.rs`, `widgets.rs` |
 | `Parameter Search` tab | `engine/search_ui/src/panel.rs` |
