@@ -1077,7 +1077,8 @@ pub async fn optimise_via_fdtd(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::results::{PortVoltages, TdrResult, ViaImpedanceResult, ViaMeshSummary};
+    use crate::results::{PortVoltages, TdrResult, ViaImpedanceResult};
+    use ec_fdtd_3d::MeshSummary;
 
     fn spec_for(config: &ViaConfig) -> ViaOptimiseSpec {
         ViaOptimiseSpec {
@@ -1113,7 +1114,7 @@ mod tests {
             steps_completed: 1,
             total_steps: 1,
             complete: true,
-            mesh: ViaMeshSummary {
+            mesh: MeshSummary {
                 grid_size: [1; 3],
                 cells: 1,
                 min_cell_m: 1e-4,

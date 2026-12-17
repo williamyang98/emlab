@@ -27,7 +27,7 @@ pub use pcb_stackup::{
     LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 pub use results::{
-    CoupledLineResult, LineMeshSummary, LineResultKind, SingleEndedLineResult,
+    CoupledLineResult, LineResultKind, SingleEndedLineResult,
     TransmissionLineResults,
 };
 pub use runner::{

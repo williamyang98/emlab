@@ -8,7 +8,7 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    ContinuousScene, DiscreteScene, LinePortId, MeshReport, Mesher, SceneId, SourceId,
+    ContinuousScene, DiscreteScene, LinePortId, MeshReport, Mesher, SourceId,
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{PortProbe, ProbeHandle},
     runner::SourceHandle,
@@ -332,34 +332,16 @@ impl CoupledMicrostripSpec {
     pub fn geometry(&self) -> Result<CoupledMicrostripGeometry, String> {
         self.validate()?;
         let scene = self.to_transmission_line_config().build()?;
-        let find_source = |label: &str| {
-            scene
-                .feature_ids()
-                .find_map(|id| match id {
-                    SceneId::Source(s) if scene.label_of(id) == Some(label) => Some(s),
-                    _ => None,
-                })
-                .ok_or_else(|| format!("missing source '{label}'"))
-        };
-        let find_port = |label: &str| {
-            scene
-                .feature_ids()
-                .find_map(|id| match id {
-                    SceneId::LinePort(p) if scene.label_of(id) == Some(label) => Some(p),
-                    _ => None,
-                })
-                .ok_or_else(|| format!("missing line port '{label}'"))
-        };
         Ok(CoupledMicrostripGeometry {
             launches: [
-                find_source("launch_a_bottom")?,
-                find_source("launch_b_bottom")?,
+                scene.find_source("launch_a_bottom")?,
+                scene.find_source("launch_b_bottom")?,
             ],
             ports: [
-                find_port("port1_a")?,
-                find_port("port1_b")?,
-                find_port("port2_a")?,
-                find_port("port2_b")?,
+                scene.find_line_port("port1_a")?,
+                scene.find_line_port("port1_b")?,
+                scene.find_line_port("port2_a")?,
+                scene.find_line_port("port2_b")?,
             ],
             scene,
         })

@@ -4,7 +4,7 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    ContinuousScene, DiscreteScene, LinePortId, MeshReport, Mesher, SceneId, ShapeId, SourceId,
+    ContinuousScene, DiscreteScene, LinePortId, MeshReport, Mesher, ShapeId, SourceId,
     grid::{COPPER_SIGMA, FR4_EPSILON_R},
     probes::{PortProbe, ProbeHandle},
     runner::SourceHandle,
@@ -302,36 +302,12 @@ impl MicrostripSpec {
     pub fn geometry(&self) -> Result<MicrostripGeometry, String> {
         self.validate()?;
         let scene = self.to_transmission_line_config().build()?;
-        let find_shape = |label: &str| {
-            scene
-                .shape_ids()
-                .find(|&id| scene.label_of(id) == Some(label))
-                .ok_or_else(|| format!("missing shape '{label}'"))
-        };
-        let find_source = |label: &str| {
-            scene
-                .feature_ids()
-                .find_map(|id| match id {
-                    SceneId::Source(s) if scene.label_of(id) == Some(label) => Some(s),
-                    _ => None,
-                })
-                .ok_or_else(|| format!("missing source '{label}'"))
-        };
-        let find_port = |label: &str| {
-            scene
-                .feature_ids()
-                .find_map(|id| match id {
-                    SceneId::LinePort(p) if scene.label_of(id) == Some(label) => Some(p),
-                    _ => None,
-                })
-                .ok_or_else(|| format!("missing line port '{label}'"))
-        };
         Ok(MicrostripGeometry {
-            ground: find_shape("ground_bottom")?,
-            substrate: find_shape("substrate")?,
-            trace: find_shape("trace")?,
-            launch: find_source("launch_bottom")?,
-            ports: [find_port("port1")?, find_port("port2")?],
+            ground: scene.find_shape("ground_bottom")?,
+            substrate: scene.find_shape("substrate")?,
+            trace: scene.find_shape("trace")?,
+            launch: scene.find_source("launch_bottom")?,
+            ports: [scene.find_line_port("port1")?, scene.find_line_port("port2")?],
             scene,
         })
     }

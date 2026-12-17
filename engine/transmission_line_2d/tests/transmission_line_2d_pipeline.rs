@@ -364,7 +364,7 @@ fn a_changed_scene_solves_alike_here_and_in_the_background() {
     let beside =
         Shape2d::rect([edge + 0.2e-3, levels.y_sig_lo], [edge + 0.8e-3, levels.y_sig_hi]);
     scene.add_conductor(gnd, beside);
-    let (discrete, report) = cfg.mesher(&scene).unwrap().mesh(&scene).unwrap();
+    let (discrete, report) = cfg.mesher().unwrap().mesh(&scene).unwrap();
     let meshed = (scene, discrete, report);
 
     let here = cfg.prepare_meshed(meshed.clone()).unwrap().run().unwrap();

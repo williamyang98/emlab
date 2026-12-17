@@ -110,6 +110,17 @@ impl fmt::Display for Trace {
     }
 }
 
+/// The size of a mesh and what is doubtful about it, light enough to keep with a run's results.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MeshSummary {
+    pub grid_size: [usize; 3],
+    pub cells: usize,
+    pub min_cell_m: f64,
+    pub max_cell_m: f64,
+    pub dt_s: f64,
+    pub warnings: Vec<String>,
+}
+
 /// How [`Mesher::mesh`](super::Mesher::mesh) discretised a scene.
 #[derive(Clone, Debug)]
 pub struct MeshReport {
@@ -138,6 +149,28 @@ pub struct MeshReport {
 }
 
 impl MeshReport {
+    /// `dt_s` is the time step of the simulation that runs on this mesh.
+    pub fn summary(&self, dt_s: f64) -> MeshSummary {
+        let spacing = &self.grid.spacing;
+        let (min_cell_m, max_cell_m) = spacing
+            .x
+            .iter()
+            .chain(&spacing.y)
+            .chain(&spacing.z)
+            .fold((f64::INFINITY, 0.0f64), |(lo, hi), &d| {
+                (lo.min(d), hi.max(d))
+            });
+        let s = self.grid.size;
+        MeshSummary {
+            grid_size: [s.x, s.y, s.z],
+            cells: s.x * s.y * s.z,
+            min_cell_m,
+            max_cell_m,
+            dt_s,
+            warnings: self.warnings.clone(),
+        }
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub(super) fn build(
         scene: &ContinuousScene,

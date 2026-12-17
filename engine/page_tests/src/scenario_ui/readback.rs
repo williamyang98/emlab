@@ -3,6 +3,8 @@
 use ec_fdtd_3d::FarFieldResult;
 use ec_fdtd_scenarios::report::{MetricStatus, Report};
 
+use visualiser_ui::probe_readback::ProbeReadback;
+
 use super::{ScenarioDriver, ScenarioRunState, scenario_index};
 
 impl ScenarioDriver {
@@ -16,29 +18,21 @@ impl ScenarioDriver {
             .unwrap_or(0)
     }
 
-    pub(super) fn has_in_flight_batches(&self) -> bool {
-        self.built
-            .scenario
-            .probes()
-            .into_iter()
-            .any(|p| p.in_flight_batches() > 0)
-    }
-
     /// Asynchronously flushes and reads GPU probes, refreshing [`Report`].
     pub async fn refresh_report(&mut self) -> &Report {
-        self.pending_flush_tickets.clear();
+        self.readback = ProbeReadback::default();
         self.pending_ntff_tickets.clear();
         self.pending_ntff_results.clear();
         let report = self.built.flush_and_evaluate().await;
+        let step = self.built.sim.current_step();
+        self.readback
+            .take_update(step, &self.built.scenario.probes(), true);
         self.apply_evaluated_report(report, true);
         &self.last_report
     }
 
     pub(super) fn apply_evaluated_report(&mut self, report: Report, allow_finalize: bool) {
-        let samples = self.recorded_samples();
         let cur_step = self.built.sim.current_step();
-        self.last_readback_samples = samples;
-        self.last_readback_step = cur_step;
         self.last_report = report;
         self.last_polar_plots = self.built.polar_plots();
         self.last_radiation_pattern = self.built.radiation_pattern_3d();
@@ -79,56 +73,28 @@ impl ScenarioDriver {
         }
     }
 
-    pub(super) fn flush_probes_nonblocking(&mut self) -> bool {
-        let probes: Vec<_> = self.built.scenario.probes().into_iter().cloned().collect();
-        let refs: Vec<_> = probes.iter().collect();
-        if refs.is_empty() {
-            self.needs_final_flush = false;
-            return true;
+    /// Starts reading back the samples that do not fill a batch yet, and the far field.
+    pub(super) fn flush_probes(&mut self) {
+        let probes = self.built.scenario.probes();
+        if probes.is_empty() {
+            return;
         }
-        match self.built.sim.flush_probes(&refs) {
-            Ok(tickets) => {
-                for t in tickets {
-                    if !t.is_empty() {
-                        self.pending_flush_tickets.push(t);
-                    }
+        match self.readback.flush(&mut self.built.sim, &probes) {
+            Ok(true) if self.pending_ntff_tickets.is_empty() => {
+                let ntff_tickets = self.built.scenario.enqueue_ntff_eval(&mut self.built.sim);
+                if !ntff_tickets.is_empty() {
+                    self.pending_ntff_results = (0..ntff_tickets.len()).map(|_| None).collect();
+                    self.pending_ntff_tickets = ntff_tickets.into_iter().map(Some).collect();
+                    self.built.sim.flush();
                 }
-                if self.pending_ntff_tickets.is_empty() {
-                    let ntff_tickets = self.built.scenario.enqueue_ntff_eval(&mut self.built.sim);
-                    if !ntff_tickets.is_empty() {
-                        self.pending_ntff_results = (0..ntff_tickets.len()).map(|_| None).collect();
-                        self.pending_ntff_tickets = ntff_tickets.into_iter().map(Some).collect();
-                    }
-                }
-                self.built.sim.flush();
-                self.needs_final_flush = false;
-                true
             }
-            Err(gpu_common::GpuError::RingFull(_)) => {
-                // On wasm32, browser mapAsync resolves on the next microtask/frame; flush any
-                // pending work and retry on the next poll_readback() without losing samples.
-                self.built.sim.flush();
-                self.needs_final_flush = true;
-                false
-            }
-            Err(err) => {
-                self.last_error = Some(err.to_string());
-                self.needs_final_flush = false;
-                false
-            }
+            Ok(_) => {}
+            Err(err) => self.last_error = Some(err.to_string()),
         }
     }
 
     pub(super) fn poll_readback(&mut self) -> bool {
         self.ctx.poll_once();
-
-        let mut remaining = Vec::new();
-        for mut ticket in self.pending_flush_tickets.drain(..) {
-            if let Ok(None) = ticket.try_take() {
-                remaining.push(ticket);
-            }
-        }
-        self.pending_flush_tickets = remaining;
 
         let mut ntff_completed = false;
         if !self.pending_ntff_tickets.is_empty() {
@@ -163,22 +129,17 @@ impl ScenarioDriver {
             }
         }
 
-        if self.needs_final_flush {
-            let _ = self.flush_probes_nonblocking();
+        if self.readback.needs_flush() {
+            self.flush_probes();
         }
 
-        let samples = self.recorded_samples();
-        let all_drained = !self.needs_final_flush
-            && self.pending_flush_tickets.is_empty()
-            && self.pending_ntff_tickets.is_empty()
-            && !self.has_in_flight_batches();
+        let probes = self.built.scenario.probes();
+        let all_drained = self.readback.poll(&probes) && self.pending_ntff_tickets.is_empty();
         let cur_step = self.built.sim.current_step();
+        let has_update = self.readback.take_update(cur_step, &probes, all_drained);
         let mut updated = false;
 
-        if ntff_completed
-            || samples > self.last_readback_samples
-            || (all_drained && cur_step > self.last_readback_step)
-        {
+        if ntff_completed || has_update {
             let report = self.built.evaluate();
             self.apply_evaluated_report(report, all_drained);
             updated = true;

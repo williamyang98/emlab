@@ -4,8 +4,8 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    DiscreteScene, FieldComponent, LumpedElement, LumpedPortSpec, NtffProbeSpec, ProbeSpec,
-    ScaledProbeSpec, SourceSpec,
+    Aabb, ContinuousScene, DiscreteScene, FieldComponent, LumpedElement, LumpedPortSpec, Material,
+    NtffProbeSpec, ProbeSpec, ScaledProbeSpec, Shape, SourceSpec,
 };
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 
@@ -177,4 +177,20 @@ async fn driven_port_divides_against_a_matched_load() {
         "port voltage {v_ss} V, expected {}",
         0.5 * v_open
     );
+}
+
+#[test]
+fn features_are_found_by_kind_and_label() {
+    let mut scene = ContinuousScene::new();
+    let cell = || Aabb::cuboid([0.0; 3], [1e-3; 3]);
+    let shape = scene.add(Material::pec(), Shape::cuboid([0.0; 3], [1e-3; 3]));
+    let source = scene.add_source(cell(), Axis3D::Z);
+    let _unlabelled = scene.add_source(cell(), Axis3D::Z);
+    scene.label(shape, "feed");
+    scene.label(source, "feed");
+
+    assert_eq!(scene.find_shape("feed").unwrap(), shape);
+    assert_eq!(scene.find_source("feed").unwrap(), source);
+    let missing = scene.find_port("feed").unwrap_err().to_string();
+    assert!(missing.contains("no port is labelled 'feed'"), "{missing}");
 }

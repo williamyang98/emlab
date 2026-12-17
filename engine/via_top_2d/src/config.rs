@@ -9,7 +9,7 @@ use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Mesher2d,
     Shape2d,
 };
-use rf_math::{DiffCoaxAnalytics, coax_cage_impedance_2d, diff_coax_cage_impedance_2d};
+use rf_math::{DiffCoaxAnalytics, ETA_0_SI, coax_cage_impedance_2d, diff_coax_cage_impedance_2d};
 
 const FR4_EPSILON_R: f32 = 4.4;
 
@@ -422,7 +422,8 @@ impl ViaTop2dConfig {
                     return Some(Err("antipad_diameter_m must exceed barrel_diameter_m".to_owned()));
                 }
                 // Exact coaxial cylinder TEM impedance: Z0 = (eta0 / 2*pi*sqrt(er)) * ln(DA / DB)
-                let z0_ohms = (59.958_491_6 / er.sqrt()) * (antipad_diameter_m / self.barrel_diameter_m).ln();
+                let z0_ohms = ETA_0_SI / (2.0 * PI * er.sqrt())
+                    * (antipad_diameter_m / self.barrel_diameter_m).ln();
                 Some(Ok(ViaTopAnalytics2d::SingleEnded {
                     z0_ohms,
                     eps_eff: er,

@@ -6,8 +6,8 @@ use std::f64::consts::PI;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    ContinuousScene, DiscreteScene, FarFieldId, FarFieldTicket, MeshReport, NtffProbeHandle,
-    ProbeId, ScaledProbe, SceneId, SourceId,
+    ContinuousScene, DiscreteScene, FarFieldTicket, MeshReport, NtffProbeHandle, ProbeId,
+    ScaledProbe,
     probes::ProbeHandle,
     runner::SourceHandle,
     simulation::Simulation,
@@ -42,36 +42,6 @@ impl FeedDrive {
         let (weight, phase) = self.feeds[feed_idx];
         (weight * ramp * (self.omega * t + phase).sin()) as f32
     }
-}
-
-fn find_source(scene: &ContinuousScene, label: &str) -> Result<SourceId, String> {
-    scene
-        .feature_ids()
-        .find_map(|id| match id {
-            SceneId::Source(s) if scene.label_of(id) == Some(label) => Some(s),
-            _ => None,
-        })
-        .ok_or_else(|| format!("ContinuousScene is missing source '{label}'"))
-}
-
-fn find_probe(scene: &ContinuousScene, label: &str) -> Result<ProbeId, String> {
-    scene
-        .feature_ids()
-        .find_map(|id| match id {
-            SceneId::Probe(p) if scene.label_of(id) == Some(label) => Some(p),
-            _ => None,
-        })
-        .ok_or_else(|| format!("ContinuousScene is missing probe '{label}'"))
-}
-
-fn find_far_field(scene: &ContinuousScene, label: &str) -> Result<FarFieldId, String> {
-    scene
-        .feature_ids()
-        .find_map(|id| match id {
-            SceneId::FarField(f) if scene.label_of(id) == Some(label) => Some(f),
-            _ => None,
-        })
-        .ok_or_else(|| format!("ContinuousScene is missing far-field box '{label}'"))
 }
 
 /// Detached handles and metadata from a baked [`PhasedArraySimulation`], for callers (such as
@@ -222,16 +192,16 @@ impl PhasedArraySimulation {
         let mut feed_ids = Vec::with_capacity(config.nx_elements * config.ny_elements);
         for my in 0..config.ny_elements {
             for mx in 0..config.nx_elements {
-                let id = find_source(scene, &format!("patch_{mx}_{my}"))?;
+                let id = scene.find_source(&format!("patch_{mx}_{my}"))?;
                 feed_ids.push((mx, my, id));
             }
         }
         let nf_labels = ["nf_center", "nf_pos_x", "nf_neg_x", "nf_pos_y", "nf_neg_y"];
         let nf_ids: Vec<ProbeId> = nf_labels
             .iter()
-            .map(|label| find_probe(scene, label))
+            .map(|label| scene.find_probe(label))
             .collect::<Result<_, _>>()?;
-        let ff_id = find_far_field(scene, "planar_array_ntff")?;
+        let ff_id = scene.find_far_field("planar_array_ntff")?;
 
         let sim = discrete
             .bake_simulation(stream)

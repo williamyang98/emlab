@@ -28,7 +28,7 @@ use gpu_common::primitives::{Axis3D, HasAxis3D};
 
 pub use check::{Rule, Violation};
 pub use grid::{AnchorSource, FaceSpec, GridAnchor, IndexBlock, MeshGrid, NodeBox};
-pub use report::{Element, MeshReport, SheetPlane, Trace};
+pub use report::{Element, MeshReport, MeshSummary, SheetPlane, Trace};
 use thirds::ThirdsEdge;
 
 use crate::{

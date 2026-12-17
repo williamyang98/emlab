@@ -790,8 +790,9 @@ impl TransmissionLine2dConfig {
         Ok(scene)
     }
 
-    /// Builds the graded [`Mesher2d`] for `scene`.
-    pub fn mesher(&self, scene: &ContinuousScene2d) -> Result<Mesher2d, String> {
+    /// The graded [`Mesher2d`] for [`Self::build`]'s scene.
+    pub fn mesher(&self) -> Result<Mesher2d, String> {
+        self.validate()?;
         let levels = self.stack_y_levels()?;
         let fine_half_x = self.conductor_half_width()
             + match self.coplanar_guard {
@@ -816,7 +817,6 @@ impl TransmissionLine2dConfig {
             .refine(fine_box, self.resolution_m);
 
         // Ensure thin copper traces and etched sidewalls have adequate resolution
-        let _ = scene;
         let t_cu = levels.y_sig_hi - levels.y_sig_lo;
         if t_cu > 1e-12 {
             let w_bot = self.trace_bottom_width_m();
@@ -863,7 +863,7 @@ impl TransmissionLine2dConfig {
     /// Convenience: builds `ContinuousScene2d` and meshes it into `(ContinuousScene2d, DiscreteScene2d, MeshReport2d)`.
     pub fn mesh(&self) -> Result<(ContinuousScene2d, DiscreteScene2d, MeshReport2d), String> {
         let scene = self.build()?;
-        let mesher = self.mesher(&scene)?;
+        let mesher = self.mesher()?;
         let (discrete, report) = mesher.mesh(&scene).map_err(|e| e.to_string())?;
         Ok((scene, discrete, report))
     }

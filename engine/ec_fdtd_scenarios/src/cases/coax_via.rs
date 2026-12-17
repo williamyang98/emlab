@@ -127,13 +127,7 @@ impl CoaxViaSpec {
     /// The geometry, meshed via [`ViaConfig::mesh`].
     pub fn compile(&self) -> Result<(CoaxViaGeometry, DiscreteScene, MeshReport), String> {
         let (scene, discrete, report) = self.to_via_config().mesh()?;
-        let find_shape = |label: &str| {
-            scene
-                .shape_ids()
-                .find(|&id| scene.label_of(id) == Some(label))
-                .ok_or_else(|| format!("missing shape '{label}'"))
-        };
-        let pads = [find_shape("pad_top")?, find_shape("pad_bottom")?];
+        let pads = [scene.find_shape("pad_top")?, scene.find_shape("pad_bottom")?];
         Ok((CoaxViaGeometry { scene, pads }, discrete, report))
     }
 }

@@ -186,7 +186,7 @@ def test_a_line_can_be_simulated_with_a_changed_scene(context: gpu.GpuContext) -
     cells = TransmissionLineSimulation(context.stream(), line, mesher=finer).mesh.grid.size
     assert np.prod(cells) > np.prod(run.mesh.grid.size)
 
-    with pytest.raises(RuntimeError, match="missing"):
+    with pytest.raises(RuntimeError, match="no source is labelled 'launch_a_bottom'"):
         transmission_line_3d.simulate(context, line.replace(gap_m=MM), scene=scene)
     with pytest.raises(ValueError):
         transmission_line_3d.simulate(context, line, scene=ContinuousScene())

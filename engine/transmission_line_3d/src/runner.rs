@@ -4,7 +4,7 @@
 //! [`TransmissionLineResults`].
 
 use ec_fdtd_3d::{
-    ContinuousScene, DiscreteScene, LinePortId, MeshReport, SceneId, SourceId,
+    ContinuousScene, DiscreteScene, MeshReport, MeshSummary, SourceId,
     probes::{PortProbe, ProbeHandle},
     pulsed_run::{PulsedRun, run_to_completion},
     runner::SourceHandle,
@@ -15,28 +15,8 @@ use rf_math::{C0_SI, bipolar_gaussian_pulse_timed, gaussian_pulse_steps, recomme
 
 use crate::{
     config::{CoupledExcitationMode, SignalTopology, TransmissionLineConfig},
-    results::{LineMeshSummary, TransmissionLineResults, extract_coupled, extract_single_ended},
+    results::{TransmissionLineResults, extract_coupled, extract_single_ended},
 };
-
-fn find_source(scene: &ContinuousScene, label: &str) -> Result<SourceId, String> {
-    scene
-        .feature_ids()
-        .find_map(|id| match id {
-            SceneId::Source(s) if scene.label_of(id) == Some(label) => Some(s),
-            _ => None,
-        })
-        .ok_or_else(|| format!("ContinuousScene is missing source '{label}'"))
-}
-
-fn find_line_port(scene: &ContinuousScene, label: &str) -> Result<LinePortId, String> {
-    scene
-        .feature_ids()
-        .find_map(|id| match id {
-            SceneId::LinePort(p) if scene.label_of(id) == Some(label) => Some(p),
-            _ => None,
-        })
-        .ok_or_else(|| format!("ContinuousScene is missing line port '{label}'"))
-}
 
 /// Port handles resolved on the baked simulation.
 pub enum BakedLinePorts {
@@ -56,7 +36,7 @@ pub enum BakedLinePorts {
 /// callers (such as `ec_fdtd_scenarios::LiveRun`) that own the [`Simulation`] separately.
 pub struct TransmissionLineProbeSet {
     pub config: TransmissionLineConfig,
-    pub mesh: LineMeshSummary,
+    pub mesh: MeshSummary,
     pub sources: Vec<SourceHandle>,
     /// Per-source signed scale factor applied to the base pulse `pulse[step]`.
     pub source_weights: Vec<f32>,
@@ -198,10 +178,10 @@ impl TransmissionLineSimulation {
 
         let mut source_specs: Vec<(SourceId, f32)> = Vec::new();
         let mut push_trace_launch = |prefix: &str, mode_scale: f32| -> Result<(), String> {
-            let bot = find_source(scene, &format!("{prefix}_bottom"))?;
+            let bot = scene.find_source(&format!("{prefix}_bottom"))?;
             source_specs.push((bot, mode_scale * bot_w));
             if is_stripline {
-                let top = find_source(scene, &format!("{prefix}_top"))?;
+                let top = scene.find_source(&format!("{prefix}_top"))?;
                 source_specs.push((top, mode_scale * top_w));
             }
             Ok(())
@@ -225,16 +205,16 @@ impl TransmissionLineSimulation {
         let port_ids = match config.topology {
             SignalTopology::SingleEnded { .. } => {
                 vec![
-                    find_line_port(scene, "port1")?,
-                    find_line_port(scene, "port2")?,
+                    scene.find_line_port("port1")?,
+                    scene.find_line_port("port2")?,
                 ]
             }
             SignalTopology::DifferentialPair { .. } => {
                 vec![
-                    find_line_port(scene, "port1_a")?,
-                    find_line_port(scene, "port1_b")?,
-                    find_line_port(scene, "port2_a")?,
-                    find_line_port(scene, "port2_b")?,
+                    scene.find_line_port("port1_a")?,
+                    scene.find_line_port("port1_b")?,
+                    scene.find_line_port("port2_a")?,
+                    scene.find_line_port("port2_b")?,
                 ]
             }
         };
@@ -322,7 +302,7 @@ impl TransmissionLineSimulation {
             .stack_z_levels()
             .map_or(0.0, |z| z.z_sig_lo);
         let trace_z = report.grid.nearest_line(Axis3D::Z, z_sig_lo).0;
-        let mesh = LineMeshSummary::from_report(report, dt);
+        let mesh = report.summary(dt);
 
         Ok(Self {
             sim,

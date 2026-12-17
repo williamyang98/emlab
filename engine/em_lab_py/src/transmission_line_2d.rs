@@ -310,11 +310,7 @@ impl PyTransmissionLine2dConfig {
 
     /// The mesher that `mesh` and `solve` use.
     fn mesher(&self) -> PyResult<PyMesher2d> {
-        self.inner
-            .build()
-            .and_then(|scene| self.inner.mesher(&scene))
-            .map(Into::into)
-            .map_err(value_err)
+        self.inner.mesher().map(Into::into).map_err(value_err)
     }
 
     fn mesh(

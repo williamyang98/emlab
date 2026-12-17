@@ -2,13 +2,14 @@
 
 use std::sync::Arc;
 
-use ec_fdtd_3d::{PulsedRun, grid::FieldData, probes::ProbeTicket, simulation::Simulation};
-use gpu_common::{GpuContext, GpuError, profiler::ProfileSession};
+use ec_fdtd_3d::{PulsedRun, grid::FieldData, simulation::Simulation};
+use gpu_common::{GpuContext, profiler::ProfileSession};
 
 use crate::{
     driver::{SimSource, SourceEvents, SourceStatus},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
+    probe_readback::ProbeReadback,
 };
 
 /// A design baked into a simulation, ready for a [`PulsedDriver`] to run.
@@ -51,11 +52,7 @@ pub struct PulsedDriver<R: PulsedRun> {
     /// Whether to keep a profiler session open during a run.
     pub profile_runs: bool,
     profile_session: Option<ProfileSession>,
-    pending_flush_tickets: Vec<ProbeTicket<f32>>,
-    needs_final_flush: bool,
-    /// Samples in `results`, of all probes together: one probe's can arrive before another's.
-    last_readback_samples: usize,
-    last_readback_step: usize,
+    readback: ProbeReadback,
     /// Set when [`Self::replace`] changed the grid; reported once by [`Self::take_events`].
     grid_replaced: bool,
 }
@@ -83,10 +80,7 @@ impl<R: PulsedRun> PulsedDriver<R> {
             last_error: None,
             profile_runs: true,
             profile_session: None,
-            pending_flush_tickets: Vec::new(),
-            needs_final_flush: false,
-            last_readback_samples: 0,
-            last_readback_step: 0,
+            readback: ProbeReadback::default(),
             grid_replaced: false,
         }
     }
@@ -191,45 +185,24 @@ impl<R: PulsedRun> PulsedDriver<R> {
         self.flush_probes();
     }
 
-    /// Starts reading back the samples that do not fill a batch yet. If the readback rings are
-    /// full, [`Self::poll_readback`] tries again, so no sample is lost.
+    /// Starts reading back the samples that do not fill a batch yet.
     fn flush_probes(&mut self) {
-        self.needs_final_flush = false;
-        match self.run.flush_probes(&mut self.sim) {
-            Ok(tickets) => {
-                let tickets = tickets.into_iter().filter(|ticket| !ticket.is_empty());
-                self.pending_flush_tickets.extend(tickets);
-            }
-            Err(GpuError::RingFull(_)) => {
-                self.sim.flush();
-                self.needs_final_flush = true;
-            }
-            Err(err) => self.last_error = Some(err.to_string()),
+        if let Err(err) = self.readback.flush(&mut self.sim, &self.run.probes()) {
+            self.last_error = Some(err.to_string());
         }
     }
 
     /// Collects the samples that have arrived, and updates the results if there are any.
     pub fn poll_readback(&mut self) -> Readback {
         self.ctx.poll_once();
-        self.pending_flush_tickets
-            .retain_mut(|ticket| matches!(ticket.try_take(), Ok(None)));
-        if self.needs_final_flush {
+        if self.readback.needs_flush() {
             self.flush_probes();
         }
-
-        // Count the samples last: some may arrive in between, and must not go unnoticed.
-        let probes = self.run.probes();
-        let drained = !self.needs_final_flush
-            && self.pending_flush_tickets.is_empty()
-            && probes.iter().all(|p| p.in_flight_batches() == 0);
-        let samples: usize = probes.iter().map(|p| p.history().len()).sum();
-        let step = self.sim.current_step();
-        let updated = samples > self.last_readback_samples
-            || (drained && step > self.last_readback_step);
+        let (probes, step) = (self.run.probes(), self.sim.current_step());
+        let drained = self.readback.poll(&probes);
+        let updated = self.readback.take_update(step, &probes, drained);
         if updated {
             self.results = self.run.results(step);
-            self.last_readback_samples = samples;
-            self.last_readback_step = step;
         }
         Readback { updated, drained }
     }
@@ -245,10 +218,7 @@ impl<R: PulsedRun> PulsedDriver<R> {
 
     /// Opens or closes the profiler session. Call it after changing [`Self::profile_runs`].
     pub fn sync_profile_session(&mut self) {
-        let active = self.profile_runs
-            && (self.is_running
-                || self.needs_final_flush
-                || !self.pending_flush_tickets.is_empty());
+        let active = self.profile_runs && (self.is_running || self.readback.is_flushing());
         if !active {
             self.profile_session = None;
         } else if self.profile_session.is_none() {
@@ -309,10 +279,7 @@ impl<R: PulsedRun> SimSource for PulsedDriver<R> {
     /// Starts over from step 0, running.
     fn reset(&mut self) {
         self.run.reset(&mut self.sim);
-        self.pending_flush_tickets.clear();
-        self.needs_final_flush = false;
-        self.last_readback_samples = 0;
-        self.last_readback_step = 0;
+        self.readback = ProbeReadback::default();
         self.results = self.run.results(self.sim.current_step());
         self.last_error = None;
         self.is_running = true;

@@ -2,19 +2,12 @@
 //! `ViaConfig -> ContinuousScene -> Mesher -> (DiscreteScene, MeshReport) -> Simulation -> ViaResults`.
 
 use cgmath::Vector3;
-use ec_fdtd_3d::{MaterialKind, MeshReport, ShapeId};
+use ec_fdtd_3d::{MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use via_3d::{
     StitchingCage, TraceWidth, ViaConfig, ViaOptimiseSpec, ViaOptimiseStatus, ViaTopology,
     optimise_via_fdtd, simulate_via,
 };
-
-fn find_shape(scene: &ec_fdtd_3d::ContinuousScene, label: &str) -> ShapeId {
-    scene
-        .shape_ids()
-        .find(|&id| scene.label_of(id) == Some(label))
-        .unwrap_or_else(|| panic!("missing shape '{label}'"))
-}
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
     let (z_line, _) = report.grid.nearest_line(Axis3D::Z, z_m);
@@ -176,7 +169,7 @@ fn discrete_scene_verifies_antipad_cutout_barrel_and_rods_single_ended() {
     }
 
     // 2. Central barrel owns PEC inside the core
-    let barrel_id = find_shape(&scene, "barrel");
+    let barrel_id = scene.find_shape("barrel").unwrap();
     let core_z = 0.5 * (l3 + l2);
     let barrel_cell = report.grid.cell_at(Vector3::new(vx, yc, core_z)).unwrap();
     assert_eq!(report.owner(barrel_cell), Some(barrel_id));
@@ -186,7 +179,7 @@ fn discrete_scene_verifies_antipad_cutout_barrel_and_rods_single_ended() {
     let rods = cfg.stitching_rod_positions();
     assert_eq!(rods.len(), 8);
     for (k, (rx, ry)) in rods.into_iter().enumerate() {
-        let rod_id = find_shape(&scene, &format!("stitching_via_{k}"));
+        let rod_id = scene.find_shape(&format!("stitching_via_{k}")).unwrap();
         let core_cell = report.grid.cell_at(Vector3::new(rx, ry, core_z)).unwrap();
         assert_eq!(report.owner(core_cell), Some(rod_id));
         let prep_cell = report.grid.cell_at(Vector3::new(rx, ry, prepreg_z)).unwrap();
@@ -227,7 +220,7 @@ fn cpu_mesh_places_ports_pads_and_coax_probes_across_resolutions() {
         let [l4, _, _, l1] = cfg.layers_z();
         let t = cfg.effective_pad_thickness_m();
         for (label, z) in [("pad_top", l1 + 0.5 * t), ("pad_bottom", l4 - 0.5 * t)] {
-            let pad = find_shape(&scene, label);
+            let pad = scene.find_shape(label).unwrap();
             let cell = report
                 .grid
                 .cell_at(Vector3::new(vx + 0.25e-3, yc, z))
@@ -330,8 +323,8 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
     let (vx, yc) = cfg.via_centre();
     let core_z = 0.5 * (l3 + l2);
     let barrels = cfg.barrel_centres();
-    let bp = find_shape(&scene, "barrel_p");
-    let bn = find_shape(&scene, "barrel_n");
+    let bp = scene.find_shape("barrel_p").unwrap();
+    let bn = scene.find_shape("barrel_n").unwrap();
     let bp_cell = report
         .grid
         .cell_at(Vector3::new(barrels[0].0, barrels[0].1, core_z))
@@ -370,7 +363,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
     // Verify all 8 two-arc stitching rods own PEC in the core and not in prepreg
     let prepreg_z = 0.5 * (l2 + l1);
     for (k, (rx, ry)) in rods.into_iter().enumerate() {
-        let rod_id = find_shape(&scene, &format!("stitching_via_{k}"));
+        let rod_id = scene.find_shape(&format!("stitching_via_{k}")).unwrap();
         let c = report.grid.cell_at(Vector3::new(rx, ry, core_z)).unwrap();
         assert_eq!(report.owner(c), Some(rod_id));
         let p = report.grid.cell_at(Vector3::new(rx, ry, prepreg_z)).unwrap();
@@ -382,7 +375,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
     let t = cfg.effective_pad_thickness_m();
     let dog_x_in = vx - 0.75 * dogbone_dx;
     let dog_y_p = trace_ys[0] + 0.25 * (barrels[0].1 - trace_ys[0]);
-    let dog_top_p = find_shape(&scene, "dogbone_top_p");
+    let dog_top_p = scene.find_shape("dogbone_top_p").unwrap();
     let dog_cell = report
         .grid
         .cell_at(Vector3::new(dog_x_in, dog_y_p, l1 + 0.5 * t))

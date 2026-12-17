@@ -3,47 +3,13 @@
 
 use std::f64::consts::PI;
 
-use ec_fdtd_3d::MeshReport;
+use ec_fdtd_3d::MeshSummary;
 use rf_math::{
     C0_SI, Complex64, TdrProfile, compute_port_spectrum, median, rfft_real, rfftfreq,
     tdr_distance_m,
 };
 
 use crate::config::{TransitionMarker, VOLTAGE_PATHS, ViaConfig};
-
-/// Mesh statistics recorded when the [`DiscreteScene`](ec_fdtd_3d::DiscreteScene) was built.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ViaMeshSummary {
-    pub grid_size: [usize; 3],
-    pub cells: usize,
-    pub min_cell_m: f64,
-    pub max_cell_m: f64,
-    pub dt_s: f64,
-    pub warnings: Vec<String>,
-}
-
-impl ViaMeshSummary {
-    pub fn from_report(report: &MeshReport, dt_s: f64) -> Self {
-        let spacing = &report.grid.spacing;
-        let (min_cell_m, max_cell_m) = spacing
-            .x
-            .iter()
-            .chain(&spacing.y)
-            .chain(&spacing.z)
-            .fold((f64::INFINITY, 0.0f64), |(lo, hi), &d| {
-                (lo.min(d), hi.max(d))
-            });
-        let s = report.grid.size;
-        Self {
-            grid_size: [s.x, s.y, s.z],
-            cells: s.x * s.y * s.z,
-            min_cell_m,
-            max_cell_m,
-            dt_s,
-            warnings: report.warnings.clone(),
-        }
-    }
-}
 
 /// Time-domain port waveforms referenced to the pulse peak (`t = 0 ps`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -169,7 +135,7 @@ pub struct ViaResults {
     pub steps_completed: usize,
     pub total_steps: usize,
     pub complete: bool,
-    pub mesh: ViaMeshSummary,
+    pub mesh: MeshSummary,
     pub port_voltages: PortVoltages,
     pub tdr: Option<TdrResult>,
     pub via_impedance: Option<ViaImpedanceResult>,
@@ -227,7 +193,7 @@ pub(crate) struct RawViaSamples {
 /// Computes [`ViaResults`] from raw port/probe histories and the originating [`ViaConfig`].
 pub(crate) fn compute_results(
     config: &ViaConfig,
-    mesh: ViaMeshSummary,
+    mesh: MeshSummary,
     pulse: &[f32],
     pulse_delay_s: f64,
     steps_completed: usize,

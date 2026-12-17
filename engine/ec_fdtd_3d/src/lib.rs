@@ -62,7 +62,7 @@ pub use grid::{
     VACUUM_MU_R,
 };
 pub use lumped::{LumpedElement, LumpedKind, PecSheet};
-pub use mesher::{Element, MeshGrid, MeshReport, Mesher, NodeBox, Region, Trace};
+pub use mesher::{Element, MeshGrid, MeshReport, MeshSummary, Mesher, NodeBox, Region, Trace};
 pub use ntff::{
     FacePhasors, FarFieldResult, FarFieldTicket, NtffFace, NtffProbeHandle, NtffProbeSpec,
     NtffRegion, NtffSurfaceData, NtffTicket,

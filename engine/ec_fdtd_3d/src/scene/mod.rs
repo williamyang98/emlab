@@ -443,6 +443,48 @@ impl ContinuousScene {
         self.labels.get(&id.into()).map(String::as_str)
     }
 
+    /// The first shape labelled `label`.
+    pub fn find_shape(&self, label: &str) -> FdtdResult<ShapeId> {
+        self.find("shape", label, self.shape_ids())
+    }
+
+    /// The first port labelled `label`.
+    pub fn find_port(&self, label: &str) -> FdtdResult<PortId> {
+        self.find("port", label, (0..self.ports.len()).map(|i| PortId(i as u32)))
+    }
+
+    /// The first source labelled `label`.
+    pub fn find_source(&self, label: &str) -> FdtdResult<SourceId> {
+        self.find("source", label, (0..self.sources.len()).map(|i| SourceId(i as u32)))
+    }
+
+    /// The first probe labelled `label`.
+    pub fn find_probe(&self, label: &str) -> FdtdResult<ProbeId> {
+        self.find("probe", label, (0..self.probes.len()).map(|i| ProbeId(i as u32)))
+    }
+
+    /// The first far-field box labelled `label`.
+    pub fn find_far_field(&self, label: &str) -> FdtdResult<FarFieldId> {
+        let ids = (0..self.far_fields.len()).map(|i| FarFieldId(i as u32));
+        self.find("far-field box", label, ids)
+    }
+
+    /// The first line port labelled `label`.
+    pub fn find_line_port(&self, label: &str) -> FdtdResult<LinePortId> {
+        let ids = (0..self.line_ports.len()).map(|i| LinePortId(i as u32));
+        self.find("line port", label, ids)
+    }
+
+    fn find<I: Copy + Into<SceneId>>(
+        &self,
+        kind: &str,
+        label: &str,
+        mut ids: impl Iterator<Item = I>,
+    ) -> FdtdResult<I> {
+        ids.find(|&id| self.label_of(id) == Some(label))
+            .ok_or_else(|| FdtdError::InvalidScene(format!("no {kind} is labelled '{label}'")))
+    }
+
     /// `port #0 "feed"` when labelled, otherwise `port #0`.
     pub fn describe(&self, id: impl Into<SceneId>) -> String {
         let id = id.into();

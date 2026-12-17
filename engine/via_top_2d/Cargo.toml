@@ -6,14 +6,14 @@ description = "Cartesian 2D top cross-section electrostatic solver for single-en
 
 [features]
 default = []
-ui = ["dep:egui", "dep:egui_extras", "dep:electrostatic_2d_ui", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
+ui = ["dep:egui", "dep:egui_extras", "dep:electrostatic_2d_ui", "dep:pcb_stackup", "dep:search_ui", "dep:visualiser_ui", "pcb_stackup/ui"]
 
 [dependencies]
 egui = { workspace = true, features = ["bytemuck", "default_fonts"], optional = true }
 egui_extras = { workspace = true, optional = true }
 electrostatic_2d = { path = "../electrostatic_2d" }
 electrostatic_2d_ui = { path = "../electrostatic_2d_ui", optional = true }
-pcb_stackup = { path = "../pcb_stackup" }
+pcb_stackup = { path = "../pcb_stackup", optional = true }
 rf_math = { path = "../rf_math" }
 search_ui = { path = "../search_ui", optional = true }
 visualiser_ui = { path = "../visualiser_ui", optional = true }

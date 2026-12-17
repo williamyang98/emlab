@@ -1,46 +1,12 @@
 //! Pure-CPU result structures and frequency-domain extraction (`Z0(f)`, `Z_diff(f)`, `Z_comm(f)`,
 //! `eps_eff(f)`, coupling `k`, modal skew, and 2-port S-parameters) for `transmission_line_3d`.
 
-use ec_fdtd_3d::MeshReport;
+use ec_fdtd_3d::MeshSummary;
 use rf_math::{
     LineAnalytics, LineMode, LineModes, TwoPortNetworkResult, extract_two_port_network, median,
 };
 
 use crate::config::{CoupledExcitationMode, SignalTopology, TransmissionLineConfig};
-
-/// Mesh statistics recorded when the [`DiscreteScene`](ec_fdtd_3d::DiscreteScene) was built.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LineMeshSummary {
-    pub grid_size: [usize; 3],
-    pub cells: usize,
-    pub min_cell_m: f64,
-    pub max_cell_m: f64,
-    pub dt_s: f64,
-    pub warnings: Vec<String>,
-}
-
-impl LineMeshSummary {
-    pub fn from_report(report: &MeshReport, dt_s: f64) -> Self {
-        let spacing = &report.grid.spacing;
-        let (min_cell_m, max_cell_m) = spacing
-            .x
-            .iter()
-            .chain(&spacing.y)
-            .chain(&spacing.z)
-            .fold((f64::INFINITY, 0.0f64), |(lo, hi), &d| {
-                (lo.min(d), hi.max(d))
-            });
-        let s = report.grid.size;
-        Self {
-            grid_size: [s.x, s.y, s.z],
-            cells: s.x * s.y * s.z,
-            min_cell_m,
-            max_cell_m,
-            dt_s,
-            warnings: report.warnings.clone(),
-        }
-    }
-}
 
 /// Extracted single-ended 2-port transmission-line result.
 #[derive(Clone, Debug)]
@@ -107,7 +73,7 @@ pub struct TransmissionLineResults {
     pub steps_completed: usize,
     pub total_steps: usize,
     pub complete: bool,
-    pub mesh: LineMeshSummary,
+    pub mesh: MeshSummary,
     pub analytics: Option<LineAnalytics>,
     pub kind: LineResultKind,
 }
@@ -136,7 +102,7 @@ impl TransmissionLineResults {
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_single_ended(
     config: &TransmissionLineConfig,
-    mesh: LineMeshSummary,
+    mesh: MeshSummary,
     steps_completed: usize,
     total_steps: usize,
     v1: Vec<f64>,
@@ -243,7 +209,7 @@ pub(crate) fn extract_single_ended(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn extract_coupled(
     config: &TransmissionLineConfig,
-    mesh: LineMeshSummary,
+    mesh: MeshSummary,
     steps_completed: usize,
     total_steps: usize,
     v1_a: Vec<f64>,
@@ -443,7 +409,7 @@ mod tests {
     #[test]
     fn a_run_is_complete_only_once_every_sample_has_arrived() {
         let total_steps = 400;
-        let mesh = LineMeshSummary {
+        let mesh = MeshSummary {
             grid_size: [1; 3],
             cells: 1,
             min_cell_m: 1e-4,

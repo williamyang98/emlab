@@ -7,6 +7,7 @@ use visualiser_ui::{
     driver::{SimSource, SourceEvents, SourceStatus},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
+    probe_readback::ProbeReadback,
     report::RadiationPattern3D,
 };
 
@@ -78,8 +79,7 @@ impl SimSource for ScenarioDriver {
     fn set_running(&mut self, running: bool) {
         if !running && self.suite_runner.is_some() {
             self.stop_suite();
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
+            self.flush_probes();
             return;
         }
         if running {
@@ -91,8 +91,7 @@ impl SimSource for ScenarioDriver {
         }
         self.is_running = running;
         if !running {
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
+            self.flush_probes();
         }
     }
 
@@ -128,8 +127,7 @@ impl SimSource for ScenarioDriver {
                 } else {
                     self.is_running = false;
                 }
-                self.needs_final_flush = true;
-                let _ = self.flush_probes_nonblocking();
+                self.flush_probes();
                 return;
             }
             effective_steps.min(target - cur)
@@ -172,12 +170,10 @@ impl SimSource for ScenarioDriver {
             } else {
                 self.is_running = false;
             }
-            self.needs_final_flush = true;
-            let _ = self.flush_probes_nonblocking();
+            self.flush_probes();
         } else {
             if !self.is_running {
-                self.needs_final_flush = true;
-                let _ = self.flush_probes_nonblocking();
+                self.flush_probes();
             } else if !in_suite {
                 self.live_ntff_frame_counter += 1;
                 if self.pending_ntff_tickets.is_empty()
@@ -203,12 +199,9 @@ impl SimSource for ScenarioDriver {
         self.stop_suite();
         self.is_running = false;
         self.last_error = None;
-        self.pending_flush_tickets.clear();
+        self.readback = ProbeReadback::default();
         self.pending_ntff_tickets.clear();
         self.pending_ntff_results.clear();
-        self.needs_final_flush = false;
-        self.last_readback_step = 0;
-        self.last_readback_samples = 0;
         self.last_ntff_eval_step = 0;
         self.live_ntff_frame_counter = 0;
         self.built.reset();
@@ -237,8 +230,7 @@ impl ScenarioDriver {
     /// readbacks.
     fn run_active(&self) -> bool {
         self.is_running
-            || self.needs_final_flush
-            || !self.pending_flush_tickets.is_empty()
+            || self.readback.is_flushing()
             || !self.pending_ntff_tickets.is_empty()
             || self
                 .suite_runner

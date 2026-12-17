@@ -12,7 +12,7 @@ mod suite_view;
 
 use std::sync::Arc;
 
-use ec_fdtd_3d::{FarFieldResult, FarFieldTicket, probes::ProbeTicket};
+use ec_fdtd_3d::{FarFieldResult, FarFieldTicket};
 use ec_fdtd_scenarios::{
     BuiltScenario, ScenarioConfig, ScenarioId,
     report::{PolarPlotData, RadiationPattern3D, Report},
@@ -21,6 +21,7 @@ use gpu_common::{GpuContext, PollMode};
 use visualiser_ui::{
     driver::SimSource, geometry_inspector::SceneGeometry, overlays::SceneOverlay,
     plot_panel::PolarPlotState,
+    probe_readback::ProbeReadback,
     ui::{TabId, ViewId},
 };
 
@@ -88,16 +89,13 @@ pub struct ScenarioDriver {
     is_running: bool,
     auto_stop_at_target: bool,
     last_error: Option<String>,
-    pending_flush_tickets: Vec<ProbeTicket<f32>>,
+    readback: ProbeReadback,
     pending_ntff_tickets: Vec<Option<FarFieldTicket>>,
     pending_ntff_results: Vec<Option<FarFieldResult>>,
-    needs_final_flush: bool,
     last_report: Report,
     last_polar_plots: Vec<PolarPlotData>,
     last_radiation_pattern: Option<RadiationPattern3D>,
     polar_plot_state: PolarPlotState,
-    last_readback_step: usize,
-    last_readback_samples: usize,
     last_ntff_eval_step: usize,
     live_ntff_frame_counter: usize,
     selected_plot_idx: usize,
@@ -156,16 +154,13 @@ impl ScenarioDriver {
             is_running: false,
             auto_stop_at_target: true,
             last_error: None,
-            pending_flush_tickets: Vec::new(),
+            readback: ProbeReadback::default(),
             pending_ntff_tickets: Vec::new(),
             pending_ntff_results: Vec::new(),
-            needs_final_flush: false,
             last_report,
             last_polar_plots,
             last_radiation_pattern,
             polar_plot_state: PolarPlotState::default(),
-            last_readback_step: 0,
-            last_readback_samples: 0,
             last_ntff_eval_step: 0,
             live_ntff_frame_counter: 0,
             selected_plot_idx: 0,
@@ -329,12 +324,9 @@ impl ScenarioDriver {
         self.built = built;
         self.is_running = false;
         self.last_error = None;
-        self.pending_flush_tickets.clear();
+        self.readback = ProbeReadback::default();
         self.pending_ntff_tickets.clear();
         self.pending_ntff_results.clear();
-        self.needs_final_flush = false;
-        self.last_readback_step = 0;
-        self.last_readback_samples = 0;
         self.last_ntff_eval_step = 0;
         self.live_ntff_frame_counter = 0;
         self.selected_plot_idx = 0;

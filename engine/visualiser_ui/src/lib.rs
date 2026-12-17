@@ -38,6 +38,7 @@ pub mod frame;
 pub mod layers;
 pub mod overlays;
 pub mod plot_panel;
+pub mod probe_readback;
 pub mod profiler_panel;
 pub mod pulsed_driver;
 pub mod scene_pack;

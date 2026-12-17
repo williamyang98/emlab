@@ -6,8 +6,7 @@ use std::f64::consts::PI;
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{
-    ContinuousScene, DiscreteScene, LumpedPortHandle, MeshReport, PortId, ProbeId, ScaledProbe,
-    SceneId,
+    ContinuousScene, DiscreteScene, LumpedPortHandle, MeshReport, MeshSummary, ScaledProbe,
     probes::ProbeHandle,
     pulsed_run::{PulsedRun, run_to_completion},
     runner::SourceHandle,
@@ -18,25 +17,8 @@ use rf_math::recommended_gaussian_pulse;
 
 use crate::{
     config::{ViaConfig, ViaTopology},
-    results::{RawCoaxSamples, RawViaSamples, ViaMeshSummary, ViaResults, compute_results},
+    results::{RawCoaxSamples, RawViaSamples, ViaResults, compute_results},
 };
-
-fn find_port(scene: &ContinuousScene, label: &str) -> Result<PortId, String> {
-    scene
-        .feature_ids()
-        .find_map(|id| match id {
-            SceneId::Port(p) if scene.label_of(id) == Some(label) => Some(p),
-            _ => None,
-        })
-        .ok_or_else(|| format!("ContinuousScene is missing port '{label}'"))
-}
-
-fn find_probe(scene: &ContinuousScene, label: &str) -> Option<ProbeId> {
-    scene.feature_ids().find_map(|id| match id {
-        SceneId::Probe(p) if scene.label_of(id) == Some(label) => Some(p),
-        _ => None,
-    })
-}
 
 fn probe_values(probe: &ScaledProbe) -> Vec<f64> {
     probe.history().into_iter().map(|(_, v)| v).collect()
@@ -70,7 +52,7 @@ pub enum BakedCoaxProbes {
 /// (such as `ec_fdtd_scenarios::LiveRun`) that own the [`Simulation`] separately.
 pub struct ViaProbeSet {
     pub config: ViaConfig,
-    pub mesh: ViaMeshSummary,
+    pub mesh: MeshSummary,
     pub ports: BakedViaPorts,
     pub sources: Vec<SourceHandle>,
     pub coax_probes: Option<BakedCoaxProbes>,
@@ -240,37 +222,34 @@ impl ViaSimulation {
             .map_err(|e| e.to_string())?;
         let dt = sim.dt();
 
+        let port = |label: &str| -> Result<LumpedPortHandle, String> {
+            sim.port(scene.find_port(label)?)
+                .cloned()
+                .ok_or_else(|| format!("{label} was not baked"))
+        };
+        let source_of = |port: &LumpedPortHandle, label: &str| {
+            port.source.ok_or_else(|| format!("{label} is not driven"))
+        };
+        let coax_probe = |label: &str| sim.probe(scene.find_probe(label).ok()?).cloned();
         let (ports, sources, coax_probes) = match config.topology {
             ViaTopology::SingleEnded => {
-                let port1_id = find_port(scene, "port1")?;
-                let port2_id = find_port(scene, "port2")?;
-                let port1 = sim
-                    .port(port1_id)
-                    .cloned()
-                    .ok_or_else(|| "port1 was not baked".to_owned())?;
-                let port2 = sim
-                    .port(port2_id)
-                    .cloned()
-                    .ok_or_else(|| "port2 was not baked".to_owned())?;
-                let source = port1
-                    .source
-                    .ok_or_else(|| "port1 is not driven".to_owned())?;
+                let (port1, port2) = (port("port1")?, port("port2")?);
+                let source = source_of(&port1, "port1")?;
                 let coax = (|| -> Option<BakedCoaxProbes> {
-                    let get = |label: &str| sim.probe(find_probe(scene, label)?).cloned();
                     let v1 = [
-                        get("coax_v1_0")?,
-                        get("coax_v1_1")?,
-                        get("coax_v1_2")?,
-                        get("coax_v1_3")?,
+                        coax_probe("coax_v1_0")?,
+                        coax_probe("coax_v1_1")?,
+                        coax_probe("coax_v1_2")?,
+                        coax_probe("coax_v1_3")?,
                     ];
                     let v2 = [
-                        get("coax_v2_0")?,
-                        get("coax_v2_1")?,
-                        get("coax_v2_2")?,
-                        get("coax_v2_3")?,
+                        coax_probe("coax_v2_0")?,
+                        coax_probe("coax_v2_1")?,
+                        coax_probe("coax_v2_2")?,
+                        coax_probe("coax_v2_3")?,
                     ];
-                    let i1 = get("coax_i1")?;
-                    let i2 = get("coax_i2")?;
+                    let i1 = coax_probe("coax_i1")?;
+                    let i2 = coax_probe("coax_i2")?;
                     Some(BakedCoaxProbes::SingleEnded([v1, v2], [i1, i2]))
                 })();
                 (
@@ -280,38 +259,15 @@ impl ViaSimulation {
                 )
             }
             ViaTopology::Differential { .. } => {
-                let p1p_id = find_port(scene, "port1_p")?;
-                let p1n_id = find_port(scene, "port1_n")?;
-                let p2p_id = find_port(scene, "port2_p")?;
-                let p2n_id = find_port(scene, "port2_n")?;
-                let port1_p = sim
-                    .port(p1p_id)
-                    .cloned()
-                    .ok_or_else(|| "port1_p was not baked".to_owned())?;
-                let port1_n = sim
-                    .port(p1n_id)
-                    .cloned()
-                    .ok_or_else(|| "port1_n was not baked".to_owned())?;
-                let port2_p = sim
-                    .port(p2p_id)
-                    .cloned()
-                    .ok_or_else(|| "port2_p was not baked".to_owned())?;
-                let port2_n = sim
-                    .port(p2n_id)
-                    .cloned()
-                    .ok_or_else(|| "port2_n was not baked".to_owned())?;
-                let src_p = port1_p
-                    .source
-                    .ok_or_else(|| "port1_p is not driven".to_owned())?;
-                let src_n = port1_n
-                    .source
-                    .ok_or_else(|| "port1_n is not driven".to_owned())?;
+                let (port1_p, port1_n) = (port("port1_p")?, port("port1_n")?);
+                let (port2_p, port2_n) = (port("port2_p")?, port("port2_n")?);
+                let src_p = source_of(&port1_p, "port1_p")?;
+                let src_n = source_of(&port1_n, "port1_n")?;
                 let coax = (|| -> Option<BakedCoaxProbes> {
-                    let get = |label: &str| sim.probe(find_probe(scene, label)?).cloned();
                     Some(BakedCoaxProbes::Differential {
-                        v_diff: [get("coax_vdiff_1")?, get("coax_vdiff_2")?],
-                        i_p: [get("coax_ip_1")?, get("coax_ip_2")?],
-                        i_n: [get("coax_in_1")?, get("coax_in_2")?],
+                        v_diff: [coax_probe("coax_vdiff_1")?, coax_probe("coax_vdiff_2")?],
+                        i_p: [coax_probe("coax_ip_1")?, coax_probe("coax_ip_2")?],
+                        i_n: [coax_probe("coax_in_1")?, coax_probe("coax_in_2")?],
                     })
                 })();
                 (
@@ -348,7 +304,7 @@ impl ViaSimulation {
             .map(|c| c.z)
             .unwrap_or(report.grid.size.z / 2);
 
-        let mesh = ViaMeshSummary::from_report(report, dt);
+        let mesh = report.summary(dt);
 
         Ok(Self {
             sim,
@@ -382,7 +338,7 @@ impl ViaSimulation {
         &mut self.sim
     }
 
-    pub fn mesh_summary(&self) -> &ViaMeshSummary {
+    pub fn mesh_summary(&self) -> &MeshSummary {
         &self.handles.mesh
     }
 
