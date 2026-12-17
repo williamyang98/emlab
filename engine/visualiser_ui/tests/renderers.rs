@@ -21,7 +21,7 @@ fn non_background_pixels(pixels: &[u8], bg: [u8; 3]) -> usize {
 }
 
 #[test]
-fn target_clear_and_head_on_slice_xyz_render_cleanly() {
+fn gpu_target_clear_and_head_on_slice_xyz_render_cleanly() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("slice_xyz_test"));
@@ -74,7 +74,7 @@ fn target_clear_and_head_on_slice_xyz_render_cleanly() {
 }
 
 #[test]
-fn volume_and_slice_pipelined_camera_orbit_produces_distinct_frames() {
+fn gpu_volume_and_slice_pipelined_camera_orbit_produces_distinct_frames() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("pipelined_render_test"));

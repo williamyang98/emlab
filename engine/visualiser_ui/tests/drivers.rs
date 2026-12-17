@@ -62,7 +62,7 @@ fn run_headless_ui_frame<D: WorkbenchPage>(
 }
 
 #[pollster::test]
-async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
+async fn gpu_custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let queue = ctx.queue.clone();
@@ -155,7 +155,7 @@ async fn custom_driver_borrows_simulation_runs_callback_and_surfaces_errors() {
 }
 
 #[pollster::test]
-async fn custom_driver_constant_sources_and_read_only_modes() {
+async fn gpu_custom_driver_constant_sources_and_read_only_modes() {
     let ctx = get_test_context().await;
     let mut sim = build_dipole_sim(ctx, &compact_dipole_cfg());
     let probe = sim
@@ -200,7 +200,7 @@ async fn custom_driver_constant_sources_and_read_only_modes() {
 }
 
 #[pollster::test]
-async fn field_data_inspector_renders_both_viewer_modes() {
+async fn gpu_field_data_inspector_renders_both_viewer_modes() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let queue = ctx.queue.clone();
@@ -250,7 +250,7 @@ fn frame_labels<D: WorkbenchPage>(
 }
 
 #[pollster::test]
-async fn profiler_tab_replaces_the_workbench_while_the_run_continues() {
+async fn gpu_profiler_tab_replaces_the_workbench_while_the_run_continues() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let sim = build_dipole_sim(ctx, &compact_dipole_cfg());

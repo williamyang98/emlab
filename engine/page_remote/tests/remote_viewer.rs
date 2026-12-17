@@ -97,7 +97,7 @@ fn meshed_board(
 }
 
 #[pollster::test]
-async fn remote_viewer_starts_on_remote_view_and_separates_workbench() {
+async fn gpu_remote_viewer_starts_on_remote_view_and_separates_workbench() {
     let ctx = get_test_context().await;
     let device = ctx.device.clone();
     let queue = ctx.queue.clone();
@@ -260,7 +260,7 @@ async fn remote_viewer_starts_on_remote_view_and_separates_workbench() {
 }
 
 #[pollster::test]
-async fn remote_viewer_shows_attached_scene_geometry_and_drops_it_on_swap() {
+async fn gpu_remote_viewer_shows_attached_scene_geometry_and_drops_it_on_swap() {
     let ctx = get_test_context().await;
     let (device, queue) = (ctx.device.clone(), ctx.queue.clone());
     let (sim, geometry) = meshed_board(&ctx, 0.4e-3);

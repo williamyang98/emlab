@@ -195,7 +195,7 @@ fn cpu_mesh_places_feeds_probes_and_ntff_box() {
 }
 
 #[pollster::test]
-async fn simulate_phased_array_e2e_broadside_2x2() {
+async fn gpu_simulate_phased_array_e2e_broadside_2x2() {
     let ctx = get_test_context().await;
     let mut cfg = PhasedArrayConfig::broadside_4x4();
     cfg.nx_elements = 2;

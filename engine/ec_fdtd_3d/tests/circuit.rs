@@ -105,7 +105,7 @@ fn read(setup: &DiscreteScene) -> CircuitArrays {
 }
 
 #[test]
-fn readback_matches_bake_formulas_and_overrides() {
+fn gpu_readback_matches_bake_formulas_and_overrides() {
     let (setup, port) = microstrip();
     let setup = &setup;
     let circuit = read(setup);
@@ -208,7 +208,7 @@ fn readback_matches_bake_formulas_and_overrides() {
 }
 
 #[test]
-fn cell_and_slice_views_index_the_arrays() {
+fn gpu_cell_and_slice_views_index_the_arrays() {
     let (setup, _) = microstrip();
     let circuit = read(&setup);
     let s = circuit.size;

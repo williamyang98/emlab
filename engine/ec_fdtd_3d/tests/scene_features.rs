@@ -14,7 +14,7 @@ fn scene(size: Vector3<usize>) -> DiscreteScene {
 }
 
 #[pollster::test]
-async fn declared_features_register_at_bake_and_resolve_by_id() {
+async fn gpu_declared_features_register_at_bake_and_resolve_by_id() {
     let ctx = get_test_context().await;
     let mut s = scene(Vector3::new(16, 16, 16));
     s.add_lumped_element(LumpedElement::resistor(
@@ -140,7 +140,7 @@ async fn declared_features_register_at_bake_and_resolve_by_id() {
 /// A driven 50 Ω port loaded by 50 Ω on the same edges settles at half its open-circuit
 /// voltage, read through the port's scaled voltage probe (two edges in series, two in parallel).
 #[pollster::test]
-async fn driven_port_divides_against_a_matched_load() {
+async fn gpu_driven_port_divides_against_a_matched_load() {
     let ctx = get_test_context().await;
     let mut s = scene(Vector3::new(8, 8, 8));
     // Suppress the field's inductive paths so only the lumped circuit remains.

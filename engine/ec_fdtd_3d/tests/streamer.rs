@@ -27,7 +27,7 @@ fn make_patterned_sim(ctx: &GpuContext) -> Simulation {
 }
 
 #[pollster::test]
-async fn slice_and_subvolume_extraction_matches_full_field_exact() {
+async fn gpu_slice_and_subvolume_extraction_matches_full_field_exact() {
     let ctx = get_test_context().await;
     let sim = make_patterned_sim(&ctx);
     let target = FieldTarget::Voltage(Axis3D::Z);
@@ -89,7 +89,7 @@ async fn slice_and_subvolume_extraction_matches_full_field_exact() {
 }
 
 #[pollster::test]
-async fn field_streamer_multichannel_and_overflow_policies() {
+async fn gpu_field_streamer_multichannel_and_overflow_policies() {
     let ctx = get_test_context().await;
     let sim = make_patterned_sim(&ctx);
     let field_data = sim.field_data();
@@ -149,7 +149,7 @@ async fn field_streamer_multichannel_and_overflow_policies() {
 }
 
 #[pollster::test]
-async fn field_streamer_respects_webgpu_default_limits() {
+async fn gpu_field_streamer_respects_webgpu_default_limits() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
     let sim = make_patterned_sim(&ctx);
     let target = FieldTarget::Voltage(Axis3D::Z);
@@ -170,7 +170,7 @@ async fn field_streamer_respects_webgpu_default_limits() {
 }
 
 #[pollster::test]
-async fn field_streamer_synchronizes_with_simulation_via_shared_field_data_and_stream() {
+async fn gpu_field_streamer_synchronizes_with_simulation_via_shared_field_data_and_stream() {
     let ctx = get_test_context().await;
     let mut sim = make_patterned_sim(&ctx);
     let target = FieldTarget::Voltage(Axis3D::Z);

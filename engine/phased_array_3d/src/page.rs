@@ -810,7 +810,7 @@ mod tests {
 
     /// The page hands the Geometry tab the scene it baked, and a new one after a rebake.
     #[pollster::test]
-    async fn serves_the_baked_scene_geometry() {
+    async fn gpu_serves_the_baked_scene_geometry() {
         let ctx = get_test_context().await;
         let mut driver = PhasedArray3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
 
@@ -842,7 +842,7 @@ mod tests {
 
     /// Steering compares the pattern already measured with the new direction straight away.
     #[pollster::test]
-    async fn metrics_and_plots_come_from_the_results() {
+    async fn gpu_metrics_and_plots_come_from_the_results() {
         let ctx = get_test_context().await;
         let mut driver = PhasedArray3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
         assert_eq!(driver.build_metrics().len(), 1);

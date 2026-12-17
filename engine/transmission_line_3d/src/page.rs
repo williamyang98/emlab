@@ -1681,7 +1681,7 @@ mod tests {
     use super::*;
 
     #[pollster::test]
-    async fn driver_starts_paused_serves_scene_geometry_and_rebakes_to_stripline() {
+    async fn gpu_driver_starts_paused_serves_scene_geometry_and_rebakes_to_stripline() {
         let ctx = get_test_context().await;
         let mut driver =
             TransmissionLine3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
@@ -1706,7 +1706,7 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn pausing_and_restarting_do_not_change_the_results() {
+    async fn gpu_pausing_and_restarting_do_not_change_the_results() {
         fn finish(driver: &mut TransmissionLine3dDriver) {
             let started = std::time::Instant::now();
             while driver.poll().repaint || driver.status().is_running {
@@ -1757,7 +1757,7 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn calculator_and_search_tabs_render_and_bind_to_draft_config() {
+    async fn gpu_calculator_and_search_tabs_render_and_bind_to_draft_config() {
         use egui_kittest::{Harness, kittest::Queryable as _};
         use visualiser_ui::ui::theme;
 
@@ -1814,7 +1814,7 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn a_permittivity_search_adjusts_the_solver_on_every_run() {
+    async fn gpu_a_permittivity_search_adjusts_the_solver_on_every_run() {
         let ctx = get_test_context().await;
         let mut config = TransmissionLineConfig::microstrip_50ohm_fr4();
         config.resolution_m *= 2.0;

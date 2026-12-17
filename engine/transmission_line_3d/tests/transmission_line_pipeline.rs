@@ -341,7 +341,7 @@ fn cpu_mesh_supports_all_composable_stackup_variants() {
 }
 
 #[pollster::test]
-async fn simulate_symmetric_stripline_matches_cohn_z0_and_eps_eff() {
+async fn gpu_simulate_symmetric_stripline_matches_cohn_z0_and_eps_eff() {
     let ctx = get_test_context().await;
     let cfg = TransmissionLineConfig::stripline_50ohm_fr4();
     let res = simulate_transmission_line(&ctx, &cfg).await.unwrap();
@@ -367,7 +367,7 @@ async fn simulate_symmetric_stripline_matches_cohn_z0_and_eps_eff() {
 }
 
 #[pollster::test]
-async fn simulate_diff_stripline_matches_cohn_z_diff_and_z_comm() {
+async fn gpu_simulate_diff_stripline_matches_cohn_z_diff_and_z_comm() {
     let ctx = get_test_context().await;
     let cfg = TransmissionLineConfig::diff_stripline_100ohm_fr4();
     let res = simulate_transmission_line(&ctx, &cfg).await.unwrap();

@@ -10,7 +10,7 @@ use page_tests::scenario_ui::ScenarioDriver;
 use visualiser_ui::driver::SimSource;
 
 #[pollster::test]
-async fn a_focused_run_is_one_profiler_session() {
+async fn gpu_a_focused_run_is_one_profiler_session() {
     let (device, queue) = get_test_harness().await;
     let mut driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedRcStep)
         .expect("lumped RC scenario");

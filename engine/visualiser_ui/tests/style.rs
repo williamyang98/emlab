@@ -11,7 +11,7 @@ mod common;
 use common::gpu_setup;
 
 #[test]
-fn style_gallery_matches_snapshot() {
+fn gpu_style_gallery_matches_snapshot() {
     let mut harness = Harness::builder()
         .with_size([1100.0, 600.0])
         .with_pixels_per_point(1.0)

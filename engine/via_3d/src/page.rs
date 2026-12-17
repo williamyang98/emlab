@@ -1798,7 +1798,7 @@ mod tests {
     use super::*;
 
     #[pollster::test]
-    async fn driver_starts_paused_serves_scene_geometry_and_rebakes() {
+    async fn gpu_driver_starts_paused_serves_scene_geometry_and_rebakes() {
         let ctx = get_test_context().await;
         let mut driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
 
@@ -1824,7 +1824,7 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn calculator_and_search_tabs_render_cache_2d_bem_and_bind_to_draft_config() {
+    async fn gpu_calculator_and_search_tabs_render_cache_2d_bem_and_bind_to_draft_config() {
         use egui_kittest::{Harness, kittest::Queryable as _};
         use visualiser_ui::ui::theme;
 
@@ -1877,7 +1877,7 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn impedance_card_shows_dashes_until_the_draft_itself_is_simulated() {
+    async fn gpu_impedance_card_shows_dashes_until_the_draft_itself_is_simulated() {
         let ctx = get_test_context().await;
         let config = ViaConfig {
             duration_s: 0.4e-9,
@@ -1927,7 +1927,7 @@ mod tests {
     }
 
     #[pollster::test]
-    async fn optimiser_drives_the_live_simulation_and_waits_for_apply() {
+    async fn gpu_optimiser_drives_the_live_simulation_and_waits_for_apply() {
         let ctx = get_test_context().await;
         // Coarsest mesh, short record, no cage (so no 2D core solves, slow in debug builds) and
         // few runs: this checks the run loop, not the fit.

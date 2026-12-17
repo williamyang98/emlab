@@ -7,7 +7,7 @@ use gpu_common::{primitives::Axis3D, tests::get_test_context};
 const C0_SI: f64 = 299_792_458.0;
 
 #[pollster::test]
-async fn hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_power() {
+async fn gpu_hertzian_dipole_ntff_matches_analytic_directivity_pattern_and_poynting_power() {
     let ctx = get_test_context().await;
 
     // 10 GHz z-directed Hertzian dipole in free space with CPML on all 6 faces

@@ -238,7 +238,7 @@ mod tests {
     }
 
     #[test]
-    fn gpu_tree_groups_by_stream_largest_first() {
+    fn passes_group_by_stream_largest_first() {
         let pass = |label: &str, d: f64| GpuScopeRecord {
             device: 0,
             stream: Arc::from("sim"),

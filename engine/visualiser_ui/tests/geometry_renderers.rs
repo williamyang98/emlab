@@ -59,7 +59,7 @@ fn build_sample_rf_scene() -> (ContinuousScene, DiscreteScene, MeshReport) {
 }
 
 #[test]
-fn csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
+fn gpu_csg_raymarch_and_yee_dda_render_cleanly_on_gpu() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("geom_render_test"));
@@ -208,7 +208,7 @@ fn ray_box(o: Vector3<f32>, d: Vector3<f32>, lo: Vector3<f32>, hi: Vector3<f32>)
 }
 
 #[test]
-fn gizmos_depth_test_against_raymarched_csg() {
+fn gpu_gizmos_depth_test_against_raymarched_csg() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("gizmo_depth_test"));
@@ -353,7 +353,7 @@ fn gizmos_depth_test_against_raymarched_csg() {
 /// The scene viewport's stack: the declared geometry and its mesh under the fields, gizmos over
 /// them, all in metres on a graded grid.
 #[test]
-fn composer_stacks_geometry_mesh_and_gizmos_in_metres() {
+fn gpu_composer_stacks_geometry_mesh_and_gizmos_in_metres() {
     use ec_fdtd_3d::SourceSpec;
     use visualiser_ui::{
         frame::WorldFrame,

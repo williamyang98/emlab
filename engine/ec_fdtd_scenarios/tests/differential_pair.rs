@@ -23,7 +23,7 @@ fn build(
 }
 
 #[pollster::test]
-async fn differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
+async fn gpu_differential_pair_gap_sweep_and_even_odd_superposition_match_theory() {
     let ctx = get_test_context().await;
 
     // 1. Sweep trace gap S = 2, 4, 8 cells at fixed W = 6, h = 4 on FR-4 (single-ended modal).

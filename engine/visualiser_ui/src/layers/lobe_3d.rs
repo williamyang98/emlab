@@ -440,7 +440,7 @@ mod tests {
     }
 
     #[test]
-    fn lobe_shader_pipeline_compiles_and_renders_offscreen() {
+    fn gpu_lobe_shader_pipeline_compiles_and_renders_offscreen() {
         let (device, queue) = pollster::block_on(gpu_common::tests::get_test_harness());
 
         let pat = synthetic_dipole_pattern(19, 37);

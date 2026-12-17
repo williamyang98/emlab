@@ -11,7 +11,7 @@ use visualiser_ui::{
 };
 
 #[pollster::test]
-async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports() {
+async fn gpu_scenario_driver_switches_across_scenario_families_and_evaluates_reports() {
     let (device, queue) = get_test_harness().await;
 
     let mut driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedRcStep)
@@ -76,7 +76,7 @@ async fn scenario_driver_switches_across_scenario_families_and_evaluates_reports
 }
 
 #[pollster::test]
-async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
+async fn gpu_scenario_driver_nonblocking_poll_updates_report_headlessly() {
     let (device, queue) = get_test_harness().await;
     let driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedLcResonator)
         .expect("LC scenario driver");
@@ -114,7 +114,7 @@ async fn scenario_driver_nonblocking_poll_updates_report_headlessly() {
 
 /// "Run all" queues every scenario and works through them. The first few are enough here.
 #[pollster::test]
-async fn run_all_works_through_the_queue_and_keeps_its_results_when_stopped() {
+async fn gpu_run_all_works_through_the_queue_and_keeps_its_results_when_stopped() {
     let (device, queue) = get_test_harness().await;
     let mut driver =
         ScenarioDriver::new(device, queue, ScenarioId::Microstrip50OhmFr4).unwrap();
@@ -144,7 +144,7 @@ async fn run_all_works_through_the_queue_and_keeps_its_results_when_stopped() {
 /// Every scenario through the page's own stepping and readback, with the UI drawn each frame.
 #[pollster::test]
 #[ignore = "slow: 4 minutes"]
-async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
+async fn gpu_scenario_driver_run_all_executes_and_summarizes_every_scenario() {
     let (device, queue) = get_test_harness().await;
     let driver =
         ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
@@ -255,7 +255,7 @@ async fn scenario_driver_run_all_executes_and_summarizes_every_scenario() {
 /// Declared scenarios hand the 3D scene their geometry (the grid they run on, compiled once per
 /// config); scenarios built cell by cell have none.
 #[pollster::test]
-async fn scenario_driver_serves_cached_scene_geometry() {
+async fn gpu_scenario_driver_serves_cached_scene_geometry() {
     let (device, queue) = get_test_harness().await;
     let mut driver =
         ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::Microstrip50OhmFr4)
@@ -279,7 +279,7 @@ async fn scenario_driver_serves_cached_scene_geometry() {
 }
 
 #[pollster::test]
-async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
+async fn gpu_mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
     use ec_fdtd_scenarios::{
         cases::terminated_line::mesh_convergence_checks, report::MetricStatus,
     };
@@ -350,7 +350,7 @@ async fn mesh_comparison_runs_every_mesh_and_renders_the_table_and_charts() {
 /// The lumped-load family declares its own tab: it sits in the middle of the Scenarios view, draws
 /// before and after a run, and the workspace keeps only the 3D scene's tabs.
 #[pollster::test]
-async fn a_family_tab_sits_in_the_scenarios_view() {
+async fn gpu_a_family_tab_sits_in_the_scenarios_view() {
     let (device, queue) = get_test_harness().await;
     let driver = ScenarioDriver::new(device.clone(), queue.clone(), ScenarioId::LumpedLoad150Ohm)
         .expect("lumped load driver");

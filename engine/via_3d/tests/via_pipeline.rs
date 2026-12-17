@@ -247,7 +247,7 @@ fn unstitched_via_meshes_cleanly_without_core_probes() {
 }
 
 #[pollster::test]
-async fn simulate_via_e2e_returns_tdr_z0_and_sparams() {
+async fn gpu_simulate_via_e2e_returns_tdr_z0_and_sparams() {
     let ctx = get_test_context().await;
     // 0.1 mm resolution (4 cells across barrel) is fast while still hitting 8% accuracy.
     let cfg = ViaConfig::coax_4layer(0.1e-3);
@@ -385,7 +385,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
 }
 
 #[pollster::test]
-async fn simulate_diff_via_e2e_matches_2d_zdiff() {
+async fn gpu_simulate_diff_via_e2e_matches_2d_zdiff() {
     let ctx = get_test_context().await;
     let cfg = ViaConfig::diff_coax_4layer(0.1e-3);
     let res = simulate_via(&ctx, &cfg).await.unwrap();
@@ -421,7 +421,7 @@ async fn simulate_diff_via_e2e_matches_2d_zdiff() {
 }
 
 #[pollster::test]
-async fn optimiser_matches_the_single_ended_preset_on_fdtd() {
+async fn gpu_optimiser_matches_the_single_ended_preset_on_fdtd() {
     let ctx = get_test_context().await;
     let cfg = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
     let spec = ViaOptimiseSpec {

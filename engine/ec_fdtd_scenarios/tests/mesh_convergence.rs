@@ -11,7 +11,7 @@ use ec_fdtd_scenarios::{
 use gpu_common::tests::get_test_context;
 
 #[pollster::test]
-async fn terminated_microstrip_z0_agrees_across_meshes_and_with_hammerstad_jensen() {
+async fn gpu_terminated_microstrip_z0_agrees_across_meshes_and_with_hammerstad_jensen() {
     let ctx = get_test_context().await;
     let mut points = Vec::new();
     for id in ScenarioId::ALL

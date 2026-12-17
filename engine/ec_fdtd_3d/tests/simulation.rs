@@ -70,7 +70,7 @@ fn eval_probe_cpu(field: &Array3<f32>, spec: &ProbeSpec) -> f32 {
 }
 
 #[pollster::test]
-async fn batched_stream_stepping_matches_single_step_flushes_bit_for_bit() {
+async fn gpu_batched_stream_stepping_matches_single_step_flushes_bit_for_bit() {
     let ctx = get_test_context().await;
     let setup = build_compact_dipole_setup();
     let total_steps = 35usize;
@@ -143,7 +143,7 @@ async fn batched_stream_stepping_matches_single_step_flushes_bit_for_bit() {
 }
 
 #[pollster::test]
-async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
+async fn gpu_probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
     let ctx = get_test_context().await;
     let setup = build_compact_differential_setup();
     let mut sim = setup.bake_simulation(ctx.stream(Some("probes_cpu_ref"))).unwrap();
@@ -276,7 +276,7 @@ async fn probes_match_cpu_reductions_with_timestamps_and_spatial_stride() {
 }
 
 #[pollster::test]
-async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
+async fn gpu_selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
     let ctx = get_test_context().await;
     let setup = build_compact_dipole_setup();
     let stream = ctx.stream(Some("selective_ring"));
@@ -387,7 +387,7 @@ async fn selective_sampling_dynamic_late_probes_and_circular_ring_policies() {
 }
 
 #[pollster::test]
-async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
+async fn gpu_runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
     let ctx = get_test_context().await;
     let size = Vector3::new(20, 20, 20);
     let mut setup = DiscreteScene::new(size);
@@ -556,7 +556,7 @@ async fn runtime_write_data_mutates_fields_and_rebakes_rlc_mid_simulation() {
 }
 
 #[pollster::test]
-async fn render_target_read_to_cpu_returns_ticket_on_shared_stream() {
+async fn gpu_render_target_read_to_cpu_returns_ticket_on_shared_stream() {
     struct SolidColorFieldShader {
         color: wgpu::Color,
     }
@@ -640,7 +640,7 @@ async fn render_target_read_to_cpu_returns_ticket_on_shared_stream() {
 }
 
 #[pollster::test]
-async fn custom_substep_loop_and_webgpu_8_storage_buffer_limit() {
+async fn gpu_custom_substep_loop_and_webgpu_8_storage_buffer_limit() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
     assert_eq!(ctx.device.limits().max_storage_buffers_per_shader_stage, 8);
 
@@ -694,7 +694,7 @@ async fn custom_substep_loop_and_webgpu_8_storage_buffer_limit() {
 }
 
 #[pollster::test]
-async fn edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop() {
+async fn gpu_edge_current_probes_match_cpu_ampere_curl_and_discrete_stokes_port_loop() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
     assert_eq!(ctx.device.limits().max_storage_buffers_per_shader_stage, 8);
 

@@ -1,5 +1,5 @@
 //! Runs the scenarios declared through a `ScenarioFamily` to their stop rule and checks their
-//! declared expectations: one test per variant, named by its slug, so
+//! declared expectations: one test per variant, named `gpu_` and its slug, so
 //! `cargo test -p ec_fdtd_scenarios --test catalog lumped/` runs one namespace.
 //!
 //! A new scenario is tested here by itself. Don't write a test that only runs one and checks that it
@@ -86,7 +86,7 @@ fn main() {
     let trials = family_variants()
         .into_iter()
         .filter(|v| !RUN_ELSEWHERE.iter().any(|prefix| v.slug().starts_with(prefix)))
-        .map(|v| Trial::test(v.slug(), move || run(v)))
+        .map(|v| Trial::test(format!("gpu_{}", v.slug()), move || run(v)))
         .chain([Trial::test("scenarios_run_once", scenarios_run_once)])
         .collect();
     libtest_mimic::run(&args, trials).exit();

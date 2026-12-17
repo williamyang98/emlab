@@ -75,7 +75,7 @@ fn setup_is_pure_cpu_and_validates_spacing_and_courant_number() {
 }
 
 #[pollster::test]
-async fn vram_fields_write_and_gpu_reset_zeroes_every_component() {
+async fn gpu_vram_fields_write_and_gpu_reset_zeroes_every_component() {
     let ctx = get_test_context().await;
     let stream = ctx.stream(Some("reset_test"));
     let setup = DiscreteScene::new(Vector3::new(2, 2, 2));
@@ -109,7 +109,7 @@ async fn vram_fields_write_and_gpu_reset_zeroes_every_component() {
 
 #[pollster::test]
 #[allow(clippy::reversed_empty_ranges)]
-async fn bake_materials_unit_empty_grid() {
+async fn gpu_bake_materials_unit_empty_grid() {
     let ctx = get_test_context().await;
     let stream = ctx.stream(Some("bake_unit"));
     let setup = DiscreteScene::new(Vector3::new(5, 5, 5));
@@ -177,7 +177,7 @@ async fn bake_materials_unit_empty_grid() {
 }
 
 #[pollster::test]
-async fn cpml_disabled_and_enabled_profiles_bake_symmetrically() {
+async fn gpu_cpml_disabled_and_enabled_profiles_bake_symmetrically() {
     let ctx = get_test_context().await;
     let mut grid = Grid::new(ctx.device.clone(), Vector3::new(20, 20, 20));
     let setup_disabled = DiscreteScene::new(Vector3::new(20, 20, 20));
@@ -283,7 +283,7 @@ async fn run_pulse_probe(
 }
 
 #[pollster::test]
-async fn cpml_absorbs_outgoing_pulse_and_remains_stable() {
+async fn gpu_cpml_absorbs_outgoing_pulse_and_remains_stable() {
     let ctx = get_test_context().await;
     let probe_offset = Vector3::new(4, 0, 0);
     let steps = 115;
@@ -338,7 +338,7 @@ async fn cpml_absorbs_outgoing_pulse_and_remains_stable() {
 }
 
 #[pollster::test]
-async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
+async fn gpu_cpml_remains_stable_with_dielectric_intersecting_pml() {
     let ctx = get_test_context().await;
     let mut setup = DiscreteScene::new(Vector3::new(24, 24, 24));
     setup.epsilon_r.slice_mut(s![8..16, 8..16, 12..24]).fill(4.0);
@@ -402,7 +402,7 @@ async fn cpml_remains_stable_with_dielectric_intersecting_pml() {
 
 // @pitfall(PIT-001)
 #[pollster::test]
-async fn engine_runs_within_webgpu_8_storage_buffer_limit() {
+async fn gpu_engine_runs_within_webgpu_8_storage_buffer_limit() {
     let limits = wgpu::Limits::default();
     assert_eq!(limits.max_storage_buffers_per_shader_stage, 8);
     let ctx = get_test_context_with_limits(limits).await;

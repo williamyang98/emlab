@@ -154,7 +154,7 @@ async fn run_line_along_axis(
 }
 
 #[pollster::test]
-async fn single_ended_transmission_line_cpml_decays_along_x_y_and_z() {
+async fn gpu_single_ended_transmission_line_cpml_decays_along_x_y_and_z() {
     let ctx = get_test_context().await;
     let total_steps = 2000usize;
 

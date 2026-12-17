@@ -13,7 +13,7 @@ use gpu_common::{
 };
 
 #[pollster::test]
-async fn profiled_steps_report_every_kernel_in_order() {
+async fn gpu_profiled_steps_report_every_kernel_in_order() {
     let ctx = get_test_context().await;
     if !ctx.supports_gpu_timestamps() {
         eprintln!("skipping: the adapter has no TIMESTAMP_QUERY");

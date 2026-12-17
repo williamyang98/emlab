@@ -14,7 +14,7 @@ use gpu_common::tests::get_test_context;
 const MAX_TIME_S: f64 = 2.0e-9;
 
 #[pollster::test]
-async fn lumped_resistor_and_short_terminations_match_reflection_theory() {
+async fn gpu_lumped_resistor_and_short_terminations_match_reflection_theory() {
     let ctx = get_test_context().await;
 
     // 1. Reference infinite matched line to extract exact discrete line impedance Z0(f).

@@ -62,7 +62,7 @@ fn every_mesh_puts_the_barrel_stitching_vias_and_probes_on_the_grid() {
 /// Every mesh, down to 25 um cells. `catalog` runs the two coarse ones.
 #[pollster::test]
 #[ignore = "slow: 3 minutes"]
-async fn coaxial_via_z0_converges_on_the_2d_solve_and_the_tdr_locates_each_transition() {
+async fn gpu_coaxial_via_z0_converges_on_the_2d_solve_and_the_tdr_locates_each_transition() {
     let ctx = get_test_context().await;
     let mut points = Vec::new();
     for id in ScenarioId::ALL

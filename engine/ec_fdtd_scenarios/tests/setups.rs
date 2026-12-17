@@ -153,7 +153,7 @@ fn differential_pair_setup_initializes_symmetric_traces_and_opposite_ports() {
 }
 
 #[pollster::test]
-async fn basic_scenarios_pass_through_unified_evaluator() {
+async fn gpu_basic_scenarios_pass_through_unified_evaluator() {
     let ctx = get_test_context().await;
 
     // 1. Dipole scenario (runs until pulse + k * max_dist_to_cpml / c0 to verify full CPML absorption)
@@ -231,7 +231,7 @@ fn setup_builders_return_err_for_invalid_configs() {
 /// Every physically declared scenario recompiles its scene on the CPU (for the workbench's
 /// geometry layers and inspector), and the mesh is the grid the scenario bakes.
 #[test]
-fn declared_scenarios_compile_the_scene_they_bake() {
+fn gpu_declared_scenarios_compile_the_scene_they_bake() {
     use ec_fdtd_scenarios::ScenarioId;
 
     let mut declared = 0;

@@ -101,7 +101,7 @@ fn scene_line_ports_match_microstrip_port_specs() {
 /// Baked and driven, a scene line port records exactly the `(V, I)` history of the
 /// hand-indexed `MicrostripPortSpec` registered at the same plane.
 #[pollster::test]
-async fn scene_line_port_records_what_microstrip_port_spec_records() {
+async fn gpu_scene_line_port_records_what_microstrip_port_spec_records() {
     let ctx = gpu_common::tests::get_test_context().await;
     let spec = MicrostripSpec::fr4_standard_50ohm();
     let (geom, d, report) = spec.compile().unwrap();

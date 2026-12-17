@@ -53,7 +53,7 @@ fn non_background_pixels(pixels: &[u8], bg: [u8; 3]) -> usize {
 }
 
 #[test]
-fn sequential_layers_compose_headlessly_via_simulation_render() {
+fn gpu_sequential_layers_compose_headlessly_via_simulation_render() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("layers_seq_test"));
@@ -127,7 +127,7 @@ fn sequential_layers_compose_headlessly_via_simulation_render() {
 }
 
 #[test]
-fn scene_composer_supports_layer_reordering_and_headless_render() {
+fn gpu_scene_composer_supports_layer_reordering_and_headless_render() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("composer_test"));
@@ -176,7 +176,7 @@ fn scene_composer_supports_layer_reordering_and_headless_render() {
 /// On a uniform grid of cubic cells the metres frame is the cell frame scaled, so the composed
 /// field image must not change.
 #[test]
-fn metres_frame_matches_cells_on_a_uniform_grid() {
+fn gpu_metres_frame_matches_cells_on_a_uniform_grid() {
     pollster::block_on(async {
         let ctx = get_test_context().await;
         let stream = ctx.stream(Some("frame_test"));
@@ -238,7 +238,7 @@ fn metres_frame_matches_cells_on_a_uniform_grid() {
 /// solid slice over the light background has no dark pixels (the old hard-coded neutral was
 /// near black), and the slice plane is the palette's neutral colour.
 #[test]
-fn light_viewport_palette_reaches_the_background_and_slice() {
+fn gpu_light_viewport_palette_reaches_the_background_and_slice() {
     use visualiser_ui::ui::ViewportPalette;
     pollster::block_on(async {
         let ctx = get_test_context().await;

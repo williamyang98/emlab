@@ -38,7 +38,7 @@ fn build(stream: GpuStream, spec: MicrostripSpec) -> (Simulation, Line) {
 }
 
 #[pollster::test]
-async fn impedance_decreases_monotonically_with_trace_width_and_shows_dispersion() {
+async fn gpu_impedance_decreases_monotonically_with_trace_width_and_shows_dispersion() {
     let ctx = get_test_context().await;
     let widths_mm = [0.6, 1.4, 2.8];
     let mut measured_z0 = Vec::new();

@@ -140,7 +140,7 @@ fn cpu_scopes_nest_and_drain_once() {
 }
 
 #[test]
-fn nothing_is_recorded_while_disabled() {
+fn gpu_nothing_is_recorded_while_disabled() {
     let _profiling = Profiling::start();
     profiler::set_enabled(false);
     {
@@ -273,7 +273,7 @@ fn gpu_passes_land_between_submit_and_completion() {
 }
 
 #[test]
-fn query_sets_span_many_passes_in_one_submission() {
+fn gpu_query_sets_span_many_passes_in_one_submission() {
     let _profiling = Profiling::start();
     let ctx = GpuContext::from_device_queue(
         SHARED_CTX.device.clone(),
@@ -331,7 +331,7 @@ fn encode_busy(stream: &gpu_common::GpuStream, busy: &Busy, passes: usize) {
 }
 
 #[test]
-fn waiting_before_queueing_more_work_shows_as_sync_stalls() {
+fn gpu_waiting_before_queueing_more_work_shows_as_sync_stalls() {
     let _profiling = Profiling::start();
     let ctx = GpuContext::from_device_queue(
         SHARED_CTX.device.clone(),
@@ -485,7 +485,7 @@ fn sessions_only_records_inside_sessions() {
 }
 
 #[test]
-fn recorder_keeps_a_run_whose_context_and_threads_are_gone() {
+fn gpu_recorder_keeps_a_run_whose_context_and_threads_are_gone() {
     let _profiling = Profiling::start();
     let recorder = profiler::Recorder::start();
     let timestamps = {
@@ -524,7 +524,7 @@ fn recorder_keeps_a_run_whose_context_and_threads_are_gone() {
 }
 
 #[test]
-fn contexts_with_their_own_instances_are_timed_separately() {
+fn gpu_contexts_with_their_own_instances_are_timed_separately() {
     let _profiling = Profiling::start();
     let contexts: Vec<GpuContext> = (0..2)
         .map(|_| pollster::block_on(GpuContext::new(None, Some("profiler_test:own"))).unwrap())

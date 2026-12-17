@@ -19,7 +19,7 @@ static TEST_ADAPTER: LazyLock<wgpu::Adapter> = LazyLock::new(|| {
     };
     request(wgpu::Backends::from_env().unwrap_or(native))
         .or_else(|_| request(wgpu::Backends::all()))
-        .expect("no GPU adapter")
+        .expect("no GPU adapter (skip the tests that need one with `--skip gpu_`)")
 });
 
 static TEST_DEVICE_QUEUE: LazyLock<(wgpu::Device, wgpu::Queue)> = LazyLock::new(|| {

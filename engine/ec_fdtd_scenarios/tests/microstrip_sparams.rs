@@ -11,7 +11,7 @@ use ec_fdtd_scenarios::{
 use gpu_common::tests::get_test_context;
 
 #[pollster::test]
-async fn stepped_impedance_microstrip_sparams_match_analytical_abcd() {
+async fn gpu_stepped_impedance_microstrip_sparams_match_analytical_abcd() {
     let ctx = get_test_context().await;
     let step_spec = SteppedMicrostripSpec::default();
     // 1. Stepped-impedance DUT, run past its pulse until the domain energy decays as its stop rule

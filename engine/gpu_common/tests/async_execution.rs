@@ -20,7 +20,7 @@ fn make_ctx(mode: PollMode) -> GpuContext {
 }
 
 #[test]
-fn stream_stage_write_ordering_within_single_submission() {
+fn gpu_stream_stage_write_ordering_within_single_submission() {
     let ctx = make_ctx(PollMode::Background);
     let dst = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("ordered_dst"),
@@ -58,7 +58,7 @@ fn stream_stage_write_ordering_within_single_submission() {
 }
 
 #[test]
-fn background_poller_resolves_futures_without_manual_poll() {
+fn gpu_background_poller_resolves_futures_without_manual_poll() {
     let ctx = make_ctx(PollMode::Background);
     let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("future_src"),
@@ -91,7 +91,7 @@ fn background_poller_resolves_futures_without_manual_poll() {
 }
 
 #[test]
-fn manual_poller_supports_blocking_and_non_blocking_try_take() {
+fn gpu_manual_poller_supports_blocking_and_non_blocking_try_take() {
     let ctx = make_ctx(PollMode::Manual);
     let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("manual_src"),
@@ -125,7 +125,7 @@ fn manual_poller_supports_blocking_and_non_blocking_try_take() {
 }
 
 #[test]
-fn staging_pool_reuses_buffers_and_reclaims_early_dropped_readbacks() {
+fn gpu_staging_pool_reuses_buffers_and_reclaims_early_dropped_readbacks() {
     let ctx = make_ctx(PollMode::Manual);
     let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("pool_src"),
@@ -169,7 +169,7 @@ fn staging_pool_reuses_buffers_and_reclaims_early_dropped_readbacks() {
 }
 
 #[test]
-fn awaiting_or_waiting_unsubmitted_readback_auto_flushes_without_deadlock() {
+fn gpu_awaiting_or_waiting_unsubmitted_readback_auto_flushes_without_deadlock() {
     let ctx = make_ctx(PollMode::Background);
     let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("auto_flush_src"),
@@ -203,7 +203,7 @@ fn awaiting_or_waiting_unsubmitted_readback_auto_flushes_without_deadlock() {
 }
 
 #[test]
-fn abort_cancels_unsubmitted_work_and_stream_remains_reusable() {
+fn gpu_abort_cancels_unsubmitted_work_and_stream_remains_reusable() {
     let ctx = make_ctx(PollMode::Background);
     let src = ctx.device.create_buffer(&wgpu::BufferDescriptor {
         label: Some("abort_src"),
@@ -233,7 +233,7 @@ fn abort_cancels_unsubmitted_work_and_stream_remains_reusable() {
 }
 
 #[test]
-fn zero_byte_readback_and_texture_2d_readback() {
+fn gpu_zero_byte_readback_and_texture_2d_readback() {
     let ctx = make_ctx(PollMode::Background);
 
     let dummy = ctx.device.create_buffer(&wgpu::BufferDescriptor {
@@ -341,7 +341,7 @@ fn zero_byte_readback_and_texture_2d_readback() {
 }
 
 #[test]
-fn scoped_guard_and_last_drop_auto_flush_and_share_pool() {
+fn gpu_scoped_guard_and_last_drop_auto_flush_and_share_pool() {
     let ctx = SHARED_CTX.clone();
     let ctx_clone = ctx.clone();
     let before_hits = ctx_clone.staging_stats().pool_hits;

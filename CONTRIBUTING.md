@@ -97,10 +97,15 @@ cargo test --release --features via_3d/ui -p via_3d  # one crate, with its page:
 cargo test --release -p ec_fdtd_3d --test mesher     # one test file: <crate>/tests/<name>.rs
 cargo test --release --workspace --all-features --exclude em_lab_py   # everything but the slow tests
 cargo test --release --workspace --all-features --exclude em_lab_py --tests -- --ignored  # the slow ones
+cargo test --release --workspace --all-features --exclude em_lab_py -- --skip gpu_  # without a GPU
 ```
 
-Most tests need a GPU. Build them with `--release`: they run much faster. While iterating, test only
-the crate you changed; rebuilding the whole workspace takes longer than that crate's tests.
+Build tests with `--release`: they run much faster. While iterating, test only the crate you changed;
+rebuilding the whole workspace takes longer than that crate's tests.
+
+**GPU tests** have names that start with `gpu_`, so that `--skip gpu_` leaves them out on a machine without
+a GPU. Give every Rust test that needs a GPU this prefix, and no other test. The catalog adds it to the
+scenarios by itself.
 
 **Slow tests** are marked `#[ignore = "slow: …"]` and run only when asked for. Run them before a pull
 request that changes the solver, the mesher or a scenario. Mark a test that takes over a minute, and

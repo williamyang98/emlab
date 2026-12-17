@@ -1,3 +1,5 @@
+**DISCLOSURE**: Most of this code was written or at least heavily co-written with AI agents
+
 # Impedance Lab (EC-FDTD 3D)
 
 A GPU electromagnetic field solver for PCB traces and antennas. You describe a board's geometry,

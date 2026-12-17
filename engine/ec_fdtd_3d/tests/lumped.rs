@@ -15,7 +15,7 @@ fn into_3d(arr: ndarray::ArrayD<f32>) -> Array3<f32> {
 }
 
 #[pollster::test]
-async fn pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
+async fn gpu_pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
     let ctx = get_test_context().await;
     let size = Vector3::new(20, 20, 20);
     let mut setup = DiscreteScene::new(size);
@@ -98,7 +98,7 @@ async fn pec_sheet_zeroes_only_tangential_plane_edges_and_blocks_wave() {
 }
 
 #[pollster::test]
-async fn lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
+async fn gpu_lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
     let ctx = get_test_context().await;
     let size = Vector3::new(12, 12, 12);
     let mut setup = DiscreteScene::uniform(size, Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
@@ -152,7 +152,7 @@ async fn lumped_resistor_and_capacitor_bake_exact_series_parallel_values() {
 }
 
 #[pollster::test]
-async fn lumped_rc_matches_ohms_law_and_exponential_rise() {
+async fn gpu_lumped_rc_matches_ohms_law_and_exponential_rise() {
     let ctx = get_test_context().await;
     let mut setup =
         DiscreteScene::uniform(Vector3::new(6, 6, 6), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
@@ -215,7 +215,7 @@ async fn lumped_rc_matches_ohms_law_and_exponential_rise() {
 }
 
 #[pollster::test]
-async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() {
+async fn gpu_lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() {
     let ctx = get_test_context().await;
     let mut setup =
         DiscreteScene::uniform(Vector3::new(6, 6, 6), Vector3::new(1e-3, 1e-3, 1e-3)).unwrap();
@@ -304,7 +304,7 @@ async fn lumped_lc_oscillator_resonates_at_exact_frequency_and_resets_cleanly() 
 }
 
 #[pollster::test]
-async fn composable_energy_decay_and_lumped_elements_fit_webgpu_8_storage_buffer_limit() {
+async fn gpu_composable_energy_decay_and_lumped_elements_fit_webgpu_8_storage_buffer_limit() {
     let ctx = get_test_context_with_limits(wgpu::Limits::default()).await;
     assert_eq!(ctx.device.limits().max_storage_buffers_per_shader_stage, 8);
 

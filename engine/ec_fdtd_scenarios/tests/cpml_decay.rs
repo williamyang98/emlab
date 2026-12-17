@@ -7,7 +7,7 @@ use ec_fdtd_scenarios::{ScenarioId, steps_for};
 use gpu_common::tests::get_test_context;
 
 #[pollster::test]
-async fn transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
+async fn gpu_transmission_line_scenarios_decay_cleanly_without_cpml_rebound() {
     let ctx = get_test_context().await;
     let cases = [
         // (scenario, simulated time, final energy below, late maximum below)
