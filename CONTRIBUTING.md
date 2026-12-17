@@ -105,7 +105,12 @@ request that changes the solver, the mesher or a scenario. Mark a test that take
 keep a quick one beside it that covers the same code.
 
 **A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs each one and checks what it declares.
-Write another test only for what that cannot see, such as how several runs compare.
+Write another test only for what that cannot see, such as how several runs compare. Its
+`scenarios_run_once` test fails when another test file there runs scenarios.
+
+**When a new test replaces old ones, delete them in the same commit.** Every scenario once ran three
+times, for 18 minutes, because the catalog was added beside the tests it replaced. Nothing fails when
+that happens, so compare the run time before and after a change to the tests.
 
 **To find what is slow,** `cargo test` prints how long each test file took. For each test, start the
 built test program that `cargo test` names after `Running`, from its crate's folder:

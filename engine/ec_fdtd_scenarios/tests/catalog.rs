@@ -1,6 +1,9 @@
 //! Runs the scenarios declared through a `ScenarioFamily` to their stop rule and checks their
 //! declared expectations: one test per variant, named by its slug, so
 //! `cargo test -p ec_fdtd_scenarios --test catalog lumped/` runs one namespace.
+//!
+//! A new scenario is tested here by itself. Don't write a test that only runs one and checks that it
+//! passes: it would run twice. `scenarios_run_once` fails when a test file does.
 
 use ec_fdtd_scenarios::{AnyVariant, family_variants, report::MetricStatus};
 use gpu_common::tests::get_test_context;
@@ -13,6 +16,31 @@ const RUN_ELSEWHERE: [&str; 3] = [
     "coax_via/cells_50um",
     "coax_via/cells_25um",
 ];
+
+/// The test files that may run a scenario to its end: this one, the two that compare meshes, and
+/// `setups.rs`, which runs small configs that are not in the catalog.
+const MAY_RUN_SCENARIOS: [&str; 4] =
+    ["catalog.rs", "coax_via.rs", "mesh_convergence.rs", "setups.rs"];
+
+fn scenarios_run_once() -> Result<(), Failed> {
+    for entry in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/tests"))? {
+        let path = entry?.path();
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if !name.ends_with(".rs") || MAY_RUN_SCENARIOS.contains(&&*name) {
+            continue;
+        }
+        let source = std::fs::read_to_string(&path)?;
+        if ["run_to_stop(", "run_and_evaluate("].iter().any(|run| source.contains(run)) {
+            return Err(format!(
+                "tests/{name} runs a scenario to its end, which catalog.rs already does for every \
+                 scenario. If it checks something the catalog cannot, such as how several runs \
+                 compare, add it to MAY_RUN_SCENARIOS, and what it runs to RUN_ELSEWHERE."
+            )
+            .into());
+        }
+    }
+    Ok(())
+}
 
 /// How many metrics and plots a scenario has to report: `(slug, metrics, plots)`. One that went
 /// missing would not fail otherwise.
@@ -59,6 +87,7 @@ fn main() {
         .into_iter()
         .filter(|v| !RUN_ELSEWHERE.iter().any(|prefix| v.slug().starts_with(prefix)))
         .map(|v| Trial::test(v.slug(), move || run(v)))
+        .chain([Trial::test("scenarios_run_once", scenarios_run_once)])
         .collect();
     libtest_mimic::run(&args, trials).exit();
 }

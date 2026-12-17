@@ -290,3 +290,8 @@ namespace must match its category; a registry test checks this) and a stop rule 
 `ScenarioConfig::stop_rule` if it shouldn't run its recommended steps. If it is driven by a pulse
 and stops on energy decay, implement `Scenario::pulse_duration_s` so the run never stops before the
 pulse ends.
+
+It needs no test of its own: `ec_fdtd_scenarios/tests/catalog.rs` runs every scenario and checks what it
+declares. Write one only for what that cannot see, such as how several runs compare, and then add those
+scenarios to `RUN_ELSEWHERE` in `catalog.rs` so that they don't run twice. If one takes over a minute,
+leave it out of the everyday tests: see "Slow tests" in [Contributing](./contributing.md#rust).
