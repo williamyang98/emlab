@@ -19,21 +19,22 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | Path | What it is |
 | --- | --- |
 | `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling |
-| `engine/rf_math` | Shared textbook RF & antenna formulas (Hammerstad–Jensen, Kirschning–Jansen, Cohn stripline, Balanis arrays, TDR, S-parameters, FFT), and the parametric search (`ParamSearch`) |
+| `engine/rf_math` | Textbook line, via and antenna formulas, TDR, S-parameters, FFT, and the parametric search (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
-| `engine/via_3d` | 3D PCB via pipeline (`ViaConfig` → `ViaResults`) and `ui`-gated Via 3D page |
-| `engine/phased_array_3d` | 1D/2D planar patch phased-array pipeline and `ui`-gated Phased Array 3D page |
-| `engine/transmission_line_3d` | Composable microstrip/stripline/differential/guard-trace pipeline and `ui`-gated page |
-| `engine/pcb_stackup` | Reusable PCB stackup descriptor, material/copper presets, and `ui`-gated table editor and 2D diagram |
-| `engine/ec_fdtd_scenarios` | The 41 validation scenarios and end-to-end tests |
+| `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, with a background worker for native and WASM |
+| `engine/transmission_line_3d` | Design: traces and differential pairs, in 3D |
+| `engine/via_3d` | Design: vias between microstrips, in 3D, with the TDR optimiser |
+| `engine/phased_array_3d` | Design: 1D and 2D patch arrays, in 3D |
+| `engine/transmission_line_2d` | Design: the cross-section of a trace or pair |
+| `engine/via_top_2d` | Design: a via and its cage from the top |
+| `engine/single_ended_via_side_2d` | Design: a single-ended via from the side |
+| `engine/pcb_stackup` | The layers of a board, with presets and, with `ui`, a table editor and diagram |
+| `engine/ec_fdtd_scenarios` | The validation scenarios and their tests |
 | `engine/bench_scenarios` | Scenario benchmark runner and history tracking |
 | `engine/sim_report` | Report data (metrics, plots, radiation patterns) shared by scenarios and UI |
-| `engine/visualiser_ui` | The workbench UI, layered 3D scene, geometry inspector and shaders |
-| `engine/electrostatic_2d` | Pure-CPU 2D inhomogeneous Cartesian & cylindrical electrostatic solver (`faer` sparse LU) and non-blocking native/WASM worker |
-| `engine/electrostatic_2d_ui` | Shared 2D workbench UI shell (`Workbench2dUi`), theme-aware 4-layer 2D viewport, inspector, and reusable form widgets |
-| `engine/search_ui` | `Parameter Search` tab shared by the designers' pages (`SearchPanel`) |
-| `engine/transmission_line_2d` | 2D quasi-TEM PCB transmission-line solver, parametric search, and `ui`-gated page |
-| `engine/single_ended_via_side_2d` | 2D axisymmetric single-ended via side cross-section solver, parametric search, and `ui`-gated page |
+| `engine/visualiser_ui` | What the 3D pages share: layout, 3D scene, geometry inspector and shaders (`VisualiserUi`) |
+| `engine/electrostatic_2d_ui` | What the 2D pages share: layout, viewport, inspector and form widgets (`Workbench2dUi`) |
+| `engine/search_ui` | The Parameter Search tab that the design pages share (`SearchPanel`) |
 | `engine/page_tests` | Workbench page that runs the validation scenarios |
 | `engine/page_remote` | Workbench page (`RemoteViewer`) for live externally-driven simulations |
 | `engine/workbench_app` | Desktop and browser app hosting the workbench pages |
@@ -44,7 +45,8 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | `web_app/` | Vue site with the browser workbench and the VitePress docs (`web_app/docs/`), including the `em_lab` guide (`web_app/docs/python/`) |
 | `pdfs/` | Reference papers and lecture notes |
 
-Each crate's own documentation (`cargo doc --open`) describes its parts in detail.
+A design crate holds the config, scene, results and, behind its `ui` feature, the workbench page.
+`cargo doc --open` describes each crate in detail.
 
 How these fit together, and where new code should go, is in `web_app/docs/guide/architecture.md`
 (Architecture on the docs site). Read it before you add a crate or change what one depends on.
@@ -88,7 +90,7 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 ## Rust
 
 ```bash
-cargo run --release -p workbench_app    # the workbench (Tests, Phased Array 3D, Via 3D, Transmission Line 3D)
+cargo run --release -p workbench_app    # the workbench
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
 cargo test --release --features via_3d/ui -p via_3d  # one crate, with its page: use this while iterating
@@ -105,12 +107,9 @@ request that changes the solver, the mesher or a scenario. Mark a test that take
 keep a quick one beside it that covers the same code.
 
 **A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs each one and checks what it declares.
-Write another test only for what that cannot see, such as how several runs compare. Its
-`scenarios_run_once` test fails when another test file there runs scenarios.
-
-**When a new test replaces old ones, delete them in the same commit.** Every scenario once ran three
-times, for 18 minutes, because the catalog was added beside the tests it replaced. Nothing fails when
-that happens, so compare the run time before and after a change to the tests.
+Write another test only for what that cannot see, such as how several runs compare. When a new test
+replaces old ones, delete them in the same commit: every scenario once ran three times, for 18 minutes,
+because nothing fails when tests repeat each other.
 
 **To find what is slow,** `cargo test` prints how long each test file took. For each test, start the
 built test program that `cargo test` names after `Running`, from its crate's folder:
@@ -122,11 +121,8 @@ RUSTC_BOOTSTRAP=1 <program> -Z unstable-options --report-time --test-threads=1
 To time the scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
 `web_app/docs/guide/benchmark.md` (Benchmarking on the docs site).
 
-**Doc comments & intra-doc links.** `cargo clippy` does not run `rustdoc`, so stale, moved, private,
-or redundant intra-doc links only surface during `cargo doc`. Use `` [`Item`] `` (or
-`` [`crate::Item`] ``) for public items so `rustdoc` verifies renames and removals automatically,
-omit redundant explicit targets when the item is already in scope, and use plain backticks
-(`` `Item` ``) for private items or conceptual names. Verify with:
+**Doc comments.** Link public items as `` [`Item`] ``, so that `rustdoc` notices when one is renamed or
+removed, and use plain backticks for private ones. Clippy doesn't check these links, so run:
 
 ```bash
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
@@ -134,30 +130,31 @@ RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --all-features
 
 ### Adding a new workbench page
 
-A page is the front end of a design, in the same crate: see the architecture guide for what a design is.
-Feature pages (`via_3d`, `phased_array_3d`, `transmission_line_3d`) follow one self-contained
-crate layout built directly on `ec_fdtd_3d`'s stable types:
+A page is the front end of a design, in the same crate: the architecture guide says what a design is.
+`via_3d`, `phased_array_3d` and `transmission_line_3d` are examples in 3D, `transmission_line_2d` in 2D.
 
-```text
-Config ──► ContinuousScene ──► Mesher ──► (DiscreteScene, MeshReport) ──► Simulation ──► Results
-```
+1. **Create `engine/<name>`**, with `default = []` and a `ui` feature that turns on the optional UI
+   crates (`egui`, `egui-wgpu`, `visualiser_ui`):
 
-1. **Create `engine/<name>`** with `default = []` (headless) and
-   `ui = ["dep:egui", "dep:egui-wgpu", "dep:visualiser_ui"]`:
-   - `src/config.rs`: plain data descriptor with `validate()`, `build() -> Result<ContinuousScene, String>`, and `mesher() -> Result<Mesher, String>`. Label ports/probes/sources on `ContinuousScene` so downstream stages need no wrapper structs.
-   - `src/runner.rs`: resolves handles by label from `ContinuousScene` (`find_port`, `find_probe`…), bakes `Simulation`, exposes headless `run_to_completion().await` (for tests) and non-blocking stepping (for UI/WASM). Take a scene that is already meshed (`from_meshed` in the 3D crates), so a caller can change it first. A 2D crate adds `prepare_meshed` to its config instead, which returns an `electrostatic_2d::Solve2d` to `run` or `start` in the background.
-   - `src/results.rs`: GPU-free result struct and post-processing. Put reusable textbook equations in `engine/rf_math` with citations.
-   - `src/search.rs` (optional): `rf_math::SearchDesign` for the config, which says what a search can vary and read. The page adds names with `search_ui::SearchPage` and gets the whole search tab.
-   - `src/page.rs` (`#[cfg(feature = "ui")]`): `Driver` (`SimSource` + `WorkbenchPage`) and `Page` (`VisualiserUi<Driver>`), keeping the egui editor co-located with `Config`. If the probe set implements `ec_fdtd_3d::PulsedRun`, hold a `visualiser_ui::pulsed_driver::PulsedDriver`: it steps the run, reads the probes back and keeps the results up to date.
-   - `tests/`: pure-CPU meshing tests on `(DiscreteScene, MeshReport)` plus a GPU end-to-end test.
-2. **Register the page**:
-   - Add `"engine/<name>"` to `Cargo.toml` (`members` and `default-members`).
-   - Add `<name> = { path = "../<name>", features = ["ui"] }` to `engine/workbench_app/Cargo.toml` and register a `PageId` variant in `engine/workbench_app/src/app.rs`.
-   - Add the route slug in `web_app/src/workbenchPages.ts` and a card in `web_app/src/views/HomeView.vue`.
+   | File | Holds |
+   | --- | --- |
+   | `src/config.rs` | The config, with `validate()`, `build()` for the scene and `mesher()`. Label the ports, probes and sources. |
+   | `src/runner.rs` | The run. It finds ports and probes by label, and can run to the end or step without blocking. `from_meshed` takes a scene that the caller may have changed. |
+   | `src/results.rs` | The results and how they are calculated, without the GPU. Textbook formulas go in `rf_math`, with citations. |
+   | `src/search.rs` | Optional: `rf_math::SearchDesign`, what a search can vary and read. With `search_ui::SearchPage`, the page gets the whole search tab. |
+   | `src/page.rs` | With `ui`: the editor, a `Driver` (`SimSource` + `WorkbenchPage`) and the `Page` (`VisualiserUi<Driver>`). |
+   | `tests/` | Meshing on the CPU, and a run on the GPU. |
 
-For UI layout, typography, theme palettes, icons, dirty-field feedback, and Workbench layer
-conventions (for both 3D `VisualiserUi` and 2D `Workbench2dUi` pages), follow
-`web_app/docs/guide/egui_style_guide.md` (egui Style Guide on the docs site).
+   If the 3D run's probes implement `ec_fdtd_3d::PulsedRun`, hold a
+   `visualiser_ui::pulsed_driver::PulsedDriver` in the page: it steps the run, reads the probes back and
+   keeps the results up to date. A 2D design needs no runner: `prepare_meshed` on its config returns an
+   `electrostatic_2d::Solve2d`, to `run` or to `start` in the background.
+2. **Register the page** in the workspace's `Cargo.toml` (`members` and `default-members`), in
+   `engine/workbench_app` (`Cargo.toml`, with `features = ["ui"]`, and `PageId` in `src/app.rs`) and on
+   the website (`web_app/src/workbenchPages.ts`, and a card in `web_app/src/views/HomeView.vue`).
+
+For how pages look and behave, follow `web_app/docs/guide/egui_style_guide.md` (egui Style Guide on the
+docs site).
 
 ### Browser build (`wasm32`)
 
@@ -176,11 +173,8 @@ loading screen shows the error.
 
 ## Python bindings
 
-`import em_lab` loads a compiled extension, so build it into the venv first, and again after
-any Rust change in `em_lab_py` or the crates it uses (`ec_fdtd_3d`, `electrostatic_2d`,
-`gpu_common`, `page_remote`, `pcb_stackup`, `phased_array_3d`, `remote_workbench`, `rf_math`,
-`single_ended_via_side_2d`, `transmission_line_2d`, `transmission_line_3d`, `via_3d`, `via_top_2d`,
-`visualiser_ui`):
+`import em_lab` loads a compiled extension, so build it into the venv first, and again after any change
+to the Rust code it uses:
 
 ```bash
 python -m maturin develop --manifest-path engine/em_lab_py/Cargo.toml            # debug
@@ -189,32 +183,14 @@ python -m maturin build --release --manifest-path engine/em_lab_py/Cargo.toml   
 python -m maturin develop --no-default-features --features extension-module --manifest-path engine/em_lab_py/Cargo.toml  # without em_lab.ui
 ```
 
-If Python still loads an old build, or `import em_lab` fails with `cannot import name 'VERSION'`,
-delete `engine/em_lab_py/python/em_lab/_native.cp3*`: builds from before the stable ABI left a file
-there that Python prefers to the new one.
+**Wheels** use Python's stable ABI, so one per platform covers every CPython from 3.10 on. That rules out
+PyO3 and NumPy features that need a newer Python. The minimum is set twice, by `requires-python` and by
+the `abi3-py310` feature in `Cargo.toml`. A Linux wheel needs the same glibc or a newer one, so build
+those to share in maturin's `manylinux` container. `python -m maturin sdist` packs the source.
 
-**Wheels** use Python's stable ABI, so one per platform covers every CPython from 3.10 on, the version
-in `requires-python` and in the `abi3-py310` feature in `Cargo.toml`. `--out dist` collects them, and
-`python -m maturin sdist` packs the source with every crate it needs. The version comes from
-`Cargo.toml`. A Linux wheel only runs on systems with the same glibc or a newer one, so build those to
-share in maturin's `manylinux` container. Code that has to build for the stable ABI can't use PyO3 or
-NumPy features that need a newer Python.
-
-| Module | What it is |
-| --- | --- |
-| `em_lab.gpu` | GPU context, command streams and events, shared by every GPU solver |
-| `em_lab.ec_fdtd_3d` | The 3D EC-FDTD solver |
-| `em_lab.electrostatic_2d` | The 2D electrostatic solver, on the CPU |
-| `em_lab.pcb_stackup` | The layers of a board, for the line and via designs below |
-| `em_lab.transmission_line_2d` | PCB traces and differential pairs, solved from a config |
-| `em_lab.via_2d` | Vias from the top (`engine/via_top_2d`) and the side (`engine/single_ended_via_side_2d`) |
-| `em_lab.transmission_line_3d` | PCB traces and differential pairs, simulated in 3D from a config |
-| `em_lab.via_3d` | Vias between microstrips, simulated in 3D: TDR, impedance and S-parameters |
-| `em_lab.phased_array_3d` | Steerable patch arrays, simulated in 3D: radiation patterns |
-| `em_lab.rf_math` | `engine/rf_math`: analytical line, via and array formulas, pulses, TDR and S-parameters |
-| `em_lab.profiler` | Records runs: CPU scopes, GPU passes, why the GPU was idle, Chrome traces |
-| `em_lab.testbenches` | Ready-made microstrip boards |
-| `em_lab.ui` | Offscreen renderers and the native window; needs the `ui` cargo feature (on by default) |
+`web_app/docs/python/index.md` (Python library on the docs site) lists the modules. `em_lab.via_2d` binds
+both `via_top_2d` and `single_ended_via_side_2d`, and `em_lab.ui` needs the `ui` cargo feature, which
+is on by default.
 
 Everything compiled lives in one extension, `em_lab._native`, with a submodule per Python module.
 To add a class or function, register it in its Rust module's `register`, add it to the matching

@@ -1,5 +1,4 @@
-//! Unit tests for analytical RF microstrip and S-parameter reference formulas (ported from
-//! `test_rf_formulas.py`).
+//! Unit tests for analytical RF microstrip and S-parameter reference formulas.
 
 use rf_math::{
     C0_SI, Complex64, ETA_0_SI, cascaded_line_sparams, coupled_microstrip_kirschning_jensen,

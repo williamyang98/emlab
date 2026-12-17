@@ -7,7 +7,7 @@
 //!
 //! # Scenarios
 //!
-//! `ScenarioId::ALL` lists the 41 built-in cases, grouped by `ScenarioId::category`: core
+//! `ScenarioId::ALL` lists the built-in cases, grouped by `ScenarioId::category`: core
 //! verification (dipole, microstrips, X/Y/Z CPML decay), microstrip impedance, differential
 //! pairs, 2-port S-parameters, lumped elements and loads, phased arrays (1D ULAs and 2D `4×4`
 //! planar patch arrays), antennas (inset-fed patch, Babinet slot), mesh convergence and the

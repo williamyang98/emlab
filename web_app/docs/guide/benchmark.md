@@ -17,7 +17,7 @@ cargo run -p bench_scenarios --release -- --help
 ## Two ways to use it
 
 **Suite mode** (no selection, or a few namespaces) runs each scenario once, exactly as its
-validation test does, as a regression and timing sweep. All 41 scenarios take about five minutes
+validation test does, as a regression and timing sweep. All of them take about five minutes
 on an RTX 5060 Ti. Use it to check nothing broke or slowed down, and to find where to look next.
 
 **Focus mode** (exactly one scenario) is the optimisation loop: one untimed warm-up run, then
@@ -42,7 +42,7 @@ Every scenario has a slug, `<namespace>/<case>`, such as `microstrip/fr4_50ohm`.
 Each scenario runs until its **stop rule** says stop, the same rule its validation test uses: the
 pulse-driven lines and antennas run until their energy has decayed (in simulated time, so the same
 on any mesh), the rest run their recommended steps. The rules live with the scenarios in
-`ec_fdtd_scenarios` (`ScenarioConfig::stop_rule`), so the tests and the bench can't drift apart.
+`ec_fdtd_scenarios` (`ScenarioFamily::stop_rule`), so the tests and the bench can't drift apart.
 A change that alters how quickly a run decays changes its step count, so comparisons are made per
 step. `--steps N` instead runs exactly `N` steps everywhere, for identical work between runs (the
 pass/fail result may then mean little).
@@ -285,11 +285,10 @@ already pre-computed, so there is no need to read the trace except to answer a s
 
 ## Adding a scenario
 
-A new scenario appears in the bench once it is in `ScenarioId::ALL` with a `slug` (the slug's
-namespace must match its category; a registry test checks this) and a stop rule in
-`ScenarioConfig::stop_rule` if it shouldn't run its recommended steps. If it is driven by a pulse
-and stops on energy decay, implement `Scenario::pulse_duration_s` so the run never stops before the
-pulse ends.
+A scenario is a `Variant` of a `ScenarioFamily` (`ec_fdtd_scenarios/src/family.rs`). Add it to the family's
+`variants()` and to `ScenarioId`, and a new family to `family_variants()`. It then appears in the bench, the
+workbench and the tests. A family runs its recommended steps unless it declares a `stop_rule`. If that waits for a pulse's energy to decay,
+implement `LiveRun::pulse_duration_s` too, so that a run never stops before the pulse ends.
 
 It needs no test of its own: `ec_fdtd_scenarios/tests/catalog.rs` runs every scenario and checks what it
 declares. Write one only for what that cannot see, such as how several runs compare, and then add those

@@ -1,5 +1,4 @@
-//! End-to-end 3D FDTD validation of 2-port S-parameters on a stepped-impedance microstrip
-//! (ported from `test_microstrip_sparams.py`).
+//! End-to-end 3D FDTD validation of 2-port S-parameters on a stepped-impedance microstrip.
 
 use ec_fdtd_scenarios::{
     DecayRunConfig, Scenario, StopRule,

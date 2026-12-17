@@ -2,24 +2,10 @@
 //!
 //! Everything lives in one extension module, `em_lab._native`, because PyO3 classes cannot be
 //! shared between extensions. Each Rust module here registers one of its submodules, which a thin
-//! Python module of the same name re-exports:
+//! Python module of the same name re-exports. The stubs in `python/em_lab/_native/` describe them.
 //!
-//! - **`em_lab.gpu`**: `GpuContext`, `GpuStream` and `GpuEvent`, shared by every GPU solver.
-//! - **`em_lab.ec_fdtd_3d`**: the 3D EC-FDTD solver, from `ContinuousScene` and `Mesher` to
-//!   `Simulation`, probes, ports, far field and `FieldStreamer`. Readbacks and tickets can be
-//!   awaited from `asyncio`.
-//! - **`em_lab.electrostatic_2d`**: the 2D electrostatic solver, from `ContinuousScene2d` and
-//!   `Mesher2d` to potentials, capacitance matrices and quasi-TEM parameters.
-//! - **`em_lab.pcb_stackup`**: the layers of a board, for the line and via designs below.
-//! - **`em_lab.transmission_line_2d`** and **`em_lab.via_2d`**: PCB lines and vias solved from a
-//!   config in 2D.
-//! - **`em_lab.transmission_line_3d`**, **`em_lab.via_3d`** and **`em_lab.phased_array_3d`**: PCB
-//!   lines, vias and patch arrays simulated from a config with the 3D EC-FDTD solver.
-//! - **`em_lab.rf_math`**: the `rf_math` crate's formulas, pulses and S-parameter extraction.
-//! - **`em_lab.profiler`**: recordings and named sessions of the CPU/GPU profiler.
-//! - **`em_lab.ui`** (the `ui` feature, on by default): offscreen renderers, the live workbench
-//!   `Window`, `inspect` and `run_visualiser`. Without the feature nothing here links `egui` or
-//!   `winit`.
+//! Without the `ui` feature (on by default), `em_lab.ui` is missing and nothing here links `egui` or
+//! `winit`.
 
 mod design_run;
 mod electrostatic_2d;
