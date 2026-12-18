@@ -7,7 +7,7 @@ use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use via_3d::{
     Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
     ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaProbeSet, ViaResults,
-    ViaShape, ViaSimulation, ViaSpan, ViaTopology,
+    ViaPreset, ViaShape, ViaSimulation, ViaSpan, ViaTopology,
 };
 
 use crate::{
@@ -711,13 +711,27 @@ impl PyViaConfig {
         ViaConfig::blind_6layer_default().into()
     }
 
-    /// Every preset, by name, in the order the via designer page lists them.
+    /// The preset called `name`, as in `presets()`.
     #[staticmethod]
-    fn presets() -> Vec<(&'static str, Self)> {
-        ViaConfig::presets()
-            .into_iter()
-            .map(|(name, config)| (name, config.into()))
-            .collect()
+    fn from_preset(name: &str) -> PyResult<Self> {
+        let preset = ViaPreset::from_name(&name.to_ascii_lowercase()).ok_or_else(|| {
+            let names = ViaPreset::ALL.map(|preset| format!("'{}'", preset.name())).join(", ");
+            value_err(format!("Invalid preset '{name}': expected one of {names}"))
+        })?;
+        Ok(ViaConfig::from_preset(preset).into())
+    }
+
+    /// The vias most boards need by name, the same as in the app, in the order it lists them.
+    /// All are drilled through, as a cheap fab builds them: single vias at 50 ohm and pairs at
+    /// 100 ohm. Unless the name says otherwise, the feed layers are poured and fenced, and the
+    /// return vias are a mirrored pair per single via, or one beside each barrel of a pair.
+    #[staticmethod]
+    fn presets(py: Python<'_>) -> PyResult<Bound<'_, PyDict>> {
+        let presets = PyDict::new(py);
+        for preset in ViaPreset::ALL {
+            presets.set_item(preset.name(), Self::from(ViaConfig::from_preset(preset)))?;
+        }
+        Ok(presets)
     }
 
     #[getter]

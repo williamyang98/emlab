@@ -1,0 +1,145 @@
+//! [`ViaPreset`]: the vias most boards need, ready to simulate.
+
+use crate::{Backdrill, ReturnViaRing, RingAngles, ViaConfig};
+
+/// A common via, drilled through as a cheap fab builds it (see [`ViaConfig::fab_through_hole`]).
+///
+/// Single vias are 50 Ω, pairs 100 Ω. Unless the name says otherwise, the feed layers are poured
+/// with ground and stitched by an RF fence, and the return vias are a mirrored pair per single
+/// via, or one beside each barrel of a pair, placed clear of the traces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ViaPreset {
+    TwoLayer,
+    TwoLayerDifferential,
+    FourLayer,
+    FourLayerDifferential,
+    FourLayerToInner,
+    FourLayerToInnerDifferential,
+    SixLayerStub,
+    SixLayerBackdrilled,
+    SixLayerStriplineToStripline,
+    FourLayerNoReturnVias,
+    FourLayerRingWithoutPour,
+}
+
+impl ViaPreset {
+    pub const ALL: [Self; 11] = [
+        Self::TwoLayer,
+        Self::TwoLayerDifferential,
+        Self::FourLayer,
+        Self::FourLayerDifferential,
+        Self::FourLayerToInner,
+        Self::FourLayerToInnerDifferential,
+        Self::SixLayerStub,
+        Self::SixLayerBackdrilled,
+        Self::SixLayerStriplineToStripline,
+        Self::FourLayerNoReturnVias,
+        Self::FourLayerRingWithoutPour,
+    ];
+
+    /// The title, such as `2-layer, through-hole`.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::TwoLayer => "2-layer, through-hole",
+            Self::TwoLayerDifferential => "2-layer, through-hole, differential",
+            Self::FourLayer => "4-layer, through-hole",
+            Self::FourLayerDifferential => "4-layer, through-hole, differential",
+            Self::FourLayerToInner => "4-layer, top to inner layer",
+            Self::FourLayerToInnerDifferential => "4-layer, top to inner layer, differential",
+            Self::SixLayerStub => "6-layer, through via with stub",
+            Self::SixLayerBackdrilled => "6-layer, backdrilled",
+            Self::SixLayerStriplineToStripline => "6-layer, stripline to stripline",
+            Self::FourLayerNoReturnVias => "4-layer, no return vias",
+            Self::FourLayerRingWithoutPour => "4-layer, return ring without pour",
+        }
+    }
+
+    /// The label as an identifier, such as `2_layer_through_hole`.
+    pub fn name(self) -> String {
+        self.label()
+            .to_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect::<Vec<_>>()
+            .join("_")
+    }
+
+    /// The preset with this [`Self::name`].
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|preset| preset.name() == name)
+    }
+}
+
+impl ViaConfig {
+    /// The preset at 0.05 mm resolution.
+    pub fn from_preset(preset: ViaPreset) -> Self {
+        use ViaPreset as P;
+
+        let res = Self::SWEEP_M[2];
+        let fab = |stackup, entry, exit, pair| Self::fab_through_hole(stackup, entry, exit, pair, true, res);
+        let bare = |stackup, entry, exit| Self::fab_through_hole(stackup, entry, exit, false, false, res);
+        // Its stub, below L3, is 1.6 mm long: it notches S21 near 22 GHz.
+        let stub = |backdrill: bool| Self {
+            backdrill_bottom: backdrill.then(Backdrill::default),
+            duration_s: 1.2e-9,
+            ..fab(Self::stub_6layer(res).stackup, 0, 2, false)
+        };
+        match preset {
+            P::TwoLayer => fab(Self::board_2layer(), 0, 1, false),
+            P::TwoLayerDifferential => fab(Self::board_2layer(), 0, 1, true),
+            P::FourLayer => fab(Self::board_4layer(), 0, 3, false),
+            P::FourLayerDifferential => fab(Self::board_4layer(), 0, 3, true),
+            // L1 to the L3 stripline: the barrel below L3 is a stub only 0.2 mm long.
+            P::FourLayerToInner => fab(Self::board_4layer_inner(), 0, 2, false),
+            P::FourLayerToInnerDifferential => fab(Self::board_4layer_inner(), 0, 2, true),
+            P::SixLayerStub => stub(false),
+            P::SixLayerBackdrilled => stub(true),
+            P::SixLayerStriplineToStripline => Self {
+                duration_s: 1.2e-9,
+                ..bare(Self::board_6layer_striplines(), 2, 3)
+            },
+            P::FourLayerNoReturnVias => Self { return_vias: None, ..bare(Self::board_4layer(), 0, 3) },
+            P::FourLayerRingWithoutPour => Self {
+                return_vias: Some(ReturnViaRing {
+                    angles: RingAngles::Auto { count: 6 },
+                    ..ReturnViaRing::default()
+                }),
+                ..bare(Self::board_4layer(), 0, 3)
+            },
+        }
+    }
+
+    /// Every preset with its label, in the order of [`ViaPreset::ALL`], as the page lists them.
+    pub fn presets() -> Vec<(&'static str, Self)> {
+        ViaPreset::ALL.into_iter().map(|preset| (preset.label(), Self::from_preset(preset))).collect()
+    }
+
+    /// The preset at `index` of [`ViaPreset::ALL`] at `resolution_m`, so picking a preset keeps
+    /// the mesh the user chose.
+    pub fn preset_at_resolution(index: usize, resolution_m: f64) -> Option<Self> {
+        let preset = *ViaPreset::ALL.get(index)?;
+        Some(Self { resolution_m, ..Self::from_preset(preset) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn presets_are_found_by_name() {
+        for preset in ViaPreset::ALL {
+            assert_eq!(ViaPreset::from_name(&preset.name()), Some(preset));
+            let config = ViaConfig::from_preset(preset);
+            // What the name says is what the via has
+            let has = |word| preset.name().split('_').any(|part| part == word);
+            assert_eq!(config.is_differential(), has("differential"), "{preset:?}");
+            assert_eq!(config.backdrill_bottom.is_some(), has("backdrilled"), "{preset:?}");
+            let layers = config.copper_indices().len().to_string();
+            assert!(preset.name().starts_with(&format!("{layers}_layer_")), "{preset:?}");
+        }
+        assert_eq!(ViaPreset::from_name("2-layer, through-hole"), None);
+        assert_eq!(ViaPreset::TwoLayer.name(), "2_layer_through_hole");
+        assert_eq!(ViaPreset::SixLayerBackdrilled.name(), "6_layer_backdrilled");
+    }
+}

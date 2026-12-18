@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, TypeAlias
 
 import numpy as np
 from numpy.typing import NDArray
@@ -27,6 +27,20 @@ from .rf_math import (
     TdrSection,
 )
 from .via_2d import CoaxAnalytics
+
+ViaPreset: TypeAlias = Literal[
+    "2_layer_through_hole",
+    "2_layer_through_hole_differential",
+    "4_layer_through_hole",
+    "4_layer_through_hole_differential",
+    "4_layer_top_to_inner_layer",
+    "4_layer_top_to_inner_layer_differential",
+    "6_layer_through_via_with_stub",
+    "6_layer_backdrilled",
+    "6_layer_stripline_to_stripline",
+    "4_layer_no_return_vias",
+    "4_layer_return_ring_without_pour",
+]
 
 
 class GroundVia:
@@ -356,8 +370,15 @@ class ViaConfig:
     def blind_6layer() -> ViaConfig:
         """`stub_6layer` with a blind via from L1 to L3: no stub."""
     @staticmethod
-    def presets() -> list[tuple[str, ViaConfig]]:
-        """Every preset, by name, in the order the via designer page lists them."""
+    def from_preset(name: ViaPreset) -> ViaConfig:
+        """The preset called `name`, as in `presets()`."""
+    @staticmethod
+    def presets() -> dict[ViaPreset, ViaConfig]:
+        """The vias most boards need by name, the same as in the app, in the order it lists
+        them. All are drilled through, as a cheap fab builds them: single vias at 50 ohm and
+        pairs at 100 ohm. Unless the name says otherwise, the feed layers are poured and fenced,
+        and the return vias are a mirrored pair per single via, or one beside each barrel of a
+        pair."""
     @property
     def stackup(self) -> PcbStackup: ...
     @property

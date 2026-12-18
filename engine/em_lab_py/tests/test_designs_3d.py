@@ -6,10 +6,13 @@ The GPU runs use coarse meshes: they check the bindings, not the solver's accura
 from __future__ import annotations
 
 import asyncio
+import re
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import em_lab
 from em_lab import gpu, phased_array_3d, rf_math, transmission_line_3d, via_3d
 from em_lab.ec_fdtd_3d import ContinuousScene, Material, Shape
 from em_lab.pcb_stackup import PcbStackup
@@ -278,12 +281,29 @@ def test_via_analytics_and_path() -> None:
     assert path[2].length_m == pytest.approx(3.2 * MM)
 
 
+def test_every_via_preset_is_matched() -> None:
+    presets = ViaConfig.presets()
+    assert len(presets) == 11
+    # The names for type checkers are those that exist
+    stub = Path(em_lab.__file__).parent / "_native" / "via_3d.pyi"
+    literal = stub.read_text(encoding="utf-8").split("ViaPreset: TypeAlias = Literal[")[1]
+    assert re.findall(r'"(\w+)"', literal.split("]")[0]) == list(presets)
+
+    for name, preset in presets.items():
+        assert ViaConfig.from_preset(name) == preset
+        assert ViaConfig.from_preset(name.upper()) == preset
+        # Drilled through, as a cheap fab builds them; what the name says is what the via has
+        assert preset.drill is None, name
+        assert preset.is_differential == ("differential" in name), name
+        assert (preset.backdrill_bottom is not None) == ("backdrilled" in name), name
+        assert preset.return_via_positions() or "no_return_vias" in name, name
+    with pytest.raises(ValueError, match="2_layer_through_hole"):
+        ViaConfig.from_preset("2-layer, through-hole")
+
+
 def test_via_layers_drill_and_stubs() -> None:
-    presets = dict(ViaConfig.presets())
-    assert list(presets)[:2] == ["2-layer, through-hole", "2-layer, through-hole, differential"]
-    two = presets["2-layer, through-hole"]
+    two = ViaConfig.from_preset("2_layer_through_hole")
     assert [layer.kind for layer in two.stackup.layers][::2] == ["poured_signal", "poured_signal"]
-    assert all(c.drill is None for c in presets.values()), "every preset drills through"
     stub = ViaConfig.stub_6layer()
     assert (stub.entry_layer, stub.exit_layer, stub.drill, stub.via_kind) == (0, 2, None, "through")
     [long] = stub.stubs()
@@ -343,7 +363,7 @@ def test_via_return_ring_pour_and_fence() -> None:
 
 def test_via_feeds_are_solved_in_2d() -> None:
     bare = coarse_via()
-    poured = bare.replace(pour=CoplanarPour(trace_gap_m=0.25 * MM))
+    poured = bare.replace(pour=CoplanarPour(trace_gap_m=0.25 * MM)).with_poured_feeds()
     solved = poured.feed_solution("entry")
     # The coplanar ground lowers the impedance, so the 50 ohm trace comes out narrower.
     assert solved.z_ohms == pytest.approx(50.0, abs=0.5)

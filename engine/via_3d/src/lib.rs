@@ -9,6 +9,7 @@
 
 pub mod config;
 pub mod feed2d;
+pub mod preset;
 pub mod preview;
 pub mod optimiser;
 pub mod results;
@@ -32,6 +33,7 @@ pub use preview::{
     Annotation, Axis, Dimension, Features, Measure, Part, PreviewDimension, PreviewLabel, PreviewSolid, Step, ViaPreview, ZMap,
     ZStretch,
 };
+pub use preset::ViaPreset;
 pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution};
 pub use optimiser::{
     ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,

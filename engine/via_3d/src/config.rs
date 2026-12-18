@@ -846,62 +846,6 @@ impl ViaConfig {
         }
     }
 
-    /// Every preset with its name, in the order the page lists them. All are through-hole, as a
-    /// cheap fab builds them; see [`Self::fab_through_hole`].
-    pub fn presets() -> Vec<(&'static str, Self)> {
-        let res = Self::SWEEP_M[2];
-        let fab = |stackup, entry, exit, pair| Self::fab_through_hole(stackup, entry, exit, pair, true, res);
-        // Its stub, below L3, is 1.6 mm long: it notches S21 near 22 GHz.
-        let stub = |backdrill: bool| Self {
-            backdrill_bottom: backdrill.then(Backdrill::default),
-            duration_s: 1.2e-9,
-            ..fab(Self::stub_6layer(res).stackup, 0, 2, false)
-        };
-        vec![
-            ("2-layer, through-hole", fab(Self::board_2layer(), 0, 1, false)),
-            ("2-layer, through-hole, differential", fab(Self::board_2layer(), 0, 1, true)),
-            ("4-layer, through-hole", fab(Self::board_4layer(), 0, 3, false)),
-            ("4-layer, through-hole, differential", fab(Self::board_4layer(), 0, 3, true)),
-            // L1 to the L3 stripline: the barrel below L3 is a stub only 0.2 mm long.
-            ("4-layer, top to inner layer", fab(Self::board_4layer_inner(), 0, 2, false)),
-            ("4-layer, top to inner layer, differential", fab(Self::board_4layer_inner(), 0, 2, true)),
-            ("6-layer, through via with stub", stub(false)),
-            ("6-layer, backdrilled", stub(true)),
-            (
-                "6-layer, stripline to stripline",
-                Self {
-                    duration_s: 1.2e-9,
-                    ..Self::fab_through_hole(Self::board_6layer_striplines(), 2, 3, false, false, res)
-                },
-            ),
-            (
-                "4-layer, no return vias",
-                Self {
-                    return_vias: None,
-                    ..Self::fab_through_hole(Self::board_4layer(), 0, 3, false, false, res)
-                },
-            ),
-            (
-                "4-layer, return ring without pour",
-                Self {
-                    return_vias: Some(ReturnViaRing {
-                        angles: RingAngles::Auto { count: 6 },
-                        ..ReturnViaRing::default()
-                    }),
-                    ..Self::fab_through_hole(Self::board_4layer(), 0, 3, false, false, res)
-                },
-            ),
-        ]
-    }
-
-    /// The preset at `index` of [`Self::presets`] at this config's resolution, so picking a
-    /// preset keeps the mesh the user chose.
-    pub fn preset_at_resolution(index: usize, resolution_m: f64) -> Option<Self> {
-        let (_, mut preset) = Self::presets().into_iter().nth(index)?;
-        preset.resolution_m = resolution_m;
-        Some(preset)
-    }
-
     /// Preset with the same 4-layer board but no return vias round the barrel.
     pub fn unstitched_4layer_default() -> Self {
         Self {
