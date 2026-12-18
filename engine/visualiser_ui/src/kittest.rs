@@ -5,7 +5,7 @@
 //! `[dev-dependencies]`.
 
 use std::{
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, OnceLock},
 };
 
@@ -137,4 +137,43 @@ pub fn render_to_png_with_setup(
     }
     image.save(path)?;
     Ok(())
+}
+
+/// Returns the workspace `target/ui_previews` directory (or `$CARGO_TARGET_DIR/ui_previews` when
+/// set), independent of which crate's test directory `cargo test` runs from.
+pub fn preview_dir() -> PathBuf {
+    if let Ok(target) = std::env::var("CARGO_TARGET_DIR") {
+        return PathBuf::from(target).join("ui_previews");
+    }
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("target")
+        .join("ui_previews")
+}
+
+/// Renders an `egui` UI closure in both Dark and Light themes to
+/// `<preview_dir>/<name>_{dark,light}.png` and returns `(dark_path, light_path)`.
+pub fn render_themes_to_png(
+    name: &str,
+    size: impl Into<egui::Vec2>,
+    ui: impl FnMut(&mut egui::Ui),
+) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    render_themes_to_png_with_setup(name, size, |_| {}, ui)
+}
+
+/// Like [`render_themes_to_png`], with a hook to install custom `egui_wgpu::Callback` renderers
+/// into each theme's [`egui_wgpu::RenderState`] before rendering.
+pub fn render_themes_to_png_with_setup(
+    name: &str,
+    size: impl Into<egui::Vec2>,
+    mut setup_render_state: impl FnMut(&egui_wgpu::RenderState),
+    mut ui: impl FnMut(&mut egui::Ui),
+) -> Result<(PathBuf, PathBuf), Box<dyn std::error::Error>> {
+    let dir = preview_dir();
+    let size = size.into();
+    let dark = dir.join(format!("{name}_dark.png"));
+    let light = dir.join(format!("{name}_light.png"));
+    render_to_png_with_setup(&dark, size, egui::Theme::Dark, &mut setup_render_state, &mut ui)?;
+    render_to_png_with_setup(&light, size, egui::Theme::Light, &mut setup_render_state, &mut ui)?;
+    Ok((dark, light))
 }
