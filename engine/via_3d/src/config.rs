@@ -1231,7 +1231,7 @@ impl ViaConfig {
 
 
     /// Indices in `self.stackup.layers` of a ground via's top and bottom copper layers.
-    fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
+    pub(crate) fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
         let copper = self.copper_indices();
         match span {
             ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
@@ -2516,6 +2516,17 @@ impl ViaConfig {
             }
             FenceMeshing::Snapped => self.snapped_fence(&self.mesher()?.grid(&scene)?),
         };
+        self.add_fence(&mut scene, &fence, boxes)?;
+        Ok(scene)
+    }
+
+    /// Adds the fence vias, one per `(min, max)` footprint, as `fence_via_{k}`.
+    fn add_fence(
+        &self,
+        scene: &mut ContinuousScene,
+        fence: &StitchingFence,
+        boxes: Vec<((f64, f64), (f64, f64))>,
+    ) -> Result<(), String> {
         let spans = self
             .layer_z_spans()
             .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;
@@ -2536,6 +2547,24 @@ impl ViaConfig {
             let id = scene.add(Material::pec(), shape);
             scene.label(id, format!("fence_via_{k}"));
         }
+        Ok(())
+    }
+
+    /// The board as [`Self::build`] makes it, without validating it first and with the fence
+    /// where [`Self::fence_layout`] puts it, for drawing a design that may not be finished: a
+    /// return via on a trace still has its place. Fails only when the board has no shape at all
+    /// (no feed layer, a drill outside the stackup). Doesn't solve the feed widths.
+    pub fn preview_scene(&self) -> Result<ContinuousScene, String> {
+        let mut scene = self.board_scene()?;
+        if let Some(fence) = self.pour.and_then(|p| p.fence) {
+            let s = fence.via.half_width_m();
+            let boxes = self
+                .fence_positions()
+                .into_iter()
+                .map(|(x, y)| ((x - s, y - s), (x + s, y + s)))
+                .collect();
+            self.add_fence(&mut scene, &fence, boxes)?;
+        }
         Ok(scene)
     }
 
@@ -2543,7 +2572,11 @@ impl ViaConfig {
     /// scene's grid.
     fn build_without_fence(&self) -> Result<ContinuousScene, String> {
         self.validate()?;
+        self.board_scene()
+    }
 
+    /// [`Self::build_without_fence`] without the validation.
+    fn board_scene(&self) -> Result<ContinuousScene, String> {
         let spans = self
             .layer_z_spans()
             .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;

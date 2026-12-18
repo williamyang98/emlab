@@ -1,0 +1,405 @@
+//! A [`ViaPreview`] as triangles for the GPU: solids as meshes, cuts as primitives the fragment
+//! shader tests each pixel against (so holes need no triangulation), in model units: centred on
+//! the board and scaled to fit a unit sphere.
+
+use bytemuck::{Pod, Zeroable};
+use cgmath::{InnerSpace, Quaternion, Rotation, Vector3};
+use ec_fdtd_3d::Shape;
+use gpu_common::primitives::Axis3D;
+
+use crate::preview::{Features, Part, Step, ViaPreview};
+
+/// Segments round a cylinder's circumference.
+const CYLINDER_SEGMENTS: usize = 28;
+/// Drawn thickness of a copper sheet, as a share of the board's drawn height.
+const SHEET_SHARE: f64 = 0.018;
+
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    /// RGBA, 8 bits each.
+    pub color: [u8; 4],
+    /// The solid's cuts: offset into [`CpuMesh::cut_lists`] and count.
+    pub cuts: [u32; 2],
+    /// Which opacity it takes, [`Class`], in the low byte; its feature's bit number (see
+    /// [`Features`]) above.
+    pub class: u32,
+}
+
+/// What sets a solid's opacity: solid copper is always opaque, the rest take the widget's
+/// settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u32)]
+pub enum Class {
+    Solid = 0,
+    Dielectric = 1,
+    SolderMask = 2,
+    Plane = 3,
+    Pour = 4,
+}
+
+impl Class {
+    pub fn of(part: &Part) -> Self {
+        match part {
+            Part::Dielectric { solder_mask: false, .. } => Self::Dielectric,
+            Part::Dielectric { solder_mask: true, .. } => Self::SolderMask,
+            Part::Plane { .. } => Self::Plane,
+            Part::Pour { .. } => Self::Pour,
+            _ => Self::Solid,
+        }
+    }
+}
+
+/// A cut for the shader: `a.w` is the kind. A box (0) is `a.xyz..b.xyz`. An upright cylinder (1)
+/// is centre `a.xy`, radius `a.z`, heights `b.xy`. A box turned about `z` (2) is centre `a.xy`,
+/// angle `a.z`, half sizes `b.xy` and heights `b.zw`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Pod, Zeroable)]
+pub struct CutPrimitive {
+    pub a: [f32; 4],
+    pub b: [f32; 4],
+}
+
+/// A see-through solid's indices, drawn back to front.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TranslucentRange {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub centre: [f32; 3],
+}
+
+/// Everything the GPU draws, in model units.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CpuMesh {
+    /// How thick a sheet (a zero-thickness copper layer) is drawn, in drawn metres.
+    pub sheet_m: f64,
+    pub vertices: Vec<Vertex>,
+    /// Opaque solids first, then each see-through one.
+    pub indices: Vec<u32>,
+    pub opaque_index_count: u32,
+    pub translucent: Vec<TranslucentRange>,
+    pub cuts: Vec<CutPrimitive>,
+    pub cut_lists: Vec<u32>,
+    /// Each single feature's bounds, by bit number, in model units: min and max corners.
+    pub feature_bounds: [Option<[[f32; 3]; 2]>; Features::EACH.len()],
+    /// World (metres) to model units: `(p - centre) * scale`.
+    pub centre: Vector3<f64>,
+    pub scale: f64,
+}
+
+impl CpuMesh {
+    pub fn to_model(&self, p: Vector3<f64>) -> Vector3<f32> {
+        ((p - self.centre) * self.scale).cast().unwrap_or(Vector3::new(0.0, 0.0, 0.0))
+    }
+}
+
+/// The colour of a part. The opacity of the see-through classes is the widget's to set.
+pub fn part_color(part: &Part) -> [u8; 4] {
+    match part {
+        Part::Dielectric { solder_mask: false, .. } => [96, 150, 64, 255],
+        Part::Dielectric { solder_mask: true, .. } => [36, 110, 70, 255],
+        Part::Plane { .. } => [196, 128, 52, 255],
+        Part::Pour { .. } => [178, 116, 48, 255],
+        Part::Trace { .. } => [244, 186, 86, 255],
+        Part::Pad { functional: true, .. } => [236, 172, 72, 255],
+        Part::Pad { functional: false, .. } => [168, 132, 96, 255],
+        Part::Barrel => [232, 162, 60, 255],
+        Part::Stub { .. } => [222, 76, 62, 255],
+        Part::ReturnVia { problem: None, .. } => [206, 140, 56, 255],
+        Part::ReturnVia { problem: Some(_), .. } => [238, 48, 48, 255],
+        Part::FenceVia { .. } => [150, 112, 70, 255],
+        Part::Other(_) => [160, 160, 160, 255],
+        Part::Antipad { .. } | Part::PourClearance { .. } | Part::Backdrill { .. } => [0, 0, 0, 0],
+    }
+}
+
+/// Builds the mesh of `preview`.
+pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
+    let b = &preview.bounds;
+    let centre = 0.5 * (b.min + b.max);
+    let radius = (0.5 * (b.max - b.min).magnitude()).max(1e-9);
+    let sheet = SHEET_SHARE * (b.max.z - b.min.z).max(1e-9);
+    let mut mesh = CpuMesh {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+        opaque_index_count: 0,
+        translucent: Vec::new(),
+        cuts: Vec::new(),
+        cut_lists: Vec::new(),
+        centre,
+        scale: 1.0 / radius,
+        sheet_m: sheet,
+        feature_bounds: [None; Features::EACH.len()],
+    };
+
+    // Cuts first, so each solid can name the ones that reach it.
+    let mut cut_index = vec![u32::MAX; preview.solids.len()];
+    for (i, solid) in preview.solids.iter().enumerate() {
+        if let Step::Cut { .. } = solid.step {
+            cut_index[i] = mesh.cuts.len() as u32;
+            mesh.cuts.push(cut_primitive(&mesh, &solid.shape, sheet));
+        }
+    }
+
+    let mut opaque = Vec::new();
+    let mut translucent = Vec::new();
+    for (i, solid) in preview.solids.iter().enumerate() {
+        let Step::Add { .. } = solid.step else { continue };
+        let color = part_color(&solid.part);
+        let class = Class::of(&solid.part);
+        let bit = solid.part.features().bit().unwrap_or(0);
+        let first = mesh.cut_lists.len() as u32;
+        mesh.cut_lists.extend(preview.cuts_of(i).map(|j| cut_index[j]));
+        let cuts = [first, mesh.cut_lists.len() as u32 - first];
+        let mut indices = Vec::new();
+        let first_vertex = mesh.vertices.len();
+        add_shape(&mut mesh, &mut indices, &solid.shape, sheet, color, cuts);
+        for v in &mut mesh.vertices[first_vertex..] {
+            v.class = class as u32 | bit << 8;
+            let b = mesh.feature_bounds[bit as usize].get_or_insert([v.position; 2]);
+            for k in 0..3 {
+                b[0][k] = b[0][k].min(v.position[k]);
+                b[1][k] = b[1][k].max(v.position[k]);
+            }
+        }
+        if class != Class::Solid {
+            let c = mesh.to_model(solid.shape.aabb().centre());
+            translucent.push((indices, [c.x, c.y, c.z]));
+        } else {
+            opaque.extend(indices);
+        }
+    }
+    mesh.opaque_index_count = opaque.len() as u32;
+    mesh.indices = opaque;
+    for (indices, centre) in translucent {
+        mesh.translucent.push(TranslucentRange {
+            first_index: mesh.indices.len() as u32,
+            index_count: indices.len() as u32,
+            centre,
+        });
+        mesh.indices.extend(indices);
+    }
+    mesh
+}
+
+trait AabbCentre {
+    fn centre(&self) -> Vector3<f64>;
+}
+
+impl AabbCentre for ec_fdtd_3d::Aabb {
+    fn centre(&self) -> Vector3<f64> {
+        0.5 * (self.min + self.max)
+    }
+}
+
+fn cut_primitive(mesh: &CpuMesh, shape: &Shape, sheet: f64) -> CutPrimitive {
+    let s = mesh.scale;
+    let m = |p: Vector3<f64>| mesh.to_model(p);
+    // Reach past the drawn thickness of the sheets the cut goes through.
+    let pad = 0.5 * sheet + 1e-9;
+    match shape {
+        Shape::Cylinder { axis: Axis3D::Z, center, radius, height } => {
+            let c = m(*center);
+            let half = ((0.5 * height + pad) * s) as f32;
+            CutPrimitive {
+                a: [c.x, c.y, (*radius * s) as f32, 1.0],
+                b: [c.z - half, c.z + half, 0.0, 0.0],
+            }
+        }
+        Shape::Transformed { inner, translation, rotation } if matches!(**inner, Shape::Box { .. }) => {
+            let Shape::Box { min, max } = **inner else { unreachable!() };
+            let c = m(*translation);
+            let angle = 2.0 * rotation.v.z.atan2(rotation.s);
+            CutPrimitive {
+                a: [c.x, c.y, angle as f32, 2.0],
+                b: [
+                    (0.5 * (max.x - min.x) * s) as f32,
+                    (0.5 * (max.y - min.y) * s) as f32,
+                    c.z + ((min.z - pad) * s) as f32,
+                    c.z + ((max.z + pad) * s) as f32,
+                ],
+            }
+        }
+        other => {
+            let a = other.aabb();
+            let (lo, hi) = (m(a.min - Vector3::new(0.0, 0.0, pad)), m(a.max + Vector3::new(0.0, 0.0, pad)));
+            CutPrimitive {
+                a: [lo.x, lo.y, lo.z, 0.0],
+                b: [hi.x, hi.y, hi.z, 0.0],
+            }
+        }
+    }
+}
+
+fn add_shape(
+    mesh: &mut CpuMesh,
+    indices: &mut Vec<u32>,
+    shape: &Shape,
+    sheet: f64,
+    color: [u8; 4],
+    cuts: [u32; 2],
+) {
+    let identity = Quaternion::new(1.0, 0.0, 0.0, 0.0);
+    match shape {
+        Shape::Box { min, max } => add_box(mesh, indices, *min, *max, Vector3::new(0.0, 0.0, 0.0), identity, color, cuts),
+        Shape::Sheet { normal: Axis3D::Z, coord, u_range, v_range } => {
+            let min = Vector3::new(u_range.0, v_range.0, coord - 0.5 * sheet);
+            let max = Vector3::new(u_range.1, v_range.1, coord + 0.5 * sheet);
+            add_box(mesh, indices, min, max, Vector3::new(0.0, 0.0, 0.0), identity, color, cuts);
+        }
+        Shape::Cylinder { axis: Axis3D::Z, center, radius, height } => {
+            add_cylinder(mesh, indices, *center, *radius, *height, color, cuts);
+        }
+        Shape::Transformed { inner, translation, rotation } if matches!(**inner, Shape::Box { .. }) => {
+            let Shape::Box { min, max } = **inner else { unreachable!() };
+            add_box(mesh, indices, min, max, *translation, *rotation, color, cuts);
+        }
+        other => {
+            let a = other.aabb();
+            add_box(mesh, indices, a.min, a.max, Vector3::new(0.0, 0.0, 0.0), identity, color, cuts);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn add_box(
+    mesh: &mut CpuMesh,
+    indices: &mut Vec<u32>,
+    min: Vector3<f64>,
+    max: Vector3<f64>,
+    translation: Vector3<f64>,
+    rotation: Quaternion<f64>,
+    color: [u8; 4],
+    cuts: [u32; 2],
+) {
+    let corner = |x: bool, y: bool, z: bool| {
+        let p = Vector3::new(
+            if x { max.x } else { min.x },
+            if y { max.y } else { min.y },
+            if z { max.z } else { min.z },
+        );
+        rotation.rotate_vector(p) + translation
+    };
+    // Each face: its normal and its corners anticlockwise seen from outside, each corner as which
+    // of max (true) or min (false) it takes along x, y and z.
+    type Corner = (bool, bool, bool);
+    let faces: [([f64; 3], [Corner; 4]); 6] = [
+        ([1.0, 0.0, 0.0], [(true, false, false), (true, true, false), (true, true, true), (true, false, true)]),
+        ([-1.0, 0.0, 0.0], [(false, true, false), (false, false, false), (false, false, true), (false, true, true)]),
+        ([0.0, 1.0, 0.0], [(true, true, false), (false, true, false), (false, true, true), (true, true, true)]),
+        ([0.0, -1.0, 0.0], [(false, false, false), (true, false, false), (true, false, true), (false, false, true)]),
+        ([0.0, 0.0, 1.0], [(false, false, true), (true, false, true), (true, true, true), (false, true, true)]),
+        ([0.0, 0.0, -1.0], [(false, true, false), (true, true, false), (true, false, false), (false, false, false)]),
+    ];
+    for (n, quad) in faces {
+        let normal = rotation.rotate_vector(Vector3::from(n));
+        let ps = quad.map(|(x, y, z)| corner(x, y, z));
+        add_quad(mesh, indices, ps, normal, color, cuts);
+    }
+}
+
+fn add_quad(
+    mesh: &mut CpuMesh,
+    indices: &mut Vec<u32>,
+    ps: [Vector3<f64>; 4],
+    normal: Vector3<f64>,
+    color: [u8; 4],
+    cuts: [u32; 2],
+) {
+    let base = mesh.vertices.len() as u32;
+    let n: Vector3<f32> = normal.cast().unwrap_or(Vector3::new(0.0, 0.0, 1.0));
+    for p in ps {
+        let q = mesh.to_model(p);
+        mesh.vertices.push(Vertex {
+            position: [q.x, q.y, q.z],
+            normal: [n.x, n.y, n.z],
+            color,
+            cuts,
+            class: 0,
+        });
+    }
+    indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+fn add_cylinder(
+    mesh: &mut CpuMesh,
+    indices: &mut Vec<u32>,
+    center: Vector3<f64>,
+    radius: f64,
+    height: f64,
+    color: [u8; 4],
+    cuts: [u32; 2],
+) {
+    let (z0, z1) = (center.z - 0.5 * height, center.z + 0.5 * height);
+    let at = |k: usize| {
+        let t = std::f64::consts::TAU * k as f64 / CYLINDER_SEGMENTS as f64;
+        (t.cos(), t.sin())
+    };
+    for k in 0..CYLINDER_SEGMENTS {
+        let ((c0, s0), (c1, s1)) = (at(k), at(k + 1));
+        let p = |c: f64, s: f64, z: f64| Vector3::new(center.x + radius * c, center.y + radius * s, z);
+        // Side, with smooth normals.
+        let base = mesh.vertices.len() as u32;
+        for (c, s, z) in [(c0, s0, z0), (c1, s1, z0), (c1, s1, z1), (c0, s0, z1)] {
+            let q = mesh.to_model(p(c, s, z));
+            mesh.vertices.push(Vertex {
+                position: [q.x, q.y, q.z],
+                normal: [c as f32, s as f32, 0.0],
+                color,
+                cuts,
+                class: 0,
+            });
+        }
+        indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+        // Caps, as fans of triangles from the centre.
+        for (z, nz, flip) in [(z1, 1.0f32, false), (z0, -1.0, true)] {
+            let base = mesh.vertices.len() as u32;
+            for q in [Vector3::new(center.x, center.y, z), p(c0, s0, z), p(c1, s1, z)] {
+                let q = mesh.to_model(q);
+                mesh.vertices.push(Vertex {
+                    position: [q.x, q.y, q.z],
+                    normal: [0.0, 0.0, nz],
+                    color,
+                    cuts,
+                    class: 0,
+                });
+            }
+            if flip {
+                indices.extend([base, base + 2, base + 1]);
+            } else {
+                indices.extend([base, base + 1, base + 2]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ViaConfig, ZStretch};
+
+    #[test]
+    fn every_preset_meshes_inside_the_unit_sphere_with_its_cuts() {
+        for (name, cfg) in ViaConfig::presets() {
+            let preview = cfg.preview(Some(ZStretch::default())).unwrap();
+            let mesh = build_mesh(&preview);
+            assert!(!mesh.vertices.is_empty(), "{name}");
+            assert!(mesh.indices.iter().all(|&i| (i as usize) < mesh.vertices.len()), "{name}");
+            assert!(
+                mesh.vertices.iter().all(|v| Vector3::from(v.position).magnitude() <= 1.0 + 1e-3),
+                "{name}: outside the unit sphere"
+            );
+            // One see-through range per dielectric, plane and pour, so the via shows through them,
+            // and every cut list names a real cut.
+            let sheets = preview
+                .parts(|p| matches!(p, Part::Dielectric { .. } | Part::Plane { .. } | Part::Pour { .. }))
+                .count();
+            assert_eq!(mesh.translucent.len(), sheets, "{name}");
+            assert!(mesh.cut_lists.iter().all(|&c| (c as usize) < mesh.cuts.len()), "{name}");
+            // The planes have their antipads to cut.
+            assert!(mesh.vertices.iter().any(|v| v.cuts[1] > 0), "{name}");
+        }
+    }
+}

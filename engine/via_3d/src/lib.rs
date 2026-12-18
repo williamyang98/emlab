@@ -9,6 +9,7 @@
 
 pub mod config;
 pub mod feed2d;
+pub mod preview;
 pub mod optimiser;
 pub mod results;
 pub mod runner;
@@ -18,12 +19,18 @@ pub mod search;
 pub mod diagram;
 #[cfg(feature = "ui")]
 pub mod page;
+#[cfg(feature = "ui")]
+pub mod preview3d;
 
 pub use config::{
     Backdrill, BoardSide, CoplanarPour, Feed, FeedEnd, FeedLine, GroundViaSpec,
     LINE_CELLS_PER_WAVELENGTH, MIN_COPPER_CLEARANCE_M, ReturnViaRing, RingAngles,
     CoreVoltageLeg, SQUARE_VIA_EQUIVALENT_RADIUS, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind,
     FenceLayout, FenceMeshing, FencePitch, StitchingFence, ViaShape, ViaSpan, ViaStub, ViaTopology,
+};
+pub use preview::{
+    Annotation, Axis, Dimension, Features, Measure, Part, PreviewDimension, PreviewLabel, PreviewSolid, Step, ViaPreview, ZMap,
+    ZStretch,
 };
 pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution};
 pub use optimiser::{

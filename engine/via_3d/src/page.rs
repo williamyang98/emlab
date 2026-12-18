@@ -42,7 +42,6 @@ use visualiser_ui::{
 use crate::{
     FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     ViaTopology,
-    diagram::{via_side_diagram_ui, via_top_diagram_ui},
     s11_limit_ghz,
 };
 use optimiser_tab::OptimiserState;
@@ -136,6 +135,8 @@ pub struct Via3dDriver {
     unit: LengthUnit,
     selected_layer: Option<usize>,
     show_numeric_diagrams: bool,
+    /// The 3D preview of the design, where the return vias are dragged.
+    preview3d: crate::preview3d::Via3dPreview,
     cached_2d_estimate: Option<(ViaConfig, CachedVia2dEstimate)>,
 
     search: SearchPanel<ViaConfig>,
@@ -209,6 +210,7 @@ impl Via3dDriver {
             unit: LengthUnit::Mm,
             selected_layer: Some(0),
             show_numeric_diagrams: false,
+            preview3d: crate::preview3d::Via3dPreview::new(),
             cached_2d_estimate: None,
             search,
             optimiser: OptimiserState::default(),
@@ -782,7 +784,7 @@ impl Via3dDriver {
                         }
                         ui.add_space(4.0);
 
-                        // Shared compact stackup editor + Top & Side diagrams
+                        // Shared compact stackup editor + 3D preview
                         egui::ScrollArea::vertical()
                             .id_salt("via_3d:diagrams_scroll")
                             .show(ui, |ui| {
@@ -797,21 +799,14 @@ impl Via3dDriver {
                                     self.search.sync_with_config(&self.draft_config);
                                 }
                                 ui.add_space(6.0);
-                                if via_top_diagram_ui(
-                                    ui,
-                                    &mut self.draft_config,
-                                    self.unit,
-                                    self.show_numeric_diagrams,
-                                ) {
+                                self.preview3d.settings.numeric = self.show_numeric_diagrams;
+                                let size = egui::vec2(ui.available_width().max(240.0), 380.0);
+                                let (_, changed) =
+                                    self.preview3d.edit(ui, &mut self.draft_config, size, self.unit);
+                                self.show_numeric_diagrams = self.preview3d.settings.numeric;
+                                if changed {
                                     self.search.sync_with_config(&self.draft_config);
                                 }
-                                ui.add_space(8.0);
-                                via_side_diagram_ui(
-                                    ui,
-                                    &self.draft_config,
-                                    self.unit,
-                                    self.show_numeric_diagrams,
-                                );
                             });
                     });
                 });
@@ -1846,6 +1841,7 @@ impl Via3dPage {
     pub fn new(render_state: &egui_wgpu::RenderState) -> Result<Self, String> {
         let driver = Via3dDriver::new(render_state.device.clone(), render_state.queue.clone())?;
         let gpu = driver.gpu_context().clone();
+        crate::preview3d::install(render_state);
         let mut ui_app = VisualiserUi::with_driver(render_state.device.clone(), driver);
         ui_app.set_inspector_gpu(gpu);
         ui_app.on_egui_init(

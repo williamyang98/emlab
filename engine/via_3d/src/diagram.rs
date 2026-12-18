@@ -505,16 +505,16 @@ pub fn via_top_diagram_ui(
 /// A return via being dragged: its index in the `+` ring (or the only one), whether the pointer
 /// holds its `−` mirror image instead, and, when the ring is mirrored, the via that mirrors it
 /// (or that it sits on the trace axis, its own mirror image).
-#[derive(Clone, Copy, Debug)]
-struct RingDrag {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct RingDrag {
     index: usize,
-    on_minus: bool,
+    pub(crate) on_minus: bool,
     partner: Option<usize>,
     on_axis: bool,
 }
 
 impl RingDrag {
-    fn start(deg: &[f64], index: usize, on_minus: bool) -> Self {
+    pub(crate) fn start(deg: &[f64], index: usize, on_minus: bool) -> Self {
         let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
         let a = deg[index];
         Self {
@@ -526,7 +526,7 @@ impl RingDrag {
     }
 
     /// Moves the via to `deg` (and its mirror image), switching the ring to manual placement.
-    fn apply(self, config: &mut ViaConfig, deg: f64) -> bool {
+    pub(crate) fn apply(self, config: &mut ViaConfig, deg: f64) -> bool {
         let placed = config.return_via_angles_deg();
         let mirror = !config.is_differential()
             && config.return_vias.as_ref().is_some_and(|r| r.mirror);
