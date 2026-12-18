@@ -63,6 +63,7 @@ export default defineConfig({
         items: [
           { text: "Architecture", link: "/guide/architecture" },
           { text: "Contributing", link: "/guide/contributing" },
+          { text: "Testing", link: "/guide/testing" },
           { text: "Benchmarking", link: "/guide/benchmark" },
           { text: "egui Style Guide", link: "/guide/egui_style_guide" },
         ],

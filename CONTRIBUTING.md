@@ -93,37 +93,16 @@ needs a WebGPU browser: Chrome or Edge 113+, Firefox Nightly or Safari 18+.
 cargo run --release -p workbench_app    # the workbench
 cargo run -p remote_workbench           # the standalone remote workbench window demo
 
-cargo test --release --features via_3d/ui -p via_3d  # one crate, with its page: use this while iterating
-cargo test --release -p ec_fdtd_3d --test mesher     # one test file: <crate>/tests/<name>.rs
-cargo test --release --workspace --all-features --exclude em_lab_py   # everything but the slow tests
-cargo test --release --workspace --all-features --exclude em_lab_py --tests -- --ignored  # the slow ones
-cargo test --release --workspace --all-features --exclude em_lab_py -- --skip gpu_  # without a GPU
+cargo test --release --features via_3d/ui -p via_3d                                # one crate while iterating
+cargo test --release --workspace --all-features --exclude em_lab_py                # everything but slow tests
+cargo test --release --workspace --all-features --exclude em_lab_py -- --skip gpu_ # without a GPU
 ```
 
-Build tests with `--release`: they run much faster. While iterating, test only the crate you changed;
-rebuilding the whole workspace takes longer than that crate's tests.
+See `web_app/docs/guide/testing.md` (Testing on the docs site) for the full test matrix, `egui_kittest`
+rules, slow tests (`#[ignore]`), scenario catalog conventions, and profiling slow tests. Give every Rust
+test that needs a GPU a `gpu_` name prefix, and no other test.
 
-**GPU tests** have names that start with `gpu_`, so that `--skip gpu_` leaves them out on a machine without
-a GPU. Give every Rust test that needs a GPU this prefix, and no other test. The catalog adds it to the
-scenarios by itself.
-
-**Slow tests** are marked `#[ignore = "slow: …"]` and run only when asked for. Run them before a pull
-request that changes the solver, the mesher or a scenario. Mark a test that takes over a minute, and
-keep a quick one beside it that covers the same code.
-
-**A scenario runs once.** `ec_fdtd_scenarios/tests/catalog.rs` runs each one and checks what it declares.
-Write another test only for what that cannot see, such as how several runs compare. When a new test
-replaces old ones, delete them in the same commit: every scenario once ran three times, for 18 minutes,
-because nothing fails when tests repeat each other.
-
-**To find what is slow,** `cargo test` prints how long each test file took. For each test, start the
-built test program that `cargo test` names after `Running`, from its crate's folder:
-
-```bash
-RUSTC_BOOTSTRAP=1 <program> -Z unstable-options --report-time --test-threads=1
-```
-
-To time the scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
+To time scenarios and compare runs, use `cargo run -p bench_scenarios --release`; its guide is
 `web_app/docs/guide/benchmark.md` (Benchmarking on the docs site).
 
 **Doc comments.** Link public items as `` [`Item`] ``, so that `rustdoc` notices when one is renamed or
@@ -221,9 +200,8 @@ python -m mypy engine/em_lab_py/python engine/em_lab_py/tests engine/em_lab_py/e
 python engine/em_lab_py/examples/demo_patch_antenna.py     # see examples/ for the others
 ```
 
-The physics is validated in Rust; the Python tests cover the bindings, `em_lab.rf_math` and a few
-end-to-end runs. `test_window.py` opens a real window, and skips itself where it can't or when
-`EM_LAB_SKIP_WINDOW_TESTS` is set.
+See `web_app/docs/guide/testing.md` for details on the Python test suite (including `test_docs.py` and
+`EM_LAB_SKIP_WINDOW_TESTS`).
 
 ## Equations and proofs
 
@@ -295,7 +273,7 @@ npm --prefix web_app run build
 ```
 
 **On GitHub,** three workflows in `.github/workflows/` do this without a GPU, so the GPU and Python tests
-only run on your machine:
+only run on your machine (see `web_app/docs/guide/testing.md` for the full CI breakdown):
 
 | Workflow | Runs | Does |
 | --- | --- | --- |
