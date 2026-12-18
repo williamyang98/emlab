@@ -12,8 +12,10 @@ use via_3d::{
 
 const SIZE: egui::Vec2 = egui::vec2(480.0, 320.0);
 
-/// egui's renderer on an existing Vulkan device, shared by the tests: the default kittest setup
-/// can't make one here, and many at once can fail to find an adapter.
+/// egui's renderer on a shared GPU device: creating several at once can fail with `Device(Lost)`
+/// on Vulkan, and kittest's default setup prefers a software adapter (WARP on Windows, which can
+/// fail to create a device). Prefer a real GPU across all native backends, keeping software
+/// adapters as the last resort (@pitfall(PIT-013)).
 fn render_state() -> egui_wgpu::RenderState {
     type Gpu = (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue);
     static SHARED: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
@@ -27,12 +29,32 @@ fn render_state() -> egui_wgpu::RenderState {
 }
 
 fn new_gpu() -> (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue) {
+    let mut backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
+    backends.remove(wgpu::Backends::BROWSER_WEBGPU);
     let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
+        backends,
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     });
-    let adapter =
-        pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).unwrap();
+    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
+    let rank = |a: &wgpu::Adapter| {
+        let info = a.get_info();
+        let device = match info.device_type {
+            wgpu::DeviceType::DiscreteGpu => 0,
+            wgpu::DeviceType::IntegratedGpu => 1,
+            wgpu::DeviceType::Other | wgpu::DeviceType::VirtualGpu => 2,
+            wgpu::DeviceType::Cpu => 3,
+        };
+        let backend = match info.backend {
+            wgpu::Backend::Metal | wgpu::Backend::Vulkan => 0,
+            wgpu::Backend::Dx12 => 1,
+            _ => 2,
+        };
+        (device, backend)
+    };
+    let adapter = adapters
+        .into_iter()
+        .min_by_key(rank)
+        .expect("no GPU adapter (skip the tests that need one with `--skip gpu_`)");
     let (device, queue) =
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
     (instance, adapter, device, queue)
@@ -43,21 +65,27 @@ struct State {
     config: ViaConfig,
 }
 
-fn harness(rs: &egui_wgpu::RenderState, config: ViaConfig, view: PreviewView) -> Harness<'static, State> {
+fn harness(
+    rs: Option<&egui_wgpu::RenderState>,
+    config: ViaConfig,
+    view: PreviewView,
+) -> Harness<'static, State> {
     let mut widget = Via3dPreview::new();
     widget.camera = OrbitCamera::view(view);
-    let mut h = Harness::builder()
+    let mut builder = Harness::builder()
         .with_size(SIZE + egui::vec2(16.0, 16.0))
         .with_pixels_per_point(1.0)
-        .with_context_setup(visualiser_ui::ui::theme::install)
-        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone()))
-        .build_ui_state(
-            |ui, s: &mut State| {
-                s.widget.set_config(&s.config);
-                s.widget.show(ui, SIZE, pcb_stackup::LengthUnit::Mm);
-            },
-            State { widget, config },
-        );
+        .with_context_setup(visualiser_ui::ui::theme::install);
+    if let Some(rs) = rs {
+        builder = builder.renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone()));
+    }
+    let mut h = builder.build_ui_state(
+        |ui, s: &mut State| {
+            s.widget.set_config(&s.config);
+            s.widget.show(ui, SIZE, pcb_stackup::LengthUnit::Mm);
+        },
+        State { widget, config },
+    );
     h.run();
     h
 }
@@ -71,7 +99,7 @@ fn screen_of(h: &Harness<'_, State>, x: f64, y: f64, z: f64) -> (u32, u32) {
 }
 
 #[test]
-fn the_barrel_and_a_misplaced_return_via_are_drawn_where_they_are() {
+fn gpu_the_barrel_and_a_misplaced_return_via_are_drawn_where_they_are() {
     let rs = render_state();
     // A through-hole ring with a via at 0°, on the bottom exit trace.
     let config = ViaConfig {
@@ -82,7 +110,7 @@ fn the_barrel_and_a_misplaced_return_via_are_drawn_where_they_are() {
         }),
         ..ViaConfig::coax_4layer(0.1e-3)
     };
-    let mut h = harness(&rs, config.clone(), PreviewView::Front);
+    let mut h = harness(Some(&rs), config.clone(), PreviewView::Front);
     let image = h.render().unwrap();
     let px = |(x, y): (u32, u32)| image.get_pixel(x, y).0;
 
@@ -109,12 +137,12 @@ fn the_barrel_and_a_misplaced_return_via_are_drawn_where_they_are() {
 }
 
 #[test]
-fn the_entry_trace_shows_through_the_board_from_below() {
+fn gpu_the_entry_trace_shows_through_the_board_from_below() {
     let rs = render_state();
     let config = ViaConfig::coax_4layer(0.1e-3);
     let mut widget_view = OrbitCamera::view(PreviewView::Iso);
     widget_view.pitch = -widget_view.pitch;
-    let mut h = harness(&rs, config.clone(), PreviewView::Iso);
+    let mut h = harness(Some(&rs), config.clone(), PreviewView::Iso);
     h.state_mut().widget.camera = widget_view;
     h.run();
     let image = h.render().unwrap();
@@ -127,8 +155,7 @@ fn the_entry_trace_shows_through_the_board_from_below() {
 
 #[test]
 fn dragging_orbits_and_the_buttons_snap_to_the_views() {
-    let rs = render_state();
-    let mut h = harness(&rs, ViaConfig::coax_4layer(0.1e-3), PreviewView::Iso);
+    let mut h = harness(None, ViaConfig::coax_4layer(0.1e-3), PreviewView::Iso);
     let before = h.state().widget.camera;
     let centre = egui::pos2(8.0 + 0.5 * SIZE.x, 8.0 + 0.5 * SIZE.y);
     h.drag_at(centre);
@@ -149,9 +176,9 @@ fn dragging_orbits_and_the_buttons_snap_to_the_views() {
 }
 
 #[test]
-fn an_unchanged_view_is_not_rendered_again() {
+fn gpu_an_unchanged_view_is_not_rendered_again() {
     let rs = render_state();
-    let mut h = harness(&rs, ViaConfig::coax_4layer(0.1e-3), PreviewView::Iso);
+    let mut h = harness(Some(&rs), ViaConfig::coax_4layer(0.1e-3), PreviewView::Iso);
     let id = h.state().widget.id();
     h.render().unwrap();
     h.render().unwrap();
@@ -176,10 +203,10 @@ fn an_unchanged_view_is_not_rendered_again() {
 }
 
 #[test]
-fn opacity_settings_rerender_without_rebuilding_and_zero_hides_the_dielectric() {
+fn gpu_opacity_settings_rerender_without_rebuilding_and_zero_hides_the_dielectric() {
     let rs = render_state();
     let config = ViaConfig::coax_4layer(0.1e-3);
-    let mut h = harness(&rs, config.clone(), PreviewView::Front);
+    let mut h = harness(Some(&rs), config.clone(), PreviewView::Front);
     h.state_mut().widget.settings = via_3d::preview3d::PreviewSettings::bare();
     h.run();
     let id = h.state().widget.id();
@@ -205,9 +232,8 @@ fn opacity_settings_rerender_without_rebuilding_and_zero_hides_the_dielectric() 
 
 #[test]
 fn looking_along_an_axis_draws_the_dimensions_round_the_picture() {
-    let rs = render_state();
     let config = ViaConfig::through_hole_4layer_default();
-    let mut h = harness(&rs, config, PreviewView::Top);
+    let mut h = harness(None, config, PreviewView::Top);
     let has = |h: &Harness<'_, State>, s: &str| h.state().widget.drawn_labels().iter().any(|l| l == s);
     // From above: diameters below, the trace width beside, no heights.
     for symbol in ["2Rb", "Dp", "2Ra", "2Rc", "W"] {
@@ -259,14 +285,12 @@ struct Editing {
 
 #[test]
 fn dragging_a_return_via_looks_down_moves_it_round_the_ring_and_turns_back() {
-    let rs = render_state();
     let config = ViaConfig::through_hole_4layer_default();
     let before = config.return_via_angles_deg().unwrap();
     let mut h = Harness::builder()
         .with_size(SIZE + egui::vec2(16.0, 16.0))
         .with_pixels_per_point(1.0)
         .with_context_setup(visualiser_ui::ui::theme::install)
-        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone()))
         .build_ui_state(
             |ui, s: &mut Editing| {
                 let (_, changed) = s.widget.edit(ui, &mut s.config, SIZE, pcb_stackup::LengthUnit::Mm);
@@ -314,10 +338,10 @@ fn dragging_a_return_via_looks_down_moves_it_round_the_ring_and_turns_back() {
 
 
 #[test]
-fn focusing_zooms_to_a_group_and_draws_the_rest_faint() {
+fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
     let rs = render_state();
     let config = ViaConfig::through_hole_4layer_default();
-    let mut h = harness(&rs, config.clone(), PreviewView::Front);
+    let mut h = harness(Some(&rs), config.clone(), PreviewView::Front);
     h.state_mut().widget.settings = via_3d::preview3d::PreviewSettings::bare();
     h.run();
     let all_zoom = h.state().widget.camera.zoom;
@@ -373,8 +397,7 @@ fn focusing_zooms_to_a_group_and_draws_the_rest_faint() {
 
 #[test]
 fn a_focus_shows_only_its_own_dimensions_and_labels() {
-    let rs = render_state();
-    let mut h = harness(&rs, ViaConfig::through_hole_4layer_default(), PreviewView::Top);
+    let mut h = harness(None, ViaConfig::through_hole_4layer_default(), PreviewView::Top);
     let shows = |h: &mut Harness<'_, State>, focus: Focus| {
         h.state_mut().widget.set_focus(focus);
         h.run();

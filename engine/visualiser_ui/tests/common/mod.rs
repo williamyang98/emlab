@@ -7,7 +7,7 @@ use egui_wgpu::wgpu;
 
 /// egui_kittest's own setup prefers a software adapter, but on Windows that is WARP, which can
 /// fail to create a device. Prefer a real GPU, as the rest of this crate's GPU tests do, and keep
-/// software adapters as the last resort.
+/// software adapters as the last resort (@pitfall(PIT-013)).
 pub fn gpu_setup() -> egui_wgpu::WgpuSetup {
     let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
     setup

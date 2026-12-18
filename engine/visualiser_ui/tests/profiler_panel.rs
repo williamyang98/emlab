@@ -168,7 +168,7 @@ fn show(harness: &mut Harness<'_, ProfilerPanel>, tab: &str) {
 }
 
 /// One harness for all three views: creating several GPU devices at once can fail with
-/// `Device(Lost)` on Vulkan.
+/// `Device(Lost)` on Vulkan (@pitfall(PIT-013)).
 #[test]
 fn gpu_views_match_snapshots() {
     let mut harness = harness(true);

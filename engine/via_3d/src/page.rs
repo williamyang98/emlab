@@ -2153,15 +2153,35 @@ mod tests {
         use egui_wgpu::wgpu;
 
         let ctx = get_test_context().await;
-        // egui's renderer on its own Vulkan device: kittest's default can't make one here.
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-            backends: wgpu::Backends::VULKAN,
-            ..wgpu::InstanceDescriptor::new_without_display_handle()
-        });
-        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.unwrap();
-        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.unwrap();
+        // @pitfall(PIT-013): prefer a real GPU across all native backends, keeping software
+        // adapters as the last resort (kittest's default prefers WARP on Windows, which can fail
+        // to create a device).
+        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+        setup.instance_descriptor.backends.remove(wgpu::Backends::BROWSER_WEBGPU);
+        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _surface| {
+            let rank = |a: &wgpu::Adapter| {
+                let info = a.get_info();
+                let device = match info.device_type {
+                    wgpu::DeviceType::DiscreteGpu => 0,
+                    wgpu::DeviceType::IntegratedGpu => 1,
+                    wgpu::DeviceType::Other | wgpu::DeviceType::VirtualGpu => 2,
+                    wgpu::DeviceType::Cpu => 3,
+                };
+                let backend = match info.backend {
+                    wgpu::Backend::Metal | wgpu::Backend::Vulkan => 0,
+                    wgpu::Backend::Dx12 => 1,
+                    _ => 2,
+                };
+                (device, backend)
+            };
+            adapters
+                .iter()
+                .min_by_key(|a| rank(a))
+                .cloned()
+                .ok_or_else(|| "No adapter found".to_owned())
+        }));
         let rs = egui_kittest::wgpu::create_render_state(
-            egui_wgpu::WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting { instance, adapter, device, queue }),
+            egui_wgpu::WgpuSetup::CreateNew(setup),
             egui_wgpu::RendererOptions::PREDICTABLE,
         );
         crate::preview3d::install(&rs);
