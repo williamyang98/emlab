@@ -6,3 +6,11 @@ command_arguments = [
   "-p",
   "tsconfig.worker.json",
 ]
+
+[[hooks]]
+stage = "post_build"
+command = "node"
+command_arguments = [
+  "-e",
+  "const fs=require('fs'),p=require('path').join(process.env.TRUNK_STAGING_DIR,'index.html');fs.writeFileSync(p,fs.readFileSync(p,'utf8').replace('__WORKBENCH_BUILD_TIME__',new Date().toISOString()));",
+]

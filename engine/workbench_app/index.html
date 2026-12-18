@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="workbench-build-time" content="__WORKBENCH_BUILD_TIME__" />
   <title>Impedance Lab Workbench (WebGPU)</title>
   <link data-trunk rel="rust" href="Cargo.toml" data-bin="workbench_app" />
   <link data-trunk rel="copy-file" href="gen/electrostatic_worker.js" />
@@ -21,12 +22,20 @@
     :root {
       --bg: #0f172a;
       --fg: #f1f5f9;
-      --spinner-track: rgba(255, 255, 255, 0.15);
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --track: rgba(255, 255, 255, 0.14);
+      --card-bg: rgba(255, 255, 255, 0.04);
+      --card-border: rgba(255, 255, 255, 0.1);
     }
     :root[data-theme="light"] {
       --bg: #ffffff;
       --fg: #0f172a;
-      --spinner-track: rgba(15, 23, 42, 0.15);
+      --muted: #475569;
+      --accent: #0284c7;
+      --track: rgba(15, 23, 42, 0.12);
+      --card-bg: rgba(15, 23, 42, 0.03);
+      --card-border: rgba(15, 23, 42, 0.1);
     }
     html, body {
       margin: 0;
@@ -50,29 +59,282 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 12px;
       background: var(--bg);
       z-index: 10;
       text-align: center;
       padding: 24px;
     }
+    .loader-card {
+      width: min(420px, 90vw);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      padding: 24px 28px;
+      border-radius: 12px;
+      background: var(--card-bg);
+      border: 1px solid var(--card-border);
+    }
     .spinner {
-      width: 36px;
-      height: 36px;
-      border: 3px solid var(--spinner-track);
-      border-top-color: #38bdf8;
+      width: 32px;
+      height: 32px;
+      border: 3px solid var(--track);
+      border-top-color: var(--accent);
       border-radius: 50%;
       animation: spin 0.9s linear infinite;
     }
     @keyframes spin {
       to { transform: rotate(360deg); }
     }
+    #loading_title {
+      font-size: 15px;
+      font-weight: 600;
+    }
+    #loading_version {
+      font-size: 12px;
+      color: var(--muted);
+      min-height: 16px;
+    }
+    .progress-track {
+      width: 100%;
+      height: 8px;
+      border-radius: 999px;
+      background: var(--track);
+      overflow: hidden;
+      position: relative;
+    }
+    #loading_bar {
+      height: 100%;
+      width: 0%;
+      border-radius: 999px;
+      background: var(--accent);
+      transition: width 80ms linear;
+    }
+    #loading_bar.indeterminate {
+      width: 40%;
+      animation: slide 1.1s ease-in-out infinite;
+    }
+    @keyframes slide {
+      0% { transform: translateX(-100%); }
+      100% { transform: translateX(350%); }
+    }
+    #loading_detail {
+      font-size: 12px;
+      color: var(--muted);
+      font-variant-numeric: tabular-nums;
+      min-height: 16px;
+    }
   </style>
+  <script>
+    // Intercept the Trunk `.wasm` fetch so we can report download progress, asset size, and
+    // whether a newly compiled version busted the browser cache.
+    (function () {
+      var STORAGE_KEY = "impedance-lab:wasm-build";
+      var origFetch = window.fetch.bind(window);
+
+      function getBuildMetaTime() {
+        var meta = document.querySelector('meta[name="workbench-build-time"]');
+        var val = meta ? meta.getAttribute("content") : "";
+        if (!val || val.indexOf("__") !== -1) return null;
+        var d = new Date(val);
+        return isNaN(d.getTime()) ? null : val;
+      }
+
+      function formatTime(iso) {
+        if (!iso) return null;
+        var d = new Date(iso);
+        if (isNaN(d.getTime())) return null;
+        return d.toLocaleString(undefined, {
+          year: "numeric",
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+      }
+
+      function formatBytes(bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+        return (bytes / (1024 * 1024)).toFixed(2) + " MB";
+      }
+
+      function readStoredBuild() {
+        try {
+          var raw = localStorage.getItem(STORAGE_KEY);
+          return raw ? JSON.parse(raw) : null;
+        } catch (_) {
+          return null;
+        }
+      }
+
+      function writeStoredBuild(hash, builtAt) {
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify({ hash: hash, builtAt: builtAt }));
+        } catch (_) {
+          // Ignore storage quota / privacy-mode errors.
+        }
+      }
+
+      function setUi(title, version, detail, pct, indeterminate) {
+        var t = document.getElementById("loading_title");
+        var v = document.getElementById("loading_version");
+        var d = document.getElementById("loading_detail");
+        var bar = document.getElementById("loading_bar");
+        if (t && title !== null) t.textContent = title;
+        if (v && version !== null) v.textContent = version;
+        if (d && detail !== null) d.textContent = detail;
+        if (bar) {
+          bar.classList.toggle("indeterminate", Boolean(indeterminate));
+          if (!indeterminate && typeof pct === "number") {
+            bar.style.width = Math.max(0, Math.min(100, pct)).toFixed(1) + "%";
+          }
+        }
+      }
+
+      function extractWasmName(input) {
+        var url = typeof input === "string" ? input : input && input.url ? input.url : "";
+        var clean = url.split("?")[0].split("#")[0];
+        if (!clean.endsWith(".wasm")) return null;
+        var parts = clean.split("/");
+        return parts[parts.length - 1] || clean;
+      }
+
+      window.fetch = function (input, init) {
+        var wasmName = extractWasmName(input);
+        if (!wasmName) {
+          return origFetch(input, init);
+        }
+
+        var prev = readStoredBuild();
+        var metaTime = getBuildMetaTime();
+        var isUpdate = Boolean(prev && prev.hash && prev.hash !== wasmName);
+        var isCached = Boolean(prev && prev.hash && prev.hash === wasmName);
+
+        var title = isUpdate
+          ? "New version detected — downloading update…"
+          : isCached
+            ? "Loading cached WebGPU Workbench…"
+            : "Downloading WebGPU Workbench…";
+
+        var newLabel = formatTime(metaTime);
+        var prevLabel = prev ? formatTime(prev.builtAt) : null;
+        var versionText = "";
+        if (isUpdate) {
+          versionText =
+            prevLabel && newLabel
+              ? "Updating cached build (" + prevLabel + ") → " + newLabel
+              : newLabel
+                ? "New build compiled " + newLabel
+                : "Updating to " + wasmName;
+        } else if (newLabel) {
+          versionText = "Build " + newLabel;
+        }
+
+        setUi(title, versionText, "Fetching WebAssembly module…", 0, true);
+
+        return origFetch(input, init).then(function (response) {
+          if (!response.ok || !response.body) {
+            return response;
+          }
+
+          var builtAt = metaTime || response.headers.get("last-modified") || null;
+          if (!newLabel && builtAt) {
+            var lmLabel = formatTime(builtAt);
+            if (lmLabel) {
+              versionText =
+                isUpdate && prevLabel
+                  ? "Updating cached build (" + prevLabel + ") → " + lmLabel
+                  : "Build " + lmLabel;
+              setUi(null, versionText, null, null, true);
+            }
+          }
+
+          var contentLength = parseInt(response.headers.get("content-length") || "0", 10);
+          var hasTotal = Number.isFinite(contentLength) && contentLength > 0;
+          var reader = response.body.getReader();
+          var loaded = 0;
+
+          var stream = new ReadableStream({
+            start: function (controller) {
+              function pump() {
+                reader
+                  .read()
+                  .then(function (result) {
+                    if (result.done) {
+                      writeStoredBuild(wasmName, builtAt);
+                      var doneSize = formatBytes(loaded);
+                      setUi(
+                        "Compiling WebAssembly & initializing WebGPU…",
+                        versionText,
+                        "Loaded " + doneSize,
+                        100,
+                        true
+                      );
+                      controller.close();
+                      return;
+                    }
+                    loaded += result.value.byteLength;
+                    // On hosts with transparent gzip (e.g. GitHub Pages), Content-Length is the
+                    // compressed size while stream chunks are decompressed bytes. Fall back to a
+                    // clean loaded-bytes display once `loaded` passes `contentLength`.
+                    if (hasTotal && loaded <= contentLength) {
+                      var pct = (loaded / contentLength) * 100;
+                      setUi(
+                        null,
+                        null,
+                        formatBytes(loaded) +
+                          " / " +
+                          formatBytes(contentLength) +
+                          " (" +
+                          Math.round(pct) +
+                          "%)",
+                        pct,
+                        false
+                      );
+                    } else {
+                      var detail = hasTotal
+                        ? "Loaded " + formatBytes(loaded) + " (" + formatBytes(contentLength) + " transfer)"
+                        : "Loaded " + formatBytes(loaded);
+                      setUi(null, null, detail, 100, true);
+                    }
+                    controller.enqueue(result.value);
+                    pump();
+                  })
+                  .catch(function (err) {
+                    controller.error(err);
+                  });
+              }
+              pump();
+            },
+            cancel: function (reason) {
+              return reader.cancel(reason);
+            },
+          });
+
+          // Preserve all headers (especially `Content-Type: application/wasm`) so
+          // `WebAssembly.instantiateStreaming` keeps streaming compilation.
+          return new Response(stream, {
+            status: response.status,
+            statusText: response.statusText,
+            headers: response.headers,
+          });
+        });
+      };
+    })();
+  </script>
 </head>
 <body>
   <div id="loading_overlay">
-    <div class="spinner"></div>
-    <div>Loading Impedance Lab WebGPU Workbench…</div>
+    <div class="loader-card">
+      <div class="spinner"></div>
+      <div id="loading_title">Loading Impedance Lab WebGPU Workbench…</div>
+      <div id="loading_version"></div>
+      <div class="progress-track">
+        <div id="loading_bar" class="indeterminate"></div>
+      </div>
+      <div id="loading_detail"></div>
+    </div>
   </div>
   <canvas id="ec_fdtd_canvas"></canvas>
 </body>
