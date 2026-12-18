@@ -320,10 +320,21 @@ impl Mesher {
                         continue;
                     }
                     // The first row where `e` is a metal edge, and which side the metal is on
-                    // (+1 above `e`). A seam between two metal sheets is not an edge.
+                    // (+1 above `e`). A seam between two metal sheets is not an edge. A row
+                    // counts only if a quarter, half and three quarters across it agree: where
+                    // they differ, a curved shape crosses `e` there and the change is its own.
+                    let across_lines = grid.lines.get_axis(across);
                     let edge = inner.cell_range(across).find_map(|row| {
-                        let w = grid.cell_center(across, row);
-                        match (metal_at(e - step, w), metal_at(e + step, w)) {
+                        let (w0, w1) = (across_lines[row], across_lines[row + 1]);
+                        let probe = |f: f64| {
+                            let w = w0 + f * (w1 - w0);
+                            (metal_at(e - step, w), metal_at(e + step, w))
+                        };
+                        let mid = probe(0.5);
+                        if probe(0.25) != mid || probe(0.75) != mid {
+                            return None;
+                        }
+                        match mid {
                             (false, true) => Some((1.0, row)),
                             (true, false) => Some((-1.0, row)),
                             _ => None,

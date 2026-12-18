@@ -5,7 +5,7 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use via_3d::{
-    Backdrill, BoardSide, FeedEnd, FeedLine, StitchingCage, TraceWidth, ViaConfig, ViaKind,
+    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, StitchingCage, TraceWidth, ViaConfig, ViaKind,
     ViaOptimiseSpec, ViaOptimiseStatus, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
@@ -371,6 +371,114 @@ fn layers_follow_the_stackup_when_it_changes() {
     assert_eq!((cfg.entry_layer, cfg.exit_layer), (0, 2));
     assert_eq!(cfg.drill, ViaSpan::Layers { top: 0, bottom: 4 });
     cfg.validate().unwrap();
+}
+
+fn clean_mesh_warnings(report: &MeshReport) -> Vec<&String> {
+    report
+        .warnings
+        .iter()
+        .filter(|w| !w.contains("PML clearance"))
+        .collect()
+}
+
+#[test]
+fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
+    let pour = CoplanarPour::default();
+    let cfg = ViaConfig {
+        pour: Some(pour),
+        stitching: None,
+        ..ViaConfig::coax_4layer(0.05e-3)
+    };
+    cfg.validate().unwrap();
+    let (scene, _discrete, report) = cfg.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    for label in ["pour_L1", "pour_L4", "pour_clear_L1_entry", "pour_clear_L4_exit"] {
+        assert!(scene.find_shape(label).is_ok(), "missing {label}");
+    }
+
+    let [l4, _, _, l1] = cfg.layers_z();
+    let (vx, yc) = cfg.via_centre();
+    let w = cfg.resolved_trace_width_m().unwrap();
+    let (g, pad_r) = (pour.trace_gap_m, 0.5 * cfg.pad_diameter_m);
+    let x_entry = 0.5 * (cfg.port1_x_m() + vx);
+    let x_exit = 0.5 * (vx + cfg.port2_x_m());
+    // Along the entry trace on L1: trace, gap, pour.
+    assert!(sheet_has_pec_at(&report, l1, x_entry, yc));
+    assert!(!sheet_has_pec_at(&report, l1, x_entry, yc + 0.5 * w + 0.5 * g));
+    assert!(sheet_has_pec_at(&report, l1, x_entry, yc + 0.5 * w + g + 0.3e-3));
+    // Past the via on L1 there is no trace, so the pour runs up to the pad clearance.
+    assert!(!sheet_has_pec_at(&report, l1, vx + pad_r + 0.5 * pour.pad_gap_m, yc));
+    assert!(sheet_has_pec_at(&report, l1, vx + pad_r + pour.pad_gap_m + 0.3e-3, yc));
+    assert!(sheet_has_pec_at(&report, l1, x_exit, yc));
+    // And the other way round on L4.
+    assert!(sheet_has_pec_at(&report, l4, x_entry, yc));
+    assert!(!sheet_has_pec_at(&report, l4, x_exit, yc - 0.5 * w - 0.5 * g));
+    assert!(sheet_has_pec_at(&report, l4, x_exit, yc));
+}
+
+#[test]
+fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
+    // A wide pitch, so the traces fan out to the pads along dogbones.
+    let diff = ViaConfig {
+        pour: Some(CoplanarPour::default()),
+        stitching: None,
+        topology: ViaTopology::Differential {
+            via_pitch_m: 1.6e-3,
+            trace_gap_m: 0.25e-3,
+        },
+        ..ViaConfig::diff_coax_4layer(0.05e-3)
+    };
+    assert!(diff.dogbone_dx_m().unwrap() > 0.0);
+    let scene = diff.build().unwrap();
+    for label in [
+        "pour_clear_L1_entry_dogbone_p",
+        "pour_clear_L1_entry_elbow_n",
+        "pour_clear_L4_exit_dogbone_n",
+        "pour_clear_L1_pad_p",
+    ] {
+        assert!(scene.find_shape(label).is_ok(), "missing {label}");
+    }
+    let (_scene, _d, report) = diff.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+
+    // Every signal layer: L6 is drilled through so it gets a pad clearance; the stub ends there.
+    let stub = ViaConfig {
+        pour: Some(CoplanarPour {
+            all_signal_layers: true,
+            ..CoplanarPour::default()
+        }),
+        ..ViaConfig::stub_6layer_default()
+    };
+    let scene = stub.build().unwrap();
+    for label in ["pour_L1", "pour_L3", "pour_L6", "pour_clear_L6_pad", "pour_clear_L3_exit"] {
+        assert!(scene.find_shape(label).is_ok(), "missing {label}");
+    }
+    assert!(scene.find_shape("pour_clear_L6_exit").is_err());
+    let blind = ViaConfig {
+        drill: ViaSpan::Layers { top: 0, bottom: 2 },
+        ..stub.clone()
+    };
+    assert!(blind.build().unwrap().find_shape("pour_clear_L6_pad").is_err());
+    let (_scene, _d, report) = stub.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+#[test]
+fn pour_rejects_gaps_that_leave_no_room() {
+    let mut cfg = ViaConfig::coax_4layer_default();
+    cfg.pour = Some(CoplanarPour {
+        trace_gap_m: 0.0,
+        ..CoplanarPour::default()
+    });
+    assert!(cfg.validate().is_err());
+    cfg.pour = Some(CoplanarPour {
+        trace_gap_m: 4.0e-3,
+        ..CoplanarPour::default()
+    });
+    assert!(cfg.validate().is_err());
 }
 
 #[test]

@@ -60,6 +60,28 @@ pub enum TraceWidth {
     FixedM(f64),
 }
 
+/// Ground copper poured over a signal layer around its traces and pads, as on a grounded
+/// coplanar (GCPW) board.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoplanarPour {
+    /// Clearance from a trace's edge (or a pair's outer edges) to the pour (metres).
+    pub trace_gap_m: f64,
+    /// Clearance from a pad's edge to the pour (metres).
+    pub pad_gap_m: f64,
+    /// Pour every signal layer, not only the entry and exit layers.
+    pub all_signal_layers: bool,
+}
+
+impl Default for CoplanarPour {
+    fn default() -> Self {
+        Self {
+            trace_gap_m: 0.25e-3,
+            pad_gap_m: 0.25e-3,
+            all_signal_layers: false,
+        }
+    }
+}
+
 /// A face of the board.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BoardSide {
@@ -296,6 +318,9 @@ pub struct ViaConfig {
     /// Pads on the signal layers the via passes through without connecting to. Fabs often
     /// remove them; kept, they load the barrel with extra capacitance.
     pub non_functional_pads: bool,
+    /// Ground pour on the signal layers, cleared around the traces and pads. It is not tied to
+    /// the planes yet, and an auto trace width does not account for it.
+    pub pour: Option<CoplanarPour>,
 
     /// Radius of the signal via barrel (metres).
     pub barrel_radius_m: f64,
@@ -357,6 +382,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            pour: None,
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
             pad_thickness_m: 0.05e-3,
@@ -404,6 +430,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            pour: None,
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.7e-3,
             pad_thickness_m: 0.05e-3,
@@ -462,6 +489,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
+            pour: None,
             stitching: None,
             duration_s: 1.2e-9,
             ..Self::coax_4layer(resolution_m)
@@ -841,6 +869,42 @@ impl ViaConfig {
             ref_z_m: face(ref_plane),
             line,
         })
+    }
+
+    /// Indices in `self.stackup.layers` of the signal layers that carry the pour.
+    pub fn pour_layer_indices(&self) -> Vec<usize> {
+        let Some(pour) = self.pour else {
+            return Vec::new();
+        };
+        let feeds = [self.entry_signal_idx(), self.exit_signal_idx()];
+        (0..self.stackup.layers.len())
+            .filter(|&i| {
+                self.stackup.layers[i].is_signal()
+                    && (pour.all_signal_layers || feeds.contains(&Some(i)))
+            })
+            .collect()
+    }
+
+    /// `y` span of the traces at `end`, from the lowest outer edge to the highest.
+    pub fn trace_span_y_at(&self, end: FeedEnd) -> Result<(f64, f64), String> {
+        let half_w = 0.5 * self.trace_width_at(end)?;
+        let ys = self.trace_centres_y_at(end)?;
+        let lo = ys.iter().copied().fold(f64::INFINITY, f64::min);
+        let hi = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        Ok((lo - half_w, hi + half_w))
+    }
+
+    /// Height of a box that cuts the copper sheet at `layer_idx` without reaching the copper
+    /// layers either side: the thinner neighbouring layer, or `fallback` with none.
+    fn sheet_carve_height(&self, layer_idx: usize, fallback: f64) -> f64 {
+        let h = [layer_idx.checked_sub(1), Some(layer_idx + 1)]
+            .into_iter()
+            .flatten()
+            .filter_map(|i| self.stackup.layers.get(i))
+            .map(|l| l.thickness_m)
+            .filter(|&h| h > 0.0)
+            .fold(f64::INFINITY, f64::min);
+        if h.is_finite() { h } else { fallback }
     }
 
     /// `z` range of the plated barrel: the drill span, less any backdrilled length.
@@ -1369,6 +1433,24 @@ impl ViaConfig {
                 ));
             }
         }
+        if let Some(pour) = self.pour {
+            for (name, v) in [
+                ("pour trace gap", pour.trace_gap_m),
+                ("pour pad gap", pour.pad_gap_m),
+            ] {
+                if !v.is_finite() || v <= 0.0 {
+                    return Err(format!("{name} must be finite and positive (got {v})"));
+                }
+            }
+            for end in [FeedEnd::Entry, FeedEnd::Exit] {
+                let (lo, hi) = self.trace_span_y_at(end)?;
+                if lo - pour.trace_gap_m <= 0.0 || hi + pour.trace_gap_m >= self.board_width_m {
+                    return Err(
+                        "the pour's clearance round the traces reaches the board edge".to_owned(),
+                    );
+                }
+            }
+        }
         if self.stitching.is_some() && self.core_planes().is_none() {
             return Err(
                 "a stitching cage needs two ground planes between the entry and exit layers"
@@ -1460,6 +1542,7 @@ impl ViaConfig {
         let single_feature_r = self
             .antipad_radius_m
             .max(0.5 * self.pad_diameter_m)
+            .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m))
             .max(self.stitching.map_or(0.0, |c| c.cage_radius_m + c.rod_radius_m));
         if half_p + single_feature_r >= 0.5 * self.board_width_m {
             return Err("via/cage extends past the board_width_m edge".to_owned());
@@ -1611,15 +1694,7 @@ impl ViaConfig {
             if !(drill_top..=drill_bottom).contains(&plane_idx) {
                 continue;
             }
-            // Short enough to stay clear of the copper layers either side.
-            let local_h = [plane_idx.checked_sub(1), Some(plane_idx + 1)]
-                .into_iter()
-                .flatten()
-                .filter_map(|i| self.stackup.layers.get(i))
-                .map(|l| l.thickness_m)
-                .filter(|&h| h > 0.0)
-                .fold(f64::INFINITY, f64::min);
-            let local_h = if local_h.is_finite() { local_h } else { t };
+            let local_h = self.sheet_carve_height(plane_idx, t);
             for (idx, &(cx, cy)) in barrels.iter().enumerate() {
                 let id = scene.remove_from(
                     Material::pec(),
@@ -1629,7 +1704,85 @@ impl ViaConfig {
             }
         }
 
-        // 3. Backdrilled holes: back to air from the board face to the end of the barrel.
+        // 3. Ground pour on the signal layers, cleared along the traces and round the pads.
+        let x_elbow_in = vx - dogbone_in;
+        let x_elbow_out = vx + dogbone_out;
+        if let Some(pour) = self.pour {
+            let g = pour.trace_gap_m;
+            for layer_idx in self.pour_layer_indices() {
+                let z = self
+                    .copper_z(layer_idx)
+                    .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;
+                let n = self.copper_ordinal(layer_idx).unwrap_or(0) + 1;
+                let id = scene.add(Material::pec(), Shape::sheet_xy(z, (0.0, bx), (0.0, by)));
+                scene.label(id, format!("pour_L{n}"));
+                let h = self.sheet_carve_height(layer_idx, t);
+                let (z0, z1) = (z - 0.5 * h, z + 0.5 * h);
+
+                // A channel along the trace(s) from the board edge to the elbow, and along each
+                // dogbone to its pad.
+                let feeds = [
+                    (feed_in.layer_idx, FeedEnd::Entry, 0.0, x_elbow_in, &ys_in, w_in, dogbone_in),
+                    (feed_out.layer_idx, FeedEnd::Exit, x_elbow_out, bx, &ys_out, w_out, dogbone_out),
+                ];
+                for (feed_layer, end, x0, x1, ys, w, dogbone) in feeds {
+                    if feed_layer != layer_idx {
+                        continue;
+                    }
+                    let (lo, hi) = self.trace_span_y_at(end)?;
+                    let id = scene.remove_from(
+                        Material::pec(),
+                        Shape::cuboid([x0, lo - g, z0], [x1, hi + g, z1]),
+                    );
+                    let which = if end == FeedEnd::Entry { "entry" } else { "exit" };
+                    scene.label(id, format!("pour_clear_L{n}_{which}"));
+                    if dogbone <= 0.0 {
+                        continue;
+                    }
+                    let x_elbow = if end == FeedEnd::Entry { x1 } else { x0 };
+                    for (idx, &(cx, cy)) in barrels.iter().enumerate() {
+                        let ty = ys[idx];
+                        let seg_len = dogbone.hypot(cy - ty);
+                        let half = 0.5 * w + g;
+                        let elbow = scene.remove_from(
+                            Material::pec(),
+                            Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], half, h),
+                        );
+                        scene.label(elbow, format!("pour_clear_L{n}_{which}_elbow{}", suffix(idx)));
+                        let dog = scene.remove_from(
+                            Material::pec(),
+                            Shape::cuboid(
+                                [-0.5 * seg_len, -half, -0.5 * h],
+                                [0.5 * seg_len, half, 0.5 * h],
+                            )
+                            .transformed(
+                                [0.5 * (x_elbow + cx), 0.5 * (ty + cy), z],
+                                Quaternion::from_angle_z(Rad((cy - ty).atan2(cx - x_elbow))),
+                            ),
+                        );
+                        scene.label(dog, format!("pour_clear_L{n}_{which}_dogbone{}", suffix(idx)));
+                    }
+                }
+
+                // Round the pads, on any poured layer the drill passes.
+                if (drill_top..=drill_bottom).contains(&layer_idx) {
+                    for (idx, &(cx, cy)) in barrels.iter().enumerate() {
+                        let id = scene.remove_from(
+                            Material::pec(),
+                            Shape::cylinder(
+                                Axis3D::Z,
+                                [cx, cy, z],
+                                0.5 * self.pad_diameter_m + pour.pad_gap_m,
+                                h,
+                            ),
+                        );
+                        scene.label(id, format!("pour_clear_L{n}_pad{}", suffix(idx)));
+                    }
+                }
+            }
+        }
+
+        // 4. Backdrilled holes: back to air from the board face to the end of the barrel.
         let board_top = spans.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
         let board_bottom = spans.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
         for (backdrill, z0, z1, side) in [
@@ -1654,10 +1807,8 @@ impl ViaConfig {
             }
         }
 
-        // 4. Entry and exit traces, plus 45° dogbone fanouts when differential trace centres
+        // 5. Entry and exit traces, plus 45° dogbone fanouts when differential trace centres
         // differ from via centres.
-        let x_elbow_in = vx - dogbone_in;
-        let x_elbow_out = vx + dogbone_out;
         let z_dog_in = pad_z(feed_in.layer_idx, l1);
         let z_dog_out = pad_z(feed_out.layer_idx, l4);
         for (idx, &(cx, cy)) in barrels.iter().enumerate() {
@@ -1712,7 +1863,7 @@ impl ViaConfig {
                 scene.label(dog, format!("dogbone_{name}{suffix}"));
             }
 
-            // 5. Pads on the signal layers along the barrel: functional ones on the feed layers,
+            // 6. Pads on the signal layers along the barrel: functional ones on the feed layers,
             // capture pads where the barrel ends, non-functional ones in between if kept.
             for &layer_idx in copper
                 .iter()
@@ -1906,21 +2057,21 @@ impl ViaConfig {
             .flatten()
             .map(|bd| self.backdrill_radius_m(bd))
             .fold(0.0, f64::max);
-        let cage_r = self
-            .stitching
-            .map_or(
-                self.antipad_radius_m
-                    .max(0.5 * self.pad_diameter_m)
-                    .max(backdrill_r),
-                |c| c.cage_radius_m + c.rod_radius_m,
-            )
-            + 0.2e-3;
-        let cage_x = cage_r.max(dogbone_dx + half_w + 0.2e-3);
+        let pour_gap = self.pour.map_or(0.0, |p| p.trace_gap_m);
+        let cage_r = self.stitching.map_or(
+            self.antipad_radius_m
+                .max(0.5 * self.pad_diameter_m)
+                .max(backdrill_r)
+                .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m)),
+            |c| c.cage_radius_m + c.rod_radius_m,
+        ) + 0.2e-3;
+        let cage_x = cage_r.max(dogbone_dx + half_w + pour_gap + 0.2e-3);
         let cage_y = half_p + cage_r;
+        // Out to the pour's edge when there is one.
         let trace_half_span_y = match self.topology {
             ViaTopology::SingleEnded => half_w,
             ViaTopology::Differential { trace_gap_m, .. } => w + 0.5 * trace_gap_m,
-        };
+        } + pour_gap;
         let span = |axis: Axis3D, lo: f64, hi: f64| {
             let (mut a, mut b) = ([0.0; 3], [0.0; 3]);
             a[axis as usize] = lo;

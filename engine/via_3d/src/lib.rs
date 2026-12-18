@@ -19,9 +19,9 @@ pub mod diagram;
 pub mod page;
 
 pub use config::{
-    Backdrill, BoardSide, Feed, FeedEnd, FeedLine, LINE_CELLS_PER_WAVELENGTH, StitchingCage,
-    TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind, ViaSpan, ViaStub,
-    ViaTopology,
+    Backdrill, BoardSide, CoplanarPour, Feed, FeedEnd, FeedLine, LINE_CELLS_PER_WAVELENGTH,
+    StitchingCage, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind, ViaSpan,
+    ViaStub, ViaTopology,
 };
 pub use optimiser::{
     ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,

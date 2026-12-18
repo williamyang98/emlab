@@ -149,6 +149,53 @@ pub fn via_top_diagram_ui(
     let x_elbow_in = (center.x - dogbone_px).max(board_box.left() + 8.0);
     let x_elbow_out = (center.x + dogbone_px).min(board_box.right() - 8.0);
 
+    // Ground pour on the entry layer, with its channel along the traces and the pad clearance.
+    if let Some(pour) = config.pour {
+        // Cleared copper shows the dielectric below, as the antipads do.
+        let flood = core_fill;
+        let g_px = ((pour.trace_gap_m * px_per_m) as f32).max(2.0);
+        painter.rect_filled(board_box.shrink(1.0), 3.0, plane_cu);
+        let (lo, hi) = trace_ys_px
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(a, b), &y| (a.min(y), b.max(y)));
+        let channel = Rect::from_min_max(
+            Pos2::new(board_box.left() + 1.0, lo - half_tw - g_px),
+            Pos2::new(x_elbow_in, hi + half_tw + g_px),
+        );
+        painter.rect_filled(channel, 0.0, flood);
+        if dogbone_px > 1.0 {
+            for (&vc, &ty) in via_centers.iter().zip(&trace_ys_px) {
+                draw_thick_segment(
+                    &painter,
+                    Pos2::new(x_elbow_in, ty),
+                    vc,
+                    tw_px + 2.0 * g_px,
+                    flood,
+                    flood,
+                );
+                painter.circle_filled(Pos2::new(x_elbow_in, ty), half_tw + g_px, flood);
+            }
+        }
+        let clear_px = (((0.5 * config.pad_diameter_m + pour.pad_gap_m) * px_per_m) as f32)
+            .max(pad_r_px + 2.0);
+        for &vc in &via_centers {
+            painter.circle_filled(vc, clear_px, flood);
+            draw_dashed_circle(&painter, vc, ra_px, ink.gamma_multiply(0.65));
+        }
+        let g_lbl = if show_numeric {
+            format!("G {}", unit.format(pour.trace_gap_m))
+        } else {
+            "G".to_owned()
+        };
+        painter.text(
+            Pos2::new(board_box.left() + 6.0, lo - half_tw - g_px - 2.0),
+            Align2::LEFT_BOTTOM,
+            g_lbl,
+            FontId::proportional(10.0),
+            ink,
+        );
+    }
+
     // Exit L4 traces (faint, underneath)
     for (&vc, &ty) in via_centers.iter().zip(&trace_ys_px) {
         let exit_rect = Rect::from_min_max(
@@ -556,7 +603,12 @@ pub fn via_side_diagram_ui(
                 }
             }
             StackupLayerKind::Copper { .. } => {
-                if Some(idx) != entry_idx && Some(idx) != exit_idx {
+                // A surface feed layer shows air beside its trace; any other copper band is
+                // filled.
+                let copper = config.copper_indices();
+                let surface = copper.first() == Some(&idx) || copper.last() == Some(&idx);
+                let feed = Some(idx) == entry_idx || Some(idx) == exit_idx;
+                if !(feed && surface) {
                     painter.rect_filled(band, 0.0, antipad_fill);
                 }
             }
@@ -610,6 +662,43 @@ pub fn via_side_diagram_ui(
             for tr in [l1_trace, l4_trace] {
                 painter.rect_filled(tr, 0.0, cu_fill);
                 painter.rect_stroke(tr, 0.0, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+            }
+        }
+    }
+
+    // Ground pour on the signal layers, beside the via where the cut crosses it.
+    if let Some(pour) = config.pour {
+        let clear_px = (((0.5 * config.pad_diameter_m + pour.pad_gap_m) * px_per_m) as f32)
+            .max(pad_r_px + 2.0);
+        for idx in config.pour_layer_indices() {
+            let (yt, yb) = layer_ys[idx];
+            let (l, r) = (board.left(), board.right());
+            // Copper spans along the cut, as (from, to) screen x.
+            let mut spans: Vec<(f32, f32)> = Vec::new();
+            if !is_drilled(idx) {
+                spans.push((l, r));
+            } else if is_diff {
+                let outer = half_p_px + clear_px;
+                spans.push((l, cx - outer));
+                spans.push((cx + outer, r));
+                if half_p_px > clear_px {
+                    spans.push((cx - (half_p_px - clear_px), cx + (half_p_px - clear_px)));
+                }
+            } else if Some(idx) == entry_idx {
+                // The entry trace comes in from the left, so the pour lies right of the via.
+                spans.push((cx + clear_px, r));
+            } else if Some(idx) == exit_idx {
+                spans.push((l, cx - clear_px));
+            } else {
+                spans.push((l, cx - clear_px));
+                spans.push((cx + clear_px, r));
+            }
+            for (x0, x1) in spans {
+                if x1 - x0 > 1.0 {
+                    let g = Rect::from_min_max(Pos2::new(x0, yt), Pos2::new(x1, yb));
+                    painter.rect_filled(g, 0.0, plane_fill);
+                    painter.rect_stroke(g, 0.0, Stroke::new(0.9, cu_stroke), StrokeKind::Inside);
+                }
             }
         }
     }

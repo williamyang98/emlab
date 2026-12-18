@@ -1516,7 +1516,11 @@ impl Via3dDriver {
             }
         }
         estimates.push((
-            format!("Trace {z_name} (formula)"),
+            if cfg.pour.is_some() {
+                format!("Trace {z_name} (formula, no pour)")
+            } else {
+                format!("Trace {z_name} (formula)")
+            },
             ohms(cfg.feed_impedance_ohms().ok()),
         ));
 
@@ -1539,6 +1543,15 @@ impl Via3dDriver {
                 cfg.exit_layer + 1
             ),
         ));
+        if let Some(pour) = cfg.pour {
+            geometry.push((
+                "Ground Pour".to_owned(),
+                format!(
+                    "gap {} · not tied to ground yet",
+                    self.unit.format(pour.trace_gap_m)
+                ),
+            ));
+        }
         for stub in cfg.stubs() {
             geometry.push((
                 format!("Stub ({})", stub.side.label()),

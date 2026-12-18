@@ -222,10 +222,21 @@ pub(super) fn outline_edges(
             metal_on_plane(scene, normal, coord, uv, sheet_tol, step)
         };
         for &e in &along_c {
-            for w in across_c.windows(2).map(|p| 0.5 * (p[0] + p[1])) {
-                let (b, below_owner) = sample(e - step, w);
-                let (a, above_owner) = sample(e + step, w);
-                if a == b {
+            for row in across_c.windows(2) {
+                // A curved shape (a round clearance, say) can cross `e` inside a row, so probe a
+                // quarter, half and three quarters along it and skip the row unless all three
+                // agree: there the change in metal comes from the curve, not an edge on `e`.
+                let at = |f: f64| {
+                    let w = row[0] + f * (row[1] - row[0]);
+                    (sample(e - step, w), sample(e + step, w))
+                };
+                let ((b, below_owner), (a, above_owner)) = at(0.5);
+                if a == b
+                    || [0.25, 0.75].into_iter().any(|f| {
+                        let ((b2, _), (a2, _)) = at(f);
+                        (b2, a2) != (b, a)
+                    })
+                {
                     continue;
                 }
                 let side = if a { 1.0 } else { -1.0 };

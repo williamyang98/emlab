@@ -1,9 +1,10 @@
-//! Picking the feed layers, the drill span, backdrilling and non-functional pads.
+//! Picking the feed layers, the drill span, backdrilling, non-functional pads and the ground
+//! pour.
 
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
-use crate::{Backdrill, BoardSide, ViaConfig, ViaSpan};
+use crate::{Backdrill, BoardSide, CoplanarPour, ViaConfig, ViaSpan};
 
 /// `L3 · L3 Inner Signal` for copper layer `ordinal`.
 fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
@@ -206,6 +207,36 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
         .changed()
     {
         changed = true;
+    }
+
+    // Ground pour on the signal layers.
+    ui.add_space(6.0);
+    let mut poured = config.pour.is_some();
+    if ui::checkbox(ui, &mut poured, "Ground pour on signal layers")
+        .on_hover_text(
+            "Flood the entry and exit layers with ground copper, cleared round the traces and \
+             pads (grounded coplanar). It is not tied to the planes yet, and an auto trace \
+             width does not account for it.",
+        )
+        .changed()
+    {
+        config.pour = poured.then(CoplanarPour::default);
+        changed = true;
+    }
+    if let Some(pour) = &mut config.pour {
+        ui::setting_row(ui, "Trace gap", "Clearance from the trace edges to the pour", |ui| {
+            let r = length_drag(ui, &mut pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
+            changed |= r.changed();
+            r
+        });
+        ui::setting_row(ui, "Pad gap", "Clearance from the pad edge to the pour", |ui| {
+            let r = length_drag(ui, &mut pour.pad_gap_m, unit, 0.05e-3..=3.0e-3);
+            changed |= r.changed();
+            r
+        });
+        changed |= ui::checkbox(ui, &mut pour.all_signal_layers, "Pour every signal layer")
+            .on_hover_text("Also pour the signal layers that carry no feed trace")
+            .changed();
     }
     changed
 }
