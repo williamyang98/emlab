@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 import numpy as np
 from numpy.typing import NDArray
 
@@ -27,43 +29,227 @@ from .rf_math import (
 from .via_2d import CoaxAnalytics
 
 
-class StitchingCage:
-    """Ground vias around the signal via, between the two inner planes: `count` on a ring, or for a
-    pair `count` on an arc around the outer side of each barrel."""
+class GroundVia:
+    """A ground via: a return via round the signal via, or one of a stitching fence."""
 
     def __new__(
         cls,
-        count: int,
-        cage_radius_m: float,
-        rod_radius_m: float,
-        angle_offset_rad: float = 0.0,
-    ) -> StitchingCage:
-        """`cage_radius_m` is from the centre of a signal barrel to the centres of its ground vias.
-        `angle_offset_rad` turns a single via's ring."""
+        *,
+        radius_m: float = ...,
+        shape: Literal["round", "square"] = ...,
+        span: tuple[int, int] | None = ...,
+    ) -> GroundVia:
+        """`radius_m` is a round via's radius, or for a square one the radius of the round via it
+        stands in for (its side is `radius_m / 0.5902`). `shape` is `"round"` or `"square"`: a
+        square via lines up with the grid and meshes with fewer cells. `span` is `None` for a
+        through hole, or the `(top, bottom)` copper layers it joins, counted from 0 at the top.
+        The default is a round through hole 0.15 mm in radius."""
     def replace(
         self,
         *,
-        count: int = ...,
-        cage_radius_m: float = ...,
-        rod_radius_m: float = ...,
-        angle_offset_rad: float = ...,
-    ) -> StitchingCage:
+        radius_m: float = ...,
+        shape: Literal["round", "square"] = ...,
+        span: tuple[int, int] | None = ...,
+    ) -> GroundVia:
         """A copy with the given fields changed."""
     @property
-    def count(self) -> int: ...
+    def radius_m(self) -> float: ...
     @property
-    def cage_radius_m(self) -> float: ...
+    def shape(self) -> Literal["round", "square"]: ...
     @property
-    def rod_radius_m(self) -> float: ...
-    @property
-    def angle_offset_rad(self) -> float: ...
+    def span(self) -> tuple[int, int] | None: ...
     def __eq__(self, other: object, /) -> bool: ...
 
 
+class ReturnViaRing:
+    """Return vias on a ring round each signal barrel, tying the planes (and the pour) together
+    beside the via."""
+
+    def __new__(
+        cls,
+        *,
+        radius_m: float = ...,
+        via: GroundVia = ...,
+        count: int = ...,
+        angles_deg: list[float] | None = ...,
+        mirror: bool = ...,
+    ) -> ReturnViaRing:
+        """`radius_m` is from the centre of a signal barrel to the centres of its return vias.
+
+        - `count` places that many vias automatically, spread over the arcs clear of the traces
+          and their pads. `angles_deg` places them yourself instead, anticlockwise from the
+          direction the entry trace leaves in (`+x`), for a single via; for a pair, round the `+`
+          barrel with `+y` away from the other one. Give one or the other.
+        - `mirror` keeps a single via's ring symmetric across the traces.
+
+        The default is six through-hole vias 1.15 mm out, placed automatically.
+        """
+    def replace(
+        self,
+        *,
+        radius_m: float = ...,
+        via: GroundVia = ...,
+        count: int = ...,
+        angles_deg: list[float] | None = ...,
+        mirror: bool = ...,
+    ) -> ReturnViaRing:
+        """A copy with the given fields changed. `angles_deg=None` goes back to automatic
+        placement."""
+    @property
+    def radius_m(self) -> float: ...
+    @property
+    def via(self) -> GroundVia: ...
+    @property
+    def count(self) -> int:
+        """Vias per barrel."""
+    @property
+    def angles_deg(self) -> list[float] | None:
+        """The angles given, or `None` when they are placed automatically: see
+        `ViaConfig.return_via_angles_deg` for where they landed."""
+    @property
+    def mirror(self) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class StitchingFence:
+    """Ground vias along both sides of each trace channel in the pour, tying it to the planes."""
+
+    def __new__(
+        cls,
+        *,
+        pitch_m: float = ...,
+        per_wavelength: float = ...,
+        freq_hz: float = ...,
+        edge_offset_m: float = ...,
+        via: GroundVia = ...,
+        snapped: bool = ...,
+    ) -> StitchingFence:
+        """Each row starts at its port and steps towards the via, stopping at the via's
+        clearances.
+
+        - The centre-to-centre pitch is `pitch_m`, or (the default) at most
+          `λ / per_wavelength` at `freq_hz` in the most permittive dielectric the fence passes:
+          20 for an RF fence, 8 to 10 for edge and EMI fencing. Give `pitch_m` or the other two.
+        - `edge_offset_m` is from the pour's edge to the vias' edges.
+        - `snapped` puts the vias on grid lines the board already needs, so the fence adds no
+          cells, at the cost of uneven spacing.
+
+        The default is square through-hole vias 0.3 mm across at λ/20 for 10 GHz.
+        """
+    def replace(
+        self,
+        *,
+        pitch_m: float = ...,
+        per_wavelength: float = ...,
+        freq_hz: float = ...,
+        edge_offset_m: float = ...,
+        via: GroundVia = ...,
+        snapped: bool = ...,
+    ) -> StitchingFence:
+        """A copy with the given fields changed."""
+    @property
+    def pitch_m(self) -> float | None:
+        """The fixed pitch, or `None` when it follows the wavelength."""
+    @property
+    def per_wavelength(self) -> float | None: ...
+    @property
+    def freq_hz(self) -> float | None: ...
+    @property
+    def edge_offset_m(self) -> float: ...
+    @property
+    def via(self) -> GroundVia: ...
+    @property
+    def snapped(self) -> bool: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class CoplanarPour:
+    """Ground copper flooding the signal layers round the traces and pads (grounded
+    coplanar)."""
+
+    def __new__(
+        cls,
+        *,
+        trace_gap_m: float = ...,
+        pad_gap_m: float = ...,
+        all_signal_layers: bool = ...,
+        fence: StitchingFence | None = ...,
+    ) -> CoplanarPour:
+        """`trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour,
+        and `pad_gap_m` from a pad's. Only the entry and exit layers are poured unless
+        `all_signal_layers`. `fence` stitches it to the planes; without one, only return vias
+        that reach the poured layers tie it down."""
+    def replace(
+        self,
+        *,
+        trace_gap_m: float = ...,
+        pad_gap_m: float = ...,
+        all_signal_layers: bool = ...,
+        fence: StitchingFence | None = ...,
+    ) -> CoplanarPour:
+        """A copy with the given fields changed."""
+    @property
+    def trace_gap_m(self) -> float: ...
+    @property
+    def pad_gap_m(self) -> float: ...
+    @property
+    def all_signal_layers(self) -> bool: ...
+    @property
+    def fence(self) -> StitchingFence | None: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class Backdrill:
+    """Drilling out the barrel past a feed layer from one face of the board, to shorten its
+    stub."""
+
+    def __new__(
+        cls, residual_stub_m: float = 0.15e-3, diameter_oversize_m: float = 0.2e-3
+    ) -> Backdrill:
+        """`residual_stub_m` of barrel is left past the feed layer, so the drill never cuts into
+        it. The drill is `diameter_oversize_m` wider than the plated hole."""
+    @property
+    def residual_stub_m(self) -> float: ...
+    @property
+    def diameter_oversize_m(self) -> float: ...
+    def __eq__(self, other: object, /) -> bool: ...
+
+
+class FeedSolution:
+    """A feed line from the 2D field solver."""
+
+    @property
+    def width_m(self) -> float:
+        """Trace width: solved for `trace_z0_ohms`, or as set."""
+    @property
+    def z_ohms(self) -> float:
+        """`Z0`, or `Z_diff` for a pair."""
+    @property
+    def eps_eff(self) -> float:
+        """Effective permittivity (of the odd mode for a pair)."""
+
+
+class ViaStub:
+    """A via stub: barrel past a feed layer that rings at its quarter wavelength."""
+
+    @property
+    def side(self) -> Literal["top", "bottom"]:
+        """The face of the board the stub runs towards."""
+    @property
+    def length_m(self) -> float: ...
+    @property
+    def epsilon_r_eff(self) -> float:
+        """Thickness-weighted permittivity of the dielectrics the stub runs through."""
+    @property
+    def quarter_wave_hz(self) -> float:
+        """First quarter-wave resonance, where the stub notches S21. The pads pull the real
+        notch somewhat lower."""
+
+
 class ViaConfig:
-    """A via or differential via pair from a microstrip on the top signal layer to one on the
-    bottom signal layer, through at least two planes. Immutable, and always valid: an impossible
-    geometry raises `ValueError` when it is made."""
+    """A via or differential via pair from a trace on one signal layer to a trace on another,
+    through at least two planes, with its drill span, backdrilling, ground pour and return vias.
+    Immutable, and always valid: an impossible geometry raises `ValueError` when it is made."""
 
     def __new__(
         cls,
@@ -75,7 +261,14 @@ class ViaConfig:
         pad_diameter_m: float = ...,
         pad_thickness_m: float = ...,
         antipad_radius_m: float = ...,
-        stitching: StitchingCage | None = ...,
+        entry_layer: int = ...,
+        exit_layer: int = ...,
+        drill: tuple[int, int] | None = ...,
+        backdrill_top: Backdrill | None = ...,
+        backdrill_bottom: Backdrill | None = ...,
+        non_functional_pads: bool = ...,
+        pour: CoplanarPour | None = ...,
+        return_vias: ReturnViaRing | None = ...,
         port_ohms: float = ...,
         trace_width_m: float = ...,
         trace_z0_ohms: float = ...,
@@ -95,7 +288,13 @@ class ViaConfig:
           between the traces, make a differential pair: give both or neither. `port_ohms` and
           `trace_z0_ohms` are then differential, and still 50 unless given.
         - `trace_width_m` sets the width of the traces, or `trace_z0_ohms`, not both, the impedance
-          to choose it for.
+          to solve it for with the 2D field solver (see `feed_solution`).
+        - `entry_layer` and `exit_layer` are the copper layers of the traces, counted from 0 at
+          the top. `drill` is `None` for a through hole, or the `(top, bottom)` copper layers the
+          barrel joins; barrel past a feed layer is a stub (see `stubs`), which
+          `backdrill_top` and `backdrill_bottom` drill out from that face.
+        - `pour` floods the signal layers with ground copper, and `return_vias` rings the barrel
+          with ground vias.
         - `resolution_m` is the cell size around the via. The default of 0.05 mm puts 8 cells
           across the default barrel; 0.1 mm is much faster and still within about 10%.
         - `duration_s` has to be long enough for the reflections to die down: see
@@ -111,7 +310,14 @@ class ViaConfig:
         pad_diameter_m: float = ...,
         pad_thickness_m: float = ...,
         antipad_radius_m: float = ...,
-        stitching: StitchingCage | None = ...,
+        entry_layer: int = ...,
+        exit_layer: int = ...,
+        drill: tuple[int, int] | None = ...,
+        backdrill_top: Backdrill | None = ...,
+        backdrill_bottom: Backdrill | None = ...,
+        non_functional_pads: bool = ...,
+        pour: CoplanarPour | None = ...,
+        return_vias: ReturnViaRing | None = ...,
         port_ohms: float = ...,
         trace_width_m: float = ...,
         trace_z0_ohms: float = ...,
@@ -128,16 +334,34 @@ class ViaConfig:
         """A copy with the given fields changed."""
     @staticmethod
     def coax_4layer() -> ViaConfig:
-        """A single via in a ring of eight ground vias."""
+        """A single through via between top and bottom microstrips, in an even ring of eight
+        return vias buried between the inner planes: the validation case, whose core matches the
+        2D solve."""
+    @staticmethod
+    def through_hole_4layer() -> ViaConfig:
+        """What a cheap fab can build on the same board, through-hole drills only: six return
+        vias placed clear of the traces, ground pour on both signal layers and an RF stitching
+        fence."""
     @staticmethod
     def unstitched_4layer() -> ViaConfig:
-        """A single via without ground vias."""
+        """A single via without return vias."""
     @staticmethod
     def diff_coax_4layer() -> ViaConfig:
-        """A pair between 100 ohm traces, with two arcs of four ground vias."""
+        """A pair between 100 ohm traces, with four buried return vias round each barrel's outer
+        side."""
     @staticmethod
-    def presets() -> list[ViaConfig]:
-        """Every preset above."""
+    def stub_6layer() -> ViaConfig:
+        """A 2 mm, 6-layer board with a through via from the top microstrip to an L3 stripline,
+        leaving 1.6 mm of stub below it that notches S21 near 22 GHz."""
+    @staticmethod
+    def backdrilled_6layer() -> ViaConfig:
+        """`stub_6layer` backdrilled from the bottom, leaving 0.15 mm of stub."""
+    @staticmethod
+    def blind_6layer() -> ViaConfig:
+        """`stub_6layer` with a blind via from L1 to L3: no stub."""
+    @staticmethod
+    def presets() -> list[tuple[str, ViaConfig]]:
+        """Every preset, by name, in the order the via designer page lists them."""
     @property
     def stackup(self) -> PcbStackup: ...
     @property
@@ -155,17 +379,41 @@ class ViaConfig:
     @property
     def antipad_radius_m(self) -> float: ...
     @property
-    def stitching(self) -> StitchingCage | None: ...
+    def entry_layer(self) -> int:
+        """Copper layer of the entry trace (port 1), counted from 0 at the top."""
+    @property
+    def exit_layer(self) -> int:
+        """Copper layer of the exit trace (port 2), counted from 0 at the top."""
+    @property
+    def drill(self) -> tuple[int, int] | None:
+        """The signal via's drill span: `None` through the board, or the `(top, bottom)` copper
+        layers it joins."""
+    @property
+    def backdrill_top(self) -> Backdrill | None: ...
+    @property
+    def backdrill_bottom(self) -> Backdrill | None: ...
+    @property
+    def non_functional_pads(self) -> bool:
+        """Whether the barrel keeps pads on the signal layers it crosses without connecting."""
+    @property
+    def pour(self) -> CoplanarPour | None: ...
+    @property
+    def return_vias(self) -> ReturnViaRing | None: ...
+    @property
+    def via_kind(self) -> Literal["through", "blind", "buried"]:
+        """How the drill sits in the board."""
     @property
     def port_ohms(self) -> float:
         """Reference impedance of the ports: differential for a pair."""
     @property
     def trace_width_m(self) -> float:
-        """Width of the traces, also when it comes from `trace_z0_ohms`."""
+        """Width of the entry trace as simulated: set, or solved for `trace_z0_ohms` with the 2D
+        field solver (see `feed_solution`). The first call for a design can take a few seconds.
+        Releases the GIL."""
     @property
     def trace_z0_ohms(self) -> float | None:
-        """The analytical impedance the traces' width is chosen for (differential for a pair), or
-        `None` if the width is fixed."""
+        """The impedance the traces' width is solved for (differential for a pair), or `None` if
+        the width is fixed."""
     @property
     def entry_length_m(self) -> float:
         """Length of the top trace, from port 1 to the via."""
@@ -199,19 +447,37 @@ class ViaConfig:
         via."""
     def barrel_centres(self) -> list[tuple[float, float]]:
         """Centre of each signal barrel."""
-    def stitching_rod_positions(self) -> list[tuple[float, float]]:
-        """Centre of each ground via."""
+    def return_via_positions(self) -> list[tuple[float, float]]:
+        """Centre of each return via. Solves the feed widths first (see `feed_solution`), as
+        automatic placement keeps clear of the traces."""
+    def return_via_angles_deg(self) -> list[float]:
+        """Where the return vias sit round the `+` barrel, anticlockwise from `+x` (degrees): the
+        angles given, or where automatic placement put them. Solves the feed widths first."""
+    def fence_positions(self) -> list[tuple[float, float]]:
+        """Centre of each stitching fence via, in the order of its rows. Solves the feed widths
+        first, as the rows run beside the traces."""
+    def fence_pitch_m(self) -> float | None:
+        """The fence's centre-to-centre pitch, or `None` without a fence."""
+    def stubs(self) -> list[ViaStub]:
+        """The stubs the barrel leaves past the feed layers."""
+    def feed_solution(self, end: Literal["entry", "exit"] = "entry") -> FeedSolution:
+        """The feed trace at `end` from the 2D field solver: its own cross-section, with the pour
+        as coplanar ground where that layer is poured. Kept once solved, so only the first call
+        for a design takes time. Releases the GIL."""
     def feed_analytics(self) -> MicrostripAnalytics | CoupledMicrostripAnalytics:
-        """The textbook formula for the top trace or pair."""
+        """The textbook formula for the top trace or pair at the width simulated (see
+        `feed_solution`). It ignores the pour, so it can differ from `feed_solution` by a few
+        ohms."""
     def core_analytics(self) -> CoaxAnalytics | DiffCoaxAnalytics | None:
         """The via between the inner planes as a long line, from a 2D boundary-element solution, or
-        `None` for a single via without ground vias."""
+        `None` for a single via without return vias through the core."""
     def tdr_path(self) -> list[TdrSection]:
-        """The path from port 1 to port 2, with analytical velocities, for
-        `em_lab.rf_math.tdr_profile`."""
+        """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
+        `feed_solution`), for `em_lab.rf_math.tdr_profile`."""
     def build(self) -> ContinuousScene:
         """The board, with lumped ports `port1` and `port2` (or `port1_p`, `port1_n`, ... for a
-        pair). The traces run along x, and the bottom trace is at `z = 0`."""
+        pair). The traces run along x, and the bottom trace is at `z = 0`. Solves the feed widths
+        for `trace_z0_ohms` first."""
     def mesher(self) -> Mesher:
         """The mesher that `mesh` and `simulate` use."""
     def mesh(self) -> tuple[ContinuousScene, DiscreteScene, MeshReport]: ...

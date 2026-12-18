@@ -5,66 +5,10 @@ use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use via_3d::{
-    GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaProbeSet, ViaResults,
+    Backdrill, BoardSide, CoplanarPour, FeedEnd, FenceMeshing, FencePitch, GroundViaSpec,
+    ReturnViaRing, RingAngles, StitchingFence, TraceWidth, ViaConfig, ViaProbeSet, ViaResults,
     ViaShape, ViaSimulation, ViaSpan, ViaTopology,
 };
-
-/// The old evenly spaced cage, kept so the Python API works until it learns the return via ring
-/// (see `web_app/docs/guide/todo.md`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct StitchingCage {
-    count: usize,
-    cage_radius_m: f64,
-    rod_radius_m: f64,
-    angle_offset_rad: f64,
-}
-
-impl StitchingCage {
-    /// The ring this cage describes: buried between the core planes of `config` (through-hole
-    /// when it has none), evenly round a single via, or over each barrel's outer arc for a pair.
-    fn to_ring(self, config: &ViaConfig) -> ReturnViaRing {
-        let span = config
-            .core_planes()
-            .and_then(|(a, b)| Some((config.copper_ordinal(a)?, config.copper_ordinal(b)?)))
-            .map_or(ViaSpan::Through, |(top, bottom)| ViaSpan::Layers { top, bottom });
-        let n = self.count as f64;
-        let angles: Vec<f64> = match config.topology {
-            ViaTopology::SingleEnded => (0..self.count)
-                .map(|k| (self.angle_offset_rad + std::f64::consts::TAU * k as f64 / n).to_degrees())
-                .collect(),
-            ViaTopology::Differential { via_pitch_m, .. } => {
-                let alpha = (0.5 * via_pitch_m / self.cage_radius_m).clamp(-1.0, 1.0).asin();
-                let span = std::f64::consts::PI + 2.0 * alpha;
-                (0..self.count)
-                    .map(|k| (-alpha + (k as f64 + 0.5) / n * span).to_degrees())
-                    .collect()
-            }
-        };
-        ReturnViaRing {
-            radius_m: self.cage_radius_m,
-            via: GroundViaSpec {
-                radius_m: self.rod_radius_m,
-                shape: ViaShape::Round,
-                span,
-            },
-            angles: RingAngles::Explicit(angles),
-            mirror: true,
-        }
-    }
-
-    fn from_ring(ring: &ReturnViaRing) -> Self {
-        let angle_offset_rad = match &ring.angles {
-            RingAngles::Explicit(deg) => deg.first().copied().unwrap_or(0.0).to_radians(),
-            RingAngles::Auto { .. } => 0.0,
-        };
-        Self {
-            count: ring.angles.count(),
-            cage_radius_m: ring.radius_m,
-            rod_radius_m: ring.via.radius_m,
-            angle_offset_rad,
-        }
-    }
-}
 
 use crate::{
     design_run::pulsed_simulation_class,
@@ -79,83 +23,523 @@ use crate::{
     via_2d::PyCoaxAnalytics,
 };
 
-/// Ground vias around the signal via, between the two inner planes: `count` on a ring, or for a
-/// pair `count` on an arc around the outer side of each barrel.
-#[pyclass(
-    name = "StitchingCage",
-    module = "em_lab.via_3d",
-    frozen,
-    eq,
-    from_py_object
-)]
+/// A drill span from Python: `None` through the board, or `(top, bottom)` copper layers counted
+/// from 0 at the top, both included.
+fn span_from_py(span: Option<(usize, usize)>) -> ViaSpan {
+    span.map_or(ViaSpan::Through, |(top, bottom)| ViaSpan::Layers { top, bottom })
+}
+
+fn span_to_py(span: ViaSpan) -> Option<(usize, usize)> {
+    match span {
+        ViaSpan::Through => None,
+        ViaSpan::Layers { top, bottom } => Some((top, bottom)),
+    }
+}
+
+fn span_repr(span: ViaSpan) -> String {
+    span_to_py(span).map_or_else(|| "None".to_owned(), |(t, b)| format!("({t}, {b})"))
+}
+
+fn shape_from_py(shape: &str) -> PyResult<ViaShape> {
+    match shape {
+        "round" => Ok(ViaShape::Round),
+        "square" => Ok(ViaShape::Square),
+        _ => Err(value_err(format!("shape is 'round' or 'square', not '{shape}'"))),
+    }
+}
+
+fn shape_to_py(shape: ViaShape) -> &'static str {
+    match shape {
+        ViaShape::Round => "round",
+        ViaShape::Square => "square",
+    }
+}
+
+fn end_from_py(end: &str) -> PyResult<FeedEnd> {
+    match end {
+        "entry" => Ok(FeedEnd::Entry),
+        "exit" => Ok(FeedEnd::Exit),
+        _ => Err(value_err(format!("end is 'entry' or 'exit', not '{end}'"))),
+    }
+}
+
+/// A ground via: a return via round the signal via, or one of a stitching fence.
+#[pyclass(name = "GroundVia", module = "em_lab.via_3d", frozen, eq, from_py_object)]
 #[derive(Clone, PartialEq)]
-pub struct PyStitchingCage {
-    inner: StitchingCage,
+pub struct PyGroundVia {
+    inner: GroundViaSpec,
+}
+
+fn changed_ground_via(
+    mut inner: GroundViaSpec,
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyGroundVia> {
+    set_fields(function, fields, |name, value| {
+        match name {
+            "radius_m" => inner.radius_m = value.extract()?,
+            "shape" => inner.shape = shape_from_py(&value.extract::<String>()?)?,
+            "span" => inner.span = span_from_py(value.extract()?),
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    Ok(PyGroundVia { inner })
 }
 
 #[pymethods]
-impl PyStitchingCage {
-    /// `cage_radius_m` is from the centre of a signal barrel to the centres of its ground vias.
-    /// `angle_offset_rad` turns a single via's ring.
+impl PyGroundVia {
+    /// `radius_m` is a round via's radius, or for a square one the radius of the round via it
+    /// stands in for (its side is `radius_m / 0.5902`). `shape` is `"round"` or `"square"`: a
+    /// square via lines up with the grid and meshes with fewer cells. `span` is `None` for a
+    /// through hole, or the `(top, bottom)` copper layers it joins, counted from 0 at the top.
     #[new]
-    #[pyo3(signature = (count, cage_radius_m, rod_radius_m, angle_offset_rad = 0.0))]
-    fn new(count: usize, cage_radius_m: f64, rod_radius_m: f64, angle_offset_rad: f64) -> Self {
-        Self {
-            inner: StitchingCage {
-                count,
-                cage_radius_m,
-                rod_radius_m,
-                angle_offset_rad,
-            },
-        }
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        let base = ReturnViaRing::default().via;
+        changed_ground_via(base, "GroundVia", fields)
     }
 
     /// A copy with the given fields changed.
     #[pyo3(signature = (**changes))]
     fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
-        let mut inner = self.inner;
-        set_fields("replace", changes, |name, value| {
-            match name {
-                "count" => inner.count = value.extract()?,
-                "cage_radius_m" => inner.cage_radius_m = value.extract()?,
-                "rod_radius_m" => inner.rod_radius_m = value.extract()?,
-                "angle_offset_rad" => inner.angle_offset_rad = value.extract()?,
-                _ => return Ok(false),
-            }
-            Ok(true)
-        })?;
-        Ok(Self { inner })
+        changed_ground_via(self.inner, "replace", changes)
     }
 
     #[getter]
-    fn count(&self) -> usize {
-        self.inner.count
+    fn radius_m(&self) -> f64 {
+        self.inner.radius_m
     }
 
     #[getter]
-    fn cage_radius_m(&self) -> f64 {
-        self.inner.cage_radius_m
+    fn shape(&self) -> &'static str {
+        shape_to_py(self.inner.shape)
     }
 
     #[getter]
-    fn rod_radius_m(&self) -> f64 {
-        self.inner.rod_radius_m
-    }
-
-    #[getter]
-    fn angle_offset_rad(&self) -> f64 {
-        self.inner.angle_offset_rad
+    fn span(&self) -> Option<(usize, usize)> {
+        span_to_py(self.inner.span)
     }
 
     fn __repr__(&self) -> String {
         class_repr(
-            "StitchingCage",
+            "GroundVia",
             &[
-                ("count", self.inner.count.to_string()),
-                ("cage_radius_m", float_repr(self.inner.cage_radius_m)),
-                ("rod_radius_m", float_repr(self.inner.rod_radius_m)),
-                ("angle_offset_rad", float_repr(self.inner.angle_offset_rad)),
+                ("radius_m", float_repr(self.inner.radius_m)),
+                ("shape", format!("'{}'", self.shape())),
+                ("span", span_repr(self.inner.span)),
             ],
+        )
+    }
+}
+
+/// Return vias on a ring round each signal barrel, tying the planes (and the pour) together
+/// beside the via.
+#[pyclass(name = "ReturnViaRing", module = "em_lab.via_3d", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyReturnViaRing {
+    inner: ReturnViaRing,
+}
+
+fn changed_ring(
+    mut inner: ReturnViaRing,
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyReturnViaRing> {
+    if given(fields, "count")? && given(fields, "angles_deg")? {
+        return Err(PyTypeError::new_err(format!(
+            "{function}() takes count or angles_deg, not both"
+        )));
+    }
+    set_fields(function, fields, |name, value| {
+        match name {
+            "radius_m" => inner.radius_m = value.extract()?,
+            "via" => inner.via = value.extract::<PyGroundVia>()?.inner,
+            "count" => inner.angles = RingAngles::Auto { count: value.extract()? },
+            "angles_deg" => {
+                inner.angles = match value.extract::<Option<Vec<f64>>>()? {
+                    Some(deg) => RingAngles::Explicit(deg),
+                    None => RingAngles::Auto { count: inner.angles.count() },
+                }
+            }
+            "mirror" => inner.mirror = value.extract()?,
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    Ok(PyReturnViaRing { inner })
+}
+
+#[pymethods]
+impl PyReturnViaRing {
+    /// `radius_m` is from the centre of a signal barrel to the centres of its return vias.
+    ///
+    /// - `count` places that many vias automatically, spread over the arcs clear of the traces
+    ///   and their pads. `angles_deg` places them yourself instead, anticlockwise from the
+    ///   direction the entry trace leaves in (`+x`), for a single via; for a pair, round the
+    ///   `+` barrel with `+y` away from the other one.
+    /// - `mirror` keeps a single via's ring symmetric across the traces.
+    ///
+    /// The default is six through-hole vias 1.15 mm out, placed automatically.
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_ring(ReturnViaRing::default(), "ReturnViaRing", fields)
+    }
+
+    /// A copy with the given fields changed.
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_ring(self.inner.clone(), "replace", changes)
+    }
+
+    #[getter]
+    fn radius_m(&self) -> f64 {
+        self.inner.radius_m
+    }
+
+    #[getter]
+    fn via(&self) -> PyGroundVia {
+        PyGroundVia { inner: self.inner.via }
+    }
+
+    /// Vias per barrel.
+    #[getter]
+    fn count(&self) -> usize {
+        self.inner.angles.count()
+    }
+
+    /// The angles given, or `None` when they are placed automatically: see
+    /// `ViaConfig.return_via_angles_deg` for where they landed.
+    #[getter]
+    fn angles_deg(&self) -> Option<Vec<f64>> {
+        match &self.inner.angles {
+            RingAngles::Explicit(deg) => Some(deg.clone()),
+            RingAngles::Auto { .. } => None,
+        }
+    }
+
+    #[getter]
+    fn mirror(&self) -> bool {
+        self.inner.mirror
+    }
+
+    fn __repr__(&self) -> String {
+        let angles = match &self.inner.angles {
+            RingAngles::Auto { count } => ("count", count.to_string()),
+            RingAngles::Explicit(deg) => ("angles_deg", format!("{deg:?}")),
+        };
+        class_repr(
+            "ReturnViaRing",
+            &[
+                ("radius_m", float_repr(self.inner.radius_m)),
+                ("via", self.via().__repr__()),
+                angles,
+                ("mirror", if self.inner.mirror { "True" } else { "False" }.to_owned()),
+            ],
+        )
+    }
+}
+
+/// Ground vias along both sides of each trace channel in the pour, tying it to the planes.
+#[pyclass(name = "StitchingFence", module = "em_lab.via_3d", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyStitchingFence {
+    inner: StitchingFence,
+}
+
+fn changed_fence(
+    mut inner: StitchingFence,
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyStitchingFence> {
+    let by_wavelength = given(fields, "per_wavelength")? || given(fields, "freq_hz")?;
+    if given(fields, "pitch_m")? && by_wavelength {
+        return Err(PyTypeError::new_err(format!(
+            "{function}() takes pitch_m, or per_wavelength and freq_hz, not both"
+        )));
+    }
+    let (mut k, mut f) = match inner.pitch {
+        FencePitch::PerWavelength { per_wavelength, freq_hz } => (per_wavelength, freq_hz),
+        FencePitch::Fixed(_) => (FencePitch::RF_PER_WAVELENGTH, 10e9),
+    };
+    set_fields(function, fields, |name, value| {
+        match name {
+            "pitch_m" => inner.pitch = FencePitch::Fixed(value.extract()?),
+            "per_wavelength" => k = value.extract()?,
+            "freq_hz" => f = value.extract()?,
+            "edge_offset_m" => inner.edge_offset_m = value.extract()?,
+            "via" => inner.via = value.extract::<PyGroundVia>()?.inner,
+            "snapped" => {
+                inner.meshing = if value.extract()? {
+                    FenceMeshing::Snapped
+                } else {
+                    FenceMeshing::Exact
+                }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    if by_wavelength {
+        inner.pitch = FencePitch::PerWavelength { per_wavelength: k, freq_hz: f };
+    }
+    Ok(PyStitchingFence { inner })
+}
+
+#[pymethods]
+impl PyStitchingFence {
+    /// Each row starts at its port and steps towards the via, stopping at the via's clearances.
+    ///
+    /// - The centre-to-centre pitch is `pitch_m`, or (the default) at most `λ / per_wavelength`
+    ///   at `freq_hz` in the most permittive dielectric the fence passes: 20 for an RF fence, 8
+    ///   to 10 for edge and EMI fencing.
+    /// - `edge_offset_m` is from the pour's edge to the vias' edges.
+    /// - `snapped` puts the vias on grid lines the board already needs, so the fence adds no
+    ///   cells, at the cost of uneven spacing.
+    ///
+    /// The default is square through-hole vias 0.3 mm across at λ/20 for 10 GHz.
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_fence(StitchingFence::default(), "StitchingFence", fields)
+    }
+
+    /// A copy with the given fields changed.
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_fence(self.inner, "replace", changes)
+    }
+
+    /// The fixed pitch, or `None` when it follows the wavelength.
+    #[getter]
+    fn pitch_m(&self) -> Option<f64> {
+        match self.inner.pitch {
+            FencePitch::Fixed(p) => Some(p),
+            FencePitch::PerWavelength { .. } => None,
+        }
+    }
+
+    #[getter]
+    fn per_wavelength(&self) -> Option<f64> {
+        match self.inner.pitch {
+            FencePitch::PerWavelength { per_wavelength, .. } => Some(per_wavelength),
+            FencePitch::Fixed(_) => None,
+        }
+    }
+
+    #[getter]
+    fn freq_hz(&self) -> Option<f64> {
+        match self.inner.pitch {
+            FencePitch::PerWavelength { freq_hz, .. } => Some(freq_hz),
+            FencePitch::Fixed(_) => None,
+        }
+    }
+
+    #[getter]
+    fn edge_offset_m(&self) -> f64 {
+        self.inner.edge_offset_m
+    }
+
+    #[getter]
+    fn via(&self) -> PyGroundVia {
+        PyGroundVia { inner: self.inner.via }
+    }
+
+    #[getter]
+    fn snapped(&self) -> bool {
+        self.inner.meshing == FenceMeshing::Snapped
+    }
+
+    fn __repr__(&self) -> String {
+        let pitch = match self.inner.pitch {
+            FencePitch::Fixed(p) => format!("pitch_m={}", float_repr(p)),
+            FencePitch::PerWavelength { per_wavelength, freq_hz } => format!(
+                "per_wavelength={}, freq_hz={}",
+                float_repr(per_wavelength),
+                float_repr(freq_hz)
+            ),
+        };
+        format!(
+            "StitchingFence({pitch}, edge_offset_m={}, via={}, snapped={})",
+            float_repr(self.inner.edge_offset_m),
+            self.via().__repr__(),
+            if self.snapped() { "True" } else { "False" }
+        )
+    }
+}
+
+/// Ground copper flooding the signal layers round the traces and pads (grounded coplanar).
+#[pyclass(name = "CoplanarPour", module = "em_lab.via_3d", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyCoplanarPour {
+    inner: CoplanarPour,
+}
+
+fn changed_pour(
+    mut inner: CoplanarPour,
+    function: &str,
+    fields: Option<&Bound<'_, PyDict>>,
+) -> PyResult<PyCoplanarPour> {
+    set_fields(function, fields, |name, value| {
+        match name {
+            "trace_gap_m" => inner.trace_gap_m = value.extract()?,
+            "pad_gap_m" => inner.pad_gap_m = value.extract()?,
+            "all_signal_layers" => inner.all_signal_layers = value.extract()?,
+            "fence" => {
+                inner.fence = value.extract::<Option<PyStitchingFence>>()?.map(|f| f.inner);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    })?;
+    Ok(PyCoplanarPour { inner })
+}
+
+#[pymethods]
+impl PyCoplanarPour {
+    /// `trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour, and
+    /// `pad_gap_m` from a pad's. Only the entry and exit layers are poured unless
+    /// `all_signal_layers`. `fence` stitches it to the planes; without one, only return vias
+    /// that reach the poured layers tie it down.
+    #[new]
+    #[pyo3(signature = (**fields))]
+    fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_pour(CoplanarPour::default(), "CoplanarPour", fields)
+    }
+
+    /// A copy with the given fields changed.
+    #[pyo3(signature = (**changes))]
+    fn replace(&self, changes: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
+        changed_pour(self.inner, "replace", changes)
+    }
+
+    #[getter]
+    fn trace_gap_m(&self) -> f64 {
+        self.inner.trace_gap_m
+    }
+
+    #[getter]
+    fn pad_gap_m(&self) -> f64 {
+        self.inner.pad_gap_m
+    }
+
+    #[getter]
+    fn all_signal_layers(&self) -> bool {
+        self.inner.all_signal_layers
+    }
+
+    #[getter]
+    fn fence(&self) -> Option<PyStitchingFence> {
+        self.inner.fence.map(|inner| PyStitchingFence { inner })
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "CoplanarPour",
+            &[
+                ("trace_gap_m", float_repr(self.inner.trace_gap_m)),
+                ("pad_gap_m", float_repr(self.inner.pad_gap_m)),
+                (
+                    "all_signal_layers",
+                    if self.inner.all_signal_layers { "True" } else { "False" }.to_owned(),
+                ),
+                (
+                    "fence",
+                    self.fence().map_or_else(|| "None".to_owned(), |f| f.__repr__()),
+                ),
+            ],
+        )
+    }
+}
+
+/// Drilling out the barrel past a feed layer from one face of the board, to shorten its stub.
+#[pyclass(name = "Backdrill", module = "em_lab.via_3d", frozen, eq, from_py_object)]
+#[derive(Clone, PartialEq)]
+pub struct PyBackdrill {
+    inner: Backdrill,
+}
+
+#[pymethods]
+impl PyBackdrill {
+    /// `residual_stub_m` of barrel is left past the feed layer, so the drill never cuts into it.
+    /// The drill is `diameter_oversize_m` wider than the plated hole. The default is a common fab
+    /// spec: 0.15 mm left, 0.2 mm over.
+    #[new]
+    #[pyo3(signature = (residual_stub_m = Backdrill::default().residual_stub_m, diameter_oversize_m = Backdrill::default().diameter_oversize_m))]
+    fn new(residual_stub_m: f64, diameter_oversize_m: f64) -> Self {
+        Self {
+            inner: Backdrill { residual_stub_m, diameter_oversize_m },
+        }
+    }
+
+    #[getter]
+    fn residual_stub_m(&self) -> f64 {
+        self.inner.residual_stub_m
+    }
+
+    #[getter]
+    fn diameter_oversize_m(&self) -> f64 {
+        self.inner.diameter_oversize_m
+    }
+
+    fn __repr__(&self) -> String {
+        class_repr(
+            "Backdrill",
+            &[
+                ("residual_stub_m", float_repr(self.inner.residual_stub_m)),
+                ("diameter_oversize_m", float_repr(self.inner.diameter_oversize_m)),
+            ],
+        )
+    }
+}
+
+/// A feed line from the 2D field solver.
+#[pyclass(name = "FeedSolution", module = "em_lab.via_3d", frozen, get_all)]
+pub struct PyFeedSolution {
+    /// Trace width: solved for `trace_z0_ohms`, or as set.
+    width_m: f64,
+    /// `Z0`, or `Z_diff` for a pair.
+    z_ohms: f64,
+    /// Effective permittivity (of the odd mode for a pair).
+    eps_eff: f64,
+}
+
+#[pymethods]
+impl PyFeedSolution {
+    fn __repr__(&self) -> String {
+        class_repr(
+            "FeedSolution",
+            &[
+                ("width_m", float_repr(self.width_m)),
+                ("z_ohms", float_repr(self.z_ohms)),
+                ("eps_eff", float_repr(self.eps_eff)),
+            ],
+        )
+    }
+}
+
+/// A via stub: barrel past a feed layer that rings at its quarter wavelength.
+#[pyclass(name = "ViaStub", module = "em_lab.via_3d", frozen, get_all)]
+pub struct PyViaStub {
+    /// `"top"` or `"bottom"`: the face of the board the stub runs towards.
+    side: &'static str,
+    length_m: f64,
+    /// Thickness-weighted permittivity of the dielectrics the stub runs through.
+    epsilon_r_eff: f64,
+    /// First quarter-wave resonance, where the stub notches S21. The pads pull the real notch
+    /// somewhat lower.
+    quarter_wave_hz: f64,
+}
+
+#[pymethods]
+impl PyViaStub {
+    fn __repr__(&self) -> String {
+        format!(
+            "ViaStub(side='{}', length_m={}, quarter_wave_hz={})",
+            self.side,
+            float_repr(self.length_m),
+            float_repr(self.quarter_wave_hz)
         )
     }
 }
@@ -172,9 +556,9 @@ enum CoreAnalytics {
     Pair(PyDiffCoaxAnalytics),
 }
 
-/// A via or differential via pair from a microstrip on the top signal layer to one on the bottom
-/// signal layer, through at least two planes. Immutable, and always valid: an impossible geometry
-/// raises `ValueError` when it is made.
+/// A via or differential via pair from a trace on one signal layer to a trace on another, through
+/// at least two planes, with its drill span, backdrilling, ground pour and return vias. Immutable,
+/// and always valid: an impossible geometry raises `ValueError` when it is made.
 #[pyclass(
     name = "ViaConfig",
     module = "em_lab.via_3d",
@@ -219,10 +603,19 @@ fn changed(
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
             "pad_thickness_m" => c.pad_thickness_m = value.extract()?,
             "antipad_radius_m" => c.antipad_radius_m = value.extract()?,
-            "stitching" => {
-                c.return_vias = value
-                    .extract::<Option<PyStitchingCage>>()?
-                    .map(|s| s.inner.to_ring(c));
+            "entry_layer" => c.entry_layer = value.extract()?,
+            "exit_layer" => c.exit_layer = value.extract()?,
+            "drill" => c.drill = span_from_py(value.extract()?),
+            "backdrill_top" => {
+                c.backdrill_top = value.extract::<Option<PyBackdrill>>()?.map(|b| b.inner);
+            }
+            "backdrill_bottom" => {
+                c.backdrill_bottom = value.extract::<Option<PyBackdrill>>()?.map(|b| b.inner);
+            }
+            "non_functional_pads" => c.non_functional_pads = value.extract()?,
+            "pour" => c.pour = value.extract::<Option<PyCoplanarPour>>()?.map(|p| p.inner),
+            "return_vias" => {
+                c.return_vias = value.extract::<Option<PyReturnViaRing>>()?.map(|r| r.inner);
             }
             "port_ohms" => c.port_ohms = value.extract()?,
             "trace_width_m" => c.trace_width = TraceWidth::FixedM(value.extract()?),
@@ -256,6 +649,17 @@ fn changed(
     Ok(config.into())
 }
 
+impl PyViaConfig {
+    /// Solves the feed widths for `trace_z0_ohms` first, so what depends on them (where the
+    /// return vias and the fence go, the TDR path, the scene) is what the simulation gets.
+    fn sized(&self, py: Python<'_>) -> PyResult<&ViaConfig> {
+        if let TraceWidth::AutoTargetOhms(_) = self.inner.trace_width {
+            py.detach(|| self.inner.solve_feeds_2d()).map_err(value_err)?;
+        }
+        Ok(&self.inner)
+    }
+}
+
 #[pymethods]
 impl PyViaConfig {
     #[new]
@@ -270,32 +674,60 @@ impl PyViaConfig {
         changed(self.inner.clone(), "replace", changes)
     }
 
-    /// A single via in a ring of eight ground vias.
+    /// A single through via between top and bottom microstrips, in an even ring of eight return
+    /// vias buried between the inner planes: the validation case, whose core matches the 2D
+    /// solve.
     #[staticmethod]
     fn coax_4layer() -> Self {
         ViaConfig::coax_4layer_default().into()
     }
 
-    /// A single via without ground vias.
+    /// What a cheap fab can build on the same board, through-hole drills only: six return vias
+    /// placed clear of the traces, ground pour on both signal layers and an RF stitching fence.
+    #[staticmethod]
+    fn through_hole_4layer() -> Self {
+        ViaConfig::through_hole_4layer_default().into()
+    }
+
+    /// A single via without return vias.
     #[staticmethod]
     fn unstitched_4layer() -> Self {
         ViaConfig::unstitched_4layer_default().into()
     }
 
-    /// A pair between 100 ohm traces, with two arcs of four ground vias.
+    /// A pair between 100 ohm traces, with four buried return vias round each barrel's outer
+    /// side.
     #[staticmethod]
     fn diff_coax_4layer() -> Self {
         ViaConfig::diff_coax_4layer_default().into()
     }
 
-    /// Every preset above.
+    /// A 2 mm, 6-layer board with a through via from the top microstrip to an L3 stripline,
+    /// leaving 1.6 mm of stub below it that notches S21 near 22 GHz.
     #[staticmethod]
-    fn presets() -> Vec<Self> {
-        vec![
-            Self::coax_4layer(),
-            Self::unstitched_4layer(),
-            Self::diff_coax_4layer(),
-        ]
+    fn stub_6layer() -> Self {
+        ViaConfig::stub_6layer_default().into()
+    }
+
+    /// `stub_6layer` backdrilled from the bottom, leaving 0.15 mm of stub.
+    #[staticmethod]
+    fn backdrilled_6layer() -> Self {
+        ViaConfig::backdrilled_6layer_default().into()
+    }
+
+    /// `stub_6layer` with a blind via from L1 to L3: no stub.
+    #[staticmethod]
+    fn blind_6layer() -> Self {
+        ViaConfig::blind_6layer_default().into()
+    }
+
+    /// Every preset, by name, in the order the via designer page lists them.
+    #[staticmethod]
+    fn presets() -> Vec<(&'static str, Self)> {
+        ViaConfig::presets()
+            .into_iter()
+            .map(|(name, config)| (name, config.into()))
+            .collect()
     }
 
     #[getter]
@@ -337,11 +769,62 @@ impl PyViaConfig {
         self.inner.antipad_radius_m
     }
 
+    /// Copper layer of the entry trace (port 1), counted from 0 at the top.
     #[getter]
-    fn stitching(&self) -> Option<PyStitchingCage> {
-        self.inner.return_vias.as_ref().map(|ring| PyStitchingCage {
-            inner: StitchingCage::from_ring(ring),
-        })
+    fn entry_layer(&self) -> usize {
+        self.inner.entry_layer
+    }
+
+    /// Copper layer of the exit trace (port 2), counted from 0 at the top.
+    #[getter]
+    fn exit_layer(&self) -> usize {
+        self.inner.exit_layer
+    }
+
+    /// The signal via's drill span: `None` through the board, or the `(top, bottom)` copper
+    /// layers it joins.
+    #[getter]
+    fn drill(&self) -> Option<(usize, usize)> {
+        span_to_py(self.inner.drill)
+    }
+
+    #[getter]
+    fn backdrill_top(&self) -> Option<PyBackdrill> {
+        self.inner.backdrill_top.map(|inner| PyBackdrill { inner })
+    }
+
+    #[getter]
+    fn backdrill_bottom(&self) -> Option<PyBackdrill> {
+        self.inner.backdrill_bottom.map(|inner| PyBackdrill { inner })
+    }
+
+    /// Whether the barrel keeps pads on the signal layers it crosses without connecting.
+    #[getter]
+    fn non_functional_pads(&self) -> bool {
+        self.inner.non_functional_pads
+    }
+
+    #[getter]
+    fn pour(&self) -> Option<PyCoplanarPour> {
+        self.inner.pour.map(|inner| PyCoplanarPour { inner })
+    }
+
+    #[getter]
+    fn return_vias(&self) -> Option<PyReturnViaRing> {
+        self.inner
+            .return_vias
+            .clone()
+            .map(|inner| PyReturnViaRing { inner })
+    }
+
+    /// `"through"`, `"blind"` or `"buried"`: how the drill sits in the board.
+    #[getter]
+    fn via_kind(&self) -> &'static str {
+        match self.inner.via_kind() {
+            via_3d::ViaKind::Through => "through",
+            via_3d::ViaKind::Blind => "blind",
+            via_3d::ViaKind::Buried => "buried",
+        }
     }
 
     /// Reference impedance of the ports: differential for a pair.
@@ -350,14 +833,16 @@ impl PyViaConfig {
         self.inner.port_ohms
     }
 
-    /// Width of the traces, also when it comes from `trace_z0_ohms`.
+    /// Width of the entry trace as simulated: set, or solved for `trace_z0_ohms` with the 2D field
+    /// solver (see `feed_solution`). The first call for a design can take a few seconds.
+    /// Releases the GIL.
     #[getter]
-    fn trace_width_m(&self) -> PyResult<f64> {
-        self.inner.resolved_trace_width_m().map_err(value_err)
+    fn trace_width_m(&self, py: Python<'_>) -> PyResult<f64> {
+        self.feed_solution(py, "entry").map(|s| s.width_m)
     }
 
-    /// The analytical impedance the traces' width is chosen for (differential for a pair), or
-    /// `None` if the width is fixed.
+    /// The impedance the traces' width is solved for (differential for a pair), or `None` if the
+    /// width is fixed.
     #[getter]
     fn trace_z0_ohms(&self) -> Option<f64> {
         match self.inner.trace_width {
@@ -434,17 +919,69 @@ impl PyViaConfig {
         self.inner.barrel_centres()
     }
 
-    /// Centre of each ground via.
-    fn stitching_rod_positions(&self) -> Vec<(f64, f64)> {
-        self.inner.return_via_positions()
+    /// Centre of each return via. Solves the feed widths first (see `feed_solution`), as
+    /// automatic placement keeps clear of the traces.
+    fn return_via_positions(&self, py: Python<'_>) -> PyResult<Vec<(f64, f64)>> {
+        Ok(self.sized(py)?.return_via_positions())
     }
 
-    /// The textbook formula for the top trace or pair.
-    fn feed_analytics(&self) -> PyResult<FeedAnalytics> {
-        match self.inner.coupled_microstrip_analytics() {
+    /// Where the return vias sit round the `+` barrel, anticlockwise from `+x` (degrees): the
+    /// angles given, or where automatic placement put them. Solves the feed widths first.
+    fn return_via_angles_deg(&self, py: Python<'_>) -> PyResult<Vec<f64>> {
+        self.sized(py)?.return_via_angles_deg().map_err(value_err)
+    }
+
+    /// Centre of each stitching fence via, in the order of its rows. Solves the feed widths
+    /// first, as the rows run beside the traces.
+    fn fence_positions(&self, py: Python<'_>) -> PyResult<Vec<(f64, f64)>> {
+        Ok(self.sized(py)?.fence_positions())
+    }
+
+    /// The fence's centre-to-centre pitch, or `None` without a fence.
+    fn fence_pitch_m(&self) -> PyResult<Option<f64>> {
+        let layout = self.inner.fence_layout().map_err(value_err)?;
+        Ok(layout.map(|l| l.pitch_m))
+    }
+
+    /// The stubs the barrel leaves past the feed layers.
+    fn stubs(&self) -> Vec<PyViaStub> {
+        self.inner
+            .stubs()
+            .into_iter()
+            .map(|s| PyViaStub {
+                side: match s.side {
+                    BoardSide::Top => "top",
+                    BoardSide::Bottom => "bottom",
+                },
+                length_m: s.length_m,
+                epsilon_r_eff: s.epsilon_r_eff,
+                quarter_wave_hz: s.quarter_wave_hz,
+            })
+            .collect()
+    }
+
+    /// The feed trace at `end` (`"entry"` or `"exit"`) from the 2D field solver: its own cross-
+    /// section, with the pour as coplanar ground where that layer is poured. Kept once solved, so
+    /// only the first call for a design takes time. Releases the GIL.
+    #[pyo3(signature = (end = "entry"))]
+    fn feed_solution(&self, py: Python<'_>, end: &str) -> PyResult<PyFeedSolution> {
+        let end = end_from_py(end)?;
+        let s = py.detach(|| self.inner.solve_feed_2d(end)).map_err(value_err)?;
+        Ok(PyFeedSolution {
+            width_m: s.width_m,
+            z_ohms: s.z_ohms,
+            eps_eff: s.eps_eff,
+        })
+    }
+
+    /// The textbook formula for the top trace or pair at the width simulated (see
+    /// `feed_solution`). It ignores the pour, so it can differ from `feed_solution` by a few
+    /// ohms.
+    fn feed_analytics(&self, py: Python<'_>) -> PyResult<FeedAnalytics> {
+        let config = self.sized(py)?;
+        match config.coupled_microstrip_analytics() {
             Some(pair) => pair.map(|a| FeedAnalytics::Pair(a.into())),
-            None => self
-                .inner
+            None => config
                 .microstrip_analytics()
                 .map(|a| FeedAnalytics::Single(a.into())),
         }
@@ -468,10 +1005,10 @@ impl PyViaConfig {
         analytics.transpose().map_err(value_err)
     }
 
-    /// The path from port 1 to port 2, with analytical velocities, for
-    /// `em_lab.rf_math.tdr_profile`.
-    fn tdr_path(&self) -> PyResult<Vec<PyTdrSection>> {
-        let path = self.inner.tdr_path().map_err(value_err)?;
+    /// The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
+    /// `feed_solution`), for `em_lab.rf_math.tdr_profile`.
+    fn tdr_path(&self, py: Python<'_>) -> PyResult<Vec<PyTdrSection>> {
+        let path = self.sized(py)?.tdr_path().map_err(value_err)?;
         Ok(path
             .into_iter()
             .map(|inner| PyTdrSection { inner })
@@ -481,7 +1018,7 @@ impl PyViaConfig {
     /// The board, with lumped ports `port1` and `port2` (or `port1_p`, `port1_n`, ... for a pair).
     /// The traces run along x, and the bottom trace is at `z = 0`.
     fn build(&self) -> PyResult<PyContinuousScene> {
-        self.inner
+        Python::attach(|py| self.sized(py).cloned())?
             .build()
             .map(|inner| PyContinuousScene { inner })
             .map_err(value_err)
@@ -489,7 +1026,7 @@ impl PyViaConfig {
 
     /// The mesher that `mesh` and `simulate` use.
     fn mesher(&self) -> PyResult<PyMesher> {
-        self.inner
+        Python::attach(|py| self.sized(py).cloned())?
             .mesher()
             .map(|inner| PyMesher { inner })
             .map_err(value_err)
@@ -518,10 +1055,17 @@ impl PyViaConfig {
                 ("barrel_radius_m", float_repr(self.inner.barrel_radius_m)),
                 ("pad_diameter_m", float_repr(self.inner.pad_diameter_m)),
                 ("antipad_radius_m", float_repr(self.inner.antipad_radius_m)),
+                ("entry_layer", self.inner.entry_layer.to_string()),
+                ("exit_layer", self.inner.exit_layer.to_string()),
+                ("drill", span_repr(self.inner.drill)),
                 (
-                    "stitching",
-                    self.stitching()
+                    "return_vias",
+                    self.return_vias()
                         .map_or_else(|| "None".to_owned(), |s| s.__repr__()),
+                ),
+                (
+                    "pour",
+                    self.pour().map_or_else(|| "None".to_owned(), |s| s.__repr__()),
                 ),
                 width,
                 ("resolution_m", float_repr(self.inner.resolution_m)),
@@ -646,7 +1190,13 @@ impl PyViaResults {
 }
 
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
-    m.add_class::<PyStitchingCage>()?;
+    m.add_class::<PyGroundVia>()?;
+    m.add_class::<PyReturnViaRing>()?;
+    m.add_class::<PyStitchingFence>()?;
+    m.add_class::<PyCoplanarPour>()?;
+    m.add_class::<PyBackdrill>()?;
+    m.add_class::<PyFeedSolution>()?;
+    m.add_class::<PyViaStub>()?;
     m.add_class::<PyViaConfig>()?;
     m.add_class::<PyViaSimulation>()?;
     m.add_class::<PyViaResults>()?;

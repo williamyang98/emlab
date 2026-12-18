@@ -628,7 +628,7 @@ impl Via3dDriver {
             (None, _) => self.feed_wanted = None,
             (Some((end, key)), None) => {
                 let since = match &self.feed_wanted {
-                    Some((k, t)) if k == key => *t,
+                    Some((k, t)) if k == key || k.is_empty() => *t,
                     _ => {
                         self.feed_wanted = Some((key.clone(), now));
                         now
@@ -648,7 +648,9 @@ impl Via3dDriver {
             let repaint = ctx.clone();
             if sizing.poll(move || repaint.request_repaint()).is_some() {
                 self.feed_sizing = None;
-                self.feed_wanted = None;
+                // The other feed, if it still needs solving, starts at once: the design has
+                // already held still.
+                self.feed_wanted = Some((String::new(), f64::NEG_INFINITY));
                 // The width changed under the design: the search's 2D estimate follows it.
                 self.search.sync_with_config(&self.draft_config);
                 ctx.request_repaint();
@@ -701,6 +703,37 @@ impl Via3dDriver {
                                 }
                             },
                         );
+                        ui.add_space(4.0);
+
+                        // Preset picker: shows which preset the design still matches, if any.
+                        let presets = ViaConfig::presets();
+                        let res = self.draft_config.resolution_m;
+                        let current = presets.iter().position(|(_, p)| {
+                            ViaConfig { resolution_m: res, ..p.clone() } == self.draft_config
+                        });
+                        let mut picked = current;
+                        egui::ComboBox::from_id_salt("via_3d:preset")
+                            .width(ui.available_width())
+                            .selected_text(match current {
+                                Some(i) => presets[i].0,
+                                None => "Custom design",
+                            })
+                            .show_ui(ui, |ui| {
+                                for (i, (name, _)) in presets.iter().enumerate() {
+                                    ui.selectable_value(&mut picked, Some(i), *name);
+                                }
+                            })
+                            .response
+                            .on_hover_text("Start from a preset. The cell size is kept.");
+                        if picked != current
+                            && let Some(next) =
+                                picked.and_then(|i| ViaConfig::preset_at_resolution(i, res))
+                        {
+                            self.search.form.target_value = next.port_ohms;
+                            self.draft_config = next;
+                            self.selected_layer = None;
+                            self.search.sync_with_config(&self.draft_config);
+                        }
                         ui.add_space(4.0);
 
                         // Single-ended / Differential selector
@@ -1012,7 +1045,7 @@ impl Via3dDriver {
                                         }
                                     }
 
-                                    // --- RIGHT SUB-COLUMN: Via Pitch (diff), Barrel, Pad, Antipad, Stitching Cage ---
+                                    // --- RIGHT SUB-COLUMN: Via Pitch (diff), Barrel, Pad, Antipad, Return Vias ---
                                     {
                                         let ui = &mut cols[1];
                                         if let ViaTopology::Differential { via_pitch_m, .. } =
@@ -1147,12 +1180,12 @@ impl Via3dDriver {
                                                 self.unit,
                                                 0.3e-3..=3.0e-3,
                                                 active_search_param
-                                                    == Some(ViaSearchParam::CageRadius),
+                                                    == Some(ViaSearchParam::RingRadius),
                                                 !is_searching,
                                             );
                                             if rc_search {
                                                 pending_search_param =
-                                                    Some(ViaSearchParam::CageRadius);
+                                                    Some(ViaSearchParam::RingRadius);
                                             }
                                             ui.add_space(6.0);
 
@@ -1170,12 +1203,12 @@ impl Via3dDriver {
                                                 self.unit,
                                                 0.05e-3..=0.5e-3,
                                                 active_search_param
-                                                    == Some(ViaSearchParam::RodRadius),
+                                                    == Some(ViaSearchParam::ReturnViaRadius),
                                                 !is_searching,
                                             );
                                             if rr_search {
                                                 pending_search_param =
-                                                    Some(ViaSearchParam::RodRadius);
+                                                    Some(ViaSearchParam::ReturnViaRadius);
                                             }
                                             ui.add_space(6.0);
                                         }
@@ -1557,12 +1590,10 @@ impl Via3dDriver {
         if let Some(pour) = cfg.pour {
             geometry.push((
                 "Ground Pour".to_owned(),
-                format!(
-                    "gap {} · {}",
-                    self.unit.format(pour.trace_gap_m),
-                    match (pour.fence, cfg.fence_layout()) {
+                // Short enough for the readout column; the gaps are in the pour's settings.
+                match (pour.fence, cfg.fence_layout()) {
                         (Some(_), Ok(Some(l))) if l.vias().count() > 0 => format!(
-                            "{} fence vias, {} pitch",
+                            "{} fence vias at {}",
                             l.vias().count(),
                             self.unit.format(l.pitch_m)
                         ),
@@ -1576,8 +1607,7 @@ impl Via3dDriver {
                             "tied by the return vias".to_owned()
                         }
                         (None, _) => "floating".to_owned(),
-                    }
-                ),
+                    },
             ));
         }
         for stub in cfg.stubs() {

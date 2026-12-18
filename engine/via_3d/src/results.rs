@@ -75,7 +75,7 @@ pub struct ViaImpedanceResult {
     pub median_z0_ohms: Option<f64>,
     /// Analytical 2D quasi-static cross-section impedance (ohms), when available.
     pub theory_2d_ohms: Option<f64>,
-    /// Analytical closed-form cage impedance (ohms), when available.
+    /// Analytical closed-form impedance of an even return via ring (ohms), when available.
     pub theory_closed_form_ohms: Option<f64>,
     /// Core parallel-plate cutoff frequency (Hz).
     pub core_cutoff_hz: f64,

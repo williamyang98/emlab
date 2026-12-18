@@ -5,7 +5,7 @@
 //!
 //! - **Microstrips** (trace width or gap) are read from the middle of the entry line, which the via
 //!   cannot influence. Every run rescales the analytical line model by measured / predicted.
-//! - **Via body** (cage radius or pitch, antipad, optionally pad) is fitted by bounded
+//! - **Via body** (ring radius or pitch, antipad, optionally pad) is fitted by bounded
 //!   Gauss–Newton on `Z(t) - Z_target` across the via. The transitions are shorter than the TDR
 //!   edge, so they overlap the core in time and are only separable through the curve's shape.
 //!
@@ -36,7 +36,7 @@ const MAX_STEP: f64 = 0.25;
 /// Steps below this relative size are within remeshing noise and end the optimisation.
 const MIN_STEP: f64 = 0.015;
 /// Levenberg damping relative to the most sensitive parameter: holds back trades between
-/// parameters that do nearly the same thing (pitch and cage, pad and antipad).
+/// parameters that do nearly the same thing (pitch and ring, pad and antipad).
 const DAMPING: f64 = 0.03;
 /// Relative score improvement below which a refinement counts as stalled.
 const MIN_GAIN: f64 = 0.05;
@@ -80,12 +80,12 @@ impl ViaOptimiseSpec {
     /// Via body parameters of `config` that can be fitted, with whether each is tuned by default.
     ///
     /// The pad defaults to fixed because it trades off one-for-one against the antipad. A pair
-    /// tunes both pitch and cage: either one alone stops raising the core once it outgrows the
+    /// tunes both pitch and ring: either one alone stops raising the core once it outgrows the
     /// other.
     pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
         let mut out = Vec::new();
         if config.return_vias.is_some() {
-            out.push((ViaSearchParam::CageRadius, true));
+            out.push((ViaSearchParam::RingRadius, true));
         }
         if config.is_differential() {
             out.push((ViaSearchParam::ViaPitch, true));
@@ -138,12 +138,12 @@ fn joint_bounds(param: ViaSearchParam, config: &ViaConfig, body: &[ViaSearchPara
     let mut c = config.clone();
     let tuned = |p| body.contains(&p);
     match param {
-        ViaSearchParam::CageRadius if tuned(ViaSearchParam::AntipadRadius) => {
+        ViaSearchParam::RingRadius if tuned(ViaSearchParam::AntipadRadius) => {
             c.antipad_radius_m = config.param_bounds(ViaSearchParam::AntipadRadius).0;
         }
-        ViaSearchParam::AntipadRadius if tuned(ViaSearchParam::CageRadius) => {
-            let hi = config.param_bounds(ViaSearchParam::CageRadius).1;
-            c.set_param(ViaSearchParam::CageRadius, hi);
+        ViaSearchParam::AntipadRadius if tuned(ViaSearchParam::RingRadius) => {
+            let hi = config.param_bounds(ViaSearchParam::RingRadius).1;
+            c.set_param(ViaSearchParam::RingRadius, hi);
         }
         ViaSearchParam::PadDiameter if tuned(ViaSearchParam::AntipadRadius) => {
             c.antipad_radius_m = joint_bounds(ViaSearchParam::AntipadRadius, config, body).1;
@@ -171,7 +171,7 @@ impl ViaOptimiseStage {
         match self {
             Self::Original => "Original",
             Self::WarmStart => "Warm start",
-            Self::Probe(ViaSearchParam::CageRadius) => "Probe cage",
+            Self::Probe(ViaSearchParam::RingRadius) => "Probe ring",
             Self::Probe(ViaSearchParam::ViaPitch) => "Probe pitch",
             Self::Probe(ViaSearchParam::AntipadRadius) => "Probe antipad",
             Self::Probe(ViaSearchParam::PadDiameter) => "Probe pad",
@@ -1003,7 +1003,7 @@ impl ViaOptimiser {
             .filter(|&i| {
                 matches!(
                     self.spec.body[i].param,
-                    ViaSearchParam::CageRadius | ViaSearchParam::ViaPitch
+                    ViaSearchParam::RingRadius | ViaSearchParam::ViaPitch
                 )
             })
             .collect()
@@ -1025,7 +1025,7 @@ impl ViaOptimiser {
     }
 
     /// Common factor on all tuned core parameters for which the 2D core model gives `z_ohms`.
-    /// Scaling pitch and cage together keeps the rod layout and, unlike either alone, keeps
+    /// Scaling pitch and ring together keeps the return via layout and, unlike either alone, keeps
     /// raising the impedance.
     fn solve_core_scale(&self, config: &ViaConfig, z_ohms: f64) -> Option<f64> {
         let core = self.core_params();
@@ -1167,7 +1167,7 @@ mod tests {
     }
 
     #[test]
-    fn differential_preset_opens_pitch_and_cage_together() {
+    fn differential_preset_opens_pitch_and_ring_together() {
         let config = ViaConfig::diff_coax_4layer(0.1e-3);
         let opt = run_fake(&config, spec_for(&config));
         let [original, warm] = [0, 1].map(|i| &opt.points()[i]);
@@ -1189,7 +1189,7 @@ mod tests {
         if let crate::ViaTopology::Differential { via_pitch_m, .. } = &mut config.topology {
             *via_pitch_m = 1.5e-3;
         }
-        let body = [ViaSearchParam::CageRadius, ViaSearchParam::AntipadRadius];
+        let body = [ViaSearchParam::RingRadius, ViaSearchParam::AntipadRadius];
         for feed in ViaOptimiseSpec::feed_params(&config) {
             let mut spec = ViaOptimiseSpec::new(&config, 100.0, Some(feed), &body);
             spec.confirm_resolution_m = None;

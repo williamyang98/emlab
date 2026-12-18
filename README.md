@@ -71,11 +71,11 @@ from em_lab import gpu, via_3d
 via = via_3d.ViaConfig.coax_4layer().replace(resolution_m=0.1e-3)
 for region in via_3d.simulate(gpu.GpuContext(), via).tdr.regions:
     print(f"{region.name}: {region.mean_ohms:.1f} ohm")
-# Entry microstrip: 49.1 ohm
-# Top transition: 45.9 ohm
+# Entry trace: 49.1 ohm
+# Entry transition: 45.8 ohm
 # Via core: 44.4 ohm
-# Bottom transition: 44.3 ohm
-# Exit microstrip: 49.0 ohm
+# Exit transition: 44.3 ohm
+# Exit trace: 49.0 ohm
 ```
 
 [The guide](web_app/docs/python/index.md) covers installing it, the other designs, and simulating a
@@ -96,7 +96,7 @@ checked against an independent reference:
 | Phased arrays | Four 1D patch strips (broadside, steered, binomial, grating lobe) and two 2D 4×4 patch arrays (broadside, steered) | Balanis array factor × element pattern |
 | Antennas | 10 GHz inset-fed patch, half-wave slot | Balanis resonance model, Babinet's principle |
 | Mesh convergence | One line on five meshes | Grading leaves Z0 unchanged; refinement converges |
-| Coaxial via | L1-to-L4 via caged by stitching vias, on four meshes, with a TDR trace | 2D quasi-static solve of the cage; Hammerstad-Jensen |
+| Coaxial via | L1-to-L4 via in a ring of buried return vias, on four meshes, with a TDR trace | 2D quasi-static solve of the ring; Hammerstad-Jensen |
 
 The solver's update equations are derived and checked symbolically in SymPy (`proofs/`), and the
 equation numbers in the code, shaders and documentation are cross-checked against them.

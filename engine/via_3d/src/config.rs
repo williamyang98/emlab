@@ -696,6 +696,46 @@ impl ViaConfig {
         Self::coax_4layer(Self::SWEEP_M[2])
     }
 
+    /// What a cheap fab can build on the same 4-layer board: plain through-hole drills only. Six
+    /// return vias placed round the barrel clear of the traces, ground pour on both signal
+    /// layers, and an RF fence (λ/20 at 10 GHz) of square vias tying the pour to the planes.
+    pub fn through_hole_4layer(resolution_m: f64) -> Self {
+        Self {
+            pour: Some(CoplanarPour {
+                fence: Some(StitchingFence::default()),
+                ..CoplanarPour::default()
+            }),
+            return_vias: Some(ReturnViaRing::default()),
+            ..Self::coax_4layer(resolution_m)
+        }
+    }
+
+    /// [`Self::through_hole_4layer`] at 0.05 mm resolution.
+    pub fn through_hole_4layer_default() -> Self {
+        Self::through_hole_4layer(Self::SWEEP_M[2])
+    }
+
+    /// Every preset with its name, in the order the page lists them.
+    pub fn presets() -> Vec<(&'static str, Self)> {
+        vec![
+            ("Buried return ring (validation)", Self::coax_4layer_default()),
+            ("Through-hole, poured and fenced", Self::through_hole_4layer_default()),
+            ("No return vias", Self::unstitched_4layer_default()),
+            ("Differential pair", Self::diff_coax_4layer_default()),
+            ("6-layer, through via with stub", Self::stub_6layer_default()),
+            ("6-layer, backdrilled", Self::backdrilled_6layer_default()),
+            ("6-layer, blind via", Self::blind_6layer_default()),
+        ]
+    }
+
+    /// The preset at `index` of [`Self::presets`] at this config's resolution, so picking a
+    /// preset keeps the mesh the user chose.
+    pub fn preset_at_resolution(index: usize, resolution_m: f64) -> Option<Self> {
+        let (_, mut preset) = Self::presets().into_iter().nth(index)?;
+        preset.resolution_m = resolution_m;
+        Some(preset)
+    }
+
     /// Preset with the same 4-layer board but no return vias round the barrel.
     pub fn unstitched_4layer_default() -> Self {
         Self {

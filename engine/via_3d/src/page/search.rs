@@ -18,11 +18,11 @@ impl SearchPage for ViaConfig {
             params.extend([ViaSearchParam::ViaPitch, ViaSearchParam::TraceGap]);
         }
         if self.return_vias.is_some() {
-            params.push(ViaSearchParam::CageRadius);
+            params.push(ViaSearchParam::RingRadius);
         }
         params.push(ViaSearchParam::BarrelRadius);
         if self.return_vias.is_some() {
-            params.push(ViaSearchParam::RodRadius);
+            params.push(ViaSearchParam::ReturnViaRadius);
         }
         params.push(ViaSearchParam::AntipadRadius);
         for (i, layer) in self.stackup.layers.iter().enumerate() {
@@ -52,7 +52,7 @@ impl SearchPage for ViaConfig {
 
     fn first_param(&self) -> ViaSearchParam {
         if self.return_vias.is_some() {
-            ViaSearchParam::CageRadius
+            ViaSearchParam::RingRadius
         } else {
             ViaSearchParam::AntipadRadius
         }

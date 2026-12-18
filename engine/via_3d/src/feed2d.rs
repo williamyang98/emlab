@@ -112,11 +112,15 @@ impl ViaConfig {
             stackup.layers.reverse();
             signal_layer_index = stackup.layers.len() - 1 - layer;
         }
+        // Names don't change the line, and without them a board's matching top and bottom feeds
+        // share one solve.
+        for (i, l) in stackup.layers.iter_mut().enumerate() {
+            l.name = format!("layer {i}");
+        }
         // Cells fine enough for the trace's height above its plane, which sets its field.
         let h = (feed.z_m - feed.ref_z_m).abs().max(10e-6);
         let base = TransmissionLine2dConfig::default();
         Ok(TransmissionLine2dConfig {
-            // No layer name, so a board's matching top and bottom feeds share one solve.
             label: "via feed".to_owned(),
             stackup,
             signal_layer_index,

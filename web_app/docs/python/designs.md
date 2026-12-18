@@ -209,7 +209,7 @@ slope taken over a tiny step can be far off.
 
 ## A via, from its TDR
 
-`via_3d` simulates a via between two traces, with its pads, antipads and ground vias. A
+`via_3d` simulates a via between two traces, with its pads, antipads and return vias. A
 [`TdrProfile`](./api/rf_math.md#tdrprofile) then gives the impedance along the path, section by
 section. This run uses very coarse cells and short traces, to finish in seconds:
 
@@ -226,11 +226,11 @@ via = via_3d.ViaConfig.coax_4layer().replace(
 results = via_3d.simulate(context, via)
 for region in results.tdr.regions:
     print(f"{region.name}: {region.mean_ohms:.0f} ohm")
-# Entry microstrip: 47 ohm
-# Top transition: 42 ohm
+# Entry trace: 47 ohm
+# Entry transition: 42 ohm
 # Via core: 42 ohm
-# Bottom transition: 41 ohm
-# Exit microstrip: 47 ohm
+# Exit transition: 41 ohm
+# Exit trace: 47 ohm
 ```
 
 Two things to check before trusting a via's numbers:
@@ -239,6 +239,39 @@ Two things to check before trusting a via's numbers:
   few percent, raise `duration_s`.
 - The pulse's rise time blurs the trace, so a section much shorter than it never shows its own
   impedance. A higher `f_max_hz` sharpens it.
+
+A via a cheap fab can build drills every hole through the board. `through_hole_4layer` places six
+return vias round the barrel clear of the traces, pours ground on both signal layers, and stitches
+the pour to the planes with a fence. The trace width is solved in 2D with the pour as coplanar
+ground:
+
+```python
+fab = via_3d.ViaConfig.through_hole_4layer()
+print([round(a) for a in fab.return_via_angles_deg()])
+# [56, 304, 90, 270, 124, 236]
+print(f"fence: {len(fab.fence_positions())} vias at {fab.fence_pitch_m() / MM:.2f} mm")
+# fence: 32 vias at 0.71 mm
+feed = fab.feed_solution()
+print(f"trace: {feed.width_m / MM:.2f} mm for {feed.z_ohms:.1f} ohm")
+# trace: 0.65 mm for 49.9 ohm
+```
+
+Change any part with `replace`: `ReturnViaRing(count=8)` or `ReturnViaRing(angles_deg=[...])` for
+the ring, `StitchingFence(per_wavelength=10, freq_hz=5e9)` or `StitchingFence(pitch_m=...)` for the
+fence, and `GroundVia(shape="square")` for vias that mesh with fewer cells. A setting that can't be
+built, such as a return via on a trace, raises `ValueError` and says which via and why.
+
+A barrel that runs past a feed layer leaves a stub, which notches S21 at its quarter wavelength.
+`stubs()` lists them, and backdrilling or a blind drill shortens them:
+
+```python
+for preset in ("stub_6layer", "backdrilled_6layer", "blind_6layer"):
+    stubs = getattr(via_3d.ViaConfig, preset)().stubs()
+    print(preset, [f"{s.length_m / MM:.2f} mm, {s.quarter_wave_hz / 1e9:.0f} GHz" for s in stubs])
+# stub_6layer ['1.60 mm, 22 GHz']
+# backdrilled_6layer ['0.15 mm, 238 GHz']
+# blind_6layer []
+```
 
 To make a TDR trace from waves you recorded yourself, use `tdr_profile` in
 [`em_lab.rf_math`](./api/rf_math.md#tdr_profile).
@@ -277,7 +310,7 @@ board_3d.add(Material.pec(), patch)
 patched = via_3d.simulate(context, via, scene=board_3d)
 before, after = (run.tdr.regions[0].min_ohms for run in (results, patched))
 print(f"entry: {before:.0f} ohm, {after:.0f} with the patch")
-# entry: 44 ohm, 33 with the patch
+# entry: 43 ohm, 33 with the patch
 ```
 
 Things to watch:

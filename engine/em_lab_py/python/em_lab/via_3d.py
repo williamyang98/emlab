@@ -5,9 +5,35 @@ fields or show it in a window, make a `ViaSimulation`: it exposes the live
 `em_lab.ec_fdtd_3d.Simulation`.
 
 `em_lab.via_2d` solves a via's cross-sections in 2D, which is much faster. This module adds the
-pads, the antipads and the traces that lead to it.
+pads, the antipads and the traces that lead to it, and lets you lay out what a fab can build: the
+drill span, backdrilling, ground pour with a stitching fence, and return vias placed clear of the
+traces.
 """
 
-from ._native.via_3d import StitchingCage, ViaConfig, ViaResults, ViaSimulation, simulate
+from ._native.via_3d import (
+    Backdrill,
+    CoplanarPour,
+    FeedSolution,
+    GroundVia,
+    ReturnViaRing,
+    StitchingFence,
+    ViaConfig,
+    ViaResults,
+    ViaSimulation,
+    ViaStub,
+    simulate,
+)
 
-__all__ = ["StitchingCage", "ViaConfig", "ViaResults", "ViaSimulation", "simulate"]
+__all__ = [
+    "Backdrill",
+    "CoplanarPour",
+    "FeedSolution",
+    "GroundVia",
+    "ReturnViaRing",
+    "StitchingFence",
+    "ViaConfig",
+    "ViaResults",
+    "ViaSimulation",
+    "ViaStub",
+    "simulate",
+]

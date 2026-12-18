@@ -28,7 +28,15 @@ from em_lab.transmission_line_3d import (
     TransmissionLineSimulation,
 )
 from em_lab.via_2d import CoaxAnalytics
-from em_lab.via_3d import StitchingCage, ViaConfig, ViaSimulation
+from em_lab.via_3d import (
+    Backdrill,
+    CoplanarPour,
+    GroundVia,
+    ReturnViaRing,
+    StitchingFence,
+    ViaConfig,
+    ViaSimulation,
+)
 
 MM = 1e-3
 
@@ -231,8 +239,9 @@ def test_via_topology_and_trace_fields() -> None:
     via = ViaConfig()
     assert via == ViaConfig.coax_4layer() and not via.is_differential
     assert (via.via_pitch_m, via.trace_gap_m, via.trace_z0_ohms) == (None, None, 50.0)
+    # Solved in 2D; on a bare microstrip that agrees with the textbook formula.
     assert via.trace_width_m == pytest.approx(
-        rf_math.microstrip_width_for_z0(50.0, 0.4 * MM, 4.4), rel=1e-6
+        rf_math.microstrip_width_for_z0(50.0, 0.4 * MM, 4.4), rel=0.02
     )
     fixed = via.replace(trace_width_m=0.5 * MM)
     assert (fixed.trace_width_m, fixed.trace_z0_ohms) == (0.5 * MM, None)
@@ -241,30 +250,108 @@ def test_via_topology_and_trace_fields() -> None:
     assert (pair.via_pitch_m, pair.trace_gap_m, pair.port_ohms) == (MM, 0.25 * MM, 100.0)
     assert pair.replace(via_pitch_m=1.2 * MM).trace_gap_m == pair.trace_gap_m
     assert not pair.replace(via_pitch_m=None).is_differential
-    assert len(pair.barrel_centres()) == 2 and len(pair.stitching_rod_positions()) == 8
+    assert len(pair.barrel_centres()) == 2 and len(pair.return_via_positions()) == 8
 
     with pytest.raises(TypeError, match="both via_pitch_m and trace_gap_m"):
         via.replace(via_pitch_m=MM)
     with pytest.raises(TypeError, match="not both"):
         via.replace(trace_width_m=0.5 * MM, trace_z0_ohms=50.0)
     with pytest.raises(ValueError, match="antipad"):
-        via.replace(stitching=StitchingCage(8, cage_radius_m=0.8 * MM, rod_radius_m=0.15 * MM))
+        via.replace(return_vias=via.return_vias.replace(radius_m=0.8 * MM))
 
 
 def test_via_analytics_and_path() -> None:
-    via, bare, pair = ViaConfig.presets()
+    presets = dict(ViaConfig.presets())
+    via = presets["Buried return ring (validation)"]
+    bare, pair = presets["No return vias"], presets["Differential pair"]
     feed, core = via.feed_analytics(), via.core_analytics()
-    assert isinstance(feed, MicrostripAnalytics) and feed.z0_ohms == pytest.approx(50.0)
+    assert isinstance(feed, MicrostripAnalytics) and feed.z0_ohms == pytest.approx(50.0, rel=0.02)
     assert isinstance(core, CoaxAnalytics) and (core.eps_eff, bare.core_analytics()) == (4.4, None)
     pair_feed, pair_core = pair.feed_analytics(), pair.core_analytics()
     assert isinstance(pair_feed, CoupledMicrostripAnalytics)
-    assert pair_feed.z_diff_ohms == pytest.approx(100.0)
+    assert pair_feed.z_diff_ohms == pytest.approx(100.0, rel=0.02)
     assert isinstance(pair_core, DiffCoaxAnalytics) and 60.0 < pair_core.z_diff_ohms < 90.0
 
     path = via.tdr_path()
-    assert [s.name for s in path][::2] == ["Entry microstrip", "Via core", "Exit microstrip"]
-    assert path[0].velocity_m_s == feed.phase_velocity_m_s
+    assert [s.name for s in path][::2] == ["Entry trace", "Via core", "Exit trace"]
+    # The path takes its velocities from the 2D solve, within a little of the formula.
+    assert path[0].velocity_m_s == pytest.approx(feed.phase_velocity_m_s, rel=0.02)
     assert path[2].length_m == pytest.approx(3.2 * MM)
+
+
+def test_via_layers_drill_and_stubs() -> None:
+    presets = dict(ViaConfig.presets())
+    assert list(presets)[:2] == ["Buried return ring (validation)", "Through-hole, poured and fenced"]
+    stub = ViaConfig.stub_6layer()
+    assert (stub.entry_layer, stub.exit_layer, stub.drill, stub.via_kind) == (0, 2, None, "through")
+    [long] = stub.stubs()
+    assert long.side == "bottom" and long.length_m == pytest.approx(1.6 * MM)
+    assert 18e9 < long.quarter_wave_hz < 26e9
+
+    drilled = ViaConfig.backdrilled_6layer()
+    assert drilled.backdrill_bottom == Backdrill() and drilled.backdrill_top is None
+    [short] = drilled.stubs()
+    assert short.length_m == pytest.approx(Backdrill().residual_stub_m)
+
+    blind = stub.replace(drill=(0, 2))
+    assert blind == ViaConfig.blind_6layer() and blind.via_kind == "blind" and blind.stubs() == []
+    with pytest.raises(ValueError):
+        stub.replace(drill=(1, 2))
+
+
+def test_via_return_ring_pour_and_fence() -> None:
+    via = ViaConfig.through_hole_4layer()
+    ring = via.return_vias
+    assert ring == ReturnViaRing() and (ring.count, ring.angles_deg, ring.mirror) == (6, None, True)
+    assert ring.via == GroundVia(radius_m=0.15 * MM) and ring.via.span is None
+    placed = via.return_via_angles_deg()
+    assert len(placed) == 6 and len(via.return_via_positions()) == 6
+    # Automatic placement keeps the through holes off the entry trace (along +x) and the exit one.
+    assert all(min(abs(a), abs(a - 180.0), abs(a - 360.0)) > 20.0 for a in placed)
+
+    pour = via.pour
+    assert pour is not None and pour.fence == StitchingFence()
+    assert (pour.fence.per_wavelength, pour.fence.freq_hz, pour.fence.pitch_m) == (20.0, 10e9, None)
+    assert pour.fence.via.shape == "square" and not pour.fence.snapped
+    pitch = via.fence_pitch_m()
+    assert pitch is not None and pitch <= 3e8 / (10e9 * 4.4**0.5) / 20 * 1.0001
+    assert len(via.fence_positions()) >= 8
+
+    fixed = pour.fence.replace(pitch_m=1.0 * MM)
+    assert (fixed.pitch_m, fixed.per_wavelength) == (1.0 * MM, None)
+    assert via.replace(pour=pour.replace(fence=fixed)).fence_pitch_m() == pytest.approx(1.0 * MM)
+    emi = fixed.replace(per_wavelength=10.0)
+    assert (emi.pitch_m, emi.per_wavelength, emi.freq_hz) == (None, 10.0, 10e9)
+
+    manual = ring.replace(angles_deg=[90.0, 270.0])
+    assert (manual.count, manual.angles_deg) == (2, [90.0, 270.0])
+    assert via.replace(return_vias=manual).return_via_angles_deg() == [90.0, 270.0]
+    with pytest.raises(ValueError, match="return via at 0"):
+        via.replace(return_vias=ring.replace(angles_deg=[0.0, 90.0], mirror=False))
+    with pytest.raises(TypeError, match="count or angles_deg"):
+        ReturnViaRing(count=4, angles_deg=[0.0])
+    with pytest.raises(ValueError, match="'round' or 'square'"):
+        GroundVia(shape="hexagon")
+    with pytest.raises(TypeError, match="not both"):
+        StitchingFence(pitch_m=MM, freq_hz=5e9)
+    with pytest.raises(ValueError, match="no room"):
+        via.replace(pour=pour.replace(fence=StitchingFence(pitch_m=0.2 * MM)))
+    assert "ReturnViaRing(radius_m=0.00115" in repr(via)
+
+
+def test_via_feeds_are_solved_in_2d() -> None:
+    bare = coarse_via()
+    poured = bare.replace(pour=CoplanarPour(trace_gap_m=0.25 * MM))
+    solved = poured.feed_solution("entry")
+    # The coplanar ground lowers the impedance, so the 50 ohm trace comes out narrower.
+    assert solved.z_ohms == pytest.approx(50.0, abs=0.5)
+    assert solved.width_m < 0.95 * bare.feed_solution().width_m
+    assert poured.trace_width_m == solved.width_m
+    assert poured.feed_solution("exit").width_m == pytest.approx(solved.width_m, rel=1e-6)
+    fixed = bare.replace(trace_width_m=0.5 * MM).feed_solution()
+    assert fixed.width_m == 0.5 * MM and fixed.z_ohms > 55.0
+    with pytest.raises(ValueError, match="'entry' or 'exit'"):
+        bare.feed_solution("middle")
 
 
 def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext) -> None:

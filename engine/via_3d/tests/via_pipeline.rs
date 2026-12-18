@@ -856,6 +856,36 @@ async fn gpu_through_hole_ring_core_impedance_matches_the_2d_solve() {
 }
 
 #[test]
+fn every_preset_is_valid_and_the_fab_friendly_one_drills_only_through() {
+    let presets = ViaConfig::presets();
+    let mut names: Vec<_> = presets.iter().map(|(n, _)| *n).collect();
+    names.dedup();
+    assert_eq!(names.len(), presets.len());
+    for (name, cfg) in &presets {
+        cfg.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert!(
+            cfg.return_via_problems().iter().all(Option::is_none),
+            "{name}: {:?}",
+            cfg.return_via_problems()
+        );
+    }
+
+    let fab = ViaConfig::through_hole_4layer_default();
+    assert_eq!(fab.drill, ViaSpan::Through);
+    let ring = fab.return_vias.as_ref().unwrap();
+    assert_eq!(ring.via.span, ViaSpan::Through);
+    let fence = fab.pour.unwrap().fence.unwrap();
+    assert_eq!(fence.via.span, ViaSpan::Through);
+    let layout = fab.fence_layout().unwrap().unwrap();
+    assert!(layout.vias().count() >= 8, "fence along every trace channel");
+
+    // Picking a preset keeps the cell size.
+    let fine = ViaConfig::preset_at_resolution(1, 0.025e-3).unwrap();
+    assert_eq!(fine.resolution_m, 0.025e-3);
+    assert_eq!(ViaConfig { resolution_m: fab.resolution_m, ..fine }, fab);
+}
+
+#[test]
 fn unstitched_via_meshes_cleanly_without_core_probes() {
     let cfg = ViaConfig::unstitched_4layer_default();
     let (_scene, discrete, report) = cfg.mesh().unwrap();

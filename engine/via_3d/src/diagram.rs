@@ -1,5 +1,5 @@
 //! Clean 2D schematic pre-vis diagrams for `via_3d`:
-//! - [`via_top_diagram_ui`]: top-down `X–Y` radial view (barrel, pad, antipad, stitching cage,
+//! - [`via_top_diagram_ui`]: top-down `X–Y` radial view (barrel, pad, antipad, return vias,
 //!   and entry/exit microstrip feeds).
 //! - [`via_side_diagram_ui`]: vertical `X–Z` cross-section (stackup, drill span, antipad cutouts,
 //!   backdrilled holes, signal barrel and stubs, pads, and stitching rods).
