@@ -5,10 +5,10 @@
 //! new image, then accept it with `UPDATE_SNAPSHOTS=1 cargo test -p visualiser_ui --test style`.
 
 use egui_kittest::{Harness, kittest::Queryable as _};
-use visualiser_ui::ui::{self, StyleGallery, theme};
-
-mod common;
-use common::gpu_setup;
+use visualiser_ui::{
+    kittest::gpu_setup,
+    ui::{self, StyleGallery, theme},
+};
 
 #[test]
 fn gpu_style_gallery_matches_snapshot() {

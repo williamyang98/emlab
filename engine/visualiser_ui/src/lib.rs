@@ -45,6 +45,8 @@ pub mod scene_pack;
 pub mod scene_viewport;
 pub mod shaders;
 pub mod ui;
+#[cfg(all(feature = "tests", not(target_arch = "wasm32")))]
+pub mod kittest;
 
 /// Report data drawn by the workbench: metrics, info rows, plots and radiation patterns.
 pub use sim_report as report;

@@ -4,7 +4,6 @@
 
 use cgmath::Vector3;
 use egui_kittest::{Harness, kittest::Queryable as _};
-use egui_wgpu::wgpu;
 use via_3d::{
     FeedEnd, ReturnViaRing, RingAngles, ViaConfig,
     preview3d::{self, OrbitCamera, PreviewView, Via3dPreview},
@@ -12,52 +11,10 @@ use via_3d::{
 
 const SIZE: egui::Vec2 = egui::vec2(480.0, 320.0);
 
-/// egui's renderer on a shared GPU device: creating several at once can fail with `Device(Lost)`
-/// on Vulkan, and kittest's default setup prefers a software adapter (WARP on Windows, which can
-/// fail to create a device). Prefer a real GPU across all native backends, keeping software
-/// adapters as the last resort (@pitfall(PIT-013)).
 fn render_state() -> egui_wgpu::RenderState {
-    type Gpu = (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue);
-    static SHARED: std::sync::OnceLock<Gpu> = std::sync::OnceLock::new();
-    let (instance, adapter, device, queue) = SHARED.get_or_init(new_gpu).clone();
-    let rs = egui_kittest::wgpu::create_render_state(
-        egui_wgpu::WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting { instance, adapter, device, queue }),
-        egui_wgpu::RendererOptions::PREDICTABLE,
-    );
+    let rs = visualiser_ui::kittest::shared_render_state();
     preview3d::install(&rs);
     rs
-}
-
-fn new_gpu() -> (wgpu::Instance, wgpu::Adapter, wgpu::Device, wgpu::Queue) {
-    let mut backends = wgpu::Backends::from_env().unwrap_or_else(wgpu::Backends::all);
-    backends.remove(wgpu::Backends::BROWSER_WEBGPU);
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
-    });
-    let adapters = pollster::block_on(instance.enumerate_adapters(backends));
-    let rank = |a: &wgpu::Adapter| {
-        let info = a.get_info();
-        let device = match info.device_type {
-            wgpu::DeviceType::DiscreteGpu => 0,
-            wgpu::DeviceType::IntegratedGpu => 1,
-            wgpu::DeviceType::Other | wgpu::DeviceType::VirtualGpu => 2,
-            wgpu::DeviceType::Cpu => 3,
-        };
-        let backend = match info.backend {
-            wgpu::Backend::Metal | wgpu::Backend::Vulkan => 0,
-            wgpu::Backend::Dx12 => 1,
-            _ => 2,
-        };
-        (device, backend)
-    };
-    let adapter = adapters
-        .into_iter()
-        .min_by_key(rank)
-        .expect("no GPU adapter (skip the tests that need one with `--skip gpu_`)");
-    let (device, queue) =
-        pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
-    (instance, adapter, device, queue)
 }
 
 struct State {

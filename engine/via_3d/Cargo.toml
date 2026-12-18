@@ -30,3 +30,4 @@ visualiser_ui = { path = "../visualiser_ui", optional = true }
 egui_kittest = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }

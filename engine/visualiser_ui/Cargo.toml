@@ -3,16 +3,21 @@ name = "visualiser_ui"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+tests = ["dep:egui_kittest", "dep:pollster"]
+
 [dependencies]
 bytemuck = { workspace = true, features = ["derive"] }
 cgmath = { workspace = true }
 # `experimental`: the styles of `ui::material`
 egui = { workspace = true, features = ["bytemuck", "default_fonts", "experimental"] }
+egui_kittest = { workspace = true, optional = true }
 egui_material_icons = { workspace = true }
 egui_plot = { workspace = true }
 egui-wgpu = { workspace = true }
 log = { workspace = true }
 ndarray = { workspace = true }
+pollster = { workspace = true, optional = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
@@ -25,3 +30,4 @@ egui_kittest = { workspace = true }
 futures = { workspace = true }
 pollster = { workspace = true, features = ["macro"] }
 gpu_common = { path = "../gpu_common", features = ["tests"] }
+visualiser_ui = { path = ".", features = ["tests"] }

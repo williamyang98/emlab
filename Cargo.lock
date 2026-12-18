@@ -4373,6 +4373,7 @@ dependencies = [
  "pcb_stackup",
  "pollster",
  "sim_report",
+ "visualiser_ui",
  "wgpu",
 ]
 

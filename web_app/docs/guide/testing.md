@@ -92,18 +92,18 @@ npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepres
 There are three forms of `egui_kittest` tests in this repository (see [PIT-013](../pitfalls/PIT-013)):
 
 1. **Headless UI tests (no GPU, run on CI).** Use this by default for widget state, layout, accessibility queries, button clicks, dragging, camera orbiting, and labels. Build `Harness::builder()` *without* `.wgpu_setup(...)` or `.renderer(...)` and do not call `render()` or `snapshot()`.
-2. **Golden-image snapshot tests (`gpu_*`, local GPU only).** Use when checking overall visual styling or theme regressions (for example `engine/visualiser_ui/tests/style.rs` and `profiler_panel.rs`). Pass `.wgpu_setup(common::gpu_setup())` and call `harness.snapshot("<name>")`. Review visual diffs before accepting with:
+2. **Golden-image snapshot tests (`gpu_*`, local GPU only).** Use when checking overall visual styling or theme regressions (for example `engine/visualiser_ui/tests/style.rs` and `profiler_panel.rs`). Pass `.wgpu_setup(visualiser_ui::kittest::gpu_setup())` and call `harness.snapshot("<name>")`. Review visual diffs before accepting with:
 
    ```bash
    UPDATE_SNAPSHOTS=1 cargo test -p visualiser_ui --test style
    ```
 
-3. **GPU pixel-probe & paint-callback tests (`gpu_*`, local GPU only).** Use when testing custom `egui_wgpu::Callback` shaders or render caching (for example `engine/via_3d/tests/via_preview_ui.rs` and `gpu_preset_picker_draws_every_preset_and_applies_the_one_clicked` in `engine/via_3d/src/page.rs`). Create a `RenderState` with `egui_kittest::wgpu::create_render_state(...)` and pass `.renderer(WgpuTestRenderer::from_render_state(rs.clone()))` so the test can install callbacks and inspect `render_count` or rendered pixels via `h.render().unwrap()`.
+3. **GPU pixel-probe & paint-callback tests (`gpu_*`, local GPU only).** Use when testing custom `egui_wgpu::Callback` shaders or render caching (for example `engine/via_3d/tests/via_preview_ui.rs` and `gpu_preset_picker_draws_every_preset_and_applies_the_one_clicked` in `engine/via_3d/src/page.rs`). Use `visualiser_ui::kittest::shared_render_state()` and pass `.renderer(WgpuTestRenderer::from_render_state(rs.clone()))` so the test can install callbacks and inspect `render_count` or rendered pixels via `h.render().unwrap()`.
 
-For any GPU `egui_kittest` test:
+For any GPU `egui_kittest` test, enable `visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }` in `[dev-dependencies]` and use `engine/visualiser_ui/src/kittest.rs` (`gpu_setup()`, `shared_render_state()`, or `render_to_png()` for ad-hoc visual inspection):
 
-- Never hardcode `wgpu::Backends::VULKAN` — rank adapters across all native backends (excluding `BROWSER_WEBGPU`), preferring discrete/integrated GPUs over software adapters.
-- Share one `(Instance, Adapter, Device, Queue)` via `OnceLock` across parallel tests in a binary (creating a fresh `RenderState` per test), or render multiple views in one harness, to avoid `Device(Lost)` on Vulkan.
+- Never hardcode `wgpu::Backends::VULKAN` — `gpu_setup()` and `shared_render_state()` rank adapters across all native backends (excluding `BROWSER_WEBGPU`), preferring discrete/integrated GPUs over software adapters.
+- `shared_render_state()` shares one `(Instance, Adapter, Device, Queue)` via `OnceLock` across parallel tests in a binary (creating a fresh `RenderState` per test) to avoid `Device(Lost)` on Vulkan.
 
 ### Standalone GPU tests
 

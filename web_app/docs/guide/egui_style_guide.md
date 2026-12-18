@@ -223,3 +223,42 @@ palette and the stackup model/editor from `pcb_stackup`:
 - Replay off-thread solve timings into `SharedProfiler` (e.g. `record_worker_profile`) so the
   `Profiler` tab works consistently across all solvers.
 - Check UI changes on both native and `wasm32-unknown-unknown` targets with `cargo clippy`.
+
+---
+
+## 9. Visual Inspection & Iterating on UI
+
+When creating, modifying, or removing `egui` widgets, cards, diagrams, or full pages, visually
+inspect the result in both **Dark** and **Light** themes before finishing.
+
+- **Interactive desktop review:** Run `cargo run --release -p workbench_app` (and open the
+  `StyleGallery` window when changing shared theme or widget primitives).
+- **Headless PNG inspection (ideal for agents and quick widget iteration):** Enable
+  `visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }` in `[dev-dependencies]` and
+  use `visualiser_ui::kittest::render_to_png` (from `engine/visualiser_ui/src/kittest.rs`) in a
+  temporary `gpu_`-prefixed test to render either a small `egui` block or an entire page directly to
+  PNG on the local GPU — no OS window required:
+
+  ```rust
+  #[test]
+  fn gpu_preview_my_widget() {
+      for (name, theme) in [("dark", egui::Theme::Dark), ("light", egui::Theme::Light)] {
+          visualiser_ui::kittest::render_to_png(
+              format!("target/ui_preview_{name}.png"),
+              [900.0, 600.0],
+              theme,
+              |ui| {
+                  my_widget.show(ui);
+              },
+          )
+          .unwrap();
+      }
+  }
+  ```
+
+  - For widgets or pages that register custom `egui_wgpu::Callback` renderers (such as
+    `via_3d::preview3d::install`), use `visualiser_ui::kittest::render_to_png_with_setup`.
+  - Write scratch previews under `target/` (git-ignored) and remove any temporary preview test
+    before committing.
+  - See [Testing](./testing) and [PIT-013](../pitfalls/PIT-013) for the shared `gpu_setup()` and
+    `shared_render_state()` helpers used in permanent tests.

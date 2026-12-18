@@ -2150,40 +2150,9 @@ mod tests {
     #[pollster::test]
     async fn gpu_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
         use egui_kittest::{Harness, kittest::Queryable as _};
-        use egui_wgpu::wgpu;
 
         let ctx = get_test_context().await;
-        // @pitfall(PIT-013): prefer a real GPU across all native backends, keeping software
-        // adapters as the last resort (kittest's default prefers WARP on Windows, which can fail
-        // to create a device).
-        let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
-        setup.instance_descriptor.backends.remove(wgpu::Backends::BROWSER_WEBGPU);
-        setup.native_adapter_selector = Some(std::sync::Arc::new(|adapters, _surface| {
-            let rank = |a: &wgpu::Adapter| {
-                let info = a.get_info();
-                let device = match info.device_type {
-                    wgpu::DeviceType::DiscreteGpu => 0,
-                    wgpu::DeviceType::IntegratedGpu => 1,
-                    wgpu::DeviceType::Other | wgpu::DeviceType::VirtualGpu => 2,
-                    wgpu::DeviceType::Cpu => 3,
-                };
-                let backend = match info.backend {
-                    wgpu::Backend::Metal | wgpu::Backend::Vulkan => 0,
-                    wgpu::Backend::Dx12 => 1,
-                    _ => 2,
-                };
-                (device, backend)
-            };
-            adapters
-                .iter()
-                .min_by_key(|a| rank(a))
-                .cloned()
-                .ok_or_else(|| "No adapter found".to_owned())
-        }));
-        let rs = egui_kittest::wgpu::create_render_state(
-            egui_wgpu::WgpuSetup::CreateNew(setup),
-            egui_wgpu::RendererOptions::PREDICTABLE,
-        );
+        let rs = visualiser_ui::kittest::shared_render_state();
         crate::preview3d::install(&rs);
         let driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
         let mut h = Harness::builder()

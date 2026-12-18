@@ -12,9 +12,8 @@ use gpu_common::profiler::{
     ClockStatus, CpuLaneInfo, CpuScopeRecord, GpuScopeRecord, IdleCause, OffsetEstimate,
     ProfileBatch, SubmissionRecord, WaitRecord,
 };
-mod common;
-
 use visualiser_ui::{
+    kittest,
     profiler_panel::{ProfileHistory, ProfilerPanel},
     ui::theme,
 };
@@ -150,7 +149,7 @@ fn harness(gpu: bool) -> Harness<'static, ProfilerPanel> {
         .with_theme(egui::Theme::Dark)
         .with_context_setup(theme::install);
     if gpu {
-        builder = builder.wgpu_setup(common::gpu_setup());
+        builder = builder.wgpu_setup(kittest::gpu_setup());
     }
     builder.build_ui_state(
         |ui, panel: &mut ProfilerPanel| {
