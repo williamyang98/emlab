@@ -17,11 +17,11 @@ impl SearchPage for ViaConfig {
         if self.is_differential() {
             params.extend([ViaSearchParam::ViaPitch, ViaSearchParam::TraceGap]);
         }
-        if self.stitching.is_some() {
+        if self.return_vias.is_some() {
             params.push(ViaSearchParam::CageRadius);
         }
         params.push(ViaSearchParam::BarrelRadius);
-        if self.stitching.is_some() {
+        if self.return_vias.is_some() {
             params.push(ViaSearchParam::RodRadius);
         }
         params.push(ViaSearchParam::AntipadRadius);
@@ -42,7 +42,7 @@ impl SearchPage for ViaConfig {
             ViaSearchTarget::TdrMinZ,
             ViaSearchTarget::TdrMaxZ,
         ];
-        let has_core = self.stitching.is_some() || self.is_differential();
+        let has_core = self.return_vias.is_some() || self.is_differential();
         has_core
             .then_some(ViaSearchTarget::CoaxViaZ0)
             .into_iter()
@@ -51,7 +51,7 @@ impl SearchPage for ViaConfig {
     }
 
     fn first_param(&self) -> ViaSearchParam {
-        if self.stitching.is_some() {
+        if self.return_vias.is_some() {
             ViaSearchParam::CageRadius
         } else {
             ViaSearchParam::AntipadRadius

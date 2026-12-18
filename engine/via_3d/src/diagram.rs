@@ -10,19 +10,27 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind
 use pcb_stackup::{DielectricKind, LengthUnit, StackupLayerKind, ui::PcbMaterialPalette};
 use visualiser_ui::ui::Palette;
 
-use crate::{ViaConfig, ViaTopology};
+use crate::{RingAngles, ViaConfig, ViaShape, ViaTopology};
 
-/// Renders the top-down `X–Y` radial cage diagram of `config`.
+/// Renders the top-down `X–Y` view of `config`, zoomed onto the via, its clearances and its
+/// return vias. The return vias can be dragged round their ring: that switches the ring to manual
+/// placement, moves a via's mirror image with it when the ring is mirrored, and leaves a via that
+/// meets something drawn in red (the config then fails validation, so nothing runs). Returns
+/// `true` when a drag changed `config_mut`.
 pub fn via_top_diagram_ui(
     ui: &mut egui::Ui,
-    config: &ViaConfig,
+    config_mut: &mut ViaConfig,
     unit: LengthUnit,
     show_numeric: bool,
-) {
+) -> bool {
+    let config: &ViaConfig = config_mut;
     let avail = ui.available_size();
-    let desired = Vec2::new(avail.x.max(200.0), avail.y.clamp(180.0, 225.0));
-    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
-    let painter = ui.painter_at(rect);
+    // Squarish, so the view frames the via rather than the length of the traces.
+    let side = avail.x.max(200.0);
+    let desired = Vec2::new(side, (0.78 * side).clamp(200.0, 340.0));
+    let (rect, response) = ui.allocate_exact_size(desired, Sense::click_and_drag());
+    let frame = ui.painter_at(rect);
+    let painter = frame.clone();
     let pal = Palette::of_ui(ui);
     let pcb = PcbMaterialPalette::of_ui(ui);
 
@@ -47,11 +55,13 @@ pub fn via_top_diagram_ui(
     );
 
     let top_header_h = 22.0;
-    let bot_footer_h = if config.is_differential() { 18.0 } else { 10.0 };
+    let bot_footer_h = 18.0;
     let board_box = Rect::from_min_max(
         Pos2::new(rect.left() + 10.0, rect.top() + top_header_h),
         Pos2::new(rect.right() - 10.0, rect.bottom() - bot_footer_h),
     );
+    // Board contents are cut off at the frame: the traces run on past it.
+    let painter = painter.with_clip_rect(board_box);
     let center = board_box.center();
     let half_p_m = 0.5 * config.via_pitch_m().unwrap_or(0.0);
     let dogbone_dx_m = config.dogbone_dx_m().unwrap_or(0.0);
@@ -61,16 +71,20 @@ pub fn via_top_diagram_ui(
         .max(config.barrel_radius_m)
         .max(
             config
-                .stitching
-                .map_or(0.0, |c| c.cage_radius_m + c.rod_radius_m),
+                .return_vias
+                .as_ref()
+                .map_or(0.0, |r| r.radius_m + r.via.reach_m()),
         )
-        .max(0.5e-3);
-    let max_y_m = half_p_m + radial_m;
-    let max_x_m = radial_m.max(dogbone_dx_m + 0.5 * config.pad_diameter_m + 0.2e-3);
-    let px_per_m_y = ((board_box.height() * 0.42).max(28.0) as f64) / max_y_m;
-    let px_per_m_x = ((board_box.width() * 0.36).max(28.0) as f64) / max_x_m;
+        .max(0.3e-3);
+
+    // One scale on both axes, framing the via's features (its ring, clearances and dogbones)
+    // with a small margin. The traces are cut off at the edge.
+    let max_y_m = 1.08 * (half_p_m + radial_m);
+    let max_x_m = 1.08 * radial_m.max(dogbone_dx_m + 0.5 * config.pad_diameter_m);
+    let px_per_m_y = ((0.5 * board_box.height()).max(28.0) as f64) / max_y_m;
+    let px_per_m_x = ((0.5 * board_box.width()).max(28.0) as f64) / max_x_m;
     let px_per_m = px_per_m_y.min(px_per_m_x);
-    let max_px = (board_box.width().min(board_box.height()) * 0.45).max(28.0);
+    let max_px = board_box.width().max(board_box.height());
 
     // Subtle ground plane background with antipad cutout(s) showing core dielectric
     painter.rect_filled(board_box, 3.0, pcb.plane_top_flood);
@@ -264,62 +278,88 @@ pub fn via_top_diagram_ui(
         }
     }
 
-    // Stitching via cage (full circle for single-ended, two outer cylindrical arcs for differential)
-    if let Some(cage) = config.stitching {
-        let rc_px = ((cage.cage_radius_m * px_per_m) as f32).clamp(10.0, max_px);
-        let rr_px = ((cage.rod_radius_m * px_per_m) as f32).clamp(2.5, 13.0);
+    // Return vias: a dashed ring round each barrel, and the vias where they are placed. Drawn at
+    // true scale, so a via sits where the pointer drags it.
+    let mut drag_to: Option<(RingDrag, f64)> = None;
+    let mut footer_note: Option<(String, bool)> = None;
+    if let Some(ring) = &config.return_vias {
+        let rc_px = (ring.radius_m * px_per_m) as f32;
+        let rr_px = ((ring.via.half_width_m() * px_per_m) as f32).max(2.0);
+        for &vc in &via_centers {
+            draw_dashed_circle(&painter, vc, rc_px, ink.gamma_multiply(0.45));
+        }
 
-        match config.topology {
-            ViaTopology::SingleEnded => {
-                draw_dashed_circle(&painter, center, rc_px, ink.gamma_multiply(0.45));
+        let positions = config.return_via_positions_rel();
+        let problems = config.return_via_problems();
+        let screen: Vec<Pos2> = positions
+            .iter()
+            .map(|&(dx, dy)| {
+                Pos2::new(center.x + (dx * px_per_m) as f32, center.y - (dy * px_per_m) as f32)
+            })
+            .collect();
+        let n_plus = if config.is_differential() { positions.len() / 2 } else { positions.len() };
+
+        // Dragging: pick the via under the pointer, then follow the pointer's angle round the
+        // barrel it belongs to.
+        let drag_id = response.id.with("ring_drag");
+        let pointer = response.hover_pos().or(response.interact_pointer_pos());
+        let hovered = pointer.and_then(|pp| {
+            screen
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| p.distance(pp) <= rr_px + 5.0)
+                .min_by(|a, b| a.1.distance(pp).total_cmp(&b.1.distance(pp)))
+                .map(|(i, _)| i)
+        });
+        if response.drag_started()
+            && let (Some(i), Ok(deg)) = (hovered, config.return_via_angles_deg())
+        {
+            let plus_i = if i < n_plus { i } else { i - n_plus };
+            ui.data_mut(|d| d.insert_temp(drag_id, RingDrag::start(&deg, plus_i, i >= n_plus)));
+        }
+        let dragging: Option<RingDrag> = ui.data(|d| d.get_temp(drag_id));
+        if let (Some(drag), true, Some(pp)) = (dragging, response.dragged(), pointer) {
+            let c = via_centers[usize::from(drag.on_minus)];
+            let mut deg = f64::from((c.y - pp.y).atan2(pp.x - c.x)).to_degrees();
+            if drag.on_minus {
+                deg = -deg;
             }
-            ViaTopology::Differential { via_pitch_m, .. } => {
-                if cage.cage_radius_m > 0.5 * via_pitch_m {
-                    let alpha = (0.5 * via_pitch_m / cage.cage_radius_m)
-                        .clamp(-1.0, 1.0)
-                        .asin() as f32;
-                    let span = std::f32::consts::PI + 2.0 * alpha;
-                    draw_dashed_arc(
-                        &painter,
-                        via_centers[0],
-                        rc_px,
-                        -alpha,
-                        -alpha + span,
-                        ink.gamma_multiply(0.55),
-                    );
-                    draw_dashed_arc(
-                        &painter,
-                        via_centers[1],
-                        rc_px,
-                        std::f32::consts::PI - alpha,
-                        std::f32::consts::PI - alpha + span,
-                        ink.gamma_multiply(0.55),
-                    );
-                } else {
-                    for &vc in &via_centers {
-                        draw_dashed_circle(&painter, vc, rc_px, ink.gamma_multiply(0.55));
-                    }
+            drag_to = Some((drag, (deg * 2.0).round() / 2.0));
+        }
+        if response.drag_stopped() {
+            ui.data_mut(|d| d.remove::<RingDrag>(drag_id));
+        }
+        if hovered.is_some() || dragging.is_some() {
+            ui.ctx().set_cursor_icon(if dragging.is_some() {
+                egui::CursorIcon::Grabbing
+            } else {
+                egui::CursorIcon::Grab
+            });
+        }
+
+        let dragged_screen = dragging.map(|d| d.index);
+        for (i, &p) in screen.iter().enumerate() {
+            let bad = problems.get(i).is_some_and(Option::is_some);
+            let rod_col = if bad { pal.fail } else { plane_cu };
+            let plus_i = if i < n_plus { i } else { i - n_plus };
+            let active = hovered == Some(i) || dragged_screen == Some(plus_i);
+            let cu_stroke = if active { ink } else { cu_stroke };
+            match ring.via.shape {
+                ViaShape::Round => {
+                    painter.circle_filled(p, rr_px, rod_col);
+                    painter.circle_stroke(p, rr_px, Stroke::new(1.1, cu_stroke));
+                }
+                ViaShape::Square => {
+                    let sq = Rect::from_center_size(p, Vec2::splat(2.0 * rr_px));
+                    painter.rect_filled(sq, 0.0, rod_col);
+                    painter.rect_stroke(sq, 0.0, Stroke::new(1.1, cu_stroke), StrokeKind::Inside);
                 }
             }
+            // The plated hole, so a via reads as one on the pour too.
+            painter.circle_filled(p, 0.4 * rr_px, core_fill);
         }
-
-        let invalid = config.validate().is_err();
-        let rod_col = if invalid {
-            pal.fail
-        } else {
-            plane_cu
-        };
-
-        for (dx, dy) in config.stitching_rod_positions_rel() {
-            let p = Pos2::new(
-                center.x + (dx * px_per_m) as f32,
-                center.y - (dy * px_per_m) as f32,
-            );
-            painter.circle_filled(p, rr_px, rod_col);
-            painter.circle_stroke(p, rr_px, Stroke::new(1.1, cu_stroke));
-        }
-
-        // Cage radius callout on upper/main arc
+        let cage = ring;
+        // Ring radius callout
         let arc_origin = via_centers[0];
         let ang = -PI * 0.25;
         let tip = Pos2::new(
@@ -328,7 +368,7 @@ pub fn via_top_diagram_ui(
         );
         painter.line_segment([arc_origin, tip], Stroke::new(1.0, ink));
         let rc_lbl = if show_numeric {
-            unit.format(cage.cage_radius_m)
+            unit.format(cage.radius_m)
         } else {
             "Rc".to_owned()
         };
@@ -340,16 +380,31 @@ pub fn via_top_diagram_ui(
             ink,
         );
 
-        // Clear N/arc badge in differential mode
-        if config.is_differential() {
-            painter.text(
-                Pos2::new(rect.left() + 8.0, rect.bottom() - 6.0),
-                Align2::LEFT_BOTTOM,
-                format!("{} / arc ({} GND vias)", cage.count, cage.count * 2),
-                FontId::proportional(10.0),
-                ui.visuals().weak_text_color(),
-            );
-        }
+        // The hovered via's problem, else the first one, else how many there are.
+        let n = positions.len();
+        let pick = hovered
+            .and_then(|i| problems.get(i).cloned().flatten())
+            .or_else(|| problems.iter().flatten().next().cloned());
+        footer_note = Some(match (n, pick) {
+            (0, _) => (
+                config
+                    .return_via_angles_deg()
+                    .err()
+                    .unwrap_or_else(|| "no room for return vias".to_owned()),
+                true,
+            ),
+            (_, Some(why)) => (format!("a return via {why}"), true),
+            (n, None) => (format!("{n} return vias · drag to move"), false),
+        });
+    }
+    if let Some((note, bad)) = &footer_note {
+        frame.text(
+            Pos2::new(rect.left() + 8.0, rect.bottom() - 4.0),
+            Align2::LEFT_BOTTOM,
+            note,
+            FontId::proportional(10.0),
+            if *bad { pal.fail } else { ui.visuals().weak_text_color() },
+        );
     }
 
     // Differential pitch & trace gap callouts
@@ -368,8 +423,8 @@ pub fn via_top_diagram_ui(
         } else {
             "S".to_owned()
         };
-        painter.text(
-            Pos2::new(rect.right() - 8.0, rect.bottom() - 6.0),
+        frame.text(
+            Pos2::new(rect.right() - 8.0, rect.bottom() - 4.0),
             Align2::RIGHT_BOTTOM,
             format!("{p_lbl} · {s_lbl}"),
             FontId::proportional(10.0),
@@ -397,13 +452,77 @@ pub fn via_top_diagram_ui(
     } else {
         "Rb".to_owned()
     };
-    painter.text(
+    frame.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 6.0),
         Align2::RIGHT_TOP,
         rb_lbl,
         FontId::proportional(10.5),
         ink,
     );
+
+    match drag_to {
+        Some((drag, deg)) => drag.apply(config_mut, deg),
+        None => false,
+    }
+}
+
+/// A return via being dragged: its index in the `+` ring (or the only one), whether the pointer
+/// holds its `−` mirror image instead, and, when the ring is mirrored, the via that mirrors it
+/// (or that it sits on the trace axis, its own mirror image).
+#[derive(Clone, Copy, Debug)]
+struct RingDrag {
+    index: usize,
+    on_minus: bool,
+    partner: Option<usize>,
+    on_axis: bool,
+}
+
+impl RingDrag {
+    fn start(deg: &[f64], index: usize, on_minus: bool) -> Self {
+        let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
+        let a = deg[index];
+        Self {
+            index,
+            on_minus,
+            partner: (0..deg.len()).find(|&j| j != index && wrap(deg[j] + a).abs() < 0.75),
+            on_axis: wrap(a).abs() < 0.75 || wrap(a - 180.0).abs() < 0.75,
+        }
+    }
+
+    /// Moves the via to `deg` (and its mirror image), switching the ring to manual placement.
+    fn apply(self, config: &mut ViaConfig, deg: f64) -> bool {
+        let placed = config.return_via_angles_deg();
+        let mirror = !config.is_differential()
+            && config.return_vias.as_ref().is_some_and(|r| r.mirror);
+        let Some(ring) = &mut config.return_vias else {
+            return false;
+        };
+        if let RingAngles::Auto { .. } = ring.angles {
+            let Ok(placed) = placed else {
+                return false;
+            };
+            ring.angles = RingAngles::Explicit(placed);
+        }
+        let RingAngles::Explicit(angles) = &mut ring.angles else {
+            return false;
+        };
+        let Some(slot) = angles.get(self.index).copied() else {
+            return false;
+        };
+        let mut new = deg.rem_euclid(360.0);
+        if mirror && self.on_axis {
+            // Its own mirror image: it may only swap sides along the trace axis.
+            new = if (new - 180.0).abs() < 90.0 { 180.0 } else { 0.0 };
+        }
+        if (new - slot.rem_euclid(360.0)).abs() < 1e-9 {
+            return false;
+        }
+        angles[self.index] = new;
+        if mirror && let Some(j) = self.partner {
+            angles[j] = (360.0 - new).rem_euclid(360.0);
+        }
+        true
+    }
 }
 
 /// Renders the vertical `X–Z` side cross-section diagram of the 4-layer via transition.
@@ -450,7 +569,7 @@ pub fn via_side_diagram_ui(
     let left_m = if show_numeric { 68.0 } else { 44.0 };
     let right_m = 14.0;
     let top_m = 24.0;
-    let bot_m = if config.stitching.is_some() { 68.0 } else { 52.0 };
+    let bot_m = if config.return_vias.is_some() { 68.0 } else { 52.0 };
 
     let board = Rect::from_min_max(
         Pos2::new(rect.left() + left_m, rect.top() + top_m),
@@ -504,7 +623,6 @@ pub fn via_side_diagram_ui(
 
     let entry_idx = config.entry_signal_idx();
     let exit_idx = config.exit_signal_idx();
-    let planes = config.inner_plane_indices();
     let drill = config.drill_indices();
     let is_drilled = |idx: usize| drill.is_some_and(|(top, bottom)| (top..=bottom).contains(&idx));
     // Screen `y` of a board height `z`, through the (unevenly scaled) layer bands.
@@ -549,8 +667,9 @@ pub fn via_side_diagram_ui(
             .max(0.5 * config.pad_diameter_m)
             .max(
                 config
-                    .stitching
-                    .map_or(0.0, |c| c.cage_radius_m + c.rod_radius_m),
+                    .return_vias
+                    .as_ref()
+                    .map_or(0.0, |r| r.radius_m + r.via.reach_m()),
             )
             .max(0.8e-3);
     let px_per_m = ((board.width() * 0.38) as f64) / max_x_m;
@@ -703,24 +822,41 @@ pub fn via_side_diagram_ui(
         }
     }
 
-    // 4. Stitching via rods (connecting outermost inner ground planes at ±(half_p + Rc))
+    // 4. Return vias at ±(half_p + Rc), through their drilled layers
     let mut rc_outer_px: Option<f32> = None;
-    if let Some(cage) = config.stitching
-        && planes.len() >= 2
-    {
-        let y_p_top = layer_ys[*planes.first().unwrap()].0;
-        let y_p_bot = layer_ys[*planes.last().unwrap()].1;
-        let rc_px = ((cage.cage_radius_m * px_per_m) as f32).clamp(rb_px + 6.0, board.width() * 0.44 - half_p_px);
-        let rr_px = ((cage.rod_radius_m * px_per_m) as f32).clamp(2.5, 8.0);
+    if let (Some(cage), Some((a, b))) = (&config.return_vias, config.return_via_span_indices()) {
+        let y_p_top = layer_ys[a].0;
+        let y_p_bot = layer_ys[b].1;
+        let rc_px = ((cage.radius_m * px_per_m) as f32).clamp(rb_px + 6.0, board.width() * 0.44 - half_p_px);
+        let rr_px = ((cage.via.half_width_m() * px_per_m) as f32).clamp(2.5, 8.0);
         rc_outer_px = Some(half_p_px + rc_px);
+        // Vias off the section plane (most through-hole rings, kept clear of the traces) are
+        // drawn faded: they sit behind or in front of the cut, not in it.
+        let rel = config.return_via_positions_rel();
+        let on_cut = |side: f32| {
+            rel.iter().any(|&(dx, dy)| {
+                let (along, across) = if is_diff { (dy, dx) } else { (dx, dy) };
+                across.abs() < 1e-9 && along * f64::from(side) > 0.0
+            })
+        };
         for side in [-1.0_f32, 1.0_f32] {
             let rx = cx + side * (half_p_px + rc_px);
             let rod = Rect::from_min_max(
                 Pos2::new(rx - rr_px, y_p_top),
                 Pos2::new(rx + rr_px, y_p_bot),
             );
-            painter.rect_filled(rod, 0.5, plane_fill);
-            painter.rect_stroke(rod, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+            if on_cut(side) {
+                painter.rect_filled(rod, 0.5, plane_fill);
+                painter.rect_stroke(rod, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+            } else {
+                painter.rect_filled(rod, 0.5, visualiser_ui::ui::with_alpha(plane_fill, 70));
+                painter.rect_stroke(
+                    rod,
+                    0.5,
+                    Stroke::new(1.0, visualiser_ui::ui::with_alpha(cu_stroke, 140)),
+                    StrokeKind::Inside,
+                );
+            }
         }
     }
 
@@ -859,12 +995,12 @@ pub fn via_side_diagram_ui(
             44.0,
         ));
         if let Some(rc_px) = rc_outer_px
-            && let Some(cage) = config.stitching
+            && let Some(cage) = &config.return_vias
         {
             callouts.push((
                 rc_px,
                 if show_numeric {
-                    unit.format(2.0 * cage.cage_radius_m)
+                    unit.format(2.0 * cage.radius_m)
                 } else {
                     "2Rc".to_owned()
                 },
@@ -891,12 +1027,12 @@ pub fn via_side_diagram_ui(
             34.0,
         ));
         if let Some(rc_px) = rc_outer_px
-            && let Some(cage) = config.stitching
+            && let Some(cage) = &config.return_vias
         {
             callouts.push((
                 rc_px,
                 if show_numeric {
-                    format!("Rc {}", unit.format(cage.cage_radius_m))
+                    format!("Rc {}", unit.format(cage.radius_m))
                 } else {
                     "P + 2Rc".to_owned()
                 },
@@ -1042,4 +1178,94 @@ fn draw_v_dim(
         FontId::proportional(11.0),
         color,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ReturnViaRing;
+
+    fn through_ring(angles: RingAngles, mirror: bool) -> ViaConfig {
+        ViaConfig {
+            return_vias: Some(ReturnViaRing {
+                angles,
+                mirror,
+                ..ReturnViaRing::default()
+            }),
+            ..ViaConfig::coax_4layer_default()
+        }
+    }
+
+    fn angles(config: &ViaConfig) -> Vec<f64> {
+        match &config.return_vias.as_ref().unwrap().angles {
+            RingAngles::Explicit(deg) => deg.clone(),
+            RingAngles::Auto { .. } => panic!("still auto"),
+        }
+    }
+
+    #[test]
+    fn dragging_an_auto_via_switches_to_manual_and_moves_its_mirror() {
+        let mut config = through_ring(RingAngles::Auto { count: 4 }, true);
+        let placed = config.return_via_angles_deg().unwrap();
+        let i = placed.iter().position(|&a| a > 0.0 && a < 90.0).unwrap();
+        let drag = RingDrag::start(&placed, i, false);
+        assert!(drag.partner.is_some() && !drag.on_axis);
+        assert!(drag.apply(&mut config, 70.0));
+        let deg = angles(&config);
+        assert_eq!(deg[i], 70.0);
+        assert_eq!(deg[drag.partner.unwrap()], 290.0);
+        config.validate().unwrap();
+
+        // Without mirroring only the dragged via moves.
+        let mut free = through_ring(RingAngles::Explicit(deg.clone()), false);
+        assert!(RingDrag::start(&deg, i, false).apply(&mut free, 60.0));
+        let moved = angles(&free);
+        assert_eq!(moved[i], 60.0);
+        assert_eq!(moved[drag.partner.unwrap()], 290.0);
+    }
+
+    #[test]
+    fn a_via_on_the_trace_axis_stays_on_it_and_a_bad_spot_is_flagged() {
+        let mut config = through_ring(RingAngles::Explicit(vec![90.0, 270.0, 180.0]), true);
+        // The via at 180° sits on the entry trace: only it is flagged, and validation fails.
+        let problems = config.return_via_problems();
+        assert!(problems[0].is_none() && problems[1].is_none());
+        assert!(problems[2].as_deref().is_some_and(|p| p.contains("entry trace")), "{problems:?}");
+        assert!(config.validate().is_err());
+
+        // Mirrored and its own mirror image, it can only jump to the other end of the axis.
+        let drag = RingDrag::start(&angles(&config), 2, false);
+        assert!(drag.on_axis);
+        assert!(drag.apply(&mut config, 20.0));
+        assert_eq!(angles(&config)[2], 0.0);
+
+        // Dragging onto the other via flags the overlap.
+        let mut overlap = through_ring(RingAngles::Explicit(vec![90.0, 270.0]), false);
+        RingDrag::start(&[90.0, 270.0], 1, false).apply(&mut overlap, 92.0);
+        assert!(overlap.return_via_problems()[1].as_deref().is_some_and(|p| p.contains("overlaps")));
+    }
+
+    #[test]
+    fn dragging_the_minus_ring_moves_the_plus_via_it_mirrors() {
+        let mut config = ViaConfig::diff_coax_4layer_default();
+        let placed = config.return_via_angles_deg().unwrap();
+        let drag = RingDrag::start(&placed, 1, true);
+        // The pointer at -80° round the − barrel puts the + via at 80°.
+        assert!(drag.apply(&mut config, 80.0));
+        assert_eq!(angles(&config)[1], 80.0);
+        let pos = config.return_via_positions_rel();
+        let n = pos.len() / 2;
+        assert!((pos[1].1 + pos[n + 1].1).abs() < 1e-12);
+    }
+
+    #[test]
+    fn auto_placement_follows_config_changes() {
+        let mut config = through_ring(RingAngles::Auto { count: 4 }, true);
+        let before = config.return_via_angles_deg().unwrap();
+        assert_eq!(before, config.return_via_angles_deg().unwrap());
+        // A wider trace narrows the free arcs, so the remembered placement must not be reused.
+        config.trace_width = crate::TraceWidth::FixedM(1.2e-3);
+        let after = config.return_via_angles_deg().unwrap();
+        assert_ne!(before, after);
+    }
 }

@@ -1,7 +1,10 @@
 //! [`ViaConfig`]: the pure-data descriptor for a 3D PCB via transition, owning validation,
 //! analytical reference formulas, [`ContinuousScene`] construction, and [`Mesher`] setup.
 
-use std::f64::consts::PI;
+use std::{
+    cell::RefCell,
+    f64::consts::{PI, TAU},
+};
 
 use cgmath::{Quaternion, Rad, Rotation3};
 use ec_fdtd_3d::{
@@ -14,7 +17,7 @@ use pcb_stackup::{
 };
 use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
-    coax_cage_impedance_2d, coupled_microstrip_kirschning_jensen,
+    coax_rods_impedance_2d, coupled_microstrip_kirschning_jensen,
     coupled_microstrip_width_for_zdiff, coupled_stripline_cohn, diff_coax_cage_impedance_2d,
     microstrip_hammerstad_jensen, stripline_cohn, TdrSection, microstrip_width_for_z0,
 };
@@ -22,7 +25,7 @@ use rf_math::{
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
 pub const LINE_CELLS_PER_WAVELENGTH: f64 = 15.0;
 
-/// The four barrel-to-stitching-via voltage paths on each measurement plane: along `axis`, out
+/// The four barrel-to-return-via voltage paths on each measurement plane: along `axis`, out
 /// from the barrel (`+1`) or in towards it (`-1`, so the probe reads the voltage negated). The
 /// microstrips feed the via from one side, so near the ground planes the field round the barrel
 /// is lopsided; the four-way average cancels the first three azimuthal harmonics of that.
@@ -211,6 +214,115 @@ fn port_box(x: f64, y: f64, w: f64, feed: &Feed) -> Aabb {
     Aabb::cuboid([x, y - 0.5 * w, z0], [x, y + 0.5 * w, z1])
 }
 
+/// Return via angles from auto placement, or why there is no room.
+type PlacedAngles = Result<Vec<f64>, String>;
+
+/// One feed trace as a ground via sees it: the straight run as a box, the dogbones as segments
+/// of half-width `half_w`, and the gap to keep.
+#[derive(Clone, Debug)]
+struct TraceKeepOut {
+    message: String,
+    gap: f64,
+    half_w: f64,
+    lo: (f64, f64),
+    hi: (f64, f64),
+    dogbones: Vec<((f64, f64), (f64, f64))>,
+}
+
+/// What a ground via of one size and span must keep clear of on a [`ViaConfig`], from
+/// [`ViaConfig::ground_via_obstacles`].
+#[derive(Clone, Debug)]
+pub struct GroundViaObstacles {
+    reach: f64,
+    x_range: (f64, f64),
+    y_range: (f64, f64),
+    barrels: Vec<(f64, f64)>,
+    /// Antipad or backdrill radius, whichever is larger.
+    antipad_r: f64,
+    /// Keep-out radius round each barrel, per drilled signal layer, with its message.
+    pads: Vec<(f64, String)>,
+    traces: Vec<TraceKeepOut>,
+    error: Option<String>,
+}
+
+impl GroundViaObstacles {
+    /// Why a via centred at world `p` can't go there, or `None`.
+    pub fn conflict(&self, (x, y): (f64, f64)) -> Option<String> {
+        if let Some(e) = &self.error {
+            return Some(e.clone());
+        }
+        let r = self.reach;
+        if x <= self.x_range.0 || x >= self.x_range.1 || y <= self.y_range.0 || y >= self.y_range.1
+        {
+            return Some("runs off the board or into a port".to_owned());
+        }
+        for &(cx, cy) in &self.barrels {
+            let d = (x - cx).hypot(y - cy) - r;
+            if d <= self.antipad_r {
+                return Some("reaches into a signal antipad".to_owned());
+            }
+            if let Some((_, why)) = self.pads.iter().find(|(keep, _)| d <= *keep) {
+                return Some(why.clone());
+            }
+        }
+        for t in &self.traces {
+            if distance_to_box((x, y), t.lo, t.hi) <= r + t.gap
+                || t.dogbones
+                    .iter()
+                    .any(|&(a, b)| distance_to_segment((x, y), a, b) - t.half_w <= r + t.gap)
+            {
+                return Some(t.message.clone());
+            }
+        }
+        None
+    }
+}
+
+/// `n` angles spread evenly over the total length of `arcs` (`(start, end)` in radians), at the
+/// middle of `n` equal shares. `None` when there is no room.
+fn spread_over_arcs(arcs: &[(f64, f64)], n: usize) -> Option<Vec<f64>> {
+    if n == 0 {
+        return Some(Vec::new());
+    }
+    let total: f64 = arcs.iter().map(|(a, b)| b - a).sum();
+    if total <= 1e-12 {
+        // Single free angles only: one via on each, if there are enough.
+        return (arcs.len() >= n).then(|| arcs.iter().take(n).map(|a| a.0).collect());
+    }
+    let share = total / n as f64;
+    let mut out = Vec::with_capacity(n);
+    for k in 0..n {
+        let mut at = (k as f64 + 0.5) * share;
+        for &(a, b) in arcs {
+            if at <= b - a {
+                out.push(a + at);
+                break;
+            }
+            at -= b - a;
+        }
+    }
+    (out.len() == n).then_some(out)
+}
+
+/// Distance from `p` to the axis-aligned box with corners `lo` and `hi` (`0` inside).
+fn distance_to_box(p: (f64, f64), lo: (f64, f64), hi: (f64, f64)) -> f64 {
+    let dx = (lo.0 - p.0).max(p.0 - hi.0).max(0.0);
+    let dy = (lo.1 - p.1).max(p.1 - hi.1).max(0.0);
+    dx.hypot(dy)
+}
+
+/// Distance from `p` to the segment from `a` to `b`.
+fn distance_to_segment(p: (f64, f64), a: (f64, f64), b: (f64, f64)) -> f64 {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let len2 = dx * dx + dy * dy;
+    let t = if len2 > 0.0 {
+        (((p.0 - a.0) * dx + (p.1 - a.1) * dy) / len2).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (p.0 - (a.0 + t * dx)).hypot(p.1 - (a.1 + t * dy))
+}
+
 fn no_feed_message(end: FeedEnd) -> String {
     let which = match end {
         FeedEnd::Entry => "entry",
@@ -241,32 +353,100 @@ fn width_for_ohms(
     Ok(0.5 * (lo + hi))
 }
 
-/// Ground stitching vias surrounding the signal barrel(s) between the two inner ground planes
-/// (`L2` and `L3`), turning the via into a coaxial section of controlled impedance.
-///
-/// - In [`ViaTopology::SingleEnded`], `count` rods are evenly spaced on a circle of radius
-///   `cage_radius_m` around the barrel.
-/// - In [`ViaTopology::Differential`], `count` rods are placed **per outer cylindrical arc**
-///   (so `2 * count` rods total) around the `+` and `−` barrels at radius `cage_radius_m`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StitchingCage {
-    /// Number of stitching vias in the ring (single-ended) or **per arc** (differential), `>= 1`.
-    pub count: usize,
-    /// Radius of the circle/arc each stitching via centre sits on around its signal barrel (metres).
-    pub cage_radius_m: f64,
-    /// Radius of each stitching via barrel (metres).
-    pub rod_radius_m: f64,
-    /// Angular offset of the first stitching via from `+X` (radians, single-ended only).
-    pub angle_offset_rad: f64,
+/// Smallest copper-to-copper clearance kept between a return via and a trace or pad on a layer
+/// without pour (metres). On a poured layer the pour's own gaps apply.
+pub const MIN_COPPER_CLEARANCE_M: f64 = 0.1e-3;
+
+/// Equivalent radius of a square conductor of side `s` is `0.5902 s` (its capacitance matches a
+/// round one of that radius), so a square via of the same equivalent radius as a drill of
+/// radius `r` has side `r / 0.5902`.
+pub const SQUARE_VIA_EQUIVALENT_RADIUS: f64 = 0.5902;
+
+/// Cross-section of a ground via.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaShape {
+    Round,
+    /// A grid-aligned square of the same equivalent radius: meshes without staircasing.
+    Square,
 }
 
-impl Default for StitchingCage {
+/// Size, shape and drill span of a ground via.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GroundViaSpec {
+    /// Drill radius (metres). A square via has side `radius_m / SQUARE_VIA_EQUIVALENT_RADIUS`.
+    pub radius_m: f64,
+    pub shape: ViaShape,
+    /// Copper layers the via is drilled between (through-hole for a cheap fab).
+    pub span: ViaSpan,
+}
+
+impl GroundViaSpec {
+    /// Half the side of a square via, or the radius of a round one.
+    pub fn half_width_m(&self) -> f64 {
+        match self.shape {
+            ViaShape::Round => self.radius_m,
+            ViaShape::Square => 0.5 * self.radius_m / SQUARE_VIA_EQUIVALENT_RADIUS,
+        }
+    }
+
+    /// Radius of the circle the via fits in: what clearances are measured from.
+    pub fn reach_m(&self) -> f64 {
+        match self.shape {
+            ViaShape::Round => self.radius_m,
+            ViaShape::Square => self.half_width_m() * 2f64.sqrt(),
+        }
+    }
+}
+
+/// Where the return vias sit round each signal barrel.
+#[derive(Clone, Debug, PartialEq)]
+pub enum RingAngles {
+    /// `count` vias per barrel, spread evenly over the arcs of the ring where a via is allowed:
+    /// clear of the traces, pads and pour gaps on every layer it is drilled through, and of the
+    /// antipads. With [`ReturnViaRing::mirror`], a single via's ring is symmetric about the
+    /// trace axis.
+    Auto { count: usize },
+    /// Angles in degrees from `+X`, counter-clockwise, round the barrel (the `+` barrel of a
+    /// pair): set by hand, or by dragging the vias in the top view.
+    Explicit(Vec<f64>),
+}
+
+impl RingAngles {
+    /// Number of vias round each barrel.
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Auto { count, .. } => *count,
+            Self::Explicit(deg) => deg.len(),
+        }
+    }
+}
+
+/// Ground vias on a ring round each signal barrel, returning its current between the planes. A
+/// differential pair has a ring round each barrel, the `−` one the mirror image of the `+` one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReturnViaRing {
+    /// Distance from the signal barrel's centre to each return via's centre (metres).
+    pub radius_m: f64,
+    pub via: GroundViaSpec,
+    pub angles: RingAngles,
+    /// Keep a single via's ring symmetric about the trace axis: auto placement spreads half the
+    /// vias over the upper half and mirrors them, and dragging a via moves its mirror image too.
+    /// A pair's `−` ring always mirrors the `+` one, whatever this says.
+    pub mirror: bool,
+}
+
+impl Default for ReturnViaRing {
+    /// Six through-hole vias, 1.15 mm out, on the free arcs beside the traces.
     fn default() -> Self {
         Self {
-            count: 8,
-            cage_radius_m: 1.15e-3,
-            rod_radius_m: 0.15e-3,
-            angle_offset_rad: 0.0,
+            radius_m: 1.15e-3,
+            via: GroundViaSpec {
+                radius_m: 0.15e-3,
+                shape: ViaShape::Round,
+                span: ViaSpan::Through,
+            },
+            angles: RingAngles::Auto { count: 6 },
+            mirror: true,
         }
     }
 }
@@ -331,9 +511,8 @@ pub struct ViaConfig {
     pub pad_thickness_m: f64,
     /// Radius of the clearance antipad cut in every plane the drill passes (metres).
     pub antipad_radius_m: f64,
-    /// Optional ring of ground stitching vias between the first and last planes the signal path
-    /// crosses.
-    pub stitching: Option<StitchingCage>,
+    /// Ground vias on a ring round each signal barrel, returning its current between the planes.
+    pub return_vias: Option<ReturnViaRing>,
 
     /// Reference impedance of ports 1 and 2 (ohms).
     pub port_ohms: f64,
@@ -387,7 +566,18 @@ impl ViaConfig {
             pad_diameter_m: 0.8e-3,
             pad_thickness_m: 0.05e-3,
             antipad_radius_m: 0.7e-3,
-            stitching: Some(StitchingCage::default()),
+            // The validation case: eight buried vias between L2 and L3, evenly round the barrel
+            // (with vias on both axes, where the core probes measure).
+            return_vias: Some(ReturnViaRing {
+                radius_m: 1.15e-3,
+                via: GroundViaSpec {
+                    radius_m: 0.15e-3,
+                    shape: ViaShape::Round,
+                    span: ViaSpan::Layers { top: 1, bottom: 2 },
+                },
+                angles: RingAngles::Explicit((0..8).map(|k| 45.0 * f64::from(k)).collect()),
+                mirror: true,
+            }),
             port_ohms: 50.0,
             trace_width: TraceWidth::AutoTargetOhms(50.0),
             entry_length_m: 7.0e-3,
@@ -407,16 +597,16 @@ impl ViaConfig {
         Self::coax_4layer(Self::SWEEP_M[2])
     }
 
-    /// Preset with the same 4-layer board but no stitching vias around the barrel.
+    /// Preset with the same 4-layer board but no return vias round the barrel.
     pub fn unstitched_4layer_default() -> Self {
         Self {
-            stitching: None,
+            return_vias: None,
             ..Self::coax_4layer_default()
         }
     }
 
-    /// Baseline 4-layer FR-4 differential 100 Ω coaxial via pair with a two-cylindrical-arc
-    /// stitching cage (`4` rods per arc = `8` total) and 45° dogbone fanout.
+    /// Baseline 4-layer FR-4 differential 100 Ω coaxial via pair with a ring of four
+    /// return vias round each barrel and 45° dogbone fanout.
     pub fn diff_coax_4layer(resolution_m: f64) -> Self {
         Self {
             topology: ViaTopology::Differential {
@@ -435,11 +625,21 @@ impl ViaConfig {
             pad_diameter_m: 0.7e-3,
             pad_thickness_m: 0.05e-3,
             antipad_radius_m: 0.65e-3,
-            stitching: Some(StitchingCage {
-                count: 4,
-                cage_radius_m: 1.05e-3,
-                rod_radius_m: 0.15e-3,
-                angle_offset_rad: 0.0,
+            // Four buried vias per barrel, spread over its outer arc (the part of its ring
+            // outside the other barrel's), the validation case for the twin-lead core.
+            return_vias: Some(ReturnViaRing {
+                radius_m: 1.05e-3,
+                via: GroundViaSpec {
+                    radius_m: 0.15e-3,
+                    shape: ViaShape::Round,
+                    span: ViaSpan::Layers { top: 1, bottom: 2 },
+                },
+                angles: RingAngles::Explicit({
+                    let alpha = (0.5f64 / 1.05).asin().to_degrees();
+                    let span = 180.0 + 2.0 * alpha;
+                    (0..4).map(|k| -alpha + (f64::from(k) + 0.5) / 4.0 * span).collect()
+                }),
+                mirror: true,
             }),
             port_ohms: 100.0,
             trace_width: TraceWidth::AutoTargetOhms(100.0),
@@ -490,7 +690,7 @@ impl ViaConfig {
             backdrill_bottom: None,
             non_functional_pads: false,
             pour: None,
-            stitching: None,
+            return_vias: None,
             duration_s: 1.2e-9,
             ..Self::coax_4layer(resolution_m)
         }
@@ -591,69 +791,299 @@ impl ViaConfig {
         }
     }
 
-    /// Stitching rod `(dx, dy)` positions relative to [`Self::via_centre`].
-    ///
-    /// - Single-ended: `cage.count` rods evenly spaced around the circle of radius `cage_radius_m`.
-    /// - Differential: `cage.count` rods **per outer cylindrical arc** (so `2 * cage.count` total)
-    ///   around the `+` and `−` barrels at `(0, ±via_pitch_m / 2)`.
-    pub fn stitching_rod_positions_rel(&self) -> Vec<(f64, f64)> {
-        let Some(cage) = self.stitching else {
-            return Vec::new();
+    /// Signal copper and clearances that a ground via `via` must keep clear of, worked out once
+    /// so that trying many positions (auto placement, dragging) costs only distance checks.
+    pub fn ground_via_obstacles(&self, via: &GroundViaSpec) -> GroundViaObstacles {
+        let reach = via.reach_m();
+        let mut out = GroundViaObstacles {
+            reach,
+            x_range: (self.port1_x_m() + reach, self.port2_x_m() - reach),
+            y_range: (reach, self.board_width_m - reach),
+            barrels: self.barrel_centres(),
+            antipad_r: self.antipad_radius_m,
+            pads: Vec::new(),
+            traces: Vec::new(),
+            error: None,
         };
-        if cage.count == 0 {
-            return Vec::new();
-        }
-        let rc = cage.cage_radius_m;
-        let n = cage.count;
-        match self.topology {
-            ViaTopology::SingleEnded => (0..n)
-                .map(|k| {
-                    let phi = cage.angle_offset_rad + 2.0 * PI * k as f64 / n as f64;
-                    (rc * phi.cos(), rc * phi.sin())
-                })
-                .collect(),
-            ViaTopology::Differential { via_pitch_m, .. } => {
-                let half_p = 0.5 * via_pitch_m;
-                let mut rods = Vec::with_capacity(2 * n);
-                if rc > half_p {
-                    // Two intersecting circles of radius Rc centred at (0, ±half_p):
-                    // Upper outer arc around (0, +half_p) spans [-alpha, pi + alpha].
-                    // Lower outer arc around (0, -half_p) spans [pi - alpha, 2*pi + alpha].
-                    let alpha = (half_p / rc).clamp(-1.0, 1.0).asin();
-                    let span = PI + 2.0 * alpha;
-                    for k in 0..n {
-                        let frac = (k as f64 + 0.5) / n as f64;
-                        let phi_p = -alpha + frac * span;
-                        rods.push((rc * phi_p.cos(), half_p + rc * phi_p.sin()));
-                    }
-                    for k in 0..n {
-                        let frac = (k as f64 + 0.5) / n as f64;
-                        let phi_n = (PI - alpha) + frac * span;
-                        rods.push((rc * phi_n.cos(), -half_p + rc * phi_n.sin()));
-                    }
+        let copper = self.copper_indices();
+        let (top, bottom) = match via.span {
+            ViaSpan::Through => (copper.first(), copper.last()),
+            ViaSpan::Layers { top, bottom } => (copper.get(top), copper.get(bottom)),
+        };
+        let (Some(&top), Some(&bottom)) = (top, bottom) else {
+            out.error = Some("is drilled between copper layers the stackup doesn't have".to_owned());
+            return out;
+        };
+        let pierced = |idx: usize| (top..=bottom).contains(&idx);
+        let name = |idx: usize| format!("L{}", self.copper_ordinal(idx).unwrap_or(0) + 1);
+        let poured = self.pour_layer_indices();
+        // Clearance to signal copper on a layer: the pour's gap where it is poured.
+        let clearance = |idx: usize, gap: fn(&CoplanarPour) -> f64| match self.pour {
+            Some(p) if poured.contains(&idx) => gap(&p),
+            _ => MIN_COPPER_CLEARANCE_M,
+        };
+        out.antipad_r = [self.backdrill_top, self.backdrill_bottom]
+            .iter()
+            .flatten()
+            .map(|bd| self.backdrill_radius_m(bd))
+            .fold(self.antipad_radius_m, f64::max);
+        let drilled = self.drill_indices();
+        out.pads = (top..=bottom)
+            .filter(|&i| {
+                self.stackup.layers[i].is_signal()
+                    && drilled.is_some_and(|(a, b)| (a..=b).contains(&i))
+            })
+            .map(|i| {
+                let keep = 0.5 * self.pad_diameter_m + clearance(i, |p| p.pad_gap_m);
+                (keep, format!("is too close to the signal pad on {}", name(i)))
+            })
+            .collect();
+
+        let (vx, _) = self.via_centre();
+        for end in [FeedEnd::Entry, FeedEnd::Exit] {
+            let Some(feed_idx) = self.feed_idx(end).filter(|&i| pierced(i)) else {
+                continue;
+            };
+            let (Ok((lo, hi)), Ok(dogbone), Ok(w), Ok(ys)) = (
+                self.trace_span_y_at(end),
+                self.dogbone_dx_at(end),
+                self.trace_width_at(end),
+                self.trace_centres_y_at(end),
+            ) else {
+                continue;
+            };
+            let (x0, x1) = match end {
+                FeedEnd::Entry => (0.0, vx - dogbone),
+                FeedEnd::Exit => (vx + dogbone, self.board_length_m()),
+            };
+            let x_elbow = if end == FeedEnd::Entry { x1 } else { x0 };
+            let which = if end == FeedEnd::Entry { "entry" } else { "exit" };
+            out.traces.push(TraceKeepOut {
+                message: format!("is too close to the {which} trace on {}", name(feed_idx)),
+                gap: clearance(feed_idx, |p| p.trace_gap_m),
+                half_w: 0.5 * w,
+                lo: (x0, lo),
+                hi: (x1, hi),
+                dogbones: if dogbone > 0.0 {
+                    self.barrel_centres()
+                        .iter()
+                        .zip(&ys)
+                        .map(|(&c, &ty)| ((x_elbow, ty), c))
+                        .collect()
                 } else {
-                    // Non-overlapping rings around each barrel.
-                    for k in 0..n {
-                        let phi = cage.angle_offset_rad + 2.0 * PI * (k as f64 + 0.5) / n as f64;
-                        rods.push((rc * phi.cos(), half_p + rc * phi.sin()));
-                    }
-                    for k in 0..n {
-                        let phi = cage.angle_offset_rad + 2.0 * PI * (k as f64 + 0.5) / n as f64;
-                        rods.push((rc * phi.cos(), -half_p + rc * phi.sin()));
-                    }
-                }
-                rods
-            }
+                    Vec::new()
+                },
+            });
         }
+        out
     }
 
-    /// Stitching rod centres in world `(x, y)` coordinates.
-    pub fn stitching_rod_positions(&self) -> Vec<(f64, f64)> {
+    /// Why a ground via `via` centred at world `(x, y)` cannot go there, or `None`. It must stay
+    /// on the board between the ports, out of every signal antipad and backdrilled hole, and clear
+    /// of the signal pads, traces and pour gaps on each layer it is drilled through.
+    pub fn ground_via_conflict(&self, via: &GroundViaSpec, p: (f64, f64)) -> Option<String> {
+        self.ground_via_obstacles(via).conflict(p)
+    }
+
+    /// Angles (radians from `+X`) of the return vias round the `+` barrel, or the only one.
+    /// Auto placement is remembered for the last few configurations, so it runs again only when
+    /// the configuration changes, not every time it is drawn.
+    fn ring_angles(&self, ring: &ReturnViaRing) -> Result<Vec<f64>, String> {
+        let count = match &ring.angles {
+            RingAngles::Explicit(deg) => {
+                if deg.is_empty() || deg.iter().any(|d| !d.is_finite()) {
+                    return Err("explicit return via angles must be finite, and at least one"
+                        .to_owned());
+                }
+                return Ok(deg.iter().map(|d| d.to_radians()).collect());
+            }
+            &RingAngles::Auto { count } => count,
+        };
+        thread_local! {
+            static PLACED: RefCell<Vec<(ViaConfig, PlacedAngles)>> = const { RefCell::new(Vec::new()) };
+        }
+        let hit = PLACED.with(|c| {
+            c.borrow()
+                .iter()
+                .find(|(key, _)| key == self)
+                .map(|(_, placed)| placed.clone())
+        });
+        if let Some(placed) = hit {
+            return placed;
+        }
+        let placed = self.auto_ring_angles(ring, count);
+        PLACED.with(|c| {
+            let mut c = c.borrow_mut();
+            if c.len() >= 4 {
+                c.drain(..1);
+            }
+            c.push((self.clone(), placed.clone()));
+        });
+        placed
+    }
+
+    /// `count` angles spread evenly over the free arcs of the ring (see [`RingAngles::Auto`]).
+    fn auto_ring_angles(&self, ring: &ReturnViaRing, count: usize) -> Result<Vec<f64>, String> {
+        if count == 0 {
+            return Err("the return via count must be at least 1".to_owned());
+        }
+        let obstacles = self.ground_via_obstacles(&ring.via);
+        let (cx, cy) = self.barrel_centres()[0];
+        // A pair's `−` ring mirrors the `+` one, so the `+` vias stay on their side of the
+        // midline, far enough out that a via and its mirror image don't touch.
+        let yc = self.via_centre().1;
+        let free = |a: f64| {
+            let p = (cx + ring.radius_m * a.cos(), cy + ring.radius_m * a.sin());
+            (!self.is_differential() || p.1 - yc > ring.via.reach_m())
+                && obstacles.conflict(p).is_none()
+        };
+        let mirror = ring.mirror;
+        const SAMPLES: usize = 720;
+        let step = TAU / SAMPLES as f64;
+        let ok: Vec<bool> = (0..SAMPLES).map(|k| free(k as f64 * step)).collect();
+        if ok.iter().all(|&b| b) {
+            return Ok((0..count).map(|k| TAU * k as f64 / count as f64).collect());
+        }
+        // Runs of free samples, as `(start, end)` with `end` past `TAU` when a run wraps.
+        let first_blocked = ok.iter().position(|&b| !b).unwrap_or(0);
+        let mut arcs: Vec<(f64, f64)> = Vec::new();
+        let mut run: Option<usize> = None;
+        for i in 0..=SAMPLES {
+            let k = first_blocked + i;
+            let is_free = i < SAMPLES && ok[k % SAMPLES];
+            match (is_free, run) {
+                (true, None) => run = Some(k),
+                (false, Some(s)) => {
+                    arcs.push((s as f64 * step, (k - 1) as f64 * step));
+                    run = None;
+                }
+                _ => {}
+            }
+        }
+        let arcs: Vec<(f64, f64)> = arcs
+            .into_iter()
+            .map(|(a, b)| if a >= TAU { (a - TAU, b - TAU) } else { (a, b) })
+            .collect();
+        let no_room = || {
+            "no room on the ring for a return via: every angle meets a trace, pad, pour gap \
+             or antipad"
+                .to_owned()
+        };
+        if arcs.is_empty() {
+            return Err(no_room());
+        }
+        if !mirror || self.is_differential() {
+            return spread_over_arcs(&arcs, count).ok_or_else(no_room);
+        }
+        // Mirrored about the trace axis: spread half over the upper half of the ring.
+        let mut upper: Vec<(f64, f64)> = Vec::new();
+        for (a, b) in arcs {
+            for (lo, hi) in [(a, b), (a - TAU, b - TAU), (a + TAU, b + TAU)] {
+                let (lo, hi) = (lo.max(0.0), hi.min(PI));
+                if hi > lo + 1e-12 {
+                    upper.push((lo, hi));
+                }
+            }
+        }
+        let half = if upper.is_empty() {
+            Vec::new()
+        } else {
+            spread_over_arcs(&upper, count / 2).ok_or_else(no_room)?
+        };
+        if half.len() < count / 2 {
+            return Err(no_room());
+        }
+        let mut angles: Vec<f64> = half.iter().flat_map(|&a| [a, TAU - a]).collect();
+        if count % 2 == 1 {
+            let axis = [0.0, PI].into_iter().find(|&a| free(a)).ok_or_else(|| {
+                "an odd return via count needs room on the trace axis to stay mirrored".to_owned()
+            })?;
+            angles.push(axis);
+        }
+        Ok(angles)
+    }
+
+    /// Angles, in degrees from `+X`, of the return vias round the `+` barrel (or the only one),
+    /// or why they can't be placed.
+    pub fn return_via_angles_deg(&self) -> Result<Vec<f64>, String> {
+        let ring = self.return_vias.as_ref().ok_or("no return vias")?;
+        Ok(self.ring_angles(ring)?.into_iter().map(|a| a.to_degrees().rem_euclid(360.0)).collect())
+    }
+
+    /// What is wrong with each return via, in the order of [`Self::return_via_positions_rel`]:
+    /// it meets signal copper or a clearance, overlaps another return via, or (for a pair) sits
+    /// on the wrong side of the midline. Empty when the ring can't be placed at all.
+    pub fn return_via_problems(&self) -> Vec<Option<String>> {
+        let Some(ring) = &self.return_vias else {
+            return Vec::new();
+        };
+        let Ok(positions) = self.try_return_via_positions_rel() else {
+            return Vec::new();
+        };
+        let obstacles = self.ground_via_obstacles(&ring.via);
         let (vx, yc) = self.via_centre();
-        self.stitching_rod_positions_rel()
+        let reach = ring.via.reach_m();
+        let n_plus = if self.is_differential() { positions.len() / 2 } else { positions.len() };
+        positions
+            .iter()
+            .enumerate()
+            .map(|(i, &(dx, dy))| {
+                if self.is_differential() && (if i < n_plus { dy } else { -dy }) <= reach {
+                    return Some("crosses to the other barrel's side of the pair".to_owned());
+                }
+                if let Some(why) = obstacles.conflict((vx + dx, yc + dy)) {
+                    return Some(why);
+                }
+                positions
+                    .iter()
+                    .enumerate()
+                    .any(|(j, q)| j != i && (dx - q.0).hypot(dy - q.1) <= 2.0 * reach)
+                    .then(|| "overlaps another return via".to_owned())
+            })
+            .collect()
+    }
+
+    /// Return via centres relative to [`Self::via_centre`]: the `+` barrel's ring (or the only
+    /// one), then for a pair the `−` barrel's, its mirror image.
+    pub fn return_via_positions_rel(&self) -> Vec<(f64, f64)> {
+        self.try_return_via_positions_rel().unwrap_or_default()
+    }
+
+    fn try_return_via_positions_rel(&self) -> Result<Vec<(f64, f64)>, String> {
+        let Some(ring) = &self.return_vias else {
+            return Ok(Vec::new());
+        };
+        let angles = self.ring_angles(ring)?;
+        let (vx, yc) = self.via_centre();
+        let (bx, by) = self.barrel_centres()[0];
+        let plus: Vec<(f64, f64)> = angles
+            .iter()
+            .map(|a| (bx - vx + ring.radius_m * a.cos(), by - yc + ring.radius_m * a.sin()))
+            .collect();
+        let mut out = plus.clone();
+        if self.is_differential() {
+            out.extend(plus.iter().map(|&(x, y)| (x, -y)));
+        }
+        Ok(out)
+    }
+
+    /// Return via centres in world `(x, y)` coordinates.
+    pub fn return_via_positions(&self) -> Vec<(f64, f64)> {
+        let (vx, yc) = self.via_centre();
+        self.return_via_positions_rel()
             .into_iter()
             .map(|(dx, dy)| (vx + dx, yc + dy))
             .collect()
+    }
+
+    /// Indices in `self.stackup.layers` of the return vias' top and bottom copper layers.
+    pub fn return_via_span_indices(&self) -> Option<(usize, usize)> {
+        let ring = self.return_vias.as_ref()?;
+        let copper = self.copper_indices();
+        match ring.via.span {
+            ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
+            ViaSpan::Layers { top, bottom } => Some((*copper.get(top)?, *copper.get(bottom)?)),
+        }
     }
 
     /// Human-readable resolution label, e.g. `"0.050 mm (8 cells across the barrel)"`.
@@ -1209,18 +1639,37 @@ impl ViaConfig {
         Ok(self.feed_line_analytics(FeedEnd::Exit)?.0)
     }
 
+    /// Return via centres, relative to [`Self::via_centre`], that run through the whole core
+    /// (between the outermost planes the signal drill crosses), with their equivalent radius.
+    /// Empty without a ring, or when the ring's vias stop short of either core plane.
+    pub fn core_return_vias_rel(&self) -> (Vec<(f64, f64)>, f64) {
+        let (Some(ring), Some((top, bottom)), Some((a, b))) = (
+            &self.return_vias,
+            self.core_planes(),
+            self.return_via_span_indices(),
+        ) else {
+            return (Vec::new(), 0.0);
+        };
+        if a > top || b < bottom {
+            return (Vec::new(), 0.0);
+        }
+        (self.return_via_positions_rel(), ring.via.radius_m)
+    }
+
     /// Coaxial section impedance from the 2D quasi-static cross-section solve:
-    /// - Single-ended: `Z0` when a stitching cage is configured.
-    /// - Differential: `Z_diff` (works both with a two-arc stitching cage and unstitched).
+    /// - Single-ended: `Z0` against the return vias that run through the core.
+    /// - Differential: `Z_diff` (with or without return vias).
     pub fn coax_z0_2d(&self) -> Option<Result<f64, String>> {
         match self.topology {
             ViaTopology::SingleEnded => {
-                let cage = self.stitching?;
-                Some(coax_cage_impedance_2d(
+                let (rods, rod_r) = self.core_return_vias_rel();
+                if rods.is_empty() {
+                    return None;
+                }
+                Some(coax_rods_impedance_2d(
                     self.barrel_radius_m,
-                    cage.cage_radius_m,
-                    cage.rod_radius_m,
-                    cage.count,
+                    &rods,
+                    rod_r,
                     f64::from(self.core_er()),
                     64,
                 ))
@@ -1237,8 +1686,7 @@ impl ViaConfig {
         let ViaTopology::Differential { via_pitch_m, .. } = self.topology else {
             return None;
         };
-        let rods = self.stitching_rod_positions_rel();
-        let rod_r = self.stitching.map_or(0.0, |c| c.rod_radius_m);
+        let (rods, rod_r) = self.core_return_vias_rel();
         Some(diff_coax_cage_impedance_2d(
             self.barrel_radius_m,
             via_pitch_m,
@@ -1249,19 +1697,47 @@ impl ViaConfig {
         ))
     }
 
-    /// Coaxial section impedance from the closed-form approximation (single-ended stitched only).
+    /// Coaxial section impedance from the closed-form approximation: single-ended only, and only
+    /// for an evenly spaced ring through the core, which is what the formula assumes.
     pub fn coax_z0_closed_form(&self) -> Option<Result<f64, String>> {
         if self.is_differential() {
             return None;
         }
-        let cage = self.stitching?;
-        Some(coax_cage_impedance(
-            self.barrel_radius_m,
-            cage.cage_radius_m,
-            cage.rod_radius_m,
-            cage.count,
-            f64::from(self.core_er()),
-        ))
+        let ring = self.return_vias.as_ref()?;
+        let (rods, rod_r) = self.core_return_vias_rel();
+        let n = rods.len();
+        if n == 0 {
+            return None;
+        }
+        let mut angles: Vec<f64> = rods.iter().map(|&(x, y)| y.atan2(x).rem_euclid(TAU)).collect();
+        angles.sort_by(f64::total_cmp);
+        let even = (0..n).all(|k| {
+            let next = if k + 1 < n { angles[k + 1] } else { angles[0] + TAU };
+            (next - angles[k] - TAU / n as f64).abs() < 1e-6
+        });
+        even.then(|| {
+            coax_cage_impedance(
+                self.barrel_radius_m,
+                ring.radius_m,
+                rod_r,
+                n,
+                f64::from(self.core_er()),
+            )
+        })
+    }
+
+    /// Whether the core has a return via on each of `+X`, `+Y`, `-X` and `-Y` at the ring's
+    /// radius: the single-ended core probes measure the voltage along those four paths, which
+    /// must end on ground.
+    pub fn has_axis_return_vias(&self) -> bool {
+        let Some(ring) = &self.return_vias else {
+            return false;
+        };
+        let (rods, _) = self.core_return_vias_rel();
+        let rc = ring.radius_m;
+        [(rc, 0.0), (0.0, rc), (-rc, 0.0), (0.0, -rc)]
+            .iter()
+            .all(|&(ax, ay)| rods.iter().any(|&(x, y)| (x - ax).hypot(y - ay) < 1e-3 * rc))
     }
 
     /// Allowed relative error of the via's impedance against the 2D solve at this resolution.
@@ -1295,16 +1771,18 @@ impl ViaConfig {
         let inner = self.barrel_radius_m;
         match self.topology {
             ViaTopology::SingleEnded => {
-                let cage = self.stitching?;
-                let outer = (cage.cage_radius_m - cage.rod_radius_m) / 2f64.sqrt();
+                // The loop must pass inside every return via, round or square.
+                let ring = self.return_vias.as_ref()?;
+                let outer = (ring.radius_m - ring.via.reach_m()) / 2f64.sqrt();
                 (outer > inner).then_some(0.5 * (inner + outer))
             }
             ViaTopology::Differential { via_pitch_m, .. } => {
                 // Keep each loop strictly on its own side of y = yc so it encloses only one barrel.
                 let midplane_cap = 0.5 * via_pitch_m - 0.5 * self.resolution_m;
                 let cage_cap = self
-                    .stitching
-                    .map_or(f64::INFINITY, |c| (c.cage_radius_m - c.rod_radius_m) / 2f64.sqrt());
+                    .return_vias
+                    .as_ref()
+                    .map_or(f64::INFINITY, |r| (r.radius_m - r.via.reach_m()) / 2f64.sqrt());
                 let outer = midplane_cap.min(cage_cap);
                 (outer > inner).then_some(0.5 * (inner + outer))
             }
@@ -1451,12 +1929,6 @@ impl ViaConfig {
                 }
             }
         }
-        if self.stitching.is_some() && self.core_planes().is_none() {
-            return Err(
-                "a stitching cage needs two ground planes between the entry and exit layers"
-                    .to_owned(),
-            );
-        }
 
         let positive_checks = [
             ("barrel_radius_m", self.barrel_radius_m),
@@ -1543,63 +2015,49 @@ impl ViaConfig {
             .antipad_radius_m
             .max(0.5 * self.pad_diameter_m)
             .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m))
-            .max(self.stitching.map_or(0.0, |c| c.cage_radius_m + c.rod_radius_m));
+            .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()));
         if half_p + single_feature_r >= 0.5 * self.board_width_m {
-            return Err("via/cage extends past the board_width_m edge".to_owned());
+            return Err("the via or its return vias run past the board_width_m edge".to_owned());
         }
         if single_feature_r >= self.entry_length_m || single_feature_r >= self.exit_length_m {
-            return Err("via/cage overlaps port 1 or port 2".to_owned());
+            return Err("the via or its return vias overlap port 1 or port 2".to_owned());
         }
 
-        if let Some(cage) = self.stitching {
-            if cage.count == 0 {
-                return Err("stitching cage count must be >= 1 (or set stitching = None)".to_owned());
-            }
-            if !cage.cage_radius_m.is_finite()
-                || cage.cage_radius_m <= 0.0
-                || !cage.rod_radius_m.is_finite()
-                || cage.rod_radius_m <= 0.0
-            {
-                return Err("stitching cage_radius_m and rod_radius_m must be positive".to_owned());
-            }
-            if self.barrel_radius_m + cage.rod_radius_m >= cage.cage_radius_m {
-                return Err("barrel touches stitching vias".to_owned());
-            }
-            if cage.cage_radius_m - cage.rod_radius_m <= self.antipad_radius_m {
-                return Err(
-                    "stitching vias must sit outside the antipad clearance (cage_radius - rod_radius > antipad_radius)"
-                        .to_owned(),
-                );
-            }
-            let rods = self.stitching_rod_positions_rel();
-            let barrels_rel: Vec<(f64, f64)> = match self.topology {
-                ViaTopology::SingleEnded => vec![(0.0, 0.0)],
-                ViaTopology::Differential { via_pitch_m, .. } => {
-                    vec![(0.0, 0.5 * via_pitch_m), (0.0, -0.5 * via_pitch_m)]
-                }
-            };
-            for &(rx, ry) in &rods {
-                for &(bx, by) in &barrels_rel {
-                    let d = (rx - bx).hypot(ry - by);
-                    if d <= self.barrel_radius_m + cage.rod_radius_m {
-                        return Err("barrel touches stitching vias".to_owned());
-                    }
-                    if d <= self.antipad_radius_m + cage.rod_radius_m - 1e-12 {
-                        return Err(
-                            "stitching vias must sit outside the antipad clearance (cage_radius - rod_radius > antipad_radius)"
-                                .to_owned(),
-                        );
-                    }
-                }
-            }
-            for i in 0..rods.len() {
-                for j in (i + 1)..rods.len() {
-                    let d = (rods[i].0 - rods[j].0).hypot(rods[i].1 - rods[j].1);
-                    if d <= 2.0 * cage.rod_radius_m {
-                        return Err("neighbouring stitching vias overlap".to_owned());
-                    }
-                }
-            }
+        if let Some(ring) = &self.return_vias {
+            self.validate_return_vias(ring)?;
+        }        Ok(())
+    }
+
+    /// Checks the return via ring: its sizes and span, that every via is clear of the signal
+    /// copper and clearances (see [`Self::ground_via_conflict`]) and that none overlap.
+    fn validate_return_vias(&self, ring: &ReturnViaRing) -> Result<(), String> {
+        if !(ring.radius_m.is_finite() && ring.radius_m > 0.0)
+            || !(ring.via.radius_m.is_finite() && ring.via.radius_m > 0.0)
+        {
+            return Err("the return via ring radius and via radius must be positive".to_owned());
+        }
+        let n_copper = self.copper_indices().len();
+        if let ViaSpan::Layers { top, bottom } = ring.via.span
+            && (top >= bottom || bottom >= n_copper)
+        {
+            return Err(format!(
+                "return vias must span from a copper layer to a lower one of L1..L{n_copper}"
+            ));
+        }
+        let (a, b) = self.return_via_span_indices().ok_or("no copper layers")?;
+        let planes = (a..=b).filter(|&i| self.stackup.layers[i].is_plane()).count();
+        if planes < 2 {
+            return Err("return vias must connect at least two ground planes".to_owned());
+        }
+        let positions = self.try_return_via_positions_rel()?;
+        let problems = self.return_via_problems();
+        let (vx, yc) = self.via_centre();
+        if let Some((&(dx, dy), why)) =
+            positions.iter().zip(&problems).find_map(|(p, why)| Some((p, why.as_ref()?)))
+        {
+            let (bx, by) = self.barrel_centres()[usize::from(self.is_differential() && dy < 0.0)];
+            let deg = (yc + dy - by).atan2(vx + dx - bx).to_degrees().rem_euclid(360.0);
+            return Err(format!("the return via at {deg:.0}° {why}"));
         }
         Ok(())
     }
@@ -1610,7 +2068,8 @@ impl ViaConfig {
     /// can resolve ports and optional core probes without extra wrapper structs:
     /// - `"port1"`, `"port2"`
     /// - `"pad_top"`, `"pad_bottom"`
-    /// - `"coax_v1_0"`..`"coax_v2_3"`, `"coax_i1"`, `"coax_i2"` (when a stitching cage is present)
+    /// - `"coax_v1_0"`..`"coax_v2_3"`, `"coax_i1"`, `"coax_i2"` (when return vias sit on both axes)
+    /// - `"return_via_{k}"`
     pub fn build(&self) -> Result<ContinuousScene, String> {
         self.validate()?;
 
@@ -1624,7 +2083,6 @@ impl ViaConfig {
             .feed(FeedEnd::Exit)
             .ok_or_else(|| no_feed_message(FeedEnd::Exit))?;
         let (l1, l4) = (feed_in.z_m, feed_out.z_m);
-        let [_, l3, l2, _] = self.layers_z();
         let (bx, by) = (self.board_length_m(), self.board_width_m);
         let (vx, yc) = self.via_centre();
         let w_in = self.trace_width_at(FeedEnd::Entry)?;
@@ -1915,20 +2373,20 @@ impl ViaConfig {
             scene.label(id, format!("barrel{suffix}"));
         }
 
-        // Ground stitching rods (full circle for single-ended, two outer cylindrical arcs for
-        // differential).
-        if let Some(cage) = self.stitching {
-            for (k, (rx, ry)) in self.stitching_rod_positions().into_iter().enumerate() {
-                let id = scene.add(
-                    Material::pec(),
-                    Shape::cylinder(
-                        Axis3D::Z,
-                        [rx, ry, 0.5 * (l3 + l2)],
-                        cage.rod_radius_m,
-                        l2 - l3,
-                    ),
-                );
-                scene.label(id, format!("stitching_via_{k}"));
+        // Return vias, through the full thickness of their top and bottom copper layers.
+        if let (Some(ring), Some((a, b))) = (&self.return_vias, self.return_via_span_indices()) {
+            let (z_lo, z_hi) = (spans[b].0, spans[a].1);
+            let (zc, h) = (0.5 * (z_lo + z_hi), z_hi - z_lo);
+            for (k, (rx, ry)) in self.return_via_positions().into_iter().enumerate() {
+                let shape = match ring.via.shape {
+                    ViaShape::Round => Shape::cylinder(Axis3D::Z, [rx, ry, zc], ring.via.radius_m, h),
+                    ViaShape::Square => {
+                        let s = ring.via.half_width_m();
+                        Shape::cuboid([rx - s, ry - s, z_lo], [rx + s, ry + s, z_hi])
+                    }
+                };
+                let id = scene.add(Material::pec(), shape);
+                scene.label(id, format!("return_via_{k}"));
             }
         }
 
@@ -1948,17 +2406,22 @@ impl ViaConfig {
                 );
                 scene.label(port2, "port2");
 
-                // Two-plane coaxial probes when a stitching cage is present with room for the loop.
-                if let (Some(cage), Some(s)) = (self.stitching, self.current_loop_half_side_m()) {
+                // Two-plane coaxial probes, when return vias sit on all four axis paths and
+                // there is room for the current loop inside them.
+                if let (Some(ring), Some(s), true) = (
+                    &self.return_vias,
+                    self.current_loop_half_side_m(),
+                    self.has_axis_return_vias(),
+                ) {
                     let planes = self.coax_planes_z();
                     for (k, &z) in planes.iter().enumerate() {
                         for (j, &(axis, sign)) in VOLTAGE_PATHS.iter().enumerate() {
                             let (mut lo, mut hi) = ([vx, yc, z], [vx, yc, z]);
                             let i = axis as usize;
                             if sign > 0.0 {
-                                hi[i] += cage.cage_radius_m;
+                                hi[i] += ring.radius_m;
                             } else {
-                                lo[i] -= cage.cage_radius_m;
+                                lo[i] -= ring.radius_m;
                             }
                             let id = scene.add_probe(Aabb::cuboid(lo, hi), Measure::Voltage(axis));
                             scene.label(id, format!("coax_v{}_{j}", k + 1));
@@ -2058,13 +2521,14 @@ impl ViaConfig {
             .map(|bd| self.backdrill_radius_m(bd))
             .fold(0.0, f64::max);
         let pour_gap = self.pour.map_or(0.0, |p| p.trace_gap_m);
-        let cage_r = self.stitching.map_or(
-            self.antipad_radius_m
-                .max(0.5 * self.pad_diameter_m)
-                .max(backdrill_r)
-                .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m)),
-            |c| c.cage_radius_m + c.rod_radius_m,
-        ) + 0.2e-3;
+        // Fine cells out past the clearances and the return vias.
+        let cage_r = self
+            .antipad_radius_m
+            .max(0.5 * self.pad_diameter_m)
+            .max(backdrill_r)
+            .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m))
+            .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()))
+            + 0.2e-3;
         let cage_x = cage_r.max(dogbone_dx + half_w + pour_gap + 0.2e-3);
         let cage_y = half_p + cage_r;
         // Out to the pour's edge when there is one.

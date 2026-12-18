@@ -14,7 +14,7 @@ use crate::{
 /// Target electrical metric to goal-seek on a 3D via transition.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ViaSearchTarget {
-    /// Two-plane coaxial section impedance `Z0(f)` (requires stitching cage).
+    /// Two-plane coaxial section impedance `Z0(f)` (needs return vias through the core).
     CoaxViaZ0,
     /// Median TDR impedance in the core via section.
     TdrCoaxZ,
@@ -29,8 +29,10 @@ pub enum ViaSearchTarget {
 pub enum ViaSearchParam {
     ViaPitch,
     TraceGap,
+    /// Radius of the return via ring.
     CageRadius,
     BarrelRadius,
+    /// Radius of each return via.
     RodRadius,
     AntipadRadius,
     /// Entry/exit trace width. Only offered by [`ViaOptimiser`](crate::ViaOptimiser): none of the
@@ -48,9 +50,9 @@ impl ViaSearchParam {
         match self {
             Self::ViaPitch => "Via pitch P".to_owned(),
             Self::TraceGap => "Trace gap S".to_owned(),
-            Self::CageRadius => "Cage radius Rc".to_owned(),
+            Self::CageRadius => "Return ring radius Rc".to_owned(),
             Self::BarrelRadius => "Barrel radius Rb".to_owned(),
-            Self::RodRadius => "Stitching rod radius Rr".to_owned(),
+            Self::RodRadius => "Return via radius Rr".to_owned(),
             Self::AntipadRadius => "Antipad radius Ra".to_owned(),
             Self::TraceWidth => "Trace width W".to_owned(),
             Self::PadDiameter => "Pad diameter Dp".to_owned(),
@@ -88,9 +90,9 @@ impl SearchDesign for ViaConfig {
         match param {
             ViaSearchParam::ViaPitch => self.via_pitch_m(),
             ViaSearchParam::TraceGap => self.trace_gap_m(),
-            ViaSearchParam::CageRadius => self.stitching.map(|c| c.cage_radius_m),
+            ViaSearchParam::CageRadius => self.return_vias.as_ref().map(|r| r.radius_m),
             ViaSearchParam::BarrelRadius => Some(self.barrel_radius_m),
-            ViaSearchParam::RodRadius => self.stitching.map(|c| c.rod_radius_m),
+            ViaSearchParam::RodRadius => self.return_vias.as_ref().map(|r| r.via.radius_m),
             ViaSearchParam::AntipadRadius => Some(self.antipad_radius_m),
             ViaSearchParam::TraceWidth => self.resolved_trace_width_m().ok(),
             ViaSearchParam::PadDiameter => Some(self.pad_diameter_m),
@@ -112,14 +114,14 @@ impl SearchDesign for ViaConfig {
                 }
             }
             ViaSearchParam::CageRadius => {
-                if let Some(c) = &mut self.stitching {
-                    c.cage_radius_m = value;
+                if let Some(r) = &mut self.return_vias {
+                    r.radius_m = value;
                 }
             }
             ViaSearchParam::BarrelRadius => self.barrel_radius_m = value,
             ViaSearchParam::RodRadius => {
-                if let Some(c) = &mut self.stitching {
-                    c.rod_radius_m = value;
+                if let Some(r) = &mut self.return_vias {
+                    r.via.radius_m = value;
                 }
             }
             ViaSearchParam::AntipadRadius => self.antipad_radius_m = value,
@@ -137,14 +139,17 @@ impl SearchDesign for ViaConfig {
     fn param_bounds(&self, param: ViaSearchParam) -> (f64, f64) {
         let cur = self.param_value(param).unwrap_or(0.5e-3);
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
+        // Return ring radius, via reach (round radius or square half-diagonal), vias per barrel.
+        let ring = self
+            .return_vias
+            .as_ref()
+            .map(|r| (r.radius_m, r.via.reach_m(), r.angles.count()));
         match param {
             ViaSearchParam::ViaPitch => {
                 let lo = (self.pad_diameter_m + 0.05e-3)
                     .max(2.0 * self.barrel_radius_m + 0.10e-3)
                     .max(0.45e-3);
-                let cage_r = self
-                    .stitching
-                    .map_or(self.antipad_radius_m, |c| c.cage_radius_m + c.rod_radius_m);
+                let cage_r = ring.map_or(self.antipad_radius_m, |(rc, rr, _)| rc + rr);
                 let hi = (self.board_width_m - 2.0 * cage_r - 0.4e-3)
                     .min(3.5e-3)
                     .max(lo + 0.3e-3);
@@ -152,12 +157,12 @@ impl SearchDesign for ViaConfig {
             }
             ViaSearchParam::TraceGap => (0.08e-3, 1.5e-3),
             ViaSearchParam::CageRadius => {
-                let min_clear = match self.stitching {
-                    Some(c) => {
-                        let min_barrel = self.barrel_radius_m + c.rod_radius_m + 0.08e-3;
-                        let min_antipad = self.antipad_radius_m + c.rod_radius_m + 0.05e-3;
-                        let min_neigh = if c.count > 1 && !self.is_differential() {
-                            (c.rod_radius_m / (PI / c.count as f64).sin()) + 0.05e-3
+                let min_clear = match ring {
+                    Some((_, rr, count)) => {
+                        let min_barrel = self.barrel_radius_m + rr + 0.08e-3;
+                        let min_antipad = self.antipad_radius_m + rr + 0.05e-3;
+                        let min_neigh = if count > 1 && !self.is_differential() {
+                            (rr / (PI / count as f64).sin()) + 0.05e-3
                         } else {
                             0.0
                         };
@@ -172,8 +177,8 @@ impl SearchDesign for ViaConfig {
                 let pitch_cap = self
                     .via_pitch_m()
                     .map_or(f64::INFINITY, |p| 0.5 * p - 0.05e-3);
-                let max_clear = match self.stitching {
-                    Some(c) => (c.cage_radius_m - c.rod_radius_m - 0.08e-3)
+                let max_clear = match ring {
+                    Some((rc, rr, _)) => (rc - rr - 0.08e-3)
                         .min(self.antipad_radius_m - 0.05e-3)
                         .min(0.5 * self.pad_diameter_m)
                         .min(pitch_cap),
@@ -185,12 +190,12 @@ impl SearchDesign for ViaConfig {
                 (0.05e-3_f64.min(max_clear * 0.5), max_clear)
             }
             ViaSearchParam::RodRadius => {
-                let max_clear = match self.stitching {
-                    Some(c) => {
-                        let by_barrel = c.cage_radius_m - self.barrel_radius_m - 0.08e-3;
-                        let by_antipad = c.cage_radius_m - self.antipad_radius_m - 0.04e-3;
-                        let by_neigh = if c.count > 1 && !self.is_differential() {
-                            c.cage_radius_m * (PI / c.count as f64).sin() - 0.04e-3
+                let max_clear = match ring {
+                    Some((rc, _, count)) => {
+                        let by_barrel = rc - self.barrel_radius_m - 0.08e-3;
+                        let by_antipad = rc - self.antipad_radius_m - 0.04e-3;
+                        let by_neigh = if count > 1 && !self.is_differential() {
+                            rc * (PI / count as f64).sin() - 0.04e-3
                         } else {
                             0.4e-3
                         };
@@ -205,9 +210,7 @@ impl SearchDesign for ViaConfig {
             }
             ViaSearchParam::AntipadRadius => {
                 let lo = (self.barrel_radius_m + 0.08e-3).max(0.15e-3);
-                let hi = (self.stitching.map_or(2.2e-3, |c| {
-                    (c.cage_radius_m - c.rod_radius_m - 0.04e-3).max(lo + 0.1e-3)
-                }))
+                let hi = (ring.map_or(2.2e-3, |(rc, rr, _)| (rc - rr - 0.04e-3).max(lo + 0.1e-3)))
                 .min(2.5e-3);
                 (lo, hi.max(lo + 0.1e-3))
             }

@@ -366,7 +366,7 @@ impl OptimiserState {
     }
 
     fn sync_with_config(&mut self, config: &ViaConfig) {
-        let key = (config.is_differential(), config.stitching.is_some());
+        let key = (config.is_differential(), config.return_vias.is_some());
         if self.rows_for == Some(key) {
             return;
         }

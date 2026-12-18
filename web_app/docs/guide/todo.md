@@ -14,5 +14,10 @@ traces; a coarse stitching fence tying the pour to the planes; feed widths from 
   landing pad, and stacks of them joined by filled or offset vias. `ViaSpan` only describes one
   mechanically drilled, straight barrel.
 - **Python bindings.** `em_lab_py` does not expose the new layer settings yet (`entry_layer`,
-  `exit_layer`, `drill`, `backdrill_top`, `backdrill_bottom`, `non_functional_pads`) or the stub
-  presets. They will be brought up to date once the rework settles.
+  `exit_layer`, `drill`, `backdrill_top`, `backdrill_bottom`, `non_functional_pads`), the ground
+  `pour` or the stub presets. The Rust `StitchingCage` is gone: the return vias are now a
+  `ReturnViaRing` (radius, via size, round or square shape, drill span, and auto or explicit
+  angles). Python's `StitchingCage` still works through a shim in `em_lab_py/src/via_3d.rs` that
+  turns it into an evenly spaced ring buried between the core planes, so it can't express a
+  through-hole ring with gaps, square vias or auto placement. They will be brought up to date once
+  the rework settles.

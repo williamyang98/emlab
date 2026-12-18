@@ -25,7 +25,7 @@
 //!   five meshes; `mesh_convergence_checks` and `tests/mesh_convergence.rs` check that grading
 //!   leaves `Z0` unchanged and that refinement converges on Hammerstad-Jensen.
 //! - The coaxial-via scenarios (`cases::coax_via`) run one top-to-bottom-layer via, caged by
-//!   stitching vias into a coaxial section, on four meshes; each reads the via's `Z0` against a
+//!   return vias into a coaxial section, on four meshes; each reads the via's `Z0` against a
 //!   2D solve of the cage and draws a TDR trace from port 1 marking every transition, and
 //!   `coax_via_checks` and `tests/coax_via.rs` check that refinement converges on the 2D solve.
 //! - The stepped line's thru reference is meshed onto the DUT's grid with `Mesher::mesh_onto`.

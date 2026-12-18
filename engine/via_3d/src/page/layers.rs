@@ -1,10 +1,12 @@
 //! Picking the feed layers, the drill span, backdrilling, non-functional pads and the ground
-//! pour.
+//! pour, and the return via ring.
 
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
-use crate::{Backdrill, BoardSide, CoplanarPour, ViaConfig, ViaSpan};
+use crate::{
+    Backdrill, BoardSide, CoplanarPour, ReturnViaRing, RingAngles, ViaConfig, ViaShape, ViaSpan,
+};
 
 /// `L3 · L3 Inner Signal` for copper layer `ordinal`.
 fn layer_name(config: &ViaConfig, ordinal: usize) -> String {
@@ -215,8 +217,8 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
     if ui::checkbox(ui, &mut poured, "Ground pour on signal layers")
         .on_hover_text(
             "Flood the entry and exit layers with ground copper, cleared round the traces and \
-             pads (grounded coplanar). It is not tied to the planes yet, and an auto trace \
-             width does not account for it.",
+             pads (grounded coplanar). Only return vias passing through it tie it to the \
+             planes, and an auto trace width does not account for it.",
         )
         .changed()
     {
@@ -237,6 +239,183 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
         changed |= ui::checkbox(ui, &mut pour.all_signal_layers, "Pour every signal layer")
             .on_hover_text("Also pour the signal layers that carry no feed trace")
             .changed();
+    }
+    changed
+}
+
+/// `0, 45, 90` for the given angles in degrees.
+fn format_angles(deg: &[f64]) -> String {
+    deg.iter()
+        .map(|a| format!("{}", (a * 10.0).round() / 10.0))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The return via ring: on or off, placement, shape and drill span. Its radius and via size are
+/// with the other via dimensions. Returns `true` when any changed.
+pub(super) fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
+    let mut changed = false;
+    ui.add_space(6.0);
+    let mut on = config.return_vias.is_some();
+    if ui::checkbox(ui, &mut on, "Return vias")
+        .on_hover_text(
+            "Ground vias on a ring round the signal via, carrying its return current between the \
+             planes. Through-hole vias are placed on the arcs clear of the traces, pads and pour \
+             gaps.",
+        )
+        .changed()
+    {
+        config.return_vias = on.then(ReturnViaRing::default);
+        changed = true;
+    }
+    let n_copper = config.copper_indices().len();
+    let is_diff = config.is_differential();
+    let snapshot = config.clone();
+    let Some(ring) = &mut config.return_vias else {
+        return changed;
+    };
+
+    let mut manual = matches!(ring.angles, RingAngles::Explicit(_));
+    ui::setting_row(
+        ui,
+        "Placement",
+        "Auto spreads the vias evenly over the free arcs of the ring. Manual keeps each via \
+         where you drag it in the top view.",
+        |ui| {
+            egui::ComboBox::from_id_salt("via_3d:ring_placement")
+                .width(ui.available_width().min(180.0))
+                .selected_text(if manual { "manual" } else { "auto" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut manual, false, "auto");
+                    ui.selectable_value(&mut manual, true, "manual");
+                })
+                .response
+        },
+    );
+    let placed = snapshot.return_via_angles_deg();
+    match (manual, &ring.angles) {
+        (true, RingAngles::Auto { .. }) => {
+            ring.angles = RingAngles::Explicit(placed.clone().unwrap_or_else(|_| vec![90.0, 270.0]));
+            changed = true;
+        }
+        (false, RingAngles::Explicit(deg)) => {
+            ring.angles = RingAngles::Auto {
+                count: deg.len().max(1),
+            };
+            changed = true;
+        }
+        _ => {}
+    }
+    match &mut ring.angles {
+        RingAngles::Auto { count } => {
+            ui::setting_row(
+                ui,
+                "Count",
+                if is_diff { "Vias round each barrel" } else { "Vias in the ring" },
+                |ui| {
+                    let r = ui.add(egui::DragValue::new(count).range(1..=16));
+                    changed |= r.changed();
+                    r
+                },
+            );
+        }
+        RingAngles::Explicit(_) => {
+            ui.label(
+                egui::RichText::new(
+                    "Drag the vias round the ring in the top view. Switch to auto to change \
+                     the count.",
+                )
+                .weak(),
+            );
+        }
+    }
+    if !is_diff {
+        changed |= ui::checkbox(ui, &mut ring.mirror, "Mirror about the traces")
+            .on_hover_text(
+                "Keep the ring symmetric about the trace axis: auto placement mirrors the vias, \
+                 and dragging one moves its mirror image too",
+            )
+            .changed();
+    }
+
+    ui::setting_row(
+        ui,
+        "Shape",
+        "A square via of the same equivalent radius meshes without staircasing",
+        |ui| {
+            let before = ring.via.shape;
+            let r = egui::ComboBox::from_id_salt("via_3d:ring_shape")
+                .width(ui.available_width().min(180.0))
+                .selected_text(match ring.via.shape {
+                    ViaShape::Round => "round",
+                    ViaShape::Square => "square",
+                })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut ring.via.shape, ViaShape::Round, "round");
+                    ui.selectable_value(&mut ring.via.shape, ViaShape::Square, "square");
+                })
+                .response;
+            changed |= before != ring.via.shape;
+            r
+        },
+    );
+
+    let mut custom = matches!(ring.via.span, ViaSpan::Layers { .. });
+    ui::setting_row(
+        ui,
+        "Drill",
+        "Through-hole return vias must stay clear of the traces; buried ones only of the planes' \
+         antipads",
+        |ui| {
+            egui::ComboBox::from_id_salt("via_3d:ring_drill")
+                .width(ui.available_width().min(180.0))
+                .selected_text(if custom { "custom span" } else { "through-hole" })
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(&mut custom, false, "through-hole");
+                    ui.selectable_value(&mut custom, true, "custom span");
+                })
+                .response
+        },
+    );
+    match (custom, ring.via.span) {
+        (true, ViaSpan::Through) => {
+            ring.via.span = ViaSpan::Layers {
+                top: 0,
+                bottom: n_copper.saturating_sub(1),
+            };
+            changed = true;
+        }
+        (false, ViaSpan::Layers { .. }) => {
+            ring.via.span = ViaSpan::Through;
+            changed = true;
+        }
+        _ => {}
+    }
+    if let ViaSpan::Layers { top, bottom } = ring.via.span {
+        let (mut top, mut bottom) = (top, bottom);
+        let top_options: Vec<usize> = (0..n_copper.saturating_sub(1)).collect();
+        let bottom_options: Vec<usize> = (top + 1..n_copper).collect();
+        ui::setting_row(ui, "From", "Copper layer the return vias start on", |ui| {
+            layer_combo(ui, "via_3d:ring_top", &snapshot, &mut top, &top_options)
+        });
+        ui::setting_row(ui, "To", "Copper layer the return vias stop on", |ui| {
+            layer_combo(ui, "via_3d:ring_bottom", &snapshot, &mut bottom, &bottom_options)
+        });
+        let bottom = bottom.max(top + 1).min(n_copper.saturating_sub(1));
+        if (ViaSpan::Layers { top, bottom }) != ring.via.span {
+            ring.via.span = ViaSpan::Layers { top, bottom };
+            changed = true;
+        }
+    }
+
+    match placed {
+        Ok(deg) => {
+            let what = if is_diff { "round + at" } else { "at" };
+            ui.label(egui::RichText::new(format!("{what} {}°", format_angles(&deg))).weak());
+        }
+        Err(e) => {
+            ui.label(egui::RichText::new(e).color(ui.visuals().warn_fg_color));
+        }
     }
     changed
 }

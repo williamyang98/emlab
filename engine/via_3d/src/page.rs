@@ -40,7 +40,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    FeedEnd, StitchingCage, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
+    FeedEnd, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     ViaTopology,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     s11_limit_ghz,
@@ -68,7 +68,7 @@ fn bake(ctx: &GpuContext, config: &ViaConfig) -> Result<PulsedBake<ViaProbeSet>,
     let stream = ctx.stream(Some("via_3d_page"));
     let (simulation, scene, discrete, report) = ViaSimulation::from_config(stream, config.clone())?;
     let (sim, run) = simulation.into_parts();
-    let mode = if config.stitching.is_some() {
+    let mode = if config.return_vias.is_some() {
         "Coaxial Via"
     } else {
         "Unstitched Via"
@@ -154,7 +154,7 @@ fn mesher_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
         domain: vec![
             LengthSetting {
                 label: "Board width",
-                help: "Width of the board across the traces. It must hold the via and its stitching.",
+                help: "Width of the board across the traces. It must hold the via and its return vias.",
                 value_m: &mut config.board_width_m,
                 range_m: 1.0e-3..=30.0e-3,
             },
@@ -635,7 +635,7 @@ impl Via3dDriver {
                         );
                         ui.add_space(4.0);
 
-                        // Single-ended / Differential selector + Stitching cage toggle
+                        // Single-ended / Differential selector
                         let was_diff = self.draft_config.is_differential();
                         let mut want_diff = was_diff;
                         egui::ComboBox::from_id_salt("via_3d:topology")
@@ -664,45 +664,22 @@ impl Via3dDriver {
                             next.backdrill_top = old.backdrill_top;
                             next.backdrill_bottom = old.backdrill_bottom;
                             next.non_functional_pads = old.non_functional_pads;
+                            next.pour = old.pour;
                             next.barrel_radius_m = old.barrel_radius_m;
-                            if old.stitching.is_none() || old.core_planes().is_none() {
-                                next.stitching = None;
-                            }
+                            // The ring keeps its size and span; its angles start from the
+                            // preset's, as a pair's ring differs from a single via's.
+                            next.return_vias = old.return_vias.as_ref().map(|ring| {
+                                let mut ring = ring.clone();
+                                if let Some(preset) = &next.return_vias {
+                                    ring.angles = preset.angles.clone();
+                                }
+                                ring
+                            });
                             self.draft_config = next;
                             self.search.form.target_value = target;
                             self.search.sync_with_config(&self.draft_config);
                         }
                         ui.add_space(4.0);
-
-                        let mut has_cage = self.draft_config.stitching.is_some();
-                        let cage_label = if self.draft_config.is_differential() {
-                            "Two-arc ground stitching cage"
-                        } else {
-                            "Ground stitching via cage"
-                        };
-                        if ui::checkbox(ui, &mut has_cage, cage_label)
-                            .on_hover_text(if self.draft_config.is_differential() {
-                                "Surrounds the differential via pair with two outer cylindrical arcs of ground stitching vias (N vias per arc)"
-                            } else {
-                                "Surrounds the signal via barrel with a circular ring of ground stitching vias"
-                            })
-                            .changed()
-                        {
-                            self.draft_config.stitching = has_cage.then(|| {
-                                if self.draft_config.is_differential() {
-                                    StitchingCage {
-                                        count: 4,
-                                        cage_radius_m: 1.05e-3,
-                                        rod_radius_m: 0.15e-3,
-                                        angle_offset_rad: 0.0,
-                                    }
-                                } else {
-                                    StitchingCage::default()
-                                }
-                            });
-                            self.search.sync_with_config(&self.draft_config);
-                        }
-                        ui.add_space(6.0);
 
                         // Shared compact stackup editor + Top & Side diagrams
                         egui::ScrollArea::vertical()
@@ -719,16 +696,14 @@ impl Via3dDriver {
                                     self.search.sync_with_config(&self.draft_config);
                                 }
                                 ui.add_space(6.0);
-                                if layers::via_layers_ui(ui, &mut self.draft_config, self.unit) {
-                                    self.search.sync_with_config(&self.draft_config);
-                                }
-                                ui.add_space(6.0);
-                                via_top_diagram_ui(
+                                if via_top_diagram_ui(
                                     ui,
-                                    &self.draft_config,
+                                    &mut self.draft_config,
                                     self.unit,
                                     self.show_numeric_diagrams,
-                                );
+                                ) {
+                                    self.search.sync_with_config(&self.draft_config);
+                                }
                                 ui.add_space(8.0);
                                 via_side_diagram_ui(
                                     ui,
@@ -1089,11 +1064,10 @@ impl Via3dDriver {
                                         }
                                         ui.add_space(6.0);
 
-                                        let is_diff_cage = self.draft_config.is_differential();
-                                        if let Some(cage) = &mut self.draft_config.stitching {
+                                        if let Some(ring) = &mut self.draft_config.return_vias {
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "Cage Radius ({})",
+                                                    "Return Ring Radius ({})",
                                                     self.unit.label()
                                                 ))
                                                 .strong(),
@@ -1101,7 +1075,7 @@ impl Via3dDriver {
                                             let (_, rc_search) = param_length_row(
                                                 ui,
                                                 "Rc",
-                                                &mut cage.cage_radius_m,
+                                                &mut ring.radius_m,
                                                 self.unit,
                                                 0.3e-3..=3.0e-3,
                                                 active_search_param
@@ -1116,7 +1090,7 @@ impl Via3dDriver {
 
                                             ui.label(
                                                 egui::RichText::new(format!(
-                                                    "Rod Radius ({})",
+                                                    "Return Via Radius ({})",
                                                     self.unit.label()
                                                 ))
                                                 .strong(),
@@ -1124,7 +1098,7 @@ impl Via3dDriver {
                                             let (_, rr_search) = param_length_row(
                                                 ui,
                                                 "Rr",
-                                                &mut cage.rod_radius_m,
+                                                &mut ring.via.radius_m,
                                                 self.unit,
                                                 0.05e-3..=0.5e-3,
                                                 active_search_param
@@ -1136,66 +1110,21 @@ impl Via3dDriver {
                                                     Some(ViaSearchParam::RodRadius);
                                             }
                                             ui.add_space(6.0);
-
-                                            ui.label(
-                                                egui::RichText::new(if is_diff_cage {
-                                                    "Stitching Vias / Arc (N)"
-                                                } else {
-                                                    "Stitching Vias (N)"
-                                                })
-                                                .strong(),
-                                            )
-                                            .on_hover_text(if is_diff_cage {
-                                                "Number of ground stitching vias per outer cylindrical arc (total ground vias = 2 × N)"
-                                            } else {
-                                                "Number of evenly-spaced ground stitching vias around the circular ring"
-                                            });
-                                            let count_range = if is_diff_cage { 1..=12 } else { 2..=16 };
-                                            let total_rods = if is_diff_cage {
-                                                cage.count * 2
-                                            } else {
-                                                cage.count
-                                            };
-                                            egui::Sides::new().shrink_left().show(
-                                                ui,
-                                                |ui| {
-                                                    ui.add_sized(
-                                                        [36.0, 24.0],
-                                                        egui::Label::new(
-                                                            egui::RichText::new(if is_diff_cage {
-                                                                "N/arc"
-                                                            } else {
-                                                                "N"
-                                                            })
-                                                            .weak(),
-                                                        ),
-                                                    );
-                                                    let input_w = ui.available_width().max(54.0);
-                                                    ui.add_sized(
-                                                        [input_w, 24.0],
-                                                        egui::DragValue::new(&mut cage.count)
-                                                            .range(count_range),
-                                                    )
-                                                    .on_hover_text(if is_diff_cage {
-                                                        "Vias along each of the two outer arcs (2 × N total)"
-                                                    } else {
-                                                        "Total stitching vias in the ring"
-                                                    });
-                                                },
-                                                |ui| {
-                                                    if is_diff_cage {
-                                                        ui.label(
-                                                            egui::RichText::new(format!(
-                                                                "({total_rods} tot)"
-                                                            ))
-                                                            .weak(),
-                                                        );
-                                                    }
-                                                },
-                                            );
                                         }
                                     }
                                 });
+
+                                // Layers, drilling, pour and return vias, full width.
+                                ui.add_space(4.0);
+                                ui.separator();
+                                if layers::via_layers_ui(ui, &mut self.draft_config, self.unit) {
+                                    self.search.sync_with_config(&self.draft_config);
+                                }
+                                ui.add_space(4.0);
+                                ui.separator();
+                                if layers::return_vias_ui(ui, &mut self.draft_config) {
+                                    self.search.sync_with_config(&self.draft_config);
+                                }
                                 });
 
                                 ui::foldable_card(ui, "via_3d:mesher", "Mesher", false, |ui| {
@@ -1526,11 +1455,11 @@ impl Via3dDriver {
 
         let mut geometry = vec![(
             "Via Type".to_owned(),
-            match (is_diff, cfg.stitching.is_some()) {
-                (false, true) => "Single-Ended Coax",
-                (false, false) => "Single-Ended Unstitched",
-                (true, true) => "Differential (Two-Arc Cage)",
-                (true, false) => "Differential (Unstitched)",
+            match (is_diff, cfg.return_vias.is_some()) {
+                (false, true) => "Single-Ended, Return Vias",
+                (false, false) => "Single-Ended, No Return Vias",
+                (true, true) => "Differential, Return Vias",
+                (true, false) => "Differential, No Return Vias",
             }
             .to_owned(),
         )];
@@ -1834,7 +1763,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
 
         let mut next = driver.active_config().clone();
-        next.stitching = None;
+        next.return_vias = None;
         driver.rebake(next);
         assert_eq!(driver.live.last_error, None);
         assert!(driver.status().is_running);
@@ -1877,10 +1806,10 @@ mod tests {
             "opening the optimiser must not start it"
         );
 
-        // Toggle ground stitching cage off via checkbox
-        h.get_by_label("Ground stitching via cage").click();
+        // Turn the return vias off
+        h.get_by_label("Return vias").click();
         h.run();
-        assert!(h.state().0.draft_config.stitching.is_none());
+        assert!(h.state().0.draft_config.return_vias.is_none());
         h.state()
             .0
             .draft_config
@@ -1949,11 +1878,11 @@ mod tests {
     #[pollster::test]
     async fn gpu_optimiser_drives_the_live_simulation_and_waits_for_apply() {
         let ctx = get_test_context().await;
-        // Coarsest mesh, short record, no cage (so no 2D core solves, slow in debug builds) and
+        // Coarsest mesh, short record, no return vias (so no 2D core solves, slow in debug builds) and
         // few runs: this checks the run loop, not the fit.
         let config = ViaConfig {
             duration_s: 0.4e-9,
-            stitching: None,
+            return_vias: None,
             ..ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0])
         };
         let mut driver =

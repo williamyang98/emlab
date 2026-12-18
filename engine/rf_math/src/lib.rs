@@ -934,6 +934,51 @@ pub fn coax_cage_impedance_2d(
     Ok(1.0 / (C0_SI * barrel_charge * epsilon_r.sqrt()))
 }
 
+/// TEM impedance of a single via barrel (centred on the origin) against grounded return vias of
+/// radius `rod_radius_m` at any `rod_positions`, solved as in [`coax_cage_impedance_2d`]. For an
+/// even ring it gives the same answer; it also covers rings with gaps, such as through-hole
+/// return vias kept clear of the traces.
+pub fn coax_rods_impedance_2d(
+    barrel_radius_m: f64,
+    rod_positions: &[(f64, f64)],
+    rod_radius_m: f64,
+    epsilon_r: f64,
+    points: usize,
+) -> Result<f64, String> {
+    if !(barrel_radius_m.is_finite() && barrel_radius_m > 0.0)
+        || !(rod_radius_m.is_finite() && rod_radius_m > 0.0)
+    {
+        return Err("barrel_radius_m and rod_radius_m must be positive".to_owned());
+    }
+    if rod_positions.is_empty() {
+        return Err("a single via needs at least one return via".to_owned());
+    }
+    if epsilon_r < 1.0 {
+        return Err("epsilon_r must be >= 1.0".to_owned());
+    }
+    let mut conductors = vec![(0.0, 0.0, barrel_radius_m)];
+    for (i, &(x, y)) in rod_positions.iter().enumerate() {
+        if x.hypot(y) <= barrel_radius_m + rod_radius_m {
+            return Err("a return via touches the barrel".to_owned());
+        }
+        if rod_positions[..i]
+            .iter()
+            .any(|&(px, py)| (px - x).hypot(py - y) <= 2.0 * rod_radius_m)
+        {
+            return Err("return vias overlap".to_owned());
+        }
+        conductors.push((x, y, rod_radius_m));
+    }
+    let mut pots = vec![0.0; conductors.len()];
+    pots[0] = 1.0;
+    let qs = solve_2d_circular_charges(&conductors, &[pots], points)?;
+    let barrel_charge = qs[0][0];
+    if !(barrel_charge.is_finite() && barrel_charge > 0.0) {
+        return Err("the 2D solve gave no barrel charge".to_owned());
+    }
+    Ok(1.0 / (C0_SI * barrel_charge * epsilon_r.sqrt()))
+}
+
 /// 2D quasi-static TEM modal impedances of a differential via pair of barrel radius
 /// `barrel_radius_m` separated centre-to-centre by `via_pitch_m` along `Y` (`±via_pitch_m / 2`),
 /// optionally surrounded by grounded stitching rods at `rod_positions` (relative to the pair
@@ -1495,6 +1540,27 @@ pub fn coupled_stripline_cohn(
 #[cfg(test)]
 mod diff_coax_tests {
     use super::*;
+
+    #[test]
+    fn rods_solve_matches_the_even_ring_and_rises_with_gaps() {
+        let (rb, rc, rr, er) = (0.2e-3, 1.15e-3, 0.15e-3, 4.4);
+        let ring = |n: usize, keep: &dyn Fn(usize) -> bool| -> Vec<(f64, f64)> {
+            (0..n)
+                .filter(|&k| keep(k))
+                .map(|k| {
+                    let phi = 2.0 * PI * k as f64 / n as f64;
+                    (rc * phi.cos(), rc * phi.sin())
+                })
+                .collect()
+        };
+        let even = coax_cage_impedance_2d(rb, rc, rr, 8, er, 48).unwrap();
+        let rods = coax_rods_impedance_2d(rb, &ring(8, &|_| true), rr, er, 48).unwrap();
+        assert!((rods / even - 1.0).abs() < 1e-9, "{rods} vs {even}");
+        // Dropping the rods on the X axis (where through-hole traces run) raises Z.
+        let gapped = coax_rods_impedance_2d(rb, &ring(8, &|k| k % 4 != 0), rr, er, 48).unwrap();
+        assert!(gapped > rods, "{gapped} vs {rods}");
+        assert!(coax_rods_impedance_2d(rb, &[], rr, er, 48).is_err());
+    }
 
     #[test]
     fn unstitched_diff_via_matches_twin_lead_closed_form() {

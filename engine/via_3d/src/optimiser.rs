@@ -25,7 +25,7 @@ use crate::{
     search::{ViaSearchParam, ViaSearchTarget},
 };
 
-/// Clearance kept between the antipad edge and the stitching rods when both can move (metres).
+/// Clearance kept between the antipad edge and the return vias when both can move (metres).
 const ANTIPAD_TO_ROD_M: f64 = 0.05e-3;
 /// Spacing of the resampled TDR residual (picoseconds).
 const SAMPLE_PS: f64 = 1.0;
@@ -84,7 +84,7 @@ impl ViaOptimiseSpec {
     /// other.
     pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
         let mut out = Vec::new();
-        if config.stitching.is_some() {
+        if config.return_vias.is_some() {
             out.push((ViaSearchParam::CageRadius, true));
         }
         if config.is_differential() {
@@ -626,8 +626,8 @@ impl ViaOptimiser {
                 continue;
             };
             let at_rods = var.param == ViaSearchParam::AntipadRadius
-                && best.config.stitching.is_some_and(|c| {
-                    x >= c.cage_radius_m - c.rod_radius_m - ANTIPAD_TO_ROD_M - 1e-9
+                && best.config.return_vias.as_ref().is_some_and(|r| {
+                    x >= r.radius_m - r.via.reach_m() - ANTIPAD_TO_ROD_M - 1e-9
                 });
             if at_rods || x <= 1.005 * var.bounds.0 || x >= 0.995 * var.bounds.1 {
                 at_limit.push(var.param.label(&best.config));
@@ -893,8 +893,8 @@ impl ViaOptimiser {
             .body
             .iter()
             .any(|v| v.param == ViaSearchParam::AntipadRadius);
-        if antipad_tuned && let Some(cage) = config.stitching {
-            let limit = cage.cage_radius_m - cage.rod_radius_m - ANTIPAD_TO_ROD_M;
+        if antipad_tuned && let Some(ring) = &config.return_vias {
+            let limit = ring.radius_m - ring.via.reach_m() - ANTIPAD_TO_ROD_M;
             config.antipad_radius_m = config.antipad_radius_m.min(limit);
         }
         config
@@ -1174,7 +1174,7 @@ mod tests {
         assert_eq!(original.stage, ViaOptimiseStage::Original);
         assert_eq!(warm.stage, ViaOptimiseStage::WarmStart);
         let warm = &warm.config;
-        let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.stitching.unwrap().cage_radius_m;
+        let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.return_vias.as_ref().unwrap().radius_m;
         assert!(warm.via_pitch_m() > config.via_pitch_m());
         assert!((ratio(warm) / ratio(&config) - 1.0).abs() < 1e-6);
         assert!((warm.coax_z0_2d().unwrap().unwrap() - 100.0).abs() < 0.5);
@@ -1288,13 +1288,13 @@ mod tests {
     fn parameter_without_room_is_held_while_the_rest_are_tuned() {
         let config = ViaConfig::coax_4layer(0.1e-3);
         let mut spec = spec_for(&config);
-        let cage = config.stitching.unwrap().cage_radius_m;
+        let cage = config.return_vias.as_ref().unwrap().radius_m;
         spec.body[0].bounds = (cage, cage + 1e-6);
         let opt = run_fake(&config, spec);
         assert_eq!(*opt.status(), ViaOptimiseStatus::Converged);
         let best = opt.best().unwrap();
-        assert!((best.config.stitching.unwrap().cage_radius_m - cage).abs() < 2e-6);
-        assert!(opt.caveats()[0].contains("Cage radius"), "{:?}", opt.caveats());
+        assert!((best.config.return_vias.as_ref().unwrap().radius_m - cage).abs() < 2e-6);
+        assert!(opt.caveats()[0].contains("Return ring radius"), "{:?}", opt.caveats());
         assert!(best.metrics.score_ohms < opt.points()[0].metrics.score_ohms);
     }
 

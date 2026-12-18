@@ -5,9 +5,23 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use via_3d::{
-    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, StitchingCage, TraceWidth, ViaConfig, ViaKind,
-    ViaOptimiseSpec, ViaOptimiseStatus, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
+    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaKind,
+    ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
+
+/// An even ring of `count` buried L2–L3 return vias, as the 4-layer presets use.
+fn even_ring(count: u32, radius_m: f64, via_radius_m: f64) -> Option<ReturnViaRing> {
+    Some(ReturnViaRing {
+        radius_m,
+        via: GroundViaSpec {
+            radius_m: via_radius_m,
+            shape: ViaShape::Round,
+            span: ViaSpan::Layers { top: 1, bottom: 2 },
+        },
+        angles: RingAngles::Explicit((0..count).map(|k| 360.0 * f64::from(k) / f64::from(count)).collect()),
+        mirror: true,
+    })
+}
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
     let (z_line, _) = report.grid.nearest_line(Axis3D::Z, z_m);
@@ -36,40 +50,27 @@ fn config_validation_rejects_invalid_geometries() {
     bad_pad.pad_diameter_m = 1.5 * bad_pad.barrel_radius_m;
     assert!(bad_pad.validate().is_err());
 
-    // Stitching rod touching barrel
+    // Return via touching the barrel
     let mut rod_hits_barrel = ViaConfig::coax_4layer_default();
-    rod_hits_barrel.stitching = Some(StitchingCage {
-        count: 8,
-        cage_radius_m: 0.3e-3,
-        rod_radius_m: 0.15e-3,
-        angle_offset_rad: 0.0,
-    });
+    rod_hits_barrel.return_vias = even_ring(8, 0.3e-3, 0.15e-3);
     assert!(rod_hits_barrel.validate().is_err());
 
-    // Stitching rod overflowing into antipad clearance (cage_radius - rod_radius <= antipad_radius)
+    // Return via reaching into the antipad
     let mut rod_hits_antipad = ViaConfig::coax_4layer_default();
     rod_hits_antipad.antipad_radius_m = 0.9e-3;
-    rod_hits_antipad.stitching = Some(StitchingCage {
-        count: 8,
-        cage_radius_m: 1.0e-3,
-        rod_radius_m: 0.15e-3,
-        angle_offset_rad: 0.0,
-    });
-    assert!(rod_hits_antipad.validate().is_err());
+    rod_hits_antipad.return_vias = even_ring(8, 1.0e-3, 0.15e-3);
+    let err = rod_hits_antipad.validate().unwrap_err();
+    assert!(err.contains("antipad"), "{err}");
 
-    // Neighbouring stitching rods overlapping
+    // Neighbouring return vias overlapping
     let mut rods_overlap = ViaConfig::coax_4layer_default();
-    rods_overlap.stitching = Some(StitchingCage {
-        count: 16,
-        cage_radius_m: 1.15e-3,
-        rod_radius_m: 0.3e-3,
-        angle_offset_rad: 0.0,
-    });
-    assert!(rods_overlap.validate().is_err());
+    rods_overlap.return_vias = even_ring(16, 1.15e-3, 0.3e-3);
+    let err = rods_overlap.validate().unwrap_err();
+    assert!(err.contains("overlap"), "{err}");
 
-    // Zero stitching rods when Some
+    // No return vias in an auto ring
     let mut zero_rods = ViaConfig::coax_4layer_default();
-    zero_rods.stitching.as_mut().unwrap().count = 0;
+    zero_rods.return_vias.as_mut().unwrap().angles = RingAngles::Auto { count: 0 };
     assert!(zero_rods.validate().is_err());
 
     // Cage overflowing board width
@@ -95,15 +96,15 @@ fn config_validation_rejects_invalid_geometries() {
     }
     assert!(bad_er.validate().is_err());
 
-    // A stitching cage needs two planes between the entry and exit layers to span.
+    // Return vias must join two planes: with L3 gone the buried L2–L3 ring meets only one.
     let mut one_plane = ViaConfig::coax_4layer_default();
     let mut active = None;
     one_plane.stackup.remove_layer(4, &mut active);
     one_plane.fit_layers_to_stackup();
     assert_eq!(one_plane.exit_layer, 2);
     let err = one_plane.validate().unwrap_err();
-    assert!(err.contains("stitching cage"), "{err}");
-    one_plane.stitching = None;
+    assert!(err.contains("two ground planes"), "{err}");
+    one_plane.return_vias = None;
     one_plane.validate().unwrap();
 
     // Feed layers must be signal layers, the exit below the entry, the drill over both.
@@ -142,14 +143,11 @@ fn config_validation_rejects_invalid_geometries() {
     };
     assert!(diff_pad_overlap.validate().is_err());
 
-    // Two-arc stitching rods colliding (too many rods / too fat for the arcs)
+    // Return vias colliding (too many, too fat for the outer arcs)
     let mut diff_rod_collide = ViaConfig::diff_coax_4layer_default();
-    diff_rod_collide.stitching = Some(StitchingCage {
-        count: 12,
-        cage_radius_m: 1.05e-3,
-        rod_radius_m: 0.25e-3,
-        angle_offset_rad: 0.0,
-    });
+    let ring = diff_rod_collide.return_vias.as_mut().unwrap();
+    ring.via.radius_m = 0.25e-3;
+    ring.angles = RingAngles::Explicit((0..12).map(|k| -20.0 + 20.0 * f64::from(k)).collect());
     assert!(diff_rod_collide.validate().is_err());
 
     // Rod encroaching on antipad clearance in differential mode
@@ -200,17 +198,17 @@ fn discrete_scene_verifies_antipad_cutout_barrel_and_rods_single_ended() {
 
     // 3. Stitching rods own PEC in the core, and do NOT protrude into outer prepreg
     let prepreg_z = 0.5 * (l2 + l1);
-    let rods = cfg.stitching_rod_positions();
+    let rods = cfg.return_via_positions();
     assert_eq!(rods.len(), 8);
     for (k, (rx, ry)) in rods.into_iter().enumerate() {
-        let rod_id = scene.find_shape(&format!("stitching_via_{k}")).unwrap();
+        let rod_id = scene.find_shape(&format!("return_via_{k}")).unwrap();
         let core_cell = report.grid.cell_at(Vector3::new(rx, ry, core_z)).unwrap();
         assert_eq!(report.owner(core_cell), Some(rod_id));
         let prep_cell = report.grid.cell_at(Vector3::new(rx, ry, prepreg_z)).unwrap();
         assert_ne!(
             report.owner(prep_cell),
             Some(rod_id),
-            "stitching rod {k} must not protrude into top prepreg"
+            "return via {k} must not protrude into top prepreg"
         );
         assert!(
             (discrete.epsilon_r[[prep_cell.z, prep_cell.y, prep_cell.x]] - cfg.prepreg_er()).abs()
@@ -386,7 +384,7 @@ fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
     let pour = CoplanarPour::default();
     let cfg = ViaConfig {
         pour: Some(pour),
-        stitching: None,
+        return_vias: None,
         ..ViaConfig::coax_4layer(0.05e-3)
     };
     cfg.validate().unwrap();
@@ -422,7 +420,7 @@ fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     // A wide pitch, so the traces fan out to the pads along dogbones.
     let diff = ViaConfig {
         pour: Some(CoplanarPour::default()),
-        stitching: None,
+        return_vias: None,
         topology: ViaTopology::Differential {
             via_pitch_m: 1.6e-3,
             trace_gap_m: 0.25e-3,
@@ -479,6 +477,138 @@ fn pour_rejects_gaps_that_leave_no_room() {
         ..CoplanarPour::default()
     });
     assert!(cfg.validate().is_err());
+}
+
+/// A through-hole ring on the 4-layer board, placed automatically.
+fn through_ring_4layer(count: usize, shape: ViaShape) -> ViaConfig {
+    ViaConfig {
+        return_vias: Some(ReturnViaRing {
+            via: GroundViaSpec {
+                shape,
+                ..ReturnViaRing::default().via
+            },
+            angles: RingAngles::Auto { count },
+            ..ReturnViaRing::default()
+        }),
+        ..ViaConfig::coax_4layer(0.05e-3)
+    }
+}
+
+#[test]
+fn through_hole_ring_keeps_clear_of_the_traces_and_stays_mirrored() {
+    let cfg = through_ring_4layer(6, ViaShape::Round);
+    cfg.validate().unwrap();
+    let ring = cfg.return_vias.clone().unwrap();
+    let (vx, yc) = cfg.via_centre();
+    let positions = cfg.return_via_positions();
+    assert_eq!(positions.len(), 6);
+    let half_w = 0.5 * cfg.resolved_trace_width_m().unwrap();
+    for &(x, y) in &positions {
+        assert!(((x - vx).hypot(y - yc) - ring.radius_m).abs() < 1e-12);
+        // Off the trace by the via radius and the minimum copper clearance.
+        let clear = (y - yc).abs() - half_w - ring.via.reach_m();
+        assert!(clear > via_3d::MIN_COPPER_CLEARANCE_M, "via at ({x}, {y}) is {clear} m off the trace");
+        assert!(
+            positions.iter().any(|&(px, py)| (px - x).abs() < 1e-12 && (py - (2.0 * yc - y)).abs() < 1e-12),
+            "via at ({x}, {y}) has no mirror image"
+        );
+    }
+
+    let (scene, discrete, report) = cfg.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // No via on the X axis, so no single-ended core probes; the 2D solve still covers the ring.
+    assert!(!cfg.has_axis_return_vias());
+    assert_eq!(discrete.probes.len(), 0);
+    assert!(cfg.coax_z0_2d().unwrap().unwrap() > 0.0);
+    assert!(cfg.coax_z0_closed_form().is_none(), "the ring is not even");
+    // Each via runs the full board, through both surface layers.
+    let [l4, _, _, l1] = cfg.layers_z();
+    for (k, &(x, y)) in positions.iter().enumerate() {
+        let id = scene.find_shape(&format!("return_via_{k}")).unwrap();
+        for z in [l4 + 1e-6, 0.5 * (l1 + l4), l1 - 1e-6] {
+            let cell = report.grid.cell_at(Vector3::new(x, y, z)).unwrap();
+            assert_eq!(report.owner(cell), Some(id), "via {k} at z {z}");
+        }
+    }
+}
+
+#[test]
+fn even_buried_ring_keeps_its_closed_form_and_core_probes() {
+    let cfg = ViaConfig::coax_4layer_default();
+    cfg.validate().unwrap();
+    assert!(cfg.has_axis_return_vias());
+    let two_d = cfg.coax_z0_2d().unwrap().unwrap();
+    let closed = cfg.coax_z0_closed_form().unwrap().unwrap();
+    assert!((two_d / closed - 1.0).abs() < 0.03, "{two_d} vs {closed}");
+    let (_scene, discrete, _report) = cfg.mesh().unwrap();
+    assert_eq!(discrete.probes.len(), 10, "8 voltage paths and 2 current loops");
+}
+
+#[test]
+fn ring_rejects_vias_on_the_trace_and_says_why() {
+    let mut cfg = through_ring_4layer(6, ViaShape::Round);
+    cfg.return_vias.as_mut().unwrap().angles = RingAngles::Explicit(vec![90.0, 180.0, 270.0]);
+    let err = cfg.validate().unwrap_err();
+    assert!(err.contains("180°") && err.contains("entry trace"), "{err}");
+
+    // A ring inside the antipad has nowhere to put a via.
+    let ring = cfg.return_vias.as_mut().unwrap();
+    ring.angles = RingAngles::Auto { count: 4 };
+    ring.radius_m = 0.6e-3;
+    let err = cfg.validate().unwrap_err();
+    assert!(err.contains("no room"), "{err}");
+
+    // Through-hole vias also keep the pour's gap from the trace.
+    let mut poured = through_ring_4layer(6, ViaShape::Round);
+    poured.pour = Some(CoplanarPour::default());
+    poured.validate().unwrap();
+    let (_, yc) = poured.via_centre();
+    let half_w = 0.5 * poured.resolved_trace_width_m().unwrap();
+    let reach = poured.return_vias.as_ref().unwrap().via.reach_m();
+    for (_, y) in poured.return_via_positions() {
+        assert!((y - yc).abs() - half_w - reach > CoplanarPour::default().trace_gap_m);
+    }
+}
+
+#[test]
+fn square_return_vias_mesh_cleanly() {
+    let cfg = through_ring_4layer(4, ViaShape::Square);
+    cfg.validate().unwrap();
+    let (scene, _discrete, report) = cfg.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let ring = cfg.return_vias.as_ref().unwrap();
+    let s = ring.via.half_width_m();
+    assert!((s - 0.5 * ring.via.radius_m / via_3d::SQUARE_VIA_EQUIVALENT_RADIUS).abs() < 1e-15);
+    // A grid-aligned square box, as tall as the board.
+    let (x, y) = cfg.return_via_positions()[0];
+    let id = scene.find_shape("return_via_0").unwrap();
+    let b = scene.bounds_of(id).unwrap();
+    let [l4, _, _, l1] = cfg.layers_z();
+    assert!((b.min.x - (x - s)).abs() < 1e-12 && (b.max.y - (y + s)).abs() < 1e-12);
+    assert!(b.min.z <= l4 && b.max.z >= l1);
+}
+
+#[test]
+fn differential_ring_mirrors_across_the_pair() {
+    let mut cfg = ViaConfig::diff_coax_4layer(0.05e-3);
+    let ring = cfg.return_vias.as_mut().unwrap();
+    ring.via.span = ViaSpan::Through;
+    ring.angles = RingAngles::Auto { count: 3 };
+    cfg.validate().unwrap();
+    let (_, yc) = cfg.via_centre();
+    let positions = cfg.return_via_positions();
+    assert_eq!(positions.len(), 6);
+    let (plus, minus) = positions.split_at(3);
+    for (p, m) in plus.iter().zip(minus) {
+        assert!(p.1 > yc && m.1 < yc);
+        assert!((p.0 - m.0).abs() < 1e-12 && (p.1 - yc + (m.1 - yc)).abs() < 1e-12);
+    }
+    let (_scene, _discrete, report) = cfg.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert!(cfg.diff_coax_2d().unwrap().unwrap().z_diff_ohms > 0.0);
 }
 
 #[test]
@@ -539,7 +669,7 @@ async fn gpu_simulate_via_e2e_returns_tdr_z0_and_sparams() {
 }
 
 #[test]
-fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
+fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
     let mut cfg = ViaConfig::diff_coax_4layer(0.05e-3);
     // Widen pitch to 1.6 mm so the 45° dogbone fanout extends clearly outside the pads.
     cfg.topology = ViaTopology::Differential {
@@ -548,7 +678,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
     };
     let dogbone_dx = cfg.dogbone_dx_m().unwrap();
     assert!(dogbone_dx > 0.3e-3, "wide-pitch diff via has 45° dogbone fanout");
-    let rods = cfg.stitching_rod_positions();
+    let rods = cfg.return_via_positions();
     assert_eq!(rods.len(), 8, "4 vias per arc = 8 total");
 
     let (scene, discrete, report) = cfg.mesh().unwrap();
@@ -609,10 +739,10 @@ fn differential_via_meshes_cleanly_with_dogbone_and_two_arc_cage() {
         yc
     ));
 
-    // Verify all 8 two-arc stitching rods own PEC in the core and not in prepreg
+    // Verify all 8 return vias own PEC in the core and not in prepreg
     let prepreg_z = 0.5 * (l2 + l1);
     for (k, (rx, ry)) in rods.into_iter().enumerate() {
-        let rod_id = scene.find_shape(&format!("stitching_via_{k}")).unwrap();
+        let rod_id = scene.find_shape(&format!("return_via_{k}")).unwrap();
         let c = report.grid.cell_at(Vector3::new(rx, ry, core_z)).unwrap();
         assert_eq!(report.owner(c), Some(rod_id));
         let p = report.grid.cell_at(Vector3::new(rx, ry, prepreg_z)).unwrap();

@@ -1,5 +1,5 @@
 //! A coaxial via: a 50 Ω microstrip on the top layer of a 4-layer FR-4 board drops through a
-//! via to a 50 Ω microstrip on the bottom layer. Through the core, a ring of ground stitching
+//! via to a 50 Ω microstrip on the bottom layer. Through the core, a ring of ground return
 //! vias between the two inner ground planes turns the via into a coaxial line of controlled
 //! impedance. Both microstrips end in 50 Ω lumped ports; port 1 drives the line.
 //!
@@ -385,7 +385,7 @@ impl ScenarioFamily for CoaxVia {
 
     const NAMESPACE: &'static str = "coax_via";
     const CATEGORY: &'static str = "9. Coaxial Via";
-    const DESCRIPTION: &'static str = "50 Ω microstrip on L1 through a via, caged by 8 stitching vias between the L2/L3 grounds into a coaxial section, to a 50 Ω microstrip on L4. The via's Z0 from two planes in the core against a 2D solve, and a TDR trace from port 1 locating each mismatch.";
+    const DESCRIPTION: &'static str = "50 Ω microstrip on L1 through a via, caged by 8 buried return vias between the L2/L3 grounds into a coaxial section, to a 50 Ω microstrip on L4. The via's Z0 from two planes in the core against a 2D solve, and a TDR trace from port 1 locating each mismatch.";
 
     fn variants() -> &'static [&'static Variant<Self>] {
         static VARIANTS: [&Variant<CoaxVia>; 4] =
@@ -410,7 +410,7 @@ impl ScenarioFamily for CoaxVia {
         let cfg = &run.handles.config;
         let mesh = &run.handles.mesh;
         let ms = run.microstrip;
-        let cage = cfg.stitching.unwrap_or_default();
+        let ring = cfg.return_vias.clone().unwrap_or_default();
         vec![
             InfoRow::new("Mesh", spec.label()),
             InfoRow::new(
@@ -435,12 +435,12 @@ impl ScenarioFamily for CoaxVia {
             InfoRow::new(
                 "Via",
                 format!(
-                    "Ø{:.2} mm barrel, Ø{:.2} mm antipads, {} × Ø{:.2} mm stitching vias on Ø{:.2} mm",
+                    "Ø{:.2} mm barrel, Ø{:.2} mm antipads, {} × Ø{:.2} mm return vias on Ø{:.2} mm",
                     2e3 * cfg.barrel_radius_m,
                     2e3 * cfg.antipad_radius_m,
-                    cage.count,
-                    2e3 * cage.rod_radius_m,
-                    2e3 * cage.cage_radius_m
+                    ring.angles.count(),
+                    2e3 * ring.via.radius_m,
+                    2e3 * ring.radius_m
                 ),
             ),
             InfoRow::new(

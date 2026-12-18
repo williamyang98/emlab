@@ -5,8 +5,66 @@ use num_complex::Complex64;
 use numpy::{IntoPyArray, PyArray1};
 use pyo3::{exceptions::PyTypeError, prelude::*, types::PyDict};
 use via_3d::{
-    StitchingCage, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSimulation, ViaTopology,
+    GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaProbeSet, ViaResults,
+    ViaShape, ViaSimulation, ViaSpan, ViaTopology,
 };
+
+/// The old evenly spaced cage, kept so the Python API works until it learns the return via ring
+/// (see `web_app/docs/guide/todo.md`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StitchingCage {
+    count: usize,
+    cage_radius_m: f64,
+    rod_radius_m: f64,
+    angle_offset_rad: f64,
+}
+
+impl StitchingCage {
+    /// The ring this cage describes: buried between the core planes of `config` (through-hole
+    /// when it has none), evenly round a single via, or over each barrel's outer arc for a pair.
+    fn to_ring(self, config: &ViaConfig) -> ReturnViaRing {
+        let span = config
+            .core_planes()
+            .and_then(|(a, b)| Some((config.copper_ordinal(a)?, config.copper_ordinal(b)?)))
+            .map_or(ViaSpan::Through, |(top, bottom)| ViaSpan::Layers { top, bottom });
+        let n = self.count as f64;
+        let angles: Vec<f64> = match config.topology {
+            ViaTopology::SingleEnded => (0..self.count)
+                .map(|k| (self.angle_offset_rad + std::f64::consts::TAU * k as f64 / n).to_degrees())
+                .collect(),
+            ViaTopology::Differential { via_pitch_m, .. } => {
+                let alpha = (0.5 * via_pitch_m / self.cage_radius_m).clamp(-1.0, 1.0).asin();
+                let span = std::f64::consts::PI + 2.0 * alpha;
+                (0..self.count)
+                    .map(|k| (-alpha + (k as f64 + 0.5) / n * span).to_degrees())
+                    .collect()
+            }
+        };
+        ReturnViaRing {
+            radius_m: self.cage_radius_m,
+            via: GroundViaSpec {
+                radius_m: self.rod_radius_m,
+                shape: ViaShape::Round,
+                span,
+            },
+            angles: RingAngles::Explicit(angles),
+            mirror: true,
+        }
+    }
+
+    fn from_ring(ring: &ReturnViaRing) -> Self {
+        let angle_offset_rad = match &ring.angles {
+            RingAngles::Explicit(deg) => deg.first().copied().unwrap_or(0.0).to_radians(),
+            RingAngles::Auto { .. } => 0.0,
+        };
+        Self {
+            count: ring.angles.count(),
+            cage_radius_m: ring.radius_m,
+            rod_radius_m: ring.via.radius_m,
+            angle_offset_rad,
+        }
+    }
+}
 
 use crate::{
     design_run::pulsed_simulation_class,
@@ -162,7 +220,9 @@ fn changed(
             "pad_thickness_m" => c.pad_thickness_m = value.extract()?,
             "antipad_radius_m" => c.antipad_radius_m = value.extract()?,
             "stitching" => {
-                c.stitching = value.extract::<Option<PyStitchingCage>>()?.map(|s| s.inner);
+                c.return_vias = value
+                    .extract::<Option<PyStitchingCage>>()?
+                    .map(|s| s.inner.to_ring(c));
             }
             "port_ohms" => c.port_ohms = value.extract()?,
             "trace_width_m" => c.trace_width = TraceWidth::FixedM(value.extract()?),
@@ -279,7 +339,9 @@ impl PyViaConfig {
 
     #[getter]
     fn stitching(&self) -> Option<PyStitchingCage> {
-        self.inner.stitching.map(|inner| PyStitchingCage { inner })
+        self.inner.return_vias.as_ref().map(|ring| PyStitchingCage {
+            inner: StitchingCage::from_ring(ring),
+        })
     }
 
     /// Reference impedance of the ports: differential for a pair.
@@ -374,7 +436,7 @@ impl PyViaConfig {
 
     /// Centre of each ground via.
     fn stitching_rod_positions(&self) -> Vec<(f64, f64)> {
-        self.inner.stitching_rod_positions()
+        self.inner.return_via_positions()
     }
 
     /// The textbook formula for the top trace or pair.
