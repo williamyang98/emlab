@@ -24,6 +24,11 @@ visualiser_ui = { path = "../visualiser_ui" }
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 env_logger = { workspace = true }
 
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+egui_kittest = { workspace = true }
+egui-wgpu = { workspace = true }
+visualiser_ui = { path = "../visualiser_ui", features = ["tests"] }
+
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 js-sys = { workspace = true }
 wasm-bindgen = { workspace = true }

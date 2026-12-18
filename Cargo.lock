@@ -5098,6 +5098,8 @@ dependencies = [
  "ec_fdtd_scenarios",
  "eframe",
  "egui",
+ "egui-wgpu",
+ "egui_kittest",
  "env_logger",
  "gpu_common",
  "js-sys",

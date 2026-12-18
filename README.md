@@ -16,6 +16,21 @@ and from Python, and it is validated against textbook formulas in 40 built-in sc
 Under the hood it is a 3D **Equivalent-Circuit Finite-Difference Time-Domain (EC-FDTD)** solver
 written in Rust on WebGPU compute shaders.
 
+<p align="center">
+  <a href="https://williamyang98.github.io/emlab/"><strong>Try it in your browser (WebGPU)</strong></a>
+  ·
+  <a href="https://williamyang98.github.io/emlab/docs/">Docs</a>
+  ·
+  <a href="#try-it">Desktop app</a>
+  ·
+  <a href="#from-python">Python (<code>em_lab</code>)</a>
+</p>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/workbench_3d_dark.png">
+  <img alt="3D Workbench showing a 3D coaxial PCB via with live 3D fields, geometry, and layers dock" src="web_app/docs/public/screenshots/workbench_3d_light.png">
+</picture>
+
 ## What you can do with it
 
 - **Design transmission lines**: microstrips, symmetric/offset striplines, differential pairs,
@@ -33,20 +48,36 @@ It handles arbitrary materials (permittivity, conductivity, permeability), zero-
 sheets, lumped resistors, capacitors and inductors, and absorbing boundaries (CFS-CPML) for open
 space.
 
+### 3D PCB via designer
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/via_3d_dark.png">
+  <img alt="3D Coaxial Via Designer with interactive 3D preview, stackup editor, and 3D FDTD impedance results" src="web_app/docs/public/screenshots/via_3d_light.png">
+</picture>
+
+### 2D transmission line cross-section solver
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/transmission_line_2d_dark.png">
+  <img alt="2D Transmission Line Workbench showing graded mesh, voltage colormap, and electric field vectors" src="web_app/docs/public/screenshots/transmission_line_2d_light.png">
+</picture>
+
+### 3D phased arrays & antenna patterns
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="web_app/docs/public/screenshots/phased_array_3d_dark.png">
+  <img alt="4x4 Phased Array live EC-FDTD radiation pattern compared against theoretical Balanis model" src="web_app/docs/public/screenshots/phased_array_3d_light.png">
+</picture>
+
 ## Try it
 
-You need Rust 1.85+ and a GPU with Vulkan, DirectX 12, Metal or OpenGL.
+Run the desktop workbench (requires Rust 1.85+ and a Vulkan, DX12, Metal, or OpenGL GPU):
 
 ```bash
 cargo run --release -p workbench_app
 ```
 
-This opens the workbench. Its pages are **Transmission Line**, **Via** and **Phased Array** designers,
-in 3D and, for lines and vias, a faster 2D cross-section, and **Tests**, which runs the validation
-scenarios.
-
-To run the same workbench in a WebGPU browser (Chrome or Edge 113+, Firefox Nightly or
-Safari 18+), see [Browser build](CONTRIBUTING.md#browser-build-wasm32).
+Or open the same workbench directly in a WebGPU browser at [williamyang98.github.io/emlab](https://williamyang98.github.io/emlab/). For local browser builds and full prerequisites, see [Contributing](CONTRIBUTING.md).
 
 ## From Python
 
@@ -103,13 +134,13 @@ equation numbers in the code, shaders and documentation are cross-checked agains
 
 ## Documentation
 
-- [Contributing](CONTRIBUTING.md): building, testing and how the repository is laid out.
+- [Contributing](CONTRIBUTING.md): building, layout and pull request checklist.
+- [Testing](web_app/docs/guide/testing.md): test matrix, `egui_kittest`, GPU/CI conventions and linters.
 - [Architecture](web_app/docs/guide/architecture.md): how the solvers, designs and apps fit together.
 - [Python library](web_app/docs/python/index.md): the `em_lab` guide.
 - [Derivations](web_app/docs/derivations/): step-by-step maths for FDTD, EC-FDTD and CFS-CPML.
 - [Pitfalls](web_app/docs/pitfalls/): non-obvious constraints, linked from `@pitfall(PIT-NNN)`
   comments in the code.
-- API docs: `cargo doc --open`, or `npm run build:rustdocs` in `web_app/`.
 
 ## License
 
