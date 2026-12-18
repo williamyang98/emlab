@@ -42,7 +42,7 @@ cargo test --release -p via_3d --features ui --test via_preview_ui -- --skip gpu
 cargo test --release -p via_3d --features ui --lib gpu_preset_picker
 
 # Fast cross-reference checks without re-running SymPy derivations
-python -m proofs.run_tests -n pitfalls equations
+python -m proofs.run_tests -n pitfalls equations doc_paths
 ```
 
 ### Running in an agent or sandboxed harness
@@ -133,7 +133,7 @@ Alongside runtime tests, CI enforces these static checks (all must pass with zer
 | Web (JS/TS/Vue) | ESLint | `npm --prefix web_app run lint:check` (`lint` to auto-fix) |
 | Web (TypeScript) | `vue-tsc` type-check | `npm --prefix web_app run type-check` |
 | Docs (VitePress) | Dead links & Python API stubs | `npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepress` |
-| Cross-references | `@equation` & `@pitfall` refs | `python -m proofs.run_tests -n equations pitfalls` |
+| Cross-references | `@equation`, `@pitfall`, and doc file paths | `python -m proofs.run_tests -n equations pitfalls doc_paths` |
 
 ## How GitHub CI runs tests
 

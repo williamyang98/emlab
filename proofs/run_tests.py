@@ -41,6 +41,11 @@ def test_pitfalls() -> int:
     from .test_pitfall_refs import test
     return test()
 
+@register_test("doc_paths")
+def test_doc_paths() -> int:
+    from .test_doc_paths import test
+    return test()
+
 def main() -> int:
     DEFAULT_TESTS = [test.name for test in TESTS]
     parser = argparse.ArgumentParser(
