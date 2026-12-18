@@ -283,6 +283,8 @@ pub struct Via3dPreview {
     focus: Focus,
     /// Fit what's in focus to the view, from whatever direction it's seen: until zoomed.
     fitted: bool,
+    /// Whether it has its buttons along the top (and keeps the picture clear of them).
+    controls: bool,
 }
 
 impl Default for Via3dPreview {
@@ -306,7 +308,14 @@ impl Via3dPreview {
             drag: None,
             focus: Focus::All,
             fitted: true,
+            controls: true,
         }
+    }
+
+    /// A still picture of the whole board from the isometric view, without buttons, labels or
+    /// dimensions: for a thumbnail, drawn with [`Self::paint`].
+    pub fn thumbnail() -> Self {
+        Self { settings: PreviewSettings::bare(), controls: false, ..Self::new() }
     }
 
     /// The id [`render_count`] takes.
@@ -469,6 +478,14 @@ impl Via3dPreview {
             });
         }
 
+        self.paint(ui, rect, unit);
+        self.controls_ui(ui, rect);
+        (response, changed)
+    }
+
+    /// Draws the preview into `rect` without taking any input: for a thumbnail, or a frame of
+    /// [`Self::show`].
+    pub fn paint(&mut self, ui: &Ui, rect: Rect, unit: LengthUnit) {
         let painter = ui.painter_at(rect);
         let visuals = ui.visuals().clone();
         let bg = visuals.extreme_bg_color;
@@ -543,8 +560,6 @@ impl Via3dPreview {
                 self.last = None;
             }
         }
-        self.controls_ui(ui, rect);
-        (response, changed)
     }
 
     /// Centres and zooms on what's in focus, as seen now, while fitted. Leaves the camera be
@@ -610,7 +625,8 @@ impl Via3dPreview {
             _ => None,
         };
         // Below the controls, at least.
-        let below = Rect::from_min_max(rect.min + vec2(0.0, drawing::TOP), rect.max);
+        let top = if self.controls { drawing::TOP } else { 0.0 };
+        let below = Rect::from_min_max(rect.min + vec2(0.0, top), rect.max);
         let inner = plan.as_ref().map_or(below, |p| p.inner(rect));
         let view_proj = self.camera.view_proj(inner.width() / inner.height().max(1.0));
         (inner, view_proj, plan)

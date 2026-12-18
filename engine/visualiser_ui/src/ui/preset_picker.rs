@@ -4,7 +4,7 @@ use egui::{
     Align2, Button, FontId, Key, Modal, Rect, ScrollArea, Sense, Stroke, StrokeKind, TextEdit, Ui,
     UiBuilder, class::HasClasses as _, vec2,
 };
-use visualiser_ui::ui::{self, Palette, icon_text, icons, section_header};
+use crate::ui::{self, Palette, icon_text, icons, section_header};
 
 const TILE_MIN_WIDTH: f32 = 290.0;
 const DRAWING_HEIGHT: f32 = 220.0;

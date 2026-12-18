@@ -506,7 +506,7 @@ pub enum RingAngles {
     /// trace axis.
     Auto { count: usize },
     /// Angles in degrees from `+X`, counter-clockwise, round the barrel (the `+` barrel of a
-    /// pair): set by hand, or by dragging the vias in the top view.
+    /// pair): set by hand, or by dragging the vias in the 3D preview.
     Explicit(Vec<f64>),
 }
 

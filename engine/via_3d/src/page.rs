@@ -137,6 +137,9 @@ pub struct Via3dDriver {
     show_numeric_diagrams: bool,
     /// The 3D preview of the design, where the return vias are dragged.
     preview3d: crate::preview3d::Via3dPreview,
+    preset_picker: visualiser_ui::ui::PresetPicker,
+    /// Each preset's picture in the picker, by its index, kept so it's drawn once.
+    preset_tiles: Vec<crate::preview3d::Via3dPreview>,
     cached_2d_estimate: Option<(ViaConfig, CachedVia2dEstimate)>,
 
     search: SearchPanel<ViaConfig>,
@@ -211,6 +214,8 @@ impl Via3dDriver {
             selected_layer: Some(0),
             show_numeric_diagrams: false,
             preview3d: crate::preview3d::Via3dPreview::new(),
+            preset_picker: visualiser_ui::ui::PresetPicker::default(),
+            preset_tiles: Vec::new(),
             cached_2d_estimate: None,
             search,
             optimiser: OptimiserState::default(),
@@ -713,23 +718,28 @@ impl Via3dDriver {
                         let current = presets.iter().position(|(_, p)| {
                             ViaConfig { resolution_m: res, ..p.clone() } == self.draft_config
                         });
-                        let mut picked = current;
-                        egui::ComboBox::from_id_salt("via_3d:preset")
-                            .width(ui.available_width())
-                            .selected_text(match current {
-                                Some(i) => presets[i].0,
-                                None => "Custom design",
-                            })
-                            .show_ui(ui, |ui| {
-                                for (i, (name, _)) in presets.iter().enumerate() {
-                                    ui.selectable_value(&mut picked, Some(i), *name);
+                        let label = current.map_or("Custom design", |i| presets[i].0);
+                        let unit = self.unit;
+                        let tiles = std::cell::RefCell::new(&mut self.preset_tiles);
+                        let picked = self.preset_picker.show(
+                            ui,
+                            "via_3d",
+                            label,
+                            || ViaConfig::presets().into_iter().enumerate().collect::<Vec<_>>(),
+                            |(_, (name, _))| name,
+                            |ui, rect, (i, (_, config))| {
+                                let mut tiles = tiles.borrow_mut();
+                                if tiles.len() <= *i {
+                                    tiles.resize_with(i + 1, crate::preview3d::Via3dPreview::thumbnail);
                                 }
-                            })
-                            .response
-                            .on_hover_text("Start from a preset. The cell size is kept.");
-                        if picked != current
-                            && let Some(next) =
-                                picked.and_then(|i| ViaConfig::preset_at_resolution(i, res))
+                                tiles[*i].set_config(config);
+                                tiles[*i].paint(ui, rect, unit);
+                            },
+                        );
+                        // Starting from a preset keeps the cell size.
+                        if let Some((i, _)) = picked
+                            && Some(i) != current
+                            && let Some(next) = ViaConfig::preset_at_resolution(i, res)
                         {
                             self.search.form.target_value = next.port_ohms;
                             self.draft_config = next;
@@ -2126,5 +2136,65 @@ mod tests {
         driver.stop_search();
         assert!(!driver.is_searching() && !driver.live.is_running());
         assert_eq!(driver.draft_config, config);
+    }
+
+    /// The preset picker draws each preset in 3D, once, and starts the design from the one clicked.
+    #[pollster::test]
+    async fn gpu_preset_picker_draws_every_preset_and_applies_the_one_clicked() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        use egui_wgpu::wgpu;
+
+        let ctx = get_test_context().await;
+        // egui's renderer on its own Vulkan device: kittest's default can't make one here.
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.unwrap();
+        let (device, queue) = adapter.request_device(&wgpu::DeviceDescriptor::default()).await.unwrap();
+        let rs = egui_kittest::wgpu::create_render_state(
+            egui_wgpu::WgpuSetup::Existing(egui_wgpu::WgpuSetupExisting { instance, adapter, device, queue }),
+            egui_wgpu::RendererOptions::PREDICTABLE,
+        );
+        crate::preview3d::install(&rs);
+        let driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        let mut h = Harness::builder()
+            .with_size([1280.0, 900.0])
+            .with_pixels_per_point(1.0)
+            .with_accessibility_check(false)
+            .with_context_setup(visualiser_ui::ui::theme::install)
+            .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs.clone()))
+            .build_ui_state(
+                |ui, drv: &mut Via3dDriver| {
+                    let mut actions = Actions::default();
+                    egui::CentralPanel::default().show(ui, |ui| drv.tab_ui(CALCULATOR_TAB, ui, &mut actions));
+                },
+                driver,
+            );
+        h.run();
+        let presets = ViaConfig::presets();
+        let (first, _) = &presets[0];
+        h.get_by_label(first).click();
+        h.run();
+        h.render().unwrap();
+        let tiles = &h.state().preset_tiles;
+        assert_eq!(tiles.len(), presets.len(), "a picture per preset");
+        for (tile, (name, _)) in tiles.iter().zip(&presets) {
+            assert_eq!(crate::preview3d::render_count(&rs, tile.id()), Some(1), "{name}");
+            assert!(tile.preview().is_ok(), "{name}");
+        }
+        // Drawn again, unchanged: not rendered again.
+        h.run();
+        h.render().unwrap();
+        let id = h.state().preset_tiles[1].id();
+        assert_eq!(crate::preview3d::render_count(&rs, id), Some(1));
+
+        let (name, preset) = &presets[5];
+        h.get_by_label(name).click();
+        h.run();
+        let res = h.state().draft_config.resolution_m;
+        assert_eq!(h.state().draft_config, ViaConfig { resolution_m: res, ..preset.clone() });
+        // The picker closed, and its button names the preset now in use.
+        h.get_by_label(name);
     }
 }

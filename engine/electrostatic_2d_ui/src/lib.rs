@@ -3,7 +3,6 @@
 //! (`transmission_line_2d`, `single_ended_via_side_2d`, and future `via_top_2d`).
 
 mod mesher_form;
-mod preset_picker;
 mod viewport;
 pub mod widgets;
 
@@ -16,7 +15,8 @@ use visualiser_ui::{
 pub use gpu_common::profiler::{CpuScope, ProfileSession, session as profile_session};
 pub use viewport::{FieldComponent2d, Viewport2d};
 pub use mesher_form::{Mesher2dFields, mesher_2d_card};
-pub use preset_picker::PresetPicker;
+// Moved to the shared UI crate; kept here for the pages that import it from this one.
+pub use visualiser_ui::ui::PresetPicker;
 pub use visualiser_ui::ui::with_dirty_outline;
 pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar};
 

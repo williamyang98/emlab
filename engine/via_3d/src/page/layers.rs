@@ -469,7 +469,7 @@ pub(super) fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool 
         ui,
         "Placement",
         "Auto spreads the vias evenly over the free arcs of the ring. Manual keeps each via \
-         where you drag it in the top view.",
+         where you drag it in the 3D preview.",
         |ui| {
             egui::ComboBox::from_id_salt("via_3d:ring_placement")
                 .width(ui.available_width().min(180.0))
@@ -511,7 +511,7 @@ pub(super) fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool 
         RingAngles::Explicit(_) => {
             ui.label(
                 egui::RichText::new(
-                    "Drag the vias round the ring in the top view. Switch to auto to change \
+                    "Drag the vias round the ring in the 3D preview. Switch to auto to change \
                      the count.",
                 )
                 .weak(),
