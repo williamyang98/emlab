@@ -4326,11 +4326,13 @@ dependencies = [
  "egui_extras",
  "egui_kittest",
  "egui_plot",
+ "electrostatic_2d",
  "gpu_common",
  "pcb_stackup",
  "pollster",
  "rf_math",
  "search_ui",
+ "transmission_line_2d",
  "visualiser_ui",
  "wgpu",
 ]

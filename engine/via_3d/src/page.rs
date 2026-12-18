@@ -40,7 +40,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    FeedEnd, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
+    FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     ViaTopology,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     s11_limit_ghz,
@@ -141,7 +141,16 @@ pub struct Via3dDriver {
     search: SearchPanel<ViaConfig>,
 
     optimiser: OptimiserState,
+
+    /// The feed width solve running in the background, if any.
+    feed_sizing: Option<FeedSizing>,
+    /// The feed cross-section wanted next and when it was first wanted (UI seconds): a solve
+    /// starts once it has held still for [`FEED_SOLVE_DEBOUNCE_S`].
+    feed_wanted: Option<(String, f64)>,
 }
+
+/// How long the feed cross-section must stay unchanged before its 2D solve starts (seconds).
+const FEED_SOLVE_DEBOUNCE_S: f64 = 0.4;
 
 /// What the shared mesher form edits.
 fn mesher_fields(config: &mut ViaConfig) -> Mesher3dFields<'_> {
@@ -203,6 +212,8 @@ impl Via3dDriver {
             cached_2d_estimate: None,
             search,
             optimiser: OptimiserState::default(),
+            feed_sizing: None,
+            feed_wanted: None,
         })
     }
 
@@ -594,7 +605,64 @@ impl WorkbenchPage for Via3dDriver {
 
 impl Via3dDriver {
     /// Full-width 3-column Calculator layout: Via Stackup (Top + Side 2D views) | Parameters | Impedance.
+    /// Keeps the 2D feed solve for the draft design going in the background: drops a solve the
+    /// design has moved on from, starts one once the design holds still, and polls it.
+    fn drive_feed_sizing(&mut self, ctx: &egui::Context) {
+        let cfg = &self.draft_config;
+        let wanted = match cfg.trace_width {
+            TraceWidth::AutoTargetOhms(_) if cfg.validate().is_ok() => [FeedEnd::Entry, FeedEnd::Exit]
+                .into_iter()
+                .find(|&end| cfg.solved_feed(end).is_none())
+                .and_then(|end| Some((end, crate::feed2d::feed_key(cfg, end)?))),
+            _ => None,
+        };
+        if self
+            .feed_sizing
+            .as_ref()
+            .is_some_and(|s| wanted.as_ref().is_none_or(|(_, k)| k != s.key()))
+        {
+            self.feed_sizing = None;
+        }
+        let now = ctx.input(|i| i.time);
+        match (&wanted, &self.feed_sizing) {
+            (None, _) => self.feed_wanted = None,
+            (Some((end, key)), None) => {
+                let since = match &self.feed_wanted {
+                    Some((k, t)) if k == key => *t,
+                    _ => {
+                        self.feed_wanted = Some((key.clone(), now));
+                        now
+                    }
+                };
+                if now - since >= FEED_SOLVE_DEBOUNCE_S {
+                    self.feed_sizing = FeedSizing::new(cfg, *end).ok();
+                } else {
+                    ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                        FEED_SOLVE_DEBOUNCE_S - (now - since),
+                    ));
+                }
+            }
+            (Some(_), Some(_)) => {}
+        }
+        if let Some(sizing) = &mut self.feed_sizing {
+            let repaint = ctx.clone();
+            if sizing.poll(move || repaint.request_repaint()).is_some() {
+                self.feed_sizing = None;
+                self.feed_wanted = None;
+                // The width changed under the design: the search's 2D estimate follows it.
+                self.search.sync_with_config(&self.draft_config);
+                ctx.request_repaint();
+            }
+        }
+    }
+
+    /// Whether a 2D feed solve is waiting or running for the draft design.
+    fn feed_solving(&self) -> bool {
+        self.feed_sizing.is_some() || self.feed_wanted.is_some()
+    }
+
     fn calculator_ui(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
+        self.drive_feed_sizing(ui.ctx());
         self.search.sync_with_config(&self.draft_config);
         let mut pending_search_param: Option<ViaSearchParam> = None;
 
@@ -1444,14 +1512,28 @@ impl Via3dDriver {
                 ));
             }
         }
+        let solved = matches!(cfg.trace_width, TraceWidth::FixedM(_))
+            || [FeedEnd::Entry, FeedEnd::Exit]
+                .iter()
+                .all(|&end| matches!(cfg.solved_feed(end), Some(Ok(_))));
+        let feed_error = [FeedEnd::Entry, FeedEnd::Exit]
+            .iter()
+            .find_map(|&end| cfg.solved_feed(end)?.err());
         estimates.push((
-            if cfg.pour.is_some() {
-                format!("Trace {z_name} (formula, no pour)")
-            } else {
-                format!("Trace {z_name} (formula)")
+            match (solved, &feed_error, self.feed_solving()) {
+                (_, Some(_), _) => format!("Trace {z_name} (formula; 2D failed)"),
+                (true, None, _) if matches!(cfg.trace_width, TraceWidth::AutoTargetOhms(_)) => {
+                    format!("Trace {z_name} (2D)")
+                }
+                (true, None, _) => format!("Trace {z_name} (formula)"),
+                (false, None, true) => format!("Trace {z_name} (formula; 2D solving…)"),
+                (false, None, false) => format!("Trace {z_name} (formula)"),
             },
             ohms(cfg.feed_impedance_ohms().ok()),
         ));
+        if let Some(e) = feed_error {
+            estimates.push(("2D feed solve".to_owned(), e));
+        }
 
         let mut geometry = vec![(
             "Via Type".to_owned(),
@@ -1787,6 +1869,54 @@ mod tests {
         let second = driver.scene_geometry().unwrap();
         assert!(!Arc::ptr_eq(&first, &second));
         second.check_matches(&driver.field_data()).unwrap();
+    }
+
+    #[pollster::test]
+    async fn gpu_calculator_solves_the_feed_width_in_the_background() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        use visualiser_ui::ui::theme;
+
+        let ctx = get_test_context().await;
+        let mut driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        // A target no other test asks for, so nothing is cached yet.
+        driver.draft_config.trace_width = TraceWidth::AutoTargetOhms(47.0);
+        driver.draft_config.pour = Some(crate::CoplanarPour::default());
+        assert!(driver.draft_config.solved_feed(FeedEnd::Entry).is_none());
+
+        let mut h = Harness::builder()
+            .with_size([1280.0, 800.0])
+            .with_pixels_per_point(1.0)
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut Via3dDriver| {
+                    let mut actions = Actions::default();
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| drv.tab_ui(CALCULATOR_TAB, ui, &mut actions));
+                },
+                driver,
+            );
+        h.run();
+        h.get_by_label_contains("2D solving");
+        let solved = |h: &Harness<'_, Via3dDriver>| {
+            let cfg = &h.state().draft_config;
+            [FeedEnd::Entry, FeedEnd::Exit]
+                .iter()
+                .all(|&end| matches!(cfg.solved_feed(end), Some(Ok(_))))
+        };
+        let start = std::time::Instant::now();
+        while !solved(&h) {
+            assert!(start.elapsed().as_secs() < 120, "the feed solve never finished");
+            h.step();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        h.run();
+        let cfg = h.state().draft_config.clone();
+        let entry = cfg.solved_feed(FeedEnd::Entry).unwrap().unwrap();
+        assert!((entry.z_ohms - 47.0).abs() <= 2.0 * crate::FEED_WIDTH_TOLERANCE_OHMS);
+        assert_eq!(cfg.trace_width_at(FeedEnd::Entry).unwrap(), entry.width_m);
+        h.get_by_label_contains("Trace Z0 (2D)");
+        assert!(!h.state().feed_solving());
     }
 
     #[pollster::test]

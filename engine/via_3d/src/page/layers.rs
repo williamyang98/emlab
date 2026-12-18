@@ -221,7 +221,7 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
         .on_hover_text(
             "Flood the entry and exit layers with ground copper, cleared round the traces and \
              pads (grounded coplanar). Return vias and the stitching fence tie it to the \
-             planes, and an auto trace width does not account for it.",
+             planes. An auto trace width is solved in 2D with the pour as coplanar ground.",
         )
         .changed()
     {

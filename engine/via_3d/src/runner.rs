@@ -40,7 +40,8 @@ pub enum BakedViaPorts {
 
 /// Baked two-plane core probes for isolating the via's coaxial/twin-lead section impedance.
 pub enum BakedCoaxProbes {
-    SingleEnded([[ScaledProbe; 4]; 2], [ScaledProbe; 2]),
+    /// Per measurement plane, each voltage path's legs with their signs, then the current loop.
+    SingleEnded([Vec<Vec<(f64, ScaledProbe)>>; 2], [ScaledProbe; 2]),
     Differential {
         v_diff: [ScaledProbe; 2],
         i_p: [ScaledProbe; 2],
@@ -112,7 +113,7 @@ impl PulsedRun for ViaProbeSet {
         if let Some(coax) = &self.coax_probes {
             match coax {
                 BakedCoaxProbes::SingleEnded(coax_v, coax_i) => {
-                    out.extend(coax_v.iter().flatten().map(|p| &p.handle));
+                    out.extend(coax_v.iter().flatten().flatten().map(|(_, p)| &p.handle));
                     out.extend(coax_i.iter().map(|p| &p.handle));
                 }
                 BakedCoaxProbes::Differential { v_diff, i_p, i_n } => {
@@ -159,10 +160,12 @@ impl PulsedRun for ViaProbeSet {
         };
         let coax = self.coax_probes.as_ref().map(|c| match c {
             BakedCoaxProbes::SingleEnded(v, i) => RawCoaxSamples::SingleEnded(
-                [
-                    v[0].each_ref().map(probe_values),
-                    v[1].each_ref().map(probe_values),
-                ],
+                v.each_ref().map(|paths| {
+                    paths
+                        .iter()
+                        .map(|legs| legs.iter().map(|(sign, p)| (*sign, probe_values(p))).collect())
+                        .collect()
+                }),
                 [probe_values(&i[0]), probe_values(&i[1])],
             ),
             BakedCoaxProbes::Differential { v_diff, i_p, i_n } => RawCoaxSamples::Differential {
@@ -236,18 +239,22 @@ impl ViaSimulation {
                 let (port1, port2) = (port("port1")?, port("port2")?);
                 let source = source_of(&port1, "port1")?;
                 let coax = (|| -> Option<BakedCoaxProbes> {
-                    let v1 = [
-                        coax_probe("coax_v1_0")?,
-                        coax_probe("coax_v1_1")?,
-                        coax_probe("coax_v1_2")?,
-                        coax_probe("coax_v1_3")?,
-                    ];
-                    let v2 = [
-                        coax_probe("coax_v2_0")?,
-                        coax_probe("coax_v2_1")?,
-                        coax_probe("coax_v2_2")?,
-                        coax_probe("coax_v2_3")?,
-                    ];
+                    let paths = config.core_voltage_paths();
+                    let plane = |k: usize| -> Option<Vec<Vec<(f64, ScaledProbe)>>> {
+                        paths
+                            .iter()
+                            .enumerate()
+                            .map(|(j, legs)| {
+                                legs.iter()
+                                    .enumerate()
+                                    .map(|(m, leg)| {
+                                        Some((leg.sign, coax_probe(&format!("coax_v{k}_{j}_{m}"))?))
+                                    })
+                                    .collect()
+                            })
+                            .collect()
+                    };
+                    let (v1, v2) = (plane(1)?, plane(2)?);
                     let i1 = coax_probe("coax_i1")?;
                     let i2 = coax_probe("coax_i2")?;
                     Some(BakedCoaxProbes::SingleEnded([v1, v2], [i1, i2]))

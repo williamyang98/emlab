@@ -9,7 +9,7 @@ use rf_math::{
     tdr_distance_m,
 };
 
-use crate::config::{TransitionMarker, VOLTAGE_PATHS, ViaConfig};
+use crate::config::{TransitionMarker, ViaConfig};
 
 /// Time-domain port waveforms referenced to the pulse peak (`t = 0 ps`).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,8 +170,12 @@ fn core_spectrum_nfft(dt_s: f64) -> usize {
         .max(1 << 15)
 }
 
+/// One core voltage path's legs, each as (sign, samples).
+pub(crate) type PathSamples = Vec<(f64, Vec<f64>)>;
+
 pub(crate) enum RawCoaxSamples {
-    SingleEnded([[Vec<f64>; 4]; 2], [Vec<f64>; 2]),
+    /// Per measurement plane, each voltage path's legs, then the current loop.
+    SingleEnded([Vec<PathSamples>; 2], [Vec<f64>; 2]),
     Differential {
         v_diff: [Vec<f64>; 2],
         i_p: [Vec<f64>; 2],
@@ -347,17 +351,23 @@ pub(crate) fn compute_results(
         let taper = tail_taper(n);
         let tapered_pair = match coax_raw {
             RawCoaxSamples::SingleEnded([p1, p2], [i1, i2]) => {
-                let ok = !p1.iter().chain(&p2).chain([&i1, &i2]).any(|s| s.len() < n);
+                let short = p1
+                    .iter()
+                    .chain(&p2)
+                    .flatten()
+                    .map(|(_, v)| v)
+                    .chain([&i1, &i2])
+                    .any(|s| s.len() < n);
+                let ok = !short && !p1.is_empty() && p1.len() == p2.len();
                 ok.then(|| {
-                    let average = |p: &[Vec<f64>; 4]| -> Vec<f64> {
+                    // Each path's legs sum to the barrel-to-via voltage; average the paths.
+                    let average = |p: &[Vec<(f64, Vec<f64>)>]| -> Vec<f64> {
+                        let scale = 1.0 / p.len() as f64;
                         (0..n)
                             .map(|t| {
-                                let sum: f64 = VOLTAGE_PATHS
-                                    .iter()
-                                    .zip(p)
-                                    .map(|(&(_, sign), v)| sign * v[t])
-                                    .sum();
-                                0.25 * sum * taper(t)
+                                let sum: f64 =
+                                    p.iter().flatten().map(|(sign, v)| sign * v[t]).sum();
+                                scale * sum * taper(t)
                             })
                             .collect()
                     };

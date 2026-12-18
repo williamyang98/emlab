@@ -8,6 +8,7 @@
 //! ```
 
 pub mod config;
+pub mod feed2d;
 pub mod optimiser;
 pub mod results;
 pub mod runner;
@@ -21,9 +22,10 @@ pub mod page;
 pub use config::{
     Backdrill, BoardSide, CoplanarPour, Feed, FeedEnd, FeedLine, GroundViaSpec,
     LINE_CELLS_PER_WAVELENGTH, MIN_COPPER_CLEARANCE_M, ReturnViaRing, RingAngles,
-    SQUARE_VIA_EQUIVALENT_RADIUS, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind,
+    CoreVoltageLeg, SQUARE_VIA_EQUIVALENT_RADIUS, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind,
     FenceLayout, FenceMeshing, FencePitch, StitchingFence, ViaShape, ViaSpan, ViaStub, ViaTopology,
 };
+pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution};
 pub use optimiser::{
     ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
     ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd, s11_limit_ghz,

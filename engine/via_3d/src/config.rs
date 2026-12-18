@@ -36,6 +36,17 @@ pub const VOLTAGE_PATHS: [(Axis3D, f64); 4] = [
     (Axis3D::Y, -1.0),
 ];
 
+/// One axis-aligned leg of a core voltage path ([`ViaConfig::core_voltage_paths`]), from `from`
+/// to `to` relative to the via centre. A probe along it reads the voltage from its low end to its
+/// high end; `sign` turns that into the voltage from `from` to `to`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CoreVoltageLeg {
+    pub axis: Axis3D,
+    pub sign: f64,
+    pub from: (f64, f64),
+    pub to: (f64, f64),
+}
+
 /// Single-ended via or edge-coupled differential via pair with independent trace gap and 45°
 /// dogbone fanout.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -987,13 +998,17 @@ impl ViaConfig {
             }
             &RingAngles::Auto { count } => count,
         };
+        // Keyed by the trace widths in use too: a 2D solve landing changes them without
+        // changing the config.
+        type Key = (ViaConfig, [Option<f64>; 2]);
         thread_local! {
-            static PLACED: RefCell<Vec<(ViaConfig, PlacedAngles)>> = const { RefCell::new(Vec::new()) };
+            static PLACED: RefCell<Vec<(Key, PlacedAngles)>> = const { RefCell::new(Vec::new()) };
         }
+        let widths = [FeedEnd::Entry, FeedEnd::Exit].map(|end| self.trace_width_at(end).ok());
         let hit = PLACED.with(|c| {
             c.borrow()
                 .iter()
-                .find(|(key, _)| key == self)
+                .find(|((config, w), _)| config == self && *w == widths)
                 .map(|(_, placed)| placed.clone())
         });
         if let Some(placed) = hit {
@@ -1005,7 +1020,7 @@ impl ViaConfig {
             if c.len() >= 4 {
                 c.drain(..1);
             }
-            c.push((self.clone(), placed.clone()));
+            c.push(((self.clone(), widths), placed.clone()));
         });
         placed
     }
@@ -1784,6 +1799,18 @@ impl ViaConfig {
     /// Width of the trace at `end` (metres): fixed, or solved for the target impedance on the
     /// line that layer forms (microstrip or stripline, single or coupled).
     pub fn trace_width_at(&self, end: FeedEnd) -> Result<f64, String> {
+        if let TraceWidth::AutoTargetOhms(_) = self.trace_width
+            && let Some(Ok(solved)) = self.solved_feed(end)
+        {
+            return Ok(solved.width_m);
+        }
+        self.formula_trace_width_at(end)
+    }
+
+    /// The trace width at `end` from the textbook formulas: the set width, or the width the
+    /// formula gives for the target (bare microstrip or stripline, no coplanar ground). The
+    /// starting point of the 2D solve, and the stand-in until it is done.
+    pub fn formula_trace_width_at(&self, end: FeedEnd) -> Result<f64, String> {
         let z_target = match self.trace_width {
             TraceWidth::FixedM(w) if w.is_finite() && w > 0.0 => return Ok(w),
             TraceWidth::FixedM(_) => {
@@ -1862,6 +1889,16 @@ impl ViaConfig {
     /// Analytical impedance (`Z0`, or `Z_diff` for a pair) and phase velocity of the trace at
     /// `end`.
     pub fn feed_line_analytics(&self, end: FeedEnd) -> Result<(f64, f64), String> {
+        if let Some(Ok(solved)) = self.solved_feed(end) {
+            return Ok((solved.z_ohms, solved.phase_velocity_m_s()));
+        }
+        let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
+        self.line_analytics(feed.line, self.trace_width_at(end)?)
+    }
+
+    /// The feed's impedance and phase velocity from the textbook formula alone, at the width
+    /// in use.
+    pub fn formula_feed_line_analytics(&self, end: FeedEnd) -> Result<(f64, f64), String> {
         let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
         self.line_analytics(feed.line, self.trace_width_at(end)?)
     }
@@ -2007,6 +2044,65 @@ impl ViaConfig {
         [(rc, 0.0), (0.0, rc), (-rc, 0.0), (0.0, -rc)]
             .iter()
             .all(|&(ax, ay)| rods.iter().any(|&(x, y)| (x - ax).hypot(y - ay) < 1e-3 * rc))
+    }
+
+    /// The voltage paths of the single-ended core probes, relative to [`Self::via_centre`]: each
+    /// runs from the barrel to a return via in the core, as axis-aligned legs.
+    ///
+    /// With a return via on each axis (an even ring), the four straight paths of
+    /// [`VOLTAGE_PATHS`], whose average cancels the lopsided field near the planes. Otherwise an
+    /// L-shaped path to every return via in the core, along `X` and then `Y`: the voltage between
+    /// two conductors doesn't depend on the path, so each gives the barrel's voltage, and their
+    /// average smooths the mesh's noise. Empty without return vias through the core.
+    pub fn core_voltage_paths(&self) -> Vec<Vec<CoreVoltageLeg>> {
+        let Some(ring) = &self.return_vias else {
+            return Vec::new();
+        };
+        if self.is_differential() {
+            return Vec::new();
+        }
+        let leg = |axis: Axis3D, from: (f64, f64), to: (f64, f64)| {
+            let d = match axis {
+                Axis3D::X => to.0 - from.0,
+                _ => to.1 - from.1,
+            };
+            CoreVoltageLeg {
+                axis,
+                sign: d.signum(),
+                from,
+                to,
+            }
+        };
+        if self.has_axis_return_vias() {
+            let rc = ring.radius_m;
+            return VOLTAGE_PATHS
+                .iter()
+                .map(|&(axis, sign)| {
+                    let to = match axis {
+                        Axis3D::X => (sign * rc, 0.0),
+                        _ => (0.0, sign * rc),
+                    };
+                    vec![leg(axis, (0.0, 0.0), to)]
+                })
+                .collect();
+        }
+        let tiny = 1e-3 * ring.radius_m;
+        self.core_return_vias_rel()
+            .0
+            .into_iter()
+            .map(|(dx, dy)| {
+                let mut legs = Vec::new();
+                // A via on an axis takes the one leg along it.
+                let corner_x = if dx.abs() > tiny { dx } else { 0.0 };
+                if dx.abs() > tiny {
+                    legs.push(leg(Axis3D::X, (0.0, 0.0), (dx, 0.0)));
+                }
+                if dy.abs() > tiny {
+                    legs.push(leg(Axis3D::Y, (corner_x, 0.0), (corner_x, dy)));
+                }
+                legs
+            })
+            .collect()
     }
 
     /// Allowed relative error of the via's impedance against the 2D solve at this resolution.
@@ -2355,11 +2451,17 @@ impl ViaConfig {
     /// can resolve ports and optional core probes without extra wrapper structs:
     /// - `"port1"`, `"port2"`
     /// - `"pad_top"`, `"pad_bottom"`
-    /// - `"coax_v1_0"`..`"coax_v2_3"`, `"coax_i1"`, `"coax_i2"` (when return vias sit on both axes)
+    /// - `"coax_v{plane}_{path}_{leg}"`, `"coax_i1"`, `"coax_i2"` (when return vias run through
+    ///   the core; see [`Self::core_voltage_paths`])
     /// - `"return_via_{k}"`
     /// - `"fence_via_{k}"` (where [`Self::fence_layout`] puts them, or snapped onto the grid the
     ///   rest of the board meshes to; see [`FenceMeshing`])
     pub fn build(&self) -> Result<ContinuousScene, String> {
+        // A target impedance is met with the 2D solver's width, not the formula's.
+        if let TraceWidth::AutoTargetOhms(_) = self.trace_width {
+            self.validate()?;
+            self.solve_feeds_2d()?;
+        }
         let mut scene = self.build_without_fence()?;
         let Some(fence) = self.pour.and_then(|p| p.fence) else {
             return Ok(scene);
@@ -2735,25 +2837,22 @@ impl ViaConfig {
                 );
                 scene.label(port2, "port2");
 
-                // Two-plane coaxial probes, when return vias sit on all four axis paths and
-                // there is room for the current loop inside them.
-                if let (Some(ring), Some(s), true) = (
-                    &self.return_vias,
-                    self.current_loop_half_side_m(),
-                    self.has_axis_return_vias(),
-                ) {
+                // Two-plane coaxial probes, when return vias run through the core and there is
+                // room for the current loop inside them: a voltage path to each return via (see
+                // `core_voltage_paths`) and a current loop round the barrel.
+                let paths = self.core_voltage_paths();
+                if let (false, Some(s)) = (paths.is_empty(), self.current_loop_half_side_m()) {
                     let planes = self.coax_planes_z();
                     for (k, &z) in planes.iter().enumerate() {
-                        for (j, &(axis, sign)) in VOLTAGE_PATHS.iter().enumerate() {
-                            let (mut lo, mut hi) = ([vx, yc, z], [vx, yc, z]);
-                            let i = axis as usize;
-                            if sign > 0.0 {
-                                hi[i] += ring.radius_m;
-                            } else {
-                                lo[i] -= ring.radius_m;
+                        for (j, path) in paths.iter().enumerate() {
+                            for (m, leg) in path.iter().enumerate() {
+                                let (a, b) = (leg.from, leg.to);
+                                let lo = [vx + a.0.min(b.0), yc + a.1.min(b.1), z];
+                                let hi = [vx + a.0.max(b.0), yc + a.1.max(b.1), z];
+                                let id = scene
+                                    .add_probe(Aabb::cuboid(lo, hi), Measure::Voltage(leg.axis));
+                                scene.label(id, format!("coax_v{}_{j}_{m}", k + 1));
                             }
-                            let id = scene.add_probe(Aabb::cuboid(lo, hi), Measure::Voltage(axis));
-                            scene.label(id, format!("coax_v{}_{j}", k + 1));
                         }
                         let id = scene.add_probe(
                             Aabb::cuboid([vx - s, yc - s, z], [vx + s, yc + s, z]),

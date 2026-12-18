@@ -520,9 +520,12 @@ fn through_hole_ring_keeps_clear_of_the_traces_and_stays_mirrored() {
     let (scene, discrete, report) = cfg.mesh().unwrap();
     let warnings = clean_mesh_warnings(&report);
     assert!(warnings.is_empty(), "{warnings:?}");
-    // No via on the X axis, so no single-ended core probes; the 2D solve still covers the ring.
+    // No via on the X axis: the core probes take an L-shaped path to each return via instead.
     assert!(!cfg.has_axis_return_vias());
-    assert_eq!(discrete.probes.len(), 0);
+    let paths = cfg.core_voltage_paths();
+    assert_eq!(paths.len(), 6);
+    let legs: usize = paths.iter().map(Vec::len).sum();
+    assert_eq!(discrete.probes.len(), 2 * (legs + 1), "two planes of legs and a current loop");
     assert!(cfg.coax_z0_2d().unwrap().unwrap() > 0.0);
     assert!(cfg.coax_z0_closed_form().is_none(), "the ring is not even");
     // Each via runs the full board, through both surface layers.
@@ -633,6 +636,8 @@ fn with_fence(cfg: &mut ViaConfig) -> &mut StitchingFence {
 fn fence_rows_are_evenly_spaced_from_the_ports_inwards() {
     let cfg = fenced_4layer(StitchingFence::default());
     cfg.validate().unwrap();
+    // The rows sit beside the traces, so lay them out with the solved trace width build uses.
+    cfg.solve_feeds_2d().unwrap();
     let layout = cfg.fence_layout().unwrap().unwrap();
     // λ/20 at 10 GHz in the FR-4 (εr 4.4) the through-hole fence passes.
     assert!((layout.epsilon_r - 4.4).abs() < 1e-6);
@@ -750,6 +755,104 @@ fn snapped_fence_adds_no_grid_lines() {
         let c = Vector3::new(0.5 * (b.min.x + b.max.x), 0.5 * (b.min.y + b.max.y), 0.5 * (l1 + l4));
         assert_eq!(report.owner(report.grid.cell_at(c).unwrap()), Some(id));
     }
+}
+
+#[test]
+fn core_voltage_paths_reach_each_return_via() {
+    // Even ring with vias on the axes: the four straight paths.
+    let even = ViaConfig::coax_4layer_default();
+    let paths = even.core_voltage_paths();
+    assert_eq!(paths.len(), 4);
+    assert!(paths.iter().all(|p| p.len() == 1));
+
+    // A through-hole ring off the axes: every path's legs join end to end, from the barrel to
+    // a return via, and each leg's sign follows its direction.
+    let cfg = ViaConfig {
+        return_vias: Some(ReturnViaRing::default()),
+        ..ViaConfig::coax_4layer_default()
+    };
+    let vias = cfg.return_via_positions_rel();
+    for path in cfg.core_voltage_paths() {
+        assert_eq!(path[0].from, (0.0, 0.0));
+        for w in path.windows(2) {
+            assert_eq!(w[0].to, w[1].from);
+        }
+        let end = path.last().unwrap().to;
+        assert!(vias.iter().any(|&v| (v.0 - end.0).hypot(v.1 - end.1) < 1e-12));
+        for leg in &path {
+            let d = match leg.axis {
+                Axis3D::X => leg.to.0 - leg.from.0,
+                _ => leg.to.1 - leg.from.1,
+            };
+            assert_eq!(leg.sign, d.signum());
+        }
+    }
+}
+
+#[test]
+fn feed_widths_come_from_the_2d_solver() {
+    // A bare microstrip: the 2D solve agrees with Hammerstad–Jensen, and the bottom feed (solved
+    // on the board turned over) matches the top one.
+    let bare = ViaConfig::coax_4layer(0.1e-3);
+    bare.solve_feeds_2d().unwrap();
+    let top = bare.solved_feed(FeedEnd::Entry).unwrap().unwrap();
+    let bottom = bare.solved_feed(FeedEnd::Exit).unwrap().unwrap();
+    assert!((top.z_ohms - 50.0).abs() <= via_3d::FEED_WIDTH_TOLERANCE_OHMS * 2.0);
+    assert!((top.width_m / bottom.width_m - 1.0).abs() < 1e-6);
+    let formula = bare.formula_trace_width_at(FeedEnd::Entry).unwrap();
+    assert!((top.width_m / formula - 1.0).abs() < 0.03, "{} vs {formula}", top.width_m);
+    assert_eq!(bare.trace_width_at(FeedEnd::Entry).unwrap(), top.width_m);
+
+    // Coplanar ground pulls the impedance down, so the solved trace is narrower than the
+    // formula's, which knows nothing of the pour; build uses the solved width.
+    let poured = ViaConfig { pour: Some(CoplanarPour::default()), ..bare.clone() };
+    let scene = poured.build().unwrap();
+    let solved = poured.solved_feed(FeedEnd::Entry).unwrap().unwrap();
+    assert!(solved.width_m < 0.95 * formula, "{} vs {formula}", solved.width_m);
+    assert!((solved.z_ohms - 50.0).abs() <= via_3d::FEED_WIDTH_TOLERANCE_OHMS * 2.0);
+    let trace = scene.bounds_of(scene.find_shape("trace_top").unwrap()).unwrap();
+    assert!(((trace.max.y - trace.min.y) - solved.width_m).abs() < 1e-9);
+
+    // A set width gets its impedance solved instead.
+    let fixed = ViaConfig { trace_width: TraceWidth::FixedM(0.5e-3), ..bare.clone() };
+    let z = fixed.solve_feed_2d(FeedEnd::Entry).unwrap();
+    assert_eq!(z.width_m, 0.5e-3);
+    assert!(z.z_ohms > 55.0, "a narrower trace is higher impedance: {}", z.z_ohms);
+
+    // A target no width can reach says so.
+    let impossible = ViaConfig { trace_width: TraceWidth::AutoTargetOhms(3.0), ..bare };
+    assert!(impossible.solve_feed_2d(FeedEnd::Entry).is_err());
+    assert!(impossible.build().is_err());
+}
+
+#[test]
+fn offset_stripline_and_pair_feeds_solve_in_2d() {
+    let stub = ViaConfig::stub_6layer(0.1e-3);
+    let exit = stub.solve_feed_2d(FeedEnd::Exit).unwrap();
+    assert!((exit.z_ohms - 50.0).abs() <= via_3d::FEED_WIDTH_TOLERANCE_OHMS * 2.0);
+    assert!(exit.eps_eff > 4.0, "a stripline's field is all in the dielectric");
+
+    let pair = ViaConfig::diff_coax_4layer(0.1e-3);
+    let entry = pair.solve_feed_2d(FeedEnd::Entry).unwrap();
+    assert!((entry.z_ohms - 100.0).abs() <= via_3d::FEED_WIDTH_TOLERANCE_OHMS * 2.0);
+}
+
+#[pollster::test]
+async fn gpu_through_hole_ring_core_impedance_matches_the_2d_solve() {
+    let ctx = get_test_context().await;
+    let cfg = ViaConfig {
+        return_vias: Some(ReturnViaRing::default()),
+        ..ViaConfig::coax_4layer(0.1e-3)
+    };
+    assert!(!cfg.has_axis_return_vias());
+    let res = simulate_via(&ctx, &cfg).await.unwrap();
+    let via_z = res.via_impedance.as_ref().expect("core Z0 from the L-shaped paths");
+    let z0 = via_z.median_z0_ohms.expect("median Z0");
+    let theory = via_z.theory_2d_ohms.expect("2D theory Z0");
+    assert!(
+        (z0 / theory - 1.0).abs() < cfg.coax_z0_tolerance(),
+        "via Z0 {z0:.2} vs 2D {theory:.2}"
+    );
 }
 
 #[test]

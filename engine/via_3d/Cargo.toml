@@ -20,6 +20,8 @@ ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
 pcb_stackup = { path = "../pcb_stackup" }
 rf_math = { path = "../rf_math" }
+electrostatic_2d = { path = "../electrostatic_2d" }
+transmission_line_2d = { path = "../transmission_line_2d" }
 search_ui = { path = "../search_ui", optional = true }
 visualiser_ui = { path = "../visualiser_ui", optional = true }
 
