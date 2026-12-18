@@ -5,8 +5,8 @@ use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport};
 use gpu_common::{primitives::Axis3D, tests::get_test_context};
 use via_3d::{
-    StitchingCage, TraceWidth, ViaConfig, ViaOptimiseSpec, ViaOptimiseStatus, ViaTopology,
-    optimise_via_fdtd, simulate_via,
+    Backdrill, BoardSide, FeedEnd, FeedLine, StitchingCage, TraceWidth, ViaConfig, ViaKind,
+    ViaOptimiseSpec, ViaOptimiseStatus, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
@@ -95,11 +95,35 @@ fn config_validation_rejects_invalid_geometries() {
     }
     assert!(bad_er.validate().is_err());
 
-    // Missing inner ground plane (only 1 plane between entry & exit) must be rejected
+    // A stitching cage needs two planes between the entry and exit layers to span.
     let mut one_plane = ViaConfig::coax_4layer_default();
     let mut active = None;
     one_plane.stackup.remove_layer(4, &mut active);
-    assert!(one_plane.validate().is_err());
+    one_plane.fit_layers_to_stackup();
+    assert_eq!(one_plane.exit_layer, 2);
+    let err = one_plane.validate().unwrap_err();
+    assert!(err.contains("stitching cage"), "{err}");
+    one_plane.stitching = None;
+    one_plane.validate().unwrap();
+
+    // Feed layers must be signal layers, the exit below the entry, the drill over both.
+    let mut on_plane = ViaConfig::coax_4layer_default();
+    on_plane.exit_layer = 2;
+    assert!(on_plane.validate().is_err());
+    let mut upside_down = ViaConfig::stub_6layer_default();
+    (upside_down.entry_layer, upside_down.exit_layer) = (2, 0);
+    assert!(upside_down.validate().is_err());
+    let mut short_drill = ViaConfig::stub_6layer_default();
+    short_drill.drill = ViaSpan::Layers { top: 0, bottom: 1 };
+    assert!(short_drill.validate().is_err());
+
+    // A backdrill needs a stub to remove, and must leave the feed layer alone.
+    let mut no_stub = ViaConfig::coax_4layer_default();
+    no_stub.backdrill_bottom = Some(Backdrill::default());
+    assert!(no_stub.validate().is_err());
+    let mut too_deep = ViaConfig::backdrilled_6layer_default();
+    too_deep.backdrill_bottom.as_mut().unwrap().residual_stub_m = -1e-4;
+    assert!(too_deep.validate().is_err());
 
     // --- Differential invalid cases ---
     // Barrels overlapping (via_pitch <= 2 * barrel_radius)
@@ -230,6 +254,123 @@ fn cpu_mesh_places_ports_pads_and_coax_probes_across_resolutions() {
             assert!((dz - t).abs() < 0.05 * t, "{}: {dz} vs {t}", cfg.label());
         }
     }
+}
+
+#[test]
+fn four_layer_presets_keep_their_layers_and_path() {
+    let cfg = ViaConfig::coax_4layer_default();
+    assert_eq!(cfg.via_kind(), ViaKind::Through);
+    assert!(cfg.stubs().is_empty());
+    let [l4, l3, l2, l1] = cfg.layers_z();
+    assert_eq!(cfg.barrel_z_range(), Some((l4, l1)));
+    assert!((l2 - l3 - 3.2e-3).abs() < 1e-12 && (l1 - l2 - 0.4e-3).abs() < 1e-12);
+    let path = cfg.tdr_path().unwrap();
+    let lengths: Vec<f64> = path[1..4].iter().map(|s| s.length_m).collect();
+    assert!((lengths[0] - 0.4e-3).abs() < 1e-12, "{lengths:?}");
+    assert!((lengths[1] - 3.2e-3).abs() < 1e-12, "{lengths:?}");
+    assert!((lengths[2] - 0.4e-3).abs() < 1e-12, "{lengths:?}");
+    assert!(matches!(
+        cfg.feed(FeedEnd::Entry).unwrap().line,
+        FeedLine::Microstrip { .. }
+    ));
+    let z0 = cfg.feed_impedance_ohms().unwrap();
+    assert!((z0 - 50.0).abs() < 0.1, "{z0}");
+}
+
+#[test]
+fn through_via_to_an_inner_layer_leaves_a_stub() {
+    let cfg = ViaConfig::stub_6layer_default();
+    cfg.validate().unwrap();
+    assert_eq!(cfg.via_kind(), ViaKind::Through);
+
+    // The exit is a 50 Ω stripline between L2 and L4.
+    let exit = cfg.feed(FeedEnd::Exit).unwrap();
+    assert!(matches!(exit.line, FeedLine::Stripline { .. }), "{exit:?}");
+    let z_exit = cfg.exit_feed_impedance_ohms().unwrap();
+    assert!((z_exit - 50.0).abs() < 0.1, "{z_exit}");
+    assert!(cfg.trace_width_at(FeedEnd::Exit).unwrap() < cfg.resolved_trace_width_m().unwrap());
+
+    // 1.6 mm of barrel hangs below L3, notching S21 near 22 GHz.
+    let stubs = cfg.stubs();
+    assert_eq!(stubs.len(), 1);
+    assert_eq!(stubs[0].side, BoardSide::Bottom);
+    assert!((stubs[0].length_m - 1.6e-3).abs() < 1e-9, "{stubs:?}");
+    let f_ghz = stubs[0].quarter_wave_hz * 1e-9;
+    assert!((21.0..23.0).contains(&f_ghz), "{f_ghz}");
+
+    // One plane (L2) between L1 and L3: no core section, and the path still has five sections.
+    assert!(cfg.core_planes().is_none());
+    let path = cfg.tdr_path().unwrap();
+    assert_eq!(path.len(), 5);
+    assert!((path[1].length_m - 0.2e-3).abs() < 1e-12);
+    assert_eq!(path[2].length_m, 0.0);
+    assert!((path[3].length_m - 0.2e-3).abs() < 1e-12);
+
+    // The barrel reaches the bottom face, with a capture pad there and antipads in every plane.
+    let scene = cfg.build().unwrap();
+    for label in ["pad_top", "pad_bottom", "pad_L6", "antipad_ground_L6", "antipad_ground_L8"] {
+        assert!(scene.find_shape(label).is_ok(), "missing {label}");
+    }
+    assert!(scene.find_shape("backdrill_bottom").is_err());
+    let (lo, _) = cfg.barrel_z_range().unwrap();
+    assert!(lo.abs() < 1e-12);
+
+    let (_scene, discrete, report) = cfg.mesh().unwrap();
+    assert_eq!(discrete.ports.len(), 2);
+    assert_eq!(discrete.probes.len(), 0);
+    let unexpected: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| !w.contains("PML clearance"))
+        .collect();
+    assert!(unexpected.is_empty(), "{unexpected:?}");
+}
+
+#[test]
+fn backdrilling_and_blind_drills_shorten_the_stub() {
+    let drilled = ViaConfig::backdrilled_6layer_default();
+    let stubs = drilled.stubs();
+    assert_eq!(stubs.len(), 1);
+    assert!((stubs[0].length_m - 0.15e-3).abs() < 1e-9, "{stubs:?}");
+    let scene = drilled.build().unwrap();
+    assert!(scene.find_shape("backdrill_bottom").is_ok());
+    assert!(scene.find_shape("pad_L6").is_err(), "the bottom pad is drilled away");
+    drilled.mesh().unwrap();
+
+    let blind = ViaConfig::blind_6layer_default();
+    assert_eq!(blind.via_kind(), ViaKind::Blind);
+    assert!(blind.stubs().is_empty());
+    let scene = blind.build().unwrap();
+    assert!(scene.find_shape("pad_L6").is_err());
+    assert!(scene.find_shape("antipad_ground_L6").is_err(), "L4 is below the drill");
+    assert!(scene.find_shape("antipad_ground_L2").is_ok());
+}
+
+#[test]
+fn non_functional_pads_sit_only_on_crossed_signal_layers() {
+    let mut cfg = ViaConfig::stub_6layer_default();
+    cfg.exit_layer = 5;
+    cfg.validate().unwrap();
+    assert!(cfg.stubs().is_empty());
+    assert!(cfg.build().unwrap().find_shape("nfp_L3").is_err());
+    cfg.non_functional_pads = true;
+    let scene = cfg.build().unwrap();
+    assert!(scene.find_shape("nfp_L3").is_ok());
+    assert!(scene.find_shape("nfp_L1").is_err() && scene.find_shape("nfp_L6").is_err());
+}
+
+#[test]
+fn layers_follow_the_stackup_when_it_changes() {
+    let mut cfg = ViaConfig::stub_6layer_default();
+    cfg.drill = ViaSpan::Layers { top: 0, bottom: 5 };
+    // Drop L5 and the prepreg above it: L6 becomes L5.
+    let mut active = None;
+    cfg.stackup.remove_layer(8, &mut active);
+    cfg.stackup.remove_layer(8, &mut active);
+    cfg.fit_layers_to_stackup();
+    assert_eq!((cfg.entry_layer, cfg.exit_layer), (0, 2));
+    assert_eq!(cfg.drill, ViaSpan::Layers { top: 0, bottom: 4 });
+    cfg.validate().unwrap();
 }
 
 #[test]

@@ -159,19 +159,23 @@ pub(super) fn replaces_anchors(scene: &ContinuousScene, index: usize, axis: Axis
     }
 }
 
+/// See [`outline_edges`].
+type OutlineEdge = (f64, f64, Vec<AnchorSource>, Vec<usize>);
+
 fn sort_dedup(v: &mut Vec<f64>, tol: f64) {
     v.sort_by(f64::total_cmp);
     v.dedup_by(|a, b| (*a - *b).abs() <= tol);
 }
 
-/// Edges of the PEC outline crossing `axis`, sorted: `(coord, side, sources)` with `side` `+1`
-/// (metal above), `-1` (below) or `0` (both, in different rows).
+/// Edges of the PEC outline crossing `axis`, sorted: `(coord, side, sources, planes)` with `side`
+/// `+1` (metal above), `-1` (below) or `0` (both, in different rows), and `planes` the sheet planes
+/// (numbered in scene order) the edge lies on.
 pub(super) fn outline_edges(
     scene: &ContinuousScene,
     axis: Axis3D,
     tol: f64,
     sheet_tol: f64,
-) -> Vec<(f64, f64, Vec<AnchorSource>)> {
+) -> Vec<OutlineEdge> {
     let mut planes: Vec<(Axis3D, f64)> = Vec::new();
     for op in scene.ops() {
         if let CsgOp::Add {
@@ -191,8 +195,8 @@ pub(super) fn outline_edges(
     // Removals carve a sheet only where a point lies inside them by more than the sheet
     // tolerance, so probes step further than that.
     let step = 4.0 * sheet_tol + tol;
-    let mut found: Vec<(f64, f64, Vec<AnchorSource>)> = Vec::new();
-    for (normal, coord) in planes {
+    let mut found: Vec<OutlineEdge> = Vec::new();
+    for (plane, (normal, coord)) in planes.into_iter().enumerate() {
         let across = Axis3D::ALL
             .into_iter()
             .find(|&a| a != axis && a != normal)
@@ -235,8 +239,11 @@ pub(super) fn outline_edges(
                             f.1 = 0.0;
                         }
                         f.2.extend(sources);
+                        if !f.3.contains(&plane) {
+                            f.3.push(plane);
+                        }
                     }
-                    None => found.push((e, side, sources.collect())),
+                    None => found.push((e, side, sources.collect(), vec![plane])),
                 }
             }
         }
@@ -266,7 +273,7 @@ impl Mesher {
         // First pass: each edge's target width, or a plain line.
         let mut edges: Vec<ThirdsEdge> = raw
             .iter()
-            .map(|(coord, side, sources)| {
+            .map(|(coord, side, sources, on_planes)| {
                 let (e, side) = (*coord, *side);
                 let plain = |floor: f64| ThirdsEdge {
                     coord: e,
@@ -278,10 +285,12 @@ impl Mesher {
                 if side == 0.0 || fixed.iter().any(|x| (x - e).abs() <= tol) {
                     return plain(0.0);
                 }
-                // The metal's width: to the next edge on the metal side, or the domain's end.
+                // The metal's width: to the next edge on the metal side on one of its own sheet
+                // planes (an edge on another plane bounds other metal), or the domain's end.
                 let room_in = if side > 0.0 { d_hi - e } else { e - d_lo };
                 let width = raw
                     .iter()
+                    .filter(|o| o.3.iter().any(|p| on_planes.contains(p)))
                     .map(|o| (o.0 - e) * side)
                     .filter(|&d| d > tol)
                     .fold(room_in, f64::min);

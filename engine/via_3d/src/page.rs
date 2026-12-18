@@ -13,6 +13,7 @@
 //! - `Measurements`: Port voltages, TDR (time or distance), Via `Z0(f)`, and S-parameters.
 //! - Built-in `Workbench` & `Profiler` views for 3D FDTD / Geometry / Mesh inspection.
 
+mod layers;
 mod optimiser_tab;
 mod search;
 mod tdr_view;
@@ -39,7 +40,7 @@ use visualiser_ui::{
 };
 
 use crate::{
-    StitchingCage, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
+    FeedEnd, StitchingCage, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     ViaTopology,
     diagram::{via_side_diagram_ui, via_top_diagram_ui},
     s11_limit_ghz,
@@ -395,18 +396,30 @@ impl Via3dDriver {
 
         let sp_plot = if let Some(sp) = &res.sparams {
             let cutoff_ghz = res.core_cutoff_hz * 1e-9;
+            let mut series = vec![
+                PlotSeries::solid("|S11|", sp.s11_db()),
+                PlotSeries::solid("|S21|", sp.s21_db()),
+            ];
+            if cutoff_ghz.is_finite() {
+                series.push(PlotSeries::dashed(
+                    "Core parallel-plate cutoff",
+                    vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]],
+                ));
+            }
+            for stub in self.active_config().stubs() {
+                let f_ghz = stub.quarter_wave_hz * 1e-9;
+                if f_ghz <= 1e-9 * self.active_config().f_max_hz {
+                    series.push(PlotSeries::dashed(
+                        format!("{} stub λ/4", stub.side.label()),
+                        vec![[f_ghz, -40.0], [f_ghz, 0.0]],
+                    ));
+                }
+            }
             PlotData {
                 title: "S-parameters".to_owned(),
                 x_label: "Frequency (GHz)".to_owned(),
                 y_label: "dB".to_owned(),
-                series: vec![
-                    PlotSeries::solid("|S11|", sp.s11_db()),
-                    PlotSeries::solid("|S21|", sp.s21_db()),
-                    PlotSeries::dashed(
-                        "Core parallel-plate cutoff",
-                        vec![[cutoff_ghz, -40.0], [cutoff_ghz, 0.0]],
-                    ),
-                ],
+                series,
             }
         } else {
             PlotData {
@@ -638,25 +651,25 @@ impl Via3dDriver {
                             });
                         if want_diff != was_diff {
                             let res = self.draft_config.resolution_m;
-                            if want_diff {
-                                let mut next = ViaConfig::diff_coax_4layer(res);
-                                next.stackup = self.draft_config.stackup.clone();
-                                next.barrel_radius_m = self.draft_config.barrel_radius_m;
-                                if self.draft_config.stitching.is_none() {
-                                    next.stitching = None;
-                                }
-                                self.draft_config = next;
-                                self.search.form.target_value = 100.0;
+                            let (mut next, target) = if want_diff {
+                                (ViaConfig::diff_coax_4layer(res), 100.0)
                             } else {
-                                let mut next = ViaConfig::coax_4layer(res);
-                                next.stackup = self.draft_config.stackup.clone();
-                                next.barrel_radius_m = self.draft_config.barrel_radius_m;
-                                if self.draft_config.stitching.is_none() {
-                                    next.stitching = None;
-                                }
-                                self.draft_config = next;
-                                self.search.form.target_value = 50.0;
+                                (ViaConfig::coax_4layer(res), 50.0)
+                            };
+                            let old = &self.draft_config;
+                            next.stackup = old.stackup.clone();
+                            next.entry_layer = old.entry_layer;
+                            next.exit_layer = old.exit_layer;
+                            next.drill = old.drill;
+                            next.backdrill_top = old.backdrill_top;
+                            next.backdrill_bottom = old.backdrill_bottom;
+                            next.non_functional_pads = old.non_functional_pads;
+                            next.barrel_radius_m = old.barrel_radius_m;
+                            if old.stitching.is_none() || old.core_planes().is_none() {
+                                next.stitching = None;
                             }
+                            self.draft_config = next;
+                            self.search.form.target_value = target;
                             self.search.sync_with_config(&self.draft_config);
                         }
                         ui.add_space(4.0);
@@ -702,6 +715,11 @@ impl Via3dDriver {
                                     None,
                                 );
                                 if table_resp.changed {
+                                    self.draft_config.fit_layers_to_stackup();
+                                    self.search.sync_with_config(&self.draft_config);
+                                }
+                                ui.add_space(6.0);
+                                if layers::via_layers_ui(ui, &mut self.draft_config, self.unit) {
                                     self.search.sync_with_config(&self.draft_config);
                                 }
                                 ui.add_space(6.0);
@@ -1512,8 +1530,35 @@ impl Via3dDriver {
             }
             .to_owned(),
         )];
-        if let Ok(w) = cfg.resolved_trace_width_m() {
-            geometry.push(("Trace Width".to_owned(), self.unit.format(w)));
+        geometry.push((
+            "Drill".to_owned(),
+            format!(
+                "{} · L{} → L{}",
+                cfg.via_kind().label(),
+                cfg.entry_layer + 1,
+                cfg.exit_layer + 1
+            ),
+        ));
+        for stub in cfg.stubs() {
+            geometry.push((
+                format!("Stub ({})", stub.side.label()),
+                format!(
+                    "{} · λ/4 ≈ {:.1} GHz",
+                    self.unit.format(stub.length_m),
+                    stub.quarter_wave_hz * 1e-9
+                ),
+            ));
+        }
+        match (
+            cfg.trace_width_at(FeedEnd::Entry),
+            cfg.trace_width_at(FeedEnd::Exit),
+        ) {
+            (Ok(a), Ok(b)) if (a - b).abs() > 1e-9 => {
+                geometry.push(("Entry Trace Width".to_owned(), self.unit.format(a)));
+                geometry.push(("Exit Trace Width".to_owned(), self.unit.format(b)));
+            }
+            (Ok(w), _) => geometry.push(("Trace Width".to_owned(), self.unit.format(w))),
+            _ => {}
         }
         if is_diff && let Ok(dx) = cfg.dogbone_dx_m() {
             geometry.push((
@@ -1525,9 +1570,14 @@ impl Via3dDriver {
                 },
             ));
         }
+        let cutoff = cfg.core_cutoff_hz();
         geometry.push((
             "Core Cavity Cutoff".to_owned(),
-            format!("{:.1} GHz", cfg.core_cutoff_hz() * 1e-9),
+            if cutoff.is_finite() {
+                format!("{:.1} GHz", cutoff * 1e-9)
+            } else {
+                "none".to_owned()
+            },
         ));
         geometry.push((
             "Mesh Density".to_owned(),

@@ -302,7 +302,7 @@ fn discretised_scenes_match_golden_hashes() {
     }
     const EXPECTED: &[(&str, u64)] = &[
         ("notched_patch", 0xd535_4507_3e5e_f4a3),
-        ("notched_patch_rf_band", 0xf6e2_2acf_83a9_2064),
+        ("notched_patch_rf_band", 0xd806_49df_cfe9_59c8),
         ("mixed_center", 0x2e13_c3ad_ba7b_772c),
         ("mixed_sub3", 0x0924_b4c8_98c6_6c2e),
     ];

@@ -1,8 +1,8 @@
 //! Clean 2D schematic pre-vis diagrams for `via_3d`:
 //! - [`via_top_diagram_ui`]: top-down `X–Y` radial view (barrel, pad, antipad, stitching cage,
 //!   and entry/exit microstrip feeds).
-//! - [`via_side_diagram_ui`]: vertical `X–Z` cross-section (L1–L4 stackup, antipad cutouts,
-//!   signal barrel, pads, and stitching rods).
+//! - [`via_side_diagram_ui`]: vertical `X–Z` cross-section (stackup, drill span, antipad cutouts,
+//!   backdrilled holes, signal barrel and stubs, pads, and stitching rods).
 
 use std::f64::consts::PI;
 
@@ -458,8 +458,41 @@ pub fn via_side_diagram_ui(
     let entry_idx = config.entry_signal_idx();
     let exit_idx = config.exit_signal_idx();
     let planes = config.inner_plane_indices();
-    let y_barrel_top = entry_idx.map_or(board.top(), |i| layer_ys[i].0);
-    let y_barrel_bot = exit_idx.map_or(board.bottom(), |i| layer_ys[i].1);
+    let drill = config.drill_indices();
+    let is_drilled = |idx: usize| drill.is_some_and(|(top, bottom)| (top..=bottom).contains(&idx));
+    // Screen `y` of a board height `z`, through the (unevenly scaled) layer bands.
+    let spans = config.layer_z_spans().unwrap_or_default();
+    let z_to_y = |z: f64| -> f32 {
+        let copper = spans.iter().enumerate().find(|&(i, &(lo, hi))| {
+            config.stackup.layers[i].is_copper() && z >= lo - 1e-12 && z <= hi + 1e-12
+        });
+        let layer = copper.or_else(|| {
+            spans
+                .iter()
+                .enumerate()
+                .find(|&(_, &(lo, hi))| z >= lo - 1e-12 && z <= hi + 1e-12)
+        });
+        let Some((i, &(lo, hi))) = layer else {
+            return if spans.first().is_some_and(|s| z > s.1) {
+                board.top()
+            } else {
+                board.bottom()
+            };
+        };
+        let (yt, yb) = layer_ys[i];
+        if hi - lo <= 1e-15 {
+            0.5 * (yt + yb)
+        } else {
+            yb + (yt - yb) * ((z - lo) / (hi - lo)) as f32
+        }
+    };
+    let (y_barrel_top, y_barrel_bot) = config.barrel_z_range().map_or(
+        (
+            entry_idx.map_or(board.top(), |i| layer_ys[i].0),
+            exit_idx.map_or(board.bottom(), |i| layer_ys[i].1),
+        ),
+        |(lo, hi)| (z_to_y(hi), z_to_y(lo)),
+    );
 
     let cx = board.center().x;
     let half_p_m = 0.5 * config.via_pitch_m().unwrap_or(0.0);
@@ -530,10 +563,16 @@ pub fn via_side_diagram_ui(
         }
     }
 
-    // 2. Inner GND planes (with antipad cutout(s), using ground plane bronze-gold)
+    // 2. GND planes: solid where the drill misses them, with antipad cutout(s) where it passes.
     let outer_ra_px = (half_p_px + ra_px).min(board.width() * 0.42);
-    for &p_idx in &planes {
+    for p_idx in (0..n_layers).filter(|&i| config.stackup.layers[i].is_plane()) {
         let (yt, yb) = layer_ys[p_idx];
+        if !is_drilled(p_idx) {
+            let g = Rect::from_min_max(Pos2::new(board.left(), yt), Pos2::new(board.right(), yb));
+            painter.rect_filled(g, 0.0, plane_fill);
+            painter.rect_stroke(g, 0.0, Stroke::new(0.9, cu_stroke), StrokeKind::Inside);
+            continue;
+        }
         let left_gnd = Rect::from_min_max(Pos2::new(board.left(), yt), Pos2::new(cx - outer_ra_px, yb));
         let right_gnd = Rect::from_min_max(Pos2::new(cx + outer_ra_px, yt), Pos2::new(board.right(), yb));
         for g in [left_gnd, right_gnd] {
@@ -602,6 +641,43 @@ pub fn via_side_diagram_ui(
     } else {
         vec![(cx, None)]
     };
+    let board_top_y = layer_ys.first().map_or(board.top(), |s| s.0);
+    let board_bot_y = layer_ys.last().map_or(board.bottom(), |s| s.1);
+    let barrel_range = config.barrel_z_range();
+    for &(bx, _) in &barrel_xs {
+        // Backdrilled holes, open to air from the board face to the end of the barrel.
+        for (backdrill, y0, y1) in [
+            (config.backdrill_top, board_top_y, y_barrel_top),
+            (config.backdrill_bottom, y_barrel_bot, board_bot_y),
+        ] {
+            let Some(bd) = backdrill else {
+                continue;
+            };
+            let r_px = ((config.backdrill_radius_m(&bd) * px_per_m) as f32).max(rb_px + 1.5);
+            let hole = Rect::from_min_max(Pos2::new(bx - r_px, y0), Pos2::new(bx + r_px, y1));
+            if hole.height() > 0.5 {
+                painter.rect_filled(hole, 0.0, bg);
+                painter.rect_stroke(hole, 0.0, Stroke::new(0.8, witness_col), StrokeKind::Inside);
+            }
+        }
+        // Capture pads where the barrel ends and kept non-functional pads, off the feed layers.
+        for (idx, layer) in config.stackup.layers.iter().enumerate() {
+            if !layer.is_signal() || Some(idx) == entry_idx || Some(idx) == exit_idx {
+                continue;
+            }
+            let (Some(z), Some((lo, hi))) = (config.copper_z(idx), barrel_range) else {
+                continue;
+            };
+            let at_end = (z - lo).abs() <= 1e-12 || (z - hi).abs() <= 1e-12;
+            let inside = z > lo + 1e-12 && z < hi - 1e-12;
+            if at_end || (inside && config.non_functional_pads) {
+                let (yt, yb) = layer_ys[idx];
+                let pad = Rect::from_min_max(Pos2::new(bx - pad_r_px, yt), Pos2::new(bx + pad_r_px, yb));
+                painter.rect_filled(pad, 0.5, cu_fill);
+                painter.rect_stroke(pad, 0.5, Stroke::new(1.0, cu_stroke), StrokeKind::Inside);
+            }
+        }
+    }
     for (bx, sym) in barrel_xs {
         let barrel = Rect::from_min_max(
             Pos2::new(bx - rb_px, y_barrel_top),
@@ -618,6 +694,34 @@ pub fn via_side_diagram_ui(
                 ink,
             );
         }
+    }
+
+    // Stub labels beside the barrel.
+    let barrel_right = cx + half_p_px + rb_px + 4.0;
+    for stub in config.stubs() {
+        let (Some(entry_z), Some(exit_z)) = (
+            entry_idx.and_then(|i| config.copper_z(i)),
+            exit_idx.and_then(|i| config.copper_z(i)),
+        ) else {
+            continue;
+        };
+        let (z_a, z_b) = match stub.side {
+            crate::BoardSide::Top => (entry_z, entry_z + stub.length_m),
+            crate::BoardSide::Bottom => (exit_z - stub.length_m, exit_z),
+        };
+        let y = 0.5 * (z_to_y(z_a) + z_to_y(z_b));
+        let label = if show_numeric {
+            format!("stub {}", unit.format(stub.length_m))
+        } else {
+            "stub".to_owned()
+        };
+        let galley = painter.layout_no_wrap(label, FontId::proportional(9.5), ink);
+        let bg_rect = Rect::from_min_size(
+            Pos2::new(barrel_right, y - 0.5 * galley.size().y - 1.0),
+            Vec2::new(galley.size().x + 6.0, galley.size().y + 2.0),
+        );
+        painter.rect_filled(bg_rect, 2.0, bg);
+        painter.galley(Pos2::new(barrel_right + 3.0, y - 0.5 * galley.size().y), galley, ink);
     }
 
     // 6. Left-margin vertical dimension arrows for every dielectric / soldermask layer
@@ -754,7 +858,12 @@ pub fn via_side_diagram_ui(
     painter.text(
         Pos2::new(rect.right() - 8.0, rect.top() + 6.0),
         Align2::RIGHT_TOP,
-        "L1 → L4",
+        format!(
+            "L{} → L{} · {}",
+            config.entry_layer + 1,
+            config.exit_layer + 1,
+            config.via_kind().label()
+        ),
         FontId::proportional(10.0),
         pal.text_muted,
     );

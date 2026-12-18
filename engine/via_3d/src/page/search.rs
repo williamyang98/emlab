@@ -88,7 +88,7 @@ impl SearchPage for ViaConfig {
     }
 
     fn freq_choice(&self) -> Option<FreqChoice> {
-        let cutoff_ghz = (self.core_cutoff_hz() * 1e-9).max(2.0);
+        let cutoff_ghz = (self.core_cutoff_hz().min(self.f_max_hz) * 1e-9).max(2.0);
         Some(FreqChoice {
             use_single: false,
             single_ghz: (0.4 * cutoff_ghz).max(1.0),

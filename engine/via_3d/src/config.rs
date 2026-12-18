@@ -9,12 +9,14 @@ use ec_fdtd_3d::{
     cpml::PmlConfig,
 };
 use gpu_common::primitives::Axis3D;
-use pcb_stackup::{DielectricKind, DielectricSummary, PcbStackup, StackupLayerKind};
+use pcb_stackup::{
+    DielectricKind, DielectricSummary, PcbStackup, StackupLayer, StackupLayerKind,
+};
 use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_cage_impedance_2d, coupled_microstrip_kirschning_jensen,
-    coupled_microstrip_width_for_zdiff, diff_coax_cage_impedance_2d, microstrip_hammerstad_jensen,
-    TdrSection, microstrip_width_for_z0,
+    coupled_microstrip_width_for_zdiff, coupled_stripline_cohn, diff_coax_cage_impedance_2d,
+    microstrip_hammerstad_jensen, stripline_cohn, TdrSection, microstrip_width_for_z0,
 };
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
@@ -56,6 +58,165 @@ pub enum TraceWidth {
     AutoTargetOhms(f64),
     /// Explicit physical trace width in metres.
     FixedM(f64),
+}
+
+/// A face of the board.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoardSide {
+    Top,
+    Bottom,
+}
+
+impl BoardSide {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Top => "top",
+            Self::Bottom => "bottom",
+        }
+    }
+}
+
+/// One end of the signal path: the entry trace (port 1) or the exit trace (port 2).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeedEnd {
+    Entry,
+    Exit,
+}
+
+/// Copper layers the signal via is drilled between. Layers are counted among the copper layers
+/// only, from the top: `0` is L1, whatever dielectrics sit between them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaSpan {
+    /// Drilled through the whole board, from the top copper layer to the bottom one.
+    Through,
+    /// Drilled from copper layer `top` down to copper layer `bottom`, both included. Blind when
+    /// one end is on a surface layer, buried when neither is.
+    Layers { top: usize, bottom: usize },
+}
+
+/// How a drilled span sits in the board, which decides what a fab charges for it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaKind {
+    /// From the top copper layer to the bottom one: every fab makes these.
+    Through,
+    /// From one surface layer to an inner layer.
+    Blind,
+    /// Between two inner layers, out of sight from both faces.
+    Buried,
+}
+
+impl ViaKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Through => "through-hole",
+            Self::Blind => "blind",
+            Self::Buried => "buried",
+        }
+    }
+}
+
+/// Drilling the plating back out of the unused end of a via from one face of the board, to
+/// shorten its stub.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Backdrill {
+    /// Barrel the fab leaves past the feed layer so it never cuts into it (metres).
+    pub residual_stub_m: f64,
+    /// How much wider the backdrill is than the plated hole, on the diameter (metres).
+    pub diameter_oversize_m: f64,
+}
+
+impl Default for Backdrill {
+    /// A common fab spec: 0.15 mm left past the layer, drilled 0.2 mm over the hole size.
+    fn default() -> Self {
+        Self {
+            residual_stub_m: 0.15e-3,
+            diameter_oversize_m: 0.2e-3,
+        }
+    }
+}
+
+/// Barrel left past a feed layer. It hangs off the signal path as an open-ended stub.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ViaStub {
+    pub side: BoardSide,
+    pub length_m: f64,
+    /// Thickness-weighted permittivity of the dielectrics the stub runs through.
+    pub epsilon_r_eff: f64,
+    /// First quarter-wave resonance, `c / (4 L sqrt(εr))`, where the stub notches S21. The pads'
+    /// capacitance pulls the real notch somewhat lower.
+    pub quarter_wave_hz: f64,
+}
+
+/// The transmission line a feed trace forms with its reference plane or planes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FeedLine {
+    /// A plane on one side of the trace only.
+    Microstrip { height_m: f64, epsilon_r: f64 },
+    /// Planes on both sides of the trace.
+    Stripline {
+        height_below_m: f64,
+        er_below: f64,
+        height_above_m: f64,
+        er_above: f64,
+    },
+}
+
+/// Where a feed trace sits in the stackup.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Feed {
+    /// Index in `stackup.layers` of the trace's copper layer.
+    pub layer_idx: usize,
+    /// Index in `stackup.layers` of the nearest plane, which the port is driven against.
+    pub ref_plane_idx: usize,
+    /// `z` of the trace sheet.
+    pub z_m: f64,
+    /// `z` of the reference plane's face towards the trace.
+    pub ref_z_m: f64,
+    pub line: FeedLine,
+}
+
+impl Feed {
+    /// Dielectric between the trace and its reference plane.
+    pub fn height_m(&self) -> f64 {
+        (self.z_m - self.ref_z_m).abs()
+    }
+}
+
+/// A lumped port at `x` across a trace of width `w` centred on `y`, from the trace down (or up)
+/// to its reference plane.
+fn port_box(x: f64, y: f64, w: f64, feed: &Feed) -> Aabb {
+    let (z0, z1) = (feed.z_m.min(feed.ref_z_m), feed.z_m.max(feed.ref_z_m));
+    Aabb::cuboid([x, y - 0.5 * w, z0], [x, y + 0.5 * w, z1])
+}
+
+fn no_feed_message(end: FeedEnd) -> String {
+    let which = match end {
+        FeedEnd::Entry => "entry",
+        FeedEnd::Exit => "exit",
+    };
+    format!("the {which} layer must be a signal layer with a ground plane to reference")
+}
+
+/// Bisects for the width where `z_of_width` (falling with width) hits `target_ohms`, over
+/// `0.01..50` times `scale_m`.
+fn width_for_ohms(
+    target_ohms: f64,
+    scale_m: f64,
+    z_of_width: impl Fn(f64) -> Result<f64, String>,
+) -> Result<f64, String> {
+    let (mut lo, mut hi) = (0.01 * scale_m, 50.0 * scale_m);
+    if !(z_of_width(hi)?..=z_of_width(lo)?).contains(&target_ohms) {
+        return Err(format!("{target_ohms} Ω is out of reach for this feed layer"));
+    }
+    for _ in 0..100 {
+        let mid = 0.5 * (lo + hi);
+        if z_of_width(mid)? > target_ohms {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(0.5 * (lo + hi))
 }
 
 /// Ground stitching vias surrounding the signal barrel(s) between the two inner ground planes
@@ -120,6 +281,22 @@ pub struct ViaConfig {
     /// Ordered top-to-bottom PCB stackup (`Copper: Signal/Ground`, `Dielectric`, surface `SolderMask`).
     pub stackup: PcbStackup,
 
+    /// Copper layer of the entry trace and port 1, counted among the copper layers from the top
+    /// (`0` = L1). A `Signal` layer above `exit_layer`.
+    pub entry_layer: usize,
+    /// Copper layer of the exit trace and port 2 (`Signal`, below `entry_layer`).
+    pub exit_layer: usize,
+    /// Copper layers the signal via is drilled between. It must reach both feed layers; the
+    /// barrel left past either of them is a stub.
+    pub drill: ViaSpan,
+    /// Backdrill from the top face, shortening the stub above the entry layer.
+    pub backdrill_top: Option<Backdrill>,
+    /// Backdrill from the bottom face, shortening the stub below the exit layer.
+    pub backdrill_bottom: Option<Backdrill>,
+    /// Pads on the signal layers the via passes through without connecting to. Fabs often
+    /// remove them; kept, they load the barrel with extra capacitance.
+    pub non_functional_pads: bool,
+
     /// Radius of the signal via barrel (metres).
     pub barrel_radius_m: f64,
     /// Diameter of the round pad where the via meets each microstrip (metres).
@@ -127,9 +304,10 @@ pub struct ViaConfig {
     /// Nominal copper thickness of each pad (metres). On meshes coarser than this, the meshed
     /// pad is thickened to one `z` cell (`effective_pad_thickness_m`) to avoid sliver cells.
     pub pad_thickness_m: f64,
-    /// Radius of the clearance antipad cut in both inner ground planes (metres).
+    /// Radius of the clearance antipad cut in every plane the drill passes (metres).
     pub antipad_radius_m: f64,
-    /// Optional ring of ground stitching vias between `L2` and `L3`.
+    /// Optional ring of ground stitching vias between the first and last planes the signal path
+    /// crosses.
     pub stitching: Option<StitchingCage>,
 
     /// Reference impedance of ports 1 and 2 (ohms).
@@ -173,6 +351,12 @@ impl ViaConfig {
         Self {
             topology: ViaTopology::SingleEnded,
             stackup: PcbStackup::standard_4layer(0.4e-3, 4.4, 3.2e-3, 4.4, 0.0),
+            entry_layer: 0,
+            exit_layer: 3,
+            drill: ViaSpan::Through,
+            backdrill_top: None,
+            backdrill_bottom: None,
+            non_functional_pads: false,
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
             pad_thickness_m: 0.05e-3,
@@ -214,6 +398,12 @@ impl ViaConfig {
                 trace_gap_m: 0.25e-3,
             },
             stackup: PcbStackup::standard_4layer(0.4e-3, 4.4, 3.2e-3, 4.4, 0.0),
+            entry_layer: 0,
+            exit_layer: 3,
+            drill: ViaSpan::Through,
+            backdrill_top: None,
+            backdrill_bottom: None,
+            non_functional_pads: false,
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.7e-3,
             pad_thickness_m: 0.05e-3,
@@ -241,6 +431,62 @@ impl ViaConfig {
     /// Default 4-layer differential 100 Ω coaxial via at 0.05 mm resolution.
     pub fn diff_coax_4layer_default() -> Self {
         Self::diff_coax_4layer(Self::SWEEP_M[2])
+    }
+
+    /// A 2 mm, 6-layer FR-4 board (S G S G G S) with a through-hole via from the L1 microstrip
+    /// to the L3 stripline. The 1.6 mm of barrel below L3 is a stub that notches S21 near 22 GHz.
+    pub fn stub_6layer(resolution_m: f64) -> Self {
+        let diel = |name: &str, h: f64| {
+            StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric)
+        };
+        Self {
+            topology: ViaTopology::SingleEnded,
+            stackup: PcbStackup {
+                layers: vec![
+                    StackupLayer::signal("L1 Top Signal", 0.0),
+                    diel("Prepreg 1", 0.2e-3),
+                    StackupLayer::plane("L2 GND", 0.0),
+                    diel("Core 1", 0.2e-3),
+                    StackupLayer::signal("L3 Inner Signal", 0.0),
+                    diel("Prepreg 2", 0.2e-3),
+                    StackupLayer::plane("L4 GND", 0.0),
+                    diel("Core 2", 1.2e-3),
+                    StackupLayer::plane("L5 GND", 0.0),
+                    diel("Prepreg 3", 0.2e-3),
+                    StackupLayer::signal("L6 Bottom Signal", 0.0),
+                ],
+            },
+            entry_layer: 0,
+            exit_layer: 2,
+            drill: ViaSpan::Through,
+            backdrill_top: None,
+            backdrill_bottom: None,
+            non_functional_pads: false,
+            stitching: None,
+            duration_s: 1.2e-9,
+            ..Self::coax_4layer(resolution_m)
+        }
+    }
+
+    /// [`Self::stub_6layer`] at 0.05 mm resolution.
+    pub fn stub_6layer_default() -> Self {
+        Self::stub_6layer(Self::SWEEP_M[2])
+    }
+
+    /// [`Self::stub_6layer`] backdrilled from the bottom face, leaving 0.15 mm of stub below L3.
+    pub fn backdrilled_6layer_default() -> Self {
+        Self {
+            backdrill_bottom: Some(Backdrill::default()),
+            ..Self::stub_6layer_default()
+        }
+    }
+
+    /// [`Self::stub_6layer`] with a blind via drilled only from L1 to L3: no stub at all.
+    pub fn blind_6layer_default() -> Self {
+        Self {
+            drill: ViaSpan::Layers { top: 0, bottom: 2 },
+            ..Self::stub_6layer_default()
+        }
     }
 
     pub fn is_differential(&self) -> bool {
@@ -274,31 +520,41 @@ impl ViaConfig {
         }
     }
 
-    /// Straight entry/exit microstrip centre `y` coordinates: `[yc]` for single-ended or
-    /// `[y_plus, y_minus]` for differential.
+    /// Straight entry trace centre `y` coordinates: `[yc]` for single-ended or
+    /// `[y_plus, y_minus]` for differential. See [`Self::trace_centres_y_at`].
     pub fn trace_centres_y(&self) -> Result<Vec<f64>, String> {
+        self.trace_centres_y_at(FeedEnd::Entry)
+    }
+
+    /// Straight trace centre `y` coordinates at one end of the path.
+    pub fn trace_centres_y_at(&self, end: FeedEnd) -> Result<Vec<f64>, String> {
         let (_, yc) = self.via_centre();
         match self.topology {
             ViaTopology::SingleEnded => Ok(vec![yc]),
             ViaTopology::Differential { trace_gap_m, .. } => {
-                let w = self.resolved_trace_width_m()?;
+                let w = self.trace_width_at(end)?;
                 let half = 0.5 * (w + trace_gap_m);
                 Ok(vec![yc + half, yc - half])
             }
         }
     }
 
-    /// Horizontal (`X`) run of each 45° dogbone fanout segment between the parallel coupled
-    /// microstrips and the differential via pads (metres). Returns `0.0` in single-ended mode
-    /// or when the trace already enters the via pad directly without needing a dogbone stub.
+    /// The entry side's dogbone run; see [`Self::dogbone_dx_at`].
     pub fn dogbone_dx_m(&self) -> Result<f64, String> {
+        self.dogbone_dx_at(FeedEnd::Entry)
+    }
+
+    /// Horizontal (`X`) run of each 45° dogbone fanout segment between the parallel coupled
+    /// traces at `end` and the differential via pads (metres). Returns `0.0` in single-ended
+    /// mode or when the trace already enters the via pad directly without needing a dogbone stub.
+    pub fn dogbone_dx_at(&self, end: FeedEnd) -> Result<f64, String> {
         match self.topology {
             ViaTopology::SingleEnded => Ok(0.0),
             ViaTopology::Differential {
                 via_pitch_m,
                 trace_gap_m,
             } => {
-                let w = self.resolved_trace_width_m()?;
+                let w = self.trace_width_at(end)?;
                 let dy = (0.5 * via_pitch_m - 0.5 * (w + trace_gap_m)).abs();
                 let seg_len = dy * 2f64.sqrt();
                 let min_dogbone_len = 0.5 * self.pad_diameter_m + self.resolution_m;
@@ -395,20 +651,84 @@ impl ViaConfig {
         self.pad_thickness_m.max(self.z_step_m())
     }
 
-    /// Top-most `Signal` copper layer index in `self.stackup.layers` (Port 1 entry microstrip).
+    /// Indices in `self.stackup.layers` of the copper layers, top to bottom: entry `n` is
+    /// L`n + 1`.
+    pub fn copper_indices(&self) -> Vec<usize> {
+        self.stackup
+            .layers
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.is_copper())
+            .map(|(i, _)| i)
+            .collect()
+    }
+
+    /// Index in `self.stackup.layers` of copper layer `ordinal` (`0` = L1).
+    pub fn copper_idx(&self, ordinal: usize) -> Option<usize> {
+        self.copper_indices().get(ordinal).copied()
+    }
+
+    /// Copper ordinal (`0` = L1) of the layer at `layer_idx`, when it is copper.
+    pub fn copper_ordinal(&self, layer_idx: usize) -> Option<usize> {
+        self.copper_indices().iter().position(|&i| i == layer_idx)
+    }
+
+    /// `entry_layer` as an index in `self.stackup.layers`, when it names a `Signal` layer.
     pub fn entry_signal_idx(&self) -> Option<usize> {
-        self.stackup.signal_layer_indices().first().copied()
+        self.copper_idx(self.entry_layer)
+            .filter(|&i| self.stackup.layers[i].is_signal())
     }
 
-    /// Bottom-most `Signal` copper layer index in `self.stackup.layers` (Port 2 exit microstrip).
-    /// Returns `None` if fewer than 2 `Signal` layers exist.
+    /// `exit_layer` as an index in `self.stackup.layers`, when it names a `Signal` layer.
     pub fn exit_signal_idx(&self) -> Option<usize> {
-        let sigs = self.stackup.signal_layer_indices();
-        (sigs.len() >= 2).then(|| *sigs.last().unwrap())
+        self.copper_idx(self.exit_layer)
+            .filter(|&i| self.stackup.layers[i].is_signal())
     }
 
-    /// All `Ground` (`Plane`) copper layer indices strictly between `entry_signal_idx` and
-    /// `exit_signal_idx`, ordered top-to-bottom.
+    /// Index in `self.stackup.layers` of the signal layer at `end`.
+    pub fn feed_idx(&self, end: FeedEnd) -> Option<usize> {
+        match end {
+            FeedEnd::Entry => self.entry_signal_idx(),
+            FeedEnd::Exit => self.exit_signal_idx(),
+        }
+    }
+
+    /// Moves the feed layers and drill span back onto the stackup after its layers changed: each
+    /// feed to the nearest signal layer, the exit below the entry, the drill over both.
+    pub fn fit_layers_to_stackup(&mut self) {
+        let copper = self.copper_indices();
+        let signals: Vec<usize> = (0..copper.len())
+            .filter(|&o| self.stackup.layers[copper[o]].is_signal())
+            .collect();
+        if signals.len() < 2 {
+            return;
+        }
+        let nearest = |want: usize, options: &[usize]| {
+            options
+                .iter()
+                .copied()
+                .min_by_key(|&o| o.abs_diff(want))
+                .unwrap_or(want)
+        };
+        if !signals[..signals.len() - 1].contains(&self.entry_layer) {
+            self.entry_layer = nearest(self.entry_layer, &signals[..signals.len() - 1]);
+        }
+        let below: Vec<usize> = signals
+            .iter()
+            .copied()
+            .filter(|&o| o > self.entry_layer)
+            .collect();
+        if !below.contains(&self.exit_layer) {
+            self.exit_layer = nearest(self.exit_layer, &below);
+        }
+        if let ViaSpan::Layers { top, bottom } = &mut self.drill {
+            *top = (*top).min(self.entry_layer);
+            *bottom = (*bottom).max(self.exit_layer).min(copper.len() - 1);
+        }
+    }
+
+    /// All `Ground` (`Plane`) copper layer indices strictly between the entry and exit layers,
+    /// top to bottom: the planes the signal path crosses.
     pub fn inner_plane_indices(&self) -> Vec<usize> {
         let (Some(entry), Some(exit)) = (self.entry_signal_idx(), self.exit_signal_idx()) else {
             return Vec::new();
@@ -418,42 +738,198 @@ impl ViaConfig {
             .collect()
     }
 
+    /// The first and last planes the signal path crosses, which bound the via's core section.
+    /// `None` when it crosses fewer than two.
+    pub fn core_planes(&self) -> Option<(usize, usize)> {
+        let planes = self.inner_plane_indices();
+        (planes.len() >= 2).then(|| (planes[0], planes[planes.len() - 1]))
+    }
+
+    /// Indices in `self.stackup.layers` of the drill's top and bottom copper layers.
+    pub fn drill_indices(&self) -> Option<(usize, usize)> {
+        let copper = self.copper_indices();
+        match self.drill {
+            ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
+            ViaSpan::Layers { top, bottom } => Some((*copper.get(top)?, *copper.get(bottom)?)),
+        }
+    }
+
+    /// Whether the drill is through-hole, blind or buried.
+    pub fn via_kind(&self) -> ViaKind {
+        let copper = self.copper_indices();
+        let Some((top, bottom)) = self.drill_indices() else {
+            return ViaKind::Through;
+        };
+        match (copper.first() == Some(&top), copper.last() == Some(&bottom)) {
+            (true, true) => ViaKind::Through,
+            (false, false) => ViaKind::Buried,
+            _ => ViaKind::Blind,
+        }
+    }
+
     /// Shifted `z` spans `(z_lo, z_hi)` for every layer in `self.stackup.layers`, with the bottom
-    /// of `exit_signal_idx` sitting at `z = 0.0`.
+    /// of the bottom-most copper layer at `z = 0.0`.
     pub fn layer_z_spans(&self) -> Option<Vec<(f64, f64)>> {
-        let exit = self.exit_signal_idx()?;
+        let bottom = *self.copper_indices().last()?;
         let raw = self.stackup.z_spans_from_bottom();
-        let z_ref = raw[exit].0;
+        let z_ref = raw[bottom].0;
         Some(raw.into_iter().map(|(a, b)| (a - z_ref, b - z_ref)).collect())
     }
 
-    /// Dielectric summary between the top entry signal layer and the highest inner ground plane.
-    pub fn top_prepreg_summary(&self) -> Option<DielectricSummary> {
-        let entry = self.entry_signal_idx()?;
-        let planes = self.inner_plane_indices();
-        let top_plane = *planes.first()?;
-        self.stackup.dielectric_between(entry, top_plane)
+    /// `z` at which the copper layer at `layer_idx` is drawn: the outer face of a surface copper
+    /// layer, the middle of an inner one.
+    pub fn copper_z(&self, layer_idx: usize) -> Option<f64> {
+        let spans = self.layer_z_spans()?;
+        let copper = self.copper_indices();
+        let (lo, hi) = *spans.get(layer_idx)?;
+        Some(if copper.first() == Some(&layer_idx) {
+            hi
+        } else if copper.last() == Some(&layer_idx) {
+            lo
+        } else {
+            0.5 * (lo + hi)
+        })
     }
 
-    /// Dielectric summary between the lowest inner ground plane and the bottom exit signal layer.
-    pub fn bot_prepreg_summary(&self) -> Option<DielectricSummary> {
-        let exit = self.exit_signal_idx()?;
-        let planes = self.inner_plane_indices();
-        let bot_plane = *planes.last()?;
-        self.stackup.dielectric_between(bot_plane, exit)
+    /// Where the trace at `end` sits and the line it forms. Its reference is the nearest plane,
+    /// the one towards the via on a tie.
+    pub fn feed(&self, end: FeedEnd) -> Option<Feed> {
+        let idx = self.feed_idx(end)?;
+        let spans = self.layer_z_spans()?;
+        let z = self.copper_z(idx)?;
+        let above = self.stackup.nearest_plane_above(idx);
+        let below = self.stackup.nearest_plane_below(idx);
+        // The face of a plane towards the trace.
+        let face = |p: usize| if p > idx { spans[p].1 } else { spans[p].0 };
+        let gap = |p: usize| self.stackup.dielectric_between(p.min(idx), p.max(idx));
+        let ref_plane = match (above, below) {
+            (Some(a), Some(b)) => {
+                let (da, db) = ((face(a) - z).abs(), (z - face(b)).abs());
+                if (da - db).abs() <= 1e-12 {
+                    if end == FeedEnd::Entry { b } else { a }
+                } else if da < db {
+                    a
+                } else {
+                    b
+                }
+            }
+            (Some(p), None) | (None, Some(p)) => p,
+            (None, None) => return None,
+        };
+        let line = match (above, below) {
+            (Some(a), Some(b)) => {
+                let (ga, gb) = (gap(a)?, gap(b)?);
+                FeedLine::Stripline {
+                    height_below_m: gb.total_thickness_m,
+                    er_below: gb.effective_er,
+                    height_above_m: ga.total_thickness_m,
+                    er_above: ga.effective_er,
+                }
+            }
+            _ => {
+                let g = gap(ref_plane)?;
+                FeedLine::Microstrip {
+                    height_m: g.total_thickness_m,
+                    epsilon_r: g.effective_er,
+                }
+            }
+        };
+        Some(Feed {
+            layer_idx: idx,
+            ref_plane_idx: ref_plane,
+            z_m: z,
+            ref_z_m: face(ref_plane),
+            line,
+        })
     }
 
-    /// Dielectric summary across the core between the highest and lowest inner ground planes.
-    pub fn core_summary(&self) -> Option<DielectricSummary> {
-        let planes = self.inner_plane_indices();
-        if planes.len() < 2 {
-            return None;
+    /// `z` range of the plated barrel: the drill span, less any backdrilled length.
+    pub fn barrel_z_range(&self) -> Option<(f64, f64)> {
+        let (top, bottom) = self.drill_indices()?;
+        let mut hi = self.copper_z(top)?;
+        let mut lo = self.copper_z(bottom)?;
+        if let Some(bd) = self.backdrill_top {
+            hi = hi.min(self.copper_z(self.entry_signal_idx()?)? + bd.residual_stub_m);
         }
-        self.stackup
-            .dielectric_between(*planes.first().unwrap(), *planes.last().unwrap())
+        if let Some(bd) = self.backdrill_bottom {
+            lo = lo.max(self.copper_z(self.exit_signal_idx()?)? - bd.residual_stub_m);
+        }
+        Some((lo, hi))
     }
 
-    /// Effective outer prepreg thickness (between top entry signal and top-most inner ground plane).
+    /// Radius of the hole a backdrill leaves.
+    pub fn backdrill_radius_m(&self, backdrill: &Backdrill) -> f64 {
+        self.barrel_radius_m + 0.5 * backdrill.diameter_oversize_m
+    }
+
+    /// Thickness-weighted permittivity of the board between `z_lo` and `z_hi`.
+    fn mean_er_between(&self, z_lo: f64, z_hi: f64) -> f64 {
+        let Some(spans) = self.layer_z_spans() else {
+            return 1.0;
+        };
+        let (mut sum, mut total) = (0.0, 0.0);
+        for (layer, &(a, b)) in self.stackup.layers.iter().zip(&spans) {
+            let Some(er) = layer.epsilon_r() else {
+                continue;
+            };
+            let overlap = (b.min(z_hi) - a.max(z_lo)).max(0.0);
+            sum += overlap * f64::from(er);
+            total += overlap;
+        }
+        if total > 0.0 { sum / total } else { 1.0 }
+    }
+
+    /// The barrel left above the entry layer and below the exit layer, with their quarter-wave
+    /// resonances. Empty when the drill stops at both feed layers.
+    pub fn stubs(&self) -> Vec<ViaStub> {
+        let (Some((lo, hi)), Some(entry), Some(exit)) = (
+            self.barrel_z_range(),
+            self.entry_signal_idx().and_then(|i| self.copper_z(i)),
+            self.exit_signal_idx().and_then(|i| self.copper_z(i)),
+        ) else {
+            return Vec::new();
+        };
+        [(BoardSide::Top, entry, hi), (BoardSide::Bottom, lo, exit)]
+            .into_iter()
+            .filter(|&(_, a, b)| b - a > 1e-9)
+            .map(|(side, a, b)| {
+                let length_m = b - a;
+                let epsilon_r_eff = self.mean_er_between(a, b);
+                ViaStub {
+                    side,
+                    length_m,
+                    epsilon_r_eff,
+                    quarter_wave_hz: C0_SI / (4.0 * length_m * epsilon_r_eff.sqrt()),
+                }
+            })
+            .collect()
+    }
+
+    /// Dielectric between the entry trace and its reference plane.
+    pub fn top_prepreg_summary(&self) -> Option<DielectricSummary> {
+        let f = self.feed(FeedEnd::Entry)?;
+        self.stackup.dielectric_between(
+            f.layer_idx.min(f.ref_plane_idx),
+            f.layer_idx.max(f.ref_plane_idx),
+        )
+    }
+
+    /// Dielectric between the exit trace and its reference plane.
+    pub fn bot_prepreg_summary(&self) -> Option<DielectricSummary> {
+        let f = self.feed(FeedEnd::Exit)?;
+        self.stackup.dielectric_between(
+            f.layer_idx.min(f.ref_plane_idx),
+            f.layer_idx.max(f.ref_plane_idx),
+        )
+    }
+
+    /// Dielectric across the core, between the first and last planes the signal path crosses.
+    pub fn core_summary(&self) -> Option<DielectricSummary> {
+        let (top, bottom) = self.core_planes()?;
+        self.stackup.dielectric_between(top, bottom)
+    }
+
+    /// Dielectric thickness between the entry trace and its reference plane.
     pub fn prepreg_thickness_m(&self) -> f64 {
         self.top_prepreg_summary()
             .map_or(0.4e-3, |d| d.total_thickness_m)
@@ -476,27 +952,22 @@ impl ViaConfig {
         self.core_summary().map_or(4.4, |d| d.effective_er as f32)
     }
 
-    /// `z` coordinates of `[exit_signal, bottom_plane, top_plane, entry_signal]`, bottom to top.
+    /// `z` of `[exit trace, lowest crossed plane's bottom face, highest crossed plane's top face,
+    /// entry trace]`, bottom to top. With no plane crossed, both middle entries sit halfway
+    /// between the traces.
     pub fn layers_z(&self) -> [f64; 4] {
-        if let (Some(spans), Some(entry), Some(exit)) = (
-            self.layer_z_spans(),
-            self.entry_signal_idx(),
-            self.exit_signal_idx(),
-        ) {
-            let planes = self.inner_plane_indices();
-            if planes.len() >= 2 {
-                let top_p = *planes.first().unwrap();
-                let bot_p = *planes.last().unwrap();
-                return [
-                    spans[exit].0,
-                    spans[bot_p].0,
-                    spans[top_p].1,
-                    spans[entry].1,
-                ];
+        let z = |idx: Option<usize>| idx.and_then(|i| self.copper_z(i)).unwrap_or(0.0);
+        let (entry, exit) = (z(self.entry_signal_idx()), z(self.exit_signal_idx()));
+        let planes = self.inner_plane_indices();
+        match (self.layer_z_spans(), planes.first(), planes.last()) {
+            (Some(spans), Some(&top), Some(&bottom)) => {
+                [exit, spans[bottom].0, spans[top].1, entry]
+            }
+            _ => {
+                let mid = 0.5 * (entry + exit);
+                [exit, mid, mid, entry]
             }
         }
-        let (h, c) = (self.prepreg_thickness_m(), self.core_thickness_m());
-        [0.0, h, h + c, 2.0 * h + c]
     }
 
     /// The coaxial section's two measurement planes, a quarter of the core in from each ground.
@@ -526,40 +997,110 @@ impl ViaConfig {
         (self.via_x_m(), 0.5 * self.board_width_m)
     }
 
-    /// Cutoff of the first higher parallel-plate mode between `L2` and `L3`:
-    /// `c / (2 * h_core * sqrt(core_er))`.
+    /// Lowest cutoff of the first higher parallel-plate mode, `c / (2 h sqrt(εr))`, over the pairs
+    /// of neighbouring planes the drill passes. Infinite when it passes fewer than two planes.
     pub fn core_cutoff_hz(&self) -> f64 {
-        C0_SI / (2.0 * self.core_thickness_m() * f64::from(self.core_er()).sqrt())
+        let Some((top, bottom)) = self.drill_indices() else {
+            return f64::INFINITY;
+        };
+        let planes: Vec<usize> = (top..=bottom)
+            .filter(|&i| self.stackup.layers[i].is_plane())
+            .collect();
+        planes
+            .windows(2)
+            .filter_map(|p| self.stackup.dielectric_between(p[0], p[1]))
+            .map(|d| C0_SI / (2.0 * d.total_thickness_m * d.effective_er.sqrt()))
+            .fold(f64::INFINITY, f64::min)
     }
 
-    /// Resolved microstrip trace width (metres), either solved for target impedance or fixed.
+    /// Width of the entry trace (metres); see [`Self::trace_width_at`].
     pub fn resolved_trace_width_m(&self) -> Result<f64, String> {
-        match self.trace_width {
-            TraceWidth::AutoTargetOhms(z_target) => match self.topology {
-                ViaTopology::SingleEnded => microstrip_width_for_z0(
-                    z_target,
-                    self.prepreg_thickness_m(),
-                    f64::from(self.prepreg_er()),
-                    0.0,
-                ),
-                ViaTopology::Differential { trace_gap_m, .. } => {
-                    coupled_microstrip_width_for_zdiff(
-                        z_target,
-                        trace_gap_m,
-                        self.prepreg_thickness_m(),
-                        f64::from(self.prepreg_er()),
-                        0.0,
-                    )
-                }
-            },
-            TraceWidth::FixedM(w) => {
-                if w.is_finite() && w > 0.0 {
-                    Ok(w)
-                } else {
-                    Err("trace width must be finite and positive".to_owned())
-                }
+        self.trace_width_at(FeedEnd::Entry)
+    }
+
+    /// Width of the trace at `end` (metres): fixed, or solved for the target impedance on the
+    /// line that layer forms (microstrip or stripline, single or coupled).
+    pub fn trace_width_at(&self, end: FeedEnd) -> Result<f64, String> {
+        let z_target = match self.trace_width {
+            TraceWidth::FixedM(w) if w.is_finite() && w > 0.0 => return Ok(w),
+            TraceWidth::FixedM(_) => {
+                return Err("trace width must be finite and positive".to_owned());
+            }
+            TraceWidth::AutoTargetOhms(z) => z,
+        };
+        let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
+        match (feed.line, self.topology) {
+            (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded) => {
+                microstrip_width_for_z0(z_target, height_m, epsilon_r, 0.0)
+            }
+            (
+                FeedLine::Microstrip { height_m, epsilon_r },
+                ViaTopology::Differential { trace_gap_m, .. },
+            ) => coupled_microstrip_width_for_zdiff(z_target, trace_gap_m, height_m, epsilon_r, 0.0),
+            (
+                line @ FeedLine::Stripline {
+                    height_below_m,
+                    height_above_m,
+                    ..
+                },
+                _,
+            ) => width_for_ohms(z_target, height_below_m.min(height_above_m), |w| {
+                self.line_analytics(line, w).map(|(z, _)| z)
+            }),
+        }
+    }
+
+    /// Analytical impedance (`Z0`, or `Z_diff` for a pair) and phase velocity (odd mode for a
+    /// pair) of `line` at trace width `w`.
+    fn line_analytics(&self, line: FeedLine, w: f64) -> Result<(f64, f64), String> {
+        match (line, self.topology) {
+            (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded) => {
+                let a = microstrip_hammerstad_jensen(w, height_m, epsilon_r, 0.0)?;
+                Ok((a.z0_ohms, a.phase_velocity_m_s))
+            }
+            (
+                FeedLine::Microstrip { height_m, epsilon_r },
+                ViaTopology::Differential { trace_gap_m, .. },
+            ) => {
+                let a = coupled_microstrip_kirschning_jensen(w, trace_gap_m, height_m, epsilon_r, 0.0)?;
+                Ok((a.z_diff_ohms, a.vp_odd_m_s))
+            }
+            (
+                FeedLine::Stripline {
+                    height_below_m,
+                    er_below,
+                    height_above_m,
+                    er_above,
+                },
+                ViaTopology::SingleEnded,
+            ) => {
+                let a = stripline_cohn(w, height_below_m, er_below, height_above_m, er_above, 0.0)?;
+                Ok((a.z0_ohms, a.phase_velocity_m_s))
+            }
+            (
+                FeedLine::Stripline {
+                    height_below_m,
+                    er_below,
+                    height_above_m,
+                    er_above,
+                },
+                ViaTopology::Differential { trace_gap_m, .. },
+            ) => {
+                // Cohn's coupled stripline is centred in one dielectric: use the whole plate
+                // spacing and its thickness-weighted permittivity.
+                let b = height_below_m + height_above_m;
+                let er = (er_below * height_below_m + er_above * height_above_m) / b;
+                let a = coupled_stripline_cohn(w, trace_gap_m, b, er, 0.0)?;
+                Ok((a.z_diff_ohms, a.phase_velocity_m_s))
             }
         }
+    }
+
+    /// Analytical impedance (`Z0`, or `Z_diff` for a pair) and phase velocity of the trace at
+    /// `end`.
+    pub fn feed_line_analytics(&self, end: FeedEnd) -> Result<(f64, f64), String> {
+        let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
+        self.line_analytics(feed.line, self.trace_width_at(end)?)
     }
 
     /// Hammerstad–Jensen analytical parameters of the outer microstrips (single-ended).
@@ -592,15 +1133,16 @@ impl ViaConfig {
         ))
     }
 
-    /// Analytical target impedance of the outer entry/exit microstrip feed (`Z0` for single-ended,
-    /// `Z_diff` for differential).
+    /// Analytical impedance of the entry trace (`Z0` for single-ended, `Z_diff` for
+    /// differential).
     pub fn feed_impedance_ohms(&self) -> Result<f64, String> {
-        match self.topology {
-            ViaTopology::SingleEnded => Ok(self.microstrip_analytics()?.z0_ohms),
-            ViaTopology::Differential { .. } => {
-                Ok(self.coupled_microstrip_analytics().unwrap()?.z_diff_ohms)
-            }
-        }
+        Ok(self.feed_line_analytics(FeedEnd::Entry)?.0)
+    }
+
+    /// Analytical impedance of the exit trace (`Z0` for single-ended, `Z_diff` for
+    /// differential).
+    pub fn exit_feed_impedance_ohms(&self) -> Result<f64, String> {
+        Ok(self.feed_line_analytics(FeedEnd::Exit)?.0)
     }
 
     /// Coaxial section impedance from the 2D quasi-static cross-section solve:
@@ -705,29 +1247,44 @@ impl ViaConfig {
         }
     }
 
-    /// The signal path from port 1 to port 2, section by section, with analytical velocities.
+    /// The signal path from port 1 to port 2 in five sections, with analytical velocities: entry
+    /// trace, entry layer to the first plane crossed, the core between the first and last planes
+    /// crossed, the last plane to the exit layer, exit trace. Sections the stackup doesn't have
+    /// (no plane crossed, or only one) have zero length. Stubs hang off the path, so they are not
+    /// in it: see [`Self::stubs`].
     pub fn tdr_path(&self) -> Result<Vec<TdrSection>, String> {
-        let v_ms = match self.topology {
-            ViaTopology::SingleEnded => self.microstrip_analytics()?.phase_velocity_m_s,
-            ViaTopology::Differential { .. } => {
-                self.coupled_microstrip_analytics().unwrap()?.vp_odd_m_s
-            }
+        let (_, v_in) = self.feed_line_analytics(FeedEnd::Entry)?;
+        let (_, v_out) = self.feed_line_analytics(FeedEnd::Exit)?;
+        let entry = self
+            .entry_signal_idx()
+            .ok_or_else(|| no_feed_message(FeedEnd::Entry))?;
+        let exit = self
+            .exit_signal_idx()
+            .ok_or_else(|| no_feed_message(FeedEnd::Exit))?;
+        let planes = self.inner_plane_indices();
+        let (first, last) = match (planes.first(), planes.last()) {
+            (Some(&a), Some(&b)) => (a, b),
+            _ => (exit, exit),
         };
-        let top_h = self.prepreg_thickness_m();
-        let bot_h = self
-            .bot_prepreg_summary()
-            .map_or(top_h, |d| d.total_thickness_m);
-        let bot_er = self
-            .bot_prepreg_summary()
-            .map_or(self.prepreg_er(), |d| d.effective_er as f32);
-        let velocity = |er: f32| C0_SI / f64::from(er).sqrt();
-        let dogbone_extra = self.dogbone_dx_m()? * (2f64.sqrt() - 1.0);
+        let through = |name: &str, a: usize, b: usize| match self.stackup.dielectric_between(a, b) {
+            Some(d) => TdrSection::new(name, d.total_thickness_m, C0_SI / d.effective_er.sqrt()),
+            None => TdrSection::new(name, 0.0, C0_SI),
+        };
+        let fanout = 2f64.sqrt() - 1.0;
         Ok(vec![
-            TdrSection::new("Entry microstrip", self.entry_length_m + dogbone_extra, v_ms),
-            TdrSection::new("Top transition", top_h, velocity(self.prepreg_er())),
-            TdrSection::new("Via core", self.core_thickness_m(), velocity(self.core_er())),
-            TdrSection::new("Bottom transition", bot_h, velocity(bot_er)),
-            TdrSection::new("Exit microstrip", self.exit_length_m + dogbone_extra, v_ms),
+            TdrSection::new(
+                "Entry trace",
+                self.entry_length_m + self.dogbone_dx_at(FeedEnd::Entry)? * fanout,
+                v_in,
+            ),
+            through("Entry transition", entry, first),
+            through("Via core", first, last),
+            through("Exit transition", last, exit),
+            TdrSection::new(
+                "Exit trace",
+                self.exit_length_m + self.dogbone_dx_at(FeedEnd::Exit)? * fanout,
+                v_out,
+            ),
         ])
     }
 
@@ -735,14 +1292,14 @@ impl ViaConfig {
     /// section of [`Self::tdr_path`].
     pub fn transitions(&self) -> Result<Vec<TransitionMarker>, String> {
         const SECTION_ENDS: [&str; 5] = [
-            "Microstrip → via (top pad)",
-            "Via → coaxial section (L2)",
-            "Coaxial section → via (L3)",
-            "Via (bottom pad) → microstrip",
-            "Microstrip → port 2",
+            "Trace → via (entry pad)",
+            "Via → core (first plane)",
+            "Core → via (last plane)",
+            "Via (exit pad) → trace",
+            "Trace → port 2",
         ];
         let mut marker = TransitionMarker {
-            name: "Port 1 → microstrip",
+            name: "Port 1 → trace",
             round_trip_s: 0.0,
             distance_m: 0.0,
         };
@@ -761,24 +1318,60 @@ impl ViaConfig {
     /// Validates all physical and numerical invariants of this via configuration.
     pub fn validate(&self) -> Result<(), String> {
         self.stackup.validate()?;
-        if self.entry_signal_idx().is_none() || self.exit_signal_idx().is_none() {
-            return Err(
-                "3D via stackup requires at least two Signal copper layers (entry and exit)"
-                    .to_owned(),
-            );
+        let copper_count = self.copper_indices().len();
+        for (which, ordinal) in [("entry", self.entry_layer), ("exit", self.exit_layer)] {
+            if ordinal >= copper_count {
+                return Err(format!(
+                    "the {which} layer L{} is past the stackup's {copper_count} copper layers",
+                    ordinal + 1
+                ));
+            }
         }
-        if self.inner_plane_indices().len() < 2 {
-            return Err(
-                "3D via stackup requires at least two Ground plane layers between entry and exit Signal layers"
-                    .to_owned(),
-            );
+        let (Some(entry), Some(exit)) = (self.entry_signal_idx(), self.exit_signal_idx()) else {
+            return Err("the entry and exit layers must both be signal layers".to_owned());
+        };
+        if exit <= entry {
+            return Err("the exit layer must be below the entry layer".to_owned());
         }
-        if self.top_prepreg_summary().is_none()
-            || self.core_summary().is_none()
-            || self.bot_prepreg_summary().is_none()
-        {
+        for end in [FeedEnd::Entry, FeedEnd::Exit] {
+            if self.feed(end).is_none() {
+                return Err(no_feed_message(end));
+            }
+        }
+        let Some((drill_top, drill_bottom)) = self.drill_indices() else {
+            return Err("the drill names a copper layer the stackup doesn't have".to_owned());
+        };
+        if drill_top > entry || drill_bottom < exit {
+            return Err("the drill must reach both the entry and exit layers".to_owned());
+        }
+        for (side, backdrill, feed, end) in [
+            ("top", self.backdrill_top, entry, drill_top),
+            ("bottom", self.backdrill_bottom, exit, drill_bottom),
+        ] {
+            let Some(bd) = backdrill else {
+                continue;
+            };
+            if !(bd.residual_stub_m.is_finite() && bd.residual_stub_m >= 0.0)
+                || !(bd.diameter_oversize_m.is_finite() && bd.diameter_oversize_m >= 0.0)
+            {
+                return Err(format!(
+                    "the {side} backdrill's residual stub and oversize must be zero or more"
+                ));
+            }
+            let stub = match (self.copper_z(feed), self.copper_z(end)) {
+                (Some(a), Some(b)) => (a - b).abs(),
+                _ => 0.0,
+            };
+            if bd.residual_stub_m >= stub {
+                return Err(format!(
+                    "the {side} backdrill has no stub to remove: the drill stub there is {:.3} mm",
+                    stub * 1e3
+                ));
+            }
+        }
+        if self.stitching.is_some() && self.core_planes().is_none() {
             return Err(
-                "3D via stackup requires dielectric layers separating signal and ground layers"
+                "a stitching cage needs two ground planes between the entry and exit layers"
                     .to_owned(),
             );
         }
@@ -810,7 +1403,9 @@ impl ViaConfig {
         if 0.5 * self.pad_diameter_m < self.barrel_radius_m {
             return Err("pad_diameter_m must be at least 2 * barrel_radius_m".to_owned());
         }
-        let w = self.resolved_trace_width_m()?;
+        let w = self
+            .trace_width_at(FeedEnd::Entry)?
+            .max(self.trace_width_at(FeedEnd::Exit)?);
         match self.topology {
             ViaTopology::SingleEnded => {
                 if w >= self.board_width_m {
@@ -848,10 +1443,15 @@ impl ViaConfig {
                         "differential microstrip pair extends past board_width_m".to_owned(),
                     );
                 }
-                let dogbone_dx = self.dogbone_dx_m()?;
-                let dogbone_reach = dogbone_dx + 0.5 * self.pad_diameter_m.max(w);
-                if dogbone_reach >= self.entry_length_m || dogbone_reach >= self.exit_length_m {
-                    return Err("dogbone fanout overlaps port 1 or port 2".to_owned());
+                for (end, length) in [
+                    (FeedEnd::Entry, self.entry_length_m),
+                    (FeedEnd::Exit, self.exit_length_m),
+                ] {
+                    let reach = self.dogbone_dx_at(end)?
+                        + 0.5 * self.pad_diameter_m.max(self.trace_width_at(end)?);
+                    if reach >= length {
+                        return Err("dogbone fanout overlaps port 1 or port 2".to_owned());
+                    }
                 }
             }
         }
@@ -934,15 +1534,46 @@ impl ViaConfig {
         let spans = self
             .layer_z_spans()
             .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;
-        let planes = self.inner_plane_indices();
-        let [l4, l3, l2, l1] = self.layers_z();
+        let feed_in = self
+            .feed(FeedEnd::Entry)
+            .ok_or_else(|| no_feed_message(FeedEnd::Entry))?;
+        let feed_out = self
+            .feed(FeedEnd::Exit)
+            .ok_or_else(|| no_feed_message(FeedEnd::Exit))?;
+        let (l1, l4) = (feed_in.z_m, feed_out.z_m);
+        let [_, l3, l2, _] = self.layers_z();
         let (bx, by) = (self.board_length_m(), self.board_width_m);
         let (vx, yc) = self.via_centre();
-        let w = self.resolved_trace_width_m()?;
+        let w_in = self.trace_width_at(FeedEnd::Entry)?;
+        let w_out = self.trace_width_at(FeedEnd::Exit)?;
         let t = self.effective_pad_thickness_m();
         let barrels = self.barrel_centres();
-        let trace_ys = self.trace_centres_y()?;
-        let dogbone_dx = self.dogbone_dx_m()?;
+        let ys_in = self.trace_centres_y_at(FeedEnd::Entry)?;
+        let ys_out = self.trace_centres_y_at(FeedEnd::Exit)?;
+        let dogbone_in = self.dogbone_dx_at(FeedEnd::Entry)?;
+        let dogbone_out = self.dogbone_dx_at(FeedEnd::Exit)?;
+        let copper = self.copper_indices();
+        let (drill_top, drill_bottom) = self
+            .drill_indices()
+            .ok_or_else(|| "the drill names a copper layer the stackup doesn't have".to_owned())?;
+        let (barrel_lo, barrel_hi) = self
+            .barrel_z_range()
+            .ok_or_else(|| "invalid drill span".to_owned())?;
+        // Pads sit outside the board on a surface layer, centred on the sheet on an inner one.
+        let pad_z = |idx: usize, z: f64| {
+            if copper.first() == Some(&idx) {
+                z + 0.5 * t
+            } else if copper.last() == Some(&idx) {
+                z - 0.5 * t
+            } else {
+                z
+            }
+        };
+        let suffix = |idx: usize| match (barrels.len(), idx) {
+            (1, _) => "",
+            (_, 0) => "_p",
+            _ => "_n",
+        };
         let mut scene = ContinuousScene::new();
 
         // 1. Dielectric and optional surface soldermask layers across the full stackup.
@@ -968,115 +1599,155 @@ impl ViaConfig {
             }
         }
 
-        // 2. Inner reference ground planes + antipad cutouts (all Plane layers between entry & exit).
-        let antipad_h = 2.0
-            * self
-                .prepreg_thickness_m()
-                .min(0.5 * self.core_thickness_m());
-        for (ord, &plane_idx) in planes.iter().enumerate() {
-            let z = 0.5 * (spans[plane_idx].0 + spans[plane_idx].1);
+        // 2. Every ground plane, with antipads where the drill passes through it.
+        for plane_idx in (0..self.stackup.layers.len()).filter(|&i| self.stackup.layers[i].is_plane())
+        {
+            let z = self
+                .copper_z(plane_idx)
+                .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;
             let name = format!("ground_L{plane_idx}");
             let id = scene.add(Material::pec(), Shape::sheet_xy(z, (0.0, bx), (0.0, by)));
             scene.label(id, name.clone());
-            // Clamp antipad carve height so it never reaches adjacent copper layers
-            let local_h = antipad_h.min(
-                self.stackup
-                    .layers
-                    .get(plane_idx.saturating_sub(1))
-                    .map_or(antipad_h, |l| l.thickness_m),
-            );
-            let _ = ord;
+            if !(drill_top..=drill_bottom).contains(&plane_idx) {
+                continue;
+            }
+            // Short enough to stay clear of the copper layers either side.
+            let local_h = [plane_idx.checked_sub(1), Some(plane_idx + 1)]
+                .into_iter()
+                .flatten()
+                .filter_map(|i| self.stackup.layers.get(i))
+                .map(|l| l.thickness_m)
+                .filter(|&h| h > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            let local_h = if local_h.is_finite() { local_h } else { t };
             for (idx, &(cx, cy)) in barrels.iter().enumerate() {
                 let id = scene.remove_from(
                     Material::pec(),
                     Shape::cylinder(Axis3D::Z, [cx, cy, z], self.antipad_radius_m, local_h),
                 );
-                let suffix = if barrels.len() == 1 {
-                    String::new()
-                } else if idx == 0 {
-                    "_p".to_owned()
-                } else {
-                    "_n".to_owned()
-                };
-                scene.label(id, format!("antipad_{name}{suffix}"));
+                scene.label(id, format!("antipad_{name}{}", suffix(idx)));
             }
         }
 
-        // Entry (L1) and exit (L4) microstrip traces, plus 45° dogbone fanouts when differential
-        // trace centres differ from via centres.
-        let x_elbow_in = vx - dogbone_dx;
-        let x_elbow_out = vx + dogbone_dx;
-        for (idx, (&(cx, cy), &ty)) in barrels.iter().zip(&trace_ys).enumerate() {
-            let suffix = if barrels.len() == 1 {
-                ""
-            } else if idx == 0 {
-                "_p"
-            } else {
-                "_n"
+        // 3. Backdrilled holes: back to air from the board face to the end of the barrel.
+        let board_top = spans.iter().map(|s| s.1).fold(f64::NEG_INFINITY, f64::max);
+        let board_bottom = spans.iter().map(|s| s.0).fold(f64::INFINITY, f64::min);
+        for (backdrill, z0, z1, side) in [
+            (self.backdrill_top, barrel_hi, board_top, "top"),
+            (self.backdrill_bottom, board_bottom, barrel_lo, "bottom"),
+        ] {
+            let Some(bd) = backdrill else {
+                continue;
             };
-            let (ty0, ty1) = (ty - 0.5 * w, ty + 0.5 * w);
+            if z1 <= z0 {
+                continue;
+            }
+            let r = self.backdrill_radius_m(&bd);
+            for (idx, &(cx, cy)) in barrels.iter().enumerate() {
+                let id = scene.remove(Shape::cylinder(
+                    Axis3D::Z,
+                    [cx, cy, 0.5 * (z0 + z1)],
+                    r,
+                    z1 - z0,
+                ));
+                scene.label(id, format!("backdrill_{side}{}", suffix(idx)));
+            }
+        }
+
+        // 4. Entry and exit traces, plus 45° dogbone fanouts when differential trace centres
+        // differ from via centres.
+        let x_elbow_in = vx - dogbone_in;
+        let x_elbow_out = vx + dogbone_out;
+        let z_dog_in = pad_z(feed_in.layer_idx, l1);
+        let z_dog_out = pad_z(feed_out.layer_idx, l4);
+        for (idx, &(cx, cy)) in barrels.iter().enumerate() {
+            let suffix = suffix(idx);
+            let (ty_in, ty_out) = (ys_in[idx], ys_out[idx]);
 
             let top = scene.add(
                 Material::pec(),
-                Shape::sheet_xy(l1, (self.port1_x_m(), x_elbow_in), (ty0, ty1)),
+                Shape::sheet_xy(
+                    l1,
+                    (self.port1_x_m(), x_elbow_in),
+                    (ty_in - 0.5 * w_in, ty_in + 0.5 * w_in),
+                ),
             );
             scene.label(top, format!("trace_top{suffix}"));
 
             let bottom = scene.add(
                 Material::pec(),
-                Shape::sheet_xy(l4, (x_elbow_out, self.port2_x_m()), (ty0, ty1)),
+                Shape::sheet_xy(
+                    l4,
+                    (x_elbow_out, self.port2_x_m()),
+                    (ty_out - 0.5 * w_out, ty_out + 0.5 * w_out),
+                ),
             );
             scene.label(bottom, format!("trace_bottom{suffix}"));
 
-            if dogbone_dx > 0.0 {
-                let seg_len = dogbone_dx.hypot(cy - ty);
-                let angle_in = (cy - ty).atan2(cx - x_elbow_in);
-                let angle_out = (ty - cy).atan2(x_elbow_out - cx);
-
-                // Top dogbone (L1: elbow -> via pad)
-                let elbow_top = scene.add(
+            for (dogbone, x_elbow, ty, w, z, name) in [
+                (dogbone_in, x_elbow_in, ty_in, w_in, z_dog_in, "top"),
+                (dogbone_out, x_elbow_out, ty_out, w_out, z_dog_out, "bottom"),
+            ] {
+                if dogbone <= 0.0 {
+                    continue;
+                }
+                let seg_len = dogbone.hypot(cy - ty);
+                let angle = (cy - ty).atan2(cx - x_elbow);
+                let elbow = scene.add(
                     Material::pec(),
-                    Shape::cylinder(Axis3D::Z, [x_elbow_in, ty, l1 + 0.5 * t], 0.5 * w, t),
+                    Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], 0.5 * w, t),
                 );
-                scene.label(elbow_top, format!("elbow_top{suffix}"));
-                let dog_top = scene.add(
-                    Material::pec(),
-                    Shape::cuboid(
-                        [-0.5 * seg_len, -0.5 * w, -0.5 * t],
-                        [0.5 * seg_len, 0.5 * w, 0.5 * t],
-                    )
-                    .transformed(
-                        [0.5 * (x_elbow_in + cx), 0.5 * (ty + cy), l1 + 0.5 * t],
-                        Quaternion::from_angle_z(Rad(angle_in)),
-                    ),
-                );
-                scene.label(dog_top, format!("dogbone_top{suffix}"));
-
-                // Bottom dogbone (L4: via pad -> elbow)
-                let elbow_bot = scene.add(
-                    Material::pec(),
-                    Shape::cylinder(Axis3D::Z, [x_elbow_out, ty, l4 - 0.5 * t], 0.5 * w, t),
-                );
-                scene.label(elbow_bot, format!("elbow_bottom{suffix}"));
-                let dog_bot = scene.add(
+                scene.label(elbow, format!("elbow_{name}{suffix}"));
+                let dog = scene.add(
                     Material::pec(),
                     Shape::cuboid(
                         [-0.5 * seg_len, -0.5 * w, -0.5 * t],
                         [0.5 * seg_len, 0.5 * w, 0.5 * t],
                     )
                     .transformed(
-                        [0.5 * (cx + x_elbow_out), 0.5 * (cy + ty), l4 - 0.5 * t],
-                        Quaternion::from_angle_z(Rad(angle_out)),
+                        [0.5 * (x_elbow + cx), 0.5 * (ty + cy), z],
+                        Quaternion::from_angle_z(Rad(angle)),
                     ),
                 );
-                scene.label(dog_bot, format!("dogbone_bottom{suffix}"));
+                scene.label(dog, format!("dogbone_{name}{suffix}"));
             }
 
-            // Pads & barrels
-            for (z, name) in [(l1 + 0.5 * t, "pad_top"), (l4 - 0.5 * t, "pad_bottom")] {
+            // 5. Pads on the signal layers along the barrel: functional ones on the feed layers,
+            // capture pads where the barrel ends, non-functional ones in between if kept.
+            for &layer_idx in copper
+                .iter()
+                .filter(|&&i| (drill_top..=drill_bottom).contains(&i))
+            {
+                if !self.stackup.layers[layer_idx].is_signal() {
+                    continue;
+                }
+                let Some(z) = self.copper_z(layer_idx) else {
+                    continue;
+                };
+                if z < barrel_lo - 1e-12 || z > barrel_hi + 1e-12 {
+                    continue;
+                }
+                let n = self.copper_ordinal(layer_idx).unwrap_or(0) + 1;
+                let at_end = (z - barrel_lo).abs() <= 1e-12 || (z - barrel_hi).abs() <= 1e-12;
+                let name = if layer_idx == feed_in.layer_idx {
+                    "pad_top".to_owned()
+                } else if layer_idx == feed_out.layer_idx {
+                    "pad_bottom".to_owned()
+                } else if at_end {
+                    format!("pad_L{n}")
+                } else if self.non_functional_pads {
+                    format!("nfp_L{n}")
+                } else {
+                    continue;
+                };
                 let id = scene.add(
                     Material::pec(),
-                    Shape::cylinder(Axis3D::Z, [cx, cy, z], 0.5 * self.pad_diameter_m, t),
+                    Shape::cylinder(
+                        Axis3D::Z,
+                        [cx, cy, pad_z(layer_idx, z)],
+                        0.5 * self.pad_diameter_m,
+                        t,
+                    ),
                 );
                 scene.label(id, format!("{name}{suffix}"));
             }
@@ -1085,9 +1756,9 @@ impl ViaConfig {
                 Material::pec(),
                 Shape::cylinder(
                     Axis3D::Z,
-                    [cx, cy, 0.5 * (l4 + l1)],
+                    [cx, cy, 0.5 * (barrel_lo + barrel_hi)],
                     self.barrel_radius_m,
-                    l1 - l4,
+                    barrel_hi - barrel_lo,
                 ),
             );
             scene.label(id, format!("barrel{suffix}"));
@@ -1113,15 +1784,14 @@ impl ViaConfig {
         // Lumped ports
         match self.topology {
             ViaTopology::SingleEnded => {
-                let (y0, y1) = (yc - 0.5 * w, yc + 0.5 * w);
                 let port1 = scene.add_port(
-                    Aabb::cuboid([self.port1_x_m(), y0, l2], [self.port1_x_m(), y1, l1]),
+                    port_box(self.port1_x_m(), yc, w_in, &feed_in),
                     Axis3D::Z,
                     self.port_ohms,
                 );
                 scene.label(port1, "port1");
                 let port2 = scene.add_passive_port(
-                    Aabb::cuboid([self.port2_x_m(), y0, l4], [self.port2_x_m(), y1, l3]),
+                    port_box(self.port2_x_m(), yc, w_out, &feed_out),
                     Axis3D::Z,
                     self.port_ohms,
                 );
@@ -1153,16 +1823,15 @@ impl ViaConfig {
             ViaTopology::Differential { via_pitch_m, .. } => {
                 // Each leg uses port_ohms / 2 so the differential port impedance is port_ohms.
                 let leg_ohms = 0.5 * self.port_ohms;
-                for (suffix, &ty) in ["_p", "_n"].iter().zip(&trace_ys) {
-                    let (ty0, ty1) = (ty - 0.5 * w, ty + 0.5 * w);
+                for (k, suffix) in ["_p", "_n"].into_iter().enumerate() {
                     let p1 = scene.add_port(
-                        Aabb::cuboid([self.port1_x_m(), ty0, l2], [self.port1_x_m(), ty1, l1]),
+                        port_box(self.port1_x_m(), ys_in[k], w_in, &feed_in),
                         Axis3D::Z,
                         leg_ohms,
                     );
                     scene.label(p1, format!("port1{suffix}"));
                     let p2 = scene.add_passive_port(
-                        Aabb::cuboid([self.port2_x_m(), ty0, l4], [self.port2_x_m(), ty1, l3]),
+                        port_box(self.port2_x_m(), ys_out[k], w_out, &feed_out),
                         Axis3D::Z,
                         leg_ohms,
                     );
@@ -1170,8 +1839,9 @@ impl ViaConfig {
                 }
 
                 // Two-plane differential core probes: direct V_diff along Y between the two
-                // barrels and individual current loops I+, I- around each barrel.
-                if let Some(s) = self.current_loop_half_side_m() {
+                // barrels and individual current loops I+, I- around each barrel. They need a
+                // core between two planes to sit in.
+                if let (Some(s), Some(_)) = (self.current_loop_half_side_m(), self.core_planes()) {
                     let half_p = 0.5 * via_pitch_m;
                     let planes = self.coax_planes_z();
                     for (k, &z) in planes.iter().enumerate() {
@@ -1215,18 +1885,35 @@ impl ViaConfig {
         let max_er = f64::from(self.stackup.max_epsilon_r());
         let n = max_er.sqrt();
         let at_resolution = C0_SI / (self.f_max_hz * n * r);
-        let [l4, l3, l2, l1] = self.layers_z();
         let (vx, yc) = self.via_centre();
         let reach = self.prepreg_thickness_m();
-        let w = self.resolved_trace_width_m()?;
+        let feeds = [
+            self.feed(FeedEnd::Entry)
+                .ok_or_else(|| no_feed_message(FeedEnd::Entry))?,
+            self.feed(FeedEnd::Exit)
+                .ok_or_else(|| no_feed_message(FeedEnd::Exit))?,
+        ];
+        let w = self
+            .trace_width_at(FeedEnd::Entry)?
+            .max(self.trace_width_at(FeedEnd::Exit)?);
         let half_w = 0.5 * w;
         let half_p = 0.5 * self.via_pitch_m().unwrap_or(0.0);
-        let dogbone_dx = self.dogbone_dx_m()?;
+        let dogbone_dx = self
+            .dogbone_dx_at(FeedEnd::Entry)?
+            .max(self.dogbone_dx_at(FeedEnd::Exit)?);
+        let backdrill_r = [self.backdrill_top, self.backdrill_bottom]
+            .iter()
+            .flatten()
+            .map(|bd| self.backdrill_radius_m(bd))
+            .fold(0.0, f64::max);
         let cage_r = self
             .stitching
-            .map_or(self.antipad_radius_m.max(0.5 * self.pad_diameter_m), |c| {
-                c.cage_radius_m + c.rod_radius_m
-            })
+            .map_or(
+                self.antipad_radius_m
+                    .max(0.5 * self.pad_diameter_m)
+                    .max(backdrill_r),
+                |c| c.cage_radius_m + c.rod_radius_m,
+            )
             + 0.2e-3;
         let cage_x = cage_r.max(dogbone_dx + half_w + 0.2e-3);
         let cage_y = half_p + cage_r;
@@ -1242,9 +1929,22 @@ impl ViaConfig {
         };
 
         let mut mesher = Mesher::new(self.f_max_hz)
-            .cells_per_wavelength(LINE_CELLS_PER_WAVELENGTH.min(at_resolution))
-            .max_step(span(Axis3D::Z, l4 - reach, l3 + reach), Axis3D::Z, rz)
-            .max_step(span(Axis3D::Z, l2 - reach, l1 + reach), Axis3D::Z, rz)
+            .cells_per_wavelength(LINE_CELLS_PER_WAVELENGTH.min(at_resolution));
+        // Fine z over each feed's trace-to-plane gap, and as far again either side.
+        for feed in &feeds {
+            let (lo, hi) = (feed.z_m.min(feed.ref_z_m), feed.z_m.max(feed.ref_z_m));
+            let h = hi - lo;
+            mesher = mesher.max_step(span(Axis3D::Z, lo - h, hi + h), Axis3D::Z, rz);
+        }
+        // And round the open end of each stub.
+        if let Some((lo, hi)) = self.barrel_z_range() {
+            for z in [lo, hi] {
+                if feeds.iter().all(|f| (f.z_m - z).abs() > 1e-9) {
+                    mesher = mesher.max_step(span(Axis3D::Z, z - reach, z + reach), Axis3D::Z, rz);
+                }
+            }
+        }
+        mesher = mesher
             .max_step(
                 span(
                     Axis3D::Y,
