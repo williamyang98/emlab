@@ -3,9 +3,12 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{MaterialKind, MeshReport};
-use gpu_common::{primitives::Axis3D, tests::get_test_context};
+use gpu_common::{
+    primitives::{Axis3D, HasAxis3D},
+    tests::get_test_context,
+};
 use via_3d::{
-    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, TraceWidth, ViaConfig, ViaKind,
+    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind,
     ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
@@ -609,6 +612,144 @@ fn differential_ring_mirrors_across_the_pair() {
     let warnings = clean_mesh_warnings(&report);
     assert!(warnings.is_empty(), "{warnings:?}");
     assert!(cfg.diff_coax_2d().unwrap().unwrap().z_diff_ohms > 0.0);
+}
+
+/// The 4-layer board with a pour and a stitching fence set up by `fence`.
+fn fenced_4layer(fence: StitchingFence) -> ViaConfig {
+    ViaConfig {
+        pour: Some(CoplanarPour {
+            fence: Some(fence),
+            ..CoplanarPour::default()
+        }),
+        ..ViaConfig::coax_4layer(0.05e-3)
+    }
+}
+
+fn with_fence(cfg: &mut ViaConfig) -> &mut StitchingFence {
+    cfg.pour.as_mut().unwrap().fence.as_mut().unwrap()
+}
+
+#[test]
+fn fence_rows_are_evenly_spaced_from_the_ports_inwards() {
+    let cfg = fenced_4layer(StitchingFence::default());
+    cfg.validate().unwrap();
+    let layout = cfg.fence_layout().unwrap().unwrap();
+    // λ/20 at 10 GHz in the FR-4 (εr 4.4) the through-hole fence passes.
+    assert!((layout.epsilon_r - 4.4).abs() < 1e-6);
+    let lambda = 299_792_458.0 / (10e9 * 4.4f64.sqrt());
+    assert!((layout.pitch_m / (lambda / 20.0) - 1.0).abs() < 1e-6);
+
+    let fence = StitchingFence::default();
+    let reach = fence.via.reach_m();
+    let (vx, _) = cfg.via_centre();
+    assert_eq!(layout.rows.len(), 4, "both sides of both channels");
+    for row in &layout.rows {
+        assert!(row.len() >= 4, "{row:?}");
+        // The first via as near its port as it may go, the rest a whole number of pitches on.
+        let (x0, y0) = row[0];
+        let near_port = if x0 < vx { x0 - cfg.port1_x_m() } else { cfg.port2_x_m() - x0 };
+        assert!((near_port - reach).abs() < 1e-6, "first via {near_port} m from its port");
+        for &(x, y) in row {
+            assert_eq!(y, y0);
+            let steps = (x - x0).abs() / layout.pitch_m;
+            assert!((steps - steps.round()).abs() < 1e-9, "via at {x} is off the pitch");
+            assert!((x - vx).abs() > cfg.antipad_radius_m + reach);
+        }
+    }
+
+    // Exact meshing puts every via where the layout says, with its edges on grid lines.
+    let (scene, _, report) = cfg.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let s = fence.via.half_width_m();
+    for (k, (x, y)) in layout.vias().enumerate() {
+        let b = scene.bounds_of(scene.find_shape(&format!("fence_via_{k}")).unwrap()).unwrap();
+        assert!((b.min.x - (x - s)).abs() < 1e-12 && (b.max.y - (y + s)).abs() < 1e-12);
+        for (axis, v) in [(Axis3D::X, b.min.x), (Axis3D::X, b.max.x), (Axis3D::Y, b.min.y)] {
+            assert!(report.grid.nearest_line(axis, v).1.abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn fence_pitch_follows_its_rule_and_rejects_settings_that_cannot_work() {
+    let pitch = |p: FencePitch| {
+        let mut cfg = fenced_4layer(StitchingFence::default());
+        with_fence(&mut cfg).pitch = p;
+        cfg.validate().map(|()| cfg.fence_layout().unwrap().unwrap().pitch_m)
+    };
+    let rf = pitch(StitchingFence::default().pitch).unwrap();
+    let emi = pitch(FencePitch::PerWavelength {
+        per_wavelength: FencePitch::EMI_PER_WAVELENGTH,
+        freq_hz: 10e9,
+    })
+    .unwrap();
+    assert!((emi / rf - 2.0).abs() < 1e-12, "λ/10 is twice λ/20");
+    assert_eq!(pitch(FencePitch::Fixed(0.8e-3)).unwrap(), 0.8e-3);
+
+    let err = pitch(FencePitch::PerWavelength { per_wavelength: 20.0, freq_hz: 0.0 }).unwrap_err();
+    assert!(err.contains("frequency"), "{err}");
+    let err = pitch(FencePitch::PerWavelength { per_wavelength: 0.0, freq_hz: 10e9 }).unwrap_err();
+    assert!(err.contains("per wavelength"), "{err}");
+    // λ/20 at 40 GHz is about 0.18 mm, narrower than a 0.3 mm via.
+    let err = pitch(FencePitch::PerWavelength { per_wavelength: 20.0, freq_hz: 40e9 }).unwrap_err();
+    assert!(err.contains("no room"), "{err}");
+    assert!(pitch(FencePitch::Fixed(0.2e-3)).is_err());
+
+    // Build reports the same errors, without a GPU or a UI.
+    let mut cfg = fenced_4layer(StitchingFence::default());
+    with_fence(&mut cfg).edge_offset_m = -1e-4;
+    assert!(cfg.validate().is_err() && cfg.build().is_err());
+    let mut cfg = fenced_4layer(StitchingFence::default());
+    with_fence(&mut cfg).via.span = ViaSpan::Layers { top: 0, bottom: 0 };
+    assert!(cfg.build().unwrap_err().contains("copper layer"));
+
+    // Through-hole return vias and the fence keep apart.
+    let mut both = fenced_4layer(StitchingFence::default());
+    both.return_vias = Some(ReturnViaRing::default());
+    both.validate().unwrap();
+    let ring = both.return_via_positions();
+    let ring_reach = ReturnViaRing::default().via.reach_m();
+    let reach = StitchingFence::default().via.reach_m();
+    for (x, y) in both.fence_positions() {
+        assert!(ring.iter().all(|&(rx, ry)| (rx - x).hypot(ry - y) > reach + ring_reach));
+    }
+}
+
+#[test]
+fn snapped_fence_adds_no_grid_lines() {
+    let fenced = fenced_4layer(StitchingFence {
+        meshing: FenceMeshing::Snapped,
+        ..StitchingFence::default()
+    });
+    fenced.validate().unwrap();
+    let mut bare = fenced.clone();
+    bare.pour.as_mut().unwrap().fence = None;
+    let (_, _, bare_report) = bare.mesh().unwrap();
+    let (scene, _, report) = fenced.mesh().unwrap();
+    for axis in Axis3D::ALL {
+        assert_eq!(
+            report.grid.lines.get_axis(axis),
+            bare_report.grid.lines.get_axis(axis),
+            "the fence changed the {axis:?} grid"
+        );
+    }
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let vias: Vec<_> = (0..)
+        .map_while(|k| scene.find_shape(&format!("fence_via_{k}")).ok())
+        .collect();
+    assert!(vias.len() >= 8, "only {} fence vias", vias.len());
+    let [l4, _, _, l1] = fenced.layers_z();
+    for &id in &vias {
+        let b = scene.bounds_of(id).unwrap();
+        for (axis, v) in [(Axis3D::X, b.min.x), (Axis3D::X, b.max.x), (Axis3D::Y, b.min.y), (Axis3D::Y, b.max.y)] {
+            assert!(report.grid.nearest_line(axis, v).1.abs() < 1e-12);
+        }
+        assert!(b.min.z <= l4 && b.max.z >= l1);
+        let c = Vector3::new(0.5 * (b.min.x + b.max.x), 0.5 * (b.min.y + b.max.y), 0.5 * (l1 + l4));
+        assert_eq!(report.owner(report.grid.cell_at(c).unwrap()), Some(id));
+    }
 }
 
 #[test]

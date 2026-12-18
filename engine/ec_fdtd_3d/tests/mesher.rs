@@ -1095,3 +1095,28 @@ fn solid_pec_packs_into_per_shape_boxes_that_short_every_metal_cell_edge() {
         "barrel packed into {barrel_boxes} boxes"
     );
 }
+
+#[test]
+fn unanchored_shape_adds_no_grid_lines_and_fills_its_cells() {
+    let mut scene = ContinuousScene::new();
+    scene.add(
+        Material::fr4(),
+        Shape::cuboid([0.0, 0.0, 0.0], [10e-3, 10e-3, 1.6e-3]),
+    );
+    let mesher = Mesher::new(5e9).resolution(0.5e-3);
+    let bare = mesher.grid(&scene).unwrap();
+    // A PEC post with faces off the grid lines, which would add lines if anchored.
+    let (x0, x1) = (bare.lines.x[4] + 0.13e-3, bare.lines.x[6] + 0.07e-3);
+    let (y0, y1) = (bare.lines.y[3] + 0.11e-3, bare.lines.y[5] + 0.17e-3);
+    let post = scene.add(Material::pec(), Shape::cuboid([x0, y0, 0.0], [x1, y1, 1.6e-3]));
+    let anchored = mesher.grid(&scene).unwrap();
+    let mesher = mesher.unanchored(post);
+    let (_, report) = mesher.mesh(&scene).unwrap();
+    assert_eq!(grid_hash(&report.grid), grid_hash(&bare));
+    assert_ne!(grid_hash(&anchored), grid_hash(&bare), "anchored, the post moves the grid");
+    let cell = report
+        .grid
+        .cell_at(Vector3::new(0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.8e-3))
+        .unwrap();
+    assert_eq!(report.owner(cell), Some(post));
+}

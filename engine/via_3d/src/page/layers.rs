@@ -1,11 +1,14 @@
 //! Picking the feed layers, the drill span, backdrilling, non-functional pads and the ground
 //! pour, and the return via ring.
 
+use egui::RichText;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui;
 
 use crate::{
-    Backdrill, BoardSide, CoplanarPour, ReturnViaRing, RingAngles, ViaConfig, ViaShape, ViaSpan,
+    Backdrill, BoardSide, CoplanarPour, FenceMeshing, FencePitch, ReturnViaRing, RingAngles,
+    StitchingFence, ViaConfig,
+    ViaShape, ViaSpan,
 };
 
 /// `L3 · L3 Inner Signal` for copper layer `ordinal`.
@@ -217,7 +220,7 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
     if ui::checkbox(ui, &mut poured, "Ground pour on signal layers")
         .on_hover_text(
             "Flood the entry and exit layers with ground copper, cleared round the traces and \
-             pads (grounded coplanar). Only return vias passing through it tie it to the \
+             pads (grounded coplanar). Return vias and the stitching fence tie it to the \
              planes, and an auto trace width does not account for it.",
         )
         .changed()
@@ -239,6 +242,192 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
         changed |= ui::checkbox(ui, &mut pour.all_signal_layers, "Pour every signal layer")
             .on_hover_text("Also pour the signal layers that carry no feed trace")
             .changed();
+
+        let mut fenced = pour.fence.is_some();
+        if ui::checkbox(ui, &mut fenced, "Stitching fence")
+            .on_hover_text(
+                "Rows of ground vias along the pour's edges beside the traces, tying it to the \
+                 planes. They are snapped onto the grid the board already needs, so they cost no \
+                 extra cells; each comes out at least one cell across.",
+            )
+            .changed()
+        {
+            pour.fence = fenced.then(StitchingFence::default);
+            changed = true;
+        }
+        if let Some(fence) = &mut pour.fence {
+            let mut by_wavelength = matches!(fence.pitch, FencePitch::PerWavelength { .. });
+            ui::setting_row(
+                ui,
+                "Pitch",
+                "λ/k sets the spacing from the highest frequency the fence must hold; fixed sets \
+                 it directly",
+                |ui| {
+                    egui::ComboBox::from_id_salt("via_3d:fence_pitch_mode")
+                        .width(ui.available_width().min(180.0))
+                        .selected_text(if by_wavelength { "λ / k" } else { "fixed" })
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(&mut by_wavelength, true, "λ / k");
+                            ui.selectable_value(&mut by_wavelength, false, "fixed");
+                        })
+                        .response
+                },
+            );
+            match (by_wavelength, fence.pitch) {
+                (true, FencePitch::Fixed(_)) => {
+                    fence.pitch = StitchingFence::default().pitch;
+                    changed = true;
+                }
+                (false, FencePitch::PerWavelength { .. }) => {
+                    fence.pitch = FencePitch::Fixed(1.0e-3);
+                    changed = true;
+                }
+                _ => {}
+            }
+            match &mut fence.pitch {
+                FencePitch::Fixed(p) => {
+                    ui::setting_row(ui, "Spacing", "Centre-to-centre spacing along a row", |ui| {
+                        let r = length_drag(ui, p, unit, 0.1e-3..=10.0e-3);
+                        changed |= r.changed();
+                        r
+                    });
+                }
+                FencePitch::PerWavelength {
+                    per_wavelength,
+                    freq_hz,
+                } => {
+                    let presets = [
+                        (FencePitch::RF_PER_WAVELENGTH, "RF (λ/20)"),
+                        (FencePitch::EMI_PER_WAVELENGTH, "EMI / edge (λ/10)"),
+                    ];
+                    let name = presets
+                        .iter()
+                        .find(|(k, _)| (*k - *per_wavelength).abs() < 1e-9)
+                        .map_or("custom", |(_, n)| n);
+                    ui::setting_row(
+                        ui,
+                        "Fence type",
+                        "λ/20 keeps an RF pour from resonating; λ/8 to λ/10 is usual for edge and \
+                         EMI fencing",
+                        |ui| {
+                            egui::ComboBox::from_id_salt("via_3d:fence_k")
+                                .width(ui.available_width().min(180.0))
+                                .selected_text(name)
+                                .show_ui(ui, |ui| {
+                                    for (k, n) in presets {
+                                        changed |=
+                                            ui.selectable_value(per_wavelength, k, n).changed();
+                                    }
+                                })
+                                .response
+                        },
+                    );
+                    ui::setting_row(ui, "k", "Vias per wavelength: the pitch is at most λ/k", |ui| {
+                        let r = ui.add(
+                            egui::DragValue::new(per_wavelength).range(2.0..=50.0).speed(0.1),
+                        );
+                        changed |= r.changed();
+                        r
+                    });
+                    ui::setting_row(
+                        ui,
+                        "Frequency",
+                        "Highest frequency the fence must hold; λ is worked out in the most \
+                         permittive dielectric the fence passes",
+                        |ui| {
+                            let mut ghz = *freq_hz * 1e-9;
+                            let r = ui.add(
+                                egui::DragValue::new(&mut ghz)
+                                    .range(0.1..=200.0)
+                                    .speed(0.1)
+                                    .suffix(" GHz"),
+                            );
+                            if r.changed() {
+                                *freq_hz = ghz * 1e9;
+                                changed = true;
+                            }
+                            r
+                        },
+                    );
+                }
+            }
+            ui::setting_row(
+                ui,
+                "Meshing",
+                "Exact keeps the vias evenly spaced, adding a few grid lines per via. Snapped \
+                 puts them on grid lines the board already has: no extra cells, but the spacing \
+                 is only as even as the grid.",
+                |ui| {
+                    egui::ComboBox::from_id_salt("via_3d:fence_meshing")
+                        .width(ui.available_width().min(180.0))
+                        .selected_text(match fence.meshing {
+                            FenceMeshing::Exact => "exact",
+                            FenceMeshing::Snapped => "snapped to grid",
+                        })
+                        .show_ui(ui, |ui| {
+                            changed |= ui
+                                .selectable_value(&mut fence.meshing, FenceMeshing::Exact, "exact")
+                                .changed();
+                            changed |= ui
+                                .selectable_value(
+                                    &mut fence.meshing,
+                                    FenceMeshing::Snapped,
+                                    "snapped to grid",
+                                )
+                                .changed();
+                        })
+                        .response
+                },
+            );
+            ui::setting_row(
+                ui,
+                "Edge offset",
+                "Copper left between the pour's edge and a fence via",
+                |ui| {
+                    let r = length_drag(ui, &mut fence.edge_offset_m, unit, 0.0..=2.0e-3);
+                    changed |= r.changed();
+                    r
+                },
+            );
+            ui::setting_row(ui, "Via radius", "Drill radius (a square's equivalent)", |ui| {
+                let r = length_drag(ui, &mut fence.via.radius_m, unit, 0.05e-3..=0.5e-3);
+                changed |= r.changed();
+                r
+            });
+            ui::setting_row(ui, "Shape", "Square vias line up with the grid", |ui| {
+                let before = fence.via.shape;
+                let r = egui::ComboBox::from_id_salt("via_3d:fence_shape")
+                    .width(ui.available_width().min(180.0))
+                    .selected_text(match fence.via.shape {
+                        ViaShape::Round => "round",
+                        ViaShape::Square => "square",
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut fence.via.shape, ViaShape::Round, "round");
+                        ui.selectable_value(&mut fence.via.shape, ViaShape::Square, "square");
+                    })
+                    .response;
+                changed |= before != fence.via.shape;
+                r
+            });
+        }
+    }
+    // The pitch the fence came out at, or why it can't be laid out.
+    if config.pour.and_then(|p| p.fence).is_some() {
+        let text = match config.fence_layout() {
+            Ok(Some(layout)) => {
+                let n = layout.vias().count();
+                RichText::new(format!(
+                    "pitch {} (εr {:.2}) · {n} vias",
+                    unit.format(layout.pitch_m),
+                    layout.epsilon_r
+                ))
+                .weak()
+            }
+            Ok(None) => RichText::new(""),
+            Err(e) => RichText::new(e).color(ui.visuals().warn_fg_color),
+        };
+        ui.label(text);
     }
     changed
 }

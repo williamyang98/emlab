@@ -80,7 +80,19 @@ pub fn via_top_diagram_ui(
     // One scale on both axes, framing the via's features (its ring, clearances and dogbones)
     // with a small margin. The traces are cut off at the edge.
     let max_y_m = 1.08 * (half_p_m + radial_m);
-    let max_x_m = 1.08 * radial_m.max(dogbone_dx_m + 0.5 * config.pad_diameter_m);
+    // Far enough out to show the nearest fence vias too.
+    let fence_m = config.pour.and_then(|p| p.fence).map_or(0.0, |f| {
+        let (vx, yc) = config.via_centre();
+        let s = f.via.half_width_m();
+        config
+            .fence_positions()
+            .iter()
+            .map(|&(x, y)| ((x - vx).abs() + s).max((y - yc).abs() + s))
+            .fold(f64::INFINITY, f64::min)
+    });
+    let fence_m = if fence_m.is_finite() { fence_m } else { 0.0 };
+    let max_x_m = 1.08 * radial_m.max(dogbone_dx_m + 0.5 * config.pad_diameter_m).max(fence_m);
+    let max_y_m = max_y_m.max(1.08 * fence_m);
     let px_per_m_y = ((0.5 * board_box.height()).max(28.0) as f64) / max_y_m;
     let px_per_m_x = ((0.5 * board_box.width()).max(28.0) as f64) / max_x_m;
     let px_per_m = px_per_m_y.min(px_per_m_x);
@@ -275,6 +287,30 @@ pub fn via_top_diagram_ui(
                 FontId::proportional((rb_px * 1.45).clamp(9.0, 14.0)),
                 ink,
             );
+        }
+    }
+
+    // Stitching fence, where it would go before snapping to the grid.
+    if let Some(fence) = config.pour.and_then(|p| p.fence) {
+        let (vx, yc) = config.via_centre();
+        let s_px = ((fence.via.half_width_m() * px_per_m) as f32).max(1.5);
+        for (x, y) in config.fence_positions() {
+            let p = Pos2::new(
+                center.x + ((x - vx) * px_per_m) as f32,
+                center.y - ((y - yc) * px_per_m) as f32,
+            );
+            match fence.via.shape {
+                ViaShape::Square => {
+                    let sq = Rect::from_center_size(p, Vec2::splat(2.0 * s_px));
+                    painter.rect_filled(sq, 0.0, plane_cu);
+                    painter.rect_stroke(sq, 0.0, Stroke::new(0.9, cu_stroke), StrokeKind::Inside);
+                }
+                ViaShape::Round => {
+                    painter.circle_filled(p, s_px, plane_cu);
+                    painter.circle_stroke(p, s_px, Stroke::new(0.9, cu_stroke));
+                }
+            }
+            painter.circle_filled(p, 0.4 * s_px, core_fill);
         }
     }
 

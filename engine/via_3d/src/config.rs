@@ -8,10 +8,10 @@ use std::{
 
 use cgmath::{Quaternion, Rad, Rotation3};
 use ec_fdtd_3d::{
-    Aabb, ContinuousScene, DiscreteScene, Material, Measure, MeshReport, Mesher, Shape,
+    Aabb, ContinuousScene, DiscreteScene, Material, Measure, MeshGrid, MeshReport, Mesher, Shape,
     cpml::PmlConfig,
 };
-use gpu_common::primitives::Axis3D;
+use gpu_common::primitives::{Axis3D, HasAxis3D};
 use pcb_stackup::{
     DielectricKind, DielectricSummary, PcbStackup, StackupLayer, StackupLayerKind,
 };
@@ -73,6 +73,8 @@ pub struct CoplanarPour {
     pub pad_gap_m: f64,
     /// Pour every signal layer, not only the entry and exit layers.
     pub all_signal_layers: bool,
+    /// Ground vias along the pour's edges beside the traces, tying it to the planes.
+    pub fence: Option<StitchingFence>,
 }
 
 impl Default for CoplanarPour {
@@ -81,7 +83,93 @@ impl Default for CoplanarPour {
             trace_gap_m: 0.25e-3,
             pad_gap_m: 0.25e-3,
             all_signal_layers: false,
+            fence: None,
         }
+    }
+}
+
+/// Rows of ground vias along both sides of the pour's channel round a trace (or a pair), tying
+/// the pour to the planes so it can't carry a mode of its own. Each row is evenly spaced at the
+/// fence's pitch, starting at the port and running in towards the via until it meets the via's
+/// clearances or return vias, so as little of each trace as possible goes unfenced. Spots that
+/// would meet signal copper or a return via are left empty rather than moving the rest.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StitchingFence {
+    /// Centre-to-centre spacing along a row.
+    pub pitch: FencePitch,
+    /// Copper left between the pour's edge (the gap round the trace) and a via's edge (metres).
+    pub edge_offset_m: f64,
+    /// Via size, shape and drill span; the span must join the pour to a plane.
+    pub via: GroundViaSpec,
+    pub meshing: FenceMeshing,
+}
+
+impl Default for StitchingFence {
+    /// Square through-hole vias 0.3 mm across, 0.15 mm in from the pour's edge, at λ/20 for
+    /// 10 GHz (an RF fence).
+    fn default() -> Self {
+        Self {
+            pitch: FencePitch::PerWavelength {
+                per_wavelength: FencePitch::RF_PER_WAVELENGTH,
+                freq_hz: 10e9,
+            },
+            edge_offset_m: 0.15e-3,
+            via: GroundViaSpec {
+                radius_m: 0.15e-3 * 2.0 * SQUARE_VIA_EQUIVALENT_RADIUS,
+                shape: ViaShape::Square,
+                span: ViaSpan::Through,
+            },
+            meshing: FenceMeshing::Exact,
+        }
+    }
+}
+
+/// How a [`StitchingFence`]'s pitch is chosen.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FencePitch {
+    /// A set centre-to-centre spacing (metres).
+    Fixed(f64),
+    /// The largest spacing no more than `λ / per_wavelength` at `freq_hz`, the highest frequency
+    /// the fence must hold, with `λ = c / (f √εr)` in the most permittive dielectric the fence
+    /// passes through (a conservative stand-in for the effective permittivity).
+    PerWavelength { per_wavelength: f64, freq_hz: f64 },
+}
+
+impl FencePitch {
+    /// `λ / 20`: an RF fence, keeping the pour from resonating up to the frequency.
+    pub const RF_PER_WAVELENGTH: f64 = 20.0;
+    /// `λ / 10`: an edge or EMI fence (`λ / 8` to `λ / 10` are usual).
+    pub const EMI_PER_WAVELENGTH: f64 = 10.0;
+}
+
+/// How a [`StitchingFence`] meets the mesh.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FenceMeshing {
+    /// The vias where the layout puts them, evenly spaced. Their faces become grid lines like
+    /// any other shape's; square vias keep that to a few lines per via.
+    Exact,
+    /// Each via's edges snapped onto grid lines the rest of the board already needs, adding no
+    /// lines or cells. A via comes out at least one cell across and moves by up to half a
+    /// cell, so the spacing is only as even as the grid.
+    Snapped,
+}
+
+/// Where a [`StitchingFence`]'s vias go, from [`ViaConfig::fence_layout`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct FenceLayout {
+    /// The resolved centre-to-centre spacing (metres).
+    pub pitch_m: f64,
+    /// The permittivity the pitch was worked out in, for [`FencePitch::PerWavelength`].
+    pub epsilon_r: f64,
+    /// Each row's via centres (world `(x, y)`), from the port end in towards the via. Empty
+    /// spots, where a via would meet something, are left out.
+    pub rows: Vec<Vec<(f64, f64)>>,
+}
+
+impl FenceLayout {
+    /// Every via centre, row after row.
+    pub fn vias(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+        self.rows.iter().flatten().copied()
     }
 }
 
@@ -1086,6 +1174,187 @@ impl ViaConfig {
         }
     }
 
+
+    /// Indices in `self.stackup.layers` of a ground via's top and bottom copper layers.
+    fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
+        let copper = self.copper_indices();
+        match span {
+            ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
+            ViaSpan::Layers { top, bottom } => Some((*copper.get(top)?, *copper.get(bottom)?)),
+        }
+    }
+
+    /// Radius round each barrel inside which the fence stops: the clearances and the return
+    /// via ring, which ground the pour there.
+    fn fence_keepout_radius_m(&self) -> f64 {
+        let pour_clear = self
+            .pour
+            .map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m);
+        self.antipad_radius_m
+            .max(pour_clear)
+            .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()))
+    }
+
+    /// Relative permittivity a fence's wavelength is worked out in: the most permittive
+    /// dielectric between its top and bottom copper layers.
+    pub fn fence_epsilon_r(&self, fence: &StitchingFence) -> f64 {
+        let Some((a, b)) = self.span_indices(fence.via.span) else {
+            return 1.0;
+        };
+        (a..=b)
+            .filter_map(|i| self.stackup.layer_epsilon_r(i))
+            .fold(1.0, f64::max)
+    }
+
+    /// The fence's centre-to-centre spacing, or why it has none: a wavelength rule needs a
+    /// positive frequency and divisor, and the spacing must leave room between vias.
+    pub fn fence_pitch_m(&self, fence: &StitchingFence) -> Result<f64, String> {
+        let pitch = match fence.pitch {
+            FencePitch::Fixed(p) => p,
+            FencePitch::PerWavelength {
+                per_wavelength,
+                freq_hz,
+            } => {
+                if !(freq_hz.is_finite() && freq_hz > 0.0) {
+                    return Err(format!("the fence frequency must be positive (got {freq_hz})"));
+                }
+                if !(per_wavelength.is_finite() && per_wavelength > 0.0) {
+                    return Err(format!(
+                        "the fence's vias per wavelength must be positive (got {per_wavelength})"
+                    ));
+                }
+                C0_SI / (freq_hz * self.fence_epsilon_r(fence).sqrt()) / per_wavelength
+            }
+        };
+        if !(pitch.is_finite() && pitch > 0.0) {
+            return Err(format!("the fence pitch must be positive (got {pitch})"));
+        }
+        let width = 2.0 * fence.via.half_width_m();
+        if pitch <= width {
+            return Err(format!(
+                "a fence pitch of {:.3} mm leaves no room between {:.3} mm vias: lower the \
+                 frequency or the vias per wavelength, or use smaller vias",
+                pitch * 1e3,
+                width * 1e3
+            ));
+        }
+        Ok(pitch)
+    }
+
+    /// Where the stitching fence's vias go (see [`StitchingFence`]): a row a fixed copper width
+    /// outside each side of each trace channel's gap, evenly spaced from the port end inwards.
+    /// `Ok(None)` without a fence; `Err` when its settings can't make one.
+    pub fn fence_layout(&self) -> Result<Option<FenceLayout>, String> {
+        let (Some(pour), Some(fence)) = (self.pour, self.pour.and_then(|p| p.fence)) else {
+            return Ok(None);
+        };
+        let pitch = self.fence_pitch_m(&fence)?;
+        if !fence.edge_offset_m.is_finite() || fence.edge_offset_m < 0.0 {
+            return Err("the fence's offset from the pour edge must be 0 or more".to_owned());
+        }
+        let obstacles = self.ground_via_obstacles(&fence.via);
+        let s = fence.via.half_width_m();
+        let reach = fence.via.reach_m();
+        let ring = self.return_via_positions();
+        let ring_reach = self.return_vias.as_ref().map_or(0.0, |r| r.via.reach_m());
+        let (vx, _) = self.via_centre();
+        // Rows stop where the via's clearances and return vias take over grounding the pour.
+        let keep = self.fence_keepout_radius_m() + reach;
+        // A hair inside the ports, so the first via is as near the port as it may go.
+        let inset = reach + 1e-9;
+        let mut rows = Vec::new();
+        for end in [FeedEnd::Entry, FeedEnd::Exit] {
+            let (lo, hi) = self.trace_span_y_at(end)?;
+            let (x_port, dir, x_stop) = match end {
+                FeedEnd::Entry => (self.port1_x_m() + inset, 1.0, vx - keep),
+                FeedEnd::Exit => (self.port2_x_m() - inset, -1.0, vx + keep),
+            };
+            for y in [
+                hi + pour.trace_gap_m + fence.edge_offset_m + s,
+                lo - pour.trace_gap_m - fence.edge_offset_m - s,
+            ] {
+                let mut row = Vec::new();
+                for k in 0.. {
+                    let x = x_port + dir * pitch * f64::from(k);
+                    if dir * (x - x_stop) > 0.0 {
+                        break;
+                    }
+                    let clear_of_ring = ring
+                        .iter()
+                        .all(|&(rx, ry)| (rx - x).hypot(ry - y) > reach + ring_reach);
+                    if clear_of_ring && obstacles.conflict((x, y)).is_none() {
+                        row.push((x, y));
+                    }
+                }
+                rows.push(row);
+            }
+        }
+        Ok(Some(FenceLayout {
+            pitch_m: pitch,
+            epsilon_r: self.fence_epsilon_r(&fence),
+            rows,
+        }))
+    }
+
+    /// Every fence via centre (world `(x, y)`), or none without a fence or when its settings
+    /// fail (see [`Self::fence_layout`]).
+    pub fn fence_positions(&self) -> Vec<(f64, f64)> {
+        self.fence_layout()
+            .ok()
+            .flatten()
+            .map(|l| l.vias().collect())
+            .unwrap_or_default()
+    }
+
+    /// The fence's vias snapped onto `grid`: each via's box runs between the grid lines nearest
+    /// its edges (at least one cell across), so it adds no grid lines. Vias that end up meeting
+    /// signal copper or another via are dropped. Returned as world `(lo, hi)` corners.
+    pub fn snapped_fence(&self, grid: &MeshGrid) -> Vec<((f64, f64), (f64, f64))> {
+        let Some(fence) = self.pour.and_then(|p| p.fence) else {
+            return Vec::new();
+        };
+        let s = fence.via.half_width_m();
+        let snap = |axis: Axis3D, c: f64| -> Option<(f64, f64)> {
+            let lines = grid.lines.get_axis(axis);
+            let nearest = |v: f64| {
+                (0..lines.len()).min_by(|&a, &b| (lines[a] - v).abs().total_cmp(&(lines[b] - v).abs()))
+            };
+            let (a, b) = (nearest(c - s)?, nearest(c + s)?);
+            let (a, b) = if b > a { (a, b) } else { (a, a + 1) };
+            Some((*lines.get(a)?, *lines.get(b)?))
+        };
+        let ring = self.return_via_positions();
+        let ring_reach = self.return_vias.as_ref().map_or(0.0, |r| r.via.reach_m());
+        let mut out: Vec<((f64, f64), (f64, f64))> = Vec::new();
+        for (x, y) in self.fence_positions() {
+            let (Some((x0, x1)), Some((y0, y1))) = (snap(Axis3D::X, x), snap(Axis3D::Y, y)) else {
+                continue;
+            };
+            // Recheck at the snapped size: a square of these half-sides.
+            let half = 0.5 * (x1 - x0).max(y1 - y0);
+            let spec = GroundViaSpec {
+                radius_m: 2.0 * half * SQUARE_VIA_EQUIVALENT_RADIUS,
+                shape: ViaShape::Square,
+                span: fence.via.span,
+            };
+            let c = (0.5 * (x0 + x1), 0.5 * (y0 + y1));
+            let reach = spec.reach_m();
+            let clear_of_ring = ring
+                .iter()
+                .all(|&(rx, ry)| (rx - c.0).hypot(ry - c.1) > reach + ring_reach);
+            let clear_of_fence = out.iter().all(|&((a0, b0), (a1, b1))| {
+                x1 <= a0 || x0 >= a1 || y1 <= b0 || y0 >= b1
+            });
+            if clear_of_ring
+                && clear_of_fence
+                && self.ground_via_conflict(&spec, c).is_none()
+            {
+                out.push(((x0, y0), (x1, y1)));
+            }
+        }
+        out
+    }
+
     /// Human-readable resolution label, e.g. `"0.050 mm (8 cells across the barrel)"`.
     pub fn label(&self) -> String {
         format!(
@@ -1928,6 +2197,24 @@ impl ViaConfig {
                     );
                 }
             }
+            if let Some(fence) = pour.fence {
+                let r = fence.via.radius_m;
+                if !r.is_finite() || r <= 0.0 {
+                    return Err(format!("the fence via radius must be positive (got {r})"));
+                }
+                let (a, b) = self
+                    .span_indices(fence.via.span)
+                    .filter(|(a, b)| a < b)
+                    .ok_or("the fence must be drilled from a copper layer to a lower one")?;
+                let poured = self.pour_layer_indices();
+                let joins_pour = (a..=b).any(|i| poured.contains(&i));
+                let joins_plane = (a..=b).any(|i| self.stackup.layers[i].is_plane());
+                if !(joins_pour && joins_plane) {
+                    return Err("the fence must run from a poured layer to a ground plane".to_owned());
+                }
+                // The pitch, the offset and the rows themselves.
+                self.fence_layout()?;
+            }
         }
 
         let positive_checks = [
@@ -2070,7 +2357,49 @@ impl ViaConfig {
     /// - `"pad_top"`, `"pad_bottom"`
     /// - `"coax_v1_0"`..`"coax_v2_3"`, `"coax_i1"`, `"coax_i2"` (when return vias sit on both axes)
     /// - `"return_via_{k}"`
+    /// - `"fence_via_{k}"` (where [`Self::fence_layout`] puts them, or snapped onto the grid the
+    ///   rest of the board meshes to; see [`FenceMeshing`])
     pub fn build(&self) -> Result<ContinuousScene, String> {
+        let mut scene = self.build_without_fence()?;
+        let Some(fence) = self.pour.and_then(|p| p.fence) else {
+            return Ok(scene);
+        };
+        let boxes: Vec<((f64, f64), (f64, f64))> = match fence.meshing {
+            FenceMeshing::Exact => {
+                let s = fence.via.half_width_m();
+                self.fence_positions()
+                    .into_iter()
+                    .map(|(x, y)| ((x - s, y - s), (x + s, y + s)))
+                    .collect()
+            }
+            FenceMeshing::Snapped => self.snapped_fence(&self.mesher()?.grid(&scene)?),
+        };
+        let spans = self
+            .layer_z_spans()
+            .ok_or_else(|| "invalid stackup for via_3d".to_owned())?;
+        let (a, b) = self
+            .span_indices(fence.via.span)
+            .ok_or("the fence is drilled between copper layers the stackup doesn't have")?;
+        let (z_lo, z_hi) = (spans[b].0, spans[a].1);
+        for (k, ((x0, y0), (x1, y1))) in boxes.into_iter().enumerate() {
+            let shape = match fence.via.shape {
+                ViaShape::Square => Shape::cuboid([x0, y0, z_lo], [x1, y1, z_hi]),
+                ViaShape::Round => Shape::cylinder(
+                    Axis3D::Z,
+                    [0.5 * (x0 + x1), 0.5 * (y0 + y1), 0.5 * (z_lo + z_hi)],
+                    0.5 * (x1 - x0).min(y1 - y0),
+                    z_hi - z_lo,
+                ),
+            };
+            let id = scene.add(Material::pec(), shape);
+            scene.label(id, format!("fence_via_{k}"));
+        }
+        Ok(scene)
+    }
+
+    /// Everything [`Self::build`] makes but the stitching fence, whose vias snap to this
+    /// scene's grid.
+    fn build_without_fence(&self) -> Result<ContinuousScene, String> {
         self.validate()?;
 
         let spans = self
@@ -2490,6 +2819,26 @@ impl ViaConfig {
         Ok(scene)
     }
 
+    /// [`Self::mesher`] for `scene` as [`Self::build`] made it. A snapped stitching fence's vias
+    /// are left out of the grid, which they were snapped onto, so they add no cells.
+    pub fn mesher_for(&self, scene: &ContinuousScene) -> Result<Mesher, String> {
+        let mut mesher = self.mesher()?;
+        let snapped = self
+            .pour
+            .and_then(|p| p.fence)
+            .is_some_and(|f| f.meshing == FenceMeshing::Snapped);
+        if !snapped {
+            return Ok(mesher);
+        }
+        for k in 0.. {
+            let Ok(id) = scene.find_shape(&format!("fence_via_{k}")) else {
+                break;
+            };
+            mesher = mesher.unanchored(id);
+        }
+        Ok(mesher)
+    }
+
     /// Configures a graded [`Mesher`] matched to this via's geometry and frequency band.
     pub fn mesher(&self) -> Result<Mesher, String> {
         self.validate()?;
@@ -2596,7 +2945,7 @@ impl ViaConfig {
     /// Convenience helper: `build()` followed by `mesher().mesh(&scene)`.
     pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
         let scene = self.build()?;
-        let mesher = self.mesher()?;
+        let mesher = self.mesher_for(&scene)?;
         let (discrete, report) = mesher.mesh(&scene)?;
         Ok((scene, discrete, report))
     }

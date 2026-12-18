@@ -22,7 +22,7 @@ pub use config::{
     Backdrill, BoardSide, CoplanarPour, Feed, FeedEnd, FeedLine, GroundViaSpec,
     LINE_CELLS_PER_WAVELENGTH, MIN_COPPER_CLEARANCE_M, ReturnViaRing, RingAngles,
     SQUARE_VIA_EQUIVALENT_RADIUS, TraceWidth, TransitionMarker, VOLTAGE_PATHS, ViaConfig, ViaKind,
-    ViaShape, ViaSpan, ViaStub, ViaTopology,
+    FenceLayout, FenceMeshing, FencePitch, StitchingFence, ViaShape, ViaSpan, ViaStub, ViaTopology,
 };
 pub use optimiser::{
     ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,

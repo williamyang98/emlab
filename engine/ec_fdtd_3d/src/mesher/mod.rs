@@ -128,6 +128,10 @@ pub struct Mesher {
     pub thirds_edge: Option<f64>,
     /// Local limits, applied in addition to the wavelength rule.
     pub refinements: Vec<Refinement>,
+    /// Shapes whose faces make no grid lines: they are rasterised onto the grid the rest of
+    /// the scene makes. For detail that only has to be there, not resolved (a stitching fence
+    /// placed on existing grid lines), so it costs no extra cells.
+    pub unanchored: Vec<ShapeId>,
     /// Material samples per cell per axis; ε/σ/μ are averaged over them.
     pub subcell_samples: usize,
     /// Sheets snap to a grid plane within this distance (metres).
@@ -159,6 +163,7 @@ impl Mesher {
             thirds_rule: false,
             thirds_edge: None,
             refinements: Vec::new(),
+            unanchored: Vec::new(),
             subcell_samples: 1,
             sheet_tolerance: 1e-7,
             courant_number: DEFAULT_COURANT_NUMBER,
@@ -342,6 +347,12 @@ impl Mesher {
             axis,
             limit: Limit::MinCells(n),
         });
+        self
+    }
+
+    /// Leaves `id`'s faces out of the grid (see [`unanchored`](Self::unanchored)).
+    pub fn unanchored(mut self, id: ShapeId) -> Self {
+        self.unanchored.push(id);
         self
     }
 
@@ -585,6 +596,9 @@ impl Mesher {
         let mut soft = Vec::new();
         let mut coords = Vec::new();
         for (id, op) in scene.shapes() {
+            if self.unanchored.contains(&id) {
+                continue;
+            }
             let src = AnchorSource::from(id);
             if self.thirds_rule {
                 for (x, is_hard) in thirds::anchor_roles(scene, id.index(), axis) {

@@ -1476,8 +1476,25 @@ impl Via3dDriver {
             geometry.push((
                 "Ground Pour".to_owned(),
                 format!(
-                    "gap {} · not tied to ground yet",
-                    self.unit.format(pour.trace_gap_m)
+                    "gap {} · {}",
+                    self.unit.format(pour.trace_gap_m),
+                    match (pour.fence, cfg.fence_layout()) {
+                        (Some(_), Ok(Some(l))) if l.vias().count() > 0 => format!(
+                            "{} fence vias, {} pitch",
+                            l.vias().count(),
+                            self.unit.format(l.pitch_m)
+                        ),
+                        (Some(_), Err(_)) => "fence settings invalid".to_owned(),
+                        (Some(_), _) => "no room for a fence".to_owned(),
+                        (None, _)
+                            if cfg.return_via_span_indices().is_some_and(|(a, b)| {
+                                cfg.pour_layer_indices().iter().any(|i| (a..=b).contains(i))
+                            }) =>
+                        {
+                            "tied by the return vias".to_owned()
+                        }
+                        (None, _) => "floating".to_owned(),
+                    }
                 ),
             ));
         }
