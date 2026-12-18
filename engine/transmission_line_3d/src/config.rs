@@ -8,7 +8,7 @@ use ec_fdtd_3d::{
     grid::FR4_EPSILON_R,
 };
 use gpu_common::primitives::Axis3D;
-use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
+use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 use rf_math::{
     C0_SI, LineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
     microstrip_hammerstad_jensen, stripline_cohn,
@@ -540,7 +540,7 @@ impl TransmissionLineConfig {
             .ok_or_else(|| "signal_layer_index is out of bounds".to_owned())?;
         if !sig.is_signal() {
             return Err(format!(
-                "active layer '{}' must have CopperRole::Signal",
+                "active layer '{}' must carry signal traces",
                 sig.name
             ));
         }
@@ -707,11 +707,7 @@ impl TransmissionLineConfig {
         // 2. All reference ground planes in the stackup
         let mut ground_bottom_id: Option<ShapeId> = None;
         for (idx, layer) in self.stackup.layers.iter().enumerate() {
-            if let StackupLayerKind::Copper {
-                role: CopperRole::Plane,
-                ..
-            } = layer.kind
-            {
+            if layer.is_plane() {
                 let (z0, z1) = z.layer_spans[idx];
                 let shape = if layer.thickness_m == 0.0 {
                     Shape::sheet_xy(z0, (0.0, board_x), (0.0, board_y))

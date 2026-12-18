@@ -19,6 +19,7 @@ use std::{
 
 use electrostatic_2d::{RunningSolve2d, TemResults2d};
 use rf_math::{LineParam, LineTarget, ParamSearch, SearchSpec, SearchStatus};
+use pcb_stackup::CopperContent;
 use transmission_line_2d::{CoplanarGuard2d, SignalTopology2d, TransmissionLine2dConfig};
 
 use crate::config::{FeedEnd, TraceWidth, ViaConfig, ViaTopology};
@@ -97,16 +98,26 @@ impl ViaConfig {
                 SignalTopology2d::DifferentialPair { width_m, gap_m: trace_gap_m }
             }
         };
-        let coplanar_guard = self
-            .pour
-            .filter(|_| self.pour_layer_indices().contains(&layer))
-            .map(|p| CoplanarGuard2d {
-                gap_m: p.trace_gap_m,
-                guard_width_m: None,
-            });
+        let coplanar_guard = self.pour_layer_indices().contains(&layer).then(|| CoplanarGuard2d {
+            gap_m: self.pour.trace_gap_m,
+            guard_width_m: None,
+        });
+        // Under the trace, other layers' ground is solid, pour or plane alike, so the cross-section
+        // has planes there; its own layer's pour is the coplanar guard.
+        let mut stackup = self.stackup.clone();
+        let mut active = None;
+        for i in 0..stackup.layers.len() {
+            let content = if i == layer {
+                CopperContent::SIGNAL
+            } else if stackup.layers[i].is_ground() {
+                CopperContent::GROUND
+            } else {
+                continue;
+            };
+            stackup.set_copper_content(i, content, &mut active);
+        }
         // The 2D solver wants a plane below the trace. A bottom-layer microstrip has its plane
         // above, so it is solved on the board turned over, which is the same line.
-        let mut stackup = self.stackup.clone();
         let mut signal_layer_index = layer;
         if !stackup.layers[layer + 1..].iter().any(|l| l.is_plane()) {
             stackup.layers.reverse();

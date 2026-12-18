@@ -2,11 +2,11 @@
 //! pour, and the return via ring.
 
 use egui::RichText;
-use pcb_stackup::LengthUnit;
+use pcb_stackup::{CopperContent, LengthUnit};
 use visualiser_ui::ui;
 
 use crate::{
-    Backdrill, BoardSide, CoplanarPour, FenceMeshing, FencePitch, ReturnViaRing, RingAngles,
+    Backdrill, BoardSide, FenceMeshing, FencePitch, ReturnViaRing, RingAngles,
     StitchingFence, ViaConfig,
     ViaShape, ViaSpan,
 };
@@ -216,19 +216,35 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
 
     // Ground pour on the signal layers.
     ui.add_space(6.0);
-    let mut poured = config.pour.is_some();
+    // Which layers are poured is the stackup's to say ("Sig + GND"); these set it for the feeds,
+    // or for every signal layer.
+    let feeds: Vec<usize> = [config.entry_signal_idx(), config.exit_signal_idx()].into_iter().flatten().collect();
+    let signals = config.stackup.signal_layer_indices();
+    let pour_layers = |config: &mut ViaConfig, layers: &[usize], on: bool| {
+        let content = if on { CopperContent::SIGNAL_AND_GROUND } else { CopperContent::SIGNAL };
+        let mut active = None;
+        for &i in layers {
+            config.stackup.set_copper_content(i, content, &mut active);
+        }
+    };
+    let poured_now = config.pour_layer_indices();
+    let mut poured = !poured_now.is_empty();
     if ui::checkbox(ui, &mut poured, "Ground pour on signal layers")
         .on_hover_text(
             "Flood the entry and exit layers with ground copper, cleared round the traces and \
-             pads (grounded coplanar). Return vias and the stitching fence tie it to the \
-             planes. An auto trace width is solved in 2D with the pour as coplanar ground.",
+             pads (grounded coplanar): \"Sig + GND\" in the stackup. Return vias and the \
+             stitching fence tie it to the other ground. An auto trace width is solved in 2D \
+             with the pour as coplanar ground.",
         )
         .changed()
     {
-        config.pour = poured.then(CoplanarPour::default);
+        pour_layers(config, if poured { &feeds } else { &signals }, poured);
         changed = true;
     }
-    if let Some(pour) = &mut config.pour {
+    let mut every = poured && signals.iter().all(|i| poured_now.contains(i));
+    let mut every_changed = false;
+    if poured {
+        let pour = &mut config.pour;
         ui::setting_row(ui, "Trace gap", "Clearance from the trace edges to the pour", |ui| {
             let r = length_drag(ui, &mut pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
             changed |= r.changed();
@@ -239,7 +255,7 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
             changed |= r.changed();
             r
         });
-        changed |= ui::checkbox(ui, &mut pour.all_signal_layers, "Pour every signal layer")
+        every_changed = ui::checkbox(ui, &mut every, "Pour every signal layer")
             .on_hover_text("Also pour the signal layers that carry no feed trace")
             .changed();
 
@@ -412,8 +428,14 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
             });
         }
     }
+    if every_changed {
+        // Every signal layer, or back to the feeds alone.
+        let others: Vec<usize> = signals.iter().copied().filter(|i| !feeds.contains(i)).collect();
+        pour_layers(config, if every { &signals } else { &others }, every);
+        changed = true;
+    }
     // The pitch the fence came out at, or why it can't be laid out.
-    if config.pour.and_then(|p| p.fence).is_some() {
+    if config.fence().is_some() {
         let text = match config.fence_layout() {
             Ok(Some(layout)) => {
                 let n = layout.vias().count();

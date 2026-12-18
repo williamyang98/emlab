@@ -99,14 +99,14 @@ fn config_validation_rejects_invalid_geometries() {
     }
     assert!(bad_er.validate().is_err());
 
-    // Return vias must join two planes: with L3 gone the buried L2–L3 ring meets only one.
+    // Return vias must join two ground layers: with L3 gone the buried L2–L3 ring meets only one.
     let mut one_plane = ViaConfig::coax_4layer_default();
     let mut active = None;
     one_plane.stackup.remove_layer(4, &mut active);
     one_plane.fit_layers_to_stackup();
     assert_eq!(one_plane.exit_layer, 2);
     let err = one_plane.validate().unwrap_err();
-    assert!(err.contains("two ground planes"), "{err}");
+    assert!(err.contains("two ground layers"), "{err}");
     one_plane.return_vias = None;
     one_plane.validate().unwrap();
 
@@ -386,10 +386,11 @@ fn clean_mesh_warnings(report: &MeshReport) -> Vec<&String> {
 fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
     let pour = CoplanarPour::default();
     let cfg = ViaConfig {
-        pour: Some(pour),
+        pour,
         return_vias: None,
         ..ViaConfig::coax_4layer(0.05e-3)
-    };
+    }
+    .with_poured_feeds();
     cfg.validate().unwrap();
     let (scene, _discrete, report) = cfg.mesh().unwrap();
     let warnings = clean_mesh_warnings(&report);
@@ -422,14 +423,14 @@ fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
 fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     // A wide pitch, so the traces fan out to the pads along dogbones.
     let diff = ViaConfig {
-        pour: Some(CoplanarPour::default()),
         return_vias: None,
         topology: ViaTopology::Differential {
             via_pitch_m: 1.6e-3,
             trace_gap_m: 0.25e-3,
         },
         ..ViaConfig::diff_coax_4layer(0.05e-3)
-    };
+    }
+    .with_poured_feeds();
     assert!(diff.dogbone_dx_m().unwrap() > 0.0);
     let scene = diff.build().unwrap();
     for label in [
@@ -445,13 +446,7 @@ fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     assert!(warnings.is_empty(), "{warnings:?}");
 
     // Every signal layer: L6 is drilled through so it gets a pad clearance; the stub ends there.
-    let stub = ViaConfig {
-        pour: Some(CoplanarPour {
-            all_signal_layers: true,
-            ..CoplanarPour::default()
-        }),
-        ..ViaConfig::stub_6layer_default()
-    };
+    let stub = ViaConfig::stub_6layer_default().with_poured_signal_layers();
     let scene = stub.build().unwrap();
     for label in ["pour_L1", "pour_L3", "pour_L6", "pour_clear_L6_pad", "pour_clear_L3_exit"] {
         assert!(scene.find_shape(label).is_ok(), "missing {label}");
@@ -469,16 +464,16 @@ fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
 
 #[test]
 fn pour_rejects_gaps_that_leave_no_room() {
-    let mut cfg = ViaConfig::coax_4layer_default();
-    cfg.pour = Some(CoplanarPour {
+    let mut cfg = ViaConfig::coax_4layer_default().with_poured_feeds();
+    cfg.pour = CoplanarPour {
         trace_gap_m: 0.0,
         ..CoplanarPour::default()
-    });
+    };
     assert!(cfg.validate().is_err());
-    cfg.pour = Some(CoplanarPour {
+    cfg.pour = CoplanarPour {
         trace_gap_m: 4.0e-3,
         ..CoplanarPour::default()
-    });
+    };
     assert!(cfg.validate().is_err());
 }
 
@@ -566,8 +561,7 @@ fn ring_rejects_vias_on_the_trace_and_says_why() {
     assert!(err.contains("no room"), "{err}");
 
     // Through-hole vias also keep the pour's gap from the trace.
-    let mut poured = through_ring_4layer(6, ViaShape::Round);
-    poured.pour = Some(CoplanarPour::default());
+    let poured = through_ring_4layer(6, ViaShape::Round).with_poured_feeds();
     poured.validate().unwrap();
     let (_, yc) = poured.via_centre();
     let half_w = 0.5 * poured.resolved_trace_width_m().unwrap();
@@ -620,16 +614,17 @@ fn differential_ring_mirrors_across_the_pair() {
 /// The 4-layer board with a pour and a stitching fence set up by `fence`.
 fn fenced_4layer(fence: StitchingFence) -> ViaConfig {
     ViaConfig {
-        pour: Some(CoplanarPour {
+        pour: CoplanarPour {
             fence: Some(fence),
             ..CoplanarPour::default()
-        }),
+        },
         ..ViaConfig::coax_4layer(0.05e-3)
     }
+    .with_poured_feeds()
 }
 
 fn with_fence(cfg: &mut ViaConfig) -> &mut StitchingFence {
-    cfg.pour.as_mut().unwrap().fence.as_mut().unwrap()
+    cfg.pour.fence.as_mut().unwrap()
 }
 
 #[test]
@@ -729,7 +724,7 @@ fn snapped_fence_adds_no_grid_lines() {
     });
     fenced.validate().unwrap();
     let mut bare = fenced.clone();
-    bare.pour.as_mut().unwrap().fence = None;
+    bare.pour.fence = None;
     let (_, _, bare_report) = bare.mesh().unwrap();
     let (scene, _, report) = fenced.mesh().unwrap();
     for axis in Axis3D::ALL {
@@ -805,7 +800,7 @@ fn feed_widths_come_from_the_2d_solver() {
 
     // Coplanar ground pulls the impedance down, so the solved trace is narrower than the
     // formula's, which knows nothing of the pour; build uses the solved width.
-    let poured = ViaConfig { pour: Some(CoplanarPour::default()), ..bare.clone() };
+    let poured = bare.clone().with_poured_feeds();
     let scene = poured.build().unwrap();
     let solved = poured.solved_feed(FeedEnd::Entry).unwrap().unwrap();
     assert!(solved.width_m < 0.95 * formula, "{} vs {formula}", solved.width_m);
@@ -856,7 +851,7 @@ async fn gpu_through_hole_ring_core_impedance_matches_the_2d_solve() {
 }
 
 #[test]
-fn every_preset_is_valid_and_the_fab_friendly_one_drills_only_through() {
+fn every_preset_is_valid_and_drilled_only_through() {
     let presets = ViaConfig::presets();
     let mut names: Vec<_> = presets.iter().map(|(n, _)| *n).collect();
     names.dedup();
@@ -870,19 +865,49 @@ fn every_preset_is_valid_and_the_fab_friendly_one_drills_only_through() {
         );
     }
 
-    let fab = ViaConfig::through_hole_4layer_default();
-    assert_eq!(fab.drill, ViaSpan::Through);
-    let ring = fab.return_vias.as_ref().unwrap();
-    assert_eq!(ring.via.span, ViaSpan::Through);
-    let fence = fab.pour.unwrap().fence.unwrap();
-    assert_eq!(fence.via.span, ViaSpan::Through);
-    let layout = fab.fence_layout().unwrap().unwrap();
-    assert!(layout.vias().count() >= 8, "fence along every trace channel");
+    // Everything a cheap fab can build: through-hole drills, return vias and fence alike.
+    for (name, cfg) in &presets {
+        assert_eq!(cfg.drill, ViaSpan::Through, "{name}");
+        if let Some(ring) = &cfg.return_vias {
+            assert_eq!(ring.via.span, ViaSpan::Through, "{name}");
+        }
+        if let Some(fence) = cfg.fence() {
+            assert_eq!(fence.via.span, ViaSpan::Through, "{name}");
+        }
+    }
+    let by_name = |name: &str| presets.iter().find(|(n, _)| *n == name).unwrap().1.clone();
+
+    // Two layers: each poured layer is the other's ground. One return via either side of a
+    // single via, one beside each barrel of a pair.
+    let two = by_name("2-layer, through-hole");
+    assert_eq!(two.copper_indices().len(), 2);
+    assert_eq!(two.pour_layer_indices(), two.copper_indices());
+    assert_eq!(two.feed(FeedEnd::Entry).unwrap().ref_plane_idx, 2);
+    assert_eq!(two.return_via_positions().len(), 2);
+    assert!(two.fence_layout().unwrap().unwrap().vias().count() >= 8, "fence along every channel");
+    let pair = by_name("2-layer, through-hole, differential");
+    assert!(pair.is_differential());
+    assert_eq!(pair.return_via_positions().len(), 2);
+
+    // The stub is on the 6-layer board, once as drilled and once backdrilled.
+    let stub = by_name("6-layer, through via with stub");
+    let drilled = by_name("6-layer, backdrilled");
+    assert!(stub.stubs()[0].length_m > 1.0e-3);
+    assert!(drilled.stubs()[0].length_m < 0.2e-3);
+    // Stripline to stripline: in and out on inner layers, no pour needed between the planes.
+    let inner = by_name("6-layer, stripline to stripline");
+    assert!(matches!(inner.feed(FeedEnd::Entry).unwrap().line, FeedLine::Stripline { .. }));
+    assert!(matches!(inner.feed(FeedEnd::Exit).unwrap().line, FeedLine::Stripline { .. }));
+    // Neither ground pour nor return vias, then return vias alone.
+    let bare = by_name("4-layer, no return vias");
+    assert!(bare.return_vias.is_none() && bare.pour_layer_indices().is_empty());
+    let ring = by_name("4-layer, return ring without pour");
+    assert!(ring.pour_layer_indices().is_empty() && ring.return_via_positions().len() == 6);
 
     // Picking a preset keeps the cell size.
     let fine = ViaConfig::preset_at_resolution(1, 0.025e-3).unwrap();
     assert_eq!(fine.resolution_m, 0.025e-3);
-    assert_eq!(ViaConfig { resolution_m: fab.resolution_m, ..fine }, fab);
+    assert_eq!(ViaConfig { resolution_m: pair.resolution_m, ..fine }, pair);
 }
 
 #[test]

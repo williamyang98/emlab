@@ -1367,6 +1367,28 @@ fn elliptic_k_ratio(k: f64) -> f64 {
     agm(1.0, k) / agm(1.0, kp)
 }
 
+/// Grounded (conductor-backed) coplanar waveguide of zero thickness: a strip `w_m` wide with
+/// coplanar ground `s_m` from each edge, reaching far out, and a ground plane `h_m` below
+/// through a substrate of `epsilon_r`, air above. Returns `(Z0, ε_eff)` by conformal mapping.
+///
+/// Reference: B. C. Wadell, *Transmission Line Design Handbook* (1991), §3.4.3.
+pub fn grounded_cpw_z0(w_m: f64, s_m: f64, h_m: f64, epsilon_r: f64) -> Result<(f64, f64), String> {
+    if !(w_m > 0.0 && s_m > 0.0 && h_m > 0.0 && epsilon_r >= 1.0) {
+        return Err(format!(
+            "grounded CPW needs positive sizes and εr ≥ 1 (w {w_m}, s {s_m}, h {h_m}, εr {epsilon_r})"
+        ));
+    }
+    let b = w_m + 2.0 * s_m;
+    let k = w_m / b;
+    let k3 = (PI * w_m / (4.0 * h_m)).tanh() / (PI * b / (4.0 * h_m)).tanh();
+    // K(k)/K(k') for the coplanar slots and for the plane below.
+    let (r, r3) = (elliptic_k_ratio(k), elliptic_k_ratio(k3));
+    let x = r3 / r;
+    let e_eff = (1.0 + epsilon_r * x) / (1.0 + x);
+    let z0 = (ETA_0_SI / 2.0) / e_eff.sqrt() / (r + r3);
+    Ok((z0, e_eff))
+}
+
 /// Cohn's exact single-edge fringing capacitance factor `C_f(t / b) / epsilon` for a strip of
 /// thickness `t` centered between ground planes spaced by `b`.
 ///
@@ -1540,6 +1562,20 @@ pub fn coupled_stripline_cohn(
 #[cfg(test)]
 mod diff_coax_tests {
     use super::*;
+
+    #[test]
+    fn grounded_cpw_reduces_to_cpw_far_from_the_plane_and_sits_near_50_ohms_on_2_layers() {
+        // The plane far below: plain CPW, half in the substrate and half in air.
+        let (_, e_eff) = grounded_cpw_z0(0.5e-3, 0.2e-3, 1.0, 4.4).unwrap();
+        assert!((e_eff - 2.7).abs() < 0.01, "{e_eff}");
+        // A 1.6 mm two-layer board: about 1.4 mm with 0.25 mm gaps is 50 ohm.
+        let (z0, _) = grounded_cpw_z0(1.4e-3, 0.25e-3, 1.6e-3, 4.4).unwrap();
+        assert!((45.0..56.0).contains(&z0), "{z0}");
+        // Narrower gaps couple harder to the coplanar ground: lower impedance.
+        let (tight, _) = grounded_cpw_z0(1.4e-3, 0.1e-3, 1.6e-3, 4.4).unwrap();
+        assert!(tight < z0);
+        assert!(grounded_cpw_z0(0.0, 0.1e-3, 1.6e-3, 4.4).is_err());
+    }
 
     #[test]
     fn rods_solve_matches_the_even_ring_and_rises_with_gaps() {

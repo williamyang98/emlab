@@ -192,7 +192,8 @@ impl Via3dDriver {
     /// Creates a new driver initialized with the 0.1 mm 4-layer coaxial via preset, starting
     /// paused in design/preview mode.
     pub fn new(device: wgpu::Device, queue: wgpu::Queue) -> Result<Self, String> {
-        Self::with_config(device, queue, ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]))
+        let first = ViaConfig::preset_at_resolution(0, ViaConfig::SWEEP_M[1]).expect("a preset");
+        Self::with_config(device, queue, first)
     }
 
     pub fn with_config(
@@ -764,12 +765,16 @@ impl Via3dDriver {
                             });
                         if want_diff != was_diff {
                             let res = self.draft_config.resolution_m;
-                            let (mut next, target) = if want_diff {
-                                (ViaConfig::diff_coax_4layer(res), 100.0)
-                            } else {
-                                (ViaConfig::coax_4layer(res), 50.0)
-                            };
                             let old = &self.draft_config;
+                            let mut next = ViaConfig::fab_through_hole(
+                                old.stackup.clone(),
+                                old.entry_layer,
+                                old.exit_layer,
+                                want_diff,
+                                false,
+                                res,
+                            );
+                            let target = if want_diff { 100.0 } else { 50.0 };
                             next.stackup = old.stackup.clone();
                             next.entry_layer = old.entry_layer;
                             next.exit_layer = old.exit_layer;
@@ -1592,7 +1597,8 @@ impl Via3dDriver {
                 cfg.exit_layer + 1
             ),
         ));
-        if let Some(pour) = cfg.pour {
+        if !cfg.pour_layer_indices().is_empty() {
+            let pour = cfg.pour;
             geometry.push((
                 "Ground Pour".to_owned(),
                 // Short enough for the readout column; the gaps are in the pour's settings.
@@ -1916,7 +1922,7 @@ mod tests {
         let mut driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
         // A target no other test asks for, so nothing is cached yet.
         driver.draft_config.trace_width = TraceWidth::AutoTargetOhms(47.0);
-        driver.draft_config.pour = Some(crate::CoplanarPour::default());
+        driver.draft_config = driver.draft_config.clone().with_poured_feeds();
         assert!(driver.draft_config.solved_feed(FeedEnd::Entry).is_none());
 
         let mut h = Harness::builder()
@@ -1961,7 +1967,9 @@ mod tests {
         use visualiser_ui::ui::theme;
 
         let ctx = get_test_context().await;
-        let driver = Via3dDriver::new(ctx.device.clone(), ctx.queue.clone()).unwrap();
+        // The single via with its buried ring, whose settings fit the window.
+        let config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
+        let driver = Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config).unwrap();
 
         let mut h = Harness::builder()
             .with_size([1280.0, 800.0])

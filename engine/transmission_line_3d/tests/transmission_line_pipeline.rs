@@ -60,7 +60,7 @@ fn config_validation_rejects_invalid_stackups_topologies_and_guards() {
     bad.signal_layer_index = 99;
     assert!(bad.validate().is_err());
 
-    // signal_layer_index pointing to a dielectric layer instead of CopperRole::Signal
+    // signal_layer_index pointing to a dielectric layer instead of a signal layer
     let mut bad_idx = TransmissionLineConfig::microstrip_50ohm_fr4();
     bad_idx.signal_layer_index = 1;
     assert!(bad_idx.validate().is_err());

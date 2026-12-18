@@ -6,7 +6,7 @@ use electrostatic_2d::{
     Aabb2d, Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Mesher2d,
     Shape2d,
 };
-use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
+use pcb_stackup::{DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 
 /// Copper conductivity used for barrel DC resistance ($\mathrm{S/m}$, annealed copper at 20 °C).
 pub const COPPER_SIGMA_S_M: f64 = 5.96e7;
@@ -51,9 +51,9 @@ impl InductanceModel {
 
 /// Via pad and antipad geometry attached to one copper layer in [`PcbStackup`].
 ///
-/// - On [`CopperRole::Signal`] layers: `pad_diameter_m` is `Some(dp)` (functional via pad) and
+/// - On signal layers: `pad_diameter_m` is `Some(dp)` (functional via pad) and
 ///   `antipad_diameter_m` is unused.
-/// - On [`CopperRole::Plane`] (Ground) layers: `antipad_diameter_m` defines the circular cutout
+/// - On solid plane (Ground) layers: `antipad_diameter_m` defines the circular cutout
 ///   around the barrel, and `pad_diameter_m` is an optional non-functional inner pad (`Some(dp)`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ViaCopperSpec {
@@ -327,10 +327,7 @@ impl SingleEndedVia2dConfig {
             }
             let spec = self.copper_specs[ord];
             match layer.kind {
-                StackupLayerKind::Copper {
-                    role: CopperRole::Signal,
-                    ..
-                } => {
+                StackupLayerKind::Copper { content, .. } if content.has_signal() => {
                     let dp = spec.pad_diameter_m.ok_or_else(|| {
                         format!("signal layer L{layer_idx} requires a via pad diameter")
                     })?;
@@ -342,10 +339,7 @@ impl SingleEndedVia2dConfig {
                     }
                     max_feature_r = max_feature_r.max(0.5 * dp);
                 }
-                StackupLayerKind::Copper {
-                    role: CopperRole::Plane,
-                    ..
-                } => {
+                StackupLayerKind::Copper { .. } => {
                     has_plane = true;
                     let min_clear = if let Some(dp) = spec.pad_diameter_m {
                         if !dp.is_finite() || dp < self.barrel_diameter_m {

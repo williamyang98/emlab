@@ -7,6 +7,6 @@ pub mod model;
 pub mod ui;
 
 pub use model::{
-    COPPER_CONDUCTIVITY_S_M, CopperRole, CopperUnit, CopperWeight, DielectricKind,
+    COPPER_CONDUCTIVITY_S_M, CopperContent, CopperUnit, CopperWeight, DielectricKind,
     DielectricPreset, DielectricSummary, LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };

@@ -261,9 +261,8 @@ def test_via_topology_and_trace_fields() -> None:
 
 
 def test_via_analytics_and_path() -> None:
-    presets = dict(ViaConfig.presets())
-    via = presets["Buried return ring (validation)"]
-    bare, pair = presets["No return vias"], presets["Differential pair"]
+    via = ViaConfig.coax_4layer()
+    bare, pair = ViaConfig.unstitched_4layer(), ViaConfig.diff_coax_4layer()
     feed, core = via.feed_analytics(), via.core_analytics()
     assert isinstance(feed, MicrostripAnalytics) and feed.z0_ohms == pytest.approx(50.0, rel=0.02)
     assert isinstance(core, CoaxAnalytics) and (core.eps_eff, bare.core_analytics()) == (4.4, None)
@@ -281,7 +280,10 @@ def test_via_analytics_and_path() -> None:
 
 def test_via_layers_drill_and_stubs() -> None:
     presets = dict(ViaConfig.presets())
-    assert list(presets)[:2] == ["Buried return ring (validation)", "Through-hole, poured and fenced"]
+    assert list(presets)[:2] == ["2-layer, through-hole", "2-layer, through-hole, differential"]
+    two = presets["2-layer, through-hole"]
+    assert [layer.kind for layer in two.stackup.layers][::2] == ["poured_signal", "poured_signal"]
+    assert all(c.drill is None for c in presets.values()), "every preset drills through"
     stub = ViaConfig.stub_6layer()
     assert (stub.entry_layer, stub.exit_layer, stub.drill, stub.via_kind) == (0, 2, None, "through")
     [long] = stub.stubs()

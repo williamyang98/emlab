@@ -119,8 +119,10 @@ pub fn part_color(part: &Part) -> [u8; 4] {
 pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
     let b = &preview.bounds;
     let centre = 0.5 * (b.min + b.max);
-    let radius = (0.5 * (b.max - b.min).magnitude()).max(1e-9);
     let sheet = SHEET_SHARE * (b.max.z - b.min.z).max(1e-9);
+    // Fit what is drawn: a sheet on the board's face is half its drawn thickness proud of it.
+    let drawn = (b.max - b.min) + Vector3::new(0.0, 0.0, sheet);
+    let radius = (0.5 * drawn.magnitude()).max(1e-9);
     let mut mesh = CpuMesh {
         vertices: Vec::new(),
         indices: Vec::new(),

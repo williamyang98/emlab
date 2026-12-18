@@ -81,7 +81,7 @@ pub fn via_top_diagram_ui(
     // with a small margin. The traces are cut off at the edge.
     let max_y_m = 1.08 * (half_p_m + radial_m);
     // Far enough out to show the nearest fence vias too.
-    let fence_m = config.pour.and_then(|p| p.fence).map_or(0.0, |f| {
+    let fence_m = config.fence().map_or(0.0, |f| {
         let (vx, yc) = config.via_centre();
         let s = f.via.half_width_m();
         config
@@ -176,7 +176,9 @@ pub fn via_top_diagram_ui(
     let x_elbow_out = (center.x + dogbone_px).min(board_box.right() - 8.0);
 
     // Ground pour on the entry layer, with its channel along the traces and the pad clearance.
-    if let Some(pour) = config.pour {
+    let entry_poured = config.entry_signal_idx().is_some_and(|i| config.pour_layer_indices().contains(&i));
+    if entry_poured {
+        let pour = config.pour;
         // Cleared copper shows the dielectric below, as the antipads do.
         let flood = core_fill;
         let g_px = ((pour.trace_gap_m * px_per_m) as f32).max(2.0);
@@ -291,7 +293,7 @@ pub fn via_top_diagram_ui(
     }
 
     // Stitching fence, where it would go before snapping to the grid.
-    if let Some(fence) = config.pour.and_then(|p| p.fence) {
+    if let Some(fence) = config.fence() {
         let (vx, yc) = config.via_centre();
         let s_px = ((fence.via.half_width_m() * px_per_m) as f32).max(1.5);
         for (x, y) in config.fence_positions() {
@@ -822,7 +824,8 @@ pub fn via_side_diagram_ui(
     }
 
     // Ground pour on the signal layers, beside the via where the cut crosses it.
-    if let Some(pour) = config.pour {
+    {
+        let pour = config.pour;
         let clear_px = (((0.5 * config.pad_diameter_m + pour.pad_gap_m) * px_per_m) as f32)
             .max(pad_r_px + 2.0);
         for idx in config.pour_layer_indices() {

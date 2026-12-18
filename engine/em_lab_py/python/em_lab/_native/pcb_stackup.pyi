@@ -23,6 +23,9 @@ class StackupLayer:
     def plane(name: str, thickness_m: float, conductivity_s_m: float = ...) -> StackupLayer:
         """A solid reference plane."""
     @staticmethod
+    def poured_signal(name: str, thickness_m: float, conductivity_s_m: float = ...) -> StackupLayer:
+        """Copper carrying traces with ground poured round them: ground for the layers beside it too."""
+    @staticmethod
     def dielectric(
         name: str,
         thickness_m: float,
@@ -33,8 +36,8 @@ class StackupLayer:
         """A dielectric of `material` (by default, `name`). A solder mask can only be the top or
         bottom layer, and is draped over the copper next to it."""
     @property
-    def kind(self) -> Literal["signal", "plane", "dielectric", "solder_mask"]:
-        """`'signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`."""
+    def kind(self) -> Literal["signal", "poured_signal", "plane", "dielectric", "solder_mask"]:
+        """`'signal'`, `'poured_signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`."""
     @property
     def name(self) -> str: ...
     @property

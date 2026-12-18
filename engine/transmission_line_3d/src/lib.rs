@@ -23,7 +23,7 @@ pub use config::{
     SignalTopology, StackZLevels, TransmissionLineConfig,
 };
 pub use pcb_stackup::{
-    CopperRole, CopperUnit, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary,
+    CopperContent, CopperUnit, CopperWeight, DielectricKind, DielectricPreset, DielectricSummary,
     LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 pub use results::{

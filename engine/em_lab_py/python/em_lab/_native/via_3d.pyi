@@ -172,19 +172,17 @@ class CoplanarPour:
         *,
         trace_gap_m: float = ...,
         pad_gap_m: float = ...,
-        all_signal_layers: bool = ...,
         fence: StitchingFence | None = ...,
     ) -> CoplanarPour:
         """`trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour,
-        and `pad_gap_m` from a pad's. Only the entry and exit layers are poured unless
-        `all_signal_layers`. `fence` stitches it to the planes; without one, only return vias
-        that reach the poured layers tie it down."""
+        and `pad_gap_m` from a pad's, on the layers the stackup pours (`StackupLayer.poured_signal`,
+        or `ViaConfig.with_poured_feeds()`). `fence` stitches it to the other ground; without one,
+        only return vias that reach the poured layers tie it down."""
     def replace(
         self,
         *,
         trace_gap_m: float = ...,
         pad_gap_m: float = ...,
-        all_signal_layers: bool = ...,
         fence: StitchingFence | None = ...,
     ) -> CoplanarPour:
         """A copy with the given fields changed."""
@@ -192,8 +190,6 @@ class CoplanarPour:
     def trace_gap_m(self) -> float: ...
     @property
     def pad_gap_m(self) -> float: ...
-    @property
-    def all_signal_layers(self) -> bool: ...
     @property
     def fence(self) -> StitchingFence | None: ...
     def __eq__(self, other: object, /) -> bool: ...
@@ -267,7 +263,7 @@ class ViaConfig:
         backdrill_top: Backdrill | None = ...,
         backdrill_bottom: Backdrill | None = ...,
         non_functional_pads: bool = ...,
-        pour: CoplanarPour | None = ...,
+        pour: CoplanarPour = ...,
         return_vias: ReturnViaRing | None = ...,
         port_ohms: float = ...,
         trace_width_m: float = ...,
@@ -293,8 +289,8 @@ class ViaConfig:
           the top. `drill` is `None` for a through hole, or the `(top, bottom)` copper layers the
           barrel joins; barrel past a feed layer is a stub (see `stubs`), which
           `backdrill_top` and `backdrill_bottom` drill out from that face.
-        - `pour` floods the signal layers with ground copper, and `return_vias` rings the barrel
-          with ground vias.
+        - `pour` sets the clearances and fence of the ground copper on the layers the stackup
+          pours (see `with_poured_feeds`), and `return_vias` rings the barrel with ground vias.
         - `resolution_m` is the cell size around the via. The default of 0.05 mm puts 8 cells
           across the default barrel; 0.1 mm is much faster and still within about 10%.
         - `duration_s` has to be long enough for the reflections to die down: see
@@ -316,7 +312,7 @@ class ViaConfig:
         backdrill_top: Backdrill | None = ...,
         backdrill_bottom: Backdrill | None = ...,
         non_functional_pads: bool = ...,
-        pour: CoplanarPour | None = ...,
+        pour: CoplanarPour = ...,
         return_vias: ReturnViaRing | None = ...,
         port_ohms: float = ...,
         trace_width_m: float = ...,
@@ -396,7 +392,12 @@ class ViaConfig:
     def non_functional_pads(self) -> bool:
         """Whether the barrel keeps pads on the signal layers it crosses without connecting."""
     @property
-    def pour(self) -> CoplanarPour | None: ...
+    def pour(self) -> CoplanarPour:
+        """The pour's clearances and fence, used on the layers the stackup pours."""
+    def with_poured_feeds(self) -> ViaConfig:
+        """A copy with ground poured round the traces on the entry and exit layers."""
+    def with_poured_signal_layers(self) -> ViaConfig:
+        """A copy with ground poured round the traces on every signal layer."""
     @property
     def return_vias(self) -> ReturnViaRing | None: ...
     @property

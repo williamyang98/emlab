@@ -215,23 +215,60 @@ impl CopperWeight {
     }
 }
 
-/// Functional role of a copper layer in a PCB stackup.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CopperRole {
-    /// Carries signal traces (and optional coplanar guard/ground pours).
-    Signal,
-    /// Solid reference plane (GND / PWR).
-    Plane,
-}
+/// What a copper layer carries, as bits: signal traces, ground, or both (traces with ground
+/// poured round them). Ground alone is a solid reference plane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct CopperContent(u8);
 
-impl CopperRole {
-    pub const ALL: [Self; 2] = [Self::Signal, Self::Plane];
+impl CopperContent {
+    /// Signal traces.
+    pub const SIGNAL: Self = Self(1 << 0);
+    /// Ground (or another reference): a solid plane on its own, a pour beside traces.
+    pub const GROUND: Self = Self(1 << 1);
+    /// Signal traces with ground poured round them.
+    pub const SIGNAL_AND_GROUND: Self = Self(Self::SIGNAL.0 | Self::GROUND.0);
+    /// What a copper layer can carry, as the editor offers it.
+    pub const ALL: [Self; 3] = [Self::SIGNAL, Self::GROUND, Self::SIGNAL_AND_GROUND];
+
+    pub const fn bits(self) -> u8 {
+        self.0
+    }
+
+    /// `None` unless `bits` is one of [`Self::ALL`].
+    pub fn from_bits(bits: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.0 == bits)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn has_signal(self) -> bool {
+        self.contains(Self::SIGNAL)
+    }
+
+    pub const fn has_ground(self) -> bool {
+        self.contains(Self::GROUND)
+    }
+
+    /// Ground alone: a solid plane.
+    pub const fn is_plane(self) -> bool {
+        self.0 == Self::GROUND.0
+    }
 
     pub fn label(self) -> &'static str {
-        match self {
-            Self::Signal => "Signal",
-            Self::Plane => "Ground",
+        match self.0 {
+            1 => "Signal",
+            2 => "Ground",
+            _ => "Signal + ground",
         }
+    }
+}
+
+impl std::ops::BitOr for CopperContent {
+    type Output = Self;
+    fn bitor(self, other: Self) -> Self {
+        Self(self.0 | other.0)
     }
 }
 
@@ -260,7 +297,7 @@ impl DielectricKind {
 #[derive(Clone, Debug, PartialEq)]
 pub enum StackupLayerKind {
     Copper {
-        role: CopperRole,
+        content: CopperContent,
         conductivity_s_m: f32,
     },
     Dielectric {
@@ -285,7 +322,7 @@ impl StackupLayer {
             name: name.into(),
             thickness_m,
             kind: StackupLayerKind::Copper {
-                role: CopperRole::Signal,
+                content: CopperContent::SIGNAL,
                 conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
             },
         }
@@ -296,7 +333,19 @@ impl StackupLayer {
             name: name.into(),
             thickness_m,
             kind: StackupLayerKind::Copper {
-                role: CopperRole::Plane,
+                content: CopperContent::GROUND,
+                conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
+            },
+        }
+    }
+
+    /// A signal layer with ground poured round its traces.
+    pub fn poured_signal(name: impl Into<String>, thickness_m: f64) -> Self {
+        Self {
+            name: name.into(),
+            thickness_m,
+            kind: StackupLayerKind::Copper {
+                content: CopperContent::SIGNAL_AND_GROUND,
                 conductivity_s_m: COPPER_CONDUCTIVITY_S_M,
             },
         }
@@ -324,24 +373,32 @@ impl StackupLayer {
         matches!(self.kind, StackupLayerKind::Copper { .. })
     }
 
-    pub fn is_signal(&self) -> bool {
-        matches!(
-            self.kind,
-            StackupLayerKind::Copper {
-                role: CopperRole::Signal,
-                ..
-            }
-        )
+    /// What it carries, if it is copper.
+    pub fn copper_content(&self) -> Option<CopperContent> {
+        match self.kind {
+            StackupLayerKind::Copper { content, .. } => Some(content),
+            StackupLayerKind::Dielectric { .. } => None,
+        }
     }
 
+    /// Copper that carries signal traces (poured round with ground or not).
+    pub fn is_signal(&self) -> bool {
+        self.copper_content().is_some_and(CopperContent::has_signal)
+    }
+
+    /// A solid reference plane: ground and no traces.
     pub fn is_plane(&self) -> bool {
-        matches!(
-            self.kind,
-            StackupLayerKind::Copper {
-                role: CopperRole::Plane,
-                ..
-            }
-        )
+        self.copper_content().is_some_and(CopperContent::is_plane)
+    }
+
+    /// Copper that carries ground: a plane, or a signal layer poured with it.
+    pub fn is_ground(&self) -> bool {
+        self.copper_content().is_some_and(CopperContent::has_ground)
+    }
+
+    /// A signal layer with ground poured round its traces.
+    pub fn is_poured_signal(&self) -> bool {
+        self.copper_content() == Some(CopperContent::SIGNAL_AND_GROUND)
     }
 
     pub fn is_dielectric(&self) -> bool {
@@ -528,7 +585,7 @@ impl PcbStackup {
             .fold(1.0f32, f32::max)
     }
 
-    /// Indices of all copper layers with [`CopperRole::Signal`].
+    /// Indices of all copper layers that carry signal traces.
     pub fn signal_layer_indices(&self) -> Vec<usize> {
         self.layers
             .iter()
@@ -537,7 +594,7 @@ impl PcbStackup {
             .collect()
     }
 
-    /// Indices of all copper layers with [`CopperRole::Plane`].
+    /// Indices of all solid planes.
     pub fn plane_layer_indices(&self) -> Vec<usize> {
         self.layers
             .iter()
@@ -610,6 +667,25 @@ impl PcbStackup {
     /// Nearest reference plane **above** `layer_idx` (lower index in top-to-bottom order).
     pub fn nearest_plane_above(&self, layer_idx: usize) -> Option<usize> {
         (0..layer_idx).rev().find(|&i| self.layers[i].is_plane())
+    }
+
+    /// Indices of all copper carrying ground: planes, and signal layers poured with it.
+    pub fn ground_layer_indices(&self) -> Vec<usize> {
+        self.layers
+            .iter()
+            .enumerate()
+            .filter_map(|(i, l)| l.is_ground().then_some(i))
+            .collect()
+    }
+
+    /// Nearest copper carrying ground (a plane or a poured signal layer) **below** `layer_idx`.
+    pub fn nearest_ground_below(&self, layer_idx: usize) -> Option<usize> {
+        ((layer_idx + 1)..self.layers.len()).find(|&i| self.layers[i].is_ground())
+    }
+
+    /// Nearest copper carrying ground (a plane or a poured signal layer) **above** `layer_idx`.
+    pub fn nearest_ground_above(&self, layer_idx: usize) -> Option<usize> {
+        (0..layer_idx).rev().find(|&i| self.layers[i].is_ground())
     }
 
     /// Summarises all dielectric layers strictly between `idx_top` and `idx_bot` (`idx_top < idx_bot`).
@@ -850,7 +926,7 @@ impl PcbStackup {
         }
     }
 
-    /// Ensures `active_signal` (when `Some`) points to an actual [`CopperRole::Signal`] layer,
+    /// Ensures `active_signal` (when `Some`) points to an actual signal layer,
     /// retargeting to the first available signal layer if it drifted (e.g. after changing a layer
     /// from `Signal` to `Ground` or inserting a `Signal` layer).
     pub fn reconcile_active_signal(&self, active_signal: &mut Option<usize>) {
@@ -862,28 +938,29 @@ impl PcbStackup {
         }
     }
 
-    /// Changes the [`CopperRole`] of copper layer `idx`, reconciling `active_signal`.
-    /// Returns `true` if the layer was a copper layer and its role changed.
-    pub fn set_copper_role(
+    /// Changes what copper layer `idx` carries, reconciling `active_signal`.
+    /// Returns `true` if the layer was a copper layer and its content changed.
+    pub fn set_copper_content(
         &mut self,
         idx: usize,
-        new_role: CopperRole,
+        new_content: CopperContent,
         active_signal: &mut Option<usize>,
     ) -> bool {
         let Some(layer) = self.layers.get_mut(idx) else {
             return false;
         };
-        let StackupLayerKind::Copper { role, .. } = &mut layer.kind else {
+        let StackupLayerKind::Copper { content, .. } = &mut layer.kind else {
             return false;
         };
-        if *role == new_role {
+        if *content == new_content {
             return false;
         }
-        *role = new_role;
-        layer.name = match new_role {
-            CopperRole::Signal => "Signal".to_owned(),
-            CopperRole::Plane => "GND Plane".to_owned(),
-        };
+        // Pouring ground round a signal layer's traces, or clearing it, keeps its name.
+        let renamed = content.has_signal() != new_content.has_signal();
+        *content = new_content;
+        if renamed {
+            layer.name = if new_content.has_signal() { "Signal" } else { "GND Plane" }.to_owned();
+        }
         if layer.thickness_m > 0.5e-3 {
             layer.thickness_m = 0.035e-3;
         }
@@ -1231,7 +1308,7 @@ mod tests {
         let mut active_sig = Some(0usize);
 
         // User changes L0 from Signal to Ground
-        assert!(s.set_copper_role(0, CopperRole::Plane, &mut active_sig));
+        assert!(s.set_copper_content(0, CopperContent::GROUND, &mut active_sig));
         assert!(s.validate().is_ok());
 
         // User selects L1 (Dielectric) and clicks "+ Signal" -> inserts at index 2,
@@ -1314,12 +1391,8 @@ mod tests {
             let idx = (next_u32() as usize) % len.max(1);
             match next_u32() % 9 {
                 0 => {
-                    let role = if next_u32().is_multiple_of(2) {
-                        CopperRole::Signal
-                    } else {
-                        CopperRole::Plane
-                    };
-                    s.set_copper_role(idx, role, &mut active_sig);
+                    let content = CopperContent::ALL[next_u32() as usize % CopperContent::ALL.len()];
+                    s.set_copper_content(idx, content, &mut active_sig);
                 }
                 1 => {
                     let kind = if next_u32().is_multiple_of(2) {

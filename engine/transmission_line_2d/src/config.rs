@@ -5,7 +5,7 @@
 use electrostatic_2d::{
     Axis2d, ContinuousScene2d, DiscreteScene2d, Material2d, MeshReport2d, Mesher2d, Shape2d,
 };
-use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayerKind};
+use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayerKind};
 use rf_math::{
     LineAnalytics, coupled_microstrip_kirschning_jensen, coupled_stripline_cohn,
     microstrip_hammerstad_jensen, stripline_cohn,
@@ -356,7 +356,7 @@ impl TransmissionLine2dConfig {
         {
             self.signal_layer_index = upper;
             let mut signal = Some(upper);
-            self.stackup.set_copper_role(lower, CopperRole::Plane, &mut signal);
+            self.stackup.set_copper_content(lower, CopperContent::GROUND, &mut signal);
         }
     }
 

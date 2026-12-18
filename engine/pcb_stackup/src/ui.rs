@@ -9,7 +9,7 @@ use egui::{Align2, Color32, FontId, Pos2, Rect, Sense, Shape, Stroke, StrokeKind
 use egui_material_icons::{MaterialIcon, icons};
 
 use crate::model::{
-    CopperRole, CopperWeight, DielectricKind, DielectricPreset,
+    CopperContent, CopperWeight, DielectricKind, DielectricPreset,
     LengthUnit, PcbStackup, StackupLayer, StackupLayerKind,
 };
 
@@ -196,6 +196,8 @@ pub struct StackupTableResponse {
 enum CompactLayerType {
     SolderMask,
     Signal,
+    /// Signal traces with ground poured round them.
+    PouredSignal,
     Dielectric,
     Plane,
 }
@@ -203,10 +205,15 @@ enum CompactLayerType {
 impl CompactLayerType {
     fn from_kind(kind: &StackupLayerKind) -> Self {
         match kind {
-            StackupLayerKind::Copper { role, .. } => match role {
-                CopperRole::Signal => Self::Signal,
-                CopperRole::Plane => Self::Plane,
-            },
+            StackupLayerKind::Copper { content, .. } => {
+                if content.is_plane() {
+                    Self::Plane
+                } else if content.has_ground() {
+                    Self::PouredSignal
+                } else {
+                    Self::Signal
+                }
+            }
             StackupLayerKind::Dielectric { kind, .. } => match kind {
                 DielectricKind::SolderMask => Self::SolderMask,
                 DielectricKind::Dielectric => Self::Dielectric,
@@ -218,6 +225,7 @@ impl CompactLayerType {
         match self {
             Self::SolderMask => "Solder Mask",
             Self::Signal => "Signal",
+            Self::PouredSignal => "Sig + GND",
             Self::Dielectric => "Dielectric",
             Self::Plane => "Ground",
         }
@@ -232,8 +240,11 @@ impl CompactLayerType {
         match self {
             Self::SolderMask => stackup.set_dielectric_kind(idx, DielectricKind::SolderMask),
             Self::Dielectric => stackup.set_dielectric_kind(idx, DielectricKind::Dielectric),
-            Self::Signal => stackup.set_copper_role(idx, CopperRole::Signal, tracked_sig),
-            Self::Plane => stackup.set_copper_role(idx, CopperRole::Plane, tracked_sig),
+            Self::Signal => stackup.set_copper_content(idx, CopperContent::SIGNAL, tracked_sig),
+            Self::PouredSignal => {
+                stackup.set_copper_content(idx, CopperContent::SIGNAL_AND_GROUND, tracked_sig)
+            }
+            Self::Plane => stackup.set_copper_content(idx, CopperContent::GROUND, tracked_sig),
         }
     }
 }
@@ -331,7 +342,7 @@ fn layer_list_ui(
                     if broadside.is_some() {
                         &[]
                     } else {
-                        &[CompactLayerType::Signal, CompactLayerType::Plane]
+                        &[CompactLayerType::Signal, CompactLayerType::PouredSignal, CompactLayerType::Plane]
                     }
                 } else if is_surface {
                     &[CompactLayerType::Dielectric, CompactLayerType::SolderMask]
@@ -720,13 +731,13 @@ pub fn stackup_table_ui(
 
                 ui.horizontal_wrapped(|ui| {
                     match &mut layer.kind {
-                        StackupLayerKind::Copper { role, .. } => {
+                        StackupLayerKind::Copper { content, .. } => {
                             egui::ComboBox::from_id_salt(("pcb_stackup_role", idx))
                                 .width(84.0)
-                                .selected_text(role.label())
+                                .selected_text(content.label())
                                 .show_ui(ui, |ui| {
-                                    for &r in &CopperRole::ALL {
-                                        if ui.selectable_value(role, r, r.label()).changed() {
+                                    for &c in &CopperContent::ALL {
+                                        if ui.selectable_value(content, c, c.label()).changed() {
                                             resp.changed = true;
                                             *selected_layer = Some(idx);
                                         }
@@ -922,10 +933,10 @@ pub fn stackup_diagram_ui(
             ui.strong(format!("L{idx}: {}", layer.name));
             match &layer.kind {
                 StackupLayerKind::Copper {
-                    role,
+                    content,
                     conductivity_s_m,
                 } => {
-                    ui.label(format!("Copper ({})", role.label()));
+                    ui.label(format!("Copper ({})", content.label()));
                     if layer.thickness_m == 0.0 {
                         ui.label("Thickness: 0 (2D PEC sheet)");
                     } else {
@@ -1051,10 +1062,9 @@ pub fn paint_stackup_diagram(
                 26.0
             } else {
                 match l.kind {
-                    StackupLayerKind::Copper { role, .. } => match role {
-                        CopperRole::Signal => 34.0,
-                        CopperRole::Plane => 16.0,
-                    },
+                    StackupLayerKind::Copper { content, .. } => {
+                        if content.is_plane() { 16.0 } else { 34.0 }
+                    }
                     StackupLayerKind::Dielectric { kind, .. } => {
                         let base = ((l.thickness_m * 1e3) as f32).max(0.05);
                         if kind == DielectricKind::SolderMask {
@@ -1187,8 +1197,8 @@ pub fn paint_stackup_diagram(
                     );
                 }
             }
-            StackupLayerKind::Copper { role, .. } => match role {
-                CopperRole::Plane => {
+            StackupLayerKind::Copper { content, .. } => match content.is_plane() {
+                true => {
                     painter.rect_filled(*rect, 0.0, cu_fill);
                     painter.rect_stroke(
                         *rect,
@@ -1204,7 +1214,7 @@ pub fn paint_stackup_diagram(
                         StrokeKind::Inside,
                     );
                 }
-                CopperRole::Signal => {
+                false => {
                     // If a SolderMask sits directly adjacent (above or below) this signal layer,
                     // coat the board and every trace and guard with it.
                     let copper = || {
@@ -1859,11 +1869,9 @@ fn layer_swatch_color(
 ) -> Color32 {
     let pal = PcbMaterialPalette::of(dark);
     match kind {
-        StackupLayerKind::Copper { role, .. } => match role {
-            CopperRole::Signal if is_active_sig => pal.copper_signal,
-            CopperRole::Signal => pal.copper_signal.gamma_multiply(0.88),
-            CopperRole::Plane => pal.copper_plane,
-        },
+        StackupLayerKind::Copper { content, .. } if content.is_plane() => pal.copper_plane,
+        StackupLayerKind::Copper { .. } if is_active_sig => pal.copper_signal,
+        StackupLayerKind::Copper { .. } => pal.copper_signal.gamma_multiply(0.88),
         StackupLayerKind::Dielectric { kind, .. } => dielectric_stripe_fill(*kind, stripe_idx, dark),
     }
 }

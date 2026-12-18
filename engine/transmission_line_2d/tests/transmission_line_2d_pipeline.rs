@@ -4,7 +4,7 @@ use std::sync::{
 };
 
 use electrostatic_2d::{ContinuousScene2d, CsgOp2d, Shape2d};
-use pcb_stackup::{CopperRole, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
+use pcb_stackup::{CopperContent, DielectricKind, PcbStackup, StackupLayer, StackupLayerKind};
 use rf_math::LineAnalytics;
 use transmission_line_2d::{
     Broadside2d, CoplanarGuard2d, SignalTopology2d, TraceEtch, TransmissionLine2dConfig, run_sync,
@@ -219,7 +219,7 @@ fn rejects_invalid_signal_layer_index_and_missing_reference_plane() {
     // 4. Signal layer with no reference Ground plane below it must be rejected
     let mut no_gnd = TransmissionLine2dConfig::default();
     let mut active = Some(no_gnd.signal_layer_index);
-    no_gnd.stackup.set_copper_role(2, CopperRole::Signal, &mut active);
+    no_gnd.stackup.set_copper_content(2, CopperContent::SIGNAL, &mut active);
     assert!(no_gnd.validate().is_err());
     assert!(no_gnd.build().is_err());
 }
@@ -260,7 +260,7 @@ fn microstrip_edited_into_stripline_matches_stripline_preset_scene() {
     // 5-layer stripline (L0 Ground, L1 Dielectric, L2 Signal, L3 Dielectric, L4 Ground).
     let mut edited = TransmissionLine2dConfig::default();
     let mut active_sig = Some(edited.signal_layer_index);
-    assert!(edited.stackup.set_copper_role(0, CopperRole::Plane, &mut active_sig));
+    assert!(edited.stackup.set_copper_content(0, CopperContent::GROUND, &mut active_sig));
     edited.stackup.insert_copper_safely(
         2,
         StackupLayer::signal("Signal", 0.035e-3),

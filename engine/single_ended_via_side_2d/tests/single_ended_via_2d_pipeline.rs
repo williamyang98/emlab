@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use pcb_stackup::{CopperRole, StackupLayer, StackupLayerKind};
+use pcb_stackup::{CopperContent, StackupLayer, StackupLayerKind};
 use single_ended_via_side_2d::{
     InductanceModel, SingleEndedVia2dConfig, run_sync,
 };
@@ -119,7 +119,7 @@ fn via_rejects_invalid_stackup_and_preserves_scene_geometry() {
     // Negative validation: no Ground plane -> rejected
     let mut no_plane = SingleEndedVia2dConfig::standard_3layer_fr4();
     let mut active = None;
-    no_plane.stackup.set_copper_role(3, CopperRole::Signal, &mut active);
+    no_plane.stackup.set_copper_content(3, CopperContent::SIGNAL, &mut active);
     assert!(no_plane.validate().is_err());
 
     // Negative validation: antipad <= pad -> rejected

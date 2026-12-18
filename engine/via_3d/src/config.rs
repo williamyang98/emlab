@@ -13,13 +13,14 @@ use ec_fdtd_3d::{
 };
 use gpu_common::primitives::{Axis3D, HasAxis3D};
 use pcb_stackup::{
-    DielectricKind, DielectricSummary, PcbStackup, StackupLayer, StackupLayerKind,
+    CopperContent, DielectricKind, DielectricSummary, PcbStackup, StackupLayer, StackupLayerKind,
 };
 use rf_math::{
     C0_SI, CoupledMicrostripAnalytics, DiffCoaxAnalytics, MicrostripAnalytics, coax_cage_impedance,
     coax_rods_impedance_2d, coupled_microstrip_kirschning_jensen,
     coupled_microstrip_width_for_zdiff, coupled_stripline_cohn, diff_coax_cage_impedance_2d,
-    microstrip_hammerstad_jensen, stripline_cohn, TdrSection, microstrip_width_for_z0,
+    grounded_cpw_z0, microstrip_hammerstad_jensen, stripline_cohn, TdrSection,
+    microstrip_width_for_z0,
 };
 
 /// Cells per wavelength at the pulse's highest frequency, away from the conductors.
@@ -82,9 +83,7 @@ pub struct CoplanarPour {
     pub trace_gap_m: f64,
     /// Clearance from a pad's edge to the pour (metres).
     pub pad_gap_m: f64,
-    /// Pour every signal layer, not only the entry and exit layers.
-    pub all_signal_layers: bool,
-    /// Ground vias along the pour's edges beside the traces, tying it to the planes.
+    /// Ground vias along the pour's edges beside the traces, tying it to the other ground.
     pub fence: Option<StitchingFence>,
 }
 
@@ -93,7 +92,6 @@ impl Default for CoplanarPour {
         Self {
             trace_gap_m: 0.25e-3,
             pad_gap_m: 0.25e-3,
-            all_signal_layers: false,
             fence: None,
         }
     }
@@ -599,7 +597,7 @@ pub struct ViaConfig {
     pub non_functional_pads: bool,
     /// Ground pour on the signal layers, cleared around the traces and pads. It is not tied to
     /// the planes yet, and an auto trace width does not account for it.
-    pub pour: Option<CoplanarPour>,
+    pub pour: CoplanarPour,
 
     /// Radius of the signal via barrel (metres).
     pub barrel_radius_m: f64,
@@ -660,7 +658,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
-            pour: None,
+            pour: CoplanarPour::default(),
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.8e-3,
             pad_thickness_m: 0.05e-3,
@@ -701,13 +699,32 @@ impl ViaConfig {
     /// layers, and an RF fence (λ/20 at 10 GHz) of square vias tying the pour to the planes.
     pub fn through_hole_4layer(resolution_m: f64) -> Self {
         Self {
-            pour: Some(CoplanarPour {
+            pour: CoplanarPour {
                 fence: Some(StitchingFence::default()),
                 ..CoplanarPour::default()
-            }),
+            },
             return_vias: Some(ReturnViaRing::default()),
             ..Self::coax_4layer(resolution_m)
         }
+        .with_poured_feeds()
+    }
+
+    /// The same design with ground poured round the traces on every signal layer.
+    pub fn with_poured_signal_layers(mut self) -> Self {
+        let mut active = None;
+        for idx in self.stackup.signal_layer_indices() {
+            self.stackup.set_copper_content(idx, CopperContent::SIGNAL_AND_GROUND, &mut active);
+        }
+        self
+    }
+
+    /// The same design with ground poured round the traces on the entry and exit layers.
+    pub fn with_poured_feeds(mut self) -> Self {
+        let mut active = None;
+        for idx in [self.entry_signal_idx(), self.exit_signal_idx()].into_iter().flatten() {
+            self.stackup.set_copper_content(idx, CopperContent::SIGNAL_AND_GROUND, &mut active);
+        }
+        self
     }
 
     /// [`Self::through_hole_4layer`] at 0.05 mm resolution.
@@ -715,16 +732,165 @@ impl ViaConfig {
         Self::through_hole_4layer(Self::SWEEP_M[2])
     }
 
-    /// Every preset with its name, in the order the page lists them.
+    /// A through-hole via as a cheap fab builds it, on `stackup` from copper layer `entry` to
+    /// `exit` (counted from 0 at the top): a 0.3 mm drill with a 0.6 mm pad and 1.0 mm plane
+    /// clearance, and a ring of through-hole return vias placed clear of the traces (two, one
+    /// mirroring the other; for a `pair`, one beside each barrel). When `poured`, the feed
+    /// layers are flooded with ground round the traces and stitched by an RF fence.
+    pub fn fab_through_hole(
+        stackup: PcbStackup,
+        entry: usize,
+        exit: usize,
+        pair: bool,
+        poured: bool,
+        resolution_m: f64,
+    ) -> Self {
+        let ohms = if pair { 100.0 } else { 50.0 };
+        let config = Self {
+            topology: if pair {
+                ViaTopology::Differential { via_pitch_m: 1.0e-3, trace_gap_m: 0.2e-3 }
+            } else {
+                ViaTopology::SingleEnded
+            },
+            stackup,
+            entry_layer: entry,
+            exit_layer: exit,
+            drill: ViaSpan::Through,
+            backdrill_top: None,
+            backdrill_bottom: None,
+            non_functional_pads: false,
+            pour: CoplanarPour {
+                fence: Some(StitchingFence::default()),
+                ..CoplanarPour::default()
+            },
+            barrel_radius_m: 0.15e-3,
+            pad_diameter_m: 0.6e-3,
+            pad_thickness_m: 0.05e-3,
+            antipad_radius_m: 0.5e-3,
+            return_vias: Some(ReturnViaRing {
+                radius_m: 1.0e-3,
+                via: GroundViaSpec { radius_m: 0.15e-3, shape: ViaShape::Round, span: ViaSpan::Through },
+                angles: RingAngles::Auto { count: if pair { 1 } else { 2 } },
+                mirror: true,
+            }),
+            port_ohms: ohms,
+            trace_width: TraceWidth::AutoTargetOhms(ohms),
+            board_width_m: if pair { 10.0e-3 } else { 8.0e-3 },
+            ..Self::coax_4layer(resolution_m)
+        };
+        let mut config = if poured { config.with_poured_feeds() } else { config };
+        // A wide trace (a 2-layer board's, over a thick core) would reach the ring beside the
+        // barrel: push it out past the trace's clearance.
+        if !pair
+            && let Ok(w) = config.formula_trace_width_at(FeedEnd::Entry)
+            && let Some(ring) = config.return_vias.as_mut()
+        {
+            let gap = if poured { config.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M };
+            let clear = 0.5 * w + gap + ring.via.radius_m + 0.1e-3;
+            ring.radius_m = ring.radius_m.max((clear * 1e4).ceil() / 1e4);
+        }
+        config
+    }
+
+    /// A 1.6 mm two-layer FR-4 board: top and bottom copper.
+    pub fn board_2layer() -> PcbStackup {
+        PcbStackup {
+            layers: vec![
+                StackupLayer::signal("L1 Top", 0.0),
+                StackupLayer::dielectric("Core", "FR-4", 1.6e-3, 4.4, DielectricKind::Dielectric),
+                StackupLayer::signal("L2 Bottom", 0.0),
+            ],
+        }
+    }
+
+    /// A 1.6 mm four-layer FR-4 board, signal / ground / ground / signal.
+    pub fn board_4layer() -> PcbStackup {
+        PcbStackup::standard_4layer(0.2e-3, 4.4, 1.2e-3, 4.4, 0.0)
+    }
+
+    /// A 1.6 mm four-layer FR-4 board, signal / ground / signal / ground: an inner stripline on
+    /// L3 between the planes.
+    pub fn board_4layer_inner() -> PcbStackup {
+        let diel = |name: &str, h: f64| StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric);
+        PcbStackup {
+            layers: vec![
+                StackupLayer::signal("L1 Top Signal", 0.0),
+                diel("Top Prepreg", 0.2e-3),
+                StackupLayer::plane("L2 GND", 0.0),
+                diel("Core", 1.2e-3),
+                StackupLayer::signal("L3 Inner Signal", 0.0),
+                diel("Bottom Prepreg", 0.2e-3),
+                StackupLayer::plane("L4 Bot GND", 0.0),
+            ],
+        }
+    }
+
+    /// A 1.6 mm six-layer FR-4 board, S G S S G S: two inner striplines (L3, L4) with a thick
+    /// core between them, each referenced to its own plane.
+    pub fn board_6layer_striplines() -> PcbStackup {
+        let diel = |name: &str, h: f64| StackupLayer::dielectric(name, "FR-4", h, 4.4, DielectricKind::Dielectric);
+        PcbStackup {
+            layers: vec![
+                StackupLayer::signal("L1 Top Signal", 0.0),
+                diel("Prepreg 1", 0.2e-3),
+                StackupLayer::plane("L2 GND", 0.0),
+                diel("Core 1", 0.3e-3),
+                StackupLayer::signal("L3 Inner Signal", 0.0),
+                diel("Prepreg 2", 0.6e-3),
+                StackupLayer::signal("L4 Inner Signal", 0.0),
+                diel("Core 2", 0.3e-3),
+                StackupLayer::plane("L5 GND", 0.0),
+                diel("Prepreg 3", 0.2e-3),
+                StackupLayer::signal("L6 Bottom Signal", 0.0),
+            ],
+        }
+    }
+
+    /// Every preset with its name, in the order the page lists them. All are through-hole, as a
+    /// cheap fab builds them; see [`Self::fab_through_hole`].
     pub fn presets() -> Vec<(&'static str, Self)> {
+        let res = Self::SWEEP_M[2];
+        let fab = |stackup, entry, exit, pair| Self::fab_through_hole(stackup, entry, exit, pair, true, res);
+        // Its stub, below L3, is 1.6 mm long: it notches S21 near 22 GHz.
+        let stub = |backdrill: bool| Self {
+            backdrill_bottom: backdrill.then(Backdrill::default),
+            duration_s: 1.2e-9,
+            ..fab(Self::stub_6layer(res).stackup, 0, 2, false)
+        };
         vec![
-            ("Buried return ring (validation)", Self::coax_4layer_default()),
-            ("Through-hole, poured and fenced", Self::through_hole_4layer_default()),
-            ("No return vias", Self::unstitched_4layer_default()),
-            ("Differential pair", Self::diff_coax_4layer_default()),
-            ("6-layer, through via with stub", Self::stub_6layer_default()),
-            ("6-layer, backdrilled", Self::backdrilled_6layer_default()),
-            ("6-layer, blind via", Self::blind_6layer_default()),
+            ("2-layer, through-hole", fab(Self::board_2layer(), 0, 1, false)),
+            ("2-layer, through-hole, differential", fab(Self::board_2layer(), 0, 1, true)),
+            ("4-layer, through-hole", fab(Self::board_4layer(), 0, 3, false)),
+            ("4-layer, through-hole, differential", fab(Self::board_4layer(), 0, 3, true)),
+            // L1 to the L3 stripline: the barrel below L3 is a stub only 0.2 mm long.
+            ("4-layer, top to inner layer", fab(Self::board_4layer_inner(), 0, 2, false)),
+            ("4-layer, top to inner layer, differential", fab(Self::board_4layer_inner(), 0, 2, true)),
+            ("6-layer, through via with stub", stub(false)),
+            ("6-layer, backdrilled", stub(true)),
+            (
+                "6-layer, stripline to stripline",
+                Self {
+                    duration_s: 1.2e-9,
+                    ..Self::fab_through_hole(Self::board_6layer_striplines(), 2, 3, false, false, res)
+                },
+            ),
+            (
+                "4-layer, no return vias",
+                Self {
+                    return_vias: None,
+                    ..Self::fab_through_hole(Self::board_4layer(), 0, 3, false, false, res)
+                },
+            ),
+            (
+                "4-layer, return ring without pour",
+                Self {
+                    return_vias: Some(ReturnViaRing {
+                        angles: RingAngles::Auto { count: 6 },
+                        ..ReturnViaRing::default()
+                    }),
+                    ..Self::fab_through_hole(Self::board_4layer(), 0, 3, false, false, res)
+                },
+            ),
         ]
     }
 
@@ -759,7 +925,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
-            pour: None,
+            pour: CoplanarPour::default(),
             barrel_radius_m: 0.2e-3,
             pad_diameter_m: 0.7e-3,
             pad_thickness_m: 0.05e-3,
@@ -828,7 +994,7 @@ impl ViaConfig {
             backdrill_top: None,
             backdrill_bottom: None,
             non_functional_pads: false,
-            pour: None,
+            pour: CoplanarPour::default(),
             return_vias: None,
             duration_s: 1.2e-9,
             ..Self::coax_4layer(resolution_m)
@@ -957,9 +1123,8 @@ impl ViaConfig {
         let name = |idx: usize| format!("L{}", self.copper_ordinal(idx).unwrap_or(0) + 1);
         let poured = self.pour_layer_indices();
         // Clearance to signal copper on a layer: the pour's gap where it is poured.
-        let clearance = |idx: usize, gap: fn(&CoplanarPour) -> f64| match self.pour {
-            Some(p) if poured.contains(&idx) => gap(&p),
-            _ => MIN_COPPER_CLEARANCE_M,
+        let clearance = |idx: usize, gap: fn(&CoplanarPour) -> f64| {
+            if poured.contains(&idx) { gap(&self.pour) } else { MIN_COPPER_CLEARANCE_M }
         };
         out.antipad_r = [self.backdrill_top, self.backdrill_bottom]
             .iter()
@@ -1242,9 +1407,7 @@ impl ViaConfig {
     /// Radius round each barrel inside which the fence stops: the clearances and the return
     /// via ring, which ground the pour there.
     fn fence_keepout_radius_m(&self) -> f64 {
-        let pour_clear = self
-            .pour
-            .map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m);
+        let pour_clear = self.pour_pad_reach_m();
         self.antipad_radius_m
             .max(pour_clear)
             .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()))
@@ -1300,7 +1463,7 @@ impl ViaConfig {
     /// outside each side of each trace channel's gap, evenly spaced from the port end inwards.
     /// `Ok(None)` without a fence; `Err` when its settings can't make one.
     pub fn fence_layout(&self) -> Result<Option<FenceLayout>, String> {
-        let (Some(pour), Some(fence)) = (self.pour, self.pour.and_then(|p| p.fence)) else {
+        let (pour, Some(fence)) = (self.pour, self.fence()) else {
             return Ok(None);
         };
         let pitch = self.fence_pitch_m(&fence)?;
@@ -1365,7 +1528,7 @@ impl ViaConfig {
     /// its edges (at least one cell across), so it adds no grid lines. Vias that end up meeting
     /// signal copper or another via are dropped. Returned as world `(lo, hi)` corners.
     pub fn snapped_fence(&self, grid: &MeshGrid) -> Vec<((f64, f64), (f64, f64))> {
-        let Some(fence) = self.pour.and_then(|p| p.fence) else {
+        let Some(fence) = self.fence() else {
             return Vec::new();
         };
         let s = fence.via.half_width_m();
@@ -1573,14 +1736,15 @@ impl ViaConfig {
         })
     }
 
-    /// Where the trace at `end` sits and the line it forms. Its reference is the nearest plane,
-    /// the one towards the via on a tie.
+    /// Where the trace at `end` sits and the line it forms. Its reference is the nearest copper
+    /// carrying ground above or below it (a plane, or a poured signal layer: solid ground beside
+    /// the other layer's traces), the one towards the via on a tie.
     pub fn feed(&self, end: FeedEnd) -> Option<Feed> {
         let idx = self.feed_idx(end)?;
         let spans = self.layer_z_spans()?;
         let z = self.copper_z(idx)?;
-        let above = self.stackup.nearest_plane_above(idx);
-        let below = self.stackup.nearest_plane_below(idx);
+        let above = self.stackup.nearest_ground_above(idx);
+        let below = self.stackup.nearest_ground_below(idx);
         // The face of a plane towards the trace.
         let face = |p: usize| if p > idx { spans[p].1 } else { spans[p].0 };
         let gap = |p: usize| self.stackup.dielectric_between(p.min(idx), p.max(idx));
@@ -1625,18 +1789,26 @@ impl ViaConfig {
         })
     }
 
-    /// Indices in `self.stackup.layers` of the signal layers that carry the pour.
+    /// Indices in `self.stackup.layers` of the signal layers poured with ground: those the
+    /// stackup marks as carrying signal and ground.
     pub fn pour_layer_indices(&self) -> Vec<usize> {
-        let Some(pour) = self.pour else {
-            return Vec::new();
-        };
-        let feeds = [self.entry_signal_idx(), self.exit_signal_idx()];
         (0..self.stackup.layers.len())
-            .filter(|&i| {
-                self.stackup.layers[i].is_signal()
-                    && (pour.all_signal_layers || feeds.contains(&Some(i)))
-            })
+            .filter(|&i| self.stackup.layers[i].is_poured_signal())
             .collect()
+    }
+
+    /// The stitching fence, when there is pour for it to stitch.
+    pub fn fence(&self) -> Option<StitchingFence> {
+        self.pour.fence.filter(|_| !self.pour_layer_indices().is_empty())
+    }
+
+    /// The pour's clearance round the pads, out from the via's centre, or 0 without pour.
+    fn pour_pad_reach_m(&self) -> f64 {
+        if self.pour_layer_indices().is_empty() {
+            0.0
+        } else {
+            0.5 * self.pad_diameter_m + self.pour.pad_gap_m
+        }
     }
 
     /// `y` span of the traces at `end`, from the lowest outer edge to the highest.
@@ -1822,7 +1994,7 @@ impl ViaConfig {
             return f64::INFINITY;
         };
         let planes: Vec<usize> = (top..=bottom)
-            .filter(|&i| self.stackup.layers[i].is_plane())
+            .filter(|&i| self.stackup.layers[i].is_ground())
             .collect();
         planes
             .windows(2)
@@ -1848,7 +2020,8 @@ impl ViaConfig {
     }
 
     /// The trace width at `end` from the textbook formulas: the set width, or the width the
-    /// formula gives for the target (bare microstrip or stripline, no coplanar ground). The
+    /// formula gives for the target (microstrip, grounded coplanar where a single trace's layer is
+    /// poured, or stripline). The
     /// starting point of the 2D solve, and the stand-in until it is done.
     pub fn formula_trace_width_at(&self, end: FeedEnd) -> Result<f64, String> {
         let z_target = match self.trace_width {
@@ -1859,7 +2032,13 @@ impl ViaConfig {
             TraceWidth::AutoTargetOhms(z) => z,
         };
         let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
+        let gap = self.coplanar_gap_at(end);
         match (feed.line, self.topology) {
+            (line @ FeedLine::Microstrip { height_m, .. }, ViaTopology::SingleEnded)
+                if gap.is_some() =>
+            {
+                width_for_ohms(z_target, height_m, |w| self.line_analytics(line, w, gap).map(|(z, _)| z))
+            }
             (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded) => {
                 microstrip_width_for_z0(z_target, height_m, epsilon_r, 0.0)
             }
@@ -1875,15 +2054,28 @@ impl ViaConfig {
                 },
                 _,
             ) => width_for_ohms(z_target, height_below_m.min(height_above_m), |w| {
-                self.line_analytics(line, w).map(|(z, _)| z)
+                self.line_analytics(line, w, None).map(|(z, _)| z)
             }),
         }
     }
 
+    /// The gap from the trace at `end` to coplanar ground round it, when its layer is poured.
+    fn coplanar_gap_at(&self, end: FeedEnd) -> Option<f64> {
+        let idx = self.feed_idx(end)?;
+        self.pour_layer_indices().contains(&idx).then_some(self.pour.trace_gap_m)
+    }
+
     /// Analytical impedance (`Z0`, or `Z_diff` for a pair) and phase velocity (odd mode for a
-    /// pair) of `line` at trace width `w`.
-    fn line_analytics(&self, line: FeedLine, w: f64) -> Result<(f64, f64), String> {
+    /// pair) of `line` at trace width `w`. A single microstrip with coplanar ground `gap` away
+    /// is a grounded coplanar waveguide; the other lines leave the pour out.
+    fn line_analytics(&self, line: FeedLine, w: f64, gap: Option<f64>) -> Result<(f64, f64), String> {
         match (line, self.topology) {
+            (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded)
+                if let Some(s) = gap =>
+            {
+                let (z0, e_eff) = grounded_cpw_z0(w, s, height_m, epsilon_r)?;
+                Ok((z0, C0_SI / e_eff.sqrt()))
+            }
             (FeedLine::Microstrip { height_m, epsilon_r }, ViaTopology::SingleEnded) => {
                 let a = microstrip_hammerstad_jensen(w, height_m, epsilon_r, 0.0)?;
                 Ok((a.z0_ohms, a.phase_velocity_m_s))
@@ -1933,14 +2125,14 @@ impl ViaConfig {
             return Ok((solved.z_ohms, solved.phase_velocity_m_s()));
         }
         let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
-        self.line_analytics(feed.line, self.trace_width_at(end)?)
+        self.line_analytics(feed.line, self.trace_width_at(end)?, self.coplanar_gap_at(end))
     }
 
     /// The feed's impedance and phase velocity from the textbook formula alone, at the width
     /// in use.
     pub fn formula_feed_line_analytics(&self, end: FeedEnd) -> Result<(f64, f64), String> {
         let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
-        self.line_analytics(feed.line, self.trace_width_at(end)?)
+        self.line_analytics(feed.line, self.trace_width_at(end)?, self.coplanar_gap_at(end))
     }
 
     /// Hammerstad–Jensen analytical parameters of the outer microstrips (single-ended).
@@ -2316,7 +2508,8 @@ impl ViaConfig {
                 ));
             }
         }
-        if let Some(pour) = self.pour {
+        if !self.pour_layer_indices().is_empty() {
+            let pour = self.pour;
             for (name, v) in [
                 ("pour trace gap", pour.trace_gap_m),
                 ("pour pad gap", pour.pad_gap_m),
@@ -2344,9 +2537,12 @@ impl ViaConfig {
                     .ok_or("the fence must be drilled from a copper layer to a lower one")?;
                 let poured = self.pour_layer_indices();
                 let joins_pour = (a..=b).any(|i| poured.contains(&i));
-                let joins_plane = (a..=b).any(|i| self.stackup.layers[i].is_plane());
-                if !(joins_pour && joins_plane) {
-                    return Err("the fence must run from a poured layer to a ground plane".to_owned());
+                let grounds = (a..=b).filter(|&i| self.stackup.layers[i].is_ground()).count();
+                if !(joins_pour && grounds >= 2) {
+                    return Err(
+                        "the fence must run from a poured layer to other ground (a plane or pour)"
+                            .to_owned(),
+                    );
                 }
                 // The pitch, the offset and the rows themselves.
                 self.fence_layout()?;
@@ -2437,7 +2633,7 @@ impl ViaConfig {
         let single_feature_r = self
             .antipad_radius_m
             .max(0.5 * self.pad_diameter_m)
-            .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m))
+            .max(self.pour_pad_reach_m())
             .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()));
         if half_p + single_feature_r >= 0.5 * self.board_width_m {
             return Err("the via or its return vias run past the board_width_m edge".to_owned());
@@ -2468,9 +2664,12 @@ impl ViaConfig {
             ));
         }
         let (a, b) = self.return_via_span_indices().ok_or("no copper layers")?;
-        let planes = (a..=b).filter(|&i| self.stackup.layers[i].is_plane()).count();
-        if planes < 2 {
-            return Err("return vias must connect at least two ground planes".to_owned());
+        let grounds = (a..=b).filter(|&i| self.stackup.layers[i].is_ground()).count();
+        if grounds < 2 {
+            return Err(
+                "return vias must connect at least two ground layers (planes or poured signal layers)"
+                    .to_owned(),
+            );
         }
         let positions = self.try_return_via_positions_rel()?;
         let problems = self.return_via_problems();
@@ -2503,7 +2702,7 @@ impl ViaConfig {
             self.solve_feeds_2d()?;
         }
         let mut scene = self.build_without_fence()?;
-        let Some(fence) = self.pour.and_then(|p| p.fence) else {
+        let Some(fence) = self.fence() else {
             return Ok(scene);
         };
         let boxes: Vec<((f64, f64), (f64, f64))> = match fence.meshing {
@@ -2556,7 +2755,7 @@ impl ViaConfig {
     /// (no feed layer, a drill outside the stackup). Doesn't solve the feed widths.
     pub fn preview_scene(&self) -> Result<ContinuousScene, String> {
         let mut scene = self.board_scene()?;
-        if let Some(fence) = self.pour.and_then(|p| p.fence) {
+        if let Some(fence) = self.fence() {
             let s = fence.via.half_width_m();
             let boxes = self
                 .fence_positions()
@@ -2669,7 +2868,8 @@ impl ViaConfig {
         // 3. Ground pour on the signal layers, cleared along the traces and round the pads.
         let x_elbow_in = vx - dogbone_in;
         let x_elbow_out = vx + dogbone_out;
-        if let Some(pour) = self.pour {
+        {
+            let pour = self.pour;
             let g = pour.trace_gap_m;
             for layer_idx in self.pour_layer_indices() {
                 let z = self
@@ -2995,10 +3195,7 @@ impl ViaConfig {
     /// are left out of the grid, which they were snapped onto, so they add no cells.
     pub fn mesher_for(&self, scene: &ContinuousScene) -> Result<Mesher, String> {
         let mut mesher = self.mesher()?;
-        let snapped = self
-            .pour
-            .and_then(|p| p.fence)
-            .is_some_and(|f| f.meshing == FenceMeshing::Snapped);
+        let snapped = self.fence().is_some_and(|f| f.meshing == FenceMeshing::Snapped);
         if !snapped {
             return Ok(mesher);
         }
@@ -3041,13 +3238,13 @@ impl ViaConfig {
             .flatten()
             .map(|bd| self.backdrill_radius_m(bd))
             .fold(0.0, f64::max);
-        let pour_gap = self.pour.map_or(0.0, |p| p.trace_gap_m);
+        let pour_gap = if self.pour_layer_indices().is_empty() { 0.0 } else { self.pour.trace_gap_m };
         // Fine cells out past the clearances and the return vias.
         let cage_r = self
             .antipad_radius_m
             .max(0.5 * self.pad_diameter_m)
             .max(backdrill_r)
-            .max(self.pour.map_or(0.0, |p| 0.5 * self.pad_diameter_m + p.pad_gap_m))
+            .max(self.pour_pad_reach_m())
             .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()))
             + 0.2e-3;
         let cage_x = cage_r.max(dogbone_dx + half_w + pour_gap + 0.2e-3);

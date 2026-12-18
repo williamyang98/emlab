@@ -687,7 +687,7 @@ impl ViaConfig {
         }
 
         // Between the first two fence vias of a row.
-        if let (Ok(Some(layout)), Some(fence)) = (self.fence_layout(), self.pour.and_then(|p| p.fence))
+        if let (Ok(Some(layout)), Some(fence)) = (self.fence_layout(), self.fence())
             && let Some(row) = layout.rows.iter().find(|r| r.len() >= 2)
             && let Some((a, _)) = self.span_indices(fence.via.span)
         {
@@ -793,7 +793,7 @@ impl ViaConfig {
             let problems = problems.iter().filter(|p| p.is_some()).count();
             push(Annotation::ReturnVias { count: ring.len(), problems }, x, y, spans[a].1);
         }
-        if let (Ok(Some(layout)), Some(fence)) = (self.fence_layout(), self.pour.and_then(|p| p.fence)) {
+        if let (Ok(Some(layout)), Some(fence)) = (self.fence_layout(), self.fence()) {
             let first = layout.vias().next();
             if let (Some((x, y)), Some((a, _))) = (first, self.span_indices(fence.via.span)) {
                 push(Annotation::Fence { count: layout.vias().count(), pitch_m: layout.pitch_m }, x, y, spans[a].1);

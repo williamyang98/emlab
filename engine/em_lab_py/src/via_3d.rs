@@ -385,7 +385,6 @@ fn changed_pour(
         match name {
             "trace_gap_m" => inner.trace_gap_m = value.extract()?,
             "pad_gap_m" => inner.pad_gap_m = value.extract()?,
-            "all_signal_layers" => inner.all_signal_layers = value.extract()?,
             "fence" => {
                 inner.fence = value.extract::<Option<PyStitchingFence>>()?.map(|f| f.inner);
             }
@@ -399,9 +398,9 @@ fn changed_pour(
 #[pymethods]
 impl PyCoplanarPour {
     /// `trace_gap_m` is the clearance from a trace's edge (a pair's outer edges) to the pour, and
-    /// `pad_gap_m` from a pad's. Only the entry and exit layers are poured unless
-    /// `all_signal_layers`. `fence` stitches it to the planes; without one, only return vias
-    /// that reach the poured layers tie it down.
+    /// `pad_gap_m` from a pad's, on the layers the stackup pours (`StackupLayer.poured_signal`,
+    /// or `ViaConfig.with_poured_feeds()`). `fence` stitches it to the other ground; without one,
+    /// only return vias that reach the poured layers tie it down.
     #[new]
     #[pyo3(signature = (**fields))]
     fn new(fields: Option<&Bound<'_, PyDict>>) -> PyResult<Self> {
@@ -425,11 +424,6 @@ impl PyCoplanarPour {
     }
 
     #[getter]
-    fn all_signal_layers(&self) -> bool {
-        self.inner.all_signal_layers
-    }
-
-    #[getter]
     fn fence(&self) -> Option<PyStitchingFence> {
         self.inner.fence.map(|inner| PyStitchingFence { inner })
     }
@@ -440,10 +434,6 @@ impl PyCoplanarPour {
             &[
                 ("trace_gap_m", float_repr(self.inner.trace_gap_m)),
                 ("pad_gap_m", float_repr(self.inner.pad_gap_m)),
-                (
-                    "all_signal_layers",
-                    if self.inner.all_signal_layers { "True" } else { "False" }.to_owned(),
-                ),
                 (
                     "fence",
                     self.fence().map_or_else(|| "None".to_owned(), |f| f.__repr__()),
@@ -613,7 +603,7 @@ fn changed(
                 c.backdrill_bottom = value.extract::<Option<PyBackdrill>>()?.map(|b| b.inner);
             }
             "non_functional_pads" => c.non_functional_pads = value.extract()?,
-            "pour" => c.pour = value.extract::<Option<PyCoplanarPour>>()?.map(|p| p.inner),
+            "pour" => c.pour = value.extract::<PyCoplanarPour>()?.inner,
             "return_vias" => {
                 c.return_vias = value.extract::<Option<PyReturnViaRing>>()?.map(|r| r.inner);
             }
@@ -804,9 +794,20 @@ impl PyViaConfig {
         self.inner.non_functional_pads
     }
 
+    /// The pour's clearances and fence, used on the layers the stackup pours.
     #[getter]
-    fn pour(&self) -> Option<PyCoplanarPour> {
-        self.inner.pour.map(|inner| PyCoplanarPour { inner })
+    fn pour(&self) -> PyCoplanarPour {
+        PyCoplanarPour { inner: self.inner.pour }
+    }
+
+    /// A copy with ground poured round the traces on the entry and exit layers.
+    fn with_poured_feeds(&self) -> Self {
+        Self { inner: self.inner.clone().with_poured_feeds() }
+    }
+
+    /// A copy with ground poured round the traces on every signal layer.
+    fn with_poured_signal_layers(&self) -> Self {
+        Self { inner: self.inner.clone().with_poured_signal_layers() }
     }
 
     #[getter]
@@ -1065,7 +1066,7 @@ impl PyViaConfig {
                 ),
                 (
                     "pour",
-                    self.pour().map_or_else(|| "None".to_owned(), |s| s.__repr__()),
+                    self.pour().__repr__(),
                 ),
                 width,
                 ("resolution_m", float_repr(self.inner.resolution_m)),

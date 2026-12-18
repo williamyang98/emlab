@@ -1,7 +1,7 @@
 //! `em_lab.pcb_stackup`: the layers of a board, shared by the line and via designs.
 
 use pcb_stackup::{
-    COPPER_CONDUCTIVITY_S_M, CopperRole, CopperWeight, DielectricKind, DielectricPreset,
+    COPPER_CONDUCTIVITY_S_M, CopperWeight, DielectricKind, DielectricPreset,
     DielectricSummary, PcbStackup, StackupLayer, StackupLayerKind,
 };
 use pyo3::{
@@ -77,6 +77,13 @@ impl PyStackupLayer {
         copper(StackupLayer::plane(name, thickness_m), conductivity_s_m)
     }
 
+    /// Copper carrying traces with ground poured round them: ground for the layers beside it too.
+    #[staticmethod]
+    #[pyo3(signature = (name, thickness_m, conductivity_s_m = COPPER_CONDUCTIVITY_S_M))]
+    fn poured_signal(name: &str, thickness_m: f64, conductivity_s_m: f32) -> Self {
+        copper(StackupLayer::poured_signal(name, thickness_m), conductivity_s_m)
+    }
+
     /// A dielectric of `material` (by default, `name`). A solder mask can only be the top or
     /// bottom layer, and is draped over the copper next to it.
     #[staticmethod]
@@ -99,12 +106,13 @@ impl PyStackupLayer {
         }
     }
 
-    /// `'signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`.
+    /// `'signal'`, `'poured_signal'`, `'plane'`, `'dielectric'` or `'solder_mask'`.
     #[getter]
     fn kind(&self) -> &'static str {
         match self.inner.kind {
-            StackupLayerKind::Copper { role: CopperRole::Signal, .. } => "signal",
-            StackupLayerKind::Copper { role: CopperRole::Plane, .. } => "plane",
+            StackupLayerKind::Copper { content, .. } if content.is_plane() => "plane",
+            StackupLayerKind::Copper { content, .. } if content.has_ground() => "poured_signal",
+            StackupLayerKind::Copper { .. } => "signal",
             StackupLayerKind::Dielectric { kind: DielectricKind::Dielectric, .. } => "dielectric",
             StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. } => "solder_mask",
         }
