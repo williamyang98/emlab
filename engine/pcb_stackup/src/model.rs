@@ -669,15 +669,6 @@ impl PcbStackup {
         (0..layer_idx).rev().find(|&i| self.layers[i].is_plane())
     }
 
-    /// Indices of all copper carrying ground: planes, and signal layers poured with it.
-    pub fn ground_layer_indices(&self) -> Vec<usize> {
-        self.layers
-            .iter()
-            .enumerate()
-            .filter_map(|(i, l)| l.is_ground().then_some(i))
-            .collect()
-    }
-
     /// Nearest copper carrying ground (a plane or a poured signal layer) **below** `layer_idx`.
     pub fn nearest_ground_below(&self, layer_idx: usize) -> Option<usize> {
         ((layer_idx + 1)..self.layers.len()).find(|&i| self.layers[i].is_ground())

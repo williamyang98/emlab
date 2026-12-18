@@ -41,8 +41,8 @@ except ValueError as error:
 # refused
 ```
 
-Every config class has ready-made examples, and `presets()` returns them all. The 2D line has those of
-the app's setup picker, by name:
+Every config class has ready-made examples, and `presets()` returns them all. The 2D line and the via
+have those of the app's setup pickers, by name, for `from_preset`:
 
 ```python
 stripline = line_2d.TransmissionLine2dConfig.from_preset("stripline_differential")
@@ -254,6 +254,19 @@ print(f"fence: {len(fab.fence_positions())} vias at {fab.fence_pitch_m() / MM:.2
 feed = fab.feed_solution()
 print(f"trace: {feed.width_m / MM:.2f} mm for {feed.z_ohms:.1f} ohm")
 # trace: 0.65 mm for 49.9 ohm
+```
+
+Which layers are poured is the stackup's to say: a copper layer that carries signal and ground
+(`StackupLayer.poured_signal`, "Sig + GND" in the app) is flooded round its traces, and
+`with_poured_feeds()` pours a via's entry and exit layers. Poured copper is ground for the traces,
+the return vias and the fence, so a 2-layer board needs no planes. The app's setups start there:
+
+```python
+setups = via_3d.ViaConfig.presets()
+two = via_3d.ViaConfig.from_preset("2_layer_through_hole")
+kinds = [layer.kind for layer in two.stackup.layers]
+print(len(setups), kinds[::2], len(two.return_via_positions()))
+# 11 ['poured_signal', 'poured_signal'] 2
 ```
 
 Change any part with `replace`: `ReturnViaRing(count=8)` or `ReturnViaRing(angles_deg=[...])` for

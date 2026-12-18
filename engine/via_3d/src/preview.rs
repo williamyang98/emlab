@@ -270,7 +270,7 @@ pub enum Dimension {
 }
 
 impl Dimension {
-    /// The symbol the page's diagrams use for it.
+    /// The symbol the page's parameter fields and the 3D preview use for it.
     pub fn symbol(&self) -> String {
         match self {
             Self::BarrelDiameter => "2Rb".to_owned(),

@@ -17,7 +17,7 @@ pub mod runner;
 pub mod search;
 
 #[cfg(feature = "ui")]
-pub mod diagram;
+mod ring_drag;
 #[cfg(feature = "ui")]
 pub mod page;
 #[cfg(feature = "ui")]

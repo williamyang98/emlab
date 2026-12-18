@@ -98,7 +98,7 @@ impl ViaConfig {
                 SignalTopology2d::DifferentialPair { width_m, gap_m: trace_gap_m }
             }
         };
-        let coplanar_guard = self.pour_layer_indices().contains(&layer).then(|| CoplanarGuard2d {
+        let coplanar_guard = self.pour_layer_indices().contains(&layer).then_some(CoplanarGuard2d {
             gap_m: self.pour.trace_gap_m,
             guard_width_m: None,
         });

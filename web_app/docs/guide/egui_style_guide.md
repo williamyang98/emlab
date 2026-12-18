@@ -203,12 +203,13 @@ palette and the stackup model/editor from `pcb_stackup`:
 - Render stackup layer lists with `pcb_stackup::ui::compact_stackup_list_ui` (which builds on
   `stackup_layer_row`, giving every row the same rounded card chrome and 6×16 px coloured material
   accent bar) backed by `pcb_stackup::PcbStackup`:
-  - **Two physical layer types**: `Copper` (`Signal` or `Ground`) and `Dielectric` (`Dielectric`
+  - **Two physical layer types**: `Copper`, whose `CopperContent` bitflags say whether it carries
+    signal, ground or both (a signal layer poured with ground, "Sig + GND"), and `Dielectric` (`Dielectric`
     with automatic alternating `core` / `prepreg` colour striping, or surface-only `SolderMask` on
     top/bottom).
   - **Non-adjacent copper invariant**: copper layers can never be placed directly adjacent — a
     dielectric layer must separate them (adjacent dielectric layers are allowed). Use the pure
-    mutation helpers on `PcbStackup` (`set_copper_role`, `insert_copper_safely`, `remove_layer`,
+    mutation helpers on `PcbStackup` (`set_copper_content`, `insert_copper_safely`, `remove_layer`,
     `move_up_tracking`, `move_down_tracking`, `reconcile_active_signal`) so edits automatically
     preserve validity and keep active signal indices synchronized.
 

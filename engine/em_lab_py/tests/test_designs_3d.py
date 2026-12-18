@@ -259,8 +259,10 @@ def test_via_topology_and_trace_fields() -> None:
         via.replace(via_pitch_m=MM)
     with pytest.raises(TypeError, match="not both"):
         via.replace(trace_width_m=0.5 * MM, trace_z0_ohms=50.0)
+    ring = via.return_vias
+    assert ring is not None
     with pytest.raises(ValueError, match="antipad"):
-        via.replace(return_vias=via.return_vias.replace(radius_m=0.8 * MM))
+        via.replace(return_vias=ring.replace(radius_m=0.8 * MM))
 
 
 def test_via_analytics_and_path() -> None:
@@ -291,14 +293,14 @@ def test_every_via_preset_is_matched() -> None:
 
     for name, preset in presets.items():
         assert ViaConfig.from_preset(name) == preset
-        assert ViaConfig.from_preset(name.upper()) == preset
+        assert ViaConfig.from_preset(name.upper()) == preset  # type: ignore[arg-type]
         # Drilled through, as a cheap fab builds them; what the name says is what the via has
         assert preset.drill is None, name
         assert preset.is_differential == ("differential" in name), name
         assert (preset.backdrill_bottom is not None) == ("backdrilled" in name), name
         assert preset.return_via_positions() or "no_return_vias" in name, name
     with pytest.raises(ValueError, match="2_layer_through_hole"):
-        ViaConfig.from_preset("2-layer, through-hole")
+        ViaConfig.from_preset("2-layer, through-hole")  # type: ignore[arg-type]
 
 
 def test_via_layers_drill_and_stubs() -> None:
@@ -353,7 +355,7 @@ def test_via_return_ring_pour_and_fence() -> None:
     with pytest.raises(TypeError, match="count or angles_deg"):
         ReturnViaRing(count=4, angles_deg=[0.0])
     with pytest.raises(ValueError, match="'round' or 'square'"):
-        GroundVia(shape="hexagon")
+        GroundVia(shape="hexagon")  # type: ignore[arg-type]
     with pytest.raises(TypeError, match="not both"):
         StitchingFence(pitch_m=MM, freq_hz=5e9)
     with pytest.raises(ValueError, match="no room"):
@@ -373,7 +375,7 @@ def test_via_feeds_are_solved_in_2d() -> None:
     fixed = bare.replace(trace_width_m=0.5 * MM).feed_solution()
     assert fixed.width_m == 0.5 * MM and fixed.z_ohms > 55.0
     with pytest.raises(ValueError, match="'entry' or 'exit'"):
-        bare.feed_solution("middle")
+        bare.feed_solution("middle")  # type: ignore[arg-type]
 
 
 def test_via_run_returns_tdr_core_impedance_and_sparams(context: gpu.GpuContext) -> None:

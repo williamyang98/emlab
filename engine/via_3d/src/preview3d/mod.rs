@@ -26,7 +26,7 @@ use visualiser_ui::ui::{icon_text, icons};
 
 use crate::{
     BoardSide, FeedEnd, ViaConfig,
-    diagram::RingDrag,
+    ring_drag::RingDrag,
     preview::{Annotation, Features, ViaPreview, ZStretch},
 };
 
@@ -217,7 +217,7 @@ pub struct PreviewSettings {
     pub see_through_copper: bool,
     pub labels: bool,
     pub dimensions: bool,
-    /// Dimensions as lengths, or as the symbols of the page's diagrams.
+    /// Dimensions as lengths, or as the symbols of the page's parameter fields.
     pub numeric: bool,
 }
 

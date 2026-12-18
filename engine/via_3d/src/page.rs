@@ -134,7 +134,7 @@ pub struct Via3dDriver {
     // Calculator UI state
     unit: LengthUnit,
     selected_layer: Option<usize>,
-    show_numeric_diagrams: bool,
+    show_numeric_dimensions: bool,
     /// The 3D preview of the design, where the return vias are dragged.
     preview3d: crate::preview3d::Via3dPreview,
     preset_picker: visualiser_ui::ui::PresetPicker,
@@ -213,7 +213,7 @@ impl Via3dDriver {
             polar_state: PolarPlotState::default(),
             unit: LengthUnit::Mm,
             selected_layer: Some(0),
-            show_numeric_diagrams: false,
+            show_numeric_dimensions: false,
             preview3d: crate::preview3d::Via3dPreview::new(),
             preset_picker: visualiser_ui::ui::PresetPicker::default(),
             preset_tiles: Vec::new(),
@@ -583,7 +583,7 @@ impl WorkbenchPage for Via3dDriver {
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(VIA_DESIGN_VIEW, icons::ICON_LAYERS, "Via Designer")
-                .hover("3D via stackup calculator, top/side 2D diagrams, and parametric FDTD search"),
+                .hover("3D via stackup calculator with a 3D preview, and parametric FDTD search"),
         ]
     }
 
@@ -683,7 +683,7 @@ impl Via3dDriver {
             .clip(true)
             .horizontal(|mut strip| {
                 // =====================================================================
-                // COLUMN 1: VIA STACKUP (Top X–Y Diagram on top + Side X–Z Diagram below)
+                // COLUMN 1: VIA STACKUP (stackup editor above the 3D preview)
                 // =====================================================================
                 strip.cell(|ui| {
                     ui::card(ui, None, |ui| {
@@ -693,21 +693,21 @@ impl Via3dDriver {
                                 ui::section_header(ui, "Stackup");
                             },
                             |ui| {
-                                let eye = if self.show_numeric_diagrams {
+                                let eye = if self.show_numeric_dimensions {
                                     icons::ICON_VISIBILITY
                                 } else {
                                     icons::ICON_VISIBILITY_OFF
                                 };
                                 if ui
                                     .add(ui::icon_button(eye))
-                                    .on_hover_text(if self.show_numeric_diagrams {
+                                    .on_hover_text(if self.show_numeric_dimensions {
                                         "Showing numeric values (click for symbolic labels)"
                                     } else {
                                         "Showing symbolic labels (click for numeric values)"
                                     })
                                     .clicked()
                                 {
-                                    self.show_numeric_diagrams = !self.show_numeric_diagrams;
+                                    self.show_numeric_dimensions = !self.show_numeric_dimensions;
                                 }
                             },
                         );
@@ -814,11 +814,11 @@ impl Via3dDriver {
                                     self.search.sync_with_config(&self.draft_config);
                                 }
                                 ui.add_space(6.0);
-                                self.preview3d.settings.numeric = self.show_numeric_diagrams;
+                                self.preview3d.settings.numeric = self.show_numeric_dimensions;
                                 let size = egui::vec2(ui.available_width().max(240.0), 380.0);
                                 let (_, changed) =
                                     self.preview3d.edit(ui, &mut self.draft_config, size, self.unit);
-                                self.show_numeric_diagrams = self.preview3d.settings.numeric;
+                                self.show_numeric_dimensions = self.preview3d.settings.numeric;
                                 if changed {
                                     self.search.sync_with_config(&self.draft_config);
                                 }
