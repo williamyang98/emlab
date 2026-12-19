@@ -21,6 +21,7 @@ pub use slice_3d::Slice3DLayer;
 pub use volume::VolumeLayer;
 pub use yee_grid::{YeeGridLayer, pack_rgba8};
 
+use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, FdtdResult, FieldRenderShader, MeshReport, TextureSpec,
@@ -449,7 +450,7 @@ impl SceneComposer {
         {
             return view.clone();
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("scene_composer:depth"),
             size: wgpu::Extent3d {
                 width: size[0],

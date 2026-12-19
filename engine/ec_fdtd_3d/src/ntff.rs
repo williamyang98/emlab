@@ -14,6 +14,7 @@
 //!   [`NtffSurfaceData::radiated_power`] / [`NtffSurfaceData::far_field`] /
 //!   [`NtffSurfaceData::phi_cut`] / [`NtffSurfaceData::theta_cut`].
 
+use gpu_common::memory::TrackedDevice as _;
 use std::{
     f64::consts::PI,
     future::Future,
@@ -31,7 +32,6 @@ use gpu_common::{
     primitives::{Axis3D, HasAxis3D},
 };
 use num_complex::Complex64;
-use wgpu::util::DeviceExt;
 
 use crate::{
     error::{FdtdError, FdtdResult},
@@ -946,7 +946,7 @@ impl NtffBank {
         }
 
         let accum_bytes = (total_f32.max(1) * std::mem::size_of::<f32>()) as u64;
-        let accum_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let accum_buffer = self.device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("ntff_accum:{}", spec.label)),
             size: accum_bytes,
             usage: wgpu::BufferUsages::STORAGE
@@ -956,7 +956,7 @@ impl NtffBank {
         });
 
         let trig_bytes = (nf.max(1) * 2 * std::mem::size_of::<f32>()) as u64;
-        let trig_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let trig_buffer = self.device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("ntff_trig:{}", spec.label)),
             size: trig_bytes,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
@@ -998,7 +998,7 @@ impl NtffBank {
         let total_cells = cell_geoms.len();
         let cells_buffer = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(&format!("ntff_cells:{}", spec.label)),
                 contents: bytemuck::cast_slice(&cell_geoms),
                 usage: wgpu::BufferUsages::STORAGE,
@@ -1086,7 +1086,7 @@ impl NtffBank {
             };
             let params_buffer = self
                 .device
-                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                .tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(&format!("ntff_params:{}:{}", spec.label, layout.face.name())),
                     contents: bytemuck::bytes_of(&params),
                     usage: wgpu::BufferUsages::UNIFORM,
@@ -1298,21 +1298,21 @@ impl NtffBank {
         };
         let params_buf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ntff_eval_params"),
                 contents: bytemuck::bytes_of(&params),
                 usage: wgpu::BufferUsages::UNIFORM,
             });
         let freqs_buf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ntff_eval_freqs"),
                 contents: bytemuck::cast_slice(&freq_descs),
                 usage: wgpu::BufferUsages::STORAGE,
             });
         let angles_buf = self
             .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            .tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("ntff_eval_angles"),
                 contents: bytemuck::cast_slice(&angle_descs),
                 usage: wgpu::BufferUsages::STORAGE,
@@ -1320,20 +1320,20 @@ impl NtffBank {
 
         let p_rad_bytes = (nf * std::mem::size_of::<f32>()) as u64;
         let ff_bytes = (nf * na * 4 * std::mem::size_of::<f32>()) as u64;
-        let p_rad_out = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let p_rad_out = self.device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some("ntff_eval_p_rad_out"),
             size: p_rad_bytes.max(4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
-        let ff_out = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let ff_out = self.device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some("ntff_eval_ff_out"),
             size: ff_bytes.max(16),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
         let packed_bytes = p_rad_bytes + ff_bytes;
-        let packed_out = self.device.create_buffer(&wgpu::BufferDescriptor {
+        let packed_out = self.device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some("ntff_eval_packed_out"),
             size: packed_bytes,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,

@@ -1,3 +1,4 @@
+use gpu_common::memory::TrackedDevice as _;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -530,7 +531,7 @@ impl Simulation {
             self.stream.stage_write(&target.data, 0, bytes)?;
         } else {
             let device = self.stream.device().clone();
-            let src_buf = device.create_buffer(&wgpu::BufferDescriptor {
+            let src_buf = device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some("write_data:src_staging"),
                 size: (bytes.len() as u64).max(4),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,

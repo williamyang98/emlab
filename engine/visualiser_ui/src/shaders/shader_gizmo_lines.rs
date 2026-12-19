@@ -1,4 +1,5 @@
 // @bindings(wgpu) shader_gizmo_lines
+use gpu_common::memory::TrackedDevice as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
@@ -133,7 +134,7 @@ impl ShaderGizmoLines {
                 multiview_mask: None,
                 cache: None,
             });
-            let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
+            let uniforms = device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("{label}:{name}:uniforms")),
                 size: std::mem::size_of::<Uniforms>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -172,7 +173,7 @@ impl ShaderGizmoLines {
     }
 
     fn instance_buffer(device: &wgpu::Device, segments: usize) -> wgpu::Buffer {
-        device.create_buffer(&wgpu::BufferDescriptor {
+        device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some("shader_gizmo_lines:instances"),
             size: (segments.max(1) * std::mem::size_of::<GizmoSegment>()) as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,

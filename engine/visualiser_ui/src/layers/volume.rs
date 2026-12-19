@@ -2,6 +2,7 @@
 
 use cgmath::Vector3;
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};
+use gpu_common::memory::TrackedDevice as _;
 use gpu_common::{
     GpuStream,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
@@ -79,7 +80,7 @@ impl VolumeLayerGpu {
         if shape == self.volume_shape && self.volume_texture.is_some() {
             return;
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("volume_layer:volume_texture"),
             size: wgpu::Extent3d {
                 width: shape.x as u32,

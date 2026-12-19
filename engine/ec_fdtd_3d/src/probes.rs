@@ -1,3 +1,4 @@
+use gpu_common::memory::TrackedDevice as _;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -1521,7 +1522,7 @@ impl ProbeBank {
 
     fn create_arena_buffer(device: &wgpu::Device, cap_elems: usize) -> wgpu::Buffer {
         let byte_size = ((cap_elems.max(1)) * std::mem::size_of::<f32>()) as u64;
-        device.create_buffer(&wgpu::BufferDescriptor {
+        device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some("probe_bank:arena"),
             size: byte_size,
             usage: wgpu::BufferUsages::STORAGE
@@ -1533,7 +1534,7 @@ impl ProbeBank {
 
     fn create_descs_buffer(device: &wgpu::Device, name: &str, cap_descs: usize) -> wgpu::Buffer {
         let byte_size = ((cap_descs.max(1)) * std::mem::size_of::<ProbeDesc>()) as u64;
-        device.create_buffer(&wgpu::BufferDescriptor {
+        device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some(&format!("probe_bank:{name}:active_descs")),
             size: byte_size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,

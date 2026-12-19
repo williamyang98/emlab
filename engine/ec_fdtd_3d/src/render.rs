@@ -1,6 +1,7 @@
 //! Stream-ordered field I/O specifications (`ReadSpec`, `WriteSpec`) and composable GPU texture
 //! rendering primitives (`TextureSpec`, `RenderTarget`, `RgbaImage`, `FieldRenderShader`).
 
+use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use gpu_common::{GpuContext, GpuError, GpuReadback, GpuStream, ReadbackDecoder, primitives::Axis3D};
 use ndarray::Array3;
@@ -258,7 +259,7 @@ fn create_render_target_texture(
     device: &wgpu::Device,
     spec: TextureSpec,
 ) -> (wgpu::Texture, wgpu::TextureView, u32) {
-    let texture = device.create_texture(&wgpu::TextureDescriptor {
+    let texture = device.tracked_texture(&wgpu::TextureDescriptor {
         label: Some("field_render:target"),
         size: wgpu::Extent3d {
             width: spec.width,

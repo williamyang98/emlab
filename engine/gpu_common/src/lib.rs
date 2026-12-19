@@ -5,6 +5,8 @@
 //!   buffer back to the CPU without stalling.
 //! - **Buffers**: `StagingPool` and `UploadArenaPool` recycle upload and readback buffers;
 //!   `NdGpuArray` is an n-dimensional array in VRAM, bound through `GpuBufferBinding`.
+//! - **Memory**: `memory` lists live GPU memory by the scope and source line that allocated it; create
+//!   buffers and textures through its `TrackedDevice`.
 //! - **Polling**: `PollMode::Background` (native) polls the device on a parked background
 //!   thread, so Rust `async` and Python `asyncio` wake without spinning; `PollMode::Manual`
 //!   (always on `wasm32`, where the browser resolves completions) leaves it to
@@ -18,6 +20,7 @@ pub mod bindings;
 pub mod camera_2d;
 pub mod context;
 pub mod error;
+pub mod memory;
 pub mod mesh;
 pub mod ndgpuarray;
 pub mod poller;

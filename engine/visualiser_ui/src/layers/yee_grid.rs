@@ -4,6 +4,7 @@
 //! traversal (showing exact variable `dx, dy, dz` cell boundaries, staircasing, translucent
 //! dielectrics, and zero-thickness 2D PEC sheets).
 
+use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     ContinuousScene, DiscreteScene, FdtdResult, FieldRenderShader, MeshReport, RenderTarget,
@@ -35,6 +36,7 @@ struct YeeGridLayerGpu {
 }
 
 impl YeeGridLayerGpu {
+    #[track_caller]
     fn create_storage_buffer<T: bytemuck::Pod>(
         device: &wgpu::Device,
         label: &str,
@@ -42,7 +44,7 @@ impl YeeGridLayerGpu {
     ) -> wgpu::Buffer {
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let size = (bytes.len().max(std::mem::size_of::<T>()).max(16)) as u64;
-        device.create_buffer(&wgpu::BufferDescriptor {
+        device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,

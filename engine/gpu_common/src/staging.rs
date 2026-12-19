@@ -1,3 +1,4 @@
+use crate::memory::TrackedDevice as _;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -103,7 +104,7 @@ impl StagingPool {
         };
 
         let buffer = maybe_cached.unwrap_or_else(|| {
-            self.device.create_buffer(&wgpu::BufferDescriptor {
+            self.device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some("gpu_common:staging_readback"),
                 size: bucket_size,
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
@@ -322,7 +323,7 @@ impl UploadArenaPool {
         };
 
         maybe_cached.unwrap_or_else(|| {
-            let gpu = self.device.create_buffer(&wgpu::BufferDescriptor {
+            let gpu = self.device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some("gpu_common:upload_slab"),
                 size,
                 usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,

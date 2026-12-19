@@ -1,5 +1,6 @@
 //! GPU pass timestamps, per-submission CPU anchors, and their conversion to the CPU clock.
 
+use crate::memory::TrackedDevice as _;
 use std::{
     cell::RefCell,
     collections::{HashMap, VecDeque},
@@ -452,7 +453,7 @@ impl DeviceProfiler {
                 ty: wgpu::QueryType::Timestamp,
                 count: QUERY_CHUNK,
             }),
-            resolve: self.device.create_buffer(&wgpu::BufferDescriptor {
+            resolve: self.device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some("gpu_common:profiler:resolve"),
                 size: u64::from(QUERY_CHUNK) * u64::from(wgpu::QUERY_SIZE),
                 usage: wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC,

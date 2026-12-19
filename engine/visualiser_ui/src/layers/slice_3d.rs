@@ -2,6 +2,7 @@
 
 use cgmath::{InnerSpace, Vector3};
 use ec_fdtd_3d::{FdtdResult, FieldRenderShader, TextureSpec, grid::FieldData};
+use gpu_common::memory::TrackedDevice as _;
 use gpu_common::{
     GpuStream,
     ndgpuarray::{GpuBufferBinding, GpuVector3Ref},
@@ -71,7 +72,7 @@ impl Slice3DGpu {
         if shape == self.volume_shape && self.volume_texture.is_some() {
             return;
         }
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
+        let texture = device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("slice_3d_layer:volume_texture"),
             size: wgpu::Extent3d {
                 width: shape.x as u32,

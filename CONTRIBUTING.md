@@ -20,7 +20,7 @@ Before a pull request, run the [checklist](#before-a-pull-request).
 | --- | --- |
 | `engine/scope` | Named, nested scopes with source locations, which timing and memory tracking attribute work to |
 | `engine/mem_track` | A global allocator that counts live CPU memory by scope |
-| `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling |
+| `engine/gpu_common` | WebGPU plumbing: context, streams, events, readbacks, buffer pools, polling, GPU memory reports |
 | `engine/rf_math` | Textbook line, via and antenna formulas, TDR, S-parameters, FFT, and the parametric search (`ParamSearch`) |
 | `engine/ec_fdtd_3d` | The solver: `ContinuousScene` → `Mesher` → `DiscreteScene` → GPU `Simulation` |
 | `engine/electrostatic_2d` | The 2D electrostatic solver, on the CPU, with a background worker for native and WASM |

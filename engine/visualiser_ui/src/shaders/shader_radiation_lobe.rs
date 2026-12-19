@@ -1,8 +1,8 @@
 // @bindings(wgpu) shader_radiation_lobe
+use gpu_common::memory::TrackedDevice as _;
 use std::borrow::Cow;
 
 use bytemuck::{Pod, Zeroable};
-use wgpu::util::DeviceExt;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Pod, Zeroable)]
@@ -128,7 +128,7 @@ impl ShaderRadiationLobe {
         );
 
         let init_uniforms = LobeUniforms::zeroed();
-        let uniform_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        let uniform_buffer = device.tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("shader_radiation_lobe:uniforms"),
             contents: bytemuck::bytes_of(&init_uniforms),
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
@@ -264,7 +264,7 @@ impl ShaderRadiationLobe {
         if self.offscreen_size == [w, h] && self.color_view.is_some() && self.depth_view.is_some() {
             return;
         }
-        let color_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+        let color_tex = self.device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("shader_radiation_lobe:offscreen_color"),
             size: wgpu::Extent3d {
                 width: w,
@@ -280,7 +280,7 @@ impl ShaderRadiationLobe {
         });
         let color_view = color_tex.create_view(&wgpu::TextureViewDescriptor::default());
 
-        let depth_tex = self.device.create_texture(&wgpu::TextureDescriptor {
+        let depth_tex = self.device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("shader_radiation_lobe:offscreen_depth"),
             size: wgpu::Extent3d {
                 width: w,
@@ -334,14 +334,14 @@ impl ShaderRadiationLobe {
             self.uploaded_version = version;
             return;
         }
-        self.vertex_buffer = Some(self.device.create_buffer_init(
+        self.vertex_buffer = Some(self.device.tracked_buffer_init(
             &wgpu::util::BufferInitDescriptor {
                 label: Some("shader_radiation_lobe:vb"),
                 contents: bytemuck::cast_slice(vertices),
                 usage: wgpu::BufferUsages::VERTEX,
             },
         ));
-        self.index_buffer = Some(self.device.create_buffer_init(
+        self.index_buffer = Some(self.device.tracked_buffer_init(
             &wgpu::util::BufferInitDescriptor {
                 label: Some("shader_radiation_lobe:ib"),
                 contents: bytemuck::cast_slice(indices),

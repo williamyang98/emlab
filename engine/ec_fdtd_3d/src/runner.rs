@@ -1,3 +1,4 @@
+use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use gpu_common::{
     GpuError, GpuStream,
@@ -674,7 +675,7 @@ impl Engine {
                 params.stage_write(stream)?;
 
                 let bytes: &[u8] = bytemuck::cast_slice(overrides);
-                let overrides_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
+                let overrides_buffer = self.device.tracked_buffer(&wgpu::BufferDescriptor {
                     label: Some(&format!("edge_overrides:{axis:?}")),
                     size: bytes.len() as wgpu::BufferAddress,
                     usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,

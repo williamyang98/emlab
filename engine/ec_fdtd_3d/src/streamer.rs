@@ -4,6 +4,7 @@
 //! Built directly on shared, cheaply cloneable `(FieldData, GpuStream)` handles so streaming
 //! synchronizes with `Simulation::step()` purely through call order on the shared stream.
 
+use gpu_common::memory::TrackedDevice as _;
 use std::{
     collections::VecDeque,
     future::Future,
@@ -353,7 +354,7 @@ pub fn encode_read_channel(
         Ok(stream.read_buffer(&src.data, 0, byte_len, decoder)?)
     } else {
         let device = stream.device().clone();
-        let gpu_dst = device.create_buffer(&wgpu::BufferDescriptor {
+        let gpu_dst = device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some("field_readback:gpu_dst"),
             size: byte_len.max(4),
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
@@ -538,7 +539,7 @@ impl FieldStreamer {
             None => true,
         };
         if needs_alloc {
-            self.gpu_scratch = Some(self.stream.device().create_buffer(&wgpu::BufferDescriptor {
+            self.gpu_scratch = Some(self.stream.device().tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some("field_streamer:gpu_scratch"),
                 size: byte_len.max(4),
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,

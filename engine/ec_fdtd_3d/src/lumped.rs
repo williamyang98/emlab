@@ -1,3 +1,4 @@
+use gpu_common::memory::TrackedDevice as _;
 use std::collections::BTreeMap;
 use std::ops::Range;
 
@@ -503,7 +504,7 @@ impl LumpedInductorGpuState {
             params.write(queue);
 
             let bytes: &[u8] = bytemuck::cast_slice(&edges);
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            let buffer = device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some(&format!("lumped_inductor:{axis_name}:edges")),
                 size: bytes.len() as wgpu::BufferAddress,
                 usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,

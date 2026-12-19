@@ -6,6 +6,7 @@
 //! The viewport works in metres ([`WorldFrame::Metres`]), so graded meshes keep their proportions
 //! and the scene's analytical geometry, Yee mesh, and inspector gizmos can join the stack.
 
+use gpu_common::memory::TrackedDevice as _;
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, MutexGuard,
@@ -66,7 +67,7 @@ impl SceneViewportEntry {
         if self.offscreen_size == [w, h] && self.offscreen_view.is_some() {
             return;
         }
-        let tex = self.device.create_texture(&wgpu::TextureDescriptor {
+        let tex = self.device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("scene_viewport:offscreen"),
             size: wgpu::Extent3d {
                 width: w,

@@ -1,3 +1,4 @@
+use crate::memory::TrackedDevice as _;
 use std::marker::PhantomData;
 use cgmath::Vector3;
 use ndarray::{Array, Dim, Dimension, Ix, ShapeBuilder};
@@ -13,13 +14,14 @@ pub struct NdGpuArray<T, const N: usize> {
 }
 
 impl<T: Sized, const N: usize> NdGpuArray<T, N> {
+    #[track_caller]
     pub fn new(device: wgpu::Device, shape: [usize; N], label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
         let total_elems = shape.iter().product::<usize>();
         let size_bytes = std::mem::size_of::<T>()*total_elems;
         let default_usage_flags = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let usage = usage.unwrap_or(default_usage_flags);
         let mapped_at_creation = mapped_at_creation.unwrap_or(false);
-        let data = device.create_buffer(&wgpu::BufferDescriptor {
+        let data = device.tracked_buffer(&wgpu::BufferDescriptor {
             label,
             size: size_bytes as wgpu::BufferAddress,
             usage,
@@ -54,12 +56,13 @@ pub struct GpuBuffer<T: Sized> {
 }
 
 impl<T: Sized> GpuBuffer<T> {
+    #[track_caller]
     pub fn new(device: wgpu::Device, label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
         let size_bytes = std::mem::size_of::<T>();
         let default_usage_flags = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC;
         let usage = usage.unwrap_or(default_usage_flags);
         let mapped_at_creation = mapped_at_creation.unwrap_or(false);
-        let data = device.create_buffer(&wgpu::BufferDescriptor {
+        let data = device.tracked_buffer(&wgpu::BufferDescriptor {
             label,
             size: size_bytes as wgpu::BufferAddress,
             usage,
@@ -87,6 +90,7 @@ pub struct GpuBufferBinding<T> {
 }
 
 impl<T: bytemuck::Pod> GpuBufferBinding<T> {
+    #[track_caller]
     pub fn new(device: wgpu::Device, label: Option<&'_ str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self {
         Self {
             cpu: T::zeroed(),
@@ -117,6 +121,7 @@ impl<T: bytemuck::Pod + Default, const N: usize> NdGpuArrayBinding<T, N>
 where
     Dim<[Ix; N]>: Dimension,
 {
+    #[track_caller]
     pub fn new(device: wgpu::Device, shape: [usize; N], label: Option<&str>, usage: Option<wgpu::BufferUsages>, mapped_at_creation: Option<bool>) -> Self
     where
         [usize; N]: ShapeBuilder<Dim = Dim<[Ix; N]>>,

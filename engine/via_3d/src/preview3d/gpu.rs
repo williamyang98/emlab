@@ -2,10 +2,11 @@
 //! cached entry per widget, and a paint callback that renders offscreen (depth, 4x MSAA) only
 //! when the mesh, camera, size or background changed, then copies the image into the widget.
 
+use gpu_common::memory::TrackedDevice as _;
 use std::{collections::HashMap, sync::Arc};
 
 use bytemuck::{Pod, Zeroable};
-use egui_wgpu::wgpu::{self, util::DeviceExt as _};
+use egui_wgpu::wgpu;
 
 use super::mesh::{CpuMesh, CutPrimitive, Vertex};
 
@@ -262,7 +263,7 @@ impl Renderer {
 
     fn upload(&self, device: &wgpu::Device, globals: &wgpu::Buffer, mesh: &CpuMesh) -> MeshBuffers {
         let init = |label, contents: &[u8], usage| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            device.tracked_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
                 contents,
                 usage,
@@ -296,7 +297,7 @@ impl Renderer {
     fn target(&self, device: &wgpu::Device, size: [u32; 2]) -> Target {
         let texture = |format, samples, usage| {
             device
-                .create_texture(&wgpu::TextureDescriptor {
+                .tracked_texture(&wgpu::TextureDescriptor {
                     label: Some("via preview"),
                     size: wgpu::Extent3d { width: size[0], height: size[1], depth_or_array_layers: 1 },
                     mip_level_count: 1,
@@ -341,7 +342,7 @@ impl egui_wgpu::CallbackTrait for Frame {
             return Vec::new();
         };
         let mut entry = renderer.entries.remove(&self.id).unwrap_or_else(|| Entry {
-            globals: device.create_buffer(&wgpu::BufferDescriptor {
+            globals: device.tracked_buffer(&wgpu::BufferDescriptor {
                 label: Some("via preview globals"),
                 size: std::mem::size_of::<Globals>() as u64,
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,

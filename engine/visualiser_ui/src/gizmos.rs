@@ -11,6 +11,7 @@
 //! 4. blit the colour texture into the UI.
 
 use cgmath::{InnerSpace, Vector3};
+use gpu_common::memory::TrackedDevice as _;
 
 pub use crate::shaders::shader_gizmo_lines::{GizmoStyle, ShaderGizmoLines};
 use crate::shaders::{VIEW_DEPTH_FORMAT, shader_gizmo_lines::GizmoSegment};
@@ -131,7 +132,7 @@ impl ViewTarget {
             height: size[1],
             depth_or_array_layers: 1,
         };
-        let color = device.create_texture(&wgpu::TextureDescriptor {
+        let color = device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("view_target:color"),
             size: extent,
             mip_level_count: 1,
@@ -143,7 +144,7 @@ impl ViewTarget {
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         });
-        let depth = device.create_texture(&wgpu::TextureDescriptor {
+        let depth = device.tracked_texture(&wgpu::TextureDescriptor {
             label: Some("view_target:depth"),
             size: extent,
             mip_level_count: 1,

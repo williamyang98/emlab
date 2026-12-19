@@ -5,6 +5,7 @@
 //! - Inside an `egui_wgpu::Callback` (`prepare_draw`), or
 //! - As an [`ec_fdtd_3d::FieldRenderShader`] (`sim.render(&mut layer, &target)`).
 
+use gpu_common::memory::TrackedDevice as _;
 use cgmath::Vector3;
 use ec_fdtd_3d::{
     ContinuousScene, FdtdResult, FieldRenderShader, RenderTarget, TextureSpec, grid::FieldData,
@@ -33,6 +34,7 @@ struct CsgLayerGpu {
 }
 
 impl CsgLayerGpu {
+    #[track_caller]
     fn create_storage_buffer<T: bytemuck::Pod>(
         device: &wgpu::Device,
         label: &str,
@@ -40,7 +42,7 @@ impl CsgLayerGpu {
     ) -> wgpu::Buffer {
         let bytes: &[u8] = bytemuck::cast_slice(data);
         let size = (bytes.len().max(std::mem::size_of::<T>()).max(16)) as u64;
-        device.create_buffer(&wgpu::BufferDescriptor {
+        device.tracked_buffer(&wgpu::BufferDescriptor {
             label: Some(label),
             size,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,

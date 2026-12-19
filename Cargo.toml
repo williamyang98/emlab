@@ -87,7 +87,7 @@ wasm-bindgen = { version = "0.2.130" }
 wasm-bindgen-futures = { version = "0.4.80" }
 web-sys = { version = "0.3.107" }
 winit = { version = "0.30.13" }
-wgpu = { version = "30.0.2", features = ["naga-ir"] }
+wgpu = { version = "30.0.2", features = ["counters", "naga-ir"] }
 
 # @pitfall(PIT-004): prevent unoptimized naga WGSL lowering from overflowing Windows' 1 MiB stack in debug builds.
 [profile.dev.package.naga]
