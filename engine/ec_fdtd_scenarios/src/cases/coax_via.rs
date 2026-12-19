@@ -526,16 +526,16 @@ impl ScenarioFamily for CoaxVia {
 
         *run.measurement() = Measurement {
             coax_z0: via_z.median_z0_ohms,
-            microstrip_tdr_ohms: tdr.top_microstrip_ohms,
+            microstrip_tdr_ohms: tdr.entry_trace_ohms,
             tdr: tdr.by_time_ps.clone(),
         };
 
         let nan = |z: Option<f64>| z.unwrap_or(f64::NAN);
         Ok(CoaxViaMeasured {
             coax_z0: nan(via_z.median_z0_ohms),
-            top_microstrip_tdr: nan(tdr.top_microstrip_ohms),
-            coax_tdr: nan(tdr.coax_section_ohms),
-            bottom_microstrip_tdr: nan(tdr.bottom_microstrip_ohms),
+            top_microstrip_tdr: nan(tdr.entry_trace_ohms),
+            coax_tdr: nan(tdr.via_core_ohms),
+            bottom_microstrip_tdr: nan(tdr.exit_trace_ohms),
             tail_pct_of_peak: res.tail_pct_of_peak.unwrap_or(f64::NAN),
             tdr: tdr.by_time_ps,
             ideal_tdr: tdr.ideal_profile,

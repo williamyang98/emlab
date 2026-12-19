@@ -140,7 +140,7 @@ impl StyleGallery {
                 let _ = ui.add(filled_button(icon_text(icons::ICON_PLAY_ARROW, "Main")));
                 let _ = ui.button(icon_text(icons::ICON_SKIP_NEXT, "Button"));
                 let _ = tone_button(ui, Tone::Pass, icon_text(icons::ICON_PLAY_ARROW, "Start"));
-                let _ = tone_button(ui, Tone::Warn, icon_text(icons::ICON_STOP, "Stop"));
+                let _ = tone_button(ui, Tone::Warn, icon_text(icons::ICON_PAUSE, "Pause"));
                 ui.add_enabled(false, egui::Button::new("Disabled"));
                 let _ = ui.small_button(icon_text(icons::ICON_CLOSE, "Small"));
                 let _ = ui.add(icon_button(icons::ICON_SEARCH)).on_hover_text("Icon button");

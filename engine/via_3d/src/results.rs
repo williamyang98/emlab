@@ -58,9 +58,9 @@ pub struct TdrResult {
     pub transitions: Vec<TransitionMarker>,
     pub t_end_ps: f64,
     /// Median TDR levels in the mid-section windows (entry trace, via core, exit trace).
-    pub top_microstrip_ohms: Option<f64>,
-    pub coax_section_ohms: Option<f64>,
-    pub bottom_microstrip_ohms: Option<f64>,
+    pub entry_trace_ohms: Option<f64>,
+    pub via_core_ohms: Option<f64>,
+    pub exit_trace_ohms: Option<f64>,
     /// Lowest and highest impedance between the ports, traces included, clear of the spikes where
     /// the signal enters and leaves the board.
     pub z_min_ohms: Option<f64>,
@@ -267,9 +267,9 @@ pub(crate) fn compute_results(
         let (centre, half) = (0.5 * (a + b), 0.5 * keep * (b - a));
         profile.median_ohms(centre - half, centre + half)
     };
-    let top_microstrip_ohms = section_ohms(0, 0.4);
-    let coax_section_ohms = section_ohms(2, 0.3);
-    let bottom_microstrip_ohms = section_ohms(4, 0.4);
+    let entry_trace_ohms = section_ohms(0, 0.4);
+    let via_core_ohms = section_ohms(2, 0.3);
+    let exit_trace_ohms = section_ohms(4, 0.4);
 
     let t_end_ps = if transitions.len() >= 6 {
         at(5) + 120.0
@@ -302,8 +302,9 @@ pub(crate) fn compute_results(
     let theory_cf = config.coax_z0_closed_form().and_then(Result::ok);
     let ms_z = microstrip_z0_ohms.unwrap_or(config.port_ohms);
     let exit_z = config.exit_feed_impedance_ohms().unwrap_or(ms_z);
+    // The 2D model only describes a core between two planes, though it has a number for any pair.
+    let core_z = theory_2d.filter(|_| config.core_planes().is_some()).unwrap_or(ms_z);
     let ideal_profile = if transitions.len() >= 6 {
-        let core_z = theory_2d.unwrap_or(ms_z);
         vec![
             [-60.0, config.port_ohms],
             [at(0), config.port_ohms],
@@ -323,7 +324,6 @@ pub(crate) fn compute_results(
     let ideal_profile_distance_mm = if transitions.len() >= 6 {
         let d_at = |k: usize| transitions[k].distance_m * 1e3;
         let d_end = tdr_distance_m(&path, t_end_ps * 1e-12) * 1e3;
-        let core_z = theory_2d.unwrap_or(ms_z);
         vec![
             [d_at(0), ms_z],
             [d_at(2), ms_z],
@@ -346,9 +346,9 @@ pub(crate) fn compute_results(
         ideal_profile_distance_mm,
         transitions,
         t_end_ps,
-        top_microstrip_ohms,
-        coax_section_ohms,
-        bottom_microstrip_ohms,
+        entry_trace_ohms,
+        via_core_ohms,
+        exit_trace_ohms,
         z_min_ohms,
         z_max_ohms,
     };
@@ -493,6 +493,40 @@ mod tests {
             let nfft = core_spectrum_nfft(dt);
             assert!(nfft.is_power_of_two() && nfft >= 1 << 15);
             assert!(1.0 / (nfft as f64 * dt) <= 0.25e9, "dt {dt}");
+        }
+    }
+
+    /// The ideal sections only step to the 2D model's core where it describes one.
+    #[test]
+    fn ideal_core_needs_two_planes() {
+        use crate::ViaPreset;
+        let steps = 8192;
+        let dt_s = 5e-14;
+        let pulse: Vec<f32> =
+            (0..steps).map(|k| (-0.5 * ((k as f32 - 1000.0) / 200.0).powi(2)).exp()).collect();
+        for (preset, has_model) in
+            [(ViaPreset::FourLayerDifferential, true), (ViaPreset::TwoLayerDifferential, false)]
+        {
+            let config = ViaConfig::from_preset(preset);
+            // A matched pair: nothing comes back.
+            let v1: Vec<f64> = pulse.iter().map(|&p| f64::from(p)).collect();
+            let i1 = v1.iter().map(|v| v / config.port_ohms).collect();
+            let raw = RawViaSamples { v1, i1, v2: vec![0.0; steps], i2: vec![0.0; steps], coax: None };
+            let mesh = MeshSummary {
+                grid_size: [1; 3],
+                cells: 1,
+                min_cell_m: 1e-4,
+                max_cell_m: 1e-4,
+                dt_s,
+                warnings: Vec::new(),
+            };
+            let results = compute_results(&config, mesh, &pulse, 1000.0 * dt_s, steps, raw);
+            let tdr = results.tdr.unwrap();
+            let model = config.coax_z0_2d().unwrap().unwrap();
+            for ideal in [&tdr.ideal_profile, &tdr.ideal_profile_distance_mm] {
+                assert!(!ideal.is_empty());
+                assert_eq!(ideal.iter().any(|p| p[1] == model), has_model, "{preset:?}: {ideal:?}");
+            }
         }
     }
 }

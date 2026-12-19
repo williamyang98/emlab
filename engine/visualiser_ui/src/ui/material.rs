@@ -174,7 +174,7 @@ pub fn checkbox<'a>(ui: &mut Ui, checked: &'a mut bool, content: impl IntoAtoms<
     ui.add(Checkbox::new(checked, content).with_class_if(CLASS_CHECKED, is_checked))
 }
 
-/// A button tinted by `tone` (e.g. a green "Run all", an amber "Stop").
+/// A button tinted by `tone` (e.g. a green "Run all", an amber "Pause").
 pub fn tone_button(ui: &mut Ui, tone: Tone, text: impl Into<String>) -> Response {
     ui.add(Button::new(text.into()).with_class(tone.class()))
 }

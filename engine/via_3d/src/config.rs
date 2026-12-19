@@ -644,9 +644,9 @@ pub struct ViaConfig {
     /// Width of the exit trace (port 2), or `None` to choose it as `trace_width` does: the
     /// same width, or the same target impedance, which can need another width on its layer.
     pub exit_trace_width: Option<TraceWidth>,
-    /// Length of the top microstrip from port 1 to the via centre (metres).
+    /// Length of the entry trace from port 1 to the via centre (metres).
     pub entry_length_m: f64,
-    /// Length of the bottom microstrip from the via centre to port 2 (metres).
+    /// Length of the exit trace from the via centre to port 2 (metres).
     pub exit_length_m: f64,
     /// Board margin past each port along `x` (metres).
     pub port_margin_m: f64,

@@ -517,7 +517,7 @@ impl Via3dDriver {
         }
 
         if let Some(tdr) = &res.tdr {
-            if let Some(coax_tdr) = tdr.coax_section_ohms {
+            if let Some(coax_tdr) = tdr.via_core_ohms {
                 metrics.push(MetricCheck {
                     name: "Core TDR level".to_owned(),
                     measured: format!("{coax_tdr:.2} Ω"),

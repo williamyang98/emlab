@@ -264,7 +264,7 @@ impl SearchDesign for ViaConfig {
                 freq.and_then(|freq| freq.eval_curve(&core.curve_ghz_ohms))
                     .or(core.median_z0_ohms)
             }
-            ViaSearchTarget::TdrCoaxZ => results.tdr.as_ref()?.coax_section_ohms,
+            ViaSearchTarget::TdrCoaxZ => results.tdr.as_ref()?.via_core_ohms,
             ViaSearchTarget::TdrMinZ => results.tdr.as_ref()?.z_min_ohms,
             ViaSearchTarget::TdrMaxZ => results.tdr.as_ref()?.z_max_ohms,
         }

@@ -377,10 +377,10 @@ fn measure(
         .as_ref()
         .filter(|t| t.by_time_ps.len() >= 2)
         .ok_or("the FDTD run produced no TDR curve")?;
-    let entry_ohms = (tdr.top_microstrip_ohms)
+    let entry_ohms = (tdr.entry_trace_ohms)
         .filter(|z| z.is_finite())
         .ok_or("the TDR curve does not resolve the entry trace")?;
-    let exit_ohms = (tdr.bottom_microstrip_ohms)
+    let exit_ohms = (tdr.exit_trace_ohms)
         .filter(|z| z.is_finite())
         .ok_or("the TDR curve does not resolve the exit trace")?;
     let window = Window::of(config)?;
@@ -400,7 +400,7 @@ fn measure(
         .via_impedance
         .as_ref()
         .and_then(|v| v.median_z0_ohms)
-        .or(tdr.coax_section_ohms)
+        .or(tdr.via_core_ohms)
         .filter(|z| z.is_finite());
     Ok((
         ViaOptimiseMetrics {
@@ -1293,9 +1293,9 @@ mod tests {
             port_voltages: PortVoltages::default(),
             tdr: Some(TdrResult {
                 by_time_ps,
-                top_microstrip_ohms: Some(line),
-                coax_section_ohms: Some(core),
-                bottom_microstrip_ohms: Some(exit),
+                entry_trace_ohms: Some(line),
+                via_core_ohms: Some(core),
+                exit_trace_ohms: Some(exit),
                 ..TdrResult::default()
             }),
             via_impedance: Some(ViaImpedanceResult {
@@ -1602,7 +1602,7 @@ mod tests {
         while let Some((_, candidate)) = opt.next_candidate() {
             widths.push(candidate.resolved_trace_width_m().unwrap());
             let mut results = fake_run(candidate);
-            results.tdr.as_mut().unwrap().top_microstrip_ohms = Some(45.5);
+            results.tdr.as_mut().unwrap().entry_trace_ohms = Some(45.5);
             opt.record(results);
         }
         assert!(
@@ -1634,7 +1634,7 @@ mod tests {
             }
             let mut results = fake_run(candidate);
             let read = if (w / start - 1.0).abs() < 1e-6 { 48.1 } else { [50.7, 50.6, 43.7][tried.len().min(4) - 2] };
-            results.tdr.as_mut().unwrap().bottom_microstrip_ohms = Some(read);
+            results.tdr.as_mut().unwrap().exit_trace_ohms = Some(read);
             opt.record(results);
         }
         assert_eq!(tried.len(), 3, "the start and two corrections: {tried:?}");
@@ -1657,7 +1657,7 @@ mod tests {
             let mut opt = ViaOptimiser::new(config, spec_for(config)).unwrap();
             while let Some((_, candidate)) = opt.next_candidate() {
                 let mut results = fake_run(candidate);
-                results.tdr.as_mut().unwrap().bottom_microstrip_ohms = Some(55.3);
+                results.tdr.as_mut().unwrap().exit_trace_ohms = Some(55.3);
                 opt.record(results);
             }
             opt

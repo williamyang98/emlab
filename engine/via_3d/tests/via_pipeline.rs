@@ -1136,8 +1136,8 @@ async fn gpu_simulate_via_e2e_returns_tdr_z0_and_sparams() {
     let tdr = res.tdr.as_ref().expect("TDR computed");
     let ms_z0 = res.microstrip_z0_ohms.unwrap();
     let ms_tol = cfg.microstrip_tolerance() * ms_z0;
-    let top_tdr = tdr.top_microstrip_ohms.expect("top microstrip TDR");
-    let bot_tdr = tdr.bottom_microstrip_ohms.expect("bottom microstrip TDR");
+    let top_tdr = tdr.entry_trace_ohms.expect("entry trace TDR");
+    let bot_tdr = tdr.exit_trace_ohms.expect("exit trace TDR");
     assert!(
         (top_tdr - ms_z0).abs() < ms_tol,
         "top TDR {top_tdr:.2} vs {ms_z0:.2} (±{ms_tol:.2})"
@@ -1149,7 +1149,7 @@ async fn gpu_simulate_via_e2e_returns_tdr_z0_and_sparams() {
     assert!(!tdr.by_distance_mm.is_empty());
     // The range covers the traces and the via.
     let (lo, hi) = (tdr.z_min_ohms.unwrap(), tdr.z_max_ohms.unwrap());
-    let core = tdr.coax_section_ohms.unwrap();
+    let core = tdr.via_core_ohms.unwrap();
     for z in [top_tdr, core, bot_tdr] {
         assert!((lo..=hi).contains(&z), "{z} outside {lo} to {hi}");
     }
@@ -1277,8 +1277,8 @@ async fn gpu_simulate_diff_via_e2e_matches_2d_zdiff() {
     let tdr = res.tdr.as_ref().expect("differential TDR computed");
     let feed_zdiff = res.microstrip_z0_ohms.unwrap();
     let ms_tol = cfg.microstrip_tolerance() * feed_zdiff;
-    let top_tdr = tdr.top_microstrip_ohms.expect("top diff microstrip TDR");
-    let bot_tdr = tdr.bottom_microstrip_ohms.expect("bottom diff microstrip TDR");
+    let top_tdr = tdr.entry_trace_ohms.expect("entry pair TDR");
+    let bot_tdr = tdr.exit_trace_ohms.expect("exit pair TDR");
     // The signal enters a pair through a spike above its traces, which the range leaves out.
     let (lo, hi) = (tdr.z_min_ohms.unwrap(), tdr.z_max_ohms.unwrap());
     let path = tdr.profile.overall.as_ref().unwrap();
