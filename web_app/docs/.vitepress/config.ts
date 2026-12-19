@@ -30,6 +30,7 @@ export default defineConfig({
       { text: "Python", link: "/python/" },
       { text: "Derivations", link: "/derivations/3d_ec_fdtd" },
       { text: "Contributing", link: "/guide/contributing" },
+      { text: "Design", link: "/design/" },
       { text: "Pitfalls", link: "/pitfalls/" },
     ],
     sidebar: [
@@ -66,6 +67,13 @@ export default defineConfig({
           { text: "Testing", link: "/guide/testing" },
           { text: "Benchmarking", link: "/guide/benchmark" },
           { text: "egui Style Guide", link: "/guide/egui_style_guide" },
+        ],
+      },
+      {
+        text: "Design",
+        items: [
+          { text: "Overview", link: "/design/" },
+          { text: "3D Via Optimiser", link: "/design/via_3d_optimiser" },
         ],
       },
       {

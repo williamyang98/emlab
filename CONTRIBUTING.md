@@ -248,6 +248,14 @@ shift, Windows `naga` stack overflow, Trunk SRI and others) are written up in
 comment: read the page before changing that code. `python -m proofs.run_tests` checks that
 every reference matches a page.
 
+## Design documents
+
+How a larger piece of the code works, at the level of its parts and rules, is written up in
+`web_app/docs/design/`. The code it describes carries an `@design(<page>)` comment, such as
+`@design(via_3d_optimiser)` for `web_app/docs/design/via_3d_optimiser.md`. Read the page before
+changing that code, and change the page in the same commit when the behaviour it describes changes.
+`python -m proofs.run_tests` checks that references and pages match.
+
 ## Before a pull request
 
 With the venv active, from the repository root:

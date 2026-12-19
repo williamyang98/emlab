@@ -41,6 +41,11 @@ def test_pitfalls() -> int:
     from .test_pitfall_refs import test
     return test()
 
+@register_test("designs")
+def test_designs() -> int:
+    from .test_design_refs import test
+    return test()
+
 @register_test("doc_paths")
 def test_doc_paths() -> int:
     from .test_doc_paths import test

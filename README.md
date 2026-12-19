@@ -139,6 +139,8 @@ equation numbers in the code, shaders and documentation are cross-checked agains
 - [Architecture](web_app/docs/guide/architecture.md): how the solvers, designs and apps fit together.
 - [Python library](web_app/docs/python/index.md): the `em_lab` guide.
 - [Derivations](web_app/docs/derivations/): step-by-step maths for FDTD, EC-FDTD and CFS-CPML.
+- [Design documents](web_app/docs/design/): how the larger pieces work, linked from `@design(<page>)`
+  comments in the code.
 - [Pitfalls](web_app/docs/pitfalls/): non-obvious constraints, linked from `@pitfall(PIT-NNN)`
   comments in the code.
 

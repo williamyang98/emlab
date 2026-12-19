@@ -12,7 +12,7 @@ How tests are organised across Rust, `egui_kittest`, Python, proofs, and the web
 | Rust GPU (quick) | Shaders, FDTD pipelines, scenario catalog | Yes | No | No | `--skip gpu_` |
 | Rust GPU (slow) | Long accuracy/convergence runs (>1 min) | Yes | No | No | `#[ignore]`; run with `-- --ignored` |
 | Python (`em_lab_py`) | Bindings, `rf_math`, designs, `test_docs.py` | Mostly | `test_window.py` only | No (`mypy` only) | `EM_LAB_SKIP_WINDOW_TESTS=1` |
-| Proofs (`proofs/`) | SymPy derivations, `@equation` & `@pitfall` refs | No | No | Yes | `python -m proofs.run_tests -n <name>` |
+| Proofs (`proofs/`) | SymPy derivations, `@equation`, `@pitfall` & `@design` refs | No | No | Yes | `python -m proofs.run_tests -n <name>` |
 | Web / Docs (`web_app/`) | ESLint, `vue-tsc`, pydocs, VitePress link check, Vitest | No | No | Yes | `npm --prefix web_app run <script>` |
 
 Two axes separate almost every test:
@@ -133,7 +133,7 @@ Alongside runtime tests, CI enforces these static checks (all must pass with zer
 | Web (JS/TS/Vue) | ESLint | `npm --prefix web_app run lint:check` (`lint` to auto-fix) |
 | Web (TypeScript) | `vue-tsc` type-check | `npm --prefix web_app run type-check` |
 | Docs (VitePress) | Dead links & Python API stubs | `npm --prefix web_app run build:pydocs && npm --prefix web_app run build:vitepress` |
-| Cross-references | `@equation`, `@pitfall`, and doc file paths | `python -m proofs.run_tests -n equations pitfalls doc_paths` |
+| Cross-references | `@equation`, `@pitfall`, `@design`, and doc file paths | `python -m proofs.run_tests -n equations pitfalls designs doc_paths` |
 
 ## How GitHub CI runs tests
 
