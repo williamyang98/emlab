@@ -660,7 +660,7 @@ impl PyViaConfig {
     fn target_ohms(&self, end: FeedEnd) -> Option<f64> {
         match self.inner.trace_width_setting(end) {
             TraceWidth::AutoTargetOhms(ohms) => Some(ohms),
-            TraceWidth::FixedM(_) => None,
+            TraceWidth::FixedM(_) | TraceWidth::SameAsEntry => None,
         }
     }
 }
@@ -1079,6 +1079,7 @@ impl PyViaConfig {
         let width = |names: [&'static str; 2], width: TraceWidth| match width {
             TraceWidth::AutoTargetOhms(ohms) => (names[0], float_repr(ohms)),
             TraceWidth::FixedM(width) => (names[1], float_repr(width)),
+            TraceWidth::SameAsEntry => unreachable!("trace_width_setting resolves it"),
         };
         let mut fields = vec![
             ("stackup", self.stackup().__repr__()),
@@ -1102,7 +1103,8 @@ impl PyViaConfig {
             width(["trace_z0_ohms", "trace_width_m"], self.inner.trace_width),
             ("resolution_m", float_repr(self.inner.resolution_m)),
         ];
-        if let Some(exit) = self.inner.exit_trace_width {
+        if self.inner.exit_trace_width.is_some() {
+            let exit = self.inner.trace_width_setting(FeedEnd::Exit);
             fields.push(width(["exit_trace_z0_ohms", "exit_trace_width_m"], exit));
         }
         class_repr("ViaConfig", &fields)

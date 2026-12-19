@@ -73,6 +73,8 @@ pub enum TraceWidth {
     AutoTargetOhms(f64),
     /// Explicit physical trace width in metres.
     FixedM(f64),
+    /// Exit trace only: as wide as the entry trace, whatever impedance that gives on its layer.
+    SameAsEntry,
 }
 
 /// Ground copper poured over a signal layer around its traces and pads, as on a grounded
@@ -2023,11 +2025,15 @@ impl ViaConfig {
             .fold(f64::INFINITY, f64::min)
     }
 
-    /// How the width of the trace at `end` is chosen.
+    /// How the width of the trace at `end` is chosen. An exit trace that is the
+    /// [same as the entry's](TraceWidth::SameAsEntry) is fixed at the entry's width.
     pub fn trace_width_setting(&self, end: FeedEnd) -> TraceWidth {
-        match end {
-            FeedEnd::Entry => self.trace_width,
-            FeedEnd::Exit => self.exit_trace_width.unwrap_or(self.trace_width),
+        match (end, self.exit_trace_width) {
+            (FeedEnd::Exit, Some(TraceWidth::SameAsEntry)) => self
+                .trace_width_at(FeedEnd::Entry)
+                .map_or(self.trace_width, TraceWidth::FixedM),
+            (FeedEnd::Exit, Some(width)) => width,
+            _ => self.trace_width,
         }
     }
 
@@ -2076,6 +2082,9 @@ impl ViaConfig {
                 return Err("trace width must be finite and positive".to_owned());
             }
             TraceWidth::AutoTargetOhms(z) => z,
+            TraceWidth::SameAsEntry => {
+                return Err("the entry trace needs a width of its own".to_owned());
+            }
         };
         let feed = self.feed(end).ok_or_else(|| no_feed_message(end))?;
         let gap = self.coplanar_gap_at(end);

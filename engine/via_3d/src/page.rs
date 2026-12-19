@@ -1763,19 +1763,28 @@ fn param_length_row(
     )
 }
 
-/// The widths of the port 1 and port 2 traces, each automatic or fixed, with a link that makes the
-/// second follow the first.
+/// How `W2` is chosen, as its dropdown shows it: an exit trace without a setting of its own is
+/// solved for the same target as an automatic `W1`, or has a fixed one's width.
+fn exit_width_mode(config: &ViaConfig) -> TraceWidth {
+    match (config.exit_trace_width, config.trace_width) {
+        (Some(width), _) => width,
+        (None, auto @ TraceWidth::AutoTargetOhms(_)) => auto,
+        (None, _) => TraceWidth::SameAsEntry,
+    }
+}
+
+/// The widths of the port 1 and port 2 traces: `W1` automatic or fixed, and `W2` the same as `W1`,
+/// automatic or fixed.
 fn trace_widths_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) {
+    const AUTO_HINT: &str = "Solve the width for the target impedance on this trace's layer";
     ui.label(egui::RichText::new(format!("Trace Width ({})", unit.label())).strong());
-    let layer = |end| match end {
-        FeedEnd::Entry => config.entry_layer + 1,
-        FeedEnd::Exit => config.exit_layer + 1,
-    };
-    let rows = FeedEnd::ALL.map(|end| (end, layer(end), config.trace_width_at(end).unwrap_or(0.75e-3)));
-    let mut linked = config.exit_trace_width.is_none();
-    for (end, layer, width_m) in rows {
-        let editable = end == FeedEnd::Entry || !linked;
-        let before = config.trace_width_setting(end);
+    for end in FeedEnd::ALL {
+        let width_m = config.trace_width_at(end).unwrap_or(0.75e-3);
+        let auto = TraceWidth::AutoTargetOhms(config.port_ohms);
+        let (before, layer) = match end {
+            FeedEnd::Entry => (config.trace_width, config.entry_layer + 1),
+            FeedEnd::Exit => (exit_width_mode(config), config.exit_layer + 1),
+        };
         // Shared by both sides of the row.
         let setting = std::cell::Cell::new(before);
         egui::Sides::new().shrink_left().show(
@@ -1786,7 +1795,7 @@ fn trace_widths_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) 
                     .on_hover_text(format!("Port {} trace, on L{layer}", end.port()));
                 let size = [ui.available_width().max(54.0), 24.0];
                 let mut value = unit.from_m(width_m);
-                if editable && matches!(before, TraceWidth::FixedM(_)) {
+                if matches!(before, TraceWidth::FixedM(_)) {
                     let field = egui::DragValue::new(&mut value)
                         .speed(unit.drag_speed_in_unit())
                         .range(unit.from_m(0.05e-3)..=unit.from_m(4.0e-3));
@@ -1797,38 +1806,46 @@ fn trace_widths_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) 
                     ui.add_sized(size, egui::Label::new(unit.format(width_m)));
                 }
             },
-            |ui| {
-                let mut auto = matches!(before, TraceWidth::AutoTargetOhms(_));
-                let toggled = ui
-                    .add_enabled_ui(editable, |ui| ui::checkbox(ui, &mut auto, "Auto"))
-                    .inner
-                    .on_hover_text("Solve the width for the target impedance on this trace's layer")
-                    .changed();
-                if toggled {
-                    setting.set(if auto {
-                        TraceWidth::AutoTargetOhms(config.port_ohms)
-                    } else {
-                        TraceWidth::FixedM(width_m)
-                    });
+            |ui| match end {
+                FeedEnd::Entry => {
+                    let mut is_auto = matches!(before, TraceWidth::AutoTargetOhms(_));
+                    if ui::checkbox(ui, &mut is_auto, "Auto").on_hover_text(AUTO_HINT).changed() {
+                        setting.set(if is_auto { auto } else { TraceWidth::FixedM(width_m) });
+                    }
+                }
+                FeedEnd::Exit => {
+                    let modes = [
+                        (TraceWidth::SameAsEntry, "Same as W1", "W1's width, whatever impedance that gives here"),
+                        (auto, "Auto", AUTO_HINT),
+                        (TraceWidth::FixedM(width_m), "Custom", "Set the width yourself"),
+                    ];
+                    let is = |mode: &TraceWidth| std::mem::discriminant(mode) == std::mem::discriminant(&before);
+                    let shown = modes.iter().find(|(mode, ..)| is(mode)).map_or("", |m| m.1);
+                    egui::ComboBox::from_id_salt("via_3d:exit_trace_width")
+                        .width(110.0)
+                        .selected_text(shown)
+                        .show_ui(ui, |ui| {
+                            for (mode, label, hint) in &modes {
+                                let item = ui.selectable_label(is(mode), *label).on_hover_text(*hint);
+                                if item.clicked() && !is(mode) {
+                                    setting.set(*mode);
+                                }
+                            }
+                        });
                 }
             },
         );
         ui.add_space(3.0);
         if setting.get() != before {
             match end {
-                FeedEnd::Entry => config.trace_width = setting.get(),
+                FeedEnd::Entry => {
+                    // W2 keeps the choice its dropdown shows.
+                    config.exit_trace_width = Some(exit_width_mode(config));
+                    config.trace_width = setting.get();
+                }
                 FeedEnd::Exit => config.exit_trace_width = Some(setting.get()),
             }
         }
-    }
-    if ui::checkbox(ui, &mut linked, "W2 follows W1")
-        .on_hover_text(
-            "Port 2's trace takes port 1's setting: the same width, or the same target impedance, \
-             which can need another width on another layer",
-        )
-        .changed()
-    {
-        config.exit_trace_width = (!linked).then_some(config.trace_width);
     }
 }
 
@@ -1988,7 +2005,7 @@ mod tests {
         use egui_kittest::{Harness, kittest::Queryable as _};
 
         let config = ViaConfig::from_preset(crate::ViaPreset::FourLayerToInner);
-        let mut h = Harness::builder().with_size([260.0, 160.0]).with_accessibility_check(false).build_ui_state(
+        let mut h = Harness::builder().with_size([320.0, 240.0]).with_accessibility_check(false).build_ui_state(
             |ui, config: &mut ViaConfig| trace_widths_ui(ui, config, LengthUnit::Mm),
             config.clone(),
         );
@@ -1997,18 +2014,34 @@ mod tests {
         let start = widths(&config);
         assert!(start[1] < start[0], "the stripline is narrower: {start:?}");
 
-        h.get_by_label("W2 follows W1").click();
+        let pick = |h: &mut Harness<'_, ViaConfig>, from: &str, to: &str| {
+            h.get_by_value(from).click();
+            h.run();
+            h.get_by_role_and_label(egui::accesskit::Role::Button, to).click();
+            h.run();
+        };
+        // The preset solves each trace on its own layer.
+        pick(&mut h, "Auto", "Same as W1");
+        assert_eq!(h.state().exit_trace_width, Some(TraceWidth::SameAsEntry));
+        assert_eq!(widths(h.state()), [start[0]; 2], "the very same width");
+        pick(&mut h, "Same as W1", "Custom");
+        assert_eq!(h.state().exit_trace_width, Some(TraceWidth::FixedM(start[0])));
+        pick(&mut h, "Custom", "Auto");
+        assert_eq!(h.state().exit_trace_width, Some(TraceWidth::AutoTargetOhms(50.0)));
+        assert_eq!(widths(h.state()), start);
+
+        // Fixing W1 leaves W2 on Auto, also when it had no setting of its own.
+        h.state_mut().exit_trace_width = None;
         h.run();
-        assert_eq!(h.state().exit_trace_width, Some(config.trace_width));
-        assert_eq!(widths(h.state()), start, "unlinking changes no width");
-        // W2's own switch fixes W2 alone.
-        h.get_all_by_label("Auto").nth(1).unwrap().click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Auto").click();
         h.run();
-        assert_eq!(h.state().trace_width, config.trace_width);
-        assert_eq!(h.state().exit_trace_width, Some(TraceWidth::FixedM(start[1])));
-        h.get_by_label("W2 follows W1").click();
-        h.run();
-        assert_eq!(*h.state(), config);
+        assert_eq!(h.state().trace_width, TraceWidth::FixedM(start[0]));
+        assert_eq!(h.state().exit_trace_width, Some(TraceWidth::AutoTargetOhms(50.0)));
+        assert_eq!(widths(h.state()), start);
+        // "Same as W1" goes along with a changed W1.
+        pick(&mut h, "Auto", "Same as W1");
+        h.state_mut().trace_width = TraceWidth::FixedM(0.5e-3);
+        assert_eq!(widths(h.state()), [0.5e-3; 2]);
     }
 
     #[pollster::test]
