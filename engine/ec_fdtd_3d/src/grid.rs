@@ -222,6 +222,7 @@ pub struct Grid {
 
 impl Grid {
     pub fn new(device: wgpu::Device, size: Vector3<usize>) -> Self {
+        gpu_common::profile_scope!("Grid::new");
         let create_cell_array = |label: String| {
             NdGpuArrayBinding::<f32, 3>::new(
                 device.clone(),

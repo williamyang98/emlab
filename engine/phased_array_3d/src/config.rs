@@ -271,6 +271,7 @@ impl PhasedArrayConfig {
     /// - Near-field probes: `"nf_center"`, `"nf_pos_x"`, `"nf_neg_x"`, `"nf_pos_y"`, `"nf_neg_y"`
     /// - Far-field box: `"planar_array_ntff"`
     pub fn build(&self) -> Result<ContinuousScene, String> {
+        gpu_common::profile_scope!("PhasedArrayConfig::build");
         self.validate()?;
         let h = self.substrate_height_m;
         let d = self.spacing_m();
@@ -355,6 +356,7 @@ impl PhasedArrayConfig {
 
     /// Convenience helper: `build()` followed by `mesher().mesh(&scene)`.
     pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("PhasedArrayConfig::mesh");
         let scene = self.build()?;
         let (discrete, report) = self.mesher().mesh(&scene)?;
         Ok((scene, discrete, report))

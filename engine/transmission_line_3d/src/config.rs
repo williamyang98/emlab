@@ -638,6 +638,7 @@ impl TransmissionLineConfig {
     /// - Differential: `"port1_a"`, `"port1_b"`, `"port2_a"`, `"port2_b"`,
     ///   `"launch_a_bottom"`, `"launch_b_bottom"` (and `"launch_a_top"`, `"launch_b_top"` for stripline)
     pub fn build(&self) -> Result<ContinuousScene, String> {
+        gpu_common::profile_scope!("TransmissionLineConfig::build");
         self.validate()?;
 
         let (sig_y, board_y) = self.signal_y_spans();
@@ -940,6 +941,7 @@ impl TransmissionLineConfig {
 
     /// Convenience helper: `build()` followed by `mesher().mesh(&scene)`.
     pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("TransmissionLineConfig::mesh");
         let scene = self.build()?;
         let mesher = self.mesher()?;
         let (discrete, report) = mesher.mesh(&scene)?;

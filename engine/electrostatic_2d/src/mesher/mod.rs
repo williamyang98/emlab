@@ -207,6 +207,7 @@ impl Mesher2d {
         &self,
         scene: &ContinuousScene2d,
     ) -> Result<(DiscreteScene2d, MeshReport2d), ElectrostaticError> {
+        scope::scope!("Mesher2d::mesh");
         scene.validate()?;
         self.validate(scene)?;
         let grid = self.generate_grid(scene)?;
@@ -219,6 +220,7 @@ impl Mesher2d {
         scene: &ContinuousScene2d,
         grid: Grid2d,
     ) -> Result<(DiscreteScene2d, MeshReport2d), ElectrostaticError> {
+        scope::scope!("Mesher2d::mesh_onto");
         scene.validate()?;
         if self.subcell_samples == 0 {
             return Err(ElectrostaticError::Meshing(

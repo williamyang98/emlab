@@ -131,6 +131,7 @@ impl PulsedRun for ViaProbeSet {
     }
 
     fn results(&self, steps_completed: usize) -> ViaResults {
+        gpu_common::profile_scope!("ViaProbeSet::results");
         let (v1, i1, v2, i2) = match &self.ports {
             BakedViaPorts::SingleEnded { port1, port2 } => {
                 let (v1, i1) = port1.extract_vi_from_history();
@@ -206,6 +207,7 @@ impl ViaSimulation {
         stream: GpuStream,
         config: ViaConfig,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("ViaSimulation::from_config");
         let (scene, discrete, report) = config.mesh()?;
         let runner = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
         Ok((runner, scene, discrete, report))
@@ -220,6 +222,7 @@ impl ViaSimulation {
         discrete: DiscreteScene,
         report: &MeshReport,
     ) -> Result<Self, String> {
+        gpu_common::profile_scope!("ViaSimulation::from_meshed");
         let sim = discrete
             .bake_simulation(stream)
             .map_err(|e| e.to_string())?;

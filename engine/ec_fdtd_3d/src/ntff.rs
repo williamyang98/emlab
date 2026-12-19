@@ -902,6 +902,7 @@ impl NtffBank {
         field_data: &FieldData,
         spec: NtffProbeSpec,
     ) -> FdtdResult<NtffProbeHandle> {
+        gpu_common::profile_scope!("NtffBank::add_probe");
         let spec = spec.resolve(field_data)?;
         let kernel = self
             .kernel

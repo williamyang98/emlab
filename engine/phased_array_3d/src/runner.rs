@@ -175,6 +175,7 @@ impl PhasedArraySimulation {
         stream: GpuStream,
         config: PhasedArrayConfig,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("PhasedArraySimulation::from_config");
         let (scene, discrete, report) = config.mesh()?;
         let runner = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
         Ok((runner, scene, discrete, report))
@@ -189,6 +190,7 @@ impl PhasedArraySimulation {
         discrete: DiscreteScene,
         report: &MeshReport,
     ) -> Result<Self, String> {
+        gpu_common::profile_scope!("PhasedArraySimulation::from_meshed");
         let mut feed_ids = Vec::with_capacity(config.nx_elements * config.ny_elements);
         for my in 0..config.ny_elements {
             for mx in 0..config.nx_elements {

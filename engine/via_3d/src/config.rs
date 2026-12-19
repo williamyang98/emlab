@@ -2798,6 +2798,7 @@ impl ViaConfig {
     /// - `"fence_via_{k}"` (where [`Self::fence_layout`] puts them, or snapped onto the grid the
     ///   rest of the board meshes to; see [`FenceMeshing`])
     pub fn build(&self) -> Result<ContinuousScene, String> {
+        gpu_common::profile_scope!("ViaConfig::build");
         // A target impedance is met with the 2D solver's width, not the formula's.
         if FeedEnd::ALL.iter().any(|&end| self.has_auto_width(end)) {
             self.validate()?;
@@ -3433,6 +3434,7 @@ impl ViaConfig {
 
     /// Convenience helper: `build()` followed by `mesher().mesh(&scene)`.
     pub fn mesh(&self) -> Result<(ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("ViaConfig::mesh");
         let scene = self.build()?;
         let mesher = self.mesher_for(&scene)?;
         let (discrete, report) = mesher.mesh(&scene)?;

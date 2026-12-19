@@ -89,6 +89,7 @@ impl Simulation {
 
     /// Registers `scene`'s sources, probes, ports, and far-field boxes, in declaration order.
     pub(crate) fn register_scene_features(&mut self, scene: &DiscreteScene) -> FdtdResult<()> {
+        gpu_common::profile_scope!("Simulation::register_scene_features");
         for spec in &scene.sources {
             let h = self.add_source(spec.clone())?;
             self.scene.sources.push(h);

@@ -1562,6 +1562,7 @@ impl ProbeBank {
         field_data: &FieldData,
         spec: ProbeSpec,
     ) -> FdtdResult<ProbeHandle> {
+        gpu_common::profile_scope!("ProbeBank::add_probe");
         let spec = spec.resolve(field_data);
         spec.validate(field_data.grid_size)?;
         let id = self.probes.len();

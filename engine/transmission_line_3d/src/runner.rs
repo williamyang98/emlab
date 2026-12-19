@@ -92,6 +92,7 @@ impl PulsedRun for TransmissionLineProbeSet {
     }
 
     fn results(&self, steps_completed: usize) -> TransmissionLineResults {
+        gpu_common::profile_scope!("TransmissionLineProbeSet::results");
         match &self.ports {
             BakedLinePorts::SingleEnded { port1, port2 } => {
                 let (v1, i1) = port1.extract_vi_from_history();
@@ -148,6 +149,7 @@ impl TransmissionLineSimulation {
         stream: GpuStream,
         config: TransmissionLineConfig,
     ) -> Result<(Self, ContinuousScene, DiscreteScene, MeshReport), String> {
+        gpu_common::profile_scope!("TransmissionLineSimulation::from_config");
         let (scene, discrete, report) = config.mesh()?;
         let runner = Self::from_meshed(stream, config, &scene, discrete.clone(), &report)?;
         Ok((runner, scene, discrete, report))
@@ -162,6 +164,7 @@ impl TransmissionLineSimulation {
         discrete: DiscreteScene,
         report: &MeshReport,
     ) -> Result<Self, String> {
+        gpu_common::profile_scope!("TransmissionLineSimulation::from_meshed");
         // Resolve feature IDs before baking
         let is_stripline = config.is_stripline();
         let (bot_w, top_w) = match config.stripline_heights_m() {

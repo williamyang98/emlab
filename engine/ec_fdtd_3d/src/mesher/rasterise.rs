@@ -52,6 +52,7 @@ pub(super) fn discretise(
     grid: MeshGrid,
     mut warnings: Vec<String>,
 ) -> FdtdResult<(DiscreteScene, MeshReport)> {
+    gpu_common::profile_scope!("Mesher::rasterise");
     let volume = sample_volume(scene, &grid, mesher.subcell_samples);
     let sheet_planes = sample_sheets(scene, &grid, mesher.sheet_tolerance)?;
     let (pec_sheets, pec_sheet_sources) = pec_sheets(scene, &sheet_planes);

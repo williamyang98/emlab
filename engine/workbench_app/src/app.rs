@@ -299,6 +299,7 @@ impl eframe::App for WorkbenchApp {
         if let Some(next_page) = self.route_handle.take_pending() {
             self.active_page = next_page;
         }
+        let _page = scope::Scope::enter(self.active_page.slug());
         StyleGallery::window_ui(ui.ctx());
         self.profiler_frame(ui.ctx());
 

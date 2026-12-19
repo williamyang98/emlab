@@ -53,6 +53,49 @@ pub struct WorkerSpan {
 pub struct SolveProfile {
     pub total_ns: u64,
     pub spans: Vec<WorkerSpan>,
+    /// Memory of the browser's Web Worker, which has a heap of its own. `None` on native, where the
+    /// worker thread shares the program's.
+    #[serde(default)]
+    pub memory: Option<WorkerMemory>,
+}
+
+/// CPU memory of a Web Worker after a solve, counted by its own `mem_track`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerMemory {
+    /// Size of the worker's WebAssembly memory, which never shrinks.
+    pub heap_bytes: u64,
+    /// Most bytes allocated at once during the solve.
+    pub peak_bytes: u64,
+    pub scopes: Vec<WorkerScopeMemory>,
+}
+
+/// What one scope of a Web Worker has allocated, not counting the scopes inside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkerScopeMemory {
+    /// See [`scope::path`].
+    pub path: String,
+    pub live_bytes: u64,
+    pub peak_bytes: u64,
+}
+
+#[cfg(target_arch = "wasm32")]
+impl WorkerMemory {
+    fn now() -> Self {
+        let peak_bytes = mem_track::peak_bytes();
+        Self {
+            heap_bytes: mem_track::wasm_heap_bytes(),
+            peak_bytes,
+            scopes: mem_track::snapshot()
+                .into_iter()
+                .filter(|u| u.peak_bytes > 0)
+                .map(|u| WorkerScopeMemory {
+                    path: scope::path(u.scope),
+                    live_bytes: u.live_bytes,
+                    peak_bytes: u.peak_bytes,
+                })
+                .collect(),
+        }
+    }
 }
 
 struct SpanRecorder {
@@ -85,7 +128,10 @@ impl SpanRecorder {
         }
     }
 
+    /// Runs `f` as a [`scope`] named after `kind`, and times it.
+    #[track_caller]
     fn record<T>(&mut self, kind: WorkerSpanKind, depth: u16, f: impl FnOnce() -> T) -> T {
+        let _scope = scope::Scope::enter(kind.as_str());
         let start = self.elapsed_ns();
         let out = f();
         let end = self.elapsed_ns();
@@ -102,6 +148,7 @@ impl SpanRecorder {
         SolveProfile {
             total_ns: self.elapsed_ns(),
             spans: self.spans,
+            memory: None,
         }
     }
 }
@@ -154,6 +201,7 @@ impl SolveJob {
 
     /// Executes the job synchronously and returns both the output and worker-side timing spans.
     pub fn execute_profiled(self) -> Result<ProfiledSolveOutput, String> {
+        scope::scope!("SolveJob");
         let mut rec = SpanRecorder::new();
         let job_start = rec.elapsed_ns();
         let (job_kind, output) = match self {
@@ -291,11 +339,15 @@ impl BackgroundSolve {
 #[cfg(target_arch = "wasm32")]
 #[wasm_bindgen::prelude::wasm_bindgen]
 pub fn run_electrostatic_job(input: &[u8]) -> Vec<u8> {
-    let result: Result<ProfiledSolveOutput, String> =
+    mem_track::reset_peaks();
+    let mut result: Result<ProfiledSolveOutput, String> =
         match serde_json::from_slice::<SolveJob>(input) {
             Ok(job) => job.execute_profiled(),
             Err(err) => Err(format!("failed to decode SolveJob: {err}")),
         };
+    if let Ok(solved) = &mut result {
+        solved.profile.memory = Some(WorkerMemory::now());
+    }
     serde_json::to_vec(&result).unwrap_or_else(|err| {
         let fallback: Result<ProfiledSolveOutput, String> =
             Err(format!("failed to encode ProfiledSolveOutput: {err}"));

@@ -938,7 +938,9 @@ version = "0.1.0"
 dependencies = [
  "faer",
  "js-sys",
+ "mem_track",
  "rf_math",
+ "scope",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -5123,6 +5125,7 @@ dependencies = [
  "mem_track",
  "page_tests",
  "phased_array_3d",
+ "scope",
  "single_ended_via_side_2d",
  "transmission_line_2d",
  "transmission_line_3d",

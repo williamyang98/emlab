@@ -314,3 +314,11 @@ pub fn reset_peaks() {
     TOTAL_LEVEL.reset_peak();
     SCOPE_LEVELS.iter().for_each(Level::reset_peak);
 }
+
+/// Size of the WebAssembly memory, which never shrinks: at least what was live at the peak, plus
+/// the stack, static data and free space.
+#[cfg(target_arch = "wasm32")]
+pub fn wasm_heap_bytes() -> u64 {
+    const PAGE_BYTES: u64 = 64 << 10;
+    core::arch::wasm32::memory_size::<0>() as u64 * PAGE_BYTES
+}

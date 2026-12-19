@@ -390,6 +390,7 @@ impl Mesher {
     /// the generated grid breaks an enabled rule ([`check`](Self::check), also in
     /// [`MeshReport::violations`]) (@pitfall(PIT-007)).
     pub fn mesh(&self, scene: &ContinuousScene) -> FdtdResult<(DiscreteScene, MeshReport)> {
+        gpu_common::profile_scope!("Mesher::mesh");
         let m = self.resolved(scene);
         let grid = m.generate(scene)?;
         let (discrete, mut report) =
@@ -410,6 +411,7 @@ impl Mesher {
         scene: &ContinuousScene,
         grid: MeshGrid,
     ) -> FdtdResult<(DiscreteScene, MeshReport)> {
+        gpu_common::profile_scope!("Mesher::mesh_onto");
         scene.validate()?;
         self.validate_sampling()?;
         rasterise::discretise(self, scene, grid, Vec::new())
@@ -421,6 +423,7 @@ impl Mesher {
     }
 
     fn generate(&self, scene: &ContinuousScene) -> FdtdResult<MeshGrid> {
+        gpu_common::profile_scope!("Mesher::generate");
         scene.validate()?;
         self.validate(scene)?;
         let bounds = scene.bounds()?;

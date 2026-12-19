@@ -461,6 +461,7 @@ impl DiscreteScene {
     /// far-field boxes registered (look them up by id with [`Simulation::source`],
     /// [`Simulation::probe`], [`Simulation::port`], and [`Simulation::far_field`]).
     pub fn bake_simulation(&self, stream: GpuStream) -> FdtdResult<Simulation> {
+        gpu_common::profile_scope!("DiscreteScene::bake_simulation");
         self.validate()?;
 
         let device = stream.device().clone();
@@ -557,6 +558,7 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(device: wgpu::Device) -> Self {
+        gpu_common::profile_scope!("Engine::new");
         let workgroup_size = Vector3 { x: 16, y: 16, z: 1 };
         let uniform_usage = Some(wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
         Self {
@@ -623,6 +625,7 @@ impl Engine {
         lumped_elements: &[LumpedElement],
         lumped_inductors: &mut LumpedInductorGpuState,
     ) -> FdtdResult<()> {
+        gpu_common::profile_scope!("Engine::encode_bake_materials");
         let queue = stream.queue().clone();
         grid.bake_cpml()?;
         for axis in Axis3D::ALL {
