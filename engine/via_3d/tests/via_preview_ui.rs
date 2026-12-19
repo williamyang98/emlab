@@ -352,6 +352,46 @@ fn gpu_focusing_zooms_to_a_group_and_draws_the_rest_faint() {
     assert!((h.state().widget.camera.zoom - all_zoom).abs() < 1e-4 * all_zoom);
 }
 
+/// Every return via sits on a drawn circle, from above and at an angle, whatever its own angle.
+#[test]
+fn the_return_vias_are_on_a_ring_drawn_round_each_barrel() {
+    use via_3d::preview3d::Focus;
+    let mut pair = ViaConfig::from_preset(via_3d::ViaPreset::FourLayerToInnerDifferential);
+    pair.return_vias.angles = RingAngles::Explicit(vec![100.0]);
+    for (config, rings) in [(ViaConfig::through_hole_4layer_default(), 1), (pair, 2)] {
+        let mut h = harness(None, config, PreviewView::Top);
+        for (view, round) in [(PreviewView::Top, true), (PreviewView::Iso, false)] {
+            h.state_mut().widget.camera = OrbitCamera::view(view);
+            h.run();
+            h.run();
+            let w = &h.state().widget;
+            let drawn = w.drawn_rings();
+            assert_eq!(drawn.len(), rings);
+            for ring in drawn {
+                let size = egui::Rect::from_points(ring).size();
+                assert_eq!((size.x / size.y - 1.0).abs() < 0.02, round, "{size:?} from {view:?}");
+            }
+            let preview = w.preview().unwrap();
+            let is_ring = |d: &&via_3d::PreviewDimension| d.dimension == via_3d::Dimension::RingDiameter;
+            let z = preview.dimensions.iter().find(is_ring).unwrap().from.z;
+            for (x, y) in h.state().config.return_via_positions() {
+                let via = w.project(Vector3::new(x, y, z)).unwrap();
+                let points = drawn.iter().flatten();
+                let off = points.map(|p| p.distance(via)).fold(f32::INFINITY, f32::min);
+                assert!(off < 4.0, "a return via {off} px off its ring from {view:?}");
+            }
+        }
+        // It goes with its dimension.
+        h.state_mut().widget.set_focus(Focus::Signal);
+        h.run();
+        assert!(h.state().widget.drawn_rings().is_empty());
+        h.state_mut().widget.set_focus(Focus::All);
+        h.state_mut().widget.settings.dimensions = false;
+        h.run();
+        assert!(h.state().widget.drawn_rings().is_empty());
+    }
+}
+
 #[test]
 fn a_focus_shows_only_its_own_dimensions_and_labels() {
     let mut h = harness(None, ViaConfig::through_hole_4layer_default(), PreviewView::Top);

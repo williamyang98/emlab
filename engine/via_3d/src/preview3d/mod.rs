@@ -18,20 +18,23 @@ mod gpu;
 pub mod mesh;
 mod spotlight;
 
+use std::f64::consts::TAU;
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 
 use cgmath::{InnerSpace, Matrix4, Point3, SquareMatrix as _, Vector3, Vector4};
-use egui::{Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Ui, UiBuilder, Vec2, pos2, vec2};
+use egui::{
+    Align, Align2, Color32, FontId, Layout, Pos2, Rect, Sense, Shape, Stroke, Ui, UiBuilder, Vec2, pos2, vec2,
+};
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{icon_text, icons};
 
 use crate::{
     BoardSide, FeedEnd, ViaConfig,
     ring_drag::RingDrag,
-    preview::{Annotation, Features, ViaPreview, ZStretch},
+    preview::{Annotation, Dimension, Features, ViaPreview, ZStretch},
 };
 
 use self::{
@@ -287,6 +290,7 @@ pub struct Via3dPreview {
     /// Where the last frame was drawn, and its projection.
     last: Option<(Rect, Matrix4<f32>)>,
     drawn_labels: Vec<String>,
+    drawn_rings: Vec<Vec<Pos2>>,
     drag: Option<ViaDrag>,
     /// The parameter in the spotlight.
     editing: Option<Editing>,
@@ -319,6 +323,7 @@ impl Via3dPreview {
             generation: 0,
             last: None,
             drawn_labels: Vec::new(),
+            drawn_rings: Vec::new(),
             drag: None,
             editing: None,
             own_camera: None,
@@ -349,6 +354,12 @@ impl Via3dPreview {
     /// are left out.
     pub fn drawn_labels(&self) -> &[String] {
         &self.drawn_labels
+    }
+
+    /// The circles the return vias sit on, one per barrel, as points on the screen: those the last
+    /// frame drew.
+    pub fn drawn_rings(&self) -> &[Vec<Pos2>] {
+        &self.drawn_rings
     }
 
     /// Whether a return via is being dragged.
@@ -587,6 +598,7 @@ impl Via3dPreview {
         let visuals = ui.visuals().clone();
         let bg = visuals.extreme_bg_color;
         self.drawn_labels.clear();
+        self.drawn_rings.clear();
         self.refit(ui, rect, unit, false);
         let (inner, view_proj, plan) = self.viewport(ui, rect, unit);
         match &self.drawn {
@@ -634,12 +646,19 @@ impl Via3dPreview {
                     Frame { id: self.id, mesh: d.mesh.clone(), key },
                 ));
                 self.last = Some((inner, view_proj));
+                self.drawn_rings = self.rings(d, inner, view_proj);
+                let ink = visuals.text_color();
+                for ring in &self.drawn_rings {
+                    // On a faint band of the background, to stand out from copper of any colour.
+                    let band = Stroke::new(3.0, bg.gamma_multiply(0.6));
+                    painter.add(Shape::line(ring.clone(), band));
+                    painter.extend(Shape::dashed_line(ring, Stroke::new(1.5, ink), 6.0, 4.0));
+                }
                 let mut annotate = Annotator::new(&painter, rect, inner, view_proj, &d.mesh, &visuals);
                 // A drawing's dimensions round the picture first, then the labels where there's
                 // room: ports, stubs and the ring before the layers. Inside a drawing the layers
                 // are named inside the board's edge, where the dimensions leave room.
                 if let Some(plan) = &plan {
-                    let ink = visuals.text_color();
                     let (taken, drawn) =
                         drawing::draw(plan, &painter, &d.preview, &d.mesh, inner, view_proj, ink, bg);
                     annotate.taken.extend(taken);
@@ -663,6 +682,33 @@ impl Via3dPreview {
                 self.last = None;
             }
         }
+    }
+
+    /// The circle round each barrel that the return vias sit on, on the screen, while its diameter
+    /// is among the dimensions shown or one of the vias is dragged. The vias can be anywhere on it,
+    /// so the diameter alone doesn't show what it measures. Empty when seen edge-on.
+    fn rings(&self, d: &Drawn, inner: Rect, view_proj: Matrix4<f32>) -> Vec<Vec<Pos2>> {
+        const POINTS: usize = 96;
+        let mut dims = d.preview.dimensions.iter();
+        let Some(dim) = dims.find(|dim| dim.dimension == Dimension::RingDiameter) else {
+            return Vec::new();
+        };
+        let shown = self.settings.dimensions && self.shown().dimension(dim);
+        if !(shown || self.drag.is_some()) || self.camera.eye_direction().z.abs() < 0.1 {
+            return Vec::new();
+        }
+        let radius = 0.5 * dim.value_m;
+        (d.barrels.iter())
+            .map(|&(x, y)| {
+                (0..=POINTS)
+                    .map(|k| {
+                        let (sin, cos) = (TAU * k as f64 / POINTS as f64).sin_cos();
+                        let p = Vector3::new(x + radius * cos, y + radius * sin, dim.from.z);
+                        ndc_to_screen(inner, view_proj * d.mesh.to_model(p).extend(1.0))
+                    })
+                    .collect()
+            })
+            .collect()
     }
 
     /// Centres and zooms on what's in focus, as seen now, while fitted. Leaves the camera be
