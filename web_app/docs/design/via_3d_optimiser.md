@@ -121,6 +121,8 @@ Every run after the warm start also carries the latest trace corrections. Each r
 
 The warm start scales all core parameters by one common factor. For a pair that means pitch and ring together: opening only one stops raising the impedance once it outgrows the other.
 
+`ViaOptimiser::phases` lists every stage with where it stands: done, being simulated, still to come, or left out and why. `ViaOptimiseSpec::phases` gives the same list before anything has run. The page's Progress table shows it, so the whole plan is visible from the start. The number of refinements is not known in advance, only the most that the run limit leaves room for.
+
 A probe has no room when its parameter is at a limit in both directions. It is then left out, and the parameter stays where it is.
 
 Candidates must be buildable. `with_body` keeps the antipad clear of the return vias, and `valid_step` halves a step until `ViaConfig::validate` accepts it.
@@ -144,7 +146,8 @@ After a refinement:
 | Status | When |
 | --- | --- |
 | `Converged` | `MAX_STALLS` stalls, or the next step would be smaller than `MIN_STEP`: what is left is mostly noise from remeshing |
-| `Stopped` | `max_runs` is used up, or the user stopped it. The original and the confirmation are not counted |
+| `RunLimit` | `max_runs` is used up. The original and the confirmation are not counted |
+| `Stopped` | The user cancelled it |
 | `Failed` | A design could not be simulated or its curve could not be read. Earlier runs are kept |
 
 `Converged` means that no better step is expected. It does **not** mean that the target was met: `caveats` says when the via still misses it, when a parameter ended on its limit, or when `S11` got worse.
@@ -164,7 +167,7 @@ The method is the same for every via. The kind of via decides which parameters t
 | Antipad radius | The drill passes a plane | On | The transitions |
 | Pad diameter | Always | Off: it does what the antipad does, the other way round | The transitions |
 
-`ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules.
+`ViaOptimiseSpec::feed_choices` and `ViaOptimiseSpec::body_params` hold these rules. Either width can be tuned without the other, which then stays as drawn.
 
 ### What the kind of via changes
 

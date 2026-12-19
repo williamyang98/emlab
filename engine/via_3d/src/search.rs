@@ -46,31 +46,38 @@ pub enum ViaSearchParam {
 impl ViaSearchParam {
     /// Name to show in messages and tables.
     pub fn label(self, config: &ViaConfig) -> String {
+        let layer = |idx: usize| {
+            let layer = config.stackup.layers.get(idx);
+            layer.map_or("Dielectric", |l| l.name.as_str())
+        };
+        let symbol = self.symbol(config);
         match self {
-            Self::ViaPitch => "Via pitch P".to_owned(),
-            Self::TraceGap => "Trace gap S".to_owned(),
-            Self::RingRadius => "Return ring radius Rc".to_owned(),
-            Self::BarrelRadius => "Barrel radius Rb".to_owned(),
-            Self::ReturnViaRadius => "Return via radius Rr".to_owned(),
-            Self::AntipadRadius => "Antipad radius Ra".to_owned(),
-            Self::TraceWidth(end) => format!("Trace width {}", config.trace_width_symbol(end)),
-            Self::PadDiameter => "Pad diameter Dp".to_owned(),
-            Self::LayerThickness(idx) => {
-                let name = config
-                    .stackup
-                    .layers
-                    .get(idx)
-                    .map_or("Dielectric", |l| l.name.as_str());
-                format!("{name} Height H{idx}")
-            }
-            Self::LayerEpsilonR(idx) => {
-                let name = config
-                    .stackup
-                    .layers
-                    .get(idx)
-                    .map_or("Dielectric", |l| l.name.as_str());
-                format!("{name} ER{idx}")
-            }
+            Self::ViaPitch => format!("Via pitch {symbol}"),
+            Self::TraceGap => format!("Trace gap {symbol}"),
+            Self::RingRadius => format!("Return ring radius {symbol}"),
+            Self::BarrelRadius => format!("Barrel radius {symbol}"),
+            Self::ReturnViaRadius => format!("Return via radius {symbol}"),
+            Self::AntipadRadius => format!("Antipad radius {symbol}"),
+            Self::TraceWidth(_) => format!("Trace width {symbol}"),
+            Self::PadDiameter => format!("Pad diameter {symbol}"),
+            Self::LayerThickness(idx) => format!("{} Height {symbol}", layer(idx)),
+            Self::LayerEpsilonR(idx) => format!("{} {symbol}", layer(idx)),
+        }
+    }
+
+    /// The short name in the stackup diagram and the Calculator.
+    pub fn symbol(self, config: &ViaConfig) -> String {
+        match self {
+            Self::ViaPitch => "P".to_owned(),
+            Self::TraceGap => "S".to_owned(),
+            Self::RingRadius => "Rc".to_owned(),
+            Self::BarrelRadius => "Rb".to_owned(),
+            Self::ReturnViaRadius => "Rr".to_owned(),
+            Self::AntipadRadius => "Ra".to_owned(),
+            Self::TraceWidth(end) => config.trace_width_symbol(end).to_string(),
+            Self::PadDiameter => "Dp".to_owned(),
+            Self::LayerThickness(idx) => format!("H{idx}"),
+            Self::LayerEpsilonR(idx) => format!("ER{idx}"),
         }
     }
 }

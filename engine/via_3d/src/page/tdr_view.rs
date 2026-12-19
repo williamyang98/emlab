@@ -191,23 +191,18 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
                         painter.rect_filled(bar, 0.0, ui::with_alpha(base_col, 220));
                     }
 
-                    // Section label near top of shaded band
+                    // Section label near the top of the shaded band. The via's sections are often
+                    // narrower than their names, which then step down to stay clear of each other.
                     let width_px = right - left;
-                    if width_px >= 34.0 {
-                        let label = if width_px >= 98.0 {
-                            reg.name.as_str()
-                        } else {
-                            tdr_region_short_name(idx)
-                        };
-                        let text_col = if is_active { vp.text } else { vp.text_muted };
-                        painter.text(
-                            egui::pos2(0.5 * (left + right), frame.top() + 8.0),
-                            egui::Align2::CENTER_TOP,
-                            label,
-                            label_font.clone(),
-                            text_col,
-                        );
-                    }
+                    let row = if width_px >= 98.0 { 0 } else { idx };
+                    let text_col = if is_active { vp.text } else { vp.text_muted };
+                    painter.text(
+                        egui::pos2(0.5 * (left + right), frame.top() + 8.0 + 13.0 * row as f32),
+                        egui::Align2::CENTER_TOP,
+                        &reg.name,
+                        label_font.clone(),
+                        text_col,
+                    );
                 }
 
                 // Floating stats callout when hovering a region on the plot
@@ -287,15 +282,15 @@ pub(super) fn tdr_view_ui(ui: &mut egui::Ui, state: &mut TdrViewState, view: Opt
 }
 
 /// Theme-aware colour for each of the 5 physical TDR sections:
-/// 0: Entry microstrip, 1: Top transition, 2: Via core, 3: Bottom transition, 4: Exit microstrip.
+/// 0: Entry trace, 1: Entry transition, 2: Via core, 3: Exit transition, 4: Exit trace.
 fn tdr_region_color(idx: usize, dark: bool) -> egui::Color32 {
     if dark {
         match idx {
-            0 => egui::Color32::from_rgb(96, 165, 250), // sky blue (entry microstrip)
-            1 => egui::Color32::from_rgb(251, 191, 36), // amber (top transition)
+            0 => egui::Color32::from_rgb(96, 165, 250), // sky blue (entry trace)
+            1 => egui::Color32::from_rgb(251, 191, 36), // amber (entry transition)
             2 => egui::Color32::from_rgb(52, 211, 153), // emerald (via core)
-            3 => egui::Color32::from_rgb(244, 114, 182), // rose/pink (bottom transition)
-            _ => egui::Color32::from_rgb(167, 139, 250), // violet (exit microstrip)
+            3 => egui::Color32::from_rgb(244, 114, 182), // rose/pink (exit transition)
+            _ => egui::Color32::from_rgb(167, 139, 250), // violet (exit trace)
         }
     } else {
         match idx {
@@ -314,16 +309,6 @@ fn x_range(reg: &TdrRegion, by_distance: bool) -> (f64, f64) {
         (reg.start_m * 1e3, reg.end_m * 1e3)
     } else {
         (reg.start_s * 1e12, reg.end_s * 1e12)
-    }
-}
-
-fn tdr_region_short_name(idx: usize) -> &'static str {
-    match idx {
-        0 => "Entry",
-        1 => "Top",
-        2 => "Core",
-        3 => "Bot",
-        _ => "Exit",
     }
 }
 

@@ -677,7 +677,23 @@ pub fn tone_text(ui: &Ui, tone: Tone, text: impl Into<String>) -> RichText {
     RichText::new(text).color(tone.in_ui(ui))
 }
 
-/// Bold status label such as a tick and `PASS`.
+/// A label in bold, for the one number that matters in a row. The text is drawn twice, slightly
+/// apart, as the interface font only comes in its regular weight.
+pub fn bold_label(ui: &mut Ui, text: impl Into<String>, color: Color32) -> Response {
+    let text = text.into();
+    let label = egui::Label::new(RichText::new(&text).color(color));
+    let (pos, galley, response) = label.layout_in_ui(ui);
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &text)
+    });
+    for dx in [0.0, 0.6] {
+        let pos = pos + egui::vec2(dx, 0.0);
+        ui.painter().galley(pos, galley.clone(), color);
+    }
+    response
+}
+
+/// Status label such as a tick and `PASS`.
 pub fn tone_label(ui: &mut Ui, tone: Tone, text: impl Into<String>) -> Response {
     let text = tone_text(ui, tone, text).strong();
     ui.label(text)

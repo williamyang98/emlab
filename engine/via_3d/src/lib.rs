@@ -36,7 +36,7 @@ pub use preview::{
 pub use preset::ViaPreset;
 pub use feed2d::{FEED_WIDTH_TOLERANCE_OHMS, FeedSizing, FeedSolution};
 pub use optimiser::{
-    ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
+    ViaOptimiseMetrics, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
     ViaOptimiseStatus, ViaOptimiseVar, ViaOptimiser, optimise_via_fdtd, s11_limit_ghz,
 };
 pub use results::{

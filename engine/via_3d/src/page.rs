@@ -653,9 +653,9 @@ impl WorkbenchPage for Via3dDriver {
         let search_title = self.search.tab_title();
         vec![
             TabSpec::new(CALCULATOR_TAB, "Calculator", Dock::Center).in_view(VIA_DESIGN_VIEW),
-            TabSpec::new(SEARCH_TAB, search_title, Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(OPTIMISER_TAB, self.optimiser.tab_title(), Dock::Center)
                 .in_view(VIA_DESIGN_VIEW),
+            TabSpec::new(SEARCH_TAB, search_title, Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(PLOTS_TAB, "Measurements", Dock::Center).in_view(VIA_DESIGN_VIEW),
             TabSpec::new(LIVE_SUMMARY_TAB, "Via Run", Dock::Right),
         ]
@@ -2030,6 +2030,15 @@ mod tests {
             h.get_by_label(graph).click();
             h.run();
         }
+        // The details are there to be asked for, and every stage is listed either way.
+        assert!(h.query_by_label("vs best before").is_none());
+        h.get_by_label("Detailed").click();
+        h.run();
+        for label in ["vs best before", "Port 2 Z", "Score", "Refine"] {
+            assert!(h.query_by_label(label).is_some(), "no {label}");
+        }
+        h.get_by_label("Simple").click();
+        h.run();
         h.get_by_label("1. Original").click();
         h.run();
         assert_eq!(h.state().optimiser.inspected, Some(0));
@@ -2049,6 +2058,58 @@ mod tests {
         driver.cancel_search();
         assert!(!driver.is_searching() && !driver.live.is_running());
         assert_eq!(driver.draft_config, config);
+    }
+
+    /// The stages are listed before anything runs, for the parameters that are ticked.
+    #[pollster::test]
+    async fn gpu_optimiser_tab_plans_the_ticked_parameters() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+        use crate::ViaOptimiseSpec;
+
+        let ctx = get_test_context().await;
+        let config = ViaConfig::diff_coax_4layer(ViaConfig::SWEEP_M[0]);
+        let driver =
+            Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config.clone()).unwrap();
+        let mut h = Harness::builder()
+            .with_size([1280.0, 1000.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut Via3dDriver| {
+                    let mut actions = Actions::default();
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| drv.tab_ui(OPTIMISER_TAB, ui, &mut actions));
+                },
+                driver,
+            );
+        h.run();
+        for label in ["Warm start", "Probe ring", "Probe antipad", "Waiting, up to 6 runs"] {
+            assert!(h.query_by_label(label).is_some(), "no {label}");
+        }
+        assert!(h.query_by_label("Probe pad").is_none());
+
+        // One width is enough. The gap replaces the widths, and a width replaces the gap.
+        let [w_in, w_out] = ViaOptimiseSpec::TRACE_WIDTHS;
+        let gap = ViaSearchParam::TraceGap;
+        let steps = [
+            (w_out, vec![w_in]),
+            (gap, vec![gap]),
+            (w_in, vec![w_in]),
+            (w_in, vec![]),
+        ];
+        for (clicked, tuned) in steps {
+            h.get_by_label(&clicked.label(&config)).click();
+            h.run();
+            let spec = h.state().optimiser.spec(&config, 100.0);
+            let feed: Vec<_> = spec.feed.iter().map(|v| v.param).collect();
+            assert_eq!(feed, tuned, "after clicking {clicked:?}");
+            assert_eq!(spec.body.len(), 3);
+        }
+        h.get_by_label("Pad diameter Dp").click();
+        h.run();
+        for label in ["Probe pad", "Waiting, up to 5 runs"] {
+            assert!(h.query_by_label(label).is_some(), "no {label}");
+        }
     }
 
     /// The preset picker draws each preset in 3D, once, and starts the design from the one clicked.

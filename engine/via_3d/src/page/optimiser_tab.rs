@@ -1,12 +1,13 @@
-//! `Optimiser` tab: parameter ranges, run control, the original-against-best summary, the TDR,
-//! S-parameter and score graphs, and the table of saved runs for a [`ViaOptimiser`] driven by the
-//! page's live simulation. The draft design only changes when a result is applied.
+//! `Optimiser` tab: the parameters to tune, run control, the progress through every stage, the
+//! original-against-best summary, and the TDR, S-parameter and score graphs for a [`ViaOptimiser`]
+//! driven by the page's live simulation. The draft design only changes when a result is applied.
 //! The optimiser itself: @design(via_3d_optimiser).
 
 use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
     uniform_grid_spacer,
 };
+use ec_fdtd_3d::PulsedRun as _;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::{
     driver::SimSource as _,
@@ -20,8 +21,8 @@ use super::{
     tdr_view::{TdrCompare, TdrLine, TdrView, TdrViewState, tdr_view_ui},
 };
 use crate::{
-    FeedEnd, ViaConfig, ViaOptimiseOutcome, ViaOptimisePoint, ViaOptimiseSpec, ViaOptimiseStage,
-    ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
+    FeedEnd, ViaConfig, ViaOptimiseOutcome, ViaOptimisePhase, ViaOptimisePoint, ViaOptimiseSpec,
+    ViaOptimiseStage, ViaOptimiseStatus, ViaOptimiser, ViaResults, ViaSearchParam, s11_limit_ghz,
 };
 
 /// One parameter row of the form. `bounds` stays `None` until edited, so untouched limits keep
@@ -36,10 +37,8 @@ struct ParamRow {
 pub(super) struct OptimiserState {
     /// Topology `(differential, with an antipad)` the rows below were built for.
     rows_for: Option<(bool, bool)>,
-    /// Trace parameters to tune: one of [`ViaOptimiseSpec::feed_choices`], or none.
-    feed: Vec<ViaSearchParam>,
-    /// Edited limits of those parameters; the others follow the draft geometry.
-    feed_bounds: Vec<(ViaSearchParam, (f64, f64))>,
+    /// Both widths, then the gap of a pair. The gap is never enabled together with a width.
+    feed: Vec<ParamRow>,
     body: Vec<ParamRow>,
     pub(super) max_runs: usize,
     /// Re-run the best design on a finer mesh at the end.
@@ -50,6 +49,8 @@ pub(super) struct OptimiserState {
     pub(super) inspected: Option<usize>,
     /// Selected tab of [`GRAPHS`].
     graph: usize,
+    /// Show every value of each run in the progress table, not just its score.
+    detailed: bool,
     /// Plot S-parameters over all simulated frequencies, not just the scored range.
     full_band: bool,
 }
@@ -61,8 +62,7 @@ impl Default for OptimiserState {
     fn default() -> Self {
         Self {
             rows_for: None,
-            feed: ViaOptimiseSpec::TRACE_WIDTHS.to_vec(),
-            feed_bounds: Vec::new(),
+            feed: Vec::new(),
             body: Vec::new(),
             max_runs: 10,
             confirm: true,
@@ -70,6 +70,7 @@ impl Default for OptimiserState {
             start_error: None,
             inspected: None,
             graph: 0,
+            detailed: false,
             full_band: false,
         }
     }
@@ -129,9 +130,60 @@ fn outcome_label(stage: ViaOptimiseStage, outcome: ViaOptimiseOutcome) -> &'stat
     match (outcome, stage) {
         (ViaOptimiseOutcome::Reference, _) => "Reference",
         (ViaOptimiseOutcome::NewBest, _) => "New best",
-        (ViaOptimiseOutcome::NoGain, ViaOptimiseStage::Probe(_)) => "Measured effect",
+        (ViaOptimiseOutcome::NoGain, ViaOptimiseStage::Probe(_)) => "Effect measured",
         (ViaOptimiseOutcome::NoGain, _) => "No improvement",
-        (ViaOptimiseOutcome::MeshCheck, _) => "Mesh check",
+        (ViaOptimiseOutcome::MeshCheck, _) => "Check only",
+    }
+}
+
+/// What `stage` does, in a few words.
+fn stage_description(
+    stage: ViaOptimiseStage,
+    spec: &ViaOptimiseSpec,
+    config: &ViaConfig,
+) -> String {
+    match stage {
+        ViaOptimiseStage::Original => "Your design, as the reference".to_owned(),
+        ViaOptimiseStage::WarmStart => "First guess from fast 2D models".to_owned(),
+        ViaOptimiseStage::Probe(param) => {
+            format!("Moves {} to measure its effect", param.symbol(config))
+        }
+        ViaOptimiseStage::Refine if spec.body.is_empty() => "Corrects the traces".to_owned(),
+        ViaOptimiseStage::Refine => "Moves every ticked parameter together".to_owned(),
+        ViaOptimiseStage::Confirm => "Repeats the best design on a finer mesh".to_owned(),
+    }
+}
+
+/// The part of the TDR curve that `param` moves most, named as on the graph.
+fn mostly_affects(param: ViaSearchParam, config: &ViaConfig) -> &'static str {
+    match param {
+        ViaSearchParam::TraceWidth(FeedEnd::Entry) => "Entry trace",
+        ViaSearchParam::TraceWidth(FeedEnd::Exit) => "Exit trace",
+        ViaSearchParam::TraceGap => "Both traces",
+        ViaSearchParam::AntipadRadius | ViaSearchParam::PadDiameter => "Entry and exit transitions",
+        _ if config.core_planes().is_some() => "Via core",
+        _ => "The whole via",
+    }
+}
+
+/// How `to` differs from the run it stepped away from: `"Rc +10%, W0 -2.1%"`.
+fn changes(spec: &ViaOptimiseSpec, from: &ViaConfig, to: &ViaConfig, unit: LengthUnit) -> String {
+    let mut out: Vec<String> = (spec.feed.iter().chain(&spec.body))
+        .filter_map(|v| {
+            let percent = 100.0 * (to.param_value(v.param)? / from.param_value(v.param)? - 1.0);
+            let digits = usize::from(percent.abs() < 10.0);
+            (percent.abs() >= 0.05)
+                .then(|| format!("{} {percent:+.digits$}%", v.param.symbol(to)))
+        })
+        .collect();
+    if from.resolution_m != to.resolution_m {
+        let [a, b] = [from, to].map(|c| unit.format(c.resolution_m));
+        out.push(format!("Cells {a} → {b}"));
+    }
+    if out.is_empty() {
+        "Nothing".to_owned()
+    } else {
+        out.join(", ")
     }
 }
 
@@ -240,7 +292,7 @@ fn sparam_graph_ui(ui: &mut egui::Ui, full_band: &mut bool, engine: &ViaOptimise
     });
 }
 
-/// Overall error of every run, and the best so far, so each choice of best can be checked.
+/// Score of every run, and the best so far, so each choice of best can be checked.
 fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
     let dark = ui.visuals().dark_mode;
     let muted = Palette::of_ui(ui).text_muted;
@@ -279,7 +331,7 @@ fn score_graph_ui(ui: &mut egui::Ui, engine: &ViaOptimiser, shown: usize) {
         .grid_color(ui::Palette::of_ui(ui).plot_axis)
         .legend(Legend::default())
         .x_axis_label("Run")
-        .y_axis_label("Overall error (Ω)")
+        .y_axis_label("Score (Ω), lower is better")
         .x_grid_spacer(uniform_grid_spacer(|_| [1.0, 5.0, 10.0]))
         .x_axis_formatter(|mark, _| {
             if mark.value >= 1.0 && mark.value.fract() == 0.0 {
@@ -371,46 +423,54 @@ impl OptimiserState {
     }
 
     fn sync_with_config(&mut self, config: &ViaConfig) {
-        if !self.feed.is_empty() && !ViaOptimiseSpec::feed_choices(config).contains(&self.feed) {
-            self.feed = ViaOptimiseSpec::TRACE_WIDTHS.to_vec();
-        }
         let key = (config.is_differential(), config.has_antipad());
-        if self.rows_for == Some(key) {
-            return;
-        }
-        self.rows_for = Some(key);
-        self.feed = ViaOptimiseSpec::TRACE_WIDTHS.to_vec();
-        self.feed_bounds.clear();
-        self.body = ViaOptimiseSpec::body_params(config)
-            .into_iter()
-            .map(|(param, enabled)| ParamRow {
+        if self.rows_for != Some(key) {
+            self.rows_for = Some(key);
+            let row = |(param, enabled)| ParamRow {
                 param,
                 enabled,
                 bounds: None,
-            })
-            .collect();
-    }
-
-    fn spec(&self, config: &ViaConfig, target_ohms: f64) -> ViaOptimiseSpec {
-        let body: Vec<_> = self
-            .body
-            .iter()
-            .filter(|r| r.enabled)
-            .map(|r| r.param)
-            .collect();
-        let mut spec = ViaOptimiseSpec::new(config, target_ohms, &self.feed, &body);
-        for var in &mut spec.feed {
-            if let Some((_, bounds)) = self.feed_bounds.iter().find(|(p, _)| *p == var.param) {
-                var.bounds = *bounds;
+            };
+            let widths = ViaOptimiseSpec::TRACE_WIDTHS.map(|p| (p, true));
+            let gap = config
+                .is_differential()
+                .then_some((ViaSearchParam::TraceGap, false));
+            self.feed = widths.into_iter().chain(gap).map(row).collect();
+            let body = ViaOptimiseSpec::body_params(config);
+            self.body = body.into_iter().map(row).collect();
+        }
+        // The gap can't match two different lines, which the widths still can.
+        let gap = ViaSearchParam::TraceGap;
+        if !is_offered(gap, config) && self.feed.iter().any(|r| r.enabled && r.param == gap) {
+            self.enable_feed(gap, false);
+            for param in ViaOptimiseSpec::TRACE_WIDTHS {
+                self.enable_feed(param, true);
             }
         }
-        for var in &mut spec.body {
-            if let Some(bounds) = self
-                .body
-                .iter()
-                .find(|r| r.param == var.param)
-                .and_then(|r| r.bounds)
-            {
+    }
+
+    /// Turns a trace parameter on or off, and off those it can't be tuned together with.
+    fn enable_feed(&mut self, param: ViaSearchParam, enabled: bool) {
+        let is_gap = |p| p == ViaSearchParam::TraceGap;
+        for row in &mut self.feed {
+            if row.param == param {
+                row.enabled = enabled;
+            } else if enabled && is_gap(row.param) != is_gap(param) {
+                row.enabled = false;
+            }
+        }
+    }
+
+    pub(super) fn spec(&self, config: &ViaConfig, target_ohms: f64) -> ViaOptimiseSpec {
+        let [feed, body] = [&self.feed, &self.body].map(|rows| {
+            let enabled = rows.iter().filter(|r| r.enabled);
+            enabled.map(|r| r.param).collect::<Vec<_>>()
+        });
+        let mut spec = ViaOptimiseSpec::new(config, target_ohms, &feed, &body);
+        for var in spec.feed.iter_mut().chain(&mut spec.body) {
+            let mut rows = self.feed.iter().chain(&self.body);
+            let row = rows.find(|r| r.param == var.param);
+            if let Some(bounds) = row.and_then(|r| r.bounds) {
                 var.bounds = bounds;
             }
         }
@@ -420,6 +480,70 @@ impl OptimiserState {
         }
         spec
     }
+}
+
+/// Whether `param` can tune the traces of `config`.
+fn is_offered(param: ViaSearchParam, config: &ViaConfig) -> bool {
+    ViaOptimiseSpec::feed_choices(config)
+        .iter()
+        .any(|choice| choice.contains(&param))
+}
+
+/// Column widths of the parameter list.
+const PARAM_COLUMNS: [f32; 5] = [220.0, 90.0, 210.0, 190.0, 90.0];
+const PARAM_ROW_HEIGHT: f32 = 26.0;
+
+/// One cell of the parameter list, in `column` of [`PARAM_COLUMNS`].
+fn param_cell(ui: &mut egui::Ui, column: usize, add_contents: impl FnOnce(&mut egui::Ui)) {
+    let size = egui::vec2(PARAM_COLUMNS[column], PARAM_ROW_HEIGHT);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_width(size.x);
+        add_contents(ui);
+    });
+}
+
+/// One parameter: a checkbox, its value in the draft, its range, what it does and its best value.
+/// Returns the checkbox's new state when it was clicked.
+fn param_row_ui(
+    ui: &mut egui::Ui,
+    row: &mut ParamRow,
+    config: &ViaConfig,
+    unit: LengthUnit,
+    resolved: &ViaOptimiseSpec,
+    best: Option<f64>,
+) -> Option<bool> {
+    let mut enabled = row.enabled;
+    let or_dash = |v: Option<f64>| v.map_or_else(|| "—".to_owned(), |v| unit.format(v));
+    ui.horizontal(|ui| {
+        param_cell(ui, 0, |ui| {
+            ui::checkbox(ui, &mut enabled, row.param.label(config));
+        });
+        param_cell(ui, 1, |ui| {
+            ui.label(or_dash(config.param_value(row.param)));
+        });
+        param_cell(ui, 2, |ui| {
+            let mut vars = resolved.feed.iter().chain(&resolved.body);
+            match vars.find(|v| v.param == row.param) {
+                Some(var) => {
+                    let mut bounds = var.bounds;
+                    if bounds_ui(ui, unit, &mut bounds) {
+                        row.bounds = Some(bounds);
+                    }
+                }
+                None => {
+                    ui.weak("fixed");
+                }
+            }
+        });
+        param_cell(ui, 3, |ui| {
+            ui.weak(mostly_affects(row.param, config));
+        });
+        param_cell(ui, 4, |ui| {
+            ui.label(or_dash(best));
+        });
+    });
+    (enabled != row.enabled).then_some(enabled)
 }
 
 /// Edits a `min – max` range in display units, returning whether it changed.
@@ -525,7 +649,7 @@ fn summary_rows(
         &|e| e,
     );
     metric(
-        "Overall error (minimised)".to_owned(),
+        "Score (minimised)".to_owned(),
         Some(a.score_ohms),
         Some(b.score_ohms),
         ohms,
@@ -622,7 +746,7 @@ impl Via3dDriver {
         egui::ScrollArea::vertical()
             .id_salt("via_3d:optimiser_scroll")
             .show(ui, |ui| {
-                ui::card(ui, Some("Optimise Traces and Via Together"), |ui| {
+                ui::card(ui, Some("What to Tune"), |ui| {
                     ui.weak(
                         "Fits every selected parameter to the whole TDR curve at once. Each run \
                          is one full 3D FDTD simulation. Your design stays as it is until you \
@@ -634,13 +758,12 @@ impl Via3dDriver {
                     ui.add_space(6.0);
                     self.optimiser_controls_ui(ui);
                 });
+                self.optimiser_progress_ui(ui);
                 if self.optimiser.points().is_empty() {
                     return;
                 }
-                ui.add_space(6.0);
                 self.optimiser_summary_ui(ui);
                 self.optimiser_graphs_ui(ui);
-                self.optimiser_table_ui(ui);
             });
     }
 
@@ -651,83 +774,47 @@ impl Via3dDriver {
         let mut new_target = target;
         let resolved = self.optimiser.spec(config, target);
         let original_known = self.reusable_original().is_some();
-        let current = |param: ViaSearchParam| {
-            config
-                .param_value(param)
-                .map_or_else(|| "—".to_owned(), |v| unit.format(v))
-        };
         let state = &mut self.optimiser;
+        // The best values found, for the parameters that were tuned.
+        let found: Vec<(ViaSearchParam, f64)> = match &state.engine {
+            Some(engine) => (engine.spec().feed.iter().chain(&engine.spec().body))
+                .filter_map(|v| Some((v.param, engine.best()?.config.param_value(v.param)?)))
+                .collect(),
+            None => Vec::new(),
+        };
+        let best = |param| found.iter().find(|(p, _)| *p == param).map(|(_, value)| *value);
 
-        egui::Grid::new("via_3d:optimiser_form")
-            .num_columns(3)
-            .spacing([16.0, 6.0])
-            .show(ui, |ui| {
-                ui.strong("Parameter");
-                ui.strong("Draft");
-                ui.strong("Allowed range");
-                ui.end_row();
-
-                let [entry, exit] = FeedEnd::ALL.map(|end| config.trace_width_symbol(end));
-                let feed_label = |feed: &[ViaSearchParam]| match feed {
-                    [] => "Keep traces as drawn".to_owned(),
-                    [param] => param.label(config),
-                    _ => format!("Trace widths {entry} and {exit}"),
-                };
-                egui::ComboBox::from_id_salt("via_3d:optimiser_feed")
-                    .selected_text(feed_label(&state.feed))
-                    .show_ui(ui, |ui| {
-                        for feed in ViaOptimiseSpec::feed_choices(config).into_iter().chain([vec![]]) {
-                            let label = feed_label(&feed);
-                            ui.selectable_value(&mut state.feed, feed, label);
-                        }
-                    })
-                    .response
-                    .on_hover_text(format!(
-                        "Each width is matched to its own part of the TDR curve: {entry} at port 1 and \
-                         {exit} at port 2"
-                    ));
-                if resolved.feed.is_empty() {
-                    ui.weak("—");
-                    ui.weak("fixed");
-                }
-                for (i, feed) in resolved.feed.iter().enumerate() {
-                    if i > 0 {
-                        ui.label("");
-                    }
-                    ui.horizontal(|ui| {
-                        if let ViaSearchParam::TraceWidth(end) = feed.param {
-                            ui.weak(config.trace_width_symbol(end));
-                        }
-                        ui.label(current(feed.param));
-                    });
-                    let mut bounds = feed.bounds;
-                    if bounds_ui(ui, unit, &mut bounds) {
-                        state.feed_bounds.retain(|(p, _)| *p != feed.param);
-                        state.feed_bounds.push((feed.param, bounds));
-                    }
-                    if i + 1 < resolved.feed.len() {
-                        ui.end_row();
-                    }
-                }
-                ui.end_row();
-
-                for row in &mut state.body {
-                    ui::checkbox(ui, &mut row.enabled, row.param.label(config));
-                    ui.label(current(row.param));
-                    match resolved.body.iter().find(|v| v.param == row.param) {
-                        Some(var) => {
-                            let mut bounds = var.bounds;
-                            if bounds_ui(ui, unit, &mut bounds) {
-                                row.bounds = Some(bounds);
-                            }
-                        }
-                        None => {
-                            ui.weak("fixed");
-                        }
-                    }
-                    ui.end_row();
-                }
-            });
+        ui.horizontal(|ui| {
+            let titles = ["Parameter", "Draft", "Allowed range", "Mostly affects", "Best found"];
+            for (i, title) in titles.into_iter().enumerate() {
+                param_cell(ui, i, |ui| {
+                    ui.strong(title);
+                });
+            }
+        });
+        ui.weak("Traces: corrected on every run, so they need no runs of their own");
+        let mut toggled = None;
+        for row in &mut state.feed {
+            if !is_offered(row.param, config) {
+                continue;
+            }
+            if let Some(on) = param_row_ui(ui, row, config, unit, &resolved, best(row.param)) {
+                toggled = Some((row.param, on));
+            }
+        }
+        if let Some((param, on)) = toggled {
+            state.enable_feed(param, on);
+        }
+        if is_offered(ViaSearchParam::TraceGap, config) {
+            ui.weak("The gap sets both traces, so it is tuned instead of the widths.");
+        }
+        ui.add_space(6.0);
+        ui.weak("Via body: one run each to measure the effect, then all moved together");
+        for row in &mut state.body {
+            if let Some(on) = param_row_ui(ui, row, config, unit, &resolved, best(row.param)) {
+                row.enabled = on;
+            }
+        }
 
         ui.add_space(6.0);
         ui.horizontal_wrapped(|ui| {
@@ -744,7 +831,7 @@ impl Via3dDriver {
             ui.add_space(12.0);
             let fine = ViaOptimiseSpec::new(config, target, &[], &[]).confirm_resolution_m;
             ui.add_enabled_ui(fine.is_some(), |ui| {
-                ui::checkbox(ui, &mut state.confirm, "Confirm on a finer mesh")
+                ui::checkbox(ui, &mut state.confirm, "Finer-mesh check")
                     .on_hover_text(match fine {
                         Some(r) => format!(
                             "Re-runs the best design once at {} cells (several times slower)",
@@ -797,29 +884,6 @@ impl Via3dDriver {
         }
         if let Some(err) = &self.optimiser.start_error {
             ui.colored_label(ui::Tone::Fail.in_ui(ui), err);
-        }
-
-        let Some(engine) = &self.optimiser.engine else {
-            return;
-        };
-        let summary = match (engine.best_index(), engine.best(), engine.points().first()) {
-            (Some(i), Some(best), Some(first)) => format!(
-                "best is run {}, error {:.2} Ω (original {:.2} Ω)",
-                i + 1,
-                best.metrics.score_ohms,
-                first.metrics.score_ohms
-            ),
-            _ => "no completed runs".to_owned(),
-        };
-        let (tone, text) = match engine.status() {
-            ViaOptimiseStatus::Running => return,
-            ViaOptimiseStatus::Converged => (ui::Tone::Pass, format!("Converged: {summary}")),
-            ViaOptimiseStatus::Stopped => (ui::Tone::Warn, format!("Stopped: {summary}")),
-            ViaOptimiseStatus::Failed(err) => (ui::Tone::Fail, format!("{err}; {summary}")),
-        };
-        ui.colored_label(tone.in_ui(ui), text);
-        for caveat in engine.caveats() {
-            ui.colored_label(ui::Tone::Warn.in_ui(ui), caveat);
         }
     }
 
@@ -887,7 +951,7 @@ impl Via3dDriver {
                         .map_or_else(String::new, |db| format!(", worst S11 {db:.1} dB"));
                     ui.add_space(4.0);
                     ui.label(format!(
-                        "Finer-mesh check ({} cells): overall error {:.2} Ω{s11}.",
+                        "Finer-mesh check ({} cells): score {:.2} Ω{s11}.",
                         self.unit.format(check.config.resolution_m),
                         check.metrics.score_ohms,
                     ));
@@ -968,123 +1032,285 @@ impl Via3dDriver {
         ui.add_space(6.0);
     }
 
-    fn optimiser_table_ui(&mut self, ui: &mut egui::Ui) {
-        let Some(engine) = &self.optimiser.engine else {
-            return;
-        };
-        let unit = self.unit;
-        let spec = engine.spec();
-        let params: Vec<ViaSearchParam> = spec
-            .feed
-            .iter()
-            .chain(&spec.body)
-            .map(|v| v.param)
-            .collect();
-        let best = engine.best_index();
-        let limit_ghz = s11_limit_ghz(engine.original());
-        let shown = self.shown_run();
-        let better_s11 = engine.better_s11_run();
-        let or_dash = |v: Option<f64>, digits: usize, suffix: &str| {
-            v.map_or_else(|| "—".to_owned(), |v| format!("{v:.digits$} {suffix}"))
-        };
-        let idle = !self.is_searching() && !self.live.is_running();
+    /// Every stage of the optimiser: those done with their scores, the one running, and those to
+    /// come. Without a run yet, the plan for the ticked parameters.
+    fn optimiser_progress_ui(&mut self, ui: &mut egui::Ui) {
+        let mut detailed = self.optimiser.detailed;
         let (mut inspect, mut apply) = (None, None);
-        ui::card(ui, Some("Runs (Saved Configs)"), |ui| {
+        ui::card(ui, None, |ui| {
+            ui.horizontal(|ui| {
+                ui::section_header(ui, "Progress");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui::toolbar_group(ui, |ui| {
+                        // From the right.
+                        ui.selectable_value(&mut detailed, true, "Detailed")
+                            .on_hover_text("Adds the dimensions and measurements of each run");
+                        ui.selectable_value(&mut detailed, false, "Simple");
+                    });
+                });
+            });
+            ui.add_space(4.0);
             egui::ScrollArea::horizontal()
                 .id_salt("via_3d:optimiser_table_scroll")
-                .show(ui, |ui| {
-                    egui::Grid::new("via_3d:optimiser_table")
-                        .striped(true)
-                        .spacing([14.0, 4.0])
-                        .show(ui, |ui| {
-                            ui.strong("Run");
-                            ui.strong("Use");
-                            ui.strong("Outcome");
-                            ui.strong("Overall error")
-                                .on_hover_text("Minimised by the optimiser: the lowest wins");
-                            ui.strong("vs best before").on_hover_text(
-                                "Overall error minus that of the best run before this one",
-                            );
-                            for p in &params {
-                                ui.strong(p.label(engine.original()));
-                            }
-                            for title in ["Port 1 trace Z", "Port 2 trace Z", "Core Z", "Via peak error"] {
-                                ui.strong(title);
-                            }
-                            for name in sparam_names(engine.original()) {
-                                ui.strong(format!("{name} ≤ {limit_ghz:.0} GHz"))
-                                    .on_hover_text("Worst value in this range");
-                            }
-                            ui.end_row();
-
-                            for (i, point) in engine.points().iter().enumerate() {
-                                let m = &point.metrics;
-                                let mut name = format!("{}. {}", i + 1, point.stage.label());
-                                if best == Some(i) {
-                                    name.push_str(" (best)");
-                                }
-                                if ui.selectable_label(shown == i, name).clicked() {
-                                    inspect = Some(i);
-                                }
-                                if ui
-                                    .add_enabled(idle, egui::Button::new("Apply").small())
-                                    .on_hover_text("Copy this design into the Calculator")
-                                    .clicked()
-                                {
-                                    apply = Some(i);
-                                }
-                                let outcome = engine.outcome(i);
-                                let text = outcome.map_or("—", |o| outcome_label(point.stage, o));
-                                match outcome {
-                                    Some(ViaOptimiseOutcome::NewBest) => {
-                                        ui.colored_label(ui::Tone::Pass.in_ui(ui), text)
-                                    }
-                                    _ => ui.weak(text),
-                                };
-                                ui.label(format!("{:.2} Ω", m.score_ohms));
-                                ui.label(engine.best_before(i).map_or_else(
-                                    || "—".to_owned(),
-                                    |b| {
-                                        let before = engine.points()[b].metrics.score_ohms;
-                                        format!("{:+.2} Ω", m.score_ohms - before)
-                                    },
-                                ));
-                                for p in &params {
-                                    ui.label(
-                                        point.config.param_value(*p)
-                                            .map_or_else(|| "—".to_owned(), |v| unit.format(v)),
-                                    );
-                                }
-                                for end in FeedEnd::ALL {
-                                    ui.label(format!("{:.2} Ω", m.trace_ohms(end)));
-                                }
-                                ui.label(or_dash(m.core_ohms, 2, "Ω"));
-                                ui.label(format!("{:.2} Ω", m.via_peak_ohms));
-                                let s11 = or_dash(m.worst_s11_db, 1, "dB");
-                                if better_s11 == Some(i) {
-                                    ui.colored_label(ui::Tone::Warn.in_ui(ui), s11)
-                                        .on_hover_text("Lower than the best design's");
-                                } else {
-                                    ui.label(s11);
-                                }
-                                ui.label(or_dash(m.worst_s21_db, 2, "dB"));
-                                ui.end_row();
-                            }
-                        });
-                });
-            ui.weak(
-                "Click a run to highlight it in the graphs. Its Z0(f) and port voltages are under \
-                 Measurements. Probes change one parameter to measure its effect, so they need not \
-                 improve the design.",
-            );
+                .show(ui, |ui| inspect = self.optimiser_table_ui(ui, detailed));
+            ui.add_space(4.0);
+            apply = self.optimiser_outcome_ui(ui);
         });
 
-        if let Some(config) = apply.and_then(|i| engine.design(i)).cloned() {
+        self.optimiser.detailed = detailed;
+        if let Some(config) = apply {
             self.adopt_design(config);
         }
         if let Some(i) = inspect {
             self.clear_inspection();
             self.optimiser.inspected = Some(i);
         }
+    }
+
+    /// The table of stages, with every measurement if `detailed`. Returns the run clicked.
+    fn optimiser_table_ui(&self, ui: &mut egui::Ui, detailed: bool) -> Option<usize> {
+        let engine = self.optimiser.engine.as_ref();
+        let plan;
+        let (spec, phases, config) = match engine {
+            Some(engine) => (engine.spec(), engine.phases(), engine.original()),
+            None => {
+                let target = self.search.form.target_value;
+                plan = self.optimiser.spec(&self.draft_config, target);
+                (&plan, plan.phases(), &self.draft_config)
+            }
+        };
+        let points = self.optimiser.points();
+        let best = engine.and_then(ViaOptimiser::best_index);
+        let better_s11 = engine.and_then(ViaOptimiser::better_s11_run);
+        let shown = (!points.is_empty()).then(|| self.shown_run());
+        let reused = engine.is_none() && self.reusable_original().is_some();
+        let unit = self.unit;
+        let params: Vec<ViaSearchParam> = (spec.feed.iter().chain(&spec.body))
+            .map(|v| v.param)
+            .collect();
+        let running = format!(
+            "{}, {}/{} steps",
+            if self.search_paused { "Paused" } else { "Running" },
+            self.live.sim().current_step(),
+            self.live.run().total_steps()
+        );
+        let cell = |ui: &mut egui::Ui, text: Option<String>| {
+            match text {
+                Some(text) => ui.label(text),
+                None => ui.weak("—"),
+            };
+        };
+        let ohms = |v: f64| format!("{v:.2} Ω");
+        // In line with the names of the runs, which are buttons.
+        let indented = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+            ui.horizontal(|ui| {
+                ui.add_space(ui.spacing().button_padding.x);
+                add(ui);
+            });
+        };
+        let mut clicked = None;
+
+        let grid = egui::Grid::new(("via_3d:optimiser_table", detailed))
+            .striped(true)
+            .spacing([if detailed { 12.0 } else { 18.0 }, 6.0]);
+        grid.show(ui, |ui| {
+            ui.strong("Phase");
+            ui.strong("What it does");
+            ui.strong("Changed").on_hover_text(
+                "Compared with the best design before it, which every run steps away from",
+            );
+            if detailed {
+                for param in &params {
+                    ui.strong(param.symbol(config))
+                        .on_hover_text(param.label(config));
+                }
+                for title in ["Port 1 Z", "Port 2 Z", "Core Z", "Via peak"] {
+                    ui.strong(title);
+                }
+                for name in sparam_names(config) {
+                    ui.strong(format!("{name} ≤ {:.0} GHz", s11_limit_ghz(config)))
+                        .on_hover_text("Worst value in this range");
+                }
+            }
+            ui.strong("Result");
+            if detailed {
+                ui.strong("vs best before")
+                    .on_hover_text("Score minus that of the best run before this one");
+            }
+            let strong = ui.visuals().strong_text_color();
+            ui::bold_label(ui, "Score", strong).on_hover_text(
+                "Overall error of the TDR curve. The optimiser minimises it: lower is better.",
+            );
+            ui.end_row();
+
+            for (stage, phase) in phases {
+                let current = phase == ViaOptimisePhase::Current;
+                let run = match phase {
+                    ViaOptimisePhase::Run(i) => Some(i),
+                    _ => None,
+                };
+                let metrics = run.map(|i| &points[i].metrics);
+                let outcome = run.and_then(|i| engine?.outcome(i));
+                let simulated = if current {
+                    engine.and_then(|e| Some(e.next_candidate()?.1))
+                } else {
+                    run.map(|i| &points[i].config)
+                };
+
+                let description = stage_description(stage, spec, config);
+                if let Some(i) = run {
+                    let mut name = format!("{}. {}", i + 1, stage.label());
+                    if best == Some(i) {
+                        name.push_str(" (best)");
+                    }
+                    if ui.selectable_label(shown == Some(i), name).clicked() {
+                        clicked = Some(i);
+                    }
+                    ui.label(description);
+                } else if current {
+                    let name = format!("{}. {}", points.len() + 1, stage.label());
+                    indented(ui, &mut |ui| {
+                        ui.strong(&name);
+                    });
+                    ui.strong(description);
+                } else {
+                    indented(ui, &mut |ui| {
+                        ui.weak(stage.label());
+                    });
+                    ui.weak(description);
+                }
+                let origin = engine.and_then(|e| e.origin_of(run.unwrap_or(points.len())));
+                let moved = origin
+                    .zip(simulated)
+                    .map(|(from, to)| changes(spec, &points[from].config, to, unit));
+                cell(ui, moved);
+
+                if detailed {
+                    for param in &params {
+                        let value = simulated.and_then(|c| c.param_value(*param));
+                        cell(ui, value.map(|v| unit.format(v)));
+                    }
+                    for end in FeedEnd::ALL {
+                        cell(ui, metrics.map(|m| ohms(m.trace_ohms(end))));
+                    }
+                    cell(ui, metrics.and_then(|m| m.core_ohms).map(ohms));
+                    cell(ui, metrics.map(|m| ohms(m.via_peak_ohms)));
+                    let s11 = metrics.and_then(|m| m.worst_s11_db);
+                    let s11 = s11.map(|db| format!("{db:.1} dB"));
+                    match s11 {
+                        Some(text) if run == better_s11 => {
+                            ui.colored_label(ui::Tone::Warn.in_ui(ui), text)
+                                .on_hover_text("Lower than the best design's");
+                        }
+                        s11 => cell(ui, s11),
+                    }
+                    let s21 = metrics.and_then(|m| m.worst_s21_db);
+                    cell(ui, s21.map(|db| format!("{db:.2} dB")));
+                }
+
+                match phase {
+                    ViaOptimisePhase::Run(_) => {
+                        let text = outcome.map_or("—", |o| outcome_label(stage, o));
+                        if outcome == Some(ViaOptimiseOutcome::NewBest) {
+                            ui.colored_label(ui::Tone::Pass.in_ui(ui), text);
+                        } else {
+                            ui.label(text);
+                        }
+                    }
+                    ViaOptimisePhase::Current => {
+                        ui.strong(&running);
+                    }
+                    ViaOptimisePhase::Waiting(runs) => {
+                        ui.weak(match (stage, runs) {
+                            (ViaOptimiseStage::Original, _) if reused => {
+                                "Already simulated".to_owned()
+                            }
+                            (ViaOptimiseStage::Refine, 1) => "Waiting, up to 1 run".to_owned(),
+                            (ViaOptimiseStage::Refine, _) => format!("Waiting, up to {runs} runs"),
+                            _ => "Waiting".to_owned(),
+                        });
+                    }
+                    ViaOptimisePhase::Skipped(reason) => {
+                        ui.weak(format!("Skipped: {}", reason.to_lowercase()));
+                    }
+                }
+                if detailed {
+                    let competes = outcome != Some(ViaOptimiseOutcome::MeshCheck);
+                    let before = run.filter(|_| competes).and_then(|i| engine?.best_before(i));
+                    let change = before.zip(metrics).map(|(b, m)| {
+                        format!("{:+.2} Ω", m.score_ohms - points[b].metrics.score_ohms)
+                    });
+                    cell(ui, change);
+                }
+                let score = metrics.map(|m| ohms(m.score_ohms));
+                let strong = ui.visuals().strong_text_color();
+                match (score, outcome) {
+                    (None, _) => ui.weak("—"),
+                    (Some(score), Some(ViaOptimiseOutcome::MeshCheck)) => ui
+                        .weak(score)
+                        .on_hover_text("On another mesh, so it doesn't compete"),
+                    (Some(score), Some(ViaOptimiseOutcome::NewBest)) => {
+                        ui::bold_label(ui, score, ui::Tone::Pass.in_ui(ui))
+                    }
+                    (Some(score), _) => ui::bold_label(ui, score, strong),
+                };
+                ui.end_row();
+            }
+        });
+        clicked
+    }
+
+    /// Why the optimiser ended, what to know about its result, and the button to apply the run
+    /// shown. Returns the design to apply.
+    fn optimiser_outcome_ui(&self, ui: &mut egui::Ui) -> Option<ViaConfig> {
+        let Some(engine) = &self.optimiser.engine else {
+            ui.weak("This is the plan for the parameters ticked above. It fills in as it runs.");
+            return None;
+        };
+        let ended = match engine.status() {
+            ViaOptimiseStatus::Running => None,
+            ViaOptimiseStatus::Converged => Some((
+                ui::Tone::Pass,
+                "Finished: no further step is expected to help.",
+            )),
+            ViaOptimiseStatus::RunLimit => Some((
+                ui::Tone::Warn,
+                "Finished: the run limit was reached. More runs may help.",
+            )),
+            ViaOptimiseStatus::Stopped => Some((ui::Tone::Warn, "Cancelled.")),
+            ViaOptimiseStatus::Failed(err) => Some((ui::Tone::Fail, err.as_str())),
+        };
+        if let Some((tone, why)) = ended {
+            let summary = match (engine.best_index(), engine.best(), engine.points().first()) {
+                (Some(i), Some(best), Some(first)) => format!(
+                    "The best is run {}, with a score of {:.2} Ω (original {:.2} Ω).",
+                    i + 1,
+                    best.metrics.score_ohms,
+                    first.metrics.score_ohms
+                ),
+                _ => "No run was completed.".to_owned(),
+            };
+            ui.colored_label(tone.in_ui(ui), format!("{why} {summary}"));
+            for caveat in engine.caveats() {
+                ui.colored_label(ui::Tone::Warn.in_ui(ui), caveat);
+            }
+        }
+
+        let shown = self.shown_run();
+        let design = engine.design(shown)?;
+        let idle = !self.is_searching() && !self.live.is_running();
+        ui.horizontal_wrapped(|ui| {
+            let button = egui::Button::new(format!("Apply Run {}", shown + 1));
+            let clicked = ui
+                .add_enabled(idle && *design != self.draft_config, button)
+                .on_hover_text("Copies this design into the Calculator")
+                .clicked();
+            ui.weak(
+                "Click a run to show it in the graphs and under Measurements. A probe only measures \
+                 an effect, so its score may go up.",
+            );
+            clicked.then(|| design.clone())
+        })
+        .inner
     }
 }

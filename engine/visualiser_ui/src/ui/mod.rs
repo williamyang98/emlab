@@ -40,5 +40,5 @@ pub use shell::{CalculateAction, calculate_button, camera_bar, cancel_button, pl
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,
-    progress_bar, series, slider, theme_picker, tone_label, tone_text, with_alpha,
+    progress_bar, series, slider, theme_picker, bold_label, tone_label, tone_text, with_alpha,
 };

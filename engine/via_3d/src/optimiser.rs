@@ -48,7 +48,7 @@ pub struct ViaOptimiseVar {
 pub struct ViaOptimiseSpec {
     /// Impedance wanted along the whole path (`Z0` or `Z_diff`); also becomes `port_ohms`.
     pub target_ohms: f64,
-    /// Trace parameters to tune, from one of [`Self::feed_choices`]; empty keeps the traces.
+    /// Trace parameters to tune: any of one of [`Self::feed_choices`]. The others keep their value.
     pub feed: Vec<ViaOptimiseVar>,
     /// Via body parameters to fit.
     pub body: Vec<ViaOptimiseVar>,
@@ -130,6 +130,21 @@ impl ViaOptimiseSpec {
             .collect();
         Self::new(config, config.port_ohms, &Self::TRACE_WIDTHS, &body)
     }
+
+    /// Every stage in order, as far as it is known before anything has run.
+    pub fn phases(&self) -> Vec<(ViaOptimiseStage, ViaOptimisePhase)> {
+        let mut budget = self.max_runs.max(1);
+        let mut out = vec![(ViaOptimiseStage::Original, ViaOptimisePhase::Waiting(1))];
+        let probes = self.body.iter().map(|v| ViaOptimiseStage::Probe(v.param));
+        for stage in std::iter::once(ViaOptimiseStage::WarmStart).chain(probes) {
+            out.push((stage, ViaOptimisePhase::one_of(&mut budget)));
+        }
+        out.push((ViaOptimiseStage::Refine, ViaOptimisePhase::rest_of(budget)));
+        if self.confirm_resolution_m.is_some() {
+            out.push((ViaOptimiseStage::Confirm, ViaOptimisePhase::Waiting(1)));
+        }
+        out
+    }
 }
 
 /// [`SearchDesign::param_bounds`](rf_math::SearchDesign::param_bounds), except that a clearance to
@@ -178,8 +193,39 @@ impl ViaOptimiseStage {
             Self::Probe(ViaSearchParam::PadDiameter) => "Probe pad",
             Self::Probe(_) => "Probe",
             Self::Refine => "Refine",
-            Self::Confirm => "Confirm (fine mesh)",
+            Self::Confirm => "Finer-mesh check",
         }
+    }
+}
+
+/// Where a stage of a [`ViaOptimiser`] stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViaOptimisePhase {
+    /// Done, as this run of [`ViaOptimiser::points`].
+    Run(usize),
+    /// Being simulated: it is [`ViaOptimiser::next_candidate`].
+    Current,
+    /// Still to come, in at most this many runs.
+    Waiting(usize),
+    /// Left out, for this reason.
+    Skipped(&'static str),
+}
+
+impl ViaOptimisePhase {
+    const RUN_LIMIT: Self = Self::Skipped("Run limit");
+
+    /// One waiting run out of `budget`.
+    fn one_of(budget: &mut usize) -> Self {
+        if *budget == 0 {
+            return Self::RUN_LIMIT;
+        }
+        *budget -= 1;
+        Self::Waiting(1)
+    }
+
+    /// All that is left of `budget`.
+    fn rest_of(budget: usize) -> Self {
+        if budget == 0 { Self::RUN_LIMIT } else { Self::Waiting(budget) }
     }
 }
 
@@ -261,7 +307,9 @@ pub enum ViaOptimiseStatus {
     Running,
     /// No step is predicted to improve the best design beyond remeshing noise.
     Converged,
-    /// `max_runs` was reached, or [`ViaOptimiser::stop`] was called.
+    /// `max_runs` was reached.
+    RunLimit,
+    /// [`ViaOptimiser::stop`] was called.
     Stopped,
     Failed(String),
 }
@@ -471,6 +519,7 @@ pub struct ViaOptimiser {
     original: ViaConfig,
     /// Warm start still to be run; `None` when the original already is that design.
     warm: Option<ViaConfig>,
+    has_warm_start: bool,
     /// Index of the run the pending candidate steps away from.
     origin: usize,
     best: Option<usize>,
@@ -482,8 +531,8 @@ pub struct ViaOptimiser {
     /// Refinements so far that gained less than [`MIN_GAIN`].
     stalls: usize,
     status: ViaOptimiseStatus,
-    /// Status to report once the confirmation run is done.
-    after_confirm: ViaOptimiseStatus,
+    /// How the tuning ended, once it has: the status to report after the confirmation run.
+    tuning_end: Option<ViaOptimiseStatus>,
 }
 
 impl ViaOptimiser {
@@ -539,6 +588,7 @@ impl ViaOptimiser {
             pending: None,
             original,
             warm: None,
+            has_warm_start: false,
             origin: 0,
             best: None,
             best_history: Vec::new(),
@@ -546,7 +596,7 @@ impl ViaOptimiser {
             trust: MAX_STEP,
             stalls: 0,
             status: ViaOptimiseStatus::Running,
-            after_confirm: ViaOptimiseStatus::Converged,
+            tuning_end: None,
         };
         for feed in &this.spec.feed {
             // Where the 2D solver has been over the original's trace, the formula is taken relative
@@ -578,6 +628,7 @@ impl ViaOptimiser {
                 _ => true,
             }
         });
+        this.has_warm_start = moved;
         this.warm = moved.then_some(warm);
         this.pending = Some((ViaOptimiseStage::Original, reference));
         Ok(this)
@@ -617,6 +668,71 @@ impl ViaOptimiser {
     /// The best design run `index` had to beat.
     pub fn best_before(&self, index: usize) -> Option<usize> {
         self.best_after(index.checked_sub(1)?)
+    }
+
+    /// The run that run `index` (or the next candidate, for the number of runs so far) stepped away
+    /// from. None for the original.
+    pub fn origin_of(&self, index: usize) -> Option<usize> {
+        (index > 0).then(|| self.best_before(index).unwrap_or(0))
+    }
+
+    /// Every stage in order: the runs made, the one being simulated, what is still to come, and
+    /// what was left out.
+    pub fn phases(&self) -> Vec<(ViaOptimiseStage, ViaOptimisePhase)> {
+        use {ViaOptimisePhase as Phase, ViaOptimiseStage as Stage};
+
+        let unreached = |status: &ViaOptimiseStatus| match status {
+            ViaOptimiseStatus::Running => None,
+            ViaOptimiseStatus::Converged => Some(Phase::Skipped("Not needed")),
+            ViaOptimiseStatus::RunLimit => Some(Phase::RUN_LIMIT),
+            ViaOptimiseStatus::Stopped => Some(Phase::Skipped("Cancelled before it")),
+            ViaOptimiseStatus::Failed(_) => Some(Phase::Skipped("Not reached")),
+        };
+        let tuning_over = unreached(self.tuning_end.as_ref().unwrap_or(&self.status));
+        let pending = self.pending.as_ref().map(|(stage, _)| *stage);
+        let current = |stage: Stage| (pending == Some(stage)).then_some(Phase::Current);
+        let made = |stage: Stage| {
+            let run = self.points.iter().position(|p| p.stage == stage);
+            run.map(Phase::Run).or_else(|| current(stage))
+        };
+
+        // The original is not counted, the run going on is.
+        let used = self.points.len() - usize::from(!self.points.is_empty())
+            + usize::from(pending.is_some_and(|s| s != Stage::Original));
+        let mut budget = self.spec.max_runs.max(1).saturating_sub(used);
+        let mut out = vec![(Stage::Original, made(Stage::Original).unwrap_or(Phase::Waiting(1)))];
+
+        let warm = made(Stage::WarmStart).unwrap_or_else(|| {
+            if !self.has_warm_start {
+                return Phase::Skipped("Same as the original");
+            }
+            tuning_over.unwrap_or_else(|| Phase::one_of(&mut budget))
+        });
+        out.push((Stage::WarmStart, warm));
+        for (i, var) in self.spec.body.iter().enumerate() {
+            let stage = Stage::Probe(var.param);
+            let probe = made(stage).unwrap_or_else(|| {
+                if i < self.jacobian.len() {
+                    return Phase::Skipped("No room to move");
+                }
+                tuning_over.unwrap_or_else(|| Phase::one_of(&mut budget))
+            });
+            out.push((stage, probe));
+        }
+
+        let refined = (0..self.points.len()).filter(|&i| self.points[i].stage == Stage::Refine);
+        let mut refine: Vec<Phase> = refined.map(Phase::Run).collect();
+        refine.extend(current(Stage::Refine));
+        if refine.is_empty() || (tuning_over.is_none() && budget > 0) {
+            refine.push(tuning_over.unwrap_or_else(|| Phase::rest_of(budget)));
+        }
+        out.extend(refine.into_iter().map(|phase| (Stage::Refine, phase)));
+
+        if self.spec.confirm_resolution_m.is_some() {
+            let confirm = made(Stage::Confirm).or_else(|| unreached(&self.status));
+            out.push((Stage::Confirm, confirm.unwrap_or(Phase::Waiting(1))));
+        }
+        out
     }
 
     pub fn outcome(&self, index: usize) -> Option<ViaOptimiseOutcome> {
@@ -768,7 +884,7 @@ impl ViaOptimiser {
         });
         if stage == ViaOptimiseStage::Confirm {
             self.best_history.push(self.best);
-            self.finish(self.after_confirm.clone());
+            self.finish(self.tuning_end.clone().unwrap_or(ViaOptimiseStatus::Converged));
             return &self.status;
         }
         self.fits.push(Fit {
@@ -819,7 +935,7 @@ impl ViaOptimiser {
         if let Some(warm) = self.warm.take() {
             self.pending = Some((ViaOptimiseStage::WarmStart, warm));
         } else if index >= self.spec.max_runs.max(1) {
-            self.conclude(ViaOptimiseStatus::Stopped);
+            self.conclude(ViaOptimiseStatus::RunLimit);
         } else {
             match self.plan_next() {
                 Ok(Some(next)) => self.pending = Some(next),
@@ -832,12 +948,12 @@ impl ViaOptimiser {
 
     /// Queues the fine-mesh confirmation, or finishes with `status` when none was asked for.
     fn conclude(&mut self, status: ViaOptimiseStatus) {
+        self.tuning_end = Some(status.clone());
         let confirm = self.spec.confirm_resolution_m.zip(self.best());
         match confirm {
             Some((resolution_m, best)) => {
                 let mut config = best.config.clone();
                 config.resolution_m = resolution_m;
-                self.after_confirm = status;
                 self.pending = Some((ViaOptimiseStage::Confirm, config));
             }
             None => self.finish(status),
@@ -1322,6 +1438,84 @@ mod tests {
         assert!(ViaOptimiser::new(&pair, gap).is_err());
     }
 
+    /// Two traces that are the same line share one reading, but each can still be tuned alone.
+    #[test]
+    fn one_of_two_equal_traces_is_tuned_alone() {
+        let config = ViaConfig::coax_4layer(0.1e-3);
+        assert!(config.feeds_match());
+        let width = |c: &ViaConfig, end| c.trace_width_at(end).unwrap();
+        for (tuned, kept) in [(FeedEnd::Entry, FeedEnd::Exit), (FeedEnd::Exit, FeedEnd::Entry)] {
+            let mut spec = spec_for(&config);
+            spec.feed.retain(|v| v.param == ViaSearchParam::TraceWidth(tuned));
+            let opt = run_fake(&config, spec);
+            assert_eq!(*opt.status(), ViaOptimiseStatus::Converged);
+            for point in opt.points() {
+                assert_eq!(width(&point.config, kept), width(&config, kept));
+            }
+            let best = opt.best().unwrap();
+            assert!((best.metrics.trace_ohms(tuned) - 50.0).abs() < 0.4, "{:?}", best.metrics);
+            assert!(best.metrics.score_ohms < opt.points()[0].metrics.score_ohms);
+        }
+    }
+
+    /// Every stage is listed from the start, and only its state changes.
+    #[test]
+    fn phases_cover_every_stage_before_during_and_after() {
+        use {ViaOptimisePhase as Phase, ViaOptimiseStage as Stage};
+        let config = ViaConfig::coax_4layer(0.1e-3);
+        let spec = ViaOptimiseSpec::default_for(&config);
+        let [ring, antipad] =
+            [ViaSearchParam::RingRadius, ViaSearchParam::AntipadRadius].map(Stage::Probe);
+        let plan = [
+            (Stage::Original, Phase::Waiting(1)),
+            (Stage::WarmStart, Phase::Waiting(1)),
+            (ring, Phase::Waiting(1)),
+            (antipad, Phase::Waiting(1)),
+            (Stage::Refine, Phase::Waiting(7)),
+            (Stage::Confirm, Phase::Waiting(1)),
+        ];
+        assert_eq!(spec.phases(), plan);
+
+        let mut opt = ViaOptimiser::new(&config, spec.clone()).unwrap();
+        while let Some((stage, candidate)) = opt.next_candidate() {
+            let candidate = candidate.clone();
+            let phases = opt.phases();
+            let current: Vec<_> = phases.iter().filter(|p| p.1 == Phase::Current).collect();
+            assert_eq!(current, [&(stage, Phase::Current)]);
+            let runs = phases.iter().filter_map(|p| match p.1 {
+                Phase::Run(i) => Some(i),
+                _ => None,
+            });
+            assert!(runs.eq(0..opt.points().len()), "{phases:?}");
+            // What is still to come never exceeds the limit.
+            let to_come: usize = (phases.iter())
+                .filter(|p| p.0 != Stage::Confirm)
+                .map(|p| if let Phase::Waiting(n) = p.1 { n } else { 0 })
+                .sum();
+            if !matches!(stage, Stage::Original | Stage::Confirm) {
+                assert_eq!(opt.points().len() + to_come, spec.max_runs, "{phases:?}");
+            }
+            opt.record(fake_run(&candidate));
+        }
+        assert!(opt.phases().iter().all(|p| matches!(p.1, Phase::Run(_))), "{:?}", opt.phases());
+        assert_eq!((opt.origin_of(0), opt.origin_of(1)), (None, Some(0)));
+
+        // Stages past the limit, or past a cancellation, say why they were left out.
+        let short = ViaOptimiseSpec { max_runs: 2, ..spec.clone() };
+        assert_eq!(short.phases()[3..5].iter().map(|p| p.1).collect::<Vec<_>>(), [Phase::RUN_LIMIT; 2]);
+        let opt = run_fake(&config, short);
+        assert_eq!((opt.phases()[3].1, opt.phases()[5].1), (Phase::RUN_LIMIT, Phase::Run(3)));
+        let pair = ViaConfig::diff_coax_4layer(0.1e-3);
+        let spec = ViaOptimiseSpec::default_for(&pair);
+        let mut opt = ViaOptimiser::new(&pair, spec).unwrap();
+        opt.record(fake_run(&pair));
+        assert_eq!(opt.phases()[1], (Stage::WarmStart, Phase::Current));
+        opt.stop();
+        let phases = opt.phases();
+        assert_eq!(phases[0].1, Phase::Run(0));
+        assert!(phases[1..].iter().all(|p| p.1 == Phase::Skipped("Cancelled before it")), "{phases:?}");
+    }
+
     #[test]
     fn interchangeable_pad_and_antipad_stay_stable() {
         let config = ViaConfig::coax_4layer(0.1e-3);
@@ -1365,7 +1559,7 @@ mod tests {
             ..ViaOptimiseSpec::default_for(&config)
         };
         let opt = run_fake(&config, spec);
-        assert_eq!(*opt.status(), ViaOptimiseStatus::Stopped);
+        assert_eq!(*opt.status(), ViaOptimiseStatus::RunLimit);
         assert_eq!(
             opt.points().len(),
             4,
