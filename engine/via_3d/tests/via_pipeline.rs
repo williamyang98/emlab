@@ -911,6 +911,41 @@ fn every_preset_is_valid_and_drilled_only_through() {
 }
 
 #[test]
+fn preset_pads_cover_their_traces_as_simulated() {
+    for (name, cfg) in ViaConfig::presets() {
+        cfg.solve_feeds_2d().unwrap();
+        cfg.validate().unwrap_or_else(|e| panic!("{name}: {e}"));
+        for end in [FeedEnd::Entry, FeedEnd::Exit] {
+            let w = cfg.trace_width_at(end).unwrap();
+            assert!(cfg.pad_diameter_m >= w, "{name}: {w} m trace, {} m pad", cfg.pad_diameter_m);
+        }
+        // No preset's pair runs straight onto its pads, so each trace turns in at 45°.
+        if cfg.is_differential() {
+            let scene = cfg.build().unwrap();
+            for label in ["dogbone_top_p", "dogbone_top_n", "dogbone_bottom_p", "dogbone_bottom_n"] {
+                assert!(scene.find_shape(label).is_ok(), "{name}: missing {label}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pair_runs_straight_in_only_when_its_pads_cover_the_traces() {
+    let pair = |via_pitch_m: f64, width_m: f64| ViaConfig {
+        topology: ViaTopology::Differential { via_pitch_m, trace_gap_m: 0.4e-3 },
+        trace_width: TraceWidth::FixedM(width_m),
+        pad_diameter_m: 0.6e-3,
+        ..ViaConfig::diff_coax_4layer(0.05e-3)
+    };
+    // Trace and via centres in line, and 0.05 mm apart with the trace still on the pad.
+    assert_eq!(pair(0.8e-3, 0.4e-3).dogbone_dx_m().unwrap(), 0.0);
+    assert_eq!(pair(0.9e-3, 0.4e-3).dogbone_dx_m().unwrap(), 0.0);
+    // 0.15 mm apart the trace's edge is 0.05 mm off the pad, whichever side the via is on.
+    assert!((pair(1.1e-3, 0.4e-3).dogbone_dx_m().unwrap() - 0.15e-3).abs() < 1e-12);
+    assert!((pair(0.7e-3, 0.6e-3).dogbone_dx_m().unwrap() - 0.15e-3).abs() < 1e-12);
+}
+
+#[test]
 fn unstitched_via_meshes_cleanly_without_core_probes() {
     let cfg = ViaConfig::unstitched_4layer_default();
     let (_scene, discrete, report) = cfg.mesh().unwrap();

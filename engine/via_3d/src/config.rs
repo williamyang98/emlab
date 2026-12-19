@@ -734,7 +734,8 @@ impl ViaConfig {
 
     /// A through-hole via as a cheap fab builds it, on `stackup` from copper layer `entry` to
     /// `exit` (counted from 0 at the top): a 0.3 mm drill with a 0.6 mm pad and 1.0 mm plane
-    /// clearance, and a ring of through-hole return vias placed clear of the traces (two, one
+    /// clearance (both larger where a trace is wider than that pad, so the pad always covers the
+    /// trace), and a ring of through-hole return vias placed clear of the traces (two, one
     /// mirroring the other; for a `pair`, one beside each barrel). When `poured`, the feed
     /// layers are flooded with ground round the traces and stitched by an RF fence.
     pub fn fab_through_hole(
@@ -779,14 +780,25 @@ impl ViaConfig {
             ..Self::coax_4layer(resolution_m)
         };
         let mut config = if poured { config.with_poured_feeds() } else { config };
-        // A wide trace (a 2-layer board's, over a thick core) would reach the ring beside the
-        // barrel: push it out past the trace's clearance.
-        if !pair
-            && let Ok(w) = config.formula_trace_width_at(FeedEnd::Entry)
-            && let Some(ring) = config.return_vias.as_mut()
-        {
+        // A pair's traces stay narrower than the pad: the gap between them does part of the work.
+        if pair {
+            return config;
+        }
+        // A wide trace (a 2-layer board's, over a thick core) gets a pad at least as wide. The 2D
+        // solve may come out a little wider than the formula: leave 5 % for it.
+        let w = [FeedEnd::Entry, FeedEnd::Exit]
+            .into_iter()
+            .filter_map(|end| config.formula_trace_width_at(end).ok())
+            .fold(0.0, f64::max);
+        let pad = (1.05 * w / 0.05e-3).ceil() * 0.05e-3;
+        if pad > config.pad_diameter_m {
+            config.pad_diameter_m = pad;
+            config.antipad_radius_m = config.antipad_radius_m.max(0.5 * pad + 0.2e-3);
+        }
+        // Push the ring beside the barrel out past the clearance of the trace and the pad.
+        if let Some(ring) = config.return_vias.as_mut() {
             let gap = if poured { config.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M };
-            let clear = 0.5 * w + gap + ring.via.radius_m + 0.1e-3;
+            let clear = 0.5 * w.max(config.pad_diameter_m) + gap + ring.via.radius_m + 0.1e-3;
             ring.radius_m = ring.radius_m.max((clear * 1e4).ceil() / 1e4);
         }
         config
@@ -1023,7 +1035,7 @@ impl ViaConfig {
 
     /// Horizontal (`X`) run of each 45° dogbone fanout segment between the parallel coupled
     /// traces at `end` and the differential via pads (metres). Returns `0.0` in single-ended
-    /// mode or when the trace already enters the via pad directly without needing a dogbone stub.
+    /// mode, or when the trace runs straight into the via pad with its whole width on the pad.
     pub fn dogbone_dx_at(&self, end: FeedEnd) -> Result<f64, String> {
         match self.topology {
             ViaTopology::SingleEnded => Ok(0.0),
@@ -1033,9 +1045,10 @@ impl ViaConfig {
             } => {
                 let w = self.trace_width_at(end)?;
                 let dy = (0.5 * via_pitch_m - 0.5 * (w + trace_gap_m)).abs();
-                let seg_len = dy * 2f64.sqrt();
-                let min_dogbone_len = 0.5 * self.pad_diameter_m + self.resolution_m;
-                Ok(if seg_len > min_dogbone_len { dy } else { 0.0 })
+                // The trace ends square at the via's centre: its further edge must be on the pad.
+                let on_pad = dy + 0.5 * w <= 0.5 * self.pad_diameter_m + 1e-9;
+                // With the centres in line there is no offset for a dogbone to bridge.
+                Ok(if on_pad || dy < 1e-6 { 0.0 } else { dy })
             }
         }
     }
@@ -2913,8 +2926,8 @@ impl ViaConfig {
             }
         }
 
-        // 5. Entry and exit traces, plus 45° dogbone fanouts when differential trace centres
-        // differ from via centres.
+        // 5. Entry and exit traces, pads, 45° dogbone fanouts where a pair's traces miss its pads,
+        // and barrels.
         let z_dog_in = pad_z(feed_in.layer_idx, l1);
         let z_dog_out = pad_z(feed_out.layer_idx, l4);
         for (idx, &(cx, cy)) in barrels.iter().enumerate() {
@@ -2940,34 +2953,6 @@ impl ViaConfig {
                 ),
             );
             scene.label(bottom, format!("trace_bottom{suffix}"));
-
-            for (dogbone, x_elbow, ty, w, z, name) in [
-                (dogbone_in, x_elbow_in, ty_in, w_in, z_dog_in, "top"),
-                (dogbone_out, x_elbow_out, ty_out, w_out, z_dog_out, "bottom"),
-            ] {
-                if dogbone <= 0.0 {
-                    continue;
-                }
-                let seg_len = dogbone.hypot(cy - ty);
-                let angle = (cy - ty).atan2(cx - x_elbow);
-                let elbow = scene.add(
-                    Material::pec(),
-                    Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], 0.5 * w, t),
-                );
-                scene.label(elbow, format!("elbow_{name}{suffix}"));
-                let dog = scene.add(
-                    Material::pec(),
-                    Shape::cuboid(
-                        [-0.5 * seg_len, -0.5 * w, -0.5 * t],
-                        [0.5 * seg_len, 0.5 * w, 0.5 * t],
-                    )
-                    .transformed(
-                        [0.5 * (x_elbow + cx), 0.5 * (ty + cy), z],
-                        Quaternion::from_angle_z(Rad(angle)),
-                    ),
-                );
-                scene.label(dog, format!("dogbone_{name}{suffix}"));
-            }
 
             // 6. Pads on the signal layers along the barrel: functional ones on the feed layers,
             // capture pads where the barrel ends, non-functional ones in between if kept.
@@ -3007,6 +2992,35 @@ impl ViaConfig {
                     ),
                 );
                 scene.label(id, format!("{name}{suffix}"));
+            }
+
+            // The dogbones after the pads, which would otherwise paint over a short one.
+            for (dogbone, x_elbow, ty, w, z, name) in [
+                (dogbone_in, x_elbow_in, ty_in, w_in, z_dog_in, "top"),
+                (dogbone_out, x_elbow_out, ty_out, w_out, z_dog_out, "bottom"),
+            ] {
+                if dogbone <= 0.0 {
+                    continue;
+                }
+                let seg_len = dogbone.hypot(cy - ty);
+                let angle = (cy - ty).atan2(cx - x_elbow);
+                let elbow = scene.add(
+                    Material::pec(),
+                    Shape::cylinder(Axis3D::Z, [x_elbow, ty, z], 0.5 * w, t),
+                );
+                scene.label(elbow, format!("elbow_{name}{suffix}"));
+                let dog = scene.add(
+                    Material::pec(),
+                    Shape::cuboid(
+                        [-0.5 * seg_len, -0.5 * w, -0.5 * t],
+                        [0.5 * seg_len, 0.5 * w, 0.5 * t],
+                    )
+                    .transformed(
+                        [0.5 * (x_elbow + cx), 0.5 * (ty + cy), z],
+                        Quaternion::from_angle_z(Rad(angle)),
+                    ),
+                );
+                scene.label(dog, format!("dogbone_{name}{suffix}"));
             }
 
             let id = scene.add(
