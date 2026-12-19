@@ -782,6 +782,21 @@ fn core_voltage_paths_reach_each_return_via() {
             assert_eq!(leg.sign, d.signum());
         }
     }
+
+    // A via just off an axis gets no leg too short for the mesh, and is still reached.
+    let coarse = ViaConfig { resolution_m: 0.1e-3, ..ViaConfig::from_preset(ViaPreset::FourLayer) };
+    let ring = coarse.return_vias.as_ref().unwrap();
+    let vias = coarse.return_via_positions_rel();
+    let paths = coarse.core_voltage_paths();
+    assert_eq!(paths.len(), vias.len());
+    for path in paths {
+        for leg in &path {
+            assert!((leg.to.0 - leg.from.0).hypot(leg.to.1 - leg.from.1) >= coarse.resolution_m);
+        }
+        let end = path.last().unwrap().to;
+        assert!(vias.iter().any(|&v| (v.0 - end.0).hypot(v.1 - end.1) < ring.via.radius_m));
+    }
+    coarse.mesh().unwrap();
 }
 
 #[test]

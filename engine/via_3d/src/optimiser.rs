@@ -1,18 +1,8 @@
 //! Joint TDR optimiser for `via_3d`: tunes both traces and the whole via body together.
 //!
-//! Each FDTD run returns a full TDR curve, so the sections are fitted at once instead of one after
-//! another or through a single scalar:
-//!
-//! - **Traces** (the width at each port, or a pair's gap) are read from the middle of their own
-//!   lines, clear of the via. Every run rescales each line's analytical model by measured /
-//!   predicted, so both are corrected at once, in the runs that fit the via.
-//! - **Via body** (ring radius or pitch, antipad, optionally pad) is fitted by bounded
-//!   Gauss–Newton on `Z(t) - Z_target` across the via. The transitions are shorter than the TDR
-//!   edge, so they overlap the core in time and are only separable through the curve's shape.
-//!
-//! Runs: the original design, as the reference everything is compared with → warm start (2D core
-//! solve), unless that is the same design → one probe per body parameter, stepped in the direction that
-//! should help → Gauss–Newton steps with Broyden updates → optional finer-mesh confirmation.
+//! Each FDTD run returns a full TDR curve, so the traces and the via are fitted at once instead of
+//! one after another or through a single scalar. How it works, how it differs between kinds of via
+//! and how to extend it: @design(via_3d_optimiser). Keep that page in step with this file.
 
 use std::f64::consts::PI;
 
@@ -90,7 +80,7 @@ impl ViaOptimiseSpec {
     ///
     /// The pad defaults to fixed because it trades off one-for-one against the antipad. A pair
     /// tunes both pitch and ring: either one alone stops raising the core once it outgrows the
-    /// other.
+    /// other. A board without planes has no antipad to tune.
     pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
         let mut out = Vec::new();
         if config.return_vias.is_some() {
@@ -99,7 +89,9 @@ impl ViaOptimiseSpec {
         if config.is_differential() {
             out.push((ViaSearchParam::ViaPitch, true));
         }
-        out.push((ViaSearchParam::AntipadRadius, true));
+        if config.has_antipad() {
+            out.push((ViaSearchParam::AntipadRadius, true));
+        }
         out.push((ViaSearchParam::PadDiameter, false));
         out
     }
@@ -223,14 +215,6 @@ impl ViaOptimiseMetrics {
             FeedEnd::Exit => self.exit_ohms,
         }
     }
-
-    /// Measured impedance of what `param` sets: its own trace, or both for the gap.
-    fn ohms_of(&self, param: ViaSearchParam) -> f64 {
-        match param {
-            ViaSearchParam::TraceWidth(end) => self.trace_ohms(end),
-            _ => 0.5 * (self.entry_ohms + self.exit_ohms),
-        }
-    }
 }
 
 /// One completed run, with its configuration and full results for inspection.
@@ -240,6 +224,22 @@ pub struct ViaOptimisePoint {
     pub config: ViaConfig,
     pub metrics: ViaOptimiseMetrics,
     pub results: ViaResults,
+}
+
+impl ViaOptimisePoint {
+    /// Impedance of the trace that `param` sets. The exit trace is read through the via, and a via
+    /// that loses energy between the planes shifts that reading by 10% or more. So where both
+    /// traces are the same line, the entry trace, read before the via, stands for both.
+    fn line_ohms(&self, param: ViaSearchParam) -> f64 {
+        let end = end_of(param);
+        if end == FeedEnd::Exit && self.config.feeds_match_but_for_width() {
+            let model = |end| model_ohms(&self.config, ViaSearchParam::TraceWidth(end));
+            if let (Ok(entry), Ok(exit)) = (model(FeedEnd::Entry), model(FeedEnd::Exit)) {
+                return self.metrics.entry_ohms * exit / entry;
+            }
+        }
+        self.metrics.trace_ohms(end)
+    }
 }
 
 /// What a run meant for the search.
@@ -691,8 +691,16 @@ impl ViaOptimiser {
         }
         let target = self.spec.target_ohms;
         for (end, name) in [(FeedEnd::Entry, "port 1"), (FeedEnd::Exit, "port 2")] {
-            let line_error = (best.metrics.trace_ohms(end) - target).abs();
-            if line_error > 0.02 * target {
+            let misses = |ohms: f64| (ohms - target).abs() > 0.02 * target;
+            let read = best.metrics.trace_ohms(end);
+            let line_error = (read - target).abs();
+            if misses(read) && !misses(best.line_ohms(ViaSearchParam::TraceWidth(end))) {
+                out.push(format!(
+                    "The {name} trace reads {read:.1} Ω although it is the same line as the port 1 \
+                     trace: the via loses energy into the board, which return vias close to it \
+                     reduce"
+                ));
+            } else if misses(read) {
                 out.push(format!(
                     "The {name} trace still misses the target by {line_error:.1} Ω; a finer mesh may \
                      be needed"
@@ -1026,7 +1034,7 @@ impl ViaOptimiser {
     /// cells, so once one fails to halve the line's error the trace is left where it read best.
     fn best_trace(&self, feed: &ViaOptimiseVar) -> Result<f64, String> {
         let target = self.spec.target_ohms;
-        let line_error = |p: &ViaOptimisePoint| (p.metrics.ohms_of(feed.param) - target).abs();
+        let line_error = |p: &ViaOptimisePoint| (p.line_ohms(feed.param) - target).abs();
         let (closest, point) = (self.points.iter().enumerate())
             .min_by(|(_, a), (_, b)| line_error(a).total_cmp(&line_error(b)))
             .ok_or("no run to take the traces from")?;
@@ -1046,7 +1054,7 @@ impl ViaOptimiser {
                 .filter(|p| p.config.param_value(feed.param) != Some(value))
                 .all(|p| line_error(point) <= 0.5 * line_error(p));
         if untried && responds && line_error(point) > FEED_DEADBAND * target {
-            let scale = target / point.metrics.ohms_of(feed.param);
+            let scale = target / point.line_ohms(feed.param);
             let model = model_ohms(&point.config, feed.param)? * scale;
             return solve_feed(&point.config, feed.param, model, feed.bounds);
         }
@@ -1054,8 +1062,12 @@ impl ViaOptimiser {
         Ok(value.clamp(feed.bounds.0, feed.bounds.1))
     }
 
-    /// Indices of the tuned parameters that set the core's 2D cross-section.
+    /// Indices of the tuned parameters that set the core's 2D cross-section. None when the via
+    /// crosses fewer than two planes: it then has no core, so the 2D model doesn't describe it.
     fn core_params(&self) -> Vec<usize> {
+        if self.original.core_planes().is_none() {
+            return Vec::new();
+        }
         (0..self.spec.body.len())
             .filter(|&i| {
                 matches!(
@@ -1147,12 +1159,13 @@ mod tests {
     }
 
     /// Stand-in solver with the behaviour measured in 3D FDTD: lines and core read a few percent
-    /// off their analytical values, each line by its own amount, and each pad adds a dip that a larger antipad (or smaller pad)
+    /// off their analytical values, each kind of line by its own amount, and each pad adds a dip that a larger antipad (or smaller pad)
     /// removes, smeared by the TDR edge.
     fn fake_run(config: &ViaConfig) -> ViaResults {
         let w = Window::of(config).unwrap();
         let line = 0.982 * config.feed_impedance_ohms().unwrap();
-        let exit = 0.95 * config.exit_feed_impedance_ohms().unwrap();
+        let exit_bias = if config.feeds_match_but_for_width() { 0.982 } else { 0.95 };
+        let exit = exit_bias * config.exit_feed_impedance_ohms().unwrap();
         let core = 0.95 * config.coax_z0_2d().map_or(1.1 * line, Result::unwrap);
         let z0 = config.port_ohms;
         let dip = z0
@@ -1264,8 +1277,8 @@ mod tests {
                 assert!(opt.points()[..i].iter().all(|q| q.config != p.config));
             }
             let m = &opt.best().unwrap().metrics;
-            // One gap can only bring the mean of the two lines to the target.
-            assert!((0.5 * (m.entry_ohms + m.exit_ohms) - 100.0).abs() < 0.8, "{feed:?} {m:?}");
+            assert!((m.entry_ohms - 100.0).abs() < 0.8, "{feed:?} {m:?}");
+            assert!((m.exit_ohms - 100.0).abs() < 0.8, "{feed:?} {m:?}");
             assert!(m.via_rms_ohms < 2.5, "{feed:?} {m:?}");
             let best = &opt.best().unwrap().config;
             if feed == [ViaSearchParam::TraceGap] {
@@ -1340,6 +1353,26 @@ mod tests {
         let opt = run_fake(&config, spec);
         assert!(!opt.is_running());
         assert!(opt.best().unwrap().metrics.score_ohms < opt.points()[0].metrics.score_ohms);
+    }
+
+    /// The 2D core model describes a via between two planes, and antipads are holes in planes:
+    /// without them neither may cost a run.
+    #[test]
+    fn a_board_without_planes_has_no_antipad_and_no_core_to_warm_start_from() {
+        let preset = ViaConfig::from_preset(crate::ViaPreset::TwoLayerDifferential);
+        let config = ViaConfig { resolution_m: 0.1e-3, ..preset };
+        assert!(config.coax_z0_2d().is_some(), "the pair alone still has a 2D impedance");
+        let spec = spec_for(&config);
+        let body: Vec<_> = spec.body.iter().map(|v| v.param).collect();
+        assert_eq!(body, [ViaSearchParam::RingRadius, ViaSearchParam::ViaPitch]);
+        let mut opt = ViaOptimiser::new(&config, spec).unwrap();
+        opt.record(fake_run(&config));
+        let (stage, next) = opt.next_candidate().unwrap();
+        assert_eq!(stage, ViaOptimiseStage::Probe(ViaSearchParam::RingRadius));
+        assert_eq!(next.via_pitch_m(), config.via_pitch_m());
+
+        let antipad = ViaOptimiseSpec::new(&config, 100.0, &[], &[ViaSearchParam::AntipadRadius]);
+        assert!(ViaOptimiser::new(&config, antipad).is_err());
     }
 
     #[test]
@@ -1428,7 +1461,10 @@ mod tests {
     fn a_trace_that_barely_responds_is_not_chased() {
         // Seen at 0.2 mm cells: port 2 closes in on the target by less and less, until the next
         // step tips its trace onto other cells and the line falls far below it.
-        let config = ViaConfig::coax_4layer(0.1e-3);
+        let config = ViaConfig {
+            resolution_m: 0.1e-3,
+            ..ViaConfig::from_preset(crate::ViaPreset::FourLayerToInner)
+        };
         let mut opt = ViaOptimiser::new(&config, spec_for(&config)).unwrap();
         let start = config.trace_width_at(FeedEnd::Exit).unwrap();
         let mut tried: Vec<f64> = Vec::new();
@@ -1444,6 +1480,39 @@ mod tests {
         }
         assert_eq!(tried.len(), 3, "the start and two corrections: {tried:?}");
         assert_eq!(opt.best().unwrap().metrics.exit_ohms, 50.6);
+    }
+
+    /// Seen without return vias: the same line reads 49.6 ohm before the via and 55.3 after it,
+    /// on any mesh, because the via loses energy between the planes.
+    #[test]
+    fn an_exit_trace_misread_through_a_lossy_via_is_left_alone() {
+        let config = ViaConfig {
+            resolution_m: 0.1e-3,
+            ..ViaConfig::from_preset(crate::ViaPreset::FourLayerNoReturnVias)
+        };
+        let width = |c: &ViaConfig, end| c.trace_width_at(end).unwrap();
+        // Also from different widths, which are still the same line otherwise.
+        let uneven = ViaConfig { exit_trace_width: Some(TraceWidth::FixedM(0.25e-3)), ..config.clone() };
+        assert!(!uneven.feeds_match() && uneven.feeds_match_but_for_width());
+        let run = |config: &ViaConfig| {
+            let mut opt = ViaOptimiser::new(config, spec_for(config)).unwrap();
+            while let Some((_, candidate)) = opt.next_candidate() {
+                let mut results = fake_run(candidate);
+                results.tdr.as_mut().unwrap().bottom_microstrip_ohms = Some(55.3);
+                opt.record(results);
+            }
+            opt
+        };
+        let best = run(&uneven).best().unwrap().config.clone();
+        assert!((width(&best, FeedEnd::Exit) / width(&best, FeedEnd::Entry) - 1.0).abs() < 0.02);
+        let opt = run(&config);
+        for p in opt.points() {
+            let [entry, exit] = FeedEnd::ALL.map(|end| width(&p.config, end));
+            assert!((exit / entry - 1.0).abs() < 1e-6, "{:?}: {entry} {exit}", p.stage);
+        }
+        let caveats = opt.caveats();
+        assert!(caveats.iter().any(|c| c.contains("loses energy")), "{caveats:?}");
+        assert!(!caveats.iter().any(|c| c.contains("finer mesh")), "{caveats:?}");
     }
 
     /// The warm start the optimiser derives from `config`, without running the rest.

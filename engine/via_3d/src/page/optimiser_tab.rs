@@ -1,6 +1,7 @@
 //! `Optimiser` tab: parameter ranges, run control, the original-against-best summary, the TDR,
 //! S-parameter and score graphs, and the table of saved runs for a [`ViaOptimiser`] driven by the
 //! page's live simulation. The draft design only changes when a result is applied.
+//! The optimiser itself: @design(via_3d_optimiser).
 
 use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
@@ -30,8 +31,8 @@ struct ParamRow {
 
 /// Form and progress of the page's optimiser.
 pub(super) struct OptimiserState {
-    /// Topology `(differential, stitched)` the rows below were built for.
-    rows_for: Option<(bool, bool)>,
+    /// Topology `(differential, stitched, with an antipad)` the rows below were built for.
+    rows_for: Option<(bool, bool, bool)>,
     /// Trace parameters to tune: one of [`ViaOptimiseSpec::feed_choices`], or none.
     feed: Vec<ViaSearchParam>,
     /// Edited limits of those parameters; the others follow the draft geometry.
@@ -370,7 +371,7 @@ impl OptimiserState {
         if !self.feed.is_empty() && !ViaOptimiseSpec::feed_choices(config).contains(&self.feed) {
             self.feed = ViaOptimiseSpec::TRACE_WIDTHS.to_vec();
         }
-        let key = (config.is_differential(), config.return_vias.is_some());
+        let key = (config.is_differential(), config.return_vias.is_some(), config.has_antipad());
         if self.rows_for == Some(key) {
             return;
         }

@@ -1704,6 +1704,12 @@ impl ViaConfig {
         (planes.len() >= 2).then(|| (planes[0], planes[planes.len() - 1]))
     }
 
+    /// Whether the drill passes a ground plane, and so has an antipad.
+    pub fn has_antipad(&self) -> bool {
+        self.drill_indices()
+            .is_some_and(|(top, bottom)| (top..=bottom).any(|i| self.stackup.layers[i].is_plane()))
+    }
+
     /// Indices in `self.stackup.layers` of the drill's top and bottom copper layers.
     pub fn drill_indices(&self) -> Option<(usize, usize)> {
         let copper = self.copper_indices();
@@ -2060,6 +2066,12 @@ impl ViaConfig {
         }
     }
 
+    /// Whether the traces would be the same line if they had the same width.
+    pub fn feeds_match_but_for_width(&self) -> bool {
+        let same_width = Self { exit_trace_width: None, ..self.clone() };
+        same_width.feeds_match()
+    }
+
     /// Width of the entry trace (metres); see [`Self::trace_width_at`].
     pub fn resolved_trace_width_m(&self) -> Result<f64, String> {
         self.trace_width_at(FeedEnd::Entry)
@@ -2362,7 +2374,9 @@ impl ViaConfig {
     /// [`VOLTAGE_PATHS`], whose average cancels the lopsided field near the planes. Otherwise an
     /// L-shaped path to every return via in the core, along `X` and then `Y`: the voltage between
     /// two conductors doesn't depend on the path, so each gives the barrel's voltage, and their
-    /// average smooths the mesh's noise. Empty without return vias through the core.
+    /// average smooths the mesh's noise. A leg shorter than a cell could snap to nothing, so it is
+    /// left out where the other one ends inside the return via by itself. Empty without return
+    /// vias through the core.
     pub fn core_voltage_paths(&self) -> Vec<Vec<CoreVoltageLeg>> {
         let Some(ring) = &self.return_vias else {
             return Vec::new();
@@ -2395,13 +2409,13 @@ impl ViaConfig {
                 })
                 .collect();
         }
-        let tiny = 1e-3 * ring.radius_m;
+        let tiny = self.resolution_m.min(0.9 * ring.via.radius_m);
         self.core_return_vias_rel()
             .0
             .into_iter()
             .map(|(dx, dy)| {
                 let mut legs = Vec::new();
-                // A via on an axis takes the one leg along it.
+                // A via on (or nearly on) an axis takes the one leg along it.
                 let corner_x = if dx.abs() > tiny { dx } else { 0.0 };
                 if dx.abs() > tiny {
                     legs.push(leg(Axis3D::X, (0.0, 0.0), (dx, 0.0)));
