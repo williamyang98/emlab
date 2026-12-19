@@ -269,7 +269,6 @@ class ViaConfig:
         trace_gap_m: float | None = ...,
         barrel_radius_m: float = ...,
         pad_diameter_m: float = ...,
-        pad_thickness_m: float = ...,
         antipad_radius_m: float = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
@@ -318,7 +317,6 @@ class ViaConfig:
         trace_gap_m: float | None = ...,
         barrel_radius_m: float = ...,
         pad_diameter_m: float = ...,
-        pad_thickness_m: float = ...,
         antipad_radius_m: float = ...,
         entry_layer: int = ...,
         exit_layer: int = ...,
@@ -391,8 +389,6 @@ class ViaConfig:
     def barrel_radius_m(self) -> float: ...
     @property
     def pad_diameter_m(self) -> float: ...
-    @property
-    def pad_thickness_m(self) -> float: ...
     @property
     def antipad_radius_m(self) -> float: ...
     @property

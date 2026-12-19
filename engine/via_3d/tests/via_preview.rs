@@ -191,10 +191,13 @@ fn dimensions_measure_the_design_in_real_lengths() {
     assert!(stack.iter().all(|d| d.measure == Measure::Along(Axis::Z)));
     let h1 = stack.iter().find(|d| d.dimension.symbol() == "H1").unwrap();
     assert!((h1.value_m - 3.2e-3).abs() < 1e-12);
-    // Sheets: drawn without thickness, valued at the pads'.
+    // Sheets have no thickness, and solid copper its own, however it is drawn.
     let t0 = stack[0];
-    assert_eq!(t0.from, t0.to);
-    assert_eq!(t0.value_m, cfg.pad_thickness_m);
+    assert_eq!((t0.from, t0.value_m), (t0.to, 0.0));
+    let solid = preview(&ViaConfig::from_preset(via_3d::ViaPreset::FourLayer));
+    let t1 = find(&solid, Dimension::CopperThickness { layer: 2, symbol: 1 }).unwrap();
+    assert_eq!(t1.value_m, 35e-6);
+    assert!(t1.to.z > t1.from.z);
     assert_eq!(find(&p, Dimension::ViaPitch), None, "a single via has no pitch");
 
     let pair = preview(&ViaConfig::diff_coax_4layer_default());

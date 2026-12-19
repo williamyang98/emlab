@@ -111,6 +111,9 @@ pub struct Mesher {
     pub min_cell: f64,
     /// Anchors closer than this (metres) merge into one grid line.
     pub snap_tolerance: f64,
+    /// Replaces `snap_tolerance` across z, for copper thinner than the detail that can merge in
+    /// the plane of the board.
+    pub snap_tolerance_z: Option<f64>,
     /// Air padding around the scene's shapes (metres).
     pub padding: FaceSpec<f64>,
     /// Faces whose padding is raised to `lambda_max / 4` (with `f_min_hz`) when they have PML,
@@ -156,6 +159,7 @@ impl Mesher {
             max_cell: None,
             min_cell: 1e-9,
             snap_tolerance: 1e-9,
+            snap_tolerance_z: None,
             padding: FaceSpec::uniform(0.0),
             quarter_wave_padding: FaceSpec::uniform(false),
             pml_through: FaceSpec::uniform(false),
@@ -168,6 +172,14 @@ impl Mesher {
             sheet_tolerance: 1e-7,
             courant_number: DEFAULT_COURANT_NUMBER,
             pml_settings: PmlConfig::disabled(),
+        }
+    }
+
+    /// How close two anchors on `axis` can be before they merge (metres).
+    fn snap_on(&self, axis: Axis3D) -> f64 {
+        match (axis, self.snap_tolerance_z) {
+            (Axis3D::Z, Some(tol)) => tol,
+            _ => self.snap_tolerance,
         }
     }
 
@@ -458,7 +470,7 @@ impl Mesher {
         if self.thirds_edge.is_some_and(|m| !positive(m)) {
             return fail("thirds_edge must be > 0".to_owned());
         }
-        if !self.snap_tolerance.is_finite() || self.snap_tolerance < 0.0 {
+        if [Axis3D::X, Axis3D::Z].iter().any(|&a| !self.snap_on(a).is_finite() || self.snap_on(a) < 0.0) {
             return fail("snap_tolerance must be >= 0".to_owned());
         }
         for axis in Axis3D::ALL {
@@ -640,7 +652,7 @@ impl Mesher {
         soft: &[(f64, AnchorSource)],
         edges: &[ThirdsEdge],
     ) -> Vec<(f64, Vec<AnchorSource>)> {
-        let tol = self.snap_tolerance;
+        let tol = self.snap_on(axis);
         let (lo, hi) = domain.axis_range(axis);
         let straddles: Vec<(f64, f64)> = edges
             .iter()
@@ -708,7 +720,7 @@ impl Mesher {
         domain: Aabb,
         axis: Axis3D,
     ) -> FdtdResult<(Vec<f64>, Vec<f64>, Vec<GridAnchor>)> {
-        let tol = self.snap_tolerance;
+        let tol = self.snap_on(axis);
         let (lo, hi) = domain.axis_range(axis);
         if !lo.is_finite() || !hi.is_finite() || hi - lo <= tol {
             return Err(FdtdError::Meshing(format!(
@@ -743,7 +755,7 @@ impl Mesher {
         anchors: Vec<(f64, Vec<AnchorSource>)>,
     ) -> FdtdResult<(Vec<f64>, Vec<f64>, Vec<GridAnchor>)> {
         let coords: Vec<f64> = anchors.iter().map(|a| a.0).collect();
-        let tol = self.snap_tolerance;
+        let tol = self.snap_on(axis);
         let near = |x: f64, y: f64| (x - y).abs() <= tol;
 
         let mut intervals = Vec::with_capacity(coords.len() - 1);

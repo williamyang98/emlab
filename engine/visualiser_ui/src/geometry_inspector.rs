@@ -747,7 +747,7 @@ impl GeometryInspector {
                         });
                         (true, col, name)
                     }
-                    CsgOp::Remove { shape, target } => {
+                    CsgOp::Remove { shape, target, .. } => {
                         let name = label.unwrap_or_else(|| {
                             if let Some(t) = target {
                                 let t_name = scene.material(*t).map_or("Mat", |m| m.name.as_str());

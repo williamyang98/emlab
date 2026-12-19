@@ -37,6 +37,8 @@ pub enum CsgOp {
     Remove {
         shape: Shape,
         target: Option<MaterialId>,
+        /// What is left where solid material is taken away: air, or a filler.
+        fill: MaterialId,
     },
 }
 
@@ -240,13 +242,23 @@ impl ContinuousScene {
         self.push_op(CsgOp::Remove {
             shape,
             target: None,
+            fill: MaterialId::AIR,
         })
     }
 
     /// Carves `shape` back to air only where the current material is `material`.
     pub fn remove_from(&mut self, material: Material, shape: Shape) -> ShapeId {
         let target = Some(self.material_id(material));
-        self.push_op(CsgOp::Remove { shape, target })
+        self.push_op(CsgOp::Remove { shape, target, fill: MaterialId::AIR })
+    }
+
+    /// Replaces `material` with `fill` inside `shape`: a hole in a solid copper layer that the
+    /// board's resin flows into, say. A sheet of `material` is carved away, as by
+    /// [`Self::remove_from`].
+    pub fn replace(&mut self, material: Material, fill: Material, shape: Shape) -> ShapeId {
+        let target = Some(self.material_id(material));
+        let fill = self.material_id(fill);
+        self.push_op(CsgOp::Remove { shape, target, fill })
     }
 
     /// A driven lumped port of `impedance_ohms` across `region` along `direction`.
@@ -656,12 +668,12 @@ impl ContinuousScene {
                         owner = Some(id);
                     }
                 }
-                CsgOp::Remove { shape, target } => {
+                CsgOp::Remove { shape, target, fill } => {
                     if !shape.is_sheet()
                         && target.is_none_or(|t| t == current)
                         && shape.contains_volume(p)
                     {
-                        current = MaterialId::AIR;
+                        current = *fill;
                         owner = Some(id);
                     }
                 }
@@ -693,7 +705,7 @@ impl ContinuousScene {
                         owner = Some(id);
                     }
                 }
-                CsgOp::Remove { shape, target } => {
+                CsgOp::Remove { shape, target, .. } => {
                     let matches = current.is_some_and(|cur| target.is_none_or(|t| t == cur));
                     let hit = if shape.is_sheet() {
                         shape.contains_sheet_point(normal, plane_coord, u, v, tol)
@@ -708,5 +720,29 @@ impl ContinuousScene {
             }
         }
         (current, owner)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_fills_solids_and_carves_sheets() {
+        let mut scene = ContinuousScene::new();
+        let resin = Material::dielectric("resin", 4.4, 0.0, 1.0, [0.5; 4]);
+        scene.add(Material::pec(), Shape::cuboid([0.0; 3], [2.0, 2.0, 1.0]));
+        scene.add(Material::pec(), Shape::sheet_xy(3.0, (0.0, 2.0), (0.0, 2.0)));
+        let hole = scene.replace(
+            Material::pec(),
+            resin.clone(),
+            Shape::cuboid([0.5, 0.5, -1.0], [1.5, 1.5, 4.0]),
+        );
+        let (inside, owner) = scene.eval_volume(Vector3::new(1.0, 1.0, 0.5));
+        assert_eq!((scene.material(inside), owner), (Some(&resin), Some(hole)));
+        // Only the metal is replaced: the air above it stays.
+        assert_eq!(scene.eval_volume(Vector3::new(1.0, 1.0, 2.0)).0, MaterialId::AIR);
+        assert_eq!(scene.eval_sheet(Axis3D::Z, 3.0, 1.0, 1.0, 1e-9), (None, Some(hole)));
+        assert!(scene.eval_sheet(Axis3D::Z, 3.0, 0.2, 0.2, 1e-9).0.is_some());
     }
 }

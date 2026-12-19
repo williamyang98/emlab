@@ -179,9 +179,9 @@ impl Mesher {
         let Ok(bounds) = scene.bounds() else {
             return;
         };
-        let tol = grid.tolerance().max(self.snap_tolerance);
         let mut missing_f_min = false;
         for axis in Axis3D::ALL {
+            let tol = grid.tolerance().max(self.snap_on(axis));
             let lines = grid.lines.get_axis(axis);
             let n = *grid.size.get_axis(axis);
             let (pml_neg, pml_pos) = grid.boundary_cells.axis(axis);
@@ -299,7 +299,7 @@ impl Mesher {
                 candidates.dedup_by(|a, b| (*a - *b).abs() <= tol);
                 // Edges on a line that must stay (a solid's face, say) keep a plain line.
                 let pinned = thirds::fixed_coords(scene, along);
-                let pin_tol = tol.max(self.snap_tolerance);
+                let pin_tol = tol.max(self.snap_on(along));
 
                 let lines = grid.lines.get_axis(along);
                 let (d_lo, d_hi) = (

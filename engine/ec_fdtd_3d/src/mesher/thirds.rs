@@ -124,7 +124,7 @@ pub(super) fn pins(scene: &ContinuousScene, index: usize) -> bool {
     let ops = scene.ops();
     match &ops[index] {
         CsgOp::Add { shape, .. } => !shape.is_sheet(),
-        CsgOp::Remove { shape, target } => {
+        CsgOp::Remove { shape, target, .. } => {
             !shape.is_sheet()
                 && ops[..index].iter().any(|op| match op {
                     CsgOp::Add { shape: s, material } => {
@@ -277,7 +277,7 @@ impl Mesher {
         domain: Aabb,
         fixed: &[f64],
     ) -> Vec<ThirdsEdge> {
-        let tol = self.snap_tolerance;
+        let tol = self.snap_on(axis);
         let raw = outline_edges(scene, axis, tol, self.sheet_tolerance);
         let (d_lo, d_hi) = domain.axis_range(axis);
 
@@ -384,7 +384,7 @@ impl Mesher {
         }
         for r in self.refinements.iter().filter(|r| r.axis == axis) {
             let (lo, hi) = self.region_range(scene, r.region, axis);
-            if hi - lo > self.snap_tolerance && near(lo, hi) {
+            if hi - lo > self.snap_on(axis) && near(lo, hi) {
                 limit = limit.min(match r.limit {
                     Limit::MaxStep(s) => s,
                     Limit::MinCells(n) => (hi - lo) / n as f64,

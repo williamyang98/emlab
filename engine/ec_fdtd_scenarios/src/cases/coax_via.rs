@@ -70,8 +70,9 @@ impl CoaxViaSpec {
         self.to_via_config().cells_across_barrel()
     }
 
+    /// Thickness of the pads on the zero-thickness copper layers: one `z` cell.
     pub fn pad_thickness_m(&self) -> f64 {
-        self.to_via_config().effective_pad_thickness_m()
+        self.to_via_config().z_step_m()
     }
 
     pub fn layers_z() -> [f64; 4] {
@@ -448,7 +449,7 @@ impl ScenarioFamily for CoaxVia {
                 format!(
                     "Ø{:.2} mm round, {:.0} µm thick",
                     cfg.pad_diameter_m * 1e3,
-                    cfg.effective_pad_thickness_m() * 1e6
+                    cfg.z_step_m() * 1e6
                 ),
             ),
             InfoRow::new(

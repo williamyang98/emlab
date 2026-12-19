@@ -591,7 +591,6 @@ fn changed(
             "trace_gap_m" => trace_gap_m = value.extract()?,
             "barrel_radius_m" => c.barrel_radius_m = value.extract()?,
             "pad_diameter_m" => c.pad_diameter_m = value.extract()?,
-            "pad_thickness_m" => c.pad_thickness_m = value.extract()?,
             "antipad_radius_m" => c.antipad_radius_m = value.extract()?,
             "entry_layer" => c.entry_layer = value.extract()?,
             "exit_layer" => c.exit_layer = value.extract()?,
@@ -761,11 +760,6 @@ impl PyViaConfig {
     #[getter]
     fn pad_diameter_m(&self) -> f64 {
         self.inner.pad_diameter_m
-    }
-
-    #[getter]
-    fn pad_thickness_m(&self) -> f64 {
-        self.inner.pad_thickness_m
     }
 
     #[getter]

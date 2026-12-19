@@ -207,7 +207,7 @@ pub fn pack_csg_ops(scene: &ContinuousScene) -> Vec<GpuCsgOp> {
         .map(|op| {
             let (op_kind, material_id, target_material_id, shape) = match op {
                 CsgOp::Add { shape, material } => (OP_ADD, material.0 as u32, TARGET_ALL, shape),
-                CsgOp::Remove { shape, target } => (
+                CsgOp::Remove { shape, target, .. } => (
                     OP_SUBTRACT,
                     0,
                     target.map_or(TARGET_ALL, |m| m.0 as u32),

@@ -893,6 +893,22 @@ impl Via3dDriver {
                                             ui.add_space(6.0);
                                         }
 
+                                        ui.label(
+                                            egui::RichText::new("Copper Thickness (µm)").strong(),
+                                        )
+                                        .on_hover_text(
+                                            "Of the traces, pads and pour, or the plane, on each copper layer: \
+                                             1 oz is 35 µm. At 0 they are thin sheets.",
+                                        );
+                                        for (n, layer_idx) in
+                                            self.draft_config.copper_indices().into_iter().enumerate()
+                                        {
+                                            let layer = &mut self.draft_config.stackup.layers[layer_idx];
+                                            copper_thickness_row(ui, n, &layer.name, &mut layer.thickness_m);
+                                            ui.add_space(3.0);
+                                        }
+                                        ui.add_space(4.0);
+
                                         if !diel_rows.is_empty() {
                                             ui.label(
                                                 egui::RichText::new("Dielectric Constant").strong(),
@@ -1829,6 +1845,25 @@ fn param_length_row(
     )
 }
 
+/// Thickness of copper layer `n` (`0` = L1), in µm whatever the page's unit.
+fn copper_thickness_row(ui: &mut egui::Ui, n: usize, name: &str, thickness_m: &mut f64) {
+    const UNIT: LengthUnit = LengthUnit::Um;
+    egui::Sides::new().shrink_left().show(
+        ui,
+        |ui| {
+            let symbol = egui::RichText::new(format!("T{n}")).weak();
+            ui.add_sized([36.0, 24.0], egui::Label::new(symbol)).on_hover_text(name);
+            let mut value = UNIT.from_m(*thickness_m);
+            let input_w = ui.available_width().max(54.0);
+            let field = egui::DragValue::new(&mut value).speed(0.5).range(0.0..=210.0);
+            if ui.add_sized([input_w, 24.0], field).changed() {
+                *thickness_m = UNIT.to_m(value);
+            }
+        },
+        |_| {},
+    );
+}
+
 fn param_dielectric_er_row(
     ui: &mut egui::Ui,
     symbol: &str,
@@ -1972,7 +2007,7 @@ mod tests {
         let driver = Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config).unwrap();
 
         let mut h = Harness::builder()
-            .with_size([1280.0, 800.0])
+            .with_size([1280.0, 1080.0])
             .with_pixels_per_point(1.0)
             .with_accessibility_check(false)
             .with_context_setup(theme::install)

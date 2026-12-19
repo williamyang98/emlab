@@ -254,6 +254,9 @@ const BROADSIDE_LOCK_HINT: &str =
 
 /// Sleek single-line ordered PCB layer list enforcing non-adjacent copper layers, automatic
 /// dielectric striping, and surface-only solder mask.
+///
+/// Without an `active_signal_layer` (for a via, which runs through them all) every copper layer
+/// shows its `T` number; with one, only the signal layers do.
 pub fn compact_stackup_list_ui(
     ui: &mut egui::Ui,
     stackup: &mut PcbStackup,
@@ -312,8 +315,11 @@ fn layer_list_ui(
 
         let sym_tag = if let Some(di) = stackup.dielectric_symbol_index(idx) {
             format!("H{di}/ER{di}")
-        } else if let Some(si) = stackup.signal_symbol_index(idx) {
-            format!("T{si}")
+        } else if let Some(ti) = match active_signal_layer {
+            None => stackup.copper_symbol_index(idx),
+            Some(_) => stackup.signal_symbol_index(idx),
+        } {
+            format!("T{ti}")
         } else if stackup.layers[idx].is_plane() {
             "GND".to_owned()
         } else {

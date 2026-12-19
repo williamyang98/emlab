@@ -26,7 +26,8 @@ use crate::config::{BoardSide, FeedEnd, ViaConfig};
 pub struct ZStretch {
     /// The drawn board is at least this tall for its width across the traces.
     pub height_per_width: f64,
-    /// Every dielectric gets at least this share of the drawn height (a solder mask half of it).
+    /// Every dielectric gets at least this share of the drawn height (a solder mask half of it, a
+    /// copper layer with thickness a sixth).
     pub min_layer_share: f64,
 }
 
@@ -455,7 +456,7 @@ impl ViaConfig {
     /// The stretch for drawing this board. See [`ZStretch`].
     fn z_map(&self, stretch: ZStretch) -> Result<ZMap, String> {
         let spans = self.layer_z_spans().ok_or("invalid stackup for via_3d")?;
-        // Dielectrics bottom up, with the share of the drawn height each is due.
+        // Layers bottom up, with the share of the drawn height each is due.
         let mut layers: Vec<(f64, f64, f64)> = self
             .stackup
             .layers
@@ -463,11 +464,12 @@ impl ViaConfig {
             .zip(&spans)
             .filter(|(_, (z0, z1))| z1 > z0)
             .map(|(layer, &(z0, z1))| {
-                let mask = matches!(
-                    layer.kind,
-                    StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. }
-                );
-                let floor = stretch.min_layer_share * if mask { 0.5 } else { 1.0 };
+                let floor = stretch.min_layer_share
+                    * match layer.kind {
+                        StackupLayerKind::Dielectric { kind: DielectricKind::Dielectric, .. } => 1.0,
+                        StackupLayerKind::Dielectric { kind: DielectricKind::SolderMask, .. } => 0.5,
+                        StackupLayerKind::Copper { .. } => 1.0 / 6.0,
+                    };
                 (z0, z1, floor)
             })
             .collect();
@@ -583,12 +585,8 @@ impl ViaConfig {
             return;
         };
         let (lo, hi) = (center.z - 0.5 * height, center.z + 0.5 * height);
-        let feeds: Vec<f64> = [FeedEnd::Entry, FeedEnd::Exit]
-            .into_iter()
-            .filter_map(|end| self.feed(end).map(|f| f.z_m))
-            .collect();
-        let f_lo = feeds.iter().copied().fold(hi, f64::min).clamp(lo, hi);
-        let f_hi = feeds.iter().copied().fold(lo, f64::max).clamp(lo, hi);
+        let (f_lo, f_hi) = self.feed_faces_z().unwrap_or((lo, hi));
+        let (f_lo, f_hi) = (f_lo.clamp(lo, hi), f_hi.clamp(lo, hi));
         for (part, z0, z1) in [
             (Part::Stub { side: BoardSide::Bottom }, lo, f_lo),
             (Part::Barrel, f_lo, f_hi),
@@ -677,7 +675,7 @@ impl ViaConfig {
         ) {
             ys.sort_by(f64::total_cmp);
             let x = 0.5 * (self.port1_x_m() + self.via_centre().0);
-            let z = feed.z_m;
+            let z = spans[feed.layer_idx].1;
             let along_y = Measure::Along(Axis::Y);
             push(Dimension::TraceWidth, along_y, [x, ys[0] - 0.5 * w, z], [x, ys[0] + 0.5 * w, z], w);
             if let [y0, y1] = ys[..] {
@@ -697,8 +695,8 @@ impl ViaConfig {
             push(Dimension::FencePitch, Measure::Along(axis), [x0, y0, z], [x1, y1, z], layout.pitch_m);
         }
 
-        // The stackup, top down: each dielectric, and each copper layer (a sheet here, so the
-        // thickness the model gives its pads).
+        // The stackup, top down: each dielectric, and each copper layer at the thickness it has
+        // in the stackup, which a coarse mesh may round up.
         let copper = self.copper_indices();
         for (layer, &(z0, z1)) in spans.iter().enumerate() {
             let along_z = Measure::Along(Axis::Z);
@@ -707,7 +705,7 @@ impl ViaConfig {
                     push(Dimension::DielectricHeight { layer, symbol }, along_z, [0.0, 0.0, z0], [0.0, 0.0, z1], z1 - z0);
                 }
             } else if let Some(symbol) = copper.iter().position(|&c| c == layer) {
-                let value = if z1 > z0 { z1 - z0 } else { self.pad_thickness_m };
+                let value = self.stackup.layer_thickness_m(layer).unwrap_or(0.0);
                 let (a, b) = if z1 > z0 {
                     (z0, z1)
                 } else {

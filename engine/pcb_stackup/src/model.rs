@@ -617,6 +617,15 @@ impl PcbStackup {
         )
     }
 
+    /// 0-based ordinal among all copper layers (top-to-bottom), for symbolic labels `T0`, `T1` on a
+    /// board whose planes' thickness matters too.
+    pub fn copper_symbol_index(&self, layer_idx: usize) -> Option<usize> {
+        if !self.layers.get(layer_idx)?.is_copper() {
+            return None;
+        }
+        Some(self.layers[..layer_idx].iter().filter(|l| l.is_copper()).count())
+    }
+
     /// 0-based ordinal among signal copper layers (top-to-bottom), for symbolic labels `T0`, `T1`.
     pub fn signal_symbol_index(&self, layer_idx: usize) -> Option<usize> {
         if !self.layers.get(layer_idx)?.is_signal() {

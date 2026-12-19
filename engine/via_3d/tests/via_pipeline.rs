@@ -8,7 +8,7 @@ use gpu_common::{
     tests::get_test_context,
 };
 use via_3d::{
-    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind,
+    Backdrill, BoardSide, CoplanarPour, FeedEnd, FeedLine, GroundViaSpec, ReturnViaRing, RingAngles, StitchingFence, TraceWidth, FenceMeshing, FencePitch, ViaConfig, ViaKind, ViaPreset,
     ViaOptimiseSpec, ViaOptimiseStatus, ViaShape, ViaSpan, ViaTopology, optimise_via_fdtd, simulate_via,
 };
 
@@ -243,7 +243,7 @@ fn cpu_mesh_places_ports_pads_and_coax_probes_across_resolutions() {
         // Top and bottom pads keep their own layer of metal cells.
         let (vx, yc) = cfg.via_centre();
         let [l4, _, _, l1] = cfg.layers_z();
-        let t = cfg.effective_pad_thickness_m();
+        let t = cfg.z_step_m();
         for (label, z) in [("pad_top", l1 + 0.5 * t), ("pad_bottom", l4 - 0.5 * t)] {
             let pad = scene.find_shape(label).unwrap();
             let cell = report
@@ -929,6 +929,99 @@ fn preset_pads_cover_their_traces_as_simulated() {
     }
 }
 
+/// `None` for copper.
+fn relative_permittivity(m: &ec_fdtd_3d::Material) -> Option<f32> {
+    match m.kind {
+        MaterialKind::Pec => None,
+        MaterialKind::Dielectric { epsilon_r, .. } => Some(epsilon_r),
+    }
+}
+
+/// Every copper part of a layer spans the layer's own thickness, and dielectric heights stay as set.
+#[test]
+fn copper_takes_its_layers_thickness() {
+    let mut cfg = ViaConfig::from_preset(ViaPreset::FourLayerToInnerDifferential);
+    // A different thickness on every layer, and solder mask on top.
+    let copper = cfg.copper_indices();
+    for (&idx, t_um) in copper.iter().zip([70.0, 30.0, 40.0, 50.0]) {
+        cfg.stackup.set_layer_thickness_m(idx, t_um * 1e-6);
+    }
+    let heights = |cfg: &ViaConfig| -> Vec<f64> {
+        let spans = cfg.layer_z_spans().unwrap();
+        (0..spans.len()).map(|i| spans[i].1 - spans[i].0).collect()
+    };
+    let set: Vec<f64> = cfg.stackup.layers.iter().map(|l| l.thickness_m).collect();
+    assert!(heights(&cfg).iter().zip(&set).all(|(a, b)| (a - b).abs() < 1e-12));
+
+    let (scene, _, report) = cfg.mesh().unwrap();
+    let warnings = clean_mesh_warnings(&report);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let spans = cfg.layer_z_spans().unwrap();
+    let parts = [
+        (0, vec!["trace_top_p", "elbow_top_p", "dogbone_top_n", "pad_top_p", "pour_L1", "pour_clear_L1_entry"]),
+        (1, vec!["ground_L2", "antipad_ground_L2_p"]),
+        (2, vec!["trace_bottom_p", "dogbone_bottom_p", "pad_bottom_n", "pour_L3", "pour_clear_L3_pad_p"]),
+        (3, vec!["ground_L6"]),
+    ];
+    for (n, labels) in parts {
+        let (z0, z1) = spans[copper[n]];
+        for label in labels {
+            let b = scene.bounds_of(scene.find_shape(label).unwrap()).unwrap();
+            assert!((b.min.z - z0).abs() < 1e-12 && (b.max.z - z1).abs() < 1e-12, "{label}: {b:?}");
+        }
+        for z in [z0, z1] {
+            assert!(report.grid.nearest_line(Axis3D::Z, z).1.abs() < 1e-9, "T{n} is off the grid");
+        }
+    }
+
+    // The holes in inner copper are filled with the board's dielectric, and the gaps in bare
+    // surface copper with air.
+    let (vx, yc) = cfg.via_centre();
+    let er = |x: f64, y: f64, idx: usize| {
+        let z = 0.5 * (spans[idx].0 + spans[idx].1);
+        let (material, _) = scene.eval_volume(Vector3::new(x, y, z));
+        relative_permittivity(scene.material(material).unwrap())
+    };
+    let antipad = vx + 0.5 * (0.5 * cfg.pad_diameter_m + cfg.antipad_radius_m);
+    let barrel_y = cfg.barrel_centres()[0].1;
+    assert_eq!(er(antipad, barrel_y, copper[1]), Some(4.4));
+    let between = (cfg.port1_x_m() + 1e-3, yc);
+    assert_eq!(er(between.0, between.1, copper[0]), Some(1.0));
+    assert_eq!(er(cfg.port2_x_m() - 1e-3, yc, copper[2]), Some(4.4));
+    assert_eq!(er(cfg.port2_x_m() - 1e-3, yc, copper[1]), None, "the plane is copper");
+
+    // Solder mask fills in round surface copper.
+    let mut active = None;
+    assert!(cfg.stackup.insert_top_soldermask(25e-6, 3.5, &mut active));
+    let scene = cfg.build().unwrap();
+    let z = cfg.layer_z_spans().unwrap()[cfg.copper_indices()[0]].0 + 5e-6;
+    let (material, _) = scene.eval_volume(Vector3::new(between.0, between.1, z));
+    assert_eq!(relative_permittivity(scene.material(material).unwrap()), Some(3.5));
+}
+
+/// Copper keeps its thickness on every mesh, and only thin foil is rounded up, without squeezing
+/// the dielectrics.
+#[test]
+fn copper_keeps_its_thickness_on_a_coarse_mesh() {
+    let preset = ViaConfig::from_preset(ViaPreset::FourLayer);
+    for (t, meshed) in [(35e-6, 35e-6), (9e-6, 25e-6)] {
+        let mut cfg = ViaConfig { resolution_m: 0.1e-3, ..preset.clone() };
+        cfg.stackup.set_all_copper_thickness_m(t);
+        let (_, _, report) = cfg.mesh().unwrap();
+        assert!(clean_mesh_warnings(&report).is_empty());
+        for (idx, (z0, z1)) in cfg.layer_z_spans().unwrap().into_iter().enumerate() {
+            let layer = &cfg.stackup.layers[idx];
+            let expected = if layer.is_dielectric() { layer.thickness_m } else { meshed };
+            assert!((z1 - z0 - expected).abs() < 1e-12, "{}", layer.name);
+            for z in [z0, z1] {
+                assert!(report.grid.nearest_line(Axis3D::Z, z).1.abs() < 1e-9, "{}", layer.name);
+            }
+        }
+        let height = cfg.feed(FeedEnd::Exit).unwrap().height_m();
+        assert!((height - 0.2e-3).abs() < 1e-12, "the port spans the prepreg: {height}");
+    }
+}
+
 #[test]
 fn a_pair_runs_straight_in_only_when_its_pads_cover_the_traces() {
     let pair = |via_pitch_m: f64, width_m: f64| ViaConfig {
@@ -1085,7 +1178,7 @@ fn differential_via_meshes_cleanly_with_dogbone_and_return_rings() {
 
     // Verify 45° dogbone copper owns cells outside the pad along the diagonal on L1
     let trace_ys = cfg.trace_centres_y().unwrap();
-    let t = cfg.effective_pad_thickness_m();
+    let t = cfg.z_step_m();
     let dog_x_in = vx - 0.75 * dogbone_dx;
     let dog_y_p = trace_ys[0] + 0.25 * (barrels[0].1 - trace_ys[0]);
     let dog_top_p = scene.find_shape("dogbone_top_p").unwrap();
