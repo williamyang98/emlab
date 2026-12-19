@@ -34,7 +34,8 @@ pub(crate) struct Globals {
     pub light: [f32; 4],
     /// Dielectric, planes, pour, unused.
     pub opacity: [f32; 4],
-    /// Mask of the groups in focus (0: no focus), and the opacity of everything else.
+    /// Mask of the groups in focus (0: no focus), the opacity of everything else, and the only
+    /// layer in focus plus one (0: any), and the opacity of the see-through solids out of focus.
     pub focus: [f32; 4],
 }
 

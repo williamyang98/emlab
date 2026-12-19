@@ -5,10 +5,10 @@ use egui::RichText;
 use pcb_stackup::{CopperContent, LengthUnit};
 use visualiser_ui::ui;
 
+use super::cards::watch_edit;
 use crate::{
-    Backdrill, BoardSide, FenceMeshing, FencePitch, ReturnViaRing, RingAngles,
-    StitchingFence, ViaConfig,
-    ViaShape, ViaSpan,
+    Backdrill, BoardSide, FenceMeshing, FencePitch, ReturnViaRing, RingAngles, StitchingFence,
+    ViaConfig, ViaShape, ViaSpan, preview3d::Editing,
 };
 
 /// `L4 · Inner Signal` for copper layer `ordinal`, numbered by its row in the stackup.
@@ -216,8 +216,15 @@ pub(super) fn via_layers_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Len
 }
 
 /// The ground pour on the signal layers and its clearances. Returns `true` when any changed.
-pub(super) fn ground_pour_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) -> bool {
+pub(super) fn ground_pour_ui(
+    ui: &mut egui::Ui,
+    config: &mut ViaConfig,
+    unit: LengthUnit,
+    editing: &mut Option<Editing>,
+) -> bool {
     let mut changed = false;
+    // Where the preview shows the gaps.
+    let gap_layer = config.poured_feed().map_or(0, |(_, layer)| layer);
     // Which layers are poured is the stackup's to say ("Sig + GND"); these set it for the feeds,
     // or for every signal layer.
     let feeds: Vec<usize> = [config.entry_signal_idx(), config.exit_signal_idx()].into_iter().flatten().collect();
@@ -247,15 +254,19 @@ pub(super) fn ground_pour_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: Le
     let mut every_changed = false;
     if poured {
         let pour = &mut config.pour;
-        ui::setting_row(ui, "Pour gap", "Clearance from the trace edges to the pour", |ui| {
-            let r = length_drag(ui, &mut pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
-            changed |= r.changed();
-            r
+        watch_edit(ui, editing, Editing::PourGap { layer: gap_layer }, |ui| {
+            ui::setting_row(ui, "Pour gap", "Clearance from the trace edges to the pour", |ui| {
+                let r = length_drag(ui, &mut pour.trace_gap_m, unit, 0.05e-3..=3.0e-3);
+                changed |= r.changed();
+                r
+            })
         });
-        ui::setting_row(ui, "Pad gap", "Clearance from the pad edge to the pour", |ui| {
-            let r = length_drag(ui, &mut pour.pad_gap_m, unit, 0.05e-3..=3.0e-3);
-            changed |= r.changed();
-            r
+        watch_edit(ui, editing, Editing::PadGap { layer: gap_layer }, |ui| {
+            ui::setting_row(ui, "Pad gap", "Clearance from the pad edge to the pour", |ui| {
+                let r = length_drag(ui, &mut pour.pad_gap_m, unit, 0.05e-3..=3.0e-3);
+                changed |= r.changed();
+                r
+            })
         });
         every_changed = ui::checkbox(ui, &mut every, "Pour every signal layer")
             .on_hover_text("Also pour the signal layers that carry no feed trace")

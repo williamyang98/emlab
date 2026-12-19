@@ -7,8 +7,8 @@ use egui::{Align2, Color32, FontId, Galley, Painter, Pos2, Rect, Shape, Stroke, 
 use pcb_stackup::LengthUnit;
 use std::sync::Arc;
 
-use super::{OrbitCamera, mesh::CpuMesh};
-use crate::preview::{Axis, Dimension, Features, Measure, PreviewDimension, ViaPreview};
+use super::{OrbitCamera, mesh::CpuMesh, spotlight::Shown};
+use crate::preview::{Axis, Dimension, Measure, PreviewDimension, ViaPreview};
 
 /// The view counts as looking along an axis within this angle of it.
 const SNAP_DEG: f32 = 15.0;
@@ -77,7 +77,7 @@ pub fn plan(
     unit: LengthUnit,
     numeric: bool,
     color: Color32,
-    shown: Features,
+    shown: Shown,
 ) -> Option<Plan> {
     let eye = snapped_axis(camera)?;
     // Of the other two axes, the one that runs more across the screen.
@@ -103,7 +103,7 @@ pub fn plan(
         ks
     };
     let (mut rows, mut left, mut right) = (Vec::new(), Vec::new(), Vec::new());
-    for (k, d) in dims.iter().enumerate().filter(|(_, d)| d.features.intersects(shown)) {
+    for (k, d) in dims.iter().enumerate().filter(|(_, d)| shown.dimension(d)) {
         match d.measure {
             Measure::Diameter => rows.push(k),
             Measure::Along(a) if a == across => rows.push(k),

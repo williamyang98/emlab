@@ -24,7 +24,8 @@ pub struct Vertex {
     /// The solid's cuts: offset into [`CpuMesh::cut_lists`] and count.
     pub cuts: [u32; 2],
     /// Which opacity it takes, [`Class`], in the low byte; its feature's bit number (see
-    /// [`Features`]) above.
+    /// [`Features`]) in the next; and above them the index of its layer in the stackup plus one,
+    /// or 0 when it isn't on just one.
     pub class: u32,
 }
 
@@ -152,6 +153,7 @@ pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
         let color = part_color(&solid.part);
         let class = Class::of(&solid.part);
         let bit = solid.part.features().bit().unwrap_or(0);
+        let layer = solid.part.layer().map_or(0, |l| l as u32 + 1);
         let first = mesh.cut_lists.len() as u32;
         mesh.cut_lists.extend(preview.cuts_of(i).map(|j| cut_index[j]));
         let cuts = [first, mesh.cut_lists.len() as u32 - first];
@@ -159,7 +161,7 @@ pub fn build_mesh(preview: &ViaPreview) -> CpuMesh {
         let first_vertex = mesh.vertices.len();
         add_shape(&mut mesh, &mut indices, &solid.shape, sheet, color, cuts);
         for v in &mut mesh.vertices[first_vertex..] {
-            v.class = class as u32 | bit << 8;
+            v.class = class as u32 | bit << 8 | layer << 16;
             let b = mesh.feature_bounds[bit as usize].get_or_insert([v.position; 2]);
             for k in 0..3 {
                 b[0][k] = b[0][k].min(v.position[k]);

@@ -9,7 +9,7 @@ use super::{
     Via3dDriver, copper_thickness_row, layers, param_dielectric_er_row, param_length_row,
     trace_widths_ui,
 };
-use crate::{ViaSearchParam, ViaTopology};
+use crate::{ViaSearchParam, ViaTopology, preview3d::Editing};
 
 /// The fields with a search button, which sweeps that parameter.
 struct Fields {
@@ -19,9 +19,60 @@ struct Fields {
     can_search: bool,
     /// The parameter whose search button was clicked.
     picked: Option<ViaSearchParam>,
+    /// The parameter being edited.
+    editing: Option<Editing>,
+}
+
+/// Notes `what` in `editing` while a control that `add_contents` adds is dragged or typed into. The
+/// innermost of nested ones counts.
+pub(super) fn watch_edit<R>(
+    ui: &mut egui::Ui,
+    editing: &mut Option<Editing>,
+    what: Editing,
+    add_contents: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    let inner = ui.scope(add_contents);
+    let ctx = ui.ctx();
+    let rect = inner.response.rect;
+    let within = |id| ctx.read_response(id).is_some_and(|r| rect.contains_rect(r.rect));
+    let held = [ctx.memory(|m| m.focused()), ctx.dragged_id()];
+    if editing.is_none() && held.into_iter().flatten().any(within) {
+        *editing = Some(what);
+    }
+    inner.inner
+}
+
+/// How the preview shows `param` while it is edited.
+fn editing(param: ViaSearchParam) -> Option<Editing> {
+    Some(match param {
+        ViaSearchParam::LayerThickness(layer) | ViaSearchParam::LayerEpsilonR(layer) => {
+            Editing::Dielectric { layer }
+        }
+        ViaSearchParam::TraceGap => Editing::TraceGap,
+        ViaSearchParam::ViaPitch => Editing::ViaPitch,
+        ViaSearchParam::BarrelRadius => Editing::BarrelRadius,
+        ViaSearchParam::PadDiameter => Editing::PadDiameter,
+        ViaSearchParam::AntipadRadius => Editing::AntipadRadius,
+        ViaSearchParam::RingRadius => Editing::RingRadius,
+        ViaSearchParam::ReturnViaRadius => Editing::ReturnViaRadius,
+        ViaSearchParam::TraceWidth(_) => return None,
+    })
 }
 
 impl Fields {
+    /// [`watch_edit`] for the field of `param`.
+    fn watch<R>(
+        &mut self,
+        ui: &mut egui::Ui,
+        param: ViaSearchParam,
+        add_contents: impl FnOnce(&mut egui::Ui) -> R,
+    ) -> R {
+        match editing(param) {
+            Some(what) => watch_edit(ui, &mut self.editing, what, add_contents),
+            None => add_contents(ui),
+        }
+    }
+
     fn title(ui: &mut egui::Ui, text: String, help: &str) {
         let label = ui.label(RichText::new(text).strong());
         if !help.is_empty() {
@@ -42,8 +93,10 @@ impl Fields {
     ) {
         Self::title(ui, format!("{title} ({})", self.unit.label()), help);
         let active = self.searched == Some(param);
-        let (_, search) =
-            param_length_row(ui, symbol, value_m, self.unit, range_m, active, self.can_search);
+        let (unit, can_search) = (self.unit, self.can_search);
+        let (_, search) = self.watch(ui, param, |ui| {
+            param_length_row(ui, symbol, value_m, unit, range_m, active, can_search)
+        });
         if search {
             self.picked = Some(param);
         }
@@ -58,6 +111,7 @@ impl Via3dDriver {
             searched: self.search.searched_param(),
             can_search: !self.is_searching(),
             picked: None,
+            editing: None,
         }
     }
 
@@ -72,10 +126,11 @@ impl Via3dDriver {
                 self.trace_fields_ui(&mut cols[1], &mut fields);
             });
             ui.separator();
-            if layers::ground_pour_ui(ui, &mut self.draft_config, self.unit) {
+            if layers::ground_pour_ui(ui, &mut self.draft_config, self.unit, &mut fields.editing) {
                 self.search.sync_with_config(&self.draft_config);
             }
         });
+        self.editing = self.editing.or(fields.editing);
         fields.picked
     }
 
@@ -117,7 +172,9 @@ impl Via3dDriver {
         );
         for layer_idx in self.draft_config.copper_indices() {
             let layer = &mut self.draft_config.stackup.layers[layer_idx];
-            copper_thickness_row(ui, layer_idx, &layer.name, &mut layer.thickness_m);
+            watch_edit(ui, &mut fields.editing, Editing::CopperThickness { layer: layer_idx }, |ui| {
+                copper_thickness_row(ui, layer_idx, &layer.name, &mut layer.thickness_m);
+            });
             ui.add_space(3.0);
         }
         ui.add_space(4.0);
@@ -136,14 +193,11 @@ impl Via3dDriver {
                 continue;
             };
             let active = fields.searched == Some(param);
-            let (_, search) = param_dielectric_er_row(
-                ui,
-                &format!("ER{layer_idx}"),
-                epsilon_r,
-                material,
-                active,
-                fields.can_search,
-            );
+            let can_search = fields.can_search;
+            let (_, search) = fields.watch(ui, param, |ui| {
+                let symbol = format!("ER{layer_idx}");
+                param_dielectric_er_row(ui, &symbol, epsilon_r, material, active, can_search)
+            });
             if search {
                 fields.picked = Some(param);
             }
@@ -151,7 +205,7 @@ impl Via3dDriver {
         }
         ui.add_space(4.0);
 
-        trace_widths_ui(ui, &mut self.draft_config, self.unit);
+        trace_widths_ui(ui, &mut self.draft_config, self.unit, &mut fields.editing);
         if let ViaTopology::Differential { trace_gap_m, .. } = &mut self.draft_config.topology {
             ui.add_space(6.0);
             fields.length(
@@ -179,7 +233,9 @@ impl Via3dDriver {
             ui.label(RichText::new("Signal via").strong());
             ui.add_space(4.0);
             signal_via_sizes_ui(ui, config, &mut fields);
-            changed |= layers::via_layers_ui(ui, config, unit);
+            changed |= watch_edit(ui, &mut fields.editing, Editing::Backdrill, |ui| {
+                layers::via_layers_ui(ui, config, unit)
+            });
 
             ui.add_space(4.0);
             ui.separator();
@@ -207,16 +263,21 @@ impl Via3dDriver {
                     );
                 });
             }
-            changed |= layers::return_vias_ui(ui, config);
+            changed |= watch_edit(ui, &mut fields.editing, Editing::ReturnVias, |ui| {
+                layers::return_vias_ui(ui, config)
+            });
 
             ui.add_space(4.0);
             ui.separator();
-            changed |= layers::via_fence_ui(ui, config, unit);
+            changed |= watch_edit(ui, &mut fields.editing, Editing::Fence, |ui| {
+                layers::via_fence_ui(ui, config, unit)
+            });
 
             if changed {
                 self.search.sync_with_config(&self.draft_config);
             }
         });
+        self.editing = self.editing.or(fields.editing);
         fields.picked
     }
 }
@@ -244,7 +305,11 @@ fn signal_via_sizes_ui(ui: &mut egui::Ui, config: &mut crate::ViaConfig, fields:
             0.05e-3..=1.0e-3,
             ViaSearchParam::BarrelRadius,
         );
-        pad_diameter_ui(&mut cols[1], &mut config.pad_diameter_m, fields.unit);
+        let unit = fields.unit;
+        fields.watch(&mut cols[1], ViaSearchParam::PadDiameter, |ui| {
+            pad_diameter_ui(ui, &mut config.pad_diameter_m, unit);
+        });
+        cols[1].add_space(6.0);
         fields.length(
             &mut cols[1],
             "Antipad Radius",
@@ -270,5 +335,4 @@ fn pad_diameter_ui(ui: &mut egui::Ui, diameter_m: &mut f64, unit: LengthUnit) {
             *diameter_m = unit.to_m(d);
         }
     });
-    ui.add_space(6.0);
 }

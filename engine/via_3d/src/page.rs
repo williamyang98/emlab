@@ -43,6 +43,7 @@ use visualiser_ui::{
 use crate::{
     FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     s11_limit_ghz,
+    preview3d::Editing,
 };
 use optimiser_tab::OptimiserState;
 use tdr_view::{TdrLine, TdrView, TdrViewState, tdr_view_ui};
@@ -137,6 +138,8 @@ pub struct Via3dDriver {
     show_numeric_dimensions: bool,
     /// The 3D preview of the design, where the return vias are dragged.
     preview3d: crate::preview3d::Via3dPreview,
+    /// The parameter being edited, which the preview puts the spotlight on.
+    editing: Option<Editing>,
     preset_picker: visualiser_ui::ui::PresetPicker,
     /// Each preset's picture in the picker, by its index, kept so it's drawn once.
     preset_tiles: Vec<crate::preview3d::Via3dPreview>,
@@ -215,6 +218,7 @@ impl Via3dDriver {
             selected_layer: Some(0),
             show_numeric_dimensions: false,
             preview3d: crate::preview3d::Via3dPreview::new(),
+            editing: None,
             preset_picker: visualiser_ui::ui::PresetPicker::default(),
             preset_tiles: Vec::new(),
             cached_2d_estimate: None,
@@ -701,6 +705,9 @@ impl Via3dDriver {
         self.drive_feed_sizing(ui.ctx());
         self.search.sync_with_config(&self.draft_config);
         let mut pending_search_param: Option<ViaSearchParam> = None;
+        // As of the last frame: the fields come after the preview.
+        let was_editing = self.editing.take();
+        self.preview3d.set_editing(was_editing);
 
         StripBuilder::new(ui)
             .size(Size::relative(0.35).at_least(220.0))
@@ -893,6 +900,9 @@ impl Via3dDriver {
                 });
             });
 
+        if self.editing != was_editing {
+            ui.ctx().request_repaint();
+        }
         if let Some(param) = pending_search_param {
             self.trigger_param_search(Some(param));
         }
@@ -1405,7 +1415,12 @@ fn exit_width_mode(config: &ViaConfig) -> TraceWidth {
 
 /// The widths of the port 1 and port 2 traces: the entry's automatic or fixed, and the exit's the
 /// same as the entry's, automatic or fixed.
-fn trace_widths_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) {
+fn trace_widths_ui(
+    ui: &mut egui::Ui,
+    config: &mut ViaConfig,
+    unit: LengthUnit,
+    editing: &mut Option<Editing>,
+) {
     const AUTO_HINT: &str = "Solve the width for the target impedance on this trace's layer";
     ui.label(egui::RichText::new(format!("Trace Width ({})", unit.label())).strong());
     let entry_symbol = config.trace_width_symbol(FeedEnd::Entry);
@@ -1420,54 +1435,57 @@ fn trace_widths_ui(ui: &mut egui::Ui, config: &mut ViaConfig, unit: LengthUnit) 
         };
         // Shared by both sides of the row.
         let setting = std::cell::Cell::new(before);
-        egui::Sides::new().shrink_left().show(
-            ui,
-            |ui| {
-                let symbol = egui::RichText::new(config.trace_width_symbol(end)).weak();
-                ui.add_sized([36.0, 24.0], egui::Label::new(symbol))
-                    .on_hover_text(format!("Port {} trace, on {}", end.port(), layers::layer_name(config, layer)));
-                let size = [ui.available_width().max(54.0), 24.0];
-                let mut value = unit.from_m(width_m);
-                if matches!(before, TraceWidth::FixedM(_)) {
-                    let field = egui::DragValue::new(&mut value)
-                        .speed(unit.drag_speed_in_unit())
-                        .range(unit.from_m(0.05e-3)..=unit.from_m(4.0e-3));
-                    if ui.add_sized(size, field).changed() {
-                        setting.set(TraceWidth::FixedM(unit.to_m(value)));
+        let what = Editing::TraceWidth { layer: config.copper_idx(layer).unwrap_or(0) };
+        cards::watch_edit(ui, editing, what, |ui| {
+            egui::Sides::new().shrink_left().show(
+                ui,
+                |ui| {
+                    let symbol = egui::RichText::new(config.trace_width_symbol(end)).weak();
+                    ui.add_sized([36.0, 24.0], egui::Label::new(symbol))
+                        .on_hover_text(format!("Port {} trace, on {}", end.port(), layers::layer_name(config, layer)));
+                    let size = [ui.available_width().max(54.0), 24.0];
+                    let mut value = unit.from_m(width_m);
+                    if matches!(before, TraceWidth::FixedM(_)) {
+                        let field = egui::DragValue::new(&mut value)
+                            .speed(unit.drag_speed_in_unit())
+                            .range(unit.from_m(0.05e-3)..=unit.from_m(4.0e-3));
+                        if ui.add_sized(size, field).changed() {
+                            setting.set(TraceWidth::FixedM(unit.to_m(value)));
+                        }
+                    } else {
+                        ui.add_sized(size, egui::Label::new(unit.format(width_m)));
                     }
-                } else {
-                    ui.add_sized(size, egui::Label::new(unit.format(width_m)));
-                }
-            },
-            |ui| match end {
-                FeedEnd::Entry => {
-                    let mut is_auto = matches!(before, TraceWidth::AutoTargetOhms(_));
-                    if ui::checkbox(ui, &mut is_auto, "Auto").on_hover_text(AUTO_HINT).changed() {
-                        setting.set(if is_auto { auto } else { TraceWidth::FixedM(width_m) });
+                },
+                |ui| match end {
+                    FeedEnd::Entry => {
+                        let mut is_auto = matches!(before, TraceWidth::AutoTargetOhms(_));
+                        if ui::checkbox(ui, &mut is_auto, "Auto").on_hover_text(AUTO_HINT).changed() {
+                            setting.set(if is_auto { auto } else { TraceWidth::FixedM(width_m) });
+                        }
                     }
-                }
-                FeedEnd::Exit => {
-                    let modes = [
-                        (TraceWidth::SameAsEntry, same.as_str(), same_hint.as_str()),
-                        (auto, "Auto", AUTO_HINT),
-                        (TraceWidth::FixedM(width_m), "Custom", "Set the width yourself"),
-                    ];
-                    let is = |mode: &TraceWidth| std::mem::discriminant(mode) == std::mem::discriminant(&before);
-                    let shown = modes.iter().find(|(mode, ..)| is(mode)).map_or("", |m| m.1);
-                    egui::ComboBox::from_id_salt("via_3d:exit_trace_width")
-                        .width(110.0)
-                        .selected_text(shown)
-                        .show_ui(ui, |ui| {
-                            for (mode, label, hint) in &modes {
-                                let item = ui.selectable_label(is(mode), *label).on_hover_text(*hint);
-                                if item.clicked() && !is(mode) {
-                                    setting.set(*mode);
+                    FeedEnd::Exit => {
+                        let modes = [
+                            (TraceWidth::SameAsEntry, same.as_str(), same_hint.as_str()),
+                            (auto, "Auto", AUTO_HINT),
+                            (TraceWidth::FixedM(width_m), "Custom", "Set the width yourself"),
+                        ];
+                        let is = |mode: &TraceWidth| std::mem::discriminant(mode) == std::mem::discriminant(&before);
+                        let shown = modes.iter().find(|(mode, ..)| is(mode)).map_or("", |m| m.1);
+                        egui::ComboBox::from_id_salt("via_3d:exit_trace_width")
+                            .width(110.0)
+                            .selected_text(shown)
+                            .show_ui(ui, |ui| {
+                                for (mode, label, hint) in &modes {
+                                    let item = ui.selectable_label(is(mode), *label).on_hover_text(*hint);
+                                    if item.clicked() && !is(mode) {
+                                        setting.set(*mode);
+                                    }
                                 }
-                            }
-                        });
-                }
-            },
-        );
+                            });
+                    }
+                },
+            );
+        });
         ui.add_space(3.0);
         if setting.get() != before {
             match end {
@@ -1639,7 +1657,7 @@ mod tests {
 
         let config = ViaConfig::from_preset(crate::ViaPreset::FourLayerToInner);
         let mut h = Harness::builder().with_size([320.0, 240.0]).with_accessibility_check(false).build_ui_state(
-            |ui, config: &mut ViaConfig| trace_widths_ui(ui, config, LengthUnit::Mm),
+            |ui, config: &mut ViaConfig| trace_widths_ui(ui, config, LengthUnit::Mm, &mut None),
             config.clone(),
         );
         h.run();
@@ -1780,6 +1798,55 @@ mod tests {
         );
         driver.draft_config = config;
         assert_eq!(driver.build_impedance_readout().simulated, after.simulated);
+    }
+
+    /// Dragging a field turns the preview to it, and letting go turns it back.
+    #[pollster::test]
+    async fn gpu_dragging_a_field_puts_the_preview_on_it_and_back() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let ctx = get_test_context().await;
+        let config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[1]);
+        let driver = Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config).unwrap();
+        let mut h = Harness::builder()
+            .with_size([1280.0, 1400.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut Via3dDriver| {
+                    egui::CentralPanel::default()
+                        .show(ui, |ui| drv.tab_ui(CALCULATOR_TAB, ui, &mut Actions::default()));
+                },
+                driver,
+            );
+        h.run_steps(4);
+        let own = h.state().preview3d.camera;
+        for (title, editing) in [
+            ("Core Height (mm)", Editing::Dielectric { layer: 3 }),
+            ("Barrel Radius (mm)", Editing::BarrelRadius),
+            ("Return Via Radius (mm)", Editing::ReturnViaRadius),
+        ] {
+            // The field is just under its title.
+            let at = h.get_by_label(title).rect().left_bottom() + egui::vec2(100.0, 18.0);
+            h.drag_at(at);
+            h.run_steps(2);
+            h.hover_at(at + egui::vec2(12.0, 0.0));
+            h.run_steps(4);
+            let drv = h.state();
+            assert_eq!(drv.editing, Some(editing), "{title}");
+            let seen = drv.preview3d.camera;
+            assert_eq!((seen.yaw, seen.pitch), {
+                let view = own.turned_to(editing.view());
+                (view.yaw, view.pitch)
+            });
+            h.drop_at(at + egui::vec2(12.0, 0.0));
+            h.run_steps(5);
+            let drv = h.state();
+            assert_eq!(drv.editing, None, "{title}");
+            let back = drv.preview3d.camera;
+            assert_eq!((back.yaw, back.pitch), (own.yaw, own.pitch), "{title}");
+        }
+        assert!(h.state().draft_config != *h.state().active_config(), "the drags changed the design");
     }
 
     /// The toolbar's button simulates the design as edited, and the workbench keeps playback.

@@ -229,8 +229,8 @@ fn everything_drawn_belongs_to_a_feature() {
     assert_eq!(of(&|p| matches!(p, Part::Trace { .. })), Features::SIGNAL);
 
     let dim = |d: Dimension| p.dimensions.iter().find(|x| x.dimension == d).unwrap().features;
-    assert_eq!(dim(Dimension::BarrelDiameter), Features::VIAS);
-    assert_eq!(dim(Dimension::RingDiameter), Features::VIAS);
+    assert_eq!(dim(Dimension::BarrelDiameter), Features::SIGNAL_VIA);
+    assert_eq!(dim(Dimension::RingDiameter), Features::RETURN_VIAS);
     assert_eq!(dim(Dimension::TraceWidth { end: via_3d::FeedEnd::Exit, layer: 6 }), Features::SIGNAL);
     assert_eq!(dim(Dimension::FencePitch), Features::FENCE);
     // Copper by its role: L1 signal, L2 a plane.

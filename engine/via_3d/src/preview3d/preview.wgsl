@@ -7,7 +7,8 @@ struct Globals {
     // Opacity of the dielectric, the planes and the pour (solder mask is the dielectric's, denser).
     opacity: vec4<f32>,
     // Focus: x is the mask of groups in focus (0 for none: everything as usual), y the opacity
-    // of everything else.
+    // of everything else, z the only layer in focus plus one (0 for any), w the opacity of the sheets
+    // out of focus.
     focus: vec4<f32>,
 };
 
@@ -70,7 +71,11 @@ fn focusing() -> bool {
 }
 
 fn in_focus(kind: u32) -> bool {
-    return ((u32(g.focus.x + 0.5) >> (kind >> 8u)) & 1u) != 0u;
+    let layer = u32(g.focus.z + 0.5);
+    if layer != 0u && layer != (kind >> 16u) {
+        return false;
+    }
+    return ((u32(g.focus.x + 0.5) >> ((kind >> 8u) & 255u)) & 1u) != 0u;
 }
 
 // Lit colour, or discarded where cut away.
@@ -109,7 +114,7 @@ fn fs_main(o: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f3
             // Out of focus, solid copper is drawn faint in the ghost pass instead.
             discard;
         } else {
-            alpha = min(alpha, g.focus.y);
+            alpha = min(alpha, g.focus.w);
         }
     }
     if alpha < 0.004 {

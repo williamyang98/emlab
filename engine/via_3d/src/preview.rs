@@ -101,13 +101,23 @@ impl Features {
     pub const SIGNAL: Self = Self(1 << 1);
     /// The planes, the pour and the ground copper layers.
     pub const GROUND: Self = Self(1 << 2);
-    /// The signal via (barrel, stubs, pads, backdrills) and its return vias.
-    pub const VIAS: Self = Self(1 << 3);
+    /// The signal via: barrel, stubs, pads, antipads and backdrills.
+    pub const SIGNAL_VIA: Self = Self(1 << 3);
     /// The stitching fence.
     pub const FENCE: Self = Self(1 << 4);
-    pub const ALL: Self = Self(0b1_1111);
+    pub const RETURN_VIAS: Self = Self(1 << 5);
+    /// The signal via and its return vias.
+    pub const VIAS: Self = Self(Self::SIGNAL_VIA.0 | Self::RETURN_VIAS.0);
+    pub const ALL: Self = Self(0b11_1111);
     /// Each single feature, in bit order.
-    pub const EACH: [Self; 5] = [Self::STACKUP, Self::SIGNAL, Self::GROUND, Self::VIAS, Self::FENCE];
+    pub const EACH: [Self; 6] = [
+        Self::STACKUP,
+        Self::SIGNAL,
+        Self::GROUND,
+        Self::SIGNAL_VIA,
+        Self::FENCE,
+        Self::RETURN_VIAS,
+    ];
 
     pub const fn bits(self) -> u8 {
         self.0
@@ -160,8 +170,8 @@ pub enum Part {
     Plane { layer: usize },
     /// Ground pour on a signal layer, by its index in the stackup.
     Pour { layer: usize },
-    /// A trace, with its elbow and dogbone.
-    Trace { end: FeedEnd },
+    /// A trace, with its elbow and dogbone, and its layer's index in the stackup.
+    Trace { end: FeedEnd, layer: usize },
     /// A pad on a copper layer; `functional` is false for a non-functional pad.
     Pad { layer: usize, functional: bool },
     /// The barrel between the feed layers.
@@ -193,10 +203,24 @@ impl Part {
             Self::Pad { .. }
             | Self::Barrel
             | Self::Stub { .. }
-            | Self::ReturnVia { .. }
             | Self::Antipad { .. }
-            | Self::Backdrill { .. } => Features::VIAS,
+            | Self::Backdrill { .. } => Features::SIGNAL_VIA,
+            Self::ReturnVia { .. } => Features::RETURN_VIAS,
             Self::FenceVia { .. } => Features::FENCE,
+        }
+    }
+
+    /// The one layer it is on, by its index in the stackup.
+    pub fn layer(&self) -> Option<usize> {
+        match *self {
+            Self::Dielectric { layer, .. }
+            | Self::Plane { layer }
+            | Self::Pour { layer }
+            | Self::Trace { layer, .. }
+            | Self::Pad { layer, .. }
+            | Self::Antipad { layer }
+            | Self::PourClearance { layer } => Some(layer),
+            _ => None,
         }
     }
 }
@@ -252,6 +276,11 @@ pub enum Dimension {
     AntipadDiameter,
     /// Of the circle the return vias sit on.
     RingDiameter,
+    ReturnViaDiameter,
+    /// From a trace's edge to the pour.
+    PourGap,
+    /// From the pad's edge to the pour.
+    PadGap,
     /// Of the trace at one port, by the index of its layer in the stackup.
     TraceWidth { end: FeedEnd, layer: usize },
     /// Between the traces of a pair.
@@ -279,6 +308,9 @@ impl Dimension {
             Self::AntipadDiameter => "2Ra".to_owned(),
             Self::RingDiameter => "2Rc".to_owned(),
             Self::TraceWidth { layer, .. } => format!("W{layer}"),
+            Self::ReturnViaDiameter => "2Rr".to_owned(),
+            Self::PourGap => "Pour gap".to_owned(),
+            Self::PadGap => "Pad gap".to_owned(),
             Self::TraceGap => "S".to_owned(),
             Self::ViaPitch => "P".to_owned(),
             Self::FencePitch => "Pf".to_owned(),
@@ -287,6 +319,11 @@ impl Dimension {
             Self::StubLength { .. } => "Ls".to_owned(),
             Self::BackdrillDepth { .. } => "Db".to_owned(),
         }
+    }
+
+    /// Too small to show unless it is the one being edited.
+    pub fn is_detail(&self) -> bool {
+        matches!(self, Self::ReturnViaDiameter | Self::PourGap | Self::PadGap)
     }
 
     /// Part of the stackup's height, rather than of the via.
@@ -427,10 +464,11 @@ impl ViaConfig {
                 Dimension::BarrelDiameter
                 | Dimension::PadDiameter
                 | Dimension::AntipadDiameter
-                | Dimension::RingDiameter
                 | Dimension::ViaPitch
                 | Dimension::StubLength { .. }
-                | Dimension::BackdrillDepth { .. } => Features::VIAS,
+                | Dimension::BackdrillDepth { .. } => Features::SIGNAL_VIA,
+                Dimension::RingDiameter | Dimension::ReturnViaDiameter => Features::RETURN_VIAS,
+                Dimension::PourGap | Dimension::PadGap => Features::GROUND,
             };
         }
         for l in &mut labels {
@@ -438,9 +476,8 @@ impl ViaConfig {
                 Annotation::CopperLayer { layer, .. } => copper(layer),
                 Annotation::Dielectric { .. } => Features::STACKUP,
                 Annotation::Port { .. } => Features::SIGNAL,
-                Annotation::Stub { .. } | Annotation::Backdrill { .. } | Annotation::ReturnVias { .. } => {
-                    Features::VIAS
-                }
+                Annotation::Stub { .. } | Annotation::Backdrill { .. } => Features::SIGNAL_VIA,
+                Annotation::ReturnVias { .. } => Features::RETURN_VIAS,
                 Annotation::Fence { .. } => Features::FENCE,
             };
         }
@@ -537,7 +574,7 @@ impl ViaConfig {
             ("dogbone_bottom", FeedEnd::Exit),
         ] {
             if label.starts_with(prefix) {
-                return Part::Trace { end };
+                return Part::Trace { end, layer: feed_layer(end) };
             }
         }
         if label.starts_with("pad_top") {
@@ -594,6 +631,15 @@ impl ViaConfig {
                 step: copper,
             });
         }
+    }
+
+    /// The first port whose trace has ground pour round it, and its layer's index in the stackup.
+    pub fn poured_feed(&self) -> Option<(FeedEnd, usize)> {
+        let poured = self.pour_layer_indices();
+        FeedEnd::ALL.into_iter().find_map(|end| {
+            let layer = self.feed_idx(end).filter(|i| poured.contains(i))?;
+            Some((end, layer))
+        })
     }
 
     fn preview_dimensions(&self, z_map: &ZMap) -> Vec<PreviewDimension> {
@@ -675,6 +721,29 @@ impl ViaConfig {
                 let (g0, g1) = (y0 + 0.5 * w, y1 - 0.5 * w);
                 push(Dimension::TraceGap, along_y, [x, g0, z], [x, g1, z], g1 - g0);
             }
+        }
+
+        // Across the first return via.
+        if let (Some(ring), Some((a, _)), Some(&(x, y))) =
+            (&self.return_vias, self.return_via_span_indices(), self.return_via_positions().first())
+        {
+            let (rr, z) = (ring.via.radius_m, spans[a].1);
+            push(Dimension::ReturnViaDiameter, Measure::Diameter, [x - rr, y, z], [x + rr, y, z], 2.0 * rr);
+        }
+
+        // From a trace and its pad to the pour on its layer.
+        if let Some((end, layer)) = self.poured_feed()
+            && let (Ok(w), Ok(ys)) = (self.trace_width_at(end), self.trace_centres_y_at(end))
+        {
+            let z = spans[layer].1;
+            let port_x = if end == FeedEnd::Entry { self.port1_x_m() } else { self.port2_x_m() };
+            let x = 0.5 * (port_x + self.via_centre().0);
+            let edge = ys.iter().copied().fold(f64::NEG_INFINITY, f64::max) + 0.5 * w;
+            let g = self.pour.trace_gap_m;
+            push(Dimension::PourGap, Measure::Along(Axis::Y), [x, edge, z], [x, edge + g, z], g);
+            let pad = barrels.iter().map(|b| b.1).fold(cy, f64::max) + 0.5 * self.pad_diameter_m;
+            let g = self.pour.pad_gap_m;
+            push(Dimension::PadGap, Measure::Along(Axis::Y), [cx, pad, z], [cx, pad + g, z], g);
         }
 
         // Between the first two fence vias of a row.

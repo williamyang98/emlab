@@ -376,3 +376,43 @@ fn a_focus_shows_only_its_own_dimensions_and_labels() {
     assert!(fence.iter().any(|l| l == "Pf"), "{fence:?}");
     assert!(!fence.iter().any(|l| l == "2Rb" || l == "W0"), "{fence:?}");
 }
+
+#[test]
+fn editing_a_parameter_shows_just_that_and_then_the_view_comes_back() {
+    use via_3d::preview3d::Editing as E;
+    let config = ViaConfig::from_preset(via_3d::ViaPreset::FourLayerToInnerDifferential);
+    let mut h = harness(None, config, PreviewView::Iso);
+    let own = h.state().widget.camera;
+    let before = h.state().widget.drawn_labels().to_vec();
+    for (editing, view, shown) in [
+        (E::Dielectric { layer: 3 }, PreviewView::Front, vec!["H3", "ER3"]),
+        (E::CopperThickness { layer: 4 }, PreviewView::Front, vec!["T4", "L4 · Inner Signal"]),
+        (E::TraceWidth { layer: 4 }, PreviewView::Top, vec!["W4"]),
+        (E::TraceGap, PreviewView::Top, vec!["S"]),
+        (E::PourGap { layer: 0 }, PreviewView::Top, vec!["Pour gap"]),
+        (E::PadGap { layer: 0 }, PreviewView::Top, vec!["Pad gap"]),
+        (E::ViaPitch, PreviewView::Top, vec!["P"]),
+        (E::BarrelRadius, PreviewView::Top, vec!["2Rb"]),
+        (E::PadDiameter, PreviewView::Top, vec!["Dp"]),
+        (E::AntipadRadius, PreviewView::Top, vec!["2Ra"]),
+        (E::Backdrill, PreviewView::Front, vec!["Ls"]),
+        (E::RingRadius, PreviewView::Top, vec!["2Rc"]),
+        (E::ReturnViaRadius, PreviewView::Top, vec!["2Rr"]),
+        (E::Fence, PreviewView::Top, vec!["Pf"]),
+    ] {
+        h.state_mut().widget.set_editing(Some(editing));
+        h.run();
+        let w = &h.state().widget;
+        assert_eq!(w.camera, w.camera.turned_to(view), "{editing:?}");
+        assert_eq!(w.own_camera(), own, "{editing:?}");
+        let drawn = w.drawn_labels();
+        assert!(drawn.iter().any(|l| l == shown[0]), "{editing:?}: {drawn:?}");
+        // Only its own dimension, and the name of its layer.
+        let is_layer = |l: &str| l.starts_with('L') && l.contains(" · ");
+        assert!(drawn.iter().all(|l| shown.contains(&l.as_str()) || is_layer(l)), "{editing:?}: {drawn:?}");
+    }
+    h.state_mut().widget.set_editing(None);
+    h.run();
+    assert_eq!(h.state().widget.camera, own);
+    assert_eq!(h.state().widget.drawn_labels(), before);
+}

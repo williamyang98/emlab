@@ -8,11 +8,15 @@
 //! [`Via3dPreview::edit`] also lets the return vias be dragged round their ring: pressing on one
 //! turns the camera to look straight down for the drag, and back on release.
 //!
+//! [`Via3dPreview::set_editing`] puts the spotlight on the parameter being edited elsewhere on the
+//! page (see [`Editing`]), until it is called with `None`.
+//!
 //! Call [`install`] once with egui's render state before showing a preview.
 
 mod drawing;
 mod gpu;
 pub mod mesh;
+mod spotlight;
 
 use std::sync::{
     Arc,
@@ -33,7 +37,9 @@ use crate::{
 use self::{
     gpu::{Frame, FrameKey, Globals, Renderer},
     mesh::{CpuMesh, build_mesh},
+    spotlight::{Glide, Shown},
 };
+pub use self::spotlight::Editing;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
@@ -139,6 +145,8 @@ impl Focus {
 }
 /// How faint what's out of focus is drawn.
 const OUT_OF_FOCUS: f32 = 0.12;
+/// How faint the layers are drawn while a parameter is edited: seen from above, they add up.
+const SHEETS_OUT_OF_FOCUS: f32 = 0.025;
 
 /// Orbits a point of the board with an orthographic camera, so sizes read the same across the
 /// view.
@@ -280,6 +288,12 @@ pub struct Via3dPreview {
     last: Option<(Rect, Matrix4<f32>)>,
     drawn_labels: Vec<String>,
     drag: Option<ViaDrag>,
+    /// The parameter in the spotlight.
+    editing: Option<Editing>,
+    /// The user's own view, while the camera is in the spotlight or on its way back.
+    own_camera: Option<OrbitCamera>,
+    /// On its way to the spotlight or back; kept once it's there.
+    glide: Option<Glide>,
     focus: Focus,
     /// Fit what's in focus to the view, from whatever direction it's seen: until zoomed.
     fitted: bool,
@@ -306,6 +320,9 @@ impl Via3dPreview {
             last: None,
             drawn_labels: Vec::new(),
             drag: None,
+            editing: None,
+            own_camera: None,
+            glide: None,
             focus: Focus::All,
             fitted: true,
             controls: true,
@@ -355,6 +372,73 @@ impl Via3dPreview {
         self.generation += 1;
     }
 
+    /// Puts the spotlight on the parameter being edited, or with `None` ends it. The camera glides
+    /// there from the user's own view, and back to it.
+    pub fn set_editing(&mut self, editing: Option<Editing>) {
+        if self.editing == editing {
+            return;
+        }
+        self.editing = editing;
+        self.glide = None;
+        if editing.is_some() {
+            self.own_camera.get_or_insert(self.camera);
+        }
+    }
+
+    /// The user's own view: where the camera is when nothing is being edited.
+    pub fn own_camera(&self) -> OrbitCamera {
+        self.own_camera.unwrap_or(self.camera)
+    }
+
+    /// Moves the camera along on its way to what is being edited, or back.
+    fn follow_spotlight(&mut self, ui: &Ui, rect: Rect, unit: LengthUnit) {
+        let (Some(own), Ok(_)) = (self.own_camera, &self.drawn) else {
+            return;
+        };
+        let now = ui.input(|i| i.time);
+        let to = match (self.editing, self.glide) {
+            // Stay put while the value changes, so the change is what's seen, until it no longer
+            // fits well.
+            (Some(_), Some(glide))
+                if (0.25..=0.98).contains(&self.reach(ui, rect, unit, glide.to)) =>
+            {
+                glide.to
+            }
+            (Some(editing), _) => self.fit(ui, rect, unit, own.turned_to(editing.view()), 0.7),
+            (None, _) if self.fitted => self.fit(ui, rect, unit, own, 0.88),
+            (None, _) => own,
+        };
+        let mut glide = match self.glide {
+            // The way back follows a board still changing.
+            Some(glide) if glide.to == to || self.editing.is_none() => Glide { to, ..glide },
+            _ => {
+                let inner = self.last.map_or_else(|| self.frame(ui, rect, unit, &self.camera).0, |(r, _)| r);
+                let from_inner = inner.translate(-rect.min.to_vec2());
+                Glide { from: self.camera, from_inner, to, started: now, progress: 0.0 }
+            }
+        };
+        self.camera = glide.at(now);
+        self.glide = Some(glide);
+        if !glide.arrived() {
+            ui.ctx().request_repaint();
+        } else if self.editing.is_none() {
+            self.end_spotlight(to);
+        }
+    }
+
+    /// The user's view is `camera` again.
+    fn end_spotlight(&mut self, camera: OrbitCamera) {
+        self.camera = camera;
+        self.editing = None;
+        self.own_camera = None;
+        self.glide = None;
+    }
+
+    /// What is drawn as usual, with the rest faint.
+    fn shown(&self) -> Shown {
+        self.editing.map_or(Shown::Focus(self.focus.features()), Shown::Edit)
+    }
+
     /// Focuses on `focus`, keeping the direction, and fits it to the view.
     pub fn set_focus(&mut self, focus: Focus) {
         self.focus = focus;
@@ -398,6 +482,19 @@ impl Via3dPreview {
     ) -> (egui::Response, bool) {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click_and_drag());
         let mut changed = false;
+
+        // Taking hold of the preview ends an edit elsewhere.
+        if response.is_pointer_button_down_on()
+            && let Some(own) = self.own_camera
+        {
+            ui.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            self.end_spotlight(own);
+        }
+        self.follow_spotlight(ui, rect, unit);
 
         // A press on a return via drags it, looking straight down.
         let hovered_via = response
@@ -452,7 +549,7 @@ impl Via3dPreview {
         }
 
         // Otherwise drag orbits, scroll zooms.
-        if self.drag.is_none() {
+        if self.drag.is_none() && self.own_camera.is_none() {
             if response.dragged() {
                 let d = response.drag_delta();
                 self.camera.yaw -= d.x * 0.01;
@@ -514,13 +611,19 @@ impl Via3dPreview {
                         view_proj: view_proj.into(),
                         light: [light.x, light.y, light.z, 0.0],
                         opacity: self.settings.opacity(),
-                        focus: [
+                        focus: match self.shown() {
                             // Everything at once is no focus at all.
-                            if self.focus == Focus::All { 0.0 } else { f32::from(self.focus.features().bits()) },
-                            OUT_OF_FOCUS,
-                            0.0,
-                            0.0,
-                        ],
+                            Shown::Focus(Features::ALL) => [0.0; 4],
+                            Shown::Focus(features) => {
+                                [f32::from(features.bits()), OUT_OF_FOCUS, 0.0, OUT_OF_FOCUS]
+                            }
+                            Shown::Edit(editing) => [
+                                f32::from(editing.features().bits()),
+                                OUT_OF_FOCUS,
+                                editing.layer().map_or(0.0, |l| l as f32 + 1.0),
+                                SHEETS_OUT_OF_FOCUS,
+                            ],
+                        },
                     },
                     order,
                     // egui draws gamma-encoded values into a non-sRGB target.
@@ -544,7 +647,7 @@ impl Via3dPreview {
                     annotate.inside = true;
                 }
                 if self.settings.labels {
-                    annotate.labels(&d.preview, unit, self.settings.numeric, self.focus.features());
+                    annotate.labels(&d.preview, unit, self.settings.numeric, self.shown());
                 }
                 self.drawn_labels = annotate.drawn;
             }
@@ -563,73 +666,109 @@ impl Via3dPreview {
     }
 
     /// Centres and zooms on what's in focus, as seen now, while fitted. Leaves the camera be
-    /// while a via is dragged, unless `force`d.
+    /// while a via is dragged, unless `force`d, and while a parameter is edited.
     fn refit(&mut self, ui: &Ui, rect: Rect, unit: LengthUnit, force: bool) {
-        if !self.fitted || (self.drag.is_some() && !force) {
+        if !self.fitted || (self.drag.is_some() && !force) || self.own_camera.is_some() {
             return;
         }
-        let Ok(d) = &self.drawn else { return };
-        // What's in focus: the union of its features' bounds, or the whole board.
-        let focused = self.focus.features();
-        let union = Features::EACH
-            .iter()
-            .enumerate()
-            .filter(|(_, f)| focused.contains(**f))
-            .filter_map(|(bit, _)| d.mesh.feature_bounds[bit])
-            .map(|[lo, hi]| (Vector3::from(lo), Vector3::from(hi)))
-            .reduce(|(a, b), (c, e)| {
-                (
-                    Vector3::new(a.x.min(c.x), a.y.min(c.y), a.z.min(c.z)),
-                    Vector3::new(b.x.max(e.x), b.y.max(e.y), b.z.max(e.z)),
-                )
-            });
-        let (lo, hi) = match union {
-            Some(box_) if self.focus != Focus::All => box_,
-            _ => {
-                let b = &d.preview.bounds;
-                (d.mesh.to_model(b.min), d.mesh.to_model(b.max))
-            }
-        };
-        let centre = 0.5 * (lo + hi);
-        let (inner, _, _) = self.viewport(ui, rect, unit);
-        let camera = OrbitCamera { zoom: 1.0, target: centre.into(), ..self.camera };
-        let view_proj = camera.view_proj(inner.width() / inner.height().max(1.0));
-        let mut reach = 0.0f32;
-        for i in 0..8 {
-            let corner = Vector3::new(
+        self.camera = self.fit(ui, rect, unit, self.camera, 0.88);
+    }
+
+    /// The corners of what should be in view, in model units: what is in focus, or round what is
+    /// being edited.
+    fn framed(&self, d: &Drawn) -> [Vector3<f32>; 8] {
+        let features = self.editing.map_or(self.focus.features(), Editing::framed);
+        let b = &d.preview.bounds;
+        let mut boxes: Vec<[Vector3<f32>; 2]> = Vec::new();
+        let mut dims = d.preview.dimensions.iter();
+        let close_up = self.editing.filter(|e| e.is_close_up());
+        if let Some(dim) = close_up.and_then(|e| dims.find(|dim| e.shows(&dim.dimension))) {
+            let (p, q) = (d.mesh.to_model(dim.from), d.mesh.to_model(dim.to));
+            let (centre, round) = (0.5 * (p + q), 3.0 * (q - p).magnitude());
+            let round = Vector3::new(round, round, 0.0);
+            boxes.push([centre - round, centre + round]);
+        } else if features != Features::ALL {
+            let bounds = Features::EACH.iter().zip(&d.mesh.feature_bounds);
+            let in_focus = bounds.filter(|(f, _)| features.contains(**f)).filter_map(|(_, b)| *b);
+            boxes.extend(in_focus.map(|b| b.map(Vector3::from)));
+        }
+        if let (Some(editing), false) = (self.editing, boxes.is_empty()) {
+            let dims = d.preview.dimensions.iter().filter(|dim| editing.shows(&dim.dimension));
+            boxes.extend(dims.map(|dim| {
+                let (p, q) = (d.mesh.to_model(dim.from), d.mesh.to_model(dim.to));
+                [p.zip(q, f32::min), p.zip(q, f32::max)]
+            }));
+        }
+        let [lo, hi] = boxes
+            .into_iter()
+            .reduce(|[a, b], [c, e]| [a.zip(c, f32::min), b.zip(e, f32::max)])
+            .unwrap_or([d.mesh.to_model(b.min), d.mesh.to_model(b.max)]);
+        std::array::from_fn(|i| {
+            Vector3::new(
                 if i & 1 == 0 { lo.x } else { hi.x },
                 if i & 2 == 0 { lo.y } else { hi.y },
                 if i & 4 == 0 { lo.z } else { hi.z },
-            );
+            )
+        })
+    }
+
+    /// How far from the middle of the picture what should be in view gets, seen by `camera`: 1 is
+    /// the edge.
+    fn reach(&self, ui: &Ui, rect: Rect, unit: LengthUnit, camera: OrbitCamera) -> f32 {
+        let Ok(d) = &self.drawn else { return 0.0 };
+        let (inner, _) = self.frame(ui, rect, unit, &camera);
+        let view_proj = camera.view_proj(inner.width() / inner.height().max(1.0));
+        self.framed(d).into_iter().fold(0.0, |reach, corner| {
             let c = view_proj * corner.extend(1.0);
-            reach = reach.max((c.x / c.w).abs()).max((c.y / c.w).abs());
-        }
-        if reach > 1e-6 {
-            self.camera = OrbitCamera { zoom: 0.88 / reach, ..camera };
-        }
+            reach.max((c.x / c.w).abs()).max((c.y / c.w).abs())
+        })
+    }
+
+    /// `camera` centred and zoomed so what should be in view fills `share` of the picture.
+    fn fit(&self, ui: &Ui, rect: Rect, unit: LengthUnit, camera: OrbitCamera, share: f32) -> OrbitCamera {
+        let Ok(d) = &self.drawn else { return camera };
+        let corners = self.framed(d);
+        let centre = 0.5 * (corners[0] + corners[7]);
+        let camera = OrbitCamera { zoom: 1.0, target: centre.into(), ..camera };
+        let reach = self.reach(ui, rect, unit, camera);
+        if reach > 1e-6 { OrbitCamera { zoom: share / reach, ..camera } } else { camera }
     }
 
     /// Where the picture goes in `rect`, its projection, and the drawing's plan when the view
     /// looks along an axis with dimensions on.
     fn viewport(&self, ui: &Ui, rect: Rect, unit: LengthUnit) -> (Rect, Matrix4<f32>, Option<drawing::Plan>) {
+        let (inner, plan) = match &self.glide {
+            // Between two drawings: the dimensions come once it has arrived.
+            Some(glide) if !glide.arrived() => {
+                let from = glide.from_inner.translate(rect.min.to_vec2());
+                let (to, _) = self.frame(ui, rect, unit, &glide.to);
+                let s = glide.progress;
+                (Rect::from_min_max(from.min.lerp(to.min, s), from.max.lerp(to.max, s)), None)
+            }
+            _ => self.frame(ui, rect, unit, &self.camera),
+        };
+        let view_proj = self.camera.view_proj(inner.width() / inner.height().max(1.0));
+        (inner, view_proj, plan)
+    }
+
+    /// Where `camera`'s picture goes in `rect`, with room round it for its dimensions.
+    fn frame(&self, ui: &Ui, rect: Rect, unit: LengthUnit, camera: &OrbitCamera) -> (Rect, Option<drawing::Plan>) {
         let plan = match &self.drawn {
             Ok(d) if self.settings.dimensions => drawing::plan(
-                &self.camera,
+                camera,
                 &d.preview.dimensions,
                 ui.painter(),
                 unit,
                 self.settings.numeric,
                 ui.visuals().text_color(),
-                self.focus.features(),
+                self.shown(),
             ),
             _ => None,
         };
         // Below the controls, at least.
         let top = if self.controls { drawing::TOP } else { 0.0 };
         let below = Rect::from_min_max(rect.min + vec2(0.0, top), rect.max);
-        let inner = plan.as_ref().map_or(below, |p| p.inner(rect));
-        let view_proj = self.camera.view_proj(inner.width() / inner.height().max(1.0));
-        (inner, view_proj, plan)
+        (plan.as_ref().map_or(below, |p| p.inner(rect)), plan)
     }
 
     /// Along the top: the camera's views and the focus, each a button group, then the settings.
@@ -640,9 +779,11 @@ impl Via3dPreview {
         let views = PreviewView::ALL.map(|v| (v, v.label()));
         let current = PreviewView::ALL
             .into_iter()
-            .find(|&v| self.camera.turned_to(v) == self.camera);
+            .find(|&v| self.own_camera().turned_to(v) == self.own_camera());
         if let Some(view) = button_group(&mut left, &views, current) {
-            self.camera = self.camera.turned_to(view);
+            // Picked during an edit, it's the view to go back to.
+            let own = self.own_camera.as_mut().unwrap_or(&mut self.camera);
+            *own = own.turned_to(view);
         }
         let focuses = Focus::ALL.map(|f| (f, f.label()));
         if let Some(focus) = button_group(&mut left, &focuses, Some(self.focus)) {
@@ -785,8 +926,8 @@ impl<'a> Annotator<'a> {
         true
     }
 
-    /// The labels of the features `shown`.
-    fn labels(&mut self, preview: &ViaPreview, unit: LengthUnit, numeric: bool, shown: Features) {
+    /// The labels of what is `shown`.
+    fn labels(&mut self, preview: &ViaPreview, unit: LengthUnit, numeric: bool, shown: Shown) {
         let rank = |a: &Annotation| match a {
             Annotation::Port { .. } => 0,
             Annotation::ReturnVias { problems, .. } if *problems > 0 => 0,
@@ -795,7 +936,14 @@ impl<'a> Annotator<'a> {
             Annotation::CopperLayer { .. } => 3,
             Annotation::Dielectric { .. } => 4,
         };
-        let mut labels: Vec<_> = preview.labels.iter().filter(|l| l.features.intersects(shown)).collect();
+        let mut labels: Vec<_> = preview
+            .labels
+            .iter()
+            .filter(|l| match shown {
+                Shown::Focus(features) => l.features.intersects(features),
+                Shown::Edit(editing) => editing.shows_label(&l.annotation),
+            })
+            .collect();
         labels.sort_by_key(|l| rank(&l.annotation));
         let v = self.visuals;
         for label in labels {
