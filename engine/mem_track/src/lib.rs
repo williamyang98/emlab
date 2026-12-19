@@ -21,6 +21,10 @@
 //! whenever and on whichever thread it happens. A reallocation stays with the scope that first
 //! allocated. Sizes are what the program asked for, without the header or the system allocator's
 //! own overhead. Only Rust allocations are seen: not those of GPU drivers, Python or NumPy.
+//!
+//! On native, [`capture`] can also tell which source lines hold the memory.
+
+pub mod capture;
 
 use std::{
     alloc::{GlobalAlloc, Layout, System},
@@ -137,8 +141,8 @@ fn count_bytes(counter: &Counter, scope: usize, change: i64) {
 #[derive(Clone, Copy)]
 struct Header {
     scope: u32,
-    /// For the call site of the allocation, once those are captured.
-    _site: u32,
+    /// See [`capture::site_for`].
+    site: u32,
 }
 
 /// Bytes before the block that hold its [`Header`]: enough to keep the block as aligned as the
@@ -183,7 +187,7 @@ impl TrackingAllocator {
             let block = base.add(offset(layout));
             block.cast::<Header>().sub(1).write(Header {
                 scope: scope as u32,
-                _site: 0,
+                site: capture::site_for(scope, layout.size()),
             });
             block
         }
@@ -192,9 +196,9 @@ impl TrackingAllocator {
     /// # Safety
     /// `block` came from [`Self::start`].
     #[inline]
-    unsafe fn scope_of(block: *mut u8) -> usize {
+    unsafe fn header(block: *mut u8) -> Header {
         // SAFETY: `start` wrote a header there.
-        unsafe { block.cast::<Header>().sub(1).read() }.scope as usize
+        unsafe { block.cast::<Header>().sub(1).read() }
     }
 }
 
@@ -221,7 +225,9 @@ unsafe impl GlobalAlloc for TrackingAllocator {
     unsafe fn dealloc(&self, block: *mut u8, layout: Layout) {
         // SAFETY: `alloc` made the block from this same layout, so `with_header` succeeded then.
         unsafe {
-            let scope = Self::scope_of(block);
+            let Header { scope, site } = Self::header(block);
+            capture::release(site, layout.size());
+            let scope = scope as usize;
             let counter = &shard()[scope];
             count_bytes(counter, scope, -(layout.size() as i64));
             counter.frees.fetch_add(1, Release);
@@ -246,7 +252,14 @@ unsafe impl GlobalAlloc for TrackingAllocator {
                 return std::ptr::null_mut();
             };
             let block = base.as_ptr().add(offset);
-            let scope = Self::scope_of(block);
+            let Header { scope, site } = Self::header(block);
+            capture::release(site, layout.size());
+            let site = capture::site_for(scope as usize, new_size);
+            block
+                .cast::<Header>()
+                .sub(1)
+                .write(Header { scope, site });
+            let scope = scope as usize;
             count_bytes(
                 &shard()[scope],
                 scope,

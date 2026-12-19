@@ -75,6 +75,7 @@ js-sys = { version = "0.3.107" }
 log = { version = "0.4.35" }
 ndarray = { version = "0.17.2" }
 num-complex = { version = "0.4.6" }
+backtrace = { version = "0.3.76" }
 numpy = { version = "0.30.0" }
 pollster = { version = "1.0.3", features = ["macro"] }
 serde = { version = "1", features = ["derive"] }
@@ -92,3 +93,8 @@ wgpu = { version = "30.0.2", features = ["counters", "naga-ir"] }
 # @pitfall(PIT-004): prevent unoptimized naga WGSL lowering from overflowing Windows' 1 MiB stack in debug builds.
 [profile.dev.package.naga]
 opt-level = 2
+
+# `release` with source lines, for `mem_track::capture` and external profilers.
+[profile.profiling]
+inherits = "release"
+debug = "line-tables-only"

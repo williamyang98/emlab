@@ -126,7 +126,9 @@ Unless `--brief`, each scenario gets a section:
 - **Memory**: the most CPU memory at once while building and while running, and what is
   held at the end of the run on the CPU and the GPU. CPU memory held before the build doesn't count. The
   run's peak includes the profiler's own records; `--no-profile` leaves them out. `results.json`
-  lists the largest holders by scope and source line.
+  lists the largest holders by scope and source line. `--memory-lines` also lists the source lines
+  that hold the CPU memory: build with `--profile profiling` instead of `--release` for that, as a
+  release build has no line numbers.
 - **run**: steps, simulated time, the repetitions' spread, µs per step and the build time.
 - **metrics**: the scenario's validation checks, measured against expected.
 - **GPU**: busy time split into timed passes and gaps between them, and each idle cause's share,

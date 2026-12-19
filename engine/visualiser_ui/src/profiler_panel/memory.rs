@@ -9,6 +9,7 @@ use gpu_common::memory::{
     MemoryChange, MemoryKind, MemoryRow, MemorySample, MemorySnapshot, byte_change_label,
     byte_label,
 };
+use mem_track::capture;
 
 use crate::ui::{Palette, series};
 
@@ -51,6 +52,8 @@ pub(super) struct MemoryView {
     /// The number of the snapshot that the shown one is compared with.
     baseline: Option<usize>,
     kinds: [bool; MemoryKind::ALL.len()],
+    /// Show the CPU's source lines instead of its scopes.
+    by_line: bool,
     filter: String,
 }
 
@@ -65,6 +68,7 @@ impl Default for MemoryView {
             shown: None,
             baseline: None,
             kinds: [true; MemoryKind::ALL.len()],
+            by_line: false,
             filter: String::new(),
         }
     }
@@ -141,7 +145,37 @@ impl MemoryView {
 
     /// What has changed since the snapshot chosen to compare with, if one is.
     pub fn changes(&self) -> Option<Vec<MemoryChange>> {
-        Some(self.shown().changes_since(self.get(self.baseline?)?))
+        let baseline = self.get(self.baseline?)?;
+        Some(if self.by_line {
+            self.shown().by_line().changes_since(&baseline.by_line())
+        } else {
+            self.shown().changes_since(baseline)
+        })
+    }
+
+    fn rows(&self) -> Vec<MemoryRow> {
+        let shown = self.shown();
+        if self.by_line {
+            shown.by_line().rows
+        } else {
+            shown.rows.clone()
+        }
+    }
+
+    /// Shows the CPU's source lines and starts capturing them, or goes back to its scopes.
+    fn set_by_line(&mut self, on: bool) {
+        self.by_line = on;
+        if !self.fixed {
+            capture::set_capturing(on);
+            self.refresh(0);
+        }
+    }
+
+    /// Ends what [`Self::set_by_line`] began, when the view goes away.
+    pub fn stop_capturing(&self) {
+        if self.by_line && !self.fixed {
+            capture::set_capturing(false);
+        }
     }
 
     pub fn clear(&mut self) {
@@ -181,7 +215,12 @@ impl MemoryView {
             self.refresh(0);
         }
         if ui.button("Copy as text").clicked() {
-            ui.ctx().copy_text(self.shown().to_string());
+            let shown = self.shown();
+            ui.ctx().copy_text(if self.by_line {
+                shown.by_line().to_string()
+            } else {
+                shown.to_string()
+            });
         }
     }
 
@@ -203,8 +242,11 @@ impl MemoryView {
                     changes_table(ui, &rows);
                 }
                 None => {
-                    let rows = self.shown().rows.iter();
-                    let rows: Vec<_> = rows.filter(|r| r.bytes > 0 && self.passes(r)).collect();
+                    let rows = self.rows();
+                    let rows: Vec<_> = rows
+                        .iter()
+                        .filter(|r| r.bytes > 0 && self.passes(r))
+                        .collect();
                     rows_table(ui, &rows);
                 }
             });
@@ -234,6 +276,15 @@ impl MemoryView {
                     .hint_text("Filter by scope, label or file")
                     .desired_width(260.0),
             );
+            let mut by_line = self.by_line;
+            if capture::CAN_CAPTURE
+                && ui
+                    .toggle_value(&mut by_line, "CPU source lines")
+                    .on_hover_text(CAPTURE_HELP)
+                    .changed()
+            {
+                self.set_by_line(by_line);
+            }
         });
     }
 
@@ -276,6 +327,11 @@ impl MemoryView {
             });
     }
 }
+
+const CAPTURE_HELP: &str = "Record the call stack of CPU allocations from now on, and list the \
+    lines that hold memory instead of the scopes. Large blocks are exact, small ones estimated from \
+    a sample. Turn it on before what you want to see: earlier memory shows as 'not captured'. A \
+    release build has no line numbers; use --profile profiling.";
 
 fn kind_help(kind: MemoryKind) -> &'static str {
     match kind {
@@ -430,30 +486,49 @@ fn changes_table(ui: &mut Ui, rows: &[&MemoryChange]) {
     rest_ui(ui, rows.len());
 }
 
-/// A worker doesn't count its allocations.
+/// Empty where it is not known, as for a worker.
 fn count_label(row: &MemoryRow) -> String {
-    match row.kind {
-        MemoryKind::Worker => String::new(),
-        _ => row.allocations.to_string(),
+    if row.allocations == 0 && row.bytes > 0 {
+        String::new()
+    } else {
+        row.allocations.to_string()
     }
 }
 
 /// The scope, label and source line cells.
 fn who_ui(ui: &mut Ui, row: &MemoryRow) {
-    if row.scope.is_empty() {
+    if row.scope.is_empty() && row.kind == MemoryKind::Cpu {
+        ui.weak("–")
+            .on_hover_text("Allocated before source lines were recorded, or missed by the sample");
+    } else if row.scope.is_empty() {
         ui.weak("untracked")
             .on_hover_text("Made by egui, wgpu or another library");
     } else {
         ui.label(short_path(&row.scope))
             .on_hover_text(row.scope.replace(" > ", "\n> "));
     }
-    ui.label(&row.label);
-    let hover = match row.kind {
-        MemoryKind::Gpu => "Where it was created",
-        _ => "Where the scope is opened",
+    let label = ui.label(short_label(&row.label));
+    if row.label.chars().count() > LABEL_CHARS {
+        label.on_hover_text(&row.label);
+    }
+    let hover = match (&row.stack, row.kind) {
+        (Some(stack), _) => stack,
+        (None, MemoryKind::Gpu) => "Where it was created",
+        (None, _) => "Where the scope is opened",
     };
     ui.label(row.location.as_deref().unwrap_or_default())
         .on_hover_text(hover);
+}
+
+/// Longest label shown whole: names of generic functions can fill a screen.
+const LABEL_CHARS: usize = 60;
+
+/// The end of a long `label`, where a function's own name is.
+fn short_label(label: &str) -> String {
+    match label.chars().count().checked_sub(LABEL_CHARS) {
+        None | Some(0) => label.to_owned(),
+        Some(extra) => format!("…{}", label.chars().skip(extra + 1).collect::<String>()),
+    }
 }
 
 /// The innermost two scopes of `path`.
@@ -483,6 +558,13 @@ mod tests {
         assert_eq!(short_path("a"), "a");
         assert_eq!(short_path("a > b"), "a > b");
         assert_eq!(short_path("a > b > c > d"), "… > c > d");
+        assert_eq!(short_label(&"x".repeat(60)), "x".repeat(60));
+        assert_eq!(
+            short_label(&format!("{}::new", "é".repeat(90)))
+                .chars()
+                .count(),
+            60
+        );
     }
 
     #[test]

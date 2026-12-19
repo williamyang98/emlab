@@ -126,7 +126,7 @@ class MemoryUsage:
         `"unscoped"` for CPU memory outside every scope, `""` for GPU memory of other libraries."""
     @property
     def label(self) -> str:
-        """The label of the largest GPU allocation; `""` on the CPU."""
+        """The label of the largest GPU allocation; `""` for a CPU scope, the function for a CPU line."""
     @property
     def location(self) -> str | None:
         """`file:line` in the Rust code: where GPU memory was allocated, or where a CPU scope was opened."""
@@ -137,7 +137,10 @@ class MemoryUsage:
     def allocations(self) -> int: ...
     @property
     def peak_bytes(self) -> int | None:
-        """The most bytes in use since the start or `reset_memory_peaks`. `None` on the GPU."""
+        """The most bytes in use since the start or `reset_memory_peaks`. `None` on the GPU and for lines."""
+    @property
+    def stack(self) -> str | None:
+        """The Rust functions that led to the largest allocation, one per line. Only for CPU lines."""
 
 
 class MemoryChange:
@@ -172,6 +175,10 @@ class Memory:
     @property
     def rows(self) -> list[MemoryUsage]:
         """Who holds it, largest first."""
+    def by_line(self) -> Memory:
+        """The same with CPU memory by line of Rust code instead of by scope, after `capture_memory_lines`.
+
+        Memory that was not captured is one row labelled `"not captured"`."""
     def changes_since(self, before: Memory) -> list[MemoryChange]:
         """What grew or shrank since `before`, largest change first."""
 
@@ -223,6 +230,14 @@ def memory() -> Memory:
 
     Compare two with `changes_since` to find what a run leaves behind. GPU memory is freed a moment
     after its last use, once the device is polled: call `GpuContext.poll` first."""
+
+
+def capture_memory_lines(on: bool = True) -> None:
+    """Starts or stops capturing which lines of Rust code allocate CPU memory, for `Memory.by_line`.
+
+    Only what is allocated while this is on is captured: all of the large blocks and a sample of the
+    small ones, from which the rest is estimated. Line numbers need a debug build, or
+    `maturin develop --profile profiling`; a release build has function names at best."""
 
 
 def reset_memory_peaks() -> None:

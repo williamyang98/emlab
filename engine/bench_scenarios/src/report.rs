@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 
 use ec_fdtd_scenarios::StopRule;
 use gpu_common::{
-    memory::byte_label,
+    memory::{MemoryKind, byte_label},
     profiler::{IdleCause, ProfileBatch, ProfileSummary, ScopeStats},
 };
 use serde_json::{Value, json};
@@ -248,7 +248,19 @@ fn verdict(gpu: &Value) -> Value {
 }
 
 fn memory_json(m: &RepMemory) -> Value {
+    let lines = m.end.by_line().rows;
+    let lines = lines.iter().filter(|r| r.kind == MemoryKind::Cpu);
+    let cpu_lines = lines.take(MEMORY_ROWS).map(|r| {
+        json!({
+            "scope": r.scope,
+            "function": r.label,
+            "location": r.location,
+            "stack": r.stack.as_deref().map(|s| s.lines().collect::<Vec<_>>()),
+            "bytes": r.bytes,
+        })
+    });
     json!({
+        "cpu_lines": (!m.end.cpu_lines.is_empty()).then(|| cpu_lines.collect::<Vec<_>>()),
         "cpu_build_peak_bytes": m.build_peak_bytes,
         "cpu_run_peak_bytes": m.run_peak_bytes,
         "cpu_bytes": m.cpu_bytes,
@@ -848,6 +860,15 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
             bytes("gpu_bytes"),
             bytes("gpu_reserved_bytes"),
         );
+        for line in m["cpu_lines"].as_array().into_iter().flatten() {
+            let _ = writeln!(
+                out,
+                "  - {} {} {}",
+                line["bytes"].as_u64().map_or_else(dash, byte_label),
+                line["function"].as_str().unwrap_or("?"),
+                line["location"].as_str().unwrap_or(""),
+            );
+        }
     }
     let metrics: Vec<String> = s["metrics"]
         .as_array()

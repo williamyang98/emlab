@@ -159,6 +159,11 @@ struct Args {
     #[arg(long)]
     no_profile: bool,
 
+    /// Also list the source lines that hold CPU memory at the end of each run. Slows allocations
+    /// down a little. Build with `--profile profiling` for the line numbers.
+    #[arg(long)]
+    memory_lines: bool,
+
     /// What to compare against: `last` (each scenario's newest earlier compatible run that
     /// passed it), a tag, a run id or a prefix of one, or a `results.json` file.
     #[arg(long, default_value = "last")]
@@ -567,6 +572,7 @@ fn main() -> ExitCode {
         stop: args.steps.map(StopRule::Steps),
         profile: !args.no_profile,
     };
+    mem_track::capture::set_capturing(args.memory_lines);
 
     let ctx = match pollster::block_on(GpuContext::new(None, Some("bench_scenarios"))) {
         Ok(ctx) => ctx,

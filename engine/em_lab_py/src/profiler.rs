@@ -478,6 +478,11 @@ impl PyMemoryUsage {
         self.row.peak_bytes
     }
 
+    #[getter]
+    fn stack(&self) -> Option<&str> {
+        self.row.stack.as_deref()
+    }
+
     fn __repr__(&self) -> String {
         let r = &self.row;
         format!(
@@ -562,6 +567,12 @@ impl PyMemory {
         rows.map(|row| PyMemoryUsage { row }).collect()
     }
 
+    fn by_line(&self) -> Self {
+        Self {
+            snapshot: self.snapshot.by_line(),
+        }
+    }
+
     fn changes_since(&self, before: &Self) -> Vec<PyMemoryChange> {
         let changes = self.snapshot.changes_since(&before.snapshot).into_iter();
         changes.map(|change| PyMemoryChange { change }).collect()
@@ -592,6 +603,13 @@ fn reset_memory_peaks() {
     mem_track::reset_peaks();
 }
 
+/// Starts or stops capturing the call stacks of the solvers' CPU allocations.
+#[pyfunction]
+#[pyo3(signature = (on = true))]
+fn capture_memory_lines(on: bool) {
+    mem_track::capture::set_capturing(on);
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyProfileSession>()?;
     m.add_class::<PyProfileScope>()?;
@@ -607,5 +625,6 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(record, m)?)?;
     m.add_function(wrap_pyfunction!(memory, m)?)?;
     m.add_function(wrap_pyfunction!(reset_memory_peaks, m)?)?;
+    m.add_function(wrap_pyfunction!(capture_memory_lines, m)?)?;
     Ok(())
 }

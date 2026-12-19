@@ -102,3 +102,19 @@ def test_memory_lists_a_simulation_until_it_is_dropped() -> None:
     assert after.gpu_bytes is not None and after.gpu_bytes < built.gpu_bytes
     left = [r for r in after.rows if r.kind == "gpu" and r.scope.endswith("Grid::new")]
     assert not left
+
+
+def test_captured_memory_is_listed_by_line() -> None:
+    ctx = gpu.GpuContext()
+    profiler.capture_memory_lines()
+    try:
+        sim = ec_fdtd_3d.DiscreteScene(size=(64, 64, 64)).bake_simulation(context=ctx)
+        sim.sync()
+    finally:
+        profiler.capture_memory_lines(False)
+    lines = [r for r in profiler.memory().by_line().rows if r.kind == "cpu" and r.stack]
+    fields = [r for r in lines if r.scope.endswith("Grid::new")]
+    # Each of its arrays is one large block, so is counted exactly.
+    assert sum(r.bytes for r in fields) >= 64**3 * 4
+    assert all("Grid" in (r.stack or "") for r in fields)
+    assert len({r.label for r in lines}) > 1

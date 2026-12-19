@@ -6,3 +6,6 @@ description = "A global allocator that counts live CPU memory by the scope that 
 
 [dependencies]
 scope = { path = "../scope" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+backtrace = { workspace = true }

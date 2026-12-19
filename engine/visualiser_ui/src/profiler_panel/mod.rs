@@ -532,6 +532,7 @@ impl ProfilerPanel {
 
 impl Drop for ProfilerPanel {
     fn drop(&mut self) {
+        self.memory.stop_capturing();
         if self.sessions_only {
             profiler::set_sessions_only(false);
         }

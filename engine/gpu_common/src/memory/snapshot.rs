@@ -3,8 +3,10 @@
 use std::{
     collections::HashMap,
     fmt,
-    sync::{Mutex, MutexGuard},
+    sync::{Arc, Mutex, MutexGuard},
 };
+
+use mem_track::capture::{self, Frame, StackUsage};
 
 use super::{report, totals};
 use crate::profiler::{live_devices, now_ns};
@@ -40,14 +42,17 @@ pub struct MemoryRow {
     /// The path of the scope that allocated it, as [`scope::path`] writes it. Empty for GPU memory
     /// made without [`super::TrackedDevice`], such as that of `egui` and of wgpu.
     pub scope: String,
-    /// The label of the largest GPU allocation; empty on the CPU.
+    /// The label of the largest GPU allocation, or the function of a CPU source line.
     pub label: String,
-    /// `file:line`: where a GPU allocation was made, or where a CPU scope was opened.
+    /// `file:line`: where the allocation was made, or where a CPU scope was opened.
     pub location: Option<String>,
     pub bytes: u64,
     pub allocations: u64,
     /// The most bytes it held since the start or [`mem_track::reset_peaks`]. Not known on the GPU.
     pub peak_bytes: Option<u64>,
+    /// The program's functions that led to the largest allocation, one per line, innermost first.
+    /// Only for CPU source lines.
+    pub stack: Option<Arc<str>>,
 }
 
 /// What identifies a row in another snapshot.
@@ -111,6 +116,7 @@ pub fn record_worker_memory(
             bytes,
             allocations: 0,
             peak_bytes: Some(peak_bytes),
+            stack: None,
         });
     let rows = rows.collect();
     *worker() = Some((heap, rows));
@@ -149,6 +155,9 @@ pub struct MemorySnapshot {
     pub time_ns: u64,
     /// Everything that is live or was since the peaks were reset, largest first.
     pub rows: Vec<MemoryRow>,
+    /// The source lines that hold CPU memory, largest first, as far as [`mem_track::capture`] saw.
+    /// This is the memory of the CPU's [`Self::rows`] again: see [`Self::by_line`].
+    pub cpu_lines: Vec<MemoryRow>,
     /// 0 if [`mem_track::TrackingAllocator`] is not the global allocator.
     pub cpu_bytes: u64,
     /// The most the CPU held at once since the start or [`mem_track::reset_peaks`].
@@ -182,6 +191,7 @@ impl MemorySnapshot {
                 bytes: u.live_bytes,
                 allocations: u.live_allocations,
                 peak_bytes: Some(u.peak_bytes),
+                stack: None,
             })
             .collect();
 
@@ -202,6 +212,7 @@ impl MemorySnapshot {
             bytes: u.bytes,
             allocations: u.allocations as u64,
             peak_bytes: None,
+            stack: None,
         });
         rows.extend(gpu);
 
@@ -209,16 +220,42 @@ impl MemorySnapshot {
             rows.extend(worker_rows.iter().cloned());
             *heap
         });
-        let mut rows = merged(rows);
-        rows.sort_by_key(|r| std::cmp::Reverse(r.bytes));
         Self {
             time_ns: now_ns(),
-            rows,
+            rows: merged(rows),
+            cpu_lines: merged(capture::captured().iter().map(line_row).collect()),
             cpu_bytes,
             cpu_peak_bytes: cpu_peak_bytes.max(cpu_bytes),
             gpu_bytes,
             gpu_reserved_bytes,
             worker,
+        }
+    }
+
+    /// The same snapshot with the CPU's rows by source line instead of by scope. What is missing from
+    /// the lines, mostly memory from before capturing began, is one row without a scope.
+    pub fn by_line(&self) -> Self {
+        let (cpu, mut rows): (Vec<_>, Vec<_>) =
+            self.rows.iter().cloned().partition(|r| r.kind == MemoryKind::Cpu);
+        let total: u64 = cpu.iter().map(|r| r.bytes).sum();
+        let captured: u64 = self.cpu_lines.iter().map(|r| r.bytes).sum();
+        rows.extend(self.cpu_lines.iter().cloned());
+        if total > captured {
+            rows.push(MemoryRow {
+                kind: MemoryKind::Cpu,
+                scope: String::new(),
+                label: "not captured".to_owned(),
+                location: None,
+                bytes: total - captured,
+                allocations: 0,
+                peak_bytes: None,
+                stack: None,
+            });
+        }
+        rows.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+        Self {
+            rows,
+            ..self.clone()
         }
     }
 
@@ -258,10 +295,47 @@ impl MemorySnapshot {
     }
 }
 
-/// `rows` with those of one key added up, as two devices can share a site. Their peaks are added up
-/// too, though they may not have been at the same moment.
+/// Functions of a stack listed in [`MemoryRow::stack`].
+const STACK_LINES: usize = 12;
+
+/// The source line that holds what `usage` counts: the innermost that is the program's own.
+fn line_row(usage: &StackUsage) -> MemoryRow {
+    let describe = |f: &Frame| match &f.location {
+        Some((file, line)) => format!("{}  {}", f.function, source_line(file, *line)),
+        None => f.function.clone(),
+    };
+    let mut first = None;
+    let mut stack = Vec::new();
+    for &address in &usage.stack {
+        for frame in capture::resolve(address).iter().filter(|f| f.is_program()) {
+            first.get_or_insert_with(|| frame.clone());
+            stack.push(describe(frame));
+        }
+        if stack.len() >= STACK_LINES {
+            break;
+        }
+    }
+    let (label, location) = first.map_or_else(
+        || ("unknown function".to_owned(), None),
+        |f| (f.function, f.location.map(|(file, line)| source_line(&file, line))),
+    );
+    MemoryRow {
+        kind: MemoryKind::Cpu,
+        scope: scope::path(usage.scope),
+        label,
+        location,
+        bytes: usage.live_bytes,
+        allocations: usage.live_allocations,
+        peak_bytes: None,
+        stack: (!stack.is_empty()).then(|| stack.join("\n").into()),
+    }
+}
+
+/// `rows` with those of one key added up, as two devices or call stacks can share a line, largest
+/// first. Their peaks are added up too, though they may not have been at the same moment.
 fn merged(mut rows: Vec<MemoryRow>) -> Vec<MemoryRow> {
-    rows.sort_by(|a, b| a.key().cmp(&b.key()));
+    // The largest of each key comes first, so its label and stack stand for the rest.
+    rows.sort_by(|a, b| a.key().cmp(&b.key()).then(b.bytes.cmp(&a.bytes)));
     rows.dedup_by(|row, same| {
         let shared = row.key() == same.key();
         if shared {
@@ -271,13 +345,18 @@ fn merged(mut rows: Vec<MemoryRow>) -> Vec<MemoryRow> {
         }
         shared
     });
+    rows.sort_by_key(|r| std::cmp::Reverse(r.bytes));
     rows
 }
 
-/// `file:line` with forward slashes, from the crate's folder on for files of this repository.
+/// `file:line` with forward slashes, from the crate's folder on for files of this repository. The
+/// compiler gives their path from the repository's folder, debug info the whole path.
 fn source_line(file: &str, line: u32) -> String {
     let file = file.replace('\\', "/");
-    let file = file.strip_prefix("engine/").unwrap_or(&file);
+    let file = file
+        .strip_prefix("engine/")
+        .or_else(|| Some(file.rsplit_once("/engine/")?.1))
+        .unwrap_or(&file);
     format!("{file}:{line}")
 }
 
@@ -378,6 +457,7 @@ mod tests {
             bytes,
             allocations: 1,
             peak_bytes: None,
+            stack: None,
         }
     }
 
@@ -419,6 +499,21 @@ mod tests {
     }
 
     #[test]
+    fn lines_replace_the_scopes_and_the_rest_stays_visible() {
+        use MemoryKind::{Cpu, Gpu};
+        let snapshot = MemorySnapshot {
+            cpu_lines: vec![row(Cpu, "build", "f", Some(9), 70)],
+            ..snapshot(vec![
+                row(Cpu, "build", "", Some(1), 100),
+                row(Gpu, "build", "ex", Some(2), 50),
+            ])
+        };
+        let rows = snapshot.by_line().rows;
+        let rows: Vec<_> = rows.iter().map(|r| (r.label.as_str(), r.bytes)).collect();
+        assert_eq!(rows, [("f", 70), ("ex", 50), ("not captured", 30)]);
+    }
+
+    #[test]
     fn rows_of_one_site_on_two_devices_are_added_up() {
         let rows = [
             row(MemoryKind::Gpu, "build", "ex", Some(1), 100),
@@ -440,5 +535,6 @@ mod tests {
         assert_eq!(byte_change_label(-1_500), "−1.5 kB");
         assert_eq!(byte_change_label(0), "0 B");
         assert_eq!(source_line("engine\\a\\src\\lib.rs", 3), "a/src/lib.rs:3");
+        assert_eq!(source_line("C:\\x\\engine\\a\\b.rs", 3), "a/b.rs:3");
     }
 }

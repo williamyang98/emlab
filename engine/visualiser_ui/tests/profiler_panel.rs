@@ -155,6 +155,7 @@ fn memory(runs: u64) -> MemorySnapshot {
         bytes,
         allocations,
         peak_bytes: (kind == cpu).then_some(bytes * 2),
+        stack: None,
     };
     let mut rows = vec![
         row(gpu, "", "egui_texture", "", 16_777_216, 1),
@@ -186,6 +187,15 @@ fn memory(runs: u64) -> MemorySnapshot {
         gpu_bytes: Some(total(gpu)),
         gpu_reserved_bytes: Some(512_000_000),
         worker: None,
+        cpu_lines: if runs > 0 {
+            vec![MemoryRow {
+                peak_bytes: None,
+                stack: Some("Grid::new  ec_fdtd_3d/src/grid.rs:240".into()),
+                ..row(cpu, "Grid::new", "Grid::new", "ec_fdtd_3d/src/grid.rs:240", 28_000_000, 3)
+            }]
+        } else {
+            Vec::new()
+        },
         rows,
     }
 }
@@ -275,6 +285,11 @@ fn memory_shows_what_changed_since_a_snapshot() {
     );
     compare_with_nothing(&mut harness);
     harness.get_by_label("untracked");
+
+    harness.get_by_label("CPU source lines").click();
+    harness.run();
+    harness.get_by_label("ec_fdtd_3d/src/grid.rs:240");
+    harness.get_by_label("not captured");
 }
 
 #[test]
