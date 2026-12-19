@@ -1,0 +1,8 @@
+[package]
+name = "mem_track"
+version = "0.1.0"
+edition = "2024"
+description = "A global allocator that counts live CPU memory by the scope that allocated it"
+
+[dependencies]
+scope = { path = "../scope" }

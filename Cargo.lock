@@ -238,6 +238,7 @@ dependencies = [
  "clap",
  "ec_fdtd_scenarios",
  "gpu_common",
+ "mem_track",
  "pollster",
  "serde_json",
  "sim_report",
@@ -970,6 +971,7 @@ dependencies = [
  "ec_fdtd_3d",
  "electrostatic_2d",
  "gpu_common",
+ "mem_track",
  "ndarray",
  "num-complex",
  "numpy",
@@ -1672,6 +1674,7 @@ dependencies = [
  "futures",
  "ndarray",
  "pollster",
+ "scope",
  "serde_json",
  "thiserror 2.0.21",
  "wasm-bindgen",
@@ -2190,6 +2193,13 @@ checksum = "3f607c237553f086e7043417a51df26b2eb899d3caff94e6a67592ff992fedc7"
 dependencies = [
  "autocfg",
  "rawpointer",
+]
+
+[[package]]
+name = "mem_track"
+version = "0.1.0"
+dependencies = [
+ "scope",
 ]
 
 [[package]]
@@ -3489,6 +3499,7 @@ dependencies = [
  "env_logger",
  "gpu_common",
  "log",
+ "mem_track",
  "ndarray",
  "page_remote",
  "pollster",
@@ -3585,6 +3596,10 @@ checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
 dependencies = [
  "winapi-util",
 ]
+
+[[package]]
+name = "scope"
+version = "0.1.0"
 
 [[package]]
 name = "scoped-tls"
@@ -5104,6 +5119,7 @@ dependencies = [
  "gpu_common",
  "js-sys",
  "log",
+ "mem_track",
  "page_tests",
  "phased_array_3d",
  "single_ended_via_side_2d",

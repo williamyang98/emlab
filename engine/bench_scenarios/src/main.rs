@@ -35,6 +35,10 @@ use ec_fdtd_scenarios::{ScenarioId, StopRule, Tier};
 use gpu_common::{GpuContext, profiler};
 use serde_json::{Value, json};
 
+/// Counts memory by the scope that allocated it, for `mem_track::snapshot`.
+#[global_allocator]
+static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::new();
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 enum Format {
     /// The Markdown digest.

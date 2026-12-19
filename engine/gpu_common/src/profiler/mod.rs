@@ -247,7 +247,7 @@ fn collect_from(devices: &[Arc<DeviceProfiler>]) -> ProfileBatch {
 }
 
 /// Records a CPU scope named `$name` (a `&'static str`) from here to the end of the enclosing
-/// block, while profiling is on.
+/// block, while profiling is on. Opens a `scope::Scope` of that name either way.
 #[macro_export]
 macro_rules! profile_scope {
     ($name:expr) => {

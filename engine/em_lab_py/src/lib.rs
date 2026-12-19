@@ -31,6 +31,10 @@ use pyo3::{
     prelude::*,
 };
 
+/// Counts memory by the scope that allocated it, for `mem_track::snapshot`.
+#[global_allocator]
+static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::new();
+
 pub(crate) fn value_err(message: impl Into<String>) -> PyErr {
     PyValueError::new_err(message.into())
 }

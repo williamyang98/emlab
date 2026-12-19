@@ -1,5 +1,9 @@
 use workbench_app::app::{PageId, RouteHandle, WorkbenchApp, wgpu_configuration};
 
+/// Counts memory by the scope that allocated it, for `mem_track::snapshot`.
+#[global_allocator]
+static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::new();
+
 #[cfg(not(target_arch = "wasm32"))]
 fn main() -> eframe::Result {
     env_logger::init();

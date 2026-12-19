@@ -125,24 +125,29 @@ pub(crate) fn record_wait(
 }
 
 /// Guard that records a CPU scope from its creation until it is dropped. Create it with
-/// [`crate::profile_scope!`]. Costs one atomic load while profiling is off.
+/// [`crate::profile_scope!`].
+///
+/// It also opens a [`scope::Scope`], profiling or not, so memory is always attributed to it.
 #[must_use = "the scope ends when this guard is dropped"]
 pub struct CpuScope {
     name: &'static str,
     start_ns: u64,
     depth: u16,
     active: bool,
+    _scope: scope::Scope,
 }
 
 impl CpuScope {
-    #[inline]
+    #[track_caller]
     pub fn new(name: &'static str) -> Self {
+        let scope = scope::Scope::enter(name);
         if !is_enabled() {
             return Self {
                 name,
                 start_ns: 0,
                 depth: 0,
                 active: false,
+                _scope: scope,
             };
         }
         let depth = DEPTH
@@ -157,6 +162,7 @@ impl CpuScope {
             start_ns: now_ns(),
             depth,
             active: true,
+            _scope: scope,
         }
     }
 }
@@ -177,6 +183,9 @@ impl Drop for CpuScope {
                 records.pop_front();
                 lane.dropped.fetch_add(1, Ordering::Relaxed);
             }
+            // The buffer is the profiler's memory, not that of the scope that fills it.
+            let _own = (records.len() == records.capacity())
+                .then(|| scope::Scope::enter("profiler buffer"));
             records.push_back(CpuScopeRecord {
                 lane: lane.id,
                 name: self.name,

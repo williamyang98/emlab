@@ -18,5 +18,6 @@ winit = { workspace = true }
 # workspace crates (no ec_fdtd_scenarios / no eframe)
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
+mem_track = { path = "../mem_track" }
 page_remote = { path = "../page_remote" }
 visualiser_ui = { path = "../visualiser_ui" }

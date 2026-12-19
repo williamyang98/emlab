@@ -24,6 +24,10 @@ use remote_workbench::{
     },
 };
 
+/// Counts memory by the scope that allocated it, for `mem_track::snapshot`.
+#[global_allocator]
+static ALLOCATOR: mem_track::TrackingAllocator = mem_track::TrackingAllocator::new();
+
 fn main() -> anyhow::Result<()> {
     env_logger::init();
     let ctx = init_wgpu_blocking()?;
