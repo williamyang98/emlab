@@ -38,7 +38,6 @@ ViaPreset: TypeAlias = Literal[
     "6_layer_through_via_with_stub",
     "6_layer_backdrilled",
     "6_layer_stripline_to_stripline",
-    "4_layer_no_return_vias",
     "4_layer_return_ring_without_pour",
 ]
 
@@ -277,7 +276,7 @@ class ViaConfig:
         backdrill_bottom: Backdrill | None = ...,
         non_functional_pads: bool = ...,
         pour: CoplanarPour = ...,
-        return_vias: ReturnViaRing | None = ...,
+        return_vias: ReturnViaRing = ...,
         port_ohms: float = ...,
         trace_width_m: float = ...,
         trace_z0_ohms: float = ...,
@@ -309,7 +308,8 @@ class ViaConfig:
           barrel joins; barrel past a feed layer is a stub (see `stubs`), which
           `backdrill_top` and `backdrill_bottom` drill out from that face.
         - `pour` sets the clearances and fence of the ground copper on the layers the stackup
-          pours (see `with_poured_feeds`), and `return_vias` rings the barrel with ground vias.
+          pours (see `with_poured_feeds`), and `return_vias` is the ring of ground
+          vias round each barrel, which has to connect at least two ground layers.
         - `resolution_m` is the cell size around the via. The default of 0.05 mm puts 8 cells
           across the default barrel; 0.1 mm is much faster and still within about 10%.
         - `duration_s` has to be long enough for the reflections to die down: see
@@ -331,7 +331,7 @@ class ViaConfig:
         backdrill_bottom: Backdrill | None = ...,
         non_functional_pads: bool = ...,
         pour: CoplanarPour = ...,
-        return_vias: ReturnViaRing | None = ...,
+        return_vias: ReturnViaRing = ...,
         port_ohms: float = ...,
         trace_width_m: float = ...,
         trace_z0_ohms: float = ...,
@@ -358,9 +358,6 @@ class ViaConfig:
         """What a cheap fab can build on the same board, through-hole drills only: six return
         vias placed clear of the traces, ground pour on both signal layers and an RF stitching
         fence."""
-    @staticmethod
-    def unstitched_4layer() -> ViaConfig:
-        """A single via without return vias."""
     @staticmethod
     def diff_coax_4layer() -> ViaConfig:
         """A pair between 100 ohm traces, with four buried return vias round each barrel's outer
@@ -424,7 +421,7 @@ class ViaConfig:
     def with_poured_signal_layers(self) -> ViaConfig:
         """A copy with ground poured round the traces on every signal layer."""
     @property
-    def return_vias(self) -> ReturnViaRing | None: ...
+    def return_vias(self) -> ReturnViaRing: ...
     @property
     def via_kind(self) -> Literal["through", "blind", "buried"]:
         """How the drill sits in the board."""
@@ -502,7 +499,7 @@ class ViaConfig:
         ohms."""
     def core_analytics(self) -> CoaxAnalytics | DiffCoaxAnalytics | None:
         """The via between the inner planes as a long line, from a 2D boundary-element solution, or
-        `None` for a single via without return vias through the core."""
+        `None` for a single via that crosses fewer than two planes."""
     def tdr_path(self) -> list[TdrSection]:
         """The path from port 1 to port 2, with the feeds' velocities from the 2D solve (see
         `feed_solution`), for `em_lab.rf_math.tdr_profile`."""

@@ -17,14 +17,12 @@ impl SearchPage for ViaConfig {
         if self.is_differential() {
             params.extend([ViaSearchParam::ViaPitch, ViaSearchParam::TraceGap]);
         }
-        if self.return_vias.is_some() {
-            params.push(ViaSearchParam::RingRadius);
-        }
-        params.push(ViaSearchParam::BarrelRadius);
-        if self.return_vias.is_some() {
-            params.push(ViaSearchParam::ReturnViaRadius);
-        }
-        params.push(ViaSearchParam::AntipadRadius);
+        params.extend([
+            ViaSearchParam::RingRadius,
+            ViaSearchParam::BarrelRadius,
+            ViaSearchParam::ReturnViaRadius,
+            ViaSearchParam::AntipadRadius,
+        ]);
         for (i, layer) in self.stackup.layers.iter().enumerate() {
             if layer.is_dielectric() {
                 params.extend([
@@ -37,25 +35,16 @@ impl SearchPage for ViaConfig {
     }
 
     fn targets(&self) -> Vec<ViaSearchTarget> {
-        let tdr = [
+        vec![
+            ViaSearchTarget::CoaxViaZ0,
             ViaSearchTarget::TdrCoaxZ,
             ViaSearchTarget::TdrMinZ,
             ViaSearchTarget::TdrMaxZ,
-        ];
-        let has_core = self.return_vias.is_some() || self.is_differential();
-        has_core
-            .then_some(ViaSearchTarget::CoaxViaZ0)
-            .into_iter()
-            .chain(tdr)
-            .collect()
+        ]
     }
 
     fn first_param(&self) -> ViaSearchParam {
-        if self.return_vias.is_some() {
-            ViaSearchParam::RingRadius
-        } else {
-            ViaSearchParam::AntipadRadius
-        }
+        ViaSearchParam::RingRadius
     }
 
     fn param_label(&self, param: ViaSearchParam) -> String {

@@ -31,8 +31,8 @@ struct ParamRow {
 
 /// Form and progress of the page's optimiser.
 pub(super) struct OptimiserState {
-    /// Topology `(differential, stitched, with an antipad)` the rows below were built for.
-    rows_for: Option<(bool, bool, bool)>,
+    /// Topology `(differential, with an antipad)` the rows below were built for.
+    rows_for: Option<(bool, bool)>,
     /// Trace parameters to tune: one of [`ViaOptimiseSpec::feed_choices`], or none.
     feed: Vec<ViaSearchParam>,
     /// Edited limits of those parameters; the others follow the draft geometry.
@@ -371,7 +371,7 @@ impl OptimiserState {
         if !self.feed.is_empty() && !ViaOptimiseSpec::feed_choices(config).contains(&self.feed) {
             self.feed = ViaOptimiseSpec::TRACE_WIDTHS.to_vec();
         }
-        let key = (config.is_differential(), config.return_vias.is_some(), config.has_antipad());
+        let key = (config.is_differential(), config.has_antipad());
         if self.rows_for == Some(key) {
             return;
         }

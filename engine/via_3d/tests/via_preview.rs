@@ -147,11 +147,11 @@ fn cuts_reach_only_what_they_carve() {
 #[test]
 fn a_return_via_on_the_trace_still_draws_flagged() {
     let cfg = ViaConfig {
-        return_vias: Some(ReturnViaRing {
+        return_vias: ReturnViaRing {
             angles: RingAngles::Explicit(vec![0.0, 90.0]),
             mirror: false,
             ..ReturnViaRing::default()
-        }),
+        },
         ..ViaConfig::coax_4layer_default()
     };
     assert!(cfg.validate().is_err());
@@ -173,7 +173,7 @@ fn dimensions_measure_the_design_in_real_lengths() {
         (Dimension::BarrelDiameter, Measure::Diameter, 2.0 * cfg.barrel_radius_m),
         (Dimension::PadDiameter, Measure::Diameter, cfg.pad_diameter_m),
         (Dimension::AntipadDiameter, Measure::Diameter, 2.0 * cfg.antipad_radius_m),
-        (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.as_ref().unwrap().radius_m),
+        (Dimension::RingDiameter, Measure::Diameter, 2.0 * cfg.return_vias.radius_m),
         (Dimension::TraceWidth { end: via_3d::FeedEnd::Entry, layer: 0 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Entry).unwrap()),
         (Dimension::TraceWidth { end: via_3d::FeedEnd::Exit, layer: 6 }, Measure::Along(Axis::Y), cfg.trace_width_at(via_3d::FeedEnd::Exit).unwrap()),
         (Dimension::FencePitch, Measure::Along(Axis::X), cfg.fence_layout().unwrap().unwrap().pitch_m),

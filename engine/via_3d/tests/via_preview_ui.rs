@@ -60,11 +60,11 @@ fn gpu_the_barrel_and_a_misplaced_return_via_are_drawn_where_they_are() {
     let rs = render_state();
     // A through-hole ring with a via at 0°, on the bottom exit trace.
     let config = ViaConfig {
-        return_vias: Some(ReturnViaRing {
+        return_vias: ReturnViaRing {
             angles: RingAngles::Explicit(vec![0.0, 90.0]),
             mirror: false,
             ..ReturnViaRing::default()
-        }),
+        },
         ..ViaConfig::coax_4layer(0.1e-3)
     };
     let mut h = harness(Some(&rs), config.clone(), PreviewView::Front);

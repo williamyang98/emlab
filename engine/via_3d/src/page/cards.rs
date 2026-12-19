@@ -239,30 +239,33 @@ impl Via3dDriver {
 
             ui.add_space(4.0);
             ui.separator();
-            changed |= layers::return_vias_toggle_ui(ui, config);
-            if let Some(ring) = &mut config.return_vias {
-                ui.add_space(4.0);
-                ui.columns(2, |cols| {
-                    fields.length(
-                        &mut cols[0],
-                        "Return Ring Radius",
-                        "",
-                        "Rc",
-                        &mut ring.radius_m,
-                        0.3e-3..=3.0e-3,
-                        ViaSearchParam::RingRadius,
-                    );
-                    fields.length(
-                        &mut cols[1],
-                        "Return Via Radius",
-                        "",
-                        "Rr",
-                        &mut ring.via.radius_m,
-                        0.05e-3..=0.5e-3,
-                        ViaSearchParam::ReturnViaRadius,
-                    );
-                });
-            }
+            ui.label(RichText::new("Return vias").strong()).on_hover_text(
+                "Ground vias on a ring round the signal via, carrying its return current between \
+                 the planes. Through-hole vias are placed on the arcs clear of the traces, pads \
+                 and pour gaps.",
+            );
+            let ring = &mut config.return_vias;
+            ui.add_space(4.0);
+            ui.columns(2, |cols| {
+                fields.length(
+                    &mut cols[0],
+                    "Return Ring Radius",
+                    "",
+                    "Rc",
+                    &mut ring.radius_m,
+                    0.3e-3..=3.0e-3,
+                    ViaSearchParam::RingRadius,
+                );
+                fields.length(
+                    &mut cols[1],
+                    "Return Via Radius",
+                    "",
+                    "Rr",
+                    &mut ring.via.radius_m,
+                    0.05e-3..=0.5e-3,
+                    ViaSearchParam::ReturnViaRadius,
+                );
+            });
             changed |= watch_edit(ui, &mut fields.editing, Editing::ReturnVias, |ui| {
                 layers::return_vias_ui(ui, config)
             });

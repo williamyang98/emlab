@@ -271,17 +271,18 @@ def test_via_topology_and_trace_fields() -> None:
     with pytest.raises(TypeError, match="not both"):
         via.replace(exit_trace_width_m=0.5 * MM, exit_trace_z0_ohms=50.0)
     ring = via.return_vias
-    assert ring is not None
     with pytest.raises(ValueError, match="antipad"):
         via.replace(return_vias=ring.replace(radius_m=0.8 * MM))
+    with pytest.raises(TypeError):
+        via.replace(return_vias=None)  # type: ignore[arg-type]
 
 
 def test_via_analytics_and_path() -> None:
     via = ViaConfig.coax_4layer()
-    bare, pair = ViaConfig.unstitched_4layer(), ViaConfig.diff_coax_4layer()
+    no_core, pair = ViaConfig.stub_6layer(), ViaConfig.diff_coax_4layer()
     feed, core = via.feed_analytics(), via.core_analytics()
     assert isinstance(feed, MicrostripAnalytics) and feed.z0_ohms == pytest.approx(50.0, rel=0.02)
-    assert isinstance(core, CoaxAnalytics) and (core.eps_eff, bare.core_analytics()) == (4.4, None)
+    assert isinstance(core, CoaxAnalytics) and (core.eps_eff, no_core.core_analytics()) == (4.4, None)
     pair_feed, pair_core = pair.feed_analytics(), pair.core_analytics()
     assert isinstance(pair_feed, CoupledMicrostripAnalytics)
     assert pair_feed.z_diff_ohms == pytest.approx(100.0, rel=0.02)
@@ -296,7 +297,7 @@ def test_via_analytics_and_path() -> None:
 
 def test_every_via_preset_is_matched() -> None:
     presets = ViaConfig.presets()
-    assert len(presets) == 11
+    assert len(presets) == 10
     # The names for type checkers are those that exist
     stub = Path(em_lab.__file__).parent / "_native" / "via_3d.pyi"
     literal = stub.read_text(encoding="utf-8").split("ViaPreset: TypeAlias = Literal[")[1]
@@ -309,7 +310,7 @@ def test_every_via_preset_is_matched() -> None:
         assert preset.drill is None, name
         assert preset.is_differential == ("differential" in name), name
         assert (preset.backdrill_bottom is not None) == ("backdrilled" in name), name
-        assert preset.return_via_positions() or "no_return_vias" in name, name
+        assert preset.return_via_positions(), name
     with pytest.raises(ValueError, match="2_layer_through_hole"):
         ViaConfig.from_preset("2-layer, through-hole")  # type: ignore[arg-type]
 

@@ -196,24 +196,6 @@ fn gpu_optimiser_tunes_a_pair_by_its_gap_alone() {
     assert!(opt.best().unwrap().config.trace_gap_m() > config.trace_gap_m());
 }
 
-/// Only the antipad is left to tune, and the via loses energy between the planes. That shifts the
-/// reading of the trace after it by 10 %, which must not be mistaken for a wrong width.
-#[test]
-#[ignore = "slow: 1 minute"]
-fn gpu_optimiser_without_return_vias() {
-    let config = preset(ViaPreset::FourLayerNoReturnVias);
-    let spec = default_spec(&config);
-    assert_eq!(spec.body.len(), 1);
-    let expect = Expect { score_ratio: 0.95, via_peak: 0.25, trace: 0.15 };
-    let opt = optimise(&config, spec, &expect);
-    let best = opt.best().unwrap();
-    assert!((best.metrics.entry_ohms - 50.0).abs() < 1.0, "{:?}", best.metrics);
-    let [entry, exit] = FeedEnd::ALL.map(|end| best.config.trace_width_at(end).unwrap());
-    assert!((exit / entry - 1.0).abs() < 1e-6, "the traces are the same line: {entry} {exit}");
-    let caveats = opt.caveats();
-    assert!(caveats.iter().any(|c| c.contains("loses energy")), "{caveats:?}");
-}
-
 /// Pad and antipad do nearly the same thing: fitting both must not send them to their limits.
 /// The start is a bad guess as well: both traces the wrong width, and a tight antipad.
 #[test]

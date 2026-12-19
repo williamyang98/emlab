@@ -608,9 +608,7 @@ fn changed(
             }
             "non_functional_pads" => c.non_functional_pads = value.extract()?,
             "pour" => c.pour = value.extract::<PyCoplanarPour>()?.inner,
-            "return_vias" => {
-                c.return_vias = value.extract::<Option<PyReturnViaRing>>()?.map(|r| r.inner);
-            }
+            "return_vias" => c.return_vias = value.extract::<PyReturnViaRing>()?.inner,
             "port_ohms" => c.port_ohms = value.extract()?,
             "trace_width_m" => c.trace_width = TraceWidth::FixedM(value.extract()?),
             "trace_z0_ohms" => c.trace_width = TraceWidth::AutoTargetOhms(value.extract()?),
@@ -692,12 +690,6 @@ impl PyViaConfig {
     #[staticmethod]
     fn through_hole_4layer() -> Self {
         ViaConfig::through_hole_4layer_default().into()
-    }
-
-    /// A single via without return vias.
-    #[staticmethod]
-    fn unstitched_4layer() -> Self {
-        ViaConfig::unstitched_4layer_default().into()
     }
 
     /// A pair between 100 ohm traces, with four buried return vias round each barrel's outer
@@ -835,11 +827,8 @@ impl PyViaConfig {
     }
 
     #[getter]
-    fn return_vias(&self) -> Option<PyReturnViaRing> {
-        self.inner
-            .return_vias
-            .clone()
-            .map(|inner| PyReturnViaRing { inner })
+    fn return_vias(&self) -> PyReturnViaRing {
+        PyReturnViaRing { inner: self.inner.return_vias.clone() }
     }
 
     /// `"through"`, `"blind"` or `"buried"`: how the drill sits in the board.
@@ -1091,11 +1080,7 @@ impl PyViaConfig {
             ("entry_layer", self.inner.entry_layer.to_string()),
             ("exit_layer", self.inner.exit_layer.to_string()),
             ("drill", span_repr(self.inner.drill)),
-            (
-                "return_vias",
-                self.return_vias()
-                    .map_or_else(|| "None".to_owned(), |s| s.__repr__()),
-            ),
+            ("return_vias", self.return_vias().__repr__()),
             (
                 "pour",
                 self.pour().__repr__(),

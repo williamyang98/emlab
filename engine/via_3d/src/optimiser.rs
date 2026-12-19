@@ -82,10 +82,7 @@ impl ViaOptimiseSpec {
     /// tunes both pitch and ring: either one alone stops raising the core once it outgrows the
     /// other. A board without planes has no antipad to tune.
     pub fn body_params(config: &ViaConfig) -> Vec<(ViaSearchParam, bool)> {
-        let mut out = Vec::new();
-        if config.return_vias.is_some() {
-            out.push((ViaSearchParam::RingRadius, true));
-        }
+        let mut out = vec![(ViaSearchParam::RingRadius, true)];
         if config.is_differential() {
             out.push((ViaSearchParam::ViaPitch, true));
         }
@@ -679,9 +676,7 @@ impl ViaOptimiser {
                 continue;
             };
             let at_rods = var.param == ViaSearchParam::AntipadRadius
-                && best.config.return_vias.as_ref().is_some_and(|r| {
-                    x >= r.radius_m - r.via.reach_m() - ANTIPAD_TO_ROD_M - 1e-9
-                });
+                && x >= best.config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M - 1e-9;
             if at_rods || x <= 1.005 * var.bounds.0 || x >= 0.995 * var.bounds.1 {
                 at_limit.push(var.param.label(&best.config));
             }
@@ -697,7 +692,7 @@ impl ViaOptimiser {
             if misses(read) && !misses(best.line_ohms(ViaSearchParam::TraceWidth(end))) {
                 out.push(format!(
                     "The {name} trace reads {read:.1} Ω although it is the same line as the port 1 \
-                     trace: the via loses energy into the board, which return vias close to it \
+                     trace: the via loses energy into the board, which more return vias close to it \
                      reduce"
                 ));
             } else if misses(read) {
@@ -957,8 +952,8 @@ impl ViaOptimiser {
             .body
             .iter()
             .any(|v| v.param == ViaSearchParam::AntipadRadius);
-        if antipad_tuned && let Some(ring) = &config.return_vias {
-            let limit = ring.radius_m - ring.via.reach_m() - ANTIPAD_TO_ROD_M;
+        if antipad_tuned {
+            let limit = config.return_vias.inner_radius_m() - ANTIPAD_TO_ROD_M;
             config.antipad_radius_m = config.antipad_radius_m.min(limit);
         }
         config
@@ -1250,7 +1245,7 @@ mod tests {
         assert_eq!(original.stage, ViaOptimiseStage::Original);
         assert_eq!(warm.stage, ViaOptimiseStage::WarmStart);
         let warm = &warm.config;
-        let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.return_vias.as_ref().unwrap().radius_m;
+        let ratio = |c: &ViaConfig| c.via_pitch_m().unwrap() / c.return_vias.radius_m;
         assert!(warm.via_pitch_m() > config.via_pitch_m());
         assert!((ratio(warm) / ratio(&config) - 1.0).abs() < 1e-6);
         assert!((warm.coax_z0_2d().unwrap().unwrap() - 100.0).abs() < 0.5);
@@ -1342,19 +1337,6 @@ mod tests {
         assert!(opt.best().unwrap().metrics.via_rms_ohms < 0.6);
     }
 
-    #[test]
-    fn unstitched_via_tunes_without_a_core_model() {
-        let config = ViaConfig {
-            resolution_m: 0.1e-3,
-            ..ViaConfig::unstitched_4layer_default()
-        };
-        let spec = spec_for(&config);
-        assert_eq!(spec.body.len(), 1);
-        let opt = run_fake(&config, spec);
-        assert!(!opt.is_running());
-        assert!(opt.best().unwrap().metrics.score_ohms < opt.points()[0].metrics.score_ohms);
-    }
-
     /// The 2D core model describes a via between two planes, and antipads are holes in planes:
     /// without them neither may cost a run.
     #[test]
@@ -1424,12 +1406,12 @@ mod tests {
     fn parameter_without_room_is_held_while_the_rest_are_tuned() {
         let config = ViaConfig::coax_4layer(0.1e-3);
         let mut spec = spec_for(&config);
-        let cage = config.return_vias.as_ref().unwrap().radius_m;
+        let cage = config.return_vias.radius_m;
         spec.body[0].bounds = (cage, cage + 1e-6);
         let opt = run_fake(&config, spec);
         assert_eq!(*opt.status(), ViaOptimiseStatus::Converged);
         let best = opt.best().unwrap();
-        assert!((best.config.return_vias.as_ref().unwrap().radius_m - cage).abs() < 2e-6);
+        assert!((best.config.return_vias.radius_m - cage).abs() < 2e-6);
         assert!(opt.caveats()[0].contains("Return ring radius"), "{:?}", opt.caveats());
         assert!(best.metrics.score_ohms < opt.points()[0].metrics.score_ohms);
     }
@@ -1482,13 +1464,13 @@ mod tests {
         assert_eq!(opt.best().unwrap().metrics.exit_ohms, 50.6);
     }
 
-    /// Seen without return vias: the same line reads 49.6 ohm before the via and 55.3 after it,
-    /// on any mesh, because the via loses energy between the planes.
+    /// Seen on a via that loses energy into the board: the same line reads 49.6 ohm before it and
+    /// 55.3 after it, on any mesh.
     #[test]
     fn an_exit_trace_misread_through_a_lossy_via_is_left_alone() {
         let config = ViaConfig {
             resolution_m: 0.1e-3,
-            ..ViaConfig::from_preset(crate::ViaPreset::FourLayerNoReturnVias)
+            ..ViaConfig::from_preset(crate::ViaPreset::TwoLayer)
         };
         let width = |c: &ViaConfig, end| c.trace_width_at(end).unwrap();
         // Also from different widths, which are still the same line otherwise.
@@ -1575,10 +1557,7 @@ mod tests {
 
     #[test]
     fn outcomes_follow_the_score_and_point_out_a_better_s11() {
-        let config = ViaConfig {
-            resolution_m: 0.1e-3,
-            ..ViaConfig::unstitched_4layer_default()
-        };
+        let config = ViaConfig::coax_4layer(0.1e-3);
         let mut opt = run_fake(&config, ViaOptimiseSpec::default_for(&config));
         let last = opt.points().len() - 1;
         assert_eq!(opt.outcome(0), Some(ViaOptimiseOutcome::Reference));

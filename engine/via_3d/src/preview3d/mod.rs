@@ -824,8 +824,8 @@ impl Via3dPreview {
 
 /// Each return via's top centre, drawn, and its half width.
 fn ring_tops(config: &ViaConfig, preview: &ViaPreview) -> Vec<(Vector3<f64>, f64)> {
-    let (Some(ring), Some(spans), Some((a, _))) =
-        (&config.return_vias, config.layer_z_spans(), config.return_via_span_indices())
+    let (Some(spans), Some((a, _))) =
+        (config.layer_z_spans(), config.return_via_span_indices())
     else {
         return Vec::new();
     };
@@ -833,7 +833,7 @@ fn ring_tops(config: &ViaConfig, preview: &ViaPreview) -> Vec<(Vector3<f64>, f64
     config
         .return_via_positions()
         .into_iter()
-        .map(|(x, y)| (Vector3::new(x, y, z), ring.via.half_width_m()))
+        .map(|(x, y)| (Vector3::new(x, y, z), config.return_vias.via.half_width_m()))
         .collect()
 }
 

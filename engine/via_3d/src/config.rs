@@ -546,6 +546,18 @@ pub struct ReturnViaRing {
     pub mirror: bool,
 }
 
+impl ReturnViaRing {
+    /// Distance from the barrel to the far side of the vias.
+    pub fn outer_radius_m(&self) -> f64 {
+        self.radius_m + self.via.reach_m()
+    }
+
+    /// Distance from the barrel to the near side of the vias.
+    pub fn inner_radius_m(&self) -> f64 {
+        self.radius_m - self.via.reach_m()
+    }
+}
+
 impl Default for ReturnViaRing {
     /// Six through-hole vias, 1.15 mm out, on the free arcs beside the traces.
     fn default() -> Self {
@@ -622,7 +634,8 @@ pub struct ViaConfig {
     /// Radius of the clearance antipad cut in every plane the drill passes (metres).
     pub antipad_radius_m: f64,
     /// Ground vias on a ring round each signal barrel, returning its current between the planes.
-    pub return_vias: Option<ReturnViaRing>,
+    /// Every via has them: without, the current spreads between the planes and is lost there.
+    pub return_vias: ReturnViaRing,
 
     /// Reference impedance of ports 1 and 2 (ohms).
     pub port_ohms: f64,
@@ -680,7 +693,7 @@ impl ViaConfig {
             antipad_radius_m: 0.7e-3,
             // The validation case: eight buried vias between the planes, evenly round the barrel
             // (with vias on both axes, where the core probes measure).
-            return_vias: Some(ReturnViaRing {
+            return_vias: ReturnViaRing {
                 radius_m: 1.15e-3,
                 via: GroundViaSpec {
                     radius_m: 0.15e-3,
@@ -689,7 +702,7 @@ impl ViaConfig {
                 },
                 angles: RingAngles::Explicit((0..8).map(|k| 45.0 * f64::from(k)).collect()),
                 mirror: true,
-            }),
+            },
             port_ohms: 50.0,
             trace_width: TraceWidth::AutoTargetOhms(50.0),
             exit_trace_width: None,
@@ -719,7 +732,7 @@ impl ViaConfig {
                 fence: Some(StitchingFence::default()),
                 ..CoplanarPour::default()
             },
-            return_vias: Some(ReturnViaRing::default()),
+            return_vias: ReturnViaRing::default(),
             ..Self::coax_4layer(resolution_m)
         }
         .with_poured_feeds()
@@ -786,12 +799,12 @@ impl ViaConfig {
             barrel_radius_m: 0.15e-3,
             pad_diameter_m: 0.6e-3,
             antipad_radius_m: 0.5e-3,
-            return_vias: Some(ReturnViaRing {
+            return_vias: ReturnViaRing {
                 radius_m: 1.0e-3,
                 via: GroundViaSpec { radius_m: 0.15e-3, shape: ViaShape::Round, span: ViaSpan::Through },
                 angles: RingAngles::Auto { count: if pair { 1 } else { 2 } },
                 mirror: true,
-            }),
+            },
             port_ohms: ohms,
             trace_width: TraceWidth::AutoTargetOhms(ohms),
             exit_trace_width: None,
@@ -815,11 +828,10 @@ impl ViaConfig {
             config.antipad_radius_m = config.antipad_radius_m.max(0.5 * pad + 0.2e-3);
         }
         // Push the ring beside the barrel out past the clearance of the trace and the pad.
-        if let Some(ring) = config.return_vias.as_mut() {
-            let gap = if poured { config.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M };
-            let clear = 0.5 * w.max(config.pad_diameter_m) + gap + ring.via.radius_m + 0.1e-3;
-            ring.radius_m = ring.radius_m.max((clear * 1e4).ceil() / 1e4);
-        }
+        let ring = &mut config.return_vias;
+        let gap = if poured { config.pour.trace_gap_m } else { MIN_COPPER_CLEARANCE_M };
+        let clear = 0.5 * w.max(config.pad_diameter_m) + gap + ring.via.radius_m + 0.1e-3;
+        ring.radius_m = ring.radius_m.max((clear * 1e4).ceil() / 1e4);
         config
     }
 
@@ -877,14 +889,6 @@ impl ViaConfig {
         }
     }
 
-    /// Preset with the same 4-layer board but no return vias round the barrel.
-    pub fn unstitched_4layer_default() -> Self {
-        Self {
-            return_vias: None,
-            ..Self::coax_4layer_default()
-        }
-    }
-
     /// Baseline 4-layer FR-4 differential 100 Ω coaxial via pair with a ring of four
     /// return vias round each barrel and 45° dogbone fanout.
     pub fn diff_coax_4layer(resolution_m: f64) -> Self {
@@ -906,7 +910,7 @@ impl ViaConfig {
             antipad_radius_m: 0.65e-3,
             // Four buried vias per barrel, spread over its outer arc (the part of its ring
             // outside the other barrel's), the validation case for the twin-lead core.
-            return_vias: Some(ReturnViaRing {
+            return_vias: ReturnViaRing {
                 radius_m: 1.05e-3,
                 via: GroundViaSpec {
                     radius_m: 0.15e-3,
@@ -919,7 +923,7 @@ impl ViaConfig {
                     (0..4).map(|k| -alpha + (f64::from(k) + 0.5) / 4.0 * span).collect()
                 }),
                 mirror: true,
-            }),
+            },
             port_ohms: 100.0,
             trace_width: TraceWidth::AutoTargetOhms(100.0),
             exit_trace_width: None,
@@ -970,7 +974,7 @@ impl ViaConfig {
             backdrill_bottom: None,
             non_functional_pads: false,
             pour: CoplanarPour::default(),
-            return_vias: None,
+            return_vias: ReturnViaRing::default(),
             duration_s: 1.2e-9,
             ..Self::coax_4layer(resolution_m)
         }
@@ -1290,17 +1294,14 @@ impl ViaConfig {
     /// Angles, in degrees from `+X`, of the return vias round the `+` barrel (or the only one),
     /// or why they can't be placed.
     pub fn return_via_angles_deg(&self) -> Result<Vec<f64>, String> {
-        let ring = self.return_vias.as_ref().ok_or("no return vias")?;
-        Ok(self.ring_angles(ring)?.into_iter().map(|a| a.to_degrees().rem_euclid(360.0)).collect())
+        Ok(self.ring_angles(&self.return_vias)?.into_iter().map(|a| a.to_degrees().rem_euclid(360.0)).collect())
     }
 
     /// What is wrong with each return via, in the order of [`Self::return_via_positions_rel`]:
     /// it meets signal copper or a clearance, overlaps another return via, or (for a pair) sits
     /// on the wrong side of the midline. Empty when the ring can't be placed at all.
     pub fn return_via_problems(&self) -> Vec<Option<String>> {
-        let Some(ring) = &self.return_vias else {
-            return Vec::new();
-        };
+        let ring = &self.return_vias;
         let Ok(positions) = self.try_return_via_positions_rel() else {
             return Vec::new();
         };
@@ -1334,9 +1335,7 @@ impl ViaConfig {
     }
 
     fn try_return_via_positions_rel(&self) -> Result<Vec<(f64, f64)>, String> {
-        let Some(ring) = &self.return_vias else {
-            return Ok(Vec::new());
-        };
+        let ring = &self.return_vias;
         let angles = self.ring_angles(ring)?;
         let (vx, yc) = self.via_centre();
         let (bx, by) = self.barrel_centres()[0];
@@ -1362,14 +1361,8 @@ impl ViaConfig {
 
     /// Indices in `self.stackup.layers` of the return vias' top and bottom copper layers.
     pub fn return_via_span_indices(&self) -> Option<(usize, usize)> {
-        let ring = self.return_vias.as_ref()?;
-        let copper = self.copper_indices();
-        match ring.via.span {
-            ViaSpan::Through => Some((*copper.first()?, *copper.last()?)),
-            ViaSpan::Layers { top, bottom } => Some((*copper.get(top)?, *copper.get(bottom)?)),
-        }
+        self.span_indices(self.return_vias.via.span)
     }
-
 
     /// Indices in `self.stackup.layers` of a ground via's top and bottom copper layers.
     pub(crate) fn span_indices(&self, span: ViaSpan) -> Option<(usize, usize)> {
@@ -1386,7 +1379,7 @@ impl ViaConfig {
         let pour_clear = self.pour_pad_reach_m();
         self.antipad_radius_m
             .max(pour_clear)
-            .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()))
+            .max(self.return_vias.outer_radius_m())
     }
 
     /// Relative permittivity a fence's wavelength is worked out in: the most permittive
@@ -1450,7 +1443,7 @@ impl ViaConfig {
         let s = fence.via.half_width_m();
         let reach = fence.via.reach_m();
         let ring = self.return_via_positions();
-        let ring_reach = self.return_vias.as_ref().map_or(0.0, |r| r.via.reach_m());
+        let ring_reach = self.return_vias.via.reach_m();
         let (vx, _) = self.via_centre();
         // Rows stop where the via's clearances and return vias take over grounding the pour.
         let keep = self.fence_keepout_radius_m() + reach;
@@ -1518,7 +1511,7 @@ impl ViaConfig {
             Some((*lines.get(a)?, *lines.get(b)?))
         };
         let ring = self.return_via_positions();
-        let ring_reach = self.return_vias.as_ref().map_or(0.0, |r| r.via.reach_m());
+        let ring_reach = self.return_vias.via.reach_m();
         let mut out: Vec<((f64, f64), (f64, f64))> = Vec::new();
         for (x, y) in self.fence_positions() {
             let (Some((x0, x1)), Some((y0, y1))) = (snap(Axis3D::X, x), snap(Axis3D::Y, y)) else {
@@ -1683,6 +1676,13 @@ impl ViaConfig {
         if let ViaSpan::Layers { top, bottom } = &mut self.drill {
             *top = (*top).min(self.entry_layer);
             *bottom = (*bottom).max(self.exit_layer).min(copper.len() - 1);
+        }
+        // Buried return vias whose planes are gone go right through instead.
+        let joins_grounds = |(a, b): (usize, usize)| {
+            (a..=b).filter(|&i| self.stackup.layers[i].is_ground()).count() >= 2
+        };
+        if !self.return_via_span_indices().is_some_and(joins_grounds) {
+            self.return_vias.via.span = ViaSpan::Through;
         }
     }
 
@@ -2268,24 +2268,22 @@ impl ViaConfig {
 
     /// Return via centres, relative to [`Self::via_centre`], that run through the whole core
     /// (between the outermost planes the signal drill crosses), with their equivalent radius.
-    /// Empty without a ring, or when the ring's vias stop short of either core plane.
+    /// Empty without a core, or when the ring's vias stop short of either core plane.
     pub fn core_return_vias_rel(&self) -> (Vec<(f64, f64)>, f64) {
-        let (Some(ring), Some((top, bottom)), Some((a, b))) = (
-            &self.return_vias,
-            self.core_planes(),
-            self.return_via_span_indices(),
-        ) else {
+        let (Some((top, bottom)), Some((a, b))) =
+            (self.core_planes(), self.return_via_span_indices())
+        else {
             return (Vec::new(), 0.0);
         };
         if a > top || b < bottom {
             return (Vec::new(), 0.0);
         }
-        (self.return_via_positions_rel(), ring.via.radius_m)
+        (self.return_via_positions_rel(), self.return_vias.via.radius_m)
     }
 
     /// Coaxial section impedance from the 2D quasi-static cross-section solve:
     /// - Single-ended: `Z0` against the return vias that run through the core.
-    /// - Differential: `Z_diff` (with or without return vias).
+    /// - Differential: `Z_diff` (with or without return vias through the core).
     pub fn coax_z0_2d(&self) -> Option<Result<f64, String>> {
         match self.topology {
             ViaTopology::SingleEnded => {
@@ -2330,7 +2328,6 @@ impl ViaConfig {
         if self.is_differential() {
             return None;
         }
-        let ring = self.return_vias.as_ref()?;
         let (rods, rod_r) = self.core_return_vias_rel();
         let n = rods.len();
         if n == 0 {
@@ -2345,7 +2342,7 @@ impl ViaConfig {
         even.then(|| {
             coax_cage_impedance(
                 self.barrel_radius_m,
-                ring.radius_m,
+                self.return_vias.radius_m,
                 rod_r,
                 n,
                 f64::from(self.core_er()),
@@ -2357,11 +2354,8 @@ impl ViaConfig {
     /// radius: the single-ended core probes measure the voltage along those four paths, which
     /// must end on ground.
     pub fn has_axis_return_vias(&self) -> bool {
-        let Some(ring) = &self.return_vias else {
-            return false;
-        };
         let (rods, _) = self.core_return_vias_rel();
-        let rc = ring.radius_m;
+        let rc = self.return_vias.radius_m;
         [(rc, 0.0), (0.0, rc), (-rc, 0.0), (0.0, -rc)]
             .iter()
             .all(|&(ax, ay)| rods.iter().any(|&(x, y)| (x - ax).hypot(y - ay) < 1e-3 * rc))
@@ -2378,9 +2372,7 @@ impl ViaConfig {
     /// left out where the other one ends inside the return via by itself. Empty without return
     /// vias through the core.
     pub fn core_voltage_paths(&self) -> Vec<Vec<CoreVoltageLeg>> {
-        let Some(ring) = &self.return_vias else {
-            return Vec::new();
-        };
+        let ring = &self.return_vias;
         if self.is_differential() {
             return Vec::new();
         }
@@ -2460,17 +2452,13 @@ impl ViaConfig {
         match self.topology {
             ViaTopology::SingleEnded => {
                 // The loop must pass inside every return via, round or square.
-                let ring = self.return_vias.as_ref()?;
-                let outer = (ring.radius_m - ring.via.reach_m()) / 2f64.sqrt();
+                let outer = self.return_vias.inner_radius_m() / 2f64.sqrt();
                 (outer > inner).then_some(0.5 * (inner + outer))
             }
             ViaTopology::Differential { via_pitch_m, .. } => {
                 // Keep each loop strictly on its own side of y = yc so it encloses only one barrel.
                 let midplane_cap = 0.5 * via_pitch_m - 0.5 * self.resolution_m;
-                let cage_cap = self
-                    .return_vias
-                    .as_ref()
-                    .map_or(f64::INFINITY, |r| (r.radius_m - r.via.reach_m()) / 2f64.sqrt());
+                let cage_cap = self.return_vias.inner_radius_m() / 2f64.sqrt();
                 let outer = midplane_cap.min(cage_cap);
                 (outer > inner).then_some(0.5 * (inner + outer))
             }
@@ -2723,7 +2711,7 @@ impl ViaConfig {
             .antipad_radius_m
             .max(0.5 * self.pad_diameter_m)
             .max(self.pour_pad_reach_m())
-            .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()));
+            .max(self.return_vias.outer_radius_m());
         if half_p + single_feature_r >= 0.5 * self.board_width_m {
             return Err("the via or its return vias run past the board_width_m edge".to_owned());
         }
@@ -2731,14 +2719,13 @@ impl ViaConfig {
             return Err("the via or its return vias overlap port 1 or port 2".to_owned());
         }
 
-        if let Some(ring) = &self.return_vias {
-            self.validate_return_vias(ring)?;
-        }        Ok(())
+        self.validate_return_vias()
     }
 
     /// Checks the return via ring: its sizes and span, that every via is clear of the signal
     /// copper and clearances (see [`Self::ground_via_conflict`]) and that none overlap.
-    fn validate_return_vias(&self, ring: &ReturnViaRing) -> Result<(), String> {
+    fn validate_return_vias(&self) -> Result<(), String> {
+        let ring = &self.return_vias;
         if !(ring.radius_m.is_finite() && ring.radius_m > 0.0)
             || !(ring.via.radius_m.is_finite() && ring.via.radius_m > 0.0)
         {
@@ -2756,7 +2743,8 @@ impl ViaConfig {
         let grounds = (a..=b).filter(|&i| self.stackup.layers[i].is_ground()).count();
         if grounds < 2 {
             return Err(
-                "return vias must connect at least two ground layers (planes or poured signal layers)"
+                "return vias must connect at least two ground layers: add a plane, or pour ground \
+                 on a signal layer"
                     .to_owned(),
             );
         }
@@ -3178,7 +3166,8 @@ impl ViaConfig {
         }
 
         // Return vias, through the full thickness of their top and bottom copper layers.
-        if let (Some(ring), Some((a, b))) = (&self.return_vias, self.return_via_span_indices()) {
+        if let Some((a, b)) = self.return_via_span_indices() {
+            let ring = &self.return_vias;
             let (z_lo, z_hi) = (spans[b].0, spans[a].1);
             let (zc, h) = (0.5 * (z_lo + z_hi), z_hi - z_lo);
             for (k, (rx, ry)) in self.return_via_positions().into_iter().enumerate() {
@@ -3345,7 +3334,7 @@ impl ViaConfig {
             .max(0.5 * self.pad_diameter_m)
             .max(backdrill_r)
             .max(self.pour_pad_reach_m())
-            .max(self.return_vias.as_ref().map_or(0.0, |r| r.radius_m + r.via.reach_m()))
+            .max(self.return_vias.outer_radius_m())
             + 0.2e-3;
         let cage_x = cage_r.max(dogbone_dx + half_w + pour_gap + 0.2e-3);
         let cage_y = half_p + cage_r;

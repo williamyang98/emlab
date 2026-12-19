@@ -41,6 +41,7 @@ use visualiser_ui::{
 };
 
 use crate::{
+    ReturnViaRing,
     FeedEnd, FeedSizing, TraceWidth, ViaConfig, ViaProbeSet, ViaResults, ViaSearchParam, ViaSimulation,
     s11_limit_ghz,
     preview3d::Editing,
@@ -68,13 +69,8 @@ fn bake(ctx: &GpuContext, config: &ViaConfig) -> Result<PulsedBake<ViaProbeSet>,
     let stream = ctx.stream(Some("via_3d_page"));
     let (simulation, scene, discrete, report) = ViaSimulation::from_config(stream, config.clone())?;
     let (sim, run) = simulation.into_parts();
-    let mode = if config.return_vias.is_some() {
-        "Coaxial Via"
-    } else {
-        "Unstitched Via"
-    };
     Ok(PulsedBake {
-        title: format!("3D {mode} ({})", config.label()),
+        title: format!("3D Via ({})", config.label()),
         z_slice: run.core_z_mid,
         sim,
         run,
@@ -819,13 +815,10 @@ impl Via3dDriver {
                             next.barrel_radius_m = old.barrel_radius_m;
                             // The ring keeps its size and span; its angles start from the
                             // preset's, as a pair's ring differs from a single via's.
-                            next.return_vias = old.return_vias.as_ref().map(|ring| {
-                                let mut ring = ring.clone();
-                                if let Some(preset) = &next.return_vias {
-                                    ring.angles = preset.angles.clone();
-                                }
-                                ring
-                            });
+                            next.return_vias = ReturnViaRing {
+                                angles: next.return_vias.angles,
+                                ..old.return_vias.clone()
+                            };
                             self.draft_config = next;
                             self.search.form.target_value = target;
                             self.search.sync_with_config(&self.draft_config);
@@ -1178,13 +1171,7 @@ impl Via3dDriver {
 
         let mut geometry = vec![(
             "Via Type".to_owned(),
-            match (is_diff, cfg.return_vias.is_some()) {
-                (false, true) => "Single-Ended, Return Vias",
-                (false, false) => "Single-Ended, No Return Vias",
-                (true, true) => "Differential, Return Vias",
-                (true, false) => "Differential, No Return Vias",
-            }
-            .to_owned(),
+            if is_diff { "Differential" } else { "Single-Ended" }.to_owned(),
         )];
         geometry.push((
             "Drill".to_owned(),
@@ -1594,7 +1581,7 @@ mod tests {
         assert!(Arc::ptr_eq(&first, &driver.scene_geometry().unwrap()));
 
         let mut next = driver.active_config().clone();
-        next.return_vias = None;
+        next.return_vias.radius_m += 0.1e-3;
         driver.rebake(next);
         assert_eq!(driver.live.last_error, None);
         assert!(driver.status().is_running);
@@ -1730,16 +1717,6 @@ mod tests {
             !h.state().0.is_searching() && !h.state().0.live.is_running(),
             "opening the optimiser must not start it"
         );
-
-        // Turn the return vias off
-        h.get_by_label("Return vias").click();
-        h.run();
-        assert!(h.state().0.draft_config.return_vias.is_none());
-        h.state()
-            .0
-            .draft_config
-            .validate()
-            .expect("unstitched via 3D config valid");
 
         // Smoke-render Parameter Search and Measurements tabs
         h.state_mut().1 = SEARCH_TAB;
@@ -1898,11 +1875,9 @@ mod tests {
     #[pollster::test]
     async fn gpu_optimiser_drives_the_live_simulation_and_waits_for_apply() {
         let ctx = get_test_context().await;
-        // Coarsest mesh, short record, no return vias (so no 2D core solves, slow in debug builds) and
-        // few runs: this checks the run loop, not the fit.
+        // Coarsest mesh, short record and few runs: this checks the run loop, not the fit.
         let config = ViaConfig {
             duration_s: 0.4e-9,
-            return_vias: None,
             ..ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0])
         };
         let mut driver =

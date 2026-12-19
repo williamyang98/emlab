@@ -13,8 +13,8 @@ use via_3d::{
 };
 
 /// An even ring of `count` buried L2–L3 return vias, as the 4-layer presets use.
-fn even_ring(count: u32, radius_m: f64, via_radius_m: f64) -> Option<ReturnViaRing> {
-    Some(ReturnViaRing {
+fn even_ring(count: u32, radius_m: f64, via_radius_m: f64) -> ReturnViaRing {
+    ReturnViaRing {
         radius_m,
         via: GroundViaSpec {
             radius_m: via_radius_m,
@@ -23,7 +23,7 @@ fn even_ring(count: u32, radius_m: f64, via_radius_m: f64) -> Option<ReturnViaRi
         },
         angles: RingAngles::Explicit((0..count).map(|k| 360.0 * f64::from(k) / f64::from(count)).collect()),
         mirror: true,
-    })
+    }
 }
 
 fn sheet_has_pec_at(report: &MeshReport, z_m: f64, x_m: f64, y_m: f64) -> bool {
@@ -73,7 +73,7 @@ fn config_validation_rejects_invalid_geometries() {
 
     // No return vias in an auto ring
     let mut zero_rods = ViaConfig::coax_4layer_default();
-    zero_rods.return_vias.as_mut().unwrap().angles = RingAngles::Auto { count: 0 };
+    zero_rods.return_vias.angles = RingAngles::Auto { count: 0 };
     assert!(zero_rods.validate().is_err());
 
     // Cage overflowing board width
@@ -99,7 +99,8 @@ fn config_validation_rejects_invalid_geometries() {
     }
     assert!(bad_er.validate().is_err());
 
-    // Return vias must join two ground layers: with L3 gone the buried L2–L3 ring meets only one.
+    // Return vias must join two ground layers. With L3 gone the buried L2–L3 ring meets only one,
+    // and so does the through-hole ring it turns into, until ground is poured round the traces.
     let mut one_plane = ViaConfig::coax_4layer_default();
     let mut active = None;
     one_plane.stackup.remove_layer(4, &mut active);
@@ -107,8 +108,9 @@ fn config_validation_rejects_invalid_geometries() {
     assert_eq!(one_plane.exit_layer, 2);
     let err = one_plane.validate().unwrap_err();
     assert!(err.contains("two ground layers"), "{err}");
-    one_plane.return_vias = None;
-    one_plane.validate().unwrap();
+    assert_eq!(one_plane.return_vias.via.span, ViaSpan::Through);
+    one_plane.return_vias.angles = RingAngles::Auto { count: 2 };
+    one_plane.with_poured_feeds().validate().unwrap();
 
     // Feed layers must be signal layers, the exit below the entry, the drill over both.
     let mut on_plane = ViaConfig::coax_4layer_default();
@@ -148,7 +150,7 @@ fn config_validation_rejects_invalid_geometries() {
 
     // Return vias colliding (too many, too fat for the outer arcs)
     let mut diff_rod_collide = ViaConfig::diff_coax_4layer_default();
-    let ring = diff_rod_collide.return_vias.as_mut().unwrap();
+    let ring = &mut diff_rod_collide.return_vias;
     ring.via.radius_m = 0.25e-3;
     ring.angles = RingAngles::Explicit((0..12).map(|k| -20.0 + 20.0 * f64::from(k)).collect());
     assert!(diff_rod_collide.validate().is_err());
@@ -387,7 +389,6 @@ fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
     let pour = CoplanarPour::default();
     let cfg = ViaConfig {
         pour,
-        return_vias: None,
         ..ViaConfig::coax_4layer(0.05e-3)
     }
     .with_poured_feeds();
@@ -423,7 +424,6 @@ fn pour_floods_the_feed_layers_and_clears_traces_and_pads() {
 fn pour_follows_the_differential_dogbones_and_every_signal_layer() {
     // A wide pitch, so the traces fan out to the pads along dogbones.
     let diff = ViaConfig {
-        return_vias: None,
         topology: ViaTopology::Differential {
             via_pitch_m: 1.6e-3,
             trace_gap_m: 0.25e-3,
@@ -480,14 +480,14 @@ fn pour_rejects_gaps_that_leave_no_room() {
 /// A through-hole ring on the 4-layer board, placed automatically.
 fn through_ring_4layer(count: usize, shape: ViaShape) -> ViaConfig {
     ViaConfig {
-        return_vias: Some(ReturnViaRing {
+        return_vias: ReturnViaRing {
             via: GroundViaSpec {
                 shape,
                 ..ReturnViaRing::default().via
             },
             angles: RingAngles::Auto { count },
             ..ReturnViaRing::default()
-        }),
+        },
         ..ViaConfig::coax_4layer(0.05e-3)
     }
 }
@@ -496,7 +496,7 @@ fn through_ring_4layer(count: usize, shape: ViaShape) -> ViaConfig {
 fn through_hole_ring_keeps_clear_of_the_traces_and_stays_mirrored() {
     let cfg = through_ring_4layer(6, ViaShape::Round);
     cfg.validate().unwrap();
-    let ring = cfg.return_vias.clone().unwrap();
+    let ring = cfg.return_vias.clone();
     let (vx, yc) = cfg.via_centre();
     let positions = cfg.return_via_positions();
     assert_eq!(positions.len(), 6);
@@ -549,12 +549,12 @@ fn even_buried_ring_keeps_its_closed_form_and_core_probes() {
 #[test]
 fn ring_rejects_vias_on_the_trace_and_says_why() {
     let mut cfg = through_ring_4layer(6, ViaShape::Round);
-    cfg.return_vias.as_mut().unwrap().angles = RingAngles::Explicit(vec![90.0, 180.0, 270.0]);
+    cfg.return_vias.angles = RingAngles::Explicit(vec![90.0, 180.0, 270.0]);
     let err = cfg.validate().unwrap_err();
     assert!(err.contains("180°") && err.contains("entry trace"), "{err}");
 
     // A ring inside the antipad has nowhere to put a via.
-    let ring = cfg.return_vias.as_mut().unwrap();
+    let ring = &mut cfg.return_vias;
     ring.angles = RingAngles::Auto { count: 4 };
     ring.radius_m = 0.6e-3;
     let err = cfg.validate().unwrap_err();
@@ -565,7 +565,7 @@ fn ring_rejects_vias_on_the_trace_and_says_why() {
     poured.validate().unwrap();
     let (_, yc) = poured.via_centre();
     let half_w = 0.5 * poured.resolved_trace_width_m().unwrap();
-    let reach = poured.return_vias.as_ref().unwrap().via.reach_m();
+    let reach = poured.return_vias.via.reach_m();
     for (_, y) in poured.return_via_positions() {
         assert!((y - yc).abs() - half_w - reach > CoplanarPour::default().trace_gap_m);
     }
@@ -578,7 +578,7 @@ fn square_return_vias_mesh_cleanly() {
     let (scene, _discrete, report) = cfg.mesh().unwrap();
     let warnings = clean_mesh_warnings(&report);
     assert!(warnings.is_empty(), "{warnings:?}");
-    let ring = cfg.return_vias.as_ref().unwrap();
+    let ring = &cfg.return_vias;
     let s = ring.via.half_width_m();
     assert!((s - 0.5 * ring.via.radius_m / via_3d::SQUARE_VIA_EQUIVALENT_RADIUS).abs() < 1e-15);
     // A grid-aligned square box, as tall as the board.
@@ -593,7 +593,7 @@ fn square_return_vias_mesh_cleanly() {
 #[test]
 fn differential_ring_mirrors_across_the_pair() {
     let mut cfg = ViaConfig::diff_coax_4layer(0.05e-3);
-    let ring = cfg.return_vias.as_mut().unwrap();
+    let ring = &mut cfg.return_vias;
     ring.via.span = ViaSpan::Through;
     ring.angles = RingAngles::Auto { count: 3 };
     cfg.validate().unwrap();
@@ -706,7 +706,7 @@ fn fence_pitch_follows_its_rule_and_rejects_settings_that_cannot_work() {
 
     // Through-hole return vias and the fence keep apart.
     let mut both = fenced_4layer(StitchingFence::default());
-    both.return_vias = Some(ReturnViaRing::default());
+    both.return_vias = ReturnViaRing::default();
     both.validate().unwrap();
     let ring = both.return_via_positions();
     let ring_reach = ReturnViaRing::default().via.reach_m();
@@ -763,7 +763,7 @@ fn core_voltage_paths_reach_each_return_via() {
     // A through-hole ring off the axes: every path's legs join end to end, from the barrel to
     // a return via, and each leg's sign follows its direction.
     let cfg = ViaConfig {
-        return_vias: Some(ReturnViaRing::default()),
+        return_vias: ReturnViaRing::default(),
         ..ViaConfig::coax_4layer_default()
     };
     let vias = cfg.return_via_positions_rel();
@@ -785,7 +785,7 @@ fn core_voltage_paths_reach_each_return_via() {
 
     // A via just off an axis gets no leg too short for the mesh, and is still reached.
     let coarse = ViaConfig { resolution_m: 0.1e-3, ..ViaConfig::from_preset(ViaPreset::FourLayer) };
-    let ring = coarse.return_vias.as_ref().unwrap();
+    let ring = &coarse.return_vias;
     let vias = coarse.return_via_positions_rel();
     let paths = coarse.core_voltage_paths();
     assert_eq!(paths.len(), vias.len());
@@ -851,7 +851,7 @@ fn offset_stripline_and_pair_feeds_solve_in_2d() {
 async fn gpu_through_hole_ring_core_impedance_matches_the_2d_solve() {
     let ctx = get_test_context().await;
     let cfg = ViaConfig {
-        return_vias: Some(ReturnViaRing::default()),
+        return_vias: ReturnViaRing::default(),
         ..ViaConfig::coax_4layer(0.1e-3)
     };
     assert!(!cfg.has_axis_return_vias());
@@ -883,9 +883,8 @@ fn every_preset_is_valid_and_drilled_only_through() {
     // Everything a cheap fab can build: through-hole drills, return vias and fence alike.
     for (name, cfg) in &presets {
         assert_eq!(cfg.drill, ViaSpan::Through, "{name}");
-        if let Some(ring) = &cfg.return_vias {
-            assert_eq!(ring.via.span, ViaSpan::Through, "{name}");
-        }
+        assert_eq!(cfg.return_vias.via.span, ViaSpan::Through, "{name}");
+        assert!(!cfg.return_via_positions().is_empty(), "{name}");
         if let Some(fence) = cfg.fence() {
             assert_eq!(fence.via.span, ViaSpan::Through, "{name}");
         }
@@ -913,9 +912,7 @@ fn every_preset_is_valid_and_drilled_only_through() {
     let inner = by_name("6-layer, stripline to stripline");
     assert!(matches!(inner.feed(FeedEnd::Entry).unwrap().line, FeedLine::Stripline { .. }));
     assert!(matches!(inner.feed(FeedEnd::Exit).unwrap().line, FeedLine::Stripline { .. }));
-    // Neither ground pour nor return vias, then return vias alone.
-    let bare = by_name("4-layer, no return vias");
-    assert!(bare.return_vias.is_none() && bare.pour_layer_indices().is_empty());
+    // Return vias without a pour.
     let ring = by_name("4-layer, return ring without pour");
     assert!(ring.pour_layer_indices().is_empty() && ring.return_via_positions().len() == 6);
 
@@ -1078,8 +1075,8 @@ fn a_pair_runs_straight_in_only_when_its_pads_cover_the_traces() {
 }
 
 #[test]
-fn unstitched_via_meshes_cleanly_without_core_probes() {
-    let cfg = ViaConfig::unstitched_4layer_default();
+fn via_crossing_one_plane_meshes_cleanly_without_core_probes() {
+    let cfg = ViaConfig::stub_6layer_default();
     let (_scene, discrete, report) = cfg.mesh().unwrap();
     assert_eq!(discrete.ports.len(), 2);
     assert_eq!(discrete.probes.len(), 0);

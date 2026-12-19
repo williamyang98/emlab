@@ -18,12 +18,11 @@ pub enum ViaPreset {
     SixLayerStub,
     SixLayerBackdrilled,
     SixLayerStriplineToStripline,
-    FourLayerNoReturnVias,
     FourLayerRingWithoutPour,
 }
 
 impl ViaPreset {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 10] = [
         Self::TwoLayer,
         Self::TwoLayerDifferential,
         Self::FourLayer,
@@ -33,7 +32,6 @@ impl ViaPreset {
         Self::SixLayerStub,
         Self::SixLayerBackdrilled,
         Self::SixLayerStriplineToStripline,
-        Self::FourLayerNoReturnVias,
         Self::FourLayerRingWithoutPour,
     ];
 
@@ -49,7 +47,6 @@ impl ViaPreset {
             Self::SixLayerStub => "6-layer, through via with stub",
             Self::SixLayerBackdrilled => "6-layer, backdrilled",
             Self::SixLayerStriplineToStripline => "6-layer, stripline to stripline",
-            Self::FourLayerNoReturnVias => "4-layer, no return vias",
             Self::FourLayerRingWithoutPour => "4-layer, return ring without pour",
         }
     }
@@ -98,12 +95,11 @@ impl ViaConfig {
                 duration_s: 1.2e-9,
                 ..bare(Self::board_6layer_striplines(), 2, 3)
             },
-            P::FourLayerNoReturnVias => Self { return_vias: None, ..bare(Self::board_4layer(), 0, 3) },
             P::FourLayerRingWithoutPour => Self {
-                return_vias: Some(ReturnViaRing {
+                return_vias: ReturnViaRing {
                     angles: RingAngles::Auto { count: 6 },
                     ..ReturnViaRing::default()
-                }),
+                },
                 ..bare(Self::board_4layer(), 0, 3)
             },
         }

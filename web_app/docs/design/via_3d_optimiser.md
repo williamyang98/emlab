@@ -83,7 +83,7 @@ So there are two loops that share their runs: a simple correction for each trace
 
 The textbook formula for a trace is usually a few percent off what FDTD reads, and by nearly the same percentage at a slightly different width. So each run gives `measured / formula` for each trace, and the trace is set to the width (or the gap) at which the formula, corrected by that ratio, gives the target. One correction is normally enough.
 
-The exit trace is read **through** the via. A via that loses energy into the board, such as one without return vias, shifts that reading by 10 % or more although nothing is wrong with the trace. So when both traces are the same kind of line, the entry reading, which comes before the via, sets both (`ViaOptimisePoint::line_ohms`). Only an exit trace of another kind is tuned from its own reading. The score still uses what was read at both ends, and `caveats` explains a difference between two equal traces.
+The exit trace is read **through** the via. A via that loses energy into the board, such as one with few return vias or no planes, shifts that reading by 10 % or more although nothing is wrong with the trace. So when both traces are the same kind of line, the entry reading, which comes before the via, sets both (`ViaOptimisePoint::line_ohms`). Only an exit trace of another kind is tuned from its own reading. The score still uses what was read at both ends, and `caveats` explains a difference between two equal traces.
 
 Each trace keeps the value from whichever run read closest to the target, even when that was not the best run for the via (`best_trace`). It is left alone when:
 
@@ -159,7 +159,7 @@ The method is the same for every via. The kind of via decides which parameters t
 | --- | --- | --- | --- |
 | Width of each trace | Always | On | Its own trace |
 | Trace gap, instead of the widths | A pair whose two traces are the same kind of line | Off | Both traces |
-| Return ring radius | There are return vias | On | The core |
+| Return ring radius | Always | On | The core |
 | Via pitch | A pair | On | The core |
 | Antipad radius | The drill passes a plane | On | The transitions |
 | Pad diameter | Always | Off: it does what the antipad does, the other way round | The transitions |
@@ -170,12 +170,11 @@ The method is the same for every via. The kind of via decides which parameters t
 
 | Kind | What changes |
 | --- | --- |
-| **Single-ended, top to bottom** | Two microstrips of the same kind, and a core between the planes. The core has a 2D model only if return vias run through it |
-| **Differential** | Impedances are differential. Pitch is tuned as well, and the core has a 2D model even without return vias |
+| **Single-ended, top to bottom** | Two microstrips of the same kind, and a core between the planes. The core has a 2D model if the return vias run all the way through it |
+| **Differential** | Impedances are differential. Pitch is tuned as well, and the core has a 2D model even if the return vias stop short of it |
 | **Top to inner** | A microstrip and a stripline: each has its own formula, width and correction, and one gap cannot match both. With only one plane crossed there is no core, so the body starts from the design as drawn |
 | **Inner to inner** | Two striplines, often with no plane between them. The antipads are then in the planes above and below, round the parts of the barrel that are stubs |
 | **Two layers** | No planes: no core and no antipad. Only the ring, a pair's pitch and the traces are left |
-| **No return vias** | Only the antipad is left. The return current spreads between the planes and takes energy with it, which no parameter here can fix. The exit reading is unreliable |
 | **Stub or backdrill** | The stub is not on the path and is not tuned. Its capacitance is in the window, so the other parameters make up for part of it, but not for its resonance. Backdrill it instead |
 
 "Core" here always means between the first and last plane **crossed on the way** from the entry layer to the exit layer. Without one, the optimiser must not use the 2D core model (`core_params`): for a pair it would still give a number, but for a structure that is not there.

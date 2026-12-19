@@ -28,11 +28,8 @@ impl RingDrag {
     /// Moves the via to `deg` (and its mirror image), switching the ring to manual placement.
     pub(crate) fn apply(self, config: &mut ViaConfig, deg: f64) -> bool {
         let placed = config.return_via_angles_deg();
-        let mirror = !config.is_differential()
-            && config.return_vias.as_ref().is_some_and(|r| r.mirror);
-        let Some(ring) = &mut config.return_vias else {
-            return false;
-        };
+        let mirror = !config.is_differential() && config.return_vias.mirror;
+        let ring = &mut config.return_vias;
         if let RingAngles::Auto { .. } = ring.angles {
             let Ok(placed) = placed else {
                 return false;
@@ -68,17 +65,17 @@ mod tests {
 
     fn through_ring(angles: RingAngles, mirror: bool) -> ViaConfig {
         ViaConfig {
-            return_vias: Some(ReturnViaRing {
+            return_vias: ReturnViaRing {
                 angles,
                 mirror,
                 ..ReturnViaRing::default()
-            }),
+            },
             ..ViaConfig::coax_4layer_default()
         }
     }
 
     fn angles(config: &ViaConfig) -> Vec<f64> {
-        match &config.return_vias.as_ref().unwrap().angles {
+        match &config.return_vias.angles {
             RingAngles::Explicit(deg) => deg.clone(),
             RingAngles::Auto { .. } => panic!("still auto"),
         }

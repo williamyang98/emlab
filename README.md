@@ -35,9 +35,9 @@ written in Rust on WebGPU compute shaders.
 
 - **Design transmission lines**: microstrips, symmetric/offset striplines, differential pairs,
   broadside pairs and coplanar guard traces with stitching vias (`Z0`, `Z_diff`/`Z_comm`, `ε_eff`, S-parameters).
-- **Design 3D PCB vias**: coaxial and unstitched vias with port-1 TDR along the full signal path,
-  two-plane core `Z0(f)`, and 2-port S-parameters. An optimiser tunes the traces, cage, pitch and
-  antipad together until the whole TDR curve sits on the target impedance.
+- **Design 3D PCB vias**: single-ended and differential vias in a ring of return vias, with
+  port-1 TDR along the full signal path, two-plane core `Z0(f)`, and 2-port S-parameters. An
+  optimiser tunes the traces, cage, pitch and antipad together until the whole TDR curve sits on the target impedance.
 - **Simulate antennas**: patch and slot antennas and 1D/2D phased arrays, with their far-field
   radiation pattern in 3D and in polar cuts. The phased array page steers the beam live.
 - **See inside the simulation**: the field as a 3D volume or slice, the declared geometry, the

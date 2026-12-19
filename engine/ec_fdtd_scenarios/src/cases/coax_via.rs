@@ -411,7 +411,7 @@ impl ScenarioFamily for CoaxVia {
         let cfg = &run.handles.config;
         let mesh = &run.handles.mesh;
         let ms = run.microstrip;
-        let ring = cfg.return_vias.clone().unwrap_or_default();
+        let ring = &cfg.return_vias;
         vec![
             InfoRow::new("Mesh", spec.label()),
             InfoRow::new(

@@ -675,8 +675,8 @@ impl ViaConfig {
             {
                 diameter(Dimension::AntipadDiameter, 2.0 * self.antipad_radius_m, z);
             }
-            if let (Some(r), Some((a, _))) = (&self.return_vias, self.return_via_span_indices()) {
-                diameter(Dimension::RingDiameter, 2.0 * r.radius_m, spans[a].1);
+            if let Some((a, _)) = self.return_via_span_indices() {
+                diameter(Dimension::RingDiameter, 2.0 * self.return_vias.radius_m, spans[a].1);
             }
             // The stubs and backdrilled holes, beside the barrel.
             let x = cx + self.barrel_radius_m;
@@ -724,10 +724,10 @@ impl ViaConfig {
         }
 
         // Across the first return via.
-        if let (Some(ring), Some((a, _)), Some(&(x, y))) =
-            (&self.return_vias, self.return_via_span_indices(), self.return_via_positions().first())
+        if let (Some((a, _)), Some(&(x, y))) =
+            (self.return_via_span_indices(), self.return_via_positions().first())
         {
-            let (rr, z) = (ring.via.radius_m, spans[a].1);
+            let (rr, z) = (self.return_vias.via.radius_m, spans[a].1);
             push(Dimension::ReturnViaDiameter, Measure::Diameter, [x - rr, y, z], [x + rr, y, z], 2.0 * rr);
         }
 

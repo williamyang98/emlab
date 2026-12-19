@@ -7,7 +7,7 @@ use visualiser_ui::ui;
 
 use super::cards::watch_edit;
 use crate::{
-    Backdrill, BoardSide, FenceMeshing, FencePitch, ReturnViaRing, RingAngles, StitchingFence,
+    Backdrill, BoardSide, FenceMeshing, FencePitch, RingAngles, StitchingFence,
     ViaConfig, ViaShape, ViaSpan, preview3d::Editing,
 };
 
@@ -486,32 +486,13 @@ fn format_angles(deg: &[f64]) -> String {
         .join(", ")
 }
 
-/// Turns the return via ring on or off. Returns `true` when it changed.
-pub(super) fn return_vias_toggle_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
-    let mut on = config.return_vias.is_some();
-    let toggled = ui::checkbox(ui, &mut on, RichText::new("Return vias").strong())
-        .on_hover_text(
-            "Ground vias on a ring round the signal via, carrying its return current between the \
-             planes. Through-hole vias are placed on the arcs clear of the traces, pads and pour \
-             gaps.",
-        )
-        .changed();
-    if toggled {
-        config.return_vias = on.then(ReturnViaRing::default);
-    }
-    toggled
-}
-
-/// The return vias' placement, shape and drill span, when there are any. Returns `true` when any
-/// changed.
+/// The return vias' placement, shape and drill span. Returns `true` when any changed.
 pub(super) fn return_vias_ui(ui: &mut egui::Ui, config: &mut ViaConfig) -> bool {
     let mut changed = false;
     let n_copper = config.copper_indices().len();
     let is_diff = config.is_differential();
     let snapshot = config.clone();
-    let Some(ring) = &mut config.return_vias else {
-        return changed;
-    };
+    let ring = &mut config.return_vias;
 
     let mut manual = matches!(ring.angles, RingAngles::Explicit(_));
     ui::setting_row(
