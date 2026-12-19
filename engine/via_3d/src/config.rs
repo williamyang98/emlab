@@ -210,7 +210,7 @@ pub enum FeedEnd {
 impl FeedEnd {
     pub const ALL: [Self; 2] = [Self::Entry, Self::Exit];
 
-    /// The port at this end, which numbers its trace width too: `W1`, `W2`.
+    /// The number of the port at this end.
     pub fn port(self) -> usize {
         match self {
             Self::Entry => 1,
@@ -626,9 +626,9 @@ pub struct ViaConfig {
 
     /// Reference impedance of ports 1 and 2 (ohms).
     pub port_ohms: f64,
-    /// Width `W1` of the entry trace (port 1).
+    /// Width of the entry trace (port 1).
     pub trace_width: TraceWidth,
-    /// Width `W2` of the exit trace (port 2), or `None` to choose it as `trace_width` does: the
+    /// Width of the exit trace (port 2), or `None` to choose it as `trace_width` does: the
     /// same width, or the same target impedance, which can need another width on its layer.
     pub exit_trace_width: Option<TraceWidth>,
     /// Length of the top microstrip from port 1 to the via centre (metres).

@@ -1403,8 +1403,8 @@ fn param_length_row(
     )
 }
 
-/// How `W2` is chosen, as its dropdown shows it: an exit trace without a setting of its own is
-/// solved for the same target as an automatic `W1`, or has a fixed one's width.
+/// How the exit trace's width is chosen, as its dropdown shows it: without a setting of its own it is
+/// solved for the same target as an automatic entry trace, or has a fixed one's width.
 fn exit_width_mode(config: &ViaConfig) -> TraceWidth {
     match (config.exit_trace_width, config.trace_width) {
         (Some(width), _) => width,

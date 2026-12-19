@@ -136,9 +136,9 @@ fn gpu_generate_readme_screenshots() {
                 let sim_start = Instant::now();
                 while sim_start.elapsed() < Duration::from_secs(60) {
                     h.step();
-                    if h.query_by_label_contains("Not simulated").is_none()
-                        && h.query_by_label_contains("Simulating").is_none()
-                        && h.query_by_label_contains("Pause").is_none()
+                    // Both the card and the toolbar's progress bar say these.
+                    if h.query_all_by_label_contains("Not simulated").next().is_none()
+                        && h.query_all_by_label_contains("Simulating").next().is_none()
                     {
                         break;
                     }
