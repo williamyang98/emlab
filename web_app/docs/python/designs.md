@@ -256,6 +256,18 @@ print(f"trace: {feed.width_m / MM:.2f} mm for {feed.z_ohms:.1f} ohm")
 # trace: 0.65 mm for 49.9 ohm
 ```
 
+The trace at each port can have a width of its own, set or solved for an impedance. Until it is
+given one, the exit trace follows the entry's setting, and `None` makes it follow again:
+
+```python
+apart = fab.replace(trace_width_m=0.6 * MM, exit_trace_width_m=0.5 * MM)
+print([round(w / MM, 2) for w in (apart.trace_width_m, apart.exit_trace_width_m)])
+# [0.6, 0.5]
+```
+
+Everything on a copper layer, its traces, pads and pour or plane, is as thick as the stackup makes
+that layer. At a thickness of 0 they are thin sheets.
+
 Which layers are poured is the stackup's to say: a copper layer that carries signal and ground
 (`StackupLayer.poured_signal`, "Sig + GND" in the app) is flooded round its traces, and
 `with_poured_feeds()` pours a via's entry and exit layers. Poured copper is ground for the traces,
