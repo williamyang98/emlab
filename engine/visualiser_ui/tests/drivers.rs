@@ -276,7 +276,7 @@ async fn gpu_profiler_tab_replaces_the_workbench_while_the_run_continues() {
     ui_app.set_profiler(profiler.clone());
 
     let labels = frame_labels(&egui_ctx, &mut ui_app);
-    for expected in ["Workbench", "Profiler", "Panels"] {
+    for expected in ["Workbench", "Profiler", "Panels", "Start", "Iso", "Not started"] {
         assert!(
             labels.iter().any(|l| l.contains(expected)),
             "no {expected} in {labels:?}"
@@ -291,7 +291,7 @@ async fn gpu_profiler_tab_replaces_the_workbench_while_the_run_continues() {
     for _ in 0..3 {
         labels = frame_labels(&egui_ctx, &mut ui_app);
     }
-    assert!(!labels.iter().any(|l| l == "Panels"), "{labels:?}");
+    assert!(!labels.iter().any(|l| l == "Panels" || l.contains("Stop")), "{labels:?}");
     assert!(
         labels.iter().any(|l| l.contains("Flamegraph")),
         "{labels:?}"

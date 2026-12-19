@@ -36,7 +36,7 @@ pub use plots::{PlotItem, cartesian_plot, plot_tabs, plot_view, tab_strip};
 pub use preset_picker::PresetPicker;
 pub use pcb_stackup::LengthUnit;
 pub use settings::{LengthSetting, foldable_card, setting_row, with_dirty_outline};
-pub use shell::{camera_bar, playback_bar};
+pub use shell::{CalculateAction, calculate_bar, camera_bar, playback_bar, run_progress_bar};
 pub use standard_tabs::{has_metrics, metrics_tab, plots_tab, setup_tab, tables_tab};
 pub use theme::{
     AccentSlider, MaterialIcon, Palette, Tone, ViewportPalette, icon_text, icons, legible,

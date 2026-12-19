@@ -401,7 +401,7 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         if view != ViewId::WORKBENCH {
             // A page's view: its centre tabs, under the header.
             egui::CentralPanel::default().show(ui, |ui| {
-                self.render_header(ui, &mut actions, false);
+                self.render_error(ui);
                 let layout = layout_in(&mut self.layouts, view);
                 let driver = &mut self.driver;
                 layout.show(ui, Dock::Center, &tabs, |ui, id| {
@@ -414,10 +414,12 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         }
 
         egui::CentralPanel::default().show(ui, |ui| {
-            self.render_header(ui, &mut actions, true);
+            self.render_error(ui);
             self.apply_actions(actions, ui.ctx());
             self.poll_driver(ui.ctx());
-            self.render_viewport(ui);
+            let mut actions = Actions::default();
+            self.render_viewport(ui, &mut actions);
+            self.apply_actions(actions, ui.ctx());
         });
     }
 
@@ -426,50 +428,42 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         self.geometry_inspector.geometry().is_some()
     }
 
-    /// Title and status line, then the toolbar: playback, camera views (with `camera`, in the
-    /// workspace) and the page's own toolbar widgets.
-    fn render_header(&mut self, ui: &mut egui::Ui, actions: &mut Actions, camera: bool) {
-        let status = self.driver.status();
-        ui.horizontal(|ui| {
-            ui.heading(&status.title);
-            ui.add_space(6.0);
-            let sz = status.grid_size;
-            ui::chip(ui, format!("{} × {} × {}", sz.x, sz.y, sz.z))
-                .on_hover_text("Grid size in cells");
-            let pml = if status.pml_enabled {
-                "CPML on"
-            } else {
-                "CPML off"
-            };
-            ui::chip(ui, pml);
-            ui::chip(ui, format!("Step {}", status.current_step));
-            if let Some(overlay) = self.driver.scene_overlay()
-                && overlay.metadata.dt > 0.0
-            {
-                let t = status.current_step as f64 * overlay.metadata.dt;
-                ui::chip(ui, format!("t = {}", format_time_si(t)));
-            }
-        });
-        ui.add_space(2.0);
-
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 8.0;
-            ui::playback_bar(ui, &status, &mut self.steps_per_frame, actions);
-            if camera {
-                let viewport = &self.scene_viewport;
-                ui::camera_bar(ui, viewport.camera_view(), viewport.snap_axis(), actions);
-            }
-            self.driver.toolbar_ui(ui, actions);
-        });
-
-        if let Some(err) = &status.last_error {
+    /// Why the last run failed, if it did.
+    fn render_error(&self, ui: &mut egui::Ui) {
+        if let Some(err) = &self.driver.status().last_error {
             ui.colored_label(
                 Tone::Fail.in_ui(ui),
                 ui::icon_text(ui::icons::ICON_ERROR, format!("Error: {err}")),
             );
         }
-        ui.add_space(2.0);
-        ui.separator();
+    }
+
+    /// The end of the menu row: the run controls of the view showing (none over the profiler), then
+    /// the progress of whatever is running, with the simulation's facts on hover.
+    fn render_run_controls(&mut self, ui: &mut egui::Ui, actions: &mut Actions, controls: bool) {
+        let status = self.driver.status();
+        if controls {
+            let own = self.view() != ViewId::WORKBENCH && self.driver.toolbar_ui(ui, actions);
+            if !own {
+                ui::playback_bar(ui, &status, &mut self.steps_per_frame, actions);
+            }
+        }
+        let size = status.grid_size;
+        let mut facts = format!(
+            "{}\nGrid: {} × {} × {} cells\nCPML: {}",
+            status.title,
+            size.x,
+            size.y,
+            size.z,
+            if status.pml_enabled { "on" } else { "off" },
+        );
+        if let Some(overlay) = self.driver.scene_overlay()
+            && overlay.metadata.dt > 0.0
+        {
+            let t = status.current_step as f64 * overlay.metadata.dt;
+            facts += &format!("\nSimulated time: {}", format_time_si(t));
+        }
+        ui::run_progress_bar(ui, &self.driver.run_progress()).on_hover_text(facts);
     }
 
     /// Applies the actions queued this frame, in order.
@@ -519,8 +513,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         Some(overlay)
     }
 
-    /// Pushes the source's overlays and radiation pattern into the 3D scene and draws it.
-    fn render_viewport(&mut self, ui: &mut egui::Ui) {
+    /// Pushes the source's overlays and radiation pattern into the 3D scene and draws it, with the
+    /// camera's views over its top left corner.
+    fn render_viewport(&mut self, ui: &mut egui::Ui, actions: &mut Actions) {
         let overlay = self.grouped_overlay();
         if let Some(overlay) = &overlay {
             self.overlay_visibility.clamp_highlight(overlay);
@@ -532,6 +527,12 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
         if let Some(canvas) = self.scene_viewport.render(ui) {
             let views = GeometryViews::of(&self.scene_viewport.composer());
             self.geometry_inspector.on_canvas(ui, &canvas, views);
+            let viewport = &self.scene_viewport;
+            let (view, axis) = (viewport.camera_view(), viewport.snap_axis());
+            let corner = egui::UiBuilder::new()
+                .max_rect(canvas.rect.shrink(8.0))
+                .layout(egui::Layout::left_to_right(egui::Align::Min));
+            ui.scope_builder(corner, |ui| ui::camera_bar(ui, view, axis, actions));
         }
         if self.inspecting() {
             self.geometry_inspector
@@ -628,7 +629,9 @@ impl<D: WorkbenchPage> VisualiserUi<D> {
                                     }
                                 }
                             });
+                            ui.separator();
                         }
+                        self.render_run_controls(ui, actions, !showing_profiler);
                     },
                     |ui| {
                         if standalone_chrome {

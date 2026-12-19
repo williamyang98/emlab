@@ -27,14 +27,14 @@ use pcb_stackup::LengthUnit;
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use visualiser_ui::{
     app::VisualiserUi,
-    driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
+    driver::{RunProgress, SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     plot_panel::PolarPlotState,
     pulsed_driver::{PulsedBake, PulsedDriver},
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{
-        self, Action, Actions, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId,
+        self, Action, Actions, CalculateAction, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId,
         TabSpec, ViewId, ViewSpec, icons, theme,
     },
 };
@@ -538,6 +538,15 @@ impl SimSource for Via3dDriver {
         self.live.status()
     }
 
+    fn run_progress(&self) -> RunProgress {
+        let name = match (self.search.run_count(), self.optimiser.progress_label()) {
+            (Some((run, max)), _) => format!("Search {run}/{max}"),
+            (_, Some(run)) => run,
+            _ => "Simulating".to_owned(),
+        };
+        self.live.progress_of(&name)
+    }
+
     fn suggested_z_slice(&self) -> usize {
         self.live.suggested_z_slice()
     }
@@ -583,6 +592,22 @@ impl SimSource for Via3dDriver {
 }
 
 impl WorkbenchPage for Via3dDriver {
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) -> bool {
+        let running = self.live.is_running() || self.is_searching();
+        match ui::calculate_bar(ui, running, &self.draft_config.validate()) {
+            Some(CalculateAction::Calculate) => {
+                self.clear_inspection();
+                self.rebake(self.draft_config.clone());
+            }
+            Some(CalculateAction::Stop) => {
+                self.stop_search();
+                self.set_running(false);
+            }
+            None => {}
+        }
+        true
+    }
+
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(VIA_DESIGN_VIEW, icons::ICON_LAYERS, "Via Designer")
@@ -1309,43 +1334,8 @@ impl Via3dDriver {
                 ui.colored_label(ui.visuals().error_fg_color, msg);
             }
 
-            if self.live.is_running() || is_searching {
-                ui.add_space(6.0);
-                let cur = self.live.sim().current_step();
-                let tot = self.live.run().total_steps().max(1);
-                let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
-                let text = if let Some((run, max_runs)) = self.search.run_count() {
-                    format!("Search #{run}/{max_runs} — {cur}/{tot} steps")
-                } else if let Some(run) = self.optimiser.progress_label() {
-                    format!("{run} — {cur}/{tot} steps")
-                } else {
-                    format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
-                };
-                ui.add(ui::progress_bar(frac).text(text));
-            }
-
             ui.add_space(8.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if self.live.is_running() || is_searching {
-                    if ui
-                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
-                        .clicked()
-                    {
-                        self.stop_search();
-                        self.set_running(false);
-                    }
-                } else if ui
-                    .add_enabled(
-                        validation.is_ok(),
-                        ui::filled_button(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
-                    )
-                    .clicked()
-                {
-                    self.clear_inspection();
-                    let next = self.draft_config.clone();
-                    self.rebake(next);
-                }
-
                 let dirty = self.draft_config != *self.active_config();
                 if ui
                     .add_enabled(
@@ -1697,30 +1687,6 @@ impl Via3dDriver {
             .id_salt("via_3d:live_summary_scroll")
             .show(ui, |ui| {
                 ui.heading("Simulation");
-                ui.horizontal(|ui| {
-                    let label = if self.live.is_running() {
-                        ui::icon_text(icons::ICON_PAUSE, "Pause")
-                    } else {
-                        ui::icon_text(icons::ICON_PLAY_ARROW, "Run")
-                    };
-                    if ui.button(label).clicked() {
-                        self.set_running(!self.live.is_running());
-                    }
-                    if ui
-                        .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
-                        .clicked()
-                    {
-                        self.stop_search();
-                        self.reset();
-                    }
-                });
-                let cur = self.live.sim().current_step();
-                let total = self.live.run().total_steps().max(1);
-                let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
-                ui.add(
-                    ui::progress_bar(frac)
-                        .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
-                );
                 let m = &self.live.run().mesh;
                 ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",
@@ -2147,6 +2113,52 @@ mod tests {
         );
         driver.draft_config = config;
         assert_eq!(driver.build_impedance_readout().simulated, after.simulated);
+    }
+
+    /// The toolbar's button simulates the design as edited, and the workbench keeps playback.
+    #[pollster::test]
+    async fn gpu_toolbar_calculates_the_draft_and_names_the_run() {
+        use egui_kittest::{Harness, kittest::Queryable as _};
+
+        let ctx = get_test_context().await;
+        let config = ViaConfig::coax_4layer(ViaConfig::SWEEP_M[0]);
+        let driver = Via3dDriver::with_config(ctx.device.clone(), ctx.queue.clone(), config).unwrap();
+        assert_eq!(driver.run_progress().text, "Not simulated");
+        let mut h = Harness::builder()
+            .with_size([900.0, 40.0])
+            .with_accessibility_check(false)
+            .with_context_setup(theme::install)
+            .build_ui_state(
+                |ui, drv: &mut Via3dDriver| {
+                    assert!(drv.toolbar_ui(ui, &mut Actions::default()));
+                },
+                driver,
+            );
+        h.run();
+        h.state_mut().draft_config.antipad_radius_m *= 0.95;
+        h.get_by_label_contains("Calculate").click();
+        h.run();
+        let drv = h.state_mut();
+        assert!(drv.live.is_running() && drv.draft_config == *drv.active_config());
+        drv.step(10);
+        assert!(drv.run_progress().text.starts_with("Simulating — 10/"), "{:?}", drv.run_progress());
+        h.get_by_label_contains("Stop").click();
+        h.run();
+        assert!(h.state().run_progress().text.starts_with("Paused — 10/"));
+
+        let drv = h.state_mut();
+        drv.start_optimiser();
+        assert!(drv.run_progress().text.starts_with("Run 1: Original — "), "{:?}", drv.run_progress());
+        h.run();
+        h.get_by_label_contains("Stop").click();
+        h.run();
+        assert!(!h.state().is_searching() && !h.state().live.is_running());
+
+        h.state_mut().draft_config.antipad_radius_m = 1.0;
+        h.run();
+        h.get_by_label_contains("Calculate").click();
+        h.run();
+        assert!(!h.state().live.is_running(), "an impossible design can't be started");
     }
 
     #[pollster::test]

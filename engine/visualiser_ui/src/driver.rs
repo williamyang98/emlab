@@ -11,7 +11,7 @@ use crate::{
     ui::{Actions, TabId, TabSpec, ViewId, ViewSpec},
 };
 
-/// Status snapshot displayed in the [`crate::app::VisualiserUi`] header and toolbar.
+/// Status snapshot behind the toolbar of [`crate::app::VisualiserUi`].
 #[derive(Clone, Debug)]
 pub struct SourceStatus {
     pub title: String,
@@ -22,6 +22,15 @@ pub struct SourceStatus {
     pub can_step: bool,
     pub can_reset: bool,
     pub last_error: Option<String>,
+}
+
+/// What the toolbar's progress bar says.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RunProgress {
+    /// What is running and how far it is, or what was last run.
+    pub text: String,
+    /// How much of the run is done, from 0 to 1. `None` for a run without an end.
+    pub fraction: Option<f32>,
 }
 
 /// What changed in a source since the shell last called [`SimSource::poll`].
@@ -41,6 +50,18 @@ pub struct SourceEvents {
 pub trait SimSource {
     fn field_data(&self) -> FieldData;
     fn status(&self) -> SourceStatus;
+
+    /// What the toolbar's progress bar says. By default just the step, as the run's length isn't
+    /// known here.
+    fn run_progress(&self) -> RunProgress {
+        let SourceStatus { is_running, current_step, .. } = self.status();
+        let text = match (is_running, current_step) {
+            (true, step) => format!("Running — step {step}"),
+            (false, 0) => "Not started".to_owned(),
+            (false, step) => format!("Step {step}"),
+        };
+        RunProgress { text, fraction: None }
+    }
 
     fn suggested_z_slice(&self) -> usize {
         self.field_data().grid_size.z / 2
@@ -122,9 +143,11 @@ pub trait WorkbenchPage: SimSource {
     /// Page menus, shown before the shell's "Panels" menu.
     fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 
-    /// Compact widgets (e.g. a "Run All Tests" button and a suite pass/fail pill) at the end of
-    /// the main toolbar.
-    fn toolbar_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
+    /// The page's own run controls (see [`crate::ui::calculate_bar`]), shown in its views in place
+    /// of the playback controls, which the workbench always has. Returns whether it drew any.
+    fn toolbar_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) -> bool {
+        false
+    }
 }
 
 /// Holds either an owned [`Simulation`] or a mutable borrow of an existing one so callers (such

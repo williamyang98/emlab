@@ -633,7 +633,7 @@ impl SceneViewport {
                     .fixed_decimals(0),
             );
         });
-        ui.weak("Drag: orbit  ·  Scroll: zoom  ·  Iso / X / Y / Z in the toolbar");
+        ui.weak("Drag: orbit  ·  Scroll: zoom  ·  Iso / X / Y / Z in the scene");
     }
 
     fn render_canvas(&mut self, ui: &mut egui::Ui) -> SceneCanvas {

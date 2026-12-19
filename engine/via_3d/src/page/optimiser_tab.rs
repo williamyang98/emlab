@@ -6,7 +6,6 @@ use egui_plot::{
     Axis, Corner, Legend, Line, LineStyle, MarkerShape, Plot, PlotPoints, Points, Span,
     uniform_grid_spacer,
 };
-use ec_fdtd_3d::PulsedRun as _;
 use pcb_stackup::LengthUnit;
 use visualiser_ui::ui::{self, Palette, icons, theme};
 
@@ -770,21 +769,10 @@ impl Via3dDriver {
     }
 
     fn optimiser_controls_ui(&mut self, ui: &mut egui::Ui) {
-        if let Some(run) = self.optimiser.progress_label() {
-            let cur = self.live.sim().current_step();
-            let tot = self.live.run().total_steps().max(1);
-            ui.horizontal(|ui| {
-                if ui
-                    .button(ui::icon_text(icons::ICON_STOP, "Stop"))
-                    .clicked()
-                {
-                    self.stop_search();
-                }
-                ui.add(
-                    ui::progress_bar((cur as f32 / tot as f32).clamp(0.0, 1.0))
-                        .text(format!("{run} — {cur}/{tot} steps")),
-                );
-            });
+        if self.optimiser.is_running() {
+            if ui.button(ui::icon_text(icons::ICON_STOP, "Stop")).clicked() {
+                self.stop_search();
+            }
             return;
         }
         let valid = self.draft_config.validate();

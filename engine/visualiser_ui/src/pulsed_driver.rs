@@ -6,7 +6,7 @@ use ec_fdtd_3d::{PulsedRun, grid::FieldData, simulation::Simulation};
 use gpu_common::{GpuContext, profiler::ProfileSession};
 
 use crate::{
-    driver::{SimSource, SourceEvents, SourceStatus},
+    driver::{RunProgress, SimSource, SourceEvents, SourceStatus},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     probe_readback::ProbeReadback,
@@ -227,7 +227,25 @@ impl<R: PulsedRun> PulsedDriver<R> {
     }
 }
 
+impl<R: PulsedRun> PulsedDriver<R> {
+    /// The progress of this run, called `name` while it runs (e.g. which one of a search it is).
+    pub fn progress_of(&self, name: &str) -> RunProgress {
+        let (step, total) = (self.sim.current_step(), self.run.total_steps().max(1));
+        let text = match step {
+            _ if self.is_running => format!("{name} — {step}/{total} steps"),
+            0 => "Not simulated".to_owned(),
+            _ if step >= total => format!("Done — {total} steps"),
+            _ => format!("Paused — {step}/{total} steps"),
+        };
+        RunProgress { text, fraction: Some((step as f32 / total as f32).clamp(0.0, 1.0)) }
+    }
+}
+
 impl<R: PulsedRun> SimSource for PulsedDriver<R> {
+    fn run_progress(&self) -> RunProgress {
+        self.progress_of("Simulating")
+    }
+
     fn field_data(&self) -> FieldData {
         self.sim.field_data()
     }

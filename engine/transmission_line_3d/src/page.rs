@@ -24,14 +24,14 @@ use rf_math::{LineAnalytics, LineMode, LineParam};
 use search_ui::{SearchAction, SearchPanel, SearchView};
 use visualiser_ui::{
     app::VisualiserUi,
-    driver::{SimSource, SourceEvents, SourceStatus, WorkbenchPage},
+    driver::{RunProgress, SimSource, SourceEvents, SourceStatus, WorkbenchPage},
     geometry_inspector::SceneGeometry,
     overlays::SceneOverlay,
     plot_panel::PolarPlotState,
     pulsed_driver::{PulsedBake, PulsedDriver},
     report::{MetricCheck, MetricStatus, PlotData, PlotSeries},
     ui::{
-        self, Actions, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId, TabSpec,
+        self, Actions, CalculateAction, Dock, LengthSetting, Mesher3dFields, MetricRow, PlotItem, TabId, TabSpec,
         ViewId, ViewSpec, icons,
     },
 };
@@ -566,6 +566,14 @@ impl SimSource for TransmissionLine3dDriver {
         self.live.status()
     }
 
+    fn run_progress(&self) -> RunProgress {
+        let name = match self.search.run_count() {
+            Some((run, max)) => format!("Search {run}/{max}"),
+            None => "Simulating".to_owned(),
+        };
+        self.live.progress_of(&name)
+    }
+
     fn suggested_z_slice(&self) -> usize {
         self.live.suggested_z_slice()
     }
@@ -606,6 +614,22 @@ impl SimSource for TransmissionLine3dDriver {
 }
 
 impl WorkbenchPage for TransmissionLine3dDriver {
+    fn toolbar_ui(&mut self, ui: &mut egui::Ui, _actions: &mut Actions) -> bool {
+        let running = self.live.is_running() || self.search.is_running();
+        match ui::calculate_bar(ui, running, &self.draft_config.validate()) {
+            Some(CalculateAction::Calculate) => {
+                self.search.clear_inspection();
+                self.rebake(self.draft_config.clone());
+            }
+            Some(CalculateAction::Stop) => {
+                self.stop_search();
+                self.set_running(false);
+            }
+            None => {}
+        }
+        true
+    }
+
     fn views(&self) -> Vec<ViewSpec> {
         vec![
             ViewSpec::new(
@@ -1356,43 +1380,8 @@ impl TransmissionLine3dDriver {
                 ui.colored_label(ui.visuals().error_fg_color, msg);
             }
 
-            // Progress bar while simulating or searching
-            if self.live.is_running() || is_searching {
-                ui.add_space(6.0);
-                let cur = self.live.sim().current_step();
-                let tot = self.live.run().total_steps().max(1);
-                let frac = (cur as f32 / tot as f32).clamp(0.0, 1.0);
-                let text = if let Some((run, max_runs)) = self.search.run_count() {
-                    format!("Search #{run}/{max_runs} — {cur}/{tot} steps")
-                } else {
-                    format!("{cur} / {tot} steps ({:.0}%)", 100.0 * frac)
-                };
-                ui.add(ui::progress_bar(frac).text(text));
-            }
-
             ui.add_space(8.0);
-            // Bottom action bar: Preview 3D | Calculate / Stop
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                if self.live.is_running() || is_searching {
-                    if ui
-                        .button(ui::icon_text(icons::ICON_STOP, "Stop"))
-                        .clicked()
-                    {
-                        self.stop_search();
-                        self.set_running(false);
-                    }
-                } else if ui
-                    .add_enabled(
-                        validation.is_ok(),
-                        ui::filled_button(ui::icon_text(icons::ICON_PLAY_ARROW, "Calculate")),
-                    )
-                    .clicked()
-                {
-                    self.search.clear_inspection();
-                    let next = self.draft_config.clone();
-                    self.rebake(next);
-                }
-
                 let dirty = self.draft_config != *self.active_config();
                 if ui
                     .add_enabled(
@@ -1519,7 +1508,7 @@ impl TransmissionLine3dDriver {
             &items,
             &mut self.selected_plot_index,
             &mut self.polar_state,
-            "Click Calculate in the Calculator tab to populate measurements.",
+            "Click Calculate in the toolbar to populate measurements.",
         );
     }
 
@@ -1528,30 +1517,6 @@ impl TransmissionLine3dDriver {
             .id_salt("tline_3d:live_summary_scroll")
             .show(ui, |ui| {
                 ui.heading("Simulation");
-                ui.horizontal(|ui| {
-                    let label = if self.live.is_running() {
-                        ui::icon_text(icons::ICON_PAUSE, "Pause")
-                    } else {
-                        ui::icon_text(icons::ICON_PLAY_ARROW, "Run")
-                    };
-                    if ui.button(label).clicked() {
-                        self.set_running(!self.live.is_running());
-                    }
-                    if ui
-                        .button(ui::icon_text(icons::ICON_RESTART_ALT, "Reset"))
-                        .clicked()
-                    {
-                        self.stop_search();
-                        self.reset();
-                    }
-                });
-                let cur = self.live.sim().current_step();
-                let total = self.live.run().total_steps().max(1);
-                let frac = (cur as f32 / total as f32).clamp(0.0, 1.0);
-                ui.add(
-                    ui::progress_bar(frac)
-                        .text(format!("{cur} / {total} steps ({:.0}%)", 100.0 * frac)),
-                );
                 let m = &self.live.run().mesh;
                 ui.weak(format!(
                     "Grid: {}×{}×{} ({} cells)  |  dt = {:.1} fs",

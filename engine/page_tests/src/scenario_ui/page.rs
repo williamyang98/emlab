@@ -55,8 +55,6 @@ impl WorkbenchPage for ScenarioDriver {
     }
 
     fn menu_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
-
-    fn toolbar_ui(&mut self, _ui: &mut egui::Ui, _actions: &mut Actions) {}
 }
 
 impl ScenarioDriver {
