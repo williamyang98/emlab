@@ -8,9 +8,12 @@
 use std::sync::Arc;
 
 use egui_kittest::{Harness, kittest::Queryable as _};
-use gpu_common::profiler::{
-    ClockStatus, CpuLaneInfo, CpuScopeRecord, GpuScopeRecord, IdleCause, OffsetEstimate,
-    ProfileBatch, SubmissionRecord, WaitRecord,
+use gpu_common::{
+    memory::{MemoryKind, MemoryRow, MemorySample, MemorySnapshot},
+    profiler::{
+        ClockStatus, CpuLaneInfo, CpuScopeRecord, GpuScopeRecord, IdleCause, OffsetEstimate,
+        ProfileBatch, SubmissionRecord, WaitRecord,
+    },
 };
 use visualiser_ui::{
     kittest,
@@ -141,7 +144,72 @@ fn capture() -> ProfileHistory {
     history
 }
 
-/// The panel over [`capture`], 1200×420 in the dark theme. With `gpu`, it can render snapshots.
+/// Memory after `runs` simulations: each leaves 2.5 MB of results behind, and the last is still open.
+fn memory(runs: u64) -> MemorySnapshot {
+    let (cpu, gpu) = (MemoryKind::Cpu, MemoryKind::Gpu);
+    let row = |kind, scope: &str, label: &str, location: &str, bytes, allocations| MemoryRow {
+        kind,
+        scope: scope.to_owned(),
+        label: label.to_owned(),
+        location: (!location.is_empty()).then(|| location.to_owned()),
+        bytes,
+        allocations,
+        peak_bytes: (kind == cpu).then_some(bytes * 2),
+    };
+    let mut rows = vec![
+        row(gpu, "", "egui_texture", "", 16_777_216, 1),
+        row(cpu, "unscoped", "", "", 190_000, 1_204),
+    ];
+    if runs > 0 {
+        let grid = "ViaSimulation::from_config > DiscreteScene::bake_simulation > Grid::new";
+        let array = "ec_fdtd_3d/src/grid.rs";
+        rows.extend([
+            row(gpu, grid, "voltage_x", &format!("{array}:231"), 145_060_000, 15),
+            row(gpu, grid, "current_z", &format!("{array}:238"), 86_380_000, 9),
+            row(cpu, grid, "", &format!("{array}:225"), 28_630_000, 412),
+            row(
+                cpu,
+                "ViaProbeSet::results",
+                "",
+                "via_3d/src/runner.rs:134",
+                runs * 2_500_000,
+                runs * 96,
+            ),
+        ]);
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r.bytes));
+    let total = |kind| rows.iter().filter(|r| r.kind == kind).map(|r| r.bytes).sum();
+    MemorySnapshot {
+        time_ns: 1 + runs * 10_000_000_000,
+        cpu_bytes: total(cpu),
+        cpu_peak_bytes: 118_700_000,
+        gpu_bytes: Some(total(gpu)),
+        gpu_reserved_bytes: Some(512_000_000),
+        worker: None,
+        rows,
+    }
+}
+
+/// Totals while two simulations are built, run and closed.
+fn samples() -> Vec<MemorySample> {
+    (0..200u64)
+        .map(|i| {
+            let open = matches!(i, 30..90 | 120..200);
+            let (cpu_bytes, gpu_bytes) = if open {
+                (33_000_000 + (i % 30) * 400_000, 248_000_000)
+            } else {
+                (3_000_000, 17_000_000)
+            };
+            MemorySample {
+                time_ns: i * 100_000_000,
+                cpu_bytes,
+                gpu_bytes,
+            }
+        })
+        .collect()
+}
+
+/// The panel over [`capture`] and [`memory`], 1200×420 in the dark theme. With `gpu`, it can render snapshots.
 fn harness(gpu: bool) -> Harness<'static, ProfilerPanel> {
     let mut builder = Harness::builder()
         .with_size([1200.0, 420.0])
@@ -151,11 +219,13 @@ fn harness(gpu: bool) -> Harness<'static, ProfilerPanel> {
     if gpu {
         builder = builder.wgpu_setup(kittest::gpu_setup());
     }
+    let mut panel = ProfilerPanel::with_history(capture());
+    panel.set_memory(samples(), vec![memory(0)], memory(2));
     builder.build_ui_state(
         |ui, panel: &mut ProfilerPanel| {
             egui::CentralPanel::default().show(ui, |ui| panel.ui(ui));
         },
-        ProfilerPanel::with_history(capture()),
+        panel,
     )
 }
 
@@ -166,7 +236,7 @@ fn show(harness: &mut Harness<'_, ProfilerPanel>, tab: &str) {
     harness.run();
 }
 
-/// One harness for all three views: creating several GPU devices at once can fail with
+/// One harness for all views: creating several GPU devices at once can fail with
 /// `Device(Lost)` on Vulkan (@pitfall(PIT-013)).
 #[test]
 fn gpu_views_match_snapshots() {
@@ -179,6 +249,32 @@ fn gpu_views_match_snapshots() {
     harness.snapshot("profiler_utilisation");
     show(&mut harness, "Table");
     harness.snapshot("profiler_table");
+    harness.set_size(egui::vec2(1200.0, 560.0));
+    show(&mut harness, "Memory");
+    harness.snapshot("profiler_memory_changes");
+    compare_with_nothing(&mut harness);
+    harness.snapshot("profiler_memory");
+}
+
+/// Stops the Memory view comparing with its one snapshot.
+fn compare_with_nothing(harness: &mut Harness<'_, ProfilerPanel>) {
+    harness.get_by_value("Snapshot 1 · 17.0 MB").click();
+    harness.run();
+    harness.get_by_label("Nothing").click();
+    harness.run();
+}
+
+#[test]
+fn memory_shows_what_changed_since_a_snapshot() {
+    let mut harness = harness(false);
+    show(&mut harness, "Memory");
+    harness.get_by_label("+28.6 MB");
+    assert!(
+        harness.query_by_label("untracked").is_none(),
+        "unchanged rows are left out"
+    );
+    compare_with_nothing(&mut harness);
+    harness.get_by_label("untracked");
 }
 
 #[test]

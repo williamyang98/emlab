@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from os import PathLike
 from types import TracebackType
+from typing import Literal
 
 
 class ProfileSession:
@@ -113,6 +114,68 @@ class Profile:
         """Writes a Chrome trace (JSON) to open in https://ui.perfetto.dev or `chrome://tracing`."""
 
 
+class MemoryUsage:
+    """What one scope holds on the CPU, or one line of code on the GPU."""
+
+    @property
+    def kind(self) -> Literal["cpu", "gpu"]: ...
+    @property
+    def scope(self) -> str:
+        """The scopes open when it was allocated, outermost first, as `"outer > inner"`.
+
+        `"unscoped"` for CPU memory outside every scope, `""` for GPU memory of other libraries."""
+    @property
+    def label(self) -> str:
+        """The label of the largest GPU allocation; `""` on the CPU."""
+    @property
+    def location(self) -> str | None:
+        """`file:line` in the Rust code: where GPU memory was allocated, or where a CPU scope was opened."""
+    @property
+    def bytes(self) -> int:
+        """Bytes in use. Scopes inside this one are not included: they have rows of their own."""
+    @property
+    def allocations(self) -> int: ...
+    @property
+    def peak_bytes(self) -> int | None:
+        """The most bytes in use since the start or `reset_memory_peaks`. `None` on the GPU."""
+
+
+class MemoryChange:
+    """How one row differs between two `Memory` snapshots."""
+
+    @property
+    def usage(self) -> MemoryUsage:
+        """The later row, or the earlier one with nothing in use if it is gone."""
+    @property
+    def bytes_before(self) -> int: ...
+    @property
+    def change(self) -> int:
+        """Bytes gained, negative if it shrank."""
+
+
+class Memory:
+    """The solvers' CPU and GPU memory at one moment, from `memory`. `print(memory)` shows it as a table.
+
+    Python's own objects are not included, nor are NumPy arrays."""
+
+    @property
+    def cpu_bytes(self) -> int: ...
+    @property
+    def cpu_peak_bytes(self) -> int:
+        """The most CPU memory in use at once since the start or `reset_memory_peaks`."""
+    @property
+    def gpu_bytes(self) -> int | None:
+        """Bytes in live buffers and textures. `None` without a `GpuContext`, or if its driver can't list them."""
+    @property
+    def gpu_reserved_bytes(self) -> int | None:
+        """What is held from the driver: `gpu_bytes` and room kept for later allocations."""
+    @property
+    def rows(self) -> list[MemoryUsage]:
+        """Who holds it, largest first."""
+    def changes_since(self, before: Memory) -> list[MemoryChange]:
+        """What grew or shrank since `before`, largest change first."""
+
+
 class Recording:
     """A recording in progress, from `record`. Stops when its `with` block ends."""
 
@@ -153,3 +216,14 @@ def record(name: str = "python") -> Recording:
 
     Only one recording can be open at a time. Don't record while a `Window` is open: its profiler
     tab takes the records it sees first, so each would hold only part of the run."""
+
+
+def memory() -> Memory:
+    """Lists the memory the solvers hold now, on the CPU and on the GPU of every live `GpuContext`.
+
+    Compare two with `changes_since` to find what a run leaves behind. GPU memory is freed a moment
+    after its last use, once the device is polled: call `GpuContext.poll` first."""
+
+
+def reset_memory_peaks() -> None:
+    """Restarts every CPU peak from what is allocated now, for example before a run to measure."""

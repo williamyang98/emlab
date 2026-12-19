@@ -11,8 +11,12 @@ use std::{
     },
 };
 
-use gpu_common::profiler::{
-    self, CpuScope, IdleCause, ProfileBatch, ProfileSession, ProfileSummary, Recorder, ScopeStats,
+use gpu_common::{
+    memory::{MemoryChange, MemoryRow, MemorySnapshot, byte_change_label, byte_label},
+    profiler::{
+        self, CpuScope, IdleCause, ProfileBatch, ProfileSession, ProfileSummary, Recorder,
+        ScopeStats,
+    },
 };
 use pyo3::{exceptions::PyRuntimeError, prelude::*, types::PyAny};
 
@@ -430,6 +434,164 @@ fn record(py: Python<'_>, name: &str) -> PyResult<PyRecording> {
     })
 }
 
+/// What one scope holds on the CPU, or one allocation site on the GPU.
+#[pyclass(name = "MemoryUsage", module = "em_lab.profiler", frozen)]
+#[derive(Clone)]
+pub struct PyMemoryUsage {
+    row: MemoryRow,
+}
+
+#[pymethods]
+impl PyMemoryUsage {
+    #[getter]
+    fn kind(&self) -> String {
+        self.row.kind.as_str().to_lowercase()
+    }
+
+    #[getter]
+    fn scope(&self) -> &str {
+        &self.row.scope
+    }
+
+    #[getter]
+    fn label(&self) -> &str {
+        &self.row.label
+    }
+
+    #[getter]
+    fn location(&self) -> Option<&str> {
+        self.row.location.as_deref()
+    }
+
+    #[getter]
+    fn bytes(&self) -> u64 {
+        self.row.bytes
+    }
+
+    #[getter]
+    fn allocations(&self) -> u64 {
+        self.row.allocations
+    }
+
+    #[getter]
+    fn peak_bytes(&self) -> Option<u64> {
+        self.row.peak_bytes
+    }
+
+    fn __repr__(&self) -> String {
+        let r = &self.row;
+        format!(
+            "MemoryUsage(kind='{}', scope={:?}, label={:?}, bytes={} ({}))",
+            self.kind(),
+            r.scope,
+            r.label,
+            r.bytes,
+            byte_label(r.bytes)
+        )
+    }
+}
+
+/// How one row differs between two `Memory` snapshots.
+#[pyclass(name = "MemoryChange", module = "em_lab.profiler", frozen)]
+#[derive(Clone)]
+pub struct PyMemoryChange {
+    change: MemoryChange,
+}
+
+#[pymethods]
+impl PyMemoryChange {
+    #[getter]
+    fn usage(&self) -> PyMemoryUsage {
+        PyMemoryUsage {
+            row: self.change.row.clone(),
+        }
+    }
+
+    #[getter]
+    fn bytes_before(&self) -> u64 {
+        self.change.bytes_before
+    }
+
+    #[getter]
+    fn change(&self) -> i64 {
+        self.change.change()
+    }
+
+    fn __repr__(&self) -> String {
+        let c = &self.change;
+        format!(
+            "MemoryChange({}, scope={:?}, label={:?})",
+            byte_change_label(c.change()),
+            c.row.scope,
+            c.row.label
+        )
+    }
+}
+
+/// CPU and GPU memory at one moment, by scope and source line.
+#[pyclass(name = "Memory", module = "em_lab.profiler", frozen)]
+pub struct PyMemory {
+    snapshot: MemorySnapshot,
+}
+
+#[pymethods]
+impl PyMemory {
+    #[getter]
+    fn cpu_bytes(&self) -> u64 {
+        self.snapshot.cpu_bytes
+    }
+
+    #[getter]
+    fn cpu_peak_bytes(&self) -> u64 {
+        self.snapshot.cpu_peak_bytes
+    }
+
+    #[getter]
+    fn gpu_bytes(&self) -> Option<u64> {
+        self.snapshot.gpu_bytes
+    }
+
+    #[getter]
+    fn gpu_reserved_bytes(&self) -> Option<u64> {
+        self.snapshot.gpu_reserved_bytes
+    }
+
+    #[getter]
+    fn rows(&self) -> Vec<PyMemoryUsage> {
+        let rows = self.snapshot.rows.iter().cloned();
+        rows.map(|row| PyMemoryUsage { row }).collect()
+    }
+
+    fn changes_since(&self, before: &Self) -> Vec<PyMemoryChange> {
+        let changes = self.snapshot.changes_since(&before.snapshot).into_iter();
+        changes.map(|change| PyMemoryChange { change }).collect()
+    }
+
+    fn __str__(&self) -> String {
+        self.snapshot.to_string()
+    }
+
+    fn __repr__(&self) -> String {
+        let s = &self.snapshot;
+        let gpu = s.gpu_bytes.map_or_else(|| "None".to_owned(), byte_label);
+        format!("Memory(cpu={}, gpu={gpu})", byte_label(s.cpu_bytes))
+    }
+}
+
+/// Lists the memory the solvers hold now, on the CPU and on the GPU of every live `GpuContext`.
+#[pyfunction]
+fn memory(py: Python<'_>) -> PyMemory {
+    PyMemory {
+        snapshot: py.detach(MemorySnapshot::take),
+    }
+}
+
+/// Restarts every CPU peak from what is allocated now.
+#[pyfunction]
+fn reset_memory_peaks() {
+    mem_track::reset_peaks();
+}
+
 pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyProfileSession>()?;
     m.add_class::<PyProfileScope>()?;
@@ -437,8 +599,13 @@ pub(crate) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PyGpuUsage>()?;
     m.add_class::<PyProfile>()?;
     m.add_class::<PyRecording>()?;
+    m.add_class::<PyMemoryUsage>()?;
+    m.add_class::<PyMemoryChange>()?;
+    m.add_class::<PyMemory>()?;
     m.add_function(wrap_pyfunction!(session, m)?)?;
     m.add_function(wrap_pyfunction!(scope, m)?)?;
     m.add_function(wrap_pyfunction!(record, m)?)?;
+    m.add_function(wrap_pyfunction!(memory, m)?)?;
+    m.add_function(wrap_pyfunction!(reset_memory_peaks, m)?)?;
     Ok(())
 }

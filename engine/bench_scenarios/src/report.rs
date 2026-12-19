@@ -9,12 +9,15 @@
 use std::fmt::Write as _;
 
 use ec_fdtd_scenarios::StopRule;
-use gpu_common::profiler::{IdleCause, ProfileBatch, ProfileSummary, ScopeStats};
+use gpu_common::{
+    memory::byte_label,
+    profiler::{IdleCause, ProfileBatch, ProfileSummary, ScopeStats},
+};
 use serde_json::{Value, json};
 use sim_report::MetricStatus;
 
 use crate::{
-    run::ScenarioRun,
+    run::{RepMemory, ScenarioRun},
     tree::{cpu_tree, tree_json},
 };
 
@@ -24,12 +27,16 @@ use crate::{
 pub const SCHEMA: u32 = 2;
 /// Longest sync stalls listed per device.
 const STALLS: usize = 3;
+/// Largest holders of memory listed per scenario.
+const MEMORY_ROWS: usize = 12;
 /// CPU call paths under this share of the run are folded into "(n other scopes)".
 const TREE_MIN_SHARE: f64 = 0.01;
 /// Timed passes at least this share of the run make a scenario GPU-bound.
 const GPU_BOUND: f64 = 0.85;
 /// Changes smaller than this are noise: with repetitions, or a single run.
 const NOISE_REPEATED: f64 = 0.03;
+/// The same for memory: the profiler's records make the peak of a run vary by a few percent.
+const NOISE_MEMORY: f64 = 0.05;
 /// Single runs of short, submit-bound scenarios vary by up to about this much from run to run
 /// with the same code (measured on the microstrip lines), so only larger changes are flagged.
 const NOISE_SINGLE: f64 = 0.25;
@@ -240,6 +247,25 @@ fn verdict(gpu: &Value) -> Value {
     json!({"kind": kind, "share": share, "text": text.replace("{}", &pct(Some(share)))})
 }
 
+fn memory_json(m: &RepMemory) -> Value {
+    json!({
+        "cpu_build_peak_bytes": m.build_peak_bytes,
+        "cpu_run_peak_bytes": m.run_peak_bytes,
+        "cpu_bytes": m.cpu_bytes,
+        "gpu_bytes": m.end.gpu_bytes,
+        "gpu_reserved_bytes": m.end.gpu_reserved_bytes,
+        "largest": m.end.rows.iter().take(MEMORY_ROWS).map(|r| json!({
+            "kind": r.kind.as_str().to_lowercase(),
+            "scope": r.scope,
+            "label": r.label,
+            "location": r.location,
+            "bytes": r.bytes,
+            "allocations": r.allocations,
+            "run_peak_bytes": r.peak_bytes,
+        })).collect::<Vec<_>>(),
+    })
+}
+
 /// One scenario's result. `batch` is the median repetition's profile, `trace` the file it was
 /// written to.
 pub fn scenario_json(
@@ -283,6 +309,7 @@ pub fn scenario_json(
         "steps_per_s": steps_per_s,
         "mcell_updates_per_s": steps_per_s * cells as f64 * 1e-6,
         "verdict": verdict,
+        "memory": memory_json(&median.memory),
         "metrics": median.metrics.iter().map(|m| json!({
             "name": m.name,
             "measured": m.measured,
@@ -621,6 +648,22 @@ fn comparison_table(out: &mut String, s: &Value, base: &Value) {
             "differs"
         }
     );
+    for (label, key) in [
+        ("CPU memory peak, building", "cpu_build_peak_bytes"),
+        ("CPU memory peak, running", "cpu_run_peak_bytes"),
+        ("GPU memory", "gpu_bytes"),
+    ] {
+        let of = |v: &Value| v["memory"][key].as_u64();
+        if let (Some(now), Some(then)) = (of(s), of(base)) {
+            let _ = writeln!(
+                out,
+                "| {label} | {} | {} | {} |",
+                byte_label(then),
+                byte_label(now),
+                change(now as f64, then as f64, NOISE_MEMORY)
+            );
+        }
+    }
     let (g, bg) = (first_gpu(s), first_gpu(base));
     let share_row = |out: &mut String, label: &str, key: &dyn Fn(&Value) -> Option<f64>| {
         let (now, then) = (g.and_then(key), bg.and_then(key));
@@ -792,6 +835,20 @@ fn scenario_markdown(out: &mut String, s: &Value, base: Option<&Value>) {
         us_per_step(s).unwrap_or(0.0),
         fmt_s(f(&s["build_s"]).unwrap_or(0.0)),
     );
+    let m = &s["memory"];
+    let bytes = |key: &str| m[key].as_u64().map_or_else(dash, byte_label);
+    // Older results have no memory.
+    if m.is_object() {
+        let _ = writeln!(
+            out,
+            "- memory: CPU peak {} building, {} running, {} held at the end; GPU {} ({} reserved)",
+            bytes("cpu_build_peak_bytes"),
+            bytes("cpu_run_peak_bytes"),
+            bytes("cpu_bytes"),
+            bytes("gpu_bytes"),
+            bytes("gpu_reserved_bytes"),
+        );
+    }
     let metrics: Vec<String> = s["metrics"]
         .as_array()
         .into_iter()
@@ -914,6 +971,8 @@ mod tests {
             "us_per_step": run_s * 1e6 / steps as f64,
             "steps_per_s": steps as f64 / run_s, "mcell_updates_per_s": 1.0,
             "verdict": {"kind": "sync", "share": 0.2, "text": "sync-bound: 20.0%"},
+            "memory": {"cpu_build_peak_bytes": (run_s * 1e8) as u64, "cpu_run_peak_bytes": 2_000_000,
+                       "cpu_bytes": 1_000_000, "gpu_bytes": 376_400_000, "gpu_reserved_bytes": null},
             "metrics": [{"name": "Z0", "measured": "49 Ω", "expected": "50 Ω", "error": "2%",
                          "status": if passed { "pass" } else { "fail" }}],
             "profile": {
@@ -980,6 +1039,16 @@ mod tests {
             "{md}"
         );
         assert!(md.contains("**Bottleneck:** sync-bound: 20.0%."), "{md}");
+        assert!(
+            md.contains(
+                "- memory: CPU peak 70.0 MB building, 2.0 MB running, 1.0 MB held at the end; GPU 376.4 MB (– reserved)"
+            ),
+            "{md}"
+        );
+        assert!(
+            md.contains("| CPU memory peak, building | 100.0 MB | 70.0 MB | -30.0% |"),
+            "{md}"
+        );
         assert!(
             md.contains("| µs per step | 10000.0 | 7000.0 | -30.0% |"),
             "{md}"

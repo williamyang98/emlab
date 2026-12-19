@@ -123,6 +123,10 @@ repeats, for any comparison that matters.
 Unless `--brief`, each scenario gets a section:
 
 - **Bottleneck**, as a sentence.
+- **Memory**: the most CPU memory at once while building and while running, and what is
+  held at the end of the run on the CPU and the GPU. CPU memory held before the build doesn't count. The
+  run's peak includes the profiler's own records; `--no-profile` leaves them out. `results.json`
+  lists the largest holders by scope and source line.
 - **run**: steps, simulated time, the repetitions' spread, µs per step and the build time.
 - **metrics**: the scenario's validation checks, measured against expected.
 - **GPU**: busy time split into timed passes and gaps between them, and each idle cause's share,
@@ -132,7 +136,7 @@ Unless `--brief`, each scenario gets a section:
 - **submissions**: count per 1000 steps, and the median submit call, queue wait, GPU time and
   completion latency.
 - **Compared with**: the baseline run, then a table of baseline / now / change for µs per step,
-  steps, GPU busy, each part of the GPU's time and submissions per 1000 steps.
+  steps, memory, GPU busy, each part of the GPU's time and submissions per 1000 steps.
 - **GPU passes**: every pass with its count per step, mean and p95 time, share of all pass time
   and change in mean since the baseline.
 - **CPU call tree**: each thread's profile scopes nested as they ran, with share of the run, total

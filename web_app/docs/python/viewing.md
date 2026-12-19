@@ -88,4 +88,15 @@ was idle: a large `sync_stall_ns` means that your code waited for results too of
 `profile.write_chrome_trace("trace.json")` saves a timeline to open in
 [Perfetto](https://ui.perfetto.dev).
 
+`profiler.memory()` lists the CPU and GPU memory the solvers hold, by the part of the code that allocated
+it. Compare two to see what a run leaves behind:
+
+```python
+before = profiler.memory()
+run.step(500)
+after = profiler.memory()
+print(after.cpu_bytes > 0, all(change.change != 0 for change in after.changes_since(before)))
+# True True
+```
+
 Build with `--release` before you measure anything.

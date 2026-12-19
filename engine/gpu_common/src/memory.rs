@@ -12,9 +12,13 @@
 //! creating a device, and a hook on the WebGPU API keeps it. Elsewhere [`report`] is `None` and
 //! [`totals`] may be zero.
 //!
+//! [`MemorySnapshot`] puts this together with the CPU memory that [`mem_track`] counts.
+//!
 //! The browser's list differs in two ways. wgpu does not destroy what is dropped there: it stays
 //! allocated, and listed, until JavaScript's garbage collector runs, so rebuilding something large
 //! can hold several copies for a few seconds. And sizes are those asked for, estimated for textures.
+
+mod snapshot;
 
 use std::{
     collections::HashMap,
@@ -24,6 +28,11 @@ use std::{
 
 use scope::ScopeId;
 use wgpu::util::DeviceExt as _;
+
+pub use snapshot::{
+    MemoryChange, MemoryKind, MemoryRow, MemorySample, MemorySnapshot, WorkerHeap,
+    byte_change_label, byte_label, record_worker_memory,
+};
 
 /// Where an allocation was made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

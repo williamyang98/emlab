@@ -43,6 +43,7 @@ pub(crate) use cpu::record_wait;
 pub use cpu::{CpuLaneInfo, CpuScope, CpuScopeRecord, WaitRecord, record_external_spans};
 pub use export::{chrome_trace, write_chrome_trace};
 pub(crate) use gpu::{ActiveStreamGuard, DeviceProfiler, StreamTimings};
+pub(crate) use gpu::live_devices;
 pub use gpu::{ClockStatus, GpuScopeRecord, SubmissionRecord, begin_compute_pass};
 #[cfg(not(target_arch = "wasm32"))]
 pub use recorder::Recorder;

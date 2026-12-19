@@ -10,6 +10,7 @@ enum-map = { workspace = true }
 ndarray = { workspace = true }
 thiserror = { workspace = true }
 wgpu = { workspace = true }
+mem_track = { path = "../mem_track" }
 scope = { path = "../scope" }
 pollster = { workspace = true, optional = true }
 

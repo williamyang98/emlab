@@ -7,6 +7,7 @@ mod viewport;
 pub mod widgets;
 
 use electrostatic_2d::{ContinuousScene2d, DiscreteScene2d, MeshReport2d, Solution2d, SolveProfile};
+use gpu_common::memory::{WorkerHeap, record_worker_memory};
 use visualiser_ui::{
     profiler_panel::SharedProfiler,
     ui::{self, MaterialIcon, StyleGallery, icon_text, icons},
@@ -21,8 +22,17 @@ pub use visualiser_ui::ui::with_dirty_outline;
 pub use widgets::{param_dielectric_er_row, param_length_row, sub_tab_bar};
 
 /// Replays a finished worker [`SolveProfile`] (from a native `std::thread` or a browser Dedicated
-/// Web Worker) onto the `"electrostatic_worker"` lane of [`gpu_common::profiler`].
+/// Web Worker) onto the `"electrostatic_worker"` lane of [`gpu_common::profiler`], and keeps the
+/// memory a Web Worker reported for [`gpu_common::memory::MemorySnapshot`].
 pub fn record_worker_profile(profile: &SolveProfile) {
+    if let Some(memory) = &profile.memory {
+        let heap = WorkerHeap {
+            heap_bytes: memory.heap_bytes,
+            peak_bytes: memory.peak_bytes,
+        };
+        let scopes = memory.scopes.iter();
+        record_worker_memory(heap, scopes.map(|s| (s.path.clone(), s.live_bytes, s.peak_bytes)));
+    }
     if profile.spans.is_empty() {
         return;
     }

@@ -1,6 +1,6 @@
 //! A live view of `gpu_common::profiler`: CPU threads and GPU streams on one timeline, a
-//! flamegraph of where the time went, how busy each GPU was and why it sat idle, and the same
-//! statistics as the text table.
+//! flamegraph of where the time went, how busy each GPU was and why it sat idle, the same
+//! statistics as the text table, and which scopes hold CPU and GPU memory.
 //!
 //! [`ProfilerPanel`] turns profiling on while it exists. Call [`ProfilerPanel::collect`] once per
 //! frame, even while its window is hidden, so the profiler's buffers never fill, and
@@ -9,6 +9,7 @@
 mod captures;
 mod flame;
 mod history;
+mod memory;
 mod shared;
 mod stalls;
 mod timeline;
@@ -16,7 +17,12 @@ mod timeline;
 use std::{cell::RefCell, collections::HashMap, time::Duration};
 
 use egui::{Color32, RichText, Ui};
-use gpu_common::profiler::{self, ProfileSummary, ScopeStats, SessionEdge};
+use gpu_common::{
+    memory::{MemorySample, MemorySnapshot},
+    profiler::{self, ProfileSummary, ScopeStats, SessionEdge},
+};
+
+use memory::MemoryView;
 
 pub use captures::{Capture, Captures, MAX_CAPTURES};
 pub use flame::{FlameNode, cpu_tree, gpu_tree};
@@ -93,6 +99,7 @@ enum View {
     Flamegraph,
     Utilisation,
     Table,
+    Memory,
 }
 
 /// Which records the flamegraph and table summarise.
@@ -134,6 +141,7 @@ pub struct ProfilerPanel {
     cpu_focus: Vec<String>,
     gpu_focus: Vec<String>,
     colors: ScopeColors,
+    memory: MemoryView,
 }
 
 impl Default for ProfilerPanel {
@@ -160,6 +168,7 @@ impl ProfilerPanel {
             cpu_focus: Vec::new(),
             gpu_focus: Vec::new(),
             colors: ScopeColors::default(),
+            memory: MemoryView::default(),
         }
     }
 
@@ -171,6 +180,17 @@ impl ProfilerPanel {
         panel.set_sessions_only(false);
         panel.live = history;
         panel
+    }
+
+    /// Shows this memory instead of the program's own, as if each of `kept` had been taken with the
+    /// button: for tests.
+    pub fn set_memory(
+        &mut self,
+        samples: Vec<MemorySample>,
+        kept: Vec<MemorySnapshot>,
+        now: MemorySnapshot,
+    ) {
+        self.memory = MemoryView::fixed(samples, kept, now);
     }
 
     /// The history shown: the selected capture's, or the live one.
@@ -218,10 +238,13 @@ impl ProfilerPanel {
         if !self.recording {
             return;
         }
+        // What the history holds is the profiler's, not the page's.
+        scope::scope!("ProfilerPanel::collect");
         let batch = profiler::collect();
         if self.frozen {
             return;
         }
+        self.memory.sample();
         let events = self.captures.append(&batch);
         self.live.append(batch);
         for (edge, id) in events {
@@ -267,6 +290,7 @@ impl ProfilerPanel {
             View::Flamegraph => self.flame_ui(ui),
             View::Utilisation => self.utilisation_ui(ui),
             View::Table => self.table_ui(ui),
+            View::Memory => self.memory.ui(ui, self.recording && !self.frozen),
         }
     }
 
@@ -294,11 +318,12 @@ impl ProfilerPanel {
                 .on_hover_text("Stop adding records so the view holds still");
             if ui
                 .button("Clear")
-                .on_hover_text("Forget the live history and every run's capture")
+                .on_hover_text("Forget the live history, every run's capture and every memory snapshot")
                 .clicked()
             {
                 self.live.clear();
                 self.captures.clear();
+                self.memory.clear();
                 self.selected = None;
                 self.cpu_focus.clear();
                 self.gpu_focus.clear();
@@ -311,12 +336,14 @@ impl ProfilerPanel {
                 View::Flamegraph,
                 View::Utilisation,
                 View::Table,
+                View::Memory,
             ] {
                 let title = match view {
                     View::Timeline => "Timeline",
                     View::Flamegraph => "Flamegraph",
                     View::Utilisation => "Utilisation",
                     View::Table => "Table",
+                    View::Memory => "Memory",
                 };
                 if tab(ui, self.view == view, title).clicked() {
                     self.view = view;
@@ -324,6 +351,7 @@ impl ProfilerPanel {
             }
             ui.separator();
             match self.view {
+                View::Memory => self.memory.toolbar(ui),
                 View::Timeline => {
                     ui.label("Window");
                     for (label, ns) in WINDOWS {

@@ -303,6 +303,12 @@ fn peak(level: &Level) -> u64 {
     level.peak.load(Relaxed).max(0) as u64
 }
 
+/// Bytes live now in the whole program. Cheaper than adding up a [`snapshot`], but off by up to
+/// 64 KiB for each scope and group of threads.
+pub fn live_bytes() -> u64 {
+    TOTAL_LEVEL.live.load(Relaxed).max(0) as u64
+}
+
 /// The most bytes live at once in the whole program, since the start or [`reset_peaks`]. May miss
 /// up to 64 KiB for each scope and group of threads.
 pub fn peak_bytes() -> u64 {

@@ -21,7 +21,9 @@ pollster = { workspace = true, optional = true }
 wgpu = { workspace = true }
 ec_fdtd_3d = { path = "../ec_fdtd_3d" }
 gpu_common = { path = "../gpu_common" }
+mem_track = { path = "../mem_track" }
 pcb_stackup = { path = "../pcb_stackup" }
+scope = { path = "../scope" }
 sim_report = { path = "../sim_report" }
 
 [dev-dependencies]

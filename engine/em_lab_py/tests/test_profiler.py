@@ -75,3 +75,30 @@ def test_only_one_recording_at_a_time_and_nothing_is_kept_outside_one() -> None:
             raise ValueError("inside")
     assert not recording.active
     assert all(s.name != "outside" for s in recording.profile.cpu)
+
+
+def test_memory_lists_a_simulation_until_it_is_dropped() -> None:
+    ctx = gpu.GpuContext()
+    before = profiler.memory()
+    profiler.reset_memory_peaks()
+    sim = ec_fdtd_3d.DiscreteScene(size=(32, 32, 32)).bake_simulation(context=ctx)
+    sim.sync()
+    built = profiler.memory()
+    if before.gpu_bytes is None or built.gpu_bytes is None:
+        pytest.skip("this driver doesn't list its allocations")
+
+    fields = [c for c in built.changes_since(before) if c.usage.scope.endswith("Grid::new")]
+    gpu_fields = [c for c in fields if c.usage.kind == "gpu"]
+    # At least the six field components, as 32-bit floats.
+    assert sum(c.change for c in gpu_fields) >= 6 * 32**3 * 4
+    assert all(c.usage.location and "grid.rs:" in c.usage.location for c in gpu_fields)
+    assert any(c.usage.kind == "cpu" for c in fields)
+    assert built.cpu_peak_bytes >= built.cpu_bytes > 0
+    assert "Grid::new" in str(built)
+
+    del sim
+    ctx.poll()
+    after = profiler.memory()
+    assert after.gpu_bytes is not None and after.gpu_bytes < built.gpu_bytes
+    left = [r for r in after.rows if r.kind == "gpu" and r.scope.endswith("Grid::new")]
+    assert not left

@@ -381,6 +381,11 @@ pub(super) fn live_profilers() -> Vec<Arc<DeviceProfiler>> {
     })
 }
 
+/// Every device that a live [`crate::GpuContext`] uses.
+pub(crate) fn live_devices() -> Vec<wgpu::Device> {
+    live_profilers().iter().map(|p| p.device.clone()).collect()
+}
+
 impl DeviceProfiler {
     /// Returns the profiler for `device`, creating it on first use.
     pub(crate) fn for_device(device: &wgpu::Device, queue: &wgpu::Queue) -> Arc<Self> {
